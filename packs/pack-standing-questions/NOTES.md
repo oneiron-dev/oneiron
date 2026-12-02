@@ -1,7 +1,7 @@
 # pack-standing-questions (`standq`): notes of the first build
 
 - `cargo check -p pack-standing-questions` after a one-line edit: 0.34 to 0.38 s; `cargo test -p pack-standing-questions`:
-  1.96 to 2.59 s (56 tests: 47 in `src/`, 9 through the base host in ONE binary `tests/standq/`). Measured with
+  1.96 to 2.59 s (57 tests: 48 in `src/`, 9 through the base host in ONE binary `tests/standq/`). Measured with
   `tools/crate_seconds.sh`, three runs on the builders' machine while other builds ran.
 - Lines of Rust: 3,264 in the crate (`tools/check_budget.py`). Added by this build, tests apart: 1,315 (`forms.rs`
   316, `lib.rs` 167, `declaration.rs` 126, `body/` 706); tests 449 (`src/tests.rs` 199, `tests/standq/` 250). The pure
@@ -97,6 +97,7 @@ place: a one-off question is a question kept `Keeping::Once`.
   when its verb declares itself one-way (the lead's ruling 1), and no verb takes a closed window back (L2).
 - A refresh by hand asks only its caller's own questions (the old refresh ran for one principal); the job asks the
   Owners' questions (CHOICE[STANDQ-G3]).
+- The body names its forms in `reads_input`: a frame whose arguments do not read whole is refused before any hold.
 - `standq.ask` and `standq.refresh` declare no loss: money leaves only through the nested decision, which is not
   there to call; the loss is declared with it (G9).
 - The binding's weight is `weight_permille: u16` (0 to 1000) where the old code had a float from 0 to 1: the label

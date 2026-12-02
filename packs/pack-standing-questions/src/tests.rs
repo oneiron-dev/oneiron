@@ -197,3 +197,19 @@ fn a_claim_inside_the_window_labels_the_answer_and_an_answer_of_the_same_questio
     let other = fact_of_claim(&same, &kinds::ANSWER, Moment(0), &question_id(&id(2)));
     assert_eq!(other.answer_of_question, None);
 }
+
+/// A frame whose arguments do not read whole as the verb's form is said unreadable, so the Gate refuses it before any
+/// hold (`CompiledBody::reads_input`).
+#[test]
+fn a_frame_that_does_not_read_as_the_verbs_form_is_unreadable() {
+    use core_pack_api::{ActInput, CompiledBody};
+    let body = crate::body();
+    let frame = |args: Vec<u8>| ActInput { args, ..ActInput::default() }.encode();
+    let named = postcard::to_allocvec(&crate::forms::QuestionNamed { question: unit(1) }).unwrap();
+    assert!(body.reads_input(&verbs::PAUSE, &frame(named.clone())));
+    let mut longer = named;
+    longer.push(0);
+    assert!(!body.reads_input(&verbs::PAUSE, &frame(longer)), "a byte past the form");
+    assert!(!body.reads_input(&verbs::CREATE, &frame(vec![0xff; 3])));
+    assert!(!body.reads_input(&verbs::ASK, b"no frame"));
+}

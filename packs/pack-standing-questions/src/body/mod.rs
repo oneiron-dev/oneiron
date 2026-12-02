@@ -102,6 +102,23 @@ impl CompiledBody for StandqBody {
         }
     }
 
+    /// A frame whose arguments do not read whole as the verb's form is refused before any hold (`reads_input`).
+    fn reads_input(&self, verb: &Name, input: &[u8]) -> bool {
+        use crate::forms::{AskAsked, LabelsAsked, QuestionAsked, QuestionAuthored, QuestionEdited, QuestionNamed, WithdrawAsked};
+        let Ok(frame) = postcard::from_bytes::<core_pack_api::ActInput>(input) else { return false };
+        match verb {
+            v if *v == verbs::CREATE => strict_decode::<QuestionAuthored>(&frame.args).is_ok(),
+            v if *v == verbs::EDIT => strict_decode::<QuestionEdited>(&frame.args).is_ok(),
+            v if *v == verbs::PAUSE || *v == verbs::RESUME || *v == verbs::END => strict_decode::<QuestionNamed>(&frame.args).is_ok(),
+            v if *v == verbs::READ => strict_decode::<QuestionAsked>(&frame.args).is_ok(),
+            v if *v == verbs::LIST || *v == verbs::REFRESH => strict_decode::<()>(&frame.args).is_ok(),
+            v if *v == verbs::LABELS => strict_decode::<LabelsAsked>(&frame.args).is_ok(),
+            v if *v == verbs::ASK => strict_decode::<AskAsked>(&frame.args).is_ok(),
+            v if *v == verbs::WITHDRAW => strict_decode::<WithdrawAsked>(&frame.args).is_ok(),
+            _ => true,
+        }
+    }
+
     fn hook(&self, hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Err(no_such_entry(hook))
     }
