@@ -88,6 +88,11 @@ impl Run<'_> {
     /// so a second writer's stale batch is refused.
     pub(super) fn pin(&self, args: PinArgs, replace: bool) -> Result<Answer, Refusal> {
         let (_, address) = self.address_or_refuse(args.identity)?;
+        // The sender pins the address it sends under: one that speaks for the person the act is for. The owner's
+        // change names any live address of the place.
+        if !replace && address.speaks_for != self.cx.for_whom.id {
+            return Err(refuse(words::NO_SUCH_ADDRESS, "no address stands under that id here"));
+        }
         if !Self::may_speak(&address) {
             return Err(refuse(words::NOT_LIVE, "the passport of a thread names a live address"));
         }

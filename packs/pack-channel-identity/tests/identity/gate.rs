@@ -241,6 +241,9 @@ fn an_address_that_speaks_for_another_person_is_never_selected_for_a_caller_and_
         let none = refusal(&mut vault, Some(&dee), verbs::SELECT, &select(&thread, relationship));
         assert_eq!(none.word, words::NONE_FITS, "Bea's account does not speak for Dee: {none:?}");
     }
+    let pin = refusal(&mut vault, Some(&dee), verbs::PIN, &PinArgs { thread: thread.clone(), identity: account });
+    assert_eq!(pin.word, words::NO_SUCH_ADDRESS, "a sender pins no address that speaks for another: {pin:?}");
+    assert!(stored::<PassportRow>(&mut vault, &kinds::PASSPORT).is_empty(), "and no passport was written");
     let taken = refusal(&mut vault, Some(&dee), verbs::BIND, &BindArgs { platform: EMAIL, address: " BEA@example.com ".into(), login: login_handle("dee"), facet: None });
     assert_eq!(taken.word, words::ADDRESS_TAKEN, "the same address in another spelling is the same address: {taken:?}");
     assert_eq!(address_id("email", " bea@EXAMPLE.com"), account);

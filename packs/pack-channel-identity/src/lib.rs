@@ -135,8 +135,7 @@ pub mod words {
     pub const BOUND: Name = Name::new("identity.bound");
     pub const UNBOUND: Name = Name::new("identity.unbound");
     pub const ROTATED: Name = Name::new("identity.rotated");
-    pub const RELEASED: Name = Name::new("identity.released");
     pub const HELD_BACK_NOW: Name = Name::new("identity.held_back_now");
     pub const PINNED: Name = Name::new("identity.pinned");
-    pub const RECEIPTS: &[Name] = &[REQUESTED, PROVISIONED, BOUND, UNBOUND, ROTATED, RELEASED, HELD_BACK_NOW, PINNED];
+    pub const RECEIPTS: &[Name] = &[REQUESTED, PROVISIONED, BOUND, UNBOUND, ROTATED, HELD_BACK_NOW, PINNED];
 }
