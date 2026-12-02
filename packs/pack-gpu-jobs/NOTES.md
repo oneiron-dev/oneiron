@@ -1,11 +1,10 @@
-# pack-gpu-jobs: notes (the fan-out, Wed 2 Dec 2026; the first build and two mend runs)
+# pack-gpu-jobs: notes (the fan-out, Wed 2 and Thu 3 Dec 2026; the first build and three mend runs)
 
-Three numbers, measured at the end of the second mend run on the builders' machine (load 13 to 15): `cargo check -p
-pack-gpu-jobs` after a warm one-line edit **0.48 s** | `cargo test -p pack-gpu-jobs` **3.8 s** by
-`tools/test_change.py` (58 unit tests and ONE binary of 39 doors through the base host; the doors alone 1.9 to 3.1 s;
-11.8 s with the build after an edit, by `tools/crate_seconds.sh`) | **6,000** lines of Rust, 2,229 of them
-tests (the budget tool's count). The first build measured 1.15 s, 6.5 s and
-5,411 lines under load 37 to 45.
+Three numbers, measured at the end of the third mend run on the builders' machine (load 16 to 47): `cargo check -p
+pack-gpu-jobs` after a warm one-line edit **1.2 s** | `cargo test -p pack-gpu-jobs` **3.0 s** by
+`tools/test_change.py` (60 unit tests and ONE binary of 39 doors through the base host; the doors alone 2.8 s) |
+**6,186** lines of Rust, 2,366 of them tests (the budget tool's count). The second mend run measured 0.48 s, 3.8 s
+and 6,000 lines at load 13 to 15; the first build 1.15 s, 6.5 s and 5,411 lines under load 37 to 45.
 
 **How this branch stands.** The pack's fourteen pure modules (whether an order fits a machine, who starts first and
 where, what follows an end, the decider, the pinned workload, the quote, the step, the write-off, the billing) were
@@ -16,6 +15,65 @@ of the pack's own body, and then against the real bodies as those branches stood
 
 No core file was changed. `CORE-CHANGE-REQUESTS.md` holds one request of the mend run (GPU-N1); every other need
 this pack met is one its brief lists by its id (below).
+
+## The third mend run (Thu 3 Dec 2026, after the second reading of the second mend run)
+
+Where this section and the two below differ, this one holds. The reading named no heavy line, two middle ones and
+three light ones; two forms of the port `gpu.rent` were added for its filler.
+
+- A ROW THAT TWO ACTS WRITE IS WRITTEN ONLY AS IT WAS READ. Three rows of the pack have more than one writer:
+  `gpu.attempt` (the placing loop, the serving loop, the Owner's write-off), `gpu.order_state` (the placing loop, a
+  cancel, a write-off) and `gpu.box` (the placing loop's look-up and let-go, a person's let-go). Every write of them
+  now expects the version of the row its act read, or no row (`Call::put_as_read` in `src/body/mod.rs`, the one place;
+  the two first writes of an attempt keep their `Expected::Absent`). A batch built from a row another act changed
+  meanwhile is refused whole by the Gate as stale: an end with its outputs is never written over with no end, an
+  order a cancel closed is not opened again by a pass that read it open, and the scope is told to forget a key only
+  on an end that stands in the vault.
+  WHAT A REFUSED PASS COSTS: one cadence of its loop (30 s as shipped). Nothing of that pass lands, the states and
+  placements of its other orders included, and the loop's next firing reads every row again BY ITSELF: no row and no
+  hand repairs anything. A request the refused pass already sent (a look-up, a signal, a stop, a forget, a
+  `gpu.rent.down`) is sent again by the next pass; each is safe to repeat under its key, so "one request" of the
+  loop's let-go means one per pass that lands. A person's cancel, write-off or let-go that is refused as stale is
+  called again.
+  The rows with one writer carry no such expectation: `gpu.offer` (the serving loop of its own machine),
+  `gpu.placement` (the placing loop, once, under `Expected::Absent`), `gpu.output` (the serving loop; a second write
+  of an output is the same row), `gpu.order`, `gpu.cancel`, `gpu.workload` and `gpu.drain_clear` (persons' verbs),
+  `gpu.open` (put once; deleting it twice is the same).
+  Proof: the unit proof `body::tests::a_placing_pass_built_from_an_attempt_row_the_serving_pass_ended_meanwhile_is_refused_whole_and_the_end_and_the_output_stand`,
+  on a real store (`core-store`, a dev-dependency only): the body's batch from a view of before the end is refused,
+  the end and the output stand, and the next pass lands. It fails without the expectation (run once so). NOT PROVED
+  by a door: the base host runs one act at a time, so no door makes two acts cross; and the crossing is proved for the
+  placing loop's write only, the serving loop's four writes and the three verbs go through the same helper.
+- THE PLACING LOOP DECLARES ITS LOSS: `gpu.loop.place` declares data with no copy, as `gpu.box.let_go` does for the
+  same request under the same rule. What the Gate does with it, as read in the core and seen in the doors: at a call
+  the judge reads of a verb's losses only money leaving and a secret leaving, so the loop's act still goes with no
+  ask under the shipped defaults (`money::a_box_past_the_end_it_was_asked_with_is_let_go_by_the_placing_loop_with_one_request_and_a_box_in_use_is_not`
+  and every door of the loops pass unchanged); at an upgrade a declaration that gains a loss is a widening, so a vault
+  that holds the declaration of before is shown the new loss once.
+- A CALLER'S KEY ANSWERS ITS OWN ORDER ONLY: `gpu.order.place` under a key that names a standing order with another
+  workload, request or limits is refused with the new word `gpu.key_of_another_order`; the same arguments are
+  answered the standing order, as before (the door of the caller's key).
+- THE LET-GO RULE'S DOC says what its last arm does: once the end a box was asked with has passed it is let go
+  whatever its attempt does, because its provider ended it at that moment by itself. The rule did not change.
+- LEFT, a light line of the reading: a let-go by the loop whose fill is HELD for an ask writes the box letting go and
+  does not ask again; if that ask is then refused the box is only looked up and stays up until the end its provider
+  enforces by itself (`ends_at`), so the cost is bounded. No door proves the held case: it needs a provider's
+  stand-in whose `down` asks, and the lead's word on whether a refused ask should put the box back to `Up`.
+- THE PORT `gpu.rent` GAINED TWO FIELDS, each the last of its form and left out of the bytes when absent, so a filler
+  built against the forms of before still reads and is still read: `RentUp.terms` (the terms `gpu.rent.quote`
+  answered, handed on by `gpu.box.rent` in the same act; the filler rents by them and refuses with the port's new
+  word `gpu.rent_terms_changed` when it no longer gives them, and the hold is then given back) and
+  `RentTerms.kept_disk_rate`. A KEPT DISK COSTS UNTIL THE VAULT LETS IT GO: a disk that a stop keeps bills at the
+  provider at that rate for as long as the box is not let go. The hold covers it: the kept time
+  (`gpu.rent.keep_output_ms`) is inside the quoted span at the box's rate, and at the disk's rate where that is the
+  higher; past the kept time the placing loop lets the box go. Port forms are postcard, which has no word for "no
+  more fields": the reader of such a last field (`absent_at_the_end` in `src/forms.rs`) reads one that is absent, or
+  does not read, as `None`.
+  Proofs: the bytes of both forms with and without the fields, and the forms of before read back
+  (`tests::the_terms_of_a_start_and_the_rate_of_a_kept_disk_are_left_out_of_the_bytes_when_absent_and_the_form_before_them_still_reads`);
+  the amount with a kept disk (`quote::tests::the_quote_is_the_rate_times_the_whole_span`); the rent's door reads the
+  handed terms at the provider's stand-in. NOT DONE: a door where the filler refuses `gpu.rent_terms_changed` and the
+  hold comes back, and a door with a provider that names a kept disk's rate.
 
 ## The mend run after the second reading (Wed 2 Dec 2026)
 
