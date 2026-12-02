@@ -129,14 +129,12 @@ fn a_tie_on_every_axis_writes_not_better_and_a_candidate_that_lost_was_pruned_or
     let invalid: CandidateState = bed.vault.owner(verbs::MARK_INVALID, &CandidateMark { candidate: child, reason: MarkReason::Broken }, home());
     assert_eq!(invalid.state, CandidateStateWord::Invalid);
     let grandchild = bed.fork(made.campaign, child.hash, "a child of the invalid one");
-    let woven: CandidateState = bed.vault.done_by(Some(bed.writer.key), verbs::WEAVE, &WeaveArgs { campaign: made.campaign, parents: [made.candidate.hash, child.hash], change: Some(change_row("both")) }, home());
     let selection: Selection = bed.vault.owner(verbs::SELECT, &CampaignRef { campaign: made.campaign }, home());
     let state_of = |hash: VersionHash| selection.candidates.iter().find(|candidate| candidate.hash == hash).map(|candidate| (candidate.state, candidate.reason, candidate.parents.clone()));
     assert_eq!(state_of(made.candidate.hash), Some((CandidateStateWord::Pruned, Some(MarkReason::Lost), vec![INCUMBENT])));
     assert_eq!(state_of(child.hash), Some((CandidateStateWord::Invalid, Some(MarkReason::Broken), vec![made.candidate.hash])));
     assert_eq!(state_of(grandchild.hash), Some((CandidateStateWord::Made, None, vec![child.hash])));
-    assert_eq!(state_of(woven.candidate.hash), Some((CandidateStateWord::Made, None, vec![made.candidate.hash, child.hash])));
-    assert_eq!((bed.rows_in(&kinds::CANDIDATE), bed.verdicts(made.candidate).len()), (4, 1), "every candidate is still a row, and the verdict that lost is kept");
+    assert_eq!((bed.rows_in(&kinds::CANDIDATE), bed.verdicts(made.candidate).len()), (3, 1), "every candidate is still a row, and the verdict that lost is kept");
 }
 
 /// Sentence 8.

@@ -29,6 +29,15 @@ pub(crate) struct Scored {
     pub unknown: Vec<(String, AxisKind)>,
 }
 
+/// A filler's score past a million parts is refused, never cut (old `research/recording.rs`: "search evidence is
+/// out of range").
+fn in_range(value: PartsPerMillion, filler: &core_pack_api::base::register::Name) -> Result<(), Refusal> {
+    if value > MILLION {
+        return Err(Refusal::new(words::FILLER_ANSWER_UNREADABLE, format!("{filler} answered a score of more than {MILLION} parts per million")));
+    }
+    Ok(())
+}
+
 fn share(part: u64, of: u64) -> PartsPerMillion {
     ((part * u64::from(MILLION)) / of.max(1)).min(u64::from(MILLION)) as PartsPerMillion
 }
@@ -54,8 +63,9 @@ fn score(call: &Call, id: Id, place: Place, campaign: &CampaignRow, candidate: &
                 passed[arm] += 1;
             }
             for measure in ran.measures {
+                in_range(measure.value, filler)?;
                 let sum = measures[arm].entry(measure.axis).or_insert((0, 0));
-                *sum = (sum.0 + u64::from(measure.value.min(MILLION)), sum.1 + 1);
+                *sum = (sum.0 + u64::from(measure.value), sum.1 + 1);
             }
         }
         labelled += u64::from(case.label.is_some());
@@ -75,7 +85,10 @@ fn score(call: &Call, id: Id, place: Place, campaign: &CampaignRow, candidate: &
                 for (arm, version) in arms.iter().enumerate() {
                     let request = AxisRequest { axis: goal_axis.name.clone(), subject: AxisSubject::Version { thing: thing.clone(), version: *version }, from: campaign.opened_at, until: call.cx.at };
                     match call.fill::<_, AxisValue>(axis::PORT, axis::VALUE, axis_filler, place, &request)? {
-                        Step::Got(answer) => values[arm] = answer.value.map(|value| value.min(MILLION)),
+                        Step::Got(answer) => {
+                            answer.value.map_or(Ok(()), |value| in_range(value, axis_filler))?;
+                            values[arm] = answer.value;
+                        }
                         Step::Wait(waiting) => return Ok(Step::Wait(waiting)),
                     }
                 }
@@ -229,6 +242,17 @@ fn verdict_rows(call: &Call, campaign: Id, more: &[&[u8]]) -> Result<Vec<(Vec<u8
         return Err(Refusal::new(words::CEILING_REACHED, format!("more than {TREE_NODES_MAX} verdicts under one campaign (TREE_NODES_MAX)")));
     }
     Ok(found)
+}
+
+/// True when the campaign holds a standing verdict "better": a held-out win.
+pub(crate) fn has_a_held_out_win(call: &Call, campaign: Id) -> Result<bool, Refusal> {
+    for (_, row) in verdict_rows(call, campaign, &[])? {
+        let verdict: VerdictRow = stored(&row, "the verdict's row")?;
+        if verdict.word == VerdictWord::Better && !verdict.voided {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// A later act voids one verdict: the row stays, marked. A confirm on a fresh cohort writes a new one.

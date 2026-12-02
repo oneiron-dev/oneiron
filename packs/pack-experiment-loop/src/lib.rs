@@ -159,6 +159,10 @@ pub mod words {
     pub const GOAL_AXES_INVALID: Name = Name::new("experiment.goal_axes_invalid");
     /// A parent named is no candidate of the campaign and not its incumbent.
     pub const NO_SUCH_PARENT: Name = Name::new("experiment.no_such_parent");
+    /// A weave before the campaign has a held-out win: a standing verdict "better".
+    pub const WEAVE_NOT_EARNED: Name = Name::new("experiment.weave_not_earned");
+    /// A weave whose two parents are the same, or of which one has no measure or is pruned or invalid.
+    pub const WEAVE_PARENTS_INVALID: Name = Name::new("experiment.weave_parents_invalid");
     /// The candidate's state does not allow the step (ready before a measure, expose before ready).
     pub const CANDIDATE_NOT_IN_STATE: Name = Name::new("experiment.candidate_not_in_state");
     /// The cohort's purpose or state does not allow the step (a measure on held-out cases, an exposure of an
@@ -195,6 +199,8 @@ pub mod words {
         CAMPAIGN_CLOSED,
         GOAL_AXES_INVALID,
         NO_SUCH_PARENT,
+        WEAVE_NOT_EARNED,
+        WEAVE_PARENTS_INVALID,
         CANDIDATE_NOT_IN_STATE,
         COHORT_NOT_IN_STATE,
         COHORT_OF_ANOTHER_THING,

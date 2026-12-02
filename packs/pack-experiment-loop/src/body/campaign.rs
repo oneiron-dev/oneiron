@@ -96,13 +96,40 @@ pub(crate) fn close(call: &Call, of: CampaignRef) -> Result<Answer, Refusal> {
     done(&closed, put_campaign(call, of.campaign, row.place, &campaign)?)
 }
 
-/// A fork (one parent) or a weave (two): the target's filler makes the candidate, the loop records it.
+/// The rules of a weave (old `autoreason_campaign/research/recording.rs`, `record_weave`): two distinct parents,
+/// each the incumbent or a candidate that was measured and is neither pruned nor invalid; and merge crossover stays
+/// off until a held-out win in this campaign, here a standing verdict "better". (Every candidate of a campaign
+/// descends from its incumbent, so the parents always have a common ancestor.)
+fn check_weave(call: &Call, campaign: Id, parents: &[VersionHash], found: &[Option<CandidateRow>]) -> Result<(), Refusal> {
+    let invalid = |why: &str| Err(Refusal::new(words::WEAVE_PARENTS_INVALID, why.to_string()));
+    if parents[0] == parents[1] {
+        return invalid("a weave has two distinct parents");
+    }
+    let unfit = |row: &CandidateRow| row.axes.is_empty() || matches!(row.state, CandidateStateWord::Made | CandidateStateWord::Pruned | CandidateStateWord::Invalid);
+    if found.iter().flatten().any(unfit) {
+        return invalid("a parent of a weave has a measure and is neither pruned nor invalid");
+    }
+    let earned = super::scoring::has_a_held_out_win(call, campaign)?;
+    if !earned {
+        return Err(Refusal::new(words::WEAVE_NOT_EARNED, "a weave waits for a held-out win in this campaign: a standing verdict `better`"));
+    }
+    Ok(())
+}
+
+/// A fork (one parent) or a weave (two): the target's filler makes the candidate, the loop records it. A parent of
+/// a fork is the incumbent or any candidate of the campaign: one that lost, was pruned or was invalid too.
 pub(crate) fn make(call: &Call, campaign: Id, parents: Vec<VersionHash>, change: Option<RowKey>) -> Result<Answer, Refusal> {
     let (row, stored_campaign) = running(call, campaign)?;
+    let mut found = Vec::new();
     for parent in &parents {
-        if *parent != stored_campaign.incumbent && call.own_row(&rows::candidate_key(campaign, parent)).is_none() {
+        let of_the_campaign = call.own_row(&rows::candidate_key(campaign, parent));
+        if *parent != stored_campaign.incumbent && of_the_campaign.is_none() {
             return Err(Refusal::new(words::NO_SUCH_PARENT, "a parent is neither the campaign's incumbent nor one of its candidates"));
         }
+        found.push(of_the_campaign.map(|row| stored::<CandidateRow>(&row, "a parent's row")).transpose()?);
+    }
+    if parents.len() == 2 {
+        check_weave(call, campaign, &parents, &found)?;
     }
     let (filler, thing) = (&stored_campaign.target.filler, &stored_campaign.target.thing);
     let request = MakeRequest { campaign, thing: thing.clone(), parents: parents.clone(), change };
