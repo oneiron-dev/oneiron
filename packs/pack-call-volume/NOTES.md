@@ -1,20 +1,21 @@
-# pack-call-volume: notes at the third mend run's tip
+# pack-call-volume: notes at the fourth mend run's tip
 
 ## The three numbers (on the builders' machine, shared with other builders)
-- Check after a one-line edit: 0.38 s (4 jobs).
-- Tests: 38 tests (18 pure, 20 through the base host), about 1.6 s to run; ONE test binary
+- Check after a one-line edit: 0.63 s (4 jobs, while the tests of another run were building).
+- Tests: 43 tests (19 pure, 24 through the base host), about 1.7 s to run; ONE test binary
   `tests/call_volume/main.rs`. `tools/test_change.py`'s seconds are in the hand-in.
-- Lines of Rust: 2,334 by `wc -l`, of them 1,256 code and 1,078 tests. The code stands for 1,149 old lines; 80 of the
-  1,256 are the forms of `tasks` spelt again (NAMES[tasks]), which a pack cannot name. This run added 51 lines of
-  code: the Owners on the last rung, the owed withdrawal made by the sweep, the kept ask on a new check, the empty
-  sweep place after an erase, and an ask text with no caller's id.
+- Lines of Rust: 2,513 by `wc -l`, of them 1,316 code and 1,197 tests. The code stands for 1,149 old lines; 92 of the
+  1,316 are the forms of `tasks` spelt again (NAMES[tasks]), which a pack cannot name. The fourth mend run added 60
+  lines of code net (79 added, 19 taken out): an ask that ended in `tasks` frees its question, an answer settled
+  before a withdrawal is kept, a cancelled ask is read with `tasks.get` past the covers seconds, and an answered
+  question that a new caller reopens is asked anew.
 
 ## The gate (the brief, section 6)
 | # | sentence | result | test or need |
 |---|---|---|---|
 | 1 | a caller's tally crosses `volume.per_caller` and is reported: the call answered, one question open | PART | `s1_a_real_callers_crossing_is_reported_its_own_calls_return_their_answers_and_one_question_is_open`: a person let in with a Grant makes its own call through the Gate before the crossing, after the report of a crossing about THAT caller and after a second one; each call is done and the last two show the one open question. NOT proved: the tally is the reporter's number, not the core's (G189) |
 | 2 | a known agent under a Grant that covers the verb: "valid burst" by the rule, no model, no person | NOT PASSED | VOL-GRANT-COVERS (a body cannot read a Grant through `core-pack-api`) |
-| 3 | the typed path unsure: one question of `tasks` reaches the role that may answer; its answer written with the answerer as source; no call held | PART | `s3_one_question_of_tasks_reaches_the_owners_and_their_answer_is_written_with_the_answerer_as_its_source`, against the real `tasks`, under the Owner's row "reversible work never asks": the sweep asks ONE question of the vault's Owners (`core.owners()`), the Owner answers through `tasks.answer`, the next sweep writes the answer with the Owner as its source, the caller's own calls are done meanwhile. NOT PASSED: the Admin step before the Owners (VOL-ROLE-HOLDERS: the holders of a role are not told to a body); the typed path (G9); under the default policy the sweep's nested `tasks.ask` is held and opens no ask of the Owner's (TAG-N10, the chief's) |
+| 3 | the typed path unsure: one question of `tasks` reaches the role that may answer; its answer written with the answerer as source; no call held | PART | `s3_one_question_of_tasks_reaches_the_owners_and_their_answer_is_written_with_the_answerer_as_its_source`, against the real `tasks`, under the Owner's row "reversible work never asks": the sweep asks ONE question of the vault's Owners (`core.owners()`), the Owner answers through `tasks.answer`, the next sweep writes the answer with the Owner as its source, the caller's own calls are done meanwhile. The Owner's other words in `tasks` are heard as well (fourth mend run): a cancelled ask frees its question (`an_ask_the_owner_cancelled_frees_its_owed_question_at_the_next_sweep_and_no_withdrawal_is_tried_again`, `an_asked_question_whose_ask_the_owner_cancelled_opens_past_the_covers_seconds_and_is_asked_once_more`), an answer given before a withdrawal is kept (`an_answer_given_before_the_ask_is_withdrawn_is_kept_as_the_earlier_answer_and_the_new_check_is_asked`), and a new caller after the Owner's answer is asked anew (`an_answered_question_a_new_caller_reopens_after_two_asks_is_put_to_the_owner_once_more`). NOT PASSED: the Admin step before the Owners (VOL-ROLE-HOLDERS: the holders of a role are not told to a body); the typed path (G9); under the default policy the sweep's nested `tasks.ask` is held and opens no ask of the Owner's (TAG-N10, the chief's) |
 | 4 | the same kind of crossing while an answer is in force writes no new question and adds a count | PASSED (under the Owner's row, as 3) | `s4_the_same_kind_of_crossing_while_an_answer_is_in_force_writes_no_new_question_and_adds_a_count`; the rule is also a property (`an_answer_covers_the_next_crossing_for_its_seconds_and_is_kept_when_a_new_question_opens`) |
 | 5 | after a close and a reopen one tick sweeps the open question again; a replay asks no model again and leaves one question of `tasks` | PASSED (the `tasks` half under the Owner's row, as 3) | `a_close_a_reopen_and_ticks_sweep_the_open_question_again_and_leave_one_question` (the sweep runs once before and once after, no ask); `s5_after_a_close_and_a_reopen_the_sweep_runs_again_and_leaves_one_question_of_tasks` (asked, closed, reopened, swept twice: the same one ask of `tasks` stands, `asks` 1) |
 | 6 | a Member reads no question; an Admin reads and labels one; the row holds counts and names, no content | PASSED | `s6_a_member_reads_no_question_an_admin_reads_and_labels_one_and_the_row_holds_counts_and_names` (the Member's refusal is the Gate's `grant.missing_power`; out of the question's place it is `volume.no_such_question`) |
@@ -68,9 +69,15 @@ folds its names in and a caller not named before makes the question a new check,
 `earlier` (old `superseded`, FIX 10868; every caller the crossing keeps is judged, FIX 9531); the queued ask of a
 question an erase scrubbed is withdrawn and the question asked again over the scrubbed row (old `wire_health.rs`
 FIX 3520, through `tasks.ask.withdraw`): the entry that hears marks the ask OWED (`QuestionState::Withdrawing`) and
-calls nothing; the sweep withdraws it, counts only a done withdrawal as made and waits on a held one; a caller not
-named before keeps an asked question's ask on the row, owed the same way (old `Superseded { question, unit }`), and
-never resets the count of asks (at most two per question). NEW, not in the old code (the lead's rule): an ask settled with no answer
+calls nothing; the sweep withdraws it, counts a done withdrawal as made and waits on a held one; a withdrawal that
+`tasks` refuses because the ask no longer stands (`tasks.not_in_that_state`, `tasks.no_such_task`: settled,
+cancelled by the Owner, gone) frees the question too, and an answer its settlement holds is kept as `earlier`; only
+the Gate's refusal keeps it owed; a caller not named before keeps an asked question's ask on the row, owed the same
+way (old `Superseded { question, unit }`), and never resets the count of asks while it is asked or owed (at most
+two per round); an ANSWERED question that a caller not named before reopens starts a new round (`asks` 0, old
+`superseded`, FIX 10868 with FIX 9531: the new caller's check is asked), so a round ends only at a person's answer.
+An asked question with no settlement past `volume.answer.covers_seconds` since its ask reads its ask with
+`tasks.get`; one the Owner cancelled (Withdrawn) opens as after a settlement with no answer. NEW, not in the old code (the lead's rule): an ask settled with no answer
 of the two is asked again ONCE, `volume.answer.covers_seconds` after the ask (old `poll` left such a check asked for
 good and had no number of its own; `COVER_SECS`, 3,600, is that key's default), then left to a label; a question
 asked with no id, or asked twice with no answer, lapses that many seconds after its last crossing.
@@ -129,6 +136,15 @@ owner's to carry when it reports). `// CHOICE[vol-2]`: the count is the core's a
   bounds it (one row for each subject and kind). It bites when another pack reports; only the Owner holds
   `volume.report` today.
 - No receipt word is declared: no act of the pack ends in one.
+- Open after the fourth mend run (the lead kept them out of it): a hold in the middle of a page (the reading's LOW:
+  after a nested call comes back done, a later question of the same act that needs one could wait for the next
+  sweep); the test that pins the default policy (TAG-N10: under it the sweep's receipt is Held and the Owner has no
+  open ask); the ask of a question ABOUT an erased caller (ASK-ABOUT-ERASED, waits for ASK-REFERENCES of `tasks`).
+- The churn properties drive a copy of the sweep's ORDER of steps (`due`, the withdrawal's `reopened`, `may_ask`,
+  `moved`); each step is the body's own function of `ladder`. One pure function for the whole step would take the
+  two nested calls and the rule rung as closures with the held branch: more than the 30 lines the lead allowed.
+- An asked question whose ask stands unanswered past `volume.answer.covers_seconds` is read with `tasks.get` at
+  each sweep (one nested read for each such question in the page) until its settlement comes.
 - Two machines that report one subject and kind write one key; the store's meeting rule picks one row (no count is
   summed).
 - A read and a sweep read every row of the table (linear in the questions kept); no key removes an answered one.
