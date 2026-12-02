@@ -59,6 +59,8 @@ pub mod verbs {
     pub const FIT_READ: Name = Name::new("judge.fit.read");
     /// The job's verb: fit each question and answer route that has enough labelled answers.
     pub const FIT_RUN: Name = Name::new("judge.fit.run");
+    /// The read of the label rows of the pack `standing-questions` (its names page): the fit's one source.
+    pub const STANDQ_LABELS: Name = Name::new("standq.labels");
 }
 
 /// Its Setting keys. Every one NORMAL (brief section 9, ruling (a)). DECLARED today: [`keys::RUNGS`], [`keys::HEAD`]

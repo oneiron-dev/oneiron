@@ -25,5 +25,8 @@ serde_json = { workspace = true }
 core-gate = { workspace = true }
 # Landed: its own forms, to compare this pack's copies with byte for byte (the guide, part 9, mistake 15).
 pack-model-routing = { path = "../pack-model-routing" }
+# Landed: the read `standq.labels` the fit's job calls, installed for real in the base host, and its forms to compare
+# this pack's copies with byte for byte.
+pack-standing-questions = { path = "../pack-standing-questions" }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
