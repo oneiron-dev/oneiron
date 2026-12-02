@@ -1,0 +1,116 @@
+//! The declaration of the skills pack: data only. The core installs it, pins it and judges every call from it.
+
+use crate::forms::names as form;
+use crate::{EFFECT_SKILL_ROWS, HOOK_ASK_ON_MORE_NEEDS, NO_FILLER, PACK, fit_kinds, keys, kinds, port, receipt_words, verbs, words};
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::checkin::classes;
+use core_pack_api::decls::grant::roles;
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
+use core_pack_api::rows::store::{DocumentForm, KindDecl, ReaderRule, Shape};
+use core_pack_api::{ActorClass, BodyForm, Declaration, EffectDecl, FileDecl, HookAt, HookDecl, OutcomeKind, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, VerbPattern, VerbSelector, Version, Words};
+
+/// The version of this pack's declaration.
+pub const VERSION: Version = Version::new(0, 1, 0);
+
+/// The text for models that says what the pack is for.
+pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
+
+/// Today's defaults, read from the old code.
+pub const INDEX_LINE_TOKENS_DEFAULT: i64 = 100;
+
+/// The pack's declaration.
+pub fn declaration() -> Declaration {
+    let mut d = Declaration::new(PACK, VERSION);
+    d.body = BodyForm::Compiled;
+    d.kinds = declared_kinds();
+    d.effects = vec![EffectDecl { name: EFFECT_SKILL_ROWS, guarded: false }];
+    d.verbs = declared_verbs();
+    d.keys = declared_keys();
+    d.hooks = vec![ask_on_more_needs_hook()];
+    d.ports_offered = vec![PortDecl::new(port::RANK, form::RANK_REQUEST, form::RANK_ANSWER)
+        .with(PortOperation::new(port::SCORE, Reach::Inside, form::RANK_REQUEST, form::RANK_ANSWER))];
+    d.words = Words {
+        purposes: Vec::new(),
+        receipt_words: receipt_words::ALL.to_vec(),
+        error_words: words::ALL.to_vec(),
+        role_presets: role_presets(),
+    };
+    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    d
+}
+
+/// One version is an Entity of Memory with a text document, found by the core's search by its words; the three
+/// tables of the pack's own hold ids, states, moments and a file's path, and each row goes with its version: its
+/// key starts with the version's stored id, and the version's kind names the three as erased with it.
+fn declared_kinds() -> Vec<KindDecl> {
+    let mut skill = KindDecl::new(kinds::SKILL, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
+    skill.indexed.words = true;
+    skill.erased_with = vec![kinds::STATE, kinds::LOAD, kinds::FILE, KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    let derived = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::ReadersOfSources);
+    vec![skill, derived(kinds::STATE), derived(kinds::LOAD), derived(kinds::FILE)]
+}
+
+fn declared_verbs() -> Vec<VerbDecl> {
+    let fx = [EFFECT_SKILL_ROWS];
+    let write = |name: Name, input: Name, output: Name, undo: Undo| VerbDecl::write(name, input, output, classes::REVERSIBLE_WORK, undo, &fx);
+    let by = |verb: Name| Undo::ByVerb { verb };
+    let moved = |name: Name, undo: Name| write(name, form::VERSION_ARGS, form::MOVED, by(undo));
+    vec![
+        VerbDecl::read(verbs::GET, form::GET_ARGS, form::GOT),
+        VerbDecl::read(verbs::LIST, form::LIST_ARGS, form::SEEN_LIST),
+        VerbDecl::read(verbs::FIND, form::FIND_ARGS, form::FOUND_LIST).calling(port::RANK, port::SCORE),
+        VerbDecl::read(verbs::LOADS, form::LOADS_ARGS, form::LOAD_LIST),
+        VerbDecl::read(verbs::CALL, form::CALL_ARGS, form::RESOLVED),
+        // A load records what a run was shown: no verb takes that back.
+        write(verbs::LOAD, form::LOAD_ARGS, form::LOADED, Undo::OneWay),
+        write(verbs::SAVE, form::SAVE_ARGS, form::SAVED, by(verbs::ARCHIVE)),
+        write(verbs::FORK, form::FORK_ARGS, form::SAVED, by(verbs::ARCHIVE)),
+        moved(verbs::ADMIT, verbs::REVERT),
+        moved(verbs::REJECT, verbs::RESTORE),
+        moved(verbs::REVERT, verbs::ADMIT),
+        moved(verbs::ARCHIVE, verbs::RESTORE),
+        moved(verbs::RESTORE, verbs::ARCHIVE),
+        moved(verbs::MARK_STALE, verbs::RESTORE),
+    ]
+}
+
+/// Every number and switch the old code held as a constant, with today's value as the default.
+fn declared_keys() -> Vec<KeyDecl> {
+    let vault = [PlaceKind::Vault];
+    let flag = |name: Name, default: bool, strictest: bool, rule: CompareRule| KeyDecl::new(name, Value::Bool(default), Value::Bool(strictest), rule).at(&vault);
+    vec![
+        KeyDecl::new(keys::INDEX_LINE_TOKENS, Value::Int(INDEX_LINE_TOKENS_DEFAULT), Value::Int(0), CompareRule::SmallerIsStricter).at(&[PlaceKind::Vault, PlaceKind::Project]),
+        flag(keys::ASK_ON_MORE_NEEDS, true, true, CompareRule::TrueIsStricter),
+        // CHOICE[skills-risky-keys]: text of the identity tier and text and code from outside steer an agent, so the
+        // four keys that let them land with no person's word are risky.
+        flag(keys::PROTECTED_AGENT_ADMIT, false, false, CompareRule::FalseIsStricter).risky(),
+        KeyDecl::new(keys::FIT_KIND, Value::Name(fit_kinds::RULE_FIT), Value::Name(fit_kinds::OWNER_ASKED), CompareRule::NotComparable).at(&vault).risky(),
+        flag(keys::FIT_CODE_LANDS_IN_USE, false, false, CompareRule::FalseIsStricter).risky(),
+        flag(keys::FIT_ADVISORY_ASK, true, true, CompareRule::TrueIsStricter).risky(),
+        KeyDecl::new(keys::FIT_ANALYSIS_BYTES, Value::Int(crate::fit_rule::FIT_ANALYSIS_BYTES_DEFAULT as i64), Value::Int(0), CompareRule::SmallerIsStricter).at(&vault),
+        KeyDecl::new(keys::RANK_FILLER, Value::Name(NO_FILLER), Value::Name(NO_FILLER), CompareRule::NotComparable).at(&vault),
+    ]
+}
+
+/// Before `skills.admit` by an agent or by the system: a candidate that names more needs than the version in use
+/// asks a person. A hook gives no power.
+fn ask_on_more_needs_hook() -> HookDecl {
+    HookDecl {
+        name: HOOK_ASK_ON_MORE_NEEDS,
+        at: HookAt::Before(VerbSelector { verbs: vec![VerbPattern::Exact(verbs::ADMIT)], keys: Vec::new() }),
+        actors: vec![ActorClass::Agent, ActorClass::System],
+        priority: 0,
+        outcomes: vec![OutcomeKind::Continue, OutcomeKind::Ask],
+    }
+}
+
+/// A member reads, loads, saves and retires; an admin also admits, rejects and reverts.
+fn role_presets() -> Vec<RolePreset> {
+    let member = [verbs::GET, verbs::LIST, verbs::FIND, verbs::LOADS, verbs::CALL, verbs::LOAD, verbs::SAVE, verbs::FORK, verbs::ARCHIVE, verbs::RESTORE, verbs::MARK_STALE];
+    let admin = [verbs::ADMIT, verbs::REJECT, verbs::REVERT];
+    vec![
+        RolePreset { role: roles::MEMBER, powers: member.to_vec() },
+        RolePreset { role: roles::ADMIN, powers: member.iter().chain(&admin).cloned().collect() },
+    ]
+}

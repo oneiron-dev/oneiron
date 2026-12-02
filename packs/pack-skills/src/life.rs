@@ -1,0 +1,68 @@
+//! The life of one version of a skill, as one table: three births (written, made from talk, taken from outside)
+//! end in the same two states, and every later move is a row here. The old code kept it as two fields (a lifecycle
+//! and an approval); here it is one state.
+
+use crate::forms::SkillState;
+
+/// A move of the life. `Replace` and `ComeBack` are the other side of an admit and of a revert: no caller asks
+/// for them by name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Move {
+    Admit,
+    Replace,
+    Reject,
+    Revert,
+    ComeBack,
+    Archive,
+    MarkStale,
+    Restore,
+}
+
+use Move as M;
+use SkillState as S;
+
+/// Every move the life admits: from, by, to. `Restore` is not here: it goes back to the state the row kept
+/// ([`restored`]).
+pub const LIFE: &[(SkillState, Move, SkillState)] = &[
+    (S::Candidate, M::Admit, S::InUse),
+    (S::InUse, M::Replace, S::Replaced),
+    (S::Candidate, M::Reject, S::Rejected),
+    (S::InUse, M::Revert, S::Candidate),
+    (S::Replaced, M::ComeBack, S::InUse),
+    (S::Candidate, M::Archive, S::Archived),
+    (S::InUse, M::Archive, S::Archived),
+    (S::Candidate, M::MarkStale, S::Stale),
+    (S::InUse, M::MarkStale, S::Stale),
+];
+
+/// The state a move leads to from `from`; `None`: the life has no such move.
+pub fn next(from: SkillState, by: Move) -> Option<SkillState> {
+    LIFE.iter().find(|(state, mv, _)| *state == from && *mv == by).map(|(_, _, to)| *to)
+}
+
+/// The state `skills.restore` brings back: the one the version had before it was archived, rejected or marked
+/// stale. A version that was in use comes back in use only while no other version of its name is in use; else it
+/// is a candidate, since a name has one version in use at a place. `None`: nothing to restore from this state.
+pub fn restored(from: SkillState, before: Option<SkillState>, another_in_use: bool) -> Option<SkillState> {
+    if !matches!(from, S::Archived | S::Rejected | S::Stale) {
+        return None;
+    }
+    Some(match before {
+        Some(S::InUse) if !another_in_use => S::InUse,
+        _ => S::Candidate,
+    })
+}
+
+/// The state a save lands in. A person's save is in use after the fit step said ready; an agent's, a pack's own
+/// and every save the fit step did not clear is a candidate.
+// CHOICE[skills-2]: a person's direct save or fork is in use after the fit step (the old code made it a candidate
+// its owner admits).
+pub fn born(by_a_person: bool, fit_ready: bool) -> SkillState {
+    if by_a_person && fit_ready { S::InUse } else { S::Candidate }
+}
+
+/// Whether a run may load a version: one in use; and one replaced since, for the run that loaded it while it was
+/// in use (a run reads exactly the hash it named).
+pub fn loads(state: SkillState, this_run_loaded_it: bool) -> bool {
+    state == S::InUse || (state == S::Replaced && this_run_loaded_it)
+}
