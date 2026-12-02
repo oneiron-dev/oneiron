@@ -83,6 +83,17 @@ pub mod asker {
     /// filled by the pack the ask names, and waits on a held act (a try cannot wait: it fails, and the core tries
     /// again after the word below).
     pub const DISPATCH: Name = Name::new("asker.dispatch");
+    /// The same as `ASK` with the words of a page the caller is shown: the input is a [`Quote`]. The body names no
+    /// row to the hub; the Gate's own record of what this act read travels with every act below it.
+    pub const QUOTE: Name = Name::new("asker.quote");
+
+    /// The input of `QUOTE`: the hub's verb, the filler, and the page (a Memory record) whose words are sent.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Quote {
+        pub verb: Name,
+        pub filler: Name,
+        pub page: core_pack_api::base::fingerprint::Id,
+    }
     const ROWS: Name = Name::new("asker.rows");
 
     pub fn declaration() -> Declaration {
@@ -94,14 +105,15 @@ pub mod asker {
         let dispatch = VerbDecl::write(DISPATCH, form_ask.clone(), form_reply.clone(), classes::STANDING_GRANT_WORK, Undo::Unstated, &[ROWS]).calling(super::hub::SLOT, super::hub::SERVE);
         d.verbs = vec![
             VerbDecl::write(ASK, form_ask.clone(), form_reply.clone(), classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
-            VerbDecl::write(POST, form_ask, form_reply, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
+            VerbDecl::write(POST, form_ask.clone(), form_reply.clone(), classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
+            VerbDecl::write(QUOTE, form_ask, form_reply, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
             VerbDecl { callers: core_pack_api::Callers::CoreOnly, ..dispatch },
         ];
         d.work = vec![core_pack_api::WorkDecl::new(DISPATCH).may_be_taken_again(&[Name::new("gate.work_entry_guarded")])];
         // The pack holds the powers of the hub's verbs it calls, beside its caller.
-        d.grant_asked.powers = [ASK, POST, DISPATCH, core_pack_api::decls::grant::powers::WORK, super::hub::TAG, super::hub::TAG_SENDING, super::hub::NOTE, super::hub::ATTEMPT, super::hub::SEND].into_iter().collect();
+        d.grant_asked.powers = [ASK, POST, QUOTE, DISPATCH, core_pack_api::decls::grant::powers::WORK, super::hub::TAG, super::hub::TAG_SENDING, super::hub::NOTE, super::hub::ATTEMPT, super::hub::SEND].into_iter().collect();
         d.words.error_words = vec![UNREADABLE];
-        d.words.role_presets = vec![RolePreset { role: core_pack_api::decls::grant::roles::MEMBER, powers: vec![ASK, POST] }];
+        d.words.role_presets = vec![RolePreset { role: core_pack_api::decls::grant::roles::MEMBER, powers: vec![ASK, POST, QUOTE] }];
         d
     }
 
@@ -114,7 +126,7 @@ pub mod asker {
         fn pin(&self) -> Pin {
             self.0.pin()
         }
-        fn call(&self, name: &Name, cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
             if name == &DISPATCH {
                 // One try: the ask it carries goes to the hub's port, filled by the pack the ask names.
                 let handed = core_pack_api::WorkTry::read(input)?;
@@ -133,7 +145,15 @@ pub mod asker {
                 let row = Draft::of(RowKey::new(REPLIES, handed.key), REPLIES, cx.place, &reply);
                 return level(inner, core, &UNREADABLE, Batch::new().put(row));
             }
-            let ask: Ask = args_of(input, &UNREADABLE)?;
+            let ask: Ask = match name == &QUOTE {
+                false => args_of(input, &UNREADABLE)?,
+                true => {
+                    let Quote { verb, filler, page } = args_of(input, &UNREADABLE)?;
+                    let key = core_pack_api::rows::memory::record_key(core_pack_api::rows::memory::RecordId(page));
+                    let text = view.get(&key).and_then(|row| row.read::<core_pack_api::rows::memory::RecordBody>()).ok_or_else(|| Refusal::new(UNREADABLE, "a page this act is not shown"))?.text;
+                    Ask { verb, filler, text }
+                }
+            };
             if name == &POST {
                 return Ok(Answer { output: encode(&Reply { answer: String::new(), by_a_body: Vec::new() }), ..Answer::default() }.enqueuing(DISPATCH, ask.text.as_bytes(), encode(&ask)));
             }
