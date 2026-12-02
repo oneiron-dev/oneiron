@@ -71,8 +71,7 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
 fn end(cx: &ActContext, view: &dyn View, act: EndAct) -> Result<CoreAnswer, Refusal> {
     // The ruling ERASE-WAIT: the entry of the vault's activity, in the act's own commit; it ends with the vault.
     let verb = match act { EndAct::Delete => DELETE, EndAct::Erase => ERASE };
-    let entry = core_checkin::EraseEntry { by: cx.actor, verb, at: cx.at, what: core_checkin::Erased::WholeVault };
-    let batch = core_vault::end::ask(view, act, cx.at)?.and(core_checkin::record_erase(&entry, cx.place));
+    let batch = core_vault::end::ask(view, act, cx.at)?.and(crate::core_body::erase_entry(cx, verb, core_checkin::Erased::WholeVault, None));
     Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() })
 }
 

@@ -319,6 +319,13 @@ pub fn erase_rows(view: &dyn View, input: &[u8]) -> Result<(CoreAnswer, EraseAft
     Ok((answer, EraseAfterCommit { ticket: prepared.ticket }))
 }
 
+/// The ruling ERASE-WAIT for a secret's erase, joined by the Gate to [`erase_rows`]' batch: the entry names the
+/// custody record's key, never a byte of the value.
+pub fn erase_entry(cx: &ActContext, input: &[u8]) -> Result<Batch, Refusal> {
+    let a: SecretArgs = args(&ERASE, input)?;
+    Ok(crate::core_body::erase_entry(cx, ERASE, core_checkin::Erased::Row(custody_key(a.secret)), None))
+}
+
 /// The erase's second phase (card T27): once the commit that says erased landed, every version's
 /// key is retired on `keystore` against the Store's witness of that commit (SE-6). A proof with
 /// no witness retires nothing; after a stop the marker `secret.retire_keys` finishes it at `tick`.

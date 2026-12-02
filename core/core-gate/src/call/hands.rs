@@ -328,7 +328,7 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
         // Nothing irreversible before the commit: the rows now, the keys retired after it lands.
         Step::Erase => {
             let (answer, pending) = secret::erase_rows(&view, input)?;
-            let mut out = plain(answer.output, answer.batch, &view);
+            let mut out = plain(answer.output, answer.batch.and(secret::erase_entry(&cx, input)?), &view);
             out.after = After::RetireKeys(pending);
             Ok(out)
         }

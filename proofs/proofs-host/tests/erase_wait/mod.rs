@@ -127,3 +127,50 @@ fn the_whole_vaults_erase_writes_its_entry_that_the_other_owner_reads_while_the_
     let seen: Vec<_> = entries.iter().map(|e| (e.by.person_id(), e.verb.clone(), e.what.clone())).collect();
     assert_eq!(seen, vec![(Some(owner.0), vault_verbs::ERASE, core_checkin::Erased::WholeVault)]);
 }
+
+/// The Owner puts a made-up value into custody with the core's own verb: its id.
+fn a_secret(vault: &mut Vault) -> core_secret::SecretId {
+    use core_gate::core_body::part_b::secret as secret_verbs;
+    let binding = core_secret::broker::Binding {
+        account: Id::of(Purpose::new("test.account"), &[b"stand-in account"]),
+        destination: core_secret::broker::Destination { host: "api.example.com".into(), subdomains: false },
+        purpose: secret_verbs::USE,
+    };
+    let args = secret_verbs::PutArgs { bindings: vec![binding], placement: core_secret::broker::Placement::BearerHeader, paid: false, value: b"stand-in-token-0001".to_vec() };
+    match vault.owner_answer(secret_verbs::PUT, &args, vault_place()) {
+        CallAnswer::Done { output, .. } => proofs_host::decode::<secret_verbs::PutDone>(&output).secret,
+        other => panic!("the Owner's put of a value is done: {other:?}"),
+    }
+}
+
+/// The HIGH of the second reading of c-checkin-4, through the door: EVERY verb of the build's register whose class
+/// is `checkin.class.erase` (the core's and each installed pack's) writes its entry in the act's own commit, and the
+/// other Owner reads it. A verb of that class this walk does not drive fails it: its case is written here.
+#[test]
+fn every_erase_class_verb_of_the_register_writes_its_entry_that_the_other_owner_reads() {
+    use core_gate::core_body::part_b::secret as secret_verbs;
+    let (mut vault, note, second) = two_owners_and_a_note();
+    let of_the_class = |access: &core_pack_api::Access| matches!(access, core_pack_api::Access::Write { class, .. } if *class == core_checkin::classes::ERASE);
+    let core = core_gate::core_body::all().into_iter().filter(|v| of_the_class(&v.decl.access)).map(|v| v.decl.name);
+    let packs = pack_notes::declaration().verbs.into_iter().filter(|v| of_the_class(&v.access)).map(|v| v.name);
+    let mut verbs: Vec<Name> = core.chain(packs).collect();
+    verbs.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    assert!(verbs.len() >= 3, "memory.erase, secret.erase and vault.erase at the least: {verbs:?}");
+    for verb in &verbs {
+        match verb.as_str() {
+            "memory.erase" => drop(vault.erase(&note, home())),
+            "secret.erase" => {
+                let secret = a_secret(&mut vault);
+                let asked = vault.owner_answer(secret_verbs::ERASE, &secret_verbs::SecretArgs { secret }, vault_place());
+                vault.done_or_confirmed(asked, &secret_verbs::ERASE);
+            }
+            "vault.erase" => {
+                let asked = vault.owner_answer(vault_verbs::ERASE, &(), vault_place());
+                vault.done_or_confirmed(asked, &vault_verbs::ERASE);
+            }
+            other => panic!("the verb {other} is of the class erase: drive it in this walk"),
+        }
+        let entries = erase_entries_as(&mut vault, &second).expect("the other Owner reads the entries");
+        assert!(entries.iter().any(|e| e.verb == *verb), "{verb} wrote its entry: {entries:?}");
+    }
+}

@@ -263,5 +263,5 @@ pub fn setting_keys() -> Vec<KeyDecl> {
 
 /// The purposes Check-in declares, for the build's check that none is declared twice.
 pub fn purposes() -> Vec<(&'static str, core_base::fingerprint::Purpose)> {
-    vec![("checkin", AskId::PURPOSE), ("checkin", ModeRowId::PURPOSE), ("checkin", ask::PURPOSE_RUNG_WAIT), ("checkin", ask::PURPOSE_ERASED)]
+    vec![("checkin", AskId::PURPOSE), ("checkin", ModeRowId::PURPOSE), ("checkin", ask::PURPOSE_RUNG_WAIT), ("checkin", ask::PURPOSE_ERASED), ("checkin", activity::PURPOSE_ERASE_ENTRY)]
 }
