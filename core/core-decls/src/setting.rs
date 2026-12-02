@@ -569,7 +569,9 @@ pub struct SlotValue {
 /// is for, on this machine. It tells nothing of who set the value (`core_pack_api::CoreCalls::setting_origin` names
 /// the signed acts for the calling pack's own key), and a value at a pack's row is not on this walk
 /// (`core_pack_api::CoreCalls::setting_at_row` reads the calling pack's own).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// The answer is written positionally (postcard, as every core verb's output): read with [`ValueInForce`]'s own
+/// reader, an answer written before the mark ends after `standing` and reads with no mark.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ValueInForce {
     pub key: Name,
     pub value: Value,
@@ -577,8 +579,29 @@ pub struct ValueInForce {
     pub standing: SlotStanding,
     /// The key's mark in force, as a change of the key is judged now (need OPS-MARK-READ of the fan-out). `None`
     /// only in an answer written before this field: those bytes still read, and are written again the same.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub mark: Option<SetBy>,
+}
+
+impl<'de> Deserialize<'de> for ValueInForce {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Positional;
+        impl<'de> serde::de::Visitor<'de> for Positional {
+            type Value = ValueInForce;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a value in force: key, value, source, standing, and the mark when it was written")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<ValueInForce, A::Error> {
+                let missing = |at: usize| serde::de::Error::invalid_length(at, &"four fields at least");
+                let (key, value) = (seq.next_element()?.ok_or_else(|| missing(0))?, seq.next_element()?.ok_or_else(|| missing(1))?);
+                let (source, standing) = (seq.next_element()?.ok_or_else(|| missing(2))?, seq.next_element()?.ok_or_else(|| missing(3))?);
+                // An answer written before the mark ends here: a positional reader reaches the end of its bytes.
+                let mark = seq.next_element::<Option<SetBy>>().ok().flatten().flatten();
+                Ok(ValueInForce { key, value, source, standing, mark })
+            }
+        }
+        deserializer.deserialize_struct("ValueInForce", &["key", "value", "source", "standing", "mark"], Positional)
+    }
 }
 
 #[cfg(test)]

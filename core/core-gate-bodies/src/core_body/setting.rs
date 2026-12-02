@@ -586,9 +586,10 @@ mod tests {
             source: core_setting::Source,
             standing: core_setting::SlotStanding,
         }
-        let before = core_rows::form::encode(&Before { key: KEY_CAP, value: Value::Int(10), source: core_setting::Source::Default, standing: core_setting::SlotStanding::Settled }).unwrap();
-        let read_back: ValueInForce = core_rows::form::decode(&before).unwrap();
-        assert_eq!(core_rows::form::encode(&read_back).unwrap(), before, "written again to the same bytes");
+        // Written as every core verb's output is (postcard, positional), and read as a pack reads it.
+        let before = encode(&Before { key: KEY_CAP, value: Value::Int(10), source: core_setting::Source::Default, standing: core_setting::SlotStanding::Settled });
+        let read_back: ValueInForce = postcard::from_bytes(&before).unwrap();
+        assert_eq!(encode(&read_back), before, "written again to the same bytes");
         assert_eq!((read_back.value, read_back.mark), (Value::Int(10), None));
     }
 
