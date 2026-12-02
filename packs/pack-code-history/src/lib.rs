@@ -3,6 +3,7 @@
 //! This run ports the pure parts ahead of the pack's first build (values in, values out); the declaration,
 //! the body and the verbs are the spine's. `PORTED.md` beside this crate says what each module stands for.
 
+pub mod code_locator;
 pub mod code_refusal;
 pub mod file_mode;
 pub mod line_index;
