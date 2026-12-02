@@ -68,8 +68,8 @@ fn sentence_5_with_the_server_empty_the_pack_offers_no_address_and_describe_says
 }
 
 #[test]
-/// PART: the agent is refused before the risky mark is judged (it holds no power to set a key); the set-up gives
-/// no agent a Grant without a hand-made Grant, which would name the key and let it through (LEAD.md, NMAIL-F2).
+/// An agent with no power to set a key is refused; the Owner's set is in force at once (the risky mark itself:
+/// `sentence_5_an_agent_holding_setting_set_is_refused_the_risky_key`).
 fn sentence_5_an_agent_that_tries_to_set_the_key_is_refused_and_the_owner_sets_it() {
     let mut vault = vault_reaching(None);
     let agent = vault.let_in_agent("Scout", Some(home()));
