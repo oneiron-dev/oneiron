@@ -2805,7 +2805,10 @@ name = "pack-model-wire"
 version = "0.0.1"
 dependencies = [
  "base64",
+ "core-gate",
  "core-pack-api",
+ "core-secret",
+ "core-vault",
  "pack-agent-voices",
  "pack-model-routing",
  "postcard",

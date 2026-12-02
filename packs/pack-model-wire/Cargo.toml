@@ -28,3 +28,8 @@ pack-model-routing = { path = "../pack-model-routing" }
 # The offering pack of `agentvoice.cloner` (landed): the cloner's forms byte for byte, and its verbs reaching this
 # crate's entries through the base host.
 pack-agent-voices = { path = "../pack-agent-voices" }
+# The core's verb `secret.put` keeps the stand-in login the route names by its handle (its args and answer), as the
+# mail pack's tests keep theirs.
+core-gate = { workspace = true }
+core-secret = { workspace = true }
+core-vault = { workspace = true }
