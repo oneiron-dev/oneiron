@@ -36,6 +36,14 @@ fn a_second_reader_with_no_grant_at_the_skills_place_gets_nothing_from_list_find
     let answer = vault.call_as(&mia, verbs::LOAD, &load, elsewhere());
     assert_eq!(crate::gate::ended(&mut vault, answer).expect_err("she loads none").word, words::NO_SUCH_SKILL, "a version out of her reach is one that is not there");
     assert_eq!(list(&mut vault, &[]).len(), 1, "the Owner still sees it");
+    // And a member of the skill's own place, by the role preset: she lists, finds and loads it.
+    let bea = vault.let_in("Bea", Some(home())).key;
+    let (bytes, _) = done(vault.call_as(&bea, verbs::LIST, &all, home()), &verbs::LIST);
+    assert_eq!(decode::<Vec<SkillSeen>>(&bytes).iter().map(|seen| seen.skill).collect::<Vec<_>>(), [saved.skill], "a member of the place lists it");
+    let (bytes, _) = done(vault.call_as(&bea, verbs::FIND, &find("heron"), home()), &verbs::FIND);
+    assert_eq!(decode::<Vec<SkillFound>>(&bytes).len(), 1, "and finds it");
+    let answer = vault.call_as(&bea, verbs::LOAD, &load, home());
+    crate::gate::ended(&mut vault, answer).expect("and loads it");
 }
 
 /// Sentence 6, its erase: the Owner's erase of a version reaches its text, its state, its loads and its lineage,
@@ -147,4 +155,56 @@ fn find_for_a_page_gives_only_the_site_skill_whose_site_json_names_the_exact_ori
     assert!(on(&mut vault, "http://shop.example/cart").is_empty(), "another scheme is another origin");
     assert!(on(&mut vault, "https://shop.example.evil.example/").is_empty(), "a longer host is another origin");
     assert!(on(&mut vault, "not a page").is_empty(), "a page that does not read matches no skill");
+}
+
+/// Design choice 9 on two machines of one vault: each brings another candidate of one name into use before they
+/// meet; after the exchange both machines answer alike: the version both saw is in use and both newcomers are
+/// candidates; one admit by a person then settles the rows on both.
+#[test]
+fn when_two_machines_each_admitted_another_candidate_the_version_both_saw_stays_in_use_and_both_newcomers_are_candidates() {
+    use core_gate::CallAnswer;
+    use core_grant::Reach;
+    use core_pack_api::decls::grant::Holder;
+    use pack_skills::forms::{FilePart, GetArgs, Got, Moved, SaveArgs, VersionArgs};
+    let mut first = installed();
+    let both_saw: Saved = first.owner(verbs::SAVE, &save_args(skill_file("triage-inbox", "Read the newest ten.")), home());
+    let candidate = |first: &mut proofs_host::Vault, version: &str| -> Saved {
+        let with_code = SaveArgs { files: vec![FilePart { path: "scripts/sort.sh".into(), bytes: version.as_bytes().to_vec() }], ..save_args(crate::gate::skill_file_at("triage-inbox", version, "Run the script.")) };
+        first.owner(verbs::SAVE, &with_code, home())
+    };
+    let (here, there) = (candidate(&mut first, "1.0.1"), candidate(&mut first, "1.0.2"));
+    let bea = first.let_in("Bea", Some(home()));
+    // By name: on the second machine the pack's preset for her role is not in force (her list there is refused
+    // `grant.missing_power`), so the powers she uses there are given her one by one.
+    first.give(Holder::person(bea.person), None, &[verbs::ADMIT, verbs::GET, core_pack_api::decls::grant::powers::READ], Reach::At(home()));
+    // The Owner's row "reversible work never asks": Bea's admit on the second machine, where the Owner holds no
+    // key to answer an ask with, then goes on.
+    first.never_ask_for_reversible_work();
+    let mut second = first.pair_a_second_machine();
+    first.give_a_full_copy(&mut second);
+
+    // Before they meet again: the Owner admits one candidate on the first machine, Bea the other on the second.
+    let _: Moved = first.owner(verbs::ADMIT, &VersionArgs { skill: here.skill }, home());
+    let on_the_second = second.call_as(&bea.key, verbs::ADMIT, &VersionArgs { skill: there.skill }, home());
+    assert!(matches!(on_the_second, CallAnswer::Done { .. }), "Bea's admit on the second machine: {on_the_second:?}");
+    first.exchange_with(&mut second);
+
+    for machine in [&mut first, &mut second] {
+        let states = [both_saw.skill, here.skill, there.skill].map(|skill| {
+            let (bytes, _) = done(machine.call_as(&bea.key, verbs::GET, &GetArgs { skill, text: false }, home()), &verbs::GET);
+            decode::<Got>(&bytes).seen.state
+        });
+        assert_eq!(states, [SkillState::InUse, SkillState::Candidate, SkillState::Candidate], "the version both saw is in use, both newcomers are candidates");
+    }
+    // One admit by a person writes it down: that newcomer is in use, the other steps back, on both machines.
+    let settled: Moved = first.owner(verbs::ADMIT, &VersionArgs { skill: here.skill }, home());
+    assert_eq!((settled.state, settled.other), (SkillState::InUse, Some(both_saw.skill)));
+    first.exchange_with(&mut second);
+    for machine in [&mut first, &mut second] {
+        let states = [both_saw.skill, here.skill, there.skill].map(|skill| {
+            let (bytes, _) = done(machine.call_as(&bea.key, verbs::GET, &GetArgs { skill, text: false }, home()), &verbs::GET);
+            decode::<Got>(&bytes).seen.state
+        });
+        assert_eq!(states, [SkillState::Replaced, SkillState::InUse, SkillState::Candidate], "one version of the name is in use, on both machines");
+    }
 }
