@@ -268,6 +268,10 @@ pub mod words {
     /// `gpu.rent.accounts` names no account for the order's line.
     pub const NO_ACCOUNT: Name = Name::new("gpu.no_account");
     pub const BOX_HAS_NO_END: Name = Name::new("gpu.box_has_no_end");
+    /// The line in the frame of a rent is not the line the order named in `rent_from`.
+    pub const NOT_THE_ORDERS_LINE: Name = Name::new("gpu.not_the_orders_line");
+    /// A box already stands for this attempt of the order: one attempt, one box.
+    pub const BOX_STANDS: Name = Name::new("gpu.box_stands");
     pub const QUOTE_SHORT: Name = Name::new("gpu.quote_short");
     pub const QUOTE_STALE: Name = Name::new("gpu.quote_stale");
     /// A box is not let go before its outputs are held elsewhere or `gpu.rent.keep_output_ms` has passed.
@@ -297,7 +301,7 @@ pub mod words {
         NO_MACHINE, NOT_THIS_MACHINE, MACHINE_NOT_READY, MACHINE_DRAINING, EXECUTION_OFF, NETWORK_CLOSED, NO_SCOPE, BOUND_MISSING,
         NO_TOOL, NO_DEVICE, ABOVE_CEILING, DEVICE_BUSY, MEMORY_BUSY, THREADS_BUSY, DISK_SHORT, KEEP_FREE,
         RESUMABLE_ONLY, WARM_INPUT_ABSENT, AFTER_ORDER, CAP_FULL, RETRY_NOT_BEFORE, ATTEMPT_OPEN, ATTEMPT_UNCONFIRMED, WAIT_OVER,
-        NO_ACCOUNT, BOX_HAS_NO_END, QUOTE_SHORT, QUOTE_STALE, OUTPUTS_NOT_HELD, WRITE_OFF_TOO_EARLY, NEVER_STARTED,
+        NO_ACCOUNT, BOX_HAS_NO_END, NOT_THE_ORDERS_LINE, BOX_STANDS, QUOTE_SHORT, QUOTE_STALE, OUTPUTS_NOT_HELD, WRITE_OFF_TOO_EARLY, NEVER_STARTED,
         START_WINDOW_PASSED, LOST, EXITED, MEMORY_LIMIT, DISK_LIMIT, TIME_LIMIT, STOPPED, REVOKED, OUTPUT_MISMATCH, WRITTEN_OFF,
         DRAIN_NOT_CLEARABLE, PORT_ANSWER_UNREADABLE,
     ];

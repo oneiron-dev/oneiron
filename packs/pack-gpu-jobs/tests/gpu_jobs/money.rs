@@ -49,7 +49,11 @@ fn name_the_account(vault: &mut Vault, line: LineId) {
 
 /// The Owner's rent of a box for attempt one of the order, with the amount and the payer's line in the frame.
 fn rent(vault: &mut Vault, order: Id, line: LineId) -> CallAnswer {
-    let args = RentArgs { order, n: 1, provider: Name::new(PROVIDER), account: account(), class: String::new(), region: String::new() };
+    rent_for(vault, order, 1, line)
+}
+
+fn rent_for(vault: &mut Vault, order: Id, n: u16, line: LineId) -> CallAnswer {
+    let args = RentArgs { order, n, provider: Name::new(PROVIDER), account: account(), class: String::new(), region: String::new() };
     let frame = ActInput { payer: Some(line.0), amount: Some(AMOUNT), args: postcard::to_allocvec(&args).expect("plain data"), ..ActInput::default() };
     vault.owner_frame(verbs::BOX_RENT, frame, home())
 }
@@ -132,11 +136,14 @@ fn a_box_for_a_running_attempt() -> (Vault, Id, Id) {
     set(&mut vault, keys::MACHINE_EXECUTION, Value::Name(Name::new("on")));
     let WorkloadRef { workload } = vault.owner(verbs::WORKLOAD_PIN, &pin(NETWORK_NONE), home());
     let outcome: OrderOutcome = vault.owner(verbs::ORDER_PLACE, &PlaceArgs { rent_from: Some(line.0), cutoff_ms: Some(CUTOFF_MS), ..order_of(workload) }, home());
+    // The box is rented for the order's next attempt, before that attempt is placed: a rent for one that runs is
+    // refused.
+    let rented: BoxOutcome = decode(&done(rent(&mut vault, outcome.order, line), &verbs::BOX_RENT).0);
     for _ in 0..3 {
         vault.tick_after(31_000);
     }
     let read: OrderSeen = vault.owner(verbs::ORDER_READ, &OrderRef { order: outcome.order }, home());
-    let rented: BoxOutcome = decode(&done(rent(&mut vault, outcome.order, line), &verbs::BOX_RENT).0);
+    assert_eq!(refused(rent_for(&mut vault, outcome.order, 2, line)).word, words::ATTEMPT_OPEN, "while attempt one runs no box is rented for attempt two");
     (vault, rented.box_id, read.placements[0].1.key)
 }
 
@@ -190,4 +197,30 @@ fn a_box_that_was_asked_for_is_written_up_when_the_provider_says_so_and_lost_whe
     vault.tick_after(31_000);
     assert_eq!(boxes(&mut vault).iter().map(|row| row.state).collect::<Vec<_>>(), vec![BoxState::Lost], "a box the provider took away is lost");
     assert_eq!(asked(&mut vault).iter().map(|one| one.ups).sum::<u32>(), 1, "and no second box was asked for");
+}
+
+#[test]
+fn a_rent_is_refused_for_an_attempt_that_is_not_the_orders_next_for_a_line_the_order_did_not_name_for_a_second_box_and_for_a_closed_order() {
+    let (mut vault, line, order) = vault_with(true);
+    let payer = vault.owner_person();
+    let other: LineId = vault.owner(Name::new("line.open"), &LineSpec { payer: payer.0, unit: Unit::new(UnitClass::Cash, UNIT_OF_PAYER), place: home(), issuer: None }, vault_place());
+    // The account is named for both lines: only the order's own word decides which one may pay for it.
+    let entry = format!("{PROVIDER}/{}", account().to_hex());
+    set(&mut vault, keys::RENT_ACCOUNTS, Value::Map(BTreeMap::from([(entry, Value::List(vec![Value::Text(line.0.to_hex()), Value::Text(other.0.to_hex())]))])));
+    assert_eq!(refused(rent_for(&mut vault, order, 2, line)).word, words::NO_SUCH_ATTEMPT, "attempt two is not the order's next");
+    assert_eq!(refused(rent(&mut vault, order, other)).word, words::NOT_THE_ORDERS_LINE, "the order named another line");
+    assert!(asked(&mut vault).is_empty() && boxes(&mut vault).is_empty(), "no provider was asked and no box stands");
+    assert_eq!((counted(&mut vault, line), counted(&mut vault, other)), ((0, 0), (0, 0)), "each hold was given back");
+    let rented: BoxOutcome = decode(&done(rent(&mut vault, order, line), &verbs::BOX_RENT).0);
+    assert_eq!(refused(rent(&mut vault, order, line)).word, words::BOX_STANDS, "one attempt, one box");
+    assert_eq!(asked(&mut vault).iter().map(|one| one.ups).sum::<u32>(), 1, "the provider was asked for one box");
+    let (held, spent) = counted(&mut vault, line);
+    assert_eq!(held + spent, AMOUNT, "and the line counts one amount, not two");
+    // The order closes with no attempt: no box is rented for it, and the box of the attempt that never was is let go.
+    let closed: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &pack_gpu_jobs::forms::CancelArgs { order, why: words::STOPPED }, home());
+    assert_eq!(closed.state, pack_gpu_jobs::forms::OrderState::Cancelled);
+    assert_eq!(refused(rent(&mut vault, order, line)).word, words::ORDER_CLOSED);
+    let let_go = vault.owner_answer(verbs::BOX_LET_GO, &BoxRef { box_id: rented.box_id }, home());
+    vault.done_or_confirmed(let_go, &verbs::BOX_LET_GO);
+    assert_eq!(asked(&mut vault).iter().map(|one| one.downs).sum::<u32>(), 1, "the box of an attempt that never was is not kept for ever");
 }
