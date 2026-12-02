@@ -122,12 +122,52 @@ mod pure {
 }
 
 mod binding {
-    use crate::binding::{Binding, Revision, SignAsk, hole};
+    use crate::binding::{Binding, Revision, SignAsk, Signer, expected_attributes, hole};
+    use cms::cert::{CertificateChoices, IssuerAndSerialNumber};
+    use cms::content_info::{CmsVersion, ContentInfo};
+    use cms::signed_data::{CertificateSet, EncapsulatedContentInfo, SignedAttributes, SignedData, SignerIdentifier, SignerInfo, SignerInfos};
+    use const_oid::ObjectIdentifier;
     use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::base::hex;
+    use core_pack_api::base::register::Refusal;
+    use der::asn1::{Any, BitString, OctetString, SetOfVec, UtcTime};
+    use der::{Decode, Encode};
     use proptest::prelude::*;
     use sha2::{Digest, Sha256};
+    use std::str::FromStr;
+    use std::time::Duration;
+    use x509_cert::spki::{AlgorithmIdentifierOwned, SubjectPublicKeyInfoOwned};
+    use x509_cert::time::{Time, Validity};
 
     const TEST: Purpose = Purpose::new("seal.unit_test");
+    const FROZEN: &[u8] = b"%PDF-1.7 stand-in frozen bytes";
+
+    fn alg(oid: &str, parameters: Option<Any>) -> AlgorithmIdentifierOwned {
+        AlgorithmIdentifierOwned { oid: ObjectIdentifier::new_unwrap(oid), parameters }
+    }
+
+    /// A certificate of a P-256 key as DER: what the binding reads of it is its issuer, serial and key algorithm,
+    /// so its own signature is stand-in bytes.
+    fn certificate(subject: &str, serial: u8) -> Vec<u8> {
+        let at = |secs| Time::UtcTime(UtcTime::from_unix_duration(Duration::from_secs(secs)).unwrap());
+        let tbs = x509_cert::TbsCertificate {
+            version: x509_cert::Version::V3,
+            serial_number: x509_cert::serial_number::SerialNumber::new(&[serial]).unwrap(),
+            signature: alg("1.2.840.10045.4.3.2", None),
+            issuer: x509_cert::name::Name::from_str("CN=stand-in root").unwrap(),
+            validity: Validity { not_before: at(1_700_000_000), not_after: at(1_800_000_000) },
+            subject: x509_cert::name::Name::from_str(&format!("CN={subject}")).unwrap(),
+            subject_public_key_info: SubjectPublicKeyInfoOwned { algorithm: alg("1.2.840.10045.2.1", Some(Any::encode_from(&ObjectIdentifier::new_unwrap("1.2.840.10045.3.1.7")).unwrap())), subject_public_key: BitString::from_bytes(&[4; 65]).unwrap() },
+            issuer_unique_id: None,
+            subject_unique_id: None,
+            extensions: None,
+        };
+        x509_cert::Certificate { tbs_certificate: tbs, signature_algorithm: alg("1.2.840.10045.4.3.2", None), signature: BitString::from_bytes(&[1; 8]).unwrap() }.to_der().unwrap()
+    }
+
+    fn signer() -> Signer {
+        Signer::of(&certificate("stand-in seal", 1), &[certificate("stand-in intermediate", 2)]).unwrap()
+    }
 
     /// A place after `frozen`: `before`, then a hole of `digits` zeros, then `after`; its ByteRange as the old
     /// preparation wrote it.
@@ -146,56 +186,140 @@ mod binding {
         Id::of(TEST, &[b"one item of one request"])
     }
 
+    fn content_of(frozen: &[u8], before: &[u8], after: &[u8]) -> [u8; 32] {
+        Sha256::new().chain_update(frozen).chain_update(before).chain_update(after).finalize().into()
+    }
+
+    /// The `[0] IMPLICIT` form of a `SET OF`, as the organ sends it.
+    fn implicit(set: &[u8]) -> Vec<u8> {
+        let mut wire = set.to_vec();
+        wire[0] = 0xA0;
+        wire
+    }
+
+    fn ask(revision: &Revision, index: u32, attributes: Vec<u8>) -> SignAsk {
+        SignAsk { operation: operation(), revision: index, byte_range: revision.byte_range, signed_attributes_der: attributes }
+    }
+
+    /// The CMS the assembler writes for `signature` over `attributes` by `signer`, hex in the hole of `revision`.
+    fn sealed_output(revision: &Revision, attributes: &[u8], signature: &[u8], signer_der: &[u8], chain: &[Vec<u8>]) -> Vec<u8> {
+        let cert = x509_cert::Certificate::from_der(signer_der).unwrap();
+        let sha256 = alg("2.16.840.1.101.3.4.2.1", None);
+        let certificates: Vec<CertificateChoices> = std::iter::once(signer_der).chain(chain.iter().map(Vec::as_slice)).map(|der| CertificateChoices::Certificate(x509_cert::Certificate::from_der(der).unwrap())).collect();
+        let signer_info = SignerInfo {
+            version: CmsVersion::V1,
+            sid: SignerIdentifier::IssuerAndSerialNumber(IssuerAndSerialNumber { issuer: cert.tbs_certificate.issuer.clone(), serial_number: cert.tbs_certificate.serial_number.clone() }),
+            digest_alg: sha256.clone(),
+            signed_attrs: Some(SignedAttributes::from_der(attributes).unwrap()),
+            signature_algorithm: alg("1.2.840.10045.4.3.2", None),
+            signature: OctetString::new(signature.to_vec()).unwrap(),
+            unsigned_attrs: None,
+        };
+        let signed = SignedData {
+            version: CmsVersion::V1,
+            digest_algorithms: SetOfVec::try_from(vec![sha256]).unwrap(),
+            encap_content_info: EncapsulatedContentInfo { econtent_type: ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.1"), econtent: None },
+            certificates: Some(CertificateSet(SetOfVec::try_from(certificates).unwrap())),
+            crls: None,
+            signer_infos: SignerInfos(SetOfVec::try_from(vec![signer_info]).unwrap()),
+        };
+        let der = ContentInfo { content_type: ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.2"), content: Any::encode_from(&signed).unwrap() }.to_der().unwrap();
+        let (open, close) = hole(FROZEN.len(), revision).unwrap();
+        let mut output = [FROZEN, &revision.suffix].concat();
+        let digits = hex::encode(&der).into_bytes();
+        assert!(digits.len() <= close - open - 2, "the CMS fits the hole");
+        output[open + 1..open + 1 + digits.len()].copy_from_slice(&digits);
+        output
+    }
+
     proptest! {
         #[test]
-        fn the_key_signs_only_the_hash_computed_here_over_the_place_once_for_each_place(frozen in proptest::collection::vec(any::<u8>(), 1..64), before in proptest::collection::vec(any::<u8>(), 0..16), half in 1usize..32, after in proptest::collection::vec(any::<u8>(), 0..16)) {
-            let revisions = vec![place(&frozen, &before, half * 2, &after), place(&frozen, &before, half * 4, &after)];
-            let mut binding = Binding::new(operation(), &frozen, &revisions).expect("holes of zeros after the frozen bytes");
-            let ask = SignAsk { operation: operation(), revision: 0, byte_range: revisions[0].byte_range };
-            let expected: [u8; 32] = Sha256::new().chain_update(&frozen).chain_update(&before).chain_update(&after).finalize().into();
-            prop_assert_eq!(binding.admit_sign_ask(&ask).expect("the first ask"), expected);
-            prop_assert!(binding.admit_sign_ask(&ask).is_err(), "once for each place");
+        fn the_key_signs_only_the_hash_of_the_attributes_over_the_place_computed_here_once_for_each_place(before in proptest::collection::vec(any::<u8>(), 0..16), half in 1usize..32, after in proptest::collection::vec(any::<u8>(), 0..16)) {
+            let revisions = vec![place(FROZEN, &before, half * 2, &after), place(FROZEN, &before, half * 4, &after)];
+            let mut binding = Binding::new(operation(), FROZEN, &revisions, signer()).expect("holes of zeros after the frozen bytes");
+            let set = expected_attributes(&content_of(FROZEN, &before, &after), &signer());
+            let asked = std::cell::Cell::new(0);
+            let mut sign = |prehash: &[u8; 32]| -> Result<Vec<u8>, Refusal> {
+                asked.set(asked.get() + 1);
+                assert_eq!(prehash.as_slice(), Sha256::digest(&set).as_slice(), "Secret is handed the hash of the attributes over the place");
+                Ok(b"stand-in signature".to_vec())
+            };
+            prop_assert!(binding.sign_ask(&ask(&revisions[0], 0, implicit(&set)), &mut sign).is_ok());
+            prop_assert!(binding.sign_ask(&ask(&revisions[0], 0, implicit(&set)), &mut sign).is_err(), "once for each place");
             // The second rung of the ladder is a place of its own (FIX 6270).
-            let second = SignAsk { revision: 1, byte_range: revisions[1].byte_range, ..ask.clone() };
-            prop_assert!(binding.admit_sign_ask(&second).is_ok());
+            prop_assert!(binding.sign_ask(&ask(&revisions[1], 1, implicit(&set)), &mut sign).is_ok());
+            prop_assert_eq!(asked.get(), 2);
         }
 
         #[test]
-        fn an_ask_for_another_range_another_operation_or_no_place_of_this_call_is_refused(shift in 1u64..8, which in 0usize..4) {
-            let frozen = b"%PDF-1.7 frozen".to_vec();
-            let revisions = vec![place(&frozen, b"\n1 0 obj /Contents ", 8, b" endobj")];
-            let mut binding = Binding::new(operation(), &frozen, &revisions).unwrap();
-            let good = SignAsk { operation: operation(), revision: 0, byte_range: revisions[0].byte_range };
+        fn an_ask_for_another_range_operation_place_or_digest_is_refused_before_secret_is_asked(shift in 1u64..8, which in 0usize..5) {
+            let revisions = vec![place(FROZEN, b"\n1 0 obj /Contents ", 8, b" endobj")];
+            let mut binding = Binding::new(operation(), FROZEN, &revisions, signer()).unwrap();
+            let set = expected_attributes(&content_of(FROZEN, b"\n1 0 obj /Contents ", b" endobj"), &signer());
+            let good = ask(&revisions[0], 0, implicit(&set));
             let mut bad = good.clone();
             match which {
                 0 => bad.byte_range[1] -= shift,
                 1 => bad.byte_range[3] += shift,
                 2 => bad.operation = Id::of(TEST, &[b"another item"]),
-                _ => bad.revision = 1 + shift as u32,
+                3 => bad.revision = 1 + shift as u32,
+                _ => bad.signed_attributes_der = implicit(&expected_attributes(&[shift as u8; 32], &signer())),
             }
-            prop_assert!(binding.admit_sign_ask(&bad).is_err());
-            prop_assert!(binding.admit_sign_ask(&good).is_ok(), "a refused ask signs nothing and spends no place");
+            let asked = std::cell::Cell::new(0);
+            let answer = binding.sign_ask(&bad, |_| {
+                asked.set(1);
+                Ok(Vec::new())
+            });
+            prop_assert!(answer.is_err());
+            prop_assert_eq!(asked.get(), 0, "Secret is not asked");
+            prop_assert!(binding.sign_ask(&good, |_| Ok(b"sig".to_vec())).is_ok(), "a refused ask spends no place");
         }
     }
 
     #[test]
+    fn a_sealed_output_is_admitted_only_with_the_issued_signature_in_its_hole_and_its_bytes_unchanged_outside() {
+        let (before, after) = (b"\n9 0 obj << /Contents ".as_slice(), b" >> endobj\n%%EOF\n".as_slice());
+        let revisions = vec![place(FROZEN, before, 4096, after)];
+        let mut binding = Binding::new(operation(), FROZEN, &revisions, signer()).unwrap();
+        let set = expected_attributes(&content_of(FROZEN, before, after), &signer());
+        let signature = binding.sign_ask(&ask(&revisions[0], 0, implicit(&set)), |_| Ok(b"stand-in signature".to_vec())).unwrap();
+        let (seal, chain) = (certificate("stand-in seal", 1), vec![certificate("stand-in intermediate", 2)]);
+        let output = sealed_output(&revisions[0], &set, &signature, &seal, &chain);
+        let admitted = binding.admit(&output, false).expect("the issued signature, the bytes unchanged");
+        assert_eq!(admitted.byte_range, revisions[0].byte_range);
+        assert!(output.starts_with(FROZEN), "the frozen bytes are its exact start");
+        // One byte changed outside the hole: refused. In the frozen bytes too.
+        for at in [FROZEN.len() + 1, 3, output.len() - 2] {
+            let mut changed = output.clone();
+            changed[at] ^= 1;
+            assert!(binding.admit(&changed, false).is_err(), "byte {at} changed");
+        }
+        // Another signature, or a certificate set short of the chain: refused.
+        assert!(binding.admit(&sealed_output(&revisions[0], &set, b"another signature", &seal, &chain), false).is_err());
+        assert!(binding.admit(&sealed_output(&revisions[0], &set, &signature, &seal, &[]), false).is_err());
+        // Bytes after the place: only when a later revision is allowed.
+        let longer = [output.as_slice(), b"\n% validation data"].concat();
+        assert!(binding.admit(&longer, false).is_err());
+        assert!(binding.admit(&longer, true).is_ok());
+    }
+
+    #[test]
     fn a_place_is_a_hole_of_an_even_non_zero_count_of_zeros_after_the_frozen_bytes() {
-        let frozen = b"%PDF-1.7 frozen";
-        assert!(hole(frozen.len(), &place(frozen, b"x", 4, b"y")).is_some());
-        assert!(hole(frozen.len(), &place(frozen, b"x", 3, b"y")).is_none(), "an odd count of hex digits");
-        assert!(hole(frozen.len(), &place(frozen, b"x", 0, b"y")).is_none(), "no digit");
-        let mut not_zeros = place(frozen, b"x", 4, b"y");
+        assert!(hole(FROZEN.len(), &place(FROZEN, b"x", 4, b"y")).is_some());
+        assert!(hole(FROZEN.len(), &place(FROZEN, b"x", 3, b"y")).is_none(), "an odd count of hex digits");
+        assert!(hole(FROZEN.len(), &place(FROZEN, b"x", 0, b"y")).is_none(), "no digit");
+        let mut not_zeros = place(FROZEN, b"x", 4, b"y");
         not_zeros.suffix[2] = b'1';
-        assert!(hole(frozen.len(), &not_zeros).is_none(), "a hole that holds anything but zeros");
-        let mut inside_frozen = place(frozen, b"", 4, b"y");
+        assert!(hole(FROZEN.len(), &not_zeros).is_none(), "a hole that holds anything but zeros");
+        let mut inside_frozen = place(FROZEN, b"", 4, b"y");
         inside_frozen.byte_range[1] -= 1;
-        assert!(hole(frozen.len(), &inside_frozen).is_none(), "a hole that starts inside the frozen bytes");
-        let mut short = place(frozen, b"x", 4, b"y");
+        assert!(hole(FROZEN.len(), &inside_frozen).is_none(), "a hole that starts inside the frozen bytes");
+        let mut short = place(FROZEN, b"x", 4, b"y");
         short.byte_range[3] -= 1;
-        assert!(hole(frozen.len(), &short).is_none(), "a range that does not run to the end");
-        let mut not_from_start = place(frozen, b"x", 4, b"y");
+        assert!(hole(FROZEN.len(), &short).is_none(), "a range that does not run to the end");
+        let mut not_from_start = place(FROZEN, b"x", 4, b"y");
         not_from_start.byte_range[0] = 1;
-        assert!(hole(frozen.len(), &not_from_start).is_none());
-        assert!(Binding::new(Id::of(TEST, &[b"x"]), frozen, &[]).is_err(), "no place at all");
+        assert!(hole(FROZEN.len(), &not_from_start).is_none());
+        assert!(Binding::new(operation(), FROZEN, &[], signer()).is_err(), "no place at all");
     }
 }

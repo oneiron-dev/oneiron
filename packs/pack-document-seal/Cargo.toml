@@ -19,6 +19,12 @@ url = "2"
 # The hash the old binding computed over a signature place (`crates/oneiron-organ-host`: sha2 =0.10.9): PAdES names
 # SHA-256, which is not the core's own hash.
 sha2 = "=0.10.9"
+# The DER readers the old binding checked the organ's CMS and the identity's certificate with
+# (`crates/oneiron-organ-host/Cargo.toml`, the same pinned versions).
+cms = { version = "=0.2.3", default-features = false, features = ["std"] }
+const-oid = "=0.9.6"
+der = { version = "=0.7.10", features = ["alloc", "oid", "std"] }
+x509-cert = { version = "=0.2.5", default-features = false, features = ["std"] }
 
 # Only the tests see these: the pack in a real vault through the Gate, on the set-up of `proofs-host`.
 [dev-dependencies]
