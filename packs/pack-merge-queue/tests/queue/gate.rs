@@ -186,7 +186,7 @@ fn a_checks_log_is_a_record_of_memorys_that_only_the_readers_of_its_repository_a
 
 /// Sentence 7, on the rows this build writes (no contract row yet): with the pack's body switched off, the Owner's
 /// erase of the repository takes its proposals, its batches, its verdicts and its holds. Every stored row is
-/// scanned. A verdict's log is large bytes of its row and goes with it by the core's rule; the scan reads rows.
+/// scanned. A verdict's log is a record of Memory's, written from the repository's row: the scan reads it too.
 #[test]
 fn an_erase_of_the_repository_takes_its_proposals_batches_verdicts_and_holds_with_the_body_switched_off() {
     let mut vault = vault();
@@ -281,6 +281,7 @@ fn a_change_is_entered_once_withdrawn_by_its_writer_alone_and_queued_again_by_en
     assert_eq!(status(&mut vault, repository).proposals[0].state, ProposalState::Withdrawn, "a withdrawn change is not driven");
     // Entered again, it takes the NEW arguments: the base, the files, the symbols and the try its writer names now.
     let anew = pack_merge_queue::forms::EnterArgs { base: id("a newer commit"), files: vec![id("another file")], symbols: vec![id("a symbol")], made_by_try: Some(id("a try")), ..args };
+    assert_eq!(refused(call_as(&mut vault, &member.key, verbs::ENTER, &anew, home())).word.as_str(), "queue.not_ready", "another holder of queue.enter does not take a withdrawn change from its writer");
     let again: Moved = owner(&mut vault, verbs::ENTER, &anew);
     assert_eq!((again.proposal, again.state), (first.proposal, ProposalState::Queued));
     let row = status(&mut vault, repository).proposals.remove(0);

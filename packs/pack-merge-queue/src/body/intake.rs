@@ -40,6 +40,9 @@ pub fn enter(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     match act.row::<ProposalRow>(&key) {
         // A withdrawn change that no batch listed is entered anew: the row takes THIS call's base, files, symbols
         // and try, so a change that waited on a moved base is judged on the base its writer names now.
+        // Only the one who entered it enters it again: another holder of `queue.enter` would take the row, and its
+        // writer could no longer withdraw it.
+        Some(row) if row.state == ProposalState::Withdrawn && row.batch.is_none() && row.entered_by != act.cx.actor.id => return Err(Refusal::new(words::NOT_READY, "a withdrawn change is entered again by the one who entered it")),
         Some(row) if row.state == ProposalState::Withdrawn && row.batch.is_none() => {}
         Some(row) => return Ok(done(&Moved { proposal, state: row.state }, Batch::new())),
         None => {}
