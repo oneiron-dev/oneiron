@@ -69,9 +69,15 @@ asks"; no kept answer and no row of the pack holds the passage's words after it.
 - Conversations an owner set aside (`excluded_conversations.rs`): not carried; there is no such row in the new form
   yet (one line for the lead when one is named).
 - A call that does not wait (G41); the route and payer of the call (G109); a paid call (MW-1).
-- Several rows with no tags in ONE call: each is one reading; when a later one is held, the act waits, and when it
-  runs again the readings made before the hold answer `DoneNotAtHand` (their answers were kept nowhere, so that an
-  erase reaches them), so those rows answer `NotRead`. A caller whose reading may be held asks one row at a time.
+- Several rows with no tags in ONE call: each is one reading. The pack does not wait: at the first held reading no
+  further reading starts in the call; the rows read before it are answered with their candidates, the held row and
+  every row after it are `NotRead`. THE ASK LEFT OPEN: the held reading's ask stands until the Owner answers it; a yes
+  given later serves a reading whose answer nobody takes (the call is `model.generate.unkept`: the answer is kept
+  nowhere, and the act that called it has ended), so it spends one reading, and money once a paid one is carried
+  (MW-1), for nothing; a no ends it. The caller asks the held row again. G41 as the brief files it (a nested call
+  marked "do not wait" refused where the Gate would hold it, no act kept, no ask) ends this: no new need is filed.
+- Each reading names in `ActInput::binds` the rows its request is made from (the source and each text row): a yes is
+  judged on them, and a named row changed between the ask and the yes ends the reading `gate.envelope_changed`.
 - Candidates from a document's segments: no document kind is heard or named (`source-import` brings documents in,
   no names); the ported `document_segments` waits, and `extract.docs.segments_per_read` with it.
 - The sieve's thirteen policy numbers (`dreamer_wake/sieve/policy.rs`, interests and confidences) are not ported:

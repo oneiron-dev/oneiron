@@ -30,7 +30,14 @@ impl ExtractBody {
         }
         let admitted = self.admitted(cx);
         let mut found = CandidatesFound { candidates: Vec::new(), unread: Vec::new(), left_out: Vec::new() };
+        // The pack does not wait on a reading (brief, sentence 8): after the first held one no reading starts in
+        // this call, and that row and every row after it are answered NotRead.
+        let mut held = false;
         for source in asked.sources {
+            if held {
+                found.unread.push(Unread { source, why: UnreadWhy::NotRead });
+                continue;
+            }
             let Some(row) = view.get(&source.key).filter(|row| row.place.is_inside(&cx.place)) else {
                 found.unread.push(Unread { source, why: UnreadWhy::NotShown });
                 continue;
@@ -59,7 +66,10 @@ impl ExtractBody {
                     found.candidates.extend(candidates);
                     found.left_out.extend(left);
                 }
-                Reading::Held(held) => return Ok(Answer::waiting_on(held)),
+                Reading::Held => {
+                    held = true;
+                    found.unread.push(Unread { source, why: UnreadWhy::NotRead });
+                }
                 Reading::NotRead => found.unread.push(Unread { source, why: UnreadWhy::NotRead }),
             }
         }

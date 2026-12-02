@@ -2,7 +2,9 @@
 //! `executor/extraction/wire.rs` binding, through the ported `call_labels`, `reply_wire`, `quote_binding` and
 //! `declared_people`). The model is shown call-local labels only, never an id of the vault; the reply's quotes and
 //! people are bound by code to the texts the call showed. The call is `model.generate.unkept`: the answer carries the
-//! passage's words and is kept nowhere. A held call is waited on: a call marked "do not wait" is need G41.
+//! passage's words and is kept nowhere. A held call is not waited on (`nobody_waits`): its row is not read in this
+//! call; that the core refuses such a call instead of holding it is need G41. The call names in `binds` every row
+//! whose words go into its request (the source and each text row), so that a yes is judged on them.
 
 use super::reads::per_mille;
 use crate::call_labels::{CallLabelMap, LabelKind};
@@ -15,8 +17,8 @@ use crate::talk::TextSeen;
 use crate::theirs;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
-use core_pack_api::{ActInput, CoreCalls, HeldAct, InnerCall};
-use std::collections::BTreeMap;
+use core_pack_api::{ActInput, CoreCalls, InnerCall};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The extractor's instruction: the system part of every reading. The core stores and hashes it.
 pub const EXTRACTOR_TEXT: &str = include_str!("../../EXTRACTOR.md");
@@ -24,8 +26,8 @@ pub const EXTRACTOR_TEXT: &str = include_str!("../../EXTRACTOR.md");
 /// What one reading gave.
 pub(super) enum Reading {
     Read(Vec<Candidate>, Vec<LeftOut>),
-    /// The model's call is held for an ask: the act waits on it.
-    Held(HeldAct),
+    /// The model's call is held for an ask: the pack does not wait on it.
+    Held,
     /// No reading was served (no offer, a refusal, a reply that breaks its contract).
     NotRead,
 }
@@ -65,10 +67,11 @@ pub(super) fn read_by_model(core: &dyn CoreCalls, source: &SourceAt, place: Plac
         voice: None,
     };
     let Ok(args) = postcard::to_allocvec(&call) else { return Reading::NotRead };
-    let input = ActInput { args, ..ActInput::default() }.encode();
+    let binds: BTreeSet<RowKey> = std::iter::once(source.key.clone()).chain(texts.iter().map(|t| t.text_row.clone())).collect();
+    let input = ActInput { args, binds: binds.into_iter().collect(), ..ActInput::default() }.encode();
     let answered = match core.call_verb(&theirs::MODEL_GENERATE, &input) {
         InnerCall::Done(bytes) => postcard::from_bytes::<CallAnswered>(&bytes).ok(),
-        InnerCall::Held(held) => return Reading::Held(held),
+        InnerCall::Held(_) => return Reading::Held,
         _ => None,
     };
     let Some(answered) = answered else { return Reading::NotRead };
