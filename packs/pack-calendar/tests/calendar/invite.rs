@@ -342,3 +342,25 @@ fn a_cancel_goes_only_to_a_recipient_whose_invitation_mail_says_left_and_a_send_
     let asked = frame_to(&invited, true, vec![to(GUEST)]);
     assert_eq!(invite_as_member(&mut invited, asked), vec![words::NOT_INVITED], "a yes that sent nothing invites nobody");
 }
+
+/// The fifth reading's line on the retire: it FAILS CLOSED. A newer invitation retires the older draft that has
+/// not left before its own is opened. Where mail does not show that draft any more (here the Owner erased the
+/// record of the draft's words at mail) it cannot be read and so cannot be retired: the newer invitation is
+/// refused in the pack's word and nothing is written, so no newer draft ever stands beside an older send whose
+/// state is not known.
+#[test]
+fn a_newer_invitation_is_refused_and_writes_nothing_when_mail_does_not_show_the_older_draft() {
+    use core_pack_api::rows::memory::{RecordId, record_key};
+    let mut invited = opened_to_invite_whoever_is_named();
+    let asked = frame_to(&invited, false, vec![to(GUEST)]);
+    assert!(invite_as_member(&mut invited, asked).is_empty());
+    let first = invite_rows(&mut invited.vault);
+    let draft = draft_of(&mut invited.vault, first[0].outgoing).draft;
+    invited.vault.erase(&record_key(RecordId(draft)), home());
+    let _ = put(&mut invited.vault, &timed(PLANNED_UID, "planning of the quarter, in the large room", clock(2026, 3, 5, 14, 0), clock(2026, 3, 5, 15, 0)));
+    invited.version = read(&mut invited.vault, invited.event).version;
+    let before = (invite_rows(&mut invited.vault), outgoing_rows(&mut invited.vault));
+    let asked = frame_to(&invited, false, vec![to(GUEST)]);
+    assert_eq!(invite_as_member(&mut invited, asked), vec![words::MAIL_REFUSED], "the older draft cannot be read, so it cannot be retired: no newer invitation is opened");
+    assert_eq!((invite_rows(&mut invited.vault), outgoing_rows(&mut invited.vault)), before, "nothing was written");
+}
