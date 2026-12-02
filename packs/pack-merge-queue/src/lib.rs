@@ -80,10 +80,15 @@ pub mod verbs {
     pub const CONTRACT_OUTPUT: Name = Name::new("queue.contract.output");
     /// The entry of the pack's own work [`super::WORK_STEP`]: only the core calls it.
     pub const STEP: Name = Name::new("queue.step");
+    /// The entry of the work that moves ONE pointer once: only the core calls it.
+    pub const MOVE: Name = Name::new("queue.move");
 }
 
 /// The work of the pack's own: one piece for each proposal that entered; each try is one step of its repository.
 pub const WORK_STEP: Name = verbs::STEP;
+/// The kind of work that is one guarded move of one pointer: its key is the repository, the batch, the pointer and
+/// the commit it moves to, the same at every try.
+pub const WORK_MOVE: Name = verbs::MOVE;
 
 /// The pack's two jobs. Each is also a verb of its name, run by the core alone.
 pub mod jobs {

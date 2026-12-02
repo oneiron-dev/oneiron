@@ -2769,6 +2769,7 @@ dependencies = [
 name = "pack-merge-queue"
 version = "0.0.1"
 dependencies = [
+ "core-checkin",
  "core-gate",
  "core-grant",
  "core-pack",

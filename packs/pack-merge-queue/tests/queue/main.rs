@@ -5,6 +5,7 @@
 mod check_filler;
 mod code_stand_in;
 mod gate;
+mod held_moves;
 mod step;
 
 use code_stand_in::{CodeStandIn, POINTER_ADVANCE, POINTER_READ, PointerAdvanceArgs, PointerAdvanced, PointerReadArgs, PointerRow, REGISTER, RegisterArgs};

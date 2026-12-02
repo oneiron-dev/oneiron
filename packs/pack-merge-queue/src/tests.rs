@@ -294,7 +294,7 @@ mod commit_order {
     }
 
     fn batch(n: u8, formed_at: u64, follows: Option<u8>, state: BatchState) -> BatchRow {
-        BatchRow { batch: id("batch", n), repository: id("repository", 0), base: id("commit", 0), proposals: Vec::new(), paths: Vec::new(), state, follows: follows.map(|n| id("batch", n)), landed: Some(id("landed", n)), landed_through: 0, decisions: Vec::new(), quarantine: None, survivors: None, formed_at: Moment(formed_at), owes: Default::default(), asked: 0 }
+        BatchRow { batch: id("batch", n), repository: id("repository", 0), base: id("commit", 0), proposals: Vec::new(), paths: Vec::new(), state, follows: follows.map(|n| id("batch", n)), landed: Some(id("landed", n)), landed_through: 0, decisions: Vec::new(), quarantine: None, survivors: None, formed_at: Moment(formed_at), owes: Default::default() }
     }
 
     #[test]
@@ -345,8 +345,10 @@ fn the_declaration_has_one_risky_key_calls_every_verb_at_the_input_place_and_kee
     };
     let step = d.verbs.iter().find(|verb| verb.name == verbs::STEP).expect("the work's entry");
     assert_eq!((step.callers.clone(), undo_of(&verbs::STEP)), (Callers::CoreOnly, Some(Undo::Unstated)));
-    assert_eq!(d.work.iter().map(|work| work.name.clone()).collect::<Vec<_>>(), vec![WORK_STEP]);
-    assert!(d.grant_asked.powers.contains(&verbs::STEP), "the pack asks for its own work's entry");
+    assert_eq!(d.work.iter().map(|work| (work.name.clone(), work.tried_again_on.iter().map(|word| word.to_string()).collect::<Vec<_>>())).collect::<Vec<_>>(), vec![(WORK_STEP, vec![]), (crate::WORK_MOVE, vec!["gate.work_entry_guarded".to_owned()])], "a held move of a pointer is found again by the same work's next try");
+    let a_move = d.verbs.iter().find(|verb| verb.name == verbs::MOVE).expect("the entry of a pointer's move");
+    assert_eq!((a_move.callers.clone(), undo_of(&verbs::MOVE)), (Callers::CoreOnly, Some(Undo::Unstated)));
+    assert!(d.grant_asked.powers.contains(&verbs::STEP) && d.grant_asked.powers.contains(&verbs::MOVE), "the pack asks for its own work's entries");
     // The landing by hand and the step by hand name the one verb that takes a landing back.
     for landing in [verbs::DRIVE, verbs::LAND_REVIEWED] {
         assert_eq!(undo_of(&landing), Some(Undo::ByVerb { verb: verbs::DRIVE }));

@@ -1,7 +1,7 @@
 //! The declaration of the merge queue: everything the core carries it by. Data only.
 
 use crate::forms::names as form;
-use crate::{EFFECT_ROWS, PACK, WORK_STEP, jobs, keys, kinds, leaned, port, purposes, verbs, words};
+use crate::{EFFECT_ROWS, PACK, WORK_MOVE, WORK_STEP, jobs, keys, kinds, leaned, port, purposes, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::{powers, roles};
@@ -46,7 +46,9 @@ pub fn declaration() -> Declaration {
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
-    d.work = vec![WorkDecl::new(WORK_STEP).may_be_taken_again(&[])];
+    // A move of a pointer that is held for a person fails its try with the Gate's word: the SAME work is taken
+    // again, and its next try finds the held act and the person's answer (no second ask).
+    d.work = vec![WorkDecl::new(WORK_STEP).may_be_taken_again(&[]), WorkDecl::new(WORK_MOVE).may_be_taken_again(&[Name::new("gate.work_entry_guarded")])];
     // One operation, inside the vault: ONE pack fills it for one call, named by the item of the repository's list.
     d.ports_offered = vec![PortDecl::new(port::CHECK, port::FORM_REQUEST, port::FORM_ANSWER).with(PortOperation::new(port::RUN, Reach::Inside, port::FORM_REQUEST, port::FORM_ANSWER))];
     d.words.purposes = purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect();
@@ -62,7 +64,7 @@ pub fn declaration() -> Declaration {
     // `tasks.get` proves who holds a try; `code.pointer.read` says where a pointer stands. `queue.contract.output`
     // is asked for the pack itself: a filler of the port reads a named output by a nested call inside the queue's
     // own scheduled check, and that call is judged under every holder on the way, the queue's Grant too.
-    d.grant_asked.powers = [verbs::STEP, powers::READ, leaned::CODE_COMMIT_RECORD, leaned::CODE_POINTER_ADVANCE, leaned::CODE_POINTER_READ, leaned::TASKS_CREATE, leaned::TASKS_GET, verbs::CONTRACT_OUTPUT, jobs::HOLD_ENDS, jobs::TRY_ENDS, jobs::STEP_DUE].into_iter().collect();
+    d.grant_asked.powers = [verbs::STEP, verbs::MOVE, powers::READ, leaned::CODE_COMMIT_RECORD, leaned::CODE_POINTER_ADVANCE, leaned::CODE_POINTER_READ, leaned::TASKS_CREATE, leaned::TASKS_GET, verbs::CONTRACT_OUTPUT, jobs::HOLD_ENDS, jobs::TRY_ENDS, jobs::STEP_DUE].into_iter().collect();
     // A hold ends by the guide's job armed for one row and time: the hold's own row, at the moment it names. The
     // one job that hears is told of the results of the pack `tasks`: a try that ended holds nothing.
     d.hears = vec![leaned::TASKS_RESULT];
@@ -114,6 +116,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // The entry of the pack's own work: only the core calls it, as the pack's own act at the place of the
         // act that enqueued it.
         step_calls(VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(verbs::STEP, form::WORK_TRY, form::DRIVEN, classes::STANDING_GRANT_WORK, Undo::Unstated, &fx) }),
+        // The entry of one guarded move of a pointer: its first inner call is the move, the same at every try.
+        VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(verbs::MOVE, form::WORK_TRY, form::DRIVEN, classes::STANDING_GRANT_WORK, Undo::Unstated, &fx) },
     ];
     for verb in &mut declared {
         verb.place = PlaceFrom::Input;

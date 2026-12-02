@@ -24,6 +24,9 @@ pub const POINTER: Name = Name::new("code.pointer");
 const REPOSITORY: Name = Name::new("code.repository");
 const COMMIT: Name = Name::new("code.commit");
 const ROWS: Name = Name::new("code.rows");
+/// The effect of a pointer's move, apart from the stand-in's other rows: a test writes the Owner's row "always ask"
+/// about it, and the move is then the one nested act of the queue that is held for a person.
+pub const POINTER_MOVES: Name = Name::new("code.pointer_moves");
 const POINTER_MOVED: Name = Name::new("code.pointer_moved");
 const COMMIT_ID: Purpose = Purpose::new("code.commit");
 const VERSION_MISSING: Name = Name::new("code.version_missing");
@@ -92,7 +95,7 @@ pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, Version::new(0, 0, 1));
     d.body = BodyForm::Compiled;
     d.kinds = vec![repository_kind(), KindDecl::new(POINTER, POINTER, Shape::Table), KindDecl::new(COMMIT, COMMIT, Shape::Table)];
-    d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
+    d.effects = vec![EffectDecl { name: ROWS, guarded: false }, EffectDecl { name: POINTER_MOVES, guarded: false }];
     let form = |last: &str| Name::parse(&format!("code.form.{last}")).expect("a name");
     let write = |name: Name, undo: Undo| VerbDecl { place: PlaceFrom::Input, ..VerbDecl::write(name.clone(), form("args"), form("answer"), REVERSIBLE_WORK, undo, &[ROWS]) };
     d.verbs = vec![
@@ -100,7 +103,7 @@ pub fn declaration() -> Declaration {
         write(COMMIT_RECORD, Undo::Unstated),
         // Its brief: undo ByVerb `code.pointer.advance`. The brief's power `code.head.advance` is not a name a
         // build declares: the power is the verb's own name.
-        write(POINTER_ADVANCE, Undo::ByVerb { verb: POINTER_ADVANCE }),
+        VerbDecl { place: PlaceFrom::Input, ..VerbDecl::write(POINTER_ADVANCE, form("args"), form("answer"), REVERSIBLE_WORK, Undo::ByVerb { verb: POINTER_ADVANCE }, &[ROWS, POINTER_MOVES]) },
         VerbDecl { place: PlaceFrom::Input, ..VerbDecl::read(POINTER_READ, form("args"), form("answer")) },
     ];
     d.words.error_words = vec![POINTER_MOVED, VERSION_MISSING, CHANGES_OVERLAP];

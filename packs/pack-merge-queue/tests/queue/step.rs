@@ -913,7 +913,7 @@ fn a_head_that_already_carries_a_prefix_the_rows_do_not_know_is_settled_from_the
     let _: () = owner(&mut vault, SET_UNDECIDED, &(full, false));
     run(&mut vault, 10);
     let after = status(&mut vault, repository);
-    assert_eq!(after.batches.iter().map(|batch| (batch.state, batch.landed, batch.landed_through, batch.asked)).collect::<Vec<_>>(), vec![(BatchState::Green, Some(full), 2, 0)], "settled from the pointer, then landed");
+    assert_eq!(after.batches.iter().map(|batch| (batch.state, batch.landed, batch.landed_through)).collect::<Vec<_>>(), vec![(BatchState::Green, Some(full), 2)], "settled from the pointer, then landed");
     assert!(after.proposals.iter().all(|row| row.state == ProposalState::Green));
     assert_eq!(pointer(&mut vault, repository, "head"), code_stand_in::PointerRow { to: full, moves: 3 }, "the set-up, the move the rows did not know, the second prefix: no prefix moved twice");
 }

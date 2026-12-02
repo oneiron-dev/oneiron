@@ -23,6 +23,8 @@ similar = "=2.7.0"
 # the base host (`tests/queue/`). Only the tests see these crates.
 [dev-dependencies]
 core-gate = { workspace = true }
+# A test answers a real ask with a no, and writes the Owner's row that asks for a pointer's move.
+core-checkin = { workspace = true }
 core-grant = { workspace = true }
 core-secret = { workspace = true }
 core-pack = { workspace = true }
