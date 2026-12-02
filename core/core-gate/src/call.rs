@@ -196,13 +196,15 @@ pub(crate) fn words() -> Vec<Name> {
     words::words()
 }
 
-/// The purposes this module makes ids under. `call` makes ids only under purposes declared
-/// elsewhere (`CallId`'s for a nested call, G3's for a pack's holder and an effect, G5's for a
-/// request); none of its own.
+/// The purposes this module makes ids under: besides those declared elsewhere (`CallId`'s for a nested call, G3's
+/// for a pack's holder and an effect, G5's for a request), the one of an act's random bytes.
 #[cfg_attr(not(test), allow(dead_code, reason = "joined by `tables.rs`, whose owner adds the line NOTES-J1.md names"))]
 pub(crate) fn purposes() -> Vec<core_base::fingerprint::Purpose> {
-    Vec::new()
+    vec![PURPOSE_ACT_RANDOM]
 }
+
+/// The purpose of an act's random bytes and of the seed of an act a body called (needs HEALTH-RANDOM, ESIGN-LINK).
+pub(crate) const PURPOSE_ACT_RANDOM: core_base::fingerprint::Purpose = core_base::fingerprint::Purpose::new("gate.act_random");
 
 impl Gate {
     /// One call of a verb by a host, for a person or a machine.
@@ -380,6 +382,19 @@ pub(crate) struct Flight {
 }
 
 impl Flight {
+    /// Needs HEALTH-RANDOM and ESIGN-LINK: the seed of this act's random bytes. The one its waiting row kept when
+    /// it runs again; for an act a body called, one made from the calling act's seed and this call; else a fresh
+    /// draw of the host's source. The caller of the act names none of them.
+    fn random_seed(&self, gate: &Gate) -> [u8; 32] {
+        if let Some(kept) = self.waited.as_ref().and_then(|w| w.random) {
+            return kept;
+        }
+        match self.from_outer.random {
+            Some(outer) => *Id::of(PURPOSE_ACT_RANDOM, &[&outer, self.call.0.as_bytes()]).as_bytes(),
+            None => gate.fresh.draw(b"act random"),
+        }
+    }
+
     /// True for an act that was judged and went on before: a held act resumed, or an act run again
     /// after the inner act it waited on. Its hooks before the verb ran, and it asks nobody again.
     fn went_on_before(&self) -> bool {
@@ -443,6 +458,9 @@ pub(crate) struct FromOuter {
     pub(crate) covered: std::cell::Cell<bool>,
     /// The pack whose body called this act (`CoreFacts::called_by`).
     pub(crate) by_pack: Option<Name>,
+    /// The seed of the random bytes of the act whose body called this one: this act's own seed is made from it and
+    /// its call, so a run of the outer act again finds the same bytes in its inner acts ([`Flight::random_seed`]).
+    pub(crate) random: Option<[u8; 32]>,
 }
 
 /// What an inner act read, handed up to the act whose body called it (need G1, the second reading's fourth heavy
@@ -1151,16 +1169,16 @@ fn to_the_end(gate: &mut Gate, mut f: Flight, times: Times, asked: &mut Vec<Aske
     let mut out = match run_body(gate, &f, &judged, times) {
         Ok(Ran::Answered(out)) => out,
         // Need G2: an entry that hears does its stretch in ONE commit, with the cursor; it cannot wait on a held act.
-        Ok(Ran::WaitsOn(_)) if f.heard.is_some() => {
+        Ok(Ran::WaitsOn(..)) if f.heard.is_some() => {
             let r = Refusal::new(words::HEARING_ENTRY_GUARDED, format!("the entry {} that hears would wait on an inner act that is held; its stretch is done in one commit or not at all", judged.verb.name));
             return refuse(gate, &f, Some(&judged), r, Stage::Body, times);
         }
         // TRIAL[cw2-g4-wait]: the next move "wait on a held act" is not built for a try of a pack's work: the act that waits is kept and resumed with a host's origin (`FrozenOrigin`), which reaches no entry only the core calls, and its try would have to be parked on the held row as a held firing's is (`tick::due::end_held_firing`). Built: the try fails with a word that says so, and Run's rule decides the next one.
-        Ok(Ran::WaitsOn(_)) if matches!(f.origin, Origin::Work { .. }) => {
+        Ok(Ran::WaitsOn(..)) if matches!(f.origin, Origin::Work { .. }) => {
             let r = Refusal::new(words::WORK_ENTRY_GUARDED, format!("the entry {} of a kind of work would wait on an inner act that is held; a try ends in one commit", judged.verb.name));
             return refuse(gate, &f, Some(&judged), r, Stage::Body, times);
         }
-        Ok(Ran::WaitsOn(inner)) => return waiting::keep(gate, &f, &judged, inner, times),
+        Ok(Ran::WaitsOn(inner, random)) => return waiting::keep(gate, &f, &judged, inner, random, times),
         Err(r) => return refuse(gate, &f, Some(&judged), r, Stage::Body, times),
     };
     if let Some(cover) = f.from_outer.cover.as_ref().filter(|_| f.from_outer.covered.get() && !out.outside.is_empty()) {
@@ -1334,7 +1352,8 @@ pub(crate) struct BodyOut {
 enum Ran {
     Answered(BodyOut),
     /// The body cannot finish before the held inner act is decided (`Answer::waits_on`).
-    WaitsOn(HeldId),
+    /// With the seed of the random bytes its body drew, kept with the waiting act.
+    WaitsOn(HeldId, [u8; 32]),
 }
 
 /// The body, with no lock held: the view is a snapshot of its own; the Gate holds `&mut` only so
@@ -1410,13 +1429,14 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             }
             let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), read: Box::new(|| view.served().into_iter().map(|served| (served.key, served.version)).collect()), gives: Box::new(|key| view.get(key).is_some()), own_work, on_the_way, audience, memory: view.memory_admitting(crate::memory_door::ImportFacts { machine: read.machine, owners: read.folded.owners().iter().map(|owner| owner.0).collect() }), owners: Box::new(|| read.folded.owners().iter().map(|owner| owner.0).collect()), cover: f.resumed.as_ref().and_then(|(held, _)| held::Cover::of(held, judged, &f.origin)).or_else(|| f.from_outer.cover.clone().filter(|_| f.from_outer.covered.get())) };
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
-            let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.actor.carries(), f.for_whom, judged.input.place, times, dropped, handed, ports);
+            let random = f.random_seed(gate);
+            let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.actor.carries(), f.for_whom, judged.input.place, times, dropped, handed, ports).of_act(random, f.from_outer.by_pack.clone());
             let answer = body.call(verb, &cx, &view, &f.input, &calls);
             let (outside, bound, inside, staged, read_bytes) = calls.finish()?;
             let answer = answer?;
             // The seam's `CHOICE[inner-call]`: nothing of this answer is applied; the act is kept waiting (`waiting::keep`).
             if let Some(held) = answer.waits_on {
-                return Ok(Ran::WaitsOn(HeldId(held.0)));
+                return Ok(Ran::WaitsOn(HeldId(held.0), random));
             }
             let read_inside = inside.iter().flat_map(|inner| inner.served.iter().cloned()).collect();
             Ok(Ran::Answered(BodyOut { output: answer.output, batch: answer.batch, acts: Vec::new(), outside, bound, shown: view.shown(), sources: InnerRead::joined(view.sources(), &inside), served: view.served(), read_inside, asked: answer.asked, after: hands::After::Nothing, staged, read_bytes, arms: answer.arms, work: answer.work, next: answer.next, made: view.made_by_memory(), ends_in: answer.ends_in }))
@@ -2013,7 +2033,7 @@ pub(crate) fn run_again(gate: &mut Gate, inner: HeldId, clear: Vec<Marker>, time
         resumed: None,
         hold: None,
         clear,
-        waited: Some(waiting::Waited { key: waiting_key(&inner), version, inner, inner_dropped: row.inner_dropped, handed: row.handed }),
+        waited: Some(waiting::Waited { key: waiting_key(&inner), version, inner, inner_dropped: row.inner_dropped, handed: row.handed, random: row.random }),
         notes: Vec::new(),
         from_outer: FromOuter::default(),
         heard: None,

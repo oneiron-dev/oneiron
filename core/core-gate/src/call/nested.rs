@@ -113,12 +113,25 @@ pub(crate) struct GateCalls<'g> {
     staged: RefCell<Staged>,
     /// True once this body read large bytes, or an inner act of it did: the act then keeps no answer.
     read_bytes: Cell<bool>,
+    /// Needs HEALTH-RANDOM and ESIGN-LINK: the seed of this act's random bytes (`Flight::random_seed`) and the
+    /// number of the next draw.
+    random: ([u8; 32], Cell<u32>),
+    /// Need RANK-N2: the steady clock's reading when the body was handed its act; `None` without a steady clock.
+    started: Option<u64>,
+    /// Need TASKS-CALLER-PACK: the pack whose body called this act (`FromOuter::by_pack`).
+    calling: Option<Name>,
 }
 
 impl<'g> GateCalls<'g> {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(gate: &'g mut Gate, pack: Name, outer: CallId, chain: Vec<Holder>, of_first: crate::judge::FirstProof, for_whom: Option<Holder>, place: Place, times: Times, dropped: Option<(HeldId, Refusal)>, handed: Option<(HeldId, super::waiting::Handed)>, header: PortFacts<'g>) -> GateCalls<'g> {
-        GateCalls { gate: RefCell::new(gate), outer, chain, of_first, for_whom, place, times, next: Cell::new(0), fill_slots: RefCell::new(Default::default()), outside: RefCell::new(Vec::new()), dropped, handed, pack, bound: RefCell::new(Default::default()), header, reads: Cell::new(0), stopped: RefCell::new(None), read_inside: RefCell::new(Vec::new()), staged: RefCell::new(Staged::new()), read_bytes: Cell::new(false) }
+        let started = gate.ports.steady_micros();
+        GateCalls { gate: RefCell::new(gate), outer, chain, of_first, for_whom, place, times, next: Cell::new(0), fill_slots: RefCell::new(Default::default()), outside: RefCell::new(Vec::new()), dropped, handed, pack, bound: RefCell::new(Default::default()), header, reads: Cell::new(0), stopped: RefCell::new(None), read_inside: RefCell::new(Vec::new()), staged: RefCell::new(Staged::new()), read_bytes: Cell::new(false), random: ([0; 32], Cell::new(0)), started, calling: None }
+    }
+
+    /// The act's own: the seed of its random bytes and the pack whose body called it.
+    pub(crate) fn of_act(self, random: [u8; 32], calling: Option<Name>) -> GateCalls<'g> {
+        GateCalls { random: (random, Cell::new(0)), calling, ..self }
     }
 
     /// The requests that leave the vault, collected while the body ran, and what binds them: the
@@ -284,7 +297,7 @@ impl<'g> GateCalls<'g> {
         let Ok(mut gate) = self.gate.try_borrow_mut() else {
             return InnerCall::Refused(Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"));
         };
-        let from_outer = super::FromOuter { inside_own_work: self.header.own_work && fills.is_some(), cover: self.header.cover.clone(), by_pack: Some(self.pack.clone()), ..Default::default() };
+        let from_outer = super::FromOuter { inside_own_work: self.header.own_work && fills.is_some(), cover: self.header.cover.clone(), by_pack: Some(self.pack.clone()), random: Some(self.random.0), ..Default::default() };
         // The logical depth of a fill: it travels in the origin, also of a held fill, so a chain of fills that is held
         // at each hop (one go, one more fill) ends at the same bound as one stack of calls.
         // How deep the calling act stands: its own depth when it is a fill, else what it carries as a verb called
@@ -622,6 +635,28 @@ impl CoreCalls for GateCalls<'_> {
     // Need MR-8 of the fan-out: the fill this act already started, read and never started.
     fn fill_outcome(&self, call: &PortCall) -> Option<PortAnswer> {
         self.fill_outcome_read(call).unwrap_or_else(|refusal| Some(PortAnswer::Refused(refusal)))
+    }
+
+    // Needs HEALTH-RANDOM and ESIGN-LINK: the n-th draw of the act's seed, for this pack.
+    fn act_random(&self) -> Result<[u8; 32], Refusal> {
+        let (seed, next) = &self.random;
+        let n = next.get();
+        next.set(n.saturating_add(1));
+        Ok(*core_base::fingerprint::Id::of(super::PURPOSE_ACT_RANDOM, &[seed, self.pack.as_str().as_bytes(), &n.to_le_bytes()]).as_bytes())
+    }
+
+    // Need RANK-N2: measured on the host's steady clock since the body was handed its act.
+    fn act_spent_micros(&self) -> Result<u64, Refusal> {
+        let now = self.gate.try_borrow().ok().and_then(|gate| gate.ports.steady_micros());
+        match (self.started, now) {
+            (Some(started), Some(now)) => Ok(now.saturating_sub(started)),
+            _ => Err(Refusal::new(core_pack_api::words::NO_ACT_TIME, "the host handed this vault no steady clock, so the time of an act is not measured")),
+        }
+    }
+
+    // Need TASKS-CALLER-PACK: proved by the Gate's own call (`FromOuter::by_pack`), never by the input.
+    fn calling_pack(&self) -> Option<Name> {
+        self.calling.clone()
     }
 }
 

@@ -1,0 +1,77 @@
+//! What the Gate hands a body of its own act (the packs' needs HEALTH-RANDOM, ESIGN-LINK, RANK-N2,
+//! TASKS-CALLER-PACK), from a pack's seat: the example pack `usher`.
+
+use super::library;
+use super::usher::{self, ACT_FACTS, ACT_FACTS_THROUGH, ActFacts, BIND_DRAWN, KEEP_NUMBER};
+use core_pack_api::decls::grant::{Holder, Reach};
+use super::home;
+use core_gate::types::{CallAnswer, ReceiptEnd};
+use proofs_host::{Build, Vault};
+
+fn vault() -> Vault {
+    let mut vault = Vault::open(Build::default().with_pack(library::declaration(), library::body()).with_pack(usher::declaration(), usher::body()));
+    vault.install(&library::declaration());
+    vault.install(&usher::declaration());
+    vault
+}
+
+/// The door of `CoreCalls::act_random`: two draws of one act differ, another act draws other bytes, and an act a
+/// body called draws other bytes than the act that called it.
+#[test]
+fn each_act_draws_random_bytes_of_its_own() {
+    let mut vault = vault();
+    vault.never_ask_for_reversible_work();
+    let first: ActFacts = vault.owner(ACT_FACTS, &(), home());
+    let second: ActFacts = vault.owner(ACT_FACTS, &(), home());
+    assert_ne!(first.drawn[0], first.drawn[1], "two draws of one act");
+    assert!(second.drawn.iter().all(|drawn| !first.drawn.contains(drawn)), "another act draws other bytes");
+    let (inner, outer): (ActFacts, [u8; 32]) = vault.owner(ACT_FACTS_THROUGH, &(), home());
+    assert!(!inner.drawn.contains(&outer), "the act a body called draws other bytes than its caller");
+}
+
+/// The promise of `CoreCalls::act_random`: an act whose body waited on a held inner act, and runs again once the
+/// Owner said yes to it, is handed the same bytes (a member's act: its one-way inner act asks the Owner). The body made the inner act's input from its first draw; run
+/// again, it calls with the input it draws now and compares the inner act's answer: a draw that changed ends the
+/// act refused `usher.drawn_changed`.
+#[test]
+fn an_act_run_again_after_its_inner_act_was_held_draws_the_same_bytes() {
+    let mut vault = vault();
+    vault.never_ask_for_reversible_work();
+    let bea = vault.let_in("Bea", Some(home()));
+    vault.give(Holder::person(bea.person), None, &[BIND_DRAWN, KEEP_NUMBER], Reach::At(home()));
+    let answer = vault.call_as(&bea.key, BIND_DRAWN, &(), home());
+    let CallAnswer::Held { receipt, .. } = answer else { panic!("a member's act waits on its one-way inner act: {answer:?}") };
+    let mut ends = Vec::new();
+    for _ in 0..6 {
+        let (receipts, refusals) = vault.confirm_every_open_ask();
+        assert!(refusals.is_empty(), "nothing the Owner confirmed is refused: {refusals:?}");
+        ends.extend(receipts.into_iter().filter(|r| r.call == receipt.call).map(|r| (r.end, r.word)));
+        if vault.open_asks().is_empty() {
+            break;
+        }
+    }
+    assert_eq!(ends, vec![(ReceiptEnd::Applied, None)], "the act ran again after its inner act and was applied once");
+}
+
+/// The door of `CoreCalls::act_spent_micros` through the base host, which hands its steady clock: a body reads the
+/// time its run has taken, and a later read is never less.
+#[test]
+fn a_body_reads_the_time_its_run_has_taken() {
+    let mut vault = vault();
+    vault.never_ask_for_reversible_work();
+    let facts: ActFacts = vault.owner(ACT_FACTS, &(), home());
+    let (first, second) = facts.spent.expect("the base host hands a steady clock: the time is measured");
+    assert!(second >= first, "{first} then {second}");
+}
+
+/// The door of `CoreCalls::calling_pack`: an act called through the Gate's door is told no pack; the same verb
+/// called by the body of `usher` is told `usher`, whoever started the chain.
+#[test]
+fn a_body_is_told_which_packs_body_called_it() {
+    let mut vault = vault();
+    vault.never_ask_for_reversible_work();
+    let direct: ActFacts = vault.owner(ACT_FACTS, &(), home());
+    assert_eq!(direct.calling_pack, None, "called through the door");
+    let (inner, _): (ActFacts, [u8; 32]) = vault.owner(ACT_FACTS_THROUGH, &(), home());
+    assert_eq!(inner.calling_pack, Some(usher::PACK), "called by usher's body");
+}

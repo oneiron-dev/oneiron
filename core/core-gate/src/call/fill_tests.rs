@@ -707,7 +707,7 @@ fn a_waiting_row_written_before_the_handed_answer_reads_as_before() {
     use crate::call::waiting::Handed;
     use crate::call::{FrozenActor, FrozenOrigin, WaitingAct};
     let id = |what: &[u8]| Id::of(Purpose::new("test.gate.fill"), &[what]);
-    let plain = WaitingAct { call: CallId::of(&[b"outer"]), verb: RELAY, input: b"in".to_vec(), place: home(), at: home(), actor: FrozenActor::Machine(id(b"a machine")), for_whom: None, origin: FrozenOrigin::Host, request: id(b"a request"), inner: judge::held_of(CallId::of(&[b"inner"])), inner_dropped: None, handed: None };
+    let plain = WaitingAct { call: CallId::of(&[b"outer"]), verb: RELAY, input: b"in".to_vec(), place: home(), at: home(), actor: FrozenActor::Machine(id(b"a machine")), for_whom: None, origin: FrozenOrigin::Host, request: id(b"a request"), inner: judge::held_of(CallId::of(&[b"inner"])), inner_dropped: None, handed: None, random: None };
     let before = postcard::to_allocvec(&(&plain.call, &plain.verb, &plain.input, &plain.place, &plain.at, &plain.actor, &plain.for_whom, &plain.origin, &plain.request, &plain.inner, &plain.inner_dropped)).expect("the row as it was written before the field");
     assert_eq!(postcard::to_allocvec(&plain).expect("encodes"), before, "with no answer the row's bytes are the ones written before");
     assert_eq!(postcard::from_bytes::<WaitingAct>(&before).expect("reads"), plain);
