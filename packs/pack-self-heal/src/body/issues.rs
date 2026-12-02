@@ -36,10 +36,12 @@ impl Act<'_> {
             .collect()
     }
 
-    /// Files one issue: the same report by the same reporter that stands open is the same issue (nothing written);
-    /// one that stands closed is followed by a new issue linked to it.
+    /// Files one issue: the same report by the same reporter AT THE SAME PLACE that stands open is the same issue
+    /// (nothing written); one that stands closed is followed by a new issue linked to it. The place is in the
+    /// origin, so a report at another place never lands on an issue this act is not shown.
     fn file(&self, row: IssueRow, note: String) -> Result<(Id, IssueState, bool, Batch), Refusal> {
-        let first = report_issue_id(row.reporter, &row.subject, row.category);
+        let place = postcard::to_allocvec(&self.cx.place).expect("a place encodes: plain data");
+        let first = Id::of(crate::issue::REPORT_ISSUE_PURPOSE, &[&report_issue_id(row.reporter, &row.subject, row.category).to_stored(), &place]);
         let first_origin = first.to_stored().to_vec();
         let standing = Act::entity_id(&kinds::ISSUE, &first_origin);
         let (origin, row) = match self.issue(standing) {

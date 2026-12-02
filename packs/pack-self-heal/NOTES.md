@@ -80,6 +80,8 @@ the set-up's own `give`, as `let_in` gives a member's; no power by name.
 - A diagnostic stays on the machine that observed it; a second machine's list does not reach the first (sentence 3's
   last clause: a read answered by the machine that holds the rows is not in the core).
 - `tasks.fail` names no try on its failed result: the case of such an end is keyed by the result's id (the try's end).
+- A third report of a fault whose first issue is closed and whose follow-up stands open makes a second follow-up:
+  "the same open issue" is looked up at the first issue's origin only (no index of follow-ups).
 
 ## The names other packs lean on
 `NAMES.md` in the run's job folder: `heal.observe`, `heal.case.get`, `heal.diagnostics.list`, `heal.repair.link` with
