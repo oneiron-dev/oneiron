@@ -6,7 +6,7 @@
 
 use crate::crossing;
 use crate::forms::tasks::{AskOption, AskSpec, Asked, DefaultBranch, Settled};
-use crate::forms::{AnsweredBy, Earlier, Named, QuestionRow, QuestionState, ReportArgs, Subject, Verdict};
+use crate::forms::{AnsweredBy, Earlier, Label, Named, QuestionRow, QuestionState, ReportArgs, Subject, Verdict};
 use core_pack_api::InnerCall;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
@@ -208,4 +208,22 @@ pub fn label_in_horizon(row: &QuestionRow, at: Moment, horizon_seconds: u64) -> 
 pub fn page_after(keys: &[&[u8]], last: &[u8], page: usize) -> Vec<usize> {
     let start = keys.partition_point(|k| *k <= last);
     (0..keys.len()).map(|i| (start + i) % keys.len()).take(page).collect()
+}
+
+/// A question without the ids of erased people and agents (old FIX 3520: a crossing "folds without" an actor an
+/// erase took): a name of such a caller is dropped with its count (the subject's own tally stays); an answer or a
+/// label such a person gave stands, without the id.
+pub fn without(mut row: QuestionRow, gone: &[Id]) -> QuestionRow {
+    let by = |by: AnsweredBy| match by {
+        AnsweredBy::Person(id) if gone.contains(&id) => AnsweredBy::ErasedPerson,
+        other => other,
+    };
+    let label = |label: Option<Label>| label.map(|l| Label { by: l.by.filter(|id| !gone.contains(id)), ..l });
+    row.names.retain(|n| !matches!(&n.name, Subject::Caller(id) if gone.contains(id)));
+    if let QuestionState::Answered { verdict, by: answerer, at } = row.state {
+        row.state = QuestionState::Answered { verdict, by: by(answerer), at };
+    }
+    row.label = label(row.label);
+    row.earlier = row.earlier.map(|e| Earlier { by: by(e.by), label: label(e.label), ..e });
+    row
 }

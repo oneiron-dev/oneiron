@@ -145,7 +145,7 @@ fn s6_a_member_reads_no_question_an_admin_reads_and_labels_one_and_the_row_holds
     let labelled = vault.call_as(&admin.key, verbs::LABEL, &LabelArgs { question: question(caller), verdict: Verdict::ABot }, place());
     let CallAnswer::Done { output, .. } = labelled else { panic!("an admin labels the question: {labelled:?}") };
     let moved: Moved = decode(&output);
-    assert_eq!(moved.label.map(|l| (l.verdict, l.by)), Some((Verdict::ABot, admin.person.into())));
+    assert_eq!(moved.label.map(|l| (l.verdict, l.by)), Some((Verdict::ABot, Some(admin.person.into()))));
     let admin_elsewhere = vault.let_in("admin elsewhere", None);
     vault.give(Holder::person(admin_elsewhere.person), Some(ADMIN), &[], Reach::At(elsewhere()));
     let not_there = refused(vault.call_as(&admin_elsewhere.key, verbs::GET, &question(caller), elsewhere()));
@@ -218,6 +218,43 @@ fn s7_an_erase_of_the_caller_reaches_every_question_about_it_and_no_other() {
     vault.reopen();
     let under_the_caller = rows.iter().filter(|(k, r)| k.table == kinds::TABLE_QUESTION && k.key.starts_with(&gone.to_stored()) && !r.body.is_empty()).count();
     assert_eq!(under_the_caller, 0, "no stored row of the pack is left under the erased caller's id");
+}
+
+/// Sentence 7, its other half (old FIX 3520): a caller's id stands in ANOTHER subject's question (a verb's, which
+/// names its callers); the Owner erases that caller the real way; the pack's entry that hears the erase writes
+/// the question again without the id. Read again, the question names the other caller alone, and no stored row
+/// of the pack's table holds the erased id. Both callers are let in AFTER the pack's install: the core tells an
+/// erase only of a row the pack was told of before (the need VOL-HEARD-ERASE covers the others).
+#[test]
+fn s7_an_erase_of_a_caller_takes_its_id_out_of_another_subjects_question_that_names_it() {
+    let mut vault = installed();
+    let (_, gone) = a_real_caller(&mut vault, "named and erased");
+    let (_, stays) = a_real_caller(&mut vault, "named and kept");
+    let verb = Subject::Verb(Name::new("notes.note.put"));
+    let names = vec![Named { name: Subject::Caller(gone), count: 9 }, Named { name: Subject::Caller(stays), count: 5 }];
+    let _: Reported = vault.owner(verbs::REPORT, &ReportArgs { subject: verb.clone(), kind: crossing::CALLS, tally: 50_000_000, machine: None, names: names.clone() }, place());
+    // A second question that names the caller stands at another place of the vault.
+    let far_verb = Subject::Verb(Name::new("notes.note.read"));
+    let _: Reported = vault.owner(verbs::REPORT, &ReportArgs { subject: far_verb.clone(), kind: crossing::CALLS, tally: 50_000_000, machine: None, names: names.clone() }, elsewhere());
+    let the_question = QuestionRef { subject: verb.id(), kind: crossing::CALLS };
+    let before: QuestionSeen = vault.owner(verbs::GET, &the_question, place());
+    assert_eq!(before.row.names, names, "the erased caller's id stands in the verb's question before the erase");
+    let rows_naming = |vault: &mut Vault, id: Id| -> usize {
+        let rows = vault.stored_rows();
+        vault.reopen();
+        rows.iter().filter(|(k, r)| k.table == kinds::TABLE_QUESTION && r.read_in_form::<QuestionRow>().is_ok_and(|q| q.names.contains(&Named { name: Subject::Caller(id), count: 9 }))).count()
+    };
+    assert_eq!(rows_naming(&mut vault, gone), 2, "one at the vault's place, one at another place");
+    vault.ticks(4);
+    vault.erase(&RowKey::by_id(TABLE_ENTITY, gone), place());
+    vault.ticks(4);
+    let after: QuestionSeen = vault.owner(verbs::GET, &the_question, place());
+    assert_eq!(after.row.names, vec![Named { name: Subject::Caller(stays), count: 5 }], "the question names the other caller alone");
+    assert_eq!(after.row.tally, 50_000_000, "the verb's own tally stays");
+    assert_eq!(rows_naming(&mut vault, gone), 0, "no stored question names the erased caller, at either place");
+    assert_eq!(rows_naming(&mut vault, stays), 0, "the other caller's name stands with its own count");
+    let far: QuestionSeen = vault.owner(verbs::GET, &QuestionRef { subject: far_verb.id(), kind: crossing::CALLS }, elsewhere());
+    assert_eq!(far.row.names, vec![Named { name: Subject::Caller(stays), count: 5 }]);
 }
 
 /// Doors of the pack's own: `volume.answer` called by hand (even by the Owner, who holds every power) is refused,

@@ -14,6 +14,9 @@ pub mod names {
     pub const REPORTED: Name = Name::new("volume.form.reported");
     pub const SWEEP_ARGS: Name = Name::new("volume.form.sweep_args");
     pub const SWEPT: Name = Name::new("volume.form.swept");
+    /// The core's frame of heard changes (`HeardChanges`).
+    pub const HEARD: Name = Name::new("volume.form.heard");
+    pub const SCRUBBED: Name = Name::new("volume.form.scrubbed");
     pub const ANSWER_ARGS: Name = Name::new("volume.form.answer_args");
     pub const LABEL_ARGS: Name = Name::new("volume.form.label_args");
     pub const MOVED: Name = Name::new("volume.form.moved");
@@ -75,6 +78,8 @@ pub enum AnsweredBy {
     Rule,
     /// The person who answered the question of `tasks`.
     Person(Id),
+    /// A person who answered and was erased since: the answer stands, the id is gone.
+    ErasedPerson,
 }
 
 /// Where a question stands.
@@ -93,7 +98,8 @@ pub enum QuestionState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Label {
     pub verdict: Verdict,
-    pub by: Id,
+    /// Who labelled; `None` once that person was erased.
+    pub by: Option<Id>,
     pub at: Moment,
 }
 
@@ -182,6 +188,12 @@ pub struct Swept {
     pub answered: u32,
     /// Questions left open (the ask was held or refused); the next sweep takes them again.
     pub left_open: u32,
+}
+
+/// What `volume.heard` answers: how many questions were written again without an erased id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Scrubbed {
+    pub questions: u32,
 }
 
 /// `volume.answer`: the question, whose ask the pack reads from `tasks` itself.

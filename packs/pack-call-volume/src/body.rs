@@ -6,7 +6,7 @@ use crate::declaration::{PER_CALLER, PER_VERB, SWEEP_PAGE, declaration};
 use crate::forms::tasks::{AskArgs, Settled, SettlementRow};
 use crate::forms::{
     AnswerArgs, AnsweredBy, Label, LabelArgs, Moved, QuestionRef, QuestionRow, QuestionSeen, QuestionState, QuestionsArgs, QuestionsSeen,
-    ReportArgs, Reported, SweepPlace, Swept, Verdict,
+    ReportArgs, Reported, Scrubbed, SweepPlace, Swept, Verdict,
 };
 use crate::ladder::{self, Rung, Thresholds};
 use crate::{PACK, keys, kinds, outside, verbs, words};
@@ -14,7 +14,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
-use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HeldAct, HookOutcome, HookPoint, InnerCall, Pin, read_input};
+use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HeardChanges, HeardHow, HeldAct, HookOutcome, HookPoint, InnerCall, Pin, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -260,9 +260,35 @@ impl VolumeBody {
                 format!("the question is older than the key {} allows a label for", keys::OUTCOME_HORIZON_SECONDS),
             ));
         }
-        q.label = Some(Label { verdict: args.verdict, by: cx.actor.id, at: cx.at });
+        q.label = Some(Label { verdict: args.verdict, by: Some(cx.actor.id), at: cx.at });
         let batch = put(question_key(&args.question.subject, &args.question.kind), kinds::QUESTION, read.place, Some(&read), &q)?;
         Ok(Answer { output: encode(&Moved { question: args.question, state: q.state, label: q.label }), batch, ..Answer::default() })
+    }
+
+    /// `volume.heard`, the entry that hears: when a person or an agent is erased or deleted, every question that
+    /// names that id inside its body is written again without it (old FIX 3520). The questions ABOUT that caller
+    /// went in the erase's own commit (the kind goes with the person). One read of the pack's own table for each
+    /// stretch that holds such an erase: linear in the questions kept, on a rare event.
+    fn heard(&self, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
+        let heard = HeardChanges::read(input)?;
+        let gone: Vec<Id> = heard
+            .changes
+            .iter()
+            .filter(|change| change.kind == kinds::PERSON && matches!(change.how, HeardHow::Erased))
+            .filter_map(|change| Id::from_stored(&change.key.key))
+            .collect();
+        let mut batch = Batch::new();
+        let mut questions = 0;
+        let rows = if gone.is_empty() { Vec::new() } else { view.scan(&kinds::TABLE_QUESTION, &[]) };
+        for (key, read) in rows {
+            let Ok(q) = read.read_in_form::<QuestionRow>() else { continue };
+            let clean = ladder::without(q.clone(), &gone);
+            if clean != q {
+                questions += 1;
+                batch = batch.and(put(RowKey::new(kinds::TABLE_QUESTION, key), kinds::QUESTION, read.place, Some(&read), &clean)?);
+            }
+        }
+        Ok(Answer { output: encode(&Scrubbed { questions }), batch, ..Answer::default() })
     }
 
     fn get(&self, cx: &ActContext, view: &dyn View, args: QuestionRef) -> Result<Answer, Refusal> {
@@ -303,6 +329,9 @@ impl CompiledBody for VolumeBody {
         let Some(decl) = self.declaration.verbs.iter().find(|v| &v.name == name) else {
             return Err(Refusal::new(words::NO_SUCH_ENTRY, format!("{name} is not an entry of the pack")));
         };
+        if name == &verbs::HEARD {
+            return self.heard(view, input);
+        }
         let frame = read_input(decl, &cx.place, input)?;
         let args = &frame.args;
         match name.as_str() {

@@ -4,11 +4,12 @@ use crate::forms::names as form;
 use crate::{EFFECT_QUESTION_ROWS, PACK, keys, kinds, outside, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
+use core_pack_api::decls::grant::powers;
 use core_pack_api::decls::grant::roles::{ADMIN, STEWARD};
 use core_pack_api::decls::schedule::{JobDecl, LapseAfter, Trigger, When};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Value};
 use core_pack_api::rows::store::{KindDecl, Shape};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
+use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
 
 pub const VERSION: Version = Version::new(0, 1, 0);
 
@@ -38,7 +39,12 @@ pub fn declaration() -> Declaration {
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     // A missed sweep is not made up: it lapses after one period (the old worker's tick was a plain interval).
-    d.jobs = vec![JobDecl::new(verbs::SWEEP, When::Setting(keys::SWEEP_EVERY)).lapse_after(LapseAfter::Fixed { ms: SWEEP_EVERY_MS })];
+    // The one job that hears: the erase of a person or an agent takes its id out of the questions that name it.
+    d.hears = vec![kinds::PERSON];
+    d.jobs = vec![
+        JobDecl::new(verbs::SWEEP, When::Setting(keys::SWEEP_EVERY)).lapse_after(LapseAfter::Fixed { ms: SWEEP_EVERY_MS }),
+        JobDecl::hearing(verbs::HEARD).under_power(powers::WORK),
+    ];
     d.words = Words {
         purposes: vec![Name::new("volume.verb_subject")],
         receipt_words: Vec::new(),
@@ -46,10 +52,11 @@ pub fn declaration() -> Declaration {
         role_presets: role_presets(),
     };
     // The Grant it asks for itself, only what its code uses: its job's act, that act's one nested call, and the
-    // read of the settlement row of `tasks` the sweep looks at. NAMES[tasks]: `tasks.ask`.
+    // read of the settlement row of `tasks` the sweep looks at, and the work of its entry that hears.
+    // NAMES[tasks]: `tasks.ask`.
     // CHOICE[vol-2]: the count is the core's (two tallies, need G189) and is never kept by this pack; until G189 a
     // host reports, so the pack asks no power to report for itself.
-    d.grant_asked = GrantAsked { powers: [verbs::SWEEP, outside::TASKS_ASK, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
+    d.grant_asked = GrantAsked { powers: [verbs::SWEEP, outside::TASKS_ASK, powers::READ, powers::WORK].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -61,6 +68,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // undo is not stated (the brief named `volume.label`; a label undoes nothing of a report).
         VerbDecl::write(verbs::REPORT, form::REPORT_ARGS, form::REPORTED, classes::REVERSIBLE_WORK, Undo::Unstated, &fx),
         VerbDecl::write(verbs::SWEEP, form::SWEEP_ARGS, form::SWEPT, classes::REVERSIBLE_WORK, Undo::Unstated, &fx),
+        // The entry that hears: only the core calls it, with the changes it made the frame of.
+        VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(verbs::HEARD, form::HEARD, form::SCRUBBED, classes::STANDING_GRANT_WORK, Undo::Unstated, &fx) },
         VerbDecl::write(verbs::ANSWER, form::ANSWER_ARGS, form::MOVED, classes::REVERSIBLE_WORK, Undo::Unstated, &fx),
         // A label replaces a label and cannot be taken back to none: no undo is stated.
         VerbDecl::write(verbs::LABEL, form::LABEL_ARGS, form::MOVED, classes::REVERSIBLE_WORK, Undo::Unstated, &fx),

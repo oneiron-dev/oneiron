@@ -52,6 +52,8 @@ pub mod verbs {
     pub const REPORT: Name = Name::new("volume.report");
     /// The job's act: the rule, else the typed question, else a question to a person, for each open question.
     pub const SWEEP: Name = Name::new("volume.sweep");
+    /// The entry that hears the erase of a person or an agent: only the core calls it.
+    pub const HEARD: Name = Name::new("volume.heard");
     /// The pack's own act when the question it asked of a person is settled.
     pub const ANSWER: Name = Name::new("volume.answer");
     /// An Owner's or an Admin's later word: a bot, or a valid burst.

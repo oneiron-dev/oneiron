@@ -52,7 +52,7 @@ fn the_declaration_is_stable_every_key_is_normal_and_it_asks_only_what_its_code_
     assert_eq!(int(&keys::SWEEP_PAGE), Some(256));
     // The Grant it asks for itself: its job's act, that act's one nested call, the read of the settlement.
     let asked: Vec<Name> = d.grant_asked.powers.iter().cloned().collect();
-    let mut owed = vec![verbs::SWEEP, outside::TASKS_ASK, core_pack_api::decls::grant::powers::READ];
+    let mut owed = vec![verbs::SWEEP, outside::TASKS_ASK, core_pack_api::decls::grant::powers::READ, core_pack_api::decls::grant::powers::WORK];
     owed.sort();
     assert_eq!(asked, owed, "no power that no code of the pack uses");
     assert!(d.words.receipt_words.is_empty(), "no receipt word is declared: no act ends in one");
@@ -153,6 +153,26 @@ fn a_settlement_with_one_of_the_two_answers_answers_and_every_other_puts_the_que
     assert!(others.iter().all(|how| ladder::after_settlement(how, Moment(42)) == QuestionState::Open));
 }
 
+/// Old FIX 3520: a question folds without an actor an erase took. The name of an erased caller is dropped with its
+/// count; an answer and a label an erased person gave stand without the id; nothing of another id changes.
+#[test]
+fn a_question_without_an_erased_id_drops_its_name_and_keeps_the_answers_without_the_id() {
+    let mut args = report(Subject::Verb(Name::new("mail.send")), 60_000_000);
+    args.names = vec![Named { name: caller(1), count: 9 }, Named { name: caller(2), count: 5 }];
+    let (mut row, _) = ladder::fold(None, &args, Moment(1), &t());
+    row.state = QuestionState::Answered { verdict: Verdict::ABot, by: AnsweredBy::Person(id(1)), at: Moment(2) };
+    row.label = Some(Label { verdict: Verdict::ValidBurst, by: Some(id(1)), at: Moment(3) });
+    row.earlier = Some(Earlier { verdict: Verdict::ABot, by: AnsweredBy::Person(id(1)), at: Moment(0), label: row.label });
+    assert_eq!(ladder::without(row.clone(), &[id(7)]), row, "another id's erase changes nothing");
+    let clean = ladder::without(row.clone(), &[id(1)]);
+    assert_eq!(clean.names, vec![Named { name: caller(2), count: 5 }]);
+    assert_eq!(clean.tally, 60_000_000, "the subject's own tally stays");
+    assert_eq!(clean.state, QuestionState::Answered { verdict: Verdict::ABot, by: AnsweredBy::ErasedPerson, at: Moment(2) });
+    let unsigned = Some(Label { verdict: Verdict::ValidBurst, by: None, at: Moment(3) });
+    assert_eq!((clean.label, clean.earlier), (unsigned, Some(Earlier { verdict: Verdict::ABot, by: AnsweredBy::ErasedPerson, at: Moment(0), label: unsigned })));
+    assert!(!postcard::to_allocvec(&clean).unwrap().windows(33).any(|w| w == id(1).to_stored()), "no byte of the id is left in the row");
+}
+
 proptest! {
     /// Old `evidence.rs` `fold`: a crossing of a subject whose question is open adds a count and writes no new
     /// question, whatever the order of the moments.
@@ -177,7 +197,7 @@ proptest! {
     #[test]
     fn an_answer_covers_the_next_crossing_for_its_seconds_and_is_kept_when_a_new_question_opens(answered in 0u64..1_000_000_000, after in 0u64..10_000_000) {
         let (mut row, _) = ladder::fold(None, &report(caller(2), 2_000_000), Moment(answered), &t());
-        let label = Some(Label { verdict: Verdict::ABot, by: id(6), at: Moment(answered) });
+        let label = Some(Label { verdict: Verdict::ABot, by: Some(id(6)), at: Moment(answered) });
         row.state = QuestionState::Answered { verdict: Verdict::ValidBurst, by: AnsweredBy::Person(id(5)), at: Moment(answered) };
         row.label = label;
         let at = Moment(answered + after);

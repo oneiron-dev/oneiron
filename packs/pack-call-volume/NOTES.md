@@ -2,10 +2,10 @@
 
 ## The three numbers (on the builders' machine, a shared machine under load near 28)
 - Check after a one-line edit: 0.33 s (4 jobs).
-- Tests: 1.3 s to run 21 tests (`tools/test_change.py`; 2.7 s with the build of the test binary): 10 pure, 11 through the base host; ONE test binary
-  `tests/call_volume/main.rs`.
-- Lines of Rust: 1,649 (`check_budget.py`), of them 1,059 code and 590 tests by `wc -l`. The code stands for 1,149
-  old lines; 75 of the 1,059 are the forms of `tasks` spelt again (NAMES[tasks]), which a pack cannot name.
+- Tests: 1.6 s to run 23 tests (`tools/test_change.py`; 3.9 s with the build of the test binary): 11 pure, 12
+  through the base host; ONE test binary `tests/call_volume/main.rs`.
+- Lines of Rust: 1,776 (`check_budget.py`), of them 1,129 code and 647 tests by `wc -l`. The code stands for 1,149
+  old lines; 75 of the 1,129 are the forms of `tasks` spelt again (NAMES[tasks]), which a pack cannot name.
 
 ## The gate (the brief, section 6)
 | # | sentence | result | test or need |
@@ -16,7 +16,7 @@
 | 4 | the same kind of crossing while an answer is in force writes no new question and adds a count | NOT PASSED in a vault (no rung can answer today: VOL-GRANT-COVERS, VOL-ROLE-HOLDERS); the rule is a property (`an_answer_covers_the_next_crossing_for_its_seconds_and_is_kept_when_a_new_question_opens`) and the open-question half is in s1 |
 | 5 | after a close and a reopen one tick sweeps the open question again; a replay asks no model again and leaves one question of `tasks` | PART: `a_close_a_reopen_and_ticks_sweep_the_open_question_again_and_leave_one_question` proves the sweep runs once before and once after, with no ask, one question; the `tasks` half is NOT PASSED (VOL-ROLE-HOLDERS) |
 | 6 | a Member reads no question; an Admin reads and labels one; the row holds counts and names, no content | PASSED | `s6_a_member_reads_no_question_an_admin_reads_and_labels_one_and_the_row_holds_counts_and_names` (the Member's refusal is the Gate's `grant.missing_power`; out of the question's place it is `volume.no_such_question`) |
-| 7 | an erase of the caller reaches the questions about it | PASSED for the questions ABOUT the caller: `s7_an_erase_of_the_caller_reaches_every_question_about_it_and_no_other`. NOT PASSED for another subject's question that NAMES the caller: VOL-ERASE-NAMES |
+| 7 | an erase of the caller reaches the questions about it | PASSED: `s7_an_erase_of_the_caller_reaches_every_question_about_it_and_no_other` (the questions ABOUT the caller, of every kind, in the erase's commit) and `s7_an_erase_of_a_caller_takes_its_id_out_of_another_subjects_question_that_names_it` (another subject's question that NAMES the caller, at two places, by the entry that hears). NOT PASSED for a caller let in before the pack's install and not changed since: VOL-HEARD-ERASE |
 | 8 | money: the rule rung takes no hold; the typed question takes its hold below the typed path; the line short. Owner locked out: "a bot" changes no Grant; `volume.on` off: no call treated differently | PART: `s8_with_volume_on_off_no_call_is_treated_differently` PASSED; `s8_the_label_a_bot_changes_no_grant_and_the_caller_under_its_grant_calls_again` proves a LABEL "a bot" on a real caller that holds a Grant (no rung answers "a bot" today): `grant.show` answers the same bytes and the caller's next call is done. The money half is NOT PASSED (G9) |
 | 9 | a flood of plain reads inside one machine opens a question | NOT PASSED | G189 |
 
@@ -59,10 +59,17 @@ owner's to carry when it reports). `// CHOICE[vol-2]`: the count is the core's a
 - An erase of a caller (a person or an agent) takes every question ABOUT it, of every kind, in the same commit
   (the kind `volume.question` goes with `people.person`; sentence 7, tested by a scan of every stored row for a
   name only that caller's two questions held).
-- STAYS: another subject's question that NAMES the erased caller keeps its id and its count in `names` (a verb's
-  question names its busiest callers), and `earlier.by` and `label.by` keep the id of a person who answered or
-  labelled. The old code scrubbed an erased actor from other subjects' crossings (FIX 3520); here that is the need
-  VOL-ERASE-NAMES, and the pack builds no erase of its own.
+- DECISION (the lead's, on old FIX 3520): the scrub of an erased id out of OTHER subjects' questions is the pack's
+  own. The entry `volume.heard` hears `people.person`; on an erase or a delete every question that names the id
+  inside its body is written again without it: the name is dropped with its count (the old code folded "without
+  that actor"), the subject's own tally stays, an answer (`state`, `earlier.by`) or a label (`label.by`) that
+  person gave stands without the id (`ErasedPerson`, `None`). Tested at two places of the vault. The entry reads
+  the pack's own table once for each stretch that holds such an erase: linear in the questions kept.
+- STAYS: the name of a caller the pack was never told of (let in before the pack's install and not changed
+  since): the core tells an erase only of a row it told before (VOL-HEARD-ERASE). And between the erase and the
+  next tick the id still stands in those questions (the entry runs at a tick, not in the erase's commit).
+- STAYS, not reachable today: the text of an ask of `tasks` this pack made names the subject and the named callers
+  as ids; it is a row of `tasks` (the person rung asks nobody until VOL-ROLE-HOLDERS).
 - The row `volume.sweep_place` holds one key of a question (a subject's id and a kind's name); it is written over
   by the next sweep that moves and is not reached by a caller's erase.
 
@@ -89,5 +96,6 @@ None lean on this pack. Its names are in the job folder's `NAMES.md`: `volume.re
 `kind` -> `Reported`) is what an owner of a crossing calls; kind `volume.question` is not heard by design.
 
 ## Undo and class, as declared
-Every write is `checkin.class.reversible_work` and `Undo::Unstated`: a report takes back no row, and a label
-replaces a label but cannot be taken back to none.
+Every write a person or a job calls is `checkin.class.reversible_work` and `Undo::Unstated`: a report takes back
+no row, and a label replaces a label but cannot be taken back to none. `volume.heard` is the entry that hears:
+standing-grant work, `Undo::Unstated`, called by the core alone, under the power `memory.write` the pack asks.
