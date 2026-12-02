@@ -56,9 +56,6 @@ pub mod kinds {
     pub const SEASON: Name = Name::new("model.season");
     /// An offer resting on one machine: until when, why, how many strikes.
     pub const COOLDOWN: Name = Name::new("model.cooldown");
-    /// The turn of the fills a walk's attempts start at one place: one row a place, which holds the act that last
-    /// changed it. A walk's attempt binds its fill to it and changes it when it ends without waiting for a held fill.
-    pub const FILL: Name = Name::new("model.fill");
 }
 
 /// Its verbs. The power a caller needs is the verb's own name.
@@ -192,8 +189,8 @@ pub mod words {
     pub const NO_SUCH_VERB: Name = Name::new("model.no_such_verb");
     /// The reply did not fit its schema after the attempts `model.schema.attempts` allows.
     pub const SCHEMA_NOT_MET: Name = Name::new("model.schema_not_met");
-    /// The row an attempt's fill was bound to is gone or was changed (the offer's row, or the place's fill turn):
-    /// the fill is not done under the request made from it. Nothing was sent; the call may be made again.
+    /// The offer's row, which an attempt's fill is bound to, is gone or was changed: the fill is not done under the
+    /// request made from it. Nothing was sent; the call may be made again.
     pub const OFFER_CHANGED: Name = Name::new("model.offer_changed");
     /// An attempt off the record names an offer whose filler has not said that its entry keeps no answer.
     pub const ANSWER_KEPT: Name = Name::new("model.answer_kept");

@@ -278,8 +278,8 @@ fn a_reply_that_does_not_fit_is_asked_again_only_over_a_route_attested_as_no_thi
 fn the_rows_of_model_here_stay_on_the_machine_whose_report_wrote_them_and_every_other_kind_travels() {
     let declared = crate::declaration();
     let staying: Vec<_> = declared.kinds.iter().filter(|kind| !kind.travels()).map(|kind| kind.name.clone()).collect();
-    assert_eq!(staying, vec![crate::kinds::HERE, crate::kinds::FILL], "a filler's report and the turn of held fills are one machine's");
-    assert_eq!(declared.kinds.len(), 7);
+    assert_eq!(staying, vec![crate::kinds::HERE], "a filler's report is one machine's");
+    assert_eq!(declared.kinds.len(), 6);
 }
 
 // The old raw-control admission as a rule: every raw spelling of a tool needs tool calling, every raw spelling of a

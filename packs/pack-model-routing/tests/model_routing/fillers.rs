@@ -74,9 +74,10 @@ pub fn model_of(pack: &str) -> String {
     format!("{pack}-model")
 }
 
-/// The declaration and the body of the filler `pack`. One verb per operation it fills; the entry for `serve`
+/// The declaration and the body of the filler of one offer's line. One verb per operation it fills; the entry for `serve`
 /// counts, so it is a write, and it says that its answer (the model's words) is not kept.
-pub fn filler(pack: &'static str, script: Script, asks_first: bool, keeps_answer: bool) -> (Declaration, Filler) {
+pub fn filler_of(offer: &Offered) -> (Declaration, Filler) {
+    let (pack, script, asks_first, keeps_answer) = (offer.pack, offer.script, offer.asks_first, offer.keeps_answer);
     let (describe, serve, effect, table) = (name_under(pack, "describe"), name_under(pack, "serve"), name_under(pack, "request_rows"), table_requests(pack));
     let mut d = Declaration::new(Name::new(pack), Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
@@ -85,9 +86,9 @@ pub fn filler(pack: &'static str, script: Script, asks_first: bool, keeps_answer
     // A filler that asks first declares its entry as a one-way send: the Gate holds it for an ask every time.
     let (class, undo) = if asks_first { (OUTBOUND_SEND, Undo::OneWay) } else { (REVERSIBLE_WORK, Undo::Unstated) };
     let mut entry = VerbDecl::write(serve.clone(), form::SLOT_REQUEST, form::SLOT_ANSWER, class, undo, &[effect]).filling(port::SLOT, port::SERVE);
-    // A filler whose entry may be held keeps its answer: the attempt that waited on it reads it when it runs again
-    // (an answer that is not kept is "not at hand" then, and the attempt ends `model.not_confirmed`).
-    entry.answer_not_kept = !asks_first && !keeps_answer;
+    // A filler whose entry may be held keeps its answer, unless its line says that it asks AND keeps none: the Gate
+    // then hands the answer once to the attempt that waited on it.
+    entry.answer_not_kept = if asks_first { offer.asks_and_keeps_no_answer } else { !keeps_answer };
     let keeps_no_answer = entry.answer_not_kept;
     d.verbs = vec![VerbDecl::read(describe.clone(), form::NOTHING, form::SLOT_DESCRIBED).filling(port::SLOT, port::DESCRIBE), entry];
     d.ports_filled = vec![port::SLOT];
@@ -161,10 +162,12 @@ pub struct Offered {
     pub asks_first: bool,
     /// The filler's entry is a write whose answer the Gate keeps, as a normal write's is.
     pub keeps_answer: bool,
+    /// With `asks_first`: the held entry's answer is not kept (a paid model call's is not).
+    pub asks_and_keeps_no_answer: bool,
 }
 
 pub fn offered(pack: &'static str, script: Script) -> Offered {
-    Offered { pack, script, paid: PaidBy::Free, locality: Locality::ThirdParty, on_this_machine: false, prepaid: false, asks_first: false, keeps_answer: false }
+    Offered { pack, script, paid: PaidBy::Free, locality: Locality::ThirdParty, on_this_machine: false, prepaid: false, asks_first: false, keeps_answer: false, asks_and_keeps_no_answer: false }
 }
 
 pub fn offer_of(pack: &str) -> String {
@@ -178,7 +181,7 @@ pub fn vault_with(offers: &[Offered]) -> Vault {
     let mut build = Build::default().with_pack(declaration(), body());
     let mut declarations = vec![declaration()];
     for offer in offers {
-        let (declaration, body) = filler(offer.pack, offer.script, offer.asks_first, offer.keeps_answer);
+        let (declaration, body) = filler_of(offer);
         build = build.with_pack(declaration.clone(), body);
         declarations.push(declaration);
     }

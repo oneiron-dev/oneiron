@@ -44,11 +44,6 @@ pub(super) fn recovered_key(offer: &str, place: &Place) -> RowKey {
     key
 }
 
-/// The key of the one row of `model.fill` at a place: the turn of the fills a walk's attempts start there.
-pub(super) fn fill_turn_key(place: &Place) -> RowKey {
-    RowKey::new(kinds::FILL, postcard::to_allocvec(place).expect("plain data"))
-}
-
 /// The rows of the catalogue that are in force for one act.
 pub(super) struct Catalogue {
     pub providers: BTreeMap<String, Provider>,
@@ -248,8 +243,8 @@ impl Catalogue {
 pub(super) const ATTESTED_ROUTE: Option<Locality> = None;
 
 /// `model.offers`: the offers that can serve a role here for this caller, and for each that cannot, why. It is made
-/// from this act's own Settings: no other caller's list of models is read. As `model.bind` (a write, the first call
-/// of a walk) it also puts the place's fill turn when none stands: the row a walk's attempts bind their fills to.
+/// from this act's own Settings: no other caller's list of models is read. `model.bind` is the same answer as an act
+/// of its own (the first call of a walk), kept by the Gate with the walk's act: it writes no row.
 pub(super) fn offers(act: &Act<'_>) -> Result<Answer, Refusal> {
     let asked: OffersAsked = read(&act.input.args, "the question")?;
     let catalogue = act.catalogue();
@@ -258,9 +253,7 @@ pub(super) fn offers(act: &Act<'_>) -> Result<Answer, Refusal> {
         let offer = catalogue.offers.get(name)?;
         Some(OfferAble { offer: name.clone(), model: offer.model.clone(), provider: offer.provider.clone(), locality: catalogue.locality(offer)?, paid: offer.paid })
     });
-    let turn = fill_turn_key(&act.cx.place);
-    let batch = if act.name == &verbs::BIND && act.view.get(&turn).is_none() { Batch::new().put(Draft::of(turn, kinds::FILL, act.cx.place, &act.cx.act)) } else { Batch::new() };
-    Ok(Answer { output: encode(&OffersShown { role: binding.role.clone(), able: able.collect(), unable: binding.unable }), batch, ..Answer::default() })
+    Ok(Answer { output: encode(&OffersShown { role: binding.role.clone(), able: able.collect(), unable: binding.unable }), ..Answer::default() })
 }
 
 pub(super) fn no_role(bind: &Bind) -> Refusal {

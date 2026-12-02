@@ -5,7 +5,7 @@
 //! verbs refuse before anything is read or sent, and the Gate gives the hold of the refused act back. The pack's
 //! notes list what the paid attempt must do when the core carries it.
 
-use super::catalogue::{ATTESTED_ROUTE, cooldown_key, fill_turn_key, no_role, recovered_key};
+use super::catalogue::{ATTESTED_ROUTE, cooldown_key, no_role, recovered_key};
 use super::{Act, bounded_name, encode, read, unreadable};
 use crate::call_deadline::CallDeadline;
 use crate::cooldown::{self, AfterAnswer};
@@ -15,6 +15,9 @@ use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::store::{Batch, Draft};
 use core_pack_api::{Answer, BoundEnvelope, PortAnswer, PortCall};
 use std::collections::BTreeMap;
+
+/// The Gate's word for a fill whose ask a person answered with a no.
+const ASK_DENIED: &str = "gate.ask_denied";
 
 /// A failure as this pack keeps it: its lists and its text cut to the bounds.
 fn bounded(mut failure: Failure) -> Failure {
@@ -61,13 +64,10 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
     if unkept && !catalogue.here.get(&provider.filler).is_some_and(|here| here.serve_keeps_no_answer) {
         return Err(Refusal::new(words::ANSWER_KEPT, format!("the filler of this offer has not said that its entry keeps no answer ({} asks it): a call off the record is not handed to it", verbs::HERE_REPORT)));
     }
-    // EVERY fill is bound to a row of this pack, at the version this act read. An attempt that waits is bound to
-    // the offer's own row: a change, a remove or an erase of the offer ends a held fill refused. An attempt that
-    // does not wait is bound to the place's fill turn, which it changes itself when its fill is held.
-    let turn = fill_turn_key(&act.cx.place);
-    let bound = if asked.ends_when_held { act.view.get(&turn).map(|row| (turn, row.version())) } else { act.offer_row(&asked.offer) };
-    let (bound_row, revision) = bound.ok_or_else(|| Refusal::new(words::OFFER_CHANGED, "the row this attempt's fill is bound to does not stand here: nothing is sent"))?;
-    let envelope = BoundEnvelope::of_row(bound_row.clone(), revision, act.cx.actor.id);
+    // EVERY fill is bound to the offer's own row, at the version this act read: a change, a remove or an erase of
+    // the offer ends a held fill refused.
+    let (bound_row, revision) = act.offer_row(&asked.offer).ok_or_else(|| Refusal::new(words::OFFER_CHANGED, "the offer's row does not stand here: nothing is sent"))?;
+    let envelope = BoundEnvelope::of_row(bound_row, revision, act.cx.actor.id);
     // The offer's rest as this act counts it, whatever place's row carries it: a rest written above this place
     // binds an act here that has no row of its own (old `cooldown/offer_core.rs`: one state an offer). On probation
     // this attempt is the offer's one probe: the Gate runs one act at a time on a machine, and the request and its
@@ -103,15 +103,16 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
             }
             Err(_) => failed(FailureClass::CutAfterSend, "the filler's answer does not read as the port's form"),
         },
-        // The filler's act waits for an ask and this attempt's caller does not wait: the attempt ends as a refused
-        // route, and in the SAME commit the fill turn its fill is bound to changes, so the held fill ends refused
-        // and a later yes sends nothing.
-        PortAnswer::Held(_) if asked.ends_when_held => {
-            let turn = Draft::of(bound_row, kinds::FILL, act.cx.place, &act.cx.act);
-            return answered(failed(FailureClass::RouteRefused, "the filler's entry waits for a person's yes"), Batch::new().put(turn));
-        }
-        // The filler's act waits for an ask: this act waits on it, and this body runs again when it is decided.
+        // The filler's act waits for an ask and this attempt's caller said it does not wait: the attempt ends
+        // REFUSED, and the Gate ends the held fill and withdraws its ask with it (`gate.outer_act_ended`). Nobody
+        // is asked for a fill nobody waits for.
+        PortAnswer::Held(_) if asked.ends_when_held => return Err(Refusal::new(FailureClass::RouteRefused.word(), "the filler's entry waits for a person's yes and this attempt does not wait: nothing is sent and no ask stands")),
+        // The filler's act waits for an ask: this act waits on it. After the yes this body runs again and this same
+        // call is the fill's answer (handed once when the filler keeps none); after the no it is the refusal below.
         PortAnswer::Held(held) => return Ok(Answer::waiting_on(held)),
+        // The person asked said no: the filler's entry did not run, nothing was sent, and the no is the caller's to
+        // read as it is. No rest is counted against the offer.
+        PortAnswer::Refused(refusal) if refusal.word.as_str() == ASK_DENIED => return Err(refusal),
         // The row the fill was bound to is gone or was changed while it was held: it was not done.
         PortAnswer::Refused(refusal) if refusal.word.as_str() == "gate.envelope_changed" => return Err(Refusal::new(words::OFFER_CHANGED, "the offer was changed or erased while its filler's entry was held: nothing was sent under the old request")),
         // The filler's act was refused: only a word of the Gate from before its entry proves that nothing left.

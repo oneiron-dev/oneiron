@@ -72,17 +72,20 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
         // Every bound offer takes its call, in the bound order: none is skipped for what the rows say now.
         let name = &able.offer;
         let pass = |passed: &mut Vec<PassedOver>, why: Unable| passed.push(PassedOver { offer: name.clone(), why });
-        // A walk's caller is answered at once: its attempts do not wait for a filler that asks a person first.
-        let input = ActInput { args: encode(&AttemptAsked { offer: name.clone(), kind, call: asked.clone(), ends_when_held: true }), ..ActInput::default() }.encode();
+        // An attempt whose filler asks a person first WAITS on that fill, and the walk waits on the attempt: the
+        // yes has an act to hand the answer to, and the no ends the call refused with nothing sent.
+        let input = ActInput { args: encode(&AttemptAsked { offer: name.clone(), kind, call: asked.clone(), ends_when_held: false }), ..ActInput::default() }.encode();
         // One offer is asked again only for a reply that does not fit its schema, at most `model.schema.attempts`
         // times in all, and only over a route the Gate attests is no third party's: none is today (need G35).
         for asking in 1..=schema_attempts {
             let answered: AttemptAnswered = match act.core.call_verb(&attempt_verb, &input) {
                 InnerCall::Done(bytes) => read(&bytes, "the attempt's answer")?,
-                // The attempt waits on a held act: this act waits on it and runs again.
+                // The attempt waits on its filler's held entry: this act waits on the attempt and runs again after
+                // the ask is answered. An earlier attempt's kept answer is found again, in the same order.
                 InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
-                // An attempt of this act was made before and its answer is not at hand (a call off the record
-                // that ran again): whether it was served is not known, so nothing is sent again.
+                // An attempt of this act was made before and its answer is not at hand: a call off the record that
+                // waited (the Gate hands an answer that is not kept one act deep, to the attempt, and not two deep,
+                // to this walk). Whether it was served is not known here, so nothing is sent again.
                 InnerCall::DoneNotAtHand(_) => return Err(Refusal::new(words::NOT_CONFIRMED, "an attempt of this call was made before and its answer is not at hand: nothing is sent again")),
                 // The attempt verb refused it as resting (it began to rest after this walk was bound): until when
                 // and why are its row's to say.

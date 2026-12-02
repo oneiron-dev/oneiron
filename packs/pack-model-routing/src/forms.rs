@@ -644,9 +644,10 @@ pub struct AttemptAsked {
     pub offer: String,
     pub kind: CallKind,
     pub call: CallAsked,
-    /// The caller does not wait for a filler whose entry is held for a person's yes: the attempt ends as a refused
-    /// route and the held fill ends refused with it, so a later yes sends nothing. A walk sets it: its caller is
-    /// answered at once. Not set: the attempt waits on the held entry, bound to the offer's row as it stands.
+    /// The caller does not wait for a filler whose entry is held for a person's yes: the attempt ends REFUSED as a
+    /// refused route, and the Gate ends the held fill and withdraws its ask with it. Not set (a walk's attempts
+    /// too): the attempt waits on the held entry, bound to the offer's row as it stands, and is handed its answer
+    /// after the yes.
     pub ends_when_held: bool,
 }
 

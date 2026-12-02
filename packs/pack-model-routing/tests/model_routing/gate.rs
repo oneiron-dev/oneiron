@@ -503,34 +503,6 @@ fn a_members_attempt_that_waited_on_its_fillers_held_entry_runs_again_after_the_
     assert_eq!(requests_at(&mut vault, "filler-b"), 1, "ONE request reached the filler");
 }
 
-// A walk does not wait for a filler that asks a person first, and it leaves no held fill behind that could run
-// after its caller was answered: the attempt ends as a refused route and changes the fill turn its fill is bound
-// to in the same commit, so the Owner's later yes sends nothing. The attempt ends done, so its held fill and the
-// fill's ask stand until the Owner answers; at his yes the Gate drops the fill with the word of a changed envelope,
-// and a tick refuses nothing for an act the Gate itself dropped.
-#[test]
-fn a_members_generate_is_refused_while_its_fillers_ask_is_open_and_the_owners_yes_ends_the_held_fill_dropped_with_nothing_refused_at_a_tick_and_no_request_reached_the_filler_and_with_a_second_offer_the_walk_goes_on_to_it() {
-    let mut vault = vault_with(&[Offered { asks_first: true, ..offered("filler-b", serves) }]);
-    let member = vault.let_in("member-a", Some(home()));
-    let refusal = refused(vault.call_as(&member.key, verbs::GENERATE, &chat(), home()));
-    assert_eq!(refusal.word, FailureClass::RouteRefused.word(), "the member is told no: {refusal}");
-    assert_eq!(vault.open_asks().len(), 1, "the filler's ask is open");
-    let (at_the_yes, refused_at_the_tick) = vault.confirm_every_open_ask();
-    let dropped = at_the_yes.iter().filter(|receipt| receipt.end == core_gate::types::ReceiptEnd::Dropped && receipt.word == Some(Name::new("gate.envelope_changed"))).count();
-    assert_eq!(dropped, 1, "the held fill is gone at the Owner's yes, dropped once: {at_the_yes:?}");
-    assert!(refused_at_the_tick.is_empty(), "no tick refuses anything for the fill the Gate dropped: {refused_at_the_tick:?}");
-    assert!(vault.open_asks().is_empty(), "no ask stands after the Owner's yes");
-    assert!(vault.tick_after(HOUR_MS).refused.is_empty());
-    assert_eq!(requests_at(&mut vault, "filler-b"), 0, "NO request reached the filler after its caller was told no");
-    // With a second offer the walk goes on to it, and the first one's later yes still sends nothing.
-    let mut vault = vault_with(&[Offered { asks_first: true, ..offered("filler-b", serves) }, offered("filler-c", serves)]);
-    let member = vault.let_in("member-a", Some(home()));
-    let answered: CallAnswered = vault.done_by(Some(member.key), verbs::GENERATE, &chat(), home());
-    assert_eq!((answered.served.offer.clone(), answered.served.passed_over.clone()), (offer_of("filler-c"), vec![passed("filler-b", Unable::Failed(FailureClass::RouteRefused))]));
-    let _ = vault.confirm_every_open_ask();
-    assert_eq!((requests_at(&mut vault, "filler-b"), requests_at(&mut vault, "filler-c")), (0, 1));
-}
-
 // A fill that is held is bound to its offer's row as the attempt read it: the offer erased, or changed, while the
 // fill is held ends it refused, and the Owner's yes sends nothing under the old request.
 #[test]
