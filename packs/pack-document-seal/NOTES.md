@@ -53,6 +53,12 @@ is erased with nothing BY DESIGN (below), and no other row of the pack exists; a
 | the binding (`binding.rs`) | 305 | `crates/oneiron-organ-host/src/seal/binding.rs` (544): all its rules; its mutexes, the key's trait and the receipt written before the key runs are Secret's now (G5, SEAL-I1) | PORT |
 | the port's forms (`seal_port.rs`) | 201 | copied from `esign`'s published names (34b5806e) | COPY of a name |
 
+Numbered fixes of the ported files: binding FIX 6270 (one place per rung, or one larger place) is a property
+(`..._once_for_each_place`, two rungs); FIX 6271 (a bounded alias of a long operation id) has nothing to bound, the
+operation being a fixed-length id. The fetch's FIX 7655, 8455, 8457 (the fetcher's memory leases and its cache) and
+FIX 6196 (the organ host's hold of a fetched body) are the broker's and the core's mechanisms (brief section 3,
+REWRITE): no property here.
+
 ## What stays after an erase, and why
 - `seal.identity` rows: erased with nothing (brief section 2): an old identity stays so that old seals verify. A row
   holds the Owner's label, public certificates (which name the sealing entity, as every certificate does) and the

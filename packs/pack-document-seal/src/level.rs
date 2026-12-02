@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron-server/src/api/esign/seal_worker.rs @ fc850abbb26
 //! The level a seal is made at. Ported from the old seal loop's rule (`crates/oneiron-server/src/api/esign/
 //! seal_worker.rs` lines 194 to 260): plain with no time stamp service, trusted time with one, revocation proofs
 //! when revocation origins are set too. The level asked (`esign`'s request) and `seal.level` can only lower it.

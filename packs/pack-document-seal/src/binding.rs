@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron-organ-host/src/seal/binding.rs @ fc850abbb26
 //! The seal's binding, the compiled part's one sharp rule (SEAL-I2). Ported from the old organ host's binding
 //! (`crates/oneiron-organ-host/src/seal/binding.rs`): the key signs only the signed attributes of a signature place
 //! (a revision) written after the frozen bytes, whose messageDigest this part computed itself over that place's
