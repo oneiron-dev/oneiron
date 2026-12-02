@@ -13,3 +13,7 @@ the goal. It admits nothing: the pack that owns the thing reads the verdict (`ex
 - `experiment.expose` records the serving of a sealed cohort before any case is opened; `experiment.confirm` then
   scores and writes the verdict: better, not better, trade-off or unknown. A tie on every axis is not better.
 - The writer of a candidate neither exposes nor confirms it.
+- A verdict "trade-off" (a gain on one axis against a loss on another, no floor lost) goes to `experiment.tradeoff`:
+  a preference the goal already holds answers it; else the vault's Owners are asked once. Whoever answers records the
+  pick with `experiment.pick.record`; a person's pick becomes a preference of the goal. No pick changes a goal.
+- A weave waits for a held-out win in its campaign and takes two distinct, measured parents.
