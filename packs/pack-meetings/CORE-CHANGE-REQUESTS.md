@@ -3,3 +3,5 @@
 `id | the signature or behaviour you need | why, in ten words | which sentence it blocks`
 
 MEET-N1 | a claim a pack's OWN job states from evidence it cites (`state_claim` in the entry that hears, writer class Outside) lands believed, as an outcome entry that is never held; today an Outside writer may label only `ToolOutput` or `Imported`, and the claim lands `Proposed` | an outcome earned by evidence is read without a person's accept | 4 (a landed session writes `held`), and the hearing's `cancelled_pre_start`
+MEET-N2 | a body learns that the view of its act WITHHOLDS a believed claim about a subject (a count, as `sources_seen` gives for a row's sources), so a withheld deciding claim (a hidden `calendar.status` of cancelled) is not read as absent | the old test refused an event with any unreadable claim | 1 (the test, for a reader who is not shown every claim of the event)
+MEET-N3 | an armed job's verb declared `Callers::CoreOnly` fires (today its firing is refused `gate.no_such_verb`: "an entry only the core calls") | a one-time job is no verb a person should call | none (the body answers a hand call with nothing written)

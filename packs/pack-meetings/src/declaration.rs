@@ -92,8 +92,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::OUTCOME_ANSWER, form::OUTCOME_ANSWER, form::OUTCOME_STATED, Undo::ByVerb { verb: verbs::OUTCOME_ANSWER }),
         write(verbs::OPT_IN_SET, form::OPT_IN, form::OPT_IN_STATED, Undo::ByVerb { verb: verbs::OPT_IN_SET }),
         write(verbs::WATCH, form::EVENT_REF, form::WATCHED, Undo::Unstated),
-        // The two armed jobs. A key a caller hands in is cut to the call's place like any other; only the pack's
-        // own firing (`is_own_act_of`) ends quietly on a row it is not given.
+        // The two armed jobs. An armed job's verb may not be core-only (its firing is refused, `gate.no_such_verb`:
+        // MEET-N3); a call by hand is cut to the call's place and writes nothing, so no hand call delivers a brief
+        // early or counts an ask (sentence 5 counts the asks).
         write(jobs::BRIEF_DELIVER, form::CORE_FRAME, form::BRIEF_DELIVERED, Undo::Unstated),
         write(jobs::OUTCOME_ASK, form::CORE_FRAME, form::ASK_DONE, Undo::Unstated),
         // The entry that hears: only the core calls it.
@@ -110,6 +111,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::BRIEF_MAX_WORDS, defaults::BRIEF_MAX_WORDS),
         KeyDecl::new(keys::BRIEF_EXTERNAL_ONLY, Value::Bool(defaults::BRIEF_EXTERNAL_ONLY), Value::Bool(true), CompareRule::NotComparable)
             .at(&[PlaceKind::Vault]),
+        // CHOICE[MEET-3]: the grace is a Setting, not a row of a manifest.
         int(keys::OUTCOME_GRACE_SECS, defaults::OUTCOME_GRACE_SECS),
         int(keys::OUTCOME_CATCH_UP_SECS, defaults::OUTCOME_CATCH_UP_SECS),
         int(keys::OUTCOME_RE_ASK_LOCAL_HOUR, defaults::OUTCOME_RE_ASK_LOCAL_HOUR),

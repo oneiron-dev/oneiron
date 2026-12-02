@@ -100,11 +100,14 @@ impl MeetingsBody {
     }
 
     /// `meetings.brief.deliver`, armed for a watch: reads the event again; delivers once for this start, while the
-    /// meeting has not started; a blank brief writes nothing.
+    /// meeting has not started; a blank brief writes nothing. Only the pack's own firing delivers.
     pub(super) fn deliver(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let key = armed_about(input)?;
         let (row, watch) = self.armed_watch(cx, view, &key)?;
         let nothing = done(&BriefDelivered { event: watch.event, brief: None, words: 0 }, Batch::new());
+        if !own_act(cx) {
+            return Ok(nothing);
+        }
         let Ok(seen) = read_event(core, watch.event) else { return Ok(nothing) };
         let moved = span_secs(&seen).0.saturating_mul(1_000) != watch.start_ms;
         if moved || watch.brief.is_some() || cx.at.0 >= watch.start_ms {
@@ -129,12 +132,13 @@ impl MeetingsBody {
     /// `meetings.outcome.ask`, armed for a watch: asks after the grace and once more the next morning, while no
     /// outcome stands; then, or when it runs past the catch-up window, the question rests `unknown` with no ask open.
     /// G9: the typed question to the owner is not in the core; the ask is counted and ends in `meetings.asked`.
+    /// Only the pack's own firing counts: a call by hand writes nothing.
     pub(super) fn ask(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let key = armed_about(input)?;
         let (row, watch) = self.armed_watch(cx, view, &key)?;
         let event = watch.event;
         let quiet = |asked, rested| AskDone { event, asked, rested };
-        if watch.settled {
+        if watch.settled || !own_act(cx) {
             return Ok(done(&quiet(false, false), Batch::new()));
         }
         let Ok(seen) = read_event(core, event) else { return Ok(done(&quiet(false, false), Batch::new())) };
