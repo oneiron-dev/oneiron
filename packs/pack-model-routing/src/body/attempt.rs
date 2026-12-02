@@ -5,15 +5,15 @@
 //! verbs refuse before anything is read or sent, and the Gate gives the hold of the refused act back. The pack's
 //! notes list what the paid attempt must do when the core carries it.
 
-use super::catalogue::{cooldown_key, no_role};
+use super::catalogue::{ATTESTED_ROUTE, cooldown_key, fill_turn_key, no_role, recovered_key};
 use super::{Act, bounded_name, encode, read, unreadable};
 use crate::call_deadline::CallDeadline;
 use crate::cooldown::{self, AfterAnswer};
-use crate::forms::{AttemptAnswered, AttemptAsked, Cooldown, Failure, FailureClass, Finish, ModelLimits, Route, SlotAnswer, SlotRequest, Terminal, Unable, bounds, wire_params};
+use crate::forms::{AttemptAnswered, AttemptAsked, Cooldown, CooldownWhy, Failure, FailureClass, Finish, Locality, ModelLimits, Route, SlotAnswer, SlotRequest, Terminal, Unable, bounds, wire_params};
 use crate::{kinds, port, verbs, words};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::store::{Batch, Draft};
-use core_pack_api::{Answer, PortAnswer, PortCall};
+use core_pack_api::{Answer, BoundEnvelope, PortAnswer, PortCall};
 use std::collections::BTreeMap;
 
 /// A failure as this pack keeps it: its lists and its text cut to the bounds.
@@ -54,6 +54,20 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
     let (Some(locality), Some(codec)) = (catalogue.locality(offer), provider.codecs.get(&asked.kind)) else {
         return Err(Refusal::new(words::OFFER_NOT_BOUND, "this offer's provider names no codec for this kind of call"));
     };
+    // Off the record: only a filler that said of its own entry that the Gate keeps no answer of it is asked (the
+    // port's contract, `SlotDescribed::serve_keeps_no_answer`, as its last report here has it). Every other filler
+    // would leave the model's words in a kept answer: it is not called.
+    let unkept = act.name == &verbs::ATTEMPT_FREE_UNKEPT || act.name == &verbs::ATTEMPT_PAID_UNKEPT;
+    if unkept && !catalogue.here.get(&provider.filler).is_some_and(|here| here.serve_keeps_no_answer) {
+        return Err(Refusal::new(words::ANSWER_KEPT, format!("the filler of this offer has not said that its entry keeps no answer ({} asks it): a call off the record is not handed to it", verbs::HERE_REPORT)));
+    }
+    // EVERY fill is bound to a row of this pack, at the version this act read. An attempt that waits is bound to
+    // the offer's own row: a change, a remove or an erase of the offer ends a held fill refused. An attempt that
+    // does not wait is bound to the place's fill turn, which it changes itself when its fill is held.
+    let turn = fill_turn_key(&act.cx.place);
+    let bound = if asked.ends_when_held { act.view.get(&turn).map(|row| (turn, row.version())) } else { act.offer_row(&asked.offer) };
+    let (bound_row, revision) = bound.ok_or_else(|| Refusal::new(words::OFFER_CHANGED, "the row this attempt's fill is bound to does not stand here: nothing is sent"))?;
+    let envelope = BoundEnvelope::of_row(bound_row.clone(), revision, act.cx.actor.id);
     // The offer's rest as this act counts it, whatever place's row carries it: a rest written above this place
     // binds an act here that has no row of its own (old `cooldown/offer_core.rs`: one state an offer). On probation
     // this attempt is the offer's one probe: the Gate runs one act at a time on a machine, and the request and its
@@ -61,9 +75,13 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
     let earlier = catalogue.cooldowns.get(&asked.offer);
     let route = Route { provider: provider.name.clone(), codec: codec.clone(), host: provider.host.clone(), base_path: provider.base_path.clone(), login: provider.login };
     let AttemptAsked { kind, call, .. } = asked.clone();
-    let limits = catalogue.models.get(&offer.model).map(ModelLimits::of).unwrap_or_default();
-    let request = SlotRequest { kind, model: offer.wire_model.clone(), route, messages: call.messages, tools: call.tools, params: wire_params(&call.params, locality).unwrap_or_default(), provider_options: BTreeMap::new(), schema: call.schema, deadline: call.deadline, limits, voice: call.voice };
-    let answer = match act.core.call_port(&PortCall::new(port::SLOT, port::SERVE).filled_by(provider.filler.clone()), &encode(&request), None) {
+    let limits = ModelLimits { provider_max_output_tokens: provider.max_output_tokens, ..catalogue.models.get(&offer.model).map(ModelLimits::of).unwrap_or_default() };
+    // No route is attested: the parameters kept for an own server are stripped for every filler.
+    let params = wire_params(&call.params, ATTESTED_ROUTE.unwrap_or(Locality::ThirdParty)).unwrap_or_default();
+    let raw_controls = provider.raw_controls.iter().take(bounds::LIST_ENTRIES).cloned().collect();
+    let request = SlotRequest { kind, model: offer.wire_model.clone(), route, messages: call.messages, tools: call.tools, params, provider_options: BTreeMap::new(), schema: call.schema, deadline: call.deadline, limits, voice: call.voice, raw_controls };
+    let answered = |answer: SlotAnswer, batch: Batch| Ok(Answer { output: encode(&AttemptAnswered { answer, model: offer.model.clone(), locality, cost: None, attempt: act.cx.act }), batch, ..Answer::default() });
+    let answer = match act.core.call_port(&PortCall::new(port::SLOT, port::SERVE).filled_by(provider.filler.clone()), &encode(&request), Some(&envelope)) {
         PortAnswer::Answered(bytes) => match postcard::from_bytes::<SlotAnswer>(&bytes) {
             // The filler's entry is done, so its request left: an answer this pack cannot take is an end that
             // is not known. Nothing is sent to a next offer.
@@ -71,14 +89,26 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
             // Two terminals that disagree: whether the answer is whole is not known, and no health is credited.
             Ok(SlotAnswer::Served { terminal: Terminal { finish: Finish::Incomplete, .. }, .. }) => failed(FailureClass::CutAfterSend, "the answer's terminal is marked incomplete"),
             Ok(SlotAnswer::Failed(failure)) => SlotAnswer::Failed(bounded(failure)),
-            // A reason of the provider's own never reads as one the engine wrote, whatever the filler did.
-            Ok(SlotAnswer::Served { parts, terminal: Terminal { finish: Finish::Other { name }, usage, model_answered } }) => SlotAnswer::Served { parts, terminal: Terminal { finish: Finish::of_provider(&name), usage, model_answered } },
-            Ok(served) => served,
+            Ok(SlotAnswer::Served { parts, terminal: Terminal { finish, usage, model_answered, partial } }) => {
+                // A reason of the provider's own never reads as one the engine wrote, whatever the filler did.
+                let finish = if let Finish::Other { name } = finish { Finish::of_provider(&name) } else { finish };
+                let model_answered = model_answered.map(|name| name.chars().take(bounds::NAME_BYTES / 4).collect());
+                SlotAnswer::Served { parts, terminal: Terminal { finish, usage, model_answered, partial: partial.map(bounded) } }
+            }
             Err(_) => failed(FailureClass::CutAfterSend, "the filler's answer does not read as the port's form"),
         },
+        // The filler's act waits for an ask and this attempt's caller does not wait: the attempt ends as a refused
+        // route, and in the SAME commit the fill turn its fill is bound to changes, so the held fill ends refused
+        // and a later yes sends nothing.
+        PortAnswer::Held(_) if asked.ends_when_held => {
+            let turn = Draft::of(bound_row, kinds::FILL, act.cx.place, &act.cx.act);
+            return answered(failed(FailureClass::RouteRefused, "the filler's entry waits for a person's yes"), Batch::new().put(turn));
+        }
         // The filler's act waits for an ask: this act waits on it, and this body runs again when it is decided.
         PortAnswer::Held(held) => return Ok(Answer::waiting_on(held)),
-        // The filler's act was refused: the word says whether its request may have left all the same.
+        // The row the fill was bound to is gone or was changed while it was held: it was not done.
+        PortAnswer::Refused(refusal) if refusal.word.as_str() == "gate.envelope_changed" => return Err(Refusal::new(words::OFFER_CHANGED, "the offer was changed or erased while its filler's entry was held: nothing was sent under the old request")),
+        // The filler's act was refused: only a word of the Gate from before its entry proves that nothing left.
         PortAnswer::Refused(refusal) => failed(FailureClass::of_refused_fill(refusal.word.as_str()), refusal.word.as_str()),
         // The filler was asked before in this act and its answer is not at hand.
         _ => return Err(Refusal::new(words::NOT_CONFIRMED, "the filler was asked before and its answer is not at hand: nothing is sent again")),
@@ -87,14 +117,17 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
     // act's id, so the same act gives the same row.
     let jitter = u64::from_le_bytes(act.cx.act.as_bytes()[..8].try_into().expect("eight bytes"));
     let put = |batch: Batch, row: &Cooldown| Ok::<Batch, Refusal>(batch.put(Draft::in_form(cooldown_key(&row.offer, &act.cx.place), kinds::COOLDOWN, act.cx.place, row).map_err(|_| unreadable("the cooldown row"))?));
-    let own = cooldown_key(&asked.offer, &act.cx.place);
     let mut batch = Batch::new();
     match &answer {
         SlotAnswer::Served { .. } => match cooldown::after_answer(earlier, now, &health) {
             AfterAnswer::Put(row) => batch = put(batch, &row)?,
-            // Stable again: this place's own row goes. A row of another place is its own writer's to end.
-            AfterAnswer::Remove if act.view.get(&own).is_some() => batch = batch.delete(own),
-            AfterAnswer::Remove | AfterAnswer::Keep => {}
+            // Stable again: a recovery is PUT at this place, beside its rest row. It ends every health rest of the
+            // offer that counted toward it, at this place, above it and inside it, on every machine; nothing is deleted.
+            AfterAnswer::Recovered => {
+                let row = Cooldown { offer: asked.offer.clone(), until: now, why: CooldownWhy::Recovered, strikes: 0, answers: 0, first_answer_at: None, probe_since: None };
+                batch = batch.put(Draft::in_form(recovered_key(&asked.offer, &act.cx.place), kinds::COOLDOWN, act.cx.place, &row).map_err(|_| unreadable("the cooldown row"))?);
+            }
+            AfterAnswer::Keep => {}
         },
         SlotAnswer::Failed(failure) => {
             if let Some(row) = cooldown::after_failure(&asked.offer, earlier, failure, now, &act.limit_bounds(), &health, jitter) {
@@ -109,5 +142,5 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
         }
     }
     // No cost is read back: only a paid attempt has one, and the paid path is closed.
-    Ok(Answer { output: encode(&AttemptAnswered { answer, model: offer.model.clone(), locality, cost: None, attempt: act.cx.act }), batch, ..Answer::default() })
+    answered(answer, batch)
 }

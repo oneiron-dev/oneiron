@@ -6,6 +6,7 @@ use crate::forms::{Bind, CallKind, Cooldown, CooldownWhy, Here, Locality, Model,
 use crate::model_facts::{self, FactFault};
 use crate::role_binding::{self, Binding, BindingFrom};
 use crate::{PACK, keys, kinds, port, verbs, words};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Row, RowKey};
@@ -34,6 +35,18 @@ fn cleared_key(offer: &str, place: &Place) -> RowKey {
     let mut key = cooldown_key(offer, place);
     key.key.extend(b"\0cleared");
     key
+}
+
+/// The key of the row a stable recovery puts at a place, beside that place's rest row: a put, so it travels.
+pub(super) fn recovered_key(offer: &str, place: &Place) -> RowKey {
+    let mut key = cooldown_key(offer, place);
+    key.key.extend(b"\0recovered");
+    key
+}
+
+/// The key of the one row of `model.fill` at a place: the turn of the fills a walk's attempts start there.
+pub(super) fn fill_turn_key(place: &Place) -> RowKey {
+    RowKey::new(kinds::FILL, postcard::to_allocvec(place).expect("plain data"))
 }
 
 /// The rows of the catalogue that are in force for one act.
@@ -102,12 +115,35 @@ impl Act<'_> {
     /// The rests this act counts, each with the place that wrote it: the cooldown rows written at the act's place,
     /// above it or inside it, less those an Owner's clear ended. A clear (a row whose why is `Cleared`) ends every
     /// rest of its offer written at its own place or inside it up to the moment the clear was written; a rest
-    /// written after it stands. The same rows give the same state on every machine: nothing is deleted.
+    /// written after it stands. A stable recovery (a row whose why is `Recovered`) ends every HEALTH rest of its
+    /// offer written at its own place, above it or inside it up to its moment: the rows that counted toward it. The
+    /// same rows give the same state on every machine: nothing is deleted, and a clear or a recovery counts
+    /// wherever it was written.
     pub(super) fn rests(&self) -> Vec<(Place, Cooldown)> {
-        let near = |row: &Row| self.in_force(row) || row.place.is_inside(&self.cx.place);
-        let rows: Vec<(Place, Moment, Cooldown)> = self.view.scan(&kinds::COOLDOWN, &[]).into_iter().filter(|(_, row)| near(row)).filter_map(|(_, row)| Some((row.place, row.stamp.when, row.read_in_form::<Cooldown>().ok()?))).collect();
-        let ended = |place: &Place, written: Moment, offer: &str| rows.iter().any(|(at, when, clear)| clear.why == CooldownWhy::Cleared && clear.offer == offer && place.is_inside(at) && written <= *when);
-        rows.iter().filter(|(place, written, row)| row.why != CooldownWhy::Cleared && !ended(place, *written, &row.offer)).map(|(place, _, row)| (*place, row.clone())).collect()
+        let near = |place: &Place| self.cx.is_own_act_of(&PACK) || self.cx.place.is_inside(place) || place.is_inside(&self.cx.place);
+        let rows: Vec<(Place, Moment, Cooldown)> = self.view.scan(&kinds::COOLDOWN, &[]).into_iter().filter_map(|(_, row)| Some((row.place, row.stamp.when, row.read_in_form::<Cooldown>().ok()?))).collect();
+        let ends = |end: &Cooldown, at: &Place, place: &Place, rest: &Cooldown| match end.why {
+            CooldownWhy::Cleared => place.is_inside(at),
+            CooldownWhy::Recovered => rest.why == CooldownWhy::Unhealthy && (place.is_inside(at) || at.is_inside(place)),
+            _ => false,
+        };
+        let ended = |place: &Place, written: Moment, rest: &Cooldown| rows.iter().any(|(at, when, end)| end.offer == rest.offer && written <= *when && ends(end, at, place, rest));
+        let is_rest = |row: &Cooldown| !matches!(row.why, CooldownWhy::Cleared | CooldownWhy::Recovered);
+        rows.iter().filter(|(place, written, row)| near(place) && is_rest(row) && !ended(place, *written, row)).map(|(place, _, row)| (*place, row.clone())).collect()
+    }
+
+    /// The row of an offer that is in force for this act (the nearest place's), by its key and the version read: what
+    /// the fill of an attempt that waits is bound to, so that a change, a remove or an erase of the offer ends a
+    /// held fill refused.
+    pub(super) fn offer_row(&self, name: &str) -> Option<(RowKey, Id)> {
+        let mut nearest: Option<(RowKey, Row)> = None;
+        for (key, row) in self.view.scan(&kinds::OFFER, &[]) {
+            let named = self.in_force(&row) && row.read_in_form::<Offer>().is_ok_and(|offer| offer.name == name);
+            if named && nearest.as_ref().is_none_or(|(_, known)| row.place.is_inside(&known.place)) {
+                nearest = Some((RowKey::new(kinds::OFFER, key), row));
+            }
+        }
+        nearest.map(|(key, row)| (key, row.version()))
     }
 
     /// Until when an offer rests and why, as its rows say now: the longest of the rests this act counts.
@@ -166,11 +202,11 @@ impl Act<'_> {
 }
 
 impl Catalogue {
-    /// Where an offer's model runs, for every rule that reads it (the schema re-ask, the parameters kept for the
-    /// owner's own server, the order of `model.prefer_local`): on this machine ONLY when its provider's row has no
-    /// host, for then its filler declares no request outside and the Gate lets nothing of it leave. A provider's row
-    /// WITH a host is a third party, whatever the row says of itself, until the Gate attests the route a request
-    /// left by. `None`: the offer's provider is not in the catalogue.
+    /// Where an offer's model runs AS ITS ROWS SAY: the name in an answer and the order of `model.prefer_local`. On
+    /// this machine when its provider's row has no host; a provider's row WITH a host is a third party, whatever the
+    /// row says of itself. It is no proof of where a request goes (a filler may hold an outside port of its own): the
+    /// schema re-ask and the parameters kept for an own server read [`ATTESTED_ROUTE`], not this. `None`: the
+    /// offer's provider is not in the catalogue.
     pub(super) fn locality(&self, offer: &Offer) -> Option<Locality> {
         let provider = self.providers.get(&offer.provider)?;
         Some(if provider.host.is_none() { Locality::OnDevice } else { Locality::ThirdParty })
@@ -205,8 +241,14 @@ impl Catalogue {
     }
 }
 
+/// Where the Gate attests that the fill of an attempt goes: nowhere yet (need G35). Until it does, NO offer is
+/// "on this machine" or "the owner's own server" for the two privileges of such a route: no reply is asked again
+/// for its schema and no own-server-only parameter is handed to any filler.
+pub(super) const ATTESTED_ROUTE: Option<Locality> = None;
+
 /// `model.offers`: the offers that can serve a role here for this caller, and for each that cannot, why. It is made
-/// from this act's own Settings: no other caller's list of models is read.
+/// from this act's own Settings: no other caller's list of models is read. As `model.bind` (a write, the first call
+/// of a walk) it also puts the place's fill turn when none stands: the row a walk's attempts bind their fills to.
 pub(super) fn offers(act: &Act<'_>) -> Result<Answer, Refusal> {
     let asked: OffersAsked = read(&act.input.args, "the question")?;
     let catalogue = act.catalogue();
@@ -215,7 +257,9 @@ pub(super) fn offers(act: &Act<'_>) -> Result<Answer, Refusal> {
         let offer = catalogue.offers.get(name)?;
         Some(OfferAble { offer: name.clone(), model: offer.model.clone(), provider: offer.provider.clone(), locality: catalogue.locality(offer)?, paid: offer.paid })
     });
-    Ok(Answer { output: encode(&OffersShown { role: binding.role.clone(), able: able.collect(), unable: binding.unable }), ..Answer::default() })
+    let turn = fill_turn_key(&act.cx.place);
+    let batch = if act.name == &verbs::BIND && act.view.get(&turn).is_none() { Batch::new().put(Draft::of(turn, kinds::FILL, act.cx.place, &act.cx.act)) } else { Batch::new() };
+    Ok(Answer { output: encode(&OffersShown { role: binding.role.clone(), able: able.collect(), unable: binding.unable }), batch, ..Answer::default() })
 }
 
 pub(super) fn no_role(bind: &Bind) -> Refusal {
@@ -309,7 +353,7 @@ pub(super) fn here_report(act: &Act<'_>) -> Result<Answer, Refusal> {
             PortAnswer::Answered(bytes) => {
                 let mut described: SlotDescribed = read(&bytes, "the filler's description")?;
                 described.models.truncate(bounds::PARTS);
-                let here = Here { filler, models: described.models, seen_at: act.cx.at };
+                let here = Here { filler, models: described.models, seen_at: act.cx.at, serve_keeps_no_answer: described.serve_keeps_no_answer };
                 batch = batch.put(Draft::in_form(row_key, kinds::HERE, act.cx.place, &here).map_err(|_| unreadable("the here row"))?);
                 changed.put += 1;
             }

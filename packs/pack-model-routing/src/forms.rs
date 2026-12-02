@@ -195,6 +195,13 @@ pub struct ModelLimits {
     pub reasoning: bool,
     pub context_tokens: u64,
     pub max_output_tokens: u64,
+    /// The model takes a last assistant message as the start of its own reply (the old prefill rule of the chat codec).
+    pub prefill: bool,
+    /// The model takes its earlier reasoning parts back in a request (the old reasoning-history rule).
+    pub reasoning_history: bool,
+    /// The provider row's own ceiling of output tokens, 0 for none stated: a filler sends the lower of this and the
+    /// caller's figure, and sends this one also when the caller asked none (old `models/output_cap.rs`).
+    pub provider_max_output_tokens: u64,
 }
 
 impl ModelLimits {
@@ -210,6 +217,9 @@ impl ModelLimits {
             reasoning: can(ModelAbility::Reasoning),
             context_tokens: model.context_tokens,
             max_output_tokens: model.max_output_tokens,
+            prefill: can(ModelAbility::Prefill),
+            reasoning_history: can(ModelAbility::ReasoningHistory),
+            provider_max_output_tokens: 0,
         }
     }
 }
@@ -238,10 +248,14 @@ pub struct SlotRequest {
     pub limits: ModelLimits,
     /// In a `Speak` call: the voice, by the provider's own name for it. None: the provider's default.
     pub voice: Option<String>,
+    /// The raw controls of this provider's wire that a caller may send, by name, as the provider's row lists them
+    /// (the old raw-control admission): a filler sends no other. Empty: none.
+    pub raw_controls: Vec<String>,
 }
 
 /// The parameter that names, as a JSON array of names, the parameters only a model on the owner's own server or on
-/// this device is sent (an answer cap, sampling). It never reaches a filler itself.
+/// this device is sent (an answer cap, sampling). It never reaches a filler itself. TODAY NO FILLER IS SENT THEM: no
+/// route of a fill is attested (need G35), so every attempt strips them as for a third party.
 pub const OWN_SERVER_ONLY_PARAM: &str = "own_server_only";
 
 /// The parameters a filler is sent for an offer of this locality (old `LlmRequest::wire_params`): the call's
@@ -310,6 +324,9 @@ pub struct Terminal {
     pub usage: Option<Usage>,
     /// The model that answered, in the provider's own words, when it said so.
     pub model_answered: Option<String>,
+    /// A part of the request failed and the rest answered (a rerank's batch: old `models/rerank.rs`): the failure of
+    /// that part. The parts given are those that answered; a score names its document by its index. None: whole.
+    pub partial: Option<Failure>,
 }
 
 /// The closed list of failure classes a filler answers. The walk holds the one rule for each ([`FailureClass::after`]).
@@ -448,6 +465,9 @@ pub struct ModelHere {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SlotDescribed {
     pub models: Vec<ModelHere>,
+    /// The filler says of its own entry for `serve` that the Gate keeps no answer of it: the entry is a read, or a
+    /// write declared with its answer not kept. Only such a filler is asked by the verbs off the record.
+    pub serve_keeps_no_answer: bool,
 }
 
 /// One event of an answer that comes in parts (old `LlmStreamEvent`). `part_id` names one part across its start,
@@ -514,7 +534,9 @@ pub struct CallAsked {
 /// Where an offer's model runs (old `ModelLocality`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Locality {
-    /// In a process on this machine: derived (the provider's row has no host), never typed in.
+    /// In a process on this machine: derived (the provider's row has no host), never typed in. It names the offer
+    /// and orders `model.prefer_local`; it is NO proof of where a request goes (an installed filler may hold an
+    /// outside port of its own), so it gives neither the schema re-ask nor an own-server-only parameter (need G35).
     OnDevice,
     /// The owner's own server. No rule reads it today: a provider's row with a host is a third party for every
     /// rule until the Gate attests the route a request left by.
@@ -523,19 +545,26 @@ pub enum Locality {
     ThirdParty,
 }
 
-/// The words of the Gate for a fill whose request may have left: a read outside whose end is not known, and a fill
-/// that was bound before and has changed. Neither proves that nothing was sent.
-const FILL_MAY_HAVE_LEFT: [&str; 2] = ["gate.read_outcome_unknown", "gate.fill_changed"];
+/// The words of the Gate that refuse a fill at its door, BEFORE the filler's entry ran: the port names no such
+/// filler, the pack is not installed or is halted, the calling verb lists no such operation, the caller holds no
+/// power for the entry. They are the ONLY refusals of a fill that prove nothing was handed to the filler.
+pub const FILL_REFUSED_BEFORE_ITS_ENTRY: [&str; 7] =
+    ["gate.port_names_no_filler", "gate.not_a_filler", "gate.port_operation_not_declared", "gate.nested_too_deep", "pack.not_installed", "pack.route_halted", "grant.missing_power"];
+
+/// The words of the scope that refuse a fill at the same door: the caller is no member of the place, or its role
+/// lacks the power. A refused route, which a client may try again.
+pub const FILL_ROUTE_REFUSED_BEFORE_ITS_ENTRY: [&str; 2] = ["scope.not_a_member", "scope.role_lacks_power"];
 
 impl FailureClass {
-    /// The class of an attempt whose filler's act was refused with this word: an end that is not known when the
-    /// request may have left (nothing goes to a next offer), a refused route for a word of the scope, and else
-    /// nothing was sent.
+    /// The class of an attempt whose filler's act was refused with this word. ONLY a word listed above proves that
+    /// nothing left: the next offer may be tried. Every other word (a word of the filler's own, `secret.answer_withheld`,
+    /// which comes after the provider was reached, a read whose end is not known, a word this build does not know) is
+    /// an end that is NOT KNOWN: the call ends and nothing goes to a next offer.
     pub fn of_refused_fill(word: &str) -> FailureClass {
         match word {
-            word if FILL_MAY_HAVE_LEFT.contains(&word) => FailureClass::CutAfterSend,
-            word if word.starts_with("scope.") => FailureClass::RouteRefused,
-            _ => FailureClass::NotSent,
+            word if FILL_REFUSED_BEFORE_ITS_ENTRY.contains(&word) => FailureClass::NotSent,
+            word if FILL_ROUTE_REFUSED_BEFORE_ITS_ENTRY.contains(&word) => FailureClass::RouteRefused,
+            _ => FailureClass::CutAfterSend,
         }
     }
 }
@@ -560,6 +589,9 @@ pub struct ServedBy {
     pub cost: Option<u64>,
     /// The act of the attempt that served: its receipt names the settlement that paid it.
     pub attempt: Id,
+    /// The model the provider SAID answered, when it said so (old `models/served.rs`): beside `model`, never in its
+    /// place. Usage is accounted to `model`, the model the binding admitted (old FIX 8314).
+    pub model_answered: Option<String>,
 }
 
 /// The output of every kind of call.
@@ -569,6 +601,8 @@ pub struct CallAnswered {
     pub finish: Finish,
     pub usage: Option<Usage>,
     pub served: ServedBy,
+    /// As [`Terminal::partial`]: a part of the request failed, with this failure, and the rest answered.
+    pub partial: Option<Failure>,
 }
 
 /// The input of `model.attempt.free` and `model.attempt.paid`: one attempt at one offer.
@@ -577,6 +611,10 @@ pub struct AttemptAsked {
     pub offer: String,
     pub kind: CallKind,
     pub call: CallAsked,
+    /// The caller does not wait for a filler whose entry is held for a person's yes: the attempt ends as a refused
+    /// route and the held fill ends refused with it, so a later yes sends nothing. A walk sets it: its caller is
+    /// answered at once. Not set: the attempt waits on the held entry, bound to the offer's row as it stands.
+    pub ends_when_held: bool,
 }
 
 /// The output of an attempt: the filler's answer, and what the walk needs to go on.
@@ -623,6 +661,9 @@ pub enum Unable {
     Failed(FailureClass),
     /// It is paid by use, and a paid request cannot be sent and answered inside its act yet (`model.paid_not_carried`).
     PaidNotCarried,
+    /// The call is off the record and this offer's filler has not said that its entry keeps no answer
+    /// (`model.answer_kept`): it is not asked.
+    AnswerKept,
 }
 
 /// An offer that can serve, in the order it would be tried.

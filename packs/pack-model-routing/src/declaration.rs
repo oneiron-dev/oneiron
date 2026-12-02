@@ -5,7 +5,7 @@ use crate::{PACK, UNIT_MICRO_USD, effects, keys, kinds, port, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::roles::{MEMBER, STEWARD};
-use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
+use core_pack_api::decls::schedule::{DAY_MS, JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, Loss, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, MoneyOut, PayerLine, PortDecl, PortOperation, Quote, Reach, RolePreset, Undo, VerbDecl, Version, Words};
@@ -38,7 +38,6 @@ pub(crate) mod defaults {
     pub const UNAVAILABLE_RETRY_AFTER_SECS: i64 = 5;
     pub const SCHEMA_ATTEMPTS: i64 = 3;
     pub const RETIRE_NOTICE_DAYS: [i64; 3] = [60, 30, 7];
-    pub const DAY_MS: u64 = 86_400_000;
     /// The season in force when none is pinned.
     pub const SEASON: &str = "latest";
     /// `model.when_unpaid`: the work waits for whoever pays.
@@ -63,6 +62,8 @@ pub fn declaration() -> Declaration {
     // What a filler serves here is a fact of the machine its report ran on: another machine's report must not read
     // as "ready here".
     d.kinds.push(KindDecl::new(kinds::HERE, kinds::HERE, Shape::Table).stays_on_one_machine("what a filler serves on the machine its report ran on"));
+    // The turn of a place's fills is this machine's: a held fill waits on one machine.
+    d.kinds.push(KindDecl::new(kinds::FILL, kinds::FILL, Shape::Table).stays_on_one_machine("the turn of the fills held on the machine an attempt ran on"));
     d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }, EffectDecl { name: effects::REQUEST_SENT, guarded: false }, EffectDecl { name: effects::WALK_BOUND, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
@@ -93,7 +94,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let write = |name: Name, input: Name, output: Name, undo: Undo, effects: &[Name]| VerbDecl::write(name, input, output, REVERSIBLE_WORK, undo, effects);
     let mut all = vec![VerbDecl::read(verbs::OFFERS, form::OFFERS_ASKED, form::OFFERS_SHOWN), write(verbs::CHOOSE, form::CHOOSE_ASKED, form::CHOSEN, Undo::OneWay, &[effects::REQUEST_SENT])];
     // The binding of a walk is an act of its own, so that its answer is kept with the walk's act: it writes no row.
-    all.push(write(verbs::BIND, form::OFFERS_ASKED, form::OFFERS_SHOWN, Undo::Unstated, &[effects::WALK_BOUND]));
+    all.push(write(verbs::BIND, form::OFFERS_ASKED, form::OFFERS_SHOWN, Undo::Unstated, &[effects::WALK_BOUND, effects::ROWS]));
     // The kinds of call: bind, then walk with the two attempt verbs. Their one effect is the attempts' own.
     for (name, _) in verbs::CALLS {
         let mut call = write(name.clone(), form::CALL_ASKED, form::CALL_ANSWERED, Undo::OneWay, &[effects::REQUEST_SENT]);
@@ -170,7 +171,7 @@ fn declared_keys() -> Vec<KeyDecl> {
 
 fn error_words() -> Vec<Name> {
     use words::*;
-    let mut all = vec![NO_OFFER, ALL_COOLING, UNPAID, CUT, NOT_CONFIRMED, OFFER_NOT_BOUND, OFFER_COOLING, OFFER_PAID_BY_USE, OFFER_NOT_PAID_BY_USE, QUOTE_BELOW_COST, PAID_NOT_CARRIED, ROW_INVALID, NO_SUCH_ROW, OVER_BOUND, UNREADABLE, NO_SUCH_VERB, SCHEMA_NOT_MET];
+    let mut all = vec![NO_OFFER, ALL_COOLING, UNPAID, CUT, NOT_CONFIRMED, OFFER_NOT_BOUND, OFFER_COOLING, OFFER_PAID_BY_USE, OFFER_NOT_PAID_BY_USE, QUOTE_BELOW_COST, PAID_NOT_CARRIED, ROW_INVALID, NO_SUCH_ROW, OVER_BOUND, UNREADABLE, NO_SUCH_VERB, SCHEMA_NOT_MET, OFFER_CHANGED, ANSWER_KEPT];
     all.extend(crate::forms::FailureClass::ALL.iter().map(|class| class.word()));
     all
 }

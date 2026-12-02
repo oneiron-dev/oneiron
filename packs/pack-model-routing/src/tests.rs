@@ -122,7 +122,7 @@ fn part() -> impl Strategy<Value = Part> {
 
 fn terminal() -> Terminal {
     let usage = Usage { input: InputUsage { total: 9, cache_read: 3, cache_write: 1 }, output: OutputUsage { total: 4, text: 3, reasoning: 1 } };
-    Terminal { finish: Finish::Other { name: "pause".to_string() }, usage: Some(usage), model_answered: Some("a-model".to_string()) }
+    Terminal { finish: Finish::Other { name: "pause".to_string() }, usage: Some(usage), model_answered: Some("a-model".to_string()), partial: None }
 }
 
 proptest! {
@@ -143,6 +143,7 @@ proptest! {
             deadline: deadline.map(Moment),
             limits: ModelLimits { tool_calling: true, context_tokens: secs, ..ModelLimits::default() },
             voice: Some("a-voice".to_string()),
+            raw_controls: vec!["thinking".to_string()],
         };
         let read: SlotRequest = postcard::from_bytes(&postcard::to_allocvec(&request).expect("plain data")).expect("it reads back");
         prop_assert_eq!(read, request);
@@ -194,16 +195,19 @@ proptest! {
     }
 }
 
-// A filler's refusal is no proof that nothing left: the Gate's two words for a read whose end is not known and for
-// a fill that was bound before end the call as not known; only a word of the scope is a refused route.
+// Only a word of the Gate from BEFORE the filler's entry proves that nothing left and hands on to a next offer.
+// Every other refusal of a fill is an end that is not known: a word of the filler's own, `secret.answer_withheld`
+// (it comes after the provider was reached), a read whose end is not known, a word this build does not know.
 #[test]
-fn a_fill_refused_after_its_read_may_have_left_or_after_it_was_bound_is_an_end_not_known_and_only_a_scope_word_is_a_refused_route() {
-    use crate::forms::{AfterFailure, FailureClass};
-    for word in ["gate.read_outcome_unknown", "gate.fill_changed"] {
+fn only_a_refusal_of_the_gate_from_before_the_fillers_entry_hands_on_and_every_other_refusal_of_a_fill_is_an_end_not_known() {
+    use crate::forms::{AfterFailure, FILL_REFUSED_BEFORE_ITS_ENTRY, FILL_ROUTE_REFUSED_BEFORE_ITS_ENTRY, FailureClass};
+    for word in FILL_REFUSED_BEFORE_ITS_ENTRY.iter().chain(&FILL_ROUTE_REFUSED_BEFORE_ITS_ENTRY) {
+        assert_eq!(FailureClass::of_refused_fill(word).after(), AfterFailure::HandOn, "{word}");
+    }
+    assert_eq!(FailureClass::of_refused_fill("scope.not_a_member"), FailureClass::RouteRefused);
+    for word in ["secret.answer_withheld", "gate.read_outcome_unknown", "gate.fill_changed", "gate.send_outcome_unknown", "a-filler.unreadable", "scope.outside_the_world", "gate.a_word_this_build_does_not_know"] {
         assert_eq!(FailureClass::of_refused_fill(word).after(), AfterFailure::NotKnown, "{word}");
     }
-    assert_eq!(FailureClass::of_refused_fill("scope.outside_the_world"), FailureClass::RouteRefused);
-    assert_eq!(FailureClass::of_refused_fill("grant.missing_power"), FailureClass::NotSent);
 }
 
 // A remove restores no row a put replaced, so neither verb names the other as its undo; no verb marks a probe as
@@ -233,17 +237,39 @@ fn of_two_rests_of_an_offer_that_end_together_the_one_that_counted_more_answers_
     assert_eq!(crate::cooldown::longest(&rows).map(|row| row.answers), Some(2));
 }
 
-// A reply is held to the types its schema names at the top, and a schema that does not read fits nothing.
+// A schema is held in full or not at all: nested types, enums, required keys, the entries of an array and the keys
+// a schema does not admit are checked at every depth, and a schema with a keyword that is not checked has a fault.
 #[test]
-fn a_reply_whose_key_is_not_of_the_type_its_schema_names_does_not_fit_and_a_schema_that_is_not_a_json_object_is_not_readable() {
+fn a_reply_is_held_to_its_schema_at_every_depth_and_a_schema_with_a_keyword_that_is_not_checked_or_nested_too_deep_has_a_fault() {
     use crate::forms::Part;
-    use crate::schema_fit::{fits, readable};
-    let schema = "{\"type\": \"object\", \"required\": [\"title\"], \"properties\": {\"title\": {\"type\": \"string\"}}}";
+    use crate::schema_fit::{DEPTH, fault, fits};
+    let schema = r#"{"type": "object", "required": ["title", "item"], "additionalProperties": false, "properties": {"title": {"type": "string"}, "item": {"type": "object", "required": ["kind"], "properties": {"kind": {"enum": ["a", "b"]}, "sizes": {"type": "array", "items": {"type": "integer"}}}}}}"#;
     let reply = |text: &str| vec![Part::Text { text: text.to_string(), signature: None }];
-    assert!(fits(schema, &reply("{\"title\": \"a title\"}")));
-    assert!(!fits(schema, &reply("{\"title\": 5}")), "a number where the schema names a string");
+    assert_eq!(fault(schema), None);
+    assert!(fits(schema, &reply(r#"{"title": "a title", "item": {"kind": "a", "sizes": [1, 2]}}"#)));
+    assert!(!fits(schema, &reply(r#"{"title": 5, "item": {"kind": "a"}}"#)), "a number where the schema names a string");
+    assert!(!fits(schema, &reply(r#"{"title": "t", "item": {"kind": "c"}}"#)), "a nested value outside its enum");
+    assert!(!fits(schema, &reply(r#"{"title": "t", "item": {}}"#)), "a nested required key is missing");
+    assert!(!fits(schema, &reply(r#"{"title": "t", "item": {"kind": "a", "sizes": [1, "two"]}}"#)), "an entry of the wrong type");
+    assert!(!fits(schema, &reply(r#"{"title": "t", "item": {"kind": "a"}, "more": 1}"#)), "a key the schema does not admit");
     assert!(!fits("not json", &reply("{}")), "a schema that does not read fits no reply");
-    assert!(readable(schema) && !readable("not json") && !readable("[1]"));
+    for faulty in ["not json", "[1]", r#"{"type": "object", "minProperties": 1}"#, r#"{"properties": {"a": {"pattern": "x"}}}"#, r#"{"type": "text"}"#, r#"{"required": [1]}"#] {
+        assert!(fault(faulty).is_some(), "{faulty}");
+        assert!(!fits(faulty, &reply("{}")), "a schema with a fault fits no reply: {faulty}");
+    }
+    let nested = |depth: usize| format!("{}{{}}{}", r#"{"items": "#.repeat(depth), "}".repeat(depth));
+    assert_eq!((fault(&nested(DEPTH - 1)), fault(&nested(DEPTH)).is_some()), (None, true), "the ceiling of a schema's depth");
+}
+
+// The re-ask after a reply that does not fit its schema, as a pure rule: only over a route attested as no third
+// party's, at most the Setting's count in all. With no attested route (today, need G35) nothing is asked again.
+#[test]
+fn a_reply_that_does_not_fit_is_asked_again_only_over_a_route_attested_as_no_third_partys_and_at_most_the_settings_count() {
+    use crate::forms::Locality;
+    use crate::schema_fit::asks_again;
+    assert!(asks_again(Some(Locality::OnDevice), 1, 3) && asks_again(Some(Locality::OwnServer), 2, 3));
+    assert!(!asks_again(Some(Locality::OnDevice), 3, 3), "at most the count in all");
+    assert!(!asks_again(Some(Locality::ThirdParty), 1, 3) && !asks_again(None, 1, 3), "a third party's, and a route nobody attests");
 }
 
 // A filler's report is a fact of one machine: its rows do not travel, so no other machine's report reads as "ready
@@ -252,6 +278,6 @@ fn a_reply_whose_key_is_not_of_the_type_its_schema_names_does_not_fit_and_a_sche
 fn the_rows_of_model_here_stay_on_the_machine_whose_report_wrote_them_and_every_other_kind_travels() {
     let declared = crate::declaration();
     let staying: Vec<_> = declared.kinds.iter().filter(|kind| !kind.travels()).map(|kind| kind.name.clone()).collect();
-    assert_eq!(staying, vec![crate::kinds::HERE]);
-    assert_eq!(declared.kinds.len(), 6);
+    assert_eq!(staying, vec![crate::kinds::HERE, crate::kinds::FILL], "a filler's report and the turn of held fills are one machine's");
+    assert_eq!(declared.kinds.len(), 7);
 }

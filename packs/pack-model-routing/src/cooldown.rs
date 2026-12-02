@@ -152,13 +152,13 @@ pub enum AfterAnswer {
     Keep,
     /// The row changes (an answer on probation is counted).
     Put(Cooldown),
-    /// The offer is stable again: the row goes.
-    Remove,
+    /// The offer is stable again: a recovery is recorded that ends its health rests. No row is deleted.
+    Recovered,
 }
 
 /// The row after an attempt was served (old `succeeded_at`). An offer that was down counts the answer toward its
-/// recovery; its `stable_answers`-th in a row, at least `stable_secs` after the first, is a stable recovery: the row
-/// goes. An answer does nothing to a limit's rest. The probe's end frees the probation slot.
+/// recovery; its `stable_answers`-th in a row, at least `stable_secs` after the first, is a stable recovery: the
+/// attempt records it. An answer does nothing to a limit's rest. The probe's end frees the probation slot.
 pub fn after_answer(earlier: Option<&Cooldown>, now: Moment, health: &HealthBounds) -> AfterAnswer {
     let Some(held) = earlier.filter(|held| held.why == CooldownWhy::Unhealthy) else { return AfterAnswer::Keep };
     let answers = held.answers.saturating_add(1);
@@ -166,7 +166,7 @@ pub fn after_answer(earlier: Option<&Cooldown>, now: Moment, health: &HealthBoun
     if answers < health.stable_answers || now.0.saturating_sub(first.0) < ms(health.stable_secs) {
         return AfterAnswer::Put(Cooldown { answers, first_answer_at: Some(first), probe_since: None, ..held.clone() });
     }
-    AfterAnswer::Remove
+    AfterAnswer::Recovered
 }
 
 /// The row after an attempt was cancelled before its end (old `ProbePermit::drop`, a media stream cancelled: FIX
@@ -359,7 +359,7 @@ mod tests {
         let AfterAnswer::Put(two) = after_answer(Some(&one), at(7), &HEALTH) else { panic!("counted") };
         // Three answers, but within the stable seconds: not yet stable.
         let AfterAnswer::Put(three) = after_answer(Some(&two), at(8), &HEALTH) else { panic!("too soon") };
-        assert_eq!(after_answer(Some(&three), at(36), &HEALTH), AfterAnswer::Remove);
+        assert_eq!(after_answer(Some(&three), at(36), &HEALTH), AfterAnswer::Recovered);
         // A failure while it recovers: one more strike, and its answers since count no more.
         let again = fail(Some(&three), &Failure::of(FailureClass::Timeout), at(9), 0).unwrap();
         assert_eq!((again.strikes, again.answers, again.first_answer_at), (2, 0, None));

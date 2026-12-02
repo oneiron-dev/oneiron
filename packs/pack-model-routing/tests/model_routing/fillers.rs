@@ -25,7 +25,7 @@ pub const REQUEST_WORDS: &str = "the-request-words-9d02";
 
 pub fn served_text(text: &str) -> SlotAnswer {
     let usage = Usage { input: InputUsage { total: 12, cache_read: 4, cache_write: 0 }, output: OutputUsage { total: 5, text: 5, reasoning: 0 } };
-    SlotAnswer::Served { parts: vec![Part::Text { text: text.to_string(), signature: None }], terminal: Terminal { finish: Finish::Stop, usage: Some(usage), model_answered: None } }
+    SlotAnswer::Served { parts: vec![Part::Text { text: text.to_string(), signature: None }], terminal: Terminal { finish: Finish::Stop, usage: Some(usage), model_answered: None, partial: None } }
 }
 
 pub fn serves(_: u64, _: Moment) -> SlotAnswer {
@@ -46,14 +46,12 @@ pub fn fits_its_schema_at_the_third_asking(n: u64, _: Moment) -> SlotAnswer {
     served_text(["not json", "{\"title\": 5}"].get(n as usize).copied().unwrap_or("{\"title\": \"a title\"}"))
 }
 
-pub fn never_fits_its_schema(_: u64, _: Moment) -> SlotAnswer {
-    served_text("not json")
-}
-
 pub struct Filler {
     declaration: Declaration,
     describe: Name,
     script: Script,
+    /// What the filler says of its own entry in `describe`: the Gate keeps no answer of it.
+    keeps_no_answer: bool,
 }
 
 fn name_under(pack: &str, last: &str) -> Name {
@@ -78,7 +76,7 @@ pub fn model_of(pack: &str) -> String {
 
 /// The declaration and the body of the filler `pack`. One verb per operation it fills; the entry for `serve`
 /// counts, so it is a write, and it says that its answer (the model's words) is not kept.
-pub fn filler(pack: &'static str, script: Script, asks_first: bool) -> (Declaration, Filler) {
+pub fn filler(pack: &'static str, script: Script, asks_first: bool, keeps_answer: bool) -> (Declaration, Filler) {
     let (describe, serve, effect, table) = (name_under(pack, "describe"), name_under(pack, "serve"), name_under(pack, "request_rows"), table_requests(pack));
     let mut d = Declaration::new(Name::new(pack), Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
@@ -89,12 +87,13 @@ pub fn filler(pack: &'static str, script: Script, asks_first: bool) -> (Declarat
     let mut entry = VerbDecl::write(serve.clone(), form::SLOT_REQUEST, form::SLOT_ANSWER, class, undo, &[effect]).filling(port::SLOT, port::SERVE);
     // A filler whose entry may be held keeps its answer: the attempt that waited on it reads it when it runs again
     // (an answer that is not kept is "not at hand" then, and the attempt ends `model.not_confirmed`).
-    entry.answer_not_kept = !asks_first;
+    entry.answer_not_kept = !asks_first && !keeps_answer;
+    let keeps_no_answer = entry.answer_not_kept;
     d.verbs = vec![VerbDecl::read(describe.clone(), form::NOTHING, form::SLOT_DESCRIBED).filling(port::SLOT, port::DESCRIBE), entry];
     d.ports_filled = vec![port::SLOT];
     d.grant_asked.powers = [describe.clone(), serve].into_iter().collect();
     d.words.error_words = vec![name_under(pack, "unreadable")];
-    (d.clone(), Filler { declaration: d, describe, script })
+    (d.clone(), Filler { declaration: d, describe, script, keeps_no_answer })
 }
 
 impl CompiledBody for Filler {
@@ -107,7 +106,7 @@ impl CompiledBody for Filler {
         let unreadable = || Refusal::new(name_under(pack.as_str(), "unreadable"), format!("the request of {name} does not read as the port's form"));
         let request = postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args;
         if name == &self.describe {
-            let here = SlotDescribed { models: vec![ModelHere { model: model_of(pack.as_str()), ready: true, kinds: vec![CallKind::Generate] }] };
+            let here = SlotDescribed { models: vec![ModelHere { model: model_of(pack.as_str()), ready: true, kinds: vec![CallKind::Generate] }], serve_keeps_no_answer: self.keeps_no_answer };
             return Ok(Answer { output: postcard::to_allocvec(&here).expect("plain data"), ..Answer::default() });
         }
         // The request must read as the port's form, name the model this filler serves, and carry that model's
@@ -160,10 +159,12 @@ pub struct Offered {
     pub prepaid: bool,
     /// The filler's entry is a one-way send: its act is held for an ask before it runs.
     pub asks_first: bool,
+    /// The filler's entry is a write whose answer the Gate keeps, as a normal write's is.
+    pub keeps_answer: bool,
 }
 
 pub fn offered(pack: &'static str, script: Script) -> Offered {
-    Offered { pack, script, paid: PaidBy::Free, locality: Locality::ThirdParty, on_this_machine: false, prepaid: false, asks_first: false }
+    Offered { pack, script, paid: PaidBy::Free, locality: Locality::ThirdParty, on_this_machine: false, prepaid: false, asks_first: false, keeps_answer: false }
 }
 
 pub fn offer_of(pack: &str) -> String {
@@ -177,7 +178,7 @@ pub fn vault_with(offers: &[Offered]) -> Vault {
     let mut build = Build::default().with_pack(declaration(), body());
     let mut declarations = vec![declaration()];
     for offer in offers {
-        let (declaration, body) = filler(offer.pack, offer.script, offer.asks_first);
+        let (declaration, body) = filler(offer.pack, offer.script, offer.asks_first, offer.keeps_answer);
         build = build.with_pack(declaration.clone(), body);
         declarations.push(declaration);
     }
@@ -205,6 +206,8 @@ pub fn catalogue_at(vault: &mut Vault, offers: &[Offered], place: Place) {
             cache: CacheWindows::default(),
             prepaid: offer.prepaid,
             sends_output_cap: false,
+            raw_controls: Vec::new(),
+            max_output_tokens: 0,
         };
         let model = Model {
             id: format!("family/{pack}"),

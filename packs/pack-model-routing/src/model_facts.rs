@@ -11,8 +11,7 @@ use crate::forms::{CallKind, Chosen, Locality, Message, Model, ModelDescribed, O
 use core_pack_api::rows::scope::Moment;
 use std::collections::BTreeSet;
 
-/// Milliseconds in a day, for the notice days a retirement is told at (old `SECONDS_PER_DAY`).
-const DAY_MS: u64 = 86_400_000;
+use core_pack_api::decls::schedule::DAY_MS;
 
 /// Why a catalogue row is refused; the text names the field.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -224,7 +223,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     fn provider() -> Provider {
-        Provider { name: "p".into(), filler: Name::new("filler"), locality: Locality::ThirdParty, host: Some("api.example.com".into()), base_path: "/v1".into(), login: None, codecs: BTreeMap::from([(CallKind::Generate, "openai.chat".into())]), requests_a_minute: 0, cache: CacheWindows::default(), prepaid: false, sends_output_cap: false }
+        Provider { name: "p".into(), filler: Name::new("filler"), locality: Locality::ThirdParty, host: Some("api.example.com".into()), base_path: "/v1".into(), login: None, codecs: BTreeMap::from([(CallKind::Generate, "openai.chat".into())]), requests_a_minute: 0, cache: CacheWindows::default(), prepaid: false, sends_output_cap: false, raw_controls: Vec::new(), max_output_tokens: 0 }
     }
 
     fn model(id: &str) -> Model {

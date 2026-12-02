@@ -46,6 +46,11 @@ pub struct Provider {
     pub prepaid: bool,
     /// Its codecs carry a caller's `max_output_tokens` to the model: only then does that figure bound the quote.
     pub sends_output_cap: bool,
+    /// The raw controls of its wire a caller may send, by name (the old raw-control admission). Empty: none.
+    pub raw_controls: Vec<String>,
+    /// Its own ceiling of output tokens, 0 for none stated: sent also when the caller asked none (old
+    /// `models/output_cap.rs`), beside the model's `max_output_tokens`.
+    pub max_output_tokens: u64,
 }
 
 /// The price of each unit of a model, in [`crate::UNIT_MICRO_USD`] for a million tokens.
@@ -102,6 +107,10 @@ pub enum ModelAbility {
     ToolResults,
     JsonResponse,
     Reasoning,
+    /// It takes a last assistant message as the start of its own reply.
+    Prefill,
+    /// It takes its earlier reasoning parts back in a request.
+    ReasoningHistory,
 }
 
 /// A row of `model.offer`, keyed by `name` and the place that wrote it.
@@ -155,6 +164,10 @@ pub enum CooldownWhy {
     /// inside it up to that moment counts no more. A row of its own key beside the place's rest row: it is put,
     /// never deleted, so it travels.
     Cleared,
+    /// The offer was stable again at `until` after a health rest: every health rest of the offer written at this
+    /// row's place, above it or inside it up to that moment counts no more. A row of its own key, put and never
+    /// deleted: another machine reads the same recovery from the same rows.
+    Recovered,
 }
 
 /// A row of `model.cooldown`, keyed by its offer and the place of the act that wrote it. One writer a row; a reader
@@ -182,4 +195,6 @@ pub struct Here {
     pub filler: Name,
     pub models: Vec<ModelHere>,
     pub seen_at: Moment,
+    /// As [`super::SlotDescribed::serve_keeps_no_answer`], at this report.
+    pub serve_keeps_no_answer: bool,
 }

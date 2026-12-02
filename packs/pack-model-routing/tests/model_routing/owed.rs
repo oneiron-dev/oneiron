@@ -11,8 +11,8 @@ use proofs_host::{decode, done, refused};
 #[test]
 fn installed_with_the_cores_verb_and_one_tick_the_pack_serves_a_members_call_with_no_step_by_hand() {
     let mut vault = vault_with(&[offered("filler-a", serves)]);
-    let bea = vault.let_in("Bea", Some(home()));
-    let answered: CallAnswered = vault.done_by(Some(bea.key), verbs::GENERATE, &chat(), home());
+    let member = vault.let_in("member-a", Some(home()));
+    let answered: CallAnswered = vault.done_by(Some(member.key), verbs::GENERATE, &chat(), home());
     assert_eq!((answered.served.offer, answered.served.passed_over.len()), (offer_of("filler-a"), 0));
     assert_eq!(answered.usage.map(|usage| usage.input.cache_read), Some(4), "the cached tokens are read back as a line of their own");
 }

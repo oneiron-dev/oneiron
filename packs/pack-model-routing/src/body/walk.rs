@@ -11,6 +11,7 @@
 
 use super::{Act, bounded_name, encode, read};
 use crate::call_deadline::{CallDeadline, Wait};
+use super::catalogue::ATTESTED_ROUTE;
 use crate::forms::{AfterFailure, AttemptAnswered, AttemptAsked, Bind, CallAnswered, CallAsked, CallKind, ChooseAsked, CooldownWhy, FailureClass, Locality, OffersAsked, OffersShown, PassedOver, ServedBy, SlotAnswer, Unable, bounds};
 use crate::{cooldown, keys, model_facts, schema_fit, verbs, words};
 use core_pack_api::base::register::Refusal;
@@ -32,8 +33,8 @@ pub(super) fn check(call: &CallAsked) -> Result<(), Refusal> {
     if let Some(selector) = ROUTE_SELECTORS.iter().find(|selector| call.params.contains_key(**selector)) {
         return Err(Refusal::new(FailureClass::InvalidRequest.word(), format!("the parameter {selector} would choose the model or the route: the role's binding does ({})", keys::ROLES)));
     }
-    if call.schema.as_ref().is_some_and(|schema| !schema_fit::readable(schema)) {
-        return Err(Refusal::new(FailureClass::InvalidRequest.word(), "the call's schema is not a JSON object: no reply can be held to it"));
+    if let Some(fault) = call.schema.as_ref().and_then(|schema| schema_fit::fault(schema)) {
+        return Err(Refusal::new(FailureClass::InvalidRequest.word(), format!("the call's schema cannot hold a reply ({fault}): nothing is sent")));
     }
     if crate::forms::wire_params(&call.params, Locality::ThirdParty).is_none() {
         return Err(Refusal::new(FailureClass::InvalidRequest.word(), format!("the parameter {} is not a JSON array of parameter names", crate::forms::OWN_SERVER_ONLY_PARAM)));
@@ -60,16 +61,21 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
     // An offer paid by use is not among the bound offers that can serve (the paid path is closed): every attempt of a
     // walk is one of the two verbs that hold no money.
     let attempt_verb = if act.name == &verbs::GENERATE_UNKEPT { verbs::ATTEMPT_FREE_UNKEPT } else { verbs::ATTEMPT_FREE };
-    let schema_attempts = act.body.count(act.cx, &keys::SCHEMA_ATTEMPTS).max(1);
+    let schema_attempts = act.body.count(act.cx, &keys::SCHEMA_ATTEMPTS);
+    if asked.schema.is_some() && schema_attempts == 0 {
+        return Err(Refusal::new(words::SCHEMA_NOT_MET, format!("{} is 0: a call with a schema is asked of no offer", keys::SCHEMA_ATTEMPTS)));
+    }
+    let schema_attempts = schema_attempts.max(1);
     let mut passed = bound.unable.clone();
     let mut met = Met::default();
     for able in &bound.able {
         // Every bound offer takes its call, in the bound order: none is skipped for what the rows say now.
         let name = &able.offer;
         let pass = |passed: &mut Vec<PassedOver>, why: Unable| passed.push(PassedOver { offer: name.clone(), why });
-        let input = ActInput { args: encode(&AttemptAsked { offer: name.clone(), kind, call: asked.clone() }), ..ActInput::default() }.encode();
+        // A walk's caller is answered at once: its attempts do not wait for a filler that asks a person first.
+        let input = ActInput { args: encode(&AttemptAsked { offer: name.clone(), kind, call: asked.clone(), ends_when_held: true }), ..ActInput::default() }.encode();
         // One offer is asked again only for a reply that does not fit its schema, at most `model.schema.attempts`
-        // times in all, and only when it is not a third party's.
+        // times in all, and only over a route the Gate attests is no third party's: none is today (need G35).
         for asking in 1..=schema_attempts {
             let answered: AttemptAnswered = match act.core.call_verb(&attempt_verb, &input) {
                 InnerCall::Done(bytes) => read(&bytes, "the attempt's answer")?,
@@ -86,6 +92,11 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
                     pass(&mut passed, Unable::Cooling { until, why });
                     break;
                 }
+                // A call off the record is not handed to a filler that keeps its answer: the next offer is tried.
+                InnerCall::Refused(refusal) if refusal.word == words::ANSWER_KEPT => {
+                    pass(&mut passed, Unable::AnswerKept);
+                    break;
+                }
                 // Every other refusal (a declined ask, a missing power, a word of the pack's own) is the caller's to
                 // read, as it is.
                 InnerCall::Refused(refusal) => return Err(refusal),
@@ -93,14 +104,14 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
             match answered.answer {
                 SlotAnswer::Served { parts, terminal } => {
                     if asked.schema.as_ref().is_some_and(|schema| !schema_fit::fits(schema, &parts)) {
-                        if answered.locality != Locality::ThirdParty && asking < schema_attempts {
+                        if schema_fit::asks_again(ATTESTED_ROUTE, asking, schema_attempts) {
                             continue;
                         }
-                        return Err(Refusal::new(words::SCHEMA_NOT_MET, format!("the reply does not fit its schema after {asking} of {schema_attempts} attempts ({}); a third party's offer is not asked again", keys::SCHEMA_ATTEMPTS)));
+                        return Err(Refusal::new(words::SCHEMA_NOT_MET, format!("the reply does not fit its schema after {asking} of {schema_attempts} attempts ({}); an offer is asked again only over a route attested as no third party's, and none is yet", keys::SCHEMA_ATTEMPTS)));
                     }
-                    let served = ServedBy { offer: name.clone(), model: answered.model, locality: answered.locality, passed_over: passed, cost: answered.cost, attempt: answered.attempt };
+                    let served = ServedBy { offer: name.clone(), model: answered.model, locality: answered.locality, passed_over: passed, cost: answered.cost, attempt: answered.attempt, model_answered: terminal.model_answered };
                     // The receipt of a served call ends in the pack's word; who served is in the answer.
-                    return Ok(Answer { output: encode(&CallAnswered { parts, finish: terminal.finish, usage: terminal.usage, served }), ..Answer::default() }.ending_in(words::SERVED));
+                    return Ok(Answer { output: encode(&CallAnswered { parts, finish: terminal.finish, usage: terminal.usage, served, partial: terminal.partial }), ..Answer::default() }.ending_in(words::SERVED));
                 }
                 SlotAnswer::Failed(failure) => match failure.class.after() {
                     AfterFailure::HandOn => {
@@ -152,7 +163,7 @@ fn none_served(act: &Act<'_>, deadline: &CallDeadline, passed: &[PassedOver], me
         Unable::Failed(_) => met.rests.get(&passed.offer).copied(),
         _ => None,
     };
-    let neither = |why: &Unable| route_refused(why) || matches!(why, Unable::NotInCatalogue | Unable::KindNotServed | Unable::NotReadyHere | Unable::OutsideCallersModels | Unable::Retired | Unable::PaidNotCarried);
+    let neither = |why: &Unable| route_refused(why) || matches!(why, Unable::NotInCatalogue | Unable::KindNotServed | Unable::NotReadyHere | Unable::OutsideCallersModels | Unable::Retired | Unable::PaidNotCarried | Unable::AnswerKept);
     let rests: Vec<(Moment, CooldownWhy)> = passed.iter().filter_map(rest_of).collect();
     if !rests.is_empty() && passed.iter().all(|passed| rest_of(passed).is_some() || neither(&passed.why)) {
         if rests.iter().all(|(_, why)| *why == CooldownWhy::Unhealthy) {
