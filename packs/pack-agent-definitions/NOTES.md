@@ -2,8 +2,9 @@
 
 - Lines of Rust: 1,181 of code (`src/` without `src/tests.rs`), 524 of tests. The pieces marked DONE below stand for
   2,939 old lines, the pieces marked PART for 3,202 more; 11,821 old lines for the whole brief.
-- `cargo check -p pack-agent-definitions` and `cargo test -p pack-agent-definitions` after a one-line edit: in
-  `HAND-IN.md` of the run (measured on the builders' machine, shared with other builders).
+- `cargo check -p pack-agent-definitions` after a one-line edit: 0.30, 0.28, 0.25 s; `cargo test -p
+  pack-agent-definitions` after a one-line edit (build and run): 2.1, 2.0 s. On the builders' machine, shared with other
+  builders (load about 14 to 17).
 - Tests: 18 (5 of the pure rules, 3 of them properties; 13 through the base host in a rooted vault).
 
 ## What the pack is
