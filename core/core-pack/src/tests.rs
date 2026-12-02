@@ -353,10 +353,18 @@ fn a_reference_nobody_declares_is_refused() {
     let mut d = mail(Version::new(1, 0, 0));
     d.jobs = vec![JobDecl::new(n("mail.sweep"), When::Setting(n("setting.missing")))];
     refused_with(put_together(&core(), &[d]), words::UNKNOWN_REFERENCE);
+    // A heard kind (the packs' need TRAIN-N2): under a pack that is NOT in the build it waits for that pack, and the
+    // build is not refused; a kind nobody declares under a pack that IS here, under the pack's own name or under
+    // a notion of the core is still a reference nobody declares.
     let mut d = mail(Version::new(1, 0, 0));
     d.hears.push(n("notes.note"));
-    refused_with(put_together(&core(), &[d.clone()]), words::UNKNOWN_REFERENCE);
+    put_together(&core(), &[d.clone()]).expect("a heard kind of a pack that is not in the build waits for it");
     put_together(&core(), &[d, notes()]).expect("it hears a kind another pack of the build declares");
+    for nobody in ["notes.nothing", "mail.nothing", "memory.nothing"] {
+        let mut d = mail(Version::new(1, 0, 0));
+        d.hears.push(n(nobody));
+        refused_with(put_together(&core(), &[d, notes()]), words::UNKNOWN_REFERENCE);
+    }
 }
 
 /// A kind that says its rows go with the rows of another kind names a kind of the build, as `erased_with` does: a

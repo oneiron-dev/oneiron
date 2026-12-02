@@ -1,6 +1,8 @@
 //! The pure sums of the pack: values in, values out. Each rule names the old file it keeps.
 
 use crate::forms::{ClaimVadRow, CopingValue, RateOutcome, Standing, Vad, Way, WayOffered};
+use crate::words;
+use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::{ApprovalState, BeliefState, ClaimBody};
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
@@ -99,6 +101,9 @@ pub fn distance(a: &Vad, b: &Vad) -> f64 {
 /// The ceiling in code on the bytes of a coping claim's text that is parsed: it keeps the process alive, no policy.
 pub const MAX_COPING_TEXT: usize = 4_096;
 
+/// The most a confidence may be, in thousandths (the old door: finite in [0, 1]).
+pub const FULL_CONFIDENCE: u32 = 1000;
+
 /// The text a coping claim's value is written as, which a person reads at an approval: every field by its name, in
 /// a fixed order, the numbers in plain decimal (the shortest that reads back to the same value); the baseline turn
 /// last, as the hex of its key. NAMES: `way=<Way> valence=<f32> arousal=<f32> dominance=<f32> confidence=<0..1000>
@@ -111,26 +116,37 @@ pub fn coping_text(v: &CopingValue) -> String {
     )
 }
 
-/// The value back from [`coping_text`]; `None` for any other text and for one over [`MAX_COPING_TEXT`].
-pub fn coping_of_text(text: &str) -> Option<CopingValue> {
+/// The value back from [`coping_text`]. Refused with the word `affect.coping_text_out_of_range` for a text over
+/// [`MAX_COPING_TEXT`] bytes (read no further), a change that is NaN or infinite, or a confidence over
+/// [`FULL_CONFIDENCE`]; with `affect.not_coping` for any other text that is not of the form.
+pub fn coping_of_text(text: &str) -> Result<CopingValue, Name> {
     const NAMES: [&str; 8] = ["way", "valence", "arousal", "dominance", "confidence", "helped", "seen", "baseline"];
     if text.len() > MAX_COPING_TEXT {
-        return None;
+        return Err(words::COPING_TEXT_OUT_OF_RANGE);
     }
-    let fields: Vec<&str> = text.split(' ').zip(NAMES).map(|(f, name)| f.strip_prefix(name)?.strip_prefix('=')).collect::<Option<_>>()?;
-    if fields.len() != NAMES.len() || !fields[7].is_ascii() {
+    let value = coping_fields(text, &NAMES).ok_or(words::NOT_COPING)?;
+    let finite = [value.delta.valence, value.delta.arousal, value.delta.dominance].iter().all(|n| n.is_finite());
+    if !finite || value.confidence > FULL_CONFIDENCE {
+        return Err(words::COPING_TEXT_OUT_OF_RANGE);
+    }
+    (coping_text(&value) == text).then_some(value).ok_or(words::NOT_COPING)
+}
+
+/// The fields of a coping text, read by their names in order; `None` for any text of another shape.
+fn coping_fields(text: &str, names: &[&str; 8]) -> Option<CopingValue> {
+    let fields: Vec<&str> = text.split(' ').zip(names).map(|(f, name)| f.strip_prefix(name)?.strip_prefix('=')).collect::<Option<_>>()?;
+    if fields.len() != names.len() || !fields[7].is_ascii() {
         return None;
     }
     let key: Vec<u8> = fields[7].as_bytes().chunks(2).map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()).collect::<Option<_>>()?;
-    let value = CopingValue {
+    Some(CopingValue {
         way: Way::ALL.into_iter().find(|w| format!("{w:?}") == fields[0])?,
         delta: Vad { valence: fields[1].parse().ok()?, arousal: fields[2].parse().ok()?, dominance: fields[3].parse().ok()? },
         confidence: fields[4].parse().ok()?,
         helped: fields[5].parse().ok()?,
         seen: fields[6].parse().ok()?,
         baseline: postcard::from_bytes(&key).ok()?,
-    };
-    (coping_text(&value) == text).then_some(value)
+    })
 }
 
 /// A live coping claim, as the lookup ranks it.

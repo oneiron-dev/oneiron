@@ -165,11 +165,25 @@ pub struct CatalogueAnswer {
     pub give_asked: Vec<Name>,
     /// The ports a removal halts (PK7): the Gate closes their routes in the removal's commit.
     pub halted: Vec<Name>,
+    /// The names of the declaration that WAIT for a pack that is not installed (card T15; the verb a hook names
+    /// exactly, a heard kind): the install is not refused for them, and the item that uses each one is not
+    /// available here until that pack arrives. Told to whoever installs, replaces or upgrades, in the answer
+    /// itself (the fan-out's ruling INSTALL-TELLS-THE-WAITS). Empty for every other move of the catalogue.
+    pub waits: Vec<NameThatWaits>,
+}
+
+/// One name that waits ([`CatalogueAnswer::waits`]): the table that owns it, the name, and the verb, the job, the
+/// hook or the pack that uses it (`core_pack_api::NameUsed`, in a form that is written).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NameThatWaits {
+    pub table: core_pack_api::NameTable,
+    pub name: Name,
+    pub by: Name,
 }
 
 impl CatalogueAnswer {
     fn of(row: Option<CatalogueRow>, widening: Option<Widening>) -> CatalogueAnswer {
-        CatalogueAnswer { row, widening, give_asked: Vec::new(), halted: Vec::new() }
+        CatalogueAnswer { row, widening, give_asked: Vec::new(), halted: Vec::new(), waits: Vec::new() }
     }
 }
 
@@ -361,25 +375,42 @@ struct Moved {
     give_asked: Vec<Name>,
     /// The commit gives the pack a Grant: an effect of its own, judged as a give (see [`reaches`]).
     gives: bool,
+    /// The names of the declaration that wait for a pack that is not installed ([`CatalogueAnswer::waits`]).
+    waits: Vec<NameThatWaits>,
+}
+
+/// Pack's check of a declaration about to come into force, with the check of the blocking hooks in force that
+/// waited for one of its verbs: the powers each such hook's pack asks for are read from the catalogue here.
+/// The answer: the names of the declaration that wait for a pack that is not installed (Pack's own answer).
+fn check_install(view: &dyn View, facts: &CoreFacts<'_>, decl: &core_pack_api::Declaration) -> Result<Vec<NameThatWaits>, Refusal> {
+    let waits = core_pack::check_install(facts.tables, decl)?.into_iter().map(|used| NameThatWaits { table: used.table, name: used.name, by: used.by }).collect();
+    let asked_by = |pack: &Name| {
+        let row = core_pack::read_row(view, pack).ok().flatten().map(|(_, row)| row);
+        let in_force = row.and_then(|row| row.declaration(&row.pin_in_force()?.hash).ok());
+        in_force.map(|declaration| declaration.grant_asked.powers).unwrap_or_default()
+    };
+    core_pack::hooks_that_waited_ask_the_power(facts.tables, decl, &asked_by)?;
+    Ok(waits)
 }
 
 /// One of Pack's moves of the catalogue, with what the declaration it brings into force owes in the
 /// same commit: the first due rows of its jobs, and at the first time the give of its own Grant. An
 /// install and an upgrade carry the give of their hash on the row, by the act's proved actor.
 fn moved(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<Moved, Refusal> {
+    let mut waits = Vec::new();
     let (pack, row, widening, batch) = if *verb == pv::INSTALL {
         let decl = declaration(verb, cx, input)?;
-        core_pack::check_install(facts.tables, &decl)?;
+        waits = check_install(view, facts, &decl)?;
         let (row, batch) = core_pack::install(view, &decl, cx.place)?;
         (decl.name.clone(), Some(row), None, core_pack::carry_give(batch, &decl, cx.actor))
     } else if *verb == pv::REPLACE {
         let decl = declaration(verb, cx, input)?;
-        core_pack::check_install(facts.tables, &decl)?;
+        waits = check_install(view, facts, &decl)?;
         let (row, batch) = core_pack::replace(view, &decl, cx.place)?;
         (decl.name.clone(), Some(row), None, core_pack::carry_give(batch, &decl, cx.actor))
     } else if *verb == pv::UPGRADE {
         let decl = declaration(verb, cx, input)?;
-        core_pack::check_install(facts.tables, &decl)?;
+        waits = check_install(view, facts, &decl)?;
         let (widening, batch) = core_pack::upgrade(view, &decl, cx.place)?;
         (decl.name.clone(), None, Some(widening), core_pack::carry_give(batch, &decl, cx.actor))
     } else if *verb == RECORD_VERDICT {
@@ -393,7 +424,7 @@ fn moved(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8], facts: &Co
         (pack, None, None, batch)
     };
     let row = row_after(&batch, &pack).or(row);
-    let mut out = Moved { pack, row, widening, batch, acts: Vec::new(), give_asked: Vec::new(), gives: false };
+    let mut out = Moved { pack, row, widening, batch, acts: Vec::new(), give_asked: Vec::new(), gives: false, waits };
     let in_force = comes_into_force(view, &out.pack, &out.batch)?;
     if let Some((decl, ..)) = &in_force {
         out.batch = out.batch.and(first_due_rows(view, facts, decl)?);
@@ -434,7 +465,7 @@ pub fn upgrade_accepted(view: &dyn View, facts: &CoreFacts<'_>, pack: &Name, ask
 
 fn catalogue_move(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let m = moved(verb, cx, view, input, facts)?;
-    let seen = CatalogueAnswer { give_asked: m.give_asked, ..CatalogueAnswer::of(m.row, m.widening) };
+    let seen = CatalogueAnswer { give_asked: m.give_asked, waits: m.waits, ..CatalogueAnswer::of(m.row, m.widening) };
     Ok(CoreAnswer { acts: m.acts, ..answer(&seen, m.batch) })
 }
 
@@ -459,7 +490,7 @@ fn install(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>
 
 fn replace(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let m = moved(&pv::REPLACE, cx, view, input, facts)?;
-    let out = answer(&CatalogueAnswer { give_asked: m.give_asked, ..CatalogueAnswer::of(m.row, m.widening) }, m.batch);
+    let out = answer(&CatalogueAnswer { give_asked: m.give_asked, waits: m.waits, ..CatalogueAnswer::of(m.row, m.widening) }, m.batch);
     // Another hash does not use the give of the hash it replaces: a Grant the candidate holds ends here, and the
     // replacement's own give (card T13: signed in this commit in a rooted vault) comes after those ends.
     let mut out = if out.batch.is_empty() { out } else { grants_ended(cx, view, facts, &m.pack, out)? };

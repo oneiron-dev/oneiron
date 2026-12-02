@@ -1,5 +1,9 @@
 # core-schedule: the builder's notes (notion 14, Schedule)
 
+Three numbers now (the fan-out, the lapse of a row armed again under its marker; `RUNS=1 JOBS=5 tools/crate_seconds.sh core-schedule`, on the builders' host, other builders on the machine): `cargo check -p core-schedule` after a warm one-line edit **0.22 s** (the workspace's 3.10 s) | `cargo test -p core-schedule` **0.81 s** (39 tests) | **2,910** lines of Rust. Under both budgets (10 s, 40,000 lines).
+
+Three numbers before that (the fan-out: need TAG-N7; `RUNS=1 JOBS=5 tools/crate_seconds.sh core-schedule`, on the builders' host, other builders on the machine): `cargo check -p core-schedule` after a warm one-line edit **0.38 s** (the workspace's 3.69 s) | `cargo test -p core-schedule` **0.85 s** (38 tests) | **2,878** lines of Rust. Under both budgets (10 s, 40,000 lines). The point is in the part "The fan-out" at the end.
+
 Need G2, a heard change reaches a body, with the mends of need G1 (the second core wave, Tue 1 Dec 2026). Three numbers now (`RUNS=3 JOBS=5 tools/crate_seconds.sh core-schedule`, on the builders' host, other builders on the machine): `cargo check -p core-schedule` after a warm one-line edit **0.15 s** | `cargo test -p core-schedule` **0.49 s** | **2,698** lines of Rust. Added: a job that hears is armed like a deadline (the core gives its moment), and its declaration is refused unless it runs on the home machine, at the vault's level, armed by the core alone.
 
 Figures (core wave, fourth run, `JOBS=4 tools/crate_seconds.sh core-schedule`): check after a one-line edit 0.17 s
@@ -228,3 +232,8 @@ comment: SC2, SC3, SC4, SC6, SC9, SC10, SC12 and SC13 (`src/tests.rs`). These fe
 
 Code 1,522 lines (`src/*.rs` without the tests), tests 567 lines (`src/tests.rs`), 25 tests, all pass. Last runs, warm:
 `nice -n 10 cargo check -p core-schedule` 0.26 s, `nice -n 10 cargo test -p core-schedule` 0.56 s (first cold check 8.7 s).
+
+## The fan-out: a marker keeps its occurrence (need TAG-N7)
+
+- TAG-N7 | FAULT | heavy | mended: an arming made again under a start marker (`arm_about` in flight, `arm_again` from a changed key) moved `next_due`, by which Run finds the work of the firing in flight; `armed_again` now leaves `next_due` alone under a marker and keeps the new trigger, and `finish` takes the next due time from it. A failure in between backs off and fires the same occurrence again. No field was added to the stored form.
+- TAG-N7-2 | FAULT | light | mended: a lapse of the occurrence in flight removed a one-time row whole, and with it an arming made again under its marker; `lapse` now keeps the row, due at that arming, as `finish` does; `tests_about_row.rs`.
