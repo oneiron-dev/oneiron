@@ -3,5 +3,6 @@
 //! side of each (a sentence that needs a real guest is not passed: the pack's notes say with which need).
 
 mod gate;
+mod flagged_step;
 mod harness;
 mod recorded_trail;

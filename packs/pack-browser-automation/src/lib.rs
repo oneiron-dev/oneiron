@@ -55,7 +55,9 @@ pub mod purposes {
     pub const ORIGIN: Purpose = Purpose::new("browser.origin");
     /// The event of a takeover's ask: the seat and the moment it was asked.
     pub const TAKEOVER_ASK: Purpose = Purpose::new("browser.takeover_ask");
-    pub const ALL: [Purpose; 2] = [ORIGIN, TAKEOVER_ASK];
+    /// The event of a step flagged for the Owner: the seat and the step.
+    pub const STEP_FLAGGED: Purpose = Purpose::new("browser.step_flagged");
+    pub const ALL: [Purpose; 3] = [ORIGIN, TAKEOVER_ASK, STEP_FLAGGED];
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.
@@ -152,6 +154,8 @@ pub mod views {
     pub const ACTIVITY_ADD: Name = Name::new("views.activity.add");
     /// This pack's word for what happened, in the item's `what`.
     pub const WHAT_TAKEOVER_ASKED: Name = Name::new("browser.takeover_asked");
+    /// A step waits flagged for the Owner; the item's line is `step <the step's id>: <the word of why>`.
+    pub const WHAT_STEP_FLAGGED: Name = Name::new("browser.step_flagged");
 }
 
 /// The effects its verbs reach. None is guarded by a row of the core's.
@@ -192,7 +196,10 @@ pub mod words {
     /// The answer told for a step carried the receipt of another act: the step stays unknown, is not closed, and
     /// is flagged for the Owner with this word.
     pub const RECEIPT_OF_ANOTHER_ACT: Name = Name::new("browser.receipt_of_another_act");
-    pub const RECEIPT_WORDS: &[Name] = &[OPENED, NEEDS_PERSON, TAKEN_OVER, RELEASED, ENDED, PREPARED, UNKNOWN, ACTED, PRESSED, NOT_MADE, RECEIPT_OF_ANOTHER_ACT];
+    /// Not known, seen: a flagged step an Owner closed by handing back the guest they had taken. Its outcome
+    /// stays unknown, it waits for no answer and is never sent again; its flag keeps the word of why.
+    pub const UNKNOWN_SEEN: Name = Name::new("browser.unknown_seen");
+    pub const RECEIPT_WORDS: &[Name] = &[OPENED, NEEDS_PERSON, TAKEN_OVER, RELEASED, ENDED, PREPARED, UNKNOWN, ACTED, PRESSED, NOT_MADE, RECEIPT_OF_ANOTHER_ACT, UNKNOWN_SEEN];
 
     /// The target is a classed control: the text names its class and the press verb of that class.
     pub const USE_PRESS_VERB: Name = Name::new("browser.use_press_verb");

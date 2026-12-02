@@ -11,7 +11,7 @@ use super::{BrowserBody, agent_has, done, seat_key, seat_row, step_state_key, st
 use crate::effect_class::ControlTextTooLong;
 use crate::forms::driver::{CLASS_NONE, OPERAND_BYTES_CEILING, RECORDED_STEPS_AT_MOST, DriverAct, DriverFailure, EffectReceipt, Frozen, HOST, Observation, PATH_ACT, PATH_IMAGE, PATH_OBSERVE, PATH_PRESS, PATH_RECEIPT, PATH_RECORDED, PATH_RENDER, PATH_SCREENSHOT, RecordedTrail, RenderedPage, Screenshot};
 use crate::forms::web::{RenderAnswer, RenderFailure, RenderRequest, Rendered};
-use crate::forms::{Act, ActArgs, FillArgs, ITEM_ATTRIBUTE_BYTES_CEILING, ObserveArgs, Observed, ObservedRow, Picture, PictureArgs, Pictured, PressArgs, PressStep, Recorded, ScrollDirection, SeatHolder, SeatRef, SeatRow, StepStarted, StepStateRow};
+use crate::forms::{Act, ActArgs, AskToShow, FillArgs, ITEM_ATTRIBUTE_BYTES_CEILING, ObserveArgs, Observed, ObservedRow, Picture, PictureArgs, Pictured, PressArgs, PressStep, Recorded, ScrollDirection, SeatHolder, SeatRef, SeatRow, StepStarted, StepStateRow};
 use crate::outline::is_control;
 use crate::page_origin::{origin_of, parse_address};
 use crate::press::{Control, class_of_click, press_verb_of};
@@ -507,7 +507,8 @@ fn staged_picture(core: &dyn CoreCalls, seat: Id, image: String) -> Result<(core
 /// never sent again. The picture is kept with the step, unless a person holds the guest; a picture that cannot be
 /// kept stops nothing (`StepStateRow::picture_not_kept` says why). An answer that carries the receipt of ANOTHER
 /// act (or of none) closes nothing: the step stays unknown under the request it left with, so that an answer for
-/// its own act can still settle it, and it is flagged for the Owner (`browser.receipt_of_another_act`).
+/// its own act can still settle it, and it is flagged for the Owner (`browser.receipt_of_another_act`): the Owners
+/// are shown it in the activity, and an Owner's release of the guest closes it (`seat::release`).
 pub(super) fn settle(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, told: OutcomeTold) -> Result<Answer, Refusal> {
     let waiting = view.scan(&kinds::TABLE_STEP_STATE, b"").into_iter().find_map(|(key, stored)| {
         let state = stored.read_in_form::<StepStateRow>().ok().filter(|state| state.sent_under == Some((told.act, told.request)))?;
@@ -566,7 +567,16 @@ pub(super) fn settle(body: &BrowserBody, cx: &ActContext, view: &dyn View, core:
     }
     let draft = Draft::in_form(key.clone(), kinds::STEP_STATE, stored.place, &state).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the step's state does not encode"))?;
     let state_put = core.memory().put_table_row(view, body.kind(&kinds::STEP_STATE), &write_context(cx, core), draft, &[record_key(RecordId(state.step))])?;
-    Ok(Answer { batch: batch.and(state_put.expect(key, Expected::Version(stored.version()))), ..Answer::default() }.ending_in(word))
+    let answer = Answer { batch: batch.and(state_put.expect(key, Expected::Version(stored.version()))), ..Answer::default() }.ending_in(word);
+    // A step newly flagged is shown to the Owners where a takeover's ask is, by the same piece of work: one piece
+    // for the seat and the step.
+    match seat.filter(|_| of_another_act) {
+        Some(seat) => {
+            let show = AskToShow { seat, reason: state.step, asked_at: cx.at, concerns: core.owners().unwrap_or_default() };
+            Ok(answer.enqueuing(verbs::TAKEOVER_ASK, &[seat.to_stored(), state.step.to_stored()].concat(), super::encode(&show)))
+        }
+        None => Ok(answer),
+    }
 }
 
 /// The entry that fills `web.render.render`: a page rendered with its scripts run, read as text. A read: the Gate

@@ -166,7 +166,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // hands the guest back, but the reason's record stays with the run and an item that was shown stays shown.
         work(verbs::TAKEOVER_OFFER, form::OFFER_ARGS, form::SEAT_SEEN, Undo::Unstated, &[effects::SEAT_ROWS, effects::STEP_ROWS]),
         work(verbs::TAKEOVER_TAKE, form::SEAT_REF, form::SEAT_SEEN, by(verbs::TAKEOVER_RELEASE), &[effects::SEAT_ROWS]),
-        work(verbs::TAKEOVER_RELEASE, form::RELEASE_ARGS, form::SEAT_SEEN, Undo::Unstated, &[effects::SEAT_ROWS]),
+        work(verbs::TAKEOVER_RELEASE, form::RELEASE_ARGS, form::SEAT_SEEN, Undo::Unstated, &[effects::SEAT_ROWS, effects::STEP_ROWS]),
         // The newest row for an origin and a control counts. No undo is stated: listing a control again adds a row,
         // and nothing brings back "not listed" or says what the class was before.
         work(verbs::SITE_ACTION_PUT, form::SITE_ACTION, form::SITE_ACTION_PUT, Undo::Unstated, &[effects::SITE_ACTION_ROWS]),

@@ -128,19 +128,34 @@ pub(super) fn show_ask(view: &dyn View, core: &dyn CoreCalls, input: &[u8]) -> R
     // The ask is shown only while it stands (the old ask was closed for every owner once it was answered): a seat
     // that was taken, handed back or ended since, or asked again at another moment, is shown to nobody for this ask.
     let stands = view.get(&seat_key(show.seat)).and_then(|row| row.read_in_form::<SeatRow>().ok()).is_some_and(|seat| seat.holder == SeatHolder::Awaited && seat.asked_at == Some(show.asked_at));
-    if !stands {
+    // The piece of a FLAGGED STEP names the step's record: it is shown while the step waits flagged, with the
+    // step's id and the word of why, and to nobody once an Owner closed it.
+    let flagged = flagged_steps(view, show.seat).into_iter().find_map(|(_, _, state)| state.flagged.filter(|_| state.step == show.reason));
+    if !stands && flagged.is_none() {
         return Ok(Answer::default());
     }
     // A reason that is gone (its run was erased) is shown to nobody.
     let Some(reason) = core.memory().read_row(view, &record_key(RecordId(show.reason))).and_then(|row| row.read::<RecordBody>()) else { return Ok(Answer::default()) };
-    let event = Id::of(purposes::TAKEOVER_ASK, &[&show.seat.to_stored(), &show.asked_at.0.to_be_bytes()]);
-    let add = ActivityAddArgs { about: record_key(RecordId(show.seat)), what: views::WHAT_TAKEOVER_ASKED, event, line: reason.text, concerns: show.concerns };
+    let (what, event, line) = match flagged {
+        Some(word) => (views::WHAT_STEP_FLAGGED, Id::of(purposes::STEP_FLAGGED, &[&show.seat.to_stored(), &show.reason.to_stored()]), format!("step {}: {}", show.reason.to_hex(), word.as_str())),
+        None => (views::WHAT_TAKEOVER_ASKED, Id::of(purposes::TAKEOVER_ASK, &[&show.seat.to_stored(), &show.asked_at.0.to_be_bytes()]), reason.text),
+    };
+    let add = ActivityAddArgs { about: record_key(RecordId(show.seat)), what, event, line, concerns: show.concerns };
     let frame = ActInput { args: super::encode(&add), ..ActInput::default() };
     match core.call_verb(&views::ACTIVITY_ADD, &super::encode(&frame)) {
         InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => Ok(Answer::default()),
         InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
         InnerCall::Refused(refusal) => Err(refusal),
     }
+}
+
+/// The steps of a seat that wait flagged for the Owner: flagged, and not closed.
+fn flagged_steps(view: &dyn View, seat: Id) -> Vec<(Vec<u8>, Row, StepStateRow)> {
+    let waits = |(key, stored): (Vec<u8>, Row)| {
+        let state = stored.read_in_form::<StepStateRow>().ok().filter(|state| state.flagged.is_some() && state.settled_at.is_none())?;
+        Some((key, stored, state))
+    };
+    view.scan(&kinds::TABLE_STEP_STATE, &step_state_prefix(seat)).into_iter().filter_map(waits).collect()
 }
 
 /// The person who calls; an agent of the vault, a machine and a pack are none.
@@ -184,11 +199,23 @@ pub(super) fn release(body: &BrowserBody, cx: &ActContext, view: &dyn View, core
     }
     // What was prepared before a person had the guest is not pressed afterwards (the old reset of observations on
     // the hand-back, FIX 7409): the moment is kept for a press to compare with.
+    let mut batch = Batch::new();
     if matches!(row.holder, SeatHolder::Person(_)) {
         row.handed_back_at = Some(cx.at);
+        // AN OWNER WHO HAD THE GUEST HAS SEEN THE PAGE: each step of the seat that waits flagged is closed as not
+        // known, seen (`browser.unknown_seen`). It waits for no answer and is never sent again; its flag stays.
+        let flagged = if cx.actor_is_owner(&core.owners().unwrap_or_default()) && !core.called_by_a_body() { flagged_steps(view, args.seat) } else { Vec::new() };
+        for (key, stored, mut state) in flagged {
+            (state.state, state.sent_under, state.settled_at) = (words::UNKNOWN_SEEN, None, Some(cx.at));
+            let key = core_pack_api::rows::store::RowKey::new(kinds::TABLE_STEP_STATE, key);
+            let draft = Draft::in_form(key.clone(), kinds::STEP_STATE, stored.place, &state).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the step's state does not encode"))?;
+            let put = core.memory().put_table_row_in_batch(view, body.kind(&kinds::STEP_STATE), &write_context(cx, core), draft, &[record_key(RecordId(state.step))], &batch)?;
+            batch = batch.and(put.expect(key, Expected::Version(stored.version())));
+        }
     }
     (row.state, row.holder, row.asked_at, row.taken_at) = (words::OPENED, SeatHolder::Agent, None, None);
-    settled(body, cx, view, core, args.seat, &stored, &row, words::RELEASED)
+    let seat_put = put_seat(body, cx, view, core, args.seat, stored.place, Expected::Version(stored.version()), &row, &batch)?;
+    Ok(done(&seen(view, args.seat, &row), batch.and(seat_put))?.ending_in(words::RELEASED))
 }
 
 /// The words of a control's name, lower case, joined by one space: how a listed control is compared.

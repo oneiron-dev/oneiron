@@ -305,7 +305,10 @@ fn a_look_up_answered_with_another_acts_receipt_settles_no_step_and_nothing_is_s
     vault.ticks_and_refusals(4);
     let sent = vault.service.seen().iter().filter(|seen| seen.method == "POST").count();
     assert_eq!((vault.presses_seen(), sent, vault.steps(None, seat)[0].state.clone()), (1, 1, words::UNKNOWN));
-    assert!(vault.open_asks().is_empty(), "the press is offered to nobody for a second send");
+    // The one ask that may stand is the showing of the flag to the Owners (the pack's own call of the activity's
+    // verb, asked about once; `flagged_step.rs` says yes to it and counts the presses again): none is a send's.
+    let send = core_pack_api::decls::checkin::classes::OUTBOUND_SEND;
+    assert!(vault.open_asks().iter().all(|ask| ask.class != send), "the press is offered to nobody for a second send");
     // The second reading's MED line: the step is not closed silently. It is flagged for the Owner with the word
     // that says a receipt of another act came, and it keeps the request it left under: an answer for its own act
     // can still settle it.
