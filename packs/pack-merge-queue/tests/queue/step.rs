@@ -1009,3 +1009,29 @@ fn after_green_names_a_commit_a_head_moved_from_outside_is_no_base_of_a_batch_th
     assert_eq!((waiting.state, waiting.held_for.clone(), after.batches.len()), (ProposalState::HeldForPerson, vec!["base_moved".to_owned()], 1), "the change waits for a person; no batch was formed on the outside commit");
     assert_eq!((pointer(&mut vault, repository, "head").to, pointer(&mut vault, repository, "green").to), (outside, green), "nothing landed on the outside commit, and green names the commit the checks saw");
 }
+
+/// The pointer first, for a roll-back: its move of the head is a nested act applied apart from the queue's rows.
+/// Here the head already names the commit green names (the roll-back's move landed) and the rows still call the
+/// batch landed. A roll-back then compares the live head, settles the suffix ONCE and asks for no move that
+/// expects the abandoned head; the queue's own later steps turn nothing of that suffix green. (Before, the move
+/// expected the head the rows named and was refused `code.pointer_moved`: the suffix could not be settled.)
+#[test]
+fn a_roll_back_whose_move_of_the_head_landed_while_the_rows_did_not_is_settled_once_from_the_live_pointers_with_no_second_move() {
+    use pack_merge_queue::forms::{DriveArgs, Driven, Step};
+    // The slow check names a filler that is not installed: it could not run, so the landed batch waits for green.
+    let (mut vault, repository) = checked_vault(&["checker"], &["absent:slow"]);
+    let entered: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[], None));
+    run(&mut vault, 12);
+    let tree = commit_id(repository, base(), &[id("change one")]);
+    assert_eq!((status(&mut vault, repository).batches[0].state, pointer(&mut vault, repository, "head")), (BatchState::Landed, code_stand_in::PointerRow { to: tree, moves: 2 }));
+    // The move of a roll-back, with no row of the queue's written.
+    let _: PointerAdvanced = owner(&mut vault, POINTER_ADVANCE, &PointerAdvanceArgs { repository, pointer: "head".into(), expected: Some(tree), to: base() });
+
+    let settled: Driven = owner(&mut vault, verbs::DRIVE, &DriveArgs { repository, roll_back_to_green: true });
+    let after = status(&mut vault, repository);
+    let change_one = after.proposals.iter().find(|row| row.proposal == entered.proposal).expect("the change");
+    assert_eq!((settled.step, after.batches[0].state, change_one.state), (Step::RolledBack, BatchState::RolledBack, ProposalState::Queued), "settled from the live head: the batch is rolled back and its change is queued again");
+    assert_eq!((pointer(&mut vault, repository, "head"), pointer(&mut vault, repository, "green")), (code_stand_in::PointerRow { to: base(), moves: 3 }, code_stand_in::PointerRow { to: base(), moves: 1 }), "no second move of the head, and green never moved");
+    let again: Driven = owner(&mut vault, verbs::DRIVE, &DriveArgs { repository, roll_back_to_green: true });
+    assert_eq!((again.step, pointer(&mut vault, repository, "head").moves), (Step::Idle, 3), "settled once: a second roll-back finds nothing to do");
+}

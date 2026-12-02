@@ -939,6 +939,12 @@ fn green_follows(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Opti
         }
         slow.push((landed, owed, judged, verdicts));
     }
+    // The pointer first for a roll-back with no failed check (one by hand whose rows did not land): the live head
+    // names the commit this batch was staged on, so the head does not carry the suffix the rows call landed.
+    // Nothing of it turns green: it is settled as rolled back, once.
+    if pointer(act, repository, POINTER_HEAD) == Some(batch.base) {
+        return roll_back_the_suffix(act, batches, None).map(Some);
+    }
     let (landed, owed, judged, verdicts) = slow.swap_remove(0);
     let missing: Vec<OwedCheck> = owed.iter().zip(&judged).filter(|(_, verdict)| verdict.is_none()).map(|(check, _)| check.clone()).collect();
     if !missing.is_empty() {
@@ -1002,7 +1008,21 @@ fn roll_back_the_suffix(act: &Act, batches: &[BatchRow], red: Option<(Id, Id)>) 
     let mut suffix = in_commit_order(batches, &[BatchState::Landed]);
     suffix.extend(batches.iter().filter(|batch| waits_in_line(batch) && batch.landed_through > 0));
     let (Some(oldest), Some(stands)) = (suffix.first(), head_by_rows(batches)) else { return did(Step::Idle, None, Batch::new(), false) };
-    if act.cx.is_own_act_of(&crate::PACK) {
+    let own = act.cx.is_own_act_of(&crate::PACK);
+    // THE EXACT INTENT of a roll-back is the commit it goes to: the base of the oldest batch green does not carry,
+    // which is the commit green names. It is checked against the LIVE green pointer before anything moves: where
+    // green names another commit, nothing is rolled back onto a commit green does not name.
+    if pointer(act, oldest.repository, POINTER_GREEN).is_some_and(|green| green != oldest.base) {
+        return if own { did(Step::Waiting, Some(oldest.batch), Batch::new(), false) } else { Err(Refusal::new(words::NOT_READY, "the green pointer does not name the base of the oldest landed batch: nothing is rolled back onto a commit green does not name")) };
+    }
+    // THE POINTER FIRST, as for a landing: the move of a roll-back is a nested act applied apart from this step's
+    // rows. Where the live head already names the commit the roll-back goes to and the rows still say the suffix
+    // is landed, the move landed and its rows did not: the suffix is settled here, once, and no move that expects
+    // the abandoned head is asked for.
+    if pointer(act, oldest.repository, POINTER_HEAD) == Some(oldest.base) {
+        return suffix_rolled_back(act, batches, red, oldest.batch);
+    }
+    if own {
         // The roll-back by the queue's own work is a piece of work of its own, like every guarded move.
         return Ok(StepEnd::Moves(MoveWork { repository: oldest.repository, batch: oldest.batch, pointer: POINTER_HEAD.to_owned(), expected: stands, to: oldest.base, red, what: MoveOf::RollBack }));
     }
