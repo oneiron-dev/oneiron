@@ -1,8 +1,8 @@
 # pack-trusted-contact (`trust`): notes after the second mend run
 
 Three numbers, on the builders' machine: 633 lines of Rust, tests apart (1,055 before this run; about 40 copy other
-packs' published forms field by field; 377 lines of tests, 677 before), against 2,258 old lines of the row; `cargo
-check -p pack-trusted-contact` after a one-line edit 0.16 s, 0.16 s; its tests: build 0.2 s, run 0.4 s by `test_change.py`
+packs' published forms field by field; 386 lines of tests, 677 before), against 2,258 old lines of the row; `cargo
+check -p pack-trusted-contact` after a one-line edit 0.16 s, 0.16 s; its tests: build 0.3 s, run 0.6 s by `test_change.py`
 (19 tests: 5 unit, 14 through the base host, one binary).
 
 THE PACK IS CLOSED WHERE A CHECK CANNOT BE MADE, AND THE CLOSED PART IS NOT IN THE TREE. Nothing about a person
