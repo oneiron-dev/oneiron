@@ -1,16 +1,20 @@
 # pack-document-seal (pack name `seal`): notes of the first build
 
 ## The three numbers (on the builders' machine, shared)
-- Lines of Rust: 764 of code (`src/` without `src/tests.rs`), 390 of tests (`src/tests.rs`, `tests/document_seal/`).
+- Lines of Rust: 977 of code (`src/` without `src/tests.rs`), 514 of tests (`src/tests.rs`, `tests/document_seal/`).
   Of the code, 201 lines are the forms of the port `esign.seal`, copied from its offerer's published names.
-- `cargo check -p pack-document-seal` after a one-line edit, and `cargo test -p pack-document-seal`: see the table in
-  the hand-in (measured with `tools/crate_seconds.sh`). The tests run in 2.8 s (17 tests, `tools/test_change.py`).
-- Crate size: 1,154 lines (`tools/check_budget.py`), under the 40,000 budget.
+- `tools/crate_seconds.sh pack-document-seal` (median of 3, 4 jobs, a shared machine): check after a one-line edit
+  0.25 s, the workspace's check after it 0.38 s, the tests 1.28 s; 1,491 lines of which 519 are tests
+  (`tools/check_budget.py`, under the 40,000 budget). `tools/test_change.py`: 18 tests, 18 passed.
+- Outside crates, each the old code's own at its pinned version: `url` 2 (the old fetcher), `sha2` =0.10.9, `cms`
+  =0.2.3, `der` =0.7.10, `const-oid` =0.9.6, `x509-cert` =0.2.5 (the old binding). Their first check with this crate
+  took 6.4 s on the builders' machine.
 
 ## What this build is
 The declaration, the identity rows, the five entries of the port `esign.seal`, and three pure parts ported with their
-rules: the level a seal is planned at, the listed origins with every hop of a redirect, and the binding's rule over a
-signature place (SEAL-I2). Nothing reads a PDF: the organ that would is a name and no call in the core (G32), a body
+rules: the level a seal is planned at, the listed origins with every hop of a redirect, and the binding (SEAL-I2): the
+places after the frozen bytes, the sign ask refused before Secret is asked, and the admission of a sealed output by
+the CMS in its hole. Nothing reads a PDF: the organ that would is a name and no call in the core (G32), a body
 in two parts is not built (G72), Secret does not sign for a purpose (G5), and the organ's library (25,109 lines, brief
 section 3 COPY) is a leaf this builder does not hold (line SEAL-LEAF to the lead). So every member that would read a
 PDF answers `seal.organ_not_here` and no PDF is parsed (the invariant of the dropped `O/pdf_work/native.rs`).
@@ -28,7 +32,7 @@ holds a report; `seal.identity.set` is in no role preset.
 |---|---|---|
 | 1 | NOT PASSED | G32, G72, SEAL-LEAF: no verifier reads a PDF here |
 | 2 | NOT PASSED | G5, G72, G32, G3, SEAL-LEAF (G1 is built; `esign` has not landed: a stand-in of it calls the port) |
-| 3 | NOT PASSED | G5, G72, G32. The rule itself is built and proved: `tests::binding::*` (a hash only over the place, once per place; another range, operation or place is refused and spends nothing) |
+| 3 | NOT PASSED | G5, G72, G32 (no organ asks, Secret does not sign). The rule itself is built and proved with Secret as a closure: `tests::binding::an_ask_for_another_range_operation_place_or_digest_is_refused_before_secret_is_asked`, `..._the_key_signs_only_the_hash_of_the_attributes_over_the_place_computed_here_once_for_each_place`, `..._a_sealed_output_is_admitted_only_with_the_issued_signature_in_its_hole_and_its_bytes_unchanged_outside` |
 | 4 | NOT PASSED | G26 (a request with no secret, answered inside the call), G72, G32. Its rules are proved as properties: `tests::pure::*` (time stamp failed: plain, says why; an origin is listed by scheme, host and port only; every hop checked again) |
 | 5 | PART | the identity row after a close, a reopen and a tick: `s5_installed_and_used_with_no_step_by_hand_after_a_close_a_reopen_and_a_tick_the_identity_row_is_there`. A seal stopped in the middle, sealed once after the reopen: NOT PASSED, G5, G72, G32 |
 | 6 | PART | no power, nothing from the three reads (refused by the Gate, before the body); a member elsewhere sees no identity of home; a member may not set one: `s6_a_reader_with_no_power_gets_nothing_from_identity_read_inspect_and_verify`. "A reader who may not read the artifact": by `CHOICE[SEAL-8]` the pack reads no artifact, so the bytes are the reader's own; no door proves more |
@@ -46,7 +50,7 @@ is erased with nothing BY DESIGN (below), and no other row of the pack exists; a
 | declaration, identity row, entries (`declaration.rs`, `body.rs`, `forms.rs`, `lib.rs`) | 375 | `crates/oneiron/src/blob_artifact/esign/sealer.rs` (79) as the list of cases; the brief's section 2 | REWRITE |
 | the level (`level.rs`) | 48 | `crates/oneiron-server/src/api/esign/seal_worker.rs` lines 194 to 260 (67) | PORT |
 | the listed origins (`origins.rs`) | 48 | `crates/oneiron-seal/src/native/fetch.rs` (688) rule 1 and the redirect loop; `crates/oneiron-organ-host/src/seal/fetch.rs` (53). Address classes, pinned names and the cache of 64 answers for 300 s are the broker's and the core's | REWRITE |
-| the binding (`binding.rs`) | 92 | `crates/oneiron-organ-host/src/seal/binding.rs` (544): `hole`, `new`, `sign` without the DER checks | PORT, PART |
+| the binding (`binding.rs`) | 305 | `crates/oneiron-organ-host/src/seal/binding.rs` (544): all its rules; its mutexes, the key's trait and the receipt written before the key runs are Secret's now (G5, SEAL-I1) | PORT |
 | the port's forms (`seal_port.rs`) | 201 | copied from `esign`'s published names (34b5806e) | COPY of a name |
 
 ## What stays after an erase, and why
@@ -58,8 +62,12 @@ is erased with nothing BY DESIGN (below), and no other row of the pack exists; a
 ## What is NOT done, and why
 - The organ's library (brief section 3 COPY, 25,109 lines) and the organ's entry (`S/organ.rs` and two files, 1,348
   lines): a leaf outside this folder; the lead's call (line SEAL-LEAF).
-- The binding's DER checks (`signed_attributes`, `holds_issued`, `carries`, `admit`): they read CMS and certificates
-  with the leaf's crates; next run, with the leaf.
+- Two readings of the binding a second reader should check: (1) the old `signed_attributes` refused, in turn, attributes
+  that are not DER, not canonical, without this messageDigest, and not the three a seal signs; the port keeps only the
+  last check, byte for byte equality with the expected encoding, which accepts exactly the same bytes (equal bytes are
+  canonical DER with this digest) and differs only in the refusal's sentence. (2) The old key service named the key's
+  algorithm; here it is read from the identity's certificate (its key's OID: P-256 or RSA, else refused), as the
+  brief's addendum says the certificate names it.
 - The second opinion (`O/verify.rs`, `O/evidence.rs`), inspect and prepare (`O/pdf_work*.rs`, `O/producer.rs`), the
   organ's verbs and asks (`S/organ*.rs`): G32, G72, G3 and the leaf.
 - Writing the signature place (`crates/oneiron/src/blob_artifact/esign/signature_revision.rs`, 675): it reads the
