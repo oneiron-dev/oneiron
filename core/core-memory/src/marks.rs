@@ -271,7 +271,12 @@ pub(crate) fn world_of(view: &dyn View, row: &RowKey) -> Option<Id> {
 /// The case of an erase, read from the mark of the row it was asked for.
 pub fn erase_case(view: &dyn View, asked: &RowKey) -> Option<(PresenceState, EraseCase)> {
     match mark_of(view, asked)? {
-        Mark::Erased { case, stage, detail: Some(detail), .. } if &case == asked => Some((stage, detail)),
+        // The rows a held case names are bytes a sender may have written (Replica lands an arriving mark as sent):
+        // each passes the fence of an asked key before a purge, a sweep or a retiring of keys reads the case.
+        Mark::Erased { case, stage, detail: Some(mut detail), .. } if &case == asked => {
+            detail.reach.retain(|reached| crate::shapes::is_taken_by_key(&reached.table));
+            Some((stage, detail))
+        }
         _ => None,
     }
 }

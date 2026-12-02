@@ -47,6 +47,8 @@ mod key_join_tests;
 #[cfg(test)]
 mod sealed_format_tests;
 #[cfg(test)]
+mod hook_on_another_pack_tests;
+#[cfg(test)]
 mod tests;
 
 // The pack's declaration and the body's contract live in `core-pack-api` (the only crate of the core a pack names).
@@ -55,7 +57,7 @@ pub use body::{
     ActContext, ActInput, Amount, Answer, Audience, CompiledBody, CoreCalls, HookEnd, HookOutcome, HookPoint, InputRead,
     LineRead, MoneyRead, SettingsInForce, check_outcomes, read_input,
 };
-pub use build::{HookEntry, RoleCheck, SuppliedRules, Tables, VerbEntry, check_install, check_operation, check_role_rows, open_tables, open_tables_with, put_together, put_together_with};
+pub use build::{HookEntry, RoleCheck, SuppliedRules, Tables, VerbEntry, check_install, hooks_that_waited_ask_the_power, check_operation, check_role_rows, open_tables, open_tables_with, put_together, put_together_with};
 pub use catalogue::{
     ACT_INSTALL, BodyHere, CarriedGive, CatalogueRow, Here, InstallAct, KIND_CATALOGUE, PACK_LIFE, PackMove, PackState, PinChoice, PinsMeet,
     TABLE_CATALOGUE, UpgradeCandidate, Verdict, WORK_REBUILD_VERB_TABLE, WORK_TEST_RUN, Widening, accept_upgrade, carry_give, check_proof, drop_upgrade,
@@ -88,28 +90,8 @@ pub const NOTION: Name = Name::new("pack");
 pub const CORE: Name = Name::new("core");
 
 /// The names of the nineteen notions: the prefixes the core's own declaration declares under, and
-/// that no pack may take.
-pub const CORE_PREFIXES: &[Name] = &[
-    Name::new("fingerprint"),
-    Name::new("register"),
-    Name::new("scope"),
-    Name::new("secret"),
-    Name::new("store"),
-    Name::new("vault"),
-    Name::new("memory"),
-    Name::new("people"),
-    Name::new("setting"),
-    Name::new("grant"),
-    Name::new("machine"),
-    Name::new("project"),
-    Name::new("line"),
-    Name::new("schedule"),
-    Name::new("replica"),
-    Name::new("run"),
-    Name::new("checkin"),
-    Name::new("pack"),
-    Name::new("gate"),
-];
+/// that no pack may take. One list, kept where a notion below Pack can ask it too.
+pub use core_rows::store::CORE_PREFIXES;
 
 /// The words a refusal of Pack can end in.
 pub mod words {

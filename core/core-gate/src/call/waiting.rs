@@ -43,6 +43,71 @@ pub struct WaitingAct {
     pub inner: HeldId,
     /// Set by the commit that dropped the inner act: the word it was dropped with.
     pub inner_dropped: Option<Name>,
+    /// The answer of the held inner act, when its verb says its answer is NOT KEPT and it ran after its ask was
+    /// answered (the packs' needs SUM-HELD-UNKEPT and MR-6): the request left, perhaps paid, and no repeat finds
+    /// its answer. Written ONCE, here, by the commit that ends the inner act; handed to this act's next run; gone
+    /// with the commit that ends this wait (the row leaves, or is written again without it). The limits: kept for
+    /// one hand-over and no longer; never on the inner act's own row; never for a repeat of either call. The log's
+    /// carrier of the row leaves too, at the tick that runs this act again (a compaction after the hand-over). The
+    /// last field, written only when there is one: a row written before it reads as before.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "handed_if_written")]
+    pub handed: Option<Handed>,
+}
+
+/// An answer that is handed over once ([`WaitingAct::handed`]), with the rows the inner act's request may have been
+/// made from (`Origin::Nested::read`): an erase or a redaction of one of them takes the answer and the act that
+/// waits for it, as it takes a held act (`super::drop_acts_of_rows_gone`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Handed {
+    pub answer: Vec<u8>,
+    /// The rows the answer was made from: those the inner act read ITSELF (its own view's, and those of the acts
+    /// inside it) beside the rows its caller's body had read, each at the version served.
+    pub read: Vec<(RowKey, Id)>,
+    /// What the inner act's view proved of the sources of the rows it read, as the values of Scope's `Shown` (the
+    /// row, its place, when it was written, its band); `None`: unproved. The act that is handed the answer binds
+    /// its audience over them, as when the inner act runs inside its own run.
+    pub sources: Option<Vec<(Id, Place, core_rows::scope::Moment, u8)>>,
+    /// The inner act, or an act inside it, read large bytes: the act that is handed the answer keeps none.
+    pub read_bytes: bool,
+}
+
+impl Handed {
+    /// The hand-over of the answer of an inner act that ends now. A row an act inside it read is taken at the
+    /// version that stands now; the version its own view served, and the one its caller's body was served, stand
+    /// over that.
+    pub(super) fn of(answer: Vec<u8>, origin: &crate::types::Origin, now: &dyn View, served: &[crate::types::ServedRow], inside: &[RowKey], sources: &core_scope::reader::Sources, read_bytes: bool) -> Handed {
+        // A row that is gone keeps its key (with the answer's own digest as its version): `read_stands` asks its mark alone.
+        let gone = Id::of(crate::tick::PURPOSE_TICK, &[b"a read row that is gone", &answer]);
+        let mut read: std::collections::BTreeMap<RowKey, Id> = inside.iter().map(|key| (key.clone(), now.get(key).map_or(gone, |row| row.version()))).collect();
+        read.extend(served.iter().map(|row| (row.key.clone(), row.version)));
+        if let crate::types::Origin::Nested { read: above, .. } = origin {
+            read.extend(above.iter().cloned());
+        }
+        let sources = match sources {
+            core_scope::reader::Sources::Proved(all) => Some(all.iter().map(|source| (source.shown.row, source.shown.place, source.shown.written, source.shown.level)).collect()),
+            core_scope::reader::Sources::Unproved => None,
+        };
+        Handed { answer, read: read.into_iter().collect(), sources, read_bytes }
+    }
+
+    /// False when a row the answer was made from was erased, or redacted since it was served: the answer is then
+    /// handed to no body (`super::held::read_stands`).
+    pub(super) fn stands(&self, view: &dyn View) -> bool {
+        self.read.iter().all(|(row, revision)| super::held::read_stands(view, row, revision))
+    }
+
+    /// What the act that is handed the answer records of it, exactly as for an inner act of its own run.
+    pub(super) fn inner_read(&self) -> super::InnerRead {
+        use core_scope::reader::Sources;
+        let shown = |all: &Vec<(Id, Place, core_rows::scope::Moment, u8)>| Sources::unaddressed(all.iter().map(|&(row, place, written, level)| core_scope::audience::Shown { row, place, written, level }));
+        super::InnerRead { served: self.read.iter().map(|(key, _)| key.clone()).collect(), sources: self.sources.as_ref().map_or(Sources::Unproved, shown), read_bytes: self.read_bytes }
+    }
+}
+
+/// The reader of the last field of a waiting row: an answer where one was written, else none (a row's form is
+/// positional, so a row written before the field ENDS where the field would begin).
+fn handed_if_written<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<Option<Handed>, D::Error> {
+    Ok(Option::<Handed>::deserialize(reader).unwrap_or_default())
 }
 
 /// What a flight that is run again carries of its row: the row's key and version (its commit ends
@@ -52,6 +117,8 @@ pub(crate) struct Waited {
     pub(super) version: Id,
     pub(super) inner: HeldId,
     pub(super) inner_dropped: Option<Name>,
+    /// The inner act's answer that is not kept, handed to this run alone ([`WaitingAct::handed`]).
+    pub(super) handed: Option<Handed>,
 }
 
 impl Waited {
@@ -75,15 +142,16 @@ pub fn read_waiting(view: &dyn View, inner: &HeldId) -> Option<(WaitingAct, Id)>
 /// the key of its call at the stage "held" (GA-1). Nothing the body answered is applied.
 pub(super) fn keep(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, times: Times) -> CallAnswer {
     let view = gate.store.snapshot();
-    let own = super::read_held(&view, &inner)
-        .is_some_and(|(held, _)| matches!(held.origin, FrozenOrigin::Nested { outer, .. } | FrozenOrigin::Fills { outer, .. } | FrozenOrigin::NestedCarrying { outer, .. } if outer == f.call));
+    // The inner act is held for its ask, or (a wait two deep, the packs' need MR-5) is itself kept waiting on a
+    // held act of its own: its end owes this act's next run the same way (`Flight::ends_the_wait`).
+    let own = super::read_held(&view, &inner).is_some_and(|(held, _)| held.origin.outer() == Some(f.call)) || waits_under(&view, &inner, &f.call);
     // An act that was itself held for an ask and resumed spends its answer in the commit that keeps it
-    // waiting (below): run again, it goes on as an act that asked before and asks nobody again.
-    // TRIAL[join-inner-of-held]: an act resumed from its own ask that a further outer act waits on is not kept waiting (its end would have to owe that outer act's next run from a row it no longer has); it ends refused with this word, as before. So does a read (GA-8: a read never waits).
-    let awaited_itself = f.resumed.as_ref().is_some_and(|(held, _)| read_waiting(&view, &held.id).is_some());
-    if !own || awaited_itself || !judged.verb.is_write() {
+    // waiting (below): run again, it goes on as an act that asked before and asks nobody again. Ruling R2: an act
+    // that a further act waits on is kept waiting too, at any depth; its end owes that act's next run by the held id
+    // of its own call (`Flight::ends_the_wait`). A read never waits (GA-8).
+    if !own || !judged.verb.is_write() {
         let verb = &judged.verb.name;
-        let r = Refusal::new(super::words::NESTED_ACT_HELD, format!("the body of {verb} waits on the act {}, which the Gate cannot keep it waiting on (no held inner act of this act, a read, or an act another act waits on)", inner.0));
+        let r = Refusal::new(super::words::NESTED_ACT_HELD, format!("the body of {verb} waits on the act {}, which the Gate cannot keep it waiting on (no held inner act of this act, or a read)", inner.0));
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
     if let Err(r) = GATE_LIFE.go(ActState::Go, ActMove::WaitOnInner, ActState::Held) {
@@ -101,6 +169,7 @@ pub(super) fn keep(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, 
         request: f.request,
         inner,
         inner_dropped: None,
+        handed: None,
     };
     let key = waiting_key(&inner);
     // Run again and waiting again: on the same inner act the row is written over as read; on another, the old row leaves.
@@ -137,15 +206,23 @@ pub(super) fn keep(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, 
     }
 }
 
+/// True when an act the body of `outer` started is kept waiting and is the act `inner` names (an act that waits is
+/// named by the held id of its own call, as `keep` answers it).
+fn waits_under(view: &dyn View, inner: &HeldId, outer: &CallId) -> bool {
+    view.scan(&TABLE_WAITING, &[]).into_iter().filter_map(|(_, row)| row.read::<WaitingAct>()).any(|act| judge::held_of(act.call) == *inner && act.origin.outer() == Some(*outer))
+}
+
 /// For the commit that ends the held act `inner` (its row leaves in `batch`): when an outer act waits
-/// on it, the same commit owes the tick that act's next run, and a drop writes its word on the row.
-pub(super) fn inner_decided(view: &dyn View, inner: &HeldId, dropped: Option<&Name>, batch: Batch) -> Batch {
+/// on it, the same commit owes the tick that act's next run, a drop writes its word on the row, and an answer
+/// that is not kept is written there to be handed over once (`handed`).
+pub(super) fn inner_decided(view: &dyn View, inner: &HeldId, dropped: Option<&Name>, handed: Option<Handed>, batch: Batch) -> Batch {
     let key = waiting_key(inner);
     let Some(row) = view.get(&key) else { return batch };
     let batch = batch.owe(WORK_INNER_DECIDED, inner.0.to_stored());
-    match (dropped, row.read::<WaitingAct>()) {
-        (Some(word), Some(mut waiting)) => {
-            waiting.inner_dropped = Some(word.clone());
+    match row.read::<WaitingAct>() {
+        Some(mut waiting) if dropped.is_some() || handed.is_some() => {
+            waiting.inner_dropped = dropped.cloned();
+            waiting.handed = handed;
             batch.expect(key.clone(), Expected::Version(row.version())).put(Draft::of(key, KIND_WAITING, waiting.at, &waiting))
         }
         _ => batch,
