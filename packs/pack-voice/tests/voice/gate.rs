@@ -139,8 +139,11 @@ fn one_spoken_question_is_heard_answered_and_spoken_a_cut_stops_the_player_and_t
     assert_eq!(asked(&mut vault).len(), 4, "the cut and the end reached no filler");
     // The person's turn is written once, whole. The sound as this pack hands it out is in no stored row, and no
     // row of the pack is left: the call's row went with its end.
+    // The player confirmed no count of what it played, so nothing of the reply is recorded as said (reading
+    // line 9); the reply was asked off the record of the hub, so its words stand in no stored row at all.
     let kept = turns(&mut vault);
-    assert_eq!(kept.first().map(|turn| (turn.text.as_str(), turn.complete)), Some((HEARD_WORDS, true)), "{kept:?}");
+    assert_eq!(kept.iter().map(|turn| (turn.text.as_str(), turn.complete)).collect::<Vec<_>>(), [(HEARD_WORDS, true)], "{kept:?}");
+    assert_eq!(vault.tables_holding(b"answer-4c1d"), Vec::<String>::new());
     assert_eq!(vault.tables_holding(&handed_out(first)), Vec::<String>::new());
     // TODAY: beside the turn, the words heard stand in the Gate's kept answers of `model.transcribe` and its
     // attempt: the hub has no twin off the record for hearing (`NAMES-GAP[model-routing]`). This turns round when

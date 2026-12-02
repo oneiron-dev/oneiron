@@ -21,7 +21,7 @@ use crate::clauses::ClauseCutter;
 use crate::called::{AskArgs, Bind, CallAnswered, CallAsked, Finish, JudgeArgs, Mark, Message, Part, Reply, Role, TurnEnd, TurnPost, TurnPosted, Verdict, WAV, names};
 use crate::floor::{AudienceRead, Floor, FloorRefusal, FloorWords, WordsKind};
 use crate::forms::{CallRow, CallStart, PartIn, PartOut, SessionPart, SessionParts, call_key, read_exactly, roster_of};
-use crate::heard::{HeardLedger, heard_note};
+use crate::heard::{HeardBasis, HeardCoverage, HeardLedger, HeardPlayback, heard_note};
 use crate::pcm::{CutUtterance, PcmFormat, UtteranceBuffer};
 use crate::speakable::pieces;
 use crate::speech_answer::{HeardWords, MAX_SPOKEN_CLIP_BYTES, heard_words};
@@ -179,6 +179,12 @@ impl CallState {
         bytes.extend(postcard::to_allocvec(self).expect("plain data"));
         bytes
     }
+}
+
+/// The words of a reply the player confirmed as played: none where it reported no count (what was handed out is
+/// an upper bound, never a record of words said).
+fn confirmed(playback: &HeardPlayback) -> String {
+    if playback.basis == HeardBasis::PlayerReport { playback.heard_text() } else { String::new() }
 }
 
 fn not_the_state_handed_out() -> Refusal {
@@ -366,8 +372,10 @@ impl At<'_> {
         self.post_owed(state, Settling::Tries).ok();
     }
 
-    /// Settles the record of the stopped reply: what was PLAYED, not what was written (VOICE-I6). `played` is the
-    /// player's count where it reported one; without one the record counts what was handed out, an upper bound.
+    /// Settles the record of the stopped reply: what was PLAYED, not what was written (VOICE-I6). What was played
+    /// is what the player CONFIRMED (a `Played` of that reply): with no count from it nothing of the reply is
+    /// recorded as said. (The note for the next reply's model says "at most" of what was handed out then: a bound
+    /// told to a model, not a record of words said.)
     fn settle_stopped(&self, state: &mut CallState) {
         let Some(reply) = state.stopped.take() else { return };
         let playback = reply.ledger.playback(reply.played);
@@ -376,7 +384,7 @@ impl At<'_> {
         }
         // CHOICE[VOICE-2]: a reply that was cut is saved as an interrupted turn holding what was played. It is owed
         // only when turns were kept at the moment of the stop and still are.
-        let said = playback.heard_text();
+        let said = confirmed(&playback);
         if !said.is_empty() && reply.turn_kept && self.keeps_turns() {
             state.owed.push(OwedTurn { text: said, complete: false });
         }
@@ -564,8 +572,10 @@ impl At<'_> {
         Ok(())
     }
 
-    /// Everything handed out of the reply was played: the agent's hold on the floor ends, and its turn is
-    /// written whole. A reply whose model call ended without a stop keeps every word, as an incomplete turn.
+    /// The player says everything handed out of the reply was played: the agent's hold on the floor ends. Its
+    /// turn holds what the player CONFIRMED by its count (`Played`): the whole text when every clause was played
+    /// in full (complete only where the model call ended in a stop, FIX 7808), else the clauses confirmed, as an
+    /// incomplete turn; with no count, no turn of the agent's.
     fn drained(&self, state: &mut CallState, epoch: u64) -> Result<(), Refusal> {
         match state.floor.playout_drained(epoch, false) {
             Ok(true) => {}
@@ -573,8 +583,13 @@ impl At<'_> {
             Err(other) => return Err(floor_refused(other)),
         }
         let keeps = self.keeps_turns();
-        if let Some(reply) = state.reply.take().filter(|reply| keeps && !reply.written.is_empty()) {
-            state.owed.push(OwedTurn { text: reply.written, complete: reply.stopped_itself });
+        if let Some(reply) = state.reply.take().filter(|_| keeps) {
+            let playback = reply.ledger.playback(reply.played);
+            let whole = playback.utterances.iter().all(|clause| clause.coverage == HeardCoverage::Full);
+            let said = confirmed(&playback);
+            if !said.is_empty() {
+                state.owed.push(if whole { OwedTurn { text: reply.written, complete: reply.stopped_itself } } else { OwedTurn { text: said, complete: false } });
+            }
         }
         state.heard_note = None;
         self.post_owed(state, Settling::Settles)

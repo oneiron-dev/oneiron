@@ -330,6 +330,7 @@ fn one_spoken_question_is_heard_once_answered_once_and_spoken_clause_by_clause_i
 fn an_answered_exchange_is_two_turns_in_the_calls_thread_and_the_agents_turn_is_written_when_its_sound_was_played() {
     let mut call = Call::answering(Script::default());
     assert_eq!(call.made(), [], "no turn is written by the act that makes the reply: a reply that fails leaves none behind");
+    call.part(3_900, PartIn::Played { epoch: 1, samples: samples_of(FIRST) + samples_of(SECOND) });
     assert_eq!(call.part(4_000, PartIn::Drained { epoch: 1 }), (Vec::new(), None));
     assert_eq!(call.made(), [turn("what is the plan", TurnEnd::Complete), turn("The first sentence is here. The second one follows it.", TurnEnd::Complete)], "both turns, in order, once the reply is over");
     // The same drain again, and a late one, write nothing twice.
@@ -337,10 +338,40 @@ fn an_answered_exchange_is_two_turns_in_the_calls_thread_and_the_agents_turn_is_
     assert_eq!(call.made().len(), 2);
 }
 
+// Reading line 9: what was PLAYED is what the player confirmed. The old spine wrote everything handed out down as
+// said when no count had come, at a drain as at a stop.
+#[test]
+fn with_no_count_from_the_player_nothing_of_a_reply_is_recorded_as_said_and_a_count_short_of_the_reply_records_the_clauses_it_confirms() {
+    // Drained, and the player never reported a count: the person's turn is written, none of the agent's.
+    let mut call = Call::answering(Script::default());
+    call.part(4_000, PartIn::Drained { epoch: 1 });
+    assert_eq!(call.made(), [turn("what is the plan", TurnEnd::Complete)]);
+    // Drained with a count that covers the first clause alone: the turn holds that clause, marked incomplete.
+    let mut call = Call::new(Script::default());
+    call.settings.insert(keys::CLAUSE_MAX_BYTES, Value::Int(30));
+    call.part(0, start());
+    call.part(1_000, utterance(500));
+    call.script.made.borrow_mut().clear();
+    call.part(3_900, PartIn::Played { epoch: 1, samples: samples_of(FIRST) + 3 });
+    call.part(4_000, PartIn::Drained { epoch: 1 });
+    assert_eq!(call.made(), [turn("what is the plan", TurnEnd::Complete), turn(FIRST.trim(), TurnEnd::Incomplete)]);
+    // A stop the player never acknowledged, with no count before it: nothing is recorded as said when the next
+    // reply starts, and nothing when the call ends.
+    for ends in [false, true] {
+        let mut call = Call::answering(Script::default());
+        call.part(2_000, speaking(""));
+        assert_eq!(call.part(2_700, speaking("")).0, [PartOut::StopPlaying { epoch: 1, word: receipt_words::CUT_BY_SPEAKER }]);
+        call.part(4_000, if ends { PartIn::HangUp } else { utterance(500) });
+        let turns: Vec<Made> = call.made().into_iter().filter(|made| matches!(made, Made::Turn { .. })).collect();
+        assert_eq!(turns, [turn("what is the plan", TurnEnd::Complete)], "ends: {ends}");
+    }
+}
+
 #[test]
 fn a_reply_whose_model_call_ended_without_a_stop_keeps_every_word_as_an_incomplete_turn() {
     // FIX 7808 of the old reply builder: only a stop completes an answer.
     let mut call = Call::answering(Script { finish: Finish::Length, ..Script::default() });
+    call.part(3_900, PartIn::Played { epoch: 1, samples: u64::MAX });
     call.part(4_000, PartIn::Drained { epoch: 1 });
     assert_eq!(call.made()[1..], [turn("The first sentence is here. The second one follows it.", TurnEnd::Incomplete)]);
 }
@@ -423,15 +454,10 @@ fn speech_held_for_the_cut_hold_with_a_word_stops_the_player_and_the_agents_turn
 }
 
 #[test]
-fn a_stop_the_player_never_acknowledges_settles_on_the_count_known_when_the_next_reply_starts_or_the_call_ends() {
-    // FIX 4899 of the old speech driver. No count was ever reported: the record counts what was handed out.
-    let mut call = Call::answering(Script::default());
-    call.part(2_000, speaking(""));
-    call.part(2_700, speaking(""));
-    assert_eq!(call.made(), [turn("what is the plan", TurnEnd::Complete)], "nothing is said of what was heard yet");
-    call.part(4_000, utterance(500));
-    assert_eq!(call.made()[2], turn("The first sentence is here. The second one follows it.", TurnEnd::Incomplete), "{:?}", call.made());
-    // A count reported BEFORE the stop stands when no acknowledgement follows; the end of the call settles it.
+fn a_stop_the_player_never_acknowledges_settles_on_the_count_it_reported_before_when_the_call_ends() {
+    // FIX 4899 of the old speech driver: a count reported BEFORE the stop stands when no acknowledgement follows;
+    // the end of the call settles it. (With no count at all nothing is recorded as said: the test of reading
+    // line 9, above.)
     let mut call = Call::answering(Script::default());
     call.part(1_500, PartIn::Played { epoch: 1, samples: samples_of(FIRST) });
     call.part(2_000, speaking(""));
