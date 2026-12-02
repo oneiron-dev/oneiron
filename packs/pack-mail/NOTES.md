@@ -314,11 +314,11 @@ label and a moment: no word of the message. They are the fence that keeps an era
 copied again or an archive is imported again (proved in `the_whole_path_in_one_vault_in_order`). The outgoing row stays
 after the erase of its draft's record and holds no content; with "keep what was sent" on, the send's intent keeps the
 message's bytes until the Owner erases the draft's record, which the envelope is bound to (proved in the erase test). A draft's
-parts are the one exception to "content sits in its record": they stand in the one row of `mail.draft_parts`, which goes
-with the erase of the draft's outgoing row (`erased_with`) and of any row a part was written from (its lineage), and NOT
-with the erase of the current revision's record alone (that revision can no longer be sent, but the row stays until the
-outgoing row is erased): NOT PASSED, need MAIL-PARTS-IN-BATCH (a row written from a record put in the same batch, which
-the Gate does not make yet).
+parts are the one exception to "content sits in its record": they stand in the current revision's row of
+`mail.draft_parts`, written in the batch of that revision's record and FROM it, which goes with the erase of the draft's
+outgoing row (`erased_with`), of the current revision's record and of any row a part was written from (its lineage)
+(`parts::the_erase_of_a_drafts_current_revision_record_takes_its_parts`; need MAIL-PARTS-IN-BATCH, landed 41). What
+rests on the caller's word: see "The sources of a part" below.
 The Gate keeps a write verb's answer for a repeat of its call (mb-16): every write of mail answers ids, counts and
 states, and the one that must answer mail's words (`mail.search.organisation`) is declared "answer not kept".
 
@@ -438,21 +438,30 @@ mb-15 | SILENT | light | SETTLED in the second run: the tests through the Gate a
 A draft can carry parts beside its text: ONE calendar part (method REQUEST, CANCEL or REPLY, and the calendar text's
 bytes) and attachments (a file name, a media type, bytes). `calendar`, `booking` and `e-sign` build on it.
 
-- **Where they stand: a verb of their own, ONE row for the draft.** `mail.draft.put_parts` (form
+- **Where they stand: a verb of their own, a row of the revision.** `mail.draft.put_parts` (form
   `mail.form.draft_parts`, answer `mail.form.draft_output`) names a draft by its `outgoing` id and the revision the
   caller read, and makes the NEXT revision with the same words and exactly the parts handed in; it takes a Drafted or
   a Failed draft and refuses a Discarded one `mail.wrong_state` (a put of words takes a set-aside draft up again,
-  never a put of parts). The parts stand ONCE, whatever the count of revisions: one row of the table
-  `mail.draft_parts` at the outgoing message's id, written anew by `mail.draft.put_parts` only (none handed in: the
-  draft's parts are taken away). Each revision's record names that row by its hash (field `parts`, hex; a revision
-  with no part has no such field, so its record holds the bytes of before). `mail.draft.read_parts` answers the
+  never a put of parts). Each revision's parts stand in a row of the table `mail.draft_parts` at the key of the
+  outgoing message's id followed by the id of the revision's record, written in the batch that writes that record
+  (`put_table_row_in_batch`) FROM that record and from the rows its own parts name, no others. The batch deletes the
+  earlier revision's row, so the parts stand ONCE whatever the count of revisions, and a key an erase shut is never
+  asked for again: the next revision's parts land at a new key. None handed in: the draft's parts are taken away and
+  no row is written. Each revision's record names its row by its hash (field `parts`, hex; a revision with no part
+  has no such field, so its record holds the bytes of before). `mail.draft.read_parts` answers the
   parts of the current revision, each with its sources. `DraftArgs` did NOT take a field at its end: six tests of the
   pack build it with a full struct literal, and the arguments are positional (postcard).
-- **A put carries the parts forward.** `mail.draft.put` of an existing draft names the parts' row as it stands by
-  the same hash, and writes no copy (`parts::a_put_of_new_words_after_the_parts_sends_the_new_words_with_the_parts`).
+- **A put carries the parts forward.** `mail.draft.put` of an existing draft moves the current revision's parts to
+  the new revision's row (same hash, written from the new record and the parts' sources) and deletes the earlier
+  row in the same batch: no copy stands
+  (`parts::a_put_of_new_words_after_the_parts_sends_the_new_words_with_the_parts`). Parts an erase took are not
+  carried: after the erase of a part's source a put of words makes a revision with no part, and the draft then takes
+  parts again (`parts::after_the_erase_of_a_parts_source_the_draft_takes_parts_again`). The erase of a REPLACED
+  file's source takes the revisions that held it and leaves the current parts and their send
+  (`parts::the_erase_of_a_replaced_files_source_leaves_the_current_parts_and_their_send`).
 - **The sources of a part.** `CalendarPart` and `AttachedFile` carry `written_from: Vec<RowKey>`: the rows the
   caller made the bytes from (an empty list for bytes from nowhere in the vault; at most 64 rows for all parts,
-  `mail.parts_too_large`). The parts' row is written from them (`put_table_row`), so the erase of a source takes the
+  `mail.parts_too_large`). The parts' row is written from them, so the erase of a source takes the
   row. Each revision that names the parts is written from the same rows (by `put_parts`, and by a put that carries
   them forward), so the erase of a source also takes that revision, the row the send's envelope is bound to, as the
   old send path ended a draft whose source was erased: the send is refused at the call
@@ -460,6 +469,11 @@ bytes) and attachments (a file name, a media type, bytes). `calendar`, `booking`
   leave (`parts::the_erase_of_a_files_source_after_the_journal_stops_the_send`, which failed, 1 request with the
   file, while only the parts' row was written from them). It never leaves WITH the file. THE FORM IS NOT LANDED: it
   may change.
+  WHAT THIS RULE RESTS ON: `written_from` is the CALLER'S word. The pack does not check it against the bytes: a
+  caller who holds `mail.attachment.read` and `mail.draft.put_parts` (the drafting preset holds both) can read a
+  message's attachment and put its bytes back with `written_from: []`, and that copy outlives the message's erase:
+  it stays in the parts' row and the draft still sends it. An erase reaches a part only when the caller named its
+  source. A file as an exact version of an artifact is NOT DONE (below).
 - **What an approval covers, and what it shows.** The send reads the parts' row and refuses `mail.draft_changed`
   when it is gone or hashes otherwise than the revision names; a put of parts after an approval is a new revision,
   and the approved send does not leave (`parts::a_part_changed_after_the_approval_stops_the_send`). The bound
@@ -498,6 +512,11 @@ bytes) and attachments (a file name, a media type, bytes). `calendar`, `booking`
 - **NOT done.** NOT DONE: the old rule that every To and Cc recipient is cleared for each file (the old
   `disclosure_refusal_in`, `crates/oneiron/src/mail_pack/reply_attachments.rs`): no recipient is judged against a
   file. NOT DONE: a file as an exact version of an artifact through the core's large-bytes row (the old "never inline
-  bytes"): the bytes travel inline, in the parts' row and the one request. No key for a ceiling. No HTML alternative
+  bytes"): the bytes travel inline, in the parts' row and the one request. Why: the pack keeps no row of a received
+  attachment (`mail.attachment.read` asks the service each time), so there is no version a part could name; the tie
+  that does not rest on the caller's word needs a part handed as a reference (a message and its part, read by the
+  pack itself and written from that message) or a received attachment kept as large bytes bound to its message's
+  record. Both change `AttachedFile` and the send path; this run was ordered to build no check for it. Until then the
+  sources rule rests on the caller's word (above). No key for a ceiling. No HTML alternative
   on the send path (as before). An earlier revision's record keeps its words after a later one (as before parts); it
   holds no part's bytes. IMAP and SMTP stay not carried.
