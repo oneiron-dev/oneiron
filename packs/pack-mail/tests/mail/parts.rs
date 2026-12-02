@@ -104,6 +104,8 @@ fn a_drafts_parts_stand_once_through_its_revisions_and_its_erase_takes_them() {
     assert_eq!(vault.read_draft(draft.outgoing).revision, 4, "three revisions carry the file");
     assert_eq!(vault.tables_holding(file), ["mail.draft_parts (mail.draft_parts)"], "the file stands once, in the parts' one row");
     vault.reopen();
+    // The erase reaches the parts with the pack's body off: it is the core's, from the declaration.
+    vault.switch_the_pack_off();
     vault.erase_confirmed(&core_pack_api::rows::store::RowKey::by_id(pack_mail::kinds::TABLE_OUTGOING, draft.outgoing));
     vault.ticks_and_refusals(6);
     let holding = vault.tables_holding(file);
@@ -171,6 +173,8 @@ fn the_erase_of_the_row_a_file_was_written_from_stops_the_send() {
     handed.attachments[0].written_from = vec![record_key(RecordId(source))];
     let _: DraftOutput = vault.owner(verbs::DRAFT_PUT_PARTS, &handed, home());
     let current = vault.read_draft(draft.outgoing);
+    assert_eq!(vault.tables_holding(file), ["mail.draft_parts (mail.draft_parts)"], "the copy stands in the parts' row");
+    vault.reopen();
     vault.erase_confirmed(&record_key(RecordId(source)));
     vault.ticks_and_refusals(6);
     assert!(vault.tables_holding(file).is_empty(), "the copy went with its source");
