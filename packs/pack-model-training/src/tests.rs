@@ -265,6 +265,19 @@ fn rows_with_no_margin_keep_the_neutral_temperature() {
     assert_eq!(fit.temperature, 1.0);
 }
 
+/// The lead's group B, line 10: one ceiling over the bytes a cut collects, the escaped form counted, checked while
+/// collecting: lines whose raw bytes fit are refused when their escaped form passes it, by the ceiling's name.
+#[test]
+fn the_bytes_a_cut_collects_are_counted_escaped_and_refused_past_the_ceiling_by_its_name() {
+    use crate::pure::{Collected, SET_BYTES_MAX};
+    let half = vec![b'\\'; (SET_BYTES_MAX / 4) as usize];
+    let mut collected = Collected::default();
+    assert!(collected.add(&half).is_ok(), "a quarter of the ceiling raw is half of it escaped, with its line end");
+    let (word, why) = collected.add(&half).expect_err("the escaped bytes pass the ceiling");
+    assert_eq!(word, crate::words::TOO_LARGE);
+    assert!(why.contains("SET_BYTES_MAX"), "{why}");
+}
+
 mod timeline {
     //! The cases of old `crates/oneiron/tests/training_data_timeline.rs`: a restart names its reason and an earlier
     //! checkpoint; a phase that goes on starts where a completed one ended, never after a failed one; a mixture

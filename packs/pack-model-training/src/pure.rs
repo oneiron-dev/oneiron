@@ -84,6 +84,28 @@ pub fn held_out(group: &[u8], held_out_permille: u16) -> bool {
     n < held_out_permille
 }
 
+/// The most bytes one cut collects over both parts, each line counted in its escaped form with its line end. The
+/// old export named no number; this is the core's default bound on one staging of large bytes
+/// (`gate.large_bytes_one_max_bytes`, 64 MiB), so a cut that fits is never refused later by the core alone.
+pub const SET_BYTES_MAX: u64 = 64 << 20;
+
+/// The bytes a cut has collected so far, counted as the parts will hold them; checked at each line, before any part
+/// is built.
+#[derive(Default)]
+pub struct Collected(u64);
+
+impl Collected {
+    /// Counts one line; refused by the ceiling's name once the parts would pass it.
+    pub fn add(&mut self, content: &[u8]) -> Result<(), (Name, String)> {
+        let escaped = content.iter().map(|b| if matches!(b, b'\\' | b'\n' | b'\r') { 2 } else { 1 }).sum::<u64>() + 1;
+        self.0 = self.0.saturating_add(escaped);
+        if self.0 > SET_BYTES_MAX {
+            return Err((words::TOO_LARGE, format!("a cut collects at most SET_BYTES_MAX = {SET_BYTES_MAX} bytes, escaped, over both parts")));
+        }
+        Ok(())
+    }
+}
+
 /// One line of a part: the row's content with `\` and the line end escaped, so one row is one line.
 pub fn line_of(content: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(content.len());

@@ -188,6 +188,7 @@ impl TrainBody {
         let mut offered = Vec::new();
         let mut keys_offered = Vec::new();
         let mut left = std::collections::BTreeMap::<Name, u64>::new();
+        let mut collected = pure::Collected::default();
         if args.rows.len() > pure::CUT_ROWS_MAX {
             return refuse(words::TOO_LARGE, format!("a cut takes at most {} rows", pure::CUT_ROWS_MAX));
         }
@@ -219,6 +220,7 @@ impl TrainBody {
                 continue;
             }
             let line = record.text.into_bytes();
+            collected.add(&line).or_else(|(word, why)| refuse(word, why))?;
             // Another person's words, or words the pack cannot tell are the actor's own, enter only when the Owner
             // switched their source family on.
             let own = chain.iter().all(|k| own_words(memory, view, cx, k));
