@@ -40,15 +40,15 @@ the event and the status. One deadline a request is armed for the first window t
 
 | # | State | Test, or what is missing |
 | --- | --- | --- |
-| 1 | NOT PASSED: NEW (trial CR-signing-1), G16 | Proved: a member's `esign.send` is held as an outbound send until the Owner admits it, nothing is written before, then the version is fixed (each item's hash in the request's row) and "sent" is written: `esign_send_by_a_member_is_held_as_an_outbound_send_until_admitted_then_the_version_is_fixed_and_sent_is_written`. Missing: the `esign.link` row (a pack has no random bytes) and the notice through `mail.message.send` (not started). |
+| 1 | NOT PASSED: ESIGN-LINK (the brief's NEW, trial CR-signing-1), G16 | Proved: a member's `esign.send` is held as an outbound send until the Owner admits it, nothing is written before, then the version is fixed (each item's hash in the request's row) and "sent" is written: `esign_send_by_a_member_is_held_as_an_outbound_send_until_admitted_then_the_version_is_fixed_and_sent_is_written`. Missing: the `esign.link` row (a pack has no random bytes) and the notice through `mail.message.send` (not started). |
 | 2 | NOT PASSED: G16, G8 | No caller from outside. For a person of the vault, `esign.sign`: "viewed" once and only on a real action, "signed" names the recipient, an answered recipient gets the same answer again (the chains in the tests below). |
 | 3 | PASSED | `the_seal_through_the_port_the_sealed_version_completed_and_the_newer_status_are_one_commit_with_no_ask`, `with_a_filler_that_fails_the_request_stays_signed_and_waiting_for_a_seal_and_the_work_is_tried_again`, `with_no_filler_it_is_not_completed_and_esign_verify_ends_in_esign_no_sealer_here`; also `a_decline_owes_the_seal_and_rejected_is_written_only_with_a_sealed_copy_that_verified`. |
-| 4 | NOT PASSED as worded: NEW (the second link), and the last clause | Proved: `two_signers_in_order_a_signer_out_of_turn_gets_esign_not_your_turn_and_after_the_window_esign_window_ended`. "Until `esign.extend`" is not built as worded: the old fold carries the ruling "only a pending document whose windows are all still open moves", kept; `esign_extend_before_the_window_ends_moves_it_and_the_signer_signs_after_the_first_end` proves the extend that the ruling allows. |
+| 4 | NOT PASSED as worded: ESIGN-LINK (the second link), and the last clause | Proved: `two_signers_in_order_a_signer_out_of_turn_gets_esign_not_your_turn_and_after_the_window_esign_window_ended`. "Until `esign.extend`" is not built as worded: the old fold carries the ruling "only a pending document whose windows are all still open moves", kept; `esign_extend_before_the_window_ends_moves_it_and_the_signer_signs_after_the_first_end` proves the extend that the ruling allows. |
 | 5 | NOT PASSED: G12 (the reminder) | Proved: `after_a_close_a_reopen_and_a_tick_a_request_signed_before_the_close_is_sealed_once`. No reminder is built. |
 | 6 | NOT PASSED: G212 (`esign.sign_as`), G110 | Proved: `an_agents_esign_sign_ends_in_an_ask_to_a_human_and_with_the_dial_closed_in_esign_needs_a_human` (the Gate holds the agent's act for a person; after the yes the dial still refuses; the Owner's Setting opens it). `esign.sign_as` is not declared. |
-| 7 | NOT PASSED: NEW (links), and the promises | Proved: `esign_void_before_the_last_signature_ends_the_request_and_no_seal_runs`. No link exists to die; the promises of `commitments` are not called yet. |
+| 7 | NOT PASSED: ESIGN-LINK (links), and the promises | Proved: `esign_void_before_the_last_signature_ends_the_request_and_no_seal_runs`. No link exists to die; the promises of `commitments` are not called yet. |
 | 8 | first half PASSED; second half NOT PASSED: G16, G8 | `a_member_with_no_esign_read_at_the_requests_place_sees_no_request_recipient_field_or_event` (in the same place without the power; in another place with it). |
-| 9 | NOT PASSED as worded: the artifact, NEW | Proved for the erase of the REQUEST: `erase_the_request_its_events_items_and_sealed_copies_are_gone_in_the_erases_commit_with_the_body_switched_off` (a row in each of the five tables and the large bytes before; no row, no large bytes after). A sealed version is added beside the original and none is written over: sentence 3's first test and `esign_reseal_adds_a_new_sealed_version_beside_the_older_one_and_none_is_written_over`. Missing: the request is not yet written from the artifact's row, so the erase of the artifact does not reach it; `esign.copy.by_code` and the code on a sealed copy (NEW). No effect of the pack reaches money or the owner's access. |
+| 9 | NOT PASSED as worded: the artifact, ESIGN-LINK | Proved for the erase of the REQUEST: `erase_the_request_its_events_items_and_sealed_copies_are_gone_in_the_erases_commit_with_the_body_switched_off` (a row in each of the five tables and the large bytes before; no row, no large bytes after). A sealed version is added beside the original and none is written over: sentence 3's first test and `esign_reseal_adds_a_new_sealed_version_beside_the_older_one_and_none_is_written_over`. Missing: the request is not yet written from the artifact's row, so the erase of the artifact does not reach it; `esign.copy.by_code` and the code on a sealed copy (ESIGN-LINK). No effect of the pack reaches money or the owner's access. |
 
 The four every pack owes: installed and used with no step by hand (every test: the core's install, a tick, the
 Owner's own `setting.set`); close, reopen and tick with the same result once (sentence 5's test); a second reader
@@ -108,12 +108,12 @@ core's own rows keep the request's id. A row that `esign.draft.discard` deleted 
 ## What is NOT done, each with its reason
 
 - The sends (the invitation, a reminder, the notices of completed, rejected, void and expired): NOT STARTED. An
-  invitation carries a link, and a pack cannot make one (NEW, trial CR-signing-1); a reminder and the notices
+  invitation carries a link, and a pack cannot make one (ESIGN-LINK: the brief's NEW, trial CR-signing-1); a reminder and the notices
   after the seal are later steps under the sender's yes (G12). `esign.send` fixes the version and writes "sent"
   (the request's own event, the old `Sent`); no row of this pack says that a notice was delivered. The effect
   `esign.sent_outside` is declared for the verb's class and reached by no code yet.
 - The six verbs of a link's holder, `esign.link`, `esign.copy`, `esign.check`, the Settings `esign.link.end`,
-  `esign.session.idle`, `esign.session.end`, `esign.copy.by_code`: G16, G8, NEW. `link_lifetime` is ported and
+  `esign.session.idle`, `esign.session.end`, `esign.copy.by_code`: G16, G8, ESIGN-LINK. `link_lifetime` is ported and
   called by nothing yet.
 - `esign.sign_as`, `esign.principal.set` and the principal a request acts for: G212. The dial
   `esign.agent_may_sign` is one switch for the vault (the request's form has no class of document).
