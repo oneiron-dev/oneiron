@@ -93,6 +93,24 @@ impl Run<'_> {
         Ok(batch.and(put))
     }
 
+    /// What the provider says it gives, read before a row is reserved for it and again before its `provision` is
+    /// asked: the platform and the shape must be among them, and it must name no price.
+    // NEED[G73]: a price a provider names cannot be bound to a hold of the payer's: a priced make is not asked.
+    fn check_offered(&self, provider: &Name, platform: &Name, shape: AddressShape) -> Result<Option<Answer>, Refusal> {
+        let described: Described = match self.ask(provider, port::DESCRIBE, &[])? {
+            Asked::Answered(described) => described,
+            Asked::Waits(answer) => return Ok(Some(answer)),
+            Asked::NotKnown => return Err(unreadable("the provider's description")),
+        };
+        if &described.platform != platform || !described.shapes.contains(&shape) {
+            return Err(refuse(words::NOT_OFFERED, "the provider does not give this kind of address"));
+        }
+        if described.price_minor.is_some() || described.currency.is_some() {
+            return Err(refuse(words::PRICED_MAKE, "the provider names a price for this address, whole or in part, and the Gate cannot bind a provider's quote to the payer's hold yet (need G73): nothing is asked of it"));
+        }
+        Ok(None)
+    }
+
     /// The old rule of the mail provider's adapter, kept ONCE here for every provider: an address of the vault's
     /// own is an agent's. Two proofs, both the Gate's: the act's own proved writer is that agent (an agent asks
     /// for itself; its act is not shown its own row of `people.person`), or the row `people.person` of the one it
@@ -242,17 +260,8 @@ impl Run<'_> {
         }
         self.check_an_agents(args.speaks_for)?;
         // What the provider gives and what it costs, before a row is reserved for it.
-        let described: Described = match self.ask(&args.provider, port::DESCRIBE, &[])? {
-            Asked::Answered(described) => described,
-            Asked::Waits(answer) => return Ok(answer),
-            Asked::NotKnown => return Err(unreadable("the provider's description")),
-        };
-        if described.platform != args.platform || !described.shapes.contains(&args.shape) {
-            return Err(refuse(words::NOT_OFFERED, "the provider does not give this kind of address"));
-        }
-        // NEED[G73]: a price a provider names cannot be bound to a hold of the payer's: a priced make is not asked.
-        if described.price_minor.is_some() || described.currency.is_some() {
-            return Err(refuse(words::PRICED_MAKE, "the provider names a price for this address, whole or in part, and the Gate cannot bind a provider's quote to the payer's hold yet (need G73): nothing is asked of it"));
+        if let Some(waits) = self.check_offered(&args.provider, &args.platform, args.shape)? {
+            return Ok(waits);
         }
         let (identity, was, row) = match own {
             // The last holder takes the SAME giving of the address again inside its hold: the same row, a new make.
@@ -280,6 +289,10 @@ impl Run<'_> {
             return done(&Self::changed(args.identity, &row), Answer::default().arming(verbs::SETTLE, key, self.cx.at));
         }
         Self::check_its_own_rows(args.identity, &row)?;
+        // A provider that names a price since the row was reserved is asked to make nothing either.
+        if let Some(waits) = self.check_offered(&provider, &row.platform, row.life.shape)? {
+            return Ok(waits);
+        }
         let request = ProvisionRequest { key: asked_under, identity: args.identity, platform: row.platform.clone(), address: row.address.clone(), shape: row.life.shape, speaks_for: row.speaks_for };
         let outcome = match self.ask::<Provisioned>(&provider, port::PROVISION, &encode(&request))? {
             Asked::Answered(outcome) => outcome,

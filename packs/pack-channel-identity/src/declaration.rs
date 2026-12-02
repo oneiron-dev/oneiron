@@ -96,7 +96,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // never opened again (a fresh reservation is another row), so `withdraw` names no way back itself.
         VerbDecl::write(verbs::RESERVE, form::RESERVE_ARGS, form::CHANGED, work.clone(), Undo::ByVerb { verb: verbs::WITHDRAW }, &rows).calling(port::PROVIDER, port::DESCRIBE),
         VerbDecl::write(verbs::WITHDRAW, form::ADDRESS_REF, form::CHANGED, work.clone(), Undo::Unstated, &rows),
-        VerbDecl::write(verbs::MAKE, form::ADDRESS_REF, form::CHANGED, classes::OUTBOUND_SEND, Undo::OneWay, &asked).calling(port::PROVIDER, port::PROVISION),
+        VerbDecl::write(verbs::MAKE, form::ADDRESS_REF, form::CHANGED, classes::OUTBOUND_SEND, Undo::OneWay, &asked)
+            .calling(port::PROVIDER, port::DESCRIBE)
+            .calling(port::PROVIDER, port::PROVISION),
         release,
         // The job's verb, with the one input a firing carries. In no role's preset, and the body runs it only as
         // the pack's own act (a verb only the core calls is refused its own job's firing: need CHID-N5). A row is

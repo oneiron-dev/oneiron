@@ -37,6 +37,8 @@ pub enum Provides {
     WithNoAnswer,
     /// It names a price for an address.
     Priced,
+    /// It names no price at first and names one from [`PRICED_FROM_MS`] on.
+    PricedLater,
     /// Its make's answer is lost and its `prove` can never tell what became of it.
     NeverTells,
     /// It makes the address and answers bytes that are not the port's form.
@@ -55,6 +57,8 @@ const TELL: Name = Name::new("mailboxes.tell");
 /// and its own job tells the identity pack.
 pub const SAW: Name = Name::new("mailboxes.saw");
 const TELL_SIGNAL: Name = Name::new("mailboxes.tell_signal");
+/// The moment from which the provider of the mode `PricedLater` names a price.
+pub const PRICED_FROM_MS: u64 = 1_000_000;
 /// After how long the provider knows that its make made nothing.
 pub const TELLS_AFTER_MS: u64 = 5_000;
 
@@ -213,7 +217,7 @@ impl CompiledBody for Provider {
                 Ok(Answer { batch: Batch::new().put(Draft::of(row.clone(), MADE, cx.place, &seen)), ..Answer::default() }.arming(TELL_SIGNAL, row, cx.at))
             }
             "mailboxes.describe" => {
-                let price = (self.1 == Provides::Priced).then_some(500);
+                let price = (self.1 == Provides::Priced || (self.1 == Provides::PricedLater && cx.at.0 >= PRICED_FROM_MS)).then_some(500);
                 out(&Described { platform: EMAIL, shapes: vec![AddressShape::OwnAddress], rotates: false, price_minor: price, currency: price.map(|_| "EUR".to_owned()) }, Batch::new())
             }
             "mailboxes.provision" => {
@@ -226,7 +230,7 @@ impl CompiledBody for Provider {
                 }
                 let batch = counted(view, cx, "attempts", counted(view, cx, "provisions", Batch::new().put(Draft::of(made_key(asked.key), MADE, cx.place, &login))));
                 match self.1 {
-                    Provides::AtOnce | Provides::Priced | Provides::AtOnceAndNoRelease => out(&Provisioned::Held { login: Some(login), reference }, batch),
+                    Provides::AtOnce | Provides::Priced | Provides::PricedLater | Provides::AtOnceAndNoRelease => out(&Provisioned::Held { login: Some(login), reference }, batch),
                     Provides::WithNoAnswer | Provides::NeverTells => out(&Provisioned::Unknown { reference }, batch),
                     // Variant 0 (`Held`), a login that is none, and a reference said to be nine bytes long with none after it.
                     Provides::AnswersUnreadably => Ok(Answer { output: vec![0, 0, 9], batch, ..Answer::default() }),

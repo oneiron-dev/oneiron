@@ -652,7 +652,7 @@ fn a_make_the_provider_cannot_tell_of_is_shown_as_unresolved_its_read_is_armed_a
 /// A provider whose `describe` names a price is asked to make nothing: no hold of the payer's can be bound to a
 /// provider's quote yet (need G73), and the refusal says so. No row is reserved.
 #[test]
-fn a_provider_that_names_a_price_is_refused_before_a_row_is_reserved_or_a_make_asked_and_the_refusal_names_the_need() {
+fn a_provider_that_names_a_price_before_or_after_the_reservation_is_asked_to_make_nothing_and_the_refusal_names_the_need() {
     let mut vault = open(Provides::Priced);
     let scout = id_of(&vault.let_in_agent("Scout", Some(home())));
     let priced = refusal(&mut vault, None, verbs::REQUEST, &request_for(scout, "scout@example.net"));
@@ -660,6 +660,15 @@ fn a_provider_that_names_a_price_is_refused_before_a_row_is_reserved_or_a_make_a
     assert!(priced.why.contains("G73"), "{}", priced.why);
     assert_eq!(provider_count(&mut vault, "provisions"), 0);
     assert!(stored::<AddressRow>(&mut vault, &kinds::ADDRESS).is_empty(), "no row was reserved");
+    // A provider that names a price only AFTER the row was reserved: the check stands before `provision` itself.
+    let mut vault = open(Provides::PricedLater);
+    let scout = id_of(&vault.let_in_agent("Scout", Some(home())));
+    let reserved: Changed = call(&mut vault, None, verbs::RESERVE, &ReserveArgs { request: request_for(scout, "scout@example.net"), key: login_handle("a key") });
+    assert_eq!(reserved.state, StateSeen::Requested, "reserved while the provider named no price");
+    vault.tick_after(PRICED_FROM_MS);
+    let priced = refusal(&mut vault, None, verbs::MAKE, &AddressRef { identity: reserved.identity });
+    assert_eq!(priced.word, words::PRICED_MAKE, "{priced:?}");
+    assert_eq!((provider_count(&mut vault, "provisions"), provider_count(&mut vault, "attempts")), (0, 0), "its make was not called");
 }
 
 /// `identity.release.hold` under zero is no hold anyone set: a release is refused, never taken as "no hold", and
