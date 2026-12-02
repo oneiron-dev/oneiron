@@ -75,7 +75,8 @@ scope; old `CallReach::of`, `meet`; a custom scope keeps the caller rule, REACH-
 Nothing of the pack's, with one exception: the erase of the LINE's address alone leaves its calls (below, "NOT
 done"). The row goes with the erase of its agent (`goes_with` `people.person`) and with the Owner's
 erase of the row itself; a replay of an erased call is refused `memory.row_erased`. Proved by a scan of every stored
-row for the caller's number. The caller's audience id (`Id::of("phone.caller", [line, number])`) is a fingerprint and
+row for the caller's number. The CALLER's own erase does not reach the row: the caller is no contact of Memory's
+(G87), so nothing names them but the number in the row; until then the Owner erases a call, or its agent. The caller's audience id (`Id::of("phone.caller", [line, number])`) is a fingerprint and
 travels in the frame of the session's call, as Memory's own contact id is made from an address.
 
 ## NOT done, each with its reason
