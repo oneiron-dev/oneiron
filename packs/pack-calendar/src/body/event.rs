@@ -288,6 +288,24 @@ impl Said {
 }
 
 /// A UID as the pack takes one: not empty, within the short field's bound, one line.
+/// What stands between the two parts of a detached occurrence's own name: its series' UID, this, the start it
+/// replaces. A UID of a text or of a caller is one line with no control character, so no UID spells such a name
+/// (the old code named an exception in a domain of its own, apart from every UID).
+const OCCURRENCE_OF: char = '\u{1f}';
+
+/// The name of the detached occurrence of `series` that replaces the start `original_start_utc`.
+pub(crate) fn occurrence_uid(series: &str, original_start_utc: u64) -> String {
+    format!("{series}{OCCURRENCE_OF}{original_start_utc}")
+}
+
+/// A UID a put names: a UID, or the name of a detached occurrence as a read gave it (to amend that one instance).
+fn check_named_uid(uid: &str) -> Result<(), Refusal> {
+    match uid.split_once(OCCURRENCE_OF) {
+        Some((series, start)) if !start.is_empty() && start.bytes().all(|byte| byte.is_ascii_digit()) => check_uid(series),
+        _ => check_uid(uid),
+    }
+}
+
 pub(crate) fn check_uid(uid: &str) -> Result<(), Refusal> {
     check_bounded_text(uid).map_err(bad_value)?;
     if uid.trim().is_empty() || uid.chars().any(char::is_control) {
@@ -445,7 +463,7 @@ pub(crate) fn put(call: &Call, args: EventPut) -> Result<Answer, Refusal> {
         }
         None => format!("{}@calendar.invalid", call.cx.act.to_hex()),
     };
-    check_uid(&uid)?;
+    check_named_uid(&uid)?;
     let mut said = Said::of_put(&args)?;
     if let Some(ExceptionOf { master, original_start_utc }) = args.exception_of {
         // An exception is keyed by its series: the master's UID and the start it replaces.

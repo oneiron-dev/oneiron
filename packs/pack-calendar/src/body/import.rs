@@ -21,7 +21,7 @@
 //! What an import brings is stated as an import, so Memory holds every claim of it for approval: the review is
 //! Memory's hold at birth and one `calendar.review.settle` for the system, not rows of the pack's own.
 
-use super::event::{ClaimSeen, EventState, Land, SAID_WHOLE, Said, anchored_span, check_uid, claims_by_subject, event_id, event_key, fields_of, load, load_all, write_event};
+use super::event::{ClaimSeen, EventState, Land, SAID_WHOLE, Said, anchored_span, check_uid, claims_by_subject, event_id, event_key, fields_of, load, load_all, occurrence_uid, write_event};
 use core_pack_api::base::fingerprint::Id;
 use super::{Call, bad_value, done, refuse};
 use crate::claim_checks::check_series_exception;
@@ -179,7 +179,7 @@ pub(crate) fn import_events(call: &Call, system: &str, events: &[ParsedVEvent], 
     for parsed in masters.into_iter().chain(detached) {
         // A detached occurrence is an event of its own, keyed by its series and the start it replaces.
         let exception = parsed.properties.recurrence_id_utc.map(|original| CalendarSeriesExceptionValue { master_ref: event_id(&place, &parsed.uid).1, uid: parsed.uid.clone(), original_start_utc: original });
-        let own_uid = exception.as_ref().map_or(parsed.uid.clone(), |exception| format!("{}/{}", parsed.uid, exception.original_start_utc));
+        let own_uid = exception.as_ref().map_or(parsed.uid.clone(), |exception| occurrence_uid(&parsed.uid, exception.original_start_utc));
         // Old `ingest/admission/recurrence.rs` ("recurrence exception has no master"): a detached occurrence is admitted
         // under the series its UID resolves. One whose series is neither here nor written by this text makes no event
         // of its own: it is counted as refused, and the rest of the text is imported.

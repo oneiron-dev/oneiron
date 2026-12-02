@@ -532,3 +532,18 @@ fn calendar_titles_tells_each_occurrence_with_its_title_and_times_and_no_other_w
     let bytes = postcard::to_allocvec(&titles).expect("plain data");
     assert!(!proofs_host::holds(&bytes, b"what each of us does this week"), "the answer holds no description");
 }
+
+/// The reading's line 21, its second half: a detached occurrence is named by its series and the start it replaces,
+/// in a frame no UID of a text can spell. A plain event whose own UID reads like "series, a slash, a start" is an
+/// event of its own beside that occurrence, and neither takes the other's place.
+#[test]
+fn a_detached_occurrence_and_a_plain_event_whose_uid_spells_its_name_are_two_events() {
+    let mut vault = opened();
+    let text = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//example//rules//EN\r\n\
+BEGIN:VEVENT\r\nUID:series-0002@example.com\r\nDTSTAMP:20260301T000000Z\r\nDTSTART:20260302T090000Z\r\nDTEND:20260302T093000Z\r\nRRULE:FREQ=WEEKLY\r\nSUMMARY:the stand-up\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:series-0002@example.com\r\nRECURRENCE-ID:20260309T090000Z\r\nDTSTAMP:20260301T000000Z\r\nDTSTART:20260309T100000Z\r\nDTEND:20260309T103000Z\r\nSUMMARY:the stand-up, one hour later\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:series-0002@example.com/1773046800\r\nDTSTAMP:20260301T000000Z\r\nDTSTART:20260320T090000Z\r\nDTEND:20260320T100000Z\r\nSUMMARY:a plain event with a telling name\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let landed = import(&mut vault, text.into(), false);
+    assert_eq!((landed.landed, landed.refused), (3, 0), "{landed:?}");
+    assert_eq!(stored_events(&mut vault), 3);
+}
