@@ -11,6 +11,7 @@ pub mod flight_window;
 pub mod fold_ledger;
 pub mod idle_rule;
 pub mod log_coverage;
+pub mod model_forms;
 pub mod output_decay;
 pub mod pressure;
 pub mod request_seal;
@@ -72,6 +73,15 @@ pub mod board {
     pub const SECTION: Name = Name::new("board.section");
     pub const FILL: Name = Name::new("board.section.fill");
     pub const FRAME_FOLD: Name = Name::new("board.frame.fold");
+}
+
+/// The verbs of the hub `model` (pack `model-routing`) the writer's call reaches: the call, and the hub's inner verbs
+/// a walk calls inside the caller's act (each holder on the way must hold them).
+pub mod hub {
+    use core_pack_api::base::register::Name;
+    pub const GENERATE_UNKEPT: Name = Name::new("model.generate.unkept");
+    pub const BIND: Name = Name::new("model.bind");
+    pub const ATTEMPT_FREE_UNKEPT: Name = Name::new("model.attempt.free.unkept");
 }
 
 /// Its Setting keys.

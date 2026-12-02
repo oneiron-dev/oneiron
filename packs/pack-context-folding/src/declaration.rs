@@ -1,7 +1,7 @@
 //! The declaration of context folding: everything the core carries it by. Data only.
 
 use crate::forms::names as form;
-use crate::{PACK, board, effects, keys, kinds, verbs, words};
+use crate::{PACK, board, effects, hub, keys, kinds, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::{powers, roles};
@@ -52,7 +52,8 @@ pub fn declaration() -> Declaration {
         JobDecl::new(verbs::IDLE_REBUILD, When::Setting(keys::IDLE_REBUILD_EVERY)).may_be_taken_again(),
     ];
     // CHOICE[FOLD-1]: a summary is owed work; below the hard threshold the turn goes on.
-    d.work = vec![WorkDecl::new(verbs::WRITE)];
+    // A try whose writer's call is held ends `gate.work_entry_guarded`; the next try finds the same held act.
+    d.work = vec![WorkDecl::new(verbs::WRITE).may_be_taken_again(&[Name::new("gate.work_entry_guarded")])];
     d.ports_filled = vec![board::SECTION];
     d.words.receipt_words = words::RECEIPTS.to_vec();
     d.words.error_words = words::ERRORS.to_vec();
@@ -61,7 +62,8 @@ pub fn declaration() -> Declaration {
     d.words.role_presets = vec![RolePreset { role: roles::MEMBER, powers: own.to_vec() }];
     // The Grant it asks for itself: its work, its jobs, its filler's entry, the board's fold, and the core's read
     // (a filler's entry and a job are shown no row of Memory's without it).
-    d.grant_asked.powers = [verbs::WRITE, verbs::IDLE_CHECK, verbs::IDLE_REBUILD, verbs::SECTION_FILL, board::FRAME_FOLD, powers::READ].into_iter().collect();
+    // The writer's call is the hub's: the call and the inner verbs its walk calls inside this pack's act.
+    d.grant_asked.powers = [verbs::WRITE, verbs::IDLE_CHECK, verbs::IDLE_REBUILD, verbs::SECTION_FILL, board::FRAME_FOLD, powers::READ, hub::GENERATE_UNKEPT, hub::BIND, hub::ATTEMPT_FREE_UNKEPT].into_iter().collect();
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }

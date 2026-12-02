@@ -4,15 +4,20 @@
 //! turn gone or changed before the landing ends the work and nothing lands (the epoch's batch expects every source
 //! at the version read).
 
-use super::ledger_rows::run_rows;
+use super::ledger_rows::{StubRow, new_key, run_rows};
 use super::{Call, output, unreadable};
-use crate::forms::{CompactArgs, CompactAsked, WriteOrder};
+use crate::fold_ledger::FoldRecord;
+use crate::forms::{CompactArgs, CompactAsked, EpochRef, StubPut, WriteOrder, Written};
+use crate::model_forms::{Bind, CallAsked, CallAnsweredHead, Finish, Message, Part, Role};
+use crate::summary_checks::{self, CheckPolicy, SealedSpan};
 use crate::{keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::store::{Batch, Draft, Row, RowKey};
-use core_pack_api::{Answer, NextMove, WorkTry};
+use core_pack_api::rows::memory::{EntityId, NewEntity, RecordBody, Source, TABLE_ENTITY, WriterClass};
+use core_pack_api::rows::scope::level;
+use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey};
+use core_pack_api::{ActInput, Answer, InnerCall, NextMove, WorkTry};
 use serde::{Deserialize, Serialize};
 
 /// The agent's ask to fold at the next breakpoint, a row of `fold.pending` beside the marks. Its sources are the
@@ -53,7 +58,7 @@ pub(crate) fn compact(call: &Call<'_>, args: CompactArgs) -> Result<Answer, Refu
         return Err(Refusal::new(words::OVERLAP, "an ask to fold names the log's turns; this one names none"));
     }
     let ask = CompactAsk { run: args.run, asked_note: note, asked_on: args.turns.clone() };
-    let key = super::ledger_rows::new_key(kinds::PENDING, args.run, call.cx.act);
+    let key = new_key(kinds::PENDING, args.run, call.cx.act);
     let draft = Draft::in_form(key, kinds::PENDING, call.cx.place, &ask).map_err(|_| unreadable("the ask's row"))?;
     batch = batch.and(call.core.memory().put_table_row(call.view, call.kind(&kinds::PENDING), &call.writer(), draft, &args.turns)?);
     let folds = rows.marks.iter().map(|(_, row)| row.mark.fold).collect();
@@ -69,21 +74,100 @@ pub(crate) fn compact(call: &Call<'_>, args: CompactArgs) -> Result<Answer, Refu
     Ok(answer.enqueuing(verbs::WRITE, &args.run.to_stored(), output(&order)))
 }
 
+/// The writer's instructions: the request is JSON (the span's turns, the pins, the note, the summary's budget); the
+/// reply is one JSON object with exactly `from`, `through` and `summary`.
+const WRITER_TEXT: &str = "You fold a span of an agent's own log into one summary in the agent's own voice. The request is a JSON object: `from` and `through` name the span, `steps` its turns, `pins` lines to keep word for word, `note` the agent's note, `max_summary_tokens` the summary's budget. Answer with ONE JSON object and nothing else: {\"from\": <from>, \"through\": <through>, \"summary\": \"...\"}.";
+
+/// The role the writer's call is bound by (`fold.writer` `auto`: the role `compaction` of `model.roles`).
+const WRITER_ROLE: &str = "compaction";
+
+/// A token, counted from above (one byte a token: the chief's ruling (e), until the core counts).
+fn tokens(text: &str) -> u64 {
+    text.len() as u64
+}
+
 /// One try of the work `fold.write`. Every source is read again at its version: a turn gone or changed ends the work
-/// with nothing landed and the log whole. The writer's nested model call is NOT made from a try (NOTES.md: a held
-/// call a try makes is not handed to the next try, H2D-AT-THE-TOP; a paid writer is MW-1): the work ends with
-/// `fold.writer_unreachable` and the raw window stays.
+/// with nothing landed and the log whole. Then the writer's nested call (`model.generate.unkept`, bound by the role
+/// `compaction`), the ported checks of its reply, and the epoch with the stub of its span in ONE batch that expects
+/// every turn at the version read. A reply that fails its checks is tried again up to `fold.tries`, then the work
+/// ends `fold.kept_raw` and the raw window stays. A writer's call held for an ask ends this try; the next try is told
+/// the unkept answer is not at hand (the Gate's H2D-AT-THE-TOP) and ends `fold.writer_unreachable`.
 pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
     let tried = WorkTry::read(input)?;
     let order: WriteOrder = postcard::from_bytes(&tried.bytes).map_err(|_| unreadable("the order of the fold"))?;
     let span = order.turns.get(order.from as usize..=order.through as usize).filter(|span| span.len() == order.versions.len()).ok_or_else(|| unreadable("the order's span"))?;
     let give_up = |word| Ok(Answer::default().then(NextMove::GiveUp { word }));
+    let mut texts = Vec::with_capacity(span.len());
     for (turn, version) in span.iter().zip(&order.versions) {
         match call.view.get(turn) {
             None => return give_up(words::SOURCE_GONE),
             Some(row) if &row.version() != version => return give_up(words::STALE_REQUEST),
-            Some(_) => {}
+            // NAMES[talk]: a turn is a Memory record of the test set-up's kind until `talk` publishes its forms.
+            Some(row) => texts.push(row.read_in_form::<RecordBody>().map(|body| body.text).or_else(|_| row.read::<RecordBody>().map(|body| body.text).ok_or(())).map_err(|_| unreadable("a turn of the span"))?),
         }
     }
-    give_up(words::WRITER_UNREACHABLE)
+    let steps: Vec<(u64, &str)> = (order.from..).zip(texts.iter().map(String::as_str)).collect();
+    let span_tokens: u64 = steps.iter().map(|(step, text)| summary_checks::step_input_tokens(*step, text, tokens)).sum();
+    let share = match call.cx.settings.get(&keys::SUMMARY_SHARE) { Some(Value::Int(percent)) => *percent, _ => crate::declaration::SUMMARY_SHARE_PERCENT };
+    let budget = super::window::percent_of(span_tokens, share);
+    let tries = match call.cx.settings.get(&keys::TRIES) { Some(Value::Int(tries)) => u32::try_from(*tries).unwrap_or(0), _ => crate::declaration::TRIES as u32 };
+    let request = summary_checks::request_input(order.from, &steps, &[], None, budget, None).to_string();
+    let text = |text: &str| Part::Text { text: text.to_owned(), signature: None };
+    let asked = CallAsked {
+        bind: Bind::Role(WRITER_ROLE.to_owned()),
+        messages: vec![Message { role: Role::System, parts: vec![text(WRITER_TEXT)] }, Message { role: Role::User, parts: vec![text(&request)] }],
+        tools: Vec::new(),
+        params: Default::default(),
+        // The hub holds a reply to a schema of six keywords only; the reply's own checks are this pack's.
+        schema: None,
+        deadline: None,
+        nobody_waits: true,
+        voice: None,
+    };
+    let answered = match call.core.call_verb(&crate::hub::GENERATE_UNKEPT, &ActInput { args: output(&asked), ..ActInput::default() }.encode()) {
+        InnerCall::Done(bytes) => postcard::from_bytes::<CallAnsweredHead>(&bytes).map_err(|_| unreadable("the writer's answer"))?,
+        InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
+        InnerCall::DoneNotAtHand(_) | InnerCall::Refused(_) => return give_up(words::WRITER_UNREACHABLE),
+    };
+    let reply: String = answered.parts.iter().filter_map(|part| if let Part::Text { text, .. } = part { Some(text.as_str()) } else { None }).collect();
+    let sealed = SealedSpan { turn_start: order.from, last_turn: Some(order.through), watermark_turn: None, pins: &[], summary_token_budget: budget, window_tokens: span_tokens };
+    let policy = CheckPolicy { tries, ..CheckPolicy::default() };
+    let summary = match summary_checks::check_summary(&sealed, &reply, answered.finish == Finish::Stop, &policy, tokens) {
+        Ok(summary) => summary,
+        Err(_) if tried.number < tries => return Ok(Answer::default().then(NextMove::TryAgainAfter { after_ms: 0, left: Vec::new() })),
+        Err(_) => return give_up(words::KEPT_RAW),
+    };
+    land(call, &order, span, summary)
+}
+
+/// The epoch (an entity whose document is the summary, written from every turn it folds) and the stub of its span,
+/// in one batch that expects every turn at the version read: a turn changed since makes the batch stale.
+fn land(call: &Call<'_>, order: &WriteOrder, span: &[RowKey], summary: String) -> Result<Answer, Refusal> {
+    let rows = run_rows(call, order.run);
+    let number = rows.stubs.iter().filter_map(|(_, row)| row.epoch.as_ref().map(|epoch| epoch.number)).max().unwrap_or(0).saturating_add(1);
+    let writer = call.writer();
+    // The work is the pack's own act: its writer is the pack, which may label content only as the answer of
+    // something outside (the writer's model is one). "Generated, under the run's person" is need G101.
+    let source = match writer.writer.class {
+        WriterClass::Agent => Source::Generated,
+        _ => Source::ToolOutput,
+    };
+    // An epoch is one of its own by its run and its span: never by its words.
+    let origin = [b"fold.epoch/".as_slice(), &order.run.to_stored(), &order.from.to_be_bytes(), &order.through.to_be_bytes()].concat();
+    let new = NewEntity { origin, place: call.cx.place, label: format!("fold epoch {number}"), fields: Default::default(), level: level::PRIVATE, document: Some(summary.clone()), source, written_from: span.to_vec() };
+    let (EntityId(id), mut batch) = call.core.memory().put_entity(call.view, call.kind(&kinds::EPOCH), &writer, new)?;
+    let key = RowKey::by_id(TABLE_ENTITY, id);
+    let epoch = EpochRef { key: key.clone(), version: id, number, from: order.from, through: order.through };
+    let mut ledger = rows.ledger();
+    ledger.last = ledger.last.saturating_add(1);
+    let record = FoldRecord { fold: ledger.last, from: order.from, through: order.through, summary: Some(summary), ids: Vec::new(), handles: Vec::new(), kind: None, note: None, outputs: Vec::new(), marked_at: None };
+    let stub = StubRow { run: order.run, record, unfolds: Vec::new(), sources: span.to_vec(), epoch: Some(epoch) };
+    let stub_key = new_key(kinds::STUB, order.run, call.cx.act);
+    let draft = Draft::in_form(stub_key.clone(), kinds::STUB, call.cx.place, &stub).map_err(|_| unreadable("the stub's row"))?;
+    batch = batch.and(call.core.memory().put_table_row(call.view, call.kind(&kinds::STUB), &writer, draft, span)?);
+    for (turn, version) in span.iter().zip(&order.versions) {
+        batch = batch.expect(turn.clone(), Expected::Version(*version));
+    }
+    let written = Written { word: words::LANDED, epoch: Some(key), stubs: vec![StubPut { fold: ledger.last, key: stub_key }] };
+    Ok(Answer { output: output(&written), batch, ..Answer::default() }.ending_in(words::LANDED))
 }

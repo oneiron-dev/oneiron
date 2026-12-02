@@ -3,7 +3,7 @@
 use super::ledger_rows::run_rows;
 use super::{Call, output};
 use crate::fold_ledger::{FoldKind, FoldRecord};
-use crate::forms::{Mode, Pressure, StubLine, Window, WindowArgs};
+use crate::forms::{EpochRef, Mode, Pressure, StubLine, Window, WindowArgs};
 use crate::keys;
 use crate::pressure::MarginLaw;
 use core_pack_api::Answer;
@@ -70,7 +70,13 @@ pub(crate) fn window(call: &Call<'_>, args: WindowArgs) -> Result<Answer, Refusa
         // The rows of a fold are given only to a reader of every turn it folds: a reader who may not read one of
         // them is shown neither its stub nor its epoch, and reads those turns raw.
         let rows = run_rows(call, args.run);
-        window.epoch = rows.stubs.iter().filter_map(|(_, row)| row.epoch.clone()).max_by_key(|epoch| epoch.number);
+        // The standing epoch, by key and by its row's version as this reader's view gives it (none if not shown).
+        window.epoch = rows
+            .stubs
+            .iter()
+            .filter_map(|(_, row)| row.epoch.clone())
+            .filter_map(|epoch| call.view.get(&epoch.key).map(|stored| EpochRef { version: stored.version(), ..epoch }))
+            .max_by_key(|epoch| epoch.number);
         window.raw_from = window.epoch.as_ref().map_or(0, |epoch| epoch.through.saturating_add(1));
         window.stubs = rows
             .stubs

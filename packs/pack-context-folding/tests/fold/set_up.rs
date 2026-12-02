@@ -9,6 +9,7 @@ use core_pack_api::rows::store::RowKey;
 use pack_context_folding::forms::{FoldKind, FoldList, ListArgs, MarkArgs, Marked};
 use pack_context_folding::verbs;
 use pack_notes::forms::{PutArgs, PutOutput};
+use core_pack_api::Declaration;
 use proofs_host::{Build, Vault};
 
 const TEST: Purpose = Purpose::new("fold.real_vault_test");
@@ -30,14 +31,19 @@ pub fn run() -> Id {
 
 /// A rooted vault with context folding, the board and the notes pack, each installed with the core's verb.
 pub fn vault() -> Vault {
-    let build = Build::default()
+    vault_with(|build| build, &[])
+}
+
+/// The same vault with more packs (`add` puts them in the build; `first` are installed before the three).
+pub fn vault_with(add: impl FnOnce(Build) -> Build, first: &[Declaration]) -> Vault {
+    let build = add(Build::default()
         .with_pack(pack_context_board::declaration(), pack_context_board::body())
         .with_pack(pack_notes::declaration(), pack_notes::body())
-        .with_pack(pack_context_folding::declaration(), pack_context_folding::body());
+        .with_pack(pack_context_folding::declaration(), pack_context_folding::body()));
     let mut vault = Vault::open(build);
-    vault.install(&pack_context_board::declaration());
-    vault.install(&pack_notes::declaration());
-    vault.install(&pack_context_folding::declaration());
+    for declaration in first.iter().cloned().chain([pack_context_board::declaration(), pack_notes::declaration(), pack_context_folding::declaration()]) {
+        vault.install(&declaration);
+    }
     vault
 }
 

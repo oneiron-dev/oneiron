@@ -2811,6 +2811,7 @@ dependencies = [
  "core-pack-api",
  "core-vault",
  "pack-context-board",
+ "pack-model-routing",
  "pack-notes",
  "postcard",
  "proofs-host",

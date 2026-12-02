@@ -24,6 +24,7 @@ core-pack = { workspace = true }
 core-vault = { workspace = true }
 pack-notes = { path = "../pack-notes" }
 pack-context-board = { path = "../pack-context-board" }
+pack-model-routing = { path = "../pack-model-routing" }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
 
