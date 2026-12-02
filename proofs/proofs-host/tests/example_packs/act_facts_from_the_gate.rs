@@ -66,7 +66,7 @@ fn a_body_reads_the_time_its_run_has_taken() {
     assert!(second >= first, "{first} then {second}");
 }
 
-/// The promise of `CoreCalls::act_spent_micros` (MED 14 of the reading of c-gate-16): the time is handed in whole
+/// The promise of `CoreCalls::act_spent_micros` (need RANK-N2): the time is handed in whole
 /// milliseconds, so a body can not time a read of a row it is not shown against a read of a row that is absent.
 #[test]
 fn a_body_reads_the_time_its_run_has_taken_in_whole_milliseconds() {
@@ -109,7 +109,7 @@ fn a_run_started_by_an_act_knows_the_acts_actor() {
     assert_eq!(seen, vec![(Some(run.clone()), Some(run))], "the try and the act its body called are told the run and who started it");
 }
 
-/// MED 11 of the reading of c-gate-16: `CoreCalls::calling_pack` stays the same when an act a body called waited on
+/// `CoreCalls::calling_pack` stays the same when an act a body called waited on
 /// a held inner act and runs again. A member calls `caller.call`, whose body calls `usher.bind_drawn`, whose one-way
 /// inner act asks the Owner: run again after the yes, `bind_drawn` is still told that `caller`'s body called it
 /// (it refuses `usher.caller_unsaid` when told a body called it and no pack).
@@ -137,7 +137,7 @@ fn a_called_act_run_again_after_a_wait_is_told_the_same_calling_pack() {
     assert!(!called.is_empty() && called.iter().all(|c| c.refused.is_none() && c.done.is_some()), "the called act ran again told the same calling pack: {called:?}");
 }
 
-/// MED 10 of the reading of c-gate-16: `CoreCalls::run_of_act` is told only to acts of the run's OWN pack. A try of
+/// Need CRIT-RUN-ACTOR: `CoreCalls::run_of_act` is told only to acts of the run's OWN pack. A try of
 /// `usher`'s run calls `caller.call` of the pack `caller`, whose body calls `usher.act_facts`: neither the act of
 /// the other pack's verb nor the acts inside it learn the run's key or who started it.
 #[test]
