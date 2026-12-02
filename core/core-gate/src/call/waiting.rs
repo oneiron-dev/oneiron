@@ -76,7 +76,9 @@ impl Handed {
     /// version that stands now; the version its own view served, and the one its caller's body was served, stand
     /// over that.
     pub(super) fn of(answer: Vec<u8>, origin: &crate::types::Origin, now: &dyn View, served: &[crate::types::ServedRow], inside: &[RowKey], sources: &core_scope::reader::Sources, read_bytes: bool) -> Handed {
-        let mut read: std::collections::BTreeMap<RowKey, Id> = inside.iter().filter_map(|key| Some((key.clone(), now.get(key)?.version()))).collect();
+        // A row that is gone keeps its key (with the answer's own digest as its version): `read_stands` asks its mark alone.
+        let gone = Id::of(crate::tick::PURPOSE_TICK, &[b"a read row that is gone", &answer]);
+        let mut read: std::collections::BTreeMap<RowKey, Id> = inside.iter().map(|key| (key.clone(), now.get(key).map_or(gone, |row| row.version()))).collect();
         read.extend(served.iter().map(|row| (row.key.clone(), row.version)));
         if let crate::types::Origin::Nested { read: above, .. } = origin {
             read.extend(above.iter().cloned());

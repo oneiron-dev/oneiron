@@ -1,11 +1,15 @@
-//! Grant's declared forms: who holds a Grant, and the names of the core's roles and powers.
+//! Grant's declared forms: who holds a Grant, where a Grant reaches, its kinds, the input form of `grant.give`
+//! (the packs' need ADEF-NEW-2), and the names of the core's roles and powers.
 //!
 //! Owner: Grant (`core-grant`). Data only: a holder is a plain id with its kind. Giving, narrowing, passing on and
-//! judging a Grant stay in `core-grant`; the typed id of a person stays in `core-people`.
+//! judging a Grant (also whether a reach reaches a place: `core_grant::ReachRule`) stay in `core-grant`; the typed
+//! id of a person is People's form (`crate::people::PersonId`).
 
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
+use core_rows::scope::{Moment, Place};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What sort of thing holds a Grant (DESIGN.md 3.6: "a person or a machine or an installed pack").
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -49,6 +53,101 @@ pub const PURPOSE_PACK_HOLDER: Purpose = Purpose::new("gate.pack_holder");
 // TRIAL[gate-g3-5]: no notion says how a pack's name becomes the id of a Grant's holder (grant-1 gives a plain Id); built as an id of the name under the purpose `gate.pack_holder`.
 pub fn pack_holder(pack: &Name) -> Holder {
     Holder::pack(Id::of(PURPOSE_PACK_HOLDER, &[pack.as_str().as_bytes()]))
+}
+
+core_base::typed_id!(
+    /// The id of a Grant: the fingerprint of the act that gave it. A widening keeps the id
+    /// (step 3, 1.8: "the wider Grant replaces the earlier row").
+    pub GrantId, "grant.grant"
+);
+
+/// Where a Grant reaches: the whole vault, or one place and what lies under it.
+// OPEN[C-07]: world against vault is his; a `Place` names exactly one world, so "the whole vault" is a reach of its own here.
+// TRIAL[grant-2]: `core_rows::scope::Place` cannot name the whole vault, which an Owner's and an Admin's Grant need; built `Reach::Vault` beside `Reach::At(Place)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Reach {
+    Vault,
+    At(Place),
+}
+
+impl From<Place> for Reach {
+    fn from(place: Place) -> Reach {
+        Reach::At(place)
+    }
+}
+
+/// The closed list of kinds of Grant. A pack may ship presets for its own verbs; it may not ship a
+/// kind of Grant (DESIGN.md 3.6 "Roles").
+///
+/// GR-7: an ordinary Grant has no end date, and this type gives it no field to hold one. Only the
+/// three kinds the docs name carry an end (DESIGN.md 3.6 "No end date is added").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GrantKind {
+    /// Stands until it is taken back.
+    Ordinary,
+    /// A Delegate's Grant: one hop, never passed on, ending within 90 days of the give, and met
+    /// with its parent Grant at each use (ARCH-0093 1.2).
+    Delegate { ends: Moment },
+    /// A support Grant: given by an Owner only; ends at a real-time deadline, read on the recording
+    /// clock (GR-9; DEC-0006 `#delegation-clock-support`).
+    Support { ends: Moment },
+    /// A free-form compute permit (DESIGN.md 3.6).
+    // TRIAL[grant-6]: choice C65 keeps this permit's end in the compute pack, but a pack may not ship a kind of Grant; built here as the third kind step 1 3.6 names.
+    ComputePermit { ends: Moment },
+}
+
+impl GrantKind {
+    /// The end this kind carries, if it is one of the three that may.
+    pub fn ends(&self) -> Option<Moment> {
+        match self {
+            GrantKind::Ordinary => None,
+            GrantKind::Delegate { ends } | GrantKind::Support { ends } | GrantKind::ComputePermit { ends } => {
+                Some(*ends)
+            }
+        }
+    }
+    /// Whether the holder may pass on what this Grant gives (step 3, 1.8 row "give": "a Delegate
+    /// cannot"). Only an ordinary Grant lets its holder give.
+    pub fn may_pass_on(&self) -> bool {
+        matches!(self, GrantKind::Ordinary)
+    }
+}
+
+/// The input of `grant.give`: a Grant written by hand, of named powers (or a role) to a holder at a reach. A body
+/// sends it as the arguments of an input frame (`core_pack_api::ActInput::args`, encoded with `postcard`); the verb
+/// answers nothing.
+/// It can NOT give what the giver does not hold: the Gate asks the power `grant.give` of everyone the call
+/// travels under, and Grant's own rule judges each power, the reach and the kind. It can NOT give the Owner role
+/// (`grant.make_owner` is a verb of its own), narrow or take back a Grant, or go with no ask where a give by hand
+/// would wait for one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Give {
+    pub holder: Holder,
+    pub role: Option<Name>,
+    pub powers: BTreeSet<Name>,
+    pub reach: Reach,
+    pub kind: GrantKind,
+    pub line_maxima: BTreeMap<Id, u64>,
+    /// Set when this give widens a standing Grant: the wider Grant replaces the earlier row and
+    /// keeps its id.
+    pub widens: Option<GrantId>,
+}
+
+impl Give {
+    /// A give of a role or powers to a holder at a reach: no maximum on a line, widening nothing.
+    /// Every caller outside Grant makes a give here, so a field added later (a Grant's band)
+    /// is one line.
+    pub fn new(holder: Holder, role: Option<Name>, powers: BTreeSet<Name>, reach: Reach, kind: GrantKind) -> Give {
+        Give { holder, role, powers, reach, kind, line_maxima: BTreeMap::new(), widens: None }
+    }
+    /// The same give with these maxima on lines.
+    pub fn with_line_maxima(self, line_maxima: BTreeMap<Id, u64>) -> Give {
+        Give { line_maxima, ..self }
+    }
+    /// The same give as the widening of a standing Grant of the same holder.
+    pub fn widening(self, grant: GrantId) -> Give {
+        Give { widens: Some(grant), ..self }
+    }
 }
 
 /// The names of the seven presets (ARCH-0043 `#seven-presets`; ROLES-CHECKIN = A, 10 Nov 2026).

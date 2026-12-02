@@ -11,9 +11,10 @@ use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::RowKey;
 use pack_task_types::forms::{
-    AuthoredType, Axis, Change, Evidence, PathArgs, PathSeen, PinArgs, PlaceArgs, Placed, PlacedBy, PlacedRef, ProposeArgs, Proposed, Scope, Tree, TreeArgs,
-    TreeSeen, TypeOf, TypeRef,
+    AuthoredType, Axis, Change, Evidence, PathArgs, PathSeen, PinArgs, PlaceArgs, Placed, PlacedBy, PlacedRef, ProposeArgs, Proposed, Scope, Seed, Tree,
+    TreeArgs, TreeSeen, TypeOf, TypeRef,
 };
+use core_pack_api::base::fingerprint::Id;
 use pack_task_types::{keys, kinds, verbs, words};
 use proofs_host::{Vault, done, refused};
 
@@ -146,7 +147,7 @@ fn after_a_new_version_old_placements_name_the_old_version_and_a_close_reopen_an
     let second = proofs_host::decode::<Proposed>(&output).version.expect("a version was written");
     assert_eq!(second.number, 2);
     assert_eq!(receipt.word, Some(words::RESHAPED), "the receipt of a new version ends in its word");
-    assert_eq!(tree_here(&mut vault, garden).tree.version, second, "the vault's newest version is in force in a place with no fork");
+    assert_eq!(tree_here(&mut vault, garden).tree.version, second, "the world's newest version is in force in a place with no fork");
     assert_eq!(of(&mut vault, None, &task, garden).placed, Some(before), "an old placement keeps its version");
     // The version before still reads under its name.
     let v1: TreeSeen = done_as(here(&mut vault, None, &verbs::TREE_READ, &TreeArgs { version: Some(seed.version) }, garden), &verbs::TREE_READ);
@@ -168,7 +169,7 @@ fn a_fork_asked_for_at_a_place_that_is_not_a_project_is_refused_and_writes_nothi
         let refused = refused(here(&mut vault, None, &verbs::PROPOSE, &ProposeArgs { based_on: seed.version, change: Change::Fork { seeded_at_birth } }, place));
         assert_eq!(refused.word, words::CHANGE_REFUSED);
         assert!(refused.why.contains("a fork is a project's"), "{}", refused.why);
-        assert_eq!(tree_here(&mut vault, place).tree, seed, "the vault's tree stays in force there");
+        assert_eq!(tree_here(&mut vault, place).tree, seed, "the world's tree stays in force there");
     }
     // So no place here holds a fork to promote from.
     let promote = Change::Promote { fork: project("garden"), node: "solve".into(), won: notes(&mut vault, "held out", 1, home()), lost: Vec::new() };
@@ -387,6 +388,14 @@ fn a_tree_belongs_to_the_world_it_was_proposed_in_and_a_reader_in_another_world_
     let (in_one, in_other) = (tree_here(&mut vault, one).tree, tree_here(&mut vault, other).tree);
     assert!(in_one.version == second && in_one.node("paint").is_none(), "the first world's tree did not move");
     assert!(in_other.version == theirs && in_other.node("write").is_none());
+    // A holder of the power at a NARROWER place of the first world (a facet) proposes there: the body writes at the
+    // whole of the world, which the Gate refuses as outside the place the act was judged at; the tree did not move.
+    let facet = project("a facet of the first world");
+    let narrow = vault.let_in("a member of a facet of the first world", Some(facet));
+    vault.give(Holder::person(narrow.person), None, &[verbs::PROPOSE], core_grant::Reach::At(facet));
+    let from_the_facet = refused(here(&mut vault, Some(narrow.key), &verbs::PROPOSE, &authored(&in_one, "carve"), facet));
+    assert_eq!(from_the_facet.word.as_str(), "gate.outside_the_place", "{}", from_the_facet.why);
+    assert_eq!(tree_here(&mut vault, one).tree, in_one, "the first world's tree did not move");
     // A task of the other world is judged in that world's tree.
     let task = a_task(&mut vault, "paint the fence", other);
     assert_eq!(place_it(&mut vault, &task, "paint the fence", other).type_ref.version, theirs);
@@ -396,4 +405,40 @@ fn a_tree_belongs_to_the_world_it_was_proposed_in_and_a_reader_in_another_world_
     let mut worlds = vec![one, other];
     worlds.sort();
     assert_eq!(kept_at, worlds);
+}
+
+#[test]
+fn a_type_a_world_authored_has_an_id_of_that_world_and_the_root_and_each_seeded_type_have_one_id_in_every_world() {
+    let mut vault = installed();
+    let seed = Tree::seeded();
+    // The same child of the same split of `solve`, spelled as a split spells it, in each world's tree. A split itself
+    // waits for the outcomes of runs (READ-RUNS), so a person authors it; the id reads the node and the tree's world.
+    let child = pack_task_types::tree::split_child_id("solve", Axis::WinningModel, "a model", 0);
+    let mut nodes: Vec<AuthoredType> = seed.nodes.iter().map(|n| AuthoredType { node: n.node.clone(), parent: n.parent.clone(), name: n.name.clone() }).collect();
+    nodes.push(AuthoredType { node: child.clone(), parent: Some("solve".into()), name: "solve where winning_model is a model".into() });
+    let with_child = ProposeArgs { based_on: seed.version, change: Change::Author { nodes } };
+    let mut seen = Vec::new();
+    for (n, world) in [home(), other_world()].into_iter().enumerate() {
+        propose(&mut vault, &with_child, world);
+        let (pinned, judged) = (a_task(&mut vault, &format!("the pinned task {n}"), world), a_task(&mut vault, &format!("research the market {n}"), world));
+        done(at(&mut vault, None, &verbs::PIN, &PinArgs { placed: pinned.clone(), node: child.clone() }, world), &verbs::PIN);
+        place_it(&mut vault, &judged, "research the market", world);
+        let (pinned, judged) = (of(&mut vault, None, &pinned, world).placed.expect("pinned"), of(&mut vault, None, &judged, world).placed.expect("placed"));
+        let mut path_ids = |node: &str| -> Vec<Id> {
+            let seen: PathSeen = done_as(here(&mut vault, None, &verbs::PATH, &PathArgs { node: node.into(), version: None }, world), &verbs::PATH);
+            seen.path.into_iter().map(|(id, _)| id).collect()
+        };
+        let child_path = path_ids(&child);
+        let seeded: Vec<Vec<Id>> = Seed::ALL.iter().map(|s| path_ids(s.word())).collect();
+        // `tasktype.of` answers the id of the type in the tree the placement was made in: the id `tasktype.path`
+        // gives for it in that world.
+        assert_eq!(pinned.type_id, child_path[0]);
+        seen.push((pinned, judged, child_path, seeded));
+    }
+    let [(pin_one, judged_one, path_one, seeded_one), (pin_other, judged_other, path_other, seeded_other)] = <[_; 2]>::try_from(seen).expect("two worlds");
+    assert_eq!(pin_one.type_ref.node, pin_other.type_ref.node, "one node id in both trees");
+    assert_ne!(pin_one.type_id, pin_other.type_id, "the same child of the same split in two worlds' trees: two types, two ids");
+    assert_eq!(path_one[1..], path_other[1..], "its parent and the root: one id each in every world");
+    assert_eq!(seeded_one, seeded_other, "the seven seeded types and the root: one id each in every world");
+    assert_eq!((&judged_one.type_ref.node, judged_one.type_id), (&judged_other.type_ref.node, judged_other.type_id), "a seeded type placed by the rule");
 }

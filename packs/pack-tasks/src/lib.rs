@@ -119,7 +119,7 @@ pub mod ports {
     /// A task changed: request `forms::TrackerChanged`, answer `forms::TrackerTold`. Inside the vault.
     pub const TRACKER_CHANGED: Name = Name::new("tasks.tracker.changed");
     /// The port of the pack `board` this pack fills with the TASKS section, its one operation and its forms.
-    // NAMES[context-board]: spelt from that pack's published names.
+    // The board pack's own names; its crate is a dev-dependency of the tests, which build a frame through it.
     pub const BOARD_SECTION: Name = Name::new("board.section");
     pub const BOARD_SECTION_FILL: Name = Name::new("board.section.fill");
     pub const BOARD_FORM_REQUEST: Name = Name::new("board.form.section_request");
