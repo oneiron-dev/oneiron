@@ -6,7 +6,7 @@
 use super::harness::{HOUR_MS, Tasks, hex, project, yes_or_no};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::Moment;
-use pack_tasks::forms::{AnswerArgs, Answered, AskArgs, AskSpec, Asked, AssignArgs, CreateArgs, FinishArgs, Moved, Outcome, Settled, TaskRef, TaskSeen, TaskState};
+use pack_tasks::forms::{AnswerArgs, Answered, AskArgs, AskSpec, Asked, AssignArgs, CreateArgs, FinishArgs, Moved, NoteArgs, Outcome, Settled, TaskRef, TaskSeen, TaskState};
 use pack_tasks::{kinds, verbs, words};
 use proofs_host::Vault;
 use std::collections::BTreeSet;
@@ -117,4 +117,53 @@ fn a_settlement_that_arrived_is_the_state_a_word_given_later_on_the_other_machin
     }
     assert_eq!(read_on[0], read_on[1], "both machines read and hold the same one settlement");
     assert_eq!(read_on[0].1.len(), 1);
+}
+
+/// A cancel on a FORK is the owner's other word on it ("its owner resolves it, or cancels the task"). Two takes meet
+/// as a fork and the owner cancels on one machine: after the exchange BOTH machines read the task as cancelled, the
+/// owner's assign and reassign are no move from there (so no read offers them), a second cancel is refused as on
+/// any cancelled task, and a taker's move is told the state.
+#[test]
+fn a_cancel_on_a_forked_task_reads_as_cancelled_on_both_machines_the_owners_assign_is_then_no_move_and_a_second_cancel_is_refused_as_on_any_cancelled_task() {
+    let mut tasks = Tasks::open();
+    let (ann, bea, cal) = (tasks.member("Ann", Some(project())), tasks.member("Bea", Some(project())), tasks.member("Cal", Some(project())));
+    let task = tasks.create(Some(&ann), &CreateArgs { open_to_take: Some(true), ..CreateArgs::line("net the cherry tree") });
+    let mut second = tasks.vault.pair_a_second_machine();
+    tasks.vault.give_a_full_copy(&mut second);
+    second.reopen();
+    assert_eq!(tasks.moved(Some(&bea), verbs::TAKE, &TaskRef { task }).state, TaskState::Taken);
+    tasks.vault.tick_after(1_000);
+    let apart: Moved = second.done_by(Some(cal.key), verbs::TAKE, &TaskRef { task }, project());
+    assert_eq!(apart.state, TaskState::Taken);
+    tasks.vault.exchange_with(&mut second);
+    assert_eq!((get(&mut tasks.vault, &ann, task).state, get(&mut second, &ann, task).state), (TaskState::Forked, TaskState::Forked));
+    let cancel = NoteArgs { task, text: String::new() };
+    assert_eq!(tasks.moved(Some(&ann), verbs::CANCEL, &cancel).state, TaskState::Cancelled);
+    tasks.vault.exchange_with(&mut second);
+    for machine in [&mut tasks.vault, &mut second] {
+        let seen = get(machine, &ann, task);
+        assert_eq!((seen.state, seen.assignee, seen.holder), (TaskState::Cancelled, None, None), "a cancelled fork reads as cancelled");
+        for verb in [verbs::ASSIGN, verbs::REASSIGN, verbs::CANCEL] {
+            let refusal = if verb == verbs::CANCEL { proofs_host::refused(machine.call_as(&ann.key, verb.clone(), &cancel, project())) } else { proofs_host::refused(machine.call_as(&ann.key, verb.clone(), &AssignArgs { task, to: bea.id }, project())) };
+            assert!(refusal.word == words::NOT_IN_THAT_STATE && refusal.why.contains("cancelled"), "{verb} is no move from a cancelled fork: {} {}", refusal.word, refusal.why);
+        }
+        let refusal = proofs_host::refused(machine.call_as(&bea.key, verbs::FINISH, &FinishArgs { task, attempt: None, result: "netted".into(), behind: None, judged: None }, project()));
+        assert!(refusal.word == words::NOT_HOLDER && refusal.why.contains("cancelled"), "a taker's move is told the state: {} {}", refusal.word, refusal.why);
+    }
+    // A fork with work one taker FINISHED before the takes met: the cancel does not undo a result that landed before
+    // it. Its answer says so, and both machines read the task as done, with that work.
+    let kept = tasks.create(Some(&ann), &CreateArgs { open_to_take: Some(true), ..CreateArgs::line("prune the plum tree") });
+    tasks.vault.exchange_with(&mut second);
+    tasks.moved(Some(&bea), verbs::TAKE, &TaskRef { task: kept });
+    assert_eq!(tasks.moved(Some(&bea), verbs::FINISH, &FinishArgs { task: kept, attempt: None, result: "pruned".into(), behind: None, judged: None }).state, TaskState::Done);
+    let _: Moved = second.done_by(Some(cal.key), verbs::TAKE, &TaskRef { task: kept }, project());
+    tasks.vault.exchange_with(&mut second);
+    tasks.vault.tick_after(1_000);
+    assert_eq!(get(&mut tasks.vault, &ann, kept).state, TaskState::Forked);
+    assert_eq!(tasks.moved(Some(&ann), verbs::CANCEL, &NoteArgs { task: kept, text: String::new() }).state, TaskState::Done, "the cancel answers the state the task then reads as");
+    tasks.vault.exchange_with(&mut second);
+    for machine in [&mut tasks.vault, &mut second] {
+        let seen = get(machine, &ann, kept);
+        assert_eq!((seen.state, seen.result.map(|result| (result.by, result.text))), (TaskState::Done, Some((bea.id, "pruned".to_string()))), "a result that landed before the cancel stands, on a fork too");
+    }
 }
