@@ -231,3 +231,42 @@ fn an_erase_of_a_version_an_agent_saved_through_a_held_act_leaves_no_word_of_it(
         assert!(held.is_empty(), "rows that still hold {:?} of the erased version: {held:?}", String::from_utf8_lossy(words));
     }
 }
+
+/// The invariant of the life, walked through every move in one vault: after each step the name has one version in
+/// use at most, and it is the one the step names.
+#[test]
+fn after_every_move_of_a_walk_through_the_life_the_name_has_one_version_in_use_at_most() {
+    use pack_skills::forms::{FilePart, Moved, SaveArgs, VersionArgs};
+    let mut vault = installed();
+    let in_use = |vault: &mut proofs_host::Vault| -> Vec<core_pack_api::base::fingerprint::Id> { list(vault, &[]).into_iter().map(|seen| seen.skill).collect() };
+    let step = |vault: &mut proofs_host::Vault, verb, skill| -> Moved { vault.owner(verb, &VersionArgs { skill }, home()) };
+    let first: Saved = vault.owner(verbs::SAVE, &save_args(skill_file("triage-inbox", "Read the newest ten.")), home());
+    assert_eq!(in_use(&mut vault), [first.skill]);
+    let second: Saved = vault.owner(verbs::SAVE, &save_args(crate::gate::skill_file_at("triage-inbox", "1.0.1", "Read the newest two.")), home());
+    assert_eq!(in_use(&mut vault), [second.skill], "a person's new version replaces the one in use");
+    let with_code = SaveArgs { files: vec![FilePart { path: "scripts/sort.sh".into(), bytes: b"sort\n".to_vec() }], ..save_args(crate::gate::skill_file_at("triage-inbox", "1.0.2", "Run the script.")) };
+    let third: Saved = vault.owner(verbs::SAVE, &with_code, home());
+    assert_eq!(in_use(&mut vault), [second.skill], "a candidate changes nothing");
+    step(&mut vault, verbs::ADMIT, third.skill);
+    assert_eq!(in_use(&mut vault), [third.skill]);
+    step(&mut vault, verbs::REVERT, third.skill);
+    assert_eq!(in_use(&mut vault), [second.skill], "a revert brings the earlier one back");
+    step(&mut vault, verbs::ARCHIVE, second.skill);
+    assert_eq!(in_use(&mut vault), [first.skill], "an archive gives the name back to the version it replaced");
+    assert_eq!(step(&mut vault, verbs::RESTORE, second.skill).state, SkillState::Candidate, "restored beside a version in use: a candidate");
+    assert_eq!(in_use(&mut vault), [first.skill]);
+    step(&mut vault, verbs::ADMIT, second.skill);
+    assert_eq!(in_use(&mut vault), [second.skill]);
+    step(&mut vault, verbs::REJECT, third.skill);
+    step(&mut vault, verbs::RESTORE, third.skill);
+    assert_eq!(in_use(&mut vault), [second.skill], "a reject and its restore touch no version in use");
+    step(&mut vault, verbs::ARCHIVE, second.skill);
+    assert_eq!(in_use(&mut vault), [first.skill]);
+    step(&mut vault, verbs::ARCHIVE, first.skill);
+    assert!(in_use(&mut vault).is_empty(), "the last version archived: the name has none in use");
+    assert_eq!(step(&mut vault, verbs::RESTORE, first.skill).state, SkillState::InUse, "restored with no other in use: in use again");
+    assert_eq!(in_use(&mut vault), [first.skill]);
+    // A move the life does not have is refused and changes nothing.
+    assert_eq!(refused(vault.owner_answer(verbs::REVERT, &VersionArgs { skill: third.skill }, home())).word, words::NOT_IN_LIFE);
+    assert_eq!(in_use(&mut vault), [first.skill]);
+}

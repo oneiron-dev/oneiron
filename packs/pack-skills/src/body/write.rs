@@ -297,7 +297,10 @@ pub(crate) fn life_move(act: &Act, verb: &Name, args: VersionArgs) -> Result<Ans
         batch = batch.and(rivals_step_back(act, &versions, &version.name, &version.row.place, &but)?);
         done(&answer(SkillState::InUse, head.map(|head| head.id)), batch, receipt_words::ADMITTED)
     } else if verb == &verbs::REVERT {
-        // The earlier version is in use again and the later one is a candidate.
+        // The earlier version is in use again and the later one is a candidate. Only a version in use is reverted.
+        if life::next(version.state.state, Move::Revert).is_none() {
+            return refuse(words::NOT_IN_LIFE, format!("a version that is {:?} is not reverted", version.state.state));
+        }
         let earlier = version.state.earlier.and_then(|earlier| versions.iter().find(|other| other.id == earlier));
         let Some(earlier) = earlier.filter(|earlier| earlier.state.state == SkillState::Replaced) else {
             return refuse(words::NOTHING_EARLIER, "this version replaced no version that can come back");
