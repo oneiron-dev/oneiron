@@ -171,6 +171,8 @@ cases) are 3,969 lines here.
   answer `LiveAnswer { version: Option<Id> }`. Its filler is named in the Setting `lens.live.filler`.
 - Kinds: `lens.lens` (an entity of Memory's; its document is the JSON of a `LensFile`), `lens.card`.
 - The atoms: `pack_lens::wire`.
+- `Exported.proposer` (the last field of what `lens.export` answers): who proposed a version, as the Gate proved
+  them. The pack that fills `lens.live` reads it.
 
 ## The mend run after the second reading
 
@@ -207,19 +209,72 @@ Lines of the second reading that are NOT mended, for a next run, in order:
 - `lens.list` reads every version at the place for each page; "indexed by slot" is not declared
   (`src/body/versions.rs`, `list`).
 - An inner read that is done with its answer not at hand (`DoneNotAtHand`) is answered as no rows and counted in
-  `withheld`, with no word of its own (`src/body/render.rs`, the reads of `render`). A HELD inner read now makes
-  the drawing wait (`Answer::waiting_on`, as the contract says); it has no test of its own: under the pack's own
-  Grant (Memory's read) no inner read of a test vault is held.
+  `withheld`, with no word of its own (`src/body/render.rs`, the reads of `render`). A HELD inner read makes the
+  drawing wait (`Answer::waiting_on`, as the contract says); the second mend run gave it a test.
 - Any verb a proposed file names is called at each drawing; that it is a read is checked nowhere in the pack
   (LENS-N1).
 - "No row id comes from the tree" is asserted on the JSON text; a FILE may carry a row's id in an action's input
   (G69). It holds for trees.
-- A version's fingerprint is written with the core's `Id::to_hex`; its parser in `src/body/versions.rs` stays, since
-  the contract has no parser of that text; the tests keep an encoder of their own for a row key's bytes.
+- The tests keep an encoder of their own for a row key's bytes.
 - `supports_component` scans the surface's components for each atom, and `lens.render` walks the tree a second
   time to count what was lowered.
 - An entity's document is read three times for one drawing of the default view.
 - Four files of the wire are over 800 lines by their test modules.
-- The live guard of `lens.withdraw` now reads the slot from the row's own fields; the case it closes (a caller
-  shown the row and not its document) has no test of its own.
 
+## The second mend run
+
+A second reader read the first mend run; this run mended its lines on the core as merged. On the builders' machine
+with four jobs: 158 tests pass (134 in the crate, 24 through the base host); the crate is 14,844 lines of Rust,
+4,472 of them tests (as `tools/check_budget.py` counts them): 73 lines of code and 270 of tests more than the first
+mend run. `cargo check -p pack-lens` after a one-line edit: 1.03 to 1.24 s; its tests: 4.1 to 5.2 s. No old code
+was ported in this run: the table of old lines above stands.
+
+Mended, each with a test that was seen failing with its mend switched off:
+- A card's parts are its emitter's alone (the writer of its first `card_start`, as the Gate proved that writer).
+  Another holder of the verb could send an element of an unused id into a card still being made and take a slot,
+  so that the card was never whole; the same door let another writer's snapshot or patch segment replace a whole
+  card. `lens.card.emit` refuses such a part (`lens.not_the_emitter`) before a row is written, and every read
+  leaves such a stored row out
+  (`cards::an_element_of_an_unused_id_by_another_holder_of_the_verb_takes_no_slot_and_the_card_is_made_whole_and_takes_a_patch_and_a_response`,
+  `body::cards::tests::a_stored_part_by_another_writer_than_the_cards_emitter_is_left_out_and_the_card_is_whole`).
+- One act writes one part: the key of a part's row ends in its act's id, so a second part under one act would
+  replace the row of the first. It is refused before a row is written.
+- A card is read in the order its writes were accepted: each row keeps the count of rows its write read, and the
+  rows are ordered by that count, then the moment, then the key
+  (`body::cards::tests::two_parts_of_one_moment_are_read_in_the_order_the_emit_accepted_whatever_their_keys`,
+  `body::cards::tests::a_part_written_after_the_clock_stepped_back_is_read_after_the_parts_its_emit_read`).
+- A writer holds one response row of a card; a later response of the same writer replaces it, so responses alone
+  never reach the ceiling of rows (the last lines of
+  `cards::a_response_on_a_made_up_receipt_does_not_shut_out_a_later_response`).
+- The address guard counts a host of four numbers and `localhost` with a path or a port, a named host with a port,
+  and reads a text without the characters below U+0020 that are no white space
+  (`tests::file::the_guard_refuses_a_numbered_host_with_a_path_or_a_port_localhost_with_a_path_and_a_mark_behind_a_control_character`).
+  A double colon passes, every other word `letters:rest` stays refused, and the refusal names the word
+  (`tests::file::a_double_colon_is_no_address_and_a_refusal_names_the_word_it_refused_beside_the_key`).
+- `lens.export` names the proposer
+  (`versions::a_version_proposed_by_a_member_is_exported_with_that_members_id_as_its_proposer`).
+- The fingerprint of a version's row is read with the contract's own hex decoder.
+- The two mends of the first mend run that had no test have one each, against a stand-in of the core's calls
+  (`src/body/stand_in_tests.rs`).
+
+What a card keeps, and what a second try writes:
+- Parts by a writer who is not the card's emitter can no longer be written through the verb. Where two machines
+  each started one card id for one turn before they exchanged rows, the first `card_start` in the card's order
+  names the emitter on both, and the other writer's parts stay stored and are left out at every read; they go
+  with the turn.
+- A second try of ONE act (the same act's id) writes nothing: its part would stand at the key of the first try's
+  row, and is refused. A NEW act of the emitter that sends a part the stream does not take (a second start, an id
+  already used, an element past the count or after the card is whole) writes nothing either. A new act of the
+  emitter that sends an element of an id the card has not used, while a slot is free, is a part of the card: the
+  pack cannot tell it from the emitter's own next element. An emitter whose try went wrong archives the card and
+  emits under another card id.
+
+Open after this run, for a later one (lines of the second reading that this run was told to leave):
+- `DoneNotAtHand` has no word of its own (`src/body/render.rs`).
+- `lens.list` reads every version at the place for each page (`src/body/versions.rs`).
+- `carry_state` is reached by no door (`src/wire/generated_ui/genui_render.rs`).
+- Four files of the wire are over 800 lines by their test modules.
+- The row-id assertion on the JSON text, the scan of the surface for each atom, three reads of one document for a
+  drawing of the default view.
+- The guard reads white space as the end of a word: an address split by a tab or a line break inside itself is not
+  joined before it is read.
