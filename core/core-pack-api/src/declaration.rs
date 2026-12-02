@@ -807,6 +807,7 @@ impl Declaration {
         d.kinds.sort_by(|a, b| a.name.cmp(&b.name));
         for k in &mut d.kinds {
             k.erased_with.sort();
+            k.goes_with.sort();
         }
         d.verbs.sort_by(|a, b| a.name.cmp(&b.name));
         for v in &mut d.verbs {
