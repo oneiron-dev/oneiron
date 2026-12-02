@@ -70,12 +70,12 @@ fn an_entity_put_with_imported_claims_from_an_admitted_account_lands_them_settle
     let fact = fact_kind();
     let shown = |_: &RowKey| true;
     let claims = vec![(&fact, claim(EntityId(id("set by the move")), "09:00", Source::Imported, Stake::Ordinary, &account, "a"))];
-    let (event, ids, batch) = put_entity_with_claims_admitted(&v.view(), SideRows(&v.view()), &shown, &admits, &page_kind(), &outside(20), page("event-2", None, vec![]), claims).expect("put");
+    let (event, ids, batch) = put_entity_with_claims_admitted(&v.view(), SideRows(&v.view()), &shown, &|_, _| true, &admits, &page_kind(), &outside(20), page("event-2", None, vec![]), claims).expect("put");
     v.apply(&outside(20), batch);
     assert_eq!(approval(&v, event, ids[0]), ApprovalState::Approved);
 
     let unseen = |key: &RowKey| key != &account;
     let claims = vec![(&fact, claim(EntityId(id("set by the move")), "09:00", Source::Imported, Stake::Ordinary, &account, "b"))];
-    let refused = put_entity_with_claims_admitted(&v.view(), SideRows(&v.view()), &unseen, &admits, &page_kind(), &outside(30), page("event-3", None, vec![]), claims);
+    let refused = put_entity_with_claims_admitted(&v.view(), SideRows(&v.view()), &unseen, &|_, _| true, &admits, &page_kind(), &outside(30), page("event-3", None, vec![]), claims);
     assert_eq!(refused.expect_err("refused").word, words::SOURCE_NOT_SHOWN, "an admitted account the reader is not shown settles nothing");
 }

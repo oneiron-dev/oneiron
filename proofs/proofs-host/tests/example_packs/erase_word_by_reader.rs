@@ -5,8 +5,10 @@
 //! one word `memory.not_shown`, which a row that stands unseen gives too.
 
 use super::home;
-use super::library::{BareArgs, kinds, verbs};
-use super::memory_from_a_body::vault;
+use super::library::{BareArgs, PageArgs, TopicArgs, kinds, verbs};
+use super::memory_from_a_body::{page, vault};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::RowKey;
 use proofs_host::refused;
 
@@ -21,5 +23,23 @@ fn a_member_who_could_not_see_the_erased_row_is_told_the_one_word_and_the_owner_
     let refusal = refused(vault.call_as(&bea.key, verbs::PUT_SHELF, &shelf("put again by a member"), home()));
     assert_eq!(refusal.word.as_str(), "memory.not_shown", "{refusal}: a member whose sight does not reach every band and moment of the erased row");
     let refusal = refused(vault.owner_answer(verbs::PUT_SHELF, &shelf("put again by the Owner"), home()));
+    assert_eq!(refusal.word.as_str(), "memory.row_erased", "{refusal}: the Owner, who could have seen it, is told the erase's word");
+}
+
+/// The entity's door (`put_entity`, so `put_entity_with_claims`): a topic put at the origin of a topic an erase took.
+/// The promise: the key stays closed for every reader, and a member who could not have seen the erased topic is told
+/// the one word, as for a key that stands unseen; the Owner is told the erase's word.
+#[test]
+fn a_member_who_puts_a_topic_at_an_erased_topics_origin_is_told_the_one_word() {
+    let mut vault = vault();
+    let topic = |page: Id, text: &str| TopicArgs { name: "a topic".into(), text: text.into(), page, made_up_view: false };
+    let owners_page = page(&mut vault, "the Owner's page");
+    let erased: Id = vault.owner(verbs::PUT_TOPIC, &topic(owners_page, "the topic an erase takes"), home());
+    vault.erase(&RowKey::by_id(TABLE_ENTITY, erased), home());
+    let bea = vault.let_in("Bea", Some(home()));
+    let beas_page: Id = proofs_host::decode(&proofs_host::done(vault.call_as(&bea.key, verbs::ADD_PAGE, &PageArgs { text: "a member's page".into() }, home()), &verbs::ADD_PAGE).0);
+    let refusal = refused(vault.call_as(&bea.key, verbs::PUT_TOPIC, &topic(beas_page, "put again by a member"), home()));
+    assert_eq!(refusal.word.as_str(), "memory.not_shown", "{refusal}: a member whose sight does not reach every band and moment of the erased topic");
+    let refusal = refused(vault.owner_answer(verbs::PUT_TOPIC, &topic(owners_page, "put again by the Owner"), home()));
     assert_eq!(refusal.word.as_str(), "memory.row_erased", "{refusal}: the Owner, who could have seen it, is told the erase's word");
 }

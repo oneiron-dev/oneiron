@@ -89,27 +89,29 @@ pub fn put_entity_with_claims(
 /// `memory.row_deleted`. It reads nothing else through `side` and answers nothing of the mark but its word.
 #[allow(clippy::too_many_arguments)]
 pub fn put_entity_with_claims_over(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, kind: &KindDecl, cx: &WriteContext, new: NewEntity, claims: Vec<(&KindDecl, NewClaim)>) -> Result<(EntityId, Vec<ClaimId>, Batch), Refusal> {
-    entity_with_claims(view, side, None, shown, &admits_none, kind, cx, new, claims)
+    entity_with_claims(view, side, None, shown, &|_, _| true, &admits_none, kind, cx, new, claims)
 }
 
 /// [`put_entity_with_claims_over`] under the import Setting (`core_decls::setting::import_settles_key`): each claim
 /// labelled imported that names among its sources a row `admits` holds (a connected account whose Owner gave the
 /// standing admission), and on which nothing critical hangs, is approved at birth. It can NOT settle a claim whose
 /// admitted source the reader is not shown (the move refuses it), a critical claim, or a claim of another label.
-#[allow(clippy::too_many_arguments)]
+/// At an entity's key an erase closed, `could_see` decides between the erase's word and the one word, as
+/// [`closed_by_a_mark_for`] says: it can NOT tell a reader who could not have seen the erased entity that it was.
 ///
 /// A claim may name as its source an account the pack keeps as a row of its own plain table, read in `side`
 /// (`crate::source_in_batch::claim_sources` says which rows it takes).
-pub fn put_entity_with_claims_admitted(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, admits: AdmitsImport<'_>, kind: &KindDecl, cx: &WriteContext, new: NewEntity, claims: Vec<(&KindDecl, NewClaim)>) -> Result<(EntityId, Vec<ClaimId>, Batch), Refusal> {
-    entity_with_claims(view, side, Some(side), shown, admits, kind, cx, new, claims)
+#[allow(clippy::too_many_arguments)]
+pub fn put_entity_with_claims_admitted(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, could_see: &dyn Fn(Option<&Name>, &Place) -> bool, admits: AdmitsImport<'_>, kind: &KindDecl, cx: &WriteContext, new: NewEntity, claims: Vec<(&KindDecl, NewClaim)>) -> Result<(EntityId, Vec<ClaimId>, Batch), Refusal> {
+    entity_with_claims(view, side, Some(side), shown, could_see, admits, kind, cx, new, claims)
 }
 
 /// The two entity doors above; `accounts` holds the side rows an account row of the pack is read in (`None` for
 /// the door without the import Setting, which takes no source outside Memory's tables, as before).
 #[allow(clippy::too_many_arguments)]
-fn entity_with_claims(view: &dyn View, side: SideRows<'_>, accounts: Option<SideRows<'_>>, shown: IsShown<'_>, admits: AdmitsImport<'_>, kind: &KindDecl, cx: &WriteContext, new: NewEntity, claims: Vec<(&KindDecl, NewClaim)>) -> Result<(EntityId, Vec<ClaimId>, Batch), Refusal> {
+fn entity_with_claims(view: &dyn View, side: SideRows<'_>, accounts: Option<SideRows<'_>>, shown: IsShown<'_>, could_see: &dyn Fn(Option<&Name>, &Place) -> bool, admits: AdmitsImport<'_>, kind: &KindDecl, cx: &WriteContext, new: NewEntity, claims: Vec<(&KindDecl, NewClaim)>) -> Result<(EntityId, Vec<ClaimId>, Batch), Refusal> {
     let mut ix = Upkeep::new(view);
-    let (id, mut batch) = entity_in(view, side, &mut ix, shown, kind, cx, new)?;
+    let (id, mut batch) = entity_in(view, side, &mut ix, shown, could_see, kind, cx, new)?;
     let mut stated = Vec::new();
     for (claim_kind, mut claim) in claims {
         sources_shown(&claim.written_from, shown)?;
@@ -125,15 +127,19 @@ fn entity_with_claims(view: &dyn View, side: SideRows<'_>, accounts: Option<Side
     Ok((id, stated, batch.and(ix.finish())))
 }
 
-/// The entity's part of a body's batch, with the batch's upkeep handed in.
-fn entity_in(view: &dyn View, side: SideRows<'_>, ix: &mut Upkeep<'_>, shown: IsShown<'_>, kind: &KindDecl, cx: &WriteContext, new: NewEntity) -> Result<(EntityId, Batch), Refusal> {
+/// The entity's part of a body's batch, with the batch's upkeep handed in. An erase mark at the key is answered as
+/// [`closed_by_a_mark_for`] answers it to `could_see`; a delete mark, `memory.row_deleted`.
+#[allow(clippy::too_many_arguments)]
+fn entity_in(view: &dyn View, side: SideRows<'_>, ix: &mut Upkeep<'_>, shown: IsShown<'_>, could_see: &dyn Fn(Option<&Name>, &Place) -> bool, kind: &KindDecl, cx: &WriteContext, new: NewEntity) -> Result<(EntityId, Batch), Refusal> {
     sources_shown(&new.written_from, shown)?;
     let content: Vec<&str> = std::iter::once(new.label.as_str()).chain(new.fields.values().map(String::as_str)).chain(new.document.as_deref()).collect();
     check_origin(kind, &new.origin, &content)?;
     let id = entity_id(&kind.name, &new.origin);
     let key = entity_key(id);
-    if let Some(mark) = mark_of(side.0, &key).filter(Mark::keeps_out) {
-        return Err(crate::moves::gone(&mark));
+    match mark_of(side.0, &key).filter(Mark::keeps_out) {
+        Some(Mark::Erased { .. }) => return Err(closed_by_a_mark_for(side, &key, could_see).unwrap_or_else(cannot_be_made)),
+        Some(mark) => return Err(crate::moves::gone(&mark)),
+        None => {}
     }
     if view.get(&key).is_some() && !shown(&key) {
         return Err(Refusal::new(words::ROW_EXISTS, format!("a row with this id is already in {}", key.table)));

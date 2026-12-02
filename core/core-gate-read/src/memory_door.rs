@@ -154,11 +154,12 @@ impl MemoryCalls for ActMemory<'_> {
     fn put_entity(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewEntity) -> Result<(EntityId, Batch), Refusal> {
         self.put_entity_with_claims(_handed, kind, cx, new, Vec::new()).map(|(id, _, batch)| (id, batch))
     }
+    /// At an entity's key an erase closed: the erase's word only where [`Self::erase_word_seen`] holds, else the one word.
     fn put_entity_with_claims(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewEntity, claims: Vec<(&KindDecl, NewClaim)>) -> Result<(EntityId, Vec<ClaimId>, Batch), Refusal> {
         let kind = self.own_kind(kind)?;
         self.document_shown(kind, &new)?;
         let claims = claims.into_iter().map(|(kind, claim)| Ok((self.own_kind(kind)?, claim))).collect::<Result<Vec<_>, Refusal>>()?;
-        self.kept(core_memory::put_entity_with_claims_admitted(self.0, core_memory::SideRows(self.0.whole()), &|key| self.shown(key), &|key| self.import_admitted(key), kind, &self.proved(cx), new, claims), |(_, _, batch)| batch)
+        self.kept(core_memory::put_entity_with_claims_admitted(self.0, SideRows(self.0.whole()), &|key| self.shown(key), &|kind, place| self.erase_word_seen(kind, place), &|key| self.import_admitted(key), kind, &self.proved(cx), new, claims), |(_, _, batch)| batch)
     }
     fn state_claim(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
         self.kept(core_memory::state_claim_from_shown_admitted(self.0, SideRows(self.0.whole()), &|key| self.shown(key), &|key| self.import_admitted(key), self.own_kind(kind)?, &self.proved(cx), new), |(_, batch)| batch)

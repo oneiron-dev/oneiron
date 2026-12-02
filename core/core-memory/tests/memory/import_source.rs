@@ -58,7 +58,7 @@ fn naming_an_admitted_account_beside_another_source_does_not_settle_the_claim() 
     let fact = fact_kind();
     let claims = vec![(&fact, claim(EntityId(id("set by the move")), &[admitted.clone(), other.clone()], "d"))];
     let vault = v.view();
-    let (put, ids, batch) = put_entity_with_claims_admitted(&vault, SideRows(&vault), &|_: &RowKey| true, &admits, &page_kind(), &outside(30), page("event-2", None, vec![]), claims).expect("put");
+    let (put, ids, batch) = put_entity_with_claims_admitted(&vault, SideRows(&vault), &|_: &RowKey| true, &|_, _| true, &admits, &page_kind(), &outside(30), page("event-2", None, vec![]), claims).expect("put");
     v.apply(&outside(30), batch);
     let approval = v.view().get(&claim_key(put, ids[0])).and_then(|row| row.read::<ClaimBody>()).expect("reads").approval;
     assert_eq!(approval, ApprovalState::Proposed, "the entity's door holds a mixed claim too");
@@ -79,7 +79,7 @@ fn an_account_kept_as_a_plain_row_of_the_pack_is_a_claims_source() {
     let fact = fact_kind();
     let claims = vec![(&fact, claim(EntityId(id("set by the move")), &[account.clone()], "c"))];
     let vault = v.view();
-    let (put, ids, batch) = put_entity_with_claims_admitted(&vault, SideRows(&vault), &|_: &RowKey| true, &admits, &page_kind(), &outside(30), page("event-2", None, vec![]), claims).expect("the entity's door takes it");
+    let (put, ids, batch) = put_entity_with_claims_admitted(&vault, SideRows(&vault), &|_: &RowKey| true, &|_, _| true, &admits, &page_kind(), &outside(30), page("event-2", None, vec![]), claims).expect("the entity's door takes it");
     v.apply(&outside(30), batch);
     let lineage = lineage_of(&v.view(), &claim_key(put, ids[0])).expect("the claim names its source");
     assert!(lineage.written_from.contains(&account), "an erase of the account finds the claim by its lineage");
