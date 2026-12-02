@@ -53,8 +53,8 @@ fn declared_kinds() -> Vec<KindDecl> {
         derived(kinds::NUMBERING, tables::VERSION),
         derived(kinds::THREAD, tables::THREAD),
         derived(kinds::COMMENT, tables::COMMENT),
-        // A pointer is read by this pack's body alone, which judges the tier at every serve: a reader the publish
-        // named need not be a reader of the artifact's place.
+        // A pointer is read by this pack's body alone, which cuts it to the act's place and judges the tier at
+        // every serve. It hangs on no source: a private pointer is its publisher's, whoever reads the artifact.
         KindDecl::new(kinds::POINTER, tables::POINTER, Shape::Table),
     ]
 }

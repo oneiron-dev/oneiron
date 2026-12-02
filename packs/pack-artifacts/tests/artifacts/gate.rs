@@ -2,8 +2,12 @@
 
 use super::sketches;
 use super::*;
+use core_gate::types::{CallAnswer, ReceiptEnd};
+use core_grant::Reach;
+use core_pack_api::Audience;
+use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
-use pack_artifacts::{PACK, keys, kinds, words};
+use pack_artifacts::{PACK, keys, kinds, tables, version_key, words};
 use std::collections::BTreeMap;
 
 /// Sentence 1.
@@ -118,4 +122,46 @@ fn a_detached_thread_is_offered_the_places_where_its_exact_words_stand_and_is_pu
     assert_eq!((put_back.anchor, put_back.version, put_back.moved), (Anchor::Attached, 2, true));
     let [thread] = threads(&mut vault, &file).try_into().expect("one thread");
     assert_eq!((thread.locator, thread.detached_text, thread.offers.len()), (offered, None, 0));
+}
+
+fn serve_of(artifact: &RowKey) -> Serve {
+    Serve { artifact: artifact.clone(), pointer: Pointer::Published, link: None, path: String::new(), from: 0, len: None }
+}
+
+/// Sentence 4.
+#[test]
+fn a_publish_to_one_named_person_is_held_as_an_outbound_send_until_admitted_that_reader_is_served_and_after_an_unpublish_the_next_serve_finds_no_pointer() {
+    let mut vault = vault();
+    let (ada, ben, cy) = (vault.let_in("Ada", Some(home())), vault.let_in("Ben", Some(home())), vault.let_in("Cy", Some(home())));
+    vault.give(Holder::person(ada.person), None, &[verbs::PUBLISH, verbs::UNPUBLISH], Reach::At(home()));
+    let up: Uploaded = vault.done_by(Some(ada.key), verbs::UPLOAD, &text_file(None, "the plan, as published"), home());
+    let file = file_key(up.file);
+    let publish = Publish { artifact: file.clone(), version: 1, pointer: Pointer::Published, tier: Some(Tier::Named) };
+    // The call names the one reader in its frame, and the row its request is made from.
+    let frame = ActInput { audience: vec![Audience::Person(ben.person.0)], binds: vec![version_key(up.file, 1)], ..frame_of(&publish) };
+    let held = match vault.call(Some(ada.key), verbs::PUBLISH, frame, home()) {
+        CallAnswer::Held { held, .. } => held,
+        other => panic!("a member's publish is held as an outbound send: {other:?}"),
+    };
+    assert_eq!(word(vault.call_as(&ben.key, verbs::SERVE, &serve_of(&file), home())), words::NOT_PUBLISHED, "nothing is published before the Owner admits it");
+
+    vault.answer_the_ask_of(held);
+    let receipts = vault.ticks(8);
+    assert_eq!(receipts.iter().filter(|receipt| receipt.verb == verbs::PUBLISH && receipt.end == ReceiptEnd::Applied).count(), 1, "one publish for one approval: {receipts:?}");
+    let served: BytesRead = vault.done_by(Some(ben.key), verbs::SERVE, &serve_of(&file), home());
+    assert_eq!((served.bytes.as_slice(), served.name.as_str(), served.media_type.as_str(), served.version, served.hash), (b"the plan, as published".as_slice(), "notes.txt", "text/plain", 1, up.hash));
+    assert_eq!(word(vault.call_as(&cy.key, verbs::SERVE, &serve_of(&file), home())), words::NOT_PUBLISHED, "a reader the publish did not name is not served");
+    // A reader whose scope does not admit the artifact cannot be named: the Gate narrows a publish to what its
+    // audience may see, and refuses the ask.
+    let dee = vault.let_in("Dee", Some(elsewhere()));
+    let to_dee = ActInput { audience: vec![Audience::Person(dee.person.0)], binds: vec![version_key(up.file, 1)], ..frame_of(&Publish { pointer: Pointer::Preview, ..publish.clone() }) };
+    assert_eq!(word(vault.call(Some(ada.key), verbs::PUBLISH, to_dee, home())), Name::new("gate.named_row_not_seen"), "a reader is shown only what their scope allows");
+    assert_eq!(word(vault.call_as(&dee.key, verbs::SERVE, &serve_of(&file), elsewhere())), words::NOT_PUBLISHED, "and a pointer is not served outside its place");
+
+    // Ada holds the unpublish by a Grant that names it, under no role: the default policy asks the Owner for it too.
+    let unpublished = vault.call_as(&ada.key, verbs::UNPUBLISH, &PointerNamed { artifact: file.clone(), pointer: Pointer::Published }, home());
+    vault.done_or_confirmed(unpublished, &verbs::UNPUBLISH);
+    assert_eq!(word(vault.call_as(&ben.key, verbs::SERVE, &serve_of(&file), home())), words::NOT_PUBLISHED, "after the unpublish the next serve finds no pointer");
+    assert_eq!(read_whole(&mut vault, &file, Some(1)).bytes, b"the plan, as published", "an unpublish removes the pointer and no bytes");
+    assert!(vault.stored_rows().iter().all(|(key, _)| key.table != tables::POINTER), "no pointer row stays");
 }

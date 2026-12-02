@@ -1,8 +1,9 @@
 //! The published and the preview pointer, and the check at each serve.
 //!
 //! A publish is a pointer and not a copy: the pointer's row names one immutable version and uses that version's
-//! bytes, so a reader the publish named is served without being a reader of the artifact's place. An unpublish
-//! removes the pointer and no bytes. Every serve is judged again: the tier, and who reads now.
+//! bytes (the file the kind's filler made of it, pinned when the pointer was written). An unpublish removes the
+//! pointer and no bytes. Every serve is judged again: the pointer is read only inside the act's place, then the
+//! tier says who of the callers there is let through now.
 
 use super::files::stretch;
 use super::{Act, done, refuse, under};
@@ -48,9 +49,10 @@ fn not_published() -> Refusal {
 }
 
 impl Act<'_> {
-    /// The pointer's row as it stands. The table has no reader rule: every caller of this function judges who reads.
+    /// The pointer's row as it stands inside the act's place. The table has no reader rule, so the cut to the place
+    /// is made here, once: a pointer out of reach is a pointer that is not there. The tier is judged by the serve.
     fn pointer(&self, artifact: &RowKey, pointer: Pointer) -> Option<(PointerRow, Row)> {
-        let row = self.view.get(&pointer_key(artifact, pointer)).filter(|row| row.kind == kinds::POINTER)?;
+        let row = self.view.get(&pointer_key(artifact, pointer)).filter(|row| row.kind == kinds::POINTER && row.place.is_inside(&self.cx.place))?;
         Some((row.read_in_form().ok()?, row))
     }
 
@@ -141,11 +143,11 @@ impl Act<'_> {
         if asked.link.is_some() {
             return Err(refuse(words::TIER_NOT_BUILT, "a link's holder is an audience the core does not give yet"));
         }
-        let (pointer, row) = self.pointer(&asked.artifact, asked.pointer).ok_or_else(not_published)?;
+        let (pointer, _) = self.pointer(&asked.artifact, asked.pointer).ok_or_else(not_published)?;
         // What the Gate proved of this reader, read against the pointer: the one the publish was for, a person the
-        // publish named, or someone who acts at a place that holds the pointer's place.
+        // publish named, or (the pointer being inside the act's place) someone who acts where the pointer stands.
         let reader = self.cx.for_whom.id;
-        let proof = ReaderProof { owner_proved: reader == pointer.publisher || (pointer.tier == Tier::Named && pointer.named.contains(&reader)), place_member: row.place.is_inside(&self.cx.place), link_token: None };
+        let proof = ReaderProof { owner_proved: reader == pointer.publisher || (pointer.tier == Tier::Named && pointer.named.contains(&reader)), place_member: true, link_token: None };
         let tier = if pointer.tier == Tier::PlaceMembers { ServeTier::PlaceMembers } else { ServeTier::Private };
         if !tier_admits(&tier, &proof) {
             return Err(not_published());
