@@ -1,18 +1,20 @@
 # pack-tasks
 
-`cargo check -p pack-tasks` after a one-line edit: 0.59 s, and its tests 4.48 s, by `tools/crate_seconds.sh` in the
-sixth run; `tools/test_change.py`: build 3.9 s and run 2.3 s at a load of about 30 (68 tests: 36 of the declaration and the pure
-parts, 32 through the base host). Lines of Rust: 5,852, of which 3,648 are code and 2,204 tests (the sixth run added
-95 lines of code and 143 of tests for `AskSpec::about` and `CreateArgs::written_from`). Measured on the builders'
-machine with `tools/crate_seconds.sh pack-tasks` and `tools/check_budget.py` (fifth run: 0.39 to 1.18 s and 4.4 to
-8.0 s by load).
+`cargo check -p pack-tasks` after a one-line edit: 0.44 s, and its tests 7.12 s, by `tools/crate_seconds.sh` in the
+seventh run at a load of about 12; `tools/test_change.py`: build 0.2 s and run 2.2 s (71 tests: 36 of the declaration
+and the pure parts, 35 through the base host). Lines of Rust: 6,102, of which 3,707 are code and 2,395 tests (the
+seventh run added 59 lines of code and 191 of tests: the fill at the task's place, the caller's key on
+`tasks.create`, and a fixture hearer of `tasks.report`). Measured on the builders' machine with
+`tools/crate_seconds.sh pack-tasks` and `tools/check_budget.py` (sixth run: 0.59 s and 4.48 s).
 
 The tasks pack: a piece of work kept as a promise. One row with a role (task, goal, milestone, habit, check-in,
 ask), the facts of who owns it, who it is assigned to and who holds it, its results, and its questions to people. A
 task's state is READ from its facts, its results and its reports; it is stored nowhere. Built in six runs: the first build, then three mend runs, each after a second reader read
 it (the readings' lines and what became of each are in those runs' hand-ins), a fifth that tests the board's
 half of sentence 5 against the landed board pack, and a sixth that binds an ask to whom it is about and a task to
-the rows it is made from, so that each goes with their erase. Every declared verb runs.
+the rows it is made from, so that each goes with their erase, and a seventh, on the landed pack, for what other packs
+asked of it: the tracker's fill at the task's place, a caller's key on `tasks.create`, and `tasks.report` as a kind
+others hear. Every declared verb runs.
 
 ## Its gate, sentence by sentence
 
@@ -267,7 +269,9 @@ Every verb acts at the call's place; its power is its own name; postcard, fields
   `TrackerTold`), filled by the pack the RISKY key `tasks.tracker.filler` names and called by the pack's own hearing
   job `tasks.tracker.tell` for each task that changed, AT THE TASK'S PLACE (`PortCall::at`, since the seventh run;
   a task told as gone at the vault's level). A change from outside is a call of the verbs above under the caller's
-  own Grant (the owner's and the holder's checks hold for it: TRACKER-MOVES is not built). Proved with a fixture filler (`tests/tasks/tracker_filler.rs`,
+  own Grant (the owner's and the holder's checks hold for it: TRACKER-MOVES is not built). Until the core tells which
+pack calls (TASKS-CALLER-PACK), a tracker's change to a task it does not own or hold is refused, and the tracker
+keeps it as a clash for a person. Proved with a fixture filler (`tests/tasks/tracker_filler.rs`,
   `owed::a_changed_task_is_told_to_the_one_pack_the_owners_risky_key_names_and_to_nobody_while_it_names_none`).
 - The entry `tasks.board_section` fills `board.section` of the pack `board` with typed rows. The three rules the
   board's names give a filler, and how each is kept: (1) a typed row's key is a row the board's own view gives: it is
