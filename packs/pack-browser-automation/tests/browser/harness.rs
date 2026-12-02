@@ -1,0 +1,271 @@
+//! What the tests in a real vault share: a scripted stand-in of the driver of a guest on this machine's loopback,
+//! and the pack's verbs as a test calls them. The machine, its rooted vault opened by the base host, the calls,
+//! the ticks, the members and the scan of the stored rows are `proofs-host`'s.
+//!
+//! The stand-in answers in the forms of the old driver's contract; the pack's `NOTES.md` says from which old file
+//! each answer's shape comes. It makes no page and runs no browser: it keeps a page as rows and counts what it is
+//! asked to do. No request goes to any other machine.
+
+#![allow(dead_code)]
+
+use core_gate::tick::TickReport;
+use core_pack_api::ActInput;
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::rows::scope::Place;
+use core_secret::KeyHandle;
+use pack_browser_automation::effect_class::effect_class_on;
+use pack_browser_automation::forms::driver::HOST;
+use pack_browser_automation::forms::{Act, ActArgs, ObserveArgs, Observed, OpenArgs, PressArgs, SeatRef, SeatSeen, StepSeen, StepStarted, Steps};
+use pack_browser_automation::{body, declaration, verbs};
+pub use proofs_host::{Build, decode, done, refused};
+use proofs_host::{Answer, Route, Seen, Service};
+use core_gate::host::CallAnswer;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::ops::{Deref, DerefMut};
+use std::sync::{Arc, Mutex};
+
+const TEST: Purpose = Purpose::new("browser.gate_test");
+pub const SITE: &str = "https://shop.example";
+/// What the page's password field holds at the far side. No row, answer or receipt of the vault may hold it.
+pub const PASSWORD: &str = "stand-in-password-0001";
+/// A card number the stand-in leaves readable in a field it did not mark: the client's own mask must take it.
+pub const CARD: &str = "4111111111111111";
+/// What the far side keeps as a session's cookie. No verb answers it.
+pub const COOKIE: &str = "session=stand-in-cookie-0001";
+/// The bytes of the picture the stand-in holds for an effect.
+pub const PICTURE: &[u8] = b"\x89PNG stand-in picture of the page 0001";
+/// Words only the rendered page holds.
+pub const PAGE_WORDS: &str = "fourteen herons at the north shore";
+
+pub fn home() -> Place {
+    Place::whole_world(Id::of(TEST, &[b"home world"]))
+}
+
+pub fn elsewhere() -> Place {
+    Place::whole_world(Id::of(TEST, &[b"another world"]))
+}
+
+/// The far side: one guest's page as rows, and what the driver was asked to do.
+pub struct Guest {
+    pub url: String,
+    pub title: String,
+    pub rows: Vec<Value>,
+    pub seq: u64,
+    /// The receipt of every effect it made, in order (old `EffectReceipt`).
+    pub receipts: Vec<Value>,
+    /// The body of every act and of every press it took, in order.
+    pub acts: Vec<Value>,
+    pub presses: Vec<Value>,
+    pub images: BTreeMap<String, Vec<u8>>,
+    /// The code the next effect fails with before any input is sent (old `BrowserError::code`).
+    pub next_effect_fails: Option<&'static str>,
+}
+
+fn row(target: &str, role: &str, name: &str, value: Option<&str>) -> Value {
+    let mut row = json!({ "ref": target, "locator": format!("loc-{target}"), "role": role, "name": name, "depth": 1 });
+    if let Some(value) = value {
+        row["value"] = Value::from(value);
+    }
+    row
+}
+
+impl Guest {
+    /// The test site's account page: a link and a field of no class, a password the driver marked, a card number
+    /// it left readable, and one control of each class.
+    pub fn at_the_account_page() -> Arc<Mutex<Guest>> {
+        let mut password = row("e3", "textbox", "Password", Some("[secret sc1]"));
+        password["secret"] = json!({ "kind": "password", "handle": "sc1" });
+        let rows = vec![
+            row("e1", "link", "Help", None),
+            row("e2", "textbox", "Email", Some("ann@example.com")),
+            password,
+            row("e4", "textbox", "Card number", Some(CARD)),
+            row("e5", "button", "Send message", None),
+            row("e6", "button", "Delete account", None),
+            row("e7", "button", "", None),
+            row("e8", "button", "Pay now", None),
+            row("e9", "button", "Publish post", None),
+        ];
+        Arc::new(Mutex::new(Guest { url: format!("{SITE}/account"), title: "Account".into(), rows, seq: 0, receipts: Vec::new(), acts: Vec::new(), presses: Vec::new(), images: BTreeMap::new(), next_effect_fails: None }))
+    }
+
+    fn observation(&mut self, receipt: Option<Value>) -> Value {
+        self.seq += 1;
+        let mut observation = json!({ "seq": self.seq, "scope": "page:s1:t1", "url": self.url, "title": self.title, "full": true, "rows": self.rows });
+        if let Some(receipt) = receipt {
+            observation["receipt"] = receipt;
+        }
+        observation
+    }
+
+    fn name_of(&self, target: &str) -> Option<String> {
+        self.rows.iter().find(|row| row["ref"] == target || row["locator"] == target).map(|row| row["name"].as_str().unwrap_or_default().to_string())
+    }
+
+    /// One effect, as the old driver made it: the row is found, the driver's own check of the press stands (a
+    /// click whose row is of another class than the request says needs a press: old `BrowserError::NeedsPress`),
+    /// the input is sent, a picture is taken and the receipt is kept.
+    fn effect(&mut self, asked: &Value, press: bool) -> Answer {
+        let failure = |status: u16, code: &str, message: &str| Answer::new(status, json!({ "code": code, "message": message }).to_string());
+        if let Some(code) = self.next_effect_fails.take() {
+            return failure(409, code, "the act was not made");
+        }
+        let verb = asked["verb"].as_str().unwrap_or_default().to_string();
+        let target = asked["input"]["ref"].as_str().map(str::to_string);
+        let name = target.as_deref().and_then(|target| self.name_of(target));
+        if verb == "click" {
+            let Some(name) = &name else { return failure(409, "browser_stale_ref", "no element has that ref now; observe again") };
+            let class = effect_class_on(name, Some(&self.url)).expect("within the ceiling");
+            let said = asked["effect_class"].as_str();
+            if class.is_some() && class != said {
+                return failure(409, "needs_press", "the action would send, pay, submit or sign in");
+            }
+        }
+        if press { self.presses.push(asked.clone()) } else { self.acts.push(asked.clone()) }
+        if verb == "open" {
+            self.url = asked["input"]["url"].as_str().unwrap_or_default().to_string();
+        }
+        let seq = self.receipts.len() as u64 + 1;
+        let mut receipt = json!({ "seq": seq, "verb": verb, "url": self.url, "title": self.title, "press": if press { "per_send" } else { "none" }, "act": asked["act"], "duration_ms": 12 });
+        if let Some(name) = name {
+            receipt["target_name"] = Value::from(name);
+        }
+        if let Some(class) = asked["effect_class"].as_str() {
+            receipt["effect_class"] = Value::from(class);
+        }
+        if asked["screenshot"] == true {
+            let image = format!("img-{seq}");
+            self.images.insert(image.clone(), PICTURE.to_vec());
+            receipt["screenshot"] = Value::from(image);
+        }
+        self.receipts.push(receipt.clone());
+        Answer::new(200, self.observation(Some(receipt)).to_string())
+    }
+}
+
+fn asked(path: &str, name: &str) -> Option<String> {
+    let query = path.split_once('?').map_or("", |(_, q)| q);
+    query.split('&').filter_map(|pair| pair.split_once('=')).find(|(k, _)| *k == name).map(|(_, v)| v.replace("%3A", ":").replace("%2F", "/"))
+}
+
+/// The routes of the driver's stand-in: the old contract's `observe`, an act, a press, the receipt of an act, the
+/// bytes of a held image, a rendered page and the recorder's trail.
+pub fn routes(guest: &Arc<Mutex<Guest>>) -> Vec<Route> {
+    let with = |guest: &Arc<Mutex<Guest>>, answer: fn(&mut Guest, &Seen) -> Answer| {
+        let guest = guest.clone();
+        move |seen: &Seen| answer(&mut guest.lock().expect("the guest"), seen)
+    };
+    let body = |seen: &Seen| serde_json::from_slice::<Value>(&seen.body).unwrap_or(Value::Null);
+    vec![
+        Route::new("GET", "/observe", with(guest, |guest, _| Answer::new(200, guest.observation(None).to_string()))),
+        Route::new("POST", "/act", with(guest, move |guest, seen| guest.effect(&serde_json::from_slice::<Value>(&seen.body).unwrap_or(Value::Null), false))),
+        Route::new("POST", "/press", { let guest = guest.clone(); move |seen: &Seen| guest.lock().expect("the guest").effect(&body(seen), true) }),
+        // The driver's history: the receipt of the act the client names, or "no receipt of that act".
+        Route::new("GET", "/receipt", with(guest, |guest, seen| {
+            let act = asked(&seen.path, "act").unwrap_or_default();
+            match guest.receipts.iter().find(|receipt| receipt["act"] == act.as_str()) {
+                Some(receipt) => Answer::new(200, receipt.to_string()),
+                None => Answer::new(404, json!({ "code": "browser_input_invalid", "message": "no receipt of that act" }).to_string()),
+            }
+        })),
+        Route::new("GET", "/image", with(guest, |guest, seen| match asked(&seen.path, "image").and_then(|image| guest.images.get(&image).cloned()) {
+            Some(bytes) => Answer::new(200, bytes),
+            None => Answer::new(404, json!({ "code": "browser_no_image", "message": "this session holds no such image" }).to_string()),
+        })),
+        Route::new("GET", "/render", with(guest, |_, seen| {
+            let address = asked(&seen.path, "address").unwrap_or_default();
+            Answer::new(200, json!({ "url": address, "title": "Heron count", "text": PAGE_WORDS, "links": [format!("{SITE}/next")] }).to_string())
+        })),
+        Route::new("GET", "/recorded", with(guest, |guest, _| Answer::new(200, json!({ "steps": guest.receipts }).to_string()))),
+    ]
+}
+
+pub struct Vault {
+    vault: proofs_host::Vault,
+    pub service: Service,
+    pub guest: Arc<Mutex<Guest>>,
+}
+
+impl Deref for Vault {
+    type Target = proofs_host::Vault;
+    fn deref(&self) -> &proofs_host::Vault {
+        &self.vault
+    }
+}
+
+impl DerefMut for Vault {
+    fn deref_mut(&mut self) -> &mut proofs_host::Vault {
+        &mut self.vault
+    }
+}
+
+impl Vault {
+    /// A vault of a new machine whose network leads the driver's name to the stand-in, with the pack `browser`
+    /// compiled in. Nothing is installed yet.
+    pub fn open() -> Vault {
+        let guest = Guest::at_the_account_page();
+        let service = Service::start(routes(&guest));
+        let build = Build::default().with_pack(declaration(), body()).reaching(HOST, &service);
+        Vault { vault: proofs_host::Vault::open(build), service, guest }
+    }
+
+    /// The Owner installs the pack with the core's own verb; nothing by hand.
+    pub fn installed() -> Vault {
+        let mut vault = Vault::open();
+        vault.install();
+        vault
+    }
+
+    pub fn install(&mut self) -> TickReport {
+        self.vault.install(&declaration())
+    }
+
+    pub fn reopen(&mut self) {
+        self.vault.build = self.vault.build.clone().reaching(HOST, &self.service);
+        self.vault.reopen();
+    }
+
+    pub fn open_seat(&mut self, who: Option<KeyHandle>) -> SeatSeen {
+        self.vault.done_by(who, verbs::OPEN, &OpenArgs::default(), home())
+    }
+
+    pub fn observe(&mut self, who: Option<KeyHandle>, seat: Id) -> CallAnswer {
+        self.call_with(who, verbs::OBSERVE, &ObserveArgs { seat, full: true, cursor: None }, home())
+    }
+
+    pub fn observed(&mut self, who: Option<KeyHandle>, seat: Id) -> Observed {
+        let answer = self.observe(who, seat);
+        decode(&done(answer, &verbs::OBSERVE).0)
+    }
+
+    pub fn act(&mut self, who: Option<KeyHandle>, seat: Id, act: Act) -> CallAnswer {
+        self.call_with(who, verbs::ACT, &ActArgs { seat, act }, home())
+    }
+
+    pub fn press(&mut self, who: Option<KeyHandle>, verb: core_pack_api::base::register::Name, seat: Id, target: &str) -> CallAnswer {
+        self.call_with(who, verb, &PressArgs { seat, target: target.into() }, home())
+    }
+
+    pub fn steps(&mut self, who: Option<KeyHandle>, seat: Id) -> Vec<StepSeen> {
+        let steps: Steps = self.vault.done_by(who, verbs::STEP_LIST, &SeatRef { seat }, home());
+        steps.steps
+    }
+
+    pub fn call_with<T: serde::Serialize>(&mut self, who: Option<KeyHandle>, verb: core_pack_api::base::register::Name, args: &T, place: Place) -> CallAnswer {
+        let frame = ActInput { args: postcard::to_allocvec(args).expect("a test's arguments encode"), ..ActInput::default() };
+        self.vault.call(who, verb, frame, place)
+    }
+
+    pub fn presses_seen(&self) -> usize {
+        self.guest.lock().expect("the guest").presses.len()
+    }
+
+    pub fn acts_seen(&self) -> usize {
+        self.guest.lock().expect("the guest").acts.len()
+    }
+}
+
+pub fn started(answer: CallAnswer, verb: &core_pack_api::base::register::Name) -> StepStarted {
+    decode(&done(answer, verb).0)
+}

@@ -1,0 +1,290 @@
+//! The sentences of the pack's gate (the brief's section 6), the CLIENT'S side of each, through the base host and
+//! the real Gate against the scripted stand-in of the driver's contract. Every act goes through `open`, `call`
+//! and `tick`: no Grant is given by hand and no hold is lifted by hand. A sentence's half that needs a running
+//! guest is not proved here; the pack's notes say so sentence by sentence.
+
+use crate::harness::*;
+use core_gate::host::CallAnswer;
+use core_pack_api::rows::memory::{RecordId, record_key};
+use core_pack_api::decls::setting::Value;
+use core_pack_api::base::register::Name;
+use pack_browser_automation::forms::{Act, FillArgs, OfferArgs, ReleaseArgs, SeatHolder, SeatRef, SeatSeen, SiteAction};
+use pack_browser_automation::{keys, kinds, verbs, words};
+
+fn row<'p>(page: &'p pack_browser_automation::forms::Observed, name: &str) -> &'p pack_browser_automation::forms::ObservedRow {
+    page.rows.iter().find(|row| row.name == name).expect("the page shows the row")
+}
+
+#[test]
+fn observe_and_act_nothing_asks_the_password_reads_as_masked_and_each_act_leaves_a_receipt() {
+    let mut vault = Vault::installed();
+    let mia = vault.let_in("Mia", Some(home())).key;
+    let seat = vault.open_seat(Some(mia)).seat;
+    let page = vault.observed(Some(mia), seat);
+    // The field the driver marked keeps its mark; the card number the driver left readable is masked by the client.
+    assert_eq!((row(&page, "Password").value.as_deref(), row(&page, "Password").secret.as_ref().map(|kind| kind.as_str())), (Some("[secret sc1]"), Some("password")));
+    assert_eq!((row(&page, "Card number").value.as_deref(), row(&page, "Card number").secret.as_ref().map(|kind| kind.as_str()), page.masked_here), (Some("[secret]"), Some("card"), 1));
+    assert_eq!(page.origin.as_deref(), Some(SITE));
+    // Each row says the verb a click of it goes under.
+    let press = |name: &str| row(&page, name).press.clone();
+    assert_eq!((press("Help"), press("Send message"), press("Publish post")), (None, Some(verbs::PRESS_SEND), Some(verbs::PRESS_PUBLISH)));
+    assert_eq!((press("Delete account"), press("Pay now"), press("")), (Some(verbs::PRESS_DESTRUCTIVE), Some(verbs::PRESS_PAY), None));
+    // A click of a row of no class and a typed line of plain text: done at once, nothing asks, each with a receipt.
+    let click = vault.act(Some(mia), seat, Act::Click { target: "e1".into() });
+    let (_, receipt) = done(click, &verbs::ACT);
+    assert_eq!(receipt.verb, verbs::ACT);
+    let typed = vault.act(Some(mia), seat, Act::Type { target: "e2".into(), text: "bob@example.org".into(), clear: true });
+    done(typed, &verbs::ACT);
+    assert!(vault.open_asks().is_empty(), "nothing asks");
+    vault.ticks(4);
+    assert_eq!(vault.acts_seen(), 2, "each act reached the driver once");
+    let steps = vault.steps(Some(mia), seat);
+    assert_eq!(steps.iter().map(|step| (step.sequence, step.verb.clone(), step.state.clone(), step.control.clone())).collect::<Vec<_>>(), [(1, verbs::ACT, words::ACTED, Some("Help".to_string())), (2, verbs::ACT, words::ACTED, Some("Email".to_string()))]);
+    // The typed text and the card number the page holds are in no stored row once the acts are settled.
+    assert!(vault.tables_holding(CARD.as_bytes()).is_empty() && vault.tables_holding(b"bob@example.org").is_empty());
+}
+
+#[test]
+fn a_send_button_refuses_act_with_use_press_verb_and_press_send_leaves_one_step_with_a_picture_that_names_what_set_its_press() {
+    let mut vault = Vault::installed();
+    let mia = vault.let_in("Mia", Some(home())).key;
+    let seat = vault.open_seat(Some(mia)).seat;
+    let refusal = refused(vault.act(Some(mia), seat, Act::Click { target: "e5".into() }));
+    assert_eq!(refusal.word, words::USE_PRESS_VERB);
+    assert!(refusal.why.contains("browser.send") && refusal.why.contains(verbs::PRESS_SEND.as_str()), "the refusal names the class and its verb: {}", refusal.why);
+    // A press under the verb of another class is refused the same way: never under a weaker one. (The Owner's own
+    // send goes with no ask, so the body's refusal is seen at once.)
+    for (verb, target, right) in [(verbs::PRESS_SEND, "e8", verbs::PRESS_PAY), (verbs::PRESS_SEND, "e6", verbs::PRESS_DESTRUCTIVE), (verbs::PRESS_PUBLISH, "e5", verbs::PRESS_SEND), (verbs::PRESS_SEND, "e1", verbs::ACT)] {
+        let weaker = refused(vault.press(None, verb, seat, target));
+        assert!(weaker.word == words::USE_PRESS_VERB && weaker.why.contains(right.as_str()), "{}", weaker.why);
+    }
+    assert_eq!((vault.acts_seen(), vault.presses_seen()), (0, 0), "nothing reached the driver");
+    // The press meets the mode of its class: a member's send asks, and leaves once the Owner said yes.
+    let held = vault.press(Some(mia), verbs::PRESS_SEND, seat, "e5");
+    assert!(matches!(held, CallAnswer::Held { .. }), "a member's send asks: {held:?}");
+    assert_eq!(vault.presses_seen(), 0, "nothing leaves before the yes");
+    vault.confirm_the_one_open_ask();
+    vault.ticks(6);
+    assert_eq!(vault.presses_seen(), 1, "one press");
+    let steps = vault.steps(Some(mia), seat);
+    assert_eq!(steps.len(), 1, "one step");
+    let step = &steps[0];
+    assert_eq!((step.verb.clone(), step.class.as_ref().map(|class| class.as_str()), step.state.clone(), step.control.as_deref(), step.origin.as_deref()), (verbs::PRESS_SEND, Some("browser.send"), words::PRESSED, Some("Send message"), Some(SITE)));
+    assert_eq!(step.picture.map(|picture| picture.len), Some(PICTURE.len() as u64), "the step keeps the picture of the page");
+    assert!(!vault.large_bytes_holding(PICTURE).is_empty(), "the picture's bytes are kept as large bytes");
+    // What every pack owes: close, reopen and tick with the same result once.
+    vault.reopen();
+    vault.ticks(4);
+    assert_eq!((vault.presses_seen(), vault.steps(Some(mia), seat).len()), (1, 1), "still one press after a close, a reopen and ticks");
+}
+
+#[test]
+fn a_delete_button_at_the_site_asks_before_the_press() {
+    let mut vault = Vault::installed();
+    let mia = vault.let_in("Mia", Some(home())).key;
+    let seat = vault.open_seat(Some(mia)).seat;
+    let held = vault.press(Some(mia), verbs::PRESS_DESTRUCTIVE, seat, "e6");
+    assert!(matches!(held, CallAnswer::Held { .. }), "data with no copy asks before the press: {held:?}");
+    vault.ticks(4);
+    assert_eq!(vault.presses_seen(), 0, "nothing was pressed before the yes");
+    vault.confirm_the_one_open_ask();
+    vault.ticks(6);
+    assert_eq!(vault.presses_seen(), 1);
+    assert_eq!(vault.steps(Some(mia), seat)[0].state, words::PRESSED);
+}
+
+#[test]
+fn a_member_who_is_not_of_the_run_reads_neither_the_seat_nor_its_steps_and_no_verb_returns_a_cookie() {
+    let mut vault = Vault::installed();
+    let mia = vault.let_in("Mia", Some(home())).key;
+    let seat = vault.open_seat(Some(mia)).seat;
+    done(vault.act(Some(mia), seat, Act::Click { target: "e1".into() }), &verbs::ACT);
+    vault.ticks(4);
+    // In another place with the power: the seat is not there.
+    let noor = vault.let_in("Noor", Some(elsewhere())).key;
+    for verb in [verbs::STEP_LIST, verbs::CLOSE, verbs::RECORDED_READ] {
+        let refusal = refused(vault.call_with(Some(noor), verb.clone(), &SeatRef { seat }, elsewhere()));
+        assert_eq!(refusal.word, words::NO_SUCH_SEAT, "{verb}: {}", refusal.why);
+    }
+    let refusal = refused(vault.call_with(Some(noor), verbs::OBSERVE, &pack_browser_automation::forms::ObserveArgs { seat, full: true, cursor: None }, elsewhere()));
+    assert_eq!(refusal.word, words::NO_SUCH_SEAT);
+    // In the same place without the power: the Gate refuses before the body runs.
+    let omar = vault.let_in("Omar", None).key;
+    let refusal = refused(vault.call_with(Some(omar), verbs::STEP_LIST, &SeatRef { seat }, home()));
+    assert_ne!(refusal.word, words::NO_SUCH_SEAT, "a person with no Grant is refused by the Gate: {}", refusal.word);
+    // No answer of a verb holds the far side's cookie, and no stored row does.
+    let page = vault.observe(Some(mia), seat);
+    let (output, _) = done(page, &verbs::OBSERVE);
+    assert!(!output.windows(COOKIE.len()).any(|w| w == COOKIE.as_bytes()) && vault.tables_holding(COOKIE.as_bytes()).is_empty());
+}
+
+#[test]
+fn a_typed_secret_is_refused_as_text_and_a_fill_on_another_origin_is_refused_with_origin_differs() {
+    let mut vault = Vault::installed();
+    let seat = vault.open_seat(None).seat;
+    // Text typed into the field the driver marked as a password is not typed as text: it is named by its handle.
+    let typed = refused(vault.act(None, seat, Act::Type { target: "e3".into(), text: PASSWORD.into(), clear: true }));
+    assert_eq!(typed.word, words::USE_FILL_SECRET, "{}", typed.why);
+    // A card number is not typed as text into any field.
+    let card = refused(vault.act(None, seat, Act::Type { target: "e2".into(), text: CARD.into(), clear: false }));
+    assert_eq!(card.word, words::USE_FILL_SECRET, "{}", card.why);
+    // The fill: on another origin than the one the login is bound to it is refused before anything is typed.
+    let login = core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("browser.gate_test"), &[b"a kept login"]);
+    let fill = |origin: &str| FillArgs { seat, target: "e3".into(), login, origin: origin.into() };
+    let other = refused(vault.call_with(None, verbs::FILL_SECRET, &fill("https://elsewhere.example"), home()));
+    assert_eq!(other.word, words::ORIGIN_DIFFERS, "{}", other.why);
+    // On its own origin nothing is typed either: the core's use `fill` is not built (need G5).
+    let same = refused(vault.call_with(None, verbs::FILL_SECRET, &fill(SITE), home()));
+    assert_eq!(same.word, words::FILL_NOT_BUILT, "{}", same.why);
+    assert_eq!((vault.acts_seen(), vault.presses_seen()), (0, 0), "nothing reached the driver");
+    assert!(vault.tables_holding(PASSWORD.as_bytes()).is_empty() && vault.tables_holding(CARD.as_bytes()).is_empty(), "the secret is in no stored row");
+}
+
+fn seat_seen(answer: CallAnswer, verb: &Name) -> SeatSeen {
+    decode(&done(answer, verb).0)
+}
+
+#[test]
+fn a_pay_button_no_agent_can_press_it_the_guest_goes_to_a_person_and_the_release_closes_the_ask_with_no_effect() {
+    let mut vault = Vault::installed();
+    let mia = vault.let_in("Mia", Some(home())).key;
+    let agent = vault.let_in_agent("an agent of Mia's", Some(home())).key;
+    let seat = vault.open_seat(Some(mia)).seat;
+    let seat_now = |vault: &mut Vault| -> SeatSeen { vault.done_by(Some(mia), verbs::SEAT_READ, &SeatRef { seat }, home()) };
+    // A click of it is no act of no class, and no role holds the pay press: no agent and no member can press it.
+    let click = refused(vault.act(Some(mia), seat, Act::Click { target: "e8".into() }));
+    assert!(click.word == words::USE_PRESS_VERB && click.why.contains(verbs::PRESS_PAY.as_str()), "{}", click.why);
+    // The pay press names its amount and its payer in the frame; without them the frame itself is refused.
+    assert_eq!(refused(vault.press(Some(mia), verbs::PRESS_PAY, seat, "e8")).word.as_str(), "pack.input_frame");
+    let payer = core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("browser.gate_test"), &[b"a payer's line"]);
+    for who in [agent, mia] {
+        let frame = core_pack_api::ActInput { args: postcard::to_allocvec(&pack_browser_automation::forms::PressArgs { seat, target: "e8".into() }).expect("plain data"), amount: Some(1_999), payer: Some(payer), ..Default::default() };
+        let pay = refused(vault.call(Some(who), verbs::PRESS_PAY, frame, home()));
+        assert_eq!(pay.word.as_str(), "grant.missing_power", "no role holds the pay press: {}", pay.why);
+    }
+    // The guest goes to a person: one ask with the reason. (By the vault's start an agent's own write waits for a
+    // yes of its own; the offer is made here by the member the agent works for, which the body treats the same.)
+    let reason = "the page asks for a payment of nineteen crowns";
+    seat_seen(vault.call_with(Some(mia), verbs::TAKEOVER_OFFER, &OfferArgs { seat, reason: reason.into() }, home()), &verbs::TAKEOVER_OFFER);
+    assert_eq!(vault.tables_holding(reason.as_bytes()), ["memory.record (browser.step)".to_string()], "the reason is a record written from the run, and the seat's row holds no word of it");
+    vault.reopen();
+    let asked = seat_now(&mut vault);
+    assert_eq!((asked.state, asked.holder), (words::NEEDS_PERSON, SeatHolder::Awaited));
+    assert_eq!(refused(vault.observe(Some(agent), seat)).word, words::HELD_BY_PERSON, "while a person is awaited the agent's calls are refused");
+    // An agent does not take the guest itself, whatever is confirmed.
+    let own_take = vault.call_with(Some(agent), verbs::TAKEOVER_TAKE, &SeatRef { seat }, home());
+    assert!(!matches!(own_take, CallAnswer::Done { .. }), "the agent's own take is not done: {own_take:?}");
+    vault.ticks(2);
+    assert_eq!(seat_now(&mut vault).holder, SeatHolder::Awaited, "the agent's own take changed nothing");
+    let taken = seat_seen(vault.call_with(Some(mia), verbs::TAKEOVER_TAKE, &SeatRef { seat }, home()), &verbs::TAKEOVER_TAKE);
+    assert!(taken.state == words::TAKEN_OVER && matches!(taken.holder, SeatHolder::Person(_)), "{taken:?}");
+    // While that person holds it the agent's calls are refused, and the Owner's own press as well.
+    assert_eq!(refused(vault.observe(Some(agent), seat)).word, words::HELD_BY_PERSON);
+    assert_eq!(refused(vault.press(None, verbs::PRESS_SEND, seat, "e5")).word, words::HELD_BY_PERSON);
+    assert_eq!(refused(vault.act(None, seat, Act::Click { target: "e1".into() })).word, words::HELD_BY_PERSON);
+    // The release closes it with a receipt, and the Gate made no effect.
+    let (output, receipt) = done(vault.call_with(Some(mia), verbs::TAKEOVER_RELEASE, &ReleaseArgs { seat, signed_in: None }, home()), &verbs::TAKEOVER_RELEASE);
+    let released: SeatSeen = decode(&output);
+    assert_eq!((receipt.word.clone(), released.state, released.holder), (Some(words::RELEASED), words::OPENED, SeatHolder::Agent));
+    vault.ticks(4);
+    assert_eq!((vault.acts_seen(), vault.presses_seen()), (0, 0), "no act and no press reached the driver");
+    vault.observed(Some(mia), seat);
+    assert!(vault.steps(Some(mia), seat).is_empty() && vault.large_bytes_holding(PICTURE).is_empty(), "no step and no picture is kept");
+}
+
+#[test]
+fn the_machine_stops_in_the_middle_of_a_press_the_step_is_unknown_then_settled_and_no_second_press_was_made() {
+    let mut vault = Vault::installed();
+    let seat = vault.open_seat(None).seat;
+    // The press reaches the driver and is made there; its answer is never heard.
+    let step = started(vault.press(None, verbs::PRESS_SEND, seat, "e5"), &verbs::PRESS_SEND);
+    assert_eq!((step.state.clone(), vault.steps(None, seat)[0].state.clone()), (words::UNKNOWN, words::UNKNOWN), "the step is unknown until its outcome is told");
+    vault.service.set_for_next(proofs_host::Mode::AnswerTooLate);
+    vault.ticks(3);
+    // The driver is asked for the receipt of that act (a new observation of its history), and the step is settled.
+    assert_eq!(vault.presses_seen(), 1, "one press was made");
+    assert_eq!(vault.steps(None, seat)[0].state, words::PRESSED, "the receipt the driver holds settles the step");
+    vault.reopen();
+    vault.ticks(4);
+    assert_eq!((vault.presses_seen(), vault.steps(None, seat)[0].state.clone()), (1, words::PRESSED), "no second press after a close, a reopen and ticks");
+}
+
+#[test]
+fn an_erase_of_the_run_removes_its_seat_its_steps_and_their_pictures() {
+    let mut vault = Vault::installed();
+    let seat = vault.open_seat(None).seat;
+    started(vault.press(None, verbs::PRESS_SEND, seat, "e5"), &verbs::PRESS_SEND);
+    vault.ticks(4);
+    assert!(vault.steps(None, seat)[0].picture.is_some());
+    // Where the run's bytes sit before the erase: the control's name in the step's record, the seat's and the
+    // step's rows, the picture in the large bytes.
+    let of_the_pack = |vault: &mut Vault| {
+        let n = vault.stored_rows().iter().filter(|(key, _)| key.table == kinds::TABLE_SEAT || key.table == kinds::TABLE_STEP_STATE).count();
+        vault.reopen();
+        n
+    };
+    assert_eq!(of_the_pack(&mut vault), 2);
+    assert!(!vault.tables_holding(b"Send message").is_empty());
+    vault.reopen();
+    assert!(!vault.large_bytes_holding(PICTURE).is_empty());
+    vault.reopen();
+    // The erase reaches everything with the pack's body switched off.
+    done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_browser_automation::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
+    vault.erase(&record_key(RecordId(seat)), home());
+    assert_eq!(of_the_pack(&mut vault), 0, "the seat's row and the step's state went with the run");
+    assert!(vault.tables_holding(b"Send message").is_empty(), "no stored row holds the control's name");
+    vault.reopen();
+    assert!(vault.large_bytes_holding(PICTURE).is_empty(), "the picture went with its step");
+}
+
+#[test]
+fn on_a_signed_in_origin_a_click_that_cannot_be_classed_is_no_act_and_only_the_owner_changes_that_rule() {
+    let mut vault = Vault::installed();
+    let let_in = vault.let_in("Mia", Some(home()));
+    let mia = let_in.key;
+    let seat = vault.open_seat(Some(mia)).seat;
+    // A person takes the guest, signs in at the site and hands it back saying so.
+    seat_seen(vault.call_with(Some(mia), verbs::TAKEOVER_TAKE, &SeatRef { seat }, home()), &verbs::TAKEOVER_TAKE);
+    seat_seen(vault.call_with(Some(mia), verbs::TAKEOVER_RELEASE, &ReleaseArgs { seat, signed_in: Some(SITE.into()) }, home()), &verbs::TAKEOVER_RELEASE);
+    // The control with no name cannot be classed: on the signed-in origin a click of it is of the strictest class.
+    let page = vault.observed(Some(mia), seat);
+    assert_eq!(row(&page, "").press, Some(verbs::PRESS_PAY));
+    let click = refused(vault.act(Some(mia), seat, Act::Click { target: "e7".into() }));
+    assert!(click.word == words::USE_PRESS_VERB && click.why.contains("browser.unknown") && click.why.contains(verbs::PRESS_PAY.as_str()), "{}", click.why);
+    assert_eq!(vault.acts_seen(), 0);
+    // A member cannot change the rule; the Owner can, and his change is a row in the list of changes.
+    // Mia is a member whom the Owner lets set the vault's Settings: her change of a normal key of this pack is
+    // admitted, so her refusal is for the risky mark of the key and not for a power she lacks.
+    let act = Value::Name(Name::new("act"));
+    vault.give(core_pack_api::decls::grant::Holder::person(let_in.person), None, &[Name::new("setting.set")], core_grant::Reach::Vault);
+    let normal = vault.set(Some(mia), keys::STEP_PICTURE, Value::Bool(false));
+    assert!(!matches!(normal, CallAnswer::Refused { .. }), "her change of a normal key is admitted: {normal:?}");
+    let member = refused(vault.set(Some(mia), keys::SIGNED_IN_UNLISTED_EFFECT, act.clone()));
+    assert_eq!(member.word.as_str(), "setting.risky_needs_owner", "a member's change of the risky key is refused for its mark: {}", member.why);
+    let changes = |vault: &mut Vault| {
+        let key = keys::SIGNED_IN_UNLISTED_EFFECT;
+        let n = vault.stored_rows().iter().filter(|(row_key, row)| row_key.table.as_str() == "setting.change" && row.body.windows(key.as_str().len()).any(|w| w == key.as_str().as_bytes())).count();
+        vault.reopen();
+        n
+    };
+    let before = changes(&mut vault);
+    let set = vault.set(None, keys::SIGNED_IN_UNLISTED_EFFECT, act);
+    vault.done_or_confirmed(set, &Name::new("setting.set"));
+    assert_eq!(changes(&mut vault), before + 1, "the Owner's change is a row in the list of changes");
+    // With the Owner's value `act` the click goes as an act of no class.
+    done(vault.act(Some(mia), seat, Act::Click { target: "e7".into() }), &verbs::ACT);
+}
+
+#[test]
+fn a_listed_site_action_raises_a_controls_class_and_never_lowers_the_class_its_name_gives() {
+    let mut vault = Vault::installed();
+    let seat = vault.open_seat(None).seat;
+    let list = |vault: &mut Vault, control: &str, class: Option<&'static str>| done(vault.call_with(None, verbs::SITE_ACTION_PUT, &SiteAction { origin: SITE.into(), control: control.into(), class: class.map(Name::new) }, home()), &verbs::SITE_ACTION_PUT);
+    list(&mut vault, "Help", Some("browser.destructive"));
+    list(&mut vault, "Pay now", None);
+    list(&mut vault, "Send message", Some("browser.pay"));
+    let page = vault.observed(None, seat);
+    assert_eq!((row(&page, "Help").press.clone(), row(&page, "Pay now").press.clone(), row(&page, "Send message").press.clone()), (Some(verbs::PRESS_DESTRUCTIVE), Some(verbs::PRESS_PAY), Some(verbs::PRESS_PAY)));
+    let click = refused(vault.act(None, seat, Act::Click { target: "e1".into() }));
+    assert!(click.word == words::USE_PRESS_VERB && click.why.contains(verbs::PRESS_DESTRUCTIVE.as_str()), "{}", click.why);
+}
