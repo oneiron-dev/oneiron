@@ -1,13 +1,13 @@
-# pack-grant-slate: notes after the third mend run (the second reading of the second mend run)
+# pack-grant-slate: notes after the fourth mend run (goes_with: an agent's erase takes its charter and slate)
 
 ## The three numbers
-- Lines of Rust, tests apart: 1,942 (the second mend run: 1,852; the first: 1,596; the first build: 1,478); tests
-  1,016 (860; 645; 479). The old code it stands for: 5,889 lines (14 files of the old
+- Lines of Rust, tests apart: 1,961 (the third mend run: 1,942; the second: 1,852; the first: 1,596; the first
+  build: 1,478); tests 1,079 (1,016; 860; 645; 479). The old code it stands for: 5,889 lines (14 files of the old
   `crates/oneiron/src/connector_key/`), of which 679 are dropped.
 - `cargo check -p pack-grant-slate` after a one-line edit: 0.44 s; the workspace check after that edit 0.60 s
   (`tools/crate_seconds.sh`, on the builders' machine, shared).
 - `cargo test -p pack-grant-slate`: 5.86 s by the same tool (the machine was loaded: the gate's binary ran 1.3 s).
-- 43 tests: 19 pure, 24 through the base host; all pass.
+- 45 tests: 19 pure, 26 through the base host; all pass.
 
 ## The gate (the brief's section 6), sentence by sentence
 | # | sentence (short) | result | test or need |
@@ -18,7 +18,7 @@
 | 4 | an agent's slate of one wider row; its own accept refused | PART | PASSED for the actor the slate bounds: `an_agent_proposes_a_wider_row_for_itself_and_its_own_accept_is_refused` (the "agent" is a person let in: the core has no holder of kind agent). The proposer under another actor's id: the rule alone (`neither_the_actor_a_slate_bounds_nor_the_agent_or_pack_that_proposed_it_accepts_it`); no door of the set-up calls as a pack, a machine or for another person. Missing: an agent let in as a person that drafts in its own name (SLATE-CR-4); a holder narrows a row with no ask (G172) |
 | 5 | a charter compiled and staged; the yes stamps it; a change of the text breaks the stamp; an act judged by the rows | PART | PASSED: staged, stamped, broken by another hand (`a_charter_is_staged_the_yes_stamps_it_and_a_change_of_its_document_by_another_hand_breaks_the_stamp`); the yes stamps only the proposal he reviewed (`a_charter_changed_between_the_review_and_the_yes_is_not_stamped`); a proposal waits beside the rows in force (`a_new_compile_waits_beside_the_stamped_rows_and_changes_none_in_force`); a broken stamp stays broken under a new compile until a yes, and the charter's yes leaves the slate in force as it stands (`a_broken_stamp_is_not_in_force_under_a_new_compile_until_a_yes_which_leaves_the_slate_in_force_as_it_stands`); a decline (`the_owner_declines_a_staged_charter_and_the_rows_in_force_stand`). Missing: "for the rows that changed" and an act judged by the compiled rows (G6: the rows become mode rows and lines only through the one yes); the agent named in a compile is any id (SLATE-CR-5) |
 | 6 | the key at its default: no "never ask"; an agent cannot switch it; a private class at the public ceiling | PASSED | `with_the_key_at_its_default_no_draft_proposes_never_ask_and_an_agent_cannot_switch_it` |
-| 7 | a member with no `slate.read` reads no slate, charter or earlier answer; an agent's erase removes its charter | PART | PASSED at the pack's door: `a_member_who_holds_no_slate_read_at_the_place_reads_no_slate`. At Memory's own door (`a_holder_of_memorys_read_with_no_slate_read_reads_none_of_the_owners_earlier_answers`): a holder of `memory.read` at the place reads none of the Owner's earlier answers and no row of the slate table (the modes), but he DOES read the record of a description (what the actor said of itself) and, by the same door, a charter's stamped text. Missing: that (SLATE-CR-8: both higher bands were tried in the third mend run, the record and the charter stamped `SENSITIVE` and then `RESTRICTED`, and the same holder of `memory.read` read the same three records at each: a band does not keep him out, the need stands); an agent's erase removes its charter (SLATE-CR-2) |
+| 7 | a member with no `slate.read` reads no slate, charter or earlier answer; an agent's erase removes its charter, and an earlier answer whose only source is gone goes with it | PART | PASSED at the pack's door: `a_member_who_holds_no_slate_read_at_the_place_reads_no_slate`. PASSED, the erase (SLATE-CR-2, built by the core: `goes_with`): `with_the_pack_switched_off_an_erase_of_an_agent_takes_its_charter_and_its_slate_and_a_tool_servers_slate_stands`: with the body switched off the Owner's erase of an agent of the vault takes its charter (the entity with its document, the stamped block, the staged block) and its accepted slate (the record of its words and the slate's row, the only source the Owner's earlier answers about it are counted from at each draft); a tool server's slate stands; a scan of every stored row, the words asserted first in `slate.charter_rows`, `slate.description` and `memory.document`. At Memory's own door (`a_holder_of_memorys_read_with_no_slate_read_reads_none_of_the_owners_earlier_answers`): a holder of `memory.read` at the place reads none of the Owner's earlier answers and no row of the slate table (the modes), but he DOES read the record of a description (what the actor said of itself) and, by the same door, a charter's stamped text. Missing: that (SLATE-CR-8: both higher bands were tried in the third mend run, the record and the charter stamped `SENSITIVE` and then `RESTRICTED`, and the same holder of `memory.read` read the same three records at each: a band does not keep him out, the need stands) |
 | 8 | an accepted send still meets its class's mode; with the pack off a server is still admitted; the model call on `model-routing`'s line | NOT PASSED | G6 (no mode row is written); the admission is `tool-connectors`'; no model call is built |
 
 The four every pack owes: installed and used with no step by hand (every test: `install`, one tick); close, reopen and
@@ -26,7 +26,15 @@ tick (`a_slate_accepted_reads_the_same_once_after_a_close_a_reopen_and_a_tick`);
 erase with the body switched off, twice: `with_the_pack_switched_off_an_erase_of_a_slate_leaves_no_word_and_no_row_of_it`
 (an accepted slate, a drafted revision and a discarded, archived draft) and
 `with_the_pack_switched_off_an_erase_of_a_charter_leaves_none_of_its_words` (a block in force and a staged proposal
-with its text), each a scan of every stored row, the words asserted present before.
+with its text), each a scan of every stored row, the words asserted present before; and the agent's erase of
+sentence 7.
+
+The fourth mend run's two through the host, each red on the code before its mend:
+`with_the_pack_switched_off_an_erase_of_an_agent_takes_its_charter_and_its_slate_and_a_tool_servers_slate_stands`
+(on the code before: four rows kept the agent's words: the document, the record, both blocks) and
+`an_agents_own_charter_is_stamped_by_the_owners_yes_under_the_label_of_the_writer_who_stamps` (on the code before:
+the Owner's yes on a charter an agent drafted was refused, `memory.source_not_the_writers`: the body labelled the
+text `Generated` under a human writer, which Memory refuses).
 
 Also: `a_drift_that_reaches_no_further_stands_under_the_yes_already_given` (FIX 8681, FIX 6041; the base of a diff),
 `a_member_drafts_while_the_owners_draft_waits_and_the_owners_yes_still_passes`,
@@ -178,8 +186,15 @@ Rules of the old files and where they stand:
   `slate.slate`, the lineage and the archive mark, with this pack switched off (proved by the scan, also for a
   discarded slate whose record is archived). Each slate is erased by its own record.
 - Of a charter: nothing. Its stamped text, the block in force and a staged proposal with its text go with the entity
-  (proved by the scan); its kind names the lineage and the archive mark too. An agent's erase does not reach its
-  charter yet (SLATE-CR-2).
+  (proved by the scan); its kind names the lineage and the archive mark too.
+- Of an agent or a person of the vault (SLATE-CR-2, built): a charter names its agent's row (`people.person`) as its
+  source, and so does the record of a slate whose actor is a person of the vault; both kinds declare
+  `goes_with(people.person)`. The erase of that person takes the charter (entity, document, both blocks, by the
+  charter's `erased_with`) and the slate (record, row), with the body switched off. The source is named only when the
+  act's view gives a row of `people.person` at the actor's id. A TOOL SERVER (and a pack, a foreign agent) is no
+  person: no source is named, its slate goes with nothing and is erased by its own record, as before (the test keeps
+  a tool server's slate standing). Today Memory's erase already takes a row whose only source is erased; the
+  declaration is what makes it the kind's own rule.
 - The Gate's kept answers of writes hold ids, hashes, counts and states only.
 
 ## Not done, said plainly
@@ -193,8 +208,11 @@ Rules of the old files and where they stand:
   DONE again, for the same reason and one more: every verb but `SlatesOf` names a slate by its id alone, so a key
   under the actor turns each get into a scan unless the input forms carry the actor too. What would do it: an
   erase that takes a table row which NAMES the record as its source (then the key is free), or the forms changed.
-- The writer's class of a charter's text and `proposed` have no test through the host: the set-up lets in persons
-  only (no call as a pack, a machine or for another person).
+- The writer of a charter is the Gate's proved writer (`MemoryCalls::writer`; an agent where a stand-in gives none,
+  never `Human`), and the text's source is that writer's label: the Owner's yes writes `UserStated` (he states the
+  text he reviewed by its hashes), an agent's write `Generated`. Proved for an agent of the vault
+  (`an_agents_own_charter_is_stamped_by_the_owners_yes_under_the_label_of_the_writer_who_stamps`). `proposed` and a
+  call as a pack, a machine or for another person still have no test through the host.
 - The agent named in a compile is not checked against the act's view (SLATE-CR-5).
 - A plain delete of the staged block (at a yes, at a decline) comes back from a second machine at the next exchange
   (the core's known limit on deletes); the yes then finds a proposal he already answered waiting again.
