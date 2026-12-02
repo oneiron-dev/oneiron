@@ -1,7 +1,7 @@
 # pack-rented-machine-providers: notes of the GCE pack, `rented.gce` (the first build and its mend run)
 
-The three numbers, on the builders' machine, after the mend run: lines of Rust 1,161 (tests apart; tests 798);
-`cargo check -p pack-rented-machine-providers` after a one-line edit 0.22 s; its tests: 24 tests (11 pure, 13 through
+The three numbers, on the builders' machine, after the mend run: lines of Rust 1,156 (tests apart; tests 809);
+`cargo check -p pack-rented-machine-providers` after a one-line edit 0.22 s; its tests: 25 tests (11 pure, 14 through
 the Gate), 2.0 s by `tools/test_change.py`.
 
 ## The mend run, in short (the second reading and the lead's five rulings)
@@ -67,7 +67,7 @@ never makes a second resource; find before create; termination asked again until
 | Piece | Old | New |
 | --- | --- | --- |
 | class rows and their rules (REWRITE) | offer half of `crates/oneiron-server/src/config/gpu_jobs.rs`: about 150 of its 665 lines | `src/gce/classes.rs` 110 |
-| the GCE wire, the body, the port forms | none (no provider shipped) | 1051 |
+| the GCE wire, the body, the port forms | none (no provider shipped) | 1,046 |
 
 ## Choices to confirm (the lead's rulings stand in for a design)
 - `CHOICE[first-provider]`: one crate, one module tree per provider; GCE first; the pack is named `rented.gce`.
