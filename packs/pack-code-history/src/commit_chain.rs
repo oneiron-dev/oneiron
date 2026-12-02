@@ -70,6 +70,42 @@ pub fn commit_fold(
     Id::of(COMMIT_FOLD_PURPOSE, &[&kind, tree_hash, &receipt, &parent, &reverted_to])
 }
 
+/// One path of a commit's tree that is a document: the document, its version at the commit (the core's
+/// version bytes, G37) and its mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocumentAtVersion {
+    pub document: Id,
+    pub version: Vec<u8>,
+    pub mode: u32,
+}
+
+/// What a commit's tree hashes to (old `file_frontiers.rs` lines 16 to 65): its message, every document path
+/// with its document, version and mode, and every other path with its bytes' hash, size and mode, in path
+/// order. It takes no author: an erase of the author leaves every fold unchanged (FIX 6258).
+pub fn commit_tree_hash(
+    message: &str,
+    documents: &std::collections::BTreeMap<String, DocumentAtVersion>,
+    blobs: &std::collections::BTreeMap<String, crate::tree_partition::TreeBlob>,
+) -> [u8; 32] {
+    let mut parts: Vec<Vec<u8>> = vec![b"tree".to_vec(), message.as_bytes().to_vec()];
+    parts.push((documents.len() as u64).to_le_bytes().to_vec());
+    for (path, at) in documents {
+        parts.push(path.as_bytes().to_vec());
+        parts.push(at.document.as_bytes().to_vec());
+        parts.push(at.version.clone());
+        parts.push(at.mode.to_le_bytes().to_vec());
+    }
+    parts.push((blobs.len() as u64).to_le_bytes().to_vec());
+    for (path, blob) in blobs {
+        parts.push(path.as_bytes().to_vec());
+        parts.push(blob.content_hash.to_vec());
+        parts.push(blob.size_bytes.to_le_bytes().to_vec());
+        parts.push(blob.mode.to_le_bytes().to_vec());
+    }
+    let parts: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+    *Id::of(COMMIT_FOLD_PURPOSE, &parts).as_bytes()
+}
+
 /// The fold of `head` and of every commit its parent and revert links reach, each computed again from
 /// `commits` and compared with `stored` where a fold was stored. A commit reached twice is proven once.
 ///
@@ -198,6 +234,32 @@ mod tests {
     }
     fn linear(n: u64) -> HashMap<Id, CommitLink> {
         (0..n).map(|k| (id(k), link(0, (k % 251) as u8, k.checked_sub(1), None))).collect()
+    }
+
+    /// FIX 6258: the tree hash binds the message, the versions and the modes, and no author can enter it.
+    #[test]
+    fn the_tree_hash_binds_message_versions_and_modes() {
+        use crate::tree_partition::TreeBlob;
+        use std::collections::BTreeMap;
+        let documents = BTreeMap::from([(
+            "src/lib.rs".to_owned(),
+            DocumentAtVersion { document: id(1), version: vec![1, 2], mode: 0o100_644 },
+        )]);
+        let blobs = BTreeMap::from([(
+            "logo.png".to_owned(),
+            TreeBlob { object_id: "a".repeat(40), content_hash: [5; 32], size_bytes: 9, mode: 0o100_644 },
+        )]);
+        let hash = commit_tree_hash("first", &documents, &blobs);
+        assert_eq!(hash, commit_tree_hash("first", &documents, &blobs));
+        assert_ne!(hash, commit_tree_hash("second", &documents, &blobs));
+        let mut retyped = documents.clone();
+        retyped.get_mut("src/lib.rs").unwrap().mode = 0o100_755;
+        assert_ne!(hash, commit_tree_hash("first", &retyped, &blobs));
+        let mut edited = documents.clone();
+        edited.get_mut("src/lib.rs").unwrap().version = vec![1, 3];
+        assert_ne!(hash, commit_tree_hash("first", &edited, &blobs));
+        // A path moved from the documents to the blobs is another tree.
+        assert_ne!(hash, commit_tree_hash("first", &BTreeMap::new(), &blobs));
     }
 
     #[test]
