@@ -2,7 +2,7 @@
 
 use crate::declaration::{DEFAULT_RUNGS, FIT_PAIRS_ENOUGH, declaration};
 use crate::forms::{FitAsked, FitRow, FitsRun, FitsShown, LabelledAnswer, RungSeated, RungsSeated};
-use crate::model_forms::{self, Bind, CallKind, OffersAsked, OffersShown};
+use crate::model_forms::{self, Bind, CallKind, OffersAsked};
 use crate::values::Rung;
 use crate::{PACK, fit, keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -103,7 +103,7 @@ impl JudgeBody {
                     let asked = OffersAsked { bind: Bind::Role(role.clone()), kind: CallKind::Score };
                     let frame = ActInput { args: encode(&asked), ..ActInput::default() };
                     let seated = match core.call_verb(&model_forms::names::OFFERS, &encode(&frame)) {
-                        InnerCall::Done(bytes) => postcard::from_bytes::<OffersShown>(&bytes).is_ok_and(|s| !s.able.is_empty()),
+                        InnerCall::Done(bytes) => model_forms::able_offers(&bytes).is_some_and(|able| !able.is_empty()),
                         _ => false,
                     };
                     RungSeated { rung, role: Some(role), seated }
@@ -148,11 +148,12 @@ impl JudgeBody {
     // and the run fits and deletes nothing (NOT PASSED: "waits for the read verb of standing-questions"). `NOTES.md`
     // lists the fields the fit needs from that verb; its answer is handed to [`JudgeBody::fit_from`] as it is.
     fn fit_run(&self, cx: &ActContext, view: &dyn View) -> Result<Answer, Refusal> {
-        self.fit_from(cx, view, None)
+        self.fit_from(cx, view, LabelsRead::NotServed)
     }
 
     /// The fit of `labels`, the answer of the read of the labelled answers: each labelled answer with the place its
-    /// label row sits at, `None` for a row that did not read as its form; `None` whole when the read did not answer.
+    /// label row sits at, `None` for a row that did not read as its form. A read NOT SERVED fits and deletes nothing,
+    /// and the run's receipt ends in `judge.labels_not_served`.
     /// A fit is fitted from the labelled answers of ONE place and its row sits at that place. The pack's own job,
     /// judged for the whole vault, fits every place handed in and writes each fit at the place of its labels; a run by
     /// hand touches only the rows of the place it runs at. The row of a group that is no longer fitted (its labels were
@@ -160,9 +161,9 @@ impl JudgeBody {
     /// all (an erase of every label takes every fit), except: a place where a row did not read keeps its fits, and a
     /// read that did not answer deletes nothing. A row that does not read is counted in the answer, never left out in
     /// silence.
-    pub(crate) fn fit_from(&self, cx: &ActContext, view: &dyn View, labels: Option<Vec<(Place, Option<LabelledAnswer>)>>) -> Result<Answer, Refusal> {
-        let Some(labels) = labels else {
-            return Ok(Answer { output: encode(&FitsRun::default()), ..Answer::default() });
+    pub(crate) fn fit_from(&self, cx: &ActContext, view: &dyn View, labels: LabelsRead) -> Result<Answer, Refusal> {
+        let LabelsRead::Served(labels) = labels else {
+            return Ok(Answer { output: encode(&FitsRun::default()), ends_in: Some(words::LABELS_NOT_SERVED), ..Answer::default() });
         };
         if labels.len() > LABELS_READ_CEILING {
             return Err(Refusal::new(words::LABELS_OVER_CEILING, format!("{} labelled answers; one run takes in at most {LABELS_READ_CEILING}", labels.len())));
@@ -204,6 +205,29 @@ impl JudgeBody {
         }
         let run = FitsRun { written: u32::try_from(kept.len()).unwrap_or(u32::MAX), removed, unreadable };
         Ok(Answer { output: encode(&run), batch, ..Answer::default() })
+    }
+}
+
+/// What the read of the labelled answers gave a run of the fit. Only an answer the read verb SERVED is fitted on and
+/// deletes fits; an empty answer that was served deletes the fits it no longer holds.
+pub(crate) enum LabelsRead {
+    /// Each labelled answer with the place its label row sits at, `None` for a row that did not read as its form.
+    // Made by `LabelsRead::of` once a read verb of `standing-questions` is there to call (NAMES[standing-questions]).
+    #[allow(dead_code)]
+    Served(Vec<(Place, Option<LabelledAnswer>)>),
+    /// No read verb to call (today), or a read refused, held, done with its answer not at hand, or whose answer does
+    /// not decode: nothing is fitted or deleted, and the receipt says so.
+    NotServed,
+}
+
+impl LabelsRead {
+    /// The nested read's outcome, its answer decoded by `decode` (the read verb's own form).
+    #[allow(dead_code)]
+    pub(crate) fn of(call: &InnerCall, decode: impl FnOnce(&[u8]) -> Option<Vec<(Place, Option<LabelledAnswer>)>>) -> LabelsRead {
+        match call {
+            InnerCall::Done(bytes) => decode(bytes).map_or(LabelsRead::NotServed, LabelsRead::Served),
+            InnerCall::Held(_) | InnerCall::DoneNotAtHand(_) | InnerCall::Refused(_) => LabelsRead::NotServed,
+        }
     }
 }
 

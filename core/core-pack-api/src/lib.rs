@@ -21,6 +21,7 @@
 pub mod body;
 pub mod declaration;
 pub mod outside;
+pub mod setting_read;
 
 pub use core_base as base;
 pub use core_decls as decls;
@@ -31,6 +32,7 @@ pub use body::{
     AnswerNotAtHand, HeardChange, HeardChanges, HeardHow, HeldAct, HookEnd, HookOutcome, HookPoint, InnerCall, InputRead, LineRead, MoneyRead, OutcomeTold, OutsideOutcome, Recipient,
     RecipientRole, SettingsInForce, TestRun, armed_about, check_outcomes, read_input,
 };
+pub use setting_read::{SettingOrigin, SigningAct};
 pub use outside::{FarAnswer, LoginUse, LookUpFrame, LookUpVerdict, PortAnswer, RequestFrame, RequestKey};
 pub use declaration::{
     Access, ActorClass, BodyForm, Callers, ContentHash, DECLARATION_FORMAT, Declaration, EffectDecl, FileDecl,

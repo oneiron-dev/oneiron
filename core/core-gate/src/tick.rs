@@ -36,7 +36,7 @@ pub(crate) mod hear_tests;
 mod joined;
 mod markers;
 mod owed;
-mod pack_work;
+pub(crate) mod pack_work;
 #[cfg(test)]
 pub(crate) mod pack_work_tests;
 #[cfg(test)]

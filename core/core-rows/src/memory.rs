@@ -423,6 +423,29 @@ pub trait MemoryCalls {
     fn put_record(&self, view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewRecord) -> Result<(RecordId, Batch), Refusal>;
     /// Archives the row at `key`: a mark of this machine.
     fn archive(&self, view: &dyn View, cx: &WriteContext, key: &RowKey) -> Result<Batch, Refusal>;
+    /// Restores an ARCHIVED row of the calling pack's own kind (an entity or a record it put and archived): the
+    /// archive mark goes and the row is shown again; its index entries are owed (needs ENTRES-N5, LENS-N5). One
+    /// answer, `memory.not_shown`, where no archived row of the pack's kind stands at `key` that the act's reader
+    /// would be given but for its archive. It can NOT reach: a row of another kind, a row its reader would not be
+    /// given, a deleted or an erased row; a sealed row stays sealed, for the Owner to open. A Memory that restores
+    /// nothing answers `memory.move_not_made`.
+    fn restore(&self, _view: &dyn View, _cx: &WriteContext, _key: &RowKey) -> Result<Batch, Refusal> {
+        move_not_made("restore")
+    }
+    /// One ARCHIVED row of the calling pack's own kind by its key, as [`MemoryCalls::read_row`] would give it were it
+    /// not archived; `None` when it is not there, not archived, of another kind, or not a row the act's reader would
+    /// be given (one answer). It can NOT reach what `read_row` does not reach but for the archive: no deleted or
+    /// erased row, no side row, no row another pack's kind holds. A Memory that reads no archive answers `None`.
+    fn read_archived_row(&self, _view: &dyn View, _key: &RowKey) -> Option<Row> {
+        None
+    }
+    /// The whole text document of an ARCHIVED entity of the calling pack's own kind, as
+    /// [`MemoryCalls::read_document`] gives it for an entity that is shown; `None` where
+    /// [`MemoryCalls::read_archived_row`] gives no entity, and where an edit is not shown to the reader. It can NOT
+    /// reach more than those two reads. A Memory that reads no archive answers `None`.
+    fn read_archived_document(&self, _view: &dyn View, _entity: EntityId) -> Option<String> {
+        None
+    }
     /// Puts an entity of a kind whose shape is `Entity`, or rewrites its small facts in place, and with
     /// `new.document` writes its text document, in ONE batch (the entity, the edit, their lineage and index
     /// entries). It reaches no row the reader is not shown: a source named in `new.written_from` that the
