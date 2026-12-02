@@ -84,3 +84,91 @@ fn a_caller_held_first_where_no_turn_stands_yet_is_asked_a_second_time_for_the_f
     assert!(refusals.is_empty() && vault.open_asks().is_empty(), "the turn stands now: one ask, no second: {refusals:?}");
     assert_eq!(requests_at(&mut vault, "filler-a"), 2, "the second call's one request");
 }
+
+/// A pack that calls the hub from a verb of its own, as a pack that asks a model does: `caller.ask` calls
+/// `model.generate` with the call it was handed and hands back the hub's answer as it is.
+mod caller {
+    use super::verbs;
+    use core_pack_api::base::register::{Name, Refusal};
+    use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+    use core_pack_api::rows::store::View;
+    use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, InnerCall, Pin, Undo, VerbDecl, Version};
+
+    pub const ASK: Name = Name::new("caller.ask");
+    const NOT_AT_HAND: Name = Name::new("caller.not_at_hand");
+
+    pub struct Pack(Declaration);
+
+    pub fn pack() -> (Declaration, Pack) {
+        use pack_model_routing::forms::names as form;
+        let mut d = Declaration::new(Name::new("caller"), Version::new(0, 1, 0));
+        d.body = BodyForm::Compiled;
+        let effect = Name::new("caller.asked");
+        d.effects = vec![EffectDecl { name: effect.clone(), guarded: false }];
+        d.verbs = vec![VerbDecl::write(ASK, form::CALL_ASKED, form::CALL_ANSWERED, REVERSIBLE_WORK, Undo::Unstated, &[effect])];
+        d.grant_asked.powers = [ASK, verbs::GENERATE, verbs::BIND, verbs::ATTEMPT_FREE].into_iter().collect();
+        d.words.error_words = vec![NOT_AT_HAND];
+        (d.clone(), Pack(d))
+    }
+
+    impl CompiledBody for Pack {
+        fn pin(&self) -> Pin {
+            self.0.pin()
+        }
+
+        fn call(&self, _name: &Name, _cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+            let frame: ActInput = postcard::from_bytes(input).expect("the frame the Gate hands");
+            let inner = ActInput { args: frame.args, binds: frame.binds, ..ActInput::default() };
+            match core.call_verb(&verbs::GENERATE, &inner.encode()) {
+                InnerCall::Done(output) => Ok(Answer { output, ..Answer::default() }),
+                InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
+                InnerCall::DoneNotAtHand(why) => Err(Refusal::new(NOT_AT_HAND, format!("model.generate was done before and its answer is not at hand ({why:?})"))),
+                InnerCall::Refused(refusal) => Err(refusal),
+            }
+        }
+
+        fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+            Ok(Vec::new())
+        }
+    }
+}
+
+/// MR13B-1, the hub's half, at the depth a pack calls the hub at: a guest's call of a caller pack's verb is held
+/// first; its `model.generate` is held second; the attempt's fill, bound to the turn the bind puts at a place where
+/// none stood, is held third. The third yes sends the one request; the fill's answer reaches the attempt, the walk
+/// that runs again takes the attempt's kept answer, and the caller's verb is served: nothing refused, nothing sent
+/// twice, each act applied once. (Tagging's chain loses that answer only where the Gate withholds the attempt's
+/// kept answer: MR13C-1 in CORE-CHANGE-REQUESTS.md.)
+#[test]
+fn a_callers_verb_held_first_at_the_depth_a_pack_calls_is_served_after_the_last_yes_by_one_request() {
+    let filler = offered("filler-a", serves);
+    let (filler_declaration, filler_body) = filler_of(&filler);
+    let (caller_declaration, caller_body) = caller::pack();
+    let build = proofs_host::Build::default().with_pack(pack_model_routing::declaration(), pack_model_routing::body()).with_pack(filler_declaration.clone(), filler_body).with_pack(caller_declaration.clone(), caller_body);
+    let mut vault = proofs_host::Vault::open(build);
+    for declaration in [pack_model_routing::declaration(), filler_declaration, caller_declaration] {
+        vault.install(&declaration);
+    }
+    catalogue_at(&mut vault, &[filler], home());
+    let guest = vault.let_in("guest-a", None);
+    vault.give(Holder::person(guest.person), None, &[caller::ASK, verbs::GENERATE, verbs::BIND, verbs::ATTEMPT_FREE], Reach::Vault);
+    let facet = core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("model-routing.tests"), &[b"a-facet"]);
+    let inside = core_pack_api::rows::scope::Place { facet: core_pack_api::rows::scope::Axis::One(facet), ..home() };
+    let turn = core_pack_api::rows::store::RowKey::new(pack_model_routing::kinds::FILL, postcard::to_allocvec(&inside).expect("plain data"));
+    let frame = core_pack_api::ActInput { args: postcard::to_allocvec(&chat()).expect("plain data"), binds: vec![turn], ..core_pack_api::ActInput::default() };
+    let answer = vault.call(Some(guest.key), caller::ASK, frame, inside);
+    assert!(matches!(answer, CallAnswer::Held { .. }), "the caller's verb waits for its ask: {answer:?}");
+    for (yes, waits) in [(1, &caller::ASK), (2, &verbs::GENERATE)] {
+        vault.answer_the_one_open_ask();
+        let (ticked, refusals) = vault.ticks_and_refusals(8);
+        assert!(refusals.is_empty() && ticked.iter().any(|receipt| receipt.verb == *waits && receipt.end == ReceiptEnd::Held), "yes {yes}: {waits} waits on the next ask, nothing refused: {refusals:?}");
+        assert_eq!((vault.open_asks().len(), requests_at(&mut vault, "filler-a")), (1, 0), "yes {yes}: one ask stands and nothing was sent");
+    }
+    vault.answer_the_one_open_ask();
+    let (_, refusals) = vault.ticks_and_refusals(8);
+    assert!(refusals.is_empty() && vault.open_asks().is_empty(), "the answer of the one request reaches the caller's verb: {refusals:?}");
+    assert_eq!(requests_at(&mut vault, "filler-a"), 1, "one request in all");
+    let receipts: Vec<Receipt> = rows_in_form(&mut vault, &Name::new("gate.receipt"));
+    let applied = |verb: &Name| receipts.iter().filter(|stored| stored.verb == *verb && stored.end == ReceiptEnd::Applied).count();
+    assert_eq!((applied(&caller::ASK), applied(&verbs::GENERATE), applied(&verbs::ATTEMPT_FREE)), (1, 1, 1), "the caller's verb, the call and its one attempt applied once each");
+}
