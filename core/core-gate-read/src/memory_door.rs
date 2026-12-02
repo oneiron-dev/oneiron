@@ -53,6 +53,12 @@ impl ActMemory<'_> {
         matches!(self.0.body(), BodyOf::Pack(pack) if self.0.tables().kinds.owner_of(kind) == Some(pack))
     }
 
+    /// The erase's word at a key an erase closed is told only for a row of the calling pack's own kind that every
+    /// reader of the act could have been shown (`view::erase_word_seen`); else the one word.
+    fn erase_word_seen(&self, kind: Option<&Name>, place: &core_rows::scope::Place) -> bool {
+        matches!(self.0.body(), BodyOf::Pack(pack) if kind.is_some_and(|kind| self.own_kind_named(kind)) && self.0.erase_word_seen(pack, kind, place))
+    }
+
     /// True when the act's own view gives the row at `key`. Asking serves the row: it counts among what the act
     /// was shown.
     fn shown(&self, key: &RowKey) -> bool {
@@ -122,8 +128,10 @@ impl MemoryCalls for ActMemory<'_> {
     fn state_claim(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
         self.kept(core_memory::state_claim_from_shown(self.0, &|key| self.shown(key), self.own_kind(kind)?, &self.proved(cx), new), |(_, batch)| batch)
     }
+    /// At a key an erase closed: the erase's word only for a row of the pack's own kind that every reader of the act
+    /// could have been shown ([`Self::erase_word_seen`]), else the one word.
     fn put_table_row(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey]) -> Result<Batch, Refusal> {
-        self.kept(core_memory::put_table_row(self.0, SideRows(self.0.whole()), &|key| self.shown(key), self.own_kind(kind)?, &self.proved(cx), row, written_from), |batch| batch)
+        self.kept(core_memory::put_table_row_for(self.0, SideRows(self.0.whole()), &|key| self.shown(key), &|kind, place| self.erase_word_seen(kind, place), self.own_kind(kind)?, &self.proved(cx), row, written_from), |batch| batch)
     }
     /// Over the act's own view. A source the batch puts, and one in a plain table, is taken only of a kind the calling
     /// pack declared, and never of a kind read by its subject and the Owner: a source's reading carries no subject,
@@ -133,7 +141,9 @@ impl MemoryCalls for ActMemory<'_> {
     fn put_table_row_in_batch(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey], batch: &Batch) -> Result<Batch, Refusal> {
         let kinds = &self.0.tables().kinds;
         let own = |name: &Name| self.own_kind_named(name) && kinds.get(name).is_some_and(|kind| kind.readers != ReaderRule::SubjectAndOwner);
-        let answered = core_memory::put_table_row_in_batch(self.0, SideRows(self.0.whole()), &|key| self.shown(key), &|_| true, &own, self.own_kind(kind)?, &self.proved(cx), row, written_from, batch);
+        // An older reading of a source written again in place since is handed only to readers shown it as written.
+        let sees_reading = |place: &core_rows::scope::Place, at, band| self.0.sees_reading(place, at, band);
+        let answered = core_memory::put_table_row_in_batch_judged(self.0, SideRows(self.0.whole()), &|key| self.shown(key), &|_| true, &|kind, place| self.erase_word_seen(kind, place), &sees_reading, &own, self.own_kind(kind)?, &self.proved(cx), row, written_from, batch);
         if answered.is_ok() {
             self.0.keep_handed(batch);
         }
