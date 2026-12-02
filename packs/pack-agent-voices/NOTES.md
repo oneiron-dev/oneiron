@@ -13,8 +13,8 @@
 | 1 | a designed voice, an offer that takes a clip each call: `voice_for` hands the clip | PASSED (the clip part) | `gate::s1_with_a_designed_voice_and_an_offer_that_takes_a_clip_with_each_call_voice_for_hands_the_clip` |
 | 1 | ... `model.speak` sends it; with the route closed, `agentvoice.not_allowed` and nothing leaves | NOT PASSED | G35. Until G35 the route to a provider is not judged before a clip leaves; the caller's Grant for the verb is what stands. |
 | 2 | make asks as a send | PASSED (a steward's make is held and sends nothing; after the Owner's one yes it is applied once with the filler's make under the same yes, no second ask, one price on the line) | `gate::s2_a_stewards_make_on_the_line_they_pay_is_held_for_an_ask_and_sends_nothing` |
-| 2 | ... holds on the payer's line; making, then verified | PASSED (one hold of 500, settled once, after make, look, look and a refused second make; the look settles making to verified) | `gate::s2_target_make_asks_a_member_as_a_send_holds_the_price_once_on_the_payers_line_and_the_look_settles_making_to_verified` |
-| 2 | ... a failed make removes the row and gives the hold back | PASSED for a make the filler refuses and for a look that answers "not there"; "at the outcome" of the filler's send is NOT PASSED (G7) | `owed::a_make_the_filler_refuses_writes_no_pointer_makes_no_voice_and_gives_the_hold_back`, `owed::a_look_that_the_provider_holds_none_ends_the_failed_make_and_the_pointer_goes` |
+| 2 | ... holds on the payer's line; making, then verified | PASSED (two hold rows after make, look, look and a refused second make: the make's 500 spent once, the refused make's given back before anything left, none Held; the look settles making to verified) | `gate::s2_the_owners_make_holds_the_price_once_on_the_payers_line_and_the_look_settles_making_to_verified` |
+| 2 | ... a failed make removes the row and gives the hold back | PASSED for a make the filler refuses (exactly one hold of 500 on the payer's line, and that row given back) and for a look that answers "not there"; "at the outcome" of the filler's send is NOT PASSED (G7) | `owed::a_make_the_filler_refuses_writes_no_pointer_makes_no_voice_and_gives_the_hold_back`, `owed::a_look_that_the_provider_holds_none_ends_the_failed_make_and_the_pointer_goes` |
 | 3 | after a crash between the send and its answer, the voice is looked up by the act's id; one voice, no second make | NOT PASSED (G7: the crash sits in the filler's wire). This body's side passes: a pointer still making is looked up by its act id, and no second make leaves | s2; `owed::a_pointer_still_making_is_looked_up_by_its_act_before_the_drop_and_the_providers_copy_goes` |
 | 4 | drop and make again: the same clips, a new pointer, the vault's clips unchanged | PASSED (the same fingerprint of the clips in both pointers and at the stand-in) | `gate::s4_drop_the_pointer_and_make_it_again_the_same_clips_a_new_pointer_and_the_vaults_clips_unchanged` |
 | 5 | on the Owner's own machine a captured clip with no Grant of its subject is added and rendered | PASSED | `owed::s5_on_the_owners_own_machine_a_captured_clip_with_no_grant_of_its_subject_is_added_and_rendered` |
@@ -23,6 +23,7 @@
 | 7 | erase the person: the captured clips and the targets made from them are gone | PASSED (in the vault, body switched off; scan of every stored row); the provider's copy: AV-2 | `gate::s7_erase_the_person_the_captured_clips_and_the_targets_made_from_them_are_gone_with_the_body_switched_off` |
 | 8 | money: a make whose hold is refused sends nothing and writes no target | PASSED (no line; a line whose cap is under the price) | `gate::s8_money_leaving_a_make_with_no_line_to_hold_on_sends_nothing_and_writes_no_target`, `gate::s8_money_leaving_a_make_whose_hold_the_lines_cap_refuses_sends_nothing_and_writes_no_target` |
 | 8 | data with no copy: `ref.remove` of a captured clip asks as the mode says | PASSED (held under the mode that asks, nothing removed; done under the mode that allows; scan of every stored row) | `owed::s8_data_with_no_copy_ref_remove_of_a_captured_clip_is_held_under_the_mode_that_asks_and_done_under_the_mode_that_allows` |
+| 8 | ... only the subject or an Owner removes a captured clip (brief section 2) | PASSED (a member shown the person, holding the verb by the preset, is refused `agentvoice.not_subject` and the clip stays; the Owner's removal goes through) | `owed::s8_a_captured_clip_is_removed_only_by_its_subject_or_an_owner_a_member_shown_the_person_is_refused_and_the_clip_stays` |
 | 8 | the subject's own removal goes through | NOT PASSED (G95: a person is not shown a row whose source is their own person row; pinned as today) | `owed::the_subject_of_a_captured_clip_is_not_shown_its_row_today_so_their_own_removal_waits_for_need_g95` |
 | 8 | a secret leaving: the pack names no outside request | holds by the declaration (`d.requests` empty; every port operation `Reach::Inside`) | — |
 
@@ -68,7 +69,7 @@ make, the look), reports the crossing in the answer and keeps the id whole
 property); a row that is not a number above zero limits nothing (property); a voice held for verification is awaiting, not
 made, and an answer with no id is making (FIX 1567, property and door); a provider value is present with no NUL; clips are
 `audio/*` and not empty; a captured pack names the row of a person of the vault (`people.person`) that the act is shown
-(`owed::a_captured_pack_names_the_row_of_a_person_of_the_vault`); a pointer keeps its source packs and a fingerprint of the exact clips sent, and a pointer whose
+(`owed::a_captured_pack_names_the_row_of_a_person_of_the_vault`); a pointer keeps a fingerprint of the exact clips sent (the old list of source packs is not kept: the fingerprint over every pack shown now decides), and a pointer whose
 clips changed or were removed is "evicted or stale" and not handed (`V/ref_bank.rs`, `media/routes.rs`); a generated pack is
 optional, never the only source (`include_generated`); a clip handed with a call is a WAV with its words ("a voice
 reference is a WAV with its transcript"). Not carried: per-clip registers inside one pack (a pack is one register here,
@@ -81,11 +82,16 @@ which is the brief's key); the incarnation fence (the pointer's row key and its 
   `agentvoice.target` when made from a captured pack (it names the persons) and in `agentvoice.designed_target` otherwise.
 - One pack per voice and register is checked across the two tables only as far as the caller is shown: a member who is not
   shown a captured pack can add a designed one at the same voice and register, and both stand. One key for both tables
-  would need one table, which the reader rules forbid (above).
+  would need one table, which the reader rules forbid (above). The same root for pointers: `agentvoice.target_exists`
+  sees only the pointers the caller is shown, so a steward who may not read the person of a captured pointer can make the
+  same voice again from a designed pack beside it (a second pointer, a second price, a second copy at the provider).
+- `agentvoice.ref.add` of a captured clip checks no subject (the owner's ruling, card VOICE-OTHER-PERSON); its removal is
+  the subject's or an Owner's (`agentvoice.not_subject`), as the brief's section 2 gives it: a captured clip exists once.
 - "The first" register, when a call names none, is the first pack in key order: the captured table first, then the
   designed one, each by the register's bytes. The old code took the identity's first banked pack.
-- The look is a verb of its own, `agentvoice.target.look`, of class `reversible_work`, one-way, with no money: it writes
-  only what the provider tells of the pointer (a state, or the failed make's pointer gone). `agentvoice.target.make` on any
+- The look is a verb of its own, `agentvoice.target.look`, of class `reversible_work`, undo `Unstated`, with no money: it
+  writes only what the provider tells of the pointer (a state, or the failed make's pointer gone). The pointer it drops on
+  "not there" is not put back, so its class waits for the lead's word (LEAD AV2-4); until then its undo says nothing. `agentvoice.target.make` on any
   standing pointer is refused `agentvoice.target_exists`, so a price is held once per pointer.
 - `agentvoice.target.make` and `agentvoice.target.drop` are both `OneWay`: a make is a send that spends, and a make after
   a drop is a new voice for a new charge, not an undo. The brief's section 2 asked for the two to name each other as undo;
