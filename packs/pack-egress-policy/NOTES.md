@@ -1,7 +1,9 @@
 # pack-egress-policy: notes of the first build and of mend runs 2 and 3
 
-MEASURES (mend run 3, on the builders' machine while other builds ran): see the first lines of the hand-in;
-`tools/crate_seconds.sh pack-egress-policy` and `tools/check_budget.py` give them again by a command.
+`cargo check -p pack-egress-policy` after a one-line edit: 0.25 s; `cargo test -p pack-egress-policy`: 2.75 s (23
+tests: 16 of the pure parts, 7 through the base host in one binary). Lines of Rust: 1,476, of which tests 684 and code
+792 (`tools/check_budget.py`). Measured with `tools/crate_seconds.sh pack-egress-policy` on the builders' machine while
+other builds ran (mend run 3).
 
 The pack `egress`: the owner's own rules where content leaves the vault. It ships no rule; with no rule in force
 nothing runs. A verdict only narrows. Built from the brief of the pack (`egress-policy`) and the design's chapter on
