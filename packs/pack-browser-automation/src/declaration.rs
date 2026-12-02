@@ -1,0 +1,185 @@
+//! The declaration of the pack `browser`: everything the core carries it by. Data only.
+
+use crate::forms::names as form;
+use crate::{PACK, effects, keys, kinds, ports, verbs, views, web, words};
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::checkin::classes::{BILLING, DELETE_ITEMS, OUTBOUND_SEND, REVERSIBLE_WORK, STANDING_GRANT_WORK};
+use core_pack_api::decls::secret::{RequestClass, RequestShape, RequestTable};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
+use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
+use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
+use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, MoneyOut, PayerLine, PortDecl, PortOperation, Quote, Reach, RolePreset, Undo, VerbDecl, Version, Words};
+use std::collections::BTreeMap;
+
+pub const VERSION: Version = Version::new(0, 1, 0);
+
+/// The text for models that says what the pack is for.
+pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
+
+/// The unit of a pay press's quote: the amount in the frame is in the unit of the payer's line.
+pub const UNIT_OF_PAYER: Name = Name::new("line.unit_of_payer");
+
+/// Today's values of the numbers the old code held as constants.
+pub mod defaults {
+    /// `browser.signed_in.unlisted_effect`: `ask` or `act`.
+    pub const ASK: &str = "ask";
+    pub const ACT: &str = "act";
+    /// `browser.engine.first`: `light` or `full` (the old `BrowserEngine::agent_default` and its other value).
+    pub const ENGINE_LIGHT: &str = "light";
+    pub const ENGINE_FULL: &str = "full";
+    /// The old seats' timer (`crates/oneiron-server/src/server/desktop_seats.rs` in the old repository).
+    pub const SEAT_IDLE_END_S: i64 = 1_800;
+    pub const SEAT_AWAITS_PERSON_END_S: i64 = 86_400;
+    /// The old `NO_PROGRESS_STEPS`.
+    pub const NO_PROGRESS_STEPS: i64 = 3;
+    /// The old drivers' waits: the page driver's and the desktop driver's.
+    pub const PAGE_WAITS: [(&str, i64); 4] = [("poll_ms", 50), ("call_s", 10), ("load_s", 10), ("change_window_ms", 1_000)];
+    pub const DESKTOP_WAITS: [(&str, i64); 4] = [("poll_ms", 100), ("call_s", 15), ("launch_s", 30), ("click_check_px", 16)];
+    /// The old guest's sizes (`crates/oneiron-server/src/config/browser.rs` in the old repository, its defaults).
+    pub const GUEST_SIZES: [(&str, i64); 4] = [("memory_mib", 2_048), ("cpu_millis", 2_000), ("pids", 512), ("tmpfs_mib", 512)];
+}
+
+pub fn declaration() -> Declaration {
+    let mut d = Declaration::new(PACK, VERSION);
+    // CHOICE[two-crates]: this crate is the compiled client; the driver is a process the client reaches through
+    // the port `browser.driver`.
+    d.body = BodyForm::Compiled;
+    d.kinds = declared_kinds();
+    d.effects = [effects::SEAT_ROWS, effects::STEP_ROWS, effects::SITE_ACTION_ROWS, effects::PAGE_ACT, effects::PAGE_PRESS, effects::PAGE_FILL].into_iter().map(|name| EffectDecl { name, guarded: false }).collect();
+    d.verbs = declared_verbs();
+    d.keys = declared_keys();
+    d.ports_offered = vec![driver_port()];
+    d.ports_filled = vec![web::RENDER];
+    d.words = Words { purposes: Vec::new(), receipt_words: words::RECEIPT_WORDS.to_vec(), error_words: words::ERROR_WORDS.to_vec(), role_presets: role_presets() };
+    // The Grant the pack asks for itself: its two entries only the core calls, the read of the rows the outcome's
+    // entry settles, and the verb the takeover's ask is shown through.
+    d.grant_asked = GrantAsked { powers: [verbs::STEP_SETTLE, verbs::WEB_RENDER, core_pack_api::decls::grant::powers::READ, views::ACTIVITY_ADD].into_iter().collect() };
+    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    d.requests = requests();
+    d
+}
+
+fn declared_kinds() -> Vec<KindDecl> {
+    // A step is evidence: a record of Memory's, found by no search of words. A seat's first step is its run: the
+    // seat's row hangs on it (`<id>/seat`) and every later step names it as its source, so an erase of the run
+    // takes the seat, the steps and their pictures with the body switched off.
+    let mut step = KindDecl::new(kinds::STEP, TABLE_RECORD, Shape::Record);
+    step.erased_with = vec![kinds::SEAT, KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    let mut site_action = KindDecl::new(kinds::SITE_ACTION, TABLE_RECORD, Shape::Record);
+    site_action.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    // The seat's row is given to the readers of its run's opening step and to nobody else.
+    let seat = KindDecl::new(kinds::SEAT, kinds::TABLE_SEAT, Shape::Table).read_by(ReaderRule::ReadersOfSources);
+    vec![seat, step, site_action]
+}
+
+/// The port the driver answers. A read is sent inside the act; an act and a press leave after the act's commit,
+/// once, and their outcome is looked up and never sent again blindly.
+fn driver_port() -> PortDecl {
+    let read = |name: Name| PortOperation::new(name, Reach::ReadOutside, form::DRIVER_REQUEST, form::DRIVER_ANSWER);
+    let effect = |name: Name| PortOperation { look_up: true, ..PortOperation::new(name, Reach::EffectOutside, form::DRIVER_REQUEST, form::DRIVER_ANSWER) };
+    PortDecl::new(ports::DRIVER, form::DRIVER_REQUEST, form::DRIVER_ANSWER)
+        .with(read(ports::DRIVER_OBSERVE))
+        .with(read(ports::DRIVER_RENDER))
+        .with(read(ports::DRIVER_RECORDED))
+        .with(effect(ports::DRIVER_ACT))
+        .with(effect(ports::DRIVER_PRESS))
+}
+
+/// One row per request the client shapes for the driver.
+fn requests() -> RequestTable {
+    use crate::forms::driver::{HOST, PATH_ACT, PATH_OBSERVE, PATH_PRESS, PATH_RECEIPT, PATH_RECORDED, PATH_RENDER};
+    let shape = |method: &str, path: &str, class: RequestClass| RequestShape { host: HOST.into(), method: method.into(), path: path.into(), class };
+    RequestTable {
+        shapes: vec![
+            shape("GET", PATH_OBSERVE, RequestClass::Read),
+            shape("GET", PATH_RENDER, RequestClass::Read),
+            shape("GET", PATH_RECORDED, RequestClass::Read),
+            shape("GET", PATH_RECEIPT, RequestClass::Read),
+            shape("POST", PATH_ACT, RequestClass::Write),
+            shape("POST", PATH_PRESS, RequestClass::Send),
+        ],
+    }
+}
+
+fn declared_verbs() -> Vec<VerbDecl> {
+    let work = |name: Name, input: Name, output: Name, undo: Undo, fx: &[Name]| VerbDecl::write(name, input, output, REVERSIBLE_WORK, undo, fx);
+    let by = |verb: Name| Undo::ByVerb { verb };
+    // A press: the client reads the row first (a read of the driver), then the press leaves once and its outcome
+    // reaches `browser.step.settle`.
+    let press = |name: Name, class: Name, undo: Undo, losses: &[Loss]| {
+        let mut verb = VerbDecl::write(name, form::PRESS_ARGS, form::STEP_STARTED, class, undo, &[effects::PAGE_PRESS, effects::STEP_ROWS]).calling(ports::DRIVER, ports::DRIVER_OBSERVE).calling(ports::DRIVER, ports::DRIVER_PRESS);
+        verb.losses = losses.to_vec();
+        verb.on_outcome = Some(verbs::STEP_SETTLE);
+        verb
+    };
+    let mut act = work(verbs::ACT, form::ACT_ARGS, form::STEP_STARTED, Undo::Unstated, &[effects::PAGE_ACT, effects::STEP_ROWS]).calling(ports::DRIVER, ports::DRIVER_OBSERVE).calling(ports::DRIVER, ports::DRIVER_ACT);
+    act.losses = vec![Loss::SecretLeaving];
+    act.on_outcome = Some(verbs::STEP_SETTLE);
+    // Pay: money leaves. The amount and the payer are in the frame of the call. In no preset (ruling (a)).
+    let mut pay = press(verbs::PRESS_PAY, BILLING, Undo::OneWay, &[Loss::MoneyLeaving]);
+    pay.money = Some(MoneyOut { quote: Quote::Input { unit: UNIT_OF_PAYER }, payer: PayerLine::Input });
+    // The fill of a secret: declared for its callers; its body refuses until the core has the use `fill` (G5).
+    let mut fill = VerbDecl::write(verbs::FILL_SECRET, form::FILL_ARGS, form::STEP_STARTED, OUTBOUND_SEND, Undo::OneWay, &[effects::PAGE_FILL, effects::STEP_ROWS]).calling(ports::DRIVER, ports::DRIVER_OBSERVE);
+    fill.losses = vec![Loss::SecretLeaving];
+    let settle = VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(verbs::STEP_SETTLE, form::OUTCOME_TOLD, form::NOTHING, STANDING_GRANT_WORK, Undo::OneWay, &[effects::STEP_ROWS]) };
+    // NAMES[web-access]: a filler's entry is a read, so the Gate keeps no page's text in a row of its own.
+    let render = VerbDecl::read(verbs::WEB_RENDER, web::FORM_RENDER_REQUEST, web::FORM_RENDER_ANSWER).calling(ports::DRIVER, ports::DRIVER_RENDER).filling(web::RENDER, web::RENDER_RENDER);
+    vec![
+        // A close undoes an open: the seat ends. An open after a close is another seat, so a close names no way back.
+        work(verbs::OPEN, form::OPEN_ARGS, form::SEAT_SEEN, by(verbs::CLOSE), &[effects::SEAT_ROWS, effects::STEP_ROWS]),
+        work(verbs::CLOSE, form::SEAT_REF, form::SEAT_SEEN, Undo::Unstated, &[effects::SEAT_ROWS]),
+        VerbDecl::read(verbs::OBSERVE, form::OBSERVE_ARGS, form::OBSERVED).calling(ports::DRIVER, ports::DRIVER_OBSERVE),
+        act,
+        press(verbs::PRESS_SEND, OUTBOUND_SEND, Undo::Unstated, &[Loss::SecretLeaving]),
+        press(verbs::PRESS_PUBLISH, OUTBOUND_SEND, Undo::Unstated, &[Loss::SecretLeaving]),
+        // CHOICE[account-class]: a pack cannot declare a check-in class of its own, so a change of an account at a
+        // site is judged as a send. The loss named is the nearest of the four: the person locked out of the account.
+        press(verbs::PRESS_ACCOUNT, OUTBOUND_SEND, Undo::Unstated, &[Loss::OwnerLockedOut]),
+        press(verbs::PRESS_DESTRUCTIVE, DELETE_ITEMS, Undo::OneWay, &[Loss::DataWithNoCopy]),
+        pay,
+        fill,
+        // The takeover: an offer and a take are each undone by a release; a release names no way back.
+        work(verbs::TAKEOVER_OFFER, form::OFFER_ARGS, form::SEAT_SEEN, by(verbs::TAKEOVER_RELEASE), &[effects::SEAT_ROWS]),
+        work(verbs::TAKEOVER_TAKE, form::SEAT_REF, form::SEAT_SEEN, by(verbs::TAKEOVER_RELEASE), &[effects::SEAT_ROWS]),
+        work(verbs::TAKEOVER_RELEASE, form::RELEASE_ARGS, form::SEAT_SEEN, Undo::Unstated, &[effects::SEAT_ROWS]),
+        // A control is listed again with its earlier class: the newest row for an origin and a control counts.
+        work(verbs::SITE_ACTION_PUT, form::SITE_ACTION, form::SITE_ACTION_PUT, by(verbs::SITE_ACTION_PUT), &[effects::SITE_ACTION_ROWS]),
+        VerbDecl::read(verbs::STEP_LIST, form::SEAT_REF, form::STEPS),
+        VerbDecl::read(verbs::RECORDED_READ, form::SEAT_REF, form::RECORDED).calling(ports::DRIVER, ports::DRIVER_RECORDED),
+        settle,
+        render,
+    ]
+}
+
+fn declared_keys() -> Vec<KeyDecl> {
+    use defaults::*;
+    let word = |text: &str| Value::Name(Name::parse(text).expect("a word of the pack's defaults is a name"));
+    let map = |entries: &[(&str, i64)]| Value::Map(entries.iter().map(|(name, n)| (name.to_string(), Value::Int(*n))).collect::<BTreeMap<_, _>>());
+    let int = |name: Name, value: i64| KeyDecl::new(name, Value::Int(value), Value::Int(value), CompareRule::NotComparable);
+    let waits = Value::Map([("page".to_string(), map(&PAGE_WAITS)), ("desktop".to_string(), map(&DESKTOP_WAITS))].into_iter().collect());
+    let machine = [PlaceKind::Machine];
+    vec![
+        // The three risky keys (ruling (a): the design's three guards with no switch).
+        KeyDecl::new(keys::SIGNED_IN_UNLISTED_EFFECT, word(ASK), word(ASK), CompareRule::NotComparable).risky(),
+        KeyDecl::new(keys::MASK_SECRET_FIELDS, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).risky(),
+        KeyDecl::new(keys::PERSON_HOLDS_KEEPS_SCREEN, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter).risky(),
+        KeyDecl::new(keys::STEP_PICTURE, Value::Bool(true), Value::Bool(true), CompareRule::NotComparable),
+        KeyDecl::new(keys::ENGINE_FIRST, word(ENGINE_LIGHT), word(ENGINE_LIGHT), CompareRule::NotComparable),
+        int(keys::NO_PROGRESS_STEPS, NO_PROGRESS_STEPS),
+        // Read by the driver's process at its start, on the machine that has the guest.
+        int(keys::SEAT_IDLE_END_S, SEAT_IDLE_END_S).at(&machine),
+        int(keys::SEAT_AWAITS_PERSON_END_S, SEAT_AWAITS_PERSON_END_S).at(&machine),
+        KeyDecl::new(keys::DRIVER_WAITS, waits.clone(), waits, CompareRule::NotComparable).at(&machine),
+        KeyDecl::new(keys::GUEST_SIZES, map(&GUEST_SIZES), map(&GUEST_SIZES), CompareRule::NotComparable).at(&machine),
+    ]
+}
+
+/// A member holds every verb but the pay press; an agent of theirs holds the seat's verbs and the presses, and
+/// neither the pay press nor a person's side of a takeover. Nobody holds `browser.press.pay` (ruling (a)).
+fn role_presets() -> Vec<RolePreset> {
+    use core_pack_api::decls::grant::roles::{DELEGATE, MEMBER};
+    use verbs::*;
+    let agent = vec![OPEN, CLOSE, OBSERVE, ACT, PRESS_SEND, PRESS_PUBLISH, PRESS_ACCOUNT, PRESS_DESTRUCTIVE, FILL_SECRET, TAKEOVER_OFFER, STEP_LIST, RECORDED_READ];
+    let member: Vec<Name> = agent.iter().cloned().chain([TAKEOVER_TAKE, TAKEOVER_RELEASE, SITE_ACTION_PUT]).collect();
+    vec![RolePreset { role: MEMBER, powers: member }, RolePreset { role: DELEGATE, powers: agent }]
+}

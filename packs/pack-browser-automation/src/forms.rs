@@ -1,0 +1,422 @@
+//! The pack's forms. Two groups.
+//!
+//! (1) The arguments and outputs of its verbs, encoded with postcard, fields in the order written. A write
+//! answers ids, counts and states; only a read answers words of a page.
+//!
+//! (2) [`driver`]: what the client and the driver of a guest exchange, in JSON, with the field names of the old
+//! contract (`crates/oneiron-browser/src/verbs.rs` in the old repository), so a driver copied from it answers
+//! these forms as it is.
+
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::scope::Moment;
+use serde::{Deserialize, Serialize};
+
+/// The names of the forms, as the declaration gives them.
+pub mod names {
+    use core_pack_api::base::register::Name;
+    pub const NOTHING: Name = Name::new("browser.form.nothing");
+    pub const OPEN_ARGS: Name = Name::new("browser.form.open_args");
+    pub const SEAT_REF: Name = Name::new("browser.form.seat_ref");
+    pub const SEAT_SEEN: Name = Name::new("browser.form.seat_seen");
+    pub const OBSERVE_ARGS: Name = Name::new("browser.form.observe_args");
+    pub const OBSERVED: Name = Name::new("browser.form.observed");
+    pub const ACT_ARGS: Name = Name::new("browser.form.act_args");
+    pub const PRESS_ARGS: Name = Name::new("browser.form.press_args");
+    pub const FILL_ARGS: Name = Name::new("browser.form.fill_args");
+    pub const STEP_STARTED: Name = Name::new("browser.form.step_started");
+    pub const OFFER_ARGS: Name = Name::new("browser.form.offer_args");
+    pub const RELEASE_ARGS: Name = Name::new("browser.form.release_args");
+    pub const SITE_ACTION: Name = Name::new("browser.form.site_action");
+    pub const SITE_ACTION_PUT: Name = Name::new("browser.form.site_action_put");
+    pub const STEPS: Name = Name::new("browser.form.steps");
+    pub const RECORDED: Name = Name::new("browser.form.recorded");
+    /// The core's `OutcomeTold`, as the entry `browser.step.settle` reads it.
+    pub const OUTCOME_TOLD: Name = Name::new("browser.form.outcome_told");
+    /// The core's `RequestFrame` and `FarAnswer`, around the JSON of [`super::driver`].
+    pub const DRIVER_REQUEST: Name = Name::new("browser.form.driver_request");
+    pub const DRIVER_ANSWER: Name = Name::new("browser.form.driver_answer");
+}
+
+/// A verb that takes nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Nothing;
+
+/// `browser.open`: the engine to start on; `None` reads `browser.engine.first`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct OpenArgs {
+    pub engine: Option<Name>,
+}
+
+/// A seat by its id (the id of its run's opening step): `browser.close`, `browser.takeover.take`,
+/// `browser.step.list`, `browser.recorded.read`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatRef {
+    pub seat: Id,
+}
+
+/// Who has the guest now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SeatHolder {
+    /// The agent of the run.
+    Agent,
+    /// The agent asked for a person and waits: its calls are refused.
+    Awaited,
+    /// This person holds it: the agent's calls are refused.
+    Person(Id),
+    /// The seat has ended.
+    Nobody,
+}
+
+/// What every verb on a seat answers: its id, state and holder. No word of a page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatSeen {
+    pub seat: Id,
+    /// `browser.opened`, `browser.needs_person`, `browser.taken_over` or `browser.ended`.
+    pub state: Name,
+    pub holder: SeatHolder,
+    /// `light` or `full`.
+    pub engine: Name,
+    /// How many steps the seat has.
+    pub steps: u64,
+}
+
+/// `browser.observe`: the page of a seat. `full` asks for every row; `cursor` reads on where `Observed::next` ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObserveArgs {
+    pub seat: Id,
+    pub full: bool,
+    pub cursor: Option<String>,
+}
+
+/// One row of a page as an agent is shown it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObservedRow {
+    /// The live handle a click or a type names.
+    pub target: String,
+    pub locator: String,
+    pub role: String,
+    pub name: String,
+    /// A secret field's value is its mark, never the secret.
+    pub value: Option<String>,
+    pub states: Vec<String>,
+    pub depth: u16,
+    pub href: Option<String>,
+    /// The kind of secret the field holds: `card`, `cvv`, `otp` or `password`.
+    pub secret: Option<Name>,
+    /// The verb a click of this row goes under: `None` is `browser.act`.
+    pub press: Option<Name>,
+}
+
+/// What `browser.observe` answers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Observed {
+    pub address: String,
+    pub title: String,
+    /// The page's origin (`scheme://host:port`); none for a page that has none.
+    pub origin: Option<String>,
+    pub rows: Vec<ObservedRow>,
+    /// The cursor of the next page of rows; none on the last.
+    pub next: Option<String>,
+    /// How many values the client masked itself because the driver had left them readable.
+    pub masked_here: u32,
+}
+
+/// The direction of a scroll.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ScrollDirection {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+/// One act of no class.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Act {
+    /// Open an address (http or https).
+    Open { address: String },
+    /// Click a row of no class. A classed row is refused with `browser.use_press_verb`.
+    Click { target: String },
+    /// Type plain text. Text that reads as a secret is refused with `browser.use_fill_secret`.
+    Type { target: String, text: String, clear: bool },
+    /// Pick an option of a select.
+    Select { target: String, option: String },
+    Scroll { direction: ScrollDirection, amount: u32, target: Option<String> },
+}
+
+/// `browser.act`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActArgs {
+    pub seat: Id,
+    pub act: Act,
+}
+
+/// The five press verbs: the row to click. `browser.press.pay` names its amount and its payer in the frame of
+/// the call (`ActInput::amount`, in the smallest unit of the page's currency, and `ActInput::payer`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PressArgs {
+    pub seat: Id,
+    pub target: String,
+}
+
+/// `browser.fill_secret`: the kept login by its handle, the field, and the origin the login is bound to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FillArgs {
+    pub seat: Id,
+    pub target: String,
+    pub login: Id,
+    /// `scheme://host:port`: the fill is refused with `browser.origin_differs` on a page of another origin.
+    pub origin: String,
+}
+
+/// What an act, a press and a fill answer: the step that was started. Its outcome is on the step
+/// (`browser.step.list`) once the driver has answered.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepStarted {
+    pub step: Id,
+    pub seat: Id,
+    /// The step's place in the seat's one sequence, from 1.
+    pub sequence: u64,
+    /// `browser.unknown` until the outcome is told.
+    pub state: Name,
+}
+
+/// `browser.takeover.offer`: the agent asks a person to take the guest, and says why in one line.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfferArgs {
+    pub seat: Id,
+    pub reason: String,
+}
+
+/// `browser.takeover.release`: the person hands the guest back. `signed_in`: they signed in at the page's site,
+/// so its origin counts as signed in from now. It says what kind of thing was done, never what was typed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseArgs {
+    pub seat: Id,
+    pub signed_in: bool,
+}
+
+/// `browser.site_action.put`: a known control of one site. `class`: `None` for a control of no class (a click
+/// of it goes under `browser.act` on a signed-in origin too), else one of `browser.send`, `browser.pay`,
+/// `browser.account`, `browser.publish`, `browser.destructive`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SiteAction {
+    pub origin: String,
+    /// The control's name as a row shows it; compared by its words, ignoring case.
+    pub control: String,
+    pub class: Option<Name>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SiteActionPut {
+    pub action: Id,
+}
+
+/// The picture of the page a step kept: large bytes bound to the step's row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Picture {
+    pub hash: [u8; 32],
+    pub len: u64,
+}
+
+/// One step as `browser.step.list` answers it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepSeen {
+    pub step: Id,
+    pub sequence: u64,
+    /// The verb the step ran under: it is what set its press.
+    pub verb: Name,
+    /// The class the client read from the control: `browser.send` ...; none for an act of no class.
+    pub class: Option<Name>,
+    pub origin: Option<String>,
+    /// The control's name; none for an act with no target.
+    pub control: Option<String>,
+    /// `browser.unknown`, `browser.acted`, `browser.pressed`, `browser.not_made` or `browser.opened`.
+    pub state: Name,
+    pub picture: Option<Picture>,
+    pub at: Moment,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Steps {
+    pub steps: Vec<StepSeen>,
+}
+
+/// `browser.recorded.read`: the recorder's trail as the driver gave it, JSON bytes the pack does not read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Recorded {
+    pub trail: Vec<u8>,
+}
+
+/// The row of a seat, in the stored form by name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatRow {
+    pub engine: Name,
+    pub holder: SeatHolder,
+    pub state: Name,
+    /// Who opened it: the run's agent or person.
+    pub opener: Id,
+    pub opened_at: Moment,
+    /// The last sequence number given to a step.
+    pub steps: u64,
+    /// When the agent asked for a person; none while nobody is awaited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_at: Option<Moment>,
+    /// When the person who holds it took it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken_at: Option<Moment>,
+    /// The origins a person said they signed in to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signed_in: Vec<String>,
+}
+
+// NAMES[web-access]: the forms of `web.render.render`, spelt again from that pack's names page.
+pub mod web {
+    use core_pack_api::base::register::Name;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct RenderRequest {
+        pub address: String,
+        /// `scheme://host:port` every navigation must stay in.
+        pub pinned_origin: Option<String>,
+        pub max_bytes: u64,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Rendered {
+        pub text: String,
+        pub title: String,
+        pub address: String,
+        pub final_address: Option<String>,
+        pub links: Vec<String>,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum RenderFailure {
+        Transport,
+        Extraction,
+        InvalidResponse,
+        DestinationRefused,
+        OtherSite,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum RenderAnswer {
+        Rendered(Rendered),
+        Failed { failure: RenderFailure, word: Name },
+    }
+}
+
+// NAMES[vault-views]: the forms of `views.activity.add`, spelt again from that pack's names page.
+pub mod views {
+    use core_pack_api::base::fingerprint::Id;
+    use core_pack_api::base::register::Name;
+    use core_pack_api::rows::store::RowKey;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ActivityAddArgs {
+        pub about: RowKey,
+        pub what: Name,
+        pub event: Id,
+        pub line: String,
+        pub concerns: Vec<Id>,
+    }
+}
+
+/// What the client and the driver of a guest exchange: JSON, in the old contract's field names.
+pub mod driver {
+    use crate::row::Row;
+    use serde::{Deserialize, Serialize};
+
+    /// The host name the driver of this machine's guests is reached under. The base host's row for it says how a
+    /// request leaves (on this machine: the driver's own socket).
+    pub const HOST: &str = "browser-driver.localhost";
+    pub const PATH_OBSERVE: &str = "/observe";
+    pub const PATH_ACT: &str = "/act";
+    pub const PATH_PRESS: &str = "/press";
+    pub const PATH_RECEIPT: &str = "/receipt";
+    pub const PATH_RENDER: &str = "/render";
+    pub const PATH_RECORDED: &str = "/recorded";
+
+    /// The page as rows (old `Observation`, the fields the client reads; a field it does not read is skipped).
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Observation {
+        pub seq: u64,
+        pub url: String,
+        pub title: String,
+        #[serde(default)]
+        pub full: bool,
+        #[serde(default)]
+        pub rows: Vec<Row>,
+        /// The cursor of the next page (old `ObservationPage::next`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub next: Option<String>,
+        /// The receipt of the effect that produced this observation (old `Observation::receipt`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub receipt: Option<EffectReceipt>,
+    }
+
+    /// One effect's receipt (old `EffectReceipt`, the fields the client keeps).
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct EffectReceipt {
+        pub seq: u64,
+        pub verb: String,
+        pub url: String,
+        pub title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub target_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub effect_class: Option<String>,
+        /// The picture taken as the effect's evidence: PNG bytes in base64 (old `screenshot`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub screenshot: Option<String>,
+        /// The act's input was sent and what it came to is not known (old `ReceiptOutcome::Unknown`, FIX 10426):
+        /// `unknown`. It is never sent again.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub outcome: Option<String>,
+        /// The act this receipt is of, as the client named it in its request (`DriverAct::act`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub act: Option<String>,
+    }
+
+    /// The body of an act or a press the client asks for: the old verb's name and its input in the old form
+    /// (`OpenInput`, `ClickInput`, `TypeInput`, `SelectInput`, `ScrollInput`).
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    pub struct DriverAct {
+        /// The seat, as the hexadecimal form of its id.
+        pub seat: String,
+        /// The id of the client's act: the driver keeps it on the receipt, and answers a repeat of it with that
+        /// receipt and no second effect.
+        pub act: String,
+        /// `open`, `click`, `type`, `select` or `scroll`.
+        pub verb: String,
+        pub input: serde_json::Value,
+        /// The class the client read from the control, for the receipt (old `EffectReceipt::effect_class`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub effect_class: Option<String>,
+        /// Whether a picture is taken as the effect's evidence (`browser.step.picture`).
+        #[serde(default)]
+        pub screenshot: bool,
+    }
+
+    /// A failure of the driver: one of the old stable codes (`BrowserError::code` in the old `lib.rs`) and a line.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct DriverFailure {
+        pub code: String,
+        #[serde(default)]
+        pub message: String,
+    }
+
+    /// A page rendered with its scripts run, as the driver's read gives it.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct RenderedPage {
+        pub url: String,
+        pub title: String,
+        pub text: String,
+        #[serde(default)]
+        pub links: Vec<String>,
+    }
+}

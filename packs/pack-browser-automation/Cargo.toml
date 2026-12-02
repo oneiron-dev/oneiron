@@ -1,12 +1,12 @@
 [package]
 name = "pack-browser-automation"
-description = "Browser and screen automation: the pure rules of the client (the class of a control, the mask of secret fields)."
+description = "Browser and screen automation: the compiled client (the seat, the class of a click, the trail of steps, the mask of secret fields)."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-# A pack names `core-pack-api` and nothing else of the core. The pure modules here take values and give values; the
-# spine builder adds the declaration and the body on top of them (PORTED.md).
+# A pack names `core-pack-api` and nothing else of the core. The pure modules take values and give values
+# (PORTED.md); the declaration and the body stand on them.
 
 [package.metadata.order]
 layer = "pack"
@@ -20,3 +20,12 @@ postcard = { workspace = true }
 url = "2"
 # The page twin of the field classifier is built as JSON (`page_predicate`), as the old crate built it.
 serde_json = { workspace = true }
+
+# The pack's tests: its declaration and pure rules (`src/`), and the pack in a real, rooted vault through the base
+# host, against a scripted stand-in of the driver's contract on loopback (`tests/browser/`). Only tests see these.
+[dev-dependencies]
+core-gate = { workspace = true }
+core-pack = { workspace = true }
+core-secret = { workspace = true }
+proofs-host = { workspace = true }
+proptest = { workspace = true }

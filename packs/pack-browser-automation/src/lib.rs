@@ -1,10 +1,196 @@
-//! The pack `browser-automation`: the pure rules of the client. See `PORTED.md` for where each module comes from.
+//! The pack `browser` (crate `pack-browser-automation`): how an agent sees and acts on a live screen in a box of
+//! its own. This crate is the COMPILED CLIENT: it decides what the agent is shown, which of its acts are effects
+//! and of which class, and it keeps the seat and the trail of steps. The driver of the guest is a process outside
+//! this crate; the client reaches it through the port [`ports::DRIVER`] and exchanges the forms of
+//! [`forms::driver`] with it.
+//!
+//! A host adds the pack with [`declaration`] and [`body`]. Every name the pack declares is a constant below.
+//! `PORTED.md` says where each pure module comes from.
 
+mod body;
+mod declaration;
 pub mod effect_class;
+pub mod forms;
 pub mod observation;
 pub mod outline;
 pub mod page_origin;
+pub mod press;
 pub mod progress;
 pub mod row;
 pub mod secret_fields;
 pub mod typed_secret;
+
+#[cfg(test)]
+mod tests;
+
+pub use body::BrowserBody;
+pub use declaration::{VERSION, declaration};
+
+use core_pack_api::base::register::Name;
+
+/// The pack's own name: every name it declares sits under it.
+pub const PACK: Name = Name::new("browser");
+
+/// Its kinds of row.
+pub mod kinds {
+    use core_pack_api::base::register::Name;
+    /// One guest for one run: a row of the pack's own table, keyed by its run's opening step (`<id>/seat`), so an
+    /// erase of that step takes it.
+    pub const SEAT: Name = Name::new("browser.seat");
+    pub const TABLE_SEAT: Name = Name::new("browser.seat");
+    /// One effect, or the opening of a seat: a record of Memory's (evidence). A seat's first step is its run.
+    pub const STEP: Name = Name::new("browser.step");
+    /// A known control of one site and its class: a record of Memory's.
+    pub const SITE_ACTION: Name = Name::new("browser.site_action");
+}
+
+/// Its verbs. Each is also the power a caller's Grant must name.
+pub mod verbs {
+    use core_pack_api::base::register::Name;
+    pub const OPEN: Name = Name::new("browser.open");
+    pub const CLOSE: Name = Name::new("browser.close");
+    pub const OBSERVE: Name = Name::new("browser.observe");
+    /// An act of no class: open an address, scroll, type plain text, click a target of no class.
+    pub const ACT: Name = Name::new("browser.act");
+    pub const PRESS_SEND: Name = Name::new("browser.press.send");
+    pub const PRESS_PUBLISH: Name = Name::new("browser.press.publish");
+    pub const PRESS_ACCOUNT: Name = Name::new("browser.press.account");
+    pub const PRESS_DESTRUCTIVE: Name = Name::new("browser.press.destructive");
+    pub const PRESS_PAY: Name = Name::new("browser.press.pay");
+    pub const FILL_SECRET: Name = Name::new("browser.fill_secret");
+    pub const TAKEOVER_OFFER: Name = Name::new("browser.takeover.offer");
+    pub const TAKEOVER_TAKE: Name = Name::new("browser.takeover.take");
+    pub const TAKEOVER_RELEASE: Name = Name::new("browser.takeover.release");
+    pub const SITE_ACTION_PUT: Name = Name::new("browser.site_action.put");
+    /// The steps of a seat, oldest first.
+    pub const STEP_LIST: Name = Name::new("browser.step.list");
+    /// What the driver's recorder kept of a seat, for the pack `workflow-replay`.
+    pub const RECORDED_READ: Name = Name::new("browser.recorded.read");
+    /// The entry only the core calls: the outcome of an act or a press on the page.
+    pub const STEP_SETTLE: Name = Name::new("browser.step.settle");
+    /// The entry that fills `web.render.render` of the pack `web`.
+    pub const WEB_RENDER: Name = Name::new("browser.web_render");
+
+    /// The five press verbs, the strictest first.
+    pub const PRESSES: [Name; 5] = [PRESS_PAY, PRESS_DESTRUCTIVE, PRESS_ACCOUNT, PRESS_PUBLISH, PRESS_SEND];
+}
+
+/// Its Setting keys.
+pub mod keys {
+    use core_pack_api::base::register::Name;
+    /// RISKY. On an origin the box is signed in to, a click that is an effect or cannot be classed, and is no
+    /// listed site action: `ask` (it goes under a press verb), or `act`.
+    pub const SIGNED_IN_UNLISTED_EFFECT: Name = Name::new("browser.signed_in.unlisted_effect");
+    /// RISKY. An observation masks a password, a card and a one-time code.
+    pub const MASK_SECRET_FIELDS: Name = Name::new("browser.mask.secret_fields");
+    /// RISKY. False: while a person holds the guest nothing of the screen is kept.
+    pub const PERSON_HOLDS_KEEPS_SCREEN: Name = Name::new("browser.person_holds.keeps_screen");
+    pub const STEP_PICTURE: Name = Name::new("browser.step.picture");
+    pub const ENGINE_FIRST: Name = Name::new("browser.engine.first");
+    pub const SEAT_IDLE_END_S: Name = Name::new("browser.seat.idle_end_s");
+    pub const SEAT_AWAITS_PERSON_END_S: Name = Name::new("browser.seat.awaits_person_end_s");
+    pub const NO_PROGRESS_STEPS: Name = Name::new("browser.no_progress.steps");
+    pub const DRIVER_WAITS: Name = Name::new("browser.driver.waits");
+    pub const GUEST_SIZES: Name = Name::new("browser.guest.sizes");
+}
+
+/// The port the driver of a guest answers, and its operations.
+pub mod ports {
+    use core_pack_api::base::register::Name;
+    pub const DRIVER: Name = Name::new("browser.driver");
+    /// A read of the page: its rows, its address and title.
+    pub const DRIVER_OBSERVE: Name = Name::new("browser.driver.observe");
+    /// An act of no class on the page.
+    pub const DRIVER_ACT: Name = Name::new("browser.driver.act");
+    /// A press of a classed control.
+    pub const DRIVER_PRESS: Name = Name::new("browser.driver.press");
+    /// A page rendered with its scripts run, read as text.
+    pub const DRIVER_RENDER: Name = Name::new("browser.driver.render");
+    /// What the recorder kept.
+    pub const DRIVER_RECORDED: Name = Name::new("browser.driver.recorded");
+}
+
+// NAMES[web-access]: the port this pack fills, from that pack's published names.
+pub mod web {
+    use core_pack_api::base::register::Name;
+    pub const RENDER: Name = Name::new("web.render");
+    pub const RENDER_RENDER: Name = Name::new("web.render.render");
+    pub const FORM_RENDER_REQUEST: Name = Name::new("web.form.render_request");
+    pub const FORM_RENDER_ANSWER: Name = Name::new("web.form.render_answer");
+}
+
+// NAMES[vault-views]: the verb the takeover's ask is shown through, from that pack's published names.
+pub mod views {
+    use core_pack_api::base::register::Name;
+    pub const ACTIVITY_ADD: Name = Name::new("views.activity.add");
+}
+
+/// The effects its verbs reach. None is guarded by a row of the core's.
+pub mod effects {
+    use core_pack_api::base::register::Name;
+    pub const SEAT_ROWS: Name = Name::new("browser.seat_rows");
+    pub const STEP_ROWS: Name = Name::new("browser.step_rows");
+    pub const SITE_ACTION_ROWS: Name = Name::new("browser.site_action_rows");
+    /// The act on the page.
+    pub const PAGE_ACT: Name = Name::new("browser.page_act");
+    /// The press of a classed control on the page.
+    pub const PAGE_PRESS: Name = Name::new("browser.page_press");
+    /// The keystrokes of a secret.
+    pub const PAGE_FILL: Name = Name::new("browser.page_fill");
+}
+
+/// The states of a seat, the states of a step and the words a refusal of this pack ends in.
+pub mod words {
+    use core_pack_api::base::register::Name;
+    // The states of a seat (`SeatRow::state`) and the words a receipt ends in.
+    pub const OPENED: Name = Name::new("browser.opened");
+    pub const NEEDS_PERSON: Name = Name::new("browser.needs_person");
+    pub const TAKEN_OVER: Name = Name::new("browser.taken_over");
+    pub const RELEASED: Name = Name::new("browser.released");
+    pub const ENDED: Name = Name::new("browser.ended");
+    // The states of a step (`browser.step`'s field `state`).
+    /// The act left for the driver and its outcome is not known yet.
+    pub const UNKNOWN: Name = Name::new("browser.unknown");
+    pub const ACTED: Name = Name::new("browser.acted");
+    pub const PRESSED: Name = Name::new("browser.pressed");
+    pub const FILLED: Name = Name::new("browser.filled");
+    /// The driver answered that the act was not made.
+    pub const NOT_MADE: Name = Name::new("browser.not_made");
+    pub const NO_PROGRESS: Name = Name::new("browser.no_progress");
+
+    pub const RECEIPT_WORDS: &[Name] = &[OPENED, NEEDS_PERSON, TAKEN_OVER, RELEASED, ENDED, UNKNOWN, ACTED, PRESSED, FILLED, NOT_MADE, NO_PROGRESS];
+
+    /// The target is a classed control: the text names its class and the press verb of that class.
+    pub const USE_PRESS_VERB: Name = Name::new("browser.use_press_verb");
+    /// The typed text reads as a secret: it is typed by its handle, with `browser.fill_secret`.
+    pub const USE_FILL_SECRET: Name = Name::new("browser.use_fill_secret");
+    /// A person holds the guest, or is awaited: the agent's calls are refused until the release.
+    pub const HELD_BY_PERSON: Name = Name::new("browser.held_by_person");
+    /// The page's origin is not the one the secret's binding names.
+    pub const ORIGIN_DIFFERS: Name = Name::new("browser.origin_differs");
+    /// A secret is typed by the core's use `fill`, which the core does not have yet.
+    pub const FILL_NOT_BUILT: Name = Name::new("browser.fill_not_built");
+    pub const INPUT_UNREADABLE: Name = Name::new("browser.input_unreadable");
+    pub const NO_SUCH_SEAT: Name = Name::new("browser.no_such_seat");
+    pub const SEAT_ENDED: Name = Name::new("browser.seat_ended");
+    pub const NO_SUCH_TARGET: Name = Name::new("browser.no_such_target");
+    pub const NO_SUCH_ENTRY: Name = Name::new("browser.no_such_entry");
+    /// The driver's answer does not read as its contract's form, or it answered a failure.
+    pub const DRIVER_FAILED: Name = Name::new("browser.driver_failed");
+    /// A page, a name or a list past its ceiling.
+    pub const TOO_LARGE: Name = Name::new("browser.too_large");
+    /// The agent has the guest: nobody holds it and nobody is awaited.
+    pub const AGENT_HAS_IT: Name = Name::new("browser.agent_has_it");
+    /// A pay press names its amount and its payer.
+    pub const AMOUNT_NOT_NAMED: Name = Name::new("browser.amount_not_named");
+
+    pub const ERROR_WORDS: &[Name] = &[
+        USE_PRESS_VERB, USE_FILL_SECRET, HELD_BY_PERSON, ORIGIN_DIFFERS, FILL_NOT_BUILT, INPUT_UNREADABLE, NO_SUCH_SEAT, SEAT_ENDED, NO_SUCH_TARGET,
+        NO_SUCH_ENTRY, DRIVER_FAILED, TOO_LARGE, AGENT_HAS_IT, AMOUNT_NOT_NAMED,
+    ];
+}
+
+/// The compiled body a host adds beside [`declaration`].
+pub fn body() -> BrowserBody {
+    BrowserBody::new()
+}
