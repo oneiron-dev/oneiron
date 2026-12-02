@@ -149,7 +149,7 @@ impl HealthBody {
         let agent = writer.id;
         let text = args.objectives.iter().map(render).collect::<Vec<_>>().join("\n");
         let origin = [b"health.seal/".as_slice(), &id_part(args.try_id)].concat();
-        let fields = [(RESULT_FIELD.to_owned(), hex(&id_part(args.result)))].into();
+        let fields = [(RESULT_FIELD.to_owned(), args.result.to_hex())].into();
         let new = NewRecord { place: cx.place, text, fields, source, level: level::PRIVATE, written_from: Vec::new(), origin };
         let kind = self.declaration.kinds.iter().find(|k| k.name == kinds::SEAL).expect("the seal is declared");
         // Memory refuses a second record of one origin (`memory.row_exists`): said here in the pack's own word.
@@ -323,10 +323,6 @@ fn already_sealed() -> Refusal {
 
 fn no_such_check() -> Refusal {
     Refusal::new(words::NO_SUCH_CHECK, "no check asked for that seal is shown at this place")
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn render(said: &ObjectiveSaid) -> String {
