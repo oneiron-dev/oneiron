@@ -38,8 +38,11 @@ use core_pack_api::{ActInput, Answer, Audience};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
+/// Stands for the text of a reply that a verdict cut away, where only its presence is asked about.
+const CUT_BY_VERDICT_MARK: char = '\u{2026}';
+
 /// The form of the state, as its first byte says it: a state of another form is not read.
-const STATE_FORM: u8 = 3;
+const STATE_FORM: u8 = 4;
 
 fn digest_of(state: &[u8]) -> Id {
     Id::of(purposes::CALL_STATE, &[state])
@@ -93,13 +96,14 @@ struct CallState {
 struct ReplyOut {
     ledger: HeardLedger,
     /// The clauses judged and not handed out yet, in order: one is spoken and handed out a part, and only while
-    /// the roster of that part is the roster the reply was made for. They are the clauses of ONE sentence: the
-    /// next sentence is judged, and cut, when they are out.
+    /// the roster of that part is the roster the reply was made for.
     pending: VecDeque<String>,
+    /// The sentences of the reply that PASSED their verdict, and nothing else: every sentence was judged by the
+    /// part that made the reply, before any state was answered ([`At::judged`]).
     written: String,
-    /// How many bytes of `written` were judged, sentence by sentence, and cut into clauses: nothing past it has
-    /// reached the cutter or a speech call.
-    judged_to: usize,
+    /// A rule stopped the sentence that followed `written`: that sentence and everything after it is in no
+    /// state, and the reply is stopped when the clauses before it are out.
+    cut_by_verdict: bool,
     /// How the reply's model call ended: only a stop completes an answer (FIX 7808).
     stopped_itself: bool,
     played: Option<u64>,
@@ -408,7 +412,11 @@ impl At<'_> {
         let Some(reply) = state.stopped.take() else { return };
         let playback = reply.ledger.playback(reply.played);
         if !reply.audience_moved {
-            state.heard_note = heard_note(&playback, Some(&reply.written));
+            // The note says whether text went unspoken, which the port reads from the length of what was written
+            // alone. A reply a verdict cut wrote more than passed, and no byte of that is kept: one mark stands
+            // for it, so the next reply's model is still told that the person did not hear the rest.
+            let written = if reply.cut_by_verdict { format!("{}{CUT_BY_VERDICT_MARK}", reply.written) } else { reply.written };
+            state.heard_note = heard_note(&playback, Some(&written));
         }
         // CHOICE[VOICE-2]: a reply that was cut is saved as an interrupted turn holding what was played. It is owed
         // only when turns were kept at the moment of the stop and still are.
@@ -553,62 +561,60 @@ impl At<'_> {
         if answered.finish == Finish::Cancelled {
             return Err(Refusal::new(words::CALL_REFUSED, format!("{} ended cancelled: nothing of a cancelled reply is spoken; send the part again", names::MODEL_GENERATE_UNKEPT)));
         }
-        // Nothing of the reply is judged or cut here: its first sentence is judged by the release below, and each
-        // later one when the clauses before it are out.
+        // NOTHING UNJUDGED LEAVES THE BODY, in sound or in state: every sentence of the reply is judged here, before
+        // the reply is in a state, and the state takes only what passed.
         let stopped_itself = answered.finish == Finish::Stop;
-        state.reply = Some(ReplyOut { ledger: HeardLedger::new(epoch), pending: VecDeque::new(), written: answered.texts().collect(), judged_to: 0, stopped_itself, played: None, audience_moved: false, turn_kept: false });
+        let (written, pending, cut_by_verdict) = self.judged(answered.texts().collect())?;
+        state.reply = Some(ReplyOut { ledger: HeardLedger::new(epoch), pending, written, cut_by_verdict, stopped_itself, played: None, audience_moved: false, turn_kept: false });
         state.heard.clear();
         state.owed.extend(persons_turn);
         self.release(state, run)
     }
 
-    /// Judges the next sentence of the live reply when the clauses before it are out, and hands out the next
-    /// clause as sound: ONE clause a part. Who can hear is known for the
-    /// moment of a part only (its frame names the roster, and a roster that changed has cut the reply before this
-    /// runs), so a clause is spoken and handed out only under the roster the reply was made for, and someone who
-    /// joins hears at most the clause that was already with the player (old `voice_host/playout_queue.rs`: every
-    /// chunk was checked again right before it was played). A roster the host proves at the moment of playing
-    /// is the core's need G119.
-    fn release(&self, state: &mut CallState, run: &mut Run) -> Result<(), Refusal> {
-        let Some(reply) = state.reply.as_mut() else { return Ok(()) };
-        let epoch = reply.ledger.epoch();
-        // CHOICE[VOICE-3]: the stop on a verdict is a call beside the render, not a hook. What is judged is the
-        // SENTENCE, whole, before anything of it is cut: nothing of a sentence reaches the cutter, and so no speech
-        // call, before its verdict, and a reply that ends without a sentence end is judged whole at its end (old
-        // `voice_cascade/session.rs`, `complete_sentence`: the host handed over completed sentences). A clause of
-        // the cadence ends at a comma or after a few words, so a pattern can lie across two clauses; it lies inside
-        // one sentence. A sentence is judged when the clauses before it are out: those were spoken, and a verdict
-        // "stop" cuts the reply there, so nothing of that sentence or after it is spoken. The text is cut into
-        // clauses in the cadence of the Settings, and a long clause into pieces of at most
-        // `voice.clause.max_bytes`, in order; none is refused.
-        while reply.pending.is_empty() && reply.judged_to < reply.written.len() {
-            let rest = &reply.written[reply.judged_to..];
+    /// Judges EVERY sentence of a reply, each whole, and cuts those that passed into clauses: the text that passed,
+    /// its clauses in order, and whether a rule stopped the sentence after it.
+    // CHOICE[VOICE-3]: the stop on a verdict is a call beside the render, not a hook. What is judged is the SENTENCE,
+    // whole, before anything of it is cut, and a reply that ends without a sentence end is judged whole at its end
+    // (old `voice_cascade/session.rs`, `complete_sentence`: the host handed over completed sentences, and asked a
+    // verdict on each, FIX 7856). A clause of the cadence ends at a comma or after a few words, so a pattern can lie
+    // across two clauses; it lies inside one sentence. A verdict "stop" cuts the reply THERE: the stopped sentence
+    // and everything after it is dropped in this act, and is asked about no further. The text is cut into clauses in
+    // the cadence of the Settings, and a long clause into pieces of at most `voice.clause.max_bytes`, in order; none
+    // is refused.
+    fn judged(&self, mut written: String) -> Result<(String, VecDeque<String>, bool), Refusal> {
+        let (max_bytes, cadence) = (self.settings().clause_max_bytes()?, self.settings().cadence()?);
+        let (mut pending, mut judged_to) = (VecDeque::new(), 0);
+        while judged_to < written.len() {
+            let rest = &written[judged_to..];
             let mut sentence = &rest[..first_sentence(rest)];
             if !sentence.trim().is_empty() {
                 match self.may_be_said(sentence)? {
                     Judged::Deliver => {}
                     Judged::NoRuleCanStand => sentence = rest,
                     Judged::Stop => {
-                        // A reply that handed out nothing is known to have played nothing.
-                        if reply.ledger == HeardLedger::new(epoch) {
-                            reply.played = Some(0);
-                        }
-                        state.floor.reply_text_done(epoch);
-                        if let Some(plan) = state.floor.verdict_stops(epoch, true) {
-                            self.stopped(state, plan, run);
-                        }
-                        return Ok(());
+                        written.truncate(judged_to);
+                        return Ok((written, pending, true));
                     }
                 }
             }
-            let max_bytes = self.settings().clause_max_bytes()?;
-            let mut cutter = ClauseCutter::new(self.settings().cadence()?);
+            let mut cutter = ClauseCutter::new(cadence.clone());
             let mut clauses = cutter.text(sentence);
             clauses.extend(cutter.done());
-            let judged = sentence.len();
-            reply.pending = clauses.iter().flat_map(|clause| pieces(clause, max_bytes)).map(str::to_string).collect();
-            reply.judged_to += judged;
+            pending.extend(clauses.iter().flat_map(|clause| pieces(clause, max_bytes)).map(str::to_string));
+            judged_to += sentence.len();
         }
+        Ok((written, pending, false))
+    }
+
+    /// Hands out the next clause of the live reply as sound: ONE clause a part. Who can hear is known for the
+    /// moment of a part only (its frame names the roster, and a roster that changed has cut the reply before this
+    /// runs), so a clause is spoken and handed out only under the roster the reply was made for, and someone who
+    /// joins hears at most the clause that was already with the player (old `voice_host/playout_queue.rs`: every
+    /// chunk was checked again right before it was played). A roster the host proves at the moment of playing
+    /// is the core's need G119. A reply a verdict cut is stopped when the clauses before the cut are out.
+    fn release(&self, state: &mut CallState, run: &mut Run) -> Result<(), Refusal> {
+        let Some(reply) = state.reply.as_mut() else { return Ok(()) };
+        let epoch = reply.ledger.epoch();
         if let Some(clause) = reply.pending.front() {
             let voice = self.voice_of(state.start.voice.as_ref())?;
             let sound = self.speak(clause, voice.as_ref())?;
@@ -616,8 +622,18 @@ impl At<'_> {
             reply.ledger.queued(submission, sound.sample_rate, sound.samples.len() as u64, None);
             reply.pending.pop_front();
             run.out.push(PartOut::Sound { epoch, sound: sound_part(submission, &sound) });
+        } else if reply.cut_by_verdict {
+            // A reply that handed out nothing is known to have played nothing.
+            if reply.ledger == HeardLedger::new(epoch) {
+                reply.played = Some(0);
+            }
+            state.floor.reply_text_done(epoch);
+            if let Some(plan) = state.floor.verdict_stops(epoch, true) {
+                self.stopped(state, plan, run);
+            }
+            return Ok(());
         }
-        if reply.pending.is_empty() && reply.written[reply.judged_to..].trim().is_empty() && state.floor.reply_text_done(epoch) {
+        if reply.pending.is_empty() && !reply.cut_by_verdict && state.floor.reply_text_done(epoch) {
             run.out.push(PartOut::ReplyRendered { epoch });
         }
         Ok(())

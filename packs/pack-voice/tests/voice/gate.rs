@@ -219,9 +219,16 @@ fn with_a_rule_of_egress_policy_in_force_a_verdict_stop_cuts_the_reply_with_voic
     set(&mut vault, Name::new("egress.patterns"), Value::List(vec![Value::Map(pattern)]));
     let with = [Audience::Person(vault.let_in("guest-a", Some(home())).person.into())];
     let (started, _) = part(&mut vault, None, 0, PartIn::Start(start()), &with);
-    let (answered, receipt) = part(&mut vault, Some(started.state), 1_000, utterance(), &with);
-    // The pattern is in the reply's second sentence. A sentence is judged whole before anything of it is spoken: the
-    // first was spoken, and the verdict on the second cuts the reply before any speech call of it.
+    // The pattern is in the reply's second sentence. Every sentence is judged whole when the reply is made, before
+    // any state is answered: the first state, answered one part before the stop is told, holds no byte of the
+    // stopped sentence, and the state after the stop holds none.
+    let holds_the_stopped = |state: &[u8]| state.windows(11).any(|bytes| bytes == b"answer-9a2f");
+    let (first_part, _) = one_part(&mut vault, Some(started.state), 1_000, utterance(), &with);
+    assert!(!holds_the_stopped(&first_part.state), "the state answered before the stop holds the stopped sentence");
+    let (rest, receipt) = part(&mut vault, Some(first_part.state), 1_000, PartIn::More { epoch: 1 }, &with);
+    assert!(!holds_the_stopped(&rest.state), "the state answered with the stop holds the stopped sentence");
+    let answered = SessionParts { state: rest.state, parts: first_part.parts.into_iter().chain(rest.parts).collect() };
+    // The first sentence was spoken, and the verdict on the second cut the reply before any speech call of it.
     let (first, _) = REPLY_WORDS.split_at(REPLY_WORDS.find(" The second").expect("two sentences"));
     let spoken_first = PartOut::Sound { epoch: 1, sound: SoundPart { clause: 0, sample_rate: SAMPLE_RATE, pcm: handed_out(first) } };
     assert_eq!(answered.parts, [PartOut::Heard { text: HEARD_WORDS.to_string() }, spoken_first, PartOut::StopPlaying { epoch: 1, word: receipt_words::CUT_BY_VERDICT }], "no sound of the stopped sentence is handed out");

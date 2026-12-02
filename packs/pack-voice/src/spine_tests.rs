@@ -541,7 +541,8 @@ fn someone_who_enters_during_a_reply_stops_it_and_the_receipt_ends_in_the_roster
 
 #[test]
 fn a_verdict_that_does_not_deliver_cuts_the_reply_at_its_sentence_and_nothing_of_that_sentence_or_after_it_reaches_a_speech_call() {
-    // The second sentence is stopped: the first was judged, spoken and handed out before the second was judged.
+    // The second sentence is stopped: both were judged when the reply was made, before any state was answered, and
+    // only the first is spoken and handed out.
     let mut call = Call::started(Script { stops: Some("second"), ..Script::default() });
     let (parts, word) = call.part(1_000, utterance(500));
     assert!(matches!(parts[1], PartOut::Sound { epoch: 1, .. }) && parts.len() == 3, "{parts:?}");
@@ -550,8 +551,8 @@ fn a_verdict_that_does_not_deliver_cuts_the_reply_at_its_sentence_and_nothing_of
     let made = call.made();
     assert_eq!(
         made[2..],
-        [Made::Judge { text: FIRST.into() }, Made::Speak { text: FIRST.into(), voice: None }, Made::Judge { text: SECOND.into() }, turn("what is the plan", TurnEnd::Complete)],
-        "a sentence is judged before anything of it is spoken; the person's turn is kept"
+        [Made::Judge { text: FIRST.into() }, Made::Judge { text: SECOND.into() }, Made::Speak { text: FIRST.into(), voice: None }, turn("what is the plan", TurnEnd::Complete)],
+        "every sentence is judged before anything of the reply is spoken; the person's turn is kept"
     );
     // What the person heard of it waits for the player's count, as after any stop of a reply that gave out sound.
     call.script.made.borrow_mut().clear();
@@ -1152,3 +1153,4 @@ fn a_clause_whose_speech_is_refused_stays_next_and_a_final_that_meets_a_live_rep
 }
 
 mod second_reading;
+mod third_reading;
