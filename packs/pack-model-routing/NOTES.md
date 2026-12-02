@@ -233,11 +233,12 @@ the pack turned red by it (every verb is called at the place it writes to; the p
   answered. A call off the record made AT THE DOOR that waited ends served and its caller cannot read the answer
   afterwards (nothing keeps it): a body that calls it and waits is handed it. (2) HIGH 4 is NOT whole yet: the
   landing names nothing new in the contract, so a body still cannot read its fill's outcome before its checks or
-  learn that it runs again (MR-8 stands, and with it the word `model.not_confirmed` for a missed deadline). By the
-  landing's own limits: one yes covers each verb ONCE in its run, so under a caller that was itself held first the
-  first attempt and its fill go under that yes and a second attempt (a fallback offer) asks again; the cover lasts
-  for the run the yes starts. NOT DONE, for a short run: a door for a caller that is itself held first (it needs a
-  third pack whose job calls the hub; the core's example `model_hub.rs` proves it for a hub of three packs).
+  learn that it runs again (MR-8 stands, and with it the word `model.not_confirmed` for a missed deadline). The
+  landing's page says that one yes covers the first act of each verb of the held act's own chain, and that a second
+  act of a verb (a fallback offer) asks again. NOT PROVED HERE, and one try against it: a door for a caller that is
+  itself held first was tried with a person who holds the powers by a Grant and has no role; the call was held with
+  one ask, and after the yes the hub's own `model.bind` asked again, and then `model.attempt.free` did. Whether the
+  set-up or the cover is at fault is not known; nothing is pinned either way. NOT DONE, for a short run.
   (3) THE BOUND FILL: every fill is bound to ONE row, the offer's own, as the attempt read it
   (`BoundEnvelope::of_row`): enough for a change, a mark, a remove or an erase of the offer. The fill NEEDS three
   to be whole (the offer's, its provider's and the model's rows: a route or a limit changed during the hold still

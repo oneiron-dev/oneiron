@@ -4,8 +4,8 @@
 //! THE POLICY OF EVERY DOOR HERE: the DEFAULT asking policy, for a MEMBER who calls. The caller's own verb is
 //! reversible work and is not held for itself; only the filler's entry, a one-way send, asks (the Owner's own call
 //! is not asked about at all: his fill runs at once). A caller that is itself held first (a pack's job under the
-//! default policy) may now wait on a held act below it, and one yes covers the first act of each verb of its own
-//! chain (the Gate's held acts in depth): no door of this pack proves that yet, the core's example hub does.
+//! default policy) may now wait on a held act below it (the Gate's held acts in depth). No door of this pack proves
+//! what one yes covers below such a caller: a first try saw the hub's own binding ask again, and is not pinned.
 
 use super::fillers::*;
 use core_checkin::{ProofKind, Reply};
