@@ -24,8 +24,8 @@ pub fn declaration() -> Declaration {
     // pack present. Indexed: none (brief section 2): it is read by its key's field, not found by its words.
     let mut result = KindDecl::new(kinds::RESULT, TABLE_RECORD, Shape::Record);
     result.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
-    // The ids of the results under one key at one place (ids only: the content is the records'), read by whoever
-    // reads the place; each record it lists is then narrowed by Memory as every record.
+    // The ids of the results under one key at one place, one small row for a result (its key alone: the content
+    // is the record's), read by whoever reads the place; each record listed is then narrowed by Memory as every record.
     let ids = KindDecl::new(kinds::RESULT_IDS, kinds::RESULT_IDS, Shape::Table).read_by(ReaderRule::AnyoneInThePlace);
     d.kinds = vec![result, ids];
     // `buildcache.remove` takes a caller's OWN result out by the core's `memory.delete_own`, an act inside the

@@ -10,7 +10,8 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::scope::{Place, level};
-use core_pack_api::rows::store::RowKey;
+use core_pack_api::base::hex;
+use core_pack_api::rows::store::{Row, RowKey};
 use pack_build_cache::forms::*;
 use pack_build_cache::{body, declaration, keys, kinds, values, verbs, words};
 use proofs_host::{Build, LetIn, Vault, decode, done, refused};
@@ -114,11 +115,22 @@ fn result_rows(vault: &mut Vault) -> usize {
     rows
 }
 
-/// The rows of ids on disk, each as the ids it lists (the scan closes the vault: it is opened again).
-fn rows_of_ids(vault: &mut Vault) -> Vec<Vec<Id>> {
-    let rows = vault.stored_rows().into_iter().filter(|(_, row)| row.kind == kinds::RESULT_IDS).map(|(_, row)| row.read().expect("a row of ids reads")).collect();
+/// The rows of ids on disk, in key order: what each key begins with (the place and the step's key) and the result
+/// it lists; every row's body is empty (the scan closes the vault: it is opened again).
+fn rows_of_ids(vault: &mut Vault) -> Vec<(Vec<u8>, Id)> {
+    let listed = |(at, row): (RowKey, Row)| {
+        assert!(row.body.is_empty(), "a row of ids holds nothing but its key");
+        let id = hex::decode_vec(std::str::from_utf8(&at.key[34..]).expect("hex")).and_then(|id| Id::from_stored(&id)).expect("a result's id");
+        (at.key[..33].to_vec(), id)
+    };
+    let rows = vault.stored_rows().into_iter().filter(|(_, row)| row.kind == kinds::RESULT_IDS).map(listed).collect();
     vault.reopen();
     rows
+}
+
+/// The results the rows of ids list.
+fn ids_listed(vault: &mut Vault) -> Vec<Id> {
+    rows_of_ids(vault).into_iter().map(|(_, id)| id).collect()
 }
 
 fn set_reuse_to_any(vault: &mut Vault) {
@@ -213,13 +225,13 @@ fn close_reopen_and_tick_the_result_still_hits_nothing_is_recovered_and_no_row_o
     assert!(report.refused.is_empty(), "{:?}", report.refused);
     assert_eq!(report.drained, 0);
     assert_eq!(hit(lookup(&mut vault, stored.key, "tree-1")).result, stored.result);
-    // One result: none was made again at the open. The pack's one table of its own holds the key's row of ids
+    // One result: none was made again at the open. The pack's one table of its own holds the result's row of ids
     // and nothing else, so no row of a running build.
     let own_tables: Vec<_> = vault.stored_rows().into_iter().filter(|(k, _)| k.table.as_str().starts_with("buildcache")).map(|(_, row)| row.kind).collect();
     assert_eq!(own_tables, vec![kinds::RESULT_IDS]);
     vault.reopen();
     assert_eq!((before, result_rows(&mut vault)), (1, 1));
-    assert_eq!(rows_of_ids(&mut vault), vec![vec![stored.result]]);
+    assert_eq!(ids_listed(&mut vault), vec![stored.result]);
 }
 
 /// Sentence 7, first half (CHOICE[BCACHE-4]): both kept, the key differs for its storer and for another caller, and
@@ -295,10 +307,10 @@ fn every_row_is_derived_and_after_remove_running_the_step_again_makes_the_same_r
     let before = hit(lookup(&mut vault, first.key, "tree-1"));
     let removed: RemoveOutput = owner(&mut vault, verbs::REMOVE, &RemoveArgs { key: first.key, result: first.result }, project());
     assert_eq!(removed.removed, 1);
-    // The record is gone with its large bytes (the output and the log), by the core's own delete; the row of ids
-    // lists nothing.
+    // The record is gone with its large bytes (the output and the log), by the core's own delete, and its row of
+    // ids with it.
     assert_eq!(result_rows(&mut vault), 0);
-    assert_eq!(rows_of_ids(&mut vault), vec![Vec::new()]);
+    assert_eq!(ids_listed(&mut vault), Vec::new());
     vault.close();
     assert_eq!(vault.machine.closed_store().blobs_in_use().len(), 0);
     vault.reopen();
@@ -319,22 +331,23 @@ fn every_row_is_derived_and_after_remove_running_the_step_again_makes_the_same_r
     let seen = hit(lookup(&mut vault, first.key, "tree-2"));
     assert_eq!(seen.outputs, before.outputs);
     assert_eq!((seen.bytes.as_deref(), seen.run), (Some(OUTPUT_BYTES), id("run-2")));
-    assert_eq!(rows_of_ids(&mut vault), vec![vec![again.result]]);
+    assert_eq!(ids_listed(&mut vault), vec![again.result]);
 }
 
-/// A result is found by its key: the key's one row of ids, then the records it lists, and no other result of the
-/// place. The row holds ids only: no path, no byte of an output or of the log.
+/// A result is found by its key: the rows of ids under the key (one read), then the records they list, and no other
+/// result of the place. A row of ids is its key alone: no path, no byte of an output or of the log.
 #[test]
-fn a_result_is_found_through_its_keys_one_row_of_ids_which_holds_no_content() {
+fn a_result_is_found_through_the_rows_of_ids_under_its_key_which_hold_no_content() {
     let mut vault = installed();
     let a: StoreOutput = owner(&mut vault, verbs::STORE, &store_args(step(b"int main;"), OUTPUT_BYTES, "run-1", "tree-1", true), project());
     let b: StoreOutput = owner(&mut vault, verbs::STORE, &store_args(step(b"int main;"), OUTPUT_BYTES, "run-2", "tree-2", true), project());
     let other: StoreOutput = owner(&mut vault, verbs::STORE, &store_args(step(b"int other;"), OUTPUT_BYTES, "run-3", "tree-3", true), project());
-    let mut under_the_key = vec![a.result, b.result];
-    under_the_key.sort();
-    let mut rows = rows_of_ids(&mut vault);
-    rows.sort_by_key(|ids| ids.len());
-    assert_eq!(rows, vec![vec![other.result], under_the_key]);
+    // Three rows: the two results of one step begin alike (the place and the key), the third does not.
+    let rows = rows_of_ids(&mut vault);
+    let begins = |result: Id| rows.iter().find(|(_, id)| *id == result).map(|(begins, _)| begins.clone()).expect("listed");
+    assert_eq!(rows.len(), 3);
+    assert_eq!(begins(a.result), begins(b.result));
+    assert_ne!(begins(a.result), begins(other.result));
     // The path stands in the record (asserted first, so that the scan is known to find it) and in no row of the pack's.
     let tables = vault.tables_holding(b"out/main.o");
     assert!(tables.iter().any(|t| t.starts_with("memory.record")) && tables.iter().all(|t| !t.starts_with("buildcache")), "{tables:?}");
@@ -400,7 +413,7 @@ fn a_step_with_no_command_or_an_undeclared_output_is_refused() {
 /// The fourth of the four: an erase reaches everything, with the body switched off. The Owner erases one result
 /// row; no stored row then holds its output's bytes, its log or its path (asserted first where they sit before the
 /// erase). This is what erases a result with no commit input: the erase of its own record. What stays is the
-/// key's row of ids with the erased record's id, which reads as no result (need BCACHE-N6 ends the row).
+/// erased record's row of ids (its id, no content), which reads as no result (need BCACHE-N6 ends the row).
 #[test]
 fn an_erase_of_a_result_reaches_its_output_bytes_its_log_and_every_row() {
     let mut vault = installed();
@@ -425,7 +438,7 @@ fn an_erase_of_a_result_reaches_its_output_bytes_its_log_and_every_row() {
         assert!(left.is_empty(), "{} stays in {left:?}", String::from_utf8_lossy(distinctive));
     }
     // The erased record's id is all that stays of the result; with the body on again it is a miss, and a store lands.
-    assert_eq!(rows_of_ids(&mut vault), vec![vec![stored.result]]);
+    assert_eq!(ids_listed(&mut vault), vec![stored.result]);
     vault.build = Build::default().with_pack(declaration(), body());
     vault.reopen();
     assert_eq!(lookup(&mut vault, stored.key, "tree-1"), LookupOutput::Missed);
