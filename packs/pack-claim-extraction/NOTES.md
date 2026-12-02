@@ -1,9 +1,10 @@
-# pack-claim-extraction (`extract`): notes of the first build, the first mend run and the second mend run
+# pack-claim-extraction (`extract`): notes of the first build and of the first, second and third mend runs
 
-Three numbers, on the builders' machine (shared with other builders; `tools/crate_seconds.sh`, the median of three),
-at the second mend run's last code commit (55651de2): `cargo check -p pack-claim-extraction` after a one-line
-edit 0.80 s (the workspace's check after it 0.76 s); the pack's tests 6.72 s, build and run (80 tests: 56 in the crate,
-24 through the base host); 8,447 lines of Rust in the crate. (The first mend run: check 0.59 s, tests 4.20 s, 7,929 lines; the
+Three numbers, on the builders' machine (shared with other builders; the median of three), at the third mend run's
+last code commit (1d448655): `cargo check -p pack-claim-extraction` after a one-line edit 0.57 s; the pack's tests
+4.24 s, build and run (83 tests: 56 in the crate, 27 through the base host); 8,705 lines of Rust in the crate. The
+third mend run added 211 lines of code and removed 63, and added 129 lines of tests and removed 19. (The second mend
+run: check 0.80 s, tests 6.72 s, 8,447 lines; the first mend run: check 0.59 s, tests 4.20 s, 7,929 lines; the
 first build: check 0.73 s, tests 6.07 s, 7,998 lines.) The second mend run added 323 lines of code and removed 145
 (net 178), and added 394 lines of tests and removed 54 (one new test file, `tests/claim_extraction/tagger.rs`).
 
@@ -19,12 +20,12 @@ It keeps the list of what is owed a reading (`extract.owed`) and the questions a
 | 1 | IN PART (CHANGED, fac1a494): no door on the real `talk` | `saved_tags::seam_on_the_stand_in_talk_extract_candidates_over_a_turn_with_saved_tags_returns_candidates_each_with_its_passage_and_a_quote_found_exactly_once` is a SEAM test on the stand-in `talk` (one message, the turn's place and writer): against the landed `tagging`, the tags made by the armed tagger through `model-routing`'s slot (CHANGED, 75ac0bdf: no held tags); the quote's offsets bound by code; a quote twice left out (`QuoteTwice`); bytes past the form refused `extract.input_unreadable`; a moved source reads nothing; a room's turn gives a candidate naming the room. It passes when a door runs on the real `talk` |
 | 2 | PASSED for notes and the caller's own turns; the counterparty half NOT PASSED: NAMES-GAP[talk] | `saved_tags::words_of_the_system_a_tool_or_injected_text_give_no_candidate_a_counterpartys_words_are_not_admitted_and_extract_speakers_is_changed_by_the_owner_only`: system, tool and injected turns give none; a member given the core's `setting.set` sets a normal key, and her set of the risky key is refused by its exact word `setting.risky_needs_owner` (CHANGED, fac1a494) and leaves no entry in `setting.change`; the Owner's change stands and is in force. Who spoke is read from PROOF: `saved_tags::a_turn_a_connector_writes_under_the_persons_side_gives_no_candidate_as_the_persons_own_words`; a note's provenance (CHANGED, de340a93): `gate::a_note_the_owner_writes_as_a_tools_output_or_as_an_import_is_not_his_own_words` (the Owner's notes put as a tool's output and as an import by `memory.put_record`: `SpeakerNotAdmitted`); a turn whose list names a message of another turn: `saved_tags::a_turn_whose_list_names_a_message_of_another_turn_gives_nothing_and_says_so` (`NotOfTheTurn`, no span) |
 | 3 | PASSED, in part | `gate::after_content_lands_and_a_tick_extract_owed_lists_the_span_with_its_score` and `gate::a_turn_that_arrives_late_from_another_machine_with_an_older_time_is_listed`. NOT proved by a door: that a summary and a diary entry are not listed (by construction: the pack hears `notes.note`, `talk.turn` and `talk.message` by name) |
-| 4 | PASSED (CHANGED, fac1a494) | `gate::after_a_close_a_reopen_and_a_tick_a_span_scored_twice_has_one_row_and_the_floor_skips_it_and_lowering_it_makes_it_owed_again`: one row after close, reopen and tick; THE NEXT STRETCH AFTER THE REOPEN, by the sweep's receipts: the ticks after the reopen end no `extract.sweep` in `extract.scored` (the stretch heard before is not heard again), and a note written after it is scored by exactly one; floor 1000 skips and lists, floor 0 makes it owed; the read mark and its reopen; pages best first |
+| 4 | PASSED (CHANGED, 1d448655) | `gate::after_a_close_a_reopen_and_a_tick_a_span_scored_twice_has_one_row_and_the_floor_skips_it_and_lowering_it_makes_it_owed_again`: one row after close, reopen and tick; THE NEXT STRETCH AFTER THE REOPEN, by EVERY receipt of `extract.sweep` (not only those ending in `extract.scored`, which a stretch played again over unchanged rows would not leave): the ticks after the reopen leave none at all, the machine's arming of the job included (the stretch heard before is not played again), and a note written after it is scored by exactly one act of the pack's own; floor 1000 skips and lists, floor 0 makes it owed; the read mark and its reopen; pages best first |
 | 5 | NOT PASSED: NAMES[memory-consolidation] | `consolidate.settle` is not built: the two hooks are declared and enqueue nothing |
-| 6 | IN PART (CHANGED, fac1a494) | `gate::an_erase_of_the_claim_takes_its_hints_out_of_the_word_index_in_the_same_commit_and_an_erase_of_the_content_removes_its_owed_row`: with the body off, after the erases the core's search finds nothing and a scan of every stored row holds no word of the hint or the note; the owed row is gone. NOT proved: that the index entries go IN THE ERASE'S OWN COMMIT (the erase ticks eight times before the scan). An erase of ONE MESSAGE takes the owed row scored from it (CHANGED, 4653fb10): `saved_tags::an_erase_of_a_message_takes_the_owed_row_scored_from_it_with_the_pack_switched_off` |
-| 7 | PASSED, in part (CHANGED, fac1a494) | `gate::a_reader_who_may_not_read_a_passage_gets_no_candidate_from_it`: a member elsewhere gets no span and `NotShown`; a member WITH the extraction power at the SAME place is not shown the Owner's sealed note: no candidate (`NotShown`) and no span or feature of it (no owed row is made of a sealed note at all: the pack's own job is not shown it either); a person with no power is refused `grant.missing_power`. NOT proved: a hidden message of a visible turn (the stand-in `talk` writes a turn and its message at one place and level) |
+| 6 | IN PART (CHANGED, fac1a494) | `gate::an_erase_of_the_claim_takes_its_hints_out_of_the_word_index_in_the_same_commit_and_an_erase_of_the_content_removes_its_owed_row`: with the body off, after the erases the core's search finds nothing and a scan of every stored row holds no word of the hint or the note; the owed row is gone. NOT proved: that the index entries go IN THE ERASE'S OWN COMMIT (the erase ticks eight times before the scan). An erase of ONE MESSAGE takes the owed row scored from it (CHANGED, 4653fb10): `saved_tags::an_erase_of_a_message_takes_the_owed_row_scored_from_it_with_the_pack_switched_off`; and with the pack on, the turn's OTHER message is owed again and nothing of the erased one is left in the pack's rows (CHANGED, a4f77739): `saved_tags::an_erase_of_one_message_of_a_turn_leaves_its_other_message_owed_and_nothing_of_the_erased_one` (one owed row of the turn, scored from the message left; the erased message's tie row gone; no row of `extract.owed` or `extract.turn_of` holds its key) |
+| 7 | PASSED, in part (CHANGED, fac1a494) | `gate::a_reader_who_may_not_read_a_passage_gets_no_candidate_from_it`: a member elsewhere gets no span and `NotShown`; a member WITH the extraction power at the SAME place is not shown the Owner's sealed note: no candidate (`NotShown`). ITS OWED HALF IS UNPROVED (CHANGED, third mend run): no owed row is made of a sealed note at all, because the pack's own job is not shown it either, so "no span or feature of it" cannot fail; it needs a row the pack's job sees and the reader does not (a reader with a lower sight floor than the row's level); a person with no power is refused `grant.missing_power`. NOT proved: a hidden message of a visible turn; its door needs a stand-in `talk` post that writes one message above the turn's level (the stand-in writes a turn and its messages at one place and level) and a member whose Grant's sight floor lies between the two levels: the set-up of `proofs-host` gives no such floor in this run's ten minutes |
 | 8 | NOT PASSED: MW-1, G41 | `model::money_leaving_a_reading_by_a_model_whose_call_would_be_paid_is_not_started_and_no_ask_stands` (a paid offer alone: not started, no ask, `NotRead`, ZERO requests handed to the provider, CHANGED a09927d8) and `held_reading::a_held_reading_stops_the_calls_readings_and_the_rows_read_before_it_keep_their_candidates` (a stand-in core: no reading waited on; each call names its rows and the hub's fill turn in `binds`). Not shown: a call that would ASK refused instead of held (G41) |
-| 9 | PASSED, in part (CHANGED, a09927d8) | data with no copy: the pack deletes hint rows only, ONE named by its key a call (`extract.hint.drop`, declared of the class `checkin.class.delete_items` with the loss of data with no copy); the erase door asserts the claim stands after a drop. THE SECRET HALF, FAIL CLOSED while no route is proved (G109): `model::a_private_row_is_not_handed_to_a_model_while_no_route_is_proved_and_no_request_leaves` (a private note: `RouteNotProved`, ZERO requests) and `model::a_row_with_no_saved_tags_is_read_by_a_model_whose_quotes_and_people_are_bound_by_code` (a public note: read, ONE request though named twice). NOT PASSED: a private row read on a route proved allowed (G109); a source edited before a held reading's yes (CE3-N1 for an appended edit; no door) |
+| 9 | PASSED, in part (CHANGED, a09927d8) | data with no copy: the pack deletes hint rows only, ONE named by its key a call (`extract.hint.drop`, declared of the class `checkin.class.delete_items` with the loss of data with no copy); the erase door asserts the claim stands after a drop; a hint of a WITHDRAWN claim is dropped out of the word index, and none is put on it (CHANGED, d3f99101): `gate::a_hint_of_a_withdrawn_claim_is_dropped_out_of_the_word_index_and_none_is_put_on_it`. THE SECRET HALF, FAIL CLOSED while no route is proved (G109): `model::a_private_row_is_not_handed_to_a_model_while_no_route_is_proved_and_no_request_leaves` (a private note: `RouteNotProved`, ZERO requests) and `model::a_row_with_no_saved_tags_is_read_by_a_model_whose_quotes_and_people_are_bound_by_code` (a public note: read, ONE request though named twice). NOT PASSED: a private row read on a route proved allowed (G109); a source edited before a held reading's yes (CE3-N1 for an appended edit; no door) |
 
 The four every pack owes: installed and used with no step by hand (`gate::installed_and_used_with_no_step_by_hand`);
 close, reopen and tick with the same result once (sentence 4); a second reader who must not see does not see
@@ -34,6 +35,11 @@ packs: `saved_tags::the_forms_of_tag_read_are_byte_for_byte_the_landed_tagging_p
 `saved_tags::the_forms_of_resolve_read_are_byte_for_byte_the_landed_entity_resolution_packs`. Fresh tags only
 (CHANGED, 75ac0bdf): `saved_tags::held_tags_and_stale_tags_give_no_candidate_from_their_offsets`. The read mark
 against live revisions (CHANGED, 4653fb10): `saved_tags::an_edit_of_a_message_between_the_read_and_the_mark_leaves_the_span_owed`.
+What was read is known by what it SAID (CHANGED, c3635092): `saved_tags::an_edit_through_the_cores_edit_document_after_the_mark_makes_the_span_owed_again`
+edits the message through the core's `memory.edit_document` (the turn's version unchanged): the next stretch of the
+sweep looks again at the read span and lists it owed, and a mark against the text before a second edit is refused
+`extract.source_moved`. The edit itself is heard by nobody (CE4-N1): it is found only when a stretch comes (16 read
+rows a stretch, those looked at longest ago first), and on a quiet vault none comes.
 Every quote and witness carried (CHANGED, 1533527c): the reading by a model's door asserts both quotes of a candidate
 and its person's witness, each with the note's version. The reading by a model:
 `model::a_row_with_no_saved_tags_is_read_by_a_model_whose_quotes_and_people_are_bound_by_code`, against the landed
@@ -61,14 +67,23 @@ asks"; no kept answer and no row of the pack holds the passage's words after it.
 - `batch/lexical_query_hints.rs`: the silent stop at eight hints (brief); a hint's id is no longer derived from its text (Memory refuses an id made from content): it is made from the claim and the act, and a hint put twice is found by reading the claim's hints.
 
 ## What stays after an erase, and why
-- `extract.owed` rows: ids, versions, a score, features and a moment, no text; each is written naming its source AND
-  every text row it was scored from (CHANGED, 4653fb10: a turn's messages), so the erase of any of them takes it
-  (proved with the body off, for a note and for one message of a turn).
+- `extract.owed` rows: ids, versions, a score, features, moments and a fingerprint of each text as read (CHANGED,
+  c3635092), no text; each is written naming its source AND every text row it was scored from (CHANGED, 4653fb10: a
+  turn's messages), so the erase of any of them takes it (proved with the body off, for a note and for one message of
+  a turn). Its key ends in a fingerprint of the keys scored (CHANGED, a4f77739): after an erase the turn is scored
+  again at a new key, as the core keeps an erased key shut.
+- `extract.turn_of` rows (CHANGED, a4f77739): a fingerprint of a message's key (the row's key) and its turn's key,
+  written naming the turn only: the turn's erase takes it; a message's erase leaves it until the sweep hears the erase
+  and deletes it in the same commit as the turn's new owed row. That delete is a plain one: on a vault of two
+  machines the row comes back from the other machine at the next exchange (the guide's limit); it holds no word.
 - `extract.hint` records: written from their claim, so the claim's erase takes them and their index entries (proved).
 - `extract.candidates` answers words and is declared `answer_not_kept`; every write answers counts only.
 - Nothing else of the pack's is stored.
 
 ## What is NOT done, each with its reason
+- THE THIRD MEND RUN: an edit by `memory.edit_document` is heard by nobody (CE4-N1, NEED-NOW): a read span is owed
+  again only when a later stretch of the sweep looks at it; the sentence 7 owed half and the hidden message of a
+  visible turn stay without a door (row 7 says what each needs).
 - THE SECOND MEND RUN's doors not built: two reader levels over one owed row (a reader shown the turn and not one
   message); mixed places of a candidate's evidence (the code leaves it out `MixedPlaces`; talk turns are private, so
   no model reads one while G109 holds); a source edited before a held reading's yes; a hidden message of a visible
@@ -124,7 +139,7 @@ asks"; no kept answer and no row of the pack holds the passage's words after it.
 ## The names other packs lean on
 `NAMES.md` in the job folder is the whole page: the verbs `extract.candidates`, `extract.screen`, `extract.phrase.read`
 (the workspace's one temporal phrase reader), `extract.owed.page`, `extract.owed.done`, `extract.owed.reopen`,
-`extract.hint.put`, `extract.hint.drop`; the kinds `extract.owed` and `extract.hint`; the words. A caller of
+`extract.hint.put`, `extract.hint.drop`; the kinds `extract.owed`, `extract.hint` and (internal) `extract.turn_of`; the words. A caller of
 `extract.candidates` needs `tag.read`, `resolve.read`, `model.generate.unkept`, `model.bind` and `model.attempt.free.unkept` too
 (a nested verb needs the first caller's power).
 NAMES[talk]: a turn's `side` reads `A` as the person, `B` as the agent, and counts only where the message row's
@@ -136,4 +151,8 @@ The mend run changed: `LeftOutWhy::Unstated` (last), `extract.hint.drop` one way
 `Candidate.evidence` and `Candidate.witnesses` (last) with the form `Cited`; `extract.hint.drop` takes `HintNamed`
 (one hint by its key), is of the class `checkin.class.delete_items` with the loss of data with no copy, and ends in
 the receipt word `extract.hint_dropped`; `extract.hint.put` states no undo and answers `HintsChanged.made`; the stored
-`OwedRow.scored_from`; `talk.message` is heard.
+`OwedRow.scored_from`; `talk.message` is heard. The THIRD mend run changed (NAMES line in `LEAD.md`, the page
+WHOLE in the job folder): the stored `OwedRow.scored_from` is `Vec<TextRead>` (a fingerprint of each text as read)
+and `OwedRow.checked_at`; the owed row's key ends in a fingerprint of the scored keys; the kind `extract.turn_of`
+(`TurnOf`); `extract.owed.done` checks each text's fingerprint; `extract.hint.drop` takes a hint of a claim in any
+state.
