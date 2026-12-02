@@ -100,7 +100,7 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     match (&args.window, plan.now_anchor) {
         (Some(window), _) if window.clock == Clock::Learned => {
             time_is_question = true;
-            let hits = read_by_learned_time(core, view, window.from_ms, window.until_ms, cx.at.0, &wants, limit);
+            let hits = read_by_learned_time(core, view, window.from_ms, window.until_ms, cx.at.0, &args.kinds, &wants, limit);
             reads.push(ReadMade { read: Read::Time, hits: hits.len() as u32 });
             for (key, row, score) in hits {
                 found.entry(key).or_insert(Candidate { row, words: 0.0, vector: 0.0, time: 0.0 }).time = score;
@@ -239,13 +239,16 @@ fn read_until_enough(core: &dyn CoreCalls, view: &dyn View, mut query: Query, wa
 
 /// The rows of Memory's three content tables written inside the window on the learned clock, scored by their
 /// nearness to it (the old read by time's sigmoid, at the default sigma).
-fn read_by_learned_time(core: &dyn CoreCalls, view: &dyn View, from_ms: Option<u64>, until_ms: Option<u64>, now_ms: u64, wants: &dyn Fn(&Row) -> bool, limit: usize) -> Vec<(RowKey, Row, f32)> {
+fn read_by_learned_time(core: &dyn CoreCalls, view: &dyn View, from_ms: Option<u64>, until_ms: Option<u64>, now_ms: u64, kinds: &[core_pack_api::base::register::Name], wants: &dyn Fn(&Row) -> bool, limit: usize) -> Vec<(RowKey, Row, f32)> {
     let filter = Filter { kinds: Vec::new(), inside: None, written: Window { from: from_ms.map(Moment), until: until_ms.map(Moment) } };
     let anchor = (from_ms.unwrap_or(0) / 1000, until_ms.unwrap_or(now_ms) / 1000);
     let scoring = TimeScoring { clock: AnchorClock::Learned, anchor, learned_anchor: anchor, sigma: DEFAULT_SIGMA_SECS, now: now_ms / 1000, temporal_floor: TEMPORAL_FLOOR, recency_decay_tau_secs: RECENCY_DECAY_TAU_SECS, alpha: 1.0 };
     let mut hits = Vec::new();
     for table in [TABLE_RECORD, TABLE_ENTITY, TABLE_CLAIM] {
-        for seen in core.memory().read_rows(view, &table, &filter, 0).into_iter().filter(|seen| wants(&seen.row)) {
+        // Every row the filter gives lies inside the window and scores the same, so the read is cut at `limit` in
+        // key order, as the sort below would cut it: a wide window reads no more than the list's depth per table.
+        let filter = Filter { kinds: kinds.to_vec(), ..filter.clone() };
+        for seen in core.memory().read_rows(view, &table, &filter, limit).into_iter().filter(|seen| wants(&seen.row)) {
             let learned = seen.row.stamp.when.0 / 1000;
             let score = score_by_time(0_u8, RowClocks { occurred_start: learned, occurred_end: learned, learned_at: learned }, &scoring).score;
             hits.push((seen.key, seen.row, score));
