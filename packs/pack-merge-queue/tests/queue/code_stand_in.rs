@@ -135,7 +135,9 @@ impl CompiledBody for CodeStandIn {
         if name == &REGISTER {
             let register: RegisterArgs = postcard::from_bytes(&args).expect("register args");
             let writer = WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Human }, at: cx.at };
-            let new = NewEntity { origin: cx.act.to_stored().to_vec(), place: cx.place, label: register.name, fields: Default::default(), level: level::PRIVATE, document: None, source: Source::UserStated, written_from: Vec::new() };
+            // A test asks for a repository that only the Owner is shown by its name.
+            let level = if register.name.starts_with("a sealed") { level::SEALED } else { level::PRIVATE };
+            let new = NewEntity { origin: cx.act.to_stored().to_vec(), place: cx.place, label: register.name, fields: Default::default(), level, document: None, source: Source::UserStated, written_from: Vec::new() };
             let (EntityId(id), batch) = core.memory().put_entity(view, &repository_kind(), &writer, new)?;
             answer(&id, batch)
         } else if name == &COMMIT_RECORD {

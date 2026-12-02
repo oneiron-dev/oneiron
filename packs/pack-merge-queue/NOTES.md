@@ -17,7 +17,7 @@
 A second reader read the first build line by line (2 heavy lines, 10 middle, 4 light). This run merged the core's
 newer base, checked each line in the code, mended it with a test and looked for its twins. Numbers at this tip:
 6,089 lines by `tools/check_budget.py` (this run: +380 -159 of code, +318 -42 of tests); the check after a one-line
-edit 0.50 to 0.77 s; 73 tests (45 beside the code, 28 through the base host) in 6.5 s under load.
+edit 0.50 to 0.77 s; 74 tests (45 beside the code, 29 through the base host) in about 6 s under load.
 
 What changed in the rules:
 - A BATCH WHOSE BASE MOVED NEEDS A NEW BASE (the old driver's hold of that name). When the head does not name the
@@ -62,8 +62,8 @@ The gate after this run, where it differs from the table below:
   the queue; the rows are true up to the held move.
   `a_landing_refused_at_the_second_prefix_says_how_far_the_head_got_and_the_next_step_lands_the_rest_once`.
 - 6: PASSED with a batch stored and a head named when the outsider reads; the outsider holds the power in another
-  place. A reader INSIDE the project who is not shown the repository's row is tried by no test (the stand-in puts
-  the repository where every member of the project reads it).
+  place. A reader INSIDE the project who holds the power and is not shown the repository (it is sealed) is given
+  no row either: `a_member_of_the_project_who_is_not_shown_the_repository_gets_no_row_of_its_queue_from_queue_status`.
 - 7: also proved for the verdicts of the queue's own checks and the rows of `queue.contract`
   (`an_erase_of_the_repository_takes_the_verdicts_of_its_checks_and_their_named_outputs_with_the_body_switched_off`).
   Still NOT PASSED: MQ-N2, and MQ-N5 (no test can scan stored large bytes: a log and an output are large bytes).

@@ -2,7 +2,7 @@
 //! test is named as the sentence it proves. The paths that stage in windows, ask a filler and halve a red batch
 //! call the modules of rules whose bodies are ported on other branches: their sentences have no test here yet.
 
-use crate::code_stand_in::POINTER;
+use crate::code_stand_in::{POINTER, REGISTER, RegisterArgs};
 use crate::{base, call_as, change, done_as, elsewhere, home, id, owner, owner_answer, pointer, repository, run, status, vault};
 use core_grant::Reach;
 use core_pack_api::decls::grant::Holder;
@@ -126,6 +126,28 @@ fn a_reader_who_may_not_read_the_repositorys_project_gets_no_proposal_no_verdict
     // A change entered from the other world names a repository its caller is not shown: nothing is written.
     refused(call_as(&mut vault, &outsider.key, verbs::ENTER, &change(repository, "a stranger's change", &[], None), elsewhere()));
     assert_eq!(status(&mut vault, repository).proposals.len(), 1);
+}
+
+/// Sentence 6, the reader INSIDE the project: the queue's rows are read by the readers of the repository's row they
+/// were written from. A member of the repository's own project holds `queue.status` by the preset; the repository
+/// is sealed (the Owner's alone), so the member is not shown it and gets no proposal, no hold and no verdict.
+#[test]
+fn a_member_of_the_project_who_is_not_shown_the_repository_gets_no_row_of_its_queue_from_queue_status() {
+    let mut vault = vault();
+    let repository: core_pack_api::base::fingerprint::Id = owner(&mut vault, REGISTER, &RegisterArgs { name: "a sealed repository".into() });
+    let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[id("a symbol")], None));
+    let _: HoldMoved = owner(&mut vault, verbs::HOLD_DECLARE, &HoldArgs { repository, held_by_try: id("a try"), symbols: vec![id("a symbol")] });
+    let _: Recorded = owner(&mut vault, verbs::CHECK_RECORD, &record_args(repository, "a tree", "a try", true));
+    let seen = status(&mut vault, repository);
+    assert_eq!((seen.proposals.len(), seen.holds.len(), seen.verdicts.len()), (1, 1, 1), "the Owner is shown the rows");
+    let member = vault.let_in("a member", Some(home()));
+    let theirs: Status = done_as(call_as(&mut vault, &member.key, verbs::STATUS, &StatusArgs { repository }, home()));
+    assert_eq!(theirs, Status { head: None, green: None, proposals: vec![], batches: vec![], verdicts: vec![], holds: vec![] }, "in the project, with the power, and shown nothing");
+    // The same member is shown the rows of a repository he may read.
+    let open = crate::repository(&mut vault);
+    let _: Moved = owner(&mut vault, verbs::ENTER, &change(open, "change two", &[], None));
+    let shown: Status = done_as(call_as(&mut vault, &member.key, verbs::STATUS, &StatusArgs { repository: open }, home()));
+    assert_eq!(shown.proposals.len(), 1, "the reader rule, not the place, is what hid the first");
 }
 
 /// Sentence 7, on the rows this build writes (no contract row yet): with the pack's body switched off, the Owner's
