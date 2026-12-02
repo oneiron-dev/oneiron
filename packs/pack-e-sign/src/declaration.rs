@@ -2,6 +2,7 @@
 //! and nothing else.
 use crate::forms::names as form;
 use crate::{EFFECT_ROWS, EFFECT_SENT_OUTSIDE, PACK, keys, kinds, port, verbs, words};
+use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::schedule::{JobDecl, When};
@@ -57,10 +58,16 @@ fn seal_port() -> PortDecl {
 // CHOICE[SIGN-1]: the request is rows of the pack's own tables and no entity.
 // CHOICE[SIGN-2]: the events are the one record of who did what; there is no second audit table.
 fn declared_kinds() -> Vec<KindDecl> {
+    use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
     let mut request = KindDecl::new(kinds::REQUEST, kinds::REQUEST, Shape::Table);
-    // An event and a sealed copy are keyed under their request's stored id and go with it.
-    request.erased_with = vec![kinds::EVENT, kinds::ITEM, kinds::SEALED, kinds::SIGNATURE_IMAGE];
-    vec![request, KindDecl::new(kinds::EVENT, kinds::EVENT, Shape::Table), KindDecl::new(kinds::ITEM, kinds::ITEM, Shape::Table), KindDecl::new(kinds::SEALED, kinds::SEALED, Shape::Table), KindDecl::new(kinds::SIGNATURE_IMAGE, kinds::SIGNATURE_IMAGE, Shape::Table)]
+    // What goes with a request: its first event's record, which stands at the request's own id (and with that
+    // record every event written from it), and the rows keyed under the request's stored id.
+    request.erased_with = vec![kinds::EVENT, kinds::EVENT_REF, kinds::ITEM, kinds::SEALED, kinds::SIGNATURE_IMAGE];
+    // An event is content: a record of Memory's, in no index, erased with its lineage and archive mark.
+    let mut event = KindDecl::new(kinds::EVENT, TABLE_RECORD, Shape::Record);
+    event.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    let table = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table);
+    vec![request, event, table(kinds::EVENT_REF), table(kinds::ITEM), table(kinds::SEALED), table(kinds::SIGNATURE_IMAGE)]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {

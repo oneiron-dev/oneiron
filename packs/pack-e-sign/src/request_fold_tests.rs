@@ -563,7 +563,8 @@ fn the_events_are_one_chain_and_the_state_is_read_from_it() {
         first.actor.clone(),
         6,
         stand_in_hash,
-    );
+    )
+    .unwrap();
     let rows = vec![first, second];
     check_event_chain(&rows, stand_in_hash).unwrap();
     assert_eq!(

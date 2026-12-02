@@ -235,6 +235,14 @@ pub struct RequestRow {
     pub frozen: Vec<[u8; 32]>,
 }
 
+/// The stored row of one event's place in its request's chain (kind `esign.event_ref`): the id of the record of
+/// Memory's that holds the event. The row's key is the request, the event's sequence and its hash; no word of the
+/// event is here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventRef {
+    pub record: Id,
+}
+
 /// The stored row of one frozen item (kind `esign.item`); the row uses the item's bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemRow {

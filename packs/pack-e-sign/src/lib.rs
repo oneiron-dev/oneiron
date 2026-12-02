@@ -23,7 +23,7 @@ pub mod signing_ceremony;
 #[cfg(test)]
 mod tests;
 
-pub use body::{EsignBody, coherent, day_text, event_hash};
+pub use body::{EVENT_FIELD, EsignBody, coherent, day_text, event_hash};
 pub use declaration::{RULES_SEED, VERSION, declaration};
 
 use core_pack_api::base::register::Name;
@@ -62,8 +62,13 @@ pub mod kinds {
     /// One signing request: its state, the count of its events and the hash of the last one. Ids, states and
     /// moments, no word of content.
     pub const REQUEST: Name = Name::new("esign.request");
-    /// One event of a request's chain, written once; it goes with its request.
+    /// One event of a request's chain: a record of Memory's (in Memory's own table), written once. It holds what
+    /// the event says: names, addresses, values, evidence. The first event's record is the request's root (the
+    /// request's id is that record's id); every later one is written from it, and all go with the request.
     pub const EVENT: Name = Name::new("esign.event");
+    /// The place of one event in its request's chain: keyed by the request, the event's sequence and its hash; it
+    /// holds the id of the event's record and no word of it. It goes with its request.
+    pub const EVENT_REF: Name = Name::new("esign.event_ref");
     /// One frozen item of a request: the hash and length of its bytes; the row uses the bytes. It goes with its
     /// request.
     pub const ITEM: Name = Name::new("esign.item");
@@ -126,15 +131,13 @@ pub mod keys {
 pub mod purposes {
     use core_pack_api::base::fingerprint::Purpose;
     use core_pack_api::base::register::Name;
-    /// A request's id, made from the act that drafted it.
-    pub const REQUEST_ID: Purpose = Purpose::new("esign.request_id");
     /// The hash an event's row is named by in the row after it.
     pub const EVENT_HASH: Purpose = Purpose::new("esign.event_hash");
     /// The id that binds one seal to one item of one request.
     pub const SEAL_OPERATION: Purpose = Purpose::new("esign.seal_operation");
     /// The reference a field's value names a signature image by: the request, the recipient and the image's bytes.
     pub const SIGNATURE_IMAGE: Purpose = Purpose::new("esign.signature_image_ref");
-    pub const NAMES: &[Name] = &[Name::new("esign.request_id"), Name::new("esign.event_hash"), Name::new("esign.seal_operation"), Name::new("esign.signature_image_ref")];
+    pub const NAMES: &[Name] = &[Name::new("esign.event_hash"), Name::new("esign.seal_operation"), Name::new("esign.signature_image_ref")];
 }
 
 /// The effect its writes reach: its own rows change. Unguarded.
@@ -194,8 +197,11 @@ pub mod words {
     pub const SEAL_NOT_MADE: Name = Name::new("esign.seal_not_made");
     /// A ceiling in code on a count or a size the caller chose; the text says which.
     pub const CEILING: Name = Name::new("esign.ceiling");
+    /// Two events of the request name the same event before them (two machines each appended at one place). Both
+    /// are kept; the request takes no signature, starts no seal and is not read until the fork is settled.
+    pub const CHAIN_FORKED: Name = Name::new("esign.chain_forked");
 
-    pub const ALL: &[Name] = &[UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_REQUEST, REQUEST_INVALID, NOT_YOUR_TURN, WINDOW_ENDED, REQUEST_ENDED, NO_SEALER_HERE, VERSION_CHANGED, NEEDS_A_HUMAN, NOT_THIS_RECIPIENT, SEAL_NOT_MADE, CEILING];
+    pub const ALL: &[Name] = &[UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_REQUEST, REQUEST_INVALID, NOT_YOUR_TURN, WINDOW_ENDED, REQUEST_ENDED, NO_SEALER_HERE, VERSION_CHANGED, NEEDS_A_HUMAN, NOT_THIS_RECIPIENT, SEAL_NOT_MADE, CEILING, CHAIN_FORKED];
 }
 
 /// The compiled body a host adds beside [`declaration`].

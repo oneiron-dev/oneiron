@@ -1,7 +1,7 @@
 //! The declaration, checked alone: it validates beside the core's own, and its pin does not move.
 use crate::*;
 use core_pack::{CORE, put_together, validate};
-use crate::event_chain::{check_event_chain, next_event_row};
+use crate::event_chain::{ENDING_EVENTS_KEPT_FREE, EVENTS_AT_MOST, append_admitted, check_event_chain, forked, next_event_row};
 use crate::request_forms::{EsignAuditActor, EsignEvent, EsignEventRow, Refused, canonical_reference};
 use crate::seal_port::{ActiveContent, SealDegrade, SealDegradeReason, SealProfile, SealVerdict, Sealed, Verdict};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -12,7 +12,10 @@ use proptest::prelude::*;
 fn the_declaration_validates_and_every_name_it_uses_resolves() {
     let d = declaration();
     validate(&d).expect("the declaration validates");
-    put_together(&Declaration::new(CORE, Version::new(0, 0, 1)), &[d.clone()]).expect("it joins the core's own declaration");
+    // The core's own declaration carries Memory's kinds: an event is a record of Memory's and names its side rows.
+    let mut core = Declaration::new(CORE, Version::new(0, 0, 1));
+    core.kinds = core_memory::kinds();
+    put_together(&core, &[d.clone()]).expect("it joins the core's own declaration");
     assert_eq!(d.pin(), declaration().pin(), "the pin is stable");
 }
 
@@ -73,7 +76,7 @@ fn chain(len: usize) -> Vec<EsignEventRow> {
     for n in 0..len {
         let actor = EsignAuditActor { actor: Id::of(TEST, &[b"actor"]).to_hex(), ip: None, user_agent: None };
         let row = next_event_row(&rows, EsignEvent::Viewed { recipient: format!("recipient {n}") }, actor, 100 + n as u64, event_hash);
-        rows.push(row);
+        rows.push(row.expect("a later event follows"));
     }
     rows
 }
@@ -169,4 +172,48 @@ fn every_event_the_body_writes_has_a_declared_receipt_word_and_none_is_an_error_
     // No reminder is written by this build: its word is not declared.
     assert_eq!(receipts::of("reminded"), None);
     assert_eq!(receipts::ALL.len(), 14);
+}
+
+/// The old ledger's rule (`ledger.rs`, "event clock moved backwards"): an event earlier than the last one is refused
+/// before a row is made, so no later read meets a chain that runs back in time.
+#[test]
+fn an_event_earlier_than_the_last_one_is_refused_before_a_row_is_made() {
+    let rows = chain(3);
+    let actor = rows[0].actor.clone();
+    let early = next_event_row(&rows, EsignEvent::Sent, actor.clone(), rows[2].at - 1, event_hash);
+    assert_eq!(early, Err(Refused("event clock moved backwards")));
+    let at_the_same_moment = next_event_row(&rows, EsignEvent::Sent, actor, rows[2].at, event_hash).expect("the same second follows");
+    assert_eq!(at_the_same_moment.sequence, 3);
+}
+
+/// The chain's ceiling is met at the append and never at a read: an ordinary event is refused while places are
+/// still free for the events that end a request, and a chain of any length that was written still checks.
+#[test]
+fn the_ceiling_of_a_chain_refuses_the_append_and_keeps_places_free_for_the_events_that_end_a_request() {
+    let last_ordinary = EVENTS_AT_MOST - ENDING_EVENTS_KEPT_FREE;
+    assert_eq!(append_admitted(last_ordinary - 1, false), Ok(()));
+    assert_eq!(append_admitted(last_ordinary, false), Err(Refused("too many document events")));
+    assert_eq!(append_admitted(last_ordinary, true), Ok(()), "a void, a decline, an expiry and the seal still land");
+    assert_eq!(append_admitted(EVENTS_AT_MOST - 1, true), Ok(()));
+    assert_eq!(append_admitted(EVENTS_AT_MOST, true), Err(Refused("too many document events")));
+    // A read has no ceiling: a chain longer than the ceiling (written before it, or on another machine) checks.
+    let cheap = |row: &EsignEventRow| { let mut hash = [0; 32]; hash[..8].copy_from_slice(&(row.sequence + 1).to_be_bytes()); hash };
+    let actor = EsignAuditActor { actor: String::new(), ip: None, user_agent: None };
+    let long: Vec<EsignEventRow> = (0..EVENTS_AT_MOST as u64 + 2).map(|sequence| {
+        let mut previous = [0; 32];
+        previous[..8].copy_from_slice(&sequence.to_be_bytes());
+        EsignEventRow { sequence, previous_sha256: if sequence == 0 { [0; 32] } else { previous }, event: EsignEvent::Sent, actor: actor.clone(), at: 1 }
+    }).collect();
+    assert_eq!(check_event_chain(&long, cheap), Ok(()));
+}
+
+/// Two events that name the same event before them are a fork; one chain is none.
+#[test]
+fn two_events_that_name_the_same_event_before_them_are_a_fork() {
+    let mut rows = chain(4);
+    assert!(!forked(&rows));
+    let mut other = rows[3].clone();
+    other.event = EsignEvent::Sent;
+    rows.push(other);
+    assert!(forked(&rows));
 }

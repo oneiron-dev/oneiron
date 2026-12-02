@@ -2,6 +2,7 @@
 //! sentence of the pack's gate that this build reaches is one test, named as the sentence; the port `esign.seal`
 //! is filled by the test filler `stand_sealer`.
 
+mod event_records;
 mod stand_sealer;
 
 use core_gate::types::CallAnswer;
@@ -328,10 +329,10 @@ fn erase_the_request_its_events_items_and_sealed_copies_are_gone_in_the_erases_c
     assert_eq!(shown(&mut vault, request).state.status, Status::Completed);
     // Where the words and the bytes sit before the erase: a row stands in each of the pack's five tables.
     let tables: std::collections::BTreeSet<String> = vault.stored_rows().into_iter().map(|(key, _)| key.table.as_str().to_string()).filter(|table| table.starts_with("esign.")).collect();
-    assert_eq!(tables.into_iter().collect::<Vec<_>>(), ["esign.event", "esign.item", "esign.request", "esign.sealed", "esign.signature_image"]);
+    assert_eq!(tables.into_iter().collect::<Vec<_>>(), ["esign.event_ref", "esign.item", "esign.request", "esign.sealed", "esign.signature_image"]);
     vault.reopen();
-    let holding = vault.tables_holding(TITLE.as_bytes());
-    assert_eq!(holding, ["esign.event (esign.event)"], "the request's words stand in its events and nowhere else");
+    let holding: std::collections::BTreeSet<String> = vault.tables_holding(TITLE.as_bytes()).into_iter().collect();
+    assert_eq!(holding.into_iter().collect::<Vec<_>>(), ["memory.record (esign.event)"], "the request's words stand in its events, which are records of Memory's, and nowhere else");
     assert!(!vault.large_bytes_holding(b"orchard cottage lease").is_empty(), "the frozen item and its sealed copy are stored");
     vault.reopen();
     let switch = |vault: &mut Vault, verb: Name| done(vault.owner_answer(verb.clone(), &pack_e_sign::PACK, core_vault::log::log_place()), &verb);
@@ -340,8 +341,8 @@ fn erase_the_request_its_events_items_and_sealed_copies_are_gone_in_the_erases_c
     vault.ticks_and_refusals(4);
     assert!(vault.tables_holding(TITLE.as_bytes()).is_empty(), "no row holds the request's words");
     assert!(vault.large_bytes_holding(b"orchard cottage lease").is_empty(), "no stored large bytes hold the item or its sealed copy");
-    let left: Vec<String> = vault.stored_rows().into_iter().filter(|(key, _)| key.table.as_str().starts_with("esign.")).map(|(key, _)| key.table.as_str().to_string()).collect();
-    assert!(left.is_empty(), "no row of the pack's own tables stays: {left:?}");
+    let left: Vec<String> = vault.stored_rows().into_iter().filter(|(key, row)| key.table.as_str().starts_with("esign.") || row.kind.as_str().starts_with("esign.")).map(|(key, row)| format!("{} ({})", key.table, row.kind)).collect();
+    assert!(left.is_empty(), "no row of the pack's own tables and no record of its kind stays: {left:?}");
 }
 
 #[test]

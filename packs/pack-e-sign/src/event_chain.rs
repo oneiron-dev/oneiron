@@ -4,8 +4,32 @@
 use crate::request_fold::EsignState;
 use crate::request_forms::{Checked, EsignEvent, EsignEventRow, Refused};
 
-/// The most events one request's chain is read with (added in the port: the old chain had no ceiling).
+/// The most events one request's chain is WRITTEN to: a ceiling in code on a count the callers choose (a signer may
+/// save a field any number of times). It bounds the append, before anything is written; a read has no ceiling, so
+/// no read meets a chain it cannot load (the old chain had none: added in the port, by the rule that what is taken
+/// in is bounded).
 pub const EVENTS_AT_MOST: usize = 100_000;
+/// The places of the chain kept free for the events that end a request (a decline, a void, an expiry, the seal):
+/// an ordinary event is refused this many places before the ceiling, so a full chain can still be ended.
+pub const ENDING_EVENTS_KEPT_FREE: usize = 64;
+
+/// Whether one more event may follow `standing` events: an event that ends the request up to the ceiling, any other
+/// up to the places kept free before it.
+pub fn append_admitted(standing: usize, ends_the_request: bool) -> Checked<()> {
+    let room = if ends_the_request { EVENTS_AT_MOST } else { EVENTS_AT_MOST - ENDING_EVENTS_KEPT_FREE };
+    if standing >= room {
+        return Err(Refused("too many document events"));
+    }
+    Ok(())
+}
+
+/// Whether two of `rows` name the same event before them: a FORK, two machines that each appended at one place.
+/// Both events stand (an event's key holds its place in the chain and its own hash), and the request is read by
+/// neither branch until the fork is settled.
+pub fn forked(rows: &[EsignEventRow]) -> bool {
+    let mut named = std::collections::BTreeSet::new();
+    rows.iter().any(|row| !named.insert((row.sequence, row.previous_sha256)))
+}
 
 /// Whether `rows`, in the order of their sequence, are one hash chain from the first event: the sequences run from
 /// 0 with no gap, each row names the hash of the row before (zero for the first), and no row is earlier than the
@@ -14,9 +38,6 @@ pub fn check_event_chain(
     rows: &[EsignEventRow],
     hash_of: impl Fn(&EsignEventRow) -> [u8; 32],
 ) -> Checked<()> {
-    if rows.len() > EVENTS_AT_MOST {
-        return Err(Refused("too many document events"));
-    }
     let mut previous = [0; 32];
     let mut previous_at = 0;
     for (index, row) in rows.iter().enumerate() {
@@ -37,9 +58,6 @@ pub fn fold_event_rows(rows: &[EsignEventRow]) -> Checked<Option<EsignState>> {
     let EsignEvent::Drafted { document } = &first.event else {
         return Err(Refused("missing document draft"));
     };
-    if rows.len() > EVENTS_AT_MOST {
-        return Err(Refused("too many document events"));
-    }
     let mut state = EsignState::draft(document.clone(), first.at)?;
     for row in rest {
         state.apply(&row.event, row.at)?;
@@ -47,19 +65,25 @@ pub fn fold_event_rows(rows: &[EsignEventRow]) -> Checked<Option<EsignState>> {
     Ok(Some(state))
 }
 
-/// The row that follows `rows` with `event`: its sequence and the hash of the last row.
+/// The row that follows `rows` with `event`: its sequence and the hash of the last row. An event whose moment is
+/// before the last event's is refused (the old ledger's rule, checked before anything is written), and so is one
+/// past the chain's ceiling.
 pub fn next_event_row(
     rows: &[EsignEventRow],
     event: EsignEvent,
     actor: crate::request_forms::EsignAuditActor,
     at: u64,
     hash_of: impl Fn(&EsignEventRow) -> [u8; 32],
-) -> EsignEventRow {
-    EsignEventRow {
+) -> Checked<EsignEventRow> {
+    if rows.last().is_some_and(|prior| at < prior.at) {
+        return Err(Refused("event clock moved backwards"));
+    }
+    append_admitted(rows.len(), event.narrows() || matches!(event, EsignEvent::Sealed { .. }))?;
+    Ok(EsignEventRow {
         sequence: rows.len() as u64,
         previous_sha256: rows.last().map_or([0; 32], hash_of),
         event,
         actor,
         at,
-    }
+    })
 }

@@ -2,7 +2,7 @@
 //! work through the port. The state of a request is read from its events, every time: the request's own row holds
 //! ids, states and moments for a list and for those who hear it, and decides nothing.
 use crate::declaration::{REMIND_STEPS_DAYS, SEAL_RETRY_MS, WINDOW_DAYS, declaration};
-use crate::event_chain::{check_event_chain, fold_event_rows, next_event_row};
+use crate::event_chain::{check_event_chain, fold_event_rows, forked, next_event_row};
 use crate::forms::*;
 use crate::request_fold::EsignState;
 use crate::request_forms::*;
@@ -11,12 +11,14 @@ use crate::signing_ceremony::{LinkStanding, SigningAction, SigningCaller, Signin
 use crate::{PACK, keys, kinds, port, purposes, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::WriterClass;
-use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, Draft, Expected, RowKey, View};
+use core_pack_api::decls::grant::HolderKind;
+use core_pack_api::rows::memory::{NewRecord, RecordBody, RecordId, Source, WriteContext, Writer, WriterClass, record_key};
+use core_pack_api::rows::scope::{Moment, Place, level};
+use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, Draft, Expected, KindDecl, RowKey, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, NextMove, Pin, PortAnswer, PortCall, WorkTry, armed_about, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use std::collections::BTreeMap;
 
 /// The most bytes one frozen item is taken with: a ceiling in code (the old engine's bound on a PDF, 256 MiB).
 pub const ORIGINAL_BYTES_AT_MOST: usize = 256 << 20;
@@ -88,6 +90,26 @@ fn under(kind: Name, request: Id, part: &[u8], number: &[u8]) -> RowKey {
     RowKey::new(kind, [request.to_stored().as_slice(), part, number].concat())
 }
 
+/// The field of an event's record that holds the event as it was written (JSON of [`EsignEventRow`]).
+pub const EVENT_FIELD: &str = "event";
+
+/// The key of one event's place in its request's chain: the request, then the event's sequence AND its own hash.
+/// Two machines that each append at the same place write two keys, and both events stand.
+fn event_ref_key(request: Id, sequence: u64, hash: &[u8; 32]) -> RowKey {
+    under(kinds::EVENT_REF, request, b"/event/", &[sequence.to_be_bytes().as_slice(), hash].concat())
+}
+
+/// Who writes an event's record: the proved class of a person's act; an act of the pack's own, of a machine or of
+/// another pack writes as an agent (the door writes the proved actor's id, and no body can raise a class to a
+/// person's).
+fn event_writer(cx: &ActContext, core: &dyn CoreCalls) -> WriteContext {
+    let class = match cx.actor.kind {
+        HolderKind::Person => core.memory().writer().map_or(WriterClass::Human, |proved| proved.class),
+        _ => WriterClass::Agent,
+    };
+    WriteContext { writer: Writer { id: cx.actor.id, class }, at: cx.at }
+}
+
 fn item_key(request: Id, item: u32) -> RowKey {
     under(kinds::ITEM, request, b"/item/", &item.to_be_bytes())
 }
@@ -140,6 +162,8 @@ fn status_of(state: &EsignState) -> Status {
 struct Loaded {
     id: Id,
     row: RequestRow,
+    /// The version of the request's row as this act read it; none for a request this act drafts.
+    version: Option<Id>,
     place: Place,
     events: Vec<EsignEventRow>,
     /// How many events stood when the act read the request: the ones after them are this act's.
@@ -148,53 +172,92 @@ struct Loaded {
 }
 
 impl Loaded {
-    /// The request of this id, cut to the call's place: a request out of reach answers as one that is not there.
-    fn read(cx: &ActContext, view: &dyn View, id: Id) -> Result<Loaded, Refusal> {
+    /// The request of this id, cut to the call's place: a request out of reach answers as one that is not there,
+    /// and so does one whose events this act's view does not give (one rule for every read). Its events are records
+    /// of Memory's, found by the rows of the pack's own table that name each event's place in the chain.
+    fn read(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, id: Id) -> Result<Loaded, Refusal> {
         let gone = || refusal(words::NO_SUCH_REQUEST, "no request with that id at this place");
         let stored = view.get(&RowKey::by_id(kinds::REQUEST, id)).filter(|row| row.place.is_inside(&cx.place)).ok_or_else(gone)?;
         let row: RequestRow = stored.read_in_form().map_err(|_| unreadable("the request's row"))?;
         let prefix = [id.to_stored().as_slice(), b"/event/"].concat();
-        let events = view.scan(&kinds::EVENT, &prefix).into_iter().map(|(_, row)| row.read_in_form::<EsignEventRow>().map_err(|_| unreadable("an event's row"))).collect::<Result<Vec<_>, _>>()?;
+        let mut events = Vec::new();
+        for (key, named) in view.scan(&kinds::EVENT_REF, &prefix) {
+            let named: EventRef = named.read_in_form().map_err(|_| unreadable("an event's place in the chain"))?;
+            let record = core.memory().read_row(view, &record_key(RecordId(named.record))).ok_or_else(gone)?;
+            let event: EsignEventRow = record.read::<RecordBody>().and_then(|body| serde_json::from_str(body.fields.get(EVENT_FIELD)?).ok()).ok_or_else(|| unreadable("an event's record"))?;
+            // The key says where the event stands and what it is: a record that is another event is no event of this chain.
+            if key != event_ref_key(id, event.sequence, &event_hash(&event)).key {
+                return Err(invalid(Refused("broken document hash chain")));
+            }
+            events.push(event);
+        }
+        if forked(&events) {
+            return Err(refusal(words::CHAIN_FORKED, "two events of this request name the same event before them: two machines each appended at one place, and both events are kept; the request takes no act until the fork is settled"));
+        }
         check_event_chain(&events, event_hash).map_err(invalid)?;
         // The request's row names the count and the hash of the last event: a changed or missing last row shows too.
         if row.events != events.len() as u64 || row.head != events.last().map_or([0; 32], event_hash) {
             return Err(invalid(Refused("broken document hash chain")));
         }
         let state = fold_event_rows(&events).map_err(invalid)?.ok_or_else(gone)?;
-        Ok(Loaded { id, row, place: stored.place, read_events: events.len(), events, state })
+        Ok(Loaded { id, row, version: Some(stored.version()), place: stored.place, read_events: events.len(), events, state })
     }
 
-    /// Applies `event` at the act's moment and puts its row after the chain's last: written once (the key is
-    /// expected absent), naming the hash of the row before.
-    fn append(&mut self, cx: &ActContext, event: EsignEvent, batch: Batch) -> Result<Batch, Refusal> {
+    /// Applies `event` at the act's moment and puts it after the chain's last.
+    fn append(&mut self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, kind: &KindDecl, event: EsignEvent, batch: Batch) -> Result<Batch, Refusal> {
         self.state.apply(&event, seconds(cx)).map_err(invalid)?;
-        self.put_event(cx, event, batch)
+        self.put_event(cx, view, core, kind, event, batch)
     }
 
-    /// Puts the row of an event the state already holds (the ceremony's plan applied it).
-    fn put_event(&mut self, cx: &ActContext, event: EsignEvent, batch: Batch) -> Result<Batch, Refusal> {
+    /// Puts an event the state already holds (the ceremony's plan applied it): a record of Memory's, written once,
+    /// that names the hash of the event before, and the row of its place in the chain. The first event's record is
+    /// the request's root (its id is the request's); every later one is written from it, so an erase of the request
+    /// takes them all. An event earlier than the last one, or past the chain's ceiling, is refused here, before
+    /// anything is written.
+    fn put_event(&mut self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, kind: &KindDecl, event: EsignEvent, batch: Batch) -> Result<Batch, Refusal> {
         let actor = EsignAuditActor { actor: cx.actor.id.to_hex(), ip: None, user_agent: None };
-        let row = next_event_row(&self.events, event, actor, seconds(cx), event_hash);
-        let key = under(kinds::EVENT, self.id, b"/event/", &row.sequence.to_be_bytes());
-        let draft = Draft::in_form(key.clone(), kinds::EVENT, self.place, &row).map_err(|_| unreadable("an event's row"))?;
+        let row = next_event_row(&self.events, event, actor, seconds(cx), event_hash).map_err(|refused| match refused.0 {
+            "too many document events" => refusal(words::CEILING, format!("a request's chain holds at most {} events", crate::event_chain::EVENTS_AT_MOST)),
+            _ => invalid(refused),
+        })?;
+        let writer = event_writer(cx, core);
+        // The record's id is made from the act and the event's number within it, never from what the event says.
+        let written = (self.events.len() - self.read_events) as u32;
+        let origin = [b"event/".as_slice(), &cx.act.to_stored(), &written.to_be_bytes()].concat();
+        let fields = BTreeMap::from([(EVENT_FIELD.to_string(), serde_json::to_string(&row).map_err(|_| unreadable("an event"))?)]);
+        let source = if writer.writer.class == WriterClass::Outside { Source::ToolOutput } else { Source::Observed };
+        let written_from = if row.sequence == 0 { Vec::new() } else { vec![record_key(RecordId(self.id))] };
+        let (RecordId(record), put) = core.memory().put_record(view, kind, &writer, NewRecord { place: self.place, text: String::new(), fields, source, level: level::PRIVATE, written_from, origin })?;
+        if row.sequence == 0 {
+            self.id = record;
+        }
+        let key = event_ref_key(self.id, row.sequence, &event_hash(&row));
+        let draft = Draft::in_form(key.clone(), kinds::EVENT_REF, self.place, &EventRef { record }).map_err(|_| unreadable("an event's place in the chain"))?;
         self.events.push(row);
-        Ok(batch.expect(key, Expected::Absent).put(draft))
+        Ok(batch.and(put).expect(key, Expected::Absent).put(draft))
     }
 
     fn shown(&self) -> RequestState {
         RequestState { request: self.id, status: status_of(&self.state), events: self.events.len() as u64 }
     }
 
-    /// The request's own row as the chain now stands, joined to `batch`, and the answer of a write.
+    /// The request's own row as the chain now stands, joined to `batch`, and the answer of a write. The row is put
+    /// over the version this act read (a draft: over none). An act that wrote no event writes no row: it answers
+    /// the state as it stands, and `batch` as it was handed.
     fn done(mut self, batch: Batch) -> Result<Answer, Refusal> {
         let shown = self.shown();
+        if self.events.len() == self.read_events {
+            return Ok(Answer { output: encode(&shown), batch, ..Answer::default() });
+        }
         self.row.status = shown.status;
         self.row.events = shown.events;
         self.row.head = self.events.last().map_or([0; 32], event_hash);
-        let draft = Draft::in_form(RowKey::by_id(kinds::REQUEST, self.id), kinds::REQUEST, self.place, &self.row).map_err(|_| unreadable("the request's row"))?;
-        // The receipt of the act ends in the word of the last event it wrote; an act that wrote none names none.
-        let ends_in = self.events.get(self.read_events..).and_then(|wrote| wrote.last()).and_then(|row| crate::receipts::of(row.event.receipt_word()));
-        Ok(Answer { output: encode(&shown), batch: batch.put(draft), ends_in, ..Answer::default() })
+        let key = self.request_key();
+        let draft = Draft::in_form(key.clone(), kinds::REQUEST, self.place, &self.row).map_err(|_| unreadable("the request's row"))?;
+        // The receipt of the act ends in the word of the last event it wrote.
+        let ends_in = self.events.last().and_then(|row| crate::receipts::of(row.event.receipt_word()));
+        let expected = self.version.map_or(Expected::Absent, Expected::Version);
+        Ok(Answer { output: encode(&shown), batch: batch.expect(key, expected).put(draft), ends_in, ..Answer::default() })
     }
 
     fn request_key(&self) -> RowKey {
@@ -203,14 +266,15 @@ impl Loaded {
 
     /// The answer of a write, with the expiry armed for the next window to end while the request waits on its
     /// signers: the first among the recipients who still act, or the request's own. One deadline a request: arming
-    /// again moves it. A request that no longer waits is disarmed.
+    /// again moves it. A request that no longer waits is disarmed. An act that wrote no event arms nothing.
     fn done_armed(self, batch: Batch) -> Result<Answer, Refusal> {
         let state = &self.state;
         let windows = state.document.recipients.iter().filter(|known| known.role.acts()).filter_map(|known| state.recipients.get(&known.id)).filter(|progress| progress.signing != SigningStatus::Completed).map(|progress| progress.expires_at);
         let due = Moment(windows.chain([state.document.expires_at]).min().unwrap_or(0).saturating_mul(1_000));
-        let (key, waits) = (self.request_key(), state.status == DocumentStatus::Pending && !state.ready_to_seal());
+        let (key, waits, wrote) = (self.request_key(), state.status == DocumentStatus::Pending && !state.ready_to_seal(), self.events.len() > self.read_events);
         let answer = self.done(batch)?;
-        Ok(if waits { answer.arming(verbs::EXPIRE, key, due) } else { answer.disarming(verbs::EXPIRE, key) })
+        // A step that wrote no event moved no window and ended nothing: the deadline armed before it stands.
+        Ok(if !wrote { answer } else if waits { answer.arming(verbs::EXPIRE, key, due) } else { answer.disarming(verbs::EXPIRE, key) })
     }
 
     /// The caller is the person this recipient names: a person of the vault signs in their own name.
@@ -228,6 +292,11 @@ impl EsignBody {
         let declaration = declaration();
         let pin = declaration.pin();
         EsignBody { declaration, pin }
+    }
+
+    /// The kind of an event's record, as the declaration this body is made from carries it.
+    fn event_kind(&self) -> &KindDecl {
+        self.declaration.kinds.iter().find(|kind| kind.name == kinds::EVENT).expect("the declaration this body is made from holds the kind of an event")
     }
 
     /// The rules a request is drafted under, from the Settings in force: the request carries them from then on
@@ -253,13 +322,13 @@ impl EsignBody {
     }
 
     /// `esign.recipients.set`: the recipients of a draft, whole, checked as a draft under the rules it was drafted with.
-    fn set_recipients(&self, cx: &ActContext, view: &dyn View, args: RecipientsArgs) -> Result<Answer, Refusal> {
-        let mut request = Loaded::read(cx, view, args.request)?;
+    fn set_recipients(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: RecipientsArgs) -> Result<Answer, Refusal> {
+        let mut request = Loaded::read(cx, view, core, args.request)?;
         let mut document = request.state.document.clone();
         document.recipients = args.recipients;
         let rules = document.lifecycle.clone().unwrap_or_else(|| self.lifecycle(cx));
         let document = self.stamped(cx, &document, &rules)?;
-        let batch = request.append(cx, EsignEvent::Drafted { document }, Batch::new())?;
+        let batch = request.append(cx, view, core, self.event_kind(), EsignEvent::Drafted { document }, Batch::new())?;
         request.done(batch)
     }
 
@@ -292,7 +361,7 @@ impl EsignBody {
     }
 
     /// `esign.draft`: the request's row, its first event and one row for each frozen item, which uses the bytes.
-    fn draft(&self, cx: &ActContext, core: &dyn CoreCalls, args: DraftArgs) -> Result<Answer, Refusal> {
+    fn draft(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: DraftArgs) -> Result<Answer, Refusal> {
         if args.originals.len() != args.document.items.len() {
             return Err(refusal(words::REQUEST_INVALID, "one frozen original for each item, in the items' order"));
         }
@@ -311,42 +380,43 @@ impl EsignBody {
         if let Some(waits) = self.pages_hold(cx, core, &document, || Ok(originals.clone()))? {
             return Ok(waits);
         }
-        // The id is made from the act: the same call, told again, drafts the same request.
-        let id = Id::of(purposes::REQUEST_ID, &[cx.act.as_bytes()]);
+        // The request's id is the id of its first event's record, which Memory makes from the act: the same call,
+        // told again, drafts the same request. Until that record is put the act's own id stands in.
         let row = RequestRow { status: Status::Draft, events: 0, head: [0; 32], drafted_by: cx.actor.id, frozen: Vec::new() };
-        let mut loaded = Loaded { id, row, place: cx.place, events: Vec::new(), read_events: 0, state };
-        let mut batch = loaded.put_event(cx, EsignEvent::Drafted { document }, Batch::new())?;
+        let mut loaded = Loaded { id: cx.act, row, version: None, place: cx.place, events: Vec::new(), read_events: 0, state };
+        let mut batch = loaded.put_event(cx, view, core, self.event_kind(), EsignEvent::Drafted { document }, Batch::new())?;
+        let id = loaded.id;
         for (item, bytes) in originals.iter().enumerate() {
             let hash = core.stage_blob(bytes)?;
             let key = item_key(id, item as u32);
             let kept = ItemRow { hash: hash.0, len: bytes.len() as u64 };
             batch = batch.put(Draft::in_form(key.clone(), kinds::ITEM, cx.place, &kept).map_err(|_| unreadable("an item's row"))?).use_blob(key, hash);
         }
-        loaded.done(batch.expect(RowKey::by_id(kinds::REQUEST, id), Expected::Absent))
+        loaded.done(batch)
     }
 
     /// `esign.fields.place`: the fields of a draft, whole, checked as a draft.
     fn place_fields(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: FieldsArgs) -> Result<Answer, Refusal> {
-        let mut request = Loaded::read(cx, view, args.request)?;
+        let mut request = Loaded::read(cx, view, core, args.request)?;
         let event = request.state.placed_fields_draft(&args.fields, seconds(cx)).map_err(invalid)?;
         if let EsignEvent::Drafted { document } = &event
             && let Some(waits) = self.pages_hold(cx, core, document, || self.originals(view, core, &request))?
         {
             return Ok(waits);
         }
-        let batch = request.append(cx, event, Batch::new())?;
+        let batch = request.append(cx, view, core, self.event_kind(), event, Batch::new())?;
         request.done(batch)
     }
 
     /// `esign.draft.discard`: a draft and everything under it is deleted by the pack's own verb.
-    fn discard(&self, cx: &ActContext, view: &dyn View, args: RequestRef) -> Result<Answer, Refusal> {
-        let request = Loaded::read(cx, view, args.request)?;
+    fn discard(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: RequestRef) -> Result<Answer, Refusal> {
+        let request = Loaded::read(cx, view, core, args.request)?;
         if request.state.status != DocumentStatus::Draft {
             return Err(refusal(words::REQUEST_ENDED, "only a draft is discarded: a sent request is voided"));
         }
         let prefix = request.id.to_stored();
         let mut batch = Batch::new().delete(request.request_key());
-        for table in [kinds::EVENT, kinds::ITEM, kinds::SIGNATURE_IMAGE] {
+        for table in [kinds::EVENT_REF, kinds::ITEM, kinds::SIGNATURE_IMAGE] {
             for (key, _) in view.scan(&table, &prefix) {
                 batch = batch.delete(RowKey::new(table.clone(), key));
             }
@@ -357,7 +427,7 @@ impl EsignBody {
     /// `esign.send`: the version is fixed (each item's hash in the request's row), "sent" is written, and the
     /// expiry is armed for the end of the request's window.
     fn send(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: RequestRef) -> Result<Answer, Refusal> {
-        let mut request = Loaded::read(cx, view, args.request)?;
+        let mut request = Loaded::read(cx, view, core, args.request)?;
         // The pages are read once more at the send: a sealer named after the draft has not read them yet.
         if let Some(waits) = self.pages_hold(cx, core, &request.state.document, || self.originals(view, core, &request))? {
             return Ok(waits);
@@ -367,7 +437,7 @@ impl EsignBody {
             let row = view.get(&item_key(request.id, item)).and_then(|row| row.read_in_form::<ItemRow>().ok());
             frozen.push(row.ok_or_else(|| refusal(words::VERSION_CHANGED, "a frozen item of the request is gone"))?.hash);
         }
-        let batch = request.append(cx, EsignEvent::Sent, Batch::new())?;
+        let batch = request.append(cx, view, core, self.event_kind(), EsignEvent::Sent, Batch::new())?;
         request.row.frozen = frozen;
         // A request with only copies and viewers owes its seal at once: no signer is invented (the old fix 9607).
         let (id, owed) = (request.id, request.state.ready_to_seal());
@@ -376,35 +446,35 @@ impl EsignBody {
     }
 
     /// `esign.reseal`: a sealed request owes one more seal, from the frozen original; one at a time.
-    fn reseal(&self, cx: &ActContext, view: &dyn View, args: RequestRef) -> Result<Answer, Refusal> {
-        let mut request = Loaded::read(cx, view, args.request)?;
+    fn reseal(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: RequestRef) -> Result<Answer, Refusal> {
+        let mut request = Loaded::read(cx, view, core, args.request)?;
         if request.state.reseal_pending {
             return Err(refusal(words::REQUEST_INVALID, "reseal already pending"));
         }
         let asked = EsignEvent::ResealRequested { owner: cx.actor.id.to_hex(), authority: format!("act:{}", cx.act.to_hex()) };
         let event = request.events.len() as u64;
-        let batch = request.append(cx, asked, Batch::new())?;
+        let batch = request.append(cx, view, core, self.event_kind(), asked, Batch::new())?;
         let id = request.id;
         Ok(request.done(batch)?.enqueuing(verbs::SEAL_STEP, &seal_work(id, Some(event)), Vec::new()))
     }
 
     /// `esign.extend`: the window moves, and the expiry is armed for its new end.
-    fn extend(&self, cx: &ActContext, view: &dyn View, args: ExtendArgs) -> Result<Answer, Refusal> {
-        let mut request = Loaded::read(cx, view, args.request)?;
-        let batch = request.append(cx, EsignEvent::Extended { expires_at: args.expires_at }, Batch::new())?;
+    fn extend(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ExtendArgs) -> Result<Answer, Refusal> {
+        let mut request = Loaded::read(cx, view, core, args.request)?;
+        let batch = request.append(cx, view, core, self.event_kind(), EsignEvent::Extended { expires_at: args.expires_at }, Batch::new())?;
         request.done_armed(batch)
     }
 
     /// `esign.void`: the request ends with no seal; its expiry is disarmed.
-    fn void(&self, cx: &ActContext, view: &dyn View, args: VoidArgs) -> Result<Answer, Refusal> {
-        let mut request = Loaded::read(cx, view, args.request)?;
-        let batch = request.append(cx, EsignEvent::Voided { reason: args.reason }, Batch::new())?;
+    fn void(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: VoidArgs) -> Result<Answer, Refusal> {
+        let mut request = Loaded::read(cx, view, core, args.request)?;
+        let batch = request.append(cx, view, core, self.event_kind(), EsignEvent::Voided { reason: args.reason }, Batch::new())?;
         request.done_armed(batch)
     }
 
     /// `esign.sign`: one step of the ceremony by a person of the vault whom the recipient names.
     fn sign(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SignArgs) -> Result<Answer, Refusal> {
-        let mut request = Loaded::read(cx, view, args.request)?;
+        let mut request = Loaded::read(cx, view, core, args.request)?;
         request.acts_as(cx, &args.recipient)?;
         // A signature's image is evidence only once it is bound to this recipient of this request.
         if let SignAction::SaveField { value: FieldValue::Signature { image_ref }, .. } = &args.action {
@@ -448,7 +518,7 @@ impl EsignBody {
         };
         let mut batch = Batch::new();
         for event in plan.events {
-            batch = request.append(cx, event, batch)?;
+            batch = request.append(cx, view, core, self.event_kind(), event, batch)?;
         }
         let (id, shown, owed) = (request.id, request.shown(), plan.seal_owed);
         let mut answer = request.done_armed(batch)?;
@@ -460,7 +530,7 @@ impl EsignBody {
     /// `esign.signature.put`: the recipient and the turn are judged BEFORE the bytes are decoded; the image is then
     /// decoded whole under its ceilings, written again as PNG and kept under this recipient of this request.
     fn put_signature(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SignatureArgs) -> Result<Answer, Refusal> {
-        let request = Loaded::read(cx, view, args.request)?;
+        let request = Loaded::read(cx, view, core, args.request)?;
         request.acts_as(cx, &args.recipient)?;
         request.state.require_turn(&args.recipient, seconds(cx)).map_err(invalid)?;
         let png = crate::signature_image::canonical_signature_png(&args.image).map_err(invalid)?;
@@ -490,8 +560,10 @@ impl EsignBody {
         };
         // A request that is gone (erased, discarded) or no longer owes a seal (voided, sealed) ends the work; a
         // request that does not read (a chain that no longer checks) refuses the try, and is seen.
-        let mut request = match Loaded::read(cx, view, id) {
+        let mut request = match Loaded::read(cx, view, core, id) {
             Err(gone) if gone.word == words::NO_SUCH_REQUEST => return Ok(Answer::default()),
+            // No seal starts while a fork stands: the work ends with the fork's word, and what settles the fork owes it again.
+            Err(fork) if fork.word == words::CHAIN_FORKED => return Ok(Answer::default().then(NextMove::GiveUp { word: words::CHAIN_FORKED })),
             read => read?,
         };
         if !request.state.ready_to_seal() {
@@ -564,30 +636,30 @@ impl EsignBody {
             hashes.push(hash.0);
             profiles.push(encode(&(sealed.requested, sealed.achieved, sealed.degraded)));
         }
-        let batch = request.append(cx, EsignEvent::Sealed { rejected, item_sha256: hashes, item_profiles: profiles }, batch)?;
+        let batch = request.append(cx, view, core, self.event_kind(), EsignEvent::Sealed { rejected, item_sha256: hashes, item_profiles: profiles }, batch)?;
         request.done_armed(batch)
     }
 
     /// `esign.expire`: the firing of the job armed for the request, or a holder of its power by hand.
-    fn expire(&self, cx: &ActContext, view: &dyn View, input: &[u8], args: &[u8]) -> Result<Answer, Refusal> {
+    fn expire(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, input: &[u8], args: &[u8]) -> Result<Answer, Refusal> {
         let id = if cx.is_own_act_of(&PACK) {
             Id::from_stored(&armed_about(input)?.key).ok_or_else(|| unreadable("the row the expiry is armed for"))?
         } else {
             decode::<RequestRef>(args, "the request")?.request
         };
-        let mut request = Loaded::read(cx, view, id)?;
+        let mut request = Loaded::read(cx, view, core, id)?;
         let Some(recipient) = request.state.expiry_target(seconds(cx)) else {
-            // Nothing is overdue (the window moved, or the request ended): no event is written, and the request's
-            // row is put again as it stands with the deadline that holds now.
+            // Nothing is overdue (the window moved, or the request ended): no event and no row is written. The act
+            // that moved the window armed its new end; the act that ended the request disarmed it.
             return request.done_armed(Batch::new());
         };
         // The old rule: the first recipient past a window expires the request, and an expired request stays so.
-        let batch = request.append(cx, EsignEvent::Expired { recipient }, Batch::new())?;
+        let batch = request.append(cx, view, core, self.event_kind(), EsignEvent::Expired { recipient }, Batch::new())?;
         request.done_armed(batch)
     }
 
-    fn read(&self, cx: &ActContext, view: &dyn View, args: RequestRef) -> Result<Answer, Refusal> {
-        let request = Loaded::read(cx, view, args.request)?;
+    fn read(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: RequestRef) -> Result<Answer, Refusal> {
+        let request = Loaded::read(cx, view, core, args.request)?;
         let sealed = view.scan(&kinds::SEALED, &[request.id.to_stored().as_slice(), b"/sealed/"].concat()).into_iter().filter_map(|(_, row)| row.read_in_form::<SealedRow>().ok());
         let shown = RequestShown {
             state: request.shown(),
@@ -657,18 +729,18 @@ impl CompiledBody for EsignBody {
         }
         let args = read_input(verb, &cx.place, input)?.args;
         match name {
-            n if n == &verbs::DRAFT => self.draft(cx, core, decode(&args, "the draft")?),
+            n if n == &verbs::DRAFT => self.draft(cx, view, core, decode(&args, "the draft")?),
             n if n == &verbs::FIELDS_PLACE => self.place_fields(cx, view, core, decode(&args, "the fields")?),
-            n if n == &verbs::RECIPIENTS_SET => self.set_recipients(cx, view, decode(&args, "the recipients")?),
-            n if n == &verbs::DRAFT_DISCARD => self.discard(cx, view, decode(&args, "the request")?),
+            n if n == &verbs::RECIPIENTS_SET => self.set_recipients(cx, view, core, decode(&args, "the recipients")?),
+            n if n == &verbs::DRAFT_DISCARD => self.discard(cx, view, core, decode(&args, "the request")?),
             n if n == &verbs::SEND => self.send(cx, view, core, decode(&args, "the request")?),
-            n if n == &verbs::EXTEND => self.extend(cx, view, decode(&args, "the new window")?),
-            n if n == &verbs::VOID => self.void(cx, view, decode(&args, "the void")?),
-            n if n == &verbs::RESEAL => self.reseal(cx, view, decode(&args, "the request")?),
+            n if n == &verbs::EXTEND => self.extend(cx, view, core, decode(&args, "the new window")?),
+            n if n == &verbs::VOID => self.void(cx, view, core, decode(&args, "the void")?),
+            n if n == &verbs::RESEAL => self.reseal(cx, view, core, decode(&args, "the request")?),
             n if n == &verbs::SIGN => self.sign(cx, view, core, decode(&args, "the sign act")?),
             n if n == &verbs::SIGNATURE_PUT => self.put_signature(cx, view, core, decode(&args, "the signature image")?),
-            n if n == &verbs::EXPIRE => self.expire(cx, view, input, &args),
-            n if n == &verbs::READ => self.read(cx, view, decode(&args, "the request")?),
+            n if n == &verbs::EXPIRE => self.expire(cx, view, core, input, &args),
+            n if n == &verbs::READ => self.read(cx, view, core, decode(&args, "the request")?),
             n if n == &verbs::LIST => self.list(cx, view),
             n if n == &verbs::VERIFY => self.verify(cx, view, core, decode(&args, "the item")?),
             n if n == &verbs::ITEM_READ => self.read_item(cx, view, core, decode(&args, "the stretch")?),
