@@ -17,20 +17,14 @@ use std::collections::BTreeMap;
 pub const FIELD_CLAIM: &str = "claim";
 
 impl ExtractBody {
-    /// The claim a hint call names, as the caller's view shows it inside the call's place, and its place; anything
-    /// else is not eligible (a claim out of reach reads as one that is not there).
+    /// The claim a hint call names, as the caller's view shows it inside the call's place, and its place, in any
+    /// state; anything else is not eligible (a claim out of reach reads as one that is not there).
     fn claim_shown(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, claim: &RowKey) -> Result<(ClaimBody, Place), Refusal> {
         if claim.table != TABLE_CLAIM {
             return Err(not_eligible("a hint names a claim of Memory's"));
         }
         let row = core.memory().read_row(view, claim).filter(|row| row.place.is_inside(&cx.place));
-        let (body, place) = row.and_then(|row| Some((row.read::<ClaimBody>()?, row.place))).ok_or_else(|| not_eligible("no claim at that key is shown to the caller here"))?;
-        // Old `batch/lexical_query_hints.rs` indexed a claim's hints only once it was active: an approved belief
-        // that stands (not proposed, rejected, replaced or withdrawn).
-        if body.approval != ApprovalState::Approved || body.belief != BeliefState::Believed {
-            return Err(not_eligible("hints hang on an approved claim that is still believed"));
-        }
-        Ok((body, place))
+        row.and_then(|row| Some((row.read::<ClaimBody>()?, row.place))).ok_or_else(|| not_eligible("no claim at that key is shown to the caller here"))
     }
 
     /// The hint records written from the claim, with their texts, as the view gives them.
@@ -50,6 +44,12 @@ impl ExtractBody {
     /// one row); the answer names the rows this act made. Its origin is the claim and this act, never the hint's words (Memory refuses an id made from content).
     pub(super) fn hint_put(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, asked: HintsAsked) -> Result<Answer, Refusal> {
         let (claim, place) = self.claim_shown(cx, view, core, &asked.claim)?;
+        // Old `batch/lexical_query_hints.rs` indexed a claim's hints only once it was active: an approved belief
+        // that stands (not proposed, rejected, replaced or withdrawn). The rule gates the put only: a drop takes a
+        // hint of any claim shown, so a dead claim's hints can leave the word index.
+        if claim.approval != ApprovalState::Approved || claim.belief != BeliefState::Believed {
+            return Err(not_eligible("hints hang on an approved claim that is still believed"));
+        }
         let hints = normalize_hints(&asked.hints.iter().map(String::as_str).collect::<Vec<_>>()).map_err(|r| match r {
             HintRefusal::HintTooLong => Refusal::new(words::OVER_CEILING, "a hint is too long"),
             HintRefusal::TooManyHints => Refusal::new(words::OVER_CEILING, "too many hints for one claim"),

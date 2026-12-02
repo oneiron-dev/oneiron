@@ -152,6 +152,57 @@ fn after_a_close_a_reopen_and_a_tick_a_span_scored_twice_has_one_row_and_the_flo
     assert!(first.spans[0].score >= second.spans[0].score && first.spans[0].row != second.spans[0].row, "best first, each once");
 }
 
+/// A drop by the Owner, done at once or, held for his confirm, on its run again after his yes: its receipt's word.
+fn drop_hint(vault: &mut Vault, named: &HintNamed) -> Option<core_pack_api::base::register::Name> {
+    match vault.owner_answer(verbs::HINT_DROP, named, home()) {
+        core_gate::types::CallAnswer::Done { output, receipt } => {
+            let changed: HintsChanged = postcard::from_bytes(&output).expect("the count");
+            assert_eq!((changed.changed, changed.unchanged), (1, 0));
+            receipt.word
+        }
+        core_gate::types::CallAnswer::Held { held, .. } => {
+            vault.answer_the_ask_of(held);
+            let receipts = vault.ticks(8);
+            let applied = receipts.iter().find(|r| r.verb == verbs::HINT_DROP && r.end == core_gate::types::ReceiptEnd::Applied).expect("applied after the yes");
+            applied.word.clone()
+        }
+        other => panic!("the drop is done or held: {other:?}"),
+    }
+}
+
+/// A hint hangs on an active claim when it is PUT (the old indexer's rule); a drop takes a hint of any claim the
+/// caller is shown. After the claim is withdrawn, no hint is put on it, and its hint is dropped out of the index.
+#[test]
+fn a_hint_of_a_withdrawn_claim_is_dropped_out_of_the_word_index_and_none_is_put_on_it() {
+    use core_pack_api::rows::memory::{EntityId, Source, Stake};
+    let mut vault = vault();
+    // A claim of the core's own kind (a pack's claim kind is withdrawn only by that pack's verbs), about a topic.
+    let (topic, _): (Id, Id) = vault.owner(STATE, &("tally".to_string(), "moved to Wednesday".to_string()), home());
+    let new = memory_verbs::StateClaimInput {
+        kind: core_pack_api::base::register::Name::new("memory.claim"),
+        subject: EntityId(topic),
+        predicate: core_pack_api::base::register::Name::new("fact.says"),
+        value: "the tally moved to Wednesday".into(),
+        holds: core_pack_api::rows::scope::Window::ALWAYS,
+        source: Source::UserStated,
+        stake: Stake::Ordinary,
+        level: core_pack_api::rows::scope::level::PRIVATE,
+        written_from: Vec::new(),
+        origin: b"tally/claim".to_vec(),
+    };
+    let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&new).expect("plain data"), ..core_pack_api::ActInput::default() };
+    let claim: core_pack_api::rows::store::RowKey = postcard::from_bytes(&done(vault.owner_frame(memory_verbs::STATE_CLAIM, frame, home()), &memory_verbs::STATE_CLAIM).0).expect("the claim's key");
+    let made: HintsChanged = vault.owner(verbs::HINT_PUT, &HintsAsked { claim: claim.clone(), hints: vec!["when is the sandpiper tally".into()] }, home());
+    assert_eq!(search(&mut vault, "sandpiper").len(), 1);
+    let (subject, id) = core_pack_api::rows::memory::claim_of_key(&claim).expect("a claim's key");
+    let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&memory_verbs::ClaimRef { subject, id }).expect("plain data"), ..core_pack_api::ActInput::default() };
+    done(vault.owner_frame(memory_verbs::WITHDRAW_CLAIM, frame, home()), &memory_verbs::WITHDRAW_CLAIM);
+    let put = refused(vault.owner_answer(verbs::HINT_PUT, &HintsAsked { claim: claim.clone(), hints: vec!["who counts the sandpipers".into()] }, home()));
+    assert_eq!(put.word, pack_claim_extraction::words::NOT_ELIGIBLE, "{put:?}");
+    assert_eq!(drop_hint(&mut vault, &HintNamed { claim, hint: made.made[0].clone() }), Some(pack_claim_extraction::words::HINT_DROPPED));
+    assert!(search(&mut vault, "sandpiper").is_empty(), "the withdrawn claim's hint is out of the word index");
+}
+
 #[test]
 fn an_erase_of_the_claim_takes_its_hints_out_of_the_word_index_in_the_same_commit_and_an_erase_of_the_content_removes_its_owed_row() {
     let mut vault = vault();
@@ -170,22 +221,7 @@ fn an_erase_of_the_claim_takes_its_hints_out_of_the_word_index_in_the_same_commi
     assert_eq!(not_a_hint.word, pack_claim_extraction::words::NOT_ELIGIBLE, "{not_a_hint:?}");
     // The act that deletes counts the hint it dropped (its receipt ends in `extract.hint_dropped`), done at once or,
     // held for the Owner's confirm, on its run again after his yes.
-    let answer = vault.owner_answer(verbs::HINT_DROP, &HintNamed { claim: claim.clone(), hint: made.made[0].clone() }, home());
-    let word = match answer {
-        core_gate::types::CallAnswer::Done { output, receipt } => {
-            let changed: HintsChanged = postcard::from_bytes(&output).expect("the count");
-            assert_eq!((changed.changed, changed.unchanged), (1, 0));
-            receipt.word
-        }
-        core_gate::types::CallAnswer::Held { held, .. } => {
-            vault.answer_the_ask_of(held);
-            let receipts = vault.ticks(8);
-            let applied = receipts.iter().find(|r| r.verb == verbs::HINT_DROP && r.end == core_gate::types::ReceiptEnd::Applied).expect("applied after the yes");
-            applied.word.clone()
-        }
-        other => panic!("the drop is done or held: {other:?}"),
-    };
-    assert_eq!(word, Some(pack_claim_extraction::words::HINT_DROPPED));
+    assert_eq!(drop_hint(&mut vault, &HintNamed { claim: claim.clone(), hint: made.made[0].clone() }), Some(pack_claim_extraction::words::HINT_DROPPED));
     assert!(search(&mut vault, "kingfisher").is_empty(), "the dropped hint is out of the search");
     let claims = memory_verbs::SearchQuery { words: Some("Tuesday".into()), vector: None, tables: vec![core_pack_api::rows::memory::TABLE_CLAIM], limit: 0 };
     let found: Vec<memory_verbs::SearchHit> = vault.owner(memory_verbs::SEARCH, &claims, home());
