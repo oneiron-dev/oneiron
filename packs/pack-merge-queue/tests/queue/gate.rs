@@ -403,3 +403,32 @@ fn a_recorded_check_keeps_names_and_one_digest_is_bound_to_its_caller_and_is_reu
     assert_eq!(refused(call_as(&mut vault, &outsider.key, verbs::CHECK_REUSE, &ask("a tree", "a try of another project"), elsewhere())).word.as_str(), "queue.no_such_row", "a run of another project names no repository of its own place, and gets no reuse");
     assert_eq!(status(&mut vault, repository).verdicts.len(), 2, "no reuse wrote a verdict");
 }
+
+/// Sentence 6, in part (against the stand-in for code): `queue.status` proves the caller's sight of the
+/// repository's row BEFORE it reads anything, a pointer included. A sealed repository has two pointers and a landed
+/// batch. A member of its project holds `queue.status` by the preset and is given the power to read a pointer; the
+/// stand-in's own read gives him the pointer, for it asks for no sight of the repository. The queue's status gives
+/// him nothing: no pointer, no batch, no proposal.
+#[test]
+fn queue_status_gives_a_member_who_is_not_shown_a_sealed_repository_neither_its_pointers_nor_its_batch_though_he_may_read_a_pointer() {
+    use crate::code_stand_in::{POINTER_ADVANCE, POINTER_READ, PointerAdvanceArgs, PointerAdvanced, PointerReadArgs, PointerRow};
+    let mut vault = vault();
+    vault.never_ask_for_reversible_work();
+    let repository: core_pack_api::base::fingerprint::Id = owner(&mut vault, REGISTER, &RegisterArgs { name: "a sealed repository".into() });
+    for pointer in ["head", "green"] {
+        let _: PointerAdvanced = owner(&mut vault, POINTER_ADVANCE, &PointerAdvanceArgs { repository, pointer: pointer.into(), expected: None, to: base() });
+    }
+    let entered: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[], None));
+    // The queue's own work is not shown a sealed repository: the Owner takes the step and lands the change himself.
+    let _: Driven = owner(&mut vault, verbs::DRIVE, &DriveArgs { repository, roll_back_to_green: false });
+    let _: Moved = owner(&mut vault, verbs::LAND_REVIEWED, &ProposalRef { repository, proposal: entered.proposal });
+    let seen = status(&mut vault, repository);
+    assert_eq!((seen.head.is_some(), seen.green, seen.batches.len(), seen.proposals.len()), (true, Some(base()), 1, 1), "the Owner is shown the two pointers, the batch and the change");
+
+    let member = vault.let_in("a member", Some(home()));
+    vault.give(Holder::person(member.person), None, &[POINTER_READ], Reach::At(home()));
+    let direct: Option<PointerRow> = done_as(call_as(&mut vault, &member.key, POINTER_READ, &PointerReadArgs { repository, pointer: "head".into() }, home()));
+    assert_eq!(direct.map(|row| Some(row.to)), Some(seen.head), "the stand-in's own read gives the member the pointer: it asks for no sight of the repository");
+    let theirs: Status = done_as(call_as(&mut vault, &member.key, verbs::STATUS, &StatusArgs { repository }, home()));
+    assert_eq!(theirs, Status { head: None, green: None, proposals: vec![], batches: vec![], verdicts: vec![], holds: vec![] }, "the queue's status gives him no pointer and no row: sight of the repository comes first");
+}

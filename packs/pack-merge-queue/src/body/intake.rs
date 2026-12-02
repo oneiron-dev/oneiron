@@ -207,6 +207,11 @@ pub fn hold_release(act: &Act, args: &[u8], whoever_declared_it: bool) -> Result
 /// is given no row: nothing, and two pointers that name nothing.
 pub fn status(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     let a: StatusArgs = read(args, "the repository")?;
+    // SIGHT FIRST: the caller's own view gives the repository's row at this place, or nothing of its queue is
+    // read at all: no row, and no pointer of `code-history` either, whose own read may ask for less.
+    if act.repository_here(a.repository).is_err() {
+        return Ok(done(&Status { head: None, green: None, proposals: Vec::new(), batches: Vec::new(), verdicts: Vec::new(), holds: Vec::new() }, Batch::new()));
+    }
     let batches = act.batches(a.repository);
     // The two pointers as `code-history` says they stand now, read under the caller's own sight: never a view the
     // queue works out from its own rows.
