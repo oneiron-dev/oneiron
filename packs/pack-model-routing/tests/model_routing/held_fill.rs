@@ -4,8 +4,8 @@
 //! THE POLICY OF EVERY DOOR HERE: the DEFAULT asking policy, for a MEMBER who calls. The caller's own verb is
 //! reversible work and is not held for itself; only the filler's entry, a one-way send, asks (the Owner's own call
 //! is not asked about at all: his fill runs at once). A caller that is itself held first (a pack's job under the
-//! default policy, which always asks an actor with no role) is told `gate.nested_act_held` today and no model call
-//! is made: that is the core's (TAG-N10, its run "held acts in depth"), and nothing here builds round it.
+//! default policy) may now wait on a held act below it, and one yes covers the first act of each verb of its own
+//! chain (the Gate's held acts in depth): no door of this pack proves that yet, the core's example hub does.
 
 use super::fillers::*;
 use core_checkin::{ProofKind, Reply};
@@ -94,11 +94,11 @@ fn an_attempt_that_does_not_wait_and_a_walk_whose_models_row_is_erased_end_refus
 
 // Under the default asking policy, for a member who calls. OFF THE RECORD, a filler that asks first and keeps no
 // answer. One deep (a direct attempt): after the yes the attempt is handed the fill's answer once and ends done.
-// Two deep (`model.generate.unkept`): the Gate hands nothing over two deep, so the walk that waited is told that its
-// attempt's answer is not at hand and ends `model.not_confirmed`: ONE request left, its words are in no row, and
-// nothing is sent again. (The rest of request MR-6: said under "open" in the pack's notes, not built round.)
+// Two deep (`model.generate.unkept`): the answer that is not kept is handed ONCE to each act that waits, the attempt
+// and then the walk, so the call that waited ends SERVED after its one request; its words are in no row, and
+// nothing is sent again. (The Gate's held acts in depth; before them the walk ended `model.not_confirmed`.)
 #[test]
-fn off_the_record_an_attempt_that_waited_is_handed_its_held_fills_answer_once_and_a_generate_unkept_that_waited_two_deep_ends_not_confirmed_after_one_request_and_no_row_holds_the_words() {
+fn off_the_record_an_attempt_that_waited_is_handed_its_held_fills_answer_once_and_a_generate_unkept_that_waited_two_deep_is_handed_it_too_and_ends_served_after_one_request_and_no_row_holds_the_words() {
     let unkept = || Offered { asks_and_keeps_no_answer: true, ..asks_first("filler-b") };
     let mut vault = vault_with(&[unkept()]);
     assert!(vault.tick_after(DAY_MS).refused.is_empty(), "the daily report has run: the filler has said that it keeps no answer");
@@ -111,13 +111,14 @@ fn off_the_record_an_attempt_that_waited_is_handed_its_held_fills_answer_once_an
     assert_eq!(requests_at(&mut vault, "filler-b"), 1);
 
     let held = vault.call_as(&member.key, verbs::GENERATE_UNKEPT, &chat(), home());
-    assert!(matches!(held, CallAnswer::Held { .. }), "the call waits on its filler's held entry: {held:?}");
+    let CallAnswer::Held { receipt: waiting, .. } = held else { panic!("the call waits on its filler's held entry: {held:?}") };
     for ask in vault.open_asks() {
         let yes = AnswerArgs { ask: ask.ask, reply: Reply::ApproveOnce, proof: ProofKind::ConfirmByHand, effect: ask.effect };
         done(vault.owner_answer(checkin::ANSWER, &yes, core_vault::log::log_place()), &checkin::ANSWER);
     }
     let (receipts, refusals) = vault.ticks_and_refusals(8);
-    assert!(refusals.iter().any(|refusal| refusal.word == words::NOT_CONFIRMED), "the walk that waited two deep is told its attempt's answer is not at hand: {refusals:?} {receipts:?}");
+    assert!(refusals.is_empty(), "no act that waited ends refused: {refusals:?}");
+    assert_eq!(receipts.iter().filter(|receipt| receipt.call == waiting.call && receipt.end == ReceiptEnd::Applied && receipt.word == Some(words::SERVED)).count(), 1, "the walk that waited two deep was handed its attempt's answer and ends served, once: {receipts:?}");
     assert!(vault.open_asks().is_empty(), "no ask stands");
     assert_eq!(vault.tables_holding(ANSWER_WORDS.as_bytes()), Vec::<String>::new(), "no row holds the answer of a call off the record");
     vault.reopen();

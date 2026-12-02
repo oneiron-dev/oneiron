@@ -1,6 +1,6 @@
 # The model routing pack: notes of the first build and of its mend runs (the latest: the seventh run, after the landing)
 
-## The three numbers at the seventh run's tip (measured on the builders' machine)
+## The three numbers at the seventh run's tip (measured on the builders' machine, after the merge of landing 44)
 - Lines of Rust: 6,383 (2,799 of them tests, by `tools/check_budget.py`). The seventh run added 152 lines and took
   out 65 in the source files (41 of the added lines are the exact readers and their unit test in `body/mod.rs`, 24
   the address rule), and added 364 lines of tests and took out 253 (214 of both are the eight cooldown doors moved to
@@ -226,6 +226,22 @@ the pack turned red by it (every verb is called at the place it writes to; the p
   in exactly its bytes, and the offer a caller puts in exactly its old shape or its new one; the yes door reads the
   answer under the outer call's id; the fillers of a report are told apart before the bound; the cooldown doors
   stand in a module of their own (`gate.rs` is 655 lines). LOW 35 (the entry list test compares two lists) stays open.
+- AFTER LANDING 44 (the Gate's held acts in depth; merged at the end of this run, one test turned red and was turned
+  round): (1) a call off the record that waited TWO DEEP is handed its answer: the unkept answer goes once to the
+  attempt and once to the walk, and `model.generate.unkept` that waited ends SERVED after its one request, with its
+  words in no row (`held_fill::off_the_record_an_attempt_that_waited_…_ends_served_…`); MR-5 and the rest of MR-6 are
+  answered. A call off the record made AT THE DOOR that waited ends served and its caller cannot read the answer
+  afterwards (nothing keeps it): a body that calls it and waits is handed it. (2) HIGH 4 is NOT whole yet: the
+  landing names nothing new in the contract, so a body still cannot read its fill's outcome before its checks or
+  learn that it runs again (MR-8 stands, and with it the word `model.not_confirmed` for a missed deadline). By the
+  landing's own limits: one yes covers each verb ONCE in its run, so under a caller that was itself held first the
+  first attempt and its fill go under that yes and a second attempt (a fallback offer) asks again; the cover lasts
+  for the run the yes starts. NOT DONE, for a short run: a door for a caller that is itself held first (it needs a
+  third pack whose job calls the hub; the core's example `model_hub.rs` proves it for a hub of three packs).
+  (3) THE BOUND FILL: every fill is bound to ONE row, the offer's own, as the attempt read it
+  (`BoundEnvelope::of_row`): enough for a change, a mark, a remove or an erase of the offer. The fill NEEDS three
+  to be whole (the offer's, its provider's and the model's rows: a route or a limit changed during the hold still
+  leaves the old request to the yes): that is CHAN-R9, open.
 - The reading's other MED lines were held against "Open" and "Not done" below: 16 were said before; 6 are added now,
   marked "(added by the seventh run)".
 

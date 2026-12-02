@@ -82,9 +82,9 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
                 // The attempt waits on its filler's held entry: this act waits on the attempt and runs again after
                 // the ask is answered. An earlier attempt's kept answer is found again, in the same order.
                 InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
-                // An attempt of this act was made before and its answer is not at hand: a call off the record that
-                // waited (the Gate hands an answer that is not kept one act deep, to the attempt, and not two deep,
-                // to this walk). Whether it was served is not known here, so nothing is sent again.
+                // An attempt of this act was made before and its answer is not at hand: a call off the record whose
+                // answer was handed over before (the Gate hands an answer that is not kept ONCE to the act that
+                // waits on it, at every depth). Whether it was served is not known here, so nothing is sent again.
                 InnerCall::DoneNotAtHand(_) => return Err(Refusal::new(words::NOT_CONFIRMED, "an attempt of this call was made before and its answer is not at hand: nothing is sent again")),
                 // The attempt verb refused it as resting (it began to rest after this walk was bound): until when
                 // and why are its row's to say.
