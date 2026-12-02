@@ -28,12 +28,13 @@ fn a_pack_that_holds_esign_sign_cannot_review_complete_or_decline_in_a_persons_n
         vault.done_or_confirmed(answer, &CALL);
         last_called(vault)
     };
-    // The calling pack is shown no event of the request (its own Grant reads no record of Memory's), so a step it
+    // The calling pack is shown no event of the request (its own Grant reads no record of Memory's), so a load it
     // makes reaches no request at all: the verb answers it as it answers anyone who may not see the request.
-    let saved = through_the_pack(&mut vault, SignAction::SaveField { field: reference("signer-a/place"), value: FieldValue::Text("Orchard Lane".to_string()) });
-    assert_eq!(saved.refused.as_deref(), Some("esign.no_such_request"), "{saved:?}");
-    // The three acts that are the signer's own are refused when another body makes the call.
-    for action in [SignAction::Review, YES, SignAction::Decline { reason: "chosen by the pack".to_string() }] {
+    let loaded = through_the_pack(&mut vault, SignAction::Load);
+    assert_eq!(loaded.refused.as_deref(), Some("esign.no_such_request"), "{loaded:?}");
+    // The acts that are the signer's own are refused when another body makes the call.
+    let saved = SignAction::SaveField { field: reference("signer-a/place"), value: FieldValue::Text("Orchard Lane".to_string()) };
+    for action in [saved, SignAction::Review, YES, SignAction::Decline { reason: "chosen by the pack".to_string() }] {
         let called = through_the_pack(&mut vault, action.clone());
         assert_eq!(called.refused.as_deref(), Some("esign.not_a_direct_act"), "{action:?} through another pack: {called:?}");
     }
@@ -82,6 +83,58 @@ fn a_review_names_what_the_signer_was_shown_and_is_refused_when_that_is_not_what
         _ => None,
     });
     assert_eq!(signed.and_then(|evidence| evidence.disclosure_version), Some("esign.rules/1".to_string()));
+}
+
+#[test]
+fn a_pack_that_holds_esign_sign_and_esign_signature_put_saves_no_field_and_puts_no_image_in_a_persons_name() {
+    let mut vault = vault_with_the_nested_caller();
+    let signer = vault.let_in("signer-a", Some(home()));
+    vault.give(Holder::person(signer.person.0), None, &[nested_caller::CALL], Reach::Vault);
+    let request = sent(&mut vault, false, &[("signer-a", &signer)], 3_600);
+    let as_the_signer = |action: SignAction| SignArgs { request, recipient: reference("signer-a"), action, shown: None, next: None };
+    // The test pack's Grant shows it the request: a load in the signer's name, which sets nothing that is signed, lands.
+    let loaded = through_the_pack(&mut vault, Some(&signer), verbs::SIGN, &as_the_signer(SignAction::Load));
+    assert!(loaded.done.is_some(), "the test pack reaches the request: {loaded:?}");
+    // A value and an image set what is signed: each is the signer's own direct act, and another body's call is refused.
+    let saved = as_the_signer(SignAction::SaveField { field: reference("signer-a/place"), value: FieldValue::Text("chosen by the pack".to_string()) });
+    let called = through_the_pack(&mut vault, Some(&signer), verbs::SIGN, &saved);
+    assert_eq!(called.refused.as_deref(), Some("esign.not_a_direct_act"), "a field saved through another pack: {called:?}");
+    let image = SignatureArgs { request, recipient: reference("signer-a"), image: png() };
+    let called = through_the_pack(&mut vault, Some(&signer), verbs::SIGNATURE_PUT, &image);
+    assert_eq!(called.refused.as_deref(), Some("esign.not_a_direct_act"), "an image put through another pack: {called:?}");
+    let after = shown(&mut vault, request);
+    assert!(after.values.is_empty() && !words_of(&after).contains(&"field_saved"), "no value was saved in the signer's name: {:?}", words_of(&after));
+    assert_eq!(vault.stored_rows().iter().filter(|(key, _)| key.table == kinds::SIGNATURE_IMAGE).count(), 0, "no image was kept in the signer's name");
+    vault.reopen();
+    // The signer's own direct calls land.
+    done(vault.call_as(&signer.key, verbs::SIGNATURE_PUT, &image, home()), &verbs::SIGNATURE_PUT);
+    assert_eq!(signs(&mut vault, &signer, request, "signer-a").step, Step::AwaitingSeal);
+}
+
+#[test]
+fn a_value_changed_between_the_signers_load_and_the_review_refuses_the_review_and_nothing_is_recorded_as_reviewed() {
+    let mut vault = vault();
+    let signer = vault.let_in("signer-a", Some(home()));
+    let request = sent(&mut vault, false, &[("signer-a", &signer)], 3_600);
+    let save = |text: &str| SignAction::SaveField { field: reference("signer-a/place"), value: FieldValue::Text(text.to_string()) };
+    assert_eq!(step(&mut vault, &signer, request, "signer-a", save("Orchard Lane")).step, Step::Page);
+    // The signer loads the page: what is shown is the items and the values the request holds at that moment.
+    let shown_at_the_load = shown_to(&mut vault, &signer, request, "signer-a");
+    // The value changes after the load, before the review.
+    assert_eq!(step(&mut vault, &signer, request, "signer-a", save("Another Lane")).step, Step::Page);
+    let review = |vault: &mut Vault, shown: ReviewShown| vault.call_as(&signer.key, verbs::SIGN, &SignArgs { request, recipient: reference("signer-a"), action: SignAction::Review, shown: Some(shown), next: None }, home());
+    let stale = refused(review(&mut vault, shown_at_the_load));
+    assert_eq!(stale.word.as_str(), "esign.review_mismatch", "a review of values that are no longer the request's: {stale:?}");
+    assert!(!words_of(&shown(&mut vault, request)).contains(&"reviewed"), "nothing is recorded as reviewed");
+    assert_eq!(step(&mut vault, &signer, request, "signer-a", YES).step, Step::ReviewRequired);
+    // The review of the values as the request holds them now is written, with those values.
+    let shown_now = shown_to(&mut vault, &signer, request, "signer-a");
+    done(review(&mut vault, shown_now), &verbs::SIGN);
+    let reviewed = shown(&mut vault, request).events.into_iter().find_map(|row| match row.event {
+        EsignEvent::Reviewed { values, .. } => Some(values),
+        _ => None,
+    });
+    assert_eq!(reviewed, Some([(reference("signer-a/place"), FieldValue::Text("Another Lane".to_string()))].into_iter().collect()));
 }
 
 #[test]

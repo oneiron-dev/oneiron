@@ -141,7 +141,7 @@ fn with_the_real_filler_and_no_organ_a_draft_with_fields_is_refused_by_the_fille
     no_fields.fields.clear();
     let request = send_document(&mut vault, no_fields);
     let read: Vec<u8> = done(vault.call_as(&signer.key, verbs::ITEM_READ, &ItemRange { request, item: 0, from: 0, len: ORIGINAL.len() as u64 }, home()), &verbs::ITEM_READ).0;
-    let shown_to_the_signer = ReviewShown { item_sha256: vec![BlobHash::of(&read).0], fields: Vec::new(), disclosure_version: pack_e_sign::disclosure_version() };
+    let shown_to_the_signer = ReviewShown { item_sha256: vec![BlobHash::of(&read).0], fields: Vec::new(), disclosure_version: pack_e_sign::disclosure_version(), values_sha256: pack_e_sign::values_hash(&Default::default()) };
     done(vault.call_as(&signer.key, verbs::SIGN, &SignArgs { request, recipient: reference("signer-a"), action: SignAction::Review, shown: Some(shown_to_the_signer), next: None }, home()), &verbs::SIGN);
     assert_eq!(step(&mut vault, &signer, request, "signer-a", YES).state.status, Status::AwaitingSeal);
     // The real filler cannot seal: the request stays signed and waiting, and the owed work is tried again.

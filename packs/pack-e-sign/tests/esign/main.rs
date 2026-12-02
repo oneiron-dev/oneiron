@@ -5,6 +5,7 @@
 mod ceremony;
 mod draft_and_send;
 mod event_records;
+mod nested_caller;
 mod seal_work;
 mod stand_sealer;
 
@@ -145,7 +146,12 @@ fn send_document(vault: &mut Vault, document: EsignDocument) -> Id {
 fn shown_to(vault: &mut Vault, who: &LetIn, request: Id, label: &str) -> ReviewShown {
     let seen: RequestShown = vault.done_by(Some(who.key), verbs::READ, &RequestRef { request }, home());
     let read: Vec<u8> = done(vault.call_as(&who.key, verbs::ITEM_READ, &ItemRange { request, item: 0, from: 0, len: seen.document.items[0].len }, home()), &verbs::ITEM_READ).0;
-    ReviewShown { item_sha256: vec![BlobHash::of(&read).0], fields: vec![reference(&format!("{label}/place"))], disclosure_version: pack_e_sign::disclosure_version() }
+    ReviewShown { item_sha256: vec![BlobHash::of(&read).0], fields: vec![reference(&format!("{label}/place"))], disclosure_version: pack_e_sign::disclosure_version(), values_sha256: values_shown(&seen, label) }
+}
+
+/// The hash of the values the read showed this recipient: their own, by field id.
+fn values_shown(seen: &RequestShown, label: &str) -> [u8; 32] {
+    pack_e_sign::values_hash(&seen.values.iter().filter(|row| row.recipient == reference(label)).map(|row| (row.field.clone(), row.value.clone())).collect())
 }
 
 /// The arguments of one step; a review hands in what the signer was shown.
@@ -167,6 +173,29 @@ fn signs(vault: &mut Vault, who: &LetIn, request: Id, label: &str) -> SignOutput
     assert_eq!(step(vault, who, request, label, saved).step, Step::Page);
     assert_eq!(step(vault, who, request, label, SignAction::Review).step, Step::Page);
     step(vault, who, request, label, YES)
+}
+
+/// A rooted vault with the pack, the test fillers and the test pack that calls a verb of e-sign it is handed.
+fn vault_with_the_nested_caller() -> Vault {
+    let (build, mut declarations) = build();
+    let (caller, caller_body) = nested_caller::nested_caller();
+    declarations.push(caller.clone());
+    installed(build.with_pack(caller, caller_body), &declarations)
+}
+
+/// `who` (none: the Owner) starts the test pack, and that pack's body calls `verb` with the arguments handed in:
+/// the proved actor of the nested call is `who`, and its input is another body's. What the called verb answered.
+fn through_the_pack<T: serde::Serialize>(vault: &mut Vault, who: Option<&LetIn>, verb: Name, args: &T) -> nested_caller::Called {
+    vault.tick_after(1_000);
+    let call = nested_caller::NestedCall { verb, args: postcard::to_allocvec(args).expect("plain data") };
+    let answer = match who {
+        Some(person) => vault.call_as(&person.key, nested_caller::CALL, &call, home()),
+        None => vault.owner_answer(nested_caller::CALL, &call, home()),
+    };
+    vault.done_or_confirmed(answer, &nested_caller::CALL);
+    let called: Vec<nested_caller::Called> = vault.rows_of(&nested_caller::TABLE_CALLED);
+    vault.reopen();
+    called.last().cloned().expect("the test pack kept its call")
 }
 
 fn shown(vault: &mut Vault, request: Id) -> RequestShown {

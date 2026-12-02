@@ -142,12 +142,15 @@ pub struct SignArgs {
 
 /// What a signer was shown before a review, read back by the signer's own side: the hash of each frozen item's
 /// bytes in the items' order (read with `esign.item.read`), the ids of this recipient's fields in the order of the
-/// ids, and the version of the rules whose review text was shown ([`crate::disclosure_version`]).
+/// ids, the version of the rules whose review text was shown ([`crate::disclosure_version`]), and the hash of this
+/// recipient's values as they were shown ([`crate::values_hash`] of the values `esign.read` gave).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewShown {
     pub item_sha256: Vec<[u8; 32]>,
     pub fields: Vec<String>,
     pub disclosure_version: String,
+    /// Added last. A value saved between the signer's read and the review is not the value shown: the review is refused.
+    pub values_sha256: [u8; 32],
 }
 
 /// `esign.signature.put`: a signature image (PNG or JPEG) of the recipient the caller acts as.

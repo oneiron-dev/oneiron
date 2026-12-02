@@ -23,7 +23,7 @@ pub mod signing_ceremony;
 #[cfg(test)]
 mod tests;
 
-pub use body::{EVENT_FIELD, EsignBody, coherent, day_text, event_hash};
+pub use body::{EVENT_FIELD, EsignBody, coherent, day_text, event_hash, values_hash};
 pub use declaration::{RULES_SEED, RULES_SEED_VERSION, VERSION, declaration, disclosure_version};
 
 use core_pack_api::base::register::Name;
@@ -137,7 +137,9 @@ pub mod purposes {
     pub const SEAL_OPERATION: Purpose = Purpose::new("esign.seal_operation");
     /// The reference a field's value names a signature image by: the request, the recipient and the image's bytes.
     pub const SIGNATURE_IMAGE: Purpose = Purpose::new("esign.signature_image_ref");
-    pub const NAMES: &[Name] = &[Name::new("esign.event_hash"), Name::new("esign.seal_operation"), Name::new("esign.signature_image_ref")];
+    /// The hash a review names the values shown by: this recipient's current values, by field id.
+    pub const REVIEW_VALUES: Purpose = Purpose::new("esign.review_values");
+    pub const NAMES: &[Name] = &[Name::new("esign.event_hash"), Name::new("esign.seal_operation"), Name::new("esign.signature_image_ref"), Name::new("esign.review_values")];
 }
 
 /// The effect its writes reach: its own rows change. Unguarded.

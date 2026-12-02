@@ -44,6 +44,10 @@ fn no_such_request() -> Refusal {
     refusal(words::NO_SUCH_REQUEST, "no request with that id at this place")
 }
 
+fn not_a_direct_act() -> Refusal {
+    refusal(words::NOT_A_DIRECT_ACT, "a saved value, an image, a review, a completion and a decline are the signer's own call, not another pack's")
+}
+
 fn unreadable(what: &str) -> Refusal {
     refusal(words::UNREADABLE, format!("{what} does not read as its form"))
 }
@@ -89,6 +93,12 @@ pub fn day_text(seconds: u64) -> String {
 /// The hash an event's row is named by in the row after it: the core's one hashing place, under a purpose of its own.
 pub fn event_hash(row: &EsignEventRow) -> [u8; 32] {
     *Id::of(purposes::EVENT_HASH, &[&encode(row)]).as_bytes()
+}
+
+/// The hash a review names the values shown by: one recipient's current values by field id, in the order of the
+/// ids (postcard of the map), under a purpose of its own. The signer's side makes it from what `esign.read` gave.
+pub fn values_hash(values: &BTreeMap<String, FieldValue>) -> [u8; 32] {
+    *Id::of(purposes::REVIEW_VALUES, &[&encode(values)]).as_bytes()
 }
 
 /// A key under a request: the request's stored id, then a part that begins with `/`. Such a row goes with its request.
@@ -300,8 +310,9 @@ impl Loaded {
     }
 
     /// What a review says was shown, checked against what the request holds: the hash of every frozen item as
-    /// the send fixed it, this recipient's fields, and the rules' text by its version. The evidence the event
-    /// keeps adds the hash of the rules' bytes. A review that says nothing of it, or says otherwise, is refused.
+    /// the send fixed it, this recipient's fields, the rules' text by its version, and this recipient's values
+    /// by their hash (the event keeps the values themselves). The evidence the event keeps adds the hash of the
+    /// rules' bytes. A review that says nothing of it, or says otherwise, is refused.
     fn review_evidence(&self, recipient: &str, shown: Option<&ReviewShown>) -> Result<ReviewEvidence, Refusal> {
         let differs = |what: &str| refusal(words::REVIEW_MISMATCH, format!("the review does not name {what} as the request holds it"));
         let shown = shown.ok_or_else(|| differs("what the signer was shown"))?;
@@ -315,6 +326,10 @@ impl Loaded {
         }
         if shown.disclosure_version != crate::disclosure_version() {
             return Err(differs("the version of the rules' text"));
+        }
+        // The values the event will keep as reviewed are the ones the signer says were shown, or none is kept.
+        if shown.values_sha256 != values_hash(&self.state.recipient_values(recipient)) {
+            return Err(differs("this recipient's values"));
         }
         Ok(ReviewEvidence { item_sha256: shown.item_sha256.clone(), fields: shown.fields.clone(), disclosure_version: shown.disclosure_version.clone(), disclosure_sha256: BlobHash::of(crate::RULES_SEED).0 })
     }
@@ -581,10 +596,11 @@ impl EsignBody {
 
     /// `esign.sign`: one step of the ceremony by a person of the vault whom the recipient names.
     fn sign(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SignArgs) -> Result<Answer, Refusal> {
-        // A review, a completion and a decline are the signer's own direct acts: a call another body made while it
-        // ran carries the first holder's proof and an input that body chose, and signs in nobody's name.
-        if core.called_by_a_body() && matches!(args.action, SignAction::Review | SignAction::Complete { .. } | SignAction::Decline { .. }) {
-            return Err(refusal(words::NOT_A_DIRECT_ACT, "a review, a completion and a decline are the signer's own call, not another pack's"));
+        // Every act that sets what is signed (a value, a review, a completion, a decline) is the signer's own
+        // direct act: a call another body made while it ran carries the first holder's proof and an input that
+        // body chose, and signs in nobody's name. The load of the page sets nothing.
+        if core.called_by_a_body() && !matches!(args.action, SignAction::Load) {
+            return Err(not_a_direct_act());
         }
         let mut request = Loaded::read(cx, view, core, args.request)?;
         request.acts_as(cx, &args.recipient)?;
@@ -652,6 +668,10 @@ impl EsignBody {
     /// `esign.signature.put`: the recipient and the turn are judged BEFORE the bytes are decoded; the image is then
     /// decoded whole under its ceilings, written again as PNG and kept under this recipient of this request.
     fn put_signature(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SignatureArgs) -> Result<Answer, Refusal> {
+        // The image is what a signature field will show: the signer's own direct act, as a saved value is.
+        if core.called_by_a_body() {
+            return Err(not_a_direct_act());
+        }
         let request = Loaded::read(cx, view, core, args.request)?;
         request.acts_as(cx, &args.recipient)?;
         request.state.require_turn(&args.recipient, seconds(cx)).map_err(invalid)?;
