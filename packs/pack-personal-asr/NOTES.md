@@ -60,8 +60,9 @@ a second reader who must not see does not see (`gate::s2_...`: a member at the s
   version rather than making it a candidate again, and a first promotion has no version before it.
 - The teacher's label, asked by the pack's own job, needs the Owner's yes TWICE in one firing (the hub's direct
   attempt, then the teacher's fill: page 23, point 5, one yes covers acts of the held act's own pack only), and again
-  at every firing that labels. Under the core's default asking policy a household is asked often; the Owner's mode
-  row for the class carries it. A finding for the lead (ASR-ASKS).
+  for EVERY clip (page 19: one yes covers each verb once in its run; the job waits at the first held attempt and labels
+  the next clip at its next run). Under the core's default asking policy a household is asked twice a clip; the
+  Owner's mode row for the class carries it. A finding for the lead (ASR-ASKS).
 - Ceilings in code (rule 5 of the core's page 00): a microphone's tag and a media type 64 bytes, a label 16,384 bytes
   (`LABEL_BYTES`; a person's longer correction is refused naming it; a teacher's or a decoded text over it is not kept
   or measured). The measure compares words two by two within that ceiling.
