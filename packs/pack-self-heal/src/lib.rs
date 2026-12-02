@@ -190,6 +190,9 @@ pub mod words {
     pub const RUN_RECORD_UNREAD: Name = Name::new("heal.run_record_unread");
     /// An inner call of another pack ended refused (the message names it and its word).
     pub const INNER_REFUSED: Name = Name::new("heal.inner_refused");
+    /// `heal.report_blocked`: the task is not there, not shown to the caller, or the try named is not its live try
+    /// held by the caller: one word for all, so the refusal tells nothing of a task the caller is not shown.
+    pub const NO_SUCH_TRY: Name = Name::new("heal.no_such_try");
 
     pub const ALL: &[Name] = &[
         INPUT_UNREADABLE,
@@ -207,6 +210,7 @@ pub mod words {
         WRONG_STATE,
         RUN_RECORD_UNREAD,
         INNER_REFUSED,
+        NO_SUCH_TRY,
     ];
 }
 

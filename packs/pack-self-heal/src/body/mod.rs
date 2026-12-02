@@ -10,7 +10,7 @@ pub(crate) use cases::case_id as case_of_try;
 #[cfg(test)]
 pub(crate) use cases::task_and_result_of;
 #[cfg(test)]
-pub(crate) use diagnostics::observed_tier;
+pub(crate) use diagnostics::{finding_state, observed_tier};
 #[cfg(test)]
 pub(crate) use repairs::repair_id;
 

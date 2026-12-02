@@ -35,10 +35,17 @@ pub fn diagnostic_origin(diagnostic: Id, case: Option<Id>, actor: Option<Id>, pl
     [diagnostic_stem(diagnostic, case.or(actor)).as_slice(), b"/at/", &at.to_stored()].concat()
 }
 
-/// The rows a finding is written from: the case it is kept under, the issue it is filed beside, the actor it names.
-/// A reader shown all of them reads it; the erase of any of them takes it (and its close and its labels with it).
-pub fn finding_sources(case: Option<Id>, issue: Option<Id>, actor: Option<Id>) -> Vec<RowKey> {
-    [case, issue, actor].into_iter().flatten().map(|id| RowKey::by_id(TABLE_ENTITY, id)).collect()
+/// The rows a finding is written from: the case it is kept under. A reader shown the case reads it; the erase of the
+/// case takes it (and its close and its labels with it). The actor it names is NOT a source: Memory would then show
+/// the finding only to a reader of that one's row, which a reader at the place is not (NEED HEAL-RECORD-OF-ACTOR:
+/// a finding about an actor goes with their erase).
+pub fn finding_sources(case: Option<Id>) -> Vec<RowKey> {
+    case.into_iter().map(|id| RowKey::by_id(TABLE_ENTITY, id)).collect()
+}
+
+/// The state a finding is written in, from the PROVED writer's class: a model's finding lands as proposed.
+pub fn finding_state(writer: WriterClass) -> DiagnosticState {
+    if writer == WriterClass::Agent { DiagnosticState::Proposed } else { DiagnosticState::Open }
 }
 
 /// The tier `heal.observe` writes: 2 or 3, whatever the caller said. Tier 1 is the pack's own job's alone.
@@ -124,11 +131,10 @@ impl Act<'_> {
             return Ok(done(&Observed { diagnostic: id, tier: stood.stored.tier, state: stood.state(), already_stood: true }, Batch::new())?.ending_in(receipts::OBSERVED));
         }
         let writer = self.writer();
-        // A model's finding lands as proposed.
-        let state = if writer.class == WriterClass::Agent { DiagnosticState::Proposed } else { DiagnosticState::Open };
+        let state = finding_state(writer.class);
         let tier = observed_tier(args.tier);
         let row = DiagnosticRow { draft: postcard::to_allocvec(&canonical).expect("a draft encodes: plain data"), tier, state, case: args.case, valid_to: None, writer: writer.id };
-        let batch = self.put_finding(origin, self.cx.place, &row, finding_sources(args.case, None, canonical.actor))?;
+        let batch = self.put_finding(origin, self.cx.place, &row, finding_sources(args.case))?;
         Ok(done(&Observed { diagnostic: id, tier, state, already_stood: false }, batch)?.ending_in(receipts::OBSERVED))
     }
 

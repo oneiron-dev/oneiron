@@ -2,11 +2,12 @@
 //! of the vault whether or not anything is sent (sending stays with `maker-feedback`); filing one fails no task.
 
 use super::{Act, ceilings, done, field_of, read_field, refuse};
-use crate::forms::{BlockedArgs, DiagnosticRow, DiagnosticState, IssueMoved, IssueRef, IssueRow, IssueSeen, IssueState, Issues, IssuesArgs, ReportArgs, Reported};
+use crate::forms::{BlockedArgs, DiagnosticRow, IssueMoved, IssueRef, IssueRow, IssueSeen, IssueState, Issues, IssuesArgs, ReportArgs, Reported};
 use crate::issue::{blocked_finding, check_report, report_issue_id};
-use crate::{kinds, words};
+use crate::tasks_forms::{TaskRef, TaskSeenHead};
+use crate::{calls, kinds, words};
 use crate::diagnostic::{canonical_draft, diagnostic_id};
-use core_pack_api::Answer;
+use core_pack_api::{Answer, InnerCall};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::EntityId;
@@ -85,6 +86,19 @@ impl Act<'_> {
         let texts = [args.detail.as_str()];
         check_report(&args.subject, &args.refs, &texts, false, None).map_err(|why| refuse(words::REPORT_REFUSED, why.0))?;
         let reporter = self.cx.actor.id;
+        // The task and the try are the caller's word until `tasks.get`, judged at the call's place for the caller,
+        // shows the task with that try live and held by the caller. A task not there, not shown, or another try: one
+        // refusal, the same for each.
+        let no_such_try = || refuse(words::NO_SUCH_TRY, "no live try of that task held by the caller at this place");
+        let seen = match self.call_at(&calls::TASKS_GET, self.cx.place, &TaskRef { task: args.task }) {
+            InnerCall::Done(output) => postcard::from_bytes::<TaskSeenHead>(&output).map_err(|_| refuse(words::INNER_REFUSED, "tasks.get answered a form this pack does not read"))?,
+            InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
+            InnerCall::DoneNotAtHand(_) => return Err(refuse(words::INNER_REFUSED, "tasks.get ran before and its answer is not at hand")),
+            InnerCall::Refused(_) => return Err(no_such_try()),
+        };
+        if seen.task != args.task || seen.attempt != Some(args.try_id) || seen.holder != Some(reporter) {
+            return Err(no_such_try());
+        }
         let row = IssueRow { category: args.category, subject: args.subject, fix: None, refs: args.refs, reporter, state: IssueState::Open, follows: None, task: Some(args.task), try_id: Some(args.try_id), filed_at: self.cx.at, origin: Vec::new() };
         let category = row.category;
         let (issue, state, already_stood, mut batch) = self.file(row, args.detail)?;
@@ -97,10 +111,12 @@ impl Act<'_> {
         hash.copy_from_slice(&replay.to_stored()[1..33]);
         let draft = canonical_draft(blocked_finding(category, reporter, Some(args.try_id), self.cx.act, self.cx.at.0, hash)).map_err(|why| refuse(words::DRAFT_REFUSED, why.0))?;
         let diagnostic = diagnostic_id(&draft).map_err(|why| refuse(words::DRAFT_REFUSED, why.0))?;
-        let stored = DiagnosticRow { draft: postcard::to_allocvec(&draft).expect("a draft encodes: plain data"), tier: 3, state: DiagnosticState::Open, case: None, valid_to: None, writer: reporter };
-        // Written from the reporter it names (the issue is put in this same batch, which a record cannot name yet).
+        // A model's finding lands as proposed, as `heal.observe` writes it: the state follows the PROVED writer's class.
+        let writer = self.writer();
+        let stored = DiagnosticRow { draft: postcard::to_allocvec(&draft).expect("a draft encodes: plain data"), tier: 3, state: super::diagnostics::finding_state(writer.class), case: None, valid_to: None, writer: writer.id };
+        // Written from no row: the issue is put in this same batch, which a record cannot name as its source yet.
         let origin = super::diagnostics::diagnostic_origin(diagnostic, None, draft.actor, &self.cx.place);
-        batch = batch.and(self.put_finding(origin, self.cx.place, &stored, super::diagnostics::finding_sources(None, None, draft.actor))?);
+        batch = batch.and(self.put_finding(origin, self.cx.place, &stored, super::diagnostics::finding_sources(None))?);
         done(&Reported { issue, state, already_stood, diagnostic: Some(diagnostic) }, batch)
     }
 

@@ -3,6 +3,7 @@
 `id | the signature or behaviour needed | why, in ten words | which sentence it blocks`
 
 HEAL-ENTITY-ID | `MemoryCalls::entity_id(&self, kind: &KindDecl, origin: &[u8]) -> EntityId` (or a pure `entity_id` in the contract) | the case's id is Memory's rule, spelt again by the pack | none (sentences 2 and 4 pass on the spelt rule; it breaks if Memory's rule changes)
+HEAL-RECORD-OF-ACTOR | a Record of Memory that goes with the erase of a person or an agent it names (`goes_with` for a record kind, by a named subject) and is still read by the readers of its own place | a finding about an agent outlives that agent's erase | none of section 6 (the first build's rule "a diagnostic about an actor goes with their erase", which the brief's Record shape cannot keep: naming the actor as a source hides the finding from every reader at the place)
 
 Known by the brief's ids and not filed again (each blocks what `NOTES.md` says): G15 (the Gate's receipts and a run's
 record: sentences 3, 4 in part, 5 in part, 7), G76 (the lineage of a run: sentence 5 in part), G77 and G91 (an act
@@ -12,5 +13,5 @@ question), G215 (another pack's class of diagnostic), G136 (the critical mark), 
 
 Built since the brief and used here: an Entity with a document and `read_document` (the issue); a heard row of
 another pack's plain table read through its read verb at its place (C-9: `tasks.result`, `tasks.get`); a kind's
-`goes_with(people.person)` (a diagnostic about an agent); `Answer::ending_in` (`heal.observed`, `heal.case_opened`);
+Memory's Record and `put_record` (the diagnostic, its close, the label); `Answer::ending_in` (`heal.observed`, `heal.case_opened`);
 `KeyDecl::risky()` (`heal.auto`); `MemoryCalls::writer()` (a model's finding lands as proposed).

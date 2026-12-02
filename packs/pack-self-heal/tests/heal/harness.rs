@@ -94,6 +94,7 @@ impl Heal {
             CallAnswer::Done { receipt, .. } => receipt.word,
             CallAnswer::Refused { refusal, .. } => Some(refusal.word),
             CallAnswer::Held { held, receipt } => {
+                self.ask_reaches_the_owner();
                 self.vault.answer_the_ask_of(held);
                 let (ends, refused) = self.vault.confirm_every_open_ask();
                 refused.last().map(|refusal| refusal.word.clone()).or_else(|| ends.into_iter().filter(|end| end.call == receipt.call).next_back().and_then(|end| end.word))
@@ -107,10 +108,22 @@ impl Heal {
             CallAnswer::Done { receipt, .. } => Some(receipt),
             CallAnswer::Refused { .. } => None,
             CallAnswer::Held { held, receipt } => {
+                self.ask_reaches_the_owner();
                 self.vault.answer_the_ask_of(held);
                 let (ends, _) = self.vault.confirm_every_open_ask();
                 ends.into_iter().filter(|end| end.call == receipt.call).next_back()
             }
+        }
+    }
+
+    /// Check-in's ladder may ask someone else first and reach the Owner after a rung's wait: a minute at a time,
+    /// at most an hour, until an ask is open to him.
+    fn ask_reaches_the_owner(&mut self) {
+        for _ in 0..60 {
+            if !self.vault.open_asks().is_empty() {
+                return;
+            }
+            self.vault.tick_after(60_000);
         }
     }
 
