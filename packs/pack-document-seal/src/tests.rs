@@ -38,6 +38,28 @@ fn the_identity_set_is_the_one_write_and_no_role_preset_gives_it() {
     assert!(d.words.role_presets.iter().all(|preset| !preset.powers.contains(&verbs::IDENTITY_SET)));
 }
 
+#[test]
+fn the_ports_request_and_answer_encode_byte_for_byte_as_esign_publishes_them() {
+    // `esign`'s NAMES of 02:38 (commit 59b8c44b), "ONE REQUEST AND ONE ANSWER AS BYTES": a copy of the forms that
+    // differs by one field or one variant's place would not give these bytes.
+    use crate::seal_port::*;
+    use core_pack_api::base::fingerprint::Id;
+    use core_pack_api::base::hex;
+    let request = SealRequest {
+        operation: Id::from_stored(&[1; 33]).unwrap(),
+        profile: SealProfile::BaselineT,
+        original: b"%PDF".to_vec(),
+        fields: vec![SealField { id: "f".to_string(), geometry: FieldGeometry { page: 1, x_percent: 10.0, y_percent: 20.0, width_percent: 30.0, height_percent: 5.0 }, meta: FieldMeta::Text { max_bytes: 64 }, value: SealValue::Text("Ann".to_string()) }],
+        evidence_lines: vec!["0 100 drafted".to_string()],
+        chain_head: [7; 32],
+    };
+    assert_eq!(hex::encode(&postcard::to_allocvec(&request).unwrap()), "2101010101010101010101010101010101010101010101010101010101010101010101042550444601016601000000000000244000000000000034400000000000003e40000000000000144005400003416e6e010d302031303020647261667465640707070707070707070707070707070707070707070707070707070707070707");
+    let degraded = vec![SealDegrade { requested: SealProfile::BaselineT, achieved: SealProfile::BaselineB, reason: SealDegradeReason::TimestampUnavailable }];
+    let self_verify = Verdict { verdict: SealVerdict::Passed, reasons: Vec::new(), achieved: Some(SealProfile::BaselineB), self_verify_ok: true, report: Vec::new(), active_content: ActiveContent { javascript: false, launch: false } };
+    let answer = SealAnswer::Sealed(Sealed { bytes: b"%PDF+".to_vec(), requested: SealProfile::BaselineT, achieved: SealProfile::BaselineB, degraded, self_verify });
+    assert_eq!(hex::encode(&postcard::to_allocvec(&answer).unwrap()), "0005255044462b0100010100000000010001000000");
+}
+
 mod pure {
     use crate::level::{allowed_by_services, cap_of, planned, without_time};
     use crate::levels;

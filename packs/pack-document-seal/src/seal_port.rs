@@ -1,5 +1,5 @@
 //! The forms of the port `esign.seal`, spelt again from its offerer's published names (`esign`, NAMES at commit
-//! 34b5806e; its `seal_port.rs` and the two forms of a field from its `request_forms.rs`). Postcard, fields in this
+//! 34b5806e, unchanged at 59b8c44b; its `seal_port.rs` and the two forms of a field from its `request_forms.rs`). Postcard, fields in this
 //! order: a form here that differs from the offerer's by one field is a call that does not read. A test compares one
 //! request and one answer byte for byte with the offerer's own constructor once `esign` has landed.
 // NAMES[e-sign]: copied, not named: this crate cannot name `pack-e-sign`.

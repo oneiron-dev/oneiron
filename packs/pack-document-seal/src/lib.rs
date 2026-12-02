@@ -25,7 +25,7 @@ pub const PACK: Name = Name::new("seal");
 /// The effect of the one write: the identity rows.
 pub const EFFECT_ROWS: Name = Name::new("seal.rows");
 
-/// The port this pack fills, spelt as its offerer `esign` publishes it (its NAMES, commit 34b5806e).
+/// The port this pack fills, spelt as its offerer `esign` publishes it (its NAMES, commit 34b5806e, unchanged at 59b8c44b).
 // NAMES[e-sign]: copied from `pack_e_sign::port`; this crate cannot name that crate.
 pub mod port {
     use core_pack_api::base::register::Name;

@@ -95,7 +95,8 @@ REWRITE): no property here.
 ## The names other packs lean on
 `esign`'s Setting `esign.sealer` names this filler with the text `seal`. The entries: `seal.entry.inspect`,
 `seal.entry.clean`, `seal.entry.seal`, `seal.entry.verify`, `seal.entry.renew`, each a read filling the operation of the
-same last name of `esign.seal`, with the forms `esign` published. Today: the seal entry answers
+same last name of `esign.seal`, with the forms `esign` published (34b5806e; the same at 59b8c44b, whose request and
+answer bytes a test compares: `the_ports_request_and_answer_encode_byte_for_byte_as_esign_publishes_them`). Today: the seal entry answers
 `SealAnswer::Unable(Unable::Retryable { stage: "seal", code: "seal.no_identity" | "seal.organ_not_here", retry_after_ms:
 None })`; verify and renew answer `Unable::Retryable` with `seal.organ_not_here`; inspect and clean are refused with
 `seal.organ_not_here`. Every name with its form: `NAMES.md` in the job folder of this build.
