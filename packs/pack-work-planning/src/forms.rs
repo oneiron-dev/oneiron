@@ -1,0 +1,623 @@
+//! The pack's forms: the arguments and the output of each verb (postcard, fields in the order written here, inside
+//! the core's frame `ActInput::args`; an enum's variants are numbered in the order written, from 0), the rows of
+//! its own tables (the stored form by name: `Draft::in_form`, `Row::read_in_form`), and its copies of the forms of
+//! the two verbs of other packs it calls. The core never reads them; their names in the declaration are [`names`].
+
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::store::RowKey;
+use serde::{Deserialize, Serialize};
+
+/// The names of the forms, as the declaration gives them.
+pub mod names {
+    use core_pack_api::base::register::Name;
+    pub const SHAPE_ARGS: Name = Name::new("plan.form.shape_args");
+    pub const SHAPES: Name = Name::new("plan.form.shapes");
+    pub const CUT_ARGS: Name = Name::new("plan.form.cut_args");
+    pub const CUT: Name = Name::new("plan.form.cut");
+    pub const PLAN_REF: Name = Name::new("plan.form.plan_ref");
+    pub const WITHDRAWN: Name = Name::new("plan.form.withdrawn");
+    pub const APPLIED: Name = Name::new("plan.form.applied");
+    pub const PLAN_SEEN: Name = Name::new("plan.form.plan_seen");
+    pub const FORECAST_ARGS: Name = Name::new("plan.form.forecast_args");
+    pub const FORECAST_SEEN: Name = Name::new("plan.form.forecast_seen");
+    pub const LAUNCH_ARGS: Name = Name::new("plan.form.launch_args");
+    pub const LAUNCHED: Name = Name::new("plan.form.launched");
+    pub const TEAM_START_ARGS: Name = Name::new("plan.form.team_start_args");
+    pub const TEAM_STARTED: Name = Name::new("plan.form.team_started");
+    pub const VOTE_ARGS: Name = Name::new("plan.form.vote_args");
+    pub const SUBMIT_ARGS: Name = Name::new("plan.form.submit_args");
+    pub const BALLOT_PUT: Name = Name::new("plan.form.ballot_put");
+    pub const RECORD_ARGS: Name = Name::new("plan.form.record_args");
+    pub const RECORDED: Name = Name::new("plan.form.recorded");
+    pub const TEAM_REF: Name = Name::new("plan.form.team_ref");
+    pub const TEAM_SEEN: Name = Name::new("plan.form.team_seen");
+    pub const WORKFLOW_SAVE_ARGS: Name = Name::new("plan.form.workflow_save_args");
+    pub const WORKFLOW_SAVED: Name = Name::new("plan.form.workflow_saved");
+    pub const WORKFLOW_REF: Name = Name::new("plan.form.workflow_ref");
+    pub const WORKFLOW_SEEN: Name = Name::new("plan.form.workflow_seen");
+    pub const WORKFLOW_RUN_ARGS: Name = Name::new("plan.form.workflow_run_args");
+    /// The job's verb takes the core's frame alone.
+    pub const FIT_ARGS: Name = Name::new("plan.form.fit_args");
+    pub const FITTED: Name = Name::new("plan.form.fitted");
+}
+
+// ---------------------------------------------------------------------------------------------
+// The cut: `plan.cut`, `plan.withdraw`, `plan.apply`, `plan.get`
+// ---------------------------------------------------------------------------------------------
+
+/// One task of a cut, named by a key that is local to the cut.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskSpec {
+    /// The task's key inside this cut: not blank, at most `ceilings::KEY_BYTES` bytes, one task per key.
+    pub key: String,
+    /// The one line of the task (at most the key `plan.cut.line_bytes_max`).
+    pub line: String,
+    /// What the task is to reach: the objective of its brief (at most the key `plan.cut.brief_bytes_max`).
+    pub objective: String,
+    /// What "done" means, line by line (counted into the same bound as the objective).
+    pub done_means: Vec<String>,
+    /// Handles of what to read first, never pasted text (at most the key `plan.cut.read_first_max`).
+    pub read_first: Vec<String>,
+    /// The keys of the tasks of this cut it waits on.
+    pub waits_on: Vec<String>,
+    /// Its type: an id of the pack `task-types`. Kept, and handed to `tasks.create`.
+    pub type_ref: Option<Id>,
+    /// Who is to do it: someone on the project's roster; `None` leaves the task open.
+    pub assignee: Option<Id>,
+    /// The agent definition a launch starts for this task (an id of `agent-definitions`); `None`: the task is
+    /// made and no child is started for it.
+    pub definition: Option<Id>,
+}
+
+/// The choices a cut was made with: the shape of the team, how wide, which models.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Choices {
+    /// The shape's token as `team_shape::TeamShape::token` writes it (`solo`, `vote:3`, ...); blank: solo.
+    pub shape: String,
+    /// The models chosen, in the order of the roles of the shape.
+    pub models: Vec<String>,
+    /// The width chosen (1 for solo).
+    pub width: u32,
+}
+
+/// `plan.cut`: called AT THE PROJECT (the plan is written at the call's place). It stores the plan and nothing
+/// else. The same cut sent again by the same caller at the same place answers the plan that stands.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CutArgs {
+    /// The title of the plan.
+    pub title: String,
+    /// The task the plan cuts (the goal), when it cuts one: the plan is written from it and goes with its erase.
+    pub goal: Option<Id>,
+    pub specs: Vec<TaskSpec>,
+    pub choices: Choices,
+    /// What the planner asks for the whole plan, in the line's unit; `None`: no ask.
+    pub budget_ask: Option<u64>,
+    /// Other rows of Memory the cut was made from (what the planner's run was served): the plan goes with the
+    /// erase of any of them. At most `ceilings::SOURCES`.
+    pub written_from: Vec<RowKey>,
+}
+
+/// What `plan.cut` answers. Never words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cut {
+    pub plan: Id,
+    pub tasks: u32,
+    /// True when this cut stood already: nothing was written.
+    pub already_stood: bool,
+}
+
+/// The input of `plan.withdraw`, `plan.apply` and `plan.get`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanRef {
+    pub plan: Id,
+}
+
+/// What `plan.withdraw` answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Withdrawn {
+    pub plan: Id,
+}
+
+/// What `plan.apply` answers: the tasks of the plan in the order of its specs, and how many of them this act made
+/// (the others stood already).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Applied {
+    pub plan: Id,
+    pub tasks: Vec<Id>,
+    pub made: u32,
+}
+
+/// Where a plan stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlanState {
+    Cut,
+    Withdrawn,
+    Applied,
+    Launched,
+}
+
+/// One launch of a plan, as `plan.get` shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchSeen {
+    pub launch: Id,
+    pub by: Id,
+    pub at: Moment,
+    /// The children in the order of the plan's specs: the task and the run started for it.
+    pub children: Vec<ChildSeen>,
+    /// The forecast the launch was made with.
+    pub expected_units: u64,
+    pub wide: bool,
+}
+
+/// One child of a launch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChildSeen {
+    pub task: Id,
+    pub child: Id,
+}
+
+/// What `plan.get` answers: the plan as it was cut, where it stands, its tasks once applied, its launches.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanSeen {
+    pub plan: Id,
+    pub place: Place,
+    pub by: Id,
+    pub at: Moment,
+    pub state: PlanState,
+    pub title: String,
+    pub goal: Option<Id>,
+    pub specs: Vec<TaskSpec>,
+    pub choices: Choices,
+    pub budget_ask: Option<u64>,
+    /// The tasks made for the specs, in their order; empty before an apply.
+    pub tasks: Vec<Id>,
+    pub launches: Vec<LaunchSeen>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// The shapes and the forecast: `plan.shape`, `plan.forecast`
+// ---------------------------------------------------------------------------------------------
+
+/// `plan.shape`: the ranked shapes for a need, solo first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShapeArgs {
+    /// The need in words.
+    pub need: String,
+    /// The node of the task-type tree the need is of.
+    pub type_node: String,
+    /// The models the caller may use, at most the key `plan.shape.models_max`.
+    pub models: Vec<String>,
+    /// How many shapes to answer at most (0: all).
+    pub count: u32,
+}
+
+/// One ranked shape.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShapeSeen {
+    /// The shape's token (`solo`, `vote:3`, ...).
+    pub shape: String,
+    pub pattern: String,
+    pub width: u32,
+    /// Per mille: the rate the vault has measured for this shape on this type of task, with the bonus for a shape
+    /// with little record.
+    pub score: u32,
+    /// How many finished runs the rate stands on.
+    pub runs: u32,
+}
+
+/// What `plan.shape` answers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shapes {
+    pub shapes: Vec<ShapeSeen>,
+}
+
+/// `plan.forecast`: for a launch of this plan.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForecastArgs {
+    pub plan: Id,
+    /// The unit of the line the launch would draw from.
+    pub unit: String,
+    /// The line's cap and what is left of it, as the caller read them from Line; `None`: no cap.
+    pub cap: Option<u64>,
+    pub left: Option<u64>,
+}
+
+/// What `plan.forecast` answers: a quote, not a second cap.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForecastSeen {
+    pub plan: Id,
+    pub runs: u64,
+    pub tasks: u64,
+    /// The expected spend in the line's unit, and how many of the runs it is a prior for (no receipt of like work).
+    pub expected_units: u64,
+    pub from_prior: u64,
+    /// How many runs have no price.
+    pub unpriced: u64,
+    pub cap: Option<u64>,
+    pub left: Option<u64>,
+    /// True when the launch would be of more runs than the key `plan.wide_above`.
+    pub wide: bool,
+    /// True when the expected spend is more than what is left.
+    pub short: bool,
+}
+
+// ---------------------------------------------------------------------------------------------
+// The launch: `plan.launch`, `plan.workflow.run`
+// ---------------------------------------------------------------------------------------------
+
+/// `plan.launch`: called AT THE PROJECT. The amount of the quote and the payer's line are in the core's frame
+/// (`ActInput::amount`, `ActInput::payer`), not here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchArgs {
+    pub plan: Id,
+    /// The need each child is started for, a name of `agent-dispatch`'s (`SpawnArgs::need`).
+    pub need: Name,
+}
+
+/// What `plan.launch` and `plan.workflow.run` answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Launched {
+    pub launch: Id,
+    pub children: Vec<ChildSeen>,
+    pub wide: bool,
+}
+
+// ---------------------------------------------------------------------------------------------
+// A team at work: `plan.team.*`
+// ---------------------------------------------------------------------------------------------
+
+/// A market's referee, fixed at the team's start. The input names NO setter and NO time: the setter is the proved
+/// caller of the start and the time is the act's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefereeTerms {
+    /// The referee's kind (a name of the caller's choosing: a test suite, a judge's definition).
+    pub kind: Name,
+    /// The rule, as a reference (at most the key `plan.ref_bytes_max`).
+    pub rule: String,
+    /// The digest of the contract the scores are checked against (the same bound).
+    pub digest: String,
+    /// The referee's own identity: only a verdict it writes counts.
+    pub referee: Id,
+    /// The market's pool in the line's unit.
+    pub pool: u64,
+}
+
+/// `plan.team.start`: called AT THE TASK'S PLACE by the team's lead.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamStartArgs {
+    pub task: Id,
+    /// The shape's pattern, as `team_shape::CoordinationPattern::as_str` spells it.
+    pub pattern: String,
+    /// The lead's run, when the lead is an agent's run.
+    pub lead_run: Option<Id>,
+    pub members: Vec<Id>,
+    /// For a market, and only for a market.
+    pub referee: Option<RefereeTerms>,
+}
+
+/// What `plan.team.start` answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamStarted {
+    pub team: Id,
+    /// True when a start on the same terms stood already: the first record is kept.
+    pub already_stood: bool,
+}
+
+/// `plan.team.vote`: the caller, a member of the team, votes for one member's submission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoteArgs {
+    pub task: Id,
+    pub team: Id,
+    /// The member voted for.
+    pub choice: Id,
+}
+
+/// `plan.team.submit`: the caller, a member of the team, hands in a result (and in a market its bid).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubmitArgs {
+    pub task: Id,
+    pub team: Id,
+    /// The row of the result (a record or a document the member wrote); the caller's act must be shown it.
+    pub result: RowKey,
+    /// The harness and the model behind the submission (each at most the key `plan.ref_bytes_max`).
+    pub harness: String,
+    pub model: String,
+    /// A market's bid in the line's unit.
+    pub bid: Option<u64>,
+}
+
+/// What `plan.team.vote` and `plan.team.submit` answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BallotPut {
+    pub ballot: Id,
+}
+
+/// `plan.team.record`: the pick, by the team's lead. In a market, by the referee: its verdict with the score and
+/// the units of its own run that are charged to the member's share.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordArgs {
+    pub task: Id,
+    pub team: Id,
+    /// The member picked; `None`: the count of the votes picks (the most votes; a tie goes to the member whose
+    /// id sorts first).
+    pub pick: Option<Id>,
+    /// A market's verdict: the score, per mille.
+    pub score: Option<u32>,
+    /// A market's verdict: the units the referee's run cost, charged to the picked member's share.
+    pub charged: Option<u64>,
+}
+
+/// What `plan.team.record` answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Recorded {
+    pub team: Id,
+    pub pick: Id,
+    /// How many votes the pick had.
+    pub votes: u32,
+    /// How many submissions of other members were archived.
+    pub archived: u32,
+}
+
+/// The input of `plan.team.get`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamRef {
+    pub task: Id,
+    pub team: Id,
+}
+
+/// The sort of a ballot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum BallotSort {
+    Vote,
+    Submission,
+    /// The pick: the lead's, or in a market the referee's verdict.
+    Pick,
+    /// An adopted submission that is not the referee's pick: logged beside it; the award does not move.
+    Override,
+}
+
+/// One ballot, as `plan.team.get` shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BallotSeen {
+    pub ballot: Id,
+    pub sort: BallotSort,
+    pub by: Id,
+    pub at: Moment,
+    /// A vote's, a pick's and an override's member; a submission's own member.
+    pub member: Id,
+    pub result: Option<RowKey>,
+    pub harness: String,
+    pub model: String,
+    pub bid: Option<u64>,
+    pub score: Option<u32>,
+    pub charged: Option<u64>,
+}
+
+/// What `plan.team.get` answers: the team, its ballots, the count and the pick.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamSeen {
+    pub team: Id,
+    pub task: Id,
+    pub pattern: String,
+    pub lead: Id,
+    pub lead_run: Option<Id>,
+    pub members: Vec<Id>,
+    pub referee: Option<RefereeTerms>,
+    /// Who fixed the referee and when: the proved caller and the moment of the start.
+    pub started_by: Id,
+    pub started_at: Moment,
+    pub ballots: Vec<BallotSeen>,
+    /// The votes counted for each member voted for, by member id.
+    pub count: Vec<(Id, u32)>,
+    /// The pick the award follows (in a market: the referee's).
+    pub pick: Option<Id>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// The saved workflow: `plan.workflow.*`
+// ---------------------------------------------------------------------------------------------
+
+/// `plan.workflow.save`: a new workflow (`workflow: None`) or a new revision of one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowSaveArgs {
+    pub workflow: Option<Id>,
+    pub name: String,
+    /// The agent definitions, in the order their steps run.
+    pub definitions: Vec<Id>,
+    /// The workflow this one was forked from.
+    pub forked_from: Option<Id>,
+}
+
+/// What `plan.workflow.save` answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowSaved {
+    pub workflow: Id,
+    pub revision: u32,
+}
+
+/// The input of `plan.workflow.get`: the workflow and the revision asked (0: the newest).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowRef {
+    pub workflow: Id,
+    pub revision: u32,
+}
+
+/// What `plan.workflow.get` answers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowSeen {
+    pub workflow: Id,
+    pub revision: u32,
+    pub newest: u32,
+    pub name: String,
+    pub definitions: Vec<Id>,
+    pub forked_from: Option<Id>,
+}
+
+/// `plan.workflow.run`: launches the list as the shape "in order": one task for each definition, each waiting on
+/// the one before it, then a launch of that plan.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowRunArgs {
+    pub workflow: Id,
+    /// 0: the newest.
+    pub revision: u32,
+    /// The one line of the work the workflow is run for.
+    pub line: String,
+    pub need: Name,
+}
+
+/// What the job `plan.fit` answers: how many learned keys it wrote a fit for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fitted {
+    pub keys: u32,
+}
+
+// ---------------------------------------------------------------------------------------------
+// The rows of the pack's own tables (the stored form by name)
+// ---------------------------------------------------------------------------------------------
+
+/// The content of a `plan.plan` record: the cut as it was made.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanRecord {
+    pub title: String,
+    pub goal: Option<Id>,
+    pub specs: Vec<TaskSpec>,
+    pub choices: Choices,
+    pub budget_ask: Option<u64>,
+}
+
+/// A `plan.mark` row: where a plan stands. Written once for each state; the rows meet as a set.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarkRow {
+    pub plan: Id,
+    pub state: PlanState,
+    /// The tasks made by an apply, in the order of the specs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<Id>,
+}
+
+/// A `plan.launch_row` row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchRow {
+    pub plan: Id,
+    pub launch: Id,
+    pub children: Vec<ChildSeen>,
+    pub expected_units: u64,
+    pub wide: bool,
+}
+
+/// A `plan.team` row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamRow {
+    pub task: Id,
+    pub team: Id,
+    pub pattern: String,
+    pub lead: Id,
+    pub lead_run: Option<Id>,
+    pub members: Vec<Id>,
+    pub referee: Option<RefereeTerms>,
+}
+
+/// A `plan.ballot` row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BallotRow {
+    pub task: Id,
+    pub team: Id,
+    pub ballot: Id,
+    pub sort: BallotSort,
+    pub member: Id,
+    pub result: Option<RowKey>,
+    pub harness: String,
+    pub model: String,
+    pub bid: Option<u64>,
+    pub score: Option<u32>,
+    pub charged: Option<u64>,
+}
+
+/// The document of a `plan.workflow` entity: one revision.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowDoc {
+    pub definitions: Vec<Id>,
+    pub forked_from: Option<Id>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Copies of the forms of the verbs of other packs this body calls
+// ---------------------------------------------------------------------------------------------
+
+/// NAMES[tasks]: the forms of `tasks.create`, copied from the names page of the pack `tasks` and compared byte for
+/// byte in a test against that pack.
+pub mod tasks {
+    use super::*;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    pub enum Role {
+        Task,
+        Goal,
+        Milestone,
+        Habit,
+        Checkin,
+        Ask,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+    pub struct Brief {
+        pub objective: String,
+        pub intent: String,
+        pub limits: Vec<String>,
+        pub read_first: Vec<String>,
+        pub done_means: Vec<String>,
+        pub ask_when: Vec<String>,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct CreateArgs {
+        pub line: String,
+        pub role: Role,
+        pub brief: Brief,
+        pub parent: Option<Id>,
+        pub waits_on: Vec<Id>,
+        pub due: Option<Moment>,
+        pub type_ref: Option<Id>,
+        pub assignee: Option<Id>,
+        pub open_to_take: Option<bool>,
+        pub watch: bool,
+        pub origin: Option<Id>,
+        pub written_from: Vec<RowKey>,
+        pub caller_key: Option<Vec<u8>>,
+    }
+
+    /// What `tasks.create` answers, as far as this pack reads it: the task's id. The state and the mark that
+    /// follow it in the answer are not read (postcard reads a form's first fields from a longer answer).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Created {
+        pub task: Id,
+    }
+}
+
+/// NAMES[agent-dispatch]: the forms of `dispatch.spawn`, copied from the names page of the pack `agent-dispatch`.
+pub mod dispatch {
+    use super::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Narrowing {
+        pub verbs: Vec<Name>,
+        pub places: Vec<Place>,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct SpawnArgs {
+        pub definition: Id,
+        pub version: Option<u32>,
+        pub need: Name,
+        pub prompt: RowKey,
+        pub narrowing: Option<Narrowing>,
+        pub id: Option<Id>,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Spawned {
+        pub child: Id,
+    }
+}
