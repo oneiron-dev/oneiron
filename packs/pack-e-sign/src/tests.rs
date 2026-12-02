@@ -1,7 +1,11 @@
 //! The declaration, checked alone: it validates beside the core's own, and its pin does not move.
 use crate::*;
 use core_pack::{CORE, put_together, validate};
+use crate::event_chain::{check_event_chain, next_event_row};
+use crate::request_forms::{EsignAuditActor, EsignEvent, EsignEventRow, Refused, canonical_reference};
+use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::{Declaration, Version};
+use proptest::prelude::*;
 
 #[test]
 fn the_declaration_validates_and_every_name_it_uses_resolves() {
@@ -16,4 +20,93 @@ fn the_rules_that_come_with_the_pack_are_shipped_by_their_hash_bytes_unchanged()
     let d = declaration();
     let file = d.files.iter().find(|file| file.path == "rules_seed_v1.json").expect("the rules are a declared file");
     assert_eq!(file.hash, core_pack_api::ContentHash::of(RULES_SEED));
+}
+
+#[test]
+fn every_verb_a_job_a_work_or_a_role_names_is_declared_and_no_refusal_word_is_also_a_receipt_word() {
+    let d = declaration();
+    let verbs: Vec<_> = d.verbs.iter().map(|verb| verb.name.clone()).collect();
+    for name in d.jobs.iter().map(|job| &job.name).chain(d.work.iter().map(|work| &work.name)).chain(d.words.role_presets.iter().flat_map(|preset| &preset.powers)) {
+        assert!(verbs.contains(name), "{name} is a declared verb");
+    }
+    assert!(d.words.receipt_words.iter().all(|word| !d.words.error_words.contains(word)));
+    // The Grant the pack asks for itself names the seal work and the expiry, and not the send.
+    assert!(d.grant_asked.powers.contains(&verbs::SEAL_STEP) && d.grant_asked.powers.contains(&verbs::EXPIRE));
+    assert!(!d.grant_asked.powers.contains(&verbs::SEND));
+}
+
+const TEST: Purpose = Purpose::new("esign.unit_test");
+
+fn leap(year: u64) -> bool {
+    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+}
+
+/// A chain of `len` events as the body writes it: each row names the hash of the row before.
+fn chain(len: usize) -> Vec<EsignEventRow> {
+    let mut rows = Vec::new();
+    for n in 0..len {
+        let actor = EsignAuditActor { actor: Id::of(TEST, &[b"actor"]).to_hex(), ip: None, user_agent: None };
+        let row = next_event_row(&rows, EsignEvent::Viewed { recipient: format!("recipient {n}") }, actor, 100 + n as u64, event_hash);
+        rows.push(row);
+    }
+    rows
+}
+
+proptest! {
+    #[test]
+    fn the_day_of_a_moment_is_its_civil_day(days in 0u64..200_000, second in 0u64..86_400) {
+        // The slow way: years, then months, counted from 1 January 1970.
+        let (mut year, mut left) = (1970u64, days);
+        while left >= if leap(year) { 366 } else { 365 } {
+            left -= if leap(year) { 366 } else { 365 };
+            year += 1;
+        }
+        let lengths = [31, if leap(year) { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+        let mut month = 0;
+        while left >= lengths[month] {
+            left -= lengths[month];
+            month += 1;
+        }
+        let slow = format!("{:04}-{:02}-{:02}", year, month + 1, left + 1);
+        prop_assert_eq!(day_text(days * 86_400 + second), slow);
+    }
+
+    #[test]
+    fn a_chain_with_one_changed_event_no_longer_checks_or_no_longer_has_its_head(len in 2usize..10, at in 0usize..10, later in 1u64..50) {
+        let rows = chain(len);
+        prop_assert!(check_event_chain(&rows, event_hash).is_ok());
+        let head = event_hash(rows.last().expect("a chain"));
+        let at = at % len;
+        for change in 0..3 {
+            let mut changed = rows.clone();
+            match change {
+                0 => changed[at].event = EsignEvent::Viewed { recipient: "someone else".to_string() },
+                1 => changed[at].at += later,
+                _ => changed[at].actor.actor.push('0'),
+            }
+            let still_a_chain = check_event_chain(&changed, event_hash).is_ok();
+            // A change before the last row breaks the link after it; a change of the last row moves the head the
+            // request's own row names.
+            prop_assert!(!still_a_chain || (at == len - 1 && event_hash(changed.last().expect("a chain")) != head));
+        }
+        // A row taken out of the middle, and the rows in another order, are refused.
+        let mut shorter = rows.clone();
+        shorter.remove(at.min(len - 2));
+        prop_assert_eq!(check_event_chain(&shorter, event_hash), Err(Refused("broken document hash chain")));
+        let mut swapped = rows.clone();
+        swapped.swap(0, len - 1);
+        prop_assert!(check_event_chain(&swapped, event_hash).is_err());
+    }
+
+    #[test]
+    fn a_reference_is_the_hex_of_a_stored_id_and_nothing_near_it(seed in any::<[u8; 8]>(), at in 0usize..66) {
+        let reference = Id::of(TEST, &[&seed]).to_hex();
+        prop_assert!(canonical_reference(&reference).is_ok());
+        let mut upper = reference.clone().into_bytes();
+        upper[at] = if upper[at].is_ascii_digit() { b'g' } else { upper[at].to_ascii_uppercase() };
+        prop_assert!(canonical_reference(&String::from_utf8(upper).expect("ascii")).is_err());
+        prop_assert!(canonical_reference(&reference[..65]).is_err());
+        let longer = reference.clone() + "0";
+        prop_assert!(canonical_reference(&longer).is_err());
+    }
 }

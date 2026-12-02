@@ -23,7 +23,7 @@ pub mod signing_ceremony;
 #[cfg(test)]
 mod tests;
 
-pub use body::EsignBody;
+pub use body::{EsignBody, day_text, event_hash};
 pub use declaration::{RULES_SEED, VERSION, declaration};
 
 use core_pack_api::base::register::Name;

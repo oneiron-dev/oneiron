@@ -124,6 +124,10 @@ impl Loaded {
         let prefix = [id.to_stored().as_slice(), b"/event/"].concat();
         let events = view.scan(&kinds::EVENT, &prefix).into_iter().map(|(_, row)| row.read_in_form::<EsignEventRow>().map_err(|_| unreadable("an event's row"))).collect::<Result<Vec<_>, _>>()?;
         check_event_chain(&events, event_hash).map_err(invalid)?;
+        // The request's row names the count and the hash of the last event: a changed or missing last row shows too.
+        if row.events != events.len() as u64 || row.head != events.last().map_or([0; 32], event_hash) {
+            return Err(invalid(Refused("broken document hash chain")));
+        }
         let state = fold_event_rows(&events).map_err(invalid)?.ok_or_else(gone)?;
         Ok(Loaded { id, row, place: stored.place, events, state })
     }

@@ -304,10 +304,15 @@ fn erase_the_request_its_events_items_and_sealed_copies_are_gone_in_the_erases_c
     name_the_sealer(&mut vault, GOOD);
     let mia = vault.let_in("Mia", Some(home()));
     let request = sent(&mut vault, false, &[("mia", &mia)], 3_600);
+    let image = SignatureArgs { request, recipient: reference("mia"), image: png() };
+    done(vault.call_as(&mia.key, verbs::SIGNATURE_PUT, &image, home()), &verbs::SIGNATURE_PUT);
     signs(&mut vault, &mia, request, "mia");
     vault.ticks(4);
     assert_eq!(shown(&mut vault, request).state.status, Status::Completed);
-    // Where the words and the bytes sit before the erase.
+    // Where the words and the bytes sit before the erase: a row stands in each of the pack's five tables.
+    let tables: std::collections::BTreeSet<String> = vault.stored_rows().into_iter().map(|(key, _)| key.table.as_str().to_string()).filter(|table| table.starts_with("esign.")).collect();
+    assert_eq!(tables.into_iter().collect::<Vec<_>>(), ["esign.event", "esign.item", "esign.request", "esign.sealed", "esign.signature_image"]);
+    vault.reopen();
     let holding = vault.tables_holding(TITLE.as_bytes());
     assert_eq!(holding, ["esign.event (esign.event)"], "the request's words stand in its events and nowhere else");
     assert!(!vault.large_bytes_holding(b"orchard cottage lease").is_empty(), "the frozen item and its sealed copy are stored");
