@@ -6,17 +6,18 @@ use super::{entry, files_on_disk, install_answer, own_rows, pinned_declaration, 
 use core_gate::core_body::part_a::pack::{self as pack_verbs, CatalogueAnswer, VerbListed};
 use core_gate::core_body::part_a::setting as setting_verbs;
 use core_gate::core_body::part_b::grant::{self as grant_verbs, Shown};
+use core_gate::core_body::part_b::line::{self as line_verbs, LineArgs, LineSeen};
 use core_gate::types::CallAnswer;
 use core_grant::fold::Give;
 use core_grant::{Grant, GrantKind, GrantState, Reach};
-use core_line::KEY_CAP;
+use core_line::{KEY_CAP, LineRow};
 use core_pack::PackState;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder, powers};
 use core_pack_api::decls::setting::Value;
 use core_setting::{ChangeOf, ChangeRow, Direction, TABLE_CHANGE};
 use pack_owner_ops::{PACK, declaration, skills};
-use proofs_host::{Build, Vault, done, refused, setting_key_power};
+use proofs_host::{Build, Unit, UnitClass, Vault, done, refused, setting_key_power};
 
 /// The Grants that stand for `holder`, as `grant.show` gives them to the Owner.
 fn standing_of(vault: &mut Vault, holder: Holder) -> Vec<Grant> {
@@ -131,4 +132,19 @@ fn after_a_close_a_reopen_and_a_tick_the_grant_the_owner_gave_reads_back_unchang
     vault.reopen();
     vault.ticks(4);
     assert_eq!(standing_of(&mut vault, holder), before, "the Grant reads back unchanged");
+}
+
+/// What the skills on cash runway and on authority say a verb does NOT show, held by the forms themselves. Each
+/// pattern names every field: a pace on a line or a use on a Grant added to the core stops this test compiling, and
+/// the skills' words ("A line shows no pace", "The list does not say whether a power was ever used") are read again.
+#[test]
+fn a_line_read_shows_what_is_held_and_spent_of_one_line_and_no_pace_and_a_grant_shown_carries_no_use() {
+    let mut vault = Vault::open(Build::default());
+    let owner = vault.owner_person();
+    let line = vault.open_line_with_cap(owner, Unit::new(UnitClass::Credit, Name::new("proofs.credit")), vault_place(), 100);
+    let LineSeen { line: LineRow { line: read, payer: _, unit: _, place: _, issuer: _, generation: _ }, held, spent } = vault.owner(line_verbs::READ, &LineArgs { line }, vault_place());
+    assert_eq!((read, held, spent), (line, 0, 0), "the one line named, with what is held and spent");
+    let shown: Shown = vault.owner(grant_verbs::SHOW, &(), vault_place());
+    let (Grant { id: _, holder: _, role: _, powers: _, reach: _, giver: _, parent: _, kind: _, line_maxima: _, narrowings: _ }, state) = shown.grants.into_iter().next().expect("the Owner's own Grant is shown");
+    assert_eq!(state, GrantState::Standing);
 }

@@ -1,6 +1,6 @@
 # pack-owner-ops: notes
 
-- Lines of Rust: 60 of code (`src/lib.rs`, `src/declaration.rs`), 279 of tests; 339 in all (467 before the second
+- Lines of Rust: 60 of code (`src/lib.rs`, `src/declaration.rs`), 295 of tests; 355 in all (467 before the second
   run: 59 and 408). The old code it stands for: 0 lines (no old code advises on runway, hiring or delegation).
 - `cargo check -p pack-owner-ops` after a one-line edit: 0.17 s; its tests: 1.4 s (on the builders' machine, shared).
 - Gate: 1 sentence PASSED, 6 NOT PASSED (the pack `skills` is not in the workspace; then G14); the table below.
@@ -28,6 +28,11 @@ such test can fail for a reason this pack's words own (a skill or `PACK.md` stat
 | 5 | after a close, a reopen and a tick the note and the Grant read back unchanged; nothing of the pack ran | NOT PASSED: `skills`, G14 | the Grant's half: `gate::after_a_close_a_reopen_and_a_tick_the_grant_the_owner_gave_reads_back_unchanged` |
 | 6 | a member with no power reads no note the agent wrote; an erase removes it; the pack holds no row that remains | NOT PASSED: `skills`, G14 | the last clause, in sentence 1's test (one scan of the stored rows, after the install and after the removal) |
 | 7 | the losses: no skill removes an Owner or takes a Grant back; a runway is advice; a cap is Line's | NOT PASSED: `skills`, G14 | the refusals of sentences 3 and 4; every verb a file names is in force and every Setting it names is a key `setting.list` answers: `skill_words::every_verb_a_file_of_the_pack_names_is_in_force_and_every_setting_it_names_is_a_key_of_the_same_vault` |
+
+Also proved, for two things the skills say a verb does not show: the form `line.read` answers holds one line with
+what is held and spent and no pace, and a Grant as `grant.show` gives it carries no use
+(`gate::a_line_read_shows_what_is_held_and_spent_of_one_line_and_no_pace_and_a_grant_shown_carries_no_use`: its
+patterns name every field, so a field added to either form stops the test compiling).
 
 Under sentence 1: after an install only the path, the hash and the length of each file are in the vault. The
 catalogue pins the files; it holds the bytes of none, and no door serves them (G14).
