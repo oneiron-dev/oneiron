@@ -125,3 +125,42 @@ fn a_walk_of_three_pages_lands_them_in_one_commit_and_a_second_run_writes_nothin
     assert!(again.landed.iter().all(|kept| kept.word == words::SAME_VERSION), "a second run writes nothing: {again:?}");
     assert!(memory_rows(&mut vault) == before, "a second run leaves Memory's rows as they were");
 }
+
+/// The walk's alias rule (old `ladder.rs`, `completed_finals`; the second reading's LOW line): two addresses of a
+/// walk that land on one final address land ONE page; the second try is spent and lands nothing.
+#[test]
+fn two_addresses_of_a_walk_that_land_on_one_final_address_land_one_page() {
+    let (mut vault, pages) = vault_with_renderer();
+    let site = "https://site.example.com";
+    page(&pages, &format!("{site}/home"), "Home", "the one page two addresses land on", &[]);
+    page(&pages, &format!("{site}/"), "Start", "the start of the walk with two links", &["/old", "/new"]);
+    alias(&pages, &format!("{site}/old"), &format!("{site}/home"));
+    alias(&pages, &format!("{site}/new"), &format!("{site}/home"));
+    let walked: Walked = vault.owner(verbs::CRAWL, &CrawlArgs { seed: format!("{site}/"), tries: 10, other_sites: false }, home());
+    assert_eq!((walked.landed.len(), walked.failed.len(), walked.not_tried), (2, 0, 0), "the start and one landing: {walked:?}");
+    assert_eq!(vault.tables_holding(b"the one page two addresses land on").iter().filter(|t| t.starts_with("memory.document")).count(), 1, "one version row of the landing");
+}
+
+/// What stays after an erase (the lead's ruling: old `crates/oneiron/src/memory/web_fetch.rs` refused to recreate
+/// an erased revision, "an erased web source revision cannot be recreated"): after the Owner's erase, a keep of the
+/// same revision by the same writer at the same place is refused `memory.row_erased` and writes nothing. The fence
+/// is the core's shut key, a fingerprint of the writer, the place and the address: no row holds the address or a
+/// word of the page. Stricter than the old rule, as built: a changed text of that address is refused too (the
+/// core keeps the page's whole key shut; core news page 18).
+#[test]
+fn a_page_kept_again_after_its_erase_is_refused_and_the_fence_holds_no_address() {
+    let (mut vault, pages) = vault_with_renderer();
+    let address = "https://pages.example.com/egret";
+    page(&pages, address, "Egrets", "the little egret on the salt marsh", &[]);
+    let keep = KeepArgs { address: address.into() };
+    let first: Kept = vault.owner(verbs::KEEP, &keep, home());
+    vault.erase(&core_pack_api::rows::store::RowKey::by_id(TABLE_ENTITY, first.page), home());
+    let again = refused(vault.owner_answer(verbs::KEEP, &keep, home()));
+    assert_eq!(again.word.as_str(), "memory.row_erased", "the same revision is not recreated: {again:?}");
+    page(&pages, address, "Egrets", "the egrets left the salt marsh in autumn", &[]);
+    let changed = refused(vault.owner_answer(verbs::KEEP, &keep, home()));
+    assert_eq!(changed.word.as_str(), "memory.row_erased", "as built a changed text is refused too: {changed:?}");
+    for words in [&b"little egret on the salt marsh"[..], b"left the salt marsh", b"pages.example.com/egret"] {
+        assert_eq!(vault.tables_holding(words), Vec::<String>::new(), "no row holds {:?} after the erase and the refused keeps", String::from_utf8_lossy(words));
+    }
+}

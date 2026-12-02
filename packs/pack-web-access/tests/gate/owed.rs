@@ -71,3 +71,23 @@ fn a_providers_key_placed_in_its_own_header_is_in_no_stored_row() {
     assert!(!vault.tables_holding(&kept.secret.0.to_stored()).is_empty(), "the account row names the key's handle");
     assert_eq!(vault.tables_holding(KEY), Vec::<String>::new(), "no stored row holds the key");
 }
+
+/// The provider account's row is keyed by the provider AND the place (the second reading's MED): an admin's connect
+/// at a second place leaves the first place's row, so each place keeps its own handle.
+#[test]
+fn a_provider_connected_at_two_places_keeps_one_row_at_each() {
+    use pack_web_access::forms::ProviderAccount;
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    let (mut vault, _pages) = vault_with_renderer();
+    let handle = |place: &[u8]| Id::of(Purpose::new("web.gate_test"), &[b"a kept key's handle", place]);
+    let at_home = ProviderAccount { provider: core_pack_api::base::register::Name::new("exa"), login: handle(b"home") };
+    let at_the_other = ProviderAccount { login: handle(b"other"), ..at_home.clone() };
+    let _: ProviderAccount = vault.owner(verbs::PROVIDER_CONNECT, &at_home, home());
+    let _: ProviderAccount = vault.owner(verbs::PROVIDER_CONNECT, &at_the_other, elsewhere());
+    let stored = vault.stored_rows().into_iter().filter(|(key, _)| key.table == pack_web_access::kinds::PROVIDER_ACCOUNT);
+    let mut rows: Vec<ProviderAccount> = stored.map(|(_, row)| row.read_in_form::<ProviderAccount>().expect("an account row")).collect();
+    rows.sort_by_key(|row| row.login.to_stored());
+    let mut both = vec![at_home, at_the_other];
+    both.sort_by_key(|row| row.login.to_stored());
+    assert_eq!(rows, both, "one row at each place, the first not replaced");
+}

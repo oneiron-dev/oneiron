@@ -374,6 +374,23 @@ mod plain_read_on_a_bench {
         assert_eq!(exit.rendered.get(), 1, "one filler asked, the next never");
     }
 
+    fn rendered(address: &str, landing: &str, links: &[&str]) -> PortAnswer {
+        let text = format!("The grey heronry stands by the weir. {}", "and more words of the page ".repeat(12));
+        let page = Rendered { text, title: "Herons".into(), address: address.into(), final_address: Some(landing.into()), links: links.iter().map(|l| l.to_string()).collect() };
+        PortAnswer::Answered(postcard::to_allocvec(&RenderAnswer::Rendered(page)).unwrap())
+    }
+
+    /// LOW of the second reading: where a filler of `web.render` says it landed is judged by the same hop rules as a
+    /// plain read: a landing in the floor (a metadata address) ends the ladder with `web.destination_refused`, and
+    /// the next filler is not handed the address.
+    #[test]
+    fn a_fillers_landing_in_the_floor_ends_the_ladder() {
+        let order = (keys::RENDER_ORDER, Value::List(vec![Value::Text("renderer".into()), Value::Text("another".into())]));
+        let exit = Exit { render: Some(|| rendered("https://pages.example.com/heron", "http://169.254.169.254/latest/meta-data/", &[])), ..Exit::default() };
+        let (answer, exit) = call_on(exit, &verbs::FETCH, &FetchArgs { address: "https://pages.example.com/heron".into() }, &[order]);
+        assert_eq!((answer.unwrap_err().word, exit.rendered.get()), (words::DESTINATION_REFUSED, 1), "the landing is refused and no next filler is asked");
+    }
+
     fn person() -> Id {
         Id::of(Purpose::new("web.bench"), &[b"a person"])
     }

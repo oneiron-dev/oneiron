@@ -34,8 +34,9 @@ pub const RENDERER: Name = Name::new("renderer");
 const RENDER_ENTRY: Name = Name::new("renderer.render");
 const NOT_FOUND: Name = Name::new("renderer.not_found");
 
-/// The pages the renderer answers with, by address: title, text, links.
-pub type Pages = Arc<Mutex<BTreeMap<String, (String, String, Vec<String>)>>>;
+/// The pages the renderer answers with, by address: title, text, links, and where it lands when that is another
+/// address (an alias of a page).
+pub type Pages = Arc<Mutex<BTreeMap<String, (String, String, Vec<String>, Option<String>)>>>;
 
 pub struct Renderer {
     declaration: Declaration,
@@ -61,7 +62,10 @@ impl CompiledBody for Renderer {
         let args = postcard::from_bytes::<ActInput>(input).map_err(|_| Refusal::new(NOT_FOUND, "unreadable"))?.args;
         let asked: RenderRequest = postcard::from_bytes(&args).map_err(|_| Refusal::new(NOT_FOUND, "unreadable"))?;
         let answer = match self.pages.lock().expect("the pages").get(&asked.address) {
-            Some((title, text, links)) => RenderAnswer::Rendered(Rendered { text: text.clone(), title: title.clone(), address: asked.address.clone(), final_address: Some(asked.address.clone()), links: links.clone() }),
+            Some((title, text, links, landing)) => {
+                let landed = landing.clone().unwrap_or_else(|| asked.address.clone());
+                RenderAnswer::Rendered(Rendered { text: text.clone(), title: title.clone(), address: landed.clone(), final_address: Some(landed), links: links.clone() })
+            }
             None => RenderAnswer::Failed { failure: RenderFailure::Transport, word: NOT_FOUND },
         };
         Ok(Answer { output: postcard::to_allocvec(&answer).expect("plain data"), ..Answer::default() })
@@ -101,5 +105,12 @@ fn vault_of(build: Build, others: &[Declaration]) -> Vault {
 /// A page the renderer answers with: its text is long enough for the ladder's minimum.
 pub fn page(pages: &Pages, address: &str, title: &str, text: &str, links: &[&str]) {
     let text = format!("{text} {}", "and more words of the page ".repeat(12));
-    pages.lock().expect("the pages").insert(address.into(), (title.into(), text, links.iter().map(|l| l.to_string()).collect()));
+    pages.lock().expect("the pages").insert(address.into(), (title.into(), text, links.iter().map(|l| l.to_string()).collect(), None));
+}
+
+/// An address the renderer answers with the page at `landing`, landing there (a redirect a browser followed).
+pub fn alias(pages: &Pages, address: &str, landing: &str) {
+    let mut pages = pages.lock().expect("the pages");
+    let (title, text, links, _) = pages.get(landing).cloned().expect("the landing is a page");
+    pages.insert(address.into(), (title, text, links, Some(landing.into())));
 }
