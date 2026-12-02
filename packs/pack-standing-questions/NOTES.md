@@ -1,4 +1,18 @@
-# pack-standing-questions (`standq`): notes of the first build and its first mend
+# pack-standing-questions (`standq`): notes of the first build and its two mends
+
+- The second mend (piece D, the lead's ruling on L1): what a person wrote of a question is content in Memory. Each
+  version is an entity of kind `standq.question` (its label the question's words, indexed for the core's search, no
+  document); its answer type (`standq.answer_type`), a choice's options (`standq.option`) and its three lists of
+  criteria (`standq.yes_if_all`, `standq.no_if_any`, `standq.not_a_reason_to_say_no`) are claims about it, stated in
+  the same put (`put_entity_with_claims`). The ids, selectors, numbers and moments of a version (units, joins,
+  binding, keeping, writer, moment, and the ids of its claims in the author's order) are a row of `standq.version`,
+  written from the entity in the same batch (`put_table_row_in_batch`) and read by the entity's readers; the head
+  (`standq.head`) is written from the first version's entity. The first version's entity is the question: its id is
+  the question's id. `standq.read` and `standq.list` read the words and claims back; their forms are unchanged. The
+  failed refresh's hold stays the pack's (`retry_at`, `last_refresh`: moments, in the head): Schedule's retry is for
+  a firing, the old hold (`hold_failed`) is for one question while the others of the same firing go on. 70 tests (57
+  in `src/`, 13 through the base host).
+
 
 - The first mend (after a second reading): the refresh job's sweep and the armed close leave every window of a question
   whose asker is no Owner while G12 is open, and a closed window names the facts that labelled it among its sources; a
@@ -32,12 +46,12 @@ proved; the rest is NOT PASSED with its id. No sentence has a stand-in and no te
 | # | Sentence | State | Test |
 | --- | --- | --- | --- |
 | 1 | ten units asked: ten decisions, ten claims naming unit and version; an unreadable unit lands nothing, `standq.not_evaluated` | NOT PASSED, G9. The half that holds: no unit is evaluated, nothing lands, no unit counts as a no, the receipt ends in `standq.not_evaluated`; a unit named twice is refused | `an_ask_of_ten_units_lands_nothing_and_counts_each_unit_as_not_evaluated_while_no_typed_decision_is_offered` |
-| 2 | edit makes version 2, answers of version 1 name version 1; paused not refreshed, resumed refreshed | PART. Version 2 and version 1 as it was: PASSED. Paused not asked by the job, resumed asked: PASSED (asked = every unit put to the decision). Answers of version 1: NOT PASSED, G9 | `standq_edit_makes_version_2_and_version_1_still_reads_as_version_1`, `a_paused_question_is_not_refreshed_by_the_job_and_a_resumed_one_is` |
+| 2 | edit makes version 2, answers of version 1 name version 1; paused not refreshed, resumed refreshed | PART. Version 2 and version 1 as it was: PASSED. Paused not asked by the job, resumed asked: PASSED (asked = every unit put to the decision). Answers of version 1: NOT PASSED, G9 | `standq_edit_makes_version_2_and_version_1_still_reads_as_version_1`, `a_paused_question_is_not_refreshed_by_the_job_and_a_resumed_one_is`; `each_version_is_an_entity_of_its_own_and_both_read_whole_as_written` |
 | 3 | a fact inside the window writes one label and one window; the same fact again none; a fact before its answer is matched | NOT PASSED, G9 (no answer to label). The rule is built (the refresh's sweep and the armed close, in place of the entry that hears: G112) and proved as values and over a stand-in (`a_window_closes_at_its_end_and_every_fact_inside_it_labels_the_answer`, `a_back_dated_fact_recorded_after_a_close_by_silence_still_labels_the_answer`, `a_window_a_fact_came_in_names_that_fact_among_its_sources`). The window is written once, at its END, naming its facts (the old rule; the brief's "closes the window" at the fact is not kept) | `a_claim_inside_the_window_labels_the_answer_and_an_answer_of_the_same_question_never_does` (unit), `a_label_key_is_one_answer_and_one_fact` (unit) |
 | 4 | a window with no fact closes with `standq.closed_no_fact`; with silence mapped, one label "by silence" | NOT PASSED, G9 (no window can exist). Built in `body/labels.rs` (`close`, `close_one`); over a stand-in only the armed close is proved: by hand or before the end refused, at the end by silence | `standq_close_by_hand_or_before_the_windows_end_is_refused_and_writes_nothing` (stand-in), `standq_close_called_by_hand_by_the_owner_is_refused_and_writes_nothing` (base host) |
 | 5 | after close, reopen, tick: a changed unit asked again, the old claim superseded; an unchanged unit not; a window closed twice has one row | NOT PASSED, G9. A question across close, reopen and tick: proved (owed 2) | `after_a_close_a_reopen_and_a_tick_the_question_is_as_it_was_and_one_row_stands_for_each` |
-| 6 | the asker loses read of half the units: the next refresh asks the other half; a second reader gets no answer, label or window | First half NOT PASSED, G12 (and G9): while a job's act does not run with its asker's view, the job asks, sweeps and closes only an Owner's questions (CHOICE[STANDQ-G3]). Second half NOT PASSED, G9 (no answer, label or window can exist). What can fail today is proved: a second reader at the same place who may not read a unit is shown the question and no id of that unit; a member of another place is shown no question | `a_reader_at_the_same_place_is_shown_no_unit_out_of_reach_and_one_elsewhere_no_question`, `the_jobs_sweep_leaves_the_window_of_a_question_whose_asker_is_no_owner` (stand-in) |
-| 7 | erase one unit: its claim, labels, window gone; erase the fact: its label gone | NOT PASSED, G9. The erase of a question (every version and its head, no stored row holds its words, the body switched off): PASSED (owed 4) | `with_the_body_switched_off_an_erase_of_the_question_takes_every_version_and_its_head` |
+| 6 | the asker loses read of half the units: the next refresh asks the other half; a second reader gets no answer, label or window | First half NOT PASSED, G12 (and G9): while a job's act does not run with its asker's view, the job asks, sweeps and closes only an Owner's questions (CHOICE[STANDQ-G3]). Second half NOT PASSED, G9 (no answer, label or window can exist). What can fail today is proved: a second reader at the same place who may not read a unit is shown the question and no id of that unit; a member of another place is shown no question | `a_reader_at_the_same_place_is_shown_no_unit_out_of_reach_and_one_elsewhere_no_question`, `the_jobs_sweep_leaves_the_window_of_a_question_whose_asker_is_no_owner` (stand-in); a version whose entity the reader is not given is shown as not there (the body's door, over the stand-in: no reader of the base host reaches the place and is refused a private entity there): `a_version_whose_entity_the_view_does_not_give_is_shown_as_not_there` |
+| 7 | erase one unit: its claim, labels, window gone; erase the fact: its label gone | NOT PASSED, G9. The erase of a question (every version and its head, no stored row holds its words, the body switched off): PASSED (owed 4) | `with_the_body_switched_off_an_erase_of_the_question_takes_every_version_and_its_head`; with every version's entity and claims: `with_the_body_switched_off_an_erase_of_the_question_takes_every_versions_entity_claims_and_rows`; the words found by the core's search and in no table of the pack's: `a_questions_words_are_found_by_the_cores_search_and_no_row_of_the_packs_own_tables_holds_them` |
 | 8 | a paid decision refused on the asker's line lands nothing and is paid on no other line; no count of money and no bound on units; no outside request, no secret, no delete | Money: NOT PASSED, G9 (and MW-1 for a paid model). No bound on units (20,000 units are no refusal, fix 9915), no outside request, no port, no secret: PASSED. No delete: the body puts no `Batch::delete` (read the code); a withdraw is Memory's `withdraw_claim` | `a_definition_is_refused_for_empty_words_a_zero_cadence_a_bad_criterion_or_a_join_outside_its_units`, `the_declaration_is_true_and_its_pin_is_stable` |
 
 The four every pack owes: installed and used with no step by hand
@@ -85,7 +99,7 @@ ends, asks or withdraws it, and anyone else is told it is not there (`Q/store.rs
 place reads the question, and its answers only as the view gives them); a resume clears a failed refresh's hold
 (`Q/store.rs` `pause_question`); a version is fixed once written and an edit writes the next one over the
 current version only (`Q/store.rs` `edit_question`, STANDQ-I2); the author's input names no id and no version (fix
-1586); the version keeps its asker, the person the act was for (fix 1588; `QuestionRow::asker`); a paused question asks nothing and a resumed one
+1586); the version keeps its asker, the person the act was for (fix 1588; `VersionRow::asker`); a paused question asks nothing and a resumed one
 does (`refresh_plan::units_to_ask`); only a FAILED refresh holds its question 300 s (`Q/refresh.rs` line 73 and
 `hold_failed` in `Q/refresh/pump.rs`, now `standq.refresh.retry`; a question whose decision cannot be made fails, a
 unit not evaluated is left for the next run); a unit that could not be evaluated is no "no" (fix 2383); the count of units, criteria lines
@@ -100,11 +114,8 @@ relation list a pack can read: STANDQ-RELATIONS); "one-off questions only save r
 place: a one-off question is a question kept `Keeping::Once`.
 
 ## Choices
-- CHOICE[STANDQ-QUESTION-TABLE]: the brief says `standq.question` is an Entity of Memory's. Memory's entity is one
-  durable identity with a label, small text fields and one document; a version of a question is a form fixed for
-  the version. One row per version in a table of the pack's own, keyed under the first version's stored id (later
-  versions `<id>/v<n>`, the head `<id>/head`): an erase of the first version takes the whole question. The search
-  over a question's words waits (L1 for the lead).
+- The binding's mapping (a fact's value as text to the label it gives) stays in the version row: it is a selector
+  matched against facts, not the question's words; the question, its options and its criteria are Memory's.
 - CHOICE[STANDQ-G3]: the job asks only the questions whose version's asker is an Owner (`core.owners()`).
 - The refresh's default cadence is one day from the install (`Trigger::Every`). The brief's "at night" names a wall
   time, which names a zone; the base host knows no zone and refuses a `Trigger::Civil` at the install
@@ -125,19 +136,15 @@ place: a one-off question is a question kept `Keeping::Once`.
   row carries thousandths, as `typed-judgments` reads them.
 
 ## What stays after an erase, and why
-- An erase of a question's first version takes every version and its head (proved). An erase of a LATER version
-  takes that version alone; the head still names it, so the question's current version reads as not there until
-  the next edit (L3 for the lead).
+- An erase of the question (its first version's entity) takes every version's entity and its claims, every version
+  row and the head (proved with the body switched off: no stored row holds a word of the question, of an option or
+  of a criterion). An erase of a LATER version's entity takes that entity, its claims and its row; the head still
+  names it, so the question's current version reads as not there until the next edit (L3 for the lead).
 - A label row names its answer and its fact as sources, a window row its answer: an erase of either takes them. No
   row of the pack's holds content outside a version row: the head holds ids, states and moments; a label and a
   window hold ids, booleans and numbers.
 
 ## What is NOT done
-- The lead's ruling on L1 (the first mend's piece D): `standq.question` as Memory's entity (one per version, found by
-  the core's search, erased with its lineage), the head with ids, states and moments only, `last_refresh` and
-  `retry_at` out of the head (a job's retry is Schedule's). Not started in the first mend for want of minutes; the
-  per-question failed-refresh hold is the old rule (`hold_failed`) and moving it to Schedule is a question for the
-  lead.
 - The landing of an answer (a claim with the unit and the rows read as sources, the version's predicate
   `standq.question.<id>.v<n>`, the window armed at its end), the context of a unit, the backfill and the stale
   unit: all wait for G9.
