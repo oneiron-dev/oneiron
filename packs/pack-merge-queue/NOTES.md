@@ -15,10 +15,13 @@
 ## The fourth run: the third and last mend run, after an outside reading (THE NEWEST SECTION; where it differs from the rest, it holds)
 
 An outside reader read the pack against the old code and the gate (13 heavy lines, 27 middle, 5 light). This run
-merged the core's newer base and mended in the lead's order. Numbers at this tip: this run +386 -83 lines of code
-and +347 -59 of tests; `body/step.rs` stands at 915 lines (over the guide's 800: not cut, no restructuring
-was ordered); the check after a one-line edit under 1 s; 88 tests (47 beside the code, 41 through the base host),
-run in about 2 s by `tools/test_change.py` on the builders' machine. Files opened outside the crate: about 25.
+merged the core's newer base and mended in the lead's order. The run was cut once (its machine lost its network)
+and finished by a short second run, which merged the base again, ran every test and check again and mended one
+twin (green's pointer, below). Numbers at this tip: this run +423 -93 lines of code and +372 -54 of tests;
+`body/step.rs` stands at 923 lines (over the guide's 800: not cut, no restructuring was ordered); the check after
+a one-line edit under 1 s; 89 tests (47 beside the code, 42 through the base host), run in 2 to 4 s by
+`tools/test_change.py` on the builders' machine under load. Files opened outside the crate: about 25, and about
+10 more in the second run (the rules, the core's news pages, the names page of `tasks`, one file of `pack-tasks`).
 
 What changed in the rules:
 - WHO HOLDS, PROVED (`body/intake.rs`, `body/leaned.rs`). The old lease (`task_verb/symbol_lease/run.rs`) named the
@@ -47,6 +50,13 @@ What changed in the rules:
   move while it is open (a person's own `queue.drive` or `queue.land_reviewed` may ask again). A new batch's base
   and `queue.status` read the real pointers; the roll-back still expects the head the queue's rows name, which is
   what a move that expects the old value is for.
+- GREEN'S POINTER THE SAME (`green_follows`; the twin of the line above, found in the run's last look). Green's
+  move is a nested act applied apart from the rows too. Before, after a stop between the two or a person's yes to
+  a held move, every later step asked for the move again, was refused `code.pointer_moved`, and the batch stayed
+  landed for good with every later batch behind it. Now the step reads the real green first and, once every slow
+  check of the tree passed, settles the batch from the pointer and asks for no second move. The pointer's word
+  alone turns nothing green: the read sits after the slow checks
+  (`a_green_pointer_that_already_names_the_landed_commit_is_settled_from_the_pointer_and_green_moves_no_second_time`).
 - THE DOORS. Every write, enqueue and nested call first checks that the repository is a `code.repository` row AT
   the act's place (`Act::repository_here`), else `queue.no_such_row`; the queue's own work for a repository it is
   not shown ends idle. `tasks.create` and `tasks.get` are framed with no place. A review threshold that does not
@@ -73,7 +83,7 @@ THE GATE AS IT STANDS (the brief's section 6):
 | 2 | NOT PASSED: waits for the pack `code-history` | queue's side PASSED: `a_batch_of_four_with_one_bad_change_three_land_one_is_returned_with_its_failing_verdict_and_no_check_ran_twice` |
 | 3 | PASSED, both halves, with real tries of the real pack `tasks` | `two_tries_hold_symbols_that_overlap_the_second_proposal_is_staged_behind_the_first_and_neither_is_refused`; `the_hold_of_a_try_that_ended_at_the_pack_tasks_ends_when_the_queue_hears_the_result_and_the_change_behind_it_lands`. Not covered: a give-back (not heard, above) |
 | 4 | first clause NOT PASSED: G10, and H2D (held acts in depth: a try of declared work cannot wait on a held act, and nobody tells the queue the outcome of a held move). Second and third PASSED | `a_member_with_queue_enter_and_no_power_to_advance_the_pointer_cannot_move_the_head`, `queue_land_reviewed_on_a_change_with_a_failed_verdict_answers_queue_red` |
-| 5 | NOT PASSED: G23 and the runner (a check that runs across a close); H2D for the held half. "A stop between the move and the rows lands once": the queue's side PASSED from the pointer | `a_head_that_already_carries_a_prefix_the_rows_do_not_know_is_settled_from_the_pointer_and_the_rest_lands_once`, `closed_while_a_check_is_undecided_after_a_reopen_the_verdict_is_unknown_the_head_has_not_moved_and_the_batch_lands_once` |
+| 5 | NOT PASSED: G23 and the runner (a check that runs across a close); H2D for the held half. "A stop between the move and the rows lands once": the queue's side PASSED from the pointer, for the head and for green | `a_head_that_already_carries_a_prefix_the_rows_do_not_know_is_settled_from_the_pointer_and_the_rest_lands_once`, `a_green_pointer_that_already_names_the_landed_commit_is_settled_from_the_pointer_and_green_moves_no_second_time`, `closed_while_a_check_is_undecided_after_a_reopen_the_verdict_is_unknown_the_head_has_not_moved_and_the_batch_lands_once` |
 | 6 | PASSED | the two `queue.status` tests and `a_checks_log_is_a_record_of_memorys_that_only_the_readers_of_its_repository_are_given` |
 | 7 | PASSED AS FAR AS THIS: before any tick after the Owner's confirm every row stands; after the FIRST tick the proposals, batches, verdicts, holds, named outputs, the log's words and the outputs' large bytes are gone. NOT PASSED: "in the erase's own commit" (MQ-N7: the test set-up cannot look inside a tick) and MQ-N2 (Run's row of ended work keeps the repository's id) | `an_erase_of_the_repository_takes_the_verdicts_of_its_checks_and_their_named_outputs_with_the_body_switched_off`, `an_erase_of_the_repository_takes_its_proposals_batches_verdicts_and_holds_with_the_body_switched_off` |
 | 8 | first part NOT PASSED: waits for the pack `sandbox-runner` (G23). The rest PASSED on the queue's side | `a_check_that_could_not_run_is_no_pass_and_no_failure_and_nothing_lands`, `a_landing_is_undone_by_a_roll_back_to_green_and_every_commit_and_change_is_still_readable` |
@@ -82,7 +92,10 @@ THE GATE AS IT STANDS (the brief's section 6):
 NOT DONE in this run, each with its reason:
 - The overlap's task under a key of the conflict (a stop between `tasks.create` and the queue's rows can make a
   second task): `tasks.create` takes no key of its caller, and an applied inner act hands no answer back (MQ-N6).
-- A held move resumed by the queue itself when the person answers (H2D); no door test of a held move.
+- A held move resumed by the queue itself when the person answers (H2D); no door test of a held move. Only the
+  HEAD's held move is written on the batch (`asked`): while a held move of green or of a roll-back is open, a
+  later step of the queue's own work asks for it once more. Each such move expects the old value, so no pointer
+  moves twice, and a yes that came meanwhile is settled from the pointer.
 - The old rules that wait for `code-history` and `sandbox-runner`: staging's exact preimages and fix 4360 (the
   production path hands change ids to `code.commit.record`), the green evidence before the mirrors, the baseline
   checked before the first batch, a check bound to its environment and frozen commands, a conflict complete only
