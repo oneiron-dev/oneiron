@@ -313,7 +313,12 @@ the message by, and the one keyed by a fingerprint of its RFC Message-ID and wor
 label and a moment: no word of the message. They are the fence that keeps an erased message erased when the account is
 copied again or an archive is imported again (proved in `the_whole_path_in_one_vault_in_order`). The outgoing row stays
 after the erase of its draft's record and holds no content; with "keep what was sent" on, the send's intent keeps the
-message's bytes until the Owner erases the draft's record, which the envelope is bound to (proved in the erase test).
+message's bytes until the Owner erases the draft's record, which the envelope is bound to (proved in the erase test). A draft's
+parts are the one exception to "content sits in its record": they stand in the one row of `mail.draft_parts`, which goes
+with the erase of the draft's outgoing row (`erased_with`) and of any row a part was written from (its lineage), and NOT
+with the erase of the current revision's record alone (that revision can no longer be sent, but the row stays until the
+outgoing row is erased): NOT PASSED, need MAIL-PARTS-IN-BATCH (a row written from a record put in the same batch, which
+the Gate does not make yet).
 The Gate keeps a write verb's answer for a repeat of its call (mb-16): every write of mail answers ids, counts and
 states, and the one that must answer mail's words (`mail.search.organisation`) is declared "answer not kept".
 
