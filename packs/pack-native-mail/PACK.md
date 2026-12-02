@@ -14,8 +14,8 @@ no job. The mail itself (fetch and send) is the `mail` pack's.
 - `prove`: the account is read back by its name on the domain, and held only when it is a user account of that
   domain and of no tenant.
 - `release`: the account is closed (disabled). No request that deletes is ever built.
-- `signals`: what the server recorded of the address (deliveries, bounces, complaints, replies), each with the
-  server's own id.
+- `signals`: not read yet; it answers `identity.not_offered`. The old engine took delivery reports from a report
+  the server's host handed in, never from a request to the server, so there is no request to port (NOTES.md).
 
 The interface spoken: the JMAP session resource (`/.well-known/jmap`) and the server's management methods over
 JMAP (`x:Domain/query`, `x:Domain/get`, `x:Account/query`, `x:Account/get`, `x:Account/set`), as the old engine's
@@ -23,3 +23,13 @@ driver for the server's 0.16 interface spoke them. The server's key is a kept lo
 no body, no answer and no row of this pack.
 
 The setting `nativemail.server` is RISKY: only the Owner (or a Grant of his that names it) changes it.
+
+Requests: every request goes to the host `nativemail.server` names, on the session resource or the one path of the
+interface the session answers, with the server's kept login. The table of outside requests cannot name a host known
+only while the vault runs (need G19), so no row is written and the Gate sends nothing yet. Once it can, the one
+interface path is classed by the strictest method it carries, a write (need G27): the gets and queries then ask as
+a write does. No method that deletes is built (`x:Account/set` with `destroy` is listed as destructive and unused).
+
+The stand-in server of the tests speaks: the session resource, `x:Domain/query`, `x:Domain/get`, `x:Account/query`,
+`x:Account/get`, `x:Account/set` with `create` and `update`; it checks the path, the method in the body and the
+bearer.

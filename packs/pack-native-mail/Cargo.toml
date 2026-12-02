@@ -17,6 +17,7 @@ serde_json = { workspace = true }
 
 [dev-dependencies]
 core-gate = { workspace = true }
+core-memory = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
 

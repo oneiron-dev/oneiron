@@ -12,6 +12,8 @@ pub mod wire;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_body;
 
 pub use body::{NativeMail, body};
 pub use declaration::{VERSION, declaration};
