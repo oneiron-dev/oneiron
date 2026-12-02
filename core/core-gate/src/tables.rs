@@ -371,7 +371,7 @@ fn setting_part() -> NotionPart {
 fn grant_part() -> NotionPart {
     let mut p = empty("grant");
     p.part.kinds = core_grant::kinds();
-    p.part.keys = vec![role_table_key()];
+    p.part.keys = [role_table_key()].into_iter().chain(core_grant::access::setting_keys()).collect();
     p.part.effects = vec![effect(effects::GRANT)];
     p.part.words.error_words = core_grant::words();
     p.part.words.purposes = purpose_names(&grant_purposes());
