@@ -226,7 +226,7 @@ pub(super) fn step_list(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, 
         let record = core.memory().read_row(view, &record_key(RecordId(state.step)))?.read::<RecordBody>()?;
         let field = |name: &str| record.fields.get(name).filter(|value| !value.is_empty()).cloned();
         let name = |name: &str| field(name).and_then(|value| Name::parse(&value).ok());
-        Some(StepSeen { step: state.step, sequence, verb: name("verb")?, class: name("class"), origin: field("origin"), control: field("control"), state: state.state, picture: state.picture, at: state.at })
+        Some(StepSeen { step: state.step, sequence, verb: name("verb")?, class: name("class"), origin: field("origin"), control: field("control"), state: state.state, picture: state.picture, at: state.at, quote: super::page::frozen_quote(&record.fields) })
     });
     done(&Steps { steps: steps.collect() }, Batch::new())
 }

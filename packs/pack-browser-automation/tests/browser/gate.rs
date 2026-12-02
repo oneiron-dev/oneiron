@@ -206,6 +206,67 @@ fn a_yes_is_for_what_was_seen_when_the_page_changed_between_the_ask_and_the_yes_
     assert_eq!(vault.steps(None, seat).iter().map(|step| step.state.clone()).collect::<Vec<_>>(), [words::UNKNOWN]);
 }
 
+/// The first reading's HIGH line on the pay press: no pay press without a quote the driver read from the page for
+/// that control, frozen in the step; the amount the Gate holds is compared with it and handed to the driver, which
+/// compares once more before the press. A quote that cannot be read, a page that asks for more than is held, and a
+/// page that asks in another currency: nothing is pressed.
+#[test]
+fn no_pay_press_without_a_quote_read_from_the_page_and_a_page_that_asks_for_more_or_in_another_currency_is_not_pressed() {
+    use serde_json::json;
+    let mut vault = Vault::installed();
+    let seat = vault.open_seat(None).seat;
+    let payer = vault.owner_person();
+    let line = vault.open_line_with_cap(payer, proofs_host::Unit::new(proofs_host::UnitClass::Cash, Name::new("line.unit_of_payer")), home(), 1_000_000);
+    let posts = |vault: &Vault| vault.service.seen().iter().filter(|seen| seen.method == "POST").count();
+    // The Owner's pay press of a prepared step, naming the amount and the line: refused at once, or carried out
+    // (after his own yes, where the vault asks him for one).
+    let pay = |vault: &mut Vault, step: Id, amount: u64| -> Option<Name> {
+        let frame = core_pack_api::ActInput { args: postcard::to_allocvec(&pack_browser_automation::forms::PressStep { seat, step }).expect("plain data"), amount: Some(amount), payer: Some(line.0), binds: vec![record_key(RecordId(step))], ..Default::default() };
+        match vault.call(None, verbs::PRESS_PAY, frame, home()) {
+            CallAnswer::Refused { refusal, .. } => Some(refusal.word),
+            CallAnswer::Held { .. } => {
+                vault.answer_the_one_open_ask();
+                vault.ticks_and_refusals(8).1.first().map(|refusal| refusal.word.clone())
+            }
+            _ => None,
+        }
+    };
+    // A quote that cannot be read: no step is prepared for the control.
+    let quote = vault.guest.lock().expect("the guest").rows[7].as_object_mut().expect("a row").remove("quote").expect("the pay control carries a quote");
+    assert_eq!(refused(vault.prepare(None, seat, "e8")).word, words::QUOTE_NOT_READ);
+    vault.guest.lock().expect("the guest").rows[7]["quote"] = quote;
+    // The step freezes the quote; a call that names less than the page asks for is refused.
+    let step = started(vault.prepare(None, seat, "e8"), &verbs::PRESS_PREPARE).step;
+    let frozen = vault.all_steps(None, seat).pop().expect("the prepared step").quote.expect("the step froze the quote");
+    assert_eq!((frozen.amount, frozen.currency.as_str()), (1_999, "EUR"));
+    assert_eq!(pay(&mut vault, step, 1_998), Some(words::QUOTE_DIFFERS), "the page asks for more than the call names");
+    // The page raises its price between the preparation and the press: refused by the body's own read.
+    vault.guest.lock().expect("the guest").rows[7]["quote"] = json!({ "amount": 2_499, "currency": "EUR" });
+    assert_eq!(pay(&mut vault, step, 1_999), Some(words::QUOTE_DIFFERS), "the page now asks for more than is held");
+    vault.guest.lock().expect("the guest").rows[7]["quote"] = json!({ "amount": 1_999, "currency": "USD" });
+    assert_eq!(pay(&mut vault, step, 1_999), Some(words::QUOTE_DIFFERS), "the page now asks in another currency");
+    vault.guest.lock().expect("the guest").rows[7]["quote"] = json!({ "amount": 1_999, "currency": "EUR" });
+    assert_eq!((vault.presses_seen(), posts(&vault)), (0, 0), "nothing left and nothing is pressed");
+    // The page changes its price in the moment the press is dispatched, after the body read it: the driver, which
+    // was handed the held amount, compares and sends no input. Once more for another currency.
+    for at_dispatch in [json!({ "amount": 2_499, "currency": "EUR" }), json!({ "amount": 1_999, "currency": "USD" })] {
+        let step = started(vault.prepare(None, seat, "e8"), &verbs::PRESS_PREPARE).step;
+        vault.guest.lock().expect("the guest").quote_at_dispatch = Some(at_dispatch);
+        let sent_before = posts(&vault);
+        pay(&mut vault, step, 1_999);
+        vault.ticks_and_refusals(6);
+        assert_eq!((vault.presses_seen(), posts(&vault) - sent_before), (0, 1), "the press reached the driver once and the driver pressed nothing");
+        vault.guest.lock().expect("the guest").rows[7]["quote"] = json!({ "amount": 1_999, "currency": "EUR" });
+    }
+    // The quote as it was frozen, held in full: pressed once, and the driver was handed the held amount.
+    let step = started(vault.prepare(None, seat, "e8"), &verbs::PRESS_PREPARE).step;
+    assert_eq!(pay(&mut vault, step, 1_999), None);
+    vault.ticks(6);
+    assert_eq!(vault.presses_seen(), 1, "one pay press");
+    assert_eq!(vault.guest.lock().expect("the guest").presses[0]["held"], json!({ "amount": 1_999, "currency": "EUR" }));
+    assert_eq!(vault.steps(None, seat).pop().map(|step| (step.state, step.verb)), Some((words::PRESSED, verbs::PRESS_PAY)));
+}
+
 /// The first reading's HIGH lines on the seat's guard. A SEAT IS ITS RUN'S: a member at the same place with every
 /// power of the seat who is not of the run is answered, by every verb, exactly as for a seat that is not there, and
 /// changes nothing. While a person holds the guest, every other caller of the run is refused by every verb, the

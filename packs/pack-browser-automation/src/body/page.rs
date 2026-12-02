@@ -15,7 +15,7 @@ use crate::forms::{Act, ActArgs, FillArgs, ObserveArgs, Observed, ObservedRow, P
 use crate::outline::is_control;
 use crate::page_origin::{origin_of, parse_address};
 use crate::press::{Control, class_of_click, press_verb_of};
-use crate::row::Row;
+use crate::row::{Row, RowQuote};
 use crate::secret_fields::{RowSecret, SECRET_MARK, SecretKind, masked};
 use crate::typed_secret::typed_secret_kind;
 use crate::{keys, kinds, ports, verbs, words};
@@ -246,7 +246,7 @@ fn step_rows(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn Co
 
 /// An act of no class: journalled for the driver, with its step, `browser.unknown` until the outcome is told.
 fn start_step(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, seat: Id, step: StepStart) -> Result<Answer, Refusal> {
-    let asked = DriverAct { seat: seat.to_hex(), act: cx.act.to_hex(), verb: step.driver_verb.into(), input: step.input, effect_class: None, screenshot: body.switch(cx, &keys::STEP_PICTURE), frozen: None };
+    let asked = DriverAct { seat: seat.to_hex(), act: cx.act.to_hex(), verb: step.driver_verb.into(), input: step.input, effect_class: None, screenshot: body.switch(cx, &keys::STEP_PICTURE), frozen: None, held: None };
     let (stored, journalled) = journal(cx, view, core, seat, ports::DRIVER_ACT, PATH_ACT, &asked)?;
     let mut fields = BTreeMap::from([("verb".to_string(), step.verb.as_str().to_string())]);
     fields.extend(step.origin.map(|origin| ("origin".to_string(), origin)));
@@ -308,6 +308,26 @@ fn frozen_of(page: &Observation, row: &Row) -> Frozen {
 /// The names of the frozen identity's fields in a step's record.
 const FROZEN_FIELDS: [&str; 6] = ["ref", "locator", "role", "page", "scope", "generation"];
 
+fn quote_not_read() -> Refusal {
+    Refusal::new(words::QUOTE_NOT_READ, "a pay press needs a quote the driver read from the page for this control (its amount and its currency), and there is none: nothing was pressed")
+}
+
+/// The quote a step's record froze, read from its fields.
+pub(super) fn frozen_quote(fields: &BTreeMap<String, String>) -> Option<RowQuote> {
+    let amount = fields.get("quote_amount")?.parse().ok()?;
+    Some(RowQuote { amount, currency: fields.get("quote_currency").filter(|currency| !currency.is_empty())?.clone() })
+}
+
+/// What the driver is handed for a pay press: the amount the Gate holds, in the currency of the frozen quote.
+/// Refused when the step froze no quote, or the quote asks for more than is held.
+fn held_for(quote: Option<RowQuote>, held: u64) -> Result<RowQuote, Refusal> {
+    let quote = quote.ok_or_else(quote_not_read)?;
+    if quote.amount > held {
+        return Err(Refusal::new(words::QUOTE_DIFFERS, "the page asks for more than the amount this call names: nothing was pressed"));
+    }
+    Ok(RowQuote { amount: held, currency: quote.currency })
+}
+
 /// `browser.press.prepare`: what a press will be about is read and FROZEN before anybody is asked. The step's
 /// record keeps the control (its ref, locator, role and name), the page, the tab and the document, the guest's
 /// generation, the class and the press verb of that class; its state is `browser.prepared`. Nothing reaches the
@@ -322,7 +342,13 @@ pub(super) fn prepare(body: &BrowserBody, cx: &ActContext, view: &dyn View, core
     let row = target_row(&now, &args.target)?;
     let class = page.class_of(row)?.ok_or_else(|| Refusal::new(words::USE_PRESS_VERB, format!("the control is of no class: a click of it goes under {}", verbs::ACT)))?;
     let frozen = frozen_of(&now, row);
+    // No pay press without a quote the driver read from the page for THIS control: fail closed.
+    let quote = row.quote.clone().filter(|quote| !quote.currency.is_empty());
+    if press_verb_of(class) == verbs::PRESS_PAY && quote.is_none() {
+        return Err(quote_not_read());
+    }
     let mut fields = BTreeMap::from([("verb".to_string(), press_verb_of(class).as_str().to_string()), ("class".to_string(), class.to_string()), ("control".to_string(), frozen.name)]);
+    fields.extend(quote.into_iter().flat_map(|quote| [("quote_amount".to_string(), quote.amount.to_string()), ("quote_currency".to_string(), quote.currency)]));
     fields.extend(page.origin.clone().map(|origin| ("origin".to_string(), origin)));
     fields.extend(FROZEN_FIELDS.into_iter().zip([frozen.target, frozen.locator, frozen.role, frozen.url, frozen.scope, frozen.generation.to_string()]).map(|(name, value)| (name.to_string(), value)));
     let state = |step| StepStateRow { step, press: true, state: words::PREPARED, sent_under: None, picture: None, at: cx.at, settled_at: None };
@@ -333,10 +359,10 @@ pub(super) fn prepare(body: &BrowserBody, cx: &ActContext, view: &dyn View, core
 /// A press verb: the click of a prepared step, under the verb of ITS class and no other. The page is read again
 /// and compared with what was frozen (any change: `browser.page_changed`, nothing leaves); the request carries
 /// the frozen identity, and the driver compares it once more at dispatch. A step is pressed once.
-pub(super) fn press(body: &BrowserBody, verb: &Name, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: PressStep, names_money: bool) -> Result<Answer, Refusal> {
+pub(super) fn press(body: &BrowserBody, verb: &Name, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: PressStep, held: Option<u64>) -> Result<Answer, Refusal> {
     let (_, seat) = seat_row(cx, view, core, args.seat)?;
     agent_has(cx, &seat)?;
-    if verb == &verbs::PRESS_PAY && !names_money {
+    if verb == &verbs::PRESS_PAY && held.is_none() {
         return Err(Refusal::new(words::AMOUNT_NOT_NAMED, "a pay press names its amount and its payer in the frame of the call"));
     }
     let no_such_step = || Refusal::new(words::NO_SUCH_STEP, format!("the seat has no prepared step with that id that was not pressed yet: prepare the press with {}", verbs::PRESS_PREPARE));
@@ -357,15 +383,24 @@ pub(super) fn press(body: &BrowserBody, verb: &Name, cx: &ActContext, view: &dyn
     // The page as it is now against what was frozen, and the class the control has now against the step's.
     let now = look(core, args.seat)?;
     let page = PageKnown::of(body, cx, view, core, &seat, &now.url)?;
-    let same = match target_row(&now, &frozen.target) {
-        Ok(row) => frozen_of(&now, row) == frozen && page.class_of(row)? == Some(class.as_str()),
-        Err(_) => false,
-    };
-    if !same {
-        return Err(Refusal::new(words::PAGE_CHANGED, "the page, the tab, the document, the guest or the control is not what the step was prepared for: nothing was pressed; observe and prepare again"));
+    let changed = || Refusal::new(words::PAGE_CHANGED, "the page, the tab, the document, the guest or the control is not what the step was prepared for: nothing was pressed; observe and prepare again");
+    let row = target_row(&now, &frozen.target).ok().filter(|row| frozen_of(&now, row) == frozen).ok_or_else(changed)?;
+    if page.class_of(row)? != Some(class.as_str()) {
+        return Err(changed());
     }
+    // A pay press: the frozen quote against the amount the Gate holds, and against the quote the page shows now.
+    let held = match held.filter(|_| verb == &verbs::PRESS_PAY) {
+        Some(held) => {
+            let held = held_for(frozen_quote(&record.fields), held)?;
+            if row.quote.as_ref().is_none_or(|now| now.currency != held.currency || now.amount > held.amount) {
+                return Err(Refusal::new(words::QUOTE_DIFFERS, "the page now asks for more than is held, in another currency, or shows no quote: nothing was pressed"));
+            }
+            Some(held)
+        }
+        None => None,
+    };
     let input = json!({ "ref": frozen.target });
-    let asked = DriverAct { seat: args.seat.to_hex(), act: cx.act.to_hex(), verb: "click".into(), input, effect_class: Some(class), screenshot: body.switch(cx, &keys::STEP_PICTURE), frozen: Some(frozen) };
+    let asked = DriverAct { seat: args.seat.to_hex(), act: cx.act.to_hex(), verb: "click".into(), input, effect_class: Some(class), screenshot: body.switch(cx, &keys::STEP_PICTURE), frozen: Some(frozen), held };
     let (_, journalled) = journal(cx, view, core, args.seat, ports::DRIVER_PRESS, PATH_PRESS, &asked)?;
     (state.state, state.sent_under, state.at) = (words::UNKNOWN, Some((journalled.act, journalled.number)), cx.at);
     let key = core_pack_api::rows::store::RowKey::new(kinds::TABLE_STEP_STATE, key);
@@ -470,6 +505,21 @@ pub(super) fn recorded(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, a
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The pay press's check of the quote: no quote, no press; a quote above what the Gate holds, no press; else
+    /// the driver is handed the held amount in the quote's currency.
+    #[test]
+    fn a_pay_press_is_handed_the_held_amount_only_for_a_frozen_quote_that_asks_for_no_more() {
+        let quote = |amount| Some(RowQuote { amount, currency: "EUR".into() });
+        assert_eq!(held_for(None, 1_999).unwrap_err().word, words::QUOTE_NOT_READ);
+        assert_eq!(held_for(quote(2_000), 1_999).unwrap_err().word, words::QUOTE_DIFFERS);
+        assert_eq!(held_for(quote(1_999), 1_999), Ok(RowQuote { amount: 1_999, currency: "EUR".into() }));
+        assert_eq!(held_for(quote(1_500), 1_999), Ok(RowQuote { amount: 1_999, currency: "EUR".into() }));
+        let fields = |pairs: &[(&str, &str)]| pairs.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect::<BTreeMap<_, _>>();
+        assert_eq!(frozen_quote(&fields(&[("quote_amount", "1999"), ("quote_currency", "EUR")])), quote(1_999));
+        assert_eq!(frozen_quote(&fields(&[("quote_amount", "1999")])), None, "a quote with no currency is no quote");
+        assert_eq!(frozen_quote(&fields(&[("quote_amount", "many"), ("quote_currency", "EUR")])), None);
+    }
 
     #[test]
     fn a_marked_fields_value_passes_only_as_one_of_the_marks_own_forms() {

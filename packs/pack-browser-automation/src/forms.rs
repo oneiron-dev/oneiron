@@ -11,6 +11,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::BlobHash;
+pub use crate::row::RowQuote;
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms, as the declaration gives them.
@@ -295,6 +296,8 @@ pub struct StepSeen {
     pub state: Name,
     pub picture: Option<Picture>,
     pub at: Moment,
+    /// The quote the driver read for the control when a pay press was prepared: what the press may charge at most.
+    pub quote: Option<RowQuote>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -506,6 +509,12 @@ pub mod driver {
         /// document and generation) and on ANY change sends no input and answers `browser_stale_ref`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub frozen: Option<Frozen>,
+        /// A pay press carries the amount the Gate holds for it, in the currency of the quote its step froze.
+        /// THE DRIVER READS THE CONTROL'S QUOTE AGAIN AT DISPATCH and presses only when it reads one, in this
+        /// currency, of at most this amount; else it sends no input and answers `browser_quote_differs`. A press
+        /// of the class `browser.pay` that carries none is not made.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub held: Option<crate::row::RowQuote>,
     }
 
     /// What a press was prepared for and admitted for: the control, the page, the tab and the document (the

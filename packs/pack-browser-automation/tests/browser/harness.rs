@@ -66,6 +66,9 @@ pub struct Guest {
     pub scope: String,
     /// The guest's generation.
     pub generation: u64,
+    /// What the page's pay control asks for from the moment the next press is dispatched: the page changed its
+    /// price after the press was admitted.
+    pub quote_at_dispatch: Option<Value>,
     /// How many of its answers carried the cookie it keeps.
     pub cookie_carried: usize,
 }
@@ -84,6 +87,9 @@ impl Guest {
     pub fn at_the_account_page() -> Arc<Mutex<Guest>> {
         let mut password = row("e3", "textbox", "Password", Some("[secret sc1]"));
         password["secret"] = json!({ "kind": "password", "handle": "sc1" });
+        // The pay control carries the quote the driver read for it: 19.99 in the smallest unit of its currency.
+        let mut pay = row("e8", "button", "Pay now", None);
+        pay["quote"] = json!({ "amount": 1_999, "currency": "EUR" });
         let rows = vec![
             row("e1", "link", "Help", None),
             row("e2", "textbox", "Email", Some("ann@example.com")),
@@ -92,10 +98,10 @@ impl Guest {
             row("e5", "button", "Send message", None),
             row("e6", "button", "Delete account", None),
             row("e7", "button", "", None),
-            row("e8", "button", "Pay now", None),
+            pay,
             row("e9", "button", "Publish post", None),
         ];
-        Arc::new(Mutex::new(Guest { url: format!("{SITE}/account"), title: "Account".into(), rows, seq: 0, receipts: Vec::new(), acts: Vec::new(), presses: Vec::new(), images: BTreeMap::new(), next_effect_fails: None, scope: "page:s1:t1:d1".into(), generation: 1, cookie_carried: 0 }))
+        Arc::new(Mutex::new(Guest { url: format!("{SITE}/account"), title: "Account".into(), rows, seq: 0, receipts: Vec::new(), acts: Vec::new(), presses: Vec::new(), images: BTreeMap::new(), next_effect_fails: None, scope: "page:s1:t1:d1".into(), generation: 1, quote_at_dispatch: None, cookie_carried: 0 }))
     }
 
     fn observation(&mut self, receipt: Option<Value>) -> Value {
@@ -134,6 +140,18 @@ impl Guest {
             let same_control = row.is_some_and(|row| row["role"] == frozen["role"] && row["name"] == frozen["name"] && row["locator"] == frozen["locator"]);
             if !(same_control && frozen["url"] == self.url.as_str() && frozen["scope"] == self.scope.as_str() && frozen["generation"] == self.generation) {
                 return failure(409, "browser_stale_ref", "the page is not the one the press was admitted for; observe again");
+            }
+        }
+        // A pay press carries the amount the Gate holds; the driver reads the control's quote again and presses only
+        // when it reads one, in that currency, of at most that amount (the contract of `DriverAct::held`).
+        if press && asked["effect_class"] == "browser.pay" {
+            if let Some(quote) = self.quote_at_dispatch.take() {
+                self.rows[7]["quote"] = quote;
+            }
+            let (held, quote) = (&asked["held"], &self.rows.iter().find(|row| row["ref"] == asked["frozen"]["ref"]).expect("compared above")["quote"]);
+            let covered = quote["amount"].as_u64().zip(held["amount"].as_u64()).is_some_and(|(asks, held)| asks <= held) && quote["currency"].is_string() && quote["currency"] == held["currency"];
+            if !covered {
+                return failure(409, "browser_quote_differs", "the page asks for more than is held, in another currency, or shows no quote");
             }
         }
         let verb = asked["verb"].as_str().unwrap_or_default().to_string();

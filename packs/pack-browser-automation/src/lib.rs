@@ -221,10 +221,14 @@ pub mod words {
     pub const NO_SUCH_STEP: Name = Name::new("browser.no_such_step");
     /// The page, the tab, the document, the guest or the control is not what the step was prepared for.
     pub const PAGE_CHANGED: Name = Name::new("browser.page_changed");
+    /// No pay press without a quote the driver read from the page for that control.
+    pub const QUOTE_NOT_READ: Name = Name::new("browser.quote_not_read");
+    /// The page asks for more than the amount the call names, or in another currency than the step froze.
+    pub const QUOTE_DIFFERS: Name = Name::new("browser.quote_differs");
 
     pub const ERROR_WORDS: &[Name] = &[
         USE_PRESS_VERB, USE_FILL_SECRET, HELD_BY_PERSON, ORIGIN_DIFFERS, FILL_NOT_BUILT, INPUT_UNREADABLE, NO_SUCH_SEAT, SEAT_ENDED, NO_SUCH_TARGET,
-        NO_SUCH_ENTRY, DRIVER_FAILED, TOO_LARGE, AGENT_HAS_IT, AMOUNT_NOT_NAMED, PERSON_ONLY, NO_SUCH_STEP, PAGE_CHANGED,
+        NO_SUCH_ENTRY, DRIVER_FAILED, TOO_LARGE, AGENT_HAS_IT, AMOUNT_NOT_NAMED, PERSON_ONLY, NO_SUCH_STEP, PAGE_CHANGED, QUOTE_NOT_READ, QUOTE_DIFFERS,
     ];
 }
 

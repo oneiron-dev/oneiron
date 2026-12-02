@@ -7,7 +7,8 @@
 //! became (FIX 8028), never the value.
 
 //!
-//! Changes against the old file: the forms derive no JSON schema; `href_recipient` is public and takes the href.
+//! Changes against the old file: the forms derive no JSON schema; `href_recipient` is public and takes the href; a
+//! row carries the quote of a control that pays (`quote`, new with this pack: the old driver read no price).
 
 use crate::secret_fields::RowSecret;
 use serde::{Deserialize, Serialize};
@@ -55,6 +56,18 @@ pub struct Row {
     /// secret; a type or expect names the handle as its `secret`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret: Option<RowSecret>,
+    /// What a click of this control would charge, as the driver read it from the page FOR THIS CONTROL. Only a
+    /// control that pays carries one; a quote the driver could not read is absent, and no pay press is prepared
+    /// without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<RowQuote>,
+}
+
+/// A price as a page shows it: the amount in the smallest unit of its currency, and the currency's code.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RowQuote {
+    pub amount: u64,
+    pub currency: String,
 }
 
 /// The protocol-level recipient a `mailto:`/`tel:` link row's href names

@@ -95,7 +95,12 @@ impl CompiledBody for BrowserBody {
             page::prepare(self, cx, view, core, self.args(name, cx, input)?)
         } else if PRESSES.contains(name) {
             let frame = self.frame(name, cx, input)?;
-            page::press(self, name, cx, view, core, decode(name, &frame.args)?, frame.money.is_some())
+            // The amount the Gate holds for a pay press: the one the frame of the call names.
+            let held = frame.money.as_ref().and_then(|money| match money.amount {
+                core_pack_api::Amount::Given(amount) => Some(amount),
+                core_pack_api::Amount::Setting(_) => None,
+            });
+            page::press(self, name, cx, view, core, decode(name, &frame.args)?, held)
         } else if name == &FILL_SECRET {
             page::fill_secret(cx, view, core, self.args(name, cx, input)?)
         } else if name == &STEP_SETTLE {

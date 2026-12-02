@@ -420,6 +420,7 @@ impl<'a> Walk<'a> {
             _ => raw_value.map(str::to_owned),
         };
         let row = Row {
+            quote: None,
             target: String::new(),
             locator,
             role: node.role.to_owned(),
