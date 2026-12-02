@@ -276,7 +276,7 @@ mod tests {
             organizer: "me@primary.test".to_owned(),
             // Deliberately unsorted and duplicated: the emitter normalizes.
             attendees: vec![
-                "zoe@example.test".to_owned(),
+                "invitee@example.test".to_owned(),
                 "guest@example.test".to_owned(),
                 "guest@example.test".to_owned(),
             ],
@@ -315,8 +315,8 @@ mod tests {
         assert!(text.contains("SUMMARY:Design review\\, take 2\r\n"));
         assert_eq!(text.matches("ATTENDEE;").count(), 2);
         let guest = text.find("ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:guest@example.test").expect("guest");
-        let zoe = text.find("ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:zoe@example.test").expect("zoe");
-        assert!(guest < zoe);
+        let invitee = text.find("ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:invitee@example.test").expect("the invitee");
+        assert!(guest < invitee);
 
         // The emitted document round-trips through this module's own parser.
         let parsed = parse_ics_feed(text.as_bytes()).expect("emitted feed parses");

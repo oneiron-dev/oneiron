@@ -6,6 +6,7 @@
 //! Old code: `crates/oneiron/src/calendar/claims/codec.rs` (the msgpack maps of each predicate). The fields and
 //! their checks are kept (`claim_checks`); the carrier is a line of text instead of a map.
 
+use core_pack_api::base::hex::{decode_vec, encode};
 use crate::claim_values::{
     CalendarAttendeeValue, CalendarBusyTransparency, CalendarOrigin, CalendarSeriesExceptionValue, CalendarSeriesMasterValue, CalendarStatus, CalendarStatusBasis, CalendarStatusValue, CalendarSuccessorValue, CalendarTimeKind,
     CalendarTimeKindValue, CalendarWallTimeValue,
@@ -60,17 +61,6 @@ fn read_wall(text: &str) -> Option<CalendarWallTimeValue> {
     Some(CalendarWallTimeValue { y, mo, d, h, mi, s })
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-fn unhex(text: &str) -> Option<Vec<u8>> {
-    if text.len() % 2 != 0 || !text.is_ascii() {
-        return None;
-    }
-    (0..text.len() / 2).map(|at| u8::from_str_radix(&text[2 * at..2 * at + 2], 16).ok()).collect()
-}
-
 /// One field written with its length in bytes before it, and what follows it.
 fn counted(text: &str) -> Option<(&str, &str)> {
     let (length, rest) = text.split_once(':')?;
@@ -79,7 +69,7 @@ fn counted(text: &str) -> Option<(&str, &str)> {
 }
 
 fn read_id(text: &str) -> Option<EntityId> {
-    Id::from_stored(&unhex(text)?).map(EntityId)
+    Id::from_stored(&decode_vec(text)?).map(EntityId)
 }
 
 impl Fact {
@@ -111,8 +101,8 @@ impl Fact {
             Fact::Tz(zone) => zone.clone(),
             Fact::Rrule(rule) => rule.clone(),
             Fact::SeriesMaster(value) => format!("{};{};{}", value.dtstart_utc, value.tz, value.rrule),
-            Fact::SeriesException(value) => format!("{};{};{}", hex(&value.master_ref.0.to_stored()), value.original_start_utc, value.uid),
-            Fact::Successor(value) => hex(&value.predecessor_ref.0.to_stored()),
+            Fact::SeriesException(value) => format!("{};{};{}", encode(&value.master_ref.0.to_stored()), value.original_start_utc, value.uid),
+            Fact::Successor(value) => encode(&value.predecessor_ref.0.to_stored()),
             // The role and the status are a vendor's words and may hold any character: each is written with its
             // length in bytes before it, so no character of a field ends it (`15:REQ-PARTICIPANT8:ACCEPTEDwho`).
             Fact::Attendee(value) => format!("{}:{}{}:{}{}", value.role.len(), value.role, value.partstat.len(), value.partstat, value.who),
@@ -123,7 +113,7 @@ impl Fact {
                 value.system,
                 value.uid,
                 value.revision,
-                hex(&value.content_hash),
+                encode(&value.content_hash),
                 if value.outbound { "out" } else { "in" },
                 value.seen_at,
                 if value.present { "present" } else { "absent" }
@@ -182,7 +172,7 @@ impl Fact {
                 "absent" => false,
                 _ => return None,
             };
-            Fact::Passport(PassportValue { system: (*system).to_owned(), uid: (*uid).to_owned(), revision: revision.parse().ok()?, content_hash: unhex(hash)?.try_into().ok()?, outbound, seen_at: seen_at.parse().ok()?, present })
+            Fact::Passport(PassportValue { system: (*system).to_owned(), uid: (*uid).to_owned(), revision: revision.parse().ok()?, content_hash: decode_vec(hash)?.try_into().ok()?, outbound, seen_at: seen_at.parse().ok()?, present })
         } else {
             return None;
         })

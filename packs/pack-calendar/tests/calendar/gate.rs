@@ -14,8 +14,10 @@ fn event_put_twice_with_one_uid_in_one_place_gives_one_event_a_put_with_no_origi
     assert!(first.created && first.revision == 1, "{first:?}");
     let again = put(&mut vault, &EventPut { summary: "weekly stand-up, room 2".into(), ..standup() });
     assert_eq!((again.event, again.created, again.revision), (first.event, false, 2), "the same UID at the same place is the same event, written again");
+    let before = stored_content(&mut vault);
     let same = put(&mut vault, &EventPut { summary: "weekly stand-up, room 2".into(), ..standup() });
     assert_eq!((same.event, same.revision), (first.event, 2), "a put that says nothing new writes nothing");
+    assert_eq!(stored_content(&mut vault), before, "no row's body and no row's version changed by the put that says nothing new");
     assert_eq!(stored_events(&mut vault), 1, "one event row on disk");
     // The same UID at another place is another event.
     let other: pack_calendar::forms::EventPutOutput = done_as(vault.owner_answer(verbs::EVENT_PUT, &standup(), elsewhere()));
@@ -40,7 +42,7 @@ fn event_put_twice_with_one_uid_in_one_place_gives_one_event_a_put_with_no_origi
 fn a_weekly_series_with_one_exception_and_one_cancelled_occurrence_occurrences_and_busy_over_a_window_give_the_right_spans_and_no_occurrence_row_and_no_busy_row_exists_on_disk() {
     let mut vault = opened();
     let (master, moved, _dropped) = standup_with_one_exception_and_one_cancelled_occurrence(&mut vault);
-    let before = stored(&mut vault);
+    let before = stored_content(&mut vault);
 
     let found = occurrences(&mut vault, BERLIN);
     let starts: Vec<_> = found.items.iter().map(|item| (item.event, item.start.utc, item.end.utc)).collect();
@@ -61,9 +63,9 @@ fn a_weekly_series_with_one_exception_and_one_cancelled_occurrence_occurrences_a
 
     // The reads left their receipts (the Gate's rows) and nothing else: no row of the pack's, none of Memory's.
     let after = stored(&mut vault);
-    let content = |rows: &[(core_pack_api::rows::store::RowKey, core_pack_api::rows::store::Row)]| rows.iter().filter(|(key, _)| key.table.as_str().starts_with("calendar.") || key.table.as_str().starts_with("memory.")).map(|(key, _)| key.clone()).collect::<Vec<_>>();
-    assert!(!content(&before).is_empty());
-    assert_eq!(content(&after), content(&before), "the reads stored no row of the pack's and none of Memory's");
+    assert!(!before.is_empty());
+    let content: Vec<_> = after.iter().filter(|(key, _)| is_content(key)).map(|(key, row)| (key.clone(), row.body.clone(), row.version())).collect();
+    assert_eq!(content, before, "the reads stored no row of the pack's and none of Memory's, and wrote none again: keys, bodies and versions are as before");
     assert!(after.iter().all(|(key, _)| !key.table.as_str().contains("occurrence") && !key.table.as_str().contains("busy")), "no occurrence row and no busy row exists on disk");
 }
 

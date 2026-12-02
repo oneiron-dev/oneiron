@@ -37,7 +37,7 @@ pub fn done_as<T: DeserializeOwned>(answer: CallAnswer) -> T {
 }
 
 pub fn owner<T: Serialize, O: DeserializeOwned>(vault: &mut Vault, verb: Name, args: &T) -> O {
-    done_as(vault.owner_answer(verb, args, home()))
+    vault.owner(verb, args, home())
 }
 
 pub fn clock(y: i32, mo: u8, d: u8, h: u8, mi: u8) -> WallClock {
