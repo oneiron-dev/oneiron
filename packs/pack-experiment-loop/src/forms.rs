@@ -39,6 +39,8 @@ pub mod names {
     pub const TRADEOFF_SETTLED: Name = Name::new("experiment.form.tradeoff_settled");
     pub const ADVANCE_ARGS: Name = Name::new("experiment.form.advance_args");
     pub const ADVANCED: Name = Name::new("experiment.form.advanced");
+    /// The core's own frame of heard changes.
+    pub const HEARD: Name = Name::new("experiment.form.heard");
     pub const MAKE_REQUEST: Name = Name::new("experiment.form.make_request");
     pub const MADE: Name = Name::new("experiment.form.made");
     pub const RUN_REQUEST: Name = Name::new("experiment.form.run_request");

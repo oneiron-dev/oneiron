@@ -132,7 +132,7 @@ fn under_the_default_asking_policy_the_jobs_exposure_and_each_run_of_a_filler_th
 /// yes is still ready, and the body alone would expose it: under that yes it is not exposed. The next firing asks
 /// again.
 #[test]
-fn a_candidate_that_changed_between_the_jobs_ask_and_the_owners_yes_is_not_exposed_under_that_yes_and_the_next_firing_asks_again() {
+fn a_candidate_that_changed_between_the_jobs_ask_and_the_owners_yes_is_not_exposed_under_that_yes_and_the_pack_asks_again() {
     let mut bed = bed_asking(true);
     let (candidate, held_out, _) = a_ready_candidate_the_job_was_fired_for(&mut bed);
     assert_eq!(bed.vault.open_asks().len(), 1);
@@ -141,9 +141,10 @@ fn a_candidate_that_changed_between_the_jobs_ask_and_the_owners_yes_is_not_expos
     assert_eq!(again.state, CandidateStateWord::Ready, "the candidate is still ready: only its row changed");
     let (_, refusals) = bed.vault.confirm_every_open_ask();
     assert!(refusals.is_empty(), "{refusals:?}");
-    assert_eq!((bed.rows_in(&kinds::EXPOSURE), bed.cohort_shown(held_out).state.servings, bed.vault.open_asks().len()), (0, 0, 0), "the changed candidate was not exposed under the yes");
+    assert_eq!((bed.rows_in(&kinds::EXPOSURE), bed.cohort_shown(held_out).state.servings), (0, 0), "the changed candidate was not exposed under the yes");
+    // The candidate changed, so the pack asks again (at once, when it hears the change; at the latest when it fires).
     bed.vault.tick_after(HOUR_MS);
-    assert_eq!((bed.vault.open_asks().len(), bed.rows_in(&kinds::EXPOSURE)), (1, 0), "the next firing asks again");
+    assert_eq!((bed.vault.open_asks().len(), bed.rows_in(&kinds::EXPOSURE)), (1, 0), "the pack asks again for the candidate as it stands now");
 }
 
 /// A later act voids one verdict and the row stays; the candidate is then served on a fresh cohort.
@@ -344,4 +345,15 @@ fn under_the_default_asking_policy_later_firings_open_no_second_ask_for_a_step_t
         bed.vault.confirm_the_one_open_ask();
     }
     assert_eq!((bed.verdicts(candidate).len(), bed.vault.open_asks().len()), (1, 0), "the held confirm ran to its verdict under the four yeses");
+}
+
+/// The job on its period, and sooner on what it hears: a candidate a person marked ready is served at the next
+/// tick, an hour before the job's period.
+#[test]
+fn a_candidate_heard_ready_is_served_at_the_next_tick_without_waiting_for_the_jobs_period() {
+    let mut bed = bed();
+    few_families_suffice(&mut bed, 2);
+    let made = bed.ready_candidate("a change");
+    bed.vault.tick_after(1_000);
+    assert_eq!(bed.verdicts(made.candidate).iter().map(|verdict| (verdict.cohort, verdict.word)).collect::<Vec<_>>(), vec![(made.held_out, VerdictWord::Better)]);
 }

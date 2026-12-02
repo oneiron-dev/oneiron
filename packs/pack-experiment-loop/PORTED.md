@@ -146,10 +146,11 @@ Every PORT row of the brief's section 3 not taken, or taken in part:
 ## What the first build calls, and what it does not call yet
 
 Called by the spine (`src/body/`): `goal_vector::{validate_goal_axes, rule_on_vector, AxisKind, AxisSpec, AxisScore,
-GoalVector, VectorContext, Disposition, GOAL_AXES_MAX, HONESTY_AXIS}` (compared with old
+GoalVector, VectorContext, Disposition, GOAL_AXES_MAX, HONESTY_AXIS, gains_and_losses}` (compared with old
 `skill_optimize/gate/decision/commit.rs` 88-165 and `gate/verdict.rs`: the order of the ruling and the three
-predicates are the old ones) and `parent_selection::TREE_NODES_MAX`. Every other module of the list above waits for
-its verb: the trade-off's three steps, the archive, the judge's swap, the sufficiency card, the paired estimate, the
+predicates are the old ones), `tradeoff_steps::{plan_tradeoff, TradeoffRule, TradeoffInputs, TradeoffPlan,
+TradeoffChoice}` (the ladder, with no band and no judgment) and `parent_selection::TREE_NODES_MAX`. Every other module
+of the list above waits for its verb: the archive, the judge's swap, the sufficiency card, the paired estimate, the
 online axis, the speech scorer, the blind pairs, the writer's brief, the lineage walks, the parent-selection estimator.
 
 ## Pure rows still to port (no verb and no row needed): their signatures

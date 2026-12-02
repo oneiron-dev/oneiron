@@ -15,7 +15,7 @@ Twenty verbs on the ported rules, nine kinds: `experiment.open`, `close`, `fork`
 `experiment.target`, operations `make` and `compare`), `cases.author`, `cases.seal`, `cases.retire`, `cases.get`,
 `measure` (operation `run`; the axis port `experiment.axis`), `ready`, `prune`, `mark_invalid`, `expose`, `confirm`,
 `verdict.void`, `verdict.get`, `select`, `tradeoff` (a preference of the goal, then one `tasks.ask` to the Owners),
-`pick.record`, and the job `experiment.advance`. The kinds are all plain
+`pick.record`, the job `experiment.advance` and the entry that hears (`experiment.heard`). The kinds are all plain
 tables of the pack: ids, hashes, counts, states and moments; no word of a case, of a candidate or of an output.
 
 ## The gate, sentence by sentence (the brief's section 6)
@@ -38,7 +38,9 @@ and tick (sentence 3); the second reader
 the erase with the body switched off (sentence 8 and
 `owed::with_the_body_switched_off_an_erase_of_the_goal_takes_the_campaign_its_candidates_and_its_verdicts`).
 
-Also proved: a step of the job that waits is asked once, whatever fires
+Also proved: the job fires sooner on what it hears
+(`owed::a_candidate_heard_ready_is_served_at_the_next_tick_without_waiting_for_the_jobs_period`); a step of the job
+that waits is asked once, whatever fires
 (`owed::under_the_default_asking_policy_later_firings_open_no_second_ask_for_a_step_that_waits`); the asking policy
 a new vault starts with
 (`owed::under_the_default_asking_policy_the_jobs_exposure_and_each_run_of_a_filler_that_names_no_undo_wait_for_the_owners_yes_and_the_verdict_follows_the_last`);
@@ -103,8 +105,9 @@ proposed test of the brief's added designs, where the mechanism exists
 - The held-out split by the core's hash of a target and a receipt is not built: the caller of
   `experiment.cases.author` names the purpose. What stands in its place: a family has one purpose, and a cohort
   never serves a candidate whose writer cut it.
-- The job does not close a campaign whose goal is met or changed (G149), asks no stall question, and does not fire
-  sooner on a heard candidate (G2): it runs on its period.
+- The job does not close a campaign whose goal is met or changed (G149) and asks no stall question. It runs on its
+  period and, through the entry that hears, at the tick after a candidate or a verdict was written or changed by an
+  act that was not the pack's own.
 - No cut case: a cohort's cases name live source rows. No cut source is built on a read that cannot rewind, and
   none is built at all in this run.
 - The keys of the brief's section 2 that no code reads yet are not declared (a key is offered only where code

@@ -3,12 +3,12 @@
 use crate::forms::names as form;
 use crate::{PACK, axis, effects, keys, kinds, target, verbs, words};
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::grant::{powers, roles};
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version};
+use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version};
 
 pub const VERSION: Version = Version::new(0, 1, 0);
 
@@ -43,7 +43,9 @@ pub fn declaration() -> Declaration {
     ];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
-    d.jobs = vec![JobDecl::new(verbs::ADVANCE, When::Setting(keys::ADVANCE_EVERY)).on_the_home_machine().may_be_taken_again()];
+    // The job on its period, and sooner on a heard candidate or verdict of the pack's own.
+    d.hears = vec![kinds::CANDIDATE, kinds::VERDICT];
+    d.jobs = vec![JobDecl::new(verbs::ADVANCE, When::Setting(keys::ADVANCE_EVERY)).on_the_home_machine().may_be_taken_again(), JobDecl::hearing(verbs::HEARD).under_power(verbs::HEARD)];
     d.words.receipt_words = words::RECEIPTS.to_vec();
     d.words.error_words = words::ERRORS.to_vec();
     d.words.role_presets = role_presets();
@@ -51,7 +53,7 @@ pub fn declaration() -> Declaration {
     // (CHOICE[exp-3]: the scoring on held-out cases is the pack's own act under its own Grant), and the core's read power, under which
     // a filler's entry reads the case and the version it is handed. And `tasks.ask`, the one verb of another pack
     // its body calls (the ask of a trade-off): every holder on the way of a nested call holds the verb's power.
-    d.grant_asked.powers = [verbs::ADVANCE, verbs::EXPOSE, verbs::CONFIRM, verbs::TRADEOFF, powers::READ, crate::tasks_forms::ASK].into_iter().collect();
+    d.grant_asked.powers = [verbs::ADVANCE, verbs::HEARD, verbs::EXPOSE, verbs::CONFIRM, verbs::TRADEOFF, powers::READ, crate::tasks_forms::ASK].into_iter().collect();
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -109,6 +111,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::write(verbs::TRADEOFF, form::VERDICT_REF, form::TRADEOFF_SETTLED, REVERSIBLE_WORK, Undo::OneWay, &verdict_rows),
         // The job's act: it exposes, confirms and starts a trade-off by nested calls of the verbs above.
         VerbDecl::write(verbs::ADVANCE, form::ADVANCE_ARGS, form::ADVANCED, REVERSIBLE_WORK, Undo::Unstated, &[effects::CASE_ROWS, effects::VERDICT_ROWS]),
+        // The entry that hears: only the core calls it, under the pack's own Grant.
+        VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(verbs::HEARD, form::HEARD, form::ADVANCED, STANDING_GRANT_WORK, Undo::Unstated, &[effects::CASE_ROWS, effects::VERDICT_ROWS]) },
     ]
 }
 

@@ -15,7 +15,8 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, RowKey};
-use core_pack_api::{ActInput, Answer, InnerCall};
+use core_pack_api::{ActInput, Answer, HeardChanges, HeardHow, InnerCall};
+use std::collections::BTreeSet;
 
 /// The most rows of one table a firing reads to find its work. A ceiling that keeps the process alive, no policy.
 pub const ROWS_WALKED_MAX: usize = 65_536;
@@ -74,6 +75,20 @@ fn step<A: serde::Serialize>(call: &Call, batch: &mut Batch, verb: &Name, of: Wa
 }
 
 pub(crate) fn advance(call: &Call) -> Result<Answer, Refusal> {
+    pass(call, None)
+}
+
+/// The entry that hears: a candidate or a verdict of the pack's own was written or changed by an act that was not
+/// the pack's. It runs the pass for the campaigns those rows are keyed under. Answering acknowledges the stretch;
+/// a step that is held or refused stays owed and refuses nothing here.
+pub(crate) fn heard(call: &Call, input: &[u8]) -> Result<Answer, Refusal> {
+    let stretch = HeardChanges::read(input)?;
+    let campaigns: BTreeSet<Id> = stretch.changes.iter().filter(|change| matches!(change.how, HeardHow::Written | HeardHow::Changed)).filter_map(|change| rows::campaign_of(&change.key)).collect();
+    pass(call, Some(&campaigns))
+}
+
+/// One pass: over every running campaign within reach, or over those named.
+fn pass(call: &Call, only: Option<&BTreeSet<Id>>) -> Result<Answer, Refusal> {
     let (max_steps, max_roots) = (call.int(&keys::PASS_MAX_STEPS), call.int(&keys::PASS_MAX_ROOTS));
     // The sealed cohorts within reach, the newest first.
     let mut cohorts: Vec<(Id, CohortRow, Place)> = super::cases::cohorts_placed(call)?.into_iter().filter(|(_, cohort, _)| cohort.sealed).collect();
@@ -83,7 +98,7 @@ pub(crate) fn advance(call: &Call) -> Result<Answer, Refusal> {
     let (mut steps, mut roots) = (0u64, 0u64);
     for (key, row) in walked(call.own_rows(&kinds::CAMPAIGN, &[]), "campaigns")? {
         let (Some(id), Ok(stored_campaign)) = (Id::from_stored(&key), stored::<CampaignRow>(&row, "a campaign's row")) else { continue };
-        if stored_campaign.state != CampaignStateWord::Running {
+        if stored_campaign.state != CampaignStateWord::Running || only.is_some_and(|only| !only.contains(&id)) {
             continue;
         }
         advanced.campaigns += 1;

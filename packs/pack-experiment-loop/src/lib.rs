@@ -89,6 +89,9 @@ pub mod verbs {
     pub const TRADEOFF: Name = Name::new("experiment.tradeoff");
     /// The pack's own job, and the verb of the same name a holder may call by hand.
     pub const ADVANCE: Name = Name::new("experiment.advance");
+    /// The entry that hears a candidate or a verdict written or changed: only the core calls it. It runs the job's
+    /// pass for the campaigns heard, so a candidate that became ready is served before the job's next period.
+    pub const HEARD: Name = Name::new("experiment.heard");
 }
 
 /// The port a target's pack fills: it makes a candidate, runs one on a case, and gives the bytes of a version.

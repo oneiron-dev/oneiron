@@ -130,6 +130,9 @@ impl CompiledBody for ExperimentBody {
         if name == &verbs::ADVANCE {
             return advance::advance(&call);
         }
+        if name == &verbs::HEARD {
+            return advance::heard(&call, input);
+        }
         let bytes = read_input(verb, &cx.place, input)?.args;
         if name == &verbs::OPEN {
             campaign::open(&call, args(&bytes, "the campaign to open")?)
