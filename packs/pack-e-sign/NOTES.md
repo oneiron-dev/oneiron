@@ -1,13 +1,13 @@
 # pack-e-sign: notes of the first build
 
 `cargo check -p pack-e-sign` after a one-line edit: 0.50 to 0.60 s. `cargo test -p pack-e-sign`: 2.3 to 3.2 s
-(60 tests: 40 in the library, 20 through the base host). Lines of Rust: 6,516, of which 4,393 are code and 2,123
+(61 tests: 41 in the library, 20 through the base host). Lines of Rust: 6,560, of which 4,423 are code and 2,137
 tests. Measured with `tools/crate_seconds.sh pack-e-sign`, three times, on the builders' machine while other builds
 ran (load 9 to 15).
 
 The pure parts were ported before this build (`PORTED.md` lists each module and the old lines it stands for). This
-build added the declaration, the forms, the body and the tests through the base host: 1,413 lines of code
-(`lib.rs`, `declaration.rs`, `forms.rs`, `seal_port.rs`, `body.rs`) and 916 lines of tests.
+build added the declaration, the forms, the body and the tests through the base host: 1,443 lines of code
+(`lib.rs`, `declaration.rs`, `forms.rs`, `seal_port.rs`, `body.rs`) and 930 lines of tests.
 
 ## What is built
 
@@ -22,7 +22,9 @@ the event and the status. One deadline a request is armed for the first window t
   the state is not yet a claim on the artifact (the pack `artifacts` has published no names); the status is a
   field of the request's row.
 - `// CHOICE[SIGN-2]` the events are the one record of who did what; no second audit table. The event is a row of
-  the pack's own table that goes with its request, not a Record of Memory's (need G157 can wait).
+  the pack's own table that goes with its request, not a Record of Memory's (need G157 can wait). The receipt of
+  a write ends in the word of the last event the act wrote (`esign.sent`, `esign.signed`, `esign.completed` ...:
+  fourteen declared receipt words), so the core's receipts say who did what.
 - `// CHOICE[SIGN-3]` a notice goes by the send verb of the pack that owns the address. No notice leaves yet.
 - `// CHOICE[SIGN-4]` with no filler a request stays "signed and waiting for a seal": the seal work is tried again
   at the pace of `esign.seal.retry_ms`.
@@ -70,7 +72,7 @@ Other doors proved: `a_signature_image_is_decoded_written_again_and_bound_to_its
 | `body.rs`: the signature image's binding | about 40 | `E/signature_image.rs` (the upload and the binding; its reads by a link are not built) | about 230 of 677 |
 | `body.rs`: the expiry, the stamped rules | about 60 | `E/lifecycle.rs` (the expiry sweep, `with_lifecycle`'s caller; not the reminders, not `notify`) | about 150 of 387 |
 | `body.rs`: the template behind the draft | about 10 | `E/template.rs` (`render_content`'s caller; not `prepare_content_within`) | about 60 of 125 |
-| `declaration.rs`, `forms.rs`, `lib.rs`, the dispatch | 552 and about 40 | `E/door.rs`, `E/door/`, `E/mod.rs`, `E/document_view.rs` (twelve of the doors) | 627, 898, 134, 80 |
+| `declaration.rs`, `forms.rs`, `lib.rs`, the dispatch | 578 and about 40 | `E/door.rs`, `E/door/`, `E/mod.rs`, `E/document_view.rs` (the fifteen verbs a person calls; none of a link's holder) | 627, 898, 134, 80 |
 
 Old rules kept and where: the turn, the link, "viewed", an ended request, then the act (the ported plan); the seal
 is owed, never written inline; "completed" and "rejected" only with a sealed copy that verified, whose independent
