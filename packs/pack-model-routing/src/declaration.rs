@@ -85,7 +85,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let write = |name: Name, input: Name, output: Name, undo: Undo, effects: &[Name]| VerbDecl::write(name, input, output, REVERSIBLE_WORK, undo, effects);
     let mut all = vec![VerbDecl::read(verbs::OFFERS, form::OFFERS_ASKED, form::OFFERS_SHOWN), write(verbs::CHOOSE, form::CHOOSE_ASKED, form::CHOSEN, Undo::OneWay, &[effects::WALK_BOUND])];
     // The binding of a walk is an act of its own, so that its answer is kept with the walk's act: it writes no row.
-    all.push(write(verbs::BIND, form::OFFERS_ASKED, form::OFFERS_SHOWN, Undo::Unstated, &[effects::WALK_BOUND]));
+    all.push(write(verbs::BIND, form::OFFERS_ASKED, form::BOUND, Undo::Unstated, &[effects::WALK_BOUND]));
     // The kinds of call: bind, then walk with the two attempt verbs. Their own effect is the walk they bind (the core
     // takes no write that names no effect); a request is sent by an attempt, the leaf that hands it to a filler,
     // and the attempt verbs alone declare `model.request_sent`. The same holds for `model.choose` above.

@@ -537,18 +537,18 @@ fn a_facet_of_home() -> core_pack_api::rows::scope::Place {
 }
 
 // The one deadline of a call binds every attempt, a direct one too (old `models/ladder/sends.rs`): no request is
-// started past it. The word is `model.not_confirmed`, not a timeout's: a body is not told whether it runs again after
-// a wait on a held fill, which has run by then (request MR-8), so it never says that nothing was sent.
+// started past it. A call ALREADY past its deadline at its first run ends as a timeout, and that word is true: the
+// deadline is tested against the moment of the bind, which a run again is handed as its first run had it, so this
+// end is never the end of a run that waited on a fill.
 #[test]
-fn an_attempt_whose_calls_deadline_has_passed_starts_no_request_and_ends_not_confirmed_and_a_generate_past_its_deadline_ends_so_too() {
+fn an_attempt_and_a_generate_already_past_the_calls_deadline_at_their_first_run_start_no_request_and_end_as_a_timeout() {
     let mut vault = vault_with(&[offered("filler-a", serves)]);
-    let past = CallAsked { deadline: Some(core_pack_api::rows::scope::Moment(1)), ..chat() };
-    let refusal = refused(vault.owner_answer(verbs::ATTEMPT_FREE, &AttemptAsked { offer: offer_of("filler-a"), kind: CallKind::Generate, call: past, ends_when_held: false, rung_of_walk: false }, home()));
-    assert_eq!(refusal.word, words::NOT_CONFIRMED, "{refusal}");
-    let past = CallAsked { deadline: Some(core_pack_api::rows::scope::Moment(1)), ..chat() };
+    let past = CallAsked { deadline: Some(core_pack_api::rows::scope::Moment(vault.now())), ..chat() };
+    let refusal = refused(vault.owner_answer(verbs::ATTEMPT_FREE, &AttemptAsked { offer: offer_of("filler-a"), kind: CallKind::Generate, call: past.clone(), ends_when_held: false, rung_of_walk: false }, home()));
+    assert_eq!(refusal.word, FailureClass::Timeout.word(), "the attempt: {refusal}");
     let refusal = refused(vault.owner_answer(verbs::GENERATE, &past, home()));
-    assert_eq!(refusal.word, words::NOT_CONFIRMED, "{refusal}");
-    assert_eq!(requests_at(&mut vault, "filler-a"), 0);
+    assert_eq!(refusal.word, FailureClass::Timeout.word(), "the walk: {refusal}");
+    assert_eq!(requests_at(&mut vault, "filler-a"), 0, "no fill was started");
 }
 
 // A report of a filler that no provider's row names any more is withdrawn at the next report (old

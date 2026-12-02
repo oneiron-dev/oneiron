@@ -2,7 +2,7 @@
 
 use super::{Act, bounded_name, encode, read, read_with_last_flag, text_of, unreadable};
 use crate::cooldown::{self, HealthBounds, LimitBounds, Try};
-use crate::forms::{Bind, CallKind, Cooldown, CooldownWhy, Here, Locality, Model, Named, Offer, OfferAble, OffersAsked, OffersShown, PaidBy, PassedOver, Provider, RowsChanged, Season, SlotDescribed, Unable, bounds};
+use crate::forms::{Bind, Bound, CallKind, Cooldown, CooldownWhy, Here, Locality, Model, Named, Offer, OfferAble, OffersAsked, OffersShown, PaidBy, PassedOver, Provider, RowsChanged, Season, SlotDescribed, Unable, bounds};
 use crate::model_facts::{self, FactFault};
 use crate::role_binding::{self, Binding, BindingFrom};
 use crate::{PACK, keys, kinds, port, verbs, words};
@@ -252,8 +252,9 @@ impl Catalogue {
 pub(super) const ATTESTED_ROUTE: Option<Locality> = None;
 
 /// `model.offers`: the offers that can serve a role here for this caller, and for each that cannot, why. It is made
-/// from this act's own Settings: no other caller's list of models is read. `model.bind` is the same answer as an act
-/// of its own (the first call of a walk), kept by the Gate with the walk's act: it writes no row.
+/// from this act's own Settings: no other caller's list of models is read. `model.bind` is the same answer with the
+/// moment of the bind (`Bound`), as an act of its own (the first call of a walk and of an attempt), kept by the Gate
+/// with the act that bound: it writes no row.
 pub(super) fn offers(act: &Act<'_>) -> Result<Answer, Refusal> {
     let asked: OffersAsked = read(&act.input.args, "the question")?;
     let catalogue = act.catalogue();
@@ -262,7 +263,10 @@ pub(super) fn offers(act: &Act<'_>) -> Result<Answer, Refusal> {
         let offer = catalogue.offers.get(name)?;
         Some(OfferAble { offer: name.clone(), model: offer.model.clone(), provider: offer.provider.clone(), locality: catalogue.locality(offer)?, paid: offer.paid })
     });
-    Ok(Answer { output: encode(&OffersShown { role: binding.role.clone(), able: able.collect(), unable: binding.unable }), ..Answer::default() })
+    let offers = OffersShown { role: binding.role.clone(), able: able.collect(), unable: binding.unable };
+    // The bind's answer is kept with the act that bound: it carries the moment of that first run.
+    let output = if act.name == &verbs::BIND { encode(&Bound { at: act.cx.at, offers }) } else { encode(&offers) };
+    Ok(Answer { output, ..Answer::default() })
 }
 
 pub(super) fn no_role(bind: &Bind) -> Refusal {

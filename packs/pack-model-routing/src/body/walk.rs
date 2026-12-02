@@ -12,7 +12,7 @@
 use super::{Act, bounded_name, encode, read};
 use crate::call_deadline::{CallDeadline, Wait};
 use super::catalogue::ATTESTED_ROUTE;
-use crate::forms::{AfterFailure, AttemptAnswered, AttemptAsked, Bind, CallAnswered, CallAsked, CallKind, ChooseAsked, CooldownWhy, FailureClass, Locality, OffersAsked, OffersShown, PassedOver, ServedBy, SlotAnswer, Unable, bounds};
+use crate::forms::{AfterFailure, AttemptAnswered, AttemptAsked, Bind, Bound, CallAnswered, CallAsked, CallKind, ChooseAsked, CooldownWhy, FailureClass, Locality, OffersAsked, PassedOver, ServedBy, SlotAnswer, Unable, bounds};
 use crate::{cooldown, keys, model_facts, schema_fit, verbs, words};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::scope::Moment;
@@ -46,16 +46,21 @@ pub(super) fn check(call: &CallAsked) -> Result<(), Refusal> {
 pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
     let asked: CallAsked = read(&act.input.args, "the call")?;
     check(&asked)?;
-    // The deadline is held where a request would be STARTED, at the entry of each attempt, and not here: a walk that
-    // waited on a held fill and runs again past its deadline reads what its attempt answered first.
     let deadline = CallDeadline::of_caller(asked.deadline);
     // The first call of every run: at the first run it binds, at a later one the Gate hands the kept binding.
-    let bound: OffersShown = match act.core.call_verb(&verbs::BIND, &ActInput { args: encode(&OffersAsked { bind: asked.bind.clone(), kind }), ..ActInput::default() }.encode()) {
+    let Bound { at: bound_at, offers: bound } = match act.core.call_verb(&verbs::BIND, &ActInput { args: encode(&OffersAsked { bind: asked.bind.clone(), kind }), ..ActInput::default() }.encode()) {
         InnerCall::Done(bytes) => read(&bytes, "the binding")?,
         InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
         InnerCall::DoneNotAtHand(_) => return Err(Refusal::new(words::NOT_CONFIRMED, "this call was bound before and its binding is not at hand: nothing is sent again")),
         InnerCall::Refused(refusal) => return Err(refusal),
     };
+    // The deadline is tested against the moment of the BIND, which a run again is handed as its first run had it: a
+    // call already past its deadline when it was bound starts no attempt, at its first run and at every later one
+    // (old `ladder/sends.rs`: checked before the first send). A deadline that passed SINCE is each attempt's to
+    // answer: a walk that waited on a held fill and runs again reads what its attempt answers first.
+    if deadline.expired(bound_at) {
+        return Err(Refusal::new(FailureClass::Timeout.word(), "the call's deadline had passed when it was bound: no request was started"));
+    }
     let catalogue = act.catalogue();
     // An offer paid by use is not among the bound offers that can serve (the paid path is closed): every attempt of a
     // walk is one of the two verbs that hold no money.
