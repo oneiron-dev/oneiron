@@ -537,6 +537,13 @@ pub mod gpu {
         pub tries_by_cause: std::collections::BTreeMap<String, u32>,
         pub retry_not_before: Option<Moment>,
     }
+    /// One order of `gpu.order.list`'s answer (`Vec<OrderListed>`).
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct OrderListed {
+        pub order: Id,
+        pub class: OrderClass,
+        pub state: OrderState,
+    }
     /// The first three fields of `gpu.order.read`'s `OrderSeen`, read with `postcard::take_from_bytes`: the take
     /// reads the order's state, and its outputs through `gpu.output.read`.
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

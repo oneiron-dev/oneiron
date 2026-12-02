@@ -435,29 +435,64 @@ impl TrainBody {
     }
 
     /// The order under the run's key, read by `gpu.order.by_key` and, when it stands open, cancelled BY THAT KEY with
-    /// `why` (in an act `for_the_starter`). `Ok(Ok(None))`: no open order stands behind the run (none, a closed one, or
-    /// one this cancel closed). `Ok(Ok(Some(state)))`: one stands still: `Done`, a finished, paid result; or open,
-    /// when gpu-jobs only records the stop while an attempt is open (the rule of `train.cancel`).
-    fn cancel_under_key(core: &dyn CoreCalls, run: Id, why: Name) -> Result<Result<Option<gpu::OrderState>, Answer>, Refusal> {
-        let (order, seen) = match Self::order_under_key(core, run)? {
-            Ok(Some((_, gpu::OrderState::GivenUp { .. } | gpu::OrderState::Cancelled))) | Ok(None) => return Ok(Ok(None)),
-            Ok(Some((_, gpu::OrderState::Done))) => return Ok(Ok(Some(gpu::OrderState::Done))),
-            Ok(Some(open)) => open,
+    /// `why` (in an act `for_the_starter`).
+    fn cancel_under_key(core: &dyn CoreCalls, run: Id, why: Name) -> Result<Result<Behind, Answer>, Refusal> {
+        let order = match Self::order_under_key(core, run)? {
+            Ok(Some((_, gpu::OrderState::GivenUp { .. } | gpu::OrderState::Cancelled))) | Ok(None) => return Ok(Ok(Behind::Nothing)),
+            Ok(Some((order, gpu::OrderState::Done))) => return Ok(Ok(Behind::Done(order))),
+            Ok(Some((order, _))) => order,
             Err(wait) => return Ok(Err(wait)),
         };
-        let args = gpu::CancelArgs { order, why, key: Some(run.to_stored().to_vec()) };
-        let state = match nested(core, &gpu_names::ORDER_CANCEL, &args) {
-            InnerCall::Done(bytes) => postcard::from_bytes::<gpu::OrderOutcome>(&bytes).ok().map(|o| o.state),
+        match nested(core, &gpu_names::ORDER_CANCEL, &gpu::CancelArgs { order, why, key: Some(run.to_stored().to_vec()) }) {
             // Placed by nobody since the read: none stands, and none is placed.
-            InnerCall::Refused(refusal) if refusal.word == gpu_names::NO_ORDER_UNDER_KEY => Some(gpu::OrderState::Cancelled),
-            InnerCall::DoneNotAtHand(_) => None,
+            InnerCall::Refused(refusal) if refusal.word == gpu_names::NO_ORDER_UNDER_KEY => Ok(Ok(Behind::Nothing)),
+            InnerCall::Refused(refusal) => refuse(words::ORDER_REFUSED, format!("gpu.order.cancel by the run's key: {refusal:?}")),
+            answer => Ok(Self::cancelled(answer)),
+        }
+    }
+
+    /// What a cancel of gpu-jobs answered: closed, open (gpu-jobs only records the stop while an attempt is open: the
+    /// rule of `train.cancel`), or a wait.
+    fn cancelled(answer: InnerCall) -> Result<Behind, Answer> {
+        match answer {
+            InnerCall::Done(bytes) if postcard::from_bytes::<gpu::OrderOutcome>(&bytes).is_ok_and(|o| o.state == gpu::OrderState::Cancelled) => Ok(Behind::Nothing),
+            InnerCall::Held(held) => Err(Answer::waiting_on(held)),
+            _ => Ok(Behind::StillOpen),
+        }
+    }
+
+    /// The Owner's own give-up of a run another started (the starter has left, or holds no `train.give_up`): gpu-jobs
+    /// keeps the key's order for the starter, so the Owner finds it by its published reads: each order of
+    /// `gpu.order.list` not closed whose `output_to` (by `gpu.order.read`) is the run, cancelled by its id. A list or a
+    /// read that does not answer: `CannotTell`.
+    fn owners_cancel(core: &dyn CoreCalls, run: Id) -> Result<Result<Behind, Answer>, Refusal> {
+        let listed: Vec<gpu::OrderListed> = match nested(core, &gpu_names::ORDER_LIST, &()) {
+            InnerCall::Done(bytes) => match postcard::from_bytes(&bytes) { Ok(listed) => listed, Err(_) => return Ok(Ok(Behind::CannotTell)) },
             InnerCall::Held(held) => return Ok(Err(Answer::waiting_on(held))),
-            other => return refuse(words::ORDER_REFUSED, format!("gpu.order.cancel by the run's key: {other:?}")),
+            _ => return Ok(Ok(Behind::CannotTell)),
         };
-        Ok(Ok(match state {
-            Some(gpu::OrderState::Cancelled) => None,
-            other => Some(other.unwrap_or(seen)),
-        }))
+        for order in listed.into_iter().filter(|o| !matches!(o.state, gpu::OrderState::GivenUp { .. } | gpu::OrderState::Cancelled)).map(|o| o.order) {
+            let seen = match nested(core, &gpu_names::ORDER_READ, &gpu::OrderRef { order }) {
+                InnerCall::Done(bytes) => postcard::take_from_bytes::<gpu::OrderSeenHead>(&bytes).ok().map(|(seen, _)| seen),
+                InnerCall::Held(held) => return Ok(Err(Answer::waiting_on(held))),
+                _ => None,
+            };
+            let Some(seen) = seen else { return Ok(Ok(Behind::CannotTell)) };
+            if seen.row.output_to != Some(run) {
+                continue;
+            }
+            if seen.state.state == gpu::OrderState::Done {
+                return Ok(Ok(Behind::Done(order)));
+            }
+            match nested(core, &gpu_names::ORDER_CANCEL, &gpu::CancelArgs { order, why: words::GIVEN_UP, key: None }) {
+                InnerCall::Refused(_) => return Ok(Ok(Behind::CannotTell)),
+                answer => match Self::cancelled(answer) {
+                    Ok(Behind::Nothing) => {}
+                    other => return Ok(other),
+                },
+            }
+        }
+        Ok(Ok(Behind::Nothing))
     }
 
     /// `train.start`: an order of `gpu-jobs` on the owner's own machines. The binding is committed first; the order
@@ -604,30 +639,35 @@ impl TrainBody {
     }
 
     /// `train.give_up`: ends a run that is dispatching or sent outside and cannot be settled (the connector gone, the
-    /// service forgot the key, gpu-jobs cannot tell): `GivenUp`, one-way; the copy at the service, or an order that
-    /// may stand at gpu-jobs, is the loss its declaration names. The discard may follow.
+    /// service forgot the key, the starter gone): `GivenUp`, one-way; the copy at the service, or an order that may
+    /// stand at gpu-jobs when gpu-jobs could not answer, is the loss its declaration names. The discard may follow.
     ///
-    /// A run still dispatching HERE is given up only when no order runs behind it: the give-up reads
-    /// `gpu.order.by_key` under the run's key (for the run's starter: the key's order is kept for the one its act is
-    /// for); an order standing open is cancelled BY THAT KEY, and the run is given up once the cancel answers it
-    /// cancelled (the rule of `train.cancel`: gpu-jobs may only record a stop while an attempt is open, and the run
-    /// stays as it is until the order is closed). No order under the key, or a closed one: the run is given up.
+    /// A run still dispatching HERE is given up only when no order runs behind it. Its starter, at the run's own
+    /// place, reads `gpu.order.by_key` and cancels an open order BY THAT KEY; the Owner, for a run another started,
+    /// finds the order by gpu-jobs' list and read and cancels it BY ITS ID. The run is given up once the cancel answers
+    /// it cancelled (the rule of `train.cancel`: gpu-jobs may only record a stop while an attempt is open, and the run
+    /// stays as it is until the order is closed). No order, or a closed one: the run is given up. An order that is
+    /// DONE is a finished, paid result: the run becomes `Ordered` by it, and `train.take` settles it. gpu-jobs that
+    /// cannot answer the Owner: the run is given up under `train.given_up.order_may_stand`, the loss declared.
     fn give_up(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: Id) -> Result<Answer, Refusal> {
         let (row, body) = self.run_row(cx, view, core, run)?;
         if !matches!(body.state, RunState::Dispatching { .. } | RunState::SentOut { .. } | RunState::SentUnconfirmed { .. }) {
             return refuse(words::WRONG_STATE, "only a run dispatching or sent outside is given up");
         }
+        let mut why = words::GIVEN_UP;
         if matches!(body.state, RunState::Dispatching { .. }) && body.runs_on == RunsOn::Here {
-            Self::for_the_starter(cx, &row, &body)?;
-            match Self::cancel_under_key(core, run, words::GIVEN_UP)? {
-                Ok(None) => {}
-                // A finished, paid result is not thrown away unseen: a start takes the order as the run's, a take settles it.
-                Ok(Some(gpu::OrderState::Done)) => return refuse(words::WRONG_STATE, "the run's order under its key is done at gpu-jobs: a finished, paid result stands there; train.start takes that order as the run's (it places nothing), then train.take"),
-                Ok(Some(_)) => return done(&RunOutcome { run, state: body.state }, Batch::new()),
+            let owners = cx.for_whom.id != body.started_by && core.owners().is_ok_and(|owners| cx.actor_is_owner(&owners));
+            let behind = if owners { Self::owners_cancel(core, run)? } else { Self::for_the_starter(cx, &row, &body).and_then(|()| Self::cancel_under_key(core, run, words::GIVEN_UP))? };
+            match behind {
+                Ok(Behind::Nothing) => {}
+                Ok(Behind::CannotTell) => why = words::GIVEN_UP_ORDER_MAY_STAND,
+                // A finished, paid result is not thrown away unseen.
+                Ok(Behind::Done(order)) => return self.outcome(run, &row, RunRow { state: RunState::Ordered { order }, ..body }),
+                Ok(Behind::StillOpen) => return done(&RunOutcome { run, state: body.state }, Batch::new()),
                 Err(wait) => return Ok(wait),
             }
         }
-        self.outcome(run, &row, RunRow { state: RunState::GivenUp { why: words::GIVEN_UP }, ..body })
+        self.outcome(run, &row, RunRow { state: RunState::GivenUp { why }, ..body })
     }
 
     /// `train.mark_discarding`: commits `Discarding` in an act of its own before the discard's first delete, which
@@ -754,4 +794,16 @@ impl CompiledBody for TrainBody {
     fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         refuse(words::NO_SUCH_ENTRY, "the pack declares no hook")
     }
+}
+
+/// What stands behind a run dispatching here after a give-up's cancel at gpu-jobs.
+enum Behind {
+    /// No open order: none, a closed one, or one the cancel closed.
+    Nothing,
+    /// The order is done: a finished, paid result stands at gpu-jobs.
+    Done(Id),
+    /// gpu-jobs only recorded the stop: an attempt is open.
+    StillOpen,
+    /// gpu-jobs did not answer the Owner's list, read or cancel.
+    CannotTell,
 }

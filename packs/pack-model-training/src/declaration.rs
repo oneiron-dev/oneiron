@@ -52,7 +52,7 @@ pub fn declaration() -> Declaration {
     // `gpu.order.by_key` (gpu-jobs' twelfth issue): a cancel's and a give-up's read of a run still dispatching, by
     // the run's key; it places nothing.
     d.grant_asked = GrantAsked {
-        powers: [verbs::TAKE, verbs::TEST, verbs::PIN_DISPATCH, verbs::MARK_DISCARDING, gpu::ORDER_PLACE, gpu::ORDER_CANCEL, gpu::ORDER_READ, gpu::OUTPUT_READ, gpu::WORKLOAD_PIN, READ, DELETE, gpu::ORDER_BY_KEY].into_iter().collect(),
+        powers: [verbs::TAKE, verbs::TEST, verbs::PIN_DISPATCH, verbs::MARK_DISCARDING, gpu::ORDER_PLACE, gpu::ORDER_CANCEL, gpu::ORDER_READ, gpu::OUTPUT_READ, gpu::WORKLOAD_PIN, READ, DELETE, gpu::ORDER_BY_KEY, gpu::ORDER_LIST].into_iter().collect(),
     };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
@@ -122,9 +122,10 @@ fn declared_verbs() -> Vec<VerbDecl> {
     ]
 }
 
-/// `train.give_up`: in no preset (an Owner holds every power). One-way, and it names its loss: the copy at the
-/// service (the training part sent, the result it may hold) or an order that may stand at gpu-jobs is left there,
-/// and the run's own record of it goes.
+/// `train.give_up`: in no preset. A run dispatching here is given up by its starter at the run's own place, or by
+/// the Owner, who finds its order by gpu-jobs' list and read. One-way, and it names its loss: the copy at the service
+/// (the training part sent, the result it may hold), or an order that may stand at gpu-jobs when gpu-jobs could not
+/// answer the Owner, is left there, and the run's own record of it goes.
 fn give_up() -> VerbDecl {
     let mut verb = VerbDecl::write(verbs::GIVE_UP, form::RUN_REF, form::RUN_OUTCOME, REVERSIBLE_WORK, Undo::OneWay, &[effects::RUN_ROWS]);
     verb.losses = vec![Loss::DataWithNoCopy];
