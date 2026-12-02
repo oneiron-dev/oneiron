@@ -23,9 +23,9 @@
   SECOND, and one yes covers each verb once in its run (the Gate's rule, not changed by landing 46). Read from the
   stored receipts after the yes: the walk's `model.bind` is applied, `model.attempt.free` waits, and the attempt's
   own `model.bind` is held behind a new ask. Measured once by hand, pinned by no test: the call is served after
-  THREE yeses (the call; the attempt's bind; one more, not read, by the Gate's rule the fill: an act that waited and
-  runs again has no cover), with one applied `model.generate`, one applied `model.attempt.free` and nothing
-  refused. Nothing leaves without a yes; a caller who is held first is asked three times for one request.
+  THREE yeses, each read from the receipts: the call; the attempt's own bind; then the filler's serve, which the
+  attempt starts when it runs again after its bind's yes (an act that waited and runs again has no cover). After
+  the third: one applied serve, one applied `model.attempt.free`, one applied `model.generate`, nothing refused. Nothing leaves without a yes; a caller who is held first is asked three times for one request.
 - NOT MENDED, and the door is NOT changed: it reads no form this branch changed, and its promise is the ruling's.
   No mend inside the pack keeps every rule. (a) A rung that reads the rows as they stand, in place of a kept
   binding, takes back that mend: after a hold, an offer that began to rest would hand on to the next
