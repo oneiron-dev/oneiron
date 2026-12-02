@@ -5,7 +5,7 @@ use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
-use pack_code_verification::forms::{ListArgs, ListedEntry, Listing, RaiseArgs, Rung, Started, StatementList, TaskBrief, TaskCreateArgs, TaskCreated, TaskRole, TaskState, encode};
+use pack_code_verification::forms::{CampaignArgs, FaultArgs, ListArgs, ListedEntry, Listing, RaiseArgs, Rung, Started, StatementList, TaskBrief, TaskCreateArgs, TaskCreated, TaskRole, TaskState, encode};
 use pack_code_verification::{PACK, adapters, body, declaration, verbs, words};
 use pack_tasks::forms::{Brief, CreateArgs, Created, TaskRef, TaskSeen};
 use proofs_host::{Build, Vault, done, refused};
@@ -111,10 +111,10 @@ fn installed_and_used_with_no_step_by_hand() {
     let started: Started = postcard::from_bytes(&output).expect("the form of a started task");
     let task = started.task.expect("the task's id, as tasks.create answered it");
     let seen: TaskSeen = vault.owner(pack_tasks::verbs::GET, &TaskRef { task }, place);
-    assert_eq!(seen.line, "raise tests::merge_rows_commute in src/merge.rs to a property");
+    assert_eq!(seen.line, "raise one statement to a property");
     let brief: pack_tasks::forms::BriefSeen = vault.owner(pack_tasks::verbs::BRIEF, &pack_tasks::forms::BriefRef { task, revision: 0 }, place);
     let limits = brief.brief.limits.join("\n");
-    assert!(limits.contains(&repository().to_hex()) && limits.contains(&green().to_hex()), "the task names the repository and the tree: {limits}");
+    assert!(limits.contains(&repository().to_hex()) && limits.contains(&green().to_hex()) && limits.contains("entry 0 "), "the task names the list's row and the entry: {limits}");
     assert!(rows_of_the_pack(&mut vault).is_empty(), "the task is a row of the tasks pack; this pack keeps none");
 }
 
@@ -209,9 +209,9 @@ fn a_second_reader_who_must_not_see_does_not_see() {
     assert_eq!(raise.word, core_grant::words::MISSING_POWER);
 }
 
-/// An erase reaches everything, with this pack's body switched off: the one row that holds a statement's words is
-/// the task a raise wrote; the Owner's erase of it leaves the statement's name in no stored row, and no row of this
-/// pack's stands before or after.
+/// An erase reaches everything, with this pack's body switched off: the one row that holds the caller's words is
+/// the task a raise wrote (it holds no word of the repository: `a_task_holds_no_statement_name_and_no_path_of_the_repository`);
+/// the Owner's erase of it leaves the caller's cap in no stored row, and no row of this pack's stands before or after.
 #[test]
 fn an_erase_reaches_everything_with_the_body_switched_off() {
     let mut vault = installed_with_tasks_and_the_queues_reads();
@@ -219,7 +219,6 @@ fn an_erase_reaches_everything_with_the_body_switched_off() {
     let started: Started = postcard::from_bytes(&done(vault.owner_frame(verbs::RAISE, at(&raise_args(Rung::Test), place), place), &verbs::RAISE).0).expect("the form");
     let task = started.task.expect("the task's id");
     // Where the words sit before the erase: the check below can see them.
-    assert_eq!(holding(&mut vault, b"merge_rows_commute"), ["memory.entity (tasks.task)"], "the statement's name sits in the task's line and nowhere else");
     assert_eq!(holding(&mut vault, b"stand-in cap of one hour"), ["memory.document (memory.document_edit)"], "the cap sits in the task's brief");
     done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
     vault.erase(&RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, task), place);
@@ -228,6 +227,29 @@ fn an_erase_reaches_everything_with_the_body_switched_off() {
         assert!(left.is_empty(), "rows that still hold the erased task's words: {left:?}");
     }
     assert!(rows_of_the_pack(&mut vault).is_empty());
+}
+
+/// The three verbs that start a task put no word of the repository into it: the task names the list's row by its
+/// key (the repository, the tree, the list's name, the entry and its digest) and says in one fixed sentence what to
+/// do; whoever takes it reads the statement through `verification.list` under their own sight. So a repository's
+/// erase has no word of it to reach in a task: after a raise, a fault trial and a campaign, no stored row holds the
+/// statement's name or its file's path (this fixture keeps no repository row to erase; the scan is over every
+/// stored row, which is what such an erase would have to leave clean).
+#[test]
+fn a_task_holds_no_statement_name_and_no_path_of_the_repository() {
+    let mut vault = installed_with_tasks_and_the_queues_reads();
+    let place = repository_project();
+    let statement = the_statement().statement;
+    let fault = FaultArgs { repository: repository(), statement: statement.clone(), rung: Rung::Test, fixing_commits: Vec::new() };
+    let campaign = CampaignArgs { repository: repository(), statement, budget: "stand-in budget of one hour".into() };
+    done(vault.owner_frame(verbs::RAISE, at(&raise_args(Rung::Test), place), place), &verbs::RAISE);
+    done(vault.owner_frame(verbs::TRY_FAULTS, at(&fault, place), place), &verbs::TRY_FAULTS);
+    done(vault.owner_frame(verbs::CAMPAIGN, at(&campaign, place), place), &verbs::CAMPAIGN);
+    assert_eq!(holding(&mut vault, b"stand-in cap of one hour"), ["memory.document (memory.document_edit)"], "the tasks were written");
+    for words in [&b"merge_rows_commute"[..], b"src/merge.rs", b"merge.rs"] {
+        let left = holding(&mut vault, words);
+        assert!(left.is_empty(), "rows that hold a word of the repository: {left:?}");
+    }
 }
 
 /// What a caller hands is data, not proof. A member who holds `verification.list` at one project and names a

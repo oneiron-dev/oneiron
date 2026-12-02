@@ -124,6 +124,8 @@ fn not_checked(why: String) -> Refusal {
 /// statement's entry in that tree's list.
 struct Standing {
     tree: Id,
+    /// The entry's place in that list.
+    index: usize,
     entry: ListedEntry,
 }
 
@@ -156,18 +158,24 @@ fn standing(core: &dyn CoreCalls, cx: &ActContext, repository: Id, statement: &S
         Ok(ListRead::Absent) => return Err(not_checked("green's tree has no statement list".to_owned())),
         Ok(ListRead::Waits(why) | ListRead::Unreadable(why)) => return Err(not_checked(why)),
     };
-    let entry = list.entries.into_iter().find(|e| e.statement.file == statement.file && e.statement.symbol == statement.symbol);
-    let entry = entry.ok_or_else(|| not_checked(format!("the list of green's tree holds no statement {} in {}", statement.symbol, statement.file)))?;
+    let entry = list.entries.into_iter().enumerate().find(|(_, e)| e.statement.file == statement.file && e.statement.symbol == statement.symbol);
+    let (index, entry) = entry.ok_or_else(|| not_checked(format!("the list of green's tree holds no statement {} in {}", statement.symbol, statement.file)))?;
     if entry.statement.text_digest != statement.text_digest {
         return Err(not_checked(format!("the text of {} in {} is not the one green's list holds", statement.symbol, statement.file)));
     }
-    Ok(Read::Got(Standing { tree, entry }))
+    Ok(Read::Got(Standing { tree, index, entry }))
 }
 
-/// A task of one statement: it names the repository and the tree the statement was read at.
+/// The one fixed sentence a task says of where its statement is read.
+pub const READ_THE_STATEMENT: &str = "read the statement through verification.list at the repository and tree the limits name, under your own sight";
+
+/// A task of one statement. It holds no word of the repository (no path, no statement's name), so a repository's
+/// erase leaves none in a task: it names the list's row by its key (the repository, the tree, the list's name) and
+/// the entry by its place and text digest, and says in one fixed sentence what to do.
 fn task(line: String, objective: String, repository: Id, at: &Standing, mut limits: Vec<String>, mut read_first: Vec<String>, done_means: Vec<String>) -> TaskCreateArgs {
-    limits.push(format!("repository {} at the tree {} (green when this was asked)", repository.to_hex(), at.tree.to_hex()));
-    read_first.push(at.entry.statement.file.clone());
+    let digest: String = at.entry.statement.text_digest.iter().map(|b| format!("{b:02x}")).collect();
+    limits.push(format!("entry {} (text digest {digest}) of the list {DEFAULT_LIST_OUTPUT} of repository {} at the tree {} (green when this was asked)", at.index, repository.to_hex(), at.tree.to_hex()));
+    read_first.push(READ_THE_STATEMENT.to_owned());
     TaskCreateArgs {
         line,
         role: TaskRole::Task,
@@ -231,11 +239,24 @@ fn read_list_or_wait(core: &dyn CoreCalls, place: Option<Place>, repository: Id,
         Ok(Nested::DoneBefore) => return Ok(ListRead::Waits("the statement list was read before and is not at hand".to_owned())),
         Err(r) => return Ok(ListRead::Unreadable(format!("the statement list of the tree could not be read: {}", refused_read(&r)))),
     };
-    let Some(output) = output else { return Ok(ListRead::Absent) };
-    Ok(match direction::read_list(&output.bytes) {
+    Ok(list_of_output(output, name))
+}
+
+/// The list a returned output carries. It counts only when its command ended with status 0 and it bears the name
+/// asked for, both read before its bytes: a nonzero status with bytes that would read, or another output's name,
+/// is a run that could not run (`Unreadable`, so `CouldNotRun`), never a list and never a pass.
+pub fn list_of_output(output: Option<NamedOutput>, name: &str) -> ListRead {
+    let Some(output) = output else { return ListRead::Absent };
+    if output.name != name {
+        return ListRead::Unreadable(format!("the queue answered the output {:?}, not {name:?}", output.name));
+    }
+    if output.status != 0 {
+        return ListRead::Unreadable(format!("the command that made {name} ended with status {}", output.status));
+    }
+    match direction::read_list(&output.bytes) {
         Ok(list) => ListRead::Read(list),
         Err(why) => ListRead::Unreadable(format!("the statement list does not read: {why:?}")),
-    })
+    }
 }
 
 /// The same read for the filler's entry, which cannot wait: a held read is `Waits`, the entry answers `NoVerdict`
@@ -259,13 +280,12 @@ impl VerificationBody {
             return Err(Refusal::new(words::NOT_ONE_RUNG_UP, format!("the list of green's tree holds the statement at rung {} ({}), not at rung {}", from.number(), from.word(), a.from.number())));
         }
         let to = from.up().ok_or_else(|| Refusal::new(words::NOT_ONE_RUNG_UP, "a proof is the top rung: nothing to raise it to"))?;
-        let s = &a.statement;
         let limits = vec![format!("cap: {}", a.cap), format!("a solver's limit is counted in: {}", setting_word(cx, &keys::SOLVER_LIMIT_IN))];
         let done = vec![
             format!("the pinned checker gives `holds` at rung {} ({}) on the queue's run", to.number(), to.word()),
             "the result enters as a proposal through queue.enter; if it fails, no file changes and the result says what blocked it".to_owned(),
         ];
-        let t = task(format!("raise {} in {} to a {}", s.symbol, s.file, to.word()), format!("one statement one rung up, {} to {}", from.word(), to.word()), a.repository, &at, limits, vec![skill_of(to).to_owned()], done);
+        let t = task(format!("raise one statement to a {}", to.word()), format!("one statement one rung up, {} to {}", from.word(), to.word()), a.repository, &at, limits, vec![skill_of(to).to_owned()], done);
         start_task(core, &t, words::RAISED)
     }
 
@@ -277,13 +297,12 @@ impl VerificationBody {
             Read::Got(at) => at,
             Read::Waits(held) => return Ok(Answer::waiting_on(held)),
         };
-        let s = &a.statement;
         let one_down = setting_word(cx, &keys::BITES_PROOF_RUNG) == "one_rung_down";
         let rung = if at.entry.rung == Rung::Proof && one_down { Rung::Specification } else { at.entry.rung };
         let mut limits = vec![format!("seeded faults: {}", setting_word(cx, &keys::BITES_SEEDED_FAULTS)), format!("tried at rung {} ({})", rung.number(), rung.word())];
         limits.extend(a.fixing_commits.iter().map(|c| format!("the parent of the fixing commit {} is always tried", c.to_hex())));
         let done = vec!["the run's verdict file, kept as a buildcache.result, carries bites (k of n caught)".to_owned()];
-        let t = task(format!("try {} in {} against faults", s.symbol, s.file), "count the seeded faults the statement catches".to_owned(), a.repository, &at, limits, vec!["skills/try-a-statement-against-faults/SKILL.md".to_owned()], done);
+        let t = task("try one statement against faults".to_owned(), "count the seeded faults the statement catches".to_owned(), a.repository, &at, limits, vec!["skills/try-a-statement-against-faults/SKILL.md".to_owned()], done);
         start_task(core, &t, words::FAULTS_TRIED)
     }
 
@@ -294,12 +313,11 @@ impl VerificationBody {
             Read::Got(at) => at,
             Read::Waits(held) => return Ok(Answer::waiting_on(held)),
         };
-        let s = &a.statement;
         let done = vec![
             "every counterexample comes back replayed as a plain test".to_owned(),
             "the grown corpus is a new blob whose digest enters .oneiron/checks.json as a change".to_owned(),
         ];
-        let t = task(format!("fuzz {} in {} with fresh seeds", s.symbol, s.file), "a campaign off the merge path".to_owned(), a.repository, &at, vec![format!("budget: {}", a.budget)], Vec::new(), done);
+        let t = task("fuzz one statement with fresh seeds".to_owned(), "a campaign off the merge path".to_owned(), a.repository, &at, vec![format!("budget: {}", a.budget)], Vec::new(), done);
         start_task(core, &t, words::CAMPAIGN_STARTED)
     }
 
@@ -376,11 +394,17 @@ struct QueueStatusHead {
 
 /// The listing of a statement list with the verdict file of the same tree (pure).
 pub fn listing(list: &StatementList, file: &VerdictFile, autoharness: bool) -> Vec<ListedStatement> {
-    let rows: std::collections::BTreeMap<(&str, &str), &VerdictRow> = file.rows.iter().map(|r| ((r.statement.file.as_str(), r.statement.symbol.as_str()), r)).collect();
+    // A row joins a statement only when its file, symbol, text digest and rung are the statement's, and no second
+    // row bears the same four: a stale row (the text or the rung changed since), or one of two, reads "not checked".
+    fn identity(s: &StatementRef, rung: Rung) -> (&str, &str, &[u8; 32], Rung) {
+        (s.file.as_str(), s.symbol.as_str(), &s.text_digest, rung)
+    }
+    let mut rows: std::collections::BTreeMap<_, Vec<&VerdictRow>> = std::collections::BTreeMap::new();
+    file.rows.iter().for_each(|r| rows.entry(identity(&r.statement, r.rung)).or_default().push(r));
     list.entries
         .iter()
         .map(|e| {
-            let row = rows.get(&(e.statement.file.as_str(), e.statement.symbol.as_str())).map(|r| verdict::judged(r));
+            let row = rows.get(&identity(&e.statement, e.rung)).and_then(|same| if let [r] = same.as_slice() { Some(verdict::judged(r)) } else { None });
             let rust = e.statement.file.ends_with(".rs");
             match row {
                 Some(r) => ListedStatement {

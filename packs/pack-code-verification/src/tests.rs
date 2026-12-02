@@ -7,7 +7,7 @@ use adapter_lists::TESTS_ONLY;
 
 use crate::adapters;
 use crate::audit;
-use crate::body::{ListRead, judge_request, listing};
+use crate::body::{ListRead, judge_request, list_of_output, listing};
 use crate::declaration;
 use crate::direction::{self, Difference, ListUnreadable, differences, held_for_person, read_list};
 use crate::forms::*;
@@ -407,6 +407,35 @@ fn a_statement_with_no_run_reads_not_checked_on_this_tree() {
     let out = listing(&list, &file, true);
     assert_eq!(out[0].verdict, Some(Verdict::Holds));
     assert_eq!(out[0].not_said.len(), 6);
+}
+
+/// A verdict row joins a statement only when its file, symbol, text digest AND rung are the statement's: a stale
+/// row (the text changed since, or the rung) reads "not checked on this tree", and two rows of one identity hold
+/// for none of them.
+#[test]
+fn a_stale_or_doubled_verdict_row_reads_not_checked() {
+    let list = StatementList { unread_files: Vec::new(), cargo_files: Vec::new(), entries: vec![entry("src/a.rs", "law", Rung::Property)] };
+    let fresh = || VerdictRow { statement: list.entries[0].statement.clone(), strength: Strength::Sample { inputs: 256, seed: 7 }, ..row(Rung::Property, Verdict::Holds) };
+    let stale_text = VerdictRow { statement: StatementRef { text_digest: [8; 32], ..list.entries[0].statement.clone() }, ..fresh() };
+    let stale_rung = VerdictRow { rung: Rung::Specification, ..fresh() };
+    for rows in [vec![stale_text], vec![stale_rung], vec![fresh(), fresh()]] {
+        let out = listing(&list, &VerdictFile { rows }, true);
+        assert_eq!((out[0].sentence.as_str(), out[0].verdict, out[0].next), (sentence::NOT_CHECKED, None, Next::RunTheCheck));
+    }
+    assert_eq!(listing(&list, &VerdictFile { rows: vec![fresh()] }, true)[0].verdict, Some(Verdict::Holds), "the same statement at the same rung joins");
+}
+
+/// A returned output is a list only when its command ended with status 0 and it bears the name asked for: a
+/// nonzero status with bytes that read, or another name, is a run that could not run, never a pass.
+#[test]
+fn a_failed_or_misnamed_list_output_could_not_run() {
+    let bytes = encode(&StatementList { unread_files: Vec::new(), cargo_files: Vec::new(), entries: vec![entry("src/a.rs", "law", Rung::Test)] });
+    let out = |name: &str, status| Some(NamedOutput { name: name.into(), status, bytes: bytes.clone() });
+    assert!(matches!(list_of_output(out("statements", 0), "statements"), ListRead::Read(_)));
+    assert!(matches!(list_of_output(out("statements", 101), "statements"), ListRead::Unreadable(_)), "a failed list command");
+    assert!(matches!(list_of_output(out("other", 0), "statements"), ListRead::Unreadable(_)), "another output's name");
+    let failed = judge_request(&request(None), all(), |_, name| list_of_output(out(name, 1), name));
+    assert_eq!((failed.outcome, failed.outputs.len()), (CheckOutcome::CouldNotRun, 0), "never a pass, nothing kept");
 }
 
 #[test]
