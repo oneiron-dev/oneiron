@@ -538,7 +538,10 @@ fn pull_plan(request: PullRequest, view: &dyn View, cx: &ActContext, core: &dyn 
             .take(MAX_PULLED_MESSAGES)
             .collect()
     } else {
-        attributed.into_iter().filter(|(_, from)| !from.eq_ignore_ascii_case(&member)).map(|(message, from)| PulledMessage { id: message.id, from, text: message.text }).take(MAX_PULLED_MESSAGES).collect()
+        // Only a sender that is the profile key of another member the conversation shows: the seat's own turns, and
+        // a sender the box read as a display name, are no one's message to hand on.
+        let other_member = |from: &str| page.members.iter().any(|(_, other)| other.eq_ignore_ascii_case(from));
+        attributed.into_iter().filter(|(_, from)| other_member(from)).map(|(message, from)| PulledMessage { id: message.id, from, text: message.text }).take(MAX_PULLED_MESSAGES).collect()
     };
     // The cursor moves only over what is handed on.
     let cursor = messages.last().map(|message| message.id.clone()).or(request.cursor);

@@ -229,3 +229,15 @@ proptest! {
         prop_assert_eq!(messages, conversation::page_messages("2-abc", &page));
     }
 }
+
+/// MED conversation.rs:132 (the second mend's reading): the message box is the text box named "Write a message…",
+/// not the conversation list's "Search messages" above it; two boxes of that name are none.
+#[test]
+fn the_message_box_is_the_one_named_write_a_message_and_two_of_them_are_none() {
+    use crate::forms::{Observed, ObservedRow};
+    let textbox = |name: &str, target: &str| ObservedRow { role: "textbox".into(), name: name.into(), target: target.into(), ..ObservedRow::default() };
+    let mut observed = Observed { rows: vec![textbox("Search messages", "search"), textbox("Write a message…", "composer")], ..Observed::default() };
+    assert_eq!(crate::conversation::composer(&observed).map(|row| row.target.as_str()), Some("composer"));
+    observed.rows.push(textbox("Write a message...", "another"));
+    assert_eq!(crate::conversation::composer(&observed).map(|row| row.target.as_str()), None);
+}

@@ -126,10 +126,14 @@ pub fn signed_in_member(observed: &Observed) -> Option<String> {
     shown.all(|other| other.eq_ignore_ascii_case(&first)).then_some(first)
 }
 
-/// The message box of a conversation, by its name: the page has other text boxes (the search at its top), and
-/// words typed there would leave as a search while the press sent what the composer held.
+/// The message box of a conversation, by its EXACT name, "Write a message…": the page has other text boxes (the
+/// list's "Search messages" at its top), and words typed there would leave as a search while the press sent what the
+/// composer held. Two boxes of that name are none: the words go nowhere a guess would put them.
 pub fn composer(observed: &Observed) -> Option<&ObservedRow> {
-    observed.rows.iter().take(MAX_ROWS_READ).find(|r| r.role == "textbox" && r.press.is_none() && r.secret.is_none() && r.name.to_ascii_lowercase().contains("message"))
+    let named = |name: &str| normalize_whitespace(name).to_ascii_lowercase().trim_end_matches(['…', '.']).trim_end() == "write a message";
+    let mut boxes = observed.rows.iter().take(MAX_ROWS_READ).filter(|r| r.role == "textbox" && r.press.is_none() && r.secret.is_none() && named(&r.name));
+    let first = boxes.next()?;
+    boxes.next().is_none().then_some(first)
 }
 
 /// The messages the box ATTRIBUTES (BA-1: a row with the id the page gives its item and whom it is from), with the

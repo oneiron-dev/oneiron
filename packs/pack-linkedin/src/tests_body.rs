@@ -92,6 +92,8 @@ struct TheBox {
     kept: RefCell<Vec<(Vec<u8>, Vec<u8>)>>,
     /// A body of this pack made the call that runs now (the pack's own inner act).
     in_inner: Cell<bool>,
+    /// The box attributes the seat's own messages by the display name, not the profile address.
+    own_by_name: Cell<bool>,
 }
 
 impl TheBox {
@@ -118,6 +120,7 @@ impl TheBox {
             held_press: RefCell::default(),
             kept: RefCell::default(),
             in_inner: Cell::new(false),
+            own_by_name: Cell::new(false),
         }
     }
 
@@ -167,7 +170,7 @@ impl TheBox {
             _ => {
                 observed.address = format!("https://www.linkedin.com/messaging/thread/{THREAD}/");
                 observed.rows.push(me);
-                observed.rows.push(ObservedRow { role: "textbox".into(), name: "Search".into(), target: "search".into(), ..ObservedRow::default() });
+                observed.rows.push(ObservedRow { role: "textbox".into(), name: "Search messages".into(), target: "search".into(), ..ObservedRow::default() });
                 observed.rows.push(ObservedRow { role: "textbox".into(), name: "Verification code".into(), value: Some("[secret]".into()), secret: Some(Name::new("browser.otp")), target: "otp".into(), ..ObservedRow::default() });
                 observed.rows.push(ObservedRow { role: "text".into(), name: A_SECRET.into(), secret: Some(Name::new("browser.otp")), ..ObservedRow::default() });
                 let mut messages = self.messages.borrow().clone();
@@ -177,7 +180,8 @@ impl TheBox {
                 for (sender, member, words, item) in messages.iter() {
                     observed.rows.push(TheBox::link(sender, member));
                     observed.rows.push(text("10:40 AM"));
-                    observed.rows.push(ObservedRow { item_id: Some(item.clone()), item_from: Some(format!("https://www.linkedin.com/in/{member}/")), ..text(words) });
+                    let from = if self.own_by_name.get() && *member == ME.1 { ME.0.to_string() } else { format!("https://www.linkedin.com/in/{member}/") };
+                    observed.rows.push(ObservedRow { item_id: Some(item.clone()), item_from: Some(from), ..text(words) });
                 }
                 let value = self.composer.borrow().clone().map(|held| if self.site.get() == Site::ComposerDiffers { format!("{held} (edited)") } else { held });
                 observed.rows.push(ObservedRow { role: "textbox".into(), name: "Write a message…".into(), target: "composer".into(), value, ..ObservedRow::default() });
@@ -727,6 +731,19 @@ fn the_journal_is_written_only_by_the_packs_own_send_and_never_over_another_acts
     let over = bench.act(&verbs::JOURNAL_PUT, &put(row(SendState::NotPressed { reason: "forged".into() }), &turn), Vec::new());
     bench.core.in_inner.set(false);
     assert_eq!((over.unwrap_err().word, &bench.journal()[0].state), (words::NOT_OWN_JOURNAL, &SendState::Pressed), "no put over another act's row");
+}
+
+/// MED conversation.rs:150 (the second mend's reading): the pull hands on only messages whose sender is the profile
+/// key of another member the conversation shows; the seat's own message, which the box attributed by the display
+/// name, is not handed on as someone else's.
+#[test]
+fn a_pull_hands_on_no_message_whose_sender_is_not_another_members_profile_key() {
+    let mut bench = Bench::new(Site::Shows);
+    assert_eq!(bench.send("send 1").unwrap(), Encoded::Leaving);
+    bench.core.own_by_name.set(true);
+    let pulled: Pulled = bench.run(&verbs::PULL_PLAN, &PullRequest { identity: id("identity"), from: ME.1.into(), cursor: None }, Vec::new()).unwrap();
+    let page: PulledPage = postcard::from_bytes(&pulled.bytes).unwrap();
+    assert_eq!(page.messages.iter().map(|m| (m.id.as_str(), m.from.as_str())).collect::<Vec<_>>(), vec![("urn:li:msg:1", ADA.1)]);
 }
 
 /// Sentence 7, the second loss: with `linkedin.sweeps` off, a send that names a list of people in one act is
