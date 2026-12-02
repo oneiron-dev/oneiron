@@ -378,9 +378,10 @@ impl WireBody {
 
     /// `agentvoice.cloner.make`: ONE request that makes the voice, its description the make's act id. A request
     /// journalled to leave at the commit is not answered inside the act: Making, with no id (the look finds it).
-    // NAMES[agent-voices]: a make the provider refuses after the commit leaves the pointer Making with no id, a
-    // STUCK state nobody can clear (the look never finds it; the offerer's drop refuses a pointer with no id) until
-    // the offerer's own operation `agentvoice.cloner.told` carries the make's end.
+    // NAMES[agent-voices]: a make the provider refuses after the commit leaves the pointer Making with no id; the
+    // look never finds it, and only the Owner's own drop clears it (nothing sent), until this wire's outcome entry
+    // tells the make's end by `agentvoice.cloner.told` (not built: the core tells the end under its outer call's id,
+    // not the make's act id the offerer keys by; LEAD MW7-1).
     fn clone_make(&self, make: CloneMake, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let (vendor, host) = self.cloner_route(&make.route)?;
         let built = speech_hosted::clone_request(vendor, &make.name, &make.language, &speech_hosted::act_marker(&make.act), &make.clips)
@@ -430,8 +431,8 @@ impl WireBody {
     /// `agentvoice.cloner.delete`: ONE delete of the voice at the provider. `deleted` is true only when the provider
     /// answered the delete with success inside the act. `deleted: false` means NOT KNOWN YET: a delete journalled
     /// to leave at the commit (need MW-1), or a provider that answers it holds no such voice (404).
-    // NAMES[agent-voices]: the offerer's own operation `agentvoice.cloner.told` (form CloneTold, not on the landed
-    // pack yet) will carry the delete's end; until it stands, `false` is "not known yet", never "not deleted".
+    // NAMES[agent-voices]: the offerer reads `false` as "not known yet" (`deleted: None`), never "not deleted"; this
+    // wire's outcome entry, which would tell the end by `agentvoice.cloner.told`, is not built (LEAD MW7-1).
     fn clone_delete(&self, delete: CloneDelete, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let (vendor, host) = self.cloner_route(&delete.route)?;
         let built = speech_hosted::delete_request(vendor, &delete.provider_voice_id).map_err(|failure| self.refusal(words::NOT_CARRIED, failure.detail))?;
