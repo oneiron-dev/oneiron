@@ -2385,6 +2385,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-offer"
+version = "0.0.1"
+dependencies = [
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "postcard",
+ "proofs-host",
+ "serde",
+]
+
+[[package]]
 name = "pack-saved-query"
 version = "0.0.1"
 dependencies = [
