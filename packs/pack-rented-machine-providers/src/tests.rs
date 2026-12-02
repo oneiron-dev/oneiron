@@ -35,7 +35,7 @@ fn the_declaration_validates_its_pin_is_stable_and_every_name_resolves() {
 }
 
 use crate::gce::classes::{self as class_rows, ClassRow};
-use crate::gce::wire::{self, CreateRead, Seen};
+use crate::gce::wire::{self, Labels, Operation, Seen};
 use crate::rent_port::Request;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::setting::Value;
@@ -104,27 +104,52 @@ fn a_quote_picks_the_row_asked_for_or_the_cheapest_that_meets_the_request() {
     assert_eq!(class_rows::pick(&rows, "g2-standard-8", "europe-west4", &Request::default()), None);
 }
 
-/// GCE's answers to a create, as its reference gives them.
+/// GCE's Operation, as its reference gives it: PENDING and RUNNING are not done; DONE carries its error; a body
+/// that does not read, and a listing that is not whole, prove nothing.
 #[test]
-fn a_create_is_read_as_gce_answers_it() {
-    assert_eq!(wire::read_create(&far(200, r#"{"kind":"compute#operation","status":"RUNNING"}"#)), CreateRead::Taken);
-    assert_eq!(wire::read_create(&far(409, r#"{"error":{"code":409,"errors":[{"reason":"alreadyExists"}]}}"#)), CreateRead::Taken, "the name exists: one key, one box");
-    assert_eq!(wire::read_create(&far(403, r#"{"error":{"code":403,"errors":[{"reason":"quotaExceeded"}]}}"#)), CreateRead::Refused(words::QUOTA));
-    assert_eq!(wire::read_create(&far(200, r#"{"kind":"compute#operation","status":"DONE","error":{"errors":[{"code":"QUOTA_EXCEEDED"}]}}"#)), CreateRead::Refused(words::QUOTA));
-    assert_eq!(wire::read_create(&far(401, "{}")), CreateRead::Refused(words::LOGIN_REFUSED));
-    assert_eq!(wire::read_create(&far(503, "")), CreateRead::CannotTell, "a 5xx proves nothing");
+fn an_operation_is_read_as_gce_answers_it() {
+    let list = |op: &str| far(200, &format!(r#"{{"items":{{"zones/us-central1-a":{{"operations":[{op}]}}}}}}"#));
+    let id = "0000-id";
+    assert_eq!(wire::read_operations(&list(r#"{"clientOperationId":"0000-id","status":"PENDING"}"#), id), Operation::NotDone);
+    assert_eq!(wire::read_operations(&list(r#"{"clientOperationId":"0000-id","status":"RUNNING"}"#), id), Operation::NotDone);
+    assert_eq!(wire::read_operations(&list(r#"{"clientOperationId":"0000-id","status":"DONE"}"#), id), Operation::Done);
+    assert_eq!(wire::read_operations(&list(r#"{"clientOperationId":"0000-id","status":"DONE","error":{"errors":[{"code":"QUOTA_EXCEEDED"}]}}"#), id), Operation::Failed(words::QUOTA));
+    assert_eq!(wire::read_operations(&list(r#"{"clientOperationId":"0000-id","status":"DONE","error":{"errors":[{"code":"ZONE_RESOURCE_POOL_EXHAUSTED"}]}}"#), id), Operation::Failed(words::PROVIDER_REFUSED));
+    assert_eq!(wire::read_operations(&list(r#"{"clientOperationId":"0000-other","status":"DONE"}"#), id), Operation::None, "a whole listing without it");
+    assert_eq!(wire::read_operations(&far(200, r#"{"items":{},"nextPageToken":"t"}"#), id), Operation::CannotTell);
+    assert_eq!(wire::read_operations(&far(200, ""), id), Operation::CannotTell, "an empty 2xx proves nothing");
+    assert_eq!(wire::read_operations(&far(200, "{}"), id), Operation::CannotTell, "a 2xx with no listing proves nothing");
+    assert_eq!(wire::read_operations(&far(503, ""), id), Operation::CannotTell);
 }
 
-/// A listing proves a box is not there only when it is whole.
+/// A listing proves a box is not there only when it is whole; a box is ours only with both labels.
 #[test]
 fn a_listing_proves_not_there_only_when_it_is_whole() {
     let name = "oneiron-abc";
-    assert_eq!(wire::read_find(&far(200, r#"{"items":{"zones/us-central1-a":{"warning":{"code":"NO_RESULTS_ON_PAGE"}}}}"#), name), Seen::NotThere);
-    assert_eq!(wire::read_find(&far(200, r#"{"items":{},"unreachables":["zones/us-east1-b"]}"#), name), Seen::CannotTell);
-    assert_eq!(wire::read_find(&far(200, r#"{"items":{},"nextPageToken":"t"}"#), name), Seen::CannotTell);
-    let found = r#"{"items":{"zones/us-central1-a":{"instances":[{"name":"oneiron-abc","zone":"https://example.invalid/zones/us-central1-a","status":"TERMINATED"}]}}}"#;
-    assert_eq!(wire::read_find(&far(200, found), name), Seen::Box { zone: "us-central1-a".into(), running: false });
-    assert_eq!(wire::read_get(&far(429, "")), Seen::CannotTell);
+    let labels = Labels { tag: "t1".into(), key: "k1".into() };
+    assert_eq!(wire::read_find(&far(200, r#"{"items":{"zones/us-central1-a":{"warning":{"code":"NO_RESULTS_ON_PAGE"}}}}"#), name, &labels), Seen::NotThere);
+    assert_eq!(wire::read_find(&far(200, r#"{"items":{},"unreachables":["zones/us-east1-b"]}"#), name, &labels), Seen::CannotTell);
+    assert_eq!(wire::read_find(&far(200, r#"{"items":{},"nextPageToken":"t"}"#), name, &labels), Seen::CannotTell);
+    let found = r#"{"items":{"zones/us-central1-a":{"instances":[{"name":"oneiron-abc","zone":"https://example.invalid/zones/us-central1-a","machineType":"https://example.invalid/zones/us-central1-a/machineTypes/g2-standard-8","status":"TERMINATED","labels":{"oneiron-vault":"t1","oneiron-key":"k1"}}]}}}"#;
+    assert_eq!(wire::read_find(&far(200, found), name, &labels), Seen::Box { zone: "us-central1-a".into(), class: "g2-standard-8".into(), running: false });
+    assert_eq!(wire::read_find(&far(200, &found.replace(r#""k1""#, r#""k2""#)), name, &labels), Seen::NotOurs, "another key's label");
+    assert_eq!(wire::read_find(&far(200, &found.replace(r#","labels":{"oneiron-vault":"t1","oneiron-key":"k1"}"#, "")), name, &labels), Seen::NotOurs, "no labels");
+    assert_eq!(wire::read_get(&far(429, ""), &labels), Seen::CannotTell);
+}
+
+/// The lead's ruling 4: Up sends the pairing link off the vault and Down deletes a disk; neither is undone.
+#[test]
+fn up_and_down_are_declared_one_way_with_their_losses() {
+    use core_pack_api::decls::setting::Loss;
+    use core_pack_api::{Access, Undo};
+    let decl = declaration();
+    let verb = |name: &Name| decl.verbs.iter().find(|verb| &verb.name == name).expect("declared").clone();
+    let (up, down) = (verb(&crate::gce::verbs::UP), verb(&crate::gce::verbs::DOWN));
+    assert_eq!(up.access, Access::Write { class: classes::OUTBOUND_SEND, undo: Undo::OneWay });
+    assert_eq!(up.losses, vec![Loss::SecretLeaving]);
+    assert_eq!(down.access, Access::Write { class: classes::DELETE_ITEMS, undo: Undo::OneWay });
+    assert_eq!(down.losses, vec![Loss::DataWithNoCopy]);
+    assert!(decl.kinds.iter().all(|kind| kind.name == crate::gce::kinds::ACCOUNT), "no kind of row but the account");
 }
 
 /// The look-up of an unknown create or delete: a create is taken when the box stands, a delete when it does not.

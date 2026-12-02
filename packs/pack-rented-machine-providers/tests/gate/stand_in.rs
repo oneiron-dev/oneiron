@@ -1,8 +1,9 @@
 //! A GCE-shaped stand-in on this machine's loopback, and the vault that reaches it. The shapes are GCE's published
 //! reference for `compute/v1`: `instances.insert` answers an Operation (`compute#operation`), a name that exists
 //! answers 409 `alreadyExists`, an exhausted quota 403 `quotaExceeded`, `instances.get` the Instance or 404
-//! `notFound`, `instances.delete` an Operation, `instances.aggregatedList` its `items` by zone; the issuer is a
-//! token endpoint that takes a refresh grant. Every login is made up; nothing leaves the machine.
+//! `notFound`, `instances.delete` an Operation, `instances.aggregatedList` its `items` by zone,
+//! `zoneOperations.aggregatedList` the operations whose `clientOperationId` is a request's `requestId`; the issuer is
+//! a token endpoint that takes a refresh grant. Every login is made up; nothing leaves the machine.
 
 #![allow(dead_code)]
 
@@ -12,7 +13,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Place;
 use core_secret::broker::{Binding, Destination, Placement};
 use pack_rented_machine_providers::gce::forms::{AccountSeen, ConnectArgs};
-use pack_rented_machine_providers::gce::{body::account_id, keys, verbs, wire::HOST};
+use pack_rented_machine_providers::gce::{body::account_id, keys, verbs, wire, wire::HOST};
 use proofs_host::{Answer, Build, Route, Seen, Service};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -47,15 +48,30 @@ pub struct Gce {
     pub inserts: Vec<Value>,
     pub deletes: usize,
     pub quota_left: Option<u32>,
-    request_ids: BTreeMap<String, Value>,
+    /// Every operation, keyed by its request's `requestId` (its `clientOperationId`).
+    pub operations: BTreeMap<String, Value>,
     issued: u32,
 }
 
+/// The labels a box of `key` carries under the account connected at home.
+pub fn our_labels(key: &Id) -> Value {
+    json!({ wire::VAULT_LABEL: wire::account_tag(&home().world, &Vault::account()), wire::KEY_LABEL: wire::key_label(key) })
+}
+
 impl Gce {
-    /// A box that stands at GCE under `name`, running, labelled with nothing of a test: as an earlier act made it.
-    pub fn holds(&mut self, name: &str) {
-        let instance = json!({ "kind": "compute#instance", "id": "987654321", "name": name, "zone": format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/zones/{ZONE}"), "status": "RUNNING" });
+    /// A box that stands at GCE under `name`, running, with `labels`, in the stand-in's zone.
+    pub fn holds(&mut self, name: &str, labels: Value) {
+        let instance = json!({ "kind": "compute#instance", "id": "987654321", "name": name, "zone": format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/zones/{ZONE}"), "machineType": format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/zones/{ZONE}/machineTypes/g2-standard-8"), "status": "RUNNING", "labels": labels });
         self.instances.insert(name.to_string(), instance);
+    }
+
+    /// The box of `key` as an earlier act of ours made it: our labels, and its create's operation done.
+    pub fn holds_ours(&mut self, key: &Id) {
+        self.holds(&wire::box_name(key), our_labels(key));
+        let id = wire::request_id(&[b"insert", key.as_bytes()]);
+        let mut op = operation("insert", ZONE, &wire::box_name(key), &id);
+        op["status"] = json!("DONE");
+        self.operations.insert(id, op);
     }
 
     /// GCE stops a box by itself (a spot box taken back, or the end it enforces).
@@ -70,8 +86,18 @@ fn error(code: u16, reason: &str, message: &str) -> Answer {
     Answer::new(code, json!({ "error": { "code": code, "message": message, "errors": [{ "message": message, "domain": "global", "reason": reason }] } }).to_string())
 }
 
-fn operation(kind: &str, zone: &str, name: &str) -> Value {
-    json!({ "kind": "compute#operation", "id": "1234567890", "name": format!("operation-{kind}-{name}"), "zone": format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/zones/{zone}"), "operationType": kind, "targetLink": format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/zones/{zone}/instances/{name}"), "status": "RUNNING", "progress": 0 })
+fn operation(kind: &str, zone: &str, name: &str, request_id: &str) -> Value {
+    json!({ "kind": "compute#operation", "id": "1234567890", "name": format!("operation-{kind}-{name}"), "clientOperationId": request_id, "zone": format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/zones/{zone}"), "operationType": kind, "targetLink": format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/zones/{zone}/instances/{name}"), "status": "RUNNING", "progress": 0 })
+}
+
+/// The operation is answered RUNNING and listed DONE afterwards (the stand-in applies it at once).
+fn answer_and_list(far: &mut Gce, op: Value) -> Answer {
+    let mut done = op.clone();
+    done["status"] = json!("DONE");
+    if let Some(id) = op["clientOperationId"].as_str() {
+        far.operations.insert(id.to_string(), done);
+    }
+    Answer::new(200, op.to_string())
 }
 
 /// `/compute/v1/projects/{project}/zones/{zone}/instances[/{name}]`: the zone and the name.
@@ -112,7 +138,8 @@ pub fn routes(far: &Arc<Mutex<Gce>>) -> Vec<Route> {
             let body: Value = serde_json::from_slice(&seen.body).unwrap_or(Value::Null);
             let name = body["name"].as_str().unwrap_or_default().to_string();
             far.inserts.push(body.clone());
-            if let Some(op) = query(seen, "requestId").and_then(|id| far.request_ids.get(&id).cloned()) {
+            let id = query(seen, "requestId").unwrap_or_default();
+            if let Some(op) = far.operations.get(&id).cloned() {
                 return Answer::new(200, op.to_string());
             }
             if far.instances.contains_key(&name) {
@@ -122,15 +149,19 @@ pub fn routes(far: &Arc<Mutex<Gce>>) -> Vec<Route> {
                 return error(403, "quotaExceeded", "Quota 'GPUS_ALL_REGIONS' exceeded. Limit: 0.0 globally.");
             }
             far.quota_left = far.quota_left.map(|n| n - 1);
-            let instance = json!({ "kind": "compute#instance", "id": "987654321", "name": name, "zone": format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/zones/{zone}"), "status": "RUNNING", "labels": body["labels"], "scheduling": body["scheduling"] });
+            let instance = json!({ "kind": "compute#instance", "id": "987654321", "name": name, "zone": format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/zones/{zone}"), "machineType": body["machineType"], "status": "RUNNING", "labels": body["labels"], "scheduling": body["scheduling"] });
             far.instances.insert(name.clone(), instance);
-            let op = operation("insert", &zone, &name);
-            if let Some(id) = query(seen, "requestId") {
-                far.request_ids.insert(id, op.clone());
-            }
-            Answer::new(200, op.to_string())
+            answer_and_list(far, operation("insert", &zone, &name, &id))
         })),
         Route::new("GET", "/compute/v1/projects/*", guarded(far, |far, seen| {
+            if seen.path.contains("/aggregated/operations") {
+                let wanted = query(seen, "filter").and_then(|filter| filter.split('"').nth(1).map(str::to_string)).unwrap_or_default();
+                let items = match far.operations.get(&wanted) {
+                    Some(op) => json!({ format!("zones/{ZONE}"): { "operations": [op] } }),
+                    None => json!({ format!("zones/{ZONE}"): { "warning": { "code": "NO_RESULTS_ON_PAGE" } } }),
+                };
+                return Answer::new(200, json!({ "kind": "compute#operationAggregatedList", "items": items }).to_string());
+            }
             if seen.path.contains("/aggregated/instances") {
                 let wanted = query(seen, "filter").and_then(|filter| filter.split('"').nth(1).map(str::to_string)).unwrap_or_default();
                 let found: Vec<&Value> = far.instances.values().filter(|instance| instance["name"] == json!(wanted)).collect();
@@ -138,7 +169,8 @@ pub fn routes(far: &Arc<Mutex<Gce>>) -> Vec<Route> {
                 return Answer::new(200, json!({ "kind": "compute#instanceAggregatedList", "items": items }).to_string());
             }
             let (zone, name) = parts(seen);
-            match far.instances.get(name.as_deref().unwrap_or_default()) {
+            // A box is found only in its own zone.
+            match far.instances.get(name.as_deref().unwrap_or_default()).filter(|instance| instance["zone"].as_str().is_some_and(|link| link.ends_with(&format!("/zones/{zone}")))) {
                 Some(instance) => Answer::new(200, instance.to_string()),
                 None => error(404, "notFound", &format!("The resource 'projects/{PROJECT}/zones/{zone}/instances/{}' was not found", name.unwrap_or_default())),
             }
@@ -147,8 +179,9 @@ pub fn routes(far: &Arc<Mutex<Gce>>) -> Vec<Route> {
             let (zone, name) = parts(seen);
             let name = name.unwrap_or_default();
             far.deletes += 1;
+            let id = query(seen, "requestId").unwrap_or_default();
             match far.instances.remove(&name) {
-                Some(_) => Answer::new(200, operation("delete", &zone, &name).to_string()),
+                Some(_) => answer_and_list(far, operation("delete", &zone, &name, &id)),
                 None => error(404, "notFound", &format!("The resource 'projects/{PROJECT}/zones/{zone}/instances/{name}' was not found")),
             }
         })),

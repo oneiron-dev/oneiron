@@ -19,6 +19,7 @@ pub fn requests() -> RequestTable {
         shapes: vec![
             shape("GET", "/*/zones/*/instances/*", RequestClass::Read),
             shape("GET", "/*/aggregated/instances", RequestClass::Read),
+            shape("GET", "/*/aggregated/operations", RequestClass::Read),
             shape("POST", "/*/zones/*/instances", RequestClass::Pay),
             shape("DELETE", "/*/zones/*/instances/*", RequestClass::Write),
         ],
@@ -28,14 +29,16 @@ pub fn requests() -> RequestTable {
 use super::{purposes, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
-use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::scope::Moment;
 use core_pack_api::{FarAnswer, LookUpFrame, RequestFrame};
 use serde_json::{Value, json};
 
 /// The metadata key the pairing link rides under on a box.
 pub const PAIRING_LINK_KEY: &str = "oneiron-pairing-link";
-/// The label every box of the vault carries, and its value's length.
+/// The label every box of the vault carries: the account's tag (see [`account_tag`]).
 pub const VAULT_LABEL: &str = "oneiron-vault";
+/// The label of the key a box was made for (see [`key_label`]).
+pub const KEY_LABEL: &str = "oneiron-key";
 const TAG_HEX: usize = 40;
 
 /// The box's name: made from gpu-jobs' key alone (the act's id it rents under), so the same key names the same box
@@ -45,9 +48,22 @@ pub fn box_name(key: &Id) -> String {
     format!("oneiron-{}", &Id::of(purposes::BOX, &[key.as_bytes()]).to_hex()[..TAG_HEX])
 }
 
-/// The vault's tag, the value of the label `oneiron-vault`: a fingerprint of the place's world, never the world's id.
-pub fn vault_tag(place: &Place) -> String {
-    Id::of(purposes::VAULT_TAG, &[place.world.as_bytes()]).to_hex()[..TAG_HEX].to_string()
+/// The tag, the value of the label `oneiron-vault`: the fingerprint of the connected account's row (the world it
+/// was connected in and the account's id), never the world's id. Until the core names the vault (need RP-2).
+pub fn account_tag(world: &Id, account: &Id) -> String {
+    Id::of(purposes::VAULT_TAG, &[world.as_bytes(), account.as_bytes()]).to_hex()[..TAG_HEX].to_string()
+}
+
+/// The value of the label `oneiron-key`: a fingerprint of gpu-jobs' key.
+pub fn key_label(key: &Id) -> String {
+    Id::of(purposes::BOX, &[b"label", key.as_bytes()]).to_hex()[..TAG_HEX].to_string()
+}
+
+/// The two labels a box of ours carries: a box is ours by them, never by its name alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Labels {
+    pub tag: String,
+    pub key: String,
 }
 
 /// A request id GCE keeps for a repeat of the same create or delete (`requestId`, a UUID that is not all zero):
@@ -96,7 +112,7 @@ pub struct BoxAsk<'a> {
     pub image: &'a str,
     pub spot: bool,
     pub ends_at: &'a str,
-    pub tag: &'a str,
+    pub labels: &'a Labels,
     pub link: &'a str,
     pub request_id: &'a str,
 }
@@ -109,7 +125,7 @@ pub fn insert(ask: &BoxAsk) -> RequestFrame {
     let body = json!({
         "name": ask.name,
         "machineType": format!("zones/{}/machineTypes/{}", ask.zone, ask.machine_type),
-        "labels": { VAULT_LABEL: ask.tag },
+        "labels": { VAULT_LABEL: ask.labels.tag, KEY_LABEL: ask.labels.key },
         "disks": [{ "boot": true, "autoDelete": true, "initializeParams": { "sourceImage": ask.image } }],
         "networkInterfaces": [{ "network": "global/networks/default", "accessConfigs": [{ "type": "ONE_TO_ONE_NAT", "name": "External NAT" }] }],
         "metadata": { "items": [{ "key": PAIRING_LINK_KEY, "value": ask.link }] },
@@ -143,8 +159,11 @@ pub fn delete(project: &str, zone: &str, name: &str, request_id: &str) -> Reques
 /// What GCE says of a box.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Seen {
-    /// It holds the box: its zone, and whether it runs (or is on its way to) or has ended.
-    Box { zone: String, running: bool },
+    /// It holds the box, with our two labels: its zone, its class (machine type), and whether it runs (or is on its
+    /// way to) or has ended.
+    Box { zone: String, class: String, running: bool },
+    /// A box of that name stands without our labels: not ours, never adopted, never deleted.
+    NotOurs,
     /// It answers that no box of that name is there (404 to a get; a full listing without it).
     NotThere,
     /// The answer does not say.
@@ -155,21 +174,29 @@ fn json_of(answer: &FarAnswer) -> Option<Value> {
     serde_json::from_slice(&answer.body).ok()
 }
 
-/// The box an instance's JSON describes: its zone (the last segment of its `zone` link) and its status.
-fn seen_instance(instance: &Value) -> Seen {
-    let zone = instance.get("zone").and_then(Value::as_str).and_then(|link| link.rsplit('/').next()).filter(|zone| plain_segment(zone));
+fn last_segment(instance: &Value, field: &str) -> Option<String> {
+    instance.get(field).and_then(Value::as_str).and_then(|link| link.rsplit('/').next()).filter(|segment| plain_segment(segment)).map(str::to_string)
+}
+
+/// The box an instance's JSON describes: ours only when it carries both labels; its zone and its class (the last
+/// segments of its `zone` and `machineType` links) and its status.
+fn seen_instance(instance: &Value, labels: &Labels) -> Seen {
+    let label = |name: &str| instance.pointer(&format!("/labels/{name}")).and_then(Value::as_str);
+    if label(VAULT_LABEL) != Some(labels.tag.as_str()) || label(KEY_LABEL) != Some(labels.key.as_str()) {
+        return Seen::NotOurs;
+    }
     let status = instance.get("status").and_then(Value::as_str);
-    match (zone, status) {
+    match (last_segment(instance, "zone"), status) {
         // GCE's statuses: on the way up or up, and REPAIRING; every other one has stopped or is stopping.
-        (Some(zone), Some(status)) => Seen::Box { zone: zone.to_string(), running: matches!(status, "PROVISIONING" | "STAGING" | "RUNNING" | "REPAIRING") },
+        (Some(zone), Some(status)) => Seen::Box { zone, class: last_segment(instance, "machineType").unwrap_or_default(), running: matches!(status, "PROVISIONING" | "STAGING" | "RUNNING" | "REPAIRING") },
         _ => Seen::CannotTell,
     }
 }
 
 /// The answer to [`get`].
-pub fn read_get(answer: &FarAnswer) -> Seen {
+pub fn read_get(answer: &FarAnswer, labels: &Labels) -> Seen {
     match answer.status {
-        200 => json_of(answer).map_or(Seen::CannotTell, |instance| seen_instance(&instance)),
+        200 => json_of(answer).map_or(Seen::CannotTell, |instance| seen_instance(&instance, labels)),
         404 => Seen::NotThere,
         _ => Seen::CannotTell,
     }
@@ -177,47 +204,65 @@ pub fn read_get(answer: &FarAnswer) -> Seen {
 
 /// The answer to [`find`]: `items` maps each zone to its `instances`. A listing that names a zone it could not
 /// reach (`unreachables`), or that has a next page, does not prove the box is not there.
-pub fn read_find(answer: &FarAnswer, name: &str) -> Seen {
+pub fn read_find(answer: &FarAnswer, name: &str, labels: &Labels) -> Seen {
     let Some(list) = json_of(answer).filter(|_| answer.status == 200) else { return Seen::CannotTell };
     let partial = list.get("unreachables").and_then(Value::as_array).is_some_and(|zones| !zones.is_empty()) || list.get("nextPageToken").is_some();
     let instances = list.get("items").and_then(Value::as_object).into_iter().flat_map(|zones| zones.values()).filter_map(|zone| zone.get("instances").and_then(Value::as_array)).flatten();
     match instances.into_iter().find(|instance| instance.get("name").and_then(Value::as_str) == Some(name)) {
-        Some(instance) => seen_instance(instance),
+        Some(instance) => seen_instance(instance, labels),
         None if partial => Seen::CannotTell,
         None => Seen::NotThere,
     }
 }
 
-/// How GCE answered a create.
+/// The operations of the project whose `clientOperationId` is `request_id` (GCE writes a request's `requestId` there),
+/// across its zones: how a create or a delete of ours stands, read by the request's own id.
+pub fn operations(project: &str, request_id: &str) -> RequestFrame {
+    let query = vec![("filter".to_string(), format!("clientOperationId = \"{request_id}\""))];
+    RequestFrame { host: HOST.into(), method: "GET".into(), path: format!("{API}/{project}/aggregated/operations"), query, ..RequestFrame::default() }
+}
+
+/// How an operation of ours stands at GCE.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CreateRead {
-    /// It took it: an operation with no error, the box itself (the look-up's answer), or 409: a box of that name
-    /// is there already (one key, one box).
-    Taken,
-    /// It refused it, with this pack's word: nothing was made.
-    Refused(Name),
-    /// The answer does not say (a 5xx, or a body that does not read).
+pub enum Operation {
+    /// GCE holds no operation of that request id (a whole listing).
+    None,
+    /// PENDING or RUNNING: not done; the box's absence or presence proves nothing yet.
+    NotDone,
+    /// DONE with no error.
+    Done,
+    /// DONE with an error, read as this pack's word: nothing was made or deleted.
+    Failed(Name),
+    /// The answer does not say (not 200, a body that does not read, a listing with a zone it could not reach or a
+    /// next page, an operation with no status this reads).
     CannotTell,
 }
 
-/// The `reason` of GCE's error answer (`error.errors[].reason`), or the `code` of an operation's error
-/// (`error.errors[].code`).
-fn error_says(body: &Value, field: &str, what: &str) -> bool {
-    body.pointer("/error/errors").and_then(Value::as_array).is_some_and(|errors| errors.iter().any(|error| error.get(field).and_then(Value::as_str) == Some(what)))
+/// The `code` of an operation's error (`error.errors[].code`).
+fn error_code(operation: &Value, code: &str) -> bool {
+    operation.pointer("/error/errors").and_then(Value::as_array).is_some_and(|errors| errors.iter().any(|error| error.get("code").and_then(Value::as_str) == Some(code)))
 }
 
-/// The answer to [`insert`], or the answer that stands for it.
-pub fn read_create(answer: &FarAnswer) -> CreateRead {
-    let body = json_of(answer).unwrap_or(Value::Null);
-    match answer.status {
-        // An operation done at once carries its error (`QUOTA_EXCEEDED` among them) in its own body.
-        200..=299 if error_says(&body, "code", "QUOTA_EXCEEDED") => CreateRead::Refused(words::QUOTA),
-        200..=299 if body.get("error").is_some() => CreateRead::Refused(words::PROVIDER_REFUSED),
-        200..=299 => CreateRead::Taken,
-        409 => CreateRead::Taken,
-        403 if error_says(&body, "reason", "quotaExceeded") => CreateRead::Refused(words::QUOTA),
-        401 => CreateRead::Refused(words::LOGIN_REFUSED),
-        400..=499 => CreateRead::Refused(words::PROVIDER_REFUSED),
-        _ => CreateRead::CannotTell,
+/// One Operation's JSON.
+pub fn read_operation(operation: &Value) -> Operation {
+    match operation.get("status").and_then(Value::as_str) {
+        Some("PENDING" | "RUNNING") => Operation::NotDone,
+        Some("DONE") if error_code(operation, "QUOTA_EXCEEDED") => Operation::Failed(words::QUOTA),
+        Some("DONE") if operation.get("error").is_some() => Operation::Failed(words::PROVIDER_REFUSED),
+        Some("DONE") => Operation::Done,
+        _ => Operation::CannotTell,
+    }
+}
+
+/// The answer to [`operations`]: only a whole listing proves there is none.
+pub fn read_operations(answer: &FarAnswer, request_id: &str) -> Operation {
+    let Some(list) = json_of(answer).filter(|_| answer.status == 200) else { return Operation::CannotTell };
+    let partial = list.get("unreachables").and_then(Value::as_array).is_some_and(|zones| !zones.is_empty()) || list.get("nextPageToken").is_some();
+    let Some(zones) = list.get("items").and_then(Value::as_object) else { return Operation::CannotTell };
+    let mut ours = zones.values().filter_map(|zone| zone.get("operations").and_then(Value::as_array)).flatten();
+    match ours.find(|op| op.get("clientOperationId").and_then(Value::as_str) == Some(request_id)) {
+        Some(op) => read_operation(op),
+        None if partial => Operation::CannotTell,
+        None => Operation::None,
     }
 }

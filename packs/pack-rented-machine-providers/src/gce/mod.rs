@@ -27,7 +27,7 @@ pub mod verbs {
     pub const DOWN: Name = Name::new("rented.gce.down");
     /// Fills `gpu.rent.look_up`: what became of the box of a key.
     pub const LOOK_UP: Name = Name::new("rented.gce.look_up");
-    /// Where the core tells the outcome of a create or a delete: only the core calls it.
+    /// Where the core tells the outcome of a create or a delete: only the core calls it; it keeps nothing.
     pub const BOX_OUTCOME: Name = Name::new("rented.gce.box.outcome");
     /// The Owner names a GCE project and the handle of its kept login.
     pub const ACCOUNT_CONNECT: Name = Name::new("rented.gce.account.connect");
@@ -35,13 +35,12 @@ pub mod verbs {
     pub const ACCOUNT_LIST: Name = Name::new("rented.gce.account.list");
 }
 
-/// Its kinds of row: each a table of its own name. Ids, states and moments; no content.
+/// Its one kind of row, a table of its own name: the account. It keeps NO row of a box (the one state of a box is
+/// gpu-jobs').
 pub mod kinds {
     use core_pack_api::base::register::Name;
     /// A GCE account: its project and the id of its kept login (never a value). Keyed by the account's id.
     pub const ACCOUNT: Name = Name::new("rented.gce.account");
-    /// One box this pack asked GCE for: its name, its zone, how its create or delete stands. Keyed by gpu-jobs' key.
-    pub const BOX: Name = Name::new("rented.gce.box");
 }
 
 /// Its Setting keys.
@@ -61,6 +60,8 @@ pub mod ports {
     pub const GET: Name = Name::new("rented.gce.compute.get");
     /// The boxes of a project across its zones, by a filter (a read outside).
     pub const FIND: Name = Name::new("rented.gce.compute.find");
+    /// The operations of a project across its zones, by the request id of a create or a delete (a read outside).
+    pub const OPERATIONS: Name = Name::new("rented.gce.compute.operations");
     /// The create of a box (an effect outside; paid; asked again by its name).
     pub const INSERT: Name = Name::new("rented.gce.compute.insert");
     /// The delete of a box (an effect outside; asked again by its name).
@@ -71,7 +72,8 @@ pub mod ports {
 pub mod effects {
     use core_pack_api::base::register::Name;
     pub const ACCOUNT_ROWS: Name = Name::new("rented.gce.account_rows");
-    pub const BOX_ROWS: Name = Name::new("rented.gce.box_rows");
+    /// A box at GCE: its create and its delete (no row of this pack).
+    pub const BOX_AT_GCE: Name = Name::new("rented.gce.box_at_gce");
 }
 
 /// The fingerprint purposes of its ids.
@@ -79,9 +81,9 @@ pub mod purposes {
     use core_pack_api::base::fingerprint::Purpose;
     /// An account's id: the GCE project it names.
     pub const ACCOUNT: Purpose = Purpose::new("rented.gce.account");
-    /// A box's name and the create's request id: gpu-jobs' key.
+    /// A box's name, its key label and the request ids of its create and delete: gpu-jobs' key.
     pub const BOX: Purpose = Purpose::new("rented.gce.box");
-    /// The vault's tag on every box: the place's world.
+    /// The tag on every box: the connected account's row.
     pub const VAULT_TAG: Purpose = Purpose::new("rented.gce.vault_tag");
     pub const ALL: [Purpose; 3] = [ACCOUNT, BOX, VAULT_TAG];
 }
@@ -105,9 +107,11 @@ pub mod words {
     pub const PROVIDER_REFUSED: Name = Name::new("rented.gce.provider_refused");
     /// GCE's login ended: connect the account again.
     pub const LOGIN_REFUSED: Name = Name::new("rented.gce.login_refused");
+    /// A box of the key's name stands at GCE without this account's tag and the key's label: not ours.
+    pub const UNKNOWN_BOX: Name = Name::new("rented.gce.unknown_box");
     pub const ERROR_WORDS: [Name; 6] = [UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_ACCOUNT, BAD_PROJECT, NO_SUCH_CLASS, NO_BOOT_IMAGE];
     /// Words an answer carries in `RentState::Refused`, not a refusal of the act.
-    pub const STATE_WORDS: [Name; 3] = [QUOTA, PROVIDER_REFUSED, LOGIN_REFUSED];
+    pub const STATE_WORDS: [Name; 4] = [QUOTA, PROVIDER_REFUSED, LOGIN_REFUSED, UNKNOWN_BOX];
 }
 
 pub use declaration::declaration;

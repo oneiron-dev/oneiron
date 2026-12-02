@@ -5,14 +5,14 @@ use crate::calling_pack::{CALL_DOWN, CALL_LOOK_UP, CALL_QUOTE, CALL_UP};
 use crate::stand_in::*;
 use core_gate::types::CallAnswer;
 use core_pack_api::rows::scope::Moment;
-use pack_rented_machine_providers::gce::{keys, kinds, words, wire};
+use pack_rented_machine_providers::gce::{PACK, keys, kinds, words, wire};
 use pack_rented_machine_providers::rent_port::*;
 use proofs_host::refused;
 
 const HOUR_MS: u64 = 3_600_000;
 
 fn up_ask(vault: &Vault, key: &str) -> RentUp {
-    RentUp { key: a_key(key), account: Vault::account(), class: "g2-standard-8".into(), region: "us-central1".into(), ends_at: Moment(vault.now() + HOUR_MS), link: b"pair:stand-in-link-0001".to_vec() }
+    RentUp { key: a_key(key), account: Vault::account(), class: "g2-standard-8".into(), region: ZONE.into(), ends_at: Moment(vault.now() + HOUR_MS), link: b"pair:stand-in-link-0001".to_vec() }
 }
 
 fn up(vault: &mut Vault, key: &str) -> RentState {
@@ -28,9 +28,9 @@ fn down(vault: &mut Vault, key: &str) -> RentState {
     vault.owner(CALL_DOWN, &RentDown { key: a_key(key), account: Vault::account(), resource: None }, home())
 }
 
-/// The rows of the pack's box table, by a scan of every stored row.
-fn box_rows(vault: &mut Vault) -> usize {
-    let rows = vault.stored_rows().iter().filter(|(key, _)| key.table == kinds::BOX).count();
+/// The stored rows of the pack's tables other than its accounts, by a scan of every stored row.
+fn rows_of_a_box(vault: &mut Vault) -> usize {
+    let rows = vault.stored_rows().iter().filter(|(key, _)| key.table.is_under(&PACK) && key.table != kinds::ACCOUNT).count();
     vault.reopen();
     rows
 }
@@ -59,25 +59,59 @@ fn with_the_classes_empty_no_request_leaves_for_the_provider() {
 
 /// Sentences 2, 3 and 7's first half need the create to leave: it is a PAID request (class `Pay` in the pack's
 /// table), and the core sends a paid request only under a hold (need G103/MW-1). This test proves the side that
-/// holds today: the create is journalled once, does not leave, and its outcome is told on as the core's word.
+/// holds today: the create is journalled, does not leave, and the look-up tells what GCE proves (no operation of
+/// the key's create and no box: nothing was made). The pack keeps no row to remember the core's word.
 #[test]
 fn the_create_is_a_paid_request_and_leaves_only_under_a_hold() {
     let mut vault = offered(true);
     assert_eq!(up(&mut vault, "attempt 1"), RentState::Asked, "the create is journalled with the act");
     vault.ticks(3);
     assert!(vault.far.lock().unwrap().inserts.is_empty(), "no create left: the core holds a paid request without a hold");
-    let told = look_up(&mut vault, "attempt 1");
-    assert_eq!(told, RentState::Refused { word: core_pack_api::base::register::Name::new("secret.paid_without_hold") }, "the outcome is told on as the core's word");
-    assert_eq!(up(&mut vault, "attempt 1"), told, "the key's create is not sent again");
+    assert_eq!(look_up(&mut vault, "attempt 1"), RentState::NotThere, "GCE holds no operation of the key's create and no box");
     vault.ticks(3);
     let asked: Vec<String> = vault.compute_requests().into_iter().filter(|r| r.starts_with("POST")).collect();
     assert!(asked.is_empty(), "{asked:?}");
+    assert_eq!(rows_of_a_box(&mut vault), 0, "the pack keeps no row of a box");
+}
+
+/// The lead's ruling 2: a box is ours only by its labels. A box of the key's name without them is reported
+/// (`rented.gce.unknown_box`) by Up, LookUp and Down, and is neither adopted nor deleted.
+#[test]
+fn a_box_without_our_labels_is_never_adopted_nor_deleted() {
+    let mut vault = offered(true);
+    let name = wire::box_name(&a_key("attempt 1"));
+    vault.far.lock().unwrap().holds(&name, serde_json::json!({ wire::VAULT_LABEL: "0000000000000000000000000000000000000000" }));
+    let unknown = RentState::Refused { word: words::UNKNOWN_BOX };
+    assert_eq!(up(&mut vault, "attempt 1"), unknown, "Up does not adopt it");
+    assert_eq!(look_up(&mut vault, "attempt 1"), unknown, "LookUp reports it");
+    assert_eq!(down(&mut vault, "attempt 1"), unknown, "Down does not delete it");
+    vault.ticks(3);
+    let far = vault.far.lock().unwrap();
+    assert_eq!((far.inserts.len(), far.deletes, far.instances.len()), (0, 0, 1), "no create, no delete; the box stands");
+}
+
+/// The lead's ruling 3: the box's absence proves nothing while an operation of ours is not done.
+#[test]
+fn a_box_whose_delete_is_not_done_is_asked_and_not_gone() {
+    let mut vault = with_a_box_standing();
+    let key = a_key("attempt 1");
+    let id = wire::request_id(&[b"delete", key.as_bytes()]);
+    {
+        let mut far = vault.far.lock().unwrap();
+        far.instances.clear();
+        far.operations.insert(id.clone(), serde_json::json!({ "kind": "compute#operation", "clientOperationId": id, "operationType": "delete", "status": "RUNNING" }));
+    }
+    assert_eq!(look_up(&mut vault, "attempt 1"), RentState::Asked, "a 404 while our delete runs is not gone");
+    assert_eq!(down(&mut vault, "attempt 1"), RentState::Asked, "nor for a Down asked again");
+    vault.far.lock().unwrap().operations.get_mut(&id).unwrap()["status"] = serde_json::json!("DONE");
+    assert_eq!(look_up(&mut vault, "attempt 1"), RentState::Gone { billed_ms: None }, "gone once GCE says the delete is done");
+    assert_eq!(vault.far.lock().unwrap().deletes, 0, "no delete was sent again");
 }
 
 /// A box that stands at GCE under the key (an earlier act made it).
 fn with_a_box_standing() -> Vault {
     let vault = offered(true);
-    vault.far.lock().unwrap().holds(&wire::box_name(&a_key("attempt 1")));
+    vault.far.lock().unwrap().holds_ours(&a_key("attempt 1"));
     vault
 }
 
@@ -97,7 +131,7 @@ fn a_box_that_stands_under_the_key_is_found_and_no_second_is_made() {
 fn down_is_confirmed_by_the_provider_and_no_row_of_this_pack_remains() {
     let mut vault = with_a_box_standing();
     up(&mut vault, "attempt 1");
-    assert_eq!(box_rows(&mut vault), 1, "the box row stands before the down");
+    assert_eq!(rows_of_a_box(&mut vault), 0, "the pack keeps no row of a box");
     assert_eq!(down(&mut vault, "attempt 1"), RentState::Asked, "the delete is journalled");
     assert_eq!(vault.far.lock().unwrap().deletes, 0, "nothing leaves before the act's commit and a tick");
     vault.ticks(3);
@@ -105,7 +139,7 @@ fn down_is_confirmed_by_the_provider_and_no_row_of_this_pack_remains() {
     assert_eq!(look_up(&mut vault, "attempt 1"), RentState::Gone { billed_ms: None }, "gone once GCE answers the box is not there");
     assert_eq!(down(&mut vault, "attempt 1"), RentState::Gone { billed_ms: None });
     assert_eq!(vault.far.lock().unwrap().deletes, 1, "no delete sent again once GCE says it is gone");
-    assert_eq!(box_rows(&mut vault), 0, "no row of this pack remains for the box");
+    assert_eq!(rows_of_a_box(&mut vault), 0, "no row of this pack remains for the box");
 }
 
 #[test]
@@ -130,13 +164,13 @@ fn a_provider_that_cannot_enforce_an_end_creates_nothing() {
 #[test]
 fn a_member_with_no_power_causes_no_request_and_the_key_is_in_no_row() {
     let mut vault = offered(true);
-    let mia = vault.let_in("Mia", Some(home()));
+    let member = vault.let_in("member", Some(home()));
     let ask = up_ask(&vault, "attempt 1");
-    let answer = vault.call_as(&mia.key, CALL_UP, &ask, home());
+    let answer = vault.call_as(&member.key, CALL_UP, &ask, home());
     assert!(!matches!(answer, CallAnswer::Done { .. }), "a member with no power over orders makes no box: {answer:?}");
     vault.ticks(3);
     assert!(vault.compute_requests().is_empty(), "no request to the provider");
-    vault.far.lock().unwrap().holds(&wire::box_name(&a_key("attempt 2")));
+    vault.far.lock().unwrap().holds_ours(&a_key("attempt 2"));
     up(&mut vault, "attempt 2");
     down(&mut vault, "attempt 2");
     vault.ticks(3);
@@ -151,8 +185,8 @@ fn a_member_with_no_power_causes_no_request_and_the_key_is_in_no_row() {
 #[test]
 fn a_member_cannot_change_the_boot_image() {
     let mut vault = offered(true);
-    let mia = vault.let_in("Mia", Some(home()));
-    let changed = vault.set(Some(mia.key), keys::BOOT_IMAGE, core_pack_api::decls::setting::Value::Text("projects/example-other/global/images/other".into()));
+    let member = vault.let_in("member", Some(home()));
+    let changed = vault.set(Some(member.key), keys::BOOT_IMAGE, core_pack_api::decls::setting::Value::Text("projects/example-other/global/images/other".into()));
     assert!(!matches!(changed, CallAnswer::Done { .. }), "a member does not change the risky key: {changed:?}");
 }
 
