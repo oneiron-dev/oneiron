@@ -617,8 +617,9 @@ impl CoreCalls for GateCalls<'_> {
     }
 
     // Need G3. Each staging is one part, bounded by a Setting as the working memory it takes; the part is sealed
-    // into the Store's staging on this machine at once, and only its hash, length and scan stay here. The act's
-    // commit binds the parts its batch uses as they lie; the act's end removes those no row uses (`super::go_on`).
+    // into the Store's staging on this machine at once, and only its hash and its scan stay here, with the act's sum.
+    // The act's commit binds the parts its batch uses as they lie; the act's end removes those no row uses
+    // (`super::go_on`). A part that holds a pattern of Secret's scan lies sealed on the disk until its act ends.
     fn stage_blob(&self, bytes: &[u8]) -> Result<BlobHash, Refusal> {
         if let Some(refusal) = self.stopped.borrow().clone() {
             return Err(refusal);
