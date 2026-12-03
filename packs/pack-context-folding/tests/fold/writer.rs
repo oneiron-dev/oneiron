@@ -80,10 +80,9 @@ impl CompiledBody for Writer {
         let request: SlotRequest = postcard::from_bytes(&args).map_err(|_| unreadable())?;
         let asked = request.messages.last().and_then(|message| message.parts.iter().find_map(|part| if let Part::Text { text, .. } = part { Some(text.clone()) } else { None })).ok_or_else(unreadable)?;
         let asked: serde_json::Value = serde_json::from_str(&asked).map_err(|_| unreadable())?;
-        // The agent's note reaches the writer: the summary is answered only to a request that carries one.
-        let Some(note) = asked["note"].as_str() else {
-            return Err(Refusal::new(Name::new("writer.unreadable"), "the request carries no note of the agent's"));
-        };
+        // The agent's note reaches the writer; a request with no note (a fold whose note is no longer shown to its
+        // work) is answered as a writer answers one, and is heard as its whole text.
+        let note = asked["note"].as_str().map_or_else(|| asked.to_string(), str::to_owned);
         if let Some(forged) = (self.1 == Replies::CallsFoldLand).then(|| FORGED.lock().unwrap().take()).flatten() {
             let answered = match core.call_verb(&verbs::LAND, &ActInput { args: forged, ..ActInput::default() }.encode()) {
                 core_pack_api::InnerCall::Refused(refusal) => refusal.word.as_str().to_owned(),
@@ -93,7 +92,7 @@ impl CompiledBody for Writer {
         }
         let calls = {
             let mut heard = self.2.lock().unwrap();
-            heard.push(note.to_owned());
+            heard.push(note);
             heard.len()
         };
         // A writer keeps the request's pins word for word, as its instructions ask.
@@ -299,7 +298,8 @@ fn a_try_that_cannot_read_a_turn_of_its_span_gives_up_and_the_next_ask_folds() {
 /// The note does not outlive its row (second reading, MED; the outside reading's HIGH 1): the note stands in its own row, written
 /// from every turn the ask was made on, so an erase of one in the hot tail, outside the span, takes it; the work's
 /// order carries no note (the land act reads it through the live ask's note row, which its held call names). No
-/// request leaves with the note, nothing lands, no stored row holds the note, and the ask is answered.
+/// request leaves with the note, the span is folded without it (one epoch lands), no stored row holds the note,
+/// and the ask is answered.
 #[test]
 fn after_an_erase_of_an_asked_on_turn_in_the_hot_tail_no_request_carries_the_note_and_no_row_holds_it() {
     let (mut vault, heard) = vault_with_a_writer_heard(Replies::Summary);
@@ -308,7 +308,8 @@ fn after_an_erase_of_an_asked_on_turn_in_the_hot_tail_no_request_carries_the_not
     vault.erase_confirmed(&turns[4], home());
     let _ = vault.ticks_and_refusals(6);
     assert!(heard.lock().unwrap().iter().all(|note| !note.contains(NOTE)), "no request carries the note of an erased row: {:?}", heard.lock().unwrap());
-    assert_eq!(epochs(&mut vault), 0, "no epoch");
+    assert_eq!(heard.lock().unwrap().len(), 1, "one request, with no note: {:?}", heard.lock().unwrap());
+    assert_eq!(epochs(&mut vault), 1, "the span is folded without the note");
     assert!(holding(&mut vault, NOTE.as_bytes()).is_empty(), "no stored row holds the note");
     assert_eq!(crate::set_up::asks_and_notes_left(&mut vault), 0, "the ask is answered");
 }
@@ -587,7 +588,9 @@ fn a_board_step_that_finds_no_epoch_ends_the_work_and_folds_no_frame_past_the_cu
     }
     vault.erase(&turns[1], home());
     let _ = vault.ticks_and_refusals(6);
-    assert_eq!(epochs(&mut vault), 0, "the erase took the epoch of t0-t4");
+    // The rest of the span past the cut is owed next and folds without the note its erased turn sealed; the epoch
+    // of t0-t4 is the one the erase took.
+    assert!(epoch_spans(&mut vault).iter().all(|(_, from, _)| *from != 0), "the erase took the epoch of t0-t4: {:?}", epoch_spans(&mut vault));
     let read: board::Frame = vault.owner(pack_context_board::verbs::FRAME_READ, &frame, home());
     assert_eq!(read, kept, "the frame of t6, past the cut, is not folded on the uncut order's word");
 }
