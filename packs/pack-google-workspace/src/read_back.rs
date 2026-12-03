@@ -26,7 +26,7 @@ pub enum ReadBack {
 }
 
 impl ReadBack {
-    /// The word the entry's own receipt ends in: the one place the pack says "differs" apart from "not known".
+    /// The word the entry's own receipt ends in: one for each of the four answers.
     pub fn word(&self) -> Name {
         match self {
             ReadBack::Matches => crate::words::READ_BACK_MATCHES,
