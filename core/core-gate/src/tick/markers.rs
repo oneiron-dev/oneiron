@@ -278,21 +278,33 @@ fn is_go(ask: &AskRow) -> bool {
 ///
 /// The packs' need MR18-1 (the design's rule "an erase leaves nothing", step 3, 1.5): an erase whose ask settled is
 /// taken on FIRST, so a yes given between the Owner's confirm of an erase and this tick is read after the erase's
-/// mark is in the store, and a held act whose chain read the erased row ends dropped below with nothing sent.
+/// mark is in the store, and a held act whose chain read the erased row ends dropped below with nothing sent. An
+/// erase with a go that did not end in this pass (its resume refused with nothing written, its marker kept) holds
+/// every other go back to a later pass, where the erase is tried first again; drops and denials still run. The
+/// limit: while such an erase fails at every pass, no yes resumes (the safe side: nothing leaves, the refusal is
+/// reported at each tick).
 fn settled_asks(gate: &mut Gate, pass: &mut Pass<'_>) {
     let view = gate.store.snapshot();
-    let asks_an_erase = |marker: &Marker| Id::from_stored(&marker.key).and_then(|id| core_checkin::read_ask(&view, AskId(id)).ok()).is_some_and(|(ask, _)| ask.act.class == core_checkin::classes::ERASE);
-    let mut markers = gate.store.markers(&core_checkin::WORK_SETTLED);
-    markers.sort_by_key(|marker| !asks_an_erase(marker));
+    let ask_of = |marker: &Marker| Id::from_stored(&marker.key).and_then(|id| core_checkin::read_ask(&view, AskId(id)).ok()).map(|(ask, _)| ask);
+    let (first, then): (Vec<_>, Vec<_>) = gate.store.markers(&core_checkin::WORK_SETTLED).into_iter().map(|marker| (ask_of(&marker), marker)).partition(|(ask, _)| ask.as_ref().is_some_and(|ask| ask.act.class == core_checkin::classes::ERASE));
     drop(view);
-    for marker in markers {
+    let first = first.into_iter().map(|(ask, marker)| (true, ask, marker));
+    let mut held_back = false;
+    for (takes_back, ask, marker) in first.chain(then.into_iter().map(|(ask, marker)| (false, ask, marker))) {
+        let go = ask.as_ref().is_some_and(is_go);
+        if held_back && go {
+            continue;
+        }
         if !pass.take() {
             return;
         }
         match settle_one(gate, &marker, pass) {
             Ok(true) => pass.drained(1),
-            Ok(false) => {}
-            Err(r) => pass.refuse(r),
+            Ok(false) => held_back |= takes_back && go,
+            Err(r) => {
+                held_back |= takes_back && go;
+                pass.refuse(r)
+            }
         }
     }
 }
