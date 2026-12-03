@@ -6,7 +6,7 @@
 use super::fillers::*;
 use core_gate::types::CallAnswer;
 use core_pack_api::decls::grant::{Holder, Reach};
-use pack_model_routing::forms::{CallAnswered, CallKind, FailureClass, Model, OfferRow, PaidBy, PassedOver, Provider, RowsChanged, Unable};
+use pack_model_routing::forms::{AttemptAsked, CallAnswered, CallKind, FailureClass, Model, OfferRow, OffersAsked, PaidBy, PassedOver, Provider, RowsChanged, Unable};
 use pack_model_routing::{kinds, verbs, words};
 
 fn asks_first(pack: &'static str) -> Offered {
@@ -131,4 +131,40 @@ fn a_mark_of_the_same_offer_put_at_an_inner_place_while_a_rungs_fill_is_held_end
     let answer: CallAnswered = kept_answer_of(&mut vault, waiting.call).expect("the call that waited is served");
     assert_eq!((answer.served.offer.clone(), answer.served.passed_over), (offer_of("filler-b"), vec![PassedOver { offer: offer_of("filler-a"), why: Unable::Failed(FailureClass::NotSent) }]));
     assert_eq!(requests_at(&mut vault, "filler-b"), 1, "one request, at the next offer");
+}
+
+// THE CORE'S ERASE of a row a request is made from, on one machine, where the place's turn STANDS, so that the fill
+// is bound to the turn and NOT to the erased row: the offer's row, its provider's or its model's, under a walk's
+// rung and under an attempt of a caller's own made after a bind put the turn. The attempt READ the row before it
+// asked for its fill, and the Gate ends a held act whose chain read a row that is erased, whatever row its envelope
+// names: at the FIRST tick after the Owner's confirm the row is gone and no ask stands any more, so no yes can be
+// given between the erase and the end of the fill, and no request made from the erased row leaves.
+#[test]
+fn the_cores_erase_of_an_offers_a_providers_or_a_models_row_ends_a_fill_held_on_the_places_turn_at_the_erases_own_tick_and_no_request_leaves() {
+    for erased in [kinds::OFFER, kinds::PROVIDER, kinds::MODEL] {
+        for under_a_walk in [true, false] {
+            let mut vault = vault_with(&[asks_first("filler-a")]);
+            let member = vault.let_in("member-a", Some(home()));
+            let held = if under_a_walk {
+                vault.call_as(&member.key, verbs::GENERATE, &chat(), home())
+            } else {
+                let _ = proofs_host::done(vault.call_as(&member.key, verbs::BIND, &OffersAsked { bind: chat().bind, kind: CallKind::Generate }, home()), &verbs::BIND);
+                vault.call_as(&member.key, verbs::ATTEMPT_FREE, &AttemptAsked { offer: offer_of("filler-a"), kind: CallKind::Generate, call: chat(), ends_when_held: false }, home())
+            };
+            assert!(matches!(held, CallAnswer::Held { .. }), "{erased} {under_a_walk}: the call waits on its held fill: {held:?}");
+            let stored = vault.stored_rows();
+            vault.reopen();
+            assert!(stored.iter().any(|(key, _)| key.table == kinds::FILL), "{erased} {under_a_walk}: the place's turn stands, so the fill is bound to it");
+            let (row, _) = stored.into_iter().find(|(key, _)| key.table == erased).expect("the row a request is made from");
+            vault.erase_confirmed(&row, home());
+            let (_, mut refusals) = vault.ticks_and_refusals(1);
+            let gone = vault.stored_rows().into_iter().all(|(key, _)| key != row);
+            vault.reopen();
+            assert!(gone && vault.open_asks().is_empty(), "{erased} {under_a_walk}: at the erase's own tick the row is gone and the fill's ask with it: {:?}", vault.open_asks());
+            refusals.extend(vault.confirm_every_open_ask().1);
+            refusals.extend(vault.ticks_and_refusals(8).1);
+            assert_eq!(requests_at(&mut vault, "filler-a"), 0, "{erased} {under_a_walk}: NO request made from the erased row: {refusals:?}");
+            assert!(!refusals.is_empty() && refusals.iter().all(|refusal| refusal.word == words::OFFER_CHANGED || refusal.word == words::NOT_CONFIRMED), "{erased} {under_a_walk}: the call that waited ends refused: {refusals:?}");
+        }
+    }
 }
