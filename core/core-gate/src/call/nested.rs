@@ -37,6 +37,12 @@ use core_rows::scope::Place;
 use core_rows::store::{Batch, BlobHash, ByteRange, Expected, RowKey, View};
 use std::cell::{Cell, RefCell};
 
+#[cfg(feature = "opened_for_its_tests")]
+/// The most calls inside calls that run at one moment: a body's call of a verb, or of a port's filler.
+// TRIAL[gate-g6-13]: the design sets no bound on calls inside calls; without one, two packs that call each other, or a filler that calls the port it fills, recurse until the stack ends. Built: a bound of eight calls inside calls, counted by the Gate where they start (`run_nested`); the holders on the way do not count them, since a pack that is on the way twice is one holder.
+#[doc(hidden)]
+pub const MAX_NESTED: u8 = 8;
+#[cfg(not(feature = "opened_for_its_tests"))]
 /// The most calls inside calls that run at one moment: a body's call of a verb, or of a port's filler.
 // TRIAL[gate-g6-13]: the design sets no bound on calls inside calls; without one, two packs that call each other, or a filler that calls the port it fills, recurse until the stack ends. Built: a bound of eight calls inside calls, counted by the Gate where they start (`run_nested`); the holders on the way do not count them, since a pack that is on the way twice is one holder.
 pub(crate) const MAX_NESTED: u8 = 8;
@@ -77,7 +83,6 @@ pub(crate) struct PortFacts<'g> {
     pub cover: Option<super::held::Cover>,
 }
 
-/// The Gate's `CoreCalls` for one run of one pack's body.
 /// Whether the sending pack, or the pack that offers the port, lists this operation in `Declaration::never_sent_again`
 /// (need BROWSER-N6), read from the build's declarations: the intent freezes it at the bind.
 pub(super) fn never_sent_again(gate: &Gate, sender: &Name, call: &PortCall) -> bool {
@@ -86,6 +91,7 @@ pub(super) fn never_sent_again(gate: &Gate, sender: &Name, call: &PortCall) -> b
     gate.compiled.iter().filter(|d| d.name == *sender || Some(&d.name) == offerer).any(|d| d.never_sent_again.contains(&marked))
 }
 
+/// The Gate's `CoreCalls` for one run of one pack's body.
 pub(crate) struct GateCalls<'g> {
     gate: RefCell<&'g mut Gate>,
     outer: CallId,
@@ -152,6 +158,12 @@ impl<'g> GateCalls<'g> {
     /// stopped with that word.
     /// The last value: the large bytes the body staged (need G3).
     /// The value after it: true when the body, or an inner act of it, read large bytes.
+    /// True when the body used its act's seed: it drew random bytes, or called a verb or a port, whose acts take
+    /// their seeds from it (c-gate-16b's MED 13: only then does a refusal keep the seed).
+    pub(crate) fn used_the_seed(&self) -> bool {
+        self.random.1.get() > 0 || self.next.get() > 0 || !self.fill_slots.borrow().is_empty()
+    }
+
     pub(crate) fn finish(self) -> Result<(Vec<OutsideRequest>, Batch, Vec<super::InnerRead>, Staged, bool), Refusal> {
         if let Some(refusal) = self.stopped.into_inner() {
             return Err(refusal);
@@ -789,7 +801,7 @@ impl GateCalls<'_> {
         let number = self.reads.get();
         self.reads.set(number.saturating_add(1));
         let mut gate = self.gate.try_borrow_mut().map_err(|_| lent())?;
-        let carried = self.header.route.clone().map(|route| Carried::of(route, &(self.header.shown)()));
-        crate::effect::read_outside(&mut gate, &self.header.act, carried.as_ref(), call, number, request, self.times).map(PortAnswer::Answered)
+        let (carried, marked) = (self.header.route.clone().map(|route| Carried::of(route, &(self.header.shown)())), never_sent_again(&gate, &self.pack, call));
+        crate::effect::read_outside(&mut gate, &self.header.act, carried.as_ref(), call, number, request, marked, self.times).map(PortAnswer::Answered)
     }
 }

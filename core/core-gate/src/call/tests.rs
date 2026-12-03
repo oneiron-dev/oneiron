@@ -546,30 +546,33 @@ impl View for GivesNone {
 }
 
 /// Need MR-11: a row of the CALLED pack's own kind that a body of another pack names is judged through the called
-/// verb's view. A row of a kind the pack does not mark nameable, and a marked row the vault holds that this view does
-/// not give, are refused at the ask with `gate.named_row_not_nameable`; a marked row absent from the vault is frozen as
-/// absent, and stands at the yes only while the vault still holds no row there (not while a view merely hides one).
+/// verb's view. A row of a kind the pack does not mark nameable is refused at the ask with
+/// `gate.named_row_not_nameable`. A marked row that view does not give is frozen as absent whether the vault holds
+/// it or not (the reading of c-gate-17, MED 10: the caller learns nothing of a row it may not read), and stands at
+/// the yes only while that view still gives no row there.
 #[test]
-fn a_row_of_the_called_packs_kind_is_refused_unless_marked_and_given_and_one_absent_stands_only_while_absent() {
+fn a_row_of_the_called_packs_kind_is_refused_unless_marked_and_a_marked_row_not_given_is_held_as_absent_alike() {
     let mut gate = pack_gate();
     let (first, _) = held_of(run(&mut gate, req("job write first", NOTES_WRITE, text_frame("first"), None), job(NOTES_WRITE), at(30)));
     let hidden = held_key(&first);
     let absent = RowKey::new(hidden.table.clone(), b"no act of this key".to_vec());
     let vault = gate.store.snapshot();
     let pack = Name::new("gate");
-    let sight = |nameable: Vec<Name>| held::CalleeSight { pack: pack.clone(), nameable, others_refused: true, view: &GivesNone, vault: &vault };
+    let sight = |nameable: Vec<Name>| held::CalleeSight { pack: pack.clone(), nameable, others_refused: true, view: &GivesNone };
     let naming = |row: &RowKey, nameable: Vec<Name>| {
         let frame = ActInput { binds: vec![row.clone()], ..ActInput::default() }.encode();
         held::FrozenOrigin::Host.naming(&frame, &vault, false, Some(sight(nameable)))
     };
     let word = |named: Result<held::FrozenOrigin, Refusal>| named.err().map(|refusal| refusal.word);
     assert_eq!(word(naming(&hidden, Vec::new())), Some(super::words::NAMED_ROW_NOT_NAMEABLE), "a kind not marked");
-    assert_eq!(word(naming(&hidden, vec![hidden.table.clone()])), Some(super::words::NAMED_ROW_NOT_NAMEABLE), "marked, held by the vault, not given");
+    let frozen = |row: &RowKey| naming(row, vec![hidden.table.clone()]).expect("marked: held").callee_rows().map(|(by, rows)| (by.clone(), rows.to_vec()));
+    assert_eq!(frozen(&hidden), Some((pack.clone(), vec![(hidden.clone(), None)])), "held by the vault, not given: frozen as an absent one, no tell");
+    assert_eq!(frozen(&absent), Some((pack.clone(), vec![(absent.clone(), None)])), "absent: the same");
     let origin = naming(&absent, vec![hidden.table.clone()]).expect("marked and absent: held");
-    assert_eq!(origin.callee_rows().map(|(by, rows)| (by.clone(), rows.to_vec())), Some((pack.clone(), vec![(absent.clone(), None)])), "frozen as absent, with the called pack");
-    assert!(origin.named_rows_stand(&GivesNone, &GivesNone, &vault), "still absent at the yes");
+    assert!(origin.named_rows_stand(&GivesNone, &GivesNone), "still absent at the yes");
     let put_since = held::FrozenOrigin::CalleeRows { act: Box::new(held::FrozenOrigin::Host), pack, rows: vec![(hidden, None)] };
-    assert!(!put_since.named_rows_stand(&GivesNone, &GivesNone, &vault), "a row now held by the vault ends the act, though the view does not give it");
+    assert!(put_since.named_rows_stand(&GivesNone, &GivesNone), "a row the called verb's view still does not give stands as absent");
+    assert!(!put_since.named_rows_stand(&GivesNone, &vault), "a row that view now gives ends the act");
 }
 
 /// Need BROWSER-N6, read from the declarations: an operation the SENDING pack lists in `Declaration::never_sent_again`
