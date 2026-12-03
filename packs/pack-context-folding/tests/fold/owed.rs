@@ -50,7 +50,9 @@ fn a_reader_without_the_power_and_a_member_of_another_place_neither_mark_nor_see
     let listed: pack_context_folding::forms::FoldList = postcard::from_bytes(&proofs_host::done(vault.call_as(&away.key, verbs::LIST, &pack_context_folding::forms::ListArgs { run: run() }, elsewhere()), &verbs::LIST).0).expect("a list");
     assert!(listed.folds.is_empty(), "a member of another place is shown no fold of this run");
     let not_shown = refused(vault.call_as(&away.key, verbs::MARK, &mark(&turns, 2, 2, None, NOTE, 2), elsewhere()));
-    assert!(not_shown.word.as_str().starts_with("memory."), "a mark naming turns its act is not shown: {not_shown}");
+    // Refused before any row is read: a member's write over a run is refused until the core proves the run is theirs
+    // (G82); the turns its act is not shown would be refused by Memory after it.
+    assert_eq!(not_shown.word, pack_context_folding::words::NOT_YOUR_RUN, "a member of another place marks no run: {not_shown}");
     assert_eq!(rows_in(&mut vault, &kinds::PENDING), 1);
 }
 
@@ -67,7 +69,7 @@ fn with_the_body_switched_off_an_erase_of_a_turn_takes_the_mark_and_its_note_fro
 }
 
 /// The brief's rows give `fold.write` and `fold.compact` the loss "money leaving" (the writer's nested model call)
-/// and `fold.write` the undo OneWay. Both stay out, each for the reason this test pins (the lead's piece H):
+/// and `fold.write` the undo OneWay. Both stay out, each for the reason this test pins (the order's piece H):
 /// a money loss needs a quote and a payer, and the nested call's money is the hub's (the chief, 02:28); and a work
 /// entry that declares itself one-way is never tried with no ask (measured: every try ends gate.work_entry_guarded).
 #[test]
@@ -95,4 +97,25 @@ fn a_members_call_of_fold_output_read_is_refused_for_its_power_while_the_verb_is
     let args = pack_context_folding::forms::OutputReadArgs { run: run(), handle: "output:stand-in-0001".into(), from: 0, len: 8 };
     let refusal = refused(vault.call_as(&agent.key, verbs::OUTPUT_READ, &args, home()));
     assert_eq!(refusal.word.as_str(), "grant.missing_power", "the Gate refuses it for its power, before the body: {refusal}");
+}
+
+/// (the outside reading's HIGH 2) A member with the verbs at a shared place names a run that is not proved to be
+/// theirs: the Owner's run there. Its unmark of the Owner's mark (by its handle) and its ask to fold the Owner's turns
+/// are refused `fold.not_your_run`: the mark stands and no ask is written. The core proves no binding of a caller to
+/// a run (G82): until it does, every caller but the Owner's own act is refused (fail closed).
+#[test]
+fn a_member_with_the_verbs_who_names_the_owners_run_is_refused_and_nothing_is_written_or_deleted() {
+    use pack_context_folding::forms::{CompactArgs, FoldRef};
+    let mut vault = vault();
+    let turns = log(&mut vault, &["one", "two", "three", "four", "five"], elsewhere());
+    let marked = marked(&mut vault, &mark(&turns, 0, 1, None, NOTE, 2), elsewhere());
+    let member = vault.let_in("member-one", Some(elsewhere()));
+    let listed: pack_context_folding::forms::FoldList = postcard::from_bytes(&proofs_host::done(vault.call_as(&member.key, verbs::LIST, &pack_context_folding::forms::ListArgs { run: run() }, elsewhere()), &verbs::LIST).0).expect("a list");
+    assert_eq!(listed.folds.len(), 1, "the member is shown the Owner's mark at the shared place");
+    let unmark = refused(vault.call_as(&member.key, verbs::UNMARK, &FoldRef { run: run(), fold: marked.fold }, elsewhere()));
+    assert_eq!(unmark.word, pack_context_folding::words::NOT_YOUR_RUN, "{unmark}");
+    let compact = refused(vault.call_as(&member.key, verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: None }, elsewhere()));
+    assert_eq!(compact.word, pack_context_folding::words::NOT_YOUR_RUN, "{compact}");
+    assert_eq!(rows_in(&mut vault, &kinds::PENDING), 1, "the Owner's mark stands");
+    assert_eq!(crate::set_up::asks_left(&mut vault), 0, "no ask was written");
 }

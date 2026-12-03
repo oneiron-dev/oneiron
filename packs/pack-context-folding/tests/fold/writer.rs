@@ -212,7 +212,7 @@ fn one_run_folds_twice_one_fold_after_the_other_the_second_epoch_past_the_first(
     assert_eq!(crate::set_up::asks_and_notes_left(&mut vault), 0, "both asks were answered");
 }
 
-/// (Sol's HIGH 3; old `compaction/conversation/log/read_plan.rs` 175 to 210) Two epochs; an erase takes the EARLIER
+/// (the outside reading's HIGH 3; old `compaction/conversation/log/read_plan.rs` 175 to 210) Two epochs; an erase takes the EARLIER
 /// one (one of its turns) while the later stands: the window names the later epoch and lists, raw, every turn of the
 /// hole this reader is shown (the erased turn is in no list), then the hot tail. Before, the raw tail began after
 /// the last epoch and the hole's turns were in no list.
@@ -296,7 +296,7 @@ fn a_try_that_cannot_read_a_turn_of_its_span_gives_up_and_the_next_ask_folds() {
     assert_eq!(crate::set_up::asks_and_notes_left(&mut vault), 0, "no ask stays in flight");
 }
 
-/// The note does not outlive its row (second reading, MED; Sol's HIGH 1): the note stands in its own row, written
+/// The note does not outlive its row (second reading, MED; the outside reading's HIGH 1): the note stands in its own row, written
 /// from every turn the ask was made on, so an erase of one in the hot tail, outside the span, takes it; the work's
 /// order carries no note (the land act reads it through the live ask's note row, which its held call names). No
 /// request leaves with the note, nothing lands, no stored row holds the note, and the ask is answered.

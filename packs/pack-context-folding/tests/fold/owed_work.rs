@@ -61,7 +61,7 @@ fn a_turn_of_the_span_erased_before_the_work_runs_ends_it_with_fold_source_gone_
     assert_eq!(epochs(&mut vault), 0, "no epoch landed");
 }
 
-/// (Sol's HIGH 1) The work's order travels in the core's queued work with keys and versions only: the asker's note
+/// (the outside reading's HIGH 1) The work's order travels in the core's queued work with keys and versions only: the asker's note
 /// stands in its own row, written from the turns the ask was made on, and in no queued work. With the pack switched
 /// off, before any tick of the work, an erase of a turn the ask was made on leaves the note in NO stored row.
 #[test]
