@@ -50,29 +50,29 @@ fn a_member_holds_the_run_and_the_read_alone_and_a_detach_a_discard_and_an_undo_
     let source = folder(&mut vault, true);
     let ran = run(&mut vault, source, &zip_of(&LEDGER, &[]), None);
     let handed = upload(&mut vault, &zip_of(&[("dunlin.txt", b"a dunlin on the mud")], &[]));
-    let bea = vault.let_in("Bea", Some(home()));
+    let member = vault.let_in("a member of the place", Some(home()));
     vault.never_ask_for_reversible_work();
     let missing = core_grant::words::MISSING_POWER;
-    assert_eq!(refused(vault.call_signed(&bea.key, verbs::UPLOAD_PUT, &UploadPut { bytes: b"a page".to_vec() }, home())).word, missing);
-    assert_eq!(refused(vault.call_signed(&bea.key, verbs::UPLOAD_DISCARD, &UploadNamed { upload: handed }, home())).word, missing);
-    assert_eq!(refused(vault.call_signed(&bea.key, verbs::SOURCE_DETACH, &SourceNamed { source }, home())).word, missing);
-    assert_eq!(refused(vault.call_signed(&bea.key, verbs::BATCH_UNDO, &BatchNamed { batch: ran.batch }, home())).word, missing);
-    // She holds the run: it does not take a file another person handed in.
-    assert_eq!(refused(vault.call_signed(&bea.key, verbs::RUN, &Run { source, upload: Some(handed), file_stem: None }, home())).word, words::NOT_THE_IMPORTERS);
+    assert_eq!(refused(vault.call_signed(&member.key, verbs::UPLOAD_PUT, &UploadPut { bytes: b"a page".to_vec() }, home())).word, missing);
+    assert_eq!(refused(vault.call_signed(&member.key, verbs::UPLOAD_DISCARD, &UploadNamed { upload: handed }, home())).word, missing);
+    assert_eq!(refused(vault.call_signed(&member.key, verbs::SOURCE_DETACH, &SourceNamed { source }, home())).word, missing);
+    assert_eq!(refused(vault.call_signed(&member.key, verbs::BATCH_UNDO, &BatchNamed { batch: ran.batch }, home())).word, missing);
+    // The member holds the run: it does not take a file another person handed in.
+    assert_eq!(refused(vault.call_signed(&member.key, verbs::RUN, &Run { source, upload: Some(handed), file_stem: None }, home())).word, words::NOT_THE_IMPORTERS);
 
-    // Cal holds the three verbs by a Grant of the Owner's that names them: what another person imported is still
-    // not his to detach, discard or undo.
-    let cal = vault.let_in("Cal", Some(home()));
-    vault.give(Holder::person(cal.person), None, &[verbs::UPLOAD_DISCARD, verbs::SOURCE_DETACH, verbs::BATCH_UNDO], core_grant::Reach::At(home()));
-    // A discard is a delete of items: his asks the Owner first, and after the Owner's yes the body still refuses
-    // what is not his. The upload stands.
-    let held = vault.call_signed(&cal.key, verbs::UPLOAD_DISCARD, &UploadNamed { upload: handed }, home());
+    // A third person holds the three verbs by a Grant of the Owner's that names them: what another person imported
+    // is still not that holder's to detach, discard or undo.
+    let holder = vault.let_in("a holder of three verbs", Some(home()));
+    vault.give(Holder::person(holder.person), None, &[verbs::UPLOAD_DISCARD, verbs::SOURCE_DETACH, verbs::BATCH_UNDO], core_grant::Reach::At(home()));
+    // A discard is a delete of items: the holder's asks the Owner first, and after the Owner's yes the body still
+    // refuses what is not the holder's. The upload stands.
+    let held = vault.call_signed(&holder.key, verbs::UPLOAD_DISCARD, &UploadNamed { upload: handed }, home());
     assert!(matches!(held, core_gate::types::CallAnswer::Held { .. }), "a member's delete of items asks: {held:?}");
     let (_, refusals) = vault.confirm_every_open_ask();
-    assert!(refusals.iter().any(|refusal| refusal.word == words::NOT_THE_IMPORTERS), "after the yes the discard is refused as not his: {refusals:?}");
+    assert!(refusals.iter().any(|refusal| refusal.word == words::NOT_THE_IMPORTERS), "after the yes the discard is refused as not the holder's: {refusals:?}");
     done(vault.owner_answer(verbs::ARCHIVE_CHECK, &UploadNamed { upload: handed }, home()), &verbs::ARCHIVE_CHECK);
-    assert_eq!(refused(vault.call_signed(&cal.key, verbs::SOURCE_DETACH, &SourceNamed { source }, home())).word, words::NOT_THE_IMPORTERS);
-    assert_eq!(refused(vault.call_signed(&cal.key, verbs::BATCH_UNDO, &BatchNamed { batch: ran.batch }, home())).word, words::NOT_THE_IMPORTERS);
+    assert_eq!(refused(vault.call_signed(&holder.key, verbs::SOURCE_DETACH, &SourceNamed { source }, home())).word, words::NOT_THE_IMPORTERS);
+    assert_eq!(refused(vault.call_signed(&holder.key, verbs::BATCH_UNDO, &BatchNamed { batch: ran.batch }, home())).word, words::NOT_THE_IMPORTERS);
     assert_eq!(stored_documents(&mut vault), ["Godwit ledger"], "nothing of the import changed");
     // The importer's own undo goes.
     done(vault.owner_answer(verbs::BATCH_UNDO, &BatchNamed { batch: ran.batch }, home()), &verbs::BATCH_UNDO);

@@ -100,7 +100,7 @@ fn a_session_log_without_its_files_name_is_refused_and_with_it_gives_the_thread_
 #[test]
 fn a_slack_export_is_one_document_of_turns_for_each_conversation_with_each_speaker_by_the_members_name() {
     let files = [
-        ("users.json", r#"[{"id": "U0", "team_id": "T1", "name": "owen", "profile": {"display_name": "owen"}}, {"id": "U1", "team_id": "T1", "name": "yuki", "profile": {"display_name": "", "real_name": "Yuki"}}]"#),
+        ("users.json", r#"[{"id": "U0", "team_id": "T1", "name": "warden", "profile": {"display_name": "warden"}}, {"id": "U1", "team_id": "T1", "name": "ringer", "profile": {"display_name": "", "real_name": "Ringer"}}]"#),
         ("channels.json", r#"[{"id": "C1", "name": "general", "created": 1761955000, "members": ["U0", "U1"]}]"#),
         ("general/2026-11-01.json", r#"[{"type": "message", "user": "U0", "text": "is the venue booked?", "ts": "1761955300.000100"}, {"type": "message", "user": "U1", "text": "the venue is booked", "ts": "1761955400.000200"}]"#),
         ("readme.txt", "not a part of the export's lists"),
@@ -110,7 +110,7 @@ fn a_slack_export_is_one_document_of_turns_for_each_conversation_with_each_speak
     assert_eq!(gathered.items.len(), 1, "one conversation: the channel");
     assert_eq!(gathered.names_readers.iter().collect::<Vec<_>>(), [&gathered.items[0].own_id], "the channel's own members come with it: the run decides by them");
     let turns: Vec<Turn> = postcard::from_bytes(&gathered.items[0].original).expect("turns");
-    assert_eq!(turns.iter().map(|turn| (turn.speaker.as_str(), turn.at_ms, turn.text.as_str())).collect::<Vec<_>>(), [("owen", Some(1_761_955_300_000), "is the venue booked?"), ("Yuki", Some(1_761_955_400_000), "the venue is booked")]);
+    assert_eq!(turns.iter().map(|turn| (turn.speaker.as_str(), turn.at_ms, turn.text.as_str())).collect::<Vec<_>>(), [("warden", Some(1_761_955_300_000), "is the venue booked?"), ("Ringer", Some(1_761_955_400_000), "the venue is booked")]);
     // A day's file that does not read: its conversation still comes, the snapshot is said not complete (a standing
     // source retracts nothing on it) and the file is counted. A LIST that does not read is no export at all: the
     // conversations it would have named must not look removed.
@@ -149,7 +149,7 @@ fn every_wired_format_of_a_history_or_a_transcript_reads_its_smallest_export_int
         (Format::HookTranscript, "{\"role\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"<user_query>Hello there</user_query>\"}]}}\n{\"role\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Here is a plan.\"}]}}", "Hello there"),
         (Format::OpenaiConversation, r#"{"messages": [{"role": "user", "content": "Hello there"}, {"role": "assistant", "content": "Hi"}]}"#, "Hello there"),
         (Format::GeminiConversation, r#"{"contents": [{"role": "user", "parts": [{"text": "Hello there"}]}, {"role": "model", "parts": [{"text": "Hi"}]}]}"#, "Hello there"),
-        (Format::JsonlTranscript, "{\"id\":\"t-1\",\"speaker\":\"Ada\",\"text\":\"Hello there\",\"ts\":1000}\n{\"id\":\"t-2\",\"speaker\":\"Ben\",\"text\":\"Hi\"}", "Hello there"),
+        (Format::JsonlTranscript, "{\"id\":\"t-1\",\"speaker\":\"Chair\",\"text\":\"Hello there\",\"ts\":1000}\n{\"id\":\"t-2\",\"speaker\":\"Keeper\",\"text\":\"Hi\"}", "Hello there"),
         (Format::MeetingTranscript, &meeting, "Hello there"),
     ];
     for (format, export, words) in cases {

@@ -11,7 +11,7 @@ use proofs_host::{decode, done, holds, refused};
 const LEDGER: [(&str, &[u8]); 1] = [("ledgers/curlew.md", b"---\ntitle: Godwit ledger\n---\nThe sandpiper count was forty.\n")];
 
 /// A second reader who must not see does not see: with no Grant every verb is refused; a member of another place
-/// is refused at the import's place and is given nothing of it from her own; a member of the place reads it.
+/// is refused at the import's place and is given nothing of it from the other place; a member of the place reads it.
 #[test]
 fn a_reader_with_no_grant_is_refused_a_member_of_another_place_is_given_nothing_of_the_import_and_a_member_of_its_place_reads_it() {
     let mut vault = installed();
@@ -20,25 +20,25 @@ fn a_reader_with_no_grant_is_refused_a_member_of_another_place_is_given_nothing_
     let ledger = documents_of(&mut vault, ran.batch)[0];
     let reads = [Read::Sources, Read::Batches { source: None }, Read::Items { batch: ran.batch }, Read::Document { document: ledger }];
 
-    let gus = vault.let_in("Gus", None).key;
+    let stranger = vault.let_in("a person with no Grant", None).key;
     for what in &reads {
-        assert_eq!(refused(vault.call_as(&gus, verbs::READ, what, home())).word, core_grant::words::MISSING_POWER);
+        assert_eq!(refused(vault.call_as(&stranger, verbs::READ, what, home())).word, core_grant::words::MISSING_POWER);
     }
-    let mia = vault.let_in("Mia", Some(elsewhere())).key;
-    assert_eq!(refused(vault.call_as(&mia, verbs::READ, &Read::Document { document: ledger }, home())).word, core_grant::words::MISSING_POWER, "her reach is not the import's place");
-    let from_her_place = |vault: &mut proofs_host::Vault, what: &Read| vault.call_as(&mia, verbs::READ, what, elsewhere());
-    assert_eq!(decode::<ReadAnswer>(&done(from_her_place(&mut vault, &Read::Sources), &verbs::READ).0), ReadAnswer::Sources(Vec::new()));
-    assert_eq!(decode::<ReadAnswer>(&done(from_her_place(&mut vault, &Read::Batches { source: None }), &verbs::READ).0), ReadAnswer::Batches(Vec::new()));
-    assert_eq!(refused(from_her_place(&mut vault, &Read::Items { batch: ran.batch })).word, words::NO_SUCH_BATCH, "a batch out of her reach is one that is not there");
-    assert_eq!(refused(from_her_place(&mut vault, &Read::Document { document: ledger })).word, words::NO_SUCH_DOCUMENT);
-    // Her own run from her place cannot name the source, and the undo is not a member's.
+    let neighbour = vault.let_in("a member of another place", Some(elsewhere())).key;
+    assert_eq!(refused(vault.call_as(&neighbour, verbs::READ, &Read::Document { document: ledger }, home())).word, core_grant::words::MISSING_POWER, "the reach of that member is not the import's place");
+    let from_their_place = |vault: &mut proofs_host::Vault, what: &Read| vault.call_as(&neighbour, verbs::READ, what, elsewhere());
+    assert_eq!(decode::<ReadAnswer>(&done(from_their_place(&mut vault, &Read::Sources), &verbs::READ).0), ReadAnswer::Sources(Vec::new()));
+    assert_eq!(decode::<ReadAnswer>(&done(from_their_place(&mut vault, &Read::Batches { source: None }), &verbs::READ).0), ReadAnswer::Batches(Vec::new()));
+    assert_eq!(refused(from_their_place(&mut vault, &Read::Items { batch: ran.batch })).word, words::NO_SUCH_BATCH, "a batch out of that member's reach is one that is not there");
+    assert_eq!(refused(from_their_place(&mut vault, &Read::Document { document: ledger })).word, words::NO_SUCH_DOCUMENT);
+    // A run of that member's own, from the other place, cannot name the source, and the undo is not a member's.
     vault.never_ask_for_reversible_work();
-    assert_eq!(refused(vault.call_signed(&mia, verbs::RUN, &Run { source, upload: None, file_stem: None }, elsewhere())).word, words::NO_SUCH_SOURCE);
-    assert_eq!(refused(vault.call_signed(&mia, verbs::BATCH_UNDO, &pack_source_import::forms::BatchNamed { batch: ran.batch }, elsewhere())).word, core_grant::words::MISSING_POWER, "a member holds no undo");
+    assert_eq!(refused(vault.call_signed(&neighbour, verbs::RUN, &Run { source, upload: None, file_stem: None }, elsewhere())).word, words::NO_SUCH_SOURCE);
+    assert_eq!(refused(vault.call_signed(&neighbour, verbs::BATCH_UNDO, &pack_source_import::forms::BatchNamed { batch: ran.batch }, elsewhere())).word, core_grant::words::MISSING_POWER, "a member holds no undo");
     assert_eq!(stored_documents(&mut vault), ["Godwit ledger"], "nothing of the import changed");
 
-    let bea = vault.let_in("Bea", Some(home())).key;
-    let ReadAnswer::Document(seen) = decode(&done(vault.call_as(&bea, verbs::READ, &Read::Document { document: ledger }, home()), &verbs::READ).0) else { panic!("a document") };
+    let member = vault.let_in("a member of the place", Some(home())).key;
+    let ReadAnswer::Document(seen) = decode(&done(vault.call_as(&member, verbs::READ, &Read::Document { document: ledger }, home()), &verbs::READ).0) else { panic!("a document") };
     assert!(seen.text.contains("sandpiper"), "a member of the place reads it, by the role preset");
 }
 
@@ -145,18 +145,18 @@ fn a_member_of_the_place_who_runs_the_owners_source_again_supersedes_his_version
     let source = folder(&mut vault, true);
     let first = run(&mut vault, source, &zip_of(&LEDGER, &[]), None);
     let old = documents_of(&mut vault, first.batch)[0];
-    let bea = vault.let_in("Bea", Some(home()));
-    // A member holds the run and the read; the Owner gives her the handing in of a file by a Grant that names it.
-    vault.give(core_pack_api::decls::grant::Holder::person(bea.person), None, &[verbs::UPLOAD_PUT], core_grant::Reach::At(home()));
+    let member = vault.let_in("a member of the place", Some(home()));
+    // A member holds the run and the read; the Owner gives that member the handing in of a file by a Grant that names it.
+    vault.give(core_pack_api::decls::grant::Holder::person(member.person), None, &[verbs::UPLOAD_PUT], core_grant::Reach::At(home()));
     vault.never_ask_for_reversible_work();
     let changed = zip_of(&[("ledgers/curlew.md", b"---\ntitle: Godwit ledger\n---\nThe sandpiper count was forty-two.\n")], &[]);
-    let handed: Uploaded = decode(&done(vault.call_signed(&bea.key, verbs::UPLOAD_PUT, &pack_source_import::forms::UploadPut { bytes: changed }, home()), &verbs::UPLOAD_PUT).0);
-    let ran: pack_source_import::forms::Ran = decode(&done(vault.call_signed(&bea.key, verbs::RUN, &Run { source, upload: Some(handed.upload), file_stem: None }, home()), &verbs::RUN).0);
+    let handed: Uploaded = decode(&done(vault.call_signed(&member.key, verbs::UPLOAD_PUT, &pack_source_import::forms::UploadPut { bytes: changed }, home()), &verbs::UPLOAD_PUT).0);
+    let ran: pack_source_import::forms::Ran = decode(&done(vault.call_signed(&member.key, verbs::RUN, &Run { source, upload: Some(handed.upload), file_stem: None }, home()), &verbs::RUN).0);
     assert_eq!(ran.counts, Counts { seen: 1, superseded: 1, ..Counts::default() });
     assert_eq!(refused(vault.owner_answer(verbs::READ, &Read::Document { document: old }, home())).word, words::NO_SUCH_DOCUMENT, "his version is archived");
     let new = documents_of(&mut vault, ran.batch)[0];
     let seen = document(&mut vault, new);
-    assert!(seen.text.contains("forty-two") && seen.imported_by == bea.person.0, "the new version is hers by the stamp");
+    assert!(seen.text.contains("forty-two") && seen.imported_by == member.person.0, "the new version is the member's by the stamp");
 }
 
 /// The OKF file: what the caller's view gives at the call's place is one zip of concepts with the form's indexes;

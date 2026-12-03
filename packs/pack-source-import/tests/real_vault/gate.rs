@@ -42,17 +42,17 @@ fn a_folder_of_text_files_is_imported_into_a_private_place_each_file_is_one_row_
 
     // The importer's own desk in the study, and a second member of the vault at another desk of the same study.
     let desk = |name: &[u8]| Place { facet: Axis::One(Id::of(crate::fixtures::TEST, &[name])), ..home() };
-    let (mine, hers) = (desk(b"the importer's desk"), desk(b"another member's desk"));
+    let (mine, theirs) = (desk(b"the importer's desk"), desk(b"another member's desk"));
     let private: SourceStated = vault.owner(verbs::SOURCE_ATTACH, &Attach { adapter: Adapter::Shipped(Format::TextFolder), standing: true }, mine);
     let handed: Uploaded = vault.owner(verbs::UPLOAD_PUT, &UploadPut { bytes: zip_of(&[("diary.md", b"The bittern boomed at dusk.\n")], &[]) }, mine);
     let kept: Ran = vault.owner(verbs::RUN, &Run { source: private.source, upload: Some(handed.upload), file_stem: None }, mine);
     assert_eq!(kept.counts, Counts { seen: 1, landed: 1, ..Counts::default() });
     let ReadAnswer::Items(items) = vault.owner(verbs::READ, &Read::Items { batch: kept.batch }, mine) else { panic!("items") };
     let diary = items[0].document.expect("the diary's document");
-    let mia = vault.let_in("Mia", Some(hers)).key;
-    assert_eq!(refused(vault.call_as(&mia, verbs::READ, &Read::Document { document: diary }, mine)).word, core_grant::words::MISSING_POWER, "her reach is not the importer's desk");
-    assert_eq!(refused(vault.call_as(&mia, verbs::READ, &Read::Document { document: diary }, hers)).word, words::NO_SUCH_DOCUMENT, "from her own desk the document is not there");
-    assert_eq!(decode::<ReadAnswer>(&done(vault.call_as(&mia, verbs::READ, &Read::Batches { source: None }, hers), &verbs::READ).0), ReadAnswer::Batches(Vec::new()), "nor is its batch");
+    let neighbour = vault.let_in("a member of another place", Some(theirs)).key;
+    assert_eq!(refused(vault.call_as(&neighbour, verbs::READ, &Read::Document { document: diary }, mine)).word, core_grant::words::MISSING_POWER, "the reach of that member is not the importer's desk");
+    assert_eq!(refused(vault.call_as(&neighbour, verbs::READ, &Read::Document { document: diary }, theirs)).word, words::NO_SUCH_DOCUMENT, "from the other desk the document is not there");
+    assert_eq!(decode::<ReadAnswer>(&done(vault.call_as(&neighbour, verbs::READ, &Read::Batches { source: None }, theirs), &verbs::READ).0), ReadAnswer::Batches(Vec::new()), "nor is its batch");
     // The run called from the whole study still lands at the desk: nothing of the diary stands wider than its source.
     let rows = vault.stored_rows();
     vault.reopen();
@@ -287,11 +287,11 @@ fn a_task_and_a_send_found_in_an_imported_history_are_rows_and_nothing_else_no_j
 fn a_dropped_transcript_lands_as_turns_or_as_a_plain_document_and_a_pdf_is_refused_by_a_word_of_its_own() {
     let mut vault = installed();
     let source = attach(&mut vault, Adapter::Shipped(Format::Transcript), false);
-    let spoken = run(&mut vault, source, b"[1000] Ada: The weir gate sticks.\n[4000] Ben: I will oil it on Monday.\n", Some("weir-meeting"));
+    let spoken = run(&mut vault, source, b"[1000] Chair: The weir gate sticks.\n[4000] Keeper: I will oil it on Monday.\n", Some("weir-meeting"));
     assert_eq!(spoken.counts.landed, 1);
     let meeting = documents_of(&mut vault, spoken.batch)[0];
     let seen = turns(&mut vault, meeting);
-    assert_eq!(seen.turns.iter().map(|turn| (turn.speaker.as_str(), turn.at_ms, turn.text.as_str())).collect::<Vec<_>>(), [("Ada", Some(1000), "The weir gate sticks."), ("Ben", Some(4000), "I will oil it on Monday.")]);
+    assert_eq!(seen.turns.iter().map(|turn| (turn.speaker.as_str(), turn.at_ms, turn.text.as_str())).collect::<Vec<_>>(), [("Chair", Some(1000), "The weir gate sticks."), ("Keeper", Some(4000), "I will oil it on Monday.")]);
     // A text in which no line holds a turn (a label with nothing said) is one plain document.
     let plain = run(&mut vault, source, b"Minutes:\n", Some("weir-minutes"));
     let minutes = documents_of(&mut vault, plain.batch)[0];
