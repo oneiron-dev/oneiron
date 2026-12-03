@@ -57,7 +57,10 @@ pub fn declaration() -> Declaration {
 /// row an Owner bound, a host known only at run time: its row is the destination of the maker's kept login, a
 /// POST to the bound path, and it covers only a request that carries that login to its binding's destination.
 /// A send with no login to such a host has no row and does not leave (need G19). The read of a maker's issues
-/// is not built, so its shape is not declared.
+/// is not built, so its shape is not declared. The row at the login's destination names every path (`/**`): a
+/// maker's own inbox is at a path of the maker's choosing. It does not widen the code host: a binding there is
+/// taken only at the path of a repository's issues (`body/maker.rs`, `address_taken`), so the first row is the
+/// only shape a login is carried to at the code host.
 fn declared_requests() -> RequestTable {
     RequestTable {
         shapes: vec![

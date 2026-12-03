@@ -1,4 +1,11 @@
-# pack-maker-feedback: notes of the first build and of its first mend
+# pack-maker-feedback: notes of the first build and of its two mends
+
+After the second mend: `cargo check -p pack-maker-feedback` after a one-line edit 0.49 s (with the workspace
+0.67 s); its tests 12.85 s, build and run (70 unit tests and 28 doors through the base host, whose run alone
+takes 11.6 s); 6,277 lines of Rust in the crate, of which the second mend added about 30 that are not tests and
+about 120 of tests (`tools/crate_seconds.sh pack-maker-feedback` on the builders' machine). WHAT ARRIVES AT THE
+INBOX IS SEALED: THE OWNER READS IT, AND AN ADMIN READS NO STRANGER'S NOTE UNTIL REQUEST MAKER-N5 LANDS (the
+gate's sentence 8, and "The second mend" below).
 
 After the first mend: `cargo check -p pack-maker-feedback` after a one-line edit 0.64 to 0.70 s (three runs, the
 machine's load at 25); its tests 13.7 to 14.7 s, build and run (69 unit tests and 26 doors through the base host, whose run
@@ -32,7 +39,7 @@ before this build; this build calls them and changed one signature (`FloodWindow
 | 5 | An invented example that shares a run of five words with the real talk is not put into a batch, and the receipt of a batch that holds an example names the pack's check | NOT PASSED | the check is ported and tested as a pure rule (`verbatim_spans`, `example_checks`); no batch is built (sentence 3) |
 | 6 | "Stop asking" given for one maker does not cover a send to another maker | NOT PASSED | G169 (a standing answer names its destination). Today every member's send asks |
 | 7 | A source is erased between the freeze and the send: the batch is retired and the next one holds no trace of it; an erase of an issue reaches its bundle and its signature | PASSED for the bundle; NOT PASSED for the batch and the signature | `owed::an_erase_of_an_issue_reaches_its_bundle_with_the_pack_switched_off` (a scan of every stored row for the kept bytes, the digest and the note's words); `gate::an_issue_erased_while_its_bundles_send_waits_for_the_yes_is_not_sent_by_a_later_yes`. The batch and the signature are not built (sentence 3); request MAKER-N1 for the ask that stays open |
-| 8 | A caller with no Grant lands a note through `feedback.take`: it reads nothing, a Member who is no Admin does not read `feedback.arrived`, and the flood keys are the only refusal | NOT PASSED for two clauses; PASSED for the rest | `gate::a_note_lands_through_take_its_answer_reads_nothing_a_member_does_not_read_what_arrived_and_the_flood_keys_refuse` (the answer is one id; a Member of another place reads nothing by the list or by the core's search; the list is no Member's power at the inbox's own place; a note longer than the old byte bound lands; past `feedback.inbox.flood.all` the note is refused) and `gate::one_caller_meets_the_flood_number_per_sender_and_an_input_that_names_a_sender_lands_nothing` (the sender is the act's proved caller). NOT PASSED: "a caller with no Grant": G16; the test's caller is the Owner. NOT PASSED: "a Member who is no Admin does not read `feedback.arrived`" for a Member of the inbox's OWN place: the core's search gives her the note, since Memory shows a record to every reader whose reach covers its place and no kind keeps a record to the holders of a power (request MAKER-N5; seen in a run of this mend, not pinned by a test). The pack's own refusals beside the flood keys: a shut inbox, and what is no note (no words; bytes that are no bundle). It holds no bound of bytes |
+| 8 | A caller with no Grant lands a note through `feedback.take`: it reads nothing, a Member who is no Admin does not read `feedback.arrived`, and the flood keys are the only refusal | PASSED for "a Member does not read" and the rest; NOT PASSED for two clauses | `gate::an_arrived_note_is_sealed_a_member_of_the_inboxs_place_finds_nothing_of_it_and_the_owner_reads_it` (an arrived note is written at the sealed band: a Member of the inbox's OWN place finds nothing by `memory.search`, the list is not her power, given the list's power she is answered no row, and the read of a bundle shows her no arrived note; the Owner reads it by the list and by the search), `gate::a_note_lands_through_take_its_answer_reads_nothing_a_member_does_not_read_what_arrived_and_the_flood_keys_refuse` (the answer is one id; a Member of another place reads nothing by the list or by the core's search; a note longer than the old byte bound lands; past `feedback.inbox.flood.all` the note is refused) and `gate::one_caller_meets_the_flood_number_per_sender_and_an_input_that_names_a_sender_lands_nothing` (the sender is the act's proved caller). NOT PASSED: "a caller with no Grant": G16; the test's caller is the Owner. NOT PASSED: AN ADMIN'S SIGHT of `feedback.arrived` (the sentence keeps out "a Member who is no Admin" and leaves an Admin her read): AN ADMIN READS NO STRANGER'S NOTE, by the list or by the search, until a record kind can name its readers (request MAKER-N5); she reads back only a note she handed in herself. The pack's own refusals beside the flood keys: a shut inbox, and what is no note (no words; bytes that are no bundle). It holds no bound of bytes |
 | 9 | The losses. A Member cannot set one of the five risky keys, the Owner can, and with `feedback.send.plain_http` off a maker's address that is not encrypted gets no send. No verb pays; the filter and the example take their hold below the model verbs | PASSED for what is declared | `gate::a_member_cannot_set_a_risky_key_the_owner_can_and_an_address_that_is_not_encrypted_gets_no_send` (the member holds `setting.set` and sets a normal key first, so the refusal is the risky mark's); `tests::every_sending_verb_is_a_one_way_outbound_send` (no verb pays); the filter takes no hold of its own: it calls `model.tag` and the hub's own verbs hold what a call costs (`gate::with_a_tagger_bound_a_preview_is_filtered_and_the_filtered_bytes_are_what_leaves`, an offer that is not paid; a paid one is MW-1). NOT PASSED: the four other risky keys belong to the batch and are not declared; the invented example is not built |
 
 The filter, against the REAL `model-routing` pack with a recogniser behind its slot (`tests/feedback/tagger.rs`):
@@ -42,7 +49,11 @@ The filter, against the REAL `model-routing` pack with a recogniser behind its s
 `gate::an_agents_preview_is_held_first_waits_on_the_filters_calls_and_is_filtered_after_the_yeses`,
 `owed::an_erase_of_an_issue_takes_what_the_filter_was_handed`.
 
-Beside the gate: `gate::a_person_edits_an_interview_digest_and_her_yes_to_one_text_sends_that_text_once` (rung 5),
+Beside the gate: `gate::a_person_edits_an_interview_digest_and_her_yes_to_one_text_sends_that_text_once` (rung 5;
+the digest is sealed: another member of the same world reads nothing of it by the pack's verb or by the core's
+own reads, and the Owner opens it),
+`gate::a_binding_at_the_code_host_to_another_path_than_a_repositorys_issues_is_refused_and_writes_nothing` (the
+maker's login reaches the filing of an issue and no other path of the code host),
 `gate::a_send_to_a_makers_own_inbox_with_its_token_carries_the_kept_bytes_as_they_are` (a host known only at run
 time: the request table's row at the destination of the maker's kept login covers it; the inbox answers as the
 old open inbox did),
@@ -170,6 +181,13 @@ sent; the send reads the issue again at every call, as the old route gave no pay
 7. A send to a maker's own address with NO token: need G19 (pinned by a test). Every shape the pack sends has
    its row in the request table: the code host's POST, and a POST at the destination of the maker's kept
    login (a host known only at run time; proved). No row can cover a request with no login to such a host.
+   WHAT THE ROW `POST /**` AT THE DESTINATION OF A MAKER'S KEPT LOGIN STILL COVERS, AND WHY: any plain path at
+   a maker's OWN host (an inbox's path is the maker's to choose, and the table cannot name a host read from a
+   row: G19), only for a request that carries that maker's login to the host the login is bound to. It does not
+   widen the code host: `feedback.maker.bind` takes a binding at the code host only as `api.github.com` with no
+   port and the path `/repos/{owner}/{repo}/issues` (one segment each), the host compared without case as the
+   broker compares it, and the read a send makes applies the same rule (`body/maker.rs`, `address_taken`). So
+   at the code host a login is carried to the filing of an issue and to no other path (not `/user/repos`).
 8. A second machine: a bundle and the flood row stay on one machine; nothing here is proved on two.
 9. The diagnosis in a bundle (`healer_diagnosis`) and the config snapshot: a bundle carries the note and the
    proposed fix only. The old rule checked a hop's relation against the engine's closed list of edge kinds; the
@@ -181,17 +199,17 @@ sent; the send reads the issue again at every call, as the old route gave no pay
 10. Of the old rule of an answer's end: a client's refusal the pack can prove (request MAKER-N4, above). Held
     closed meanwhile: every "failed" send is "uncertain". The look-up at the far side (a read of the maker's
     issues) that could settle such a send without a person is not built (6).
-11. A Member of the inbox's own place reads what arrived through the core's search (request MAKER-N5). Three
-    ways to hold it closed inside the pack were weighed and none fits: (a) a narrower place of the pack's own
-    inside the inbox's place is still inside the reach of a Member of the inbox's place (an axis narrowed to
-    one part is inside the whole axis), so she would find the note there too; (b) a place outside the call's
-    place (the Owner's own) is not the act's to write at: an act stays where it was judged; (c) the words in a
-    plain table of the pack's own with a reader rule: no reader rule names a power, the nearest
-    (`SubjectAndOwner`) would take the Admin's read away, and `feedback.arrived` would stop being the record
-    found by its words that the brief declares and `coach` leans on. What an Owner can do today: open the
-    inbox at a place where only its readers stand (the tests' inbox is a world of its own). A stricter stand
-    NOT built, for the order's reader to rule: write `feedback.arrived` sealed, which the Owner alone reads;
-    an Admin's `feedback.arrived.list` would then answer nothing.
+11. AN ADMIN'S SIGHT OF WHAT ARRIVED (request MAKER-N5). `feedback.arrived` is written at the sealed band,
+    which only the Owner's scope reaches: no Member of the inbox's place finds a stranger's note, and AN ADMIN
+    READS NONE EITHER, by `feedback.arrived.list` (read through the caller's own view: no row, no word) or by
+    the core's search. The brief gives an Admin that read; it comes back when a record kind can name the
+    holders of a power as its readers. Until then: the Owner reads what arrived; a caller reads back only a
+    note it handed in itself (Memory shows a writer the row it wrote); and a pack that leans on
+    `feedback.arrived` (`coach`) is given the rows only in an act of the Owner's. Three other ways to hold it
+    closed inside the pack were weighed before and none fits: (a) a narrower place of the pack's own inside
+    the inbox's place is still inside the reach of a Member of the inbox's place; (b) a place outside the
+    call's place is not the act's to write at; (c) the words in a plain table of the pack's own with a reader
+    rule: no reader rule names a power, and `feedback.arrived` would stop being the record found by its words.
 12. Three caps the brief does not name stand as ceilings of the code, looked at beside the removed byte bound
     and left for the order's reader: one answer of a list carries at most 4,096 rows; a maker's host and path
     have a longest length; an interview's digest has a longest text.
@@ -233,7 +251,32 @@ fingerprints of callers; a request is made at the send and is not stored by the 
 - The red test after the merge of the core's landings: a send to a maker's own inbox with its token was
   refused `gate.request_not_declared`; the request table now holds the row for it.
 
+## The second mend: what the second reading found, line by line
+
+- Arrived notes read by a Member of the inbox's own place (HIGH): checked first and TRUE (the door ran red: 1
+  hit by `memory.search` for a Member of the inbox's own place). Mended at the write: the record is stamped at
+  the sealed band. AN ADMIN LOSES SIGHT OF STRANGERS' NOTES UNTIL MAKER-N5 (sentence 8 above; what is not
+  done, 11).
+- The same fault, found beside it: an interview digest was an entity at the private band, and another member
+  of the same world read its whole text through the core's `memory.read_document` and its row through
+  `memory.read_row` (the door ran red). The digest is sealed now: its person reads, edits and settles it by
+  the pack's verbs, the Owner opens it, another member's reads answer as for an entity that is not there.
+  Stricter beside it: an Admin who is not the digest's person cannot retry its send (the Owner can).
+  Looked at and left: a bundle is read by the members of its world by design (a test says so), and the
+  maker's binding (`feedback.maker`) is the order's reader's to rule (CHOICE[maker-5] above).
+- The wide row of the request table at the code host (MED): checked first and TRUE (the door ran red: a
+  binding at the code host to `/user/repos` was taken). Mended at the binding and at the read a send makes
+  (what is not done, 7). Found beside it: the body compared the host by its exact bytes while the broker
+  compares without case, so a binding spelled `API.GitHub.com` would have been sent as to a maker's own host;
+  such a spelling, and a port at the code host, are refused now.
+- The three light lines (a send refused before it left ends "uncertain"; the outcome scans the state table; the
+  ported rules nothing calls yet) were not in this mend's order and stand as the reading left them; the first
+  is added to request MAKER-N4.
+
 ## The names other packs lean on
+
+SINCE THE SECOND MEND `feedback.arrived` IS SEALED: `feedback.arrived.list` and the core's reads give its rows
+to the Owner's acts only (and to a caller the note it handed in itself), until request MAKER-N5 lands.
 
 Only `coach` leans on this pack: `feedback.arrived.list` (`ListArgs { count: Option<u32> }` ->
 `Vec<ArrivedSeen { arrived: Id, how: ArrivedHow, digest: String, text: String, category: Option<String>, at: Moment }>`,
