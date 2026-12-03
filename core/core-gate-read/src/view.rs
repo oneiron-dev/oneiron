@@ -288,7 +288,7 @@ impl NarrowedView {
     /// calls it, right after that commit, while the act holds the Gate: no other commit lands in between.
     /// It can NOT show a row the act's readers may not read, nor a row of a commit that is not this act's own.
     /// The store it read before is kept: a row served from it is judged as it was served, so a row the inner act
-    /// deleted since still counts for what the act already read of it.
+    /// changed or deleted since still counts, band and lineage, for what the act already read of it.
     pub fn see_own_inner_commit(&self, now: Snapshot) {
         let before = std::mem::replace(&mut *self.base.borrow_mut(), now.shown());
         self.earlier.borrow_mut().push(before);
@@ -332,9 +332,11 @@ impl NarrowedView {
         let mut proved = true;
         let (base, earlier) = (self.base.borrow(), self.earlier.borrow());
         for s in self.served.borrow().values() {
-            // A served row is judged in the store it was served from: the view as it reads now, else the newest store
-            // before an inner commit of this act that holds it (a row the act's own inner act deleted since).
-            let at = std::iter::once(&*base).chain(earlier.iter().rev()).find(|snapshot| snapshot.get(&s.key).is_some()).unwrap_or(&*base);
+            // A served row is judged in the store it was served from: the newest store, the view as it reads now first,
+            // that holds the row at the version served (a row the act's own inner act changed or deleted since is
+            // judged as it was served); a version no store holds is judged where the row stands, as before.
+            let stores = || std::iter::once(&*base).chain(earlier.iter().rev());
+            let at = stores().find(|snapshot| snapshot.get(&s.key).is_some_and(|row| row.version() == s.version)).or_else(|| stores().find(|snapshot| snapshot.get(&s.key).is_some())).unwrap_or(&*base);
             let row = at.get(&s.key);
             proved &= row.is_some();
             let level = row.map_or(level::SEALED, |row| level_of(at, &s.key, &row));
@@ -849,5 +851,22 @@ mod tests {
         assert!(ann.served().iter().all(|s| s.place.world == id("a")), "everything served sits in her world");
         let owner_view = view(&v, owner());
         assert!(owner_view.get(&ix::posting_key(&ix::term_id("harbour"), &encoded)).is_some(), "the Owner is given it");
+    }
+
+    /// Needs BOOK-N2: a row the body was served, which its own inner act then rewrote to a lower band, is judged
+    /// as it was served, so the floor of what the act already read does not drop with it.
+    #[test]
+    fn a_served_row_its_own_inner_act_lowered_is_judged_as_it_was_served() {
+        let mut v = vault();
+        let key = put(&mut v, owner(), world("a"), level::RESTRICTED, "the harbour plans", "n1").expect("the note lands");
+        let view = view(&v, owner());
+        view.get(&key).expect("the body reads the note");
+        let row = v.store.snapshot().get(&key).expect("the note");
+        let mut body: RecordBody = row.read().expect("a record");
+        body.level = level::PUBLIC;
+        let stamp = Stamp { who: id("owner"), when: Moment(60), basis: id("the inner act's receipt"), machine: id("this machine") };
+        v.write.apply(Change::from_batch(Batch::new().put(Draft::of(key.clone(), row.kind.clone(), row.place, &body)), &stamp)).expect("the inner act lowers the note's band");
+        view.see_own_inner_commit(v.store.snapshot());
+        assert_eq!(view.shown().iter().map(|s| s.level).collect::<Vec<_>>(), vec![level::RESTRICTED], "the band it was served at");
     }
 }
