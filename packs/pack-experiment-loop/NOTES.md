@@ -1,10 +1,10 @@
 # pack-experiment-loop: notes (the first build, and the first mend run after its second reading)
 
 **The three numbers** (on the builders' machine, at the end of the mend run): `cargo check -p pack-experiment-loop`
-after a one-line edit 0.88, 0.90 and 0.96 s (three runs, load about 7) (budget 10 s); its tests 7.64, 3.09 and 3.04 s (the first of the three built the test binary again; the binary of the doors runs 2.5 to 4.1 s) (85 unit tests, 41 doors through the base
-host in ONE binary); 11,184 lines of Rust in the crate (budget 40,000). The first build added 2,545 lines of
-code and 1,197 of tests, and a second run the three ported modules of 494 lines; the mend run added 1,078 lines of
-code and took 267 away (811 more), and added 747 lines of tests and took 49 away (698 more); the pure modules ported
+after a one-line edit 0.88, 0.90 and 0.96 s (three runs, load about 7) (budget 10 s); its tests 7.64, 3.09 and 3.04 s (the first of the three built the test binary again; the binary of the doors runs 2.5 to 4.1 s) (85 unit tests, 42 doors through the base
+host in ONE binary); 11,220 lines of Rust in the crate (budget 40,000). The first build added 2,545 lines of
+code and 1,197 of tests, and a second run the three ported modules of 494 lines; the mend run added 1,092 lines of
+code and took 270 (822 more) away, and added 772 lines of tests and took 49 (723 more) away; the pure modules ported
 before are the rest (`PORTED.md`).
 
 The pack is the engine's one improver: a campaign tries a candidate of any target against the axes of a goal and
@@ -42,6 +42,7 @@ the names of a goal's axes as a campaign pins them.
   tried again after the fresh ones; trade-offs count as roots; a whole pass starts after the last one's stop; an
   unknown verdict is tried again only on a later cohort.
 - A fill that may be held is bound to the row its request is made from (a make to the campaign, a run to its case).
+- A parent of a weave is unpruned in its whole lineage (old `research.rs`, `pruned_lineage`).
 
 ## The gate, sentence by sentence (the brief's section 6)
 
@@ -171,8 +172,8 @@ keeps; every one but the two noted in its commit was run red before its mend.
 
 ## Old rules of the tree of runs and of the cohort: kept, and changed by the design
 
-- Kept (old `autoreason_campaign/research/recording.rs`): a weave has two distinct parents, each measured and
-  neither pruned nor invalid; merge crossover stays off until a held-out win in the campaign; a score out of range
+- Kept (old `autoreason_campaign/research/recording.rs`): a weave has two distinct parents, each measured, not
+  invalid and unpruned in its whole lineage; merge crossover stays off until a held-out win in the campaign; a score out of range
   is refused. Kept (old `skill_optimize/eval_set/cohort.rs`): a thing keeps one reference cohort, which is never
   retired; a retired cohort serves nothing; a cohort that served nothing is not retired.
 - Changed by the design, so not kept: "a pruned branch takes no new experiments" and the debug child of a buggy
