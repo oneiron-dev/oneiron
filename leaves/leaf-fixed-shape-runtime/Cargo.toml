@@ -1,0 +1,52 @@
+[package]
+name = "leaf-fixed-shape-runtime"
+description = "Fixed-shape model runtime: the Apple Neural Engine direct path (feature ane-direct, off by default), Core ML, and a native fallback the caller supplies, behind one trait and one probe. New, not copied from the old engine. Names no crate of the core."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.order]
+layer = "leaf"
+
+[lib]
+name = "fixed_shape_runtime"
+path = "src/lib.rs"
+
+[features]
+default = []
+# Direct execution through Apple's private AppleNeuralEngine.framework on macOS aarch64. Off by default: a
+# private API can break across macOS updates. Never on in an App Store or Mac App Store build: with the feature
+# on, the binary names a private framework. Off macOS aarch64 the feature compiles to nothing.
+ane-direct = []
+
+# Outside crates that only this crate names stay here, as in the other leaves; `thiserror` is the workspace's.
+[dependencies]
+half = "2"
+plist = "1"
+thiserror = { workspace = true }
+
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+libc = "0.2"
+objc2 = { version = "=0.6.4", features = ["exception"] }
+objc2-foundation = "=0.3.2"
+objc2-core-ml = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "MLDictionaryFeatureProvider",
+    "MLFeatureDescription",
+    "MLFeatureProvider",
+    "MLFeatureType",
+    "MLFeatureValue",
+    "MLModel",
+    "MLModelConfiguration",
+    "MLModelDescription",
+    "MLMultiArray",
+    "MLMultiArrayConstraint",
+] }
+objc2-io-surface = { version = "0.3.2", features = [
+    "IOSurfaceRef",
+    "IOSurfaceTypes",
+    "objc2",
+    "objc2-foundation",
+    "objc2-core-foundation",
+    "libc",
+] }

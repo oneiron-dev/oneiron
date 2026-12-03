@@ -257,13 +257,28 @@ pub struct PortCall {
     /// The pack that fills the operation for this call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filler: Option<Name>,
+    /// The place the fill is judged at ([`PortCall::at`]); none: the place of the calling act.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<core_rows::scope::Place>,
 }
 
 impl PortCall {
     /// The operation of the port, with no filler named: a line of a declaration, or a call of an operation that
     /// leaves the vault.
     pub fn new(port: Name, operation: Name) -> PortCall {
-        PortCall { port, operation, filler: None }
+        PortCall { port, operation, filler: None, at: None }
+    }
+    /// The same call of an operation INSIDE the vault, judged AT `place` (the packs' needs TASK-FILL-PLACE and
+    /// C-9): the filler's entry gets it as `cx.place` and may write its rows there. Only a pack's OWN act may name
+    /// one (its job's firing, its entry that hears, and an act inside one), and only a place inside the place that
+    /// act was judged at; a job at the vault's level (so every entry that hears) names a place where a row its
+    /// view gave it stands: the heard row's place, read from the row (`view.get(&change.key)?.place`). The fill
+    /// passes every check a call of the entry at that place passes: the calling pack's own Grant must reach the
+    /// place. An inner call of a verb names its place the same way, in its frame (`ActInput::place`).
+    /// It can NOT: reach a place the calling pack's Grant does not reach, widen an act of a person (refused with
+    /// `gate.outside_the_place`), or place an operation that leaves the vault.
+    pub fn at(self, place: core_rows::scope::Place) -> PortCall {
+        PortCall { at: Some(place), ..self }
     }
     /// The same operation, filled by this pack for this call.
     pub fn filled_by(self, pack: Name) -> PortCall {
@@ -466,6 +481,24 @@ impl OutcomeKind {
     }
 }
 
+/// The start of the name of every power to run before a verb ([`run_before`]): under the core's own `pack`, so no
+/// pack declares a verb, and so a power, of that name.
+const RUN_BEFORE: &str = "pack.run_before.";
+
+/// The power "run before the verb `verb`": a pack that declares a hook BEFORE a verb of another pack asks for it
+/// (`grant_asked.powers`), and its hook is then run for that verb's acts. It is the power of no verb: holding it
+/// does NOT let the pack call the verb, read what the verb reads, or run a hook AFTER the verb (which is handed
+/// the verb's result and needs the verb's own power). The verb may be one of a pack that is not installed: the
+/// name needs no declaration.
+pub fn run_before(verb: &Name) -> Name {
+    Name::parse(&format!("{RUN_BEFORE}{verb}")).expect("a name under a name is a name")
+}
+
+/// The verb a power to run before a verb names ([`run_before`]); `None` for every other power.
+pub fn verb_run_before(power: &Name) -> Option<Name> {
+    power.as_str().strip_prefix(RUN_BEFORE).and_then(|verb| Name::parse(verb).ok())
+}
+
 /// The declaration of one hook (ARCH-0080 "The selector").
 // TRIAL[pack-11]: ARCH-0080's `scope`, `budget_ms` and `blocking` are not here: a place is a vault's own id, a budget is a Setting, blocking is the owner's dial.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -633,6 +666,13 @@ pub enum NameTable {
     /// Setting's keys: a pack asks the Owner to relax a risky one ([`RiskyAsked`]).
     #[serde(rename = "Switch")]
     SettingKey,
+    /// The verbs: only the verb a hook names exactly (`VerbPattern::Exact`). The build answers it among the names
+    /// that WAIT when the verb's pack is not installed: the hook stays idle until then. It is NOT listed by
+    /// [`Declaration::names_used`]; the last two cases were added last, so the bytes of every older value stay.
+    Verb,
+    /// The kinds: only a kind a pack names in `hears`. The build answers it among the names that wait when no
+    /// installed pack declares the kind: the hearing tells nothing until then. Not listed by `names_used` either.
+    Kind,
 }
 
 /// One name a declaration uses, with the table that owns it and the item that uses it.
@@ -732,6 +772,29 @@ pub struct Declaration {
     /// which algorithms a class is sealed with (that is the vault's policy, the Owner's).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sealed_formats: Vec<SealedFormatDecl>,
+    /// The agents the pack brings (`crate::agents`), each with its definition and the Grant it declares: the act
+    /// that installs or upgrades this declaration names them all, and its one signature lets the pack's body admit
+    /// them. A declaration that brings none keeps the bytes and the pin it had before this item existed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<crate::agents::AgentBrought>,
+    /// Kinds of this pack's own that a body of ANOTHER pack may name among the rows a held call of one of this
+    /// pack's verbs binds (`crate::ActInput::binds`): such a row is frozen at the ask through the called verb's own
+    /// view, and an act below the held call bound to it goes under the one yes. The ask shows the person only the
+    /// row's key and this pack's name. A row of another kind of this pack's, or one the called verb's view does not
+    /// give, is refused at the ask (`gate.named_row_not_nameable`). A declaration that names none keeps the bytes
+    /// and the pin it had before this item existed.
+    /// It can NOT: show the calling pack's body a row, its content or its version; name a kind of the core's or of
+    /// another pack (a name that is not one of this declaration's kinds marks nothing); or widen what any body reads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub named_by_callers: Vec<Name>,
+    /// Operations of ports, each as (port, operation), whose request is never sent a second time (need BROWSER-N6:
+    /// a press, a payment): a request of one that this pack's verb sends, or that goes through a port this pack
+    /// offers. When nobody can tell what became of such a send (no look-up, or one that cannot tell), the core asks
+    /// nobody "send again": the act ends not confirmed and nothing leaves again. It wins over `safe_to_repeat`. A
+    /// declaration that names none keeps the bytes and the pin it had before this item existed.
+    /// It can NOT: stop a look-up, take back a request that left, or give back a hold (not confirmed is never zero).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub never_sent_again: Vec<(Name, Name)>,
 }
 
 /// A kind of work a pack declares (need G4; DESIGN.md 3.15 Run, direction D4: "a run can be cut at any point and
@@ -795,6 +858,9 @@ impl Declaration {
             risky_asked: Vec::new(),
             work: Vec::new(),
             sealed_formats: Vec::new(),
+            agents: Vec::new(),
+            named_by_callers: Vec::new(),
+            never_sent_again: Vec::new(),
         }
     }
 
@@ -853,6 +919,9 @@ impl Declaration {
             w.tried_again_on.sort();
         }
         d.sealed_formats.sort_by(|a, b| a.purpose.cmp(&b.purpose));
+        d.agents.sort_by(|a, b| a.name.cmp(&b.name));
+        d.named_by_callers.sort();
+        d.never_sent_again.sort();
         d
     }
 
@@ -942,7 +1011,8 @@ impl Declaration {
         match table {
             NameTable::Effect => self.effects.iter().any(|e| &e.name == name),
             NameTable::Port => self.ports_offered.iter().any(|p| &p.name == name),
-            NameTable::Power => self.verbs.iter().any(|v| &v.name == name),
+            NameTable::Power | NameTable::Verb => self.verbs.iter().any(|v| &v.name == name),
+            NameTable::Kind => self.kinds.iter().any(|k| &k.name == name),
             NameTable::CheckinClass | NameTable::SettingKey => false,
         }
     }

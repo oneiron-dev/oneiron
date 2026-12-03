@@ -7,6 +7,7 @@
 use crate::model_forms::{Bind, CallAnswered, CallAsked, Finish, Message, Part, Role};
 use crate::values::{AnswerContract, DecisionAnswer, DecisionBand, DecisionQuestion, ProviderPin, Rung};
 use crate::walk::{Read, RungAnswer};
+use core_pack_api::InnerCall;
 use core_pack_api::rows::scope::Moment;
 use serde::{Deserialize, Serialize};
 
@@ -116,11 +117,28 @@ pub fn abstained(pin: ProviderPin) -> Read {
     Read::Answer(RungAnswer { answer: DecisionAnswer::Abstain, chance_permille: None, pin, think_more_permille: None, ask_up_permille: None })
 }
 
+/// How a model call's outcome reads at a rung: a call done reads its answer with `read`; a call REFUSED, one done with
+/// its answer not at hand and an answer that does not decode are a FAILED rung (`Read::Errored`, as a failed call in
+/// old `decision_host/adapters.rs`), never a decision and never an abstention. `None`: the call is held, and the entry
+/// answers `waiting_on` it.
+pub fn read_call(call: &InnerCall, read: impl FnOnce(&CallAnswered) -> Read) -> Option<Read> {
+    match call {
+        InnerCall::Done(bytes) => Some(postcard::from_bytes::<CallAnswered>(bytes).map_or(Read::Errored { pin: None }, |answered| read(&answered))),
+        InnerCall::Held(_) => None,
+        InnerCall::DoneNotAtHand(_) | InnerCall::Refused(_) => Some(Read::Errored { pin: None }),
+    }
+}
+
 /// How `answered` (the answer of `model.score`) reads for `question` at `rung`, over the caller's score `levels`. The
 /// pin names the model that served. The label read's scores must be a distribution ([`read_distribution`]); any other
 /// rung's scores are not an order, and the highest wins.
 pub fn read_scores(question: &DecisionQuestion, levels: &[String], level_max_bytes: usize, band: DecisionBand, rung: Rung, answered: &CallAnswered) -> Read {
     let pin = ProviderPin { rung, model: answered.served.model.clone(), version: answered.served.offer.clone() };
+    // A call answered in part is a failed call, never a choice among the options that answered: old `read.rs` failed a
+    // read whose readout was not of its width ("malformed decision read"), and the lead's ruling for every rung.
+    if answered.partial.is_some() {
+        return Read::Errored { pin: Some(pin) };
+    }
     if answered.finish == Finish::Length {
         return Read::TokenCap { pin };
     }

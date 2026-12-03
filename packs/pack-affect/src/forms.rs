@@ -177,6 +177,9 @@ pub enum RateOutcome {
     NoEvidence,
     /// The claim is gone or no longer believed: its rows were deleted; the receipt ends in `affect.cleared`.
     Cleared,
+    /// A source of the claim is not shown to this act (counted, never named): the claim is not rated from part of
+    /// its evidence, and nothing is written.
+    SourcesNotShown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

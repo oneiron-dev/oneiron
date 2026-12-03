@@ -2,7 +2,7 @@
 
 use crate::values::Rung;
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::scope::{Moment, Place};
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms, as the verbs' declarations give them.
@@ -120,11 +120,8 @@ pub struct FitRow {
     pub made_at: Moment,
 }
 
-// NAMES[standing-questions]: one labelled answer as the fit needs it from the read verb that pack will publish for
-// its labels (a pack reads another pack's rows only through that pack's declared read verb). Its brief (section 2)
-// gives the label row: key question, answer, occurrence; the label, its weight, and the fact it came from or "by
-// silence". The chance the answer was given at and its route are on the answer's receipt (need G15). `NOTES.md` lists
-// these fields for that pack's builder; this form is checked against its names when they are published.
+// The labelled answer as `standq.labels` of the pack `standing-questions` answers it: its `LabelRow`, field for field,
+// byte for byte (compared with that pack's own form by `tests/typed_judgments/real_standing_questions.rs`).
 /// One labelled answer as the fit reads it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LabelledAnswer {
@@ -145,4 +142,23 @@ pub struct LabelledAnswer {
     pub policy: u32,
     /// The answer as given (yes/no: P(yes) is the chance; any other answer: the chance it holds).
     pub yes_no: Option<bool>,
+}
+
+/// `standq.labels`' request (`LabelsAsked` of `standing-questions`, byte for byte): the fit asks every question the
+/// job may read, page by page.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LabelsAsked {
+    pub question: Option<String>,
+    pub version: Option<u32>,
+    /// The `next` of the page before; `None` for the first page.
+    pub after: Option<Vec<u8>>,
+}
+
+/// `standq.labels`' answer (`LabelsShown` of `standing-questions`, byte for byte): each label row with the place it
+/// sits at (`PlacedLabel`, a two-field struct, encodes as this pair), `None` for a row that did not read as its form;
+/// `next` is the cursor of the page after, `None` at the end.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LabelsShown {
+    pub labels: Vec<(Place, Option<LabelledAnswer>)>,
+    pub next: Option<Vec<u8>>,
 }
