@@ -2,10 +2,12 @@
 //! pack owes (the guide, part 6). A sentence that cannot pass is NOT PASSED in `NOTES.md`, with its need.
 
 use crate::harness::{INSTRUCTIONS, Vault, elsewhere, heron_counter, home, refusal_of, word_of};
+use crate::tap::save_at_the_vault;
+use core_vault::log::log_place;
 use core_gate::types::CallAnswer;
 use core_pack_api::rows::memory::{KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::RowKey;
-use pack_agent_definitions::forms::{Definition, DefinitionListed, DefinitionSeen, ForkArgs, GetArgs, ListArgs, MadeFromArgs, SaveArgs, Saved, SkillRef, SwitchArgs, Switched};
+use pack_agent_definitions::forms::{AdmitArgs, Admitted, Definition, DefinitionListed, DefinitionSeen, ForkArgs, GetArgs, ListArgs, MadeFromArgs, MadeSeen, SaveArgs, Saved, SkillRef, SwitchArgs, Switched};
 use pack_agent_definitions::{form_key, verbs, version_key, words};
 use proofs_host::{decode, done};
 
@@ -84,10 +86,22 @@ fn a_second_reader_with_no_grant_at_the_definitions_place_gets_nothing_from_get_
     for answer in calls {
         assert!(matches!(answer, CallAnswer::Refused { .. }), "a person with no Grant gets nothing: {answer:?}");
     }
+
+    // `made_from` with a `made` row in the vault: the Owner admits from a definition saved at the vault's place (the
+    // core's invite path), reads the row there, and a reader with no Grant at that place gets nothing of it.
+    let at_vault = save_at_the_vault(&mut vault, heron_counter());
+    let admitted: Admitted = vault.owner(verbs::ADMIT, &AdmitArgs { definition: at_vault.made.definition, version: at_vault.made.version }, log_place());
+    let of_vault = MadeFromArgs { definition: at_vault.made.definition };
+    let owners: Vec<MadeSeen> = vault.owner(verbs::MADE_FROM, &of_vault, log_place());
+    assert_eq!(owners.iter().map(|m| m.made).collect::<Vec<_>>(), vec![admitted.agent], "the Owner reads the one made row");
+    for reader in [&no_grant.key, &elsewhere_reader.key] {
+        let made = vault.call_as(reader, verbs::MADE_FROM, &of_vault, log_place());
+        assert!(matches!(made, CallAnswer::Refused { .. }), "a reader with no Grant at the vault's place gets no made row: {made:?}");
+    }
 }
 
 /// Sentence 7, its first half (and owed 4): erasing a version erases its instructions' document, its name and its
-/// fields, with the pack's body switched off. (Its second half, a resident's `made` row, needs an admit: NOT PASSED.)
+/// fields, with the pack's body switched off. (Its second half, a removed resident's `made` row: NOT PASSED, ADEF-NEW-8.)
 #[test]
 fn erasing_a_version_erases_its_instructions_document_with_the_pack_switched_off() {
     let mut vault = Vault::installed();
