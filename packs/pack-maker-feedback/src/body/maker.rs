@@ -131,4 +131,27 @@ mod tests {
         assert_eq!(binding.address(), "https://maker.example/v1/feedback");
         assert_eq!(Binding { encrypted: false, ..binding }.address(), "http://maker.example/v1/feedback");
     }
+
+    proptest::proptest! {
+        /// Whatever text is handed in: a host that is taken holds no character that could move the request to
+        /// another host (a user, a path, a query, a scheme, a blank), and a path that is taken has no dot
+        /// segment, no escape, no query and no fragment. The address of a taken pair reads back to that pair.
+        #[test]
+        fn a_taken_address_names_exactly_one_host_and_one_plain_path(host in "[a-zA-Z0-9.:@/?#%\\- ]{0,40}", path in "[a-zA-Z0-9._~/?#%\\- ]{0,60}") {
+            if bare_host(&host) {
+                proptest::prop_assert!(!host.contains(['@', '/', '?', '#', '%', ' ', '\\']));
+                proptest::prop_assert!(host.len() <= HOST_MAX_BYTES && !host.starts_with('.') && !host.ends_with('.'));
+            }
+            if plain_path(&path) {
+                proptest::prop_assert!(path.starts_with('/') && !path.contains(['?', '#', '%', ' ', '\\']) && !path.contains("//"));
+                proptest::prop_assert!(path.split('/').all(|part| part != "." && part != ".."));
+            }
+            if bare_host(&host) && plain_path(&path) {
+                let address = Binding { host: host.clone(), path: path.clone(), login: None, encrypted: true }.address();
+                let rest = address.strip_prefix("https://").expect("the scheme");
+                let (read_host, read_path) = rest.split_at(rest.find('/').expect("a path"));
+                proptest::prop_assert_eq!((read_host, read_path), (host.as_str(), path.as_str()));
+            }
+        }
+    }
 }

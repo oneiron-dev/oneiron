@@ -44,6 +44,10 @@ fn a_member_previews_a_report_and_an_owner_sends_it_the_bytes_that_leave_are_the
     assert_eq!(refused(vault.retry(None, kept.previewed.bundle, &kept.previewed.digest, false)).word, words::WRONG_STATE);
     vault.ticks(4);
     assert_eq!(vault.sends_seen(), 1);
+    // Close, reopen and tick: the same result, once.
+    vault.reopen();
+    vault.ticks(4);
+    assert_eq!((vault.sends_seen(), vault.state_of(kept.previewed.bundle)), (1, DeliveryState::Sent));
 }
 
 /// A call that may be held names the row its request is made from: a member's send waits for the Owner's yes,
@@ -252,4 +256,29 @@ fn a_person_edits_an_interview_digest_and_her_yes_to_one_text_sends_that_text_on
     vault.ticks(2);
     let left = vault.tables_holding(b"periwinkle gate");
     assert!(left.is_empty(), "a closed interview leaves no word: {left:?}");
+}
+
+/// Sentence 7, for a report with words: the issue is erased between the ask and the yes. The send was held
+/// before its body ran and named its record: the Owner's later yes sends nothing, and the bundle is gone.
+#[test]
+fn an_issue_erased_while_its_bundles_send_waits_for_the_yes_is_not_sent_by_a_later_yes() {
+    use core_pack_api::rows::memory::TABLE_ENTITY;
+    use core_pack_api::rows::store::RowKey;
+    let mut vault = Vault::installed();
+    let mia = vault.let_in("Mia", Some(home()));
+    let kept = vault.with_a_preview(Some(mia.key.clone()));
+    vault.give(Holder::person(mia.person), None, &[verbs::SEND], Reach::At(home()));
+    let answer = vault.send(Some(mia.key.clone()), kept.previewed.bundle, &kept.previewed.digest);
+    assert!(matches!(answer, CallAnswer::Held { .. }), "{answer:?}");
+    assert_eq!(vault.open_asks().len(), 1);
+    vault.erase_confirmed(&RowKey::by_id(TABLE_ENTITY, kept.issue), home());
+    vault.ticks_and_refusals(6);
+    let gone = refused(vault.call_as(&mia.key, verbs::BUNDLE_READ, &BundleRef { bundle: kept.previewed.bundle }, home()));
+    assert_eq!(gone.word, words::NO_SUCH_BUNDLE, "the erase of the issue took the bundle");
+    // The yes comes after the erase: the named record is gone, and nothing runs under the yes.
+    vault.confirm_every_open_ask();
+    vault.ticks_and_refusals(6);
+    assert_eq!(vault.sends_seen(), 0, "nothing of an erased issue leaves");
+    let left = vault.tables_holding(NOTE.as_bytes());
+    assert!(left.is_empty(), "no stored row keeps the note's words: {left:?}");
 }

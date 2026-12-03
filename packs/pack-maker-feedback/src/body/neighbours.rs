@@ -142,4 +142,15 @@ mod tests {
             assert_eq!(subject_hash(other), None, "{other}");
         }
     }
+
+    proptest::proptest! {
+        /// Whatever the subject: it names a package only as 64 lower-case hex characters, with or without the
+        /// old prefix; nothing else is ever asked of the hubs pack.
+        #[test]
+        fn only_a_whole_lower_case_hash_is_asked_of_the_hubs(subject in "(skill:)?[0-9a-fA-Fg:]{60,68}") {
+            let bare = subject.strip_prefix("skill:").unwrap_or(&subject);
+            let whole = bare.len() == 64 && bare.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c));
+            proptest::prop_assert_eq!(subject_hash(&subject), whole.then_some(bare));
+        }
+    }
 }
