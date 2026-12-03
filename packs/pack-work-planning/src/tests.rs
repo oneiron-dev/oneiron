@@ -44,7 +44,10 @@ fn the_declaration_has_no_verb_that_leaves_the_store_and_calls_nothing_that_mint
     assert!(decl.jobs.is_empty() && decl.hears.is_empty() && decl.hooks.is_empty() && decl.work.is_empty());
     for verb in &decl.verbs {
         assert!(verb.ports.is_empty() && verb.on_outcome.is_none() && !verb.reads_recipients, "{} stays inside the vault", verb.name);
-        // No verb of the pack makes money leave: a child's paid call carries its own quote and line.
+        // No verb of the pack declares money today. For `plan.launch` and `plan.workflow.run` this records a GAP
+        // against the brief's section 2 (money leaving, a quote and a payer), not a promise: the core settles a
+        // quote's hold as spent and refuses a loss with no quote, so a declared launch was charged beside every
+        // child's own call. It stands until one hold for a root of work (the need G55).
         assert!(verb.money.is_none() && verb.losses.is_empty(), "{} declares no money and no loss", verb.name);
         assert!(verb.effects.iter().all(|effect| effect == &EFFECT_ROWS), "{} reaches the pack's rows and nothing guarded", verb.name);
         assert!(matches!(&verb.access, core_pack_api::Access::Read) || matches!(&verb.access, core_pack_api::Access::Write { class, .. } if class == &classes::REVERSIBLE_WORK), "{} is a read or reversible work", verb.name);

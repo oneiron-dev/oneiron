@@ -262,6 +262,8 @@ pub mod ceilings {
     pub const KEY_BYTES: usize = 128;
     /// The most members one team has.
     pub const MEMBERS: usize = 1_024;
+    /// The most overrides one overrider logs on one market: every vote and record reads the market's ballots.
+    pub const OVERRIDES: usize = 1_024;
     /// The most definitions one workflow lists.
     pub const DEFINITIONS: usize = 1_024;
     /// The most rows of Memory one cut names as its sources.

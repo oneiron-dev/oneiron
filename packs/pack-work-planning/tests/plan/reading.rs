@@ -218,10 +218,11 @@ fn a_launch_starts_what_the_cut_froze_or_nothing_another_need_or_choices_a_spawn
 }
 
 /// A nested paid call's money is the callee's: a launch declares none, so its frame carries no quote and no payer
-/// and it takes no hold. Each child's own paid call is charged to the line once; the launch, and the launch sent
-/// again, charge nothing. (The children's paid calls are the fixture's paid verb, called by the test.)
+/// and it takes no hold. The launch, and the launch sent again, charge nothing and leave the line's whole room to
+/// the calls paid after it. (Those two paid calls are the TEST'S OWN, through the fixture's paid verb: no child
+/// makes them, and their charge is the core's. The pack's part is that the launch took none of the room.)
 #[test]
-fn a_launch_of_two_children_takes_no_hold_and_charges_nothing_and_each_childs_own_paid_call_is_charged_once() {
+fn a_launch_of_two_children_takes_no_hold_and_charges_nothing_and_leaves_the_lines_whole_room_to_calls_paid_after_it() {
     use super::dispatch_fixture::PAID_CALL;
     use core_line::HoldStage::Spent;
     let mut plans = Plans::open();
@@ -241,7 +242,7 @@ fn a_launch_of_two_children_takes_no_hold_and_charges_nothing_and_each_childs_ow
         let frame = core_pack_api::ActInput { args: postcard::to_allocvec(&child.child).expect("plain data"), payer: Some(line), amount: Some(8_000), ..Default::default() };
         done(plans.vault.call(None, PAID_CALL, frame, project()), &PAID_CALL);
     }
-    assert_eq!((plans.holds(), plans.spent(line)), (vec![(8_000, Spent), (8_000, Spent)], 16_000), "each child's call is charged once, and the whole room was the children's");
+    assert_eq!((plans.holds(), plans.spent(line)), (vec![(8_000, Spent), (8_000, Spent)], 16_000), "both calls paid after the launch go: the launch took none of the line's room");
     let again: Launched = plans.done(None, verbs::LAUNCH, &launch);
     assert_eq!((again.children, plans.holds().len(), plans.spent(line)), (launched.children, 2, 16_000), "the launch sent again charges nothing");
 }

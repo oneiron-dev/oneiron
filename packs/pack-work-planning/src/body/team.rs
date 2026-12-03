@@ -341,6 +341,8 @@ impl Act<'_> {
             }
             // One row for each override, keyed by its act: a later override of the same lead stands beside the
             // earlier one, and the log loses none.
+            // One overrider's log has a ceiling: every vote and record reads the market's ballots.
+            self.under("the overrides one overrider logs on a market", ballots.iter().filter(|ballot| ballot.row.sort == BallotSort::Override && ballot.by == me).count().saturating_add(1), ceilings::OVERRIDES)?;
             let (by, act) = (me.to_stored(), self.cx.act.to_stored());
             let ballot = ballot_id(team.row.team, BallotSort::Override, &[&by, &act]);
             let batch = self.put_ballot(team, &[b"override/".as_slice(), &by, b"/", &act].concat(), &BallotRow { ballot, member, ..blank })?;

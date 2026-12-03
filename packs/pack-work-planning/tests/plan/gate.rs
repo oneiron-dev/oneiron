@@ -115,6 +115,28 @@ fn yes_until(plans: &mut Plans, table: &str, rows: usize) {
     panic!("the asks end");
 }
 
+/// An act sent again is done: at once, or held for the Owner and applied after his yes to every ask it opens,
+/// with nothing refused on the way.
+fn done_at_once_or_after_the_yes(plans: &mut Plans, answer: CallAnswer, verb: &Name) {
+    match answer {
+        CallAnswer::Done { receipt, .. } => assert_eq!(&receipt.verb, verb),
+        CallAnswer::Held { .. } => {
+            let mut applied = Vec::new();
+            for _ in 0..12 {
+                if plans.vault.open_asks().is_empty() {
+                    break;
+                }
+                let (receipts, refusals) = plans.vault.confirm_every_open_ask();
+                assert!(refusals.is_empty(), "{verb} sent again is refused after the yes: {refusals:?}");
+                applied.extend(receipts);
+            }
+            assert!(plans.vault.open_asks().is_empty(), "the asks end");
+            assert!(applied.iter().any(|receipt| &receipt.verb == verb && receipt.end == core_gate::types::ReceiptEnd::Applied), "{verb} sent again is applied after the yes: {applied:?}");
+        }
+        other => panic!("{verb} sent again is done, at once or after the yes: {other:?}"),
+    }
+}
+
 /// Sentence 2, a stop inside one act: an agent's apply waits for the Owner at each task and its launch at each
 /// child, so the process is closed while the apply has made two of three tasks, and again while the launch has
 /// started one of two children. After a reopen and a tick each act goes on from where it stood and makes only the
@@ -155,11 +177,11 @@ fn an_apply_and_a_launch_closed_while_the_one_act_is_half_done_go_on_after_a_reo
     assert_eq!((launched.launches.len(), launched.launches[0].children.iter().map(|child| child.task).collect::<Vec<_>>(), plans.rows_of("dispatch.run")), (1, vec![applied.tasks[0], applied.tasks[2]], 2), "the launch went on and started the one child left");
     // The same acts sent again make nothing.
     let rows = (plans.rows_of("tasks.task"), plans.rows_of("dispatch.run"), plans.rows_of("plan.launch_row"), plans.rows_of("plan.mark"));
-    for again in [plans.answer(Some(&planner), verbs::APPLY, &apply, project()), plans.answer(Some(&planner), verbs::LAUNCH, &launch, project())] {
-        if matches!(again, CallAnswer::Held { .. }) {
-            yes_until(&mut plans, "tasks.task", usize::MAX);
-        }
-    }
+    // Each is DONE, at once or after the Owner's yes: a refused act would leave every count as it was, too.
+    let again = plans.answer(Some(&planner), verbs::APPLY, &apply, project());
+    done_at_once_or_after_the_yes(&mut plans, again, &verbs::APPLY);
+    let again = plans.answer(Some(&planner), verbs::LAUNCH, &launch, project());
+    done_at_once_or_after_the_yes(&mut plans, again, &verbs::LAUNCH);
     assert_eq!((plans.rows_of("tasks.task"), plans.rows_of("dispatch.run"), plans.rows_of("plan.launch_row"), plans.rows_of("plan.mark")), rows, "no task and no child exists twice");
 }
 
