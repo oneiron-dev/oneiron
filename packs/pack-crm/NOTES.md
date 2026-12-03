@@ -1,12 +1,12 @@
 # crm: notes of the first build
 
-- Lines of Rust: 4,168 of code (2,642 written in this build: `lib.rs`, `declaration.rs`, `forms.rs`, `body/`; 1,526
-  in the twelve modules of pure rules ported ahead of it, `PORTED.md`), 1,681 of tests (797 in the modules' own,
-  109 in `src/tests.rs`, 775 in `tests/crm/`). 5,849 lines in all.
+- Lines of Rust: 4,213 of code (2,687 written in this build: `lib.rs`, `declaration.rs`, `forms.rs`, `body/`; 1,526
+  in the twelve modules of pure rules ported ahead of it, `PORTED.md`), 1,734 of tests (797 in the modules' own,
+  109 in `src/tests.rs`, 828 in `tests/crm/`). 5,947 lines in all.
 - `cargo check -p pack-crm` after a one-line edit: 0.87 to 0.94 s; `cargo test -p pack-crm`: 4.9 to 8.9 s
   (`tools/crate_seconds.sh pack-crm`, three runs on the builders' machine under the load of other builds; the doors
-  alone ran in 2.2 s on a quiet minute and in 22 s on a loaded one). 59 tests: 46 pure (the ported rules' properties
-  among them) and 13 in a rooted vault through the base host.
+  alone ran in 2.2 s on a quiet minute and in 22 s on a loaded one). 60 tests: 46 pure (the ported rules' properties
+  among them) and 14 in a rooted vault through the base host.
 - Files opened or searched outside the crate: about 53 of the tree (the guide; the packs notes, mail, calendar,
   compliance, saved-query and egress-policy as examples and for their forms; 15 files of the core for signatures and
   for two refusals; the set-up of `proofs-host`), and the shared pages of the core's news and of four packs' names.
@@ -64,7 +64,7 @@ Choices built and marked in the code or said here:
 
 | # | Sentence | State | Test or need |
 | --- | --- | --- | --- |
-| 1 | a member enrolled by hand; `crm.stage.advance` with an evidence row lands and names its evidence; with none it is refused `crm.no_evidence` | PASSED | `a_member_enrolled_by_hand_and_crm_stage_advance_with_an_evidence_row_the_stage_lands_and_names_its_evidence_and_with_no_evidence_row_it_is_refused_with_crm_no_evidence` (also: a row that is not there is no evidence; a stage does not go back; a class the ladder does not name earns nothing) |
+| 1 | a member enrolled by hand; `crm.stage.advance` with an evidence row lands and names its evidence; with none it is refused `crm.no_evidence` | PASSED | `a_member_enrolled_by_hand_and_crm_stage_advance_with_an_evidence_row_the_stage_lands_and_names_its_evidence_and_with_no_evidence_row_it_is_refused_with_crm_no_evidence` (the evidence is a message mail's own job copied; also: a row that is not there, and a row that is no message, are no evidence of a reply; a stage does not go back; a class the ladder does not name earns nothing); beside it `the_owners_word_moves_a_stage_only_past_the_ladders_proposal_stage_and_a_class_of_evidence_names_its_source` |
 | 2 | "entered" delivered twice: one membership, one due send; "left" exits only a membership the query made | NOT PASSED | CRM-N2: what the pack's own job states is held for a person, so an "entered" gives one PROPOSED membership and no due send. CHID-N4 (this pack's CRM-N1): the change record is not heard; `crm.enrol` never fires. What stands, through the brief's backstop job (`crm.enrol.scan`, every 30 s, reading `savedquery.changes`): `what_the_backstop_reads_of_saved_query_waits_for_a_person_and_accepted_an_entered_is_one_membership_and_one_due_send_and_a_left_exits_only_a_membership_the_query_made` (read at every run, one head waits; accepted, one membership and one due send; a Left proposes the exit of the membership the query made and of no other; a second entry into the query is a new entry into the campaign) and `an_enrolment_proposed_from_an_entry_into_the_query_that_has_ended_since_is_not_accepted` |
 | 3 | a launched campaign's due step sends exactly one message through mail's send verb with the reviewed copy; after a close, a reopen and a tick still one | PASSED, under the DEFAULT asking policy (two asks of the Owner, mail's draft and mail's send, each answered once); counted at the far side (mail's own service on loopback) | `a_launched_campaigns_due_step_sends_exactly_one_message_through_mails_send_verb_with_the_reviewed_copy_and_after_a_close_a_reopen_and_a_tick_still_one`; beside it `a_persons_own_send_of_an_armed_entry_and_the_firing_at_its_moment_leave_one_message`, `the_second_step_of_a_program_is_armed_when_mails_row_proves_the_first_sent_and_a_paused_campaign_sends_nothing` |
 | 4 | the launcher's power taken back before a due step: refused, nothing sent, the receipt names the missing power | NOT PASSED | G12: a due step is handed over by the pack's own job under the pack's own Grant; no act runs for the launcher |
@@ -104,28 +104,37 @@ for each of four packs); a close, a reopen and more ticks with the same result o
 | Piece (brief section 3) | Old lines | Here | New lines |
 | --- | --- | --- | --- |
 | Membership as claims, and its fold: `K/claims/*`, `K/enrollment/reconcile.rs` | 990 | `member_fold` (ported), `body/member.rs`, `body/rows.rs` | 247 + 318 + 134 |
-| Stages on named evidence: `K/stage/*` | 1,366 | `ladder`, `stage_moves` (ported), `body/stage.rs` | 222 + 198 + 190 |
+| Stages on named evidence: `K/stage/*` | 1,366 | `ladder`, `stage_moves` (ported), `body/stage.rs` | 222 + 198 + 236 |
 | The rules of enrolment: `K/enrollment/detection.rs`, `manual.rs`, `audience.rs` | 980 | `body/hear.rs`; the intake rule is `reconcile_intake`; the detection pass is `saved-query`'s | 199 |
 | Programs, steps and the step's send: `K/enrollment/program.rs`, `step_connector.rs`, `target.rs`, `K/step_body.rs`, `K/sender.rs` | 2,262 | `step_rules`, `opt_out_line`, `sticky_sender` (ported), `body/campaign.rs`, `body/send.rs` | 252 + 126 + 62 + 204 + 257 |
 | The review of copy and its arms: `K/enrollment/copy_review.rs`, `copy_arms.rs`, `K/house_voice_guide.rs` | 1,009 | `copy_review_rule`, `arm_outcomes` (ported); a person's mark on the step | 98 + 51 |
 | Suppression, the one-click link, the sender that stays: `K/send_hygiene.rs`, `K/one_click_unsubscribe.rs`, `K/compliance/opt_out_language.rs` | 926 | `unsubscribe_link` (ported, not called: G24); the stop in `body/member.rs` | 42 |
 | The ladder as data, and its validator: `K/presets/*` | 853 | `ladder`, `consultancy_ladder` (ported); a ladder is a Record put by a verb (G93) | 169 |
 | The reads: `K/judgments.rs`, `K/surface/campaign.rs`, `membership.rs` | 1,306 | `fit_fold`, `judgment_rows` (ported); `crm.campaign.read`, `crm.members`, `crm.pipeline`, `crm.dossier` | 28 + 31 |
-| REWRITE: the declaration, the keys and the verbs (ten old files) | 1,462 | `lib.rs`, `declaration.rs`, `forms.rs`, `body/mod.rs` | 205 + 190 + 766 + 179 |
+| REWRITE: the declaration, the keys and the verbs (ten old files) | 1,462 | `lib.rs`, `declaration.rs`, `forms.rs`, `body/mod.rs` | 205 + 195 + 760 + 179 |
 | DROP: the queue and the frozen envelope, held asks, the ranking of homes, the private index | 4,340 | none; the invariants are doors: one entry is one send (sentences 3 and 5); a reviewed step sends the copy that was approved (sentence 3); `crm.members` is a read over claims | 0 |
 
-About 11,150 old lines ported or rewritten stand behind 4,168 new ones.
+About 11,150 old lines ported or rewritten stand behind 4,213 new ones.
 
-A second reading of the port: `member_fold` was read again in this build against `K/enrollment/reconcile.rs`, line
-by line: the fold, its order of states, the merge of channels and the intake rule are the old file's. One rule of
-that file had been dropped by the body and is mended: a replacement head is written at the place of the oldest head
-it replaces (the old `keep_isolation_stamps`: a replacement never moves who may read the membership). One is not
-carried: the second derivation a head kept for a foreign query's exit that landed only as a record (FIX 9664,
-`Reconciliation::recorded_exit`). Here a Left is taken only when its epoch is the one the membership carries, so a
-foreign exit never reaches the intake rule and the head's derivation is never taken by one; the exit itself stays
-in `saved-query`'s rows. The other eleven ported modules were NOT read against their old files in this build; none
-of them was changed (their signatures fitted; the stored forms and the conversions are `forms::MemberStored` and
-`body/member.rs`).
+A second reading, as far as this build came. Two pieces of the old code were read again line by line:
+- `K/enrollment/reconcile.rs` against `member_fold` and `body/member.rs`: the fold, its order of states, the merge
+  of channels and the intake rule are the old file's. One rule the body had dropped is mended: a replacement head is
+  written at the place of the oldest head it replaces (`keep_isolation_stamps`). One is not carried: the second
+  derivation a head kept for a foreign query's exit that landed only as a record (FIX 9664,
+  `Reconciliation::recorded_exit`). Here a Left is taken only when its epoch is the one the membership carries, so a
+  foreign exit never reaches the intake rule and never takes the head's derivation; the exit stays in
+  `saved-query`'s rows.
+- `K/stage/external.rs` and `K/stage/projector.rs` against `body/stage.rs`: three rules the body had dropped are
+  mended. `require_source_evidence`: a class of evidence names its source (a reply is a message of mail's, a booking
+  an event of calendar's, a held call a believed `meetings.outcome` that says "held", cited by the claim or by its
+  event; the other four classes ask a reference only). `require_owner_attestable`: the owner's word is admissible
+  only where the rule allows it and past the ladder's proposal stage; an attested move still names its rows and its
+  class. `live_stage_head_in`: two stage heads standing are a torn pipeline, and no move is made from them. Not
+  carried: a move the ladder has no rule for answered "no change" in the old code and is REFUSED here
+  (`crm.move_not_allowed`); the old proposal mode's head check is Memory's own (a proposed claim replaces nothing).
+The other pieces were NOT read against their old files in this build: the eleven other ported modules (none was
+changed), and the old files behind `body/campaign.rs`, `body/send.rs` and the reads, which were built from the
+brief's rows and the ported rules' own comments. Expect findings there.
 
 ## What stays after an erase, and why
 
@@ -158,7 +167,8 @@ of them was changed (their signatures fitted; the stored forms and the conversio
   itself: a pause and a resume of the campaign arm every still-due entry again, and a person's `crm.step.send` sends one.
 - Evidence heard from `calendar` and `meetings` (a booked event, a held meeting, a no-show and its recovery): not
   built. `stage_moves::outcome_move` is ported and not called; no key for the no-show's wait is declared. A stage
-  moves by `crm.stage.advance` naming rows the caller is shown. A reply is coded by a person (`crm.reply.route`),
+  moves by `crm.stage.advance` naming rows the caller is shown (a held call: its believed `meetings.outcome`, read by
+  its published kind and value, `// NAMES[meetings]`; no door proves that class with the real meetings pack). A reply is coded by a person (`crm.reply.route`),
   not heard from mail and not judged by `typed-judgments` (G9).
 - The copy review by a judge, the house voice guide and the tally of A/B arms: not built (G9). A step's `arm` label
   and a campaign's `guide` are stored and not read; `arm_outcomes` and the judge's half of `copy_review_rule` are
