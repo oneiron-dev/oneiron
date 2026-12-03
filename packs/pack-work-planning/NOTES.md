@@ -50,7 +50,7 @@ the shapes, the withdraw and the keys' bounds.
 - A TEAM is a row written from its task; its id is made from its terms (the lead, the shape, the members, the
   referee), so a start on the same terms keeps the first record and other terms name another team. A ballot is a
   row written from the task: a vote for each voter, a submission for each member (its words are a record,
-  `plan.submission`), one pick; in a market one verdict for each act of the referee and an override for each
+  `plan.submission`; an earlier one of the same member is archived when a later one stands), one pick; in a market one verdict for each act of the referee and an override for each
   overrider. The count and the award are read from the rows.
 - NO ROW OF ANOTHER PACK IS READ DIRECTLY: a goal and a team's task are asked of the tasks pack through `tasks.get`,
   a workflow's step of the agent-definitions pack through `agentdef.get`, each under the caller's audience (the
@@ -132,6 +132,12 @@ AN ERASE OF A PLAN TAKES THE TASKS MADE FROM IT (they are written from it), with
   the peek are not ported.
 - The harness and the model of a submission are the member's own statement: the intent of pull request 10660 (read
   them from the seat's own receipt) waits for G76.
+- The units a verdict charges to a member's share are the referee's own statement (the proved referee, the fixed
+  digest): a measure signed by the machine that ran the referee (pull request 10666) is not read, because no act
+  names the run it belongs to (G76) and no hold counts a run's spend for this pack (G55).
+- A PLANNED market (pull request 10651: the referee's terms carried in the plan's ask, frozen with it and recorded
+  at the launch after the lead and before the members) is not built: a plan's choices name a shape, a width and
+  models, and a team is started by its lead with `plan.team.start`, where the referee is fixed.
 - A cooperative stop of a workflow's run (pull request 8193): the run is the pack `agent-dispatch`'s.
 - The six pattern skill files, the team lead's definition and the skill `project-proposal`: the old `skills/`
   folder was not at hand, so no file is shipped; the table that binds the five patterns is (`src/patterns.rs`).
