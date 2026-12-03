@@ -34,6 +34,7 @@ core-secret = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }
 pack-hubs = { path = "../pack-hubs" }
+pack-model-routing = { path = "../pack-model-routing" }
 pack-self-heal = { path = "../pack-self-heal" }
 pack-tasks = { path = "../pack-tasks" }
 proptest = { workspace = true }

@@ -114,19 +114,23 @@ pub(super) fn preview(body: &FeedbackBody, cx: &ActContext, view: &dyn View, cor
         user_note: Some(issue.note),
         proposal: issue.fix.map(|fix| FeedbackProposal { problem: fix.problem, fix: fix.fix }),
     };
+    // The filter reads every free text through the tag slot. Where it cannot run, the preview says so and keeps
+    // the bytes as written: nothing leaves without a yes to exactly those bytes.
+    let (bundle, filter) = match super::filter::filtered(cx, core, &bundle) {
+        Ok(Some(filtered)) => (filtered, FilterState::Filtered),
+        Ok(None) => (bundle, FilterState::NotFiltered),
+        Err(held) => return Ok(Answer::waiting_on(held)),
+    };
     let bytes = encode_bundle(&bundle, &|_| false).map_err(bundle_refused)?;
     let encoding = bundle.encoding();
     let digest = bundle_digest(encoding, &bytes);
-    // The filter is the tag slot of model routing; until that call is built every preview says "not filtered",
-    // shows the bytes as written, and nothing leaves without a yes to exactly these bytes.
-    let filter = FilterState::NotFiltered;
     let fields = BTreeMap::from([
         ("issue".to_string(), id_text(args.issue)),
         ("maker".to_string(), id_text(maker)),
         ("hub".to_string(), id_text(hub)),
         ("encoding".to_string(), encoding.as_str().to_string()),
         ("digest".to_string(), digest.clone()),
-        ("filter".to_string(), "not_filtered".to_string()),
+        ("filter".to_string(), if filter == FilterState::Filtered { "filtered" } else { "not_filtered" }.to_string()),
     ]);
     let origin = Id::of(purposes::BUNDLE, &[&args.issue.to_stored(), &maker.to_stored(), &cx.act.to_stored()]).to_stored().to_vec();
     // Written from the issue: the issue's erase takes the bundle, and the bundle is read by the issue's readers.
@@ -144,7 +148,8 @@ pub(super) fn read(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args:
     let field = |name: &str| record.fields.get(name).cloned().unwrap_or_default();
     let issue = id_of_text(&field("issue")).ok_or_else(no_such_bundle)?;
     let encoding = BundleEncoding::from_token(&field("encoding")).map_err(bundle_refused)?;
-    let seen = BundleSeen { bundle: args.bundle, issue, maker: state.maker, encoding: encoding.as_str().to_string(), digest: state.digest, bytes, filter: FilterState::NotFiltered, state: state.state };
+    let filter = if field("filter") == "filtered" { FilterState::Filtered } else { FilterState::NotFiltered };
+    let seen = BundleSeen { bundle: args.bundle, issue, maker: state.maker, encoding: encoding.as_str().to_string(), digest: state.digest, bytes, filter, state: state.state };
     Ok(Answer { output: encode(&seen), ..Answer::default() })
 }
 

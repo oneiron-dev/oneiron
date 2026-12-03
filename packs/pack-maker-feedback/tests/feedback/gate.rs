@@ -340,3 +340,51 @@ fn a_report_its_reporter_withdrew_after_the_preview_is_not_sent() {
     vault.ticks(4);
     assert_eq!(vault.sends_seen(), 0, "nothing of a withdrawn report leaves");
 }
+
+/// The filter: with a tagger bound to the tag slot (the real `model-routing` pack, an offer that is not paid),
+/// a preview's bytes carry each recognised name as its label, in the note and in the proposed fix; the preview
+/// says `Filtered`; what is sent is what was shown. Without a tagger a preview says `NotFiltered` and shows the
+/// bytes as written (every other test of this file).
+#[test]
+fn with_a_tagger_bound_a_preview_is_filtered_and_the_filtered_bytes_are_what_leaves() {
+    let holds = |bytes: &[u8], words: &str| bytes.windows(words.len()).any(|window| window == words.as_bytes());
+    let mut vault = Vault::installed_with_a_tagger();
+    let kept = vault.with_a_preview(None);
+    assert_eq!(kept.previewed.filter, FilterState::Filtered);
+    let shown = vault.read_bundle(None, kept.previewed.bundle);
+    assert_eq!(shown.filter, FilterState::Filtered);
+    assert!(holds(&shown.bytes, "miscounts the [org] herons at dusk"), "the recognised name in the note is its label");
+    assert!(holds(&shown.bytes, "the tally skips the [place] shore") && holds(&shown.bytes, "count the [place] shore before the reeds"), "the proposed fix is filtered too");
+    assert!(!holds(&shown.bytes, "quillfeather") && !holds(&shown.bytes, "zanzibar"), "no recognised name is in the bytes");
+    let asked = vault.rows_of::<u64>(&crate::tagger::CALLS);
+    assert_eq!(asked.len(), 3, "one request for each free text: the note, the problem, the fix");
+    vault.reopen();
+    vault.send(None, kept.previewed.bundle, &kept.previewed.digest);
+    vault.ticks(6);
+    assert_eq!(vault.sends_seen(), 1);
+    assert_eq!(vault.filed_bytes(0).1, shown.bytes, "what left is the filtered bytes that were shown");
+}
+
+/// A filter that answers out of shape stops nothing and filters nothing: the preview says `NotFiltered` and
+/// shows every text as written (no text is half filtered), and the send still needs its yes to those bytes.
+#[test]
+fn a_recognisers_answer_out_of_shape_leaves_the_whole_bundle_as_written_and_the_preview_says_so() {
+    let holds = |bytes: &[u8], words: &str| bytes.windows(words.len()).any(|window| window == words.as_bytes());
+    let mut vault = Vault::installed_with_a_tagger();
+    let note = format!("{NOTE} ({})", crate::tagger::OUT_OF_SHAPE);
+    let kept = vault.with_a_preview_of(None, &note);
+    assert_eq!(kept.previewed.filter, FilterState::NotFiltered);
+    let shown = vault.read_bundle(None, kept.previewed.bundle);
+    assert!(holds(&shown.bytes, "quillfeather herons") && holds(&shown.bytes, "the zanzibar shore"), "no text is half filtered: the fix stays as written too");
+    assert!(!holds(&shown.bytes, "[place]") && !holds(&shown.bytes, "[org]"));
+}
+
+/// A Member's preview is filtered as the Owner's is: the hub's verbs run inside her act under her own powers
+/// and the pack's.
+#[test]
+fn a_members_preview_is_filtered_under_her_own_powers() {
+    let mut vault = Vault::installed_with_a_tagger();
+    let mia = vault.let_in("Mia", Some(home()));
+    let kept = vault.with_a_preview(Some(mia.key.clone()));
+    assert_eq!(kept.previewed.filter, FilterState::Filtered);
+}

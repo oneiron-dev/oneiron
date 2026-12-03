@@ -3598,6 +3598,7 @@ dependencies = [
  "core-vault",
  "icu_segmenter",
  "pack-hubs",
+ "pack-model-routing",
  "pack-self-heal",
  "pack-tasks",
  "postcard",

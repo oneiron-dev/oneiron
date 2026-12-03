@@ -46,8 +46,10 @@ pub fn declaration() -> Declaration {
     // and the read verbs of other packs the body calls inside a caller's act (every holder on the
     // way of a nested call holds its power).
     use core_pack_api::decls::grant::powers::READ;
-    // NAMES[hubs], NAMES[self-heal]
-    d.grant_asked = GrantAsked { powers: [verbs::SEND_SETTLE, READ].into_iter().chain(["hubs.origin", "heal.issues.list"].map(Name::new)).collect() };
+    // NAMES[hubs], NAMES[self-heal], NAMES[model-routing]: the filter's call of the hub, and the hub's own verbs
+    // its walk calls inside the caller's act (a call that is kept and not paid).
+    let theirs = ["hubs.origin", "heal.issues.list", "model.tag", "model.bind", "model.attempt.free"];
+    d.grant_asked = GrantAsked { powers: [verbs::SEND_SETTLE, READ].into_iter().chain(theirs.map(Name::new)).collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT), FileDecl::of("skills/feedback-triage/SKILL.md", TRIAGE_SKILL)];
     d.requests = declared_requests();
     d

@@ -148,3 +148,28 @@ fn an_erase_of_a_settled_interview_leaves_no_word_and_no_state_of_its_send() {
     let left = vault.tables_holding(edited.digest.as_bytes());
     assert!(left.is_empty(), "no stored row keeps the digest of the erased text: {left:?}");
 }
+
+/// An erase reaches what the filter was handed: the note went to the tag slot as its request; after the Owner
+/// erases the issue no stored row keeps the note's words, the filtered bytes or their digest.
+#[test]
+fn an_erase_of_an_issue_takes_what_the_filter_was_handed() {
+    use base64::Engine;
+    let mut vault = Vault::installed_with_a_tagger();
+    let kept = vault.with_a_preview(None);
+    assert_eq!(kept.previewed.filter, FilterState::Filtered);
+    let shown = vault.read_bundle(None, kept.previewed.bundle);
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&shown.bytes);
+    let before = vault.tables_holding(encoded.as_bytes());
+    assert!(before.iter().any(|table| table.starts_with("memory.record")), "{before:?}");
+    vault.reopen();
+    let before = vault.tables_holding(b"heron ledger miscounts");
+    assert!(!before.is_empty(), "the note's words sit in the vault before the erase");
+    vault.reopen();
+    vault.erase(&RowKey::by_id(TABLE_ENTITY, kept.issue), home());
+    vault.ticks_and_refusals(6);
+    let left = vault.tables_holding(b"heron ledger miscounts");
+    assert!(left.is_empty(), "no stored row keeps the note's words, the request the filter sent included: {left:?}");
+    vault.reopen();
+    let left = vault.tables_holding(encoded.as_bytes());
+    assert!(left.is_empty(), "no stored row keeps the filtered bytes: {left:?}");
+}

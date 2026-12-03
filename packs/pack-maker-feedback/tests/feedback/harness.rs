@@ -118,12 +118,25 @@ impl Vault {
     /// A rooted vault with tasks, self-heal, hubs, the shelf and the pack installed by the core's verb and one
     /// tick each: no step by hand. The Owner's own row lets reversible work go with no ask.
     pub fn installed() -> Vault {
+        Vault::installed_beside(Build::default(), &[])
+    }
+
+    /// The same vault with the REAL pack `model-routing` and a recogniser behind its slot: the tag slot's role is
+    /// bound, at the home world, to an offer that is not paid.
+    pub fn installed_with_a_tagger() -> Vault {
+        let build = Build::default().with_pack(pack_model_routing::declaration(), pack_model_routing::body()).with_pack(crate::tagger::declaration(), crate::tagger::body());
+        let mut vault = Vault::installed_beside(build, &[pack_model_routing::declaration(), crate::tagger::declaration()]);
+        crate::tagger::catalogue_at(&mut vault.vault, home());
+        vault
+    }
+
+    fn installed_beside(others: Build, their_declarations: &[core_pack_api::Declaration]) -> Vault {
         let far = Arc::new(Mutex::new(Far::default()));
         let service = Service::start(routes(&far));
         let inbox = Service::start(inbox_routes());
         let held = shelf::Held::default();
         let (shelf_decl, shelf_body) = shelf::shelf(&held);
-        let build = Build::default()
+        let build = others
             .with_pack(pack_tasks::declaration(), pack_tasks::body())
             .with_pack(pack_self_heal::declaration(), pack_self_heal::body())
             .with_pack(pack_hubs::declaration(), pack_hubs::body())
@@ -132,7 +145,7 @@ impl Vault {
             .reaching(CODE_HOST, &service)
             .reaching(INBOX_HOST, &inbox);
         let mut vault = proofs_host::Vault::open(build);
-        for declaration in [pack_tasks::declaration(), pack_self_heal::declaration(), pack_hubs::declaration(), shelf_decl, declaration()] {
+        for declaration in their_declarations.iter().cloned().chain([pack_tasks::declaration(), pack_self_heal::declaration(), pack_hubs::declaration(), shelf_decl, declaration()]) {
             vault.install(&declaration);
         }
         vault.never_ask_for_reversible_work();
@@ -185,10 +198,15 @@ impl Vault {
 
     /// A package from a hub, the maker bound, an issue about the package filed by `who`, and its preview by `who`.
     pub fn with_a_preview(&mut self, who: Option<KeyHandle>) -> Kept {
+        self.with_a_preview_of(who, NOTE)
+    }
+
+    /// The same for an issue whose note is `note`.
+    pub fn with_a_preview_of(&mut self, who: Option<KeyHandle>, note: &str) -> Kept {
         let (hub, hash) = self.package_from_a_hub("Quillfeather shelf", "# Heron ledger\nCount the herons.\n");
         let maker = maker_of_hub(hub);
         self.bind_maker(maker);
-        let issue = self.report(who, &hash, NOTE);
+        let issue = self.report(who, &hash, note);
         let previewed: Previewed = self.done_by(who, verbs::PREVIEW, &PreviewArgs { issue, category: "bug".into() }, home());
         Kept { issue, maker, previewed }
     }

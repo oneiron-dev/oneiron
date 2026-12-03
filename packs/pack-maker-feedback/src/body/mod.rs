@@ -2,6 +2,7 @@
 //! a batch), judges no permission and starts nothing; every row it reads is cut to the call's place.
 
 mod bundle;
+mod filter;
 mod intake;
 mod interview;
 mod maker;
