@@ -1,12 +1,12 @@
 # crm: notes of the first build
 
-- Lines of Rust: 4,154 of code (2,628 written in this build: `lib.rs`, `declaration.rs`, `forms.rs`, `body/`; 1,526
-  in the twelve modules of pure rules ported ahead of it, `PORTED.md`), 1,619 of tests (797 in the modules' own,
-  109 in `src/tests.rs`, 713 in `tests/crm/`). 5,773 lines by the budget's count.
+- Lines of Rust: 4,161 of code (2,635 written in this build: `lib.rs`, `declaration.rs`, `forms.rs`, `body/`; 1,526
+  in the twelve modules of pure rules ported ahead of it, `PORTED.md`), 1,667 of tests (797 in the modules' own,
+  109 in `src/tests.rs`, 761 in `tests/crm/`). 5,828 lines in all.
 - `cargo check -p pack-crm` after a one-line edit: 0.87 to 0.94 s; `cargo test -p pack-crm`: 4.9 to 8.9 s
   (`tools/crate_seconds.sh pack-crm`, three runs on the builders' machine under the load of other builds; the doors
-  alone ran in 2.2 s on a quiet minute and in 22 s on a loaded one). 58 tests: 46 pure (the ported rules' properties
-  among them) and 12 in a rooted vault through the base host.
+  alone ran in 2.2 s on a quiet minute and in 22 s on a loaded one). 59 tests: 46 pure (the ported rules' properties
+  among them) and 13 in a rooted vault through the base host.
 - Files opened or searched outside the crate: about 53 of the tree (the guide; the packs notes, mail, calendar,
   compliance, saved-query and egress-policy as examples and for their forms; 15 files of the core for signatures and
   for two refusals; the set-up of `proofs-host`), and the shared pages of the core's news and of four packs' names.
@@ -58,7 +58,7 @@ Choices built and marked in the code or said here:
 | # | Sentence | State | Test or need |
 | --- | --- | --- | --- |
 | 1 | a member enrolled by hand; `crm.stage.advance` with an evidence row lands and names its evidence; with none it is refused `crm.no_evidence` | PASSED | `a_member_enrolled_by_hand_and_crm_stage_advance_with_an_evidence_row_the_stage_lands_and_names_its_evidence_and_with_no_evidence_row_it_is_refused_with_crm_no_evidence` (also: a row that is not there is no evidence; a stage does not go back; a class the ladder does not name earns nothing) |
-| 2 | "entered" delivered twice: one membership, one due send; "left" exits only a membership the query made | PASSED through the backstop job (`crm.enrol.scan`, every 30 s, reading `savedquery.changes`), under the Owner's admission at the campaign. NOT PASSED: the hearing of the change record itself (CRM-N1: the Gate tells no hearer a row of another pack's table read by the readers of its sources; `crm.enrol` never fires) | `a_change_entered_from_saved_query_delivered_twice_gives_one_membership_and_one_due_send_and_left_exits_only_a_membership_the_query_made`; with no admission: `with_no_admission_at_the_campaign_an_enrolment_by_the_query_waits_for_a_person_and_accepted_it_is_due_its_first_step` |
+| 2 | "entered" delivered twice: one membership, one due send; "left" exits only a membership the query made | PASSED through the backstop job (`crm.enrol.scan`, every 30 s, reading `savedquery.changes`), under the Owner's admission at the campaign. NOT PASSED: the hearing of the change record itself (CRM-N1: the Gate tells no hearer a row of another pack's table read by the readers of its sources; `crm.enrol` never fires) | `a_change_entered_from_saved_query_delivered_twice_gives_one_membership_and_one_due_send_and_left_exits_only_a_membership_the_query_made` (it also enters the query a second time: a new epoch is a new entry into the campaign with one first step of its own); with no admission: `with_no_admission_at_the_campaign_an_enrolment_by_the_query_waits_for_a_person_and_accepted_it_is_due_its_first_step` |
 | 3 | a launched campaign's due step sends exactly one message through mail's send verb with the reviewed copy; after a close, a reopen and a tick still one | PASSED, under the DEFAULT asking policy (two asks of the Owner, mail's draft and mail's send, each answered once); counted at the far side (mail's own service on loopback) | `a_launched_campaigns_due_step_sends_exactly_one_message_through_mails_send_verb_with_the_reviewed_copy_and_after_a_close_a_reopen_and_a_tick_still_one`; beside it `a_persons_own_send_of_an_armed_entry_and_the_firing_at_its_moment_leave_one_message`, `the_second_step_of_a_program_is_armed_when_mails_row_proves_the_first_sent_and_a_paused_campaign_sends_nothing` |
 | 4 | the launcher's power taken back before a due step: refused, nothing sent, the receipt names the missing power | NOT PASSED | G12: a due step is handed over by the pack's own job under the pack's own Grant; no act runs for the launcher |
 | 5 | a reply "not interested" and a due step that cross: the member is exited and the step is refused as stale | PASSED, both ways round: the reply before the entry's moment (the firing is refused `crm.member_not_due`, nothing drafted), and the reply after mail's send was asked and before its yes (the yes sends nothing: the send named the membership's head, which changed) | `a_reply_not_interested_and_a_due_step_that_cross_the_member_is_exited_and_the_step_is_refused_as_stale` |
@@ -96,18 +96,18 @@ for each of four packs); a close, a reopen and more ticks with the same result o
 
 | Piece (brief section 3) | Old lines | Here | New lines |
 | --- | --- | --- | --- |
-| Membership as claims, and its fold: `K/claims/*`, `K/enrollment/reconcile.rs` | 990 | `member_fold` (ported), `body/member.rs`, `body/rows.rs` | 247 + 313 + 134 |
+| Membership as claims, and its fold: `K/claims/*`, `K/enrollment/reconcile.rs` | 990 | `member_fold` (ported), `body/member.rs`, `body/rows.rs` | 247 + 318 + 134 |
 | Stages on named evidence: `K/stage/*` | 1,366 | `ladder`, `stage_moves` (ported), `body/stage.rs` | 222 + 198 + 183 |
-| The rules of enrolment: `K/enrollment/detection.rs`, `manual.rs`, `audience.rs` | 980 | `body/hear.rs`; the intake rule is `reconcile_intake`; the detection pass is `saved-query`'s | 184 |
+| The rules of enrolment: `K/enrollment/detection.rs`, `manual.rs`, `audience.rs` | 980 | `body/hear.rs`; the intake rule is `reconcile_intake`; the detection pass is `saved-query`'s | 188 |
 | Programs, steps and the step's send: `K/enrollment/program.rs`, `step_connector.rs`, `target.rs`, `K/step_body.rs`, `K/sender.rs` | 2,262 | `step_rules`, `opt_out_line`, `sticky_sender` (ported), `body/campaign.rs`, `body/send.rs` | 252 + 126 + 62 + 204 + 257 |
 | The review of copy and its arms: `K/enrollment/copy_review.rs`, `copy_arms.rs`, `K/house_voice_guide.rs` | 1,009 | `copy_review_rule`, `arm_outcomes` (ported); a person's mark on the step | 98 + 51 |
 | Suppression, the one-click link, the sender that stays: `K/send_hygiene.rs`, `K/one_click_unsubscribe.rs`, `K/compliance/opt_out_language.rs` | 926 | `unsubscribe_link` (ported, not called: G24); the stop in `body/member.rs` | 42 |
 | The ladder as data, and its validator: `K/presets/*` | 853 | `ladder`, `consultancy_ladder` (ported); a ladder is a Record put by a verb (G93) | 169 |
 | The reads: `K/judgments.rs`, `K/surface/campaign.rs`, `membership.rs` | 1,306 | `fit_fold`, `judgment_rows` (ported); `crm.campaign.read`, `crm.members`, `crm.pipeline`, `crm.dossier` | 28 + 31 |
-| REWRITE: the declaration, the keys and the verbs (ten old files) | 1,462 | `lib.rs`, `declaration.rs`, `forms.rs`, `body/mod.rs` | 208 + 194 + 768 + 183 |
+| REWRITE: the declaration, the keys and the verbs (ten old files) | 1,462 | `lib.rs`, `declaration.rs`, `forms.rs`, `body/mod.rs` | 208 + 194 + 766 + 183 |
 | DROP: the queue and the frozen envelope, held asks, the ranking of homes, the private index | 4,340 | none; the invariants are doors: one entry is one send (sentences 3 and 5); a reviewed step sends the copy that was approved (sentence 3); `crm.members` is a read over claims | 0 |
 
-About 11,150 old lines ported or rewritten stand behind 4,154 new ones.
+About 11,150 old lines ported or rewritten stand behind 4,161 new ones.
 
 A second reading of the port: `member_fold` was read again in this build against `K/enrollment/reconcile.rs`, line
 by line: the fold, its order of states, the merge of channels and the intake rule are the old file's. One rule of
