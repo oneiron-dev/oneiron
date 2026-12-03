@@ -414,10 +414,10 @@ fn press(core: &dyn CoreCalls, request: &EncodeRequest, mut row: SendRow, prepar
         Step::Held(held) => return Ok(Answer::waiting_on(held)),
         Step::Started(pressed) => row.press = Some(pressed.unwrap_or(prepared)),
     }
-    // The row says the press was made. When this write fails the row stays `Asked`: not confirmed, never again.
+    // The row says the press was made. When this write fails the row stays `Asked` with its press: not known (the
+    // look-up reads the asked press back), never again.
     row.state = SendState::Pressed;
-    let _ = put_journal(core, request, &row, binds);
-    answer(&Encoded::Leaving, Batch::new())
+    answer(&written_or_unknown(core, request, &row, binds, Encoded::Leaving), Batch::new())
 }
 
 /// A RUN AGAIN of the act whose journal holds the prepared step (after the Owner's yes or no on the held press). The
@@ -448,8 +448,17 @@ fn settle(core: &dyn CoreCalls, request: &EncodeRequest, mut row: SendRow, prepa
         None => (SendState::NotKnown { reason: "step_not_told".into() }, Encoded::Unknown),
     };
     row.state = state;
-    let _ = put_journal(core, request, &row, binds);
-    answer(&encoded, Batch::new())
+    answer(&written_or_unknown(core, request, &row, binds, encoded), Batch::new())
+}
+
+/// The journal's last word on a press that was asked, and the send's answer: the answer when the row is written, else
+/// `Unknown` (the row stays `Asked` with its press, which the look-up reads back; `Encoded::Unknown` has no place for
+/// the refusal's reason: NAMES-GAP[channels]).
+fn written_or_unknown(core: &dyn CoreCalls, request: &EncodeRequest, row: &SendRow, binds: &[RowKey], encoded: Encoded) -> Encoded {
+    match put_journal(core, request, row, binds) {
+        Ok(None) => encoded,
+        Ok(Some(_)) | Err(_) => Encoded::Unknown,
+    }
 }
 
 /// The message box a run again clears after a send that went nowhere: found again by its exact name on a fresh look
@@ -540,10 +549,10 @@ fn lookup(cx: &ActContext, view: &dyn View, request: LookupRequest, core: &dyn C
         SendState::NotPressed { reason } => {
             return answer(&LookedUp::Refused { reason: reason.clone() }, Batch::new());
         }
-        SendState::Asked => return answer(&LookedUp::CannotTell, Batch::new()),
-        // Not known (the box would not tell the step's end, e.g. while a person was awaited) is read back as a press:
-        // taken only on proof.
-        SendState::Pressed | SendState::NotKnown { .. } => {}
+        SendState::Asked if row.press.is_none() => return answer(&LookedUp::CannotTell, Batch::new()),
+        // Not known (the box would not tell the step's end, e.g. while a person was awaited), or a press asked whose
+        // end was never written, is read back as a press: taken only on proof.
+        SendState::Asked | SendState::Pressed | SendState::NotKnown { .. } => {}
     }
     // The whole look, every page; a person who holds the seat: wait for them; anything else: cannot tell.
     let observed = match look(core, row.seat) {

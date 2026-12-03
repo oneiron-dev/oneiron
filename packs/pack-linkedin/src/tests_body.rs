@@ -568,10 +568,12 @@ fn the_journal_is_committed_before_the_page_is_touched_and_a_send_without_it_pre
 
     let mut unknown = Bench::new(Site::Shows);
     unknown.core.refuse_journal_from.set(Some(3));
-    assert_eq!(unknown.send("send 1").unwrap(), Encoded::Leaving, "the press was asked; its last write was refused");
+    assert_eq!(unknown.send("send 1").unwrap(), Encoded::Unknown, "the press was asked; its last write was refused: not known");
     assert_eq!(unknown.journal()[0].state, SendState::Asked);
     unknown.core.refuse_journal_from.set(None);
     assert_eq!((unknown.send("send 1").unwrap(), unknown.pressed()), (Encoded::Unknown, 1), "not confirmed, and never sent again");
+    let ask = LookupRequest { identity: id("identity"), key: id("send 1") };
+    assert_eq!(unknown.run::<_, LookedUp>(&verbs::LOOKUP, &ask, Vec::new()).unwrap(), LookedUp::Taken { service_id: "urn:li:msg:2".into() }, "an asked press is read back");
 }
 
 /// Sentence 2 on the bench (the reading's MED tests_body.rs:241): a site that takes the press and shows nothing of

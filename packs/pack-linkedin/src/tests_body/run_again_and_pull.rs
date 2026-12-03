@@ -106,6 +106,21 @@ fn when_the_box_tells_nothing_of_the_step_the_run_again_answers_not_known_and_th
     }
 }
 
+/// LOW body.rs:443 (the fourth reading): a run again after the yes whose journal write is refused answers Unknown,
+/// never Leaving over a row that stays `Asked`; the look-up reads the asked press back and finds the message.
+#[test]
+fn after_the_yes_a_refused_journal_write_answers_unknown_and_the_look_up_reads_the_press_back() {
+    let mut bench = Bench::new(Site::PressIsHeld);
+    let request = bench.request("send", "send 1", THREAD, WORDS);
+    assert!(bench.act(&verbs::ENCODE, &request, one(ADA.1)).unwrap().waits_on.is_some());
+    bench.core.yes();
+    bench.core.refuse_journal_from.set(Some(bench.core.journal_writes.get() + 1));
+    assert_eq!((bench.again(&verbs::ENCODE, &request, one(ADA.1)).unwrap(), bench.pressed()), (Encoded::Unknown, 1));
+    assert_eq!(bench.journal()[0].state, SendState::Asked);
+    let ask = LookupRequest { identity: id("identity"), key: id("send 1") };
+    assert_eq!(bench.run::<_, LookedUp>(&verbs::LOOKUP, &ask, Vec::new()).unwrap(), LookedUp::Taken { service_id: "urn:li:msg:2".into() });
+}
+
 /// The twin of HIGH body.rs:279 for a request to connect: after the yes the run again asks no press and does not read
 /// the target's control anew (it shows pending now): it answers the press that went, not "already pending".
 #[test]
