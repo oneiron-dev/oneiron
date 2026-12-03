@@ -11,8 +11,10 @@ fn the_declaration_is_pinned_and_reads_back_as_written_and_every_word_is_declare
     let decl = declaration();
     assert_eq!(body().pin(), decl.pin());
     assert_eq!(Declaration::decode(&decl.encode()), Ok(decl.canonical()));
-    for word in words::ERRORS {
-        assert!(decl.words.error_words.contains(word));
+    // No word is declared twice, and each is the pack's own.
+    let mut seen = std::collections::BTreeSet::new();
+    for word in decl.words.error_words.iter().chain(&decl.words.receipt_words) {
+        assert!(word.as_str().starts_with("experiment.") && seen.insert(word.clone()), "{word} is declared once, under the pack's name");
     }
     assert_eq!(decl.words.receipt_words, words::RECEIPTS.to_vec());
 }
@@ -35,6 +37,30 @@ fn both_ports_stay_inside_the_vault_and_every_undo_names_a_declared_verb() {
     for job in &decl.jobs {
         assert!(decl.verbs.iter().any(|verb| verb.name == job.name) && decl.grant_asked.powers.contains(&job.name));
     }
+}
+
+/// The Gate asks the body whether a frame reads before it holds an act: a frame whose arguments do not read as the
+/// verb's input form is not held, and the one reader is the body's own.
+#[test]
+fn a_frame_whose_arguments_do_not_read_as_the_verbs_input_form_is_not_one_the_body_reads() {
+    let frame = |args: Vec<u8>| core_pack_api::ActInput { args, ..core_pack_api::ActInput::default() }.encode();
+    let of_a_campaign = encoded(&CampaignRef { campaign: core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("experiment.frame_test"), &[b"a campaign"]) });
+    let body = body();
+    assert!(body.reads_input(&crate::verbs::CLOSE, &frame(of_a_campaign.clone())));
+    assert!(body.reads_input(&crate::verbs::SELECT, &frame(of_a_campaign.clone())));
+    for verb in [crate::verbs::OPEN, crate::verbs::FORK, crate::verbs::CONFIRM, crate::verbs::CASES_AUTHOR, crate::verbs::PICK_RECORD] {
+        assert!(!body.reads_input(&verb, &frame(vec![0xff; 3])), "{verb} does not read three bytes of no form");
+        assert!(!body.reads_input(&verb, &[0xff; 3]), "{verb} does not read a frame that is none");
+    }
+    assert!(!body.reads_input(&crate::verbs::HEARD, &frame(of_a_campaign)), "the entry that hears reads the core's own frame of changes");
+}
+
+/// Nothing takes a void back: the verb that voids a verdict declares no undo.
+#[test]
+fn the_void_of_a_verdict_declares_that_nothing_takes_it_back() {
+    let decl = declaration();
+    let void = decl.verbs.iter().find(|verb| verb.name == crate::verbs::VERDICT_VOID).expect("declared");
+    assert!(matches!(&void.access, core_pack_api::Access::Write { undo: Undo::OneWay, .. }));
 }
 
 /// Sentence 7, its first half: the pack's own table of outside requests is empty, and no operation of its ports

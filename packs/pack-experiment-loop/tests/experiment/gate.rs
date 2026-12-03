@@ -135,7 +135,8 @@ fn a_tie_on_every_axis_writes_not_better_and_a_candidate_that_lost_was_pruned_or
     owner_confirming(&mut bed.vault, verbs::EXPOSE, &made.serving(), home());
     let tie: Confirmed = bed.vault.owner(verbs::CONFIRM, &made.serving(), home());
     assert_eq!(tie.word, VerdictWord::NotBetter, "a tie is not better");
-    // The candidate that lost is pruned, and is a parent; its child is marked invalid, and is a parent; both weave.
+    // The candidate that lost is pruned, and is a parent of a fork; its child is marked invalid, and is a parent of a
+    // fork too.
     let pruned: CandidateState = bed.vault.owner(verbs::PRUNE, &CandidateMark { candidate: made.candidate, reason: MarkReason::Lost }, home());
     assert_eq!(pruned.state, CandidateStateWord::Pruned);
     let child = bed.fork(made.campaign, made.candidate.hash, "a child of the one that lost");
@@ -147,7 +148,8 @@ fn a_tie_on_every_axis_writes_not_better_and_a_candidate_that_lost_was_pruned_or
     assert_eq!(state_of(made.candidate.hash), Some((CandidateStateWord::Pruned, Some(MarkReason::Lost), vec![INCUMBENT])));
     assert_eq!(state_of(child.hash), Some((CandidateStateWord::Invalid, Some(MarkReason::Broken), vec![made.candidate.hash])));
     assert_eq!(state_of(grandchild.hash), Some((CandidateStateWord::Made, None, vec![child.hash])));
-    assert_eq!((bed.rows_in(&kinds::CANDIDATE), bed.verdicts(made.candidate).len()), (3, 1), "every candidate is still a row, and the verdict that lost is kept");
+    let kept: Vec<VerdictWord> = bed.verdicts(made.candidate).iter().map(|verdict| verdict.word).collect();
+    assert_eq!((bed.rows_in(&kinds::CANDIDATE), kept, bed.rows_in(&kinds::VERDICT)), (3, vec![VerdictWord::NotBetter], 1), "every candidate is still a row, and the verdict that lost is kept with its word");
 }
 
 /// Sentence 8.
@@ -167,6 +169,13 @@ fn an_erase_of_a_cases_source_reaches_the_case_and_the_verdict_stays_with_one_ca
     bed.vault.erase(&made.sealed_cases[0], home());
     assert_eq!((bed.rows_in(&kinds::CASE), bed.rows_in(&kinds::VERDICT)), (3, 1), "the case went with its source; the verdict stays");
     assert_eq!(tables_of_the_pack_holding(&mut bed.vault, &erased_source), Vec::<String>::new(), "no row of the pack's holds the erased source's key");
+    // The whole Store, every table: the erased source's key stands only in rows of the core's own that keep an id
+    // of what was erased (the ask of the erase, its call and receipt lines, Memory's mark of it, the copies' carry
+    // and confirmation of it): no row of a pack's, and no row of Memory's content.
+    let every: std::collections::BTreeSet<String> = bed.vault.tables_holding(&erased_source).into_iter().map(|table| table.split(' ').next().unwrap_or_default().to_string()).collect();
+    bed.vault.reopen();
+    let of_the_core = ["checkin.activity", "gate.call", "gate.receipt_line", "gate.receipt_line_here", "memory.mark", "replica.erase_carry", "replica.erase_confirmation"];
+    assert_eq!(every.iter().map(String::as_str).collect::<Vec<_>>(), of_the_core, "only the core's own rows of the erase name the erased source");
     switch_the_loop(&mut bed.vault, true);
     let [verdict] = bed.verdicts(made.candidate).try_into().expect("the verdict stays");
     assert_eq!((verdict.cases, verdict.scored, verdict.word), (1, 2, VerdictWord::Better), "the verdict names one case fewer than it was scored on");

@@ -81,7 +81,7 @@ pub(crate) fn author(call: &Call, args: AuthorArgs) -> Result<Answer, Refusal> {
     let memory = call.core.memory();
     let from_the_thing = [args.thing.clone()];
     let mut batch = Batch::new();
-    let mut sources = Vec::new();
+    let (mut sources, mut cut) = (Vec::new(), std::collections::BTreeSet::new());
     let mut marked = std::collections::BTreeSet::new();
     for case in &args.cases {
         // The family is the SOURCE's: the one it has, or the one of the row it was written from. A caller's other
@@ -103,7 +103,8 @@ pub(crate) fn author(call: &Call, args: AuthorArgs) -> Result<Answer, Refusal> {
             }
             None => {}
         }
-        if sources.contains(&case.source) {
+        // A source named twice is one case: it enters the list at its first naming.
+        if !cut.insert(case.source.clone()) {
             continue;
         }
         sources.push(case.source.clone());
@@ -118,7 +119,8 @@ pub(crate) fn author(call: &Call, args: AuthorArgs) -> Result<Answer, Refusal> {
     done(&state_of(cohort, &row), batch.and(put_cohort(call, cohort, place, &row)?))
 }
 
-/// The most flagged pairs one cut keeps. A ceiling that bounds what one act writes, no policy.
+/// The most flagged pairs one cut keeps as rows; past it the pairs are counted and not kept. A ceiling that bounds
+/// what one act writes, no policy: it refuses no cut.
 pub const FLAGS_KEPT_MAX: usize = 4_096;
 
 const PURPOSE_SHINGLE: core_pack_api::base::fingerprint::Purpose = core_pack_api::base::fingerprint::Purpose::new("experiment.cut_audit.shingle");
@@ -158,15 +160,14 @@ fn near_copy_audit(call: &Call, cohort: Id, place: core_pack_api::rows::scope::P
     let (member_texts, other_texts) = (texts(members, 0), texts(&others, members.len()));
     let hash = |bytes: &[u8]| u64::from_be_bytes(Id::of(PURPOSE_SHINGLE, &[bytes]).as_bytes()[..8].try_into().expect("eight bytes"));
     let (comparisons, flagged) = crate::case_cut_audit::near_copies(&member_texts, &other_texts, shingle_size as usize, threshold as u32, hash).map_err(|refusal| match refusal {
-        crate::case_cut_audit::CutAuditRefusal::TooManyComparisons { members, compared, max } => Refusal::new(words::CEILING_REACHED, format!("the near-copy audit would score {members} cases of the cut against {compared} cases of other purposes, more than {max} pairs (COMPARISONS_MAX): cut in parts")),
+        crate::case_cut_audit::CutAuditRefusal::TooManyComparisons { members, compared, max } => Refusal::new(words::CEILING_REACHED, format!("the near-copy audit would score {members} cases of the cut against {compared} cases of other purposes, more than {max} pairs (COMPARISONS_MAX)")),
         other => Refusal::new(words::CEILING_REACHED, format!("{} or {} is out of the audit's range ({other:?})", keys::CASES_SHINGLE_SIZE, keys::CASES_NEAR_COPY_THRESHOLD)),
     })?;
-    if flagged.len() > FLAGS_KEPT_MAX {
-        return Err(Refusal::new(words::CEILING_REACHED, format!("the near-copy audit flagged more than {FLAGS_KEPT_MAX} pairs (FLAGS_KEPT_MAX): cut in parts")));
-    }
+    // A flag is for review and changes no membership: a cut with more flagged pairs than one act keeps is still
+    // cut whole. Every pair is counted; the first FLAGS_KEPT_MAX, in the audit's order, are kept as rows.
     let mut batch = Batch::new();
     let source_at = |n: usize| if n < members.len() { members[n].clone() } else { others[n - members.len()].clone() };
-    for flag in &flagged {
+    for flag in flagged.iter().take(FLAGS_KEPT_MAX) {
         let (member, other) = (source_at(flag.member_case), source_at(flag.other_case));
         let row = FlagRow { member: member.clone(), other: other.clone(), other_cohort: cohort_of[flag.other_case - members.len()], intersection: flag.intersection, union: flag.union };
         let put = call.core.memory().put_table_row(call.view, call.kind(&kinds::FLAG), &call.writer(), draft(rows::flag_key(cohort, &member, &other), kinds::FLAG, place, &row)?, &[member, other])?;

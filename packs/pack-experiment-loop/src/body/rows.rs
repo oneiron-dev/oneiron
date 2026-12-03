@@ -62,9 +62,6 @@ pub struct AxesNamedRow {
     pub record: Id,
 }
 
-/// The length of an id's stored form.
-pub const ID_BYTES: usize = 33;
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CampaignRow {
     pub target: Target,
@@ -356,5 +353,5 @@ pub fn source_key(thing: &RowKey, source: &RowKey) -> RowKey {
 
 /// The campaign a key of the verdict table sits under.
 pub fn campaign_of(key: &RowKey) -> Option<Id> {
-    key.key.get(..ID_BYTES).and_then(Id::from_stored)
+    core_pack_api::rows::store::subject_of_key(&key.key)
 }

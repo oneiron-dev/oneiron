@@ -101,8 +101,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // Cases that were shown stay shown.
         VerbDecl::write(verbs::EXPOSE, form::SCORE_ARGS, form::EXPOSED, REVERSIBLE_WORK, Undo::OneWay, &case_rows),
         scores(VerbDecl::write(verbs::CONFIRM, form::SCORE_ARGS, form::CONFIRMED, REVERSIBLE_WORK, by(verbs::VERDICT_VOID), &verdict_rows)),
-        // A later row voids one verdict and the first stays; a confirm on a fresh cohort writes a new one.
-        VerbDecl::write(verbs::VERDICT_VOID, form::VERDICT_REF, form::CONFIRMED, REVERSIBLE_WORK, by(verbs::CONFIRM), &verdict_rows),
+        // A later row voids one verdict and the first stays. Nothing takes a void back: a confirm said again
+        // answers the void verdict, and one on a fresh cohort writes another verdict beside it.
+        VerbDecl::write(verbs::VERDICT_VOID, form::VERDICT_REF, form::CONFIRMED, REVERSIBLE_WORK, Undo::OneWay, &verdict_rows),
         VerbDecl::read(verbs::VERDICT_GET, form::VERDICT_ASK, form::VERDICTS),
         // The scoring's own read of an output's row; the body answers no caller but the pack's own body.
         VerbDecl::read(verbs::OUTPUT_DIGEST, form::OUTPUT_REF, form::OUTPUT_DIGEST),

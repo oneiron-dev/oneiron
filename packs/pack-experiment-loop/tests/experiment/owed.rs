@@ -157,7 +157,7 @@ fn a_voided_verdict_stays_as_a_row_and_the_candidate_is_served_again_on_a_fresh_
     owner_confirming(&mut bed.vault, verbs::EXPOSE, &made.serving(), home());
     let first: Confirmed = bed.vault.owner(verbs::CONFIRM, &made.serving(), home());
     let of = VerdictRef { campaign: made.campaign, verdict: first.verdict };
-    let _: Confirmed = bed.vault.owner(verbs::VERDICT_VOID, &of, home());
+    owner_confirming(&mut bed.vault, verbs::VERDICT_VOID, &of, home());
     let twice = refused(bed.vault.owner_answer(verbs::VERDICT_VOID, &of, home()));
     assert_eq!(twice.word.as_str(), "experiment.verdict_already_void", "{twice}");
     // A confirm said again for the same candidate and cohort answers the verdict that stands there: no second row.
