@@ -264,7 +264,7 @@ pub(crate) mod test_zones {
 mod tests {
     use proptest::prelude::*;
 
-    use super::test_zones::{GAP_DAY, TestZones};
+    use super::test_zones::{GAP_DAY, TestZones, civil_from_days};
     use super::*;
 
     proptest! {
@@ -306,5 +306,20 @@ mod tests {
             wall_window_to_utc(&TestZones, 0, 0, 60, "Nowhere/Else"),
             Err(BookingRefusal::InvalidConfig(_))
         ));
+    }
+
+    /// The UTC wall's instant of a date is the inverse of the civil date of a day, over every day of 400 years
+    /// from the epoch; a date or a time that does not exist, and a day before the epoch, have none.
+    #[test]
+    fn the_utc_walls_instant_of_a_date_is_its_day_and_second_and_a_date_that_does_not_exist_has_none() {
+        for day in (0..146_097_i64).step_by(13).chain([58, 59, 60, 365, 366, 789, 11_016, 20_520]) {
+            let (year, month, of_month) = civil_from_days(day);
+            assert_eq!(utc_wall_instant(year, month, of_month, 13, 30, 59), Some(day as u64 * 86_400 + 13 * 3_600 + 30 * 60 + 59), "day {day}: {year}-{month}-{of_month}");
+        }
+        assert_eq!(utc_wall_instant(1970, 1, 1, 0, 0, 0), Some(0));
+        assert_eq!(utc_wall_instant(2024, 2, 29, 0, 0, 0), Some(19_782 * 86_400), "a leap day");
+        for never in [(2026, 2, 30, 9, 0, 0), (2025, 2, 29, 9, 0, 0), (2026, 13, 1, 9, 0, 0), (2026, 0, 1, 9, 0, 0), (2026, 4, 31, 9, 0, 0), (2026, 4, 0, 9, 0, 0), (2026, 4, 1, 24, 0, 0), (2026, 4, 1, 9, 60, 0), (2026, 4, 1, 9, 0, 60), (1969, 12, 31, 23, 59, 59)] {
+            assert_eq!(utc_wall_instant(never.0, never.1, never.2, never.3, never.4, never.5), None, "{never:?}");
+        }
     }
 }

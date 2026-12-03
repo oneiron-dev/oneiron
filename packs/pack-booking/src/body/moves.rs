@@ -139,8 +139,9 @@ impl BookingBody {
             meeting_link: None,
             evidence: Vec::new(),
         };
-        // The put's request carries the event type's key: the call names the event type's row.
-        let written = calendar_write(call, &calendar::EVENT_PUT, &put, vec![entity_key(hold.event_type)])?;
+        // The put's request carries the event type's key and the held slot: the call names the event type's row and
+        // the hold's.
+        let written = calendar_write(call, &calendar::EVENT_PUT, &put, vec![entity_key(hold.event_type), key.clone()])?;
         let event = written.event;
         // The booker and the sending account are PINNED on the booking's row: the invitation of this booking goes to
         // this address from this account, whatever the event's attendees and the page's terms say later.

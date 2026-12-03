@@ -9,9 +9,10 @@ use proofs_host::done;
 
 const NO_POWER_WORD: &str = "grant.missing_power";
 
-/// Sentence 8, but its deposit row and its refusal while a refund is owed (the deposit's moves are not built).
+/// Sentence 8, but its deposit row and its refusal while a refund is owed (THE MONEY PATH IS CLOSED UNTIL G58). The
+/// booking's row pins the invitation's recipient: the scan of EVERY table after the erase finds the address nowhere.
 #[test]
-fn a_member_with_no_power_at_the_pages_place_reads_no_hold_token_or_booking_and_the_erase_of_the_event_takes_its_claims_its_booking_row_and_its_tokens() {
+fn a_member_with_no_power_at_the_pages_place_reads_no_hold_token_or_booking_and_the_erase_of_the_event_takes_its_claims_its_booking_row_with_the_pinned_recipient_and_its_tokens() {
     let mut vault = vault();
     let page = published_page(&mut vault);
     let day = tomorrow(&vault);
@@ -53,6 +54,7 @@ fn a_member_with_no_power_at_the_pages_place_reads_no_hold_token_or_booking_and_
     assert!(naming.len() >= 8, "the scan finds the pack's rows before the erase: {naming:?}");
     let words = tables_holding(&mut vault, BOOKER.as_bytes());
     assert!(words.iter().any(|table| table.contains("(booking.booker)")), "the booker's address is in the pack's claim before the erase: {words:?}");
+    assert!(words.iter().any(|table| table.contains("booking.booking")), "and in the booking's row, which pins the invitation's recipient: {words:?}");
 
     // The erase reaches everything with the pack's body switched off.
     let switch = |vault: &mut Vault, verb: core_pack_api::base::register::Name| done(vault.owner_answer(verb.clone(), &pack_booking::PACK, core_vault::log::log_place()), &verb);
@@ -98,8 +100,10 @@ fn the_facts_the_packs_own_work_states_wait_for_approval_and_an_owners_cancel_is
 /// A caller with the powers and no role is asked: the confirm is held, and under its yes the nested
 /// `calendar.event.put` (another pack's verb) asks again. The confirm does not wait on it: it ends refused, the
 /// held put ends with it, no event and no booking is left, and the hold still stands for a caller who is not asked.
+/// This proves the CLEAN REFUSAL only. NOT PASSED: a press of such a caller that is approved and BOOKS (the need
+/// BOOK-N3: a body that waited would solve again after the yes and find the slot busy by its own event).
 #[test]
-fn a_confirm_whose_nested_put_is_held_ends_refused_and_leaves_no_event_and_no_booking() {
+fn a_confirm_by_a_caller_for_whom_calendars_put_asks_is_not_waited_on_it_ends_refused_and_leaves_no_event_and_no_booking() {
     use core_gate::types::CallAnswer;
     use pack_booking::forms::PressOutcome;
     let mut vault = vault();

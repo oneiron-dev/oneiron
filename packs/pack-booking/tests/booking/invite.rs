@@ -56,11 +56,13 @@ fn yes_to_every_ask(vault: &mut Vault) -> Vec<String> {
 /// of a booking whose page names a mail account arms ONE invitation; it asks (an outbound send); after the yes,
 /// calendar writes ONE draft of mail's from the event, to the booker the booking's row pins, and asks mail's own send; a
 /// press again and a close, a reopen and ticks add none; a move sends the same UID at the next SEQUENCE; a cancel
-/// asks the CANCEL, which calendar sends only where mail says the invitation left (here: nowhere). NOT PASSED: "leaves, counted at a service": mail's send
-/// ends `gate.not_available_here` (no mail service in a pack's test vault, as calendar reports it: CAL4-C-STAND-IN);
-/// and calendar's agreement Setting stands off here, in place of the page Grant (G39; the next door).
+/// asks the CANCEL, which calendar sends only where mail says the invitation left (here: nowhere). What is counted
+/// is calendar's row of the invitation and mail's DRAFT, not a mail at a service. NOT PASSED: "leaves, counted at a
+/// service": this door sets up no stand-in of the mail service, so mail's send ends `gate.not_available_here` (the
+/// stand-in mail's own doors use is not a helper another pack's doors can call); and calendar's agreement Setting
+/// stands off here, in place of the page Grant (G39; the next door).
 #[test]
-fn a_confirmed_booking_on_a_page_that_names_a_mail_account_asks_one_invitation_to_its_booker_a_press_again_adds_none_a_move_sends_the_next_sequence_and_a_cancel_takes_back_only_what_left() {
+fn a_confirmed_booking_on_a_page_that_names_a_mail_account_asks_one_invitation_and_calendar_drafts_one_mail_to_its_booker_a_press_again_adds_none_a_move_drafts_the_next_sequence_and_a_cancel_is_refused_where_no_invitation_left() {
     let (mut vault, account) = vault_with_mail();
     let off = vault.set(None, pack_calendar::keys::INVITE_REQUIRES_AGREEMENT, Value::Bool(false));
     vault.done_or_confirmed(off, &Name::new("setting.set"));
