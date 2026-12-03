@@ -79,7 +79,8 @@ pub mod verbs {
     pub const WORKFLOW_SAVE: Name = Name::new("plan.workflow.save");
     pub const WORKFLOW_GET: Name = Name::new("plan.workflow.get");
     pub const WORKFLOW_RUN: Name = Name::new("plan.workflow.run");
-    /// The verbs that write, and the verbs that read: the role presets are made from these two lists.
+    /// The verbs that write: the powers of a project's lead (the cut, the launch, the team), given by the Owner's
+    /// Grant alone. The verbs that read: what the role presets give an admin and a member.
     pub const WRITES: &[Name] = &[CUT, WITHDRAW, APPLY, LAUNCH, TEAM_START, TEAM_VOTE, TEAM_SUBMIT, TEAM_RECORD, WORKFLOW_SAVE, WORKFLOW_RUN];
     pub const READS: &[Name] = &[SHAPE, GET, FORECAST, TEAM_GET, WORKFLOW_GET];
 }

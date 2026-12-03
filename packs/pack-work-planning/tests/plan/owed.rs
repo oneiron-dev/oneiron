@@ -161,7 +161,9 @@ fn plan_shape_ranks_solo_first_then_the_shipped_shapes_of_a_team_and_refuses_mor
 #[test]
 fn an_agents_plan_is_stored_only_after_the_owners_yes_and_its_apply_makes_each_task_once_and_every_ask_below_it_names_the_plans_row() {
     let mut plans = Plans::open();
-    let agent = plans.vault.let_in_agent("Planner", Some(project()));
+    let agent = plans.vault.let_in_agent("Planner", None);
+    // The power `plan.cut` on an agent's Grant is what lets an agent plan: the Owner names the lead's powers on it.
+    plans.vault.give(core_pack_api::decls::grant::Holder::person(agent.person), Some(core_pack_api::decls::grant::roles::MEMBER), verbs::WRITES, core_pack_api::decls::grant::Reach::At(project()));
     let cut = cut_of("orchard relocation", None, vec![spec("build", "dig the trenches", &[]), spec("test", "test the soil", &["build"]), spec("ship", "plant the saplings", &["test"])]);
     let held = plans.vault.call_as(&agent.key, verbs::CUT, &cut, project());
     assert!(matches!(held, CallAnswer::Held { .. }), "an agent's cut waits for the Owner: {held:?}");
@@ -200,7 +202,7 @@ fn an_agents_plan_is_stored_only_after_the_owners_yes_and_its_apply_makes_each_t
 #[test]
 fn a_withdrawn_plan_is_not_applied_an_applied_plan_is_not_withdrawn_and_a_cut_over_a_keys_bound_is_refused_and_names_the_key() {
     let mut plans = Plans::open();
-    let bea = plans.member("Bea", Some(project()));
+    let bea = plans.lead("Bea");
     let cut = |title: &str| cut_of(title, None, vec![spec("build", "dig the trenches", &[])]);
     let withdrawn = plans.cut(Some(&bea), &cut("the first try"));
     // Only the one who cut a plan withdraws or applies it.

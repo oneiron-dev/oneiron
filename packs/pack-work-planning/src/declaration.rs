@@ -134,11 +134,9 @@ fn declared_keys() -> Vec<KeyDecl> {
     ]
 }
 
-/// Who gets the pack's verbs: an admin, a member and a delegate (an agent's Grant) at their projects; a guest reads.
-/// The Owner holds every power. The power `plan.cut` on an agent's Grant is what lets an agent plan: no switch.
+/// Who gets the pack's verbs by a role: an admin and a member read at their places. The Owner holds every power.
+/// The writes (the cut, the launch, the team) are a project's lead's: no role of the core's names a project's lead,
+/// so no preset gives them, and the Owner's Grant names them (for a person or for an agent: no switch).
 fn role_presets() -> Vec<RolePreset> {
-    let all: Vec<Name> = verbs::WRITES.iter().chain(verbs::READS).cloned().collect();
-    let mut presets: Vec<RolePreset> = [roles::ADMIN, roles::MEMBER, roles::DELEGATE].into_iter().map(|role| RolePreset { role, powers: all.clone() }).collect();
-    presets.push(RolePreset { role: roles::GUEST, powers: verbs::READS.to_vec() });
-    presets
+    [roles::ADMIN, roles::MEMBER].into_iter().map(|role| RolePreset { role, powers: verbs::READS.to_vec() }).collect()
 }

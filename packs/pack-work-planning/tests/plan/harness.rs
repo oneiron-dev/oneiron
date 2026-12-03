@@ -6,6 +6,7 @@ use super::dispatch_fixture;
 use core_gate::types::CallAnswer;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::grant::{Holder, Reach};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Row, RowKey};
 use core_secret::KeyHandle;
@@ -60,6 +61,24 @@ impl Plans {
     pub fn member(&mut self, label: &str, at: Option<Place>) -> Member {
         let let_in = self.vault.let_in(label, at);
         Member { id: let_in.person.into(), key: let_in.key }
+    }
+
+    /// A member of the project whose Grant of the Owner's also names these powers, at the project (the core's own verb).
+    pub fn member_with(&mut self, label: &str, powers: &[Name]) -> Member {
+        let member = self.member(label, None);
+        self.vault.give(Holder::person(member.id), Some(core_pack_api::decls::grant::roles::MEMBER), powers, Reach::At(project()));
+        member
+    }
+
+    /// The project's lead: a member the Owner gives the lead's powers (the cut, the launch, the team). No role of
+    /// the core's names a project's lead, so no preset of the pack gives them (the notes name the need).
+    pub fn lead(&mut self, label: &str) -> Member {
+        self.member_with(label, verbs::WRITES)
+    }
+
+    /// A member of a team: a member of the project the Owner lets vote and hand in a result.
+    pub fn team_member(&mut self, label: &str) -> Member {
+        self.member_with(label, &[verbs::TEAM_VOTE, verbs::TEAM_SUBMIT])
     }
 
     /// A call at the project that must be done: by the Owner (`None`) or a member.

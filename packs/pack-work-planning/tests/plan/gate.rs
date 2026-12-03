@@ -141,7 +141,7 @@ fn team_seen(plans: &mut Plans, task: Id, team: Id) -> TeamSeen {
 #[test]
 fn a_vote_by_three_members_gives_three_ballots_one_count_and_one_pick_and_the_losers_submissions_are_archived_and_still_read() {
     let mut plans = Plans::open();
-    let (ann, bo, cy) = (plans.member("Ann", Some(project())), plans.member("Bo", Some(project())), plans.member("Cy", Some(project())));
+    let (ann, bo, cy) = (plans.team_member("Ann"), plans.team_member("Bo"), plans.team_member("Cy"));
     let task = plans.task(None, "name the new variety", Role::Task);
     let team = team_of(&mut plans, task, "vote", &[&ann, &bo, &cy], None).team;
     // A member's later submission stands in place of the one before, which is archived and kept.
@@ -164,9 +164,10 @@ fn a_vote_by_three_members_gives_three_ballots_one_count_and_one_pick_and_the_lo
     let mut count = vec![(ann.id, 1u32), (bo.id, 2u32)];
     count.sort();
     assert_eq!((open.count.clone(), open.pick), (Some(count), None), "one count, read from the ballots; no pick yet");
-    let outsider = plans.member("Dee", Some(project()));
+    let outsider = plans.team_member("Dee");
     assert_eq!(plans.refused(Some(&outsider), verbs::TEAM_VOTE, &VoteArgs { task, team, choice: bo.id }).word, words::NOT_OF_THE_TEAM);
-    assert_eq!(plans.refused(Some(&ann), verbs::TEAM_RECORD, &RecordArgs { task, team, pick: Some(ann.id), score: None, charged: None, digest: None }).word, words::NOT_OF_THE_TEAM, "only the lead records the pick");
+    let another_lead = plans.lead("Lee");
+    assert_eq!(plans.refused(Some(&another_lead), verbs::TEAM_RECORD, &RecordArgs { task, team, pick: Some(ann.id), score: None, charged: None, digest: None }).word, words::NOT_OF_THE_TEAM, "only the team's own lead records the pick");
     let recorded: Recorded = plans.done(None, verbs::TEAM_RECORD, &RecordArgs { task, team, pick: None, score: None, charged: None, digest: None });
     assert_eq!((recorded.pick, recorded.votes, recorded.archived), (Some(bo.id), 2, 2));
     let closed = team_seen(&mut plans, task, team);
@@ -190,7 +191,7 @@ fn a_vote_by_three_members_gives_three_ballots_one_count_and_one_pick_and_the_lo
 #[test]
 fn a_markets_referee_is_fixed_at_the_start_a_score_from_anyone_else_does_not_count_an_override_is_logged_beside_it_and_moves_no_award_and_a_member_whose_share_is_spent_is_refused_and_nothing_is_written() {
     let mut plans = Plans::open();
-    let (ann, bo, referee) = (plans.member("Ann", Some(project())), plans.member("Bo", Some(project())), plans.member("Ref", Some(project())));
+    let (ann, bo, referee) = (plans.member_with("Ann", &[verbs::TEAM_SUBMIT, verbs::TEAM_RECORD]), plans.team_member("Bo"), plans.member_with("Ref", &[verbs::TEAM_RECORD]));
     let owner: Id = plans.vault.owner_person().into();
     let task = plans.task(None, "breed the hardier stock", Role::Task);
     // A pool of 1,000 with the bounty share at its default of 200 per mille: 800 for two members, 400 each.
@@ -244,7 +245,7 @@ fn a_markets_referee_is_fixed_at_the_start_a_score_from_anyone_else_does_not_cou
 #[test]
 fn a_second_reader_with_no_grant_at_the_project_gets_no_plan_launch_team_or_ballot_from_any_read_of_the_pack() {
     let mut plans = Plans::open();
-    let (ann, bo, cy) = (plans.member("Ann", Some(project())), plans.member("Bo", Some(project())), plans.member("Cy", Some(project())));
+    let (ann, bo, cy) = (plans.team_member("Ann"), plans.team_member("Bo"), plans.team_member("Cy"));
     let mut specs = vec![spec("build", "dig the trenches", &[])];
     specs[0].definition = Some(definition("first"));
     let plan = plans.cut(None, &cut_of("orchard relocation", None, specs));
@@ -295,7 +296,7 @@ fn erasing_the_goals_task_erases_the_plan_and_its_launch_rows_and_erasing_a_task
     assert_eq!(pack_rows(&mut plans), 0, "no plan, no mark and no launch row is left");
 
     // A team and its ballots go with their task.
-    let (ann, bo, cy) = (plans.member("Ann", Some(project())), plans.member("Bo", Some(project())), plans.member("Cy", Some(project())));
+    let (ann, bo, cy) = (plans.team_member("Ann"), plans.team_member("Bo"), plans.team_member("Cy"));
     let task = plans.task(None, "name the new variety", Role::Task);
     let team = team_of(&mut plans, task, "vote", &[&ann, &bo, &cy], None).team;
     submit(&mut plans, &ann, task, team, "the name amber");
