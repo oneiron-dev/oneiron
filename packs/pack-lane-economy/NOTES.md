@@ -1,4 +1,12 @@
-# The lane economy (`lane`): notes of the first build
+# The lane economy (`lane`): notes of the first build and of the first mend run
+
+THE FIRST MEND RUN (the second reading of the first build, line by line; each line's answer is in the hand-in): every
+row is now written through Memory with the lane's project as its source; the hook judges an order by its binding
+limits and fails closed (a names gap of `gpu-jobs`); the lane's lead is refused as a reviewer (read through
+`project.read_seats`); a replaced seat keeps its late floor; a verdict names its result and is kept; a new idea's
+lapse is fixed at its seat; a minted period is followed by one sequential schedule; the pinned step follows the
+pinned track; offers are named by full id; the keys sit at the lane's project; only the proved runner declares a
+forecast. After it: `cargo check` 1.9 s after a one-line edit, build and tests 6.5 s, 65 tests (48 unit, 17 doors).
 
 The three numbers, on the builders' machine (shared with other builders):
 - `cargo check -p pack-lane-economy` after a one-line edit: 2.2 s, 1.1 s, 0.5 s in three runs (median 1.1 s).
@@ -187,6 +195,12 @@ NOT kept, each with its reason:
   notice is written, while the first machine's job fires). The claim's part of it (no order placed) waits for the claim.
 - A new-idea family's move to demand or interest on a confirmed promote (#10457, second clause): the old tree has
   the field (`graduated`) and no door that writes it, and the brief does not say who names the new track.
+- The brief's SHAPES (Entities and Records of Memory's): the kinds stay tables written with the lane's project as
+  source. The FAMILY as a source: LANE-N2 (narrowed). The ids of actors an erase of a person should scrub (the old
+  tree did): a row keyed by the person with `goes_with(people.person)` is the route; not built.
+- A contract's digest bound to a sealed note (the old admit refused an unsealed note or a digest that disagrees with
+  its sealed text): needs the owning pack's read of the note by its names.
+- The one who reserved a claim is refused as a reviewer where claims exist (G57).
 - The notices of an ended order, an unknown end and a returned machine (they hear `gpu`), and "no lead stands" (a
   Grant a body cannot read): only the overdue review's notice is written.
 - `lane.unknown.write_off_after` and the Owner's write-off: Line's (G57).
@@ -203,7 +217,7 @@ NOT kept, each with its reason:
   they meet; the fold then counts both. The one count across machines is the Line's issuer (G57, sentence 4).
 
 ## Needs of the core
-In `CORE-CHANGE-REQUESTS.md`: LANE-N1, LANE-N2, LANE-N3, LANE-N4 (filed by this build); G57, G56, G76, G193 (the brief's,
+In `CORE-CHANGE-REQUESTS.md`: LANE-N1, LANE-N2 (narrowed), LANE-N3 (narrowed), LANE-N4 (filed by the first build); LANE-N5, LANE-N6 (filed by the mend run); NAMES-GAP[gpu-jobs] (a read of where an order may land); G57, G56, G76, G193 (the brief's,
 not filed again). Built since the brief and used here: a job armed for one row (`When::PerArming`), a hook that
 reads its own pack's Settings and asks `run_before`, the receipt's word, an erase that reaches a row of a pack's
 own table, the Owners told to a body.

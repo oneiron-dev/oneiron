@@ -2,7 +2,9 @@
 //! The division of one period: the seats it funds, their floors, the reserve, the new-idea pool, the pinned and
 //! market pools, and one table of market ceilings for each rule in force, each rule taking an equal part of the
 //! market pool. A pure function of the lane's policy, its seats and each family's settled history in the window,
-//! all integer, so a replay gives the same period.
+//! all integer, so a replay gives the same period. The draw streams are this pack's own, named by their purposes
+//! (`lane.posterior_draw`, and `lane.cohort_block` in `cohort`): they are NOT the old tree's, so a period the old
+//! tree minted does not replay here; a later change of a stream takes a new purpose.
 
 use std::collections::BTreeMap;
 
