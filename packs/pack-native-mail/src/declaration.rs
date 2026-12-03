@@ -22,7 +22,8 @@ pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
     d.effects = vec![EffectDecl { name: effects::MAILBOX_MADE, guarded: false }, EffectDecl { name: effects::MAKE_OUTCOME_KEPT, guarded: false }];
-    d.kinds = vec![KindDecl::new(kinds::MAKE, wire_forms::MAKE_ROW, Shape::Table)];
+    // The kind's table is the one its rows are written in (`make_row_key`), not its form's name.
+    d.kinds = vec![KindDecl::new(kinds::MAKE, kinds::MAKE, Shape::Table)];
     d.verbs = declared_entries();
     d.keys = server_keys().to_vec();
     // The ONE port filled; the one port offered is the door the server's requests leave through (the base host fills it).
@@ -50,11 +51,12 @@ fn server_requests() -> Vec<RequestShape> {
     vec![RequestShape::at_the_bound_logins_destination("GET", wire::SESSION_PATH, RequestClass::Read), RequestShape::at_the_bound_logins_destination("POST", wire::API_PATH, RequestClass::Read)]
 }
 
-/// Two keys, risky (ruling (a)), at the same places: the broker places the server's key into requests to the host
-/// `nativemail.server` names; `nativemail.domain` binds the mail domain a mailbox is made on.
-fn server_keys() -> [KeyDecl; 2] {
+/// Three keys, risky (ruling (a)), at the same places: the broker places the server's key into requests to the host
+/// `nativemail.server` names; `nativemail.domain` binds the mail domain a mailbox is made on; `nativemail.login`
+/// names the kept login whose value the broker places.
+fn server_keys() -> [KeyDecl; 3] {
     let text = |key: Name| KeyDecl::new(key, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Machine]).risky();
-    [text(keys::SERVER), text(keys::DOMAIN)]
+    [text(keys::SERVER), text(keys::DOMAIN), text(keys::LOGIN)]
 }
 
 /// One entry per operation of `identity.provider`. The make changes the server: a write with its effect; the

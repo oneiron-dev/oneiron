@@ -93,15 +93,20 @@ impl Fault {
     }
 }
 
-/// The kept login of the server at `server`: its handle, its account, and the one host it may be sent to.
-pub fn login_of(server: &str) -> LoginUse {
-    let handle = crate::server_login(server);
-    LoginUse { login: handle, account: handle, destination: Destination { host: server.trim().to_ascii_lowercase(), subdomains: false } }
+/// The kept login `login` of the server at `server`: the kept value's id, the account its binding names (the handle
+/// the pack derives from the host, `server_login`), and the one host it may be sent to.
+pub fn login_of(server: &str, login: Id) -> LoginUse {
+    LoginUse { login, account: crate::server_login(server), destination: Destination { host: server.trim().to_ascii_lowercase(), subdomains: false } }
+}
+
+/// The id of a kept login as `nativemail.login` holds it (the hex of its stored form); none for any other text.
+pub fn login_id(text: &str) -> Option<Id> {
+    core_pack_api::base::hex::decode::<33>(text.trim()).and_then(|stored| Id::from_stored(&stored))
 }
 
 /// The session request: the first read of every operation.
-pub fn session(server: &str) -> RequestFrame {
-    RequestFrame { host: server.into(), method: "GET".into(), path: SESSION_PATH.into(), login: Some(login_of(server)), ..RequestFrame::default() }
+pub fn session(server: &str, login: Id) -> RequestFrame {
+    RequestFrame { host: server.into(), method: "GET".into(), path: SESSION_PATH.into(), login: Some(login_of(server, login)), ..RequestFrame::default() }
 }
 
 /// What the session gives every later call: the interface's path and the management account of the signed-in login.
@@ -146,7 +151,7 @@ pub fn interface(server: &str, answer: &FarAnswer) -> Result<Interface, Fault> {
 }
 
 /// One JMAP method call, as the old `raw_call` built it.
-pub fn call(server: &str, api_path: &str, method: &str, arguments: Value) -> RequestFrame {
+pub fn call(server: &str, login: Id, api_path: &str, method: &str, arguments: Value) -> RequestFrame {
     let body = json!({ "using": USING, "methodCalls": [[method, arguments, CALL_TAG]] });
     RequestFrame {
         host: server.into(),
@@ -154,7 +159,7 @@ pub fn call(server: &str, api_path: &str, method: &str, arguments: Value) -> Req
         path: api_path.into(),
         headers: vec![("content-type".into(), "application/json".into())],
         body: serde_json::to_vec(&body).expect("a JSON value encodes"),
-        login: Some(login_of(server)),
+        login: Some(login_of(server, login)),
         ..RequestFrame::default()
     }
 }

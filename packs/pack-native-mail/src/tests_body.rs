@@ -20,6 +20,11 @@ const SERVER: &str = "mail.example.test";
 /// The management account of the signed-in login, as the server's session names it: not `0`.
 const MANAGER: &str = "c7";
 
+/// The server's kept login as `nativemail.login` holds it: the hex of a made-up id's stored form.
+fn login_text() -> String {
+    core_pack_api::base::hex::encode(&id("server-login").to_stored())
+}
+
 fn id(text: &str) -> Id {
     Id::of(Purpose::new("nativemail.test"), &[text.as_bytes()])
 }
@@ -153,7 +158,7 @@ fn run_with<T: serde::Serialize, A: serde::de::DeserializeOwned>(core: &Scripted
 
 fn call_set<T: serde::Serialize>(server: &str, core: &Scripted, entry: Name, request: &T, more: &[(Name, &str)]) -> Result<core_pack_api::Answer, Refusal> {
     let owner = Holder { kind: HolderKind::Person, id: id("owner") };
-    let settings: SettingsInForce = [(keys::SERVER, Value::Text(server.into()))].into_iter().chain(more.iter().map(|(k, v)| (k.clone(), Value::Text(v.to_string())))).collect();
+    let settings: SettingsInForce = [(keys::SERVER, Value::Text(server.into())), (keys::LOGIN, Value::Text(login_text()))].into_iter().chain(more.iter().map(|(k, v)| (k.clone(), Value::Text(v.to_string())))).collect();
     let place = Place::whole_world(id("home"));
     let cx = ActContext { actor: owner, for_whom: owner, place, settings, at: Moment(1), act: id("act"), scope: ScopeValue::nothing(owner.id, Moment(1)) };
     let input = ActInput { args: postcard::to_allocvec(request).unwrap(), ..ActInput::default() };
@@ -404,7 +409,7 @@ fn call_kept<T: serde::Serialize>(core: &Scripted, view: &Kept, entry: Name, req
 /// The entry with rows kept between calls: its answer (its batch applied) or its refusal.
 fn try_kept<T: serde::Serialize>(core: &Scripted, view: &Kept, entry: Name, request: &T) -> Result<core_pack_api::Answer, Refusal> {
     let owner = Holder { kind: HolderKind::Person, id: id("owner") };
-    let settings: SettingsInForce = [(keys::SERVER, Value::Text(SERVER.into()))].into_iter().collect();
+    let settings: SettingsInForce = [(keys::SERVER, Value::Text(SERVER.into())), (keys::LOGIN, Value::Text(login_text()))].into_iter().collect();
     let cx = ActContext { actor: owner, for_whom: owner, place: Place::whole_world(id("home")), settings, at: Moment(1), act: id("act"), scope: ScopeValue::nothing(owner.id, Moment(1)) };
     let input = ActInput { args: postcard::to_allocvec(request).unwrap(), ..ActInput::default() };
     let answer = body().call(&entry, &cx, view, &postcard::to_allocvec(&input).unwrap(), core)?;

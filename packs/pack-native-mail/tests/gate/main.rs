@@ -107,24 +107,26 @@ fn keep_the_servers_login(vault: &mut Vault) -> Id {
     kept.secret.0
 }
 
-/// The rows at the bound login's destination, through the Gate, with the server's login kept and bound: the session
-/// read is no longer refused as unsorted (`gate.read_outside_not_a_read`, before the rows); its row sorts it as a
-/// read and the Gate goes on to Secret's admission. The pack names its login by a handle it derives from the host
-/// (`server_login`), and the core gives a kept value its own id at the put: no kept value has that handle, so the
-/// Gate refuses `gate.secret_record_missing` and nothing leaves (NMAIL-LOGIN-HANDLE in NOTES.md, not done).
+/// The rows at the bound login's destination, through the Gate, with the server's login kept and bound and named by
+/// `nativemail.login`: every request of the provision fits its row, leaves to the binding's destination alone with the
+/// login placed by the broker, and the stand-in makes the one account.
 #[test]
-fn with_the_login_bound_the_session_read_fits_its_row_and_the_derived_handle_names_no_kept_value() {
+fn with_the_login_bound_each_request_fits_its_row_and_goes_to_the_bindings_destination() {
     let accounts = Arc::new(Mutex::new(server_stand_in::Accounts::default()));
     let service = server_stand_in::start(accounts.clone());
     let mut vault = vault_reaching(Some(&service));
     done(vault.set_signed(None, SERVER, Value::Text(server_stand_in::HOST.into())), &Name::new("setting.set"));
     let kept = keep_the_servers_login(&mut vault);
-    assert_ne!(kept, pack_native_mail::server_login(server_stand_in::HOST), "the core gives the kept value its own id");
-    let refusal = refused(ask(&mut vault, port::PROVISION, &provision_request(&derived_address())));
-    assert_eq!(refusal.word, Name::new("gate.secret_record_missing"), "{refusal:?}");
+    done(vault.set_signed(None, pack_native_mail::keys::LOGIN, Value::Text(core_pack_api::base::hex::encode(&kept.to_stored()))), &Name::new("setting.set"));
+    let answer = ask(&mut vault, port::PROVISION, &provision_request(&derived_address()));
+    assert!(matches!(answer, core_gate::types::CallAnswer::Done { .. }), "the provision answered: {answer:?}");
     vault.ticks_and_refusals(4);
-    assert!(service.seen().is_empty(), "a request left: {:?}", service.seen().len());
-    assert!(accounts.lock().unwrap().0.is_empty());
+    let seen = service.seen();
+    let shapes: Vec<(String, String)> = seen.iter().map(|s| (s.method.clone(), s.path.clone())).collect();
+    assert!(seen.iter().all(|s| s.header("authorization") == Some(&*format!("Bearer {}", server_stand_in::KEY))), "the broker placed the login");
+    assert_eq!(shapes.first(), Some(&("GET".to_string(), pack_native_mail::wire::SESSION_PATH.to_string())));
+    assert!(shapes[1..].iter().all(|s| s == &("POST".to_string(), pack_native_mail::wire::API_PATH.to_string())), "{shapes:?}");
+    assert_eq!(accounts.lock().unwrap().0.len(), 1, "the make left once and made one account");
 }
 
 /// The pack declares one kind, the row per make key (no account, no address, no name), and no stored row is of a
@@ -228,12 +230,11 @@ fn an_agents_provision_under_the_defaults_is_held_and_nothing_leaves() {
 }
 
 /// The REAL offerer (`pack-channel-identity`) drives this filler: the Owner's request of a mailbox for an agent, at
-/// the domain alone, reaches `describe` and `provision` here; the provision's first read fits its row and is stopped
-/// at Secret's admission (no kept value has the pack's derived handle, NMAIL-LOGIN-HANDLE), nothing leaves, no make is
-/// journalled, and no row of this pack stands. The made, not made and doubt doors of `make_told` through the offerer
-/// need a make that left: NOT PASSED; they are proved at the body.
+/// the domain alone, reaches `describe` and `provision` here; with no kept login named (`nativemail.login` empty) the
+/// provision sends nothing and answers the port's word, nothing leaves, no make is journalled, and no row of this pack
+/// stands. The made, not made and doubt doors of `make_told` through the offerer are proved at the body.
 #[test]
-fn the_real_offerers_request_reaches_this_filler_and_its_first_read_is_stopped_at_the_login() {
+fn the_real_offerers_request_reaches_this_filler_and_with_no_login_named_nothing_leaves() {
     use pack_channel_identity::forms::{AddressShape as Shape, Face, RequestArgs};
     let accounts = Arc::new(Mutex::new(server_stand_in::Accounts::default()));
     let service = server_stand_in::start(accounts.clone());
@@ -246,7 +247,7 @@ fn the_real_offerers_request_reaches_this_filler_and_its_first_read_is_stopped_a
     let speaks_for = core_pack_api::decls::grant::Holder::person(scout.person).id;
     let args = RequestArgs { provider: pack_native_mail::PACK, platform: Name::new("email"), address: server_stand_in::DOMAIN.into(), shape: Shape::OwnAddress, face: Face::AgentNamedAddress, speaks_for, facet: None };
     let refusal = refused(vault.owner_answer(pack_channel_identity::verbs::REQUEST, &args, home()));
-    assert_eq!(refusal.word, Name::new("gate.secret_record_missing"), "the session read of this filler is the first to be stopped: {refusal:?}");
+    assert_eq!(refusal.word, port::NOT_OFFERED, "no login is named: {refusal:?}");
     vault.ticks_and_refusals(4);
     assert!(service.seen().is_empty(), "a request left: {:?}", service.seen().len());
     assert!(accounts.lock().unwrap().0.is_empty());
@@ -268,12 +269,13 @@ fn every_shape_the_wire_builds_fits_a_row_at_the_bound_logins_destination_and_no
     let sorted = |frame: &core_pack_api::RequestFrame| classify_for(&table, &OutsideRequest { host: frame.host.clone(), method: frame.method.clone(), path: frame.path.clone() }, frame.login.as_ref().map(|l| &l.destination));
     let key = id("request-1");
     let calls = [wire::domain_query("c7"), wire::domain_get("c7", &["d1".into()]), wire::account_query("c7", "agent", "d1"), wire::account_get("c7", "a1"), wire::account_make("c7", key, "agent", "d1")];
-    let mut frames = vec![wire::session(host)];
-    frames.extend(calls.into_iter().map(|(method, arguments)| wire::call(host, wire::API_PATH, method, arguments)));
+    let login = id("server-login");
+    let mut frames = vec![wire::session(host, login)];
+    frames.extend(calls.into_iter().map(|(method, arguments)| wire::call(host, login, wire::API_PATH, method, arguments)));
     for frame in &frames {
         assert_eq!(sorted(frame), Classified::Listed(RequestClass::Read), "{} {}", frame.method, frame.path);
     }
-    let session = wire::session(host);
+    let session = wire::session(host, login);
     let other_host = core_pack_api::RequestFrame { host: "other.example.test".into(), ..session.clone() };
     let undeclared = [
         core_pack_api::RequestFrame { login: None, ..session.clone() },
