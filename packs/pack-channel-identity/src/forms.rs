@@ -29,6 +29,7 @@ pub mod names {
     pub const SIGNAL_ARGS: Name = Name::new("identity.form.signal_args");
     pub const SIGNAL_NOTED: Name = Name::new("identity.form.signal_noted");
     pub const ARMED: Name = Name::new("identity.form.armed");
+    pub const HEARD: Name = Name::new("identity.form.heard");
     pub const NOTHING: Name = Name::new("identity.form.nothing");
     pub const DESCRIBED: Name = Name::new("identity.form.described");
     pub const PROVISION_REQUEST: Name = Name::new("identity.form.provision_request");

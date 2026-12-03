@@ -3119,6 +3119,7 @@ dependencies = [
  "core-pack-api",
  "core-setting",
  "core-vault",
+ "pack-channels",
  "pack-native-mail",
  "pack-notes",
  "postcard",
