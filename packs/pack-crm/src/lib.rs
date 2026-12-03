@@ -206,3 +206,12 @@ pub(crate) const ORIGIN: Purpose = purposes::ORIGIN;
 pub fn body() -> CrmBody {
     CrmBody::new()
 }
+
+#[allow(dead_code)]
+const CRATE_SECONDS_EDIT_1416265_1: u32 = 1;
+
+#[allow(dead_code)]
+const CRATE_SECONDS_EDIT_1416265_2: u32 = 2;
+
+#[allow(dead_code)]
+const CRATE_SECONDS_EDIT_1416265_3: u32 = 3;

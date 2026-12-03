@@ -402,3 +402,33 @@ fn the_second_step_of_a_program_is_armed_when_mails_row_proves_the_first_sent_an
     let dossier: Dossier = crm.owner(verbs::DOSSIER, &PersonRef { person });
     assert!(dossier.last_contact.is_some_and(|contact| contact.medium == "email"), "the last contact is the proved send");
 }
+
+/// With no admission of the Owner at the campaign, what the pack's own job states is its own word and waits: the
+/// query's "entered" makes no member and no due send until a person accepts it (`crm.proposal.accept`); accepted,
+/// the member is enrolled and due the first step.
+#[test]
+fn with_no_admission_at_the_campaign_an_enrolment_by_the_query_waits_for_a_person_and_accepted_it_is_due_its_first_step() {
+    use core_pack_api::rows::memory::{ApprovalState, ClaimBody, TABLE_CLAIM, claim_of_key};
+    use pack_saved_query::forms::{EvaluateAnswer, Matcher, PutAnswer, PutArgs, SweepArgs};
+    let mut crm = Crm::opened();
+    let query: PutAnswer = crm.owner(pack_saved_query::verbs::PUT, &PutArgs { query: None, seen_version: 0, label: "gold tier".into(), entity_kind: core_memory::contact::KIND_CONTACT, filter: r#"{"op":"claim","predicate":"tier","cmp":"eq","value":"gold"}"#.into(), matcher: Matcher::Hard { expression: r#"{"op":"field","name":"city","cmp":"exists"}"#.into() } });
+    let (campaign, _) = crm.campaign(Some(query.query), 3_600, true);
+    crm.launch(campaign);
+    let person = crm.reachable_contact("lead 7f3a", CONTACT);
+    crm.core_claim(person, "tier", "gold", "his tier");
+    let swept: EvaluateAnswer = crm.owner(pack_saved_query::verbs::SWEEP, &SweepArgs { query: query.query, version: 0, after: None });
+    assert_eq!(swept.entered, 1);
+    crm.vault.machine.later(30_000);
+    crm.vault.ticks(6);
+    assert!(crm.members(campaign).is_empty() && crm.entries().is_empty(), "nothing is built on a head that waits");
+    let waiting: Vec<_> = crm.stored().into_iter().filter(|(key, row)| key.table == TABLE_CLAIM && row.kind == pack_crm::kinds::MEMBER).filter_map(|(key, row)| Some((claim_of_key(&key)?.1, row.read::<ClaimBody>()?.approval))).collect();
+    assert!(waiting.len() == 1 && waiting[0].1 == ApprovalState::Proposed, "one head, held for approval: {waiting:?}");
+    // The backstop reads the same change again at its next runs: the head that waits is not stated twice.
+    crm.vault.machine.later(30_000);
+    crm.vault.ticks(6);
+    assert_eq!(crm.stored_claims(&pack_crm::kinds::MEMBER), 1);
+    let _: Claimed = crm.owner(verbs::PROPOSAL_ACCEPT, &ProposalRef { person, claim: waiting[0].0 });
+    let members = crm.members(campaign);
+    assert!(members.len() == 1 && members[0].state == MemberStateSeen::Enrolled && members[0].by_query == Some(query.query), "{members:?}");
+    assert_eq!(crm.entries().len(), 1, "accepted, the member is due the first step");
+}

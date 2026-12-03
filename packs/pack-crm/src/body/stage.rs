@@ -11,8 +11,8 @@
 //!   referral, a record, an exit or a stop in every campaign.
 
 use super::rows::{self, Head};
-use super::{Call, campaign, done, member, refuse};
-use crate::forms::{AdvanceArgs, AttestArgs, CadenceArgs, CadenceStored, Claimed, FitArgs, FitStored, LastContact, ProposalRef, ReplyArgs, Routed, StageAnswer, StageStored};
+use super::{Call, campaign, done, member, refuse, send};
+use crate::forms::{AdvanceArgs, AttestArgs, CadenceArgs, CadenceStored, CampaignState, Claimed, FitArgs, FitStored, LastContact, MemberStateSeen, MemberStored, ProposalRef, ReplyArgs, Routed, StageAnswer, StageStored};
 use crate::ladder::{Ladder, StageEvidenceClass, StageKey, stage_index, transition_rule};
 use crate::member_fold::MemberState;
 use crate::stage_moves::{ReplyMove, ReplySnooze, paused_state, reply_move, wake_due};
@@ -167,12 +167,17 @@ pub(crate) fn accept(call: &Call, named: ProposalRef) -> Result<Answer, Refusal>
     let row = call.core.memory().read_row(call.view, &claim_key(named.person, named.claim)).ok_or_else(gone)?;
     let kind = [kinds::MEMBER, kinds::STAGE, kinds::LAST_CONTACT].into_iter().find(|kind| kind == &row.kind).ok_or_else(gone)?;
     let batch = call.core.memory().accept_claim(call.view, call.kind(&kind), &call.writer(), named.person, named.claim)?;
+    if kind != kinds::MEMBER {
+        return done(&Claimed { claim: named.claim }, batch);
+    }
     // An accepted membership head stands in the place of the heads it was worked out from; it lifts no stop.
-    let replaced = if kind == kinds::MEMBER {
-        let others = member::replaced_by(call, named.person, named.claim).ok_or_else(|| refuse(words::MEMBER_NOT_DUE, "the membership is suppressed: an accept lifts no stop"))?;
-        rows::withdraw(call, &others)?
-    } else {
-        Batch::new()
-    };
-    done(&Claimed { claim: named.claim }, replaced.and(batch))
+    let others = member::replaced_by(call, named.person, named.claim).ok_or_else(|| refuse(words::MEMBER_NOT_DUE, "the membership is suppressed: an accept lifts no stop"))?;
+    let answer = done(&Claimed { claim: named.claim }, rows::withdraw(call, &others)?.and(batch))?;
+    // An accepted enrolment into a launched campaign is due its first step, as one that landed settled is.
+    let accepted = rows::claims::<MemberStored>(call, &kinds::MEMBER, named.person).into_iter().find(|head| head.id == named.claim).ok_or_else(gone)?;
+    let launched = campaign::load(call, accepted.value.campaign).ok().filter(|(_, _, stored)| stored.state == CampaignState::Launched);
+    match launched {
+        Some((row, _, _)) if accepted.value.state == MemberStateSeen::Enrolled => Ok(send::arm_first(call, answer, row.place, accepted.value.campaign, named.person, accepted.value.enrollment, named.claim)?.0),
+        _ => Ok(answer),
+    }
 }

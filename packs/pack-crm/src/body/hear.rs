@@ -155,9 +155,10 @@ fn apply(call: &Call, told: &Change, program: &ProgramStored, mut answer: Answer
     if before.as_ref().is_some_and(|member| member.heads.len() == 1 && member.head().value == after) {
         return Ok(answer);
     }
-    let (head, _, written) = member::write(call, person, shown.level, campaign_row.place, before.as_ref(), &after, &told.id.to_stored())?;
+    let (head, _, written, landed) = member::write_told(call, person, shown.level, campaign_row.place, before.as_ref(), &after, &told.id.to_stored())?;
     answer.batch = answer.batch.and(written);
-    if entered && reconciled.value.state == MemberState::Enrolled {
+    // A due send is made only for a membership that is believed: one that waits for a person arms nothing.
+    if landed && entered && reconciled.value.state == MemberState::Enrolled {
         answer = send::arm_first(call, answer, campaign_row.place, program.campaign, person, enrollment, head)?.0;
     }
     Ok(answer)

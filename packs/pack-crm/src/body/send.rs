@@ -183,7 +183,8 @@ fn hand_over(call: &Call, key: RowKey, place: Place, entry: EntryRow, named: Opt
     let verdict = judged.verdicts.first().ok_or_else(|| refuse(words::ANSWER_UNREADABLE, "compliance.judge gave no verdict for the receiver"))?;
     if !verdict.asks.is_empty() {
         let reasons: Vec<String> = verdict.asks.iter().map(|ask| format!("{:?}", ask.reason)).collect();
-        return Err(refuse(words::COMPLIANCE_ASKS, format!("compliance.judge asks at {}: {}", verdict.place_judged, reasons.join(", "))));
+        // The reasons alone: the place the receiver was judged at is the person's, and a refusal's words are kept.
+        return Err(refuse(words::COMPLIANCE_ASKS, format!("compliance.judge asks: {}", reasons.join(", "))));
     }
     // The words: the marking where given, the step's, the way out in one line that names the sender, and the
     // postal address where given.

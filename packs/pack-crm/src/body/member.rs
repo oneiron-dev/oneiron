@@ -92,13 +92,18 @@ pub(crate) fn of(call: &Call, person: EntityId, campaign: Id) -> Result<Option<M
 /// one is believed at once. A head that waits for a person (the pack's own job with no admission at the campaign)
 /// takes nothing away: the heads before stand until a person accepts it (`crm.proposal.accept`).
 pub(crate) fn write(call: &Call, person: EntityId, level: u8, place: Place, before: Option<&Member>, stored: &MemberStored, tag: &[u8]) -> Result<(ClaimId, RowKey, Batch), Refusal> {
+    write_told(call, person, level, place, before, stored, tag).map(|(id, key, batch, _)| (id, key, batch))
+}
+
+/// [`write`], and whether the new head is believed at once (false: it waits for a person, and nothing is built on it).
+pub(crate) fn write_told(call: &Call, person: EntityId, level: u8, place: Place, before: Option<&Member>, stored: &MemberStored, tag: &[u8]) -> Result<(ClaimId, RowKey, Batch, bool), Refusal> {
     let origin = rows::origin(&[b"member", &stored.campaign.to_stored(), &person.0.to_stored(), tag]);
     let (id, stated, landed) = rows::state(call, &kinds::MEMBER, person, place, level, stored, call.claim_sources(stored.campaign), origin)?;
     let withdrawn = match before {
         Some(member) if landed => rows::withdraw(call, &member.heads)?,
         _ => Batch::new(),
     };
-    Ok((id, core_pack_api::rows::memory::claim_key(person, id), withdrawn.and(stated)))
+    Ok((id, core_pack_api::rows::memory::claim_key(person, id), withdrawn.and(stated), landed))
 }
 
 /// The heads an accepted membership head takes the place of: every other approved head of its campaign. `None`
@@ -135,10 +140,10 @@ pub(crate) fn enroll(call: &Call, named: EnrollArgs) -> Result<Answer, Refusal> 
     let reconciled = reconcile_intake(before.as_ref().map(|member| &member.effective), &value_of(&incoming), IntakeSource::Manual, call.now_secs());
     let enrollment = before.as_ref().map_or(incoming.enrollment, |member| member.enrollment);
     let stored = stored(&reconciled.value, enrollment, reconciled.kept_since.unwrap_or(incoming.since));
-    let (head, _, batch) = write(call, named.person, person.level, call.cx.place, before.as_ref(), &stored, &call.cx.act.to_stored())?;
+    let (head, _, batch, landed) = write_told(call, named.person, person.level, call.cx.place, before.as_ref(), &stored, &call.cx.act.to_stored())?;
     let answer = answered(head, reconciled.value.state, 0, batch, receipt_word(reconciled.value.state))?;
-    // A new member of a launched campaign is due its first step.
-    if before.is_none() && reconciled.outcome == Reconciled::Applied && campaign.state == CampaignState::Launched {
+    // A new member of a launched campaign is due its first step, once the membership is believed.
+    if landed && before.is_none() && reconciled.outcome == Reconciled::Applied && campaign.state == CampaignState::Launched {
         let (answer, armed) = send::arm_first(call, answer, campaign_row.place, named.campaign, named.person, enrollment, head)?;
         return Ok(Answer { output: postcard::to_allocvec(&MemberAnswer { head, state: seen(reconciled.value.state), armed }).expect("plain data"), ..answer });
     }
