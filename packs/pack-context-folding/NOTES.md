@@ -19,18 +19,32 @@ The fourth run (narrow: the carried HIGH of owed_fold.rs 112 to 117 alone) found
 back-off (a minute after the first try); the earlier red test ran 8 one-second ticks only. Its test now proves the
 fold lands. What it wrote is marked "(run 4)" below; no code changed but a comment.
 
-The fifth run (a follow-up run of the landed pack, after landing 70; built on Opus by the chief's leave of 02:25)
+The fifth run (a follow-up run of the landed pack, after landing 70; built under the chief's leave of 02:25)
 named the ask's own row in the writer's held call, proved what the ask shows and what one yes serves, and said what
 another model call at the run's place does now. What it changed is marked "(run 5)" below.
 
-The sixth run (a follow-up run of the landed pack; built on Opus by the chief's leave of 02:25) mended the HIGH every
+The sixth run (a follow-up run of the landed pack; built under the chief's leave of 02:25) mended the HIGH every
 run carried: the work's try no longer makes the writer's paid call. The pack's own act `fold.land` makes it, waits
 on it when it is held and receives its unkept answer after the yes; the epoch lands in that act's batch. It also
 proved a turn redacted between the ask and the yes, named every turn the request is shaped by, and said under which
 policy each door holds. What it changed is marked "(run 6)" below.
 
-Built on Opus by the chief's leave of Thu 3 Dec 02:25: the pack has no wire to a provider, no send of its own, no login,
+The eighth run (a follow-up run of the landed pack, after the first outside reading of it: 10 HIGH, 21 MED, 5 LOW,
+and the second reading of the seventh run: 2 MED, 4 LOW) took the note out of the travelling work, split the run's
+flight state from the note, carried the old read plan into the window, knew a landed epoch by its ask, kept the
+epoch's number after an erase, refused a run's writes from a caller the core does not prove holds the run (fail
+closed, G82), honoured `fold.tries` 0, and turned the sentences whose tests proved less to IN PART. What it changed is
+marked "(run 8)" below.
+
+Built under the chief's leave of Thu 3 Dec 02:25: the pack has no wire to a provider, no send of its own, no login,
 no money guard of its own and offers no port that other packs fill.
+
+## The three numbers after the eighth run (on the builders' machine, Thu 3 Dec)
+- Rust lines this run: src +201 -68 (owed_fold.rs +118 -39, window.rs +35 -21, mod.rs +19, the rest small); tests
+  +238 -54 (seven new doors, two doors made stronger, the retry door's ask count read from the Gate). No old file is ported anew: the window's plan is the pre-ported `log_coverage.rs`
+  (old `compaction/conversation/log/read_plan.rs`), now reached.
+- `cargo check -p pack-context-folding` after a warm one-line edit of `src/lib.rs`: 0.59 s (runs 0.59, 0.57, 0.61).
+  `tools/test_change.py`: 134 passed, 0 failed in 6.2 s (the fold binary 6.0 s; load about 17).
 
 ## The three numbers after the seventh run (on the builders' machine, Thu 3 Dec)
 - Rust lines this run: src +44 -25 (owed_fold.rs); tests +379 -236 (the default-policy doors moved to
@@ -83,20 +97,20 @@ a stand-in filler of its port `model.slot` that answers as a writer does, bound 
 
 | # | sentence | result | test |
 |---|----------|--------|------|
-| 1 | the window names the standing epoch by key and version, the stubs, where the raw tail starts, the pressure | PASSED | `fold_write_lands_the_epoch_and_its_stub_in_one_batch_and_the_window_names_the_epoch_by_key_and_version`, `fold_window_names_the_stubs_and_where_the_raw_tail_starts_with_the_pressure_and_with_fold_mode_off_answers_the_raw_window` |
-| 1 | with `fold.mode` off: the raw window and no summary | PASSED | the second test above |
-| 2 | a fold by kind puts a stub with its handle; an unfold appends the original, the earlier text unchanged, the copy can be marked again; no row of the log changed | PASSED | `a_fold_by_kind_puts_a_stub_with_its_handle_in_the_window_and_fold_unfold_appends_the_original_at_the_end_the_earlier_text_unchanged_and_the_appended_copy_can_be_marked_again_and_no_row_of_the_log_changed` |
-| 3 | `fold.write` lands the epoch and its stubs in one batch | PASSED (one batch that expects every turn at the version read; run 6: the batch of the work's act `fold.land`). (run 6) UNDER THE DEFAULT POLICY: PASSED with TWO asks (the land act, then the writer's paid call), one request heard, the epoch lands: `under_the_default_policy_the_writers_paid_call_is_asked_once_heard_once_and_its_answer_lands_the_epoch` | `fold_write_lands_the_epoch_and_its_stub_in_one_batch_and_the_window_names_the_epoch_by_key_and_version` |
+| 1 | `fold.window` BEFORE A MODEL CALL names the standing epoch by key and version, the stubs, where the raw tail starts, the pressure | IN PART (run 11; was reported PASSED): PROVED, through the base host: the window over a LANDED epoch names it by key and by the version the stored row has, the stubs, where the raw tail starts and the raw turns (`Window::raw`), with the pressure. NOT PROVED: "before a model call": no caller reads the window before its model call in a test; the loop's own call (the pack agent-loop) is the caller, and it is not built | `fold_write_lands_the_epoch_and_its_stub_in_one_batch_and_the_window_names_the_epoch_by_key_and_version`, `after_an_epoch_landed_the_window_names_its_stored_version_and_with_fold_mode_off_answers_the_raw_window_and_no_summary`, `fold_window_names_the_stubs_and_where_the_raw_tail_starts_with_the_pressure_and_with_fold_mode_off_answers_the_raw_window` |
+| 1 | with `fold.mode` off: the raw window and no summary | IN PART (run 11; was reported PASSED): PROVED: switched off AFTER a known epoch landed, the window names no epoch, no stub, every turn raw (run 8). NOT PROVED: that the loop's model call is then made from that raw window: the loop's own call waits for the pack agent-loop | `after_an_epoch_landed_the_window_names_its_stored_version_and_with_fold_mode_off_answers_the_raw_window_and_no_summary` |
+| 2 | a fold by kind puts a stub with its handle; an unfold appends the original, the earlier text unchanged, the copy can be marked again; no row of the log changed | IN PART (run 8; was reported PASSED): PROVED: the stub with its handle in the window, `fold.unfold` records the step after which the fold's raw turns come again (`Window::unfolded`), no row of the log changed, and a turn appended to the log can be marked. NOT PROVED: that the original is appended: no consumer renders the append (the loop's, waits for the pack agent-loop); the test writes the appended copy itself | `a_fold_by_kind_puts_a_stub_with_its_handle_in_the_window_and_fold_unfold_appends_the_original_at_the_end_the_earlier_text_unchanged_and_the_appended_copy_can_be_marked_again_and_no_row_of_the_log_changed` |
+| 3 | `fold.write` lands the epoch and its stubs in one batch | IN PART (run 8; was reported PASSED): PROVED: the epoch and its stub land from the land act, under the default policy too, and no epoch lands without its stub. NOT PROVED by a test: that ONE commit wrote both: the base host hands back the try's receipt, whose changed keys are the core's rows (`gate.call`, `run.*`), and no receipt of the inner land act (tried in run 8); the code puts both in the land act's one batch (`owed_fold.rs`, `land`). (run 8) The landing batch also expects the run's count of epochs at the version read, so two orders for one run cannot both land | `fold_write_lands_the_epoch_and_its_stub_in_one_batch_and_the_window_names_the_epoch_by_key_and_version`, `under_the_default_policy_the_writers_paid_call_is_asked_once_heard_once_and_its_answer_lands_the_epoch` |
 | 3 | the board refuses the folded turn's frame after the owed call | PASSED under the Owner's row "reversible work never asks", also for an epoch over 257 turns, sent in pieces of at most 256 (mend); under the default policy the board's one-way fold from a pack's own work is held for the Owner: NOT PASSED, G10 | `after_the_owed_board_fold_the_board_refuses_the_folded_turns_frame_and_no_second_epoch_is_written`, `an_epoch_over_257_turns_folds_the_kept_frame_of_every_folded_turn_in_pieces_of_at_most_256` |
-| 3 | a turn changed while the writer runs: refused as stale, nothing lands, the log whole | PART: a turn ERASED before the work runs ends it `fold.source_gone` and nothing lands; (run 6) a turn REDACTED (`memory.redact` changes it in place) between the ask and the yes: no request, no epoch, the Owner's ask goes (`a_turn_of_the_span_redacted_between_the_ask_and_the_yes_sends_no_request_and_lands_nothing`); the landing's batch expects each turn's version, not proved by a test | `a_turn_of_the_span_erased_before_the_work_runs_ends_it_with_fold_source_gone_and_nothing_lands` |
-| 4 | after a close, a reopen and a tick the window names the same epoch, no second epoch for the span | PASSED | `after_a_close_a_reopen_and_a_tick_fold_window_names_the_same_epoch_and_no_second_epoch_stands_for_the_span` |
-| 4 | `fold.idle.rebuild` at its cadence wrote only return estimates | PASSED | `fold_idle_rebuild_at_its_cadence_writes_only_return_estimates` |
-| 5 | a reader who may not read one turn gets neither the epoch nor a hit on its words; that reader's window holds the raw turns | PASSED (mend): the reader AT HOME, where the epoch is, with one turn of the span in a world it is not let into, is shown no epoch and finds no hit; the same reader with every turn at home is shown it and finds it. The epoch is an entity written from its turns (`written_from`), and Memory judges it by them (the test goes red with no sources) | `a_reader_at_home_who_may_not_read_one_turn_of_the_span_is_shown_no_epoch_and_no_hit_on_its_words`, `a_reader_who_may_not_read_one_turn_of_the_span_gets_no_fold_of_it_and_that_readers_window_holds_the_raw_turns` |
-| 6 | an erase of one covered turn removes the epoch's words and the stub's text in that commit | PASSED | `fold_write_lands_the_epoch_...` (its last part), `an_erase_of_one_covered_turn_removes_the_stubs_text_in_that_commit` |
-| 6 | ... the epoch's number and watermark remain | NOT PASSED: the erase takes the whole epoch and stub rows, the number and span with them; a row with no content that keeps them is the next run's | |
+| 3 | a turn changed while the writer runs: refused as stale, nothing lands, the log whole | IN PART: a turn ERASED before the work runs ends it `fold.source_gone`; a turn ERASED or REDACTED while the paid call waits: no request, no epoch, no flight row left, and (run 8) the Owner's NEXT ask owes the fold again and is asked (the ask's flight row is written from no row, so a redaction seals none of it; need FOLD-SEALED-ASK-DELETE withdrawn). NOT PROVED: a change after the writer answered and before the landing's commit (the batch's version expectations are in the code; no test reaches that moment); and (run 11) AFTER A REDACTION THE NEXT FOLD IS ASKED AND NOT SHOWN TO LAND: the door gives the yes to the next fold's paid call; the hub's walk ends `model.not_confirmed` ("the request left for the offer .. and its end is not known", pack-model-routing `body/walk.rs` 146, the attempt's fill refusal read as `CutAfterSend` by `forms.rs` 598 to 603), nothing is heard and nothing lands. The next fold is a new order under its own key and names the place's fill turn as the hub's names page (section 0a) says, so no fault of the pack's naming was found; the root is not found in this run: need FOLD-HUB-NEXT-FOLD-NOT-CONFIRMED, the door pins today's end. (run 11) While the paid call waits after an ERASE, NO table of the vault holds the turn's words or the note (every table, the core's too) | `a_turn_of_the_span_erased_before_the_work_runs_ends_it_with_fold_source_gone_and_nothing_lands`, `a_turn_of_the_span_redacted_between_the_ask_and_the_yes_sends_no_request_lands_nothing_and_the_next_ask_is_owed_again_and_not_shown_to_land`, `a_turn_of_the_span_erased_while_the_paid_call_waits_leaves_no_row_of_the_fold_holding_it_and_no_flight` |
+| 4 | after a close, a reopen and a tick the window names the same epoch, no second epoch for the span | PASSED (with drained work: a reopen with a try still owed is not exercised, the reading's MED 14) | `after_a_close_a_reopen_and_a_tick_fold_window_names_the_same_epoch_and_no_second_epoch_stands_for_the_span` |
+| 4 | `fold.idle.rebuild` at its cadence wrote only return estimates | IN PART (run 8; was reported PASSED): PROVED: the rebuild's receipt changes no row of `fold.*` but the estimates' row, with one wait five seconds old. NOT PROVED: the FULL set of what the rebuild wrote (the test filters to `fold.*`), and old and open wait rows at the cadence; whether the old weekly pass pruned wait rows (old `idle_fold/mod.rs` 136 to 224) was not read in this run | `fold_idle_rebuild_at_its_cadence_writes_only_return_estimates` |
+| 5 | a reader who may not read one turn gets neither the epoch nor a hit on its words; that reader's window holds the raw turns | PASSED (run 8 asserts the raw turns themselves, where the earlier runs asserted `raw_from` only): the reader at home with one turn of the span in another world is shown no epoch, finds no hit, and its window lists raw exactly the turns it is shown (t0, t2, t3, t4; not t1); the control reader of every turn is shown the epoch and reads the hot tail raw. With it (HIGH 3): two epochs, the earlier erased, the window lists the hole's surviving turns raw and names the later epoch (`Window::raw`, the old read plan; `fold.window` now reads `WindowArgs::turns`; run red: the hole's turns were in no list). Not exercised: a reader shown a later epoch and not shown an earlier one that still stands | `a_reader_at_home_who_may_not_read_one_turn_of_the_span_is_shown_no_epoch_and_no_hit_on_its_words`, `a_reader_who_may_not_read_one_turn_of_the_span_gets_no_fold_of_it_and_that_readers_window_holds_the_raw_turns`, `with_an_earlier_epoch_erased_and_a_later_one_standing_the_window_holds_the_holes_raw_turns_and_the_later_epoch` |
+| 6 | an erase of one covered turn removes the epoch's words and the stub's text in that commit | PASSED for the stored words after the erase (`Vault::erase`); the erase's own receipt is not read (the reading's MED 14) | `fold_write_lands_the_epoch_...` (its last part), `an_erase_of_one_covered_turn_removes_the_stubs_text_in_that_commit` |
+| 6 | ... the epoch's number and watermark remain | IN PART (run 8; was NOT PASSED): the run's count of epochs (`fold.run_state`, a row of no word written from no row) keeps the last number and the watermark; an erase does not reach it, and the span folded again after an erase is epoch 2, never a second epoch 1 (run red: it was epoch 1). The watermark is kept in that row and read by no verb yet | `after_an_erase_took_its_epoch_a_run_folds_its_span_again_at_the_next_ask` |
 | 7 | after `fold.tries` failed summaries no further call is made, the raw window stays with `fold.kept_raw`, nothing dropped | PASSED with a free writer under the Owner's row "reversible work never asks"; (run 7, correcting run 6) under the DEFAULT policy: PASSED for the attempts asked: every try walks the attempts from the first (attempt k's request and its place among the try's calls are the same in every try, so a held or done attempt is found again), two asks an attempt, no ask while one waits through six hour-long back-offs, the paid requests heard are the attempts whose answers were received, and with `fold.tries` 3 three summaries are asked, nothing lands and no ask stays open (`under_the_default_policy_a_retry_after_a_failed_check_asks_twice_an_attempt_and_never_while_one_waits`, `under_the_default_policy_fold_tries_bounds_the_attempts_asked_and_no_ask_is_left_open`, both run red on run 6's code: 12 asks open); (run 7, the reading's LOW) the work ends on `fold.kept_raw`, the land act's word: a land act that gives up answers `GaveUp(word)` and leaves the asks to the work's try, which answers them with that word (before, its delete of the asks withheld every attempt's kept answer and the work ended `fold.writer_unreachable`; run red); (mend 2) a span whose failure line overflows the budget is cut before it and the steps before land | `after_fold_tries_failed_summaries_no_further_call_is_made_the_raw_window_stays_with_fold_kept_raw_and_nothing_is_dropped`, `a_step_whose_failure_line_overflows_the_summarys_budget_ends_the_span_before_it_and_the_next_fold_lands_it` (mend 3: the next fold lands it), `a_run_whose_first_turn_is_only_a_short_failure_line_folds`, `after_a_cut_lands_the_rest_of_the_asked_span_is_folded_next_with_no_second_ask` |
 | 7 | money leaving: the writer's call is held on the folded run's line before it is made | NOT PASSED: MW-1 (the hub serves no paid offer), G83 (the line a run's work is paid on) | |
-| 8 | a secret leaving: the span goes only by a route that admits every row it was served; on a refused route no epoch lands | NOT PASSED: the route is the hub's walk; the Gate attests no route of a fill yet (model-routing's G35) | |
+| 8 | a secret leaving: the span goes only by a route that admits every row it was served; on a refused route no epoch lands | NOT PASSED, the core's seam G35 (model-routing's): what leaves today: the text of every turn of the span, the pins and the asker's note, in the request of `model.generate.unkept`, to whatever filler of the port `model.slot` the hub's walk picks for the role `compaction`, local or not; on the Owner's yes to the held paid call under the default policy (two asks: the land act, then the paid call), or with no ask under his row "reversible work never asks". No route is checked against the rows the request is made from: the Gate gives the hub no route of a fill. No test claims this sentence; the refused-route door (a route that does not admit a row: zero requests heard, no epoch) waits for G35 | |
 | 9 | at hard pressure the run parks until the work ends; full after the by-kind folds: one ask, nothing cut in silence | PART: the window answers `Hard` at `fold.pressure.hard` (asserted in the sentence-1 test); the parking is the loop's (waits for the pack agent-loop) | |
 
 Beside the gate:
@@ -214,6 +228,41 @@ Beside the gate:
   neither), the writer's home and self-model (`writer_home` is ported and not called), `fold.writer` beyond `auto`,
   the margin law's measurements.
 
+- (run 8) THE WORK'S ORDER CARRIES KEYS AND VERSIONS ONLY. `WriteOrder` holds no note: the land act reads the asker's
+  note through the live ask's note row and names that row in the held call's `binds`; an ask gone ends the fold
+  before the writer's call, and a note no longer shown (erased with a turn it was asked on, or sealed by a redaction)
+  is not sent: the span, read at its versions, folds without it. With the pack switched off, an erase of an asked-on
+  turn leaves the note in no stored row and in no queued work (`with_the_body_switched_off_an_erase_of_an_asked_on_turn_leaves_the_note_in_no_row_and_in_no_queued_work`,
+  run red: `run.pack_work` held it).
+- (run 8) THE FLIGHT STATE AND THE NOTE ARE TWO ROWS. The ask (run, the keys of the turns it was asked on, the flag
+  "in flight", the asker) is a row of the new kind `fold.run_state`, written from no row: a redaction seals none of
+  it, and the work's give-up takes it. The note is a row of `fold.pending` keyed `note/` + the ask's key, written from
+  every turn the ask was made on (the note may quote any of them): an erase takes it, a redaction seals it for the
+  Owner. After a redaction of a span turn while the paid call waits: no request, no epoch, no flight row, and the
+  Owner's next `fold.compact` owes the fold again and is asked (run red: no ask opened, the sealed ask stayed in
+  flight). FOLD-SEALED-ASK-DELETE is withdrawn (CORE-CHANGE-REQUESTS.md). The pack's deletes stay plain deletes:
+  Memory's own-kind delete drafts a delete mark the Gate lets no pack write (NEED FOLD-OWN-ROW-DELETE), so a deleted
+  row's lineage row stays (keys only, no word).
+- (run 8) A LANDED EPOCH IS KNOWN BY ITS ASK. The stub records the ask whose fold landed it (`StubRow::ask`, at the end
+  of the stored form); a try finds its own landing by that ask and by its exact source prefix, never by a span alone.
+  A land act finds another order's epoch over any turn of its span and gives up `fold.stale_request` before the
+  writer's call; the landing batch puts the run's count of epochs again and expects it at the version read (or
+  absent), so of two orders for one run racing to land, the second is stale. Not proved by a door with two orders:
+  today every ask's flight row is shown to every reader of the place, so a second order is not made by the doors
+  this host can drive.
+- (run 8, run 11) A RUN'S WRITES TAKE A PROVED CALLER. `fold.mark`, `fold.unmark`, `fold.stub.put`, `fold.unfold`,
+  `fold.compact` and (run 11) `fold.idle.note` and `fold.packet.put` are taken only from the Owner's own act (called by no body) or the pack's own act; every other
+  caller, a member holding the verbs at a shared place too, hears `fold.not_your_run` and nothing is written. The core
+  proves no binding of a caller to a run (G82) and no list of a run's turns (talk, loop.steps): fail closed until it
+  does. An agent marks or folds its own run only when G82 lands. Door:
+  `a_member_with_the_verbs_who_names_the_owners_run_is_refused_and_nothing_is_written_or_deleted` (run red: the
+  member's unmark deleted the Owner's mark); (run 11)
+  `a_member_who_names_the_owners_run_in_an_idle_note_or_a_packet_is_refused_and_the_owners_wait_row_is_unchanged`
+  (run red: the member's note that the Owner's run came back was taken and wrote the wait row).
+- (run 8) `fold.tries` 0 makes no attempt: no request, the work ends `fold.kept_raw`
+  (`with_fold_tries_zero_no_writers_call_is_made_and_the_fold_ends_kept_raw`, run red).
+- (run 8) `fold.pending`, `fold.stub`, `fold.wait` and `fold.run_state` stay on the run's machine (the brief's section 3).
+
 ## Old lines (old repository at fc850abbb26)
 | piece | old lines | new |
 |-------|-----------|-----|
@@ -311,13 +360,33 @@ The spine is 1,721 lines (of them 100 are the board's forms and 100 the hub's ca
 - A summary of a run's steps (`loop.steps`, the pack agent-loop) and of a talk's turns (`talk.read.thread`,
   `talk.read.turn`): the log is handed in as row keys; its texts are read as Memory records of the fixture.
 
+### The outside reading's lines not reached in the eighth run, each with its reason
+- MED 28 (the hub's `partial` dropped): to read it the pack would spell three more of the hub's forms again (`Usage`,
+  `ServedBy`, `Failure`) before it; not reached in the run's minutes. Until then a partial answer that passes the
+  checks may land.
+- MED 31 (a cancelled work key enqueued again makes nothing): FOLD-WORK-CANCELLED stays filed; with the flight row
+  now content-free, the Owner's next ask after a cancel still finds the ask in flight. Not reached.
+- MED 29 (unmark's declared undo `fold.mark` makes a new handle): (run 11) MENDED: `fold.unmark` declares `Unstated`
+  (`fold_unmark_declares_no_undo_since_a_new_mark_is_a_new_fold`).
+- MED 20, 19, 22, 23, 24, 21, 18 (old rules not carried: the marks a landing takes, the watermark checked against the
+  span and tokens, whole-turn sizing to the writer's room, the writer's own voice, the idle rule's prices, the output
+  tiers, the pressure's observations): not reached; each is a port of an old rule, larger than the run's minutes.
+  The watermark is now KEPT (the run's count of epochs) and not yet checked.
+- MED 25 (quadratic scans of a kind stub's outputs): not reached.
+- MED 11, 12, 14, 15, 16, 17 (tests that prove less): 12 is answered in part (the redaction door now makes the
+  Owner's next compact); 14's erase receipt, 11's frame refusal under the default policy, 15's unchanged bytes,
+  16's loop door and 17 are not reached.
+- The second reading's LOWs of the seventh run: `asked` is now counted from the Gate (the open asks read after every
+  tick, run 8); a door that reaches the body's caller guard and the doors for a NO to each ask: not reached.
+- The outside reading's LOWs: 36 (person-shaped fixture names) mended in run 8; 32, 34, 35 not reached.
+
 ## Declared class and undo, where a reader may ask
 - `fold.stub.put` names `fold.unfold` as its undo (the brief's): the unfold brings the original back into the window,
   which is what the stub took out of it; the stub row stays where the model saw it. `fold.unfold` names none.
 - `fold.compact` names none (the brief named `fold.unmark`, which takes back a mark, not the ask).
 - `fold.write` is the work's entry: `STANDING_GRANT_WORK`, `Unstated`, called by the core only (the guide, part 3).
   The brief gives it OneWay: tried in the mend run, a work entry declared one-way is never tried with no ask (every
-  try ended `gate.work_entry_guarded`), so it stays `Unstated` (a line for the lead).
+  try ended `gate.work_entry_guarded`), so it stays `Unstated` (a line in the hand-in).
 - `fold.write` and `fold.compact` declare no loss. The brief gives both "money leaving" (the writer's nested call):
   tried in the mend run, the validator refuses a money loss with no quote and no payer (`pack.money_without_quote`),
   and the nested call's money is the hub's (the chief, 02:28). Both are pinned by a test with these reasons.
@@ -331,6 +400,6 @@ The spine is 1,721 lines (of them 100 are the board's forms and 100 the hub's ca
   jobs, its filler's entry and `memory.read` (a filler's entry and a job see no row of Memory's without it).
 
 ## The names other packs lean on
-Every verb, form, word and key, written out in full: `NAMES.md` of the builder's hand-in (published by the lead).
+Every verb, form, word and key, written out in full: `NAMES.md` of the builder's hand-in (published beside the pack's names).
 The port filled: `board.section` by `fold.section.fill` (each line's key is the first turn of its span). The call
 made: `board.frame.fold` with `FoldArgs { reader, run, turns }`, once per landed epoch, in the try after it.

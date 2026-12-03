@@ -63,6 +63,23 @@ pub(crate) fn output<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("plain data encodes")
 }
 
+/// The verbs that write a run's rows, or a row for a run, by a run id the caller hands in: the idle note (it marks the
+/// run's wait returned and disarms its check, or moves its deadline) and the packet (stored for the run it names) too.
+const RUN_WRITES: [&str; 7] = ["fold.mark", "fold.unmark", "fold.stub.put", "fold.unfold", "fold.compact", "fold.idle.note", "fold.packet.put"];
+
+/// A write over a run's rows is taken only from a caller proved to hold that run. The core proves no binding of a
+/// caller to a run and no list of a run's turns yet (G82, a power bound to one's own runs; talk and loop.steps read
+/// no log): the Owner's own decision (his act, called by no body) covers every run of the vault, and the pack's own
+/// act its own rows. Every other caller, a member with the verb at a shared place too, is refused and nothing is
+/// written (fail closed).
+fn run_is_the_callers(call: &Call<'_>) -> Result<(), Refusal> {
+    let owners_own = !call.core.called_by_a_body() && call.core.owners().is_ok_and(|owners| call.cx.actor_is_owner(&owners));
+    if owners_own || call.cx.is_own_act_of(&crate::PACK) {
+        return Ok(());
+    }
+    Err(Refusal::new(words::NOT_YOUR_RUN, "no binding of this caller to the run it names is proved (G82): today only the Owner's own act writes a run's fold rows"))
+}
+
 impl CompiledBody for FoldBody {
     fn pin(&self) -> Pin {
         self.0.pin()
@@ -81,6 +98,9 @@ impl CompiledBody for FoldBody {
             return owed_fold::write(&call, input);
         }
         let bytes = read_input(verb, &cx.place, input)?.args;
+        if RUN_WRITES.contains(&name.as_str()) {
+            run_is_the_callers(&call)?;
+        }
         match name.as_str() {
             "fold.window" => window::window(&call, args(&bytes, "the window's arguments")?),
             "fold.mark" => ledger_rows::mark(&call, args(&bytes, "the mark's arguments")?),

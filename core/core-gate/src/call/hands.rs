@@ -393,6 +393,10 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
             out.after = After::Reveal { secret: a.secret, pending };
             Ok(out)
         }
+        // The archive or the image is the act's whole snapshot, handed to the host: never to a body that called.
+        Step::Export | Step::SealImage if matches!(f.origin, crate::types::Origin::Nested { .. }) => {
+            Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, "an archive or a sealed image is not made by a call from a body: it holds the whole vault and is handed to the host alone, and a body's inner call would be handed it"))
+        }
         Step::Export => {
             let key = gate.signing_key.ok_or_else(|| Refusal::new(crate::words::NO_KEY_HERE, "no key here signs the archive's manifest"))?;
             let kinds = kinds_of(read);

@@ -120,9 +120,10 @@ enum Inner<O> {
 /// its whole input until the yes, and the input of a part of a call is the person's sound and the call's state,
 /// the input of `voice.say` its text: so no act of this body ever waits. It ends refused, nothing of it is kept,
 /// and the caller sends it again once the ask is answered. The Gate ends the held inner act, and its ask, with an
-/// outer act that ends refused. NOT so where the act told a stop first and is therefore ANSWERED (`NotDone` beside
-/// the stop): an act that ends done keeps its held inner act, with its input, and this body has no call that
-/// drops it (VOICE-N3 in `CORE-CHANGE-REQUESTS.md`).
+/// outer act that ends refused. An act that told a stop first is ANSWERED (`NotDone` beside the stop), and an act
+/// that ends done would keep its held inner act, with its input: so a part that told a stop starts no hearing,
+/// recall, reply, verdict or speech call after it, and leaves that work to the part sent next
+/// (`Run::holds_nothing_after_a_stop`; VOICE-N3 in `CORE-CHANGE-REQUESTS.md` would let the Gate drop it).
 fn held(verb: &Name, held: &HeldAct) -> Refusal {
     Refusal::new(words::INNER_ACT_HELD, format!("{verb} waits for a yes (the held act {:?}); this act does not wait with it, since its sound, its words and its state would be kept with the wait: send it again once the ask is answered", held.0))
 }

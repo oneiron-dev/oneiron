@@ -203,7 +203,8 @@ pub(crate) fn cut_by_entry(format: Format) -> bool {
     matches!(format, Format::TextFolder | Format::SlackExport)
 }
 
-/// The entries of a format cut by entry that the given items were read from: they leave the kept file. `None` when
+/// The entries of a format cut by entry that the given items ALONE were read from: they leave the kept file (an
+/// entry an item not given was read from as well stays, so the kept file reads again). `None` when
 /// one of them is woven (it holds bytes the decoder counted and did not land beside an item's words): then the
 /// whole file stays on way (2), since one kept row cannot hold its unlanded bytes apart from the landed ones.
 pub(crate) fn entries_read(gathered: &Gathered) -> Option<BTreeSet<&str>> {
@@ -214,7 +215,18 @@ pub(crate) fn entries_read(gathered: &Gathered) -> Option<BTreeSet<&str>> {
             None => _ = read.insert(given.own_id.as_str()),
         }
     }
-    read.iter().all(|entry| !gathered.woven.contains(*entry)).then_some(read)
+    if read.iter().any(|entry| gathered.woven.contains(*entry)) {
+        return None;
+    }
+    // A shared entry (a Slack export's `users.json`, a list) that an item NOT given was read from too stays in the
+    // kept file, so the file reads again and gives that item.
+    let given: BTreeSet<&str> = gathered.items.iter().map(|given| given.own_id.as_str()).collect();
+    for (_, entries) in gathered.read_from.iter().filter(|(item, _)| !given.contains(item.as_str())) {
+        for entry in entries {
+            read.remove(entry.as_str());
+        }
+    }
+    Some(read)
 }
 
 /// Way (1): a zip of the upload's entries that no given item came from, copied as they are stored (nothing is

@@ -7,7 +7,7 @@
 //! The whole run is ONE batch: a failure writes nothing, so nothing landed before is touched by it.
 
 use super::adapters::{self, Bounds, Gathered, Given};
-use super::{Act, BatchRow, Earlier, ItemRow, Kept, LandedRow, SourceRow, UploadRow, document_key, encode, item_id, landed_key, refuse};
+use super::{Act, BatchRow, Earlier, ItemRow, Kept, LandedRow, SourceRow, UploadRow, document_key, encode, item_id, landed_key, refuse, source_key};
 use crate::forms::{Adapter, BatchNamed, BatchState, Counts, ItemContent, ItemRead, ItemState, LeftOut, LeftOutWhy, ListAsked, Listed, Planned, ReadAsked, Ran, Rescanned, Run, SourceState, Undone};
 use crate::{kinds, port, purposes, receipts, words};
 use core_pack_api::base::fingerprint::Id;
@@ -155,8 +155,10 @@ fn from_filler(act: &Act, pack: &core_pack_api::base::register::Name, source: Id
 }
 
 /// The document an item becomes: an Entity with its text, its original as the row's large bytes. Its id is made
-/// from the item's key and the batch that lands it, never from its text.
-fn put_document(act: &Act, item: Id, batch: Id, given: &Given, found: &[(u32, String)]) -> Result<(Id, Batch), Refusal> {
+/// from the item's key and the batch that lands it, never from its text. It is WRITTEN FROM its source's row (a
+/// row of this pack's own table at the same place): it is read where that row is read, and the source's erase
+/// takes it, with what goes with it.
+fn put_document(act: &Act, source: Id, item: Id, batch: Id, given: &Given, found: &[(u32, String)]) -> Result<(Id, Batch), Refusal> {
     let original = act.core.stage_blob(&given.original)?;
     let form = if given.of_turns { FORM_TURNS } else { FORM_DOCUMENT };
     let new = NewEntity {
@@ -173,10 +175,9 @@ fn put_document(act: &Act, item: Id, batch: Id, given: &Given, found: &[(u32, St
         level: level::PRIVATE,
         document: Some(given.text.clone()),
         source: Source::Imported,
-        // NEED[SI-ENTITY-FROM-OWN-ROW]: its lineage would be the source it comes from (a row of this pack's own
-        // table at this same place). Memory takes such a source for a table row and a Record written in a batch,
-        // not for an Entity (`memory.source_not_memory`), so the document names no source yet.
-        written_from: Vec::new(),
+        // Its lineage is the source it comes from (SI-ENTITY-FROM-OWN-ROW, answered). Never the file handed in: a
+        // run takes that by a plain delete, and a kept file is written from its documents (the other way would ring).
+        written_from: vec![source_key(source)],
     };
     let (EntityId(id), put) = act.memory().put_entity(act.view, act.kind(&kinds::DOCUMENT), &act.writer(), new)?;
     let landed = LandedRow { hash: ContentHash::of(given.text.as_bytes()), listed: given.listed, whole: Some(whole_of(given)) };
@@ -228,7 +229,7 @@ fn gathered_from(act: &Act, source: &SourceRow, args: &Run, ledger: &BTreeMap<Id
 
 /// The source of a run, attached and inside the act's place, with the place it stands at: the run's place.
 fn attached(act: &Act, source: Id) -> Result<(Place, SourceRow), Refusal> {
-    let Some((place, row)) = act.placed::<SourceRow>(&RowKey::by_id(kinds::SOURCE, source)) else { return refuse(words::NO_SUCH_SOURCE, "no source with that id at this place") };
+    let Some((place, row)) = act.placed::<SourceRow>(&source_key(source)) else { return refuse(words::NO_SUCH_SOURCE, "no source with that id at this place") };
     if row.state == SourceState::Detached {
         return refuse(words::SOURCE_DETACHED, "the source is detached: attach a source before a run");
     }
@@ -407,7 +408,7 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
                 let (document, put) = match back {
                     Some(back) => back,
                     // A found tool call lands as a row only under `import.tools.land`; off, it is counted alone.
-                    None => match put_document(act, item, batch_id, given, gathered.found_calls.get(&given.own_id).filter(|_| tools_land).map_or(&[][..], Vec::as_slice)) {
+                    None => match put_document(act, args.source, item, batch_id, given, gathered.found_calls.get(&given.own_id).filter(|_| tools_land).map_or(&[][..], Vec::as_slice)) {
                         Ok(put) => put,
                         Err(refusal) if PASSED_OVER.contains(&refusal.word.as_str()) => {
                             counts.known += 1;
@@ -466,10 +467,10 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
     // (`Run::lose_unlanded`); the answer then says that loss.
     let (mut upload_kept, mut upload_erased_with, mut upload_lost) = (false, 0u32, false);
     // Way (1), for a format whose entries stand apart: the kept file is REPLACED by an archive of the entries no
-    // item came from. The bytes of what landed are not kept a second time, so it is written from no document and
-    // no erase of one reaches it; an item erased here is not in it either.
-    // A Slack export's items are read from several entries each (`Gathered::read_from`): the entries any given
-    // item was read from leave the file, `users.json` and a conversation's list among them.
+    // item came from. The bytes of what landed are not kept a second time, so it is written from no document (from
+    // its source alone) and no erase of one reaches it; an item erased here is not in it either.
+    // A Slack export's items are read from several entries each (`Gathered::read_from`): the entries only given
+    // items were read from leave the file; `users.json` and a list a left-out conversation needs stay.
     let cut = match (&source.adapter, args.upload) {
         (Adapter::Shipped(format), Some(handed)) if holds_unlanded && adapters::cut_by_entry(*format) => adapters::entries_read(&gathered).map(|read| (handed, read)),
         _ => None,
@@ -478,12 +479,12 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
         let (_, bytes) = act.upload_bytes(*handed)?;
         let left = adapters::left_out_archive(&bytes, given)?;
         let Some(mut row) = act.own::<UploadRow>(key) else { return refuse(words::NO_SUCH_UPLOAD, "no upload with that id at this place") };
-        if left != bytes || !row.written_from.is_empty() {
-            (row.len, row.hash, row.written_from) = (left.len() as u64, act.core.stage_blob(&left)?, Vec::new());
-            // A put again keeps the large bytes the row used: the row is deleted first, which drops them, and put
-            // again with the cut archive alone, at the same key.
-            batch = batch.delete(key.clone()).put(act.row(key.clone(), kinds::UPLOAD, &row)?).use_blob(key.clone(), row.hash);
-        }
+        (row.len, row.hash, row.written_from) = (left.len() as u64, act.core.stage_blob(&left)?, Vec::new());
+        // A put again keeps the large bytes the row used: the row is deleted first, which drops them, and put again
+        // with the cut archive alone, at the same key, WRITTEN FROM the source: the source's erase takes it.
+        batch = batch.delete(key.clone());
+        let put = act.memory().put_table_row_in_batch(act.view, act.kind(&kinds::UPLOAD), &writer, act.row(key.clone(), kinds::UPLOAD, &row)?, &[source_key(args.source)], &batch)?;
+        batch = batch.and(put).use_blob(key.clone(), row.hash);
         upload_kept = true;
     }
     if let Some(key) = upload.filter(|_| cut.is_none()) {
@@ -493,7 +494,7 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
             let from: Vec<Id> = held.iter().copied().collect();
             upload_kept = true;
             if from != row.written_from {
-                let sources: Vec<RowKey> = from.iter().map(|document| document_key(*document)).collect();
+                let sources: Vec<RowKey> = from.iter().map(|document| document_key(*document)).chain([source_key(args.source)]).collect();
                 row.written_from = from;
                 // The row is put again with the same large bytes: they stay bound to it (the act stages none).
                 match act.memory().put_table_row_in_batch(act.view, act.kind(&kinds::UPLOAD), &writer, act.row(key.clone(), kinds::UPLOAD, &row)?, &sources, &batch) {

@@ -341,8 +341,9 @@ pub fn use_outside_body(cx: &ActContext, view: &dyn View, input: &[u8], facts: &
     let verb = if paid { USE_PAID } else { USE };
     let a: UseArgs = args(&verb, input)?;
     let (record, _) = read_record(view, a.secret)?;
-    // The request table is pack data (D10); the core's own uses are under the core's declaration.
-    let table: RequestTable = facts.tables.requests.get(&core_pack::CORE).cloned().unwrap_or_default();
+    // The request table is pack data (D10): a use a pack's body called nested is sorted (and paid) by that pack's
+    // table, as its own request would be; the core's own uses are under the core's declaration.
+    let table: RequestTable = facts.tables.requests.get(facts.called_by.unwrap_or(&core_pack::CORE)).cloned().unwrap_or_default();
     // A paid use names its hold: the one hold of this act (LN-6), which the Gate's `call` made
     // before the body ran, because the verb declares money leaving.
     let hold = paid.then(|| core_line::HeldFor::Act(cx.act).hold_id().0);

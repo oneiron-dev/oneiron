@@ -77,6 +77,7 @@ mod claims_about_a_subject;
 mod port_between_packs;
 mod held_fill_of_an_erased_row;
 mod held_act_that_read_an_erased_row;
+mod scan_of_a_held_acts_input;
 mod held_inner_act_ends_with_its_outer_act;
 mod own_kind_dropped_by_a_person;
 mod act_facts_from_the_gate;

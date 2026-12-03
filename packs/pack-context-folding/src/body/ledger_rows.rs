@@ -30,6 +30,10 @@ pub(crate) struct StubRow {
     pub unfolds: Vec<u64>,
     pub sources: Vec<RowKey>,
     pub epoch: Option<StubEpoch>,
+    /// The ask whose fold landed this epoch: a replay of a work's try knows its own landing by it and by its exact
+    /// sources, never by a span alone. Added at the end of the stored form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<RowKey>,
 }
 
 /// The epoch a stub belongs to, as the stub stores it: its key, number and span, and no version (a row's version
@@ -184,7 +188,7 @@ pub(crate) fn stub_put(call: &Call<'_>, args: StubArgs) -> Result<Answer, Refusa
     }
     let record = FoldRecord::of_kind(&pending.mark, kind, outputs);
     let key = new_key(kinds::STUB, args.run, call.cx.act);
-    let stub = StubRow { run: args.run, record, unfolds: Vec::new(), sources: pending.sources.clone(), epoch: None };
+    let stub = StubRow { run: args.run, record, unfolds: Vec::new(), sources: pending.sources.clone(), epoch: None, ask: None };
     let batch = Batch::new().delete(mark_key.clone()).and(put_row(call, call.cx.place, key.clone(), &kinds::STUB, &stub, &pending.sources)?);
     answer(&StubPut { fold: args.fold, key }, batch)
 }
