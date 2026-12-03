@@ -1,4 +1,4 @@
-# pack-e-sign: notes after the second mend run
+# pack-e-sign: notes after the run that followed the landing
 
 `cargo check -p pack-e-sign` after a one-line edit: 0.46 to 0.50 s (three runs: 4.86 for the first one after a
 test build, then 0.50 and 0.46). `cargo test -p pack-e-sign` after such an edit, build and run: 11.3 s in the one
@@ -90,6 +90,31 @@ hash of the last one, who drafted, the frozen hashes), `esign.event_ref`, `esign
   fills a port, so an empty report is asked of it and only the route's own refusal is read (the need
   ESIGN-ROUTE-ASK).
 
+### The run after the landing (three pieces; a fourth not started)
+- NO CEILING ON AN ITEM. The core seals every staged part to the disk at once and bounds no act's staged sum; one
+  staging is bounded (64 MiB as shipped, a Setting of the core's). The pack's own 256 MiB ceiling on a frozen item
+  is gone. An item or a sealed copy longer than one part (`PART_BYTES`, 64 MiB) is staged part by part and every
+  part is bound to its row; the row names the hash of the whole (`hash`, what the request, the review and the seal
+  name) and the hash of each part (`parts`, empty where the whole is one part: rows written before are read
+  unchanged). `esign.item.read` and `esign.sealed.read` read a stretch across the parts. A vault whose Setting is
+  below 64 MiB hears the core's own refusal, which names the Setting. The signature image's decode bounds stay:
+  they bound decoding. OPEN: the port's forms carry an item whole (`InspectRequest`, `SealRequest`,
+  `VerifyRequest`), and the draft takes it whole in its input: whatever bound the core or a host puts on one
+  call's input is met there, not here.
+- AN OUTSIDER'S LINK (need ESIGN-LINK, answered by `core.act_random()`). `esign.send`, and an `esign.sign` step
+  that opens the next turn, make one link for each acting recipient who names no person of the vault
+  (`principal_ref` none), whose turn it is and who has none: the act's next 32 random bytes as 64 lower-case hex
+  characters (the old spelling of a link). No caller chooses or foresees them; a run again of the act after a wait
+  draws the same. The vault keeps a row of the kind `esign.link`, keyed under the request, the recipient and the
+  link's hash: the hash (purpose `esign.link_hash`), the recipient, the moment and the lifetime `link_lifetime`
+  gives. No row holds a link. THE LINK ITSELF REACHES NOBODY YET: it is for the notice that leaves, and no notice
+  leaves; nothing can prove a link either (G16, G8). `revoked` is written false and no verb sets it yet.
+- A VOID OVER A FORK WITH AN ENDED BRANCH IS REFUSED (the old fix 9608 over a fork): when a branch holds a seal
+  or an expiry the sender's void ends `esign.request_ended` and writes nothing. Before, the void was appended to
+  the part the branches share, where the request still waits, and voided a completed request. FOUND, NOT MENDED:
+  the read over such a fork still shows the state of the shared part ("pending") beside both branches; a verb
+  that settles a fork is not built.
+
 ### The draft and the send
 - A draft takes BYTES and names no item: the request's items are the hash and the length of the bytes handed in,
   and the review, the signature and the sealed copy are bound to that hash. The bytes must begin as a PDF does.
@@ -136,15 +161,15 @@ hash of the last one, who drafted, the frozen hashes), `esign.event_ref`, `esign
 
 | # | State | Test, or what is missing |
 | --- | --- | --- |
-| 1 | NOT PASSED: ESIGN-LINK, G16; the notice through `mail` is not started | Proved: a member's `esign.send` is held as an outbound send until the Owner admits it, nothing is written before, then the version is fixed and "frozen" is written: `esign_send_by_a_member_is_held_as_an_outbound_send_until_admitted_then_the_version_is_fixed_and_nothing_is_called_sent`; a draft changed between the ask and the yes is not sent: `a_held_send_names_the_requests_rows_and_a_draft_changed_before_the_yes_is_not_sent`. |
+| 1 | NOT PASSED: G16; the notice through `mail` is not started. BUILT since the landing: the `esign.link` row holds a hash and no link (`the_send_makes_an_outsiders_link_from_the_acts_random_bytes_and_keeps_its_hash_under_the_request`) | Proved: a member's `esign.send` is held as an outbound send until the Owner admits it, nothing is written before, then the version is fixed and "frozen" is written: `esign_send_by_a_member_is_held_as_an_outbound_send_until_admitted_then_the_version_is_fixed_and_nothing_is_called_sent`; a draft changed between the ask and the yes is not sent: `a_held_send_names_the_requests_rows_and_a_draft_changed_before_the_yes_is_not_sent`. |
 | 2 | NOT PASSED: G16, G8 | No caller from outside. For a person of the vault: "viewed" once and only on a real action, "signed" names the recipient (the chains in the tests below). |
 | 3 | PART: G72, G32 (no organ seals a PDF yet) | The half the test filler proves, the pack's side of the port: one commit with no ask (the seal's one receipt names the sealed copy, the event and the request's row): `the_seal_through_the_port_the_sealed_version_completed_and_the_newer_status_are_one_commit_with_no_ask`; the SAME filler fails, then seals, counted on its side: `with_a_filler_that_fails_the_request_stays_signed_and_waiting_for_a_seal_and_the_work_is_tried_again`; `with_no_filler_it_is_not_completed_and_esign_verify_ends_in_esign_no_sealer_here`. Against the REAL filler (the pack `seal`): `with_the_real_filler_and_no_organ_a_draft_with_fields_is_refused_by_the_fillers_word_and_a_signed_request_waits_for_its_seal`. The half that waits: a sealed PDF made and verified by an organ. |
-| 4 | NOT PASSED as worded: ESIGN-LINK (the second link), and "until `esign.extend`" | Proved: `two_signers_in_order_a_signer_out_of_turn_gets_esign_not_your_turn_and_after_the_window_esign_window_ended`. The old ruling stands (the owner's: an extend moves only a pending request whose windows are all still open): `esign_extend_before_the_window_ends_moves_it_and_the_signer_signs_after_the_first_end`. |
+| 4 | NOT PASSED as worded: "until `esign.extend`". BUILT since the landing: the second link is made in the commit of the first signature (the last part of the link's door named in row 1) | Proved: `two_signers_in_order_a_signer_out_of_turn_gets_esign_not_your_turn_and_after_the_window_esign_window_ended`. The old ruling stands (the owner's: an extend moves only a pending request whose windows are all still open): `esign_extend_before_the_window_ends_moves_it_and_the_signer_signs_after_the_first_end`. |
 | 5 | NOT PASSED: G12 (the reminder) | Proved for the seal, counted at the filler: `after_a_close_a_reopen_and_a_tick_a_request_signed_before_the_close_is_sealed_once`, `a_seal_interrupted_between_the_fillers_answer_and_the_commit_is_made_once_across_a_close_and_a_reopen`. No reminder is built. |
 | 6 | NOT PASSED: G212 (`esign.sign_as`), G110 | Proved: `an_agents_esign_sign_ends_in_an_ask_to_a_human_and_with_the_dial_closed_in_esign_needs_a_human` (both halves: the dial and the request's rule). |
-| 7 | NOT PASSED: ESIGN-LINK (links), and the promises | Proved: `esign_void_before_the_last_signature_ends_the_request_and_no_seal_runs` (the filler is asked for nothing). |
+| 7 | NOT PASSED: a link's holder has no verb yet (G16), so "every link is dead" has nothing to refuse; and the promises. ADDED: a void over a fork one of whose branches was sealed is refused (`the_senders_void_over_a_fork_one_of_whose_branches_was_sealed_is_refused_esign_request_ended`) | Proved: `esign_void_before_the_last_signature_ends_the_request_and_no_seal_runs` (the filler is asked for nothing). |
 | 8 | first half PASSED; second half NOT PASSED: G16, G8 | `a_member_with_no_esign_read_at_the_requests_place_sees_no_request_recipient_field_or_event`, `every_read_of_a_request_is_under_its_read_power_and_a_caller_who_may_not_see_it_hears_the_word_of_one_that_does_not_stand` (the item, the sealed copy and the report without the read power; the sign verbs for a caller who is no recipient). |
-| 9 | NOT PASSED as worded: the artifact (no names), ESIGN-LINK | Proved for the erase of the REQUEST, the events' records included: `erase_the_request_its_events_items_and_sealed_copies_are_gone_in_the_erases_commit_with_the_body_switched_off`. A sealed version is added beside the original: `esign_reseal_adds_a_new_sealed_version_beside_the_older_one_and_none_is_written_over`. |
+| 9 | NOT PASSED as worded: the artifact (the request is not moved onto `artifacts` yet). BUILT since the landing: a link's row goes in the erase (`erase_a_request_sent_to_an_outsider_and_the_links_row_is_gone_with_it`), and no row holds a link | Proved for the erase of the REQUEST, the events' records included: `erase_the_request_its_events_items_and_sealed_copies_are_gone_in_the_erases_commit_with_the_body_switched_off`. A sealed version is added beside the original: `esign_reseal_adds_a_new_sealed_version_beside_the_older_one_and_none_is_written_over`. |
 
 The four every pack owes: installed and used with no step by hand; close, reopen and tick with the same result
 once (sentence 5's tests); a second reader (sentence 8's tests); an erase with the body switched off (sentence
@@ -164,7 +189,7 @@ Proved beside the gate by the second mend run: `a_pack_that_holds_esign_sign_and
 | Bound | Number | Reason |
 | --- | --- | --- |
 | events of one request's chain, at the append | 100,000 (64 kept free for the events that end it) | a signer may save a field any number of times; a read has no ceiling |
-| one frozen item | 256 MiB | the old engine's bound on a PDF, kept as a ceiling |
+| one staged part of an item or a sealed copy | 64 MiB | the core's bound on one staging as shipped; the whole has no bound of the pack's (an item one byte past the old 256 MiB is frozen whole: `an_item_longer_than_the_old_ceiling_of_256_mib_is_frozen_whole_and_read_across_its_parts`) |
 | a signature image as uploaded | 16 MiB | bytes a caller chose are read whole before the decoder |
 | the decoder's memory for a signature image | 256 MiB | the one bound on an image's size; no side has a bound of its own |
 | a template's HTML | 4 MiB | parsed whole |
@@ -215,8 +240,13 @@ machine still holds is never read or listed again.
 
 ## What is NOT done, each with its reason
 
-- The sends (the invitation, a reminder, the notices after the seal), the links, the code on a sealed copy, the
-  verbs of a link's holder: ESIGN-LINK, G16, G8, G12. `link_lifetime` is ported and called by nothing yet.
+- The sends (the invitation, a reminder, the notices after the seal), the code on a sealed copy, the verbs of a
+  link's holder: G16, G8, G12. A link is made and its hash kept (above); the notice that carries it is not built,
+  a fresh link for a reminder is not built, and nothing revokes one.
+- The frozen bytes and the sealed copies are NOT moved onto the verbs of `artifacts` (its names stand). What the
+  move asks: a draft that names an artifact's row and version in place of bytes; the sealed copy uploaded by
+  `artifacts.upload` with `made_from`, a call that may be held and names its rows; the reads through
+  `artifacts.read`; the erase of the artifact reaching the request. It changes the draft's published form.
 - `esign.sign_as`, `esign.principal.set` and a principal's own policy for an automated act: G212, G110.
   A READING: `EsignRecipient.principal_ref` is read as the id of the person of the vault who may act as that
   recipient through `esign.sign`.
