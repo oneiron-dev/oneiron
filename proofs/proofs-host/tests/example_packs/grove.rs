@@ -21,6 +21,7 @@ use core_pack_api::rows::store::{Batch, Draft, KindDecl, ReaderRule, RowKey, Sha
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, ChildPick, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
 use proofs_host::{Build, Vault};
 
+mod inner_commit;
 mod inner_outcome;
 mod reader;
 use serde::Serialize;

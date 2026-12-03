@@ -34,7 +34,9 @@ What it does
             origin of the caller's choosing, the tick's steps, the judged state in `Gate`'s fields) is
             named in no manifest, no Rust file and no script under tools/ but core-gate's and
             core-gate-tests'; and no other member that depends on core-gate names one of those items or
-            fields, in code and in tests (`--self-test` runs the rule over fixed lines).
+            fields, in code and in tests, by its path, a brace or an alias of a `use`, a glob of a module that
+            holds one, or a receiver bound to the Gate (`--self-test` runs the rule over fixed lines);
+            `tools/probe_opened_items.sh` holds the same from the compiler's side, for a shipped build.
   Info lines: the core crates that touch the disk; files named tests*.rs that a plain `mod x;`
   compiles into the crate (they ship, so the test exemption of that file is wrong).
 
@@ -109,8 +111,58 @@ OPENED_ITEMS = re.compile(
     r"|\.\s*signing_key\b(?!\s*\()")
 # Opened items whose words packs also use for their own (pack-mail's `read_outside`, pack-lens's `read_state`; the
 # packs' tests' own `vault_place`, so that one by its path): found in a file that names `core_gate` (a glob `use` included).
-OPENED_COMMON_NAMES = re.compile(r"\b(read_outside|read_state|find_call|run_home|run_here|this_copy)\b|\bopen\s*::\s*vault_place\b")
+OPENED_COMMON_NAMES = re.compile(r"\b(read_outside|read_state|find_call|run_home|run_here|this_copy)\b|\bopen\s*::\s*vault_place\b"
+                                 r"|\bworker\s*\(|\.\s*thaw\s*\(")
 NAMES_THE_GATE = re.compile(r"\bcore_gate\b")
+# The Gate's fields under a receiver whose name does not say gate: `(*gate).machine`, `vault.gate().folded`, and a
+# name bound to a gate-named value in the same file (`let g = &mut gate; g.folded = ..`).
+GATE_FIELDS = r"(store|keystore|folded|tables|verbs|machine|copy|signing_key|nested)\b(?!\s*\()"
+GATE_FIELD_OTHER_RECEIVER = re.compile(r"\(\s*\*\s*\w*gate\w*\s*\)\s*\.\s*" + GATE_FIELDS + r"|\bgate\s*\(\s*\)\s*\.\s*" + GATE_FIELDS)
+GATE_ALIAS = re.compile(r"\blet\s+(?:mut\s+)?(\w+)\s*(?::[^=;]*)?=\s*&?\s*(?:mut\s+)?\*?\s*[\w.]*gate\w*\s*(?:\(\s*\))?\s*;")
+# A `use core_gate::..` tree, read path by path (braces opened, aliases cut): a path to an opened module or item, and
+# a glob of a module that holds one, are found however the tree brings them in.
+USE_OF_THE_GATE = re.compile(r"\buse\s+core_gate\s*::\s*([^;]*);")
+OPENED_PATHS = ("call::run", "call::invitee", "call::measurement", "call::nested", "call::waiting", "tick::land", "tick::due",
+                "tick::people_jobs", "open::vault_place")
+OPENED_GLOB_MODULES = frozenset({"call", "tick", "open", "effect", "commit", "core_body::part_b::replica", "tick::due"})
+
+
+def use_paths(tree: str, prefix: str = "") -> list[str]:
+    """The paths a `use` tree names, braces opened and `as` cut: `call::{run, x::Y as Z}` -> call::run, call::x::Y."""
+    tree = re.sub(r"\s+", " ", tree).strip()
+    if "{" not in tree:
+        path = (prefix + tree.split(" as ")[0]).replace(" ", "")
+        return [path] if tree else []
+    head, body = tree[:tree.index("{")].replace(" ", ""), tree[tree.index("{") + 1:tree.rindex("}")]
+    parts, depth, part = [], 0, ""
+    for ch in body:
+        if ch == "," and depth == 0:
+            parts.append(part)
+            part = ""
+            continue
+        depth += (ch == "{") - (ch == "}")
+        part += ch
+    parts.append(part)
+    paths = []
+    for p in (x.strip() for x in parts):
+        if p == "self" or p.startswith("self "):
+            paths.append((prefix + head).rstrip(":"))
+        elif p:
+            paths += use_paths(p, prefix + head)
+    return paths
+
+
+def opened_in_uses(code: str) -> list[tuple[int, str]]:
+    """(j) The `use core_gate::..` trees that bring in an opened module or item by a brace or an alias, or a glob of a
+    module that holds one."""
+    hits = []
+    for m in USE_OF_THE_GATE.finditer(code):
+        for path in use_paths(m.group(1)):
+            if path.endswith("::*") and path[:-3] in OPENED_GLOB_MODULES:
+                hits.append((m.start(), f"a glob of `core_gate::{path[:-3]}`, which holds items opened by core-gate for core-gate-tests alone"))
+            elif any(path == o or path.startswith(o + "::") for o in OPENED_PATHS):
+                hits.append((m.start(), f"brings in `core_gate::{path}`, opened by core-gate for core-gate-tests alone"))
+    return hits
 
 # (c) The deny list: crate names (shell patterns) read against every package of Cargo.lock.
 DENIED_CRATES: dict[str, list[str]] = {
@@ -508,9 +560,16 @@ def opened_in_code(code: str, code_with_strings: str, reaches_gate: bool) -> lis
     if reaches_gate:
         hits += [(m.start(), f"names `{m.group(0)}`, opened by core-gate for core-gate-tests alone")
                  for m in OPENED_ITEMS.finditer(code)]
+        hits += [(m.start(), f"names `{m.group(0)}`, a field core-gate opens for core-gate-tests alone")
+                 for m in GATE_FIELD_OTHER_RECEIVER.finditer(code)]
+        for alias in {m.group(1) for m in GATE_ALIAS.finditer(code)}:
+            hits += [(m.start(), f"names `{m.group(0)}` through `{alias}`, bound to the Gate: a field opened for core-gate-tests alone")
+                     for m in re.finditer(r"\b" + re.escape(alias) + r"\s*\.\s*" + GATE_FIELDS, code)]
         if NAMES_THE_GATE.search(code):
             hits += [(m.start(), f"names `{m.group(0)}` in a file that names core_gate (opened for core-gate-tests alone)")
                      for m in OPENED_COMMON_NAMES.finditer(code)]
+        # A tree whose statement another hit names already is told once.
+        hits += [(start, what) for start, what in opened_in_uses(code) if not any(start <= h < code.find(";", start) for h, _ in hits)]
     return sorted(hits)
 
 
@@ -519,12 +578,23 @@ def self_test() -> int:
     found; the Gate's four entries, a comment and a member that does not depend on core-gate are not."""
     cases = [  # what, the text, a manifest (True) or Rust code, reaches core-gate, hits expected
         ("the core's own commit by its path", "core_gate::tick::land(&mut gate, commit, times);", False, True, 1),
-        ("a step brought in by a glob", "use core_gate::tick::*;\nlet r = tick_with(&mut gate, t, b, &[]);", False, True, 1),
+        ("a step brought in by a glob", "use core_gate::tick::*;\nlet r = tick_with(&mut gate, t, b, &[]);", False, True, 2),
+        ("call::run brought in by a brace", "use core_gate::call::{run, Origin};\nrun(&mut gate, req, Origin::Host, t);", False, True, 1),
+        ("the core's own commit by a brace and an alias", "use core_gate::tick::{land as l, TickBudget};\nl(&mut gate, c, t);", False, True, 1),
+        ("a glob of call, and run", "use core_gate::call::*;\nrun(&mut gate, req, o, t);", False, True, 1),
+        ("the module due by a brace", "use core_gate::tick::{due};", False, True, 1),
+        ("vault_place by a brace", "use core_gate::open::{vault_place};\nlet p = vault_place();", False, True, 1),
+        ("a held act's actor thawed", "let actor = core_gate::call::read_held(&v, &h).unwrap().0.actor.thaw();", False, True, 1),
+        ("the worker of the tick", "use core_gate::tick::TickBudget;\nlet w = worker(&gate);", False, True, 1),
+        ("a field under a name bound to the Gate", "let g = &mut gate;\ng.folded = other;", False, True, 1),
+        ("a field through the vault's gate()", "let f = vault.gate().folded.clone();", False, True, 1),
+        ("a field through a dereference", "(*gate).machine = id;", False, True, 1),
+        ("a host's own entries by a brace", "use core_gate::{Gate, types::CallAnswer};\nlet a = gate.call(r, t);", False, True, 0),
         ("call::run through an alias of the crate", "use core_gate as g;\ng::call::run(&mut gate, req, origin, t);", False, True, 1),
         ("the commit door and its plan", "let plan = plan_of(id, verb, actor, o, end, batch); commit_at(&mut gate, plan, t);", False, True, 2),
         ("the judged state assigned", "gate.folded = other;\nself.gate_b.machine = id;", False, True, 2),
         ("the signing key read under another receiver", "let k = host.signing_key.clone();", False, True, 1),
-        ("a common word of an opened item, in a file that names the Gate", "use core_gate::effect::*;\nread_outside(&mut gate, h, None, c, 0, b, false, t);", False, True, 1),
+        ("a common word of an opened item, in a file that names the Gate", "use core_gate::effect::*;\nread_outside(&mut gate, h, None, c, 0, b, false, t);", False, True, 2),
         ("a pack's own items of the same words", "fn vault_place() -> Place { p }\nif kept.folded { read_state(s, k); }", False, True, 0),
         ("the feature in a test's cfg", '#[cfg(feature = "opened_for_its_tests")]\nfn t() {}', False, True, 1),
         ("the feature in a host's manifest", 'core-gate = { workspace = true, features = ["opened_for_its_tests"] }', True, True, 1),

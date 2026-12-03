@@ -7,6 +7,7 @@ mod erase_wait;
 mod example_packs;
 mod grant_pause;
 mod owner_reach;
+mod project_on_a_second_machine;
 mod person_let_back_in;
 mod renewal;
 mod second_reading;

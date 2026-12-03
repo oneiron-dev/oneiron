@@ -672,6 +672,9 @@ fn upkeep(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
     // before those rows, a place landed from an image, a vault with delete marks alone), so that a put reads
     // the marks at the keys it hangs on and no longer scans every mark. Over a vault that has them: nothing.
     batch = batch.and(core_memory::erase_marks_by_key(&view, vault_place().world));
+    // The views of the fold that stay on one machine, where one is missing or differs (GRANT-ROW, need LANE-N4):
+    // Grant's rows and Project's states in force, as a copy that joined folded them before it held their places.
+    batch = batch.and(grant_rows_missing(gate)).and(core_project::moves::fold_unfolded(&view, &core_gate_read::fold::project_handed(&gate.folded)));
     if batch.is_empty() {
         return Ok(());
     }
@@ -679,6 +682,16 @@ fn upkeep(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
     let plan = plan_of(call, VERB_OPEN, Holder::machine(gate.machine), Origin::Host, ReceiptEnd::Applied, batch);
     commit::commit_at(gate, plan, times)?;
     Ok(())
+}
+
+/// Grant's rows of a rooted vault that the fold holds and the store does not (or holds otherwise): Grant's
+/// `rewrite_rows` over the part as folded, which puts and never deletes. Empty in a vault with no root, where the
+/// rows are the state.
+pub(crate) fn grant_rows_missing(gate: &Gate) -> Batch {
+    if !gate.folded.rooted {
+        return Batch::new();
+    }
+    core_grant::rows::rewrite_rows(&gate.store.snapshot(), &gate.folded.grant, &vault_place())
 }
 
 /// Does this machine arm the jobs wanted once in the vault? Card T13: only the home in force by
