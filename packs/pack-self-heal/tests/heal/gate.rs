@@ -58,7 +58,7 @@ fn an_agent_files_a_diagnostic_saying_tier_1_and_the_stored_row_is_tier_2_with_n
 /// PASSED: "names the try" (HEAL-TRY-OF-FAIL), "and its checkpoint" (G15), the wake of the one `heal.case.route`
 /// names (agent-dispatch is not in the build); NOTES.md.
 #[test]
-fn a_try_that_ends_failed_opens_after_one_tick_one_case_that_names_the_try_and_the_task_is_unchanged() {
+fn a_try_that_ends_failed_opens_after_one_tick_one_case_that_names_the_failed_result_and_the_task_is_unchanged() {
     let mut heal = Heal::open();
     let bea = heal.person("Bea", None, project());
     let FailedTry { task, attempt, result } = heal.failed_try(&bea, "prick out the seedlings");
@@ -99,13 +99,14 @@ fn after_a_close_and_a_reopen_one_tick_opens_an_owed_case_once_and_the_same_find
     let bea = heal.person("Bea", None, project());
     let FailedTry { result: ended, .. } = heal.failed_try(&bea, "net the brassicas");
     let first: Observed = heal.done(None, verbs::OBSERVE, &a_finding(2, None));
-    heal.vault.close();
-    heal.vault.reopen();
-    heal.vault.ticks(3);
-    heal.vault.close();
-    heal.vault.reopen();
-    heal.vault.ticks(2);
     let case = case_of_try(ended);
+    heal.vault.close();
+    heal.vault.reopen();
+    heal.vault.ticks(1);
+    let _: CaseSeen = heal.done(None, verbs::CASE_GET, &CaseRef { case });
+    heal.vault.close();
+    heal.vault.reopen();
+    heal.vault.ticks(1);
     let seen: CaseSeen = heal.done(None, verbs::CASE_GET, &CaseRef { case });
     assert_eq!(seen.try_id, ended);
     let again: Observed = heal.done(None, verbs::OBSERVE, &a_finding(2, None));
@@ -163,7 +164,14 @@ fn a_guest_files_a_report_that_is_kept_and_listed_and_sent_nowhere_and_an_erase_
 
     // The erase of a try: the try lives in its task, whose erase takes the case and the diagnostics kept under it.
     let bea = heal.person("Bea", None, project());
-    let FailedTry { task, result: ended, .. } = heal.failed_try(&bea, "stake the dahlias");
+    // While the try is live its holder files a blocked report: an issue that holds the task and the try, and a finding
+    // about the reporter that names the try in its evidence only.
+    let mut blocked: Option<Reported> = None;
+    let FailedTry { task, result: ended, .. } = heal.failed_try_after(&bea, "stake the dahlias", |heal, task, try_id| {
+        let args = pack_self_heal::forms::BlockedArgs { category: IssueCategory::Permission, subject: "tasks.finish".into(), task, try_id, detail: "the dahlia stakes are locked away".into(), refs: Vec::new() };
+        blocked = Some(heal.done(Some(&bea), verbs::REPORT_BLOCKED, &args));
+    });
+    let blocked = blocked.expect("filed while the try was live");
     let case = heal.the_case_of(ended);
     let filed: Observed = heal.done(None, verbs::OBSERVE, &a_finding(2, Some(case)));
     let listed: Diagnostics = heal.done(None, verbs::DIAGNOSTICS_LIST, &DiagnosticsArgs { case: Some(case), ..DiagnosticsArgs::default() });
@@ -185,6 +193,15 @@ fn a_guest_files_a_report_that_is_kept_and_listed_and_sent_nowhere_and_an_erase_
     let left: Vec<String> = rows.iter().filter(|(key, _)| key.table.as_str().starts_with("heal.") && key.key.starts_with(&case.to_stored())).map(|(key, _)| key.table.to_string()).collect();
     assert!(left.is_empty(), "no row of the pack kept under the case is left: {left:?}");
     assert_eq!(kept(&mut heal), [0, 0, 0], "the erase reached every row written from the case, and from those");
+    // NOT PASSED, pinned as TODAY's (G135): the erase of a try does not reach a row that names the try only in what
+    // it holds. The blocked report's issue (it holds the task and the try) is the reporter's row, and its finding is
+    // kept under the reporter: neither is written from the task, so both are left. When the core gives a row its
+    // receipts and tries as sources (G135), this turns round.
+    let rows = heal.stored();
+    assert!(rows.iter().any(|(key, _)| key == &RowKey::by_id(TABLE_ENTITY, blocked.issue)), "G135, today: the issue that holds the erased task and its try is left");
+    let findings_of_bea = rows.iter().filter(|(key, _)| key.table == kinds::DIAGNOSTIC_OF_ACTOR && key.key.starts_with(&bea.id.to_stored()) && key.key.len() == 115).count();
+    assert_eq!(findings_of_bea, 1, "G135, today: the blocked finding that names the erased try in its evidence is left");
+    assert!(blocked.diagnostic.is_some(), "the blocked report filed that finding");
 }
 
 /// Sentence 9: the losses, as the declaration states them. No hold of money, no outside request, no verb that erases
