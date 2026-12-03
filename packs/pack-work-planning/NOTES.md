@@ -52,8 +52,9 @@ the shapes, the withdraw and the keys' bounds.
   row written from the task: a vote for each voter, a submission for each member (its words are a record,
   `plan.submission`), one pick; in a market one verdict for each act of the referee and an override for each
   overrider. The count and the award are read from the rows.
-- NO ROW OF ANOTHER PACK IS READ DIRECTLY: a goal and a team's task are asked of the tasks pack through `tasks.get`
-  under the caller's audience (the answer is not read); a task's row is named as a source by its key.
+- NO ROW OF ANOTHER PACK IS READ DIRECTLY: a goal and a team's task are asked of the tasks pack through `tasks.get`,
+  a workflow's step of the agent-definitions pack through `agentdef.get`, each under the caller's audience (the
+  answer is not read); a task's row is named as a source by its key.
 - EVERY NESTED CALL names in `ActInput::binds` the rows its request is made from: the plan for a create; the plan
   and the task for a spawn; the workflow for the three nested verbs of a run.
 - No row is written with `put_table_row_in_batch` or `put_record_in_batch`: every source of a row stands when the
@@ -68,14 +69,21 @@ the shapes, the withdraw and the keys' bounds.
 | `src/body/plan.rs` (257) | `wave_orchestration.rs` (the apply, 653), `task_verb/wave_port.rs` (1,241), `task_verb/fanout_batch.rs` (381), plan mode: `note/plan_doc.rs` (682), `note/plan_doc/settlement.rs` (129), `note/plan_markup.rs` (222) | nothing is written before the cut is whole; an apply sent again makes no duplicate task; a changed text is another plan. NOT carried: the review row, the verdict's own decision, a span's anchor in the plan's text (comments are another pack's threads) |
 | `src/body/launch.rs` (89), with `src/forecast.rs`, `src/spend.rs` | AD `planner_live/intent.rs` (791), `intent/` (915), `team_launch.rs` (508), `team_launch/` (111), `launch.rs` (620), `team_stamp.rs` (64); TM `spawn_intent.rs` (329), `doors/` (260), `run_binding.rs` (285); as cases `task_verb/consult_fanout_admission.rs` (799), `consult_fanout_types.rs` (125), `fanout_check.rs` (54) | the counts and the expected spend are stated before anything is made; the threshold only marks; the same launch sent again starts nothing twice. The reserved intent and the table of held launches go: the Gate holds the act |
 | `src/body/team.rs` (343), `src/market.rs` (42) | TM `run.rs` (374), `ballot.rs` (104), `receipt.rs` (721), `owner_outcome.rs` (294), `market.rs` (509) | a start names a shape of a team and members each once; a referee only for a market, fixed at the start; a vote in a vote team from a member or the lead, the voter proved; the tally is complete or unknown; shares are equal parts of the pool beside the bounty, the bounty keeps the remainders; the share is the limit of a charge; only the fixed digest scores; ties go to the earlier submission. NOT carried: the bounty mode, the halving round, the islands and the peek price; the receipt of a team's run and an owner's anchored outcome (another pack records outcomes) |
-| `src/body/workflow.rs` (160) | AD `workflow.rs` (503), `workflow_record.rs` (637), `crates/oneiron/src/agent_def/workflow.rs` (168), `crates/oneiron-store/src/workflow_definition.rs` (98), `crates/oneiron/src/store/workflow_definition.rs` (61) | a name and at least one step; an edit of exactly the revision read; fork lineage set once; a fork starts as its source; steps run in order. NOT carried: a step checked to be a live agent definition at the save (waits for the pack `agent-definitions`); only the vault's Owner saves (the brief gives the power to the verb) |
+| `src/body/workflow.rs` (160) | AD `workflow.rs` (503), `workflow_record.rs` (637), `crates/oneiron/src/agent_def/workflow.rs` (168), `crates/oneiron-store/src/workflow_definition.rs` (98), `crates/oneiron/src/store/workflow_definition.rs` (61) | a name and at least one step; an edit of exactly the revision read; fork lineage set once; a fork starts as its source; steps run in order. every step is an agent definition that stands (asked of the real pack `agent-definitions` through `agentdef.get`). NOT carried: only the vault's Owner saves (the brief gives the power to the verb) |
 | `src/body/shape.rs` (47), `src/patterns.rs` (46) | TM `planner_card_door.rs` (295), `crates/oneiron/src/skill_hub/bootstrap.rs` 100-136 | more models than the bound are refused; a shipped pattern's line is its prior on the types it names |
 | `src/estimate_rank.rs` (55) | `crates/oneiron-base/src/learning_ranking.rs` (33), the Beta arm of `learning_estimate.rs`, TM `choice_learning.rs` 157-204 | mean plus bonus over the set's own runs, ties by key. Ported and tested; no verb calls it yet |
 | `src/declaration.rs` (144), `src/lib.rs` (247), `src/forms.rs` (646) | TM `tables.rs` (29), `mod.rs` (81), the old wire forms | seven kinds that travel as declared instead of six private side tables |
 | the eleven modules of `PORTED.md` (about 2,060) | AD `planner.rs` (928) and `planner/` (279), `spend_calibration.rs` (413), `fanout_statement.rs` (312), `planner_live/learning.rs` (253), `planner_live/width_outcomes.rs` (120); TM `team_shape.rs` (132), `stack.rs` (81), `payoff.rs` (341), `observations.rs` (202), `spawn_need.rs` (252), `pattern.rs` (331) | see `PORTED.md`. Called by this build: `planner` (`top_shapes`, `planned_rung`), `spawn_need`, `learned_rates`, `pattern_binding`, `team_shape`, `team_observations` (`tally_choices`), `forecast` (`state_forecast`), `spend`. Not called yet: `payoff`, `width_outcomes`, `stack`, the planner's `plan_spawn` |
 
 The brief counts 27,012 old lines for this pack, 13,490 of them dropped by design (the spend, the workflow's pump,
-the held launches). Compared with `team_shape.rs` line by line in this build: the port matches the old file.
+the held launches).
+
+The modules ported before this build were not read by anyone. Where this build calls one, its rule was compared
+with the old file: `team_shape` (whole), `tally_choices` (the old `observed_tally`), `shortfall` (the old
+`launch.rs` 588-619), `planner_rung_for` and `planned_rung`, `ranked_quotes` with its order, `SpawnNeed::validate`
+(the old order of refusals; the new ceiling on the need's text stands before the type's check), and
+`works_well_for_prior`: each matches. NOT compared in this build: `state_forecast`'s dollar parts, the folds of
+`spend`, `payoff`, `width_outcomes`, `stack`, `learned_rates`' donor rule, `plan_spawn` and the budget's narrowing.
 
 ## The old files handed over by other packs
 - From `agent-definitions`: `agent_def/workflow.rs` (168): taken, the saved workflow above.
@@ -132,9 +140,9 @@ AN ERASE OF A PLAN TAKES THE TASKS MADE FROM IT (they are written from it), with
 ## The names other packs lean on
 None leans on this pack. Its verbs, forms, kinds, keys and words are in `src/lib.rs` and `src/forms.rs`.
 What it leans on: `tasks.create` and `tasks.get` (the real pack; the request and the answer are compared byte for
-byte in a test) and `dispatch.spawn` (the names page of `agent-dispatch`; a fixture in the tests, marked
-`NAMES[agent-dispatch]`). Its own Grant names these three powers and its own `plan.cut`, `plan.apply` and
-`plan.launch`, which a workflow's run nests. A build that holds this pack holds packs that declare those verbs.
+byte in a test), `agentdef.get` (the real pack; its input compared the same way) and `dispatch.spawn` (the names
+page of `agent-dispatch`; a fixture in the tests, marked `NAMES[agent-dispatch]`). Its own Grant names these four
+powers and its own `plan.cut`, `plan.apply` and `plan.launch`, which a workflow's run nests. A build that holds this pack holds packs that declare those verbs.
 
 ## Points for the lead (the full lines are in the builder's hand-in)
 - Two reads were added that the brief does not name (`plan.get`, `plan.team.get`), one kind (`plan.submission`, so
