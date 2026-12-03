@@ -1,4 +1,4 @@
-# pack-experiment-loop: notes (the first build, and the first mend run after its second reading)
+# pack-experiment-loop: notes (the first build, the first mend run after its second reading, and the second mend run after its third)
 
 **The three numbers** (on the builders' machine, at the end of the mend run): `cargo check -p pack-experiment-loop`
 after a one-line edit 0.88, 0.90 and 0.96 s (three runs, load about 7) (budget 10 s); its tests 7.64, 3.09 and 3.04 s (the first of the three built the test binary again; the binary of the doors runs 2.5 to 4.1 s) (85 unit tests, 42 doors through the base
@@ -44,13 +44,66 @@ the names of a goal's axes as a campaign pins them.
 - A fill that may be held is bound to the row its request is made from (a make to the campaign, a run to its case).
 - A parent of a weave is unpruned in its whole lineage (old `research.rs`, `pruned_lineage`).
 
+## What the second mend run changed (the third reading: one heavy fault and six of middle weight)
+
+Each mended line has a door through the base host that was run red before its mend, in
+`tests/experiment/third_reading.rs`.
+
+- THE HEAVY ONE, the ask of a trade-off made twice and its answer lost: MENDED. The ask of a verdict is looked up
+  IN EVERY STATE (open, settled, ended) by the question that names the verdict, put to people who are all among
+  those the pack would ask today; the list of those asked is no longer compared whole, so an Owner added since
+  leaves it the verdict's ask (`tasks_forms::is_the_ask_of`). Found again, its id is recorded on the verdict's row,
+  and a settlement it already has becomes the pick in the same batch. The same lookup runs when the nested
+  `tasks.ask` answers that it is done and its answer is not at hand. Doors:
+  `third_reading::an_ask_settled_before_the_pack_finds_it_again_becomes_the_pick_and_no_second_ask_is_made` (run
+  red), and the unit proof
+  `tests::the_ask_of_a_verdict_is_known_by_its_question_when_an_owner_was_added_since_and_never_when_it_reached_someone_the_pack_would_not_ask`.
+  WHAT IS NOT PROVED THROUGH THE BASE HOST: (1) the answer "done, not at hand" itself: no door makes the core give
+  it, so that branch is read and not run; (2) an Owner added between the ask and the next pass: a second Owner made
+  with the core's own verb in the test's vault was not among those the core told the body (one person asked, not
+  two), so the door could not be built as ordered and the rule is proved on the pure function only. WHY NOT
+  `AskSpec.about`: it takes a person or an agent, whose erase the ask then goes with, and no read gives it back; a
+  verdict's id there would be read as a person. WHY NOT a caller's key: the pack `tasks` on this branch has no
+  `AskArgs.caller_key` (its names page describes one; the code merged here does not hold it).
+- A settled trade-off waits for no caller: MENDED. The job's pass takes a trade-off that has an ask and no pick,
+  after every fresh step, reads the settlement (`tasks.get`; no new ask) and records the pick. Door:
+  `third_reading::one_tick_after_the_ask_of_a_tradeoff_was_settled_the_pick_stands_with_no_callers_hand` (run red).
+- The stranded exposure: MENDED. An exposure with no verdict counts as an outstanding scoring only while it can
+  still get one (its campaign's pin stands; its candidate is neither pruned nor marked invalid). Once the cohort
+  has retired, `experiment.confirm` says no verdict on it (`experiment.cohort_not_in_state`) and the job passes the
+  old exposure over. No void verdict is written. The old cohort file retires on a named author's decision and has
+  no rule for an exposure without a verdict. Door:
+  `third_reading::a_cohort_that_had_its_servings_retires_once_the_candidate_of_its_open_exposure_was_pruned_and_no_verdict_is_said_on_it_afterwards`
+  (run red). NOT PROVED: the half for a goal that moved (the same function; no door).
+- The stale ask: MENDED. An exposure binds the campaign's and the candidate's rows and no longer the cohort's,
+  which every serving to a sibling writes; the body judges the cohort when the yes runs it. A body is still not
+  told whether an act it left held waits (EXP-N2): the mark compares rows. Door:
+  `third_reading::three_candidates_waiting_on_one_cohort_are_exposed_under_three_asks_and_no_ask_is_opened_again`
+  (run red: one exposure of three). The door of the first mend run on a cohort sealed again between the ask and
+  the yes now says the new rule: the one yes exposes the candidate on the cohort as it stands.
+- The binds of a held fill: IN PART, and nothing was mended. For a RUN the reading's line does not hold as the
+  code stands:
+  `third_reading::a_candidate_marked_invalid_while_a_run_of_the_filler_is_held_is_not_run_under_the_yes` passed
+  before any change, and also with the candidate's row left out of the rows the confirm names. Why it passes was
+  not traced in the core: the likely reason is that the confirm runs again under the yes and refuses a candidate
+  that is no longer ready before it asks the filler. NOT DONE: the door for a make held while a parent of a weave
+  is pruned; a fill's envelope still carries ONE row (the campaign's for a make, the case's for a run, none for an
+  axis value): the need EXP-N5.
+- A PAID RUN ASKED TWICE: NOT DONE. A run whose answer is "done, not at hand" still refuses the whole measure or
+  confirm, and the next act runs every case of both arms again. What it takes: each run in a nested act of the
+  pack's own that commits a row keyed by (campaign, version, cohort, case) with the output's row key and its
+  measures, written from the case and the candidate, read before the filler is asked. That is one more verb in the
+  declaration and one more act for each run; it was not started in this run's minutes.
+- Sentence 3 is proved FOR THE FILLER'S READS ONLY (see the table): the test set-up offers no record of the reads
+  another path makes, so no assertion was added.
+
 ## The gate, sentence by sentence (the brief's section 6)
 
 | # | Sentence | State | Test (in `tests/experiment/`) or need |
 |---|---|---|---|
 | 1 | a campaign through `experiment.target` writes one verdict for the three keys; `skills.admit_on_verdict` goes ahead on it | PASSED with a fixture filler; NOT PASSED for the real `skills` | `gate::a_campaign_through_the_target_port_forks_measures_readies_exposes_and_confirms_one_verdict_for_the_candidates_hash_the_incumbents_hash_and_the_goals_revision`; waits for the pack `skills` (its entries that fill the port and its admit are not declared) |
 | 2 | the writer's run is shown no sealed case; its own expose and confirm are refused; the pack's scoring act reads the case | PASSED for the writer as a person, on the READS of the sealed cases (the fixture filler counts each read of a case's source), in the window between the exposure and the verdict too; NOT PASSED for a RUN of an agent as the writer and its lineage (G76; an agent's held fork opens no ask the Owner is shown, see the lead's lines) and for the sources outside this pack's read verb (G31) | `gate::the_writer_of_a_candidate_is_shown_no_sealed_case_and_her_own_expose_and_confirm_of_it_are_refused_and_the_packs_scoring_act_reads_the_case` |
-| 3 | a close after the exposure and before the verdict | PASSED, "no sealed case was read" asserted on the reads | `gate::after_a_close_between_the_exposure_and_the_verdict_one_tick_after_the_reopen_writes_one_verdict_and_the_cohort_counts_as_served_and_no_sealed_case_was_read_before_the_exposure_was_committed` |
+| 3 | a close after the exposure and before the verdict | IN PART: one verdict after the reopen and the cohort counted as served are PASSED; "no sealed case was read before the exposure" is proved for the FILLER'S reads only (the fixture filler counts each of its own reads of a case's source); a read by another path (a reader's `experiment.cases.get`, a filler's own read through the Gate) is not counted, and the test set-up offers no record of reads to assert on | `gate::after_a_close_between_the_exposure_and_the_verdict_one_tick_after_the_reopen_writes_one_verdict_and_the_cohort_counts_as_served_and_no_sealed_case_was_read_before_the_exposure_was_committed` |
 | 4 | a served cohort is not served again; an unknown candidate goes to a newer cohort; the reference stays | PASSED; "newer" with an older cohort at hand: `second_reading::a_candidate_whose_verdict_was_unknown_is_not_served_on_an_older_cohort_and_is_served_on_a_newer_one`; and | `gate::a_cohort_that_reached_its_servings_is_not_served_as_held_out_again_and_a_candidate_whose_verdict_was_unknown_is_exposed_on_a_newer_cohort_and_the_reference_cohort_is_still_there` |
 | 5 | a tie is not better; a candidate that lost is still a row and a parent | PASSED | `gate::a_tie_on_every_axis_writes_not_better_and_a_candidate_that_lost_was_pruned_or_was_invalid_is_still_a_row_and_can_be_a_parent` |
 | 6 | money leaving: the hold on the campaign's line | NOT PASSED | no paid step is built: the one scorer is fixed code and no verb declares money; a model that scores is a paid call (MW-1), a share for each goal is G56 |
@@ -124,6 +177,15 @@ keeps; every one but the two noted in its commit was run red before its mend.
   core's own rows, as for every pack.
 
 ## What is NOT done, each with its reason
+
+- From the third reading, not reached in the second mend run, each as the reading found it: a paid run asked
+  twice (above); the door for a held make of a weave; the authored and the project rules of a goal still not fed
+  to the trade-off's ladder (`TradeoffInputs` gets none); the axes of the runs still scored as raw averages over
+  matched pairs, with no paired estimate; `experiment.select` does not use the estimator of `parent_selection`;
+  no pinned digest of a cohort's members; the archive's lines of `output_archive`, the judge's statistics, the
+  change handed to a make and the form at `forms.rs` 211 not read again; sentence 1 on the fixture filler;
+  no hold, no line and no `experiment.held`; sentence 7 on the declaration alone; no overlap floor and no pin of a
+  crossover for a weave; no live passes and no stall rule; the four recipes not shipped.
 
 - `experiment.budget`, the archive's four verbs and the kind `experiment.placement`, the receipt word
   `experiment.held`: named in the brief, not declared, because no body is written; the ported `output_archive`

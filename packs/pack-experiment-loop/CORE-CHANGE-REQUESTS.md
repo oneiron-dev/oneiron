@@ -7,6 +7,7 @@ Filed in the first mend run:
 - EXP-N1 | a body reads a row that an inner act or a fill of ITS OWN act just committed (its view is the snapshot of the act's start) | the output of a run is graded from its own row | none (done today by a nested read verb of the pack's own, one more act for each graded run)
 - EXP-N2 | a body is told whether an act it left held still waits, was refused, or ended on a changed row | the job's mark cannot tell a "no" from an open ask | none (the mark is ended by a change of a bound row)
 - EXP-N3 | an agent's write under a Grant by name opens an ask the Owner is shown (or says whom it asks) | a test cannot have the writer's run answered | sentence 2 (the writer as a run of an agent)
+- EXP-N5 (filed in the second mend run) | a fill names SEVERAL rows of the calling pack, each frozen at the ask (`BoundEnvelope::of_row` carries one) | a run's request is made from three rows | none (a run for a candidate marked invalid while held is not made today: proved; a held make of a weave is not proved)
 - EXP-N4 (for the pack `tasks`, not the core) | `tasks.ask` takes a caller's key as `tasks.create` does | one ask for a verdict across lost commits | none (the standing ask is found by `tasks.list`)
 
 No new need was filed in the first build. The needs the pack's brief lists by their ids, and what each blocks here:
