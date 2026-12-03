@@ -642,11 +642,8 @@ pub fn install_given(view: &dyn View, decl: &Declaration, hold_code: bool, place
     validate(decl)?;
     let to = if decl.body.carries_code() && hold_code { S::Candidate } else { S::Active };
     let found = read_row(view, &decl.name)?;
-    if let Some((_, row)) = found.as_ref().filter(|(_, row)| row.choice.pin != decl.pin() && stood_for_another_hash(row, decl)) {
-        return Err(Refusal::new(
-            words::ALREADY_INSTALLED,
-            format!("{} {} stands for another hash in this vault ({:?}); a changed pack installs under a new version", decl.name, decl.version, row.state),
-        ));
+    if let Some((_, row)) = &found {
+        one_hash_per_version(row, decl, None)?;
     }
     match found {
         None => {
@@ -673,13 +670,38 @@ pub fn install_given(view: &dyn View, decl: &Declaration, hold_code: bool, place
     }
 }
 
-/// CF-13: whether the name and version of `decl` ever stood for another hash in `row`: its pin, the pins it saw, the
-/// upgrade beside it, or a declaration it still holds (a removal keeps them all).
-fn stood_for_another_hash(row: &CatalogueRow, decl: &Declaration) -> bool {
+/// CF-13, the ONE check of every door that brings a hash under a name and version (install, replace, upgrade, accept
+/// of an upgrade): a name and version keep the first hash they stood for in `row`, through removals, reinstalls,
+/// candidates and upgrades. They stood for every pin the row saw, every hash that was in force, the row's pin and the
+/// upgrade beside it. `replaced` is the one pin the door replaces in place (`pack.replace`'s candidate, an upgrade a
+/// newer one supersedes): it is free to change while it never stood (the row never moved on from it and it never came
+/// into force). Another hash under them is refused; it reaches no row.
+fn one_hash_per_version(row: &CatalogueRow, decl: &Declaration, replaced: Option<&Pin>) -> Result<(), Refusal> {
     let hash = decl.content_hash();
-    let pins = row.choice.saw.iter().chain([&row.choice.pin]).chain(row.upgrade.as_ref().map(|u| &u.pin)).map(|p| (p.version, p.hash));
-    let held = row.held.keys().filter_map(|h| row.declaration(h).ok().map(|d| (d.version, *h)));
-    pins.chain(held).any(|(version, h)| version == decl.version && h != hash)
+    let stood = |p: &&Pin| Some(*p) != replaced || row.choice.saw.contains(*p) || row.in_force.contains(&p.hash);
+    let pins = row.choice.saw.iter().chain([&row.choice.pin]).chain(row.upgrade.as_ref().map(|u| &u.pin)).filter(stood).map(|p| (p.version, p.hash));
+    let in_force = row.in_force.iter().filter_map(|h| row.declaration(h).ok().map(|d| (d.version, *h)));
+    if pins.chain(in_force).any(|(version, h)| version == decl.version && h != hash) {
+        return Err(Refusal::new(
+            words::ALREADY_INSTALLED,
+            format!("{} {} stands for another hash in this vault ({:?}); a changed pack installs under a new version", decl.name, decl.version, row.state),
+        ));
+    }
+    Ok(())
+}
+
+/// Card T13, PK-2: the pins of `row` whose test run is owed, the hash IN FORCE first: the candidate; the code in force
+/// with no verdict for its hash (it came into force with Pack's hold off, by a lifted hold or an accepted upgrade); then
+/// the upgrade beside it with no verdict. A pin that carries no code owes none. The tick runs the first and keeps the
+/// pack's one mark while another is owed, so an upgrade waiting beside the pin never takes the run of the code in force.
+pub fn pins_owed_a_test_run(row: &CatalogueRow) -> Vec<Pin> {
+    let pin = match row.state {
+        S::Candidate => Some(&row.choice.pin),
+        S::Active => Some(&row.choice.pin).filter(|p| row.verdict.is_none_or(|v| v.hash != p.hash)),
+        _ => None,
+    };
+    let up = row.upgrade.as_ref().filter(|u| row.state == S::Active && u.verdict.is_none()).map(|u| &u.pin);
+    pin.into_iter().chain(up).filter(|p| row.declaration(&p.hash).is_ok_and(|d| d.body.carries_code())).cloned().collect()
 }
 
 /// The core's test run gives its verdict on a candidate, on the candidate beside the active pin, or on code that came
@@ -753,6 +775,7 @@ fn replace_judged(view: &dyn View, decl: &Declaration, live: impl FnOnce(&Catalo
         return Ok((old, Batch::new()));
     }
     PACK_LIFE.go(old.state, M::Replace, S::Candidate)?;
+    one_hash_per_version(&old, decl, Some(&old.choice.pin))?;
     let live = live(&old)?;
     let mut row = new_row(decl, PinChoice { pin: decl.pin(), saw: old.choice.saw.clone() }, old.held.clone(), S::Candidate);
     (row.came_with, row.in_force) = (old.came_with.clone(), old.in_force.clone());
@@ -788,6 +811,7 @@ fn upgrade_judged(view: &dyn View, new: &Declaration, live: impl FnOnce(&Catalog
         ));
     }
     PACK_LIFE.go(row.state, M::Upgrade, S::Active)?;
+    one_hash_per_version(&row, new, row.upgrade.as_ref().map(|u| &u.pin))?;
     let wider = widening(&old, new);
     if let Some(up) = row.upgrade.clone() {
         let live = live(&row)?;
@@ -816,7 +840,9 @@ pub fn accept_upgrade_given(view: &dyn View, pack: &Name, ask_settled: bool, hol
     if !up.widening.is_empty() && !ask_settled {
         return Err(Refusal::new(words::UPGRADE_WAITS, format!("the upgrade of {pack} asks for more powers, and the ask is not answered")));
     }
-    let carries_code = row.declaration(&up.pin.hash)?.body.carries_code();
+    let decl = row.declaration(&up.pin.hash)?;
+    one_hash_per_version(&row, &decl, None)?;
+    let carries_code = decl.body.carries_code();
     if carries_code && hold_code && !up.verdict.is_some_and(|v| v.passed && v.hash == up.pin.hash) {
         return Err(Refusal::new(words::UPGRADE_WAITS, format!("the upgrade of {pack} carries code and its test has not passed")));
     }
@@ -991,6 +1017,8 @@ pub fn check_proof(row: &CatalogueRow, act: &InstallAct) -> Result<(), Refusal> 
 mod given_tests;
 #[cfg(test)]
 mod hold_tests;
+#[cfg(test)]
+mod one_hash_tests;
 #[cfg(test)]
 mod kept_kinds_tests;
 #[cfg(test)]
