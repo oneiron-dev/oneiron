@@ -439,7 +439,8 @@ another hash under them is refused at install, for a removed pack too.
 - pack-notes `real_vault` (every test through `Host::install_and_make_active`): the install lands the pack active with
   `pack.code_not_tested_yet`, and the lift after it writes nothing and answers `pack.nothing_was_held`;
   `it_is_installed_with_the_cores_install_verb_and_its_verbs_run_once_the_owner_lifts_the_hold`: the Owner turns the
-  hold on first; `the_job_fires_at_tick_with_no_step_of_the_host_after_the_install`: the install lands active.
+  hold on first; `the_job_fires_at_tick_with_no_step_of_the_host_after_the_install`: the install lands active, and after
+  the ticks the catalogue lists a passing verdict for its hash (the tick ran its test; run c-pack-1b, with the Gate's lines).
 - core-gate (with the Gate's lines of this run): `g1::t13_a_packs_grant_is_bound_to_the_hash_it_came_with_and_another_hash_does_not_act_under_it`
   and `g1::t13_a_replace_signs_the_replacements_grant_and_it_is_bound_to_the_replacements_hash` (through `candidate`),
   `tables::joins_bodies::role_presets::a_member_calls_the_verb_a_packs_preset_names_while_the_pack_is_in_force_and_only_then`,
