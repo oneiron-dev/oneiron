@@ -150,6 +150,9 @@ pub struct CoreFacts<'a> {
     /// The pack whose body called this act through `CoreCalls::call_verb` while it ran, when one did: the act then
     /// runs for a verb of that pack. `None` for a call through the Gate's door, a job's firing and a held act resumed.
     pub called_by: Option<&'a Name>,
+    /// Need TASK-DEL: each entity kind whose pack names its parent in a field (`Declaration::parent_fields`), with
+    /// that field, kept only where the declaring pack holds the kind in force.
+    pub parent_fields: &'a [(Name, String)],
 }
 
 /// The body of one of the core's own verbs.

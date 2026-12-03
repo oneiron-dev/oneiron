@@ -192,6 +192,12 @@ fn feed_retention_key() -> KeyDecl {
 pub const COMPACTION_THRESHOLD_DEFAULT_BYTES: i64 = 64 * 1024 * 1024;
 /// The default lease of a try: 60 s, what `tick` and `effect` used.
 pub const TRY_LEASE_DEFAULT_MS: i64 = 60_000;
+
+/// Need TASK-DEL: each entity kind a pack of this build names with its parent field (`Declaration::parent_fields`),
+/// kept only where that pack holds the kind in force (`CoreFacts::parent_fields`).
+pub(crate) fn parent_fields(gate: &crate::Gate, tables: &core_pack::Tables) -> Vec<(core_base::register::Name, String)> {
+    gate.compiled.iter().flat_map(|d| d.parent_fields.iter().filter(move |(kind, _)| tables.kinds.owner_of(kind) == Some(&d.name))).cloned().collect()
+}
 /// The default recovery wait: 24 h (identity `#way-back-recovery-wait`).
 pub const RECOVERY_WAIT_DEFAULT_MS: i64 = 24 * 3_600_000;
 /// The longest recovery wait the page offers: 72 h.

@@ -275,3 +275,31 @@ fn a_link_between_two_shown_trees_lands_and_goes_with_the_erase_of_an_end() {
     vault.erase(&tree_key(ash), home());
     assert!(!stands(&mut vault, &edge), "the link went with the erase of an end");
 }
+
+/// The Owner's call of one of the core's two picked verbs, with the place in the frame (they read it from there).
+fn picked(vault: &mut Vault, verb: &str, tree: Id, pick: Option<ChildPick>) -> core_gate::types::CallAnswer {
+    let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&(tree_key(tree), pick)).expect("plain data"), ..ActInput::default() };
+    vault.owner_frame(Name::parse(verb).expect("a verb name"), frame, home())
+}
+
+/// The promise of TASK-DEL for a PERSON (the core's verbs `memory.delete_picked` and `memory.erase_picked`): the
+/// Owner's delete of a parent with no pick is refused with the word that names the picks, and with Cascade takes its
+/// subtree; his erase of a parent with Promote, confirmed by him, takes the parent and hands its child to its own
+/// parent, where the child stays.
+#[test]
+fn a_persons_delete_and_erase_of_a_parent_take_the_pick_for_its_children() {
+    let mut vault = vault();
+    let oak = plant(&mut vault, "oak", None);
+    let ash = plant(&mut vault, "ash", Some(oak));
+    let elm = plant(&mut vault, "elm", Some(ash));
+    assert_eq!(proofs_host::refused(picked(&mut vault, "memory.delete_picked", oak, None)).word, Name::new("memory.children_need_a_pick"));
+    let answer = picked(&mut vault, "memory.erase_picked", ash, Some(ChildPick::Promote));
+    assert!(matches!(answer, core_gate::types::CallAnswer::Held { .. }), "an Owner's erase is held for his own confirm: {answer:?}");
+    vault.confirm_the_one_open_ask();
+    assert!(!stands(&mut vault, &tree_key(ash)) && stands(&mut vault, &tree_key(elm)), "the erase took the parent and the promoted child stays");
+    let birch = plant(&mut vault, "birch", Some(elm));
+    proofs_host::done(picked(&mut vault, "memory.delete_picked", oak, Some(ChildPick::Cascade)), &Name::new("memory.delete_picked"));
+    for (name, tree) in [("oak", oak), ("elm", elm), ("birch", birch)] {
+        assert!(!stands(&mut vault, &tree_key(tree)), "the cascade took {name}");
+    }
+}
