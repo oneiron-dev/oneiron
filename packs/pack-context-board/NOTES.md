@@ -1,9 +1,9 @@
 # Notes of the context board (`pack-context-board`, pack name `board`)
 
 THE THREE NUMBERS, on the builders' machine while other builds ran (`tools/crate_seconds.sh pack-context-board`,
-once at the end of the second mend run, load 30): `cargo check -p pack-context-board` after a one-line edit 0.51 s;
-`cargo test -p pack-context-board` 3.6 s (59 tests: 30 unit tests and properties, 29 through the base host); lines
-of Rust 4,097 (2,589 of code, 1,508 of tests).
+once at the end of the third mend run, load 14 to 22): `cargo check -p pack-context-board` after a one-line edit
+0.44 s; `cargo test -p pack-context-board` 2.12 s (59 tests: 30 unit tests and properties, 29 through the base
+host); lines of Rust 4,107 (2,589 of code, 1,518 of tests, as `tools/check_budget.py` counts them).
 
 First build, a mend run after a second reading (part 9), then a second, short mend run (part 10). What it is: the pack builds what an agent sees of the vault's present state before a model
 call (typed lines in sections, and their rendered text), and keeps a record of that frame. It names `core-pack-api` and
