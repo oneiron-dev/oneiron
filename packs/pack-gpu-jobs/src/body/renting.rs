@@ -48,19 +48,35 @@ pub(super) fn quote_read(call: &Call) -> Result<Answer, Refusal> {
     })
 }
 
-/// `gpu.box.rent`: a box for one attempt of one order.
-pub(super) fn rent(call: &Call) -> Result<Answer, Refusal> {
-    let args: RentArgs = call.args()?;
+/// What a rent that may go on has read: the payer's line, the provider's terms and the quote of the box.
+struct Wanted {
+    line: Id,
+    terms: RentTerms,
+    quoted: quote::Quote,
+}
+
+/// The amount and the payer's line that the frame of a rent names.
+fn framed(call: &Call) -> Option<(u64, Id)> {
+    match call.input.money.as_ref().map(|money| (&money.amount, &money.line)) {
+        Some((Amount::Given(amount), LineRead::Line(line))) => Some((*amount, *line)),
+        _ => None,
+    }
+}
+
+/// The rent's own checks and the provider's quote; or the answer that waits on a held act of the provider's pack.
+fn wanted(call: &Call, args: &RentArgs) -> Result<Result<Wanted, Answer>, Refusal> {
     let order: OrderRow = call.row(&RowKey::by_id(kinds::ORDER, args.order)).ok_or_else(|| refuse(words::NO_SUCH_ORDER, "no order of this id is placed here"))?;
-    let (Some(_), Some(money)) = (order.cutoff_ms, call.input.money.as_ref()) else { return Err(refuse(words::CUTOFF_NEEDED, "a rented attempt names its cutoff, its amount and its payer's line")) };
-    let (Amount::Given(amount), LineRead::Line(line)) = (&money.amount, &money.line) else { return Err(refuse(words::QUOTE_SHORT, "a rent names its amount and its payer's line in the frame")) };
+    if order.cutoff_ms.is_none() || call.input.money.is_none() {
+        return Err(refuse(words::CUTOFF_NEEDED, "a rented attempt names its cutoff, its amount and its payer's line"));
+    }
+    let Some((amount, line)) = framed(call) else { return Err(refuse(words::QUOTE_SHORT, "a rent names its amount and its payer's line in the frame")) };
     // What arrives is data, not proof. The order is open; the line that pays is the line the order named; attempt
     // `n` is the order's next one, and its last one has ended; no box stands for this attempt. Each is read here
     // from the rows, before a provider is asked: two rents of one attempt would be two boxes and twice the money.
     if call.row::<OpenRow>(&part(kinds::OPEN, args.order, &[])).is_none() {
         return Err(refuse(words::ORDER_CLOSED, "a box is rented for an open order only"));
     }
-    if order.rent_from != Some(*line) {
+    if order.rent_from != Some(line) {
         return Err(refuse(words::NOT_THE_ORDERS_LINE, "the line in the frame is not the line the order named for a rent"));
     }
     let last = call.placements(args.order).pop().map(|(n, _)| n);
@@ -81,35 +97,77 @@ pub(super) fn rent(call: &Call) -> Result<Answer, Refusal> {
     if !lines.iter().any(|value| value.as_text() == Some(line.to_hex().as_str())) {
         return Err(refuse(words::NO_ACCOUNT, format!("the Setting {} names no entry `{entry}` for this line", keys::RENT_ACCOUNTS)));
     }
-    let (terms, quoted) = match quoted(call, &args, &order)? {
+    let (terms, quoted) = match quoted(call, args, &order)? {
         Ok(quoted) => quoted,
-        Err(waits) => return Ok(waits),
+        Err(waits) => return Ok(Err(waits)),
     };
     // The amount of a rent's frame is the provider's quote for that rent, never a ceiling: the Gate held it before
     // this body ran, and a done rent spends it whole. An order's ceiling is compared with the quote by whoever
     // makes the frame, before it is made.
-    if quoted.amount > *amount {
+    if quoted.amount > amount {
         return Err(refuse(words::QUOTE_SHORT, "the amount held does not cover the quote of the box"));
     }
-    if quoted.amount < *amount {
+    if quoted.amount < amount {
         return Err(refuse(words::AMOUNT_NOT_THE_QUOTE, format!("the frame carries more than the provider's quote of {}: read the quote with {} and put that amount in the frame", quoted.amount, verbs::BOX_QUOTE)));
     }
+    Ok(Ok(Wanted { line, terms, quoted }))
+}
+
+/// `gpu.box.rent`: a box for one attempt of one order. A create that has LEFT is always taken: a rent whose create
+/// was held for an ask runs again after the Owner's answer, and it reads what became of its create BEFORE its own
+/// checks. A box the provider made has its `gpu.box` row whatever those checks say by then (the accounts emptied, the
+/// quote moved, another box rented for the attempt): the rent ends done, the amount held is spent on the box that
+/// was made, and a box the checks no longer want is written with its let-go owed, which the placing loop sends.
+pub(super) fn rent(call: &Call) -> Result<Answer, Refusal> {
+    let args: RentArgs = call.args()?;
     let box_id = Id::of(purposes::BOX, &[call.cx.act.as_bytes()]);
-    let up = RentUp { key: box_id, account: args.account, class: terms.class.clone(), region: terms.region.clone(), ends_at: quoted.ends_at, link: Vec::new(), terms: Some(terms.clone()) };
-    // The provider is handed the terms the frame's amount was quoted by: it rents by them, or refuses with the
-    // port's word `gpu.rent_terms_changed` when it no longer gives them; the hold is then given back.
-    // The box is asked by the terms of the order's request and to the end its cutoff gives: bound to the order's row.
-    let (state, resource, machine) = match call.ask_port::<_, RentState>(ports::RENT, ports::RENT_UP, &args.provider, &up, Some(&RowKey::by_id(kinds::ORDER, args.order))) {
-        Ok(RentState::Up { resource, machine, .. }) => (BoxState::Up, Some(resource), machine),
-        Ok(RentState::Refused { word }) => return Err(refuse(word, "the provider refused the box")),
-        // What became of the request is not known: the hold stays, and the look-up settles the box.
-        Ok(_) | Err(PortAnswer::DoneNotAtHand(_)) => (BoxState::Asked, None, None),
-        Err(other) => return not_answered(other),
+    let create = PortCall::new(ports::RENT, ports::RENT_UP).filled_by(args.provider.clone());
+    let made = match call.core.fill_outcome(&create) {
+        Some(PortAnswer::Held(held)) => return Ok(Answer::waiting_on(held)),
+        Some(PortAnswer::Answered(bytes)) => match postcard::from_bytes::<RentState>(&bytes) {
+            // The provider refused the box and made none: the checks below, and then its word, end the rent.
+            Ok(RentState::Refused { .. }) => None,
+            Ok(RentState::Up { resource, machine, .. }) => Some((BoxState::Up, Some(resource), machine)),
+            // What became of the request is not known: the look-up settles the box.
+            _ => Some((BoxState::Asked, None, None)),
+        },
+        Some(PortAnswer::DoneNotAtHand(_)) => Some((BoxState::Asked, None, None)),
+        _ => None,
     };
     // CHOICE[GQ-3]: a box goes with its job: it is for one attempt, and is let go after it.
-    let row = BoxRow { provider: args.provider, account: args.account, line: *line, order: args.order, n: args.n, state, resource, machine, ends_at: quoted.ends_at, keep_until: None, rate: terms.rate, quote: quoted.amount, hold: None, up_told: None, let_go_owed: false, rented_at: Some(call.cx.at), downs: 0, down_at: None };
-    let batch = Batch::new().put(call.draft(RowKey::by_id(kinds::BOX, box_id), &row)?);
-    Ok(Answer { batch, ..answer(&BoxOutcome { box_id, state, ends_at: quoted.ends_at }) })
+    let row = |line: Id, (state, resource, machine): (BoxState, Option<String>, Option<Id>), ends_at: Moment, rate: u64, quote: u64, let_go_owed: bool| BoxRow { provider: args.provider.clone(), account: args.account, line, order: args.order, n: args.n, state, resource, machine, ends_at, keep_until: None, rate, quote, hold: None, up_told: None, let_go_owed, rented_at: Some(call.cx.at), downs: 0, down_at: None };
+    let row = match (wanted(call, &args), made) {
+        (Ok(Ok(wanted)), Some(made)) => row(wanted.line, made, wanted.quoted.ends_at, wanted.terms.rate, wanted.quoted.amount, false),
+        (Ok(Ok(Wanted { line, terms, quoted })), None) => {
+            let up = RentUp { key: box_id, account: args.account, class: terms.class.clone(), region: terms.region.clone(), ends_at: quoted.ends_at, link: Vec::new(), terms: Some(terms.clone()) };
+            // The provider is handed the terms the frame's amount was quoted by: it rents by them, or refuses with the
+            // port's word `gpu.rent_terms_changed` when it no longer gives them; the hold is then given back.
+            // A box is made for an OPEN order: the call is bound to the order's `gpu.open` row as this act read it,
+            // the one row that a cancel, any other close and the order's erase take away (the order's own row is
+            // written once and changes with none of them). A create held for an ask leaves on the Owner's yes only
+            // while the order is still open.
+            let made = match call.ask::<_, RentState>(&create, &up, Some(&part(kinds::OPEN, args.order, &[]))) {
+                Ok(RentState::Up { resource, machine, .. }) => (BoxState::Up, Some(resource), machine),
+                Ok(RentState::Refused { word }) => return Err(refuse(word, "the provider refused the box")),
+                // What became of the request is not known: the hold stays, and the look-up settles the box.
+                Ok(_) | Err(PortAnswer::DoneNotAtHand(_)) => (BoxState::Asked, None, None),
+                Err(other) => return not_answered(other),
+            };
+            row(line, made, quoted.ends_at, terms.rate, quoted.amount, false)
+        }
+        (Ok(Err(waits)), None) => return Ok(waits),
+        (Err(refusal), None) => return Err(refusal),
+        // The box stands at its provider and this rent no longer passes its own checks (or its quote waits): the
+        // box has its row all the same, with its let-go owed. The end it was asked with is not at hand here, so the
+        // row names this moment: the loop takes it down once the word on its create has come.
+        (not_wanted, Some(made)) => match (framed(call), not_wanted) {
+            (Some((amount, line)), _) => row(line, made, call.cx.at, 0, amount, true),
+            (None, Err(refusal)) => return Err(refusal),
+            (None, Ok(_)) => return Err(refuse(words::QUOTE_SHORT, "a rent names its amount and its payer's line in the frame")),
+        },
+    };
+    let outcome = BoxOutcome { box_id, state: row.state, ends_at: row.ends_at };
+    Ok(Answer { batch: Batch::new().put(call.draft(RowKey::by_id(kinds::BOX, box_id), &row)?), ..answer(&outcome) })
 }
 
 /// When a box is let go, for the verb and for the placing loop alike: the outputs of its attempt are held in the
