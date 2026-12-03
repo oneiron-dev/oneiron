@@ -26,7 +26,7 @@ fn notice_key(about: NoticeAbout, arm: Id, rung: u8) -> RowKey {
 }
 
 fn open_rung() -> RungRow {
-    RungRow { state: RungState::Open, holds: 0, forecast: None, forecast_written_by: None, scored: None, verdict_by: None, verdict_at: None, verdict_revision: 0, review_due: None }
+    RungRow { state: RungState::Open, holds: 0, forecast: None, forecast_written_by: None, scored: None, verdict_by: None, verdict_at: None, verdict_revision: 0, review_due: None, verdict: None }
 }
 
 /// The word a refused rule of an arm ends in; the refusal says which rule.
@@ -204,8 +204,15 @@ impl LaneBody {
     pub(super) fn verdict(&self, cx: &ActContext, view: &dyn View, args: VerdictArgs, decision: Decision, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let lane = self.lane(cx)?;
         let now = self.period_at(cx, view, &lane, cx.at, Some(core))?;
-        arm::check_verdict_shape(&decision, usize::try_from(args.numbers).unwrap_or(usize::MAX), &args.text, args.names_result).map_err(refused)?;
         let (key, _, mut row) = self.arm(cx, view, args.arm)?;
+        // The units a verdict cites are the claims of this arm and rung, each named by the stored id its key ends in
+        // (`<arm>/<claim>`; none is written until G57).
+        let claims_at_rung: Vec<Id> = rows::<ClaimRow>(view, cx, &kinds::CLAIM, lane.id)
+            .into_iter()
+            .filter(|(_, _, claim)| claim.arm == args.arm && claim.rung == args.rung)
+            .filter_map(|(key, _, _)| key.key.last_chunk::<33>().and_then(|stored| Id::from_stored(stored)))
+            .collect();
+        arm::check_verdict(&decision, &args, &row.contract_sha256, &claims_at_rung).map_err(refused)?;
         let Some(rung) = usize::from(args.rung).checked_sub(1).and_then(|at| row.rungs.get(at)).filter(|_| usize::from(args.rung) == row.rungs.len()) else {
             return Err(refused(ArmRefused::RungState));
         };
@@ -217,6 +224,8 @@ impl LaneBody {
         row.rungs[at].verdict_by = Some(cx.actor.id);
         row.rungs[at].verdict_at = Some(cx.at);
         row.rungs[at].verdict_revision = row.rungs[at].verdict_revision.saturating_add(1);
+        // The verdict's units, result, numbers, text and evidence are kept on the rung it closed or moved.
+        row.rungs[at].verdict = Some(args.clone());
         // A promote waits for its review: the moment it counts as overdue is written on the rung and the job is armed for it.
         let due = if mv.rung_state == RungState::AwaitingReview {
             Some(Moment(cx.at.0.saturating_add(self.number(cx, &keys::REVIEW_OVERDUE_AFTER)?.saturating_mul(1_000))))

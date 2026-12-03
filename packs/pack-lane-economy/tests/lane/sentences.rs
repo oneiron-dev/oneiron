@@ -10,7 +10,7 @@ use core_pack_api::decls::setting::{SettingPlace, Value};
 use core_pack_api::rows::scope::{Axis, Place};
 use core_pack_api::rows::store::RowKey;
 use pack_lane_economy::arm::{ArmState, InvalidReason, ReviewVerdict, RungEnd, RungState};
-use pack_lane_economy::forms::{InvalidArgs, PeriodRow, ProposeArgs, Proposed, AdmitArgs, ArmListArgs, ArmOutcome, ArmSeen, FamilyRef, ForecastArgs, LaneSeen, Nothing, NoticeAbout, PeriodSeen, ReviewArgs, SeatArgs, SeatOutcome, VerdictArgs};
+use pack_lane_economy::forms::{InvalidArgs, OutputDigest, PeriodRow, ProposeArgs, Proposed, AdmitArgs, ArmListArgs, ArmOutcome, ArmSeen, FamilyRef, ForecastArgs, LaneSeen, Nothing, NoticeAbout, PeriodSeen, ReviewArgs, SeatArgs, SeatOutcome, VerdictArgs};
 use pack_lane_economy::policy::{RuleRef, ShareRule, Track};
 use pack_lane_economy::room::{Draw, DrawSource};
 use pack_lane_economy::forecast_score::ForecastScoreRow;
@@ -106,8 +106,10 @@ fn admit_args(runner: Option<Id>) -> AdmitArgs {
     }
 }
 
+/// A verdict on the arm's contract that names its result's digest and rests on no claim (none is written until G57).
 fn verdict(arm: Id, rung: u8) -> VerdictArgs {
-    VerdictArgs { arm, rung, numbers: 1, text: "the rung met its bar".into(), names_result: true }
+    let result = OutputDigest { name: "result.json".into(), sha256: EVIDENCE.into(), bytes: 2_048, rows: Some(12) };
+    VerdictArgs { arm, rung, contract_sha256: CONTRACT.into(), units: Vec::new(), result: Some(result), numbers: vec![("pass_rate_per_mille".into(), 812)], text: "the rung met its bar".into(), evidence: Vec::new() }
 }
 
 fn stored(vault: &mut Vault, table: &Name) -> Vec<RowKey> {
@@ -462,7 +464,17 @@ fn the_leads_verdict_is_one_write_a_hold_keeps_the_rung_open_once_a_kill_scores_
     let rerun: ArmOutcome = vault.owner(verbs::ADMIT, &AdmitArgs { supersedes: Some(first), ..admit_args(None) }, lane);
     let second_contract = AdmitArgs { contract_sha256: EVIDENCE.into(), ..admit_args(None) };
     let second: ArmOutcome = vault.owner(verbs::ADMIT, &second_contract, lane);
-    let invalid: ArmOutcome = vault.owner(verbs::INVALID, &InvalidArgs { verdict: verdict(second.arm, 1), reason: InvalidReason::CouldNotMeasure }, lane);
+    // A verdict is bound to the arm's own contract: one read against another contract is refused; a promote or a kill
+    // that names no result is refused; a unit that is no claim of the rung is refused.
+    let invalid_on = |verdict: VerdictArgs| InvalidArgs { verdict, reason: InvalidReason::CouldNotMeasure };
+    assert_eq!(refused(vault.owner_answer(verbs::INVALID, &invalid_on(verdict(second.arm, 1)), lane)).word, words::RUNG_STATE);
+    let on_second = VerdictArgs { contract_sha256: EVIDENCE.into(), ..verdict(second.arm, 1) };
+    assert_eq!(refused(vault.owner_answer(verbs::KILL, &VerdictArgs { result: None, ..on_second.clone() }, lane)).word, words::ARM_SHAPE);
+    assert_eq!(refused(vault.owner_answer(verbs::KILL, &VerdictArgs { units: vec![family(9)], ..on_second.clone() }, lane)).word, words::ARM_SHAPE);
+    let invalid: ArmOutcome = vault.owner(verbs::INVALID, &invalid_on(on_second.clone()), lane);
+    let kept: Vec<ArmSeen> = vault.owner(verbs::ARM_LIST, &ArmListArgs::default(), lane);
+    let kept = kept.iter().find(|seen| seen.arm == second.arm).expect("the arm");
+    assert_eq!(kept.row.rungs[0].verdict.as_ref(), Some(&on_second), "the verdict's result, numbers, text and evidence are kept");
     assert_eq!((invalid.rung_state, invalid.arm_state), (RungState::Closed(RungEnd::Invalid(InvalidReason::CouldNotMeasure)), ArmState::Invalid));
     let arms: Vec<ArmSeen> = vault.owner(verbs::ARM_LIST, &ArmListArgs::default(), lane);
     let scored = |arm: Id| arms.iter().find(|seen| seen.arm == arm).expect("the arm").row.rungs[0].scored.map(|(won, _)| won);

@@ -22,6 +22,8 @@ pub const CARD_DIGEST_MAX_BYTES: usize = 128;
 pub const VERDICT_NUMBERS_MAX: usize = 32;
 /// The longest verdict text, in bytes.
 pub const VERDICT_TEXT_MAX_BYTES: usize = 2_000;
+/// The most outputs a verdict cites besides its result.
+pub const VERDICT_EVIDENCE_MAX: usize = 32;
 /// The most a forecast says, in thousandths: the rung passes for certain.
 pub const PASS_PER_MILLE_MAX: u16 = 1_000;
 /// The holds the lead may give one rung.
@@ -331,11 +333,24 @@ pub fn check_forecast(ask: &ForecastAsk<'_>, facts: &ForecastFacts<'_>) -> Resul
 ///
 /// # Errors
 /// The first bound it breaks.
-pub fn check_verdict_shape(decision: &Decision, numbers: usize, text: &str, names_result: bool) -> Result<(), ArmRefused> {
-    if numbers > VERDICT_NUMBERS_MAX || text.len() > VERDICT_TEXT_MAX_BYTES {
+pub fn check_verdict(decision: &Decision, verdict: &crate::forms::VerdictArgs, contract_sha256: &str, claims_at_rung: &[Id]) -> Result<(), ArmRefused> {
+    let digest_ok = |d: &crate::forms::OutputDigest| !d.name.is_empty() && d.name.len() <= 256 && is_sha256_hex(&d.sha256);
+    if verdict.numbers.len() > VERDICT_NUMBERS_MAX
+        || verdict.text.len() > VERDICT_TEXT_MAX_BYTES
+        || verdict.evidence.len() > VERDICT_EVIDENCE_MAX
+        || !verdict.evidence.iter().chain(&verdict.result).all(digest_ok)
+    {
         return Err(ArmRefused::VerdictShape);
     }
-    if matches!(decision, Decision::Promote | Decision::Kill) && !names_result {
+    // The verdict is bound to the arm's fixed contract.
+    if verdict.contract_sha256 != contract_sha256 {
+        return Err(ArmRefused::ContractChanged);
+    }
+    // Promote and kill name the result's digest; every unit it cites is a claim of this arm and rung.
+    if matches!(decision, Decision::Promote | Decision::Kill) && verdict.result.is_none() {
+        return Err(ArmRefused::VerdictResult);
+    }
+    if !verdict.units.iter().all(|unit| claims_at_rung.contains(unit)) {
         return Err(ArmRefused::VerdictResult);
     }
     Ok(())
@@ -612,8 +627,20 @@ mod tests {
         let done = RungState::Closed(RungEnd::Killed);
         assert_eq!(verdict_move(true, 1, &done, 0, &Decision::Kill), Err(ArmRefused::RungState), "a closed rung is not rewritten");
         assert_eq!(review_move(false, 1, 3, &waiting, 0, &ReviewVerdict::Confirmed), Err(ArmRefused::ArmClosed));
-        assert_eq!(check_verdict_shape(&Decision::Promote, 0, "", false), Err(ArmRefused::VerdictResult));
-        assert_eq!(check_verdict_shape(&Decision::Hold, VERDICT_NUMBERS_MAX + 1, "", true), Err(ArmRefused::VerdictShape));
+        let contract = "ab".repeat(32);
+        let result = crate::forms::OutputDigest { name: "result".into(), sha256: "cd".repeat(32), bytes: 10, rows: None };
+        let verdict = crate::forms::VerdictArgs { arm: Id::of(crate::purposes::ARM, &[b"a"]), rung: 1, contract_sha256: contract.clone(), units: Vec::new(), result: Some(result), numbers: Vec::new(), text: String::new(), evidence: Vec::new() };
+        assert_eq!(check_verdict(&Decision::Promote, &verdict, &contract, &[]), Ok(()));
+        let no_result = crate::forms::VerdictArgs { result: None, ..verdict.clone() };
+        assert_eq!(check_verdict(&Decision::Promote, &no_result, &contract, &[]), Err(ArmRefused::VerdictResult), "a promote names its result");
+        assert_eq!(check_verdict(&Decision::Hold, &no_result, &contract, &[]), Ok(()));
+        assert_eq!(check_verdict(&Decision::Kill, &verdict, &"ef".repeat(32), &[]), Err(ArmRefused::ContractChanged), "bound to the arm's contract");
+        let unit = Id::of(crate::purposes::ARM, &[b"a claim of another arm"]);
+        let foreign = crate::forms::VerdictArgs { units: vec![unit], ..verdict.clone() };
+        assert_eq!(check_verdict(&Decision::Promote, &foreign, &contract, &[]), Err(ArmRefused::VerdictResult), "a unit that is no claim of the rung");
+        assert_eq!(check_verdict(&Decision::Promote, &foreign, &contract, &[unit]), Ok(()));
+        let many = crate::forms::VerdictArgs { numbers: vec![(String::new(), 0); VERDICT_NUMBERS_MAX + 1], ..verdict };
+        assert_eq!(check_verdict(&Decision::Hold, &many, &contract, &[]), Err(ArmRefused::VerdictShape));
     }
 
     #[test]

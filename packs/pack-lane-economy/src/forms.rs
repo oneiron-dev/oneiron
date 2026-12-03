@@ -108,6 +108,10 @@ pub struct RungRow {
     /// The moment from which a promote's review counts as overdue: the verdict's moment and `lane.review.overdue_after`
     /// as it stood at the promote. The job reads this row, not the key again.
     pub review_due: Option<Moment>,
+    /// The lead's last verdict on this rung as written: its units, result, numbers, text and evidence. Always
+    /// written (the row is a field of `lane.arm.list`'s output); a row stored before reads it empty.
+    #[serde(default)]
+    pub verdict: Option<VerdictArgs>,
 }
 
 /// `lane.arm`: one experiment. The contract and the runner are fixed at the admit.
@@ -291,9 +295,27 @@ pub struct ForecastArgs {
 pub struct VerdictArgs {
     pub arm: Id,
     pub rung: u8,
-    pub numbers: u32,
+    /// The arm's fixed contract as the verdict read it: a verdict against another contract is refused.
+    pub contract_sha256: String,
+    /// The claims of this arm and rung the verdict rests on: each must be one (old `ArmVerdict::units`).
+    pub units: Vec<Id>,
+    /// Required for promote and kill: the output digest of `units` (old `ArmVerdict::result`).
+    pub result: Option<OutputDigest>,
+    /// Named whole numbers, at most `arm::VERDICT_NUMBERS_MAX`.
+    pub numbers: Vec<(String, i64)>,
     pub text: String,
-    pub names_result: bool,
+    /// What else the verdict rests on, at most `arm::VERDICT_EVIDENCE_MAX`.
+    pub evidence: Vec<OutputDigest>,
+}
+
+/// The digest of one output a verdict cites: its name, its sha256 in lower-case hex, its size, and its rows when it
+/// has rows (old `ArmEvidenceDigest`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputDigest {
+    pub name: String,
+    pub sha256: String,
+    pub bytes: u64,
+    pub rows: Option<u64>,
 }
 
 /// `lane.arm.invalid`: a verdict with its reason.
