@@ -316,9 +316,10 @@ fn the_owners_next_fold_is_asked_again_and_given_the_yes(vault: &mut Vault, turn
 /// Nothing is heard at the hub, no epoch lands, and the Owner's ask goes; the core's later tries, through many
 /// back-offs, send nothing and ask nobody. The ask's flight row is written from nothing, so the redaction seals none
 /// of it: the work's give-up takes it, NO flight row is left, and the Owner's NEXT `fold.compact` owes the fold
-/// again, asked as every fold is (the redaction sealed only the note's row, for the Owner).
+/// again, asked as every fold is; its note is written from the turns it was asked on, the redacted one too, so the
+/// core seals it, and the next fold goes without a note: one request heard, epoch 1.
 #[test]
-fn a_turn_of_the_span_redacted_between_the_ask_and_the_yes_sends_no_request_lands_nothing_and_the_next_ask_is_owed_again_and_not_shown_to_land() {
+fn a_turn_of_the_span_redacted_between_the_ask_and_the_yes_sends_no_request_lands_nothing_and_the_next_fold_lands_without_its_sealed_note() {
     use core_gate::core_body::part_a::memory::{REDACT, Redaction};
     let (mut vault, heard) = vault_with_a_writer_that_asks(Replies::Summary);
     let turns = log(&mut vault, &TEXTS, home());
@@ -326,7 +327,9 @@ fn a_turn_of_the_span_redacted_between_the_ask_and_the_yes_sends_no_request_land
     let _ = vault.ticks_and_refusals(4);
     yes_to_the_land_act(&mut vault);
     assert!(named_by_the_open_ask(&mut vault).iter().any(|(key, _, _)| key == &turns[1]), "the held call names the turn");
-    let redaction = Redaction { key: turns[1].clone(), text: "taken back".into() };
+    // The Owner's words in the turn's place, about as long as the words taken back, so the next fold's span keeps
+    // its size and the stand-in writer's summary fits its budget.
+    let redaction = Redaction { key: turns[1].clone(), text: "the Owner took this turn back and it is not to be quoted in any summary of the log".into() };
     let redacted = vault.owner_frame(REDACT, ActInput { place: Some(home()), args: postcard::to_allocvec(&redaction).expect("plain data"), ..ActInput::default() }, home());
     vault.done_or_confirmed(redacted, &REDACT);
     let _ = vault.confirm_every_open_ask();
@@ -341,15 +344,26 @@ fn a_turn_of_the_span_redacted_between_the_ask_and_the_yes_sends_no_request_land
     assert!(vault.open_asks().is_empty(), "and opened no ask again: {:?}", vault.open_asks());
     assert_eq!(flight_rows(&mut vault), 0, "no flight row is left: the fold of the run is not in flight");
     // The Owner's NEXT ask: it is owed, its land act asked, its writer's call asked, and the Owner says yes.
-    let words = the_owners_next_fold_is_asked_again_and_given_the_yes(&mut vault, turns);
-    // TODAY'S END, pinned (need FOLD-HUB-NEXT-FOLD-NOT-CONFIRMED): the next fold is a new order (its own key) whose
-    // land act names the place's fill turn as the hub's names page says; at the yes to its paid call the hub's walk
-    // ends `model.not_confirmed` ("the request left for the offer .. and its end is not known"), nothing is heard
-    // and nothing lands. When the need is met this door asserts one request heard and epoch 1.
-    assert_eq!(words.len(), 1, "one refusal: {words:?}");
-    assert!(words[0].starts_with("refused (model.not_confirmed)") && words[0].contains("its end is not known"), "{words:?}");
-    assert!(heard.lock().unwrap().is_empty(), "no request is heard after a redaction: the next fold is asked and NOT shown to land");
-    assert_eq!(epochs(&mut vault), 0, "nothing lands (FOLD-HUB-NEXT-FOLD-NOT-CONFIRMED)");
+    let words = the_owners_next_fold_is_asked_again_and_given_the_yes(&mut vault, turns.clone());
+    // THE ROOT, read in the stored rows: the next ask's note row stands, and its lineage names the redacted turn (the
+    // note is written from the turns the ask was made on). The core seals a row written from a redacted source for
+    // every reader (Memory's lineage, ME-13), so the fold's work is not shown the note: its request goes WITHOUT one,
+    // as a fold whose note is no longer shown goes (NOTES.md, sentence 3).
+    let note_rows: Vec<_> = vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::PENDING && key.key.starts_with(b"note/")).map(|(key, _)| key).collect();
+    vault.reopen();
+    let redacted = postcard::to_allocvec(&turns[1]).expect("a row key encodes");
+    let written_from_the_redacted_turn = vault.stored_rows().into_iter().filter(|(key, row)| row.kind == core_pack_api::rows::memory::KIND_LINEAGE && note_rows.iter().any(|note| postcard::to_allocvec(note).ok().as_deref() == Some(key.key.as_slice())) && row.body.windows(redacted.len()).any(|bytes| bytes == redacted.as_slice())).count();
+    vault.reopen();
+    assert_eq!(note_rows.len(), 2, "the first ask's note (sealed, for the Owner) and the next ask's stand: {note_rows:?}");
+    assert_eq!(written_from_the_redacted_turn, 2, "both notes are written from the turns their asks were made on, the redacted one too");
+    assert!(words.is_empty(), "nothing refused: {words:?}");
+    let heard = heard.lock().unwrap().clone();
+    assert_eq!(heard.len(), 1, "one request is heard, the next fold's: {heard:?}");
+    assert!(heard[0].contains("\"note\":null"), "the work was not shown the sealed note: its request carries none: {heard:?}");
+    for words in [TEXTS[1], NOTE] {
+        assert!(!heard[0].contains(words), "no word of the redacted turn or of the note sealed with it is in the request: {heard:?}");
+    }
+    assert_eq!(epochs(&mut vault), 1, "the next fold lands epoch 1");
 }
 
 /// The same state, with an ERASE of a span turn while the paid call waits: no request, no epoch, no flight row, and
