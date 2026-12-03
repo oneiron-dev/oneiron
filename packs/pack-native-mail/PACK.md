@@ -36,14 +36,13 @@ JMAP (`x:Domain/query`, `x:Domain/get`, `x:Account/query`, `x:Account/get`, `x:A
 driver for the server's 0.16 interface spoke them. The server's key is a kept login placed by the broker; it is in
 no body, no answer and no row of this pack.
 
-The settings `nativemail.server` and `nativemail.domain` are RISKY: only the Owner (or a Grant of the Owner's that
-names one) changes them. How to set them up and bind the server's key: `skills/setup/SKILL.md`.
+The three settings `nativemail.server`, `nativemail.domain` and `nativemail.login` are RISKY: only the Owner (or a
+Grant of the Owner's that names one) changes them. How to set them up and bind the server's key: `skills/setup/SKILL.md`.
 
 Requests: every request goes to the host `nativemail.server` names, on the session resource or the one path of the
-interface the session answers, with the server's kept login. The table of outside requests cannot name a host known
-only while the vault runs (need G19), so no row is written and the Gate sends nothing yet. Once it can, the one
-interface path carries reads and the make alike, all POSTs, so no row can class them (need G27): it stops the reads
-of this wire as well as the make. No method that deletes or updates is built.
+interface the session answers, with the server's kept login, which `nativemail.login` names. Two rows stand at the
+bound login's destination: `GET /jmap/session` and `POST /jmap`, both read; the one interface path carries reads and
+the make alike, all POSTs, so no row can sort the make apart (need G27). Any other shape is refused at the call. No method that deletes or updates is built.
 
 The stand-in server of the tests answers as the server's release 0.16.0 does: `/.well-known/jmap` redirects, the
 session names the signed-in account and carries the management capability on it, `x:Domain/query`, `x:Domain/get`, `x:Account/query`, `x:Account/get`,

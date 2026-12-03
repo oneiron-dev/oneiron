@@ -8,7 +8,9 @@ use core_gate::types::CallAnswer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value as SettingValue;
-use core_secret::broker::{Binding, Destination, Placement};
+use core_gate::effect::rows::IntentRow;
+use core_secret::broker::{Binding, Destination, Placement, RequestClass};
+use core_secret::custody::CustodyReceipt;
 use pack_linear::forms::{BindArgs, ConnectArgs, Connected, Field, LinkRow, LinkState, MappingSeen, PushArgs, TaskRef};
 use pack_linear::wire::HOST;
 use pack_linear::{JOB_PULL, account_id, body, declaration, keys, kinds, verbs, words};
@@ -128,6 +130,20 @@ fn an_approved_push_leaves_once_with_the_kept_login_and_settles_the_link_with_it
     let hashed: Vec<Field> = link.remote.keys().copied().collect();
     assert_eq!(hashed, vec![Field::AssigneeRef, Field::Description, Field::Priority, Field::Title], "every field Linear holds a mapped value of");
     assert_eq!((link.base.len(), link.unmapped.as_slice()), (4, &[Field::Status][..]), "the default state holds no hash and is kept apart");
+    // The outside effect's receipt: the broker's receipt of the kept login's use names Linear's host and the class
+    // `send` of the pack's declared request.
+    let uses: Vec<(String, Option<RequestClass>)> = vault
+        .stored_rows()
+        .into_iter()
+        .filter(|(key, _)| key.table == core_gate::kinds::TABLE_INTENT)
+        .filter_map(|(_, row)| row.read_in_form::<IntentRow>().ok())
+        .filter_map(|intent| match intent.used {
+            Some(CustodyReceipt::Used { host, class, .. }) => Some((host, class)),
+            _ => None,
+        })
+        .collect();
+    vault.reopen();
+    assert_eq!(uses, vec![(HOST.to_owned(), Some(RequestClass::Send))], "one use, at Linear's host, of class send");
     vault.ticks(4);
     vault.reopen();
     vault.ticks(4);
@@ -388,4 +404,31 @@ fn a_task_revised_between_the_ask_and_the_yes_ends_the_held_push_and_asks_again(
     ticks_waiting_on_the_owner(&mut vault, 8);
     let made = created.lock().expect("list").clone();
     assert_eq!((made.len(), made[0]["title"].as_str()), (1, Some("the words after the ask")), "asked again, the new words leave once");
+}
+
+/// The second reading's MED on the edit number: a task whose line the Owner revised (`tasks` told edit 1) is
+/// unbound, bound again and pushed by its Owner: the link still holds the edit number told, so the next revise of the
+/// line from Linear names it and is not refused `tasks.moved_since_read`. (The revise from Linear itself comes only
+/// through the pull: G27.)
+#[test]
+fn an_unbind_a_rebind_and_a_push_keep_the_edit_number_tasks_told() {
+    let created = Arc::new(Mutex::new(Vec::new()));
+    let service = linear(created.clone());
+    let mut vault = connected_as_the_tracker(&service);
+    let task = a_bound_task(&mut vault, "mirror me");
+    ticks_waiting_on_the_owner(&mut vault, 4);
+    let revise = ReviseArgs { line: Some("set once".into()), ..ReviseArgs::of(task) };
+    proofs_host::done(vault.owner_answer(pack_tasks::verbs::REVISE, &revise, home()), &pack_tasks::verbs::REVISE);
+    ticks_waiting_on_the_owner(&mut vault, 2);
+    assert_eq!(stored_link(&mut vault, task).told_edits, 1, "tasks told the edit");
+    let _: LinkState = vault.owner(verbs::UNBIND, &TaskRef { task }, home());
+    let _: LinkState = vault.owner(verbs::BIND, &BindArgs { task, issue: None }, home());
+    assert_eq!(stored_link(&mut vault, task).told_edits, 1, "kept across the unbind and the bind");
+    let args = push_args(&mut vault, task);
+    let answer = vault_push(&mut vault, &args);
+    let CallAnswer::Done { .. } = answer else { panic!("the Owner's own push goes at once: {answer:?}") };
+    ticks_waiting_on_the_owner(&mut vault, 4);
+    let link = stored_link(&mut vault, task);
+    assert_eq!((link.issue.is_some(), link.told_edits), (true, 1), "settled, the edit number kept");
+    assert_eq!(created.lock().expect("list").len(), 1);
 }

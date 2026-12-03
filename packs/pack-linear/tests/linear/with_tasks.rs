@@ -58,14 +58,26 @@ fn an_issue_a_hidden_task_links_cannot_be_bound_again() {
     assert_eq!(refused(vault.owner_answer(verbs::BIND, &BindArgs { task: mine, issue: Some(issue("issue-1")) }, home())).word, words::ISSUE_TAKEN);
 }
 
-/// The forms this pack spells for `tasks` are the published ones, byte for byte: a revise this pack sends reads
-/// in the real pack's form, and the real `tasks.get`'s answer reads in this pack's `TaskSeen`.
+/// The forms this pack spells for `tasks` are the published ones, byte for byte: a revise this pack sends (the line
+/// only, at the edit number told) reads in the real pack's form and writes back the same bytes; the real port's
+/// request, with its place and its edit number at the end, reads in this pack's `TrackerChanged` and writes back the
+/// same bytes; and the real `tasks.get`'s answer reads in this pack's `TaskSeen`.
 #[test]
 fn the_forms_of_tasks_this_pack_spells_are_the_real_packs_byte_for_byte() {
     let task = Id::of(TEST, &[b"a task"]);
-    let ours = pack_linear::tasks_forms::ReviseArgs::of(task, Some("a line".into()), Some(String::new()));
-    let theirs: pack_tasks::forms::ReviseArgs = postcard::from_bytes(&postcard::to_allocvec(&ours).expect("bytes")).expect("the real form");
-    assert_eq!((theirs.task, theirs.line.as_deref(), theirs.objective.as_deref(), theirs.priority), (task, Some("a line"), Some(""), None));
+    let ours = pack_linear::tasks_forms::ReviseArgs::line(task, "a line".into(), 3);
+    let bytes = postcard::to_allocvec(&ours).expect("bytes");
+    let theirs: pack_tasks::forms::ReviseArgs = postcard::from_bytes(&bytes).expect("the real form");
+    assert_eq!((theirs.task, theirs.line.as_deref(), theirs.objective.as_deref(), theirs.priority, theirs.expected), (task, Some("a line"), None, None, Some(3)));
+    assert_eq!(postcard::to_allocvec(&theirs).expect("bytes"), bytes, "the revise's bytes are the real form's");
+    let told = pack_tasks::forms::TrackerChanged { task, how: pack_tasks::forms::TrackerHow::Changed, seen: None, place: Some(home()), edits: 7 };
+    let bytes = postcard::to_allocvec(&told).expect("bytes");
+    let ours: pack_linear::tasks_forms::TrackerChanged = postcard::from_bytes(&bytes).expect("this pack's form");
+    assert_eq!((ours.task, ours.place, ours.edits), (task, Some(home()), 7));
+    assert_eq!(postcard::to_allocvec(&ours).expect("bytes"), bytes, "the port's request's bytes are the real form's");
+    let revised = pack_tasks::forms::Revised { task, revision: 2, edits: 5 };
+    let ours: pack_linear::tasks_forms::Revised = postcard::from_bytes(&postcard::to_allocvec(&revised).expect("bytes")).expect("this pack's form");
+    assert_eq!((ours.task, ours.revision, ours.edits), (task, 2, 5), "the revise's answer reads in this pack's form, its edit number too");
     let mut vault = installed_with_tasks();
     let made = a_task(&mut vault, "read me back", home());
     let seen: pack_linear::tasks_forms::TaskSeen = vault.owner(pack_tasks::verbs::GET, &TaskRef { task: made }, home());

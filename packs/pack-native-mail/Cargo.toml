@@ -22,7 +22,11 @@ url = "2.5"
 core-gate = { workspace = true }
 core-grant = { workspace = true }
 core-memory = { workspace = true }
+core-secret = { workspace = true }
 core-setting = { workspace = true }
+core-vault = { workspace = true }
+# The offerer of `identity.provider` (landed): its `MakeTold` is the form this pack's outcome entry tells.
+pack-channel-identity = { path = "../pack-channel-identity" }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
 

@@ -45,6 +45,10 @@ pub const DELETE_OWN: Name = powers::DELETE_OWN;
 pub const ERASE: Name = powers::ERASE;
 pub const REDACT: Name = Name::new("memory.redact");
 pub const READ_ERASE: Name = Name::new("memory.read_erase");
+/// Need TASK-DEL: `memory.delete` and `memory.erase` with the person's pick for the children of an entity whose kind
+/// a pack declares with a parent field ([`PickedRow`]); a row of any other kind goes as by those two verbs.
+pub const DELETE_PICKED: Name = Name::new("memory.delete_picked");
+pub const ERASE_PICKED: Name = Name::new("memory.erase_picked");
 
 // The names of the forms.
 const F_NEW_RECORD: Name = Name::new("memory.new_record");
@@ -54,6 +58,7 @@ const F_NEW_CLAIM: Name = Name::new("memory.new_claim");
 const F_NEWER_CLAIM: Name = Name::new("memory.newer_claim");
 const F_CLAIM_REF: Name = Name::new("memory.claim_ref");
 const F_ROW_KEY: Name = Name::new("memory.row_key");
+const F_PICKED_ROW: Name = Name::new("memory.picked_row");
 const F_SEEN_ROW: Name = Name::new("memory.seen_row");
 const F_SEEN_ROWS: Name = Name::new("memory.seen_rows");
 const F_KIND_SELECTION: Name = Name::new("memory.kind_selection");
@@ -86,6 +91,8 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
         CoreVerb { decl: delete_decl(), run: delete },
         CoreVerb { decl: delete_own_decl(), run: delete_own },
         CoreVerb { decl: erase_decl(), run: erase },
+        CoreVerb { decl: delete_picked_decl(), run: delete_picked },
+        CoreVerb { decl: erase_picked_decl(), run: erase_picked },
         CoreVerb { decl: redact_decl(), run: redact },
         CoreVerb { decl: read_erase_decl(), run: read_erase },
     ]
@@ -164,6 +171,12 @@ fn delete_own_decl() -> VerbDecl {
 fn erase_decl() -> VerbDecl {
     let d = losing(write(ERASE, F_ROW_KEY, F_ERASE_STATEMENT, classes::ERASE, Undo::OneWay, powers::ERASE));
     VerbDecl { effects: vec![EFFECT_CONTENT, guarded::ERASE], ..d }
+}
+fn delete_picked_decl() -> VerbDecl {
+    VerbDecl { name: DELETE_PICKED, input: F_PICKED_ROW, ..delete_decl() }
+}
+fn erase_picked_decl() -> VerbDecl {
+    VerbDecl { name: ERASE_PICKED, input: F_PICKED_ROW, ..erase_decl() }
 }
 fn redact_decl() -> VerbDecl {
     // TRIAL[verbs-a-7]: Check-in's act table has no class for a redaction and Grant's role table no power; built as a deletion of items (the old words go for good).
@@ -301,6 +314,14 @@ pub struct EraseReport {
 pub struct Erased {
     pub statement: core_memory::EraseStatement,
     pub large_bytes: Vec<core_rows::store::BlobHash>,
+}
+
+/// The input of `memory.delete_picked` and `memory.erase_picked` (need TASK-DEL): the row, and the person's pick for
+/// its children. A leaf goes whatever the pick; a parent asked with no pick is refused `memory.children_need_a_pick`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PickedRow {
+    pub key: RowKey,
+    pub pick: Option<core_memory::ChildPick>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -525,9 +546,17 @@ fn restore(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>
 /// G85), every row it reaches judged before the batch is answered ([`judge_reach`]).
 /// A claim of a pack's kind that goes with the row is that pack's to take out: the
 /// whole delete is refused ([`not_a_packs_claim_kind`]); an erase is not judged so.
-fn delete_row(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: RowKey, power: Name, verb: &Name) -> Result<CoreAnswer, Refusal> {
-    let (statement, batch) = core_memory::delete_with(view, &facts.tables.kinds, &write_context(cx, facts)?, &key, core_memory::DeleteCause::Asked)?;
-    judge_reach(cx, view, facts, power, &statement)?;
+/// With `children` (need TASK-DEL: the kind's parent field and the person's pick), the delete takes the pick
+/// (`core_memory::delete_with_children`) over the rows the act's view gives.
+fn delete_row(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: RowKey, power: Name, verb: &Name, children: Children<'_>) -> Result<CoreAnswer, Refusal> {
+    judge_children(view, facts, &key, children)?;
+    let wcx = write_context(cx, facts)?;
+    let (statement, batch) = match children {
+        None => core_memory::delete_with(view, &facts.tables.kinds, &wcx, &key, core_memory::DeleteCause::Asked)?,
+        Some((field, pick)) => core_memory::delete_with_children(view, &|row| view.get(row).is_some(), &facts.tables.kinds, &wcx, &key, core_memory::DeleteCause::Asked, field, pick)?,
+    };
+    judge_reach(cx, view, facts, power.clone(), &statement)?;
+    judge_promoted(cx, view, facts, power, &key, children)?;
     for claim in statement.reach.iter().filter(|reached| reached.key != statement.asked && reached.key.table == core_rows::memory::TABLE_CLAIM).filter_map(|reached| view.get(&reached.key)) {
         not_a_packs_claim_kind(cx, facts, &claim.kind, verb)?;
     }
@@ -553,11 +582,69 @@ fn judge_reach(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, power: N
     Ok(())
 }
 
+/// Need TASK-DEL: a kind's parent field and the person's pick for its children.
+type Children<'f> = Option<(&'f str, Option<core_memory::ChildPick>)>;
+
+/// The field in which entities of the row's kind name their parent, when a pack in force declares one.
+fn parent_field<'f>(facts: &CoreFacts<'f>, row: &Row) -> Option<&'f str> {
+    facts.parent_fields.iter().find(|(kind, _)| *kind == row.kind).map(|(_, field)| field.as_str())
+}
+
+/// Need TASK-DEL: the pick is judged over the WHOLE vault (`CoreFacts::children_in_vault`), as a pack's delete is: a
+/// child the act's view does not give still makes the entity a parent, so with no pick it is refused with the word
+/// that names the picks (which tells no more than that children exist; the old verbs hand no pick), and a pick that
+/// would take or write again a row the view does not give is refused with Memory's one word `memory.not_shown`. No
+/// hidden child is touched, and none is left naming a gone parent.
+fn judge_children(view: &dyn View, facts: &CoreFacts<'_>, key: &RowKey, children: Children<'_>) -> Result<(), Refusal> {
+    use core_memory::ChildPick;
+    let Some((field, pick)) = children else { return Ok(()) };
+    let mut next = (facts.children_in_vault)(key, field);
+    if next.is_empty() {
+        return Ok(());
+    }
+    let why = "this entity has children: pick `cascade` (the whole subtree goes with it) or `promote` (its children are handed to its parent)";
+    let pick = pick.ok_or_else(|| Refusal::new(core_memory::words::CHILDREN_NEED_A_PICK, why))?;
+    // A promote writes the children again; a cascade takes the whole subtree.
+    let mut touched = std::collections::BTreeSet::from([key.clone()]);
+    while let Some(at) = next.pop() {
+        if touched.insert(at.clone()) && pick == ChildPick::Cascade {
+            next.extend((facts.children_in_vault)(&at, field));
+        }
+    }
+    if touched.iter().any(|row| view.get(row).is_none()) {
+        return Err(Refusal::new(core_memory::words::NOT_SHOWN, "no row of this subtree that this reader is shown stands at every key the pick reaches"));
+    }
+    Ok(())
+}
+
+/// Need TASK-DEL: a promote writes each child again with its new parent, so each child is judged as a row a delete
+/// reaches is: its place within the caller's reach for the verb's power.
+fn judge_promoted(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, power: Name, key: &RowKey, children: Children<'_>) -> Result<(), Refusal> {
+    let Some((field, Some(core_memory::ChildPick::Promote))) = children else { return Ok(()) };
+    let reach = crate::core_body::within_reach(cx, view, facts, power);
+    if core_memory::children_of(view, key, field).iter().filter_map(|child| view.get(child)).any(|child| !reach.covers(&child.place)) {
+        return Err(Refusal::new(super::words::OUTSIDE_THE_PLACE, "a child the promote writes again sits beyond the caller's reach"));
+    }
+    Ok(())
+}
+
 fn delete(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let key: RowKey = args(&delete_decl(), cx, input)?;
     not_another_notions(&key)?;
-    not_a_packs_own(cx, facts, &key, &row_inside(view, cx, &key)?, &DELETE)?;
-    delete_row(cx, view, facts, key, powers::DELETE, &DELETE)
+    let row = row_inside(view, cx, &key)?;
+    not_a_packs_own(cx, facts, &key, &row, &DELETE)?;
+    delete_row(cx, view, facts, key, powers::DELETE, &DELETE, parent_field(facts, &row).map(|field| (field, None)))
+}
+
+/// Need TASK-DEL: `memory.delete` with the person's pick ([`PickedRow`]), under the same power and the same checks;
+/// each row a cascade takes is judged as its own delete, each child a promote writes again as a row within reach.
+/// It can NOT reach a child the act's view does not give: such a row is neither taken nor written again.
+fn delete_picked(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let PickedRow { key, pick } = args(&delete_picked_decl(), cx, input)?;
+    not_another_notions(&key)?;
+    let row = row_inside(view, cx, &key)?;
+    not_a_packs_own(cx, facts, &key, &row, &DELETE_PICKED)?;
+    delete_row(cx, view, facts, key, powers::DELETE, &DELETE_PICKED, parent_field(facts, &row).map(|field| (field, pick)))
 }
 
 /// "Delete one's own items" (ARCH-0043 `#delete-own-items`): a row the actor wrote, by the stamp.
@@ -570,7 +657,7 @@ fn delete_own(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<
     if row.stamp.who != cx.actor.id {
         return Err(Refusal::new(super::words::NOT_OWN_ROW, "the row was written by someone else"));
     }
-    delete_row(cx, view, facts, key, powers::DELETE_OWN, &DELETE_OWN)
+    delete_row(cx, view, facts, key, powers::DELETE_OWN, &DELETE_OWN, parent_field(facts, &row).map(|field| (field, None)))
 }
 
 /// Memory's erase, TAKEN in one commit (card T11): the mark, the purge, the owed sweep and the
@@ -580,6 +667,21 @@ fn delete_own(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<
 /// every roster that names them (SC5).
 fn erase(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let key: RowKey = args(&erase_decl(), cx, input)?;
+    let field = view.get(&key).and_then(|row| parent_field(facts, &row));
+    erase_row(cx, view, facts, key, &ERASE, field.map(|field| (field, None)))
+}
+
+/// Need TASK-DEL: `memory.erase` with the person's pick ([`PickedRow`]): a cascade takes the rows below into the one
+/// erase case, each judged as its own erase; a promote writes each child again, judged as a row within reach. It can
+/// NOT reach a child the act's view does not give.
+fn erase_picked(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let PickedRow { key, pick } = args(&erase_picked_decl(), cx, input)?;
+    let field = view.get(&key).and_then(|row| parent_field(facts, &row));
+    erase_row(cx, view, facts, key, &ERASE_PICKED, field.map(|field| (field, pick)))
+}
+
+/// The erase of the verb `verb`, whose name its entry of the vault's activity carries.
+fn erase_row(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: RowKey, verb: &Name, children: Children<'_>) -> Result<CoreAnswer, Refusal> {
     not_another_notions(&key)?;
     // TRIAL[verbs-a-11]: a deleted row is gone with its place, so an erase of it cannot be held to the act's place; only the guarded effect fences it.
     let found = view.get(&key);
@@ -588,8 +690,14 @@ fn erase(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) 
     }
     // The kinds handed in are the register in force on this machine, WHOLE: with a register cut down to one pack's
     // kinds an erase of a row whose kind is not in it takes what every kind of its table declares.
-    let (statement, batch) = core_memory::erase_taken_with(view, &facts.tables.kinds, &write_context(cx, facts)?, &key)?;
+    judge_children(view, facts, &key, children)?;
+    let wcx = write_context(cx, facts)?;
+    let (statement, batch) = match children {
+        None => core_memory::erase_taken_with(view, &facts.tables.kinds, &wcx, &key)?,
+        Some((field, pick)) => core_memory::erase_with_children(view, &|row| view.get(row).is_some(), &facts.tables.kinds, &wcx, &key, field, pick)?,
+    };
     judge_reach(cx, view, facts, powers::ERASE, &statement)?;
+    judge_promoted(cx, view, facts, powers::ERASE, &key, children)?;
     // What the erase names beside the rows: the large bytes they use (Memory's closure, asked over the same view).
     let large_bytes = core_memory::erased_with(view, &facts.tables.kinds, facts.large_bytes_of, &key, core_memory::Walk::Erase(core_memory::DERIVED_ON_ERASE)).large_bytes;
     let mut erased = answer(&Erased { statement, large_bytes }, batch);
@@ -601,7 +709,7 @@ fn erase(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) 
     }
     // The ruling ERASE-WAIT: the erase's entry of the vault's activity, in the erase's own commit.
     let what = if person.is_some() { core_checkin::Erased::Person } else { core_checkin::Erased::Row(key.clone()) };
-    erased.batch = erased.batch.and(crate::core_body::erase_entry(cx, ERASE, what, person.map(core_people::PersonId)));
+    erased.batch = erased.batch.and(crate::core_body::erase_entry(cx, verb.clone(), what, person.map(core_people::PersonId)));
     Ok(erased)
 }
 

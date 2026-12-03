@@ -14,6 +14,24 @@ pub mod names {
     pub const ASK_ARGS: Name = Name::new("recall.form.ask_args");
     pub const STEP_ARGS: Name = Name::new("recall.form.step_args");
     pub const REPLY: Name = Name::new("recall.form.reply");
+    pub const RUN_WORK: Name = Name::new("recall.form.run_work");
+    pub const RUN_ROW: Name = Name::new("recall.form.run_row");
+}
+
+/// The bytes of one piece of the work `recall.run.record`, made by the hook after `recall.ask`: the id of the ask's
+/// act, never its question or a row it served (work keeps no sources an erase could follow).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunWork {
+    pub act: Id,
+}
+
+/// The run row of one ask, keyed by its run id (`crate::run_of`): which act, and when it was recorded. It holds no
+/// word of a question or of a row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunRow {
+    pub run: Id,
+    pub act: Id,
+    pub at: core_pack_api::rows::scope::Moment,
 }
 
 /// `recall.ask`: a question, how hard to work on it, and how much of an answer the reader can take.
@@ -40,7 +58,7 @@ pub struct AskArgs {
     pub reader: Option<String>,
     /// The reader's budget in tokens, which wins over `recall.reader_budget`; `Some(0)`: no cut.
     pub reader_tokens: Option<u64>,
-    /// The deadline in milliseconds; `None`: 5,000 (100 in call mode). It cuts nothing until RANK-N2.
+    /// The deadline in milliseconds; `None`: 5,000 (100 in call mode). It cuts the plan by the time the act has spent.
     /// Zero is refused; no upper bound refuses one.
     pub deadline_ms: Option<u64>,
     /// The form the reply's text is written in: `toon`, `md`, `json`, `yaml`, `txt`, `openai-compat`,
@@ -101,7 +119,8 @@ pub enum Step {
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub struct Reply {
     pub mark: Mark,
-    /// Why the mark is not `Full`; also what a full reply left out by plan (a read the core lacks).
+    /// Why the mark is not `Full`; also what a full reply left out by plan (a read the core lacks). A reply whose
+    /// every row the reader's budget cut is `Degraded` with this empty: `empty` and each `cut` say so.
     pub why: Vec<Why>,
     /// The effort the reply was made at, by name.
     pub effort: String,
@@ -115,7 +134,9 @@ pub struct Reply {
     pub empty: Option<Empty>,
     /// Each read made, with how many hits it gave the reader.
     pub reads: Vec<ReadMade>,
-    /// The run's id: `None` until run rows exist (RANK-N1), so no reply names an id that nothing resolves.
+    /// The run's id: `None` while `recall.capture.runs` is off (the default) and on a skipped reply. With it on, the
+    /// id the hook's work writes the run row under; that work runs after the act, so the id may name no row (when
+    /// the work fails or is not taken): a caller treats a run with no row as never recorded.
     pub run: Option<Id>,
     /// The rows written in the asked form; `None` when no form was asked.
     pub text: Option<String>,
@@ -128,7 +149,9 @@ pub struct Reply {
 pub enum Mark {
     #[default]
     Full,
-    /// A stage was not made (a model, a route, a read the core lacks); the rows are those of the other stages.
+    /// A stage was not made (a model, a route, a read the core lacks); the rows are those of the other stages. Also
+    /// a reply whose every row the reader's budget cut: that is said in `empty` (its reason and hint) and in each
+    /// `cut` (`ReaderBudget`), not in `why`.
     Degraded,
     /// The deadline was reached; the rows are those ranked by then.
     Partial,

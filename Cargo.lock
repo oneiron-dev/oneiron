@@ -715,6 +715,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "core-gate-tests"
+version = "0.0.1"
+dependencies = [
+ "core-base",
+ "core-checkin",
+ "core-decls",
+ "core-gate",
+ "core-gate-bodies",
+ "core-gate-read",
+ "core-grant",
+ "core-line",
+ "core-machine",
+ "core-memory",
+ "core-pack",
+ "core-pack-api",
+ "core-people",
+ "core-project",
+ "core-replica",
+ "core-rows",
+ "core-run",
+ "core-schedule",
+ "core-scope",
+ "core-secret",
+ "core-setting",
+ "core-store",
+ "core-vault",
+ "postcard",
+ "proofs-harness",
+ "serde",
+ "tempfile",
+]
+
+[[package]]
 name = "core-grant"
 version = "0.0.1"
 dependencies = [
@@ -930,6 +963,7 @@ dependencies = [
  "leaf-crypto",
  "postcard",
  "rand_core 0.10.1",
+ "rmpv",
  "serde",
  "sha2 0.11.0",
  "tempfile",
@@ -1870,6 +1904,22 @@ dependencies = [
  "log",
  "markup5ever",
 ]
+
+[[package]]
+name = "http"
+version = "1.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a07dc2d082802d1782faa5b3c8ac252f3a4fc89f51e76c3f37dc2d1a5b857c05"
+dependencies = [
+ "bytes",
+ "itoa",
+]
+
+[[package]]
+name = "httpdate"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
 
 [[package]]
 name = "hybrid-array"
@@ -2954,6 +3004,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-booking"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "pack-calendar",
+ "pack-mail",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pack-browser-automation"
 version = "0.0.1"
 dependencies = [
@@ -3330,6 +3397,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-experiment-loop"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "pack-notes",
+ "pack-tasks",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "pack-google-workspace"
+version = "0.0.1"
+dependencies = [
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pack-gpu-jobs"
 version = "0.0.1"
 dependencies = [
@@ -3355,6 +3454,42 @@ dependencies = [
  "core-pack",
  "core-pack-api",
  "core-vault",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "pack-hubs"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "flate2",
+ "pack-agent-definitions",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "url",
+ "zip",
+]
+
+[[package]]
+name = "pack-lane-economy"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "pack-gpu-jobs",
  "postcard",
  "proofs-host",
  "proptest",
@@ -3420,6 +3555,30 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "pack-linkedin"
+version = "0.0.1"
+dependencies = [
+ "core-checkin",
+ "core-gate",
+ "core-memory",
+ "core-pack",
+ "core-pack-api",
+ "core-store",
+ "core-vault",
+ "pack-browser-automation",
+ "pack-channel-identity",
+ "pack-channels",
+ "pack-delivery-policy",
+ "pack-notes",
+ "pack-vault-views",
+ "pack-web-access",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
 ]
 
 [[package]]
@@ -3547,7 +3706,10 @@ dependencies = [
  "core-grant",
  "core-memory",
  "core-pack-api",
+ "core-secret",
  "core-setting",
+ "core-vault",
+ "pack-channel-identity",
  "postcard",
  "proofs-host",
  "proptest",
@@ -3655,6 +3817,22 @@ dependencies = [
  "core-vault",
  "pack-gpu-jobs",
  "pack-model-routing",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "pack-phone-line"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack-api",
+ "core-vault",
+ "pack-channel-identity",
+ "pack-channels",
  "postcard",
  "proofs-host",
  "proptest",
@@ -3779,6 +3957,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-source-import"
+version = "0.0.1"
+dependencies = [
+ "chrono",
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "pack-mail",
+ "pack-tasks",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "zip",
+]
+
+[[package]]
 name = "pack-span-summary"
 version = "0.0.1"
 dependencies = [
@@ -3879,6 +4078,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-tool-connectors"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "core-setting",
+ "core-vault",
+ "http",
+ "httpdate",
+ "icu_normalizer",
+ "jsonschema",
+ "pack-grant-slate",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "regex",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "unicode-script",
+ "url",
+]
+
+[[package]]
 name = "pack-training-share"
 version = "0.0.1"
 dependencies = [
@@ -3937,6 +4163,29 @@ dependencies = [
  "pack-context-board",
  "pack-lens",
  "pack-notes",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pack-voice"
+version = "0.0.1"
+dependencies = [
+ "base64 0.22.1",
+ "core-gate",
+ "core-grant",
+ "core-memory",
+ "core-pack",
+ "core-pack-api",
+ "core-setting",
+ "core-store",
+ "core-vault",
+ "pack-agent-voices",
+ "pack-egress-policy",
+ "pack-model-routing",
  "postcard",
  "proofs-host",
  "proptest",
@@ -6012,6 +6261,18 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "zip"
+version = "0.6.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "760394e246e4c28189f19d488c058bf16f564016aefac5d32bb1f3b51d5e9261"
+dependencies = [
+ "byteorder",
+ "crc32fast",
+ "crossbeam-utils",
+ "flate2",
 ]
 
 [[package]]

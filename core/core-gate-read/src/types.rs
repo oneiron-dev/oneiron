@@ -150,6 +150,13 @@ pub struct CoreFacts<'a> {
     /// The pack whose body called this act through `CoreCalls::call_verb` while it ran, when one did: the act then
     /// runs for a verb of that pack. `None` for a call through the Gate's door, a job's firing and a held act resumed.
     pub called_by: Option<&'a Name>,
+    /// Need TASK-DEL: each entity kind whose pack names its parent in a field (`Declaration::parent_fields`), with
+    /// that field, kept only where the declaring pack holds the kind in force.
+    pub parent_fields: &'a [(Name, String)],
+    /// Need TASK-DEL: the entities of the parent's kind that name `key` in `field`, over the WHOLE vault (Memory's
+    /// `children_of` on the act's snapshot), so a child the act's view does not give still makes the entity a parent.
+    /// Keys only: it can NOT read a child's body, and a pack's body is never handed it.
+    pub children_in_vault: &'a dyn Fn(&core_rows::store::RowKey, &str) -> Vec<core_rows::store::RowKey>,
 }
 
 /// The body of one of the core's own verbs.

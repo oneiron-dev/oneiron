@@ -10,6 +10,11 @@ use core_pack_api::{CompiledBody, FarAnswer, LookUpVerdict};
 use proptest::prelude::*;
 use serde_json::{Value, json};
 
+/// A made-up id of the server's kept login.
+fn login() -> Id {
+    id("server-login")
+}
+
 fn id(text: &str) -> Id {
     Id::of(Purpose::new("nativemail.test"), &[text.as_bytes()])
 }
@@ -54,14 +59,14 @@ fn the_forms_of_identity_provider_are_byte_for_byte_those_of_the_names_file() {
 
 /// The make's body, byte for byte as the old driver's `raw_call` sent it (`reqwest`'s `.json` writes `serde_json`'s
 /// bytes); the frame names the kept login by its handle and has no authorization header of its own. Where the
-/// broker places the key is not proved here (sentence 7: G19, G27).
+/// broker places the key is proved through the base host (`with_the_login_bound_each_request_fits_its_row_and_goes_to_the_bindings_destination`).
 #[test]
 fn the_make_frame_is_the_old_drivers_body_and_names_the_login_only_by_its_handle() {
     // The old body, but the account is the session's management account (HIGH 2) and the creation id is the request
     // key's (MED 4): the same request makes the same bytes.
     let key = id("request-1");
     let (method, args) = wire::account_make("c7", key, "agent", "d1");
-    let frame = wire::call("mail.example.test", "/jmap", method, args);
+    let frame = wire::call("mail.example.test", login(), "/jmap", method, args);
     let old = format!(r#"{{"methodCalls":[["x:Account/set",{{"accountId":"c7","create":{{"{}":{{"@type":"User","domainId":"d1","name":"agent"}}}}}},"mail"]],"using":["urn:ietf:params:jmap:core","urn:ietf:params:jmap:mail","urn:ietf:params:jmap:submission","urn:stalwart:jmap"]}}"#, wire::creation_id(key));
     assert_eq!(String::from_utf8(frame.body.clone()).unwrap(), old);
     assert_eq!(wire::account_make("c7", key, "agent", "d1"), wire::account_make("c7", key, "agent", "d1"));
@@ -69,7 +74,7 @@ fn the_make_frame_is_the_old_drivers_body_and_names_the_login_only_by_its_handle
     assert_eq!((frame.method.as_str(), frame.path.as_str(), frame.host.as_str()), ("POST", "/jmap", "mail.example.test"));
     assert!(frame.headers.iter().all(|(name, _)| !name.eq_ignore_ascii_case("authorization")));
     let login = frame.login.expect("the server's kept login, by its handle");
-    assert_eq!((login.login, login.destination.host.as_str(), login.destination.subdomains), (crate::server_login("mail.example.test"), "mail.example.test", false));
+    assert_eq!((login.login, login.account, login.destination.host.as_str(), login.destination.subdomains), (self::login(), crate::server_login("mail.example.test"), "mail.example.test", false));
 }
 
 proptest! {
@@ -79,11 +84,11 @@ proptest! {
         let built = [wire::domain_query("c7"), wire::domain_get("c7", std::slice::from_ref(&ident)), wire::account_query("c7", &name, &ident), wire::account_get("c7", &ident), wire::account_make("c7", id(&ident), &name, &ident)];
         for (method, args) in built {
             prop_assert!(args.get("destroy").is_none() && args.get("update").is_none());
-            let frame = wire::call("mail.example.test", "/jmap", method, args);
+            let frame = wire::call("mail.example.test", login(), "/jmap", method, args);
             prop_assert_eq!(frame.method.as_str(), "POST");
             prop_assert!(!String::from_utf8(frame.body).unwrap().contains("\"destroy\""));
         }
-        let session = wire::session("mail.example.test");
+        let session = wire::session("mail.example.test", login());
         prop_assert_eq!(session.method.as_str(), "GET");
     }
 
@@ -362,18 +367,28 @@ fn provision_is_declared_one_way_and_not_reversible_work() {
     assert_eq!(provision.access, want);
 }
 
+/// The inherited no-blind-retry rule (FIX 4747 of the old send) for the make, on landing 70's
+/// `Declaration::never_sent_again`: when nobody can tell what became of the make, the core sends it NOT again; the
+/// outcome entry hears it as not confirmed (a doubt) and the offerer's `prove` reads the server back. Declared only:
+/// no make sent twice is proved through the Gate.
 #[test]
-fn the_declaration_fills_one_port_and_its_two_keys_are_risky_at_one_place() {
+fn the_make_is_declared_never_sent_again() {
+    assert_eq!(crate::declaration().never_sent_again, vec![(crate::server_port::PORT, crate::server_port::MAKE)]);
+}
+
+#[test]
+fn the_declaration_fills_one_port_and_its_three_keys_are_risky_at_one_place() {
     let d = crate::declaration();
     assert_eq!(d.ports_filled, vec![port::PROVIDER]);
     let risky = core_pack_api::decls::setting::SetBy::Risky;
-    assert_eq!(d.keys.iter().map(|k| (k.name.clone(), k.set_by)).collect::<Vec<_>>(), vec![(crate::keys::SERVER, risky), (crate::keys::DOMAIN, risky)]);
-    assert_eq!(d.keys[0].places, d.keys[1].places, "the domain is offered at the place the server is read");
+    assert_eq!(d.keys.iter().map(|k| (k.name.clone(), k.set_by)).collect::<Vec<_>>(), vec![(crate::keys::SERVER, risky), (crate::keys::DOMAIN, risky), (crate::keys::LOGIN, risky)]);
+    assert!(d.keys.iter().all(|k| k.places == d.keys[0].places), "the domain and the login are offered at the place the server is read");
     // LOW of the third reading: the setup skill names the keys, the login's handle and a binding per sending entry.
     assert!(d.files.iter().any(|f| f.path == "skills/setup/SKILL.md"), "the setup skill is declared");
     let text = std::str::from_utf8(crate::declaration::SETUP_SKILL).unwrap();
-    assert!(["nativemail.server", "nativemail.domain", "server_login", "nativemail.provision", "nativemail.prove"].iter().all(|n| text.contains(n)));
-    assert!(d.kinds.is_empty() && d.jobs.is_empty() && d.hooks.is_empty());
+    assert!(["nativemail.server", "nativemail.domain", "nativemail.login", "server_login", "nativemail.provision", "nativemail.prove"].iter().all(|n| text.contains(n)));
+    // One kind: the row per make key (no address, no name); no job, no hook.
+    assert!(d.kinds.iter().map(|k| k.name.clone()).eq([crate::kinds::MAKE]) && d.jobs.is_empty() && d.hooks.is_empty());
 }
 
 /// Old `split_email_address` and `normalize_domain`: the address reads as the old driver read it, so one mailbox

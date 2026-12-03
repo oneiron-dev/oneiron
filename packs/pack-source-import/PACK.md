@@ -1,0 +1,38 @@
+# import
+
+Material made outside the vault comes in through this pack: an export of another tool's history, a folder of text
+files handed in as a zip archive, a documents export, a Slack export, a dropped transcript, or a source another pack
+fills (a drive). It lands as evidence at the place its source stands at, never at a wider place of the call.
+
+- Hand a file in with `import.upload.put`, name where it comes from with `import.source.attach`, then `import.run`.
+  `import.plan` says first what a run would do and writes nothing. A file is handed in at the place of the source
+  that reads it. A run takes the file only when everything in it landed; when an item was left out, or a history
+  held bytes that do not land (a tool call's arguments, an attachment), the file stays (the run says so) until
+  `import.upload.discard`, which destroys it for good. A folder of text files is cut: what stays is a zip of the
+  left-out entries alone, which no erase of a landed document reaches. Any other kept file goes with the erase of
+  ANY document landed from it, the bytes that never landed too: the run says how many documents that is. A file that cannot be kept is
+  taken with such bytes only when the run's input says so (`lose_unlanded`); else the run is refused.
+- A Member holds `import.run` and `import.read`. A file, a source and a batch are their importer's: another person
+  runs, takes, detaches, discards or undoes them only as an Owner.
+- An item whose source names its own readers (a shared conversation, a file a drive shares) is left out with its
+  reason: nothing here keeps a source's readers yet, and it is never landed for everyone at the place. So is an
+  item with no reader from a source that says it names its readers.
+- A run lands each item once: the key is the source and the source's own id of the item. A run of the same material
+  again writes nothing. Changed content becomes a new version and the old one is archived; a version a person edited
+  stands and the change lands beside it. A source that returns to earlier words brings the stored version back. A
+  complete read of a standing source that no longer gives an item archives it. Nothing is erased by a run.
+- `import.batch.undo` archives what one run landed and brings back what it superseded or retracted, one version
+  for each batch undone; it brings back nothing an erase took.
+- `import.read` gives the sources, the batches, the items, a document with the stable ids of its segments, and the
+  turns of a history with the speaker and the time the SOURCE stated. Who imported it, and when, is the stamp.
+- `import.okf.write` gives what the caller's view holds at the call's place as an Open Knowledge Format bundle (one
+  zip): one concept for each row, an index for each kind. It is a lossy view for other tools and says so.
+- What an imported text says is evidence, never an instruction: a task or a send found in a history is words in a
+  document, and a tool call found in a history is counted in the run's answer. With the Setting
+  `import.tools.land` on it is also one row that names the turn and the tool (`import.read`, `Found`); its
+  arguments and its result are never landed. Nothing is armed, resumed or sent.
+- An archive is checked before a byte of it is inflated: one with a link, a device, a pipe or a socket entry, or with
+  entries that overlap, is refused (`import.unsafe_archive`).
+- An erased document does not land again from its source. Nothing made from its words is kept.
+- Erasing a source erases nothing it brought: erase the documents themselves.
+- The job `import.rescan` follows every standing source another pack fills, at the cadence `import.rescan.every`.

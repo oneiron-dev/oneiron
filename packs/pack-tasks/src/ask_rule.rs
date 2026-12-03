@@ -60,7 +60,7 @@ pub struct AskSpec {
     /// The person or agent the ask is about, when it is about one: the ask is written from that one's row and goes
     /// with its erase. A read gives the form without it. (Added at the end of the form after its first
     /// publication; the first form, which ends at `consult`, still calls and reads.)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::forms::tail")]
     pub about: Option<Id>,
 }
 

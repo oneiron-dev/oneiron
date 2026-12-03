@@ -74,7 +74,8 @@ fn sentence_5_with_the_server_empty_the_pack_offers_no_address_and_describe_says
 #[test]
 /// An agent with no power to set a key is refused; the Owner's value is in force at once (the risky mark itself:
 /// `sentence_5_an_agent_holding_setting_set_is_refused_the_risky_key`); the list of changes holds the Owner's change
-/// of this key to that host, read from its row. The routing of requests to that host is not reached (G19).
+/// of this key to that host, read from its row. No login is named here, so nothing is sent (the requests to that host
+/// with the login bound: `with_the_login_bound_each_request_fits_its_row_and_goes_to_the_bindings_destination`).
 fn sentence_5_an_agent_is_refused_the_key_and_the_owners_change_is_in_the_list_of_changes() {
     let mut vault = vault_reaching(None);
     let agent = vault.let_in_agent("Scout", Some(home()));
@@ -96,34 +97,103 @@ fn sentence_5_an_agent_is_refused_the_key_and_the_owners_change_is_in_the_list_o
     assert_eq!(changes.iter().filter(|c| owners(c)).count(), 1, "{changes:?}");
 }
 
-/// G19: the host of every request is the value of `nativemail.server`, which no row of the declared requests can
-/// name; the Gate refuses the first read before anything leaves, and the stand-in sees nothing. Sentence 1 is NOT
-/// PASSED: this proves the refusal only.
+/// The Owner keeps the stand-in server's key and binds it, as the setup skill says, to the account and destination of
+/// the pack's handle for its two entries that send.
+fn keep_the_servers_login(vault: &mut Vault) -> Id {
+    use core_gate::core_body::part_b::secret::{PutArgs, PutDone};
+    use core_secret::broker::{Binding, Destination, Placement};
+    let account = pack_native_mail::server_login(server_stand_in::HOST);
+    let bindings = [pack_native_mail::entries::PROVISION, pack_native_mail::entries::PROVE].map(|purpose| Binding { account, destination: Destination { host: server_stand_in::HOST.into(), subdomains: false }, purpose }).to_vec();
+    let kept: PutDone = vault.owner(Name::new("secret.put"), &PutArgs { bindings, placement: Placement::BearerHeader, paid: false, value: server_stand_in::KEY.as_bytes().to_vec() }, core_vault::log::log_place());
+    kept.secret.0
+}
+
+/// The rows at the bound login's destination, through the Gate, with the server's login kept and bound and named by
+/// `nativemail.login`: every request of the provision fits its row, leaves to the binding's destination alone with the
+/// login placed by the broker, and the stand-in makes the one account. Sentence 7: no request asks an update or a
+/// destroy, and the login's value is in no request's body, no stored row (the kept answers among them) and no receipt. The make's outcome is told (`created`), the
+/// stand-in offerer takes `make_told`, no tick refuses anything, and the make's row is gone.
 #[test]
-fn the_gate_refuses_the_first_read_to_the_host_a_setting_names_and_nothing_leaves() {
+fn with_the_login_bound_each_request_fits_its_row_and_goes_to_the_bindings_destination() {
     let accounts = Arc::new(Mutex::new(server_stand_in::Accounts::default()));
     let service = server_stand_in::start(accounts.clone());
     let mut vault = vault_reaching(Some(&service));
     done(vault.set_signed(None, SERVER, Value::Text(server_stand_in::HOST.into())), &Name::new("setting.set"));
-    let refusal = refused(ask(&mut vault, port::PROVISION, &provision_request(&derived_address())));
-    assert_eq!(refusal.word, Name::new("gate.read_outside_not_a_read"), "{refusal:?}");
-    vault.ticks_and_refusals(4);
-    assert!(service.seen().is_empty(), "a request left: {:?}", service.seen().len());
-    assert!(accounts.lock().unwrap().0.is_empty());
+    let kept = keep_the_servers_login(&mut vault);
+    done(vault.set_signed(None, pack_native_mail::keys::LOGIN, Value::Text(core_pack_api::base::hex::encode(&kept.to_stored()))), &Name::new("setting.set"));
+    let answer = ask(&mut vault, port::PROVISION, &provision_request(&derived_address()));
+    assert!(matches!(answer, core_gate::types::CallAnswer::Done { .. }), "the provision answered: {answer:?}");
+    let (receipts, refusals) = vault.ticks_and_refusals(4);
+    assert!(refusals.is_empty(), "a tick refused: {refusals:?}");
+    let seen = service.seen();
+    let shapes: Vec<(String, String)> = seen.iter().map(|s| (s.method.clone(), s.path.clone())).collect();
+    assert!(seen.iter().all(|s| s.header("authorization") == Some(&*format!("Bearer {}", server_stand_in::KEY))), "the broker placed the login");
+    assert_eq!(shapes.first(), Some(&("GET".to_string(), pack_native_mail::wire::SESSION_PATH.to_string())));
+    assert!(shapes[1..].iter().all(|s| s == &("POST".to_string(), pack_native_mail::wire::API_PATH.to_string())), "{shapes:?}");
+    assert_eq!(accounts.lock().unwrap().0.len(), 1, "the make left once and made one account");
+    // Sentence 7: no body the server saw asks an update or a destroy of an account; the login's value is in no
+    // receipt and in no stored row but the core's sealed keeping of it.
+    let asks = |s: &proofs_host::Seen, word: &str| serde_json::from_slice::<serde_json::Value>(&s.body).is_ok_and(|b| b["methodCalls"].as_array().into_iter().flatten().any(|c| c[1].get(word).is_some()));
+    assert!(!seen.iter().any(|s| asks(s, "update") || asks(s, "destroy")), "an update or a destroy left");
+    let key = server_stand_in::KEY.as_bytes();
+    assert!(!seen.iter().any(|s| s.body.windows(key.len()).any(|w| w == key)), "a request's body holds the login");
+    assert!(!receipts.iter().any(|r| format!("{r:?}").contains(server_stand_in::KEY)), "a receipt holds the login");
+    assert_eq!(vault.tables_holding(key), Vec::<String>::new(), "a stored row or receipt holds the login's bytes");
+    assert_eq!(own_rows(&mut vault), 0, "the told make's row is gone");
 }
 
-/// The pack declares no kind, and no stored row is of a table of its own after a provision and a describe. No
-/// mailbox is reached (G19): the erase of sentence 6 is NOT PASSED.
+/// The rows of this pack's own tables that stand.
+fn own_rows(vault: &mut Vault) -> usize {
+    vault.stored_rows().into_iter().filter(|(key, _)| key.table.as_str().starts_with("nativemail.")).count()
+}
+
+/// Sentence 2, the door of the second reading: the make leaves once and its answer is lost on the way back (the
+/// connection closes with no byte); the vault is closed, reopened and ticked; the Owner's `prove` through the
+/// stand-in `identity`, with the reference the provision handed back, reads the account back (`Held`); the server
+/// holds ONE account. The told doubt tells the offerer nothing and the make's row goes with it, so a `provision` asked
+/// again under the same key reads the server, answers `Held`, and sends no second make. (Asked again BEFORE an outcome
+/// is told it sends nothing at all: `a_provision_asked_again_under_one_key_sends_nothing_and_answers_from_the_makes_row`.)
 #[test]
-fn the_pack_declares_no_kind_and_stores_no_row_of_its_own() {
-    assert!(pack_native_mail::declaration().kinds.is_empty());
+fn sentence_2_a_make_whose_answer_is_lost_is_proved_after_a_reopen_and_never_sent_again() {
+    use pack_native_mail::forms::{Proved, Provisioned};
+    let accounts = Arc::new(Mutex::new(server_stand_in::Accounts::default()));
+    let service = server_stand_in::start_losing_the_makes_answer(accounts.clone());
+    let mut vault = vault_reaching(Some(&service));
+    done(vault.set_signed(None, SERVER, Value::Text(server_stand_in::HOST.into())), &Name::new("setting.set"));
+    let kept = keep_the_servers_login(&mut vault);
+    done(vault.set_signed(None, pack_native_mail::keys::LOGIN, Value::Text(core_pack_api::base::hex::encode(&kept.to_stored()))), &Name::new("setting.set"));
+    let first: Provisioned = answer_of(ask(&mut vault, port::PROVISION, &provision_request(&derived_address())));
+    let Provisioned::Unknown { reference } = first else { panic!("the make's outcome is not known at the provision: {first:?}") };
+    let (_, before) = vault.ticks_and_refusals(2);
+    vault.reopen();
+    let (_, after) = vault.ticks_and_refusals(4);
+    assert!(before.is_empty() && after.is_empty(), "a tick refused: {before:?} {after:?}");
+    assert_eq!(own_rows(&mut vault), 0, "the told doubt left the make's row");
+    vault.reopen();
+    let makes = || service.seen().iter().filter(|s| String::from_utf8_lossy(&s.body).contains("x:Account/set")).count();
+    assert_eq!((makes(), accounts.lock().unwrap().0.len()), (1, 1), "the make left once and its answer was lost");
+    let prove = ProveRequest { key: id("request-1"), identity: id("identity-1"), platform: PLATFORM_EMAIL, address: derived_address(), reference };
+    let proved: Proved = answer_of(ask(&mut vault, port::PROVE, &prove));
+    assert!(matches!(&proved, Proved::Held { .. }), "the Owner's prove did not read the account back: {proved:?}");
+    let again: Provisioned = answer_of(ask(&mut vault, port::PROVISION, &provision_request(&derived_address())));
+    vault.ticks_and_refusals(4);
+    assert!(matches!(&again, Provisioned::Held { .. }), "asked again: read back from the server: {again:?}");
+    assert_eq!((makes(), accounts.lock().unwrap().0.len()), (1, 1), "a provision asked again sent a second make");
+}
+
+/// The pack declares one kind, the row per make key (no account, no address, no name), and no stored row is of a
+/// table of its own after a provision stopped before any make (no login is named: `nativemail.login` is empty), and a
+/// describe. The make's row through the base host: the two doors with the login bound. The erase of sentence 6 is
+/// NOT PASSED (NMAIL-ROW-WITH-ADDRESS, for an outcome never told).
+#[test]
+fn the_pack_declares_one_kind_and_keeps_no_row_while_no_make_leaves() {
+    assert!(pack_native_mail::declaration().kinds.iter().map(|k| k.name.clone()).eq([pack_native_mail::kinds::MAKE]));
     let mut vault = vault_reaching(None);
     done(vault.set_signed(None, SERVER, Value::Text(server_stand_in::HOST.into())), &Name::new("setting.set"));
     let _ = ask(&mut vault, port::PROVISION, &provision_request(&derived_address()));
     let _ = ask(&mut vault, port::DESCRIBE, &());
     vault.ticks_and_refusals(4);
-    let own = vault.stored_rows().into_iter().filter(|(key, _)| key.table.as_str().starts_with("nativemail.")).count();
-    assert_eq!(own, 0);
+    assert_eq!(own_rows(&mut vault), 0);
     // The address the provision named is in no table of this pack (an erase of the address leaves nothing here).
     assert!(vault.tables_holding(derived_address().as_bytes()).iter().all(|table| !table.starts_with("nativemail.")));
 }
@@ -208,4 +278,66 @@ fn an_agents_provision_under_the_defaults_is_held_and_nothing_leaves() {
     // LOW of the third reading: the ask is the filler's make (one-way, `outbound_send`), not the caller's own.
     assert_eq!(asks[0].class, core_pack_api::decls::checkin::classes::OUTBOUND_SEND, "the ask is the provision's: {asks:?}");
     assert!(service.seen().is_empty() && accounts.lock().unwrap().0.is_empty());
+}
+
+/// The REAL offerer (`pack-channel-identity`) drives this filler: the Owner's request of a mailbox for an agent, at
+/// the domain alone, reaches `describe` and `provision` here; with no kept login named (`nativemail.login` empty) the
+/// provision sends nothing and answers the port's word, nothing leaves, no make is journalled, and no row of this pack
+/// stands. The made, not made and doubt doors of `make_told` through the offerer are proved at the body.
+#[test]
+fn the_real_offerers_request_reaches_this_filler_and_with_no_login_named_nothing_leaves() {
+    use pack_channel_identity::forms::{AddressShape as Shape, Face, RequestArgs};
+    let accounts = Arc::new(Mutex::new(server_stand_in::Accounts::default()));
+    let service = server_stand_in::start(accounts.clone());
+    let build = Build::default().with_pack(pack_channel_identity::declaration(), pack_channel_identity::body()).with_pack(pack_native_mail::declaration(), pack_native_mail::body()).reaching(server_stand_in::HOST, &service);
+    let mut vault = Vault::open(build);
+    vault.install(&pack_channel_identity::declaration());
+    vault.install(&pack_native_mail::declaration());
+    done(vault.set_signed(None, SERVER, Value::Text(server_stand_in::HOST.into())), &Name::new("setting.set"));
+    let scout = vault.let_in_agent("Scout", Some(home()));
+    let speaks_for = core_pack_api::decls::grant::Holder::person(scout.person).id;
+    let args = RequestArgs { provider: pack_native_mail::PACK, platform: Name::new("email"), address: server_stand_in::DOMAIN.into(), shape: Shape::OwnAddress, face: Face::AgentNamedAddress, speaks_for, facet: None };
+    let refusal = refused(vault.owner_answer(pack_channel_identity::verbs::REQUEST, &args, home()));
+    assert_eq!(refusal.word, port::NOT_OFFERED, "no login is named: {refusal:?}");
+    vault.ticks_and_refusals(4);
+    assert!(service.seen().is_empty(), "a request left: {:?}", service.seen().len());
+    assert!(accounts.lock().unwrap().0.is_empty());
+    let own = vault.stored_rows().into_iter().filter(|(key, _)| key.table.as_str().starts_with("nativemail.")).count();
+    assert_eq!(own, 0, "no make was journalled, so no row of the make stands");
+}
+
+/// The rows of the pack's requests, sorted as the Gate sorts them (`core_secret::broker::classify_for`, which the
+/// Gate's request check calls): every shape `wire` builds, under the server's login to its own host, fits a row as a
+/// read; the same shapes with no login, the login sent to another host, and the other shapes the server's session
+/// names (its download and upload paths, a slashed interface path, another method) fit none and are refused
+/// `gate.request_not_declared` at the call, before anything leaves.
+#[test]
+fn every_shape_the_wire_builds_fits_a_row_at_the_bound_logins_destination_and_no_other_does() {
+    use core_secret::broker::{Classified, OutsideRequest, RequestClass, classify_for};
+    use pack_native_mail::wire;
+    let table = pack_native_mail::declaration().requests;
+    let host = server_stand_in::HOST;
+    let sorted = |frame: &core_pack_api::RequestFrame| classify_for(&table, &OutsideRequest { host: frame.host.clone(), method: frame.method.clone(), path: frame.path.clone() }, frame.login.as_ref().map(|l| &l.destination));
+    let key = id("request-1");
+    let calls = [wire::domain_query("c7"), wire::domain_get("c7", &["d1".into()]), wire::account_query("c7", "agent", "d1"), wire::account_get("c7", "a1"), wire::account_make("c7", key, "agent", "d1")];
+    let login = id("server-login");
+    let mut frames = vec![wire::session(host, login)];
+    frames.extend(calls.into_iter().map(|(method, arguments)| wire::call(host, login, wire::API_PATH, method, arguments)));
+    for frame in &frames {
+        assert_eq!(sorted(frame), Classified::Listed(RequestClass::Read), "{} {}", frame.method, frame.path);
+    }
+    let session = wire::session(host, login);
+    let other_host = core_pack_api::RequestFrame { host: "other.example.test".into(), ..session.clone() };
+    let undeclared = [
+        core_pack_api::RequestFrame { login: None, ..session.clone() },
+        other_host,
+        core_pack_api::RequestFrame { method: "POST".into(), ..session.clone() },
+        core_pack_api::RequestFrame { path: "/jmap/download/c7/b1/name".into(), ..session.clone() },
+        core_pack_api::RequestFrame { method: "POST".into(), path: "/jmap/upload/c7".into(), ..session.clone() },
+        core_pack_api::RequestFrame { method: "PUT".into(), path: wire::API_PATH.into(), ..session.clone() },
+        core_pack_api::RequestFrame { method: "POST".into(), path: "/jmap/other".into(), ..session },
+    ];
+    for frame in &undeclared {
+        assert_eq!(sorted(frame), Classified::Unlisted, "{} {}{} with login {:?}", frame.method, frame.host, frame.path, frame.login.is_some());
+    }
 }

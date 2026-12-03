@@ -192,6 +192,12 @@ fn every_erase_class_verb_of_the_register_writes_its_entry_that_the_other_owner_
     for verb in &verbs {
         match verb.as_str() {
             "memory.erase" => drop(vault.erase(&note, home())),
+            "memory.erase_picked" => {
+                let put: PutOutput = vault.done_by(None, pack_notes::verbs::PUT, &PutArgs { text: TEXT.to_string() }, home());
+                let args = postcard::to_allocvec(&(record_key(RecordId(put.note)), None::<core_pack_api::ChildPick>)).expect("plain data");
+                let asked = vault.owner_frame(memory_verbs::ERASE_PICKED, core_pack_api::ActInput { place: Some(home()), args, ..Default::default() }, home());
+                vault.done_or_confirmed(asked, &memory_verbs::ERASE_PICKED);
+            }
             "secret.erase" => {
                 let secret = a_secret(&mut vault);
                 let asked = vault.owner_answer(secret_verbs::ERASE, &secret_verbs::SecretArgs { secret }, vault_place());

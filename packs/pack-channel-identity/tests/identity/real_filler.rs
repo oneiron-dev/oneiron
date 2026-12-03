@@ -42,7 +42,11 @@ fn a_request_that_names_the_domain_alone_reserves_the_address_the_real_filler_de
     // its first read of the server is what the Gate refuses. The row stays reserved, its make opened.
     let _: Changed = call(&mut vault, None, verbs::OPEN_MAKE, &AddressRef { identity });
     let made = refusal(&mut vault, None, verbs::MAKE, &AddressRef { identity });
-    assert!(made.word.as_str().starts_with("gate.") && made.why.contains("nativemail.server_api"), "the Gate refuses the filler's request to its server, not the filler the name: {made:?}");
+    // The filler stops before anything leaves: the Gate refuses its read of the server, or (since native-mail names its
+    // kept login by the Owner's risky Setting) the filler itself says no login of the server is named.
+    let stopped_before_the_server = (made.word.as_str().starts_with("gate.") && made.why.contains("nativemail.server_api"))
+        || (made.word.as_str() == "identity.not_offered" && made.why.contains("nativemail.login"));
+    assert!(stopped_before_the_server, "the filler's request to its server is stopped, not the filler the name: {made:?}");
     let rows: Vec<AddressRow> = stored(&mut vault, &kinds::ADDRESS);
     assert!(matches!(rows.as_slice(), [row] if row.life.state == AddressState::Requested && row.make_opened && !row.asked && !row.no_make), "{rows:?}");
     // A named address: the real filler makes no name but the derived one, and says so before it reads anything.
@@ -84,7 +88,9 @@ fn the_usual_request_against_the_real_filler_reserves_one_row_opens_its_make_and
     let mut first = None;
     for _ in 0..2 {
         let stopped = refusal(&mut vault, None, verbs::REQUEST, &usual);
-        assert!(stopped.word.as_str().starts_with("gate.") && stopped.why.contains("nativemail.server_api"), "the Gate stops the filler's read of its server: {stopped:?}");
+        let stopped_before_the_server = (stopped.word.as_str().starts_with("gate.") && stopped.why.contains("nativemail.server_api"))
+            || (stopped.word.as_str() == "identity.not_offered" && stopped.why.contains("nativemail.login"));
+        assert!(stopped_before_the_server, "the filler's read of its server is stopped before it leaves: {stopped:?}");
         let rows: Vec<AddressRow> = stored(&mut vault, &kinds::ADDRESS);
         let [row] = rows.as_slice() else { panic!("one reservation, whatever the number of requests: {rows:?}") };
         assert!(row.life.state == AddressState::Requested && row.make_opened && !row.asked && !row.no_make, "reserved, its make opened, no outcome: {row:?}");

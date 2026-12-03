@@ -59,6 +59,7 @@ mod memory_read_back;
 mod memory_only_by_its_moves;
 mod receipt_word;
 mod delete_of_another_notions_row;
+mod admit_of_act;
 mod large_bytes_on_two_machines;
 mod setting_at_a_row;
 mod setting_reads_beside_the_act;
@@ -97,6 +98,7 @@ mod idle_reader_keeps_its_place;
 mod id_taken_by_a_row_not_given;
 mod pack_tap;
 mod named_rows_on_the_ask;
+mod grove;
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;

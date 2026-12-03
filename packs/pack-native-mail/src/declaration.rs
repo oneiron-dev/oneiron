@@ -1,10 +1,12 @@
 //! The declaration of `nativemail`: everything the core carries it by. Data only.
 
 use crate::forms::{port, wire_forms};
-use crate::{PACK, effects, entries, keys, purposes, server_port};
+use crate::{PACK, effects, entries, keys, kinds, purposes, server_port, wire};
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::checkin::classes::OUTBOUND_SEND;
+use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, STANDING_GRANT_WORK};
+use core_pack_api::decls::secret::{RequestClass, RequestShape};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, Undo, VerbDecl, Version, Words};
 
 pub const VERSION: Version = Version::new(0, 1, 0);
@@ -19,29 +21,42 @@ pub const SETUP_SKILL: &[u8] = include_bytes!("../skills/setup/SKILL.md");
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
-    d.effects = vec![EffectDecl { name: effects::MAILBOX_MADE, guarded: false }];
+    d.effects = vec![EffectDecl { name: effects::MAILBOX_MADE, guarded: false }, EffectDecl { name: effects::MAKE_OUTCOME_KEPT, guarded: false }];
+    // The kind's table is the one its rows are written in (`make_row_key`), not its form's name.
+    d.kinds = vec![KindDecl::new(kinds::MAKE, kinds::MAKE, Shape::Table)];
     d.verbs = declared_entries();
     d.keys = server_keys().to_vec();
     // The ONE port filled; the one port offered is the door the server's requests leave through (the base host fills it).
     d.ports_filled = vec![port::PROVIDER];
     d.ports_offered = vec![server_api()];
+    // The inherited no-blind-retry rule (FIX 4747 of the old send) for the make: a make nobody can tell of is not sent
+    // again by the core; its outcome entry hears a doubt and the offerer's `prove` reads the server back.
+    d.never_sent_again = vec![(server_port::PORT, server_port::MAKE)];
     d.grant_asked = GrantAsked { powers: [entries::DESCRIBE, entries::PROVISION, entries::PROVE, entries::RELEASE, entries::SIGNALS, entries::MAKE_OUTCOME].into_iter().collect() };
     d.words = Words { purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(), error_words: vec![crate::body::OTHER_MAILBOX, crate::body::NAME_NOT_DERIVED], ..Words::default() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT), FileDecl::of("skills/setup/SKILL.md", SETUP_SKILL)];
-    // G19: the table of outside requests names a host, and this pack's host is the value of `nativemail.server`,
-    // known only while the vault runs. No row is written for a host the declaration cannot know (the brief, section
-    // 5; the lead's line for this run): a request leaves only once the core takes a host from a declared key.
-    // G27: every request, the reads included, is a POST to one path (the JMAP interface's `apiUrl`) whose method is a
-    // field of its JSON body; a row of requests sorts by host, method and path, so no row can class the gets and
-    // queries as reads and the make as a write: G27 stops the reads of this wire too, not only its make.
+    d.requests.shapes = server_requests();
     d
 }
 
-/// Two keys, risky (ruling (a)), at the same places: the broker places the server's key into requests to the host
-/// `nativemail.server` names; `nativemail.domain` binds the mail domain a mailbox is made on.
-fn server_keys() -> [KeyDecl; 2] {
+/// Every request this pack sends carries the server's kept login and goes to the host `nativemail.server` names,
+/// known only while the vault runs: its rows stand at the bound login's destination (they need the Gate of c-gate-22;
+/// a shape with no row is refused `gate.request_not_declared` and nothing of it leaves). Two shapes, as `wire` builds
+/// them: the session resource (old `stalwart.rs` 141-155) and the interface's one path, `apiUrl` without its final
+/// slash, as the server's release 0.16.0 answers it (`/jmap/`); a server whose `apiUrl` lies elsewhere is refused.
+/// Both are Read: the reads go through the read door, which takes only a row sorted Read, and the make is a POST to
+/// the same path with the method in its JSON body, so no row can sort it apart (G27). The make's own class is its
+/// verb's (`outbound_send`, one-way) and its effect door; the row sorts it, it does not admit it.
+fn server_requests() -> Vec<RequestShape> {
+    vec![RequestShape::at_the_bound_logins_destination("GET", wire::SESSION_PATH, RequestClass::Read), RequestShape::at_the_bound_logins_destination("POST", wire::API_PATH, RequestClass::Read)]
+}
+
+/// Three keys, risky (ruling (a)), at the same places: the broker places the server's key into requests to the host
+/// `nativemail.server` names; `nativemail.domain` binds the mail domain a mailbox is made on; `nativemail.login`
+/// names the kept login whose value the broker places.
+fn server_keys() -> [KeyDecl; 3] {
     let text = |key: Name| KeyDecl::new(key, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Machine]).risky();
-    [text(keys::SERVER), text(keys::DOMAIN)]
+    [text(keys::SERVER), text(keys::DOMAIN), text(keys::LOGIN)]
 }
 
 /// One entry per operation of `identity.provider`. The make changes the server: a write with its effect; the
@@ -53,10 +68,12 @@ fn declared_entries() -> Vec<VerbDecl> {
     // core's for a request that leaves under a kept login and cannot be called back (the core's own `secret.use` is
     // `outbound_send`, one-way): never on the no-ask path of a standing Grant, and an agent's make waits for a person.
     let mut provision = VerbDecl::write(entries::PROVISION, port::PROVISION_REQUEST, port::PROVISIONED, OUTBOUND_SEND, Undo::OneWay, &[effects::MAILBOX_MADE]);
-    // MED 7 of the third reading: the far side's answer to the make is read at an entry only the core calls. It keeps
-    // no row and calls nothing (no guarded effect, never held): a read.
+    // MED 7 of the third reading: the far side's answer to the make is read at an entry only the core calls, as an
+    // act of the pack's own: it keeps the answer on the make's row and tells the offerer (`make_told`, a fill of the
+    // offerer's own operation, asked of nobody). No guarded effect, never held.
     provision.on_outcome = Some(entries::MAKE_OUTCOME);
-    let make_outcome = VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::read(entries::MAKE_OUTCOME, wire_forms::OUTCOME_TOLD, wire_forms::MAKE_READ) };
+    let told = VerbDecl::write(entries::MAKE_OUTCOME, wire_forms::OUTCOME_TOLD, wire_forms::MAKE_READ, STANDING_GRANT_WORK, Undo::Unstated, &[effects::MAKE_OUTCOME_KEPT]).calling(port::PROVIDER, port::MAKE_TOLD);
+    let make_outcome = VerbDecl { callers: Callers::CoreOnly, ..told };
     vec![
         VerbDecl::read(entries::DESCRIBE, port::NOTHING, port::DESCRIBED).filling(port::PROVIDER, port::DESCRIBE),
         reads(provision).calling(server_port::PORT, server_port::MAKE).filling(port::PROVIDER, port::PROVISION),
