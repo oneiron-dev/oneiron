@@ -10,8 +10,8 @@
 //! marker the move owes (`pack.rebuild_verb_table`).
 //!
 //! Two verbs of this file are the core's own beside Pack's seven: [`RECORD_VERDICT`], the verdict
-//! of the core's test run on a candidate (or on an upgrade beside the pin), recorded by a holder
-//! of its power (PK-2: "installed code waits as a candidate for its test"); and [`GIVE_GRANT`], the
+//! of the core's test run on a candidate, on an upgrade beside the pin, or on code that came into force with
+//! Pack's Setting [`HOLD_CODE`] off (its default), recorded by a holder of its power (PK-2); and [`GIVE_GRANT`], the
 //! pack's own Grant for its jobs and hooks, exactly the powers its declaration asks
 //! (`grant_asked`), given at install or later, shown by `grant.show` and taken back by
 //! `grant.take_back` like any other (DESIGN.md 4.3 item 13).
@@ -29,6 +29,9 @@ use core_pack::{BodyHere, CarriedGive, CatalogueRow, Here, PackState, Verdict, W
 use core_base::register::{Name, Refusal};
 use core_rows::store::{Batch, RowKey, View, Want};
 use serde::{Deserialize, Serialize};
+
+/// Pack's Setting: whether code an install or an upgrade brings waits as a candidate until its own tests pass.
+pub const HOLD_CODE: Name = core_decls::pack::keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS;
 
 pub const LIST_CATALOGUE: Name = Name::new("pack.list_catalogue");
 pub const LIST_VERBS: Name = Name::new("pack.list_verbs");
@@ -170,6 +173,10 @@ pub struct CatalogueAnswer {
     /// available here until that pack arrives. Told to whoever installs, replaces or upgrades, in the answer
     /// itself (the fan-out's ruling INSTALL-TELLS-THE-WAITS). Empty for every other move of the catalogue.
     pub waits: Vec<NameThatWaits>,
+    /// Plain warning words: the act went through, and here is what to know (`core_decls::pack::warnings`). An install
+    /// whose code came into force before its own tests passed (the hold is off) says `pack.code_not_tested_yet`; a lift
+    /// of a hold on a pack nothing holds says `pack.nothing_was_held`. Empty for every other answer.
+    pub warnings: Vec<Name>,
 }
 
 /// One name that waits ([`CatalogueAnswer::waits`]): the table that owns it, the name, and the verb, the job, the
@@ -183,7 +190,7 @@ pub struct NameThatWaits {
 
 impl CatalogueAnswer {
     fn of(row: Option<CatalogueRow>, widening: Option<Widening>) -> CatalogueAnswer {
-        CatalogueAnswer { row, widening, give_asked: Vec::new(), halted: Vec::new(), waits: Vec::new() }
+        CatalogueAnswer { row, widening, give_asked: Vec::new(), halted: Vec::new(), waits: Vec::new(), warnings: Vec::new() }
     }
 }
 
@@ -290,7 +297,7 @@ fn comes_into_force(view: &dyn View, pack: &Name, batch: &Batch) -> Result<Optio
 
 /// Card T17: the first due rows of the jobs a declaration coming into force declares (Schedule's
 /// `first_due_rows`), for the same commit, so the first tick after it runs them with no reopen. That
-/// is an install with no code, a candidate's hold lifted, a passing verdict, and an accepted upgrade
+/// is an install with no code or with the hold off, a candidate's hold lifted, a passing verdict, and an accepted upgrade
 /// that declares a new job. A job armed already (a pack removed and installed again, a job the old
 /// pin had) is left as it is.
 fn first_due_rows(view: &dyn View, facts: &CoreFacts<'_>, decl: &Declaration) -> Result<Batch, Refusal> {
@@ -377,6 +384,21 @@ struct Moved {
     gives: bool,
     /// The names of the declaration that wait for a pack that is not installed ([`CatalogueAnswer::waits`]).
     waits: Vec<NameThatWaits>,
+    /// [`CatalogueAnswer::warnings`].
+    warnings: Vec<Name>,
+}
+
+/// The value in force at the vault of Pack's Setting [`HOLD_CODE`]; an unreadable value reads on.
+fn hold_code(view: &dyn View, facts: &CoreFacts<'_>) -> Result<bool, Refusal> {
+    let value = core_setting::value_in_force(view, &facts.tables.keys, &HOLD_CODE, &core_setting::ReadAt::vault())?.value;
+    Ok(value != core_decls::setting::Value::Bool(false))
+}
+
+/// The warning an install answers with: its code is in force and its own tests have not passed (the hold is off).
+fn install_warnings(decl: &Declaration, row: &CatalogueRow) -> Vec<Name> {
+    let passed = row.verdict.is_some_and(|v| v.passed && v.hash == decl.content_hash());
+    let untested = decl.body.carries_code() && row.state == PackState::Active && !passed;
+    untested.then_some(core_decls::pack::warnings::CODE_NOT_TESTED_YET).into_iter().collect()
 }
 
 /// Pack's check of a declaration about to come into force, with the check of the blocking hooks in force that
@@ -398,11 +420,12 @@ fn check_install(view: &dyn View, facts: &CoreFacts<'_>, decl: &core_pack_api::D
 /// install and an upgrade carry the give of their hash on the row, by the act's proved actor, and whether no pack's body
 /// made the call (only an act by the person's own hand names the agents the declaration brings).
 fn moved(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<Moved, Refusal> {
-    let mut waits = Vec::new();
+    let (mut waits, mut warnings) = (Vec::new(), Vec::new());
     let (pack, row, widening, batch) = if *verb == pv::INSTALL {
         let decl = declaration(verb, cx, input)?;
         waits = check_install(view, facts, &decl)?;
-        let (row, batch) = core_pack::install(view, &decl, cx.place)?;
+        let (row, batch) = core_pack::install_given(view, &decl, hold_code(view, facts)?, cx.place)?;
+        warnings = install_warnings(&decl, &row);
         (decl.name.clone(), Some(row), None, core_pack::carry_give(batch, &decl, cx.actor, facts.called_by.is_none()))
     } else if *verb == pv::REPLACE {
         let decl = declaration(verb, cx, input)?;
@@ -422,10 +445,13 @@ fn moved(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8], facts: &Co
         let pack: Name = args(&pack_verb(verb), cx, input)?;
         let step = if *verb == pv::LIFT_HOLD { core_pack::lift_hold } else if *verb == pv::SWITCH_OFF { core_pack::switch_off } else { core_pack::switch_on };
         let batch = step(view, &pack, cx.place)?;
+        if *verb == pv::LIFT_HOLD && batch.is_empty() {
+            warnings.push(core_decls::pack::warnings::NOTHING_WAS_HELD);
+        }
         (pack, None, None, batch)
     };
     let row = row_after(&batch, &pack).or(row);
-    let mut out = Moved { pack, row, widening, batch, acts: Vec::new(), give_asked: Vec::new(), gives: false, waits };
+    let mut out = Moved { pack, row, widening, batch, acts: Vec::new(), give_asked: Vec::new(), gives: false, waits, warnings };
     let in_force = comes_into_force(view, &out.pack, &out.batch)?;
     if let Some((decl, ..)) = &in_force {
         out.batch = out.batch.and(first_due_rows(view, facts, decl)?);
@@ -457,7 +483,7 @@ fn moved(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8], facts: &Co
 /// wants more went by its ask.
 // TRIAL[join-T17-upgrade]: no verb and no step of the Gate accepts an upgrade yet (`core_pack::accept_upgrade` has no caller); the step that settles the upgrade's ask calls this and commits the batch.
 pub fn upgrade_accepted(view: &dyn View, facts: &CoreFacts<'_>, pack: &Name, ask_settled: bool, place: core_rows::scope::Place) -> Result<Batch, Refusal> {
-    let batch = core_pack::accept_upgrade(view, pack, ask_settled, place)?;
+    let batch = core_pack::accept_upgrade_given(view, pack, ask_settled, hold_code(view, facts)?, place)?;
     match comes_into_force(view, pack, &batch)? {
         Some((decl, ..)) => Ok(batch.and(first_due_rows(view, facts, &decl)?)),
         None => Ok(batch),
@@ -466,7 +492,7 @@ pub fn upgrade_accepted(view: &dyn View, facts: &CoreFacts<'_>, pack: &Name, ask
 
 fn catalogue_move(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let m = moved(verb, cx, view, input, facts)?;
-    let seen = CatalogueAnswer { give_asked: m.give_asked, waits: m.waits, ..CatalogueAnswer::of(m.row, m.widening) };
+    let seen = CatalogueAnswer { give_asked: m.give_asked, waits: m.waits, warnings: m.warnings, ..CatalogueAnswer::of(m.row, m.widening) };
     Ok(CoreAnswer { acts: m.acts, ..answer(&seen, m.batch) })
 }
 
@@ -644,6 +670,64 @@ mod tests {
         assert!(row.declaration(&v1.content_hash()).is_ok(), "its declaration stays to explain its rows (PK-1)");
     }
 
+    /// The Owner turns Pack's hold of code on, through `setting.set` like any Setting of the vault.
+    fn hold_on(b: &mut Bench, owner: core_decls::grant::Holder) {
+        let on = core_decls::setting::SlotValue { key: HOLD_CODE, place: core_setting::SettingPlace::Vault, value: core_decls::setting::Value::Bool(true) };
+        b.call(&super::super::setting::SET, owner, world(), &on).expect("the Owner turns the hold on");
+    }
+
+    /// The hold is off by default: code an install brings comes into force at once, its answer warns that its own
+    /// tests have not passed yet, and the pack is given its Grant in that commit. The verdict of its test run is
+    /// recorded later, and a failed one switches nothing off. A pack with no code is answered with no warning.
+    #[test]
+    fn with_the_hold_off_code_an_install_brings_runs_at_once_and_its_answer_warns() {
+        let mut b = Bench::new();
+        let owner = b.person("owner", PersonKind::Human);
+        b.owner(owner);
+        let tasks = asking("tasks", "tasks.task", BodyForm::Compiled);
+        assert!(!b.reaches_raw(&pv::INSTALL, owner, world(), tasks.encode()).is_empty(), "the pack is given its Grant at once");
+        let installed: CatalogueAnswer = output(&b.call_raw(&pv::INSTALL, owner, world(), tasks.encode()).unwrap());
+        assert_eq!(installed.row.map(|r| r.state), Some(PackState::Active));
+        assert_eq!(installed.warnings, vec![core_decls::pack::warnings::CODE_NOT_TESTED_YET]);
+        assert_eq!(b.store.markers(&core_pack::WORK_TEST_RUN).len(), 1, "its test run is still owed");
+        let core = core_decls::grant::Holder::machine(b.machine);
+        let failed = VerdictArgs { pack: tasks.name.clone(), hash: tasks.content_hash(), passed: false };
+        let recorded: CatalogueAnswer = output(&b.call(&RECORD_VERDICT, core, world(), &failed).unwrap());
+        assert_eq!(recorded.row.map(|r| (r.state, r.verdict.map(|v| v.passed))), Some((PackState::Active, Some(false))), "recorded; nothing switched off");
+        assert_eq!(state_of(&mut b, owner, "tasks"), Some(PackState::Active));
+        let plain: CatalogueAnswer = output(&b.call_raw(&pv::INSTALL, owner, world(), notes(Version::new(1, 0, 0)).encode()).unwrap());
+        assert!(plain.warnings.is_empty(), "a pack with no code has nothing to warn of");
+    }
+
+    /// The hold on, by the Owner's Setting: code waits as a candidate, with no warning, until a holder lifts the hold.
+    #[test]
+    fn with_the_hold_turned_on_by_the_owner_code_waits_as_a_candidate_until_its_hold_is_lifted() {
+        let mut b = Bench::new();
+        let owner = b.person("owner", PersonKind::Human);
+        b.owner(owner);
+        hold_on(&mut b, owner);
+        let tasks = asking("tasks", "tasks.task", BodyForm::Compiled);
+        let installed: CatalogueAnswer = output(&b.call_raw(&pv::INSTALL, owner, world(), tasks.encode()).unwrap());
+        assert_eq!((installed.row.map(|r| r.state), installed.warnings), (Some(PackState::Candidate), vec![]));
+        let lifted: CatalogueAnswer = output(&b.call(&pv::LIFT_HOLD, owner, world(), &tasks.name).unwrap());
+        assert_eq!((lifted.row.map(|r| r.state), lifted.warnings), (Some(PackState::Active), vec![]));
+    }
+
+    /// `pack.lift_hold` on a pack nothing holds is not refused: it writes nothing and answers that nothing was held,
+    /// so a caller that lifts a hold after every install keeps working.
+    #[test]
+    fn lifting_the_hold_of_a_pack_nothing_holds_answers_so_and_writes_nothing() {
+        let mut b = Bench::new();
+        let owner = b.person("owner", PersonKind::Human);
+        b.owner(owner);
+        for pack in [asking("tasks", "tasks.task", BodyForm::Compiled), notes(Version::new(1, 0, 0))] {
+            b.call_raw(&pv::INSTALL, owner, world(), pack.encode()).unwrap();
+            let lifted = b.call(&pv::LIFT_HOLD, owner, world(), &pack.name).unwrap();
+            assert!(lifted.batch.is_empty(), "nothing is written for {}", pack.name);
+            assert_eq!(output::<CatalogueAnswer>(&lifted).warnings, vec![core_decls::pack::warnings::NOTHING_WAS_HELD]);
+        }
+    }
+
     /// Card T13 and the second reader's finding on the install's give: the pack's own Grant is given
     /// in the commit that brings the pack into force, as far as the one who makes the move may give by
     /// `grant.give`; the give is an effect of its own that the Gate can ask for; what is beyond is
@@ -654,6 +738,7 @@ mod tests {
         let owner = b.person("owner", PersonKind::Human);
         let member = b.person("member", PersonKind::Human);
         b.owner(owner);
+        hold_on(&mut b, owner); // the test is about code held until its verdict
         let give: Vec<Name> = give_grant_decl().effects;
         // Someone who may not give: the pack is in force, nothing is given, the asked power is answered.
         let first = asking("notes", "notes.note", BodyForm::None);
@@ -687,6 +772,7 @@ mod tests {
         let owner = b.person("owner", PersonKind::Human);
         let member = b.person("member", PersonKind::Human);
         b.owner(owner);
+        hold_on(&mut b, owner); // the test is about code held until its verdict
         let core = core_decls::grant::Holder::machine(b.machine);
         let read = vec![Name::new("memory.read")];
         let verdict = |d: &Declaration, passed| VerdictArgs { pack: d.name.clone(), hash: d.content_hash(), passed };
@@ -737,6 +823,7 @@ mod tests {
         let mut b = Bench::new();
         let owner = b.person("owner", PersonKind::Human);
         b.owner(owner);
+        hold_on(&mut b, owner); // the test is about code held until its verdict
         b.folded.rooted = true;
         let tasks = asking("tasks", "tasks.task", BodyForm::Compiled);
         let installed = b.call_raw(&pv::INSTALL, owner, world(), tasks.encode()).unwrap();
