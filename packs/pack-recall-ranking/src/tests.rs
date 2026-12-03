@@ -57,7 +57,7 @@ mod keys_in_force {
     #[test]
     fn only_the_keys_the_body_honours_are_declared() {
         let declared: Vec<String> = crate::declaration().keys.iter().map(|key| key.name.as_str().to_owned()).collect();
-        let honoured = [keys::EFFORT_DEFAULT, keys::ROWS_DEFAULT, keys::READER_BUDGET, keys::FUSION_LIST_DEPTH, keys::FLOOR, keys::DECAY_HALF_LIFE, keys::BLEND_WEIGHTS, keys::DECAY_ACCESS];
+        let honoured = [keys::EFFORT_DEFAULT, keys::ROWS_DEFAULT, keys::READER_BUDGET, keys::FUSION_LIST_DEPTH, keys::FLOOR, keys::DECAY_HALF_LIFE, keys::BLEND_WEIGHTS, keys::DECAY_ACCESS, keys::CAPTURE_RUNS];
         assert_eq!(declared, honoured.iter().map(|key| key.as_str().to_owned()).collect::<Vec<_>>());
         for waiting in ["recall.effort.profiles", "recall.deadline_ms.call", "recall.deadline_ms.default"] {
             assert!(!declared.iter().any(|key| key == waiting), "{waiting} is honoured by no code and not declared");
@@ -87,12 +87,11 @@ mod keys_in_force {
     }
 }
 
-/// The reply as a caller that spelt the eleven-field form of the first mend run reads it: field by field, read
-/// EXACTLY (postcard, nothing left over), as pack-voice's `called::Reply` and its `forms::read_exactly` do. The second
-/// mend run added `withheld_unreadable` at the END of `Reply` and `ReaderBudget` at the end of `Why`, so such a copy
-/// reads NO reply exactly any more (the new field is left over), and a reply naming the new Why fails it even as a
-/// prefix. The caller's copy needs the new field and the new value (NAMES.md, CHANGED (2)).
-mod an_older_callers_copy_of_the_reply {
+/// The reply as a caller that spelt the eleven-field form (`recall.form.reply`, FROZEN by the brief's section 8)
+/// reads it: field by field, EXACTLY (postcard, nothing left over), as pack-voice's `called::Reply` and its
+/// `forms::read_exactly` do. Every reply the body makes must read so: the stand-in doors of the body call
+/// `reads_exactly` on the replies they make (a budget that cut every row, an unreadable claim, a drill).
+pub(crate) mod an_older_callers_copy_of_the_reply {
     use crate::forms::{Cut, Empty, Mark, ModelStage, Read, ReadMade, Reply, Served, Why};
     use core_pack_api::base::Id;
     use serde::Deserialize;
@@ -125,22 +124,18 @@ mod an_older_callers_copy_of_the_reply {
         handle: Option<Vec<u8>>,
     }
 
-    fn read_exactly(bytes: &[u8]) -> Option<ReplyOfElevenFields> {
-        match postcard::take_from_bytes::<ReplyOfElevenFields>(bytes) {
-            Ok((reply, rest)) if rest.is_empty() => Some(reply),
-            _ => None,
-        }
+    /// Whether the eleven-field copy reads the reply's bytes exactly, nothing left over.
+    pub(crate) fn reads_exactly(reply: &Reply) -> bool {
+        let bytes = postcard::to_allocvec(reply).expect("a reply encodes");
+        matches!(postcard::take_from_bytes::<ReplyOfElevenFields>(&bytes), Ok((_, rest)) if rest.is_empty())
     }
 
     #[test]
-    fn an_eleven_field_copy_reads_no_reply_exactly_and_fails_on_the_new_why() {
-        let plain = Reply { mark: Mark::Full, effort: "light".into(), ..Reply::default() };
-        let bytes = postcard::to_allocvec(&plain).expect("a reply encodes");
-        assert!(read_exactly(&bytes).is_none(), "the new last field is left over");
-        let (prefix, rest) = postcard::take_from_bytes::<ReplyOfElevenFields>(&bytes).expect("the eleven fields read as a prefix");
-        assert_eq!((prefix.effort.as_str(), rest), ("light", [0_u8].as_slice()), "only `withheld_unreadable` (0) is left");
-        let every_row_cut = Reply { why: vec![Why::ReaderBudget { tokens: 1 }], ..plain };
-        let bytes = postcard::to_allocvec(&every_row_cut).expect("a reply encodes");
-        assert!(postcard::take_from_bytes::<ReplyOfElevenFields>(&bytes).is_err(), "a Why the copy does not know fails it");
+    fn an_eleven_field_copy_reads_every_reply_exactly() {
+        let plain = Reply { mark: Mark::Full, effort: "light".into(), run: Some(Id::of(crate::RUN_PURPOSE, &[b"act"])), ..Reply::default() };
+        assert!(reads_exactly(&plain), "a full reply naming a run");
+        for why in [Why::SkippedByProfile, Why::NoEvidence, Why::RowsCeiling { at_most: 1 }, Why::Deadline { deadline_ms: 1 }] {
+            assert!(reads_exactly(&Reply { mark: Mark::Degraded, why: vec![why.clone()], ..plain.clone() }), "{why:?}");
+        }
     }
 }

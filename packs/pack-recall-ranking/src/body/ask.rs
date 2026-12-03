@@ -164,10 +164,10 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     let abstain_question = AbstainQuestion { text: (!question.is_empty()).then_some(question), has_vector: args.vector.is_some(), space: &space, anomalous_repeat_run: ANOMALOUS_REPEAT_RUN, min_gap_ratio: MIN_VECTOR_SCORE_GAP_RATIO };
     let kinds_of: HashMap<&RowKey, &str> = found.iter().map(|(key, c)| (key, c.row.kind.as_str())).collect();
     if reply_abstains(&candidates, &raw_scores, &SpaceEvidence::default(), abstain_question, &keys.floors, |key| kinds_of.get(key).copied()) {
-        let (cut, withheld_unreadable) = cut_of_the_gate(gated);
+        let cut = cut_of_the_gate(gated);
         // A ceiling a read met is named after the reason of the mark.
         let why = std::iter::once(Why::NoEvidence).chain(why.into_iter().filter(|why| matches!(why, Why::ReadCeiling { .. }))).collect();
-        return Ok(Reply { mark: Mark::Abstained, why, effort: effort.name().into(), reads, cut, withheld_unreadable, run: None, empty: Some(empty_of(EmptyReason::BelowThreshold, None)), ..Reply::default() });
+        return Ok(Reply { mark: Mark::Abstained, why, effort: effort.name().into(), reads, cut, run: None, empty: Some(empty_of(EmptyReason::BelowThreshold, None)), ..Reply::default() });
     }
     let mut withheld = 0_u32;
     found.retain(|_, c| {
@@ -219,7 +219,7 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     // (7) The cut to the rows asked (passing over those a step already served), and the reply.
     let considered = order.len();
     let mut served = Vec::new();
-    let (mut cut, withheld_unreadable) = cut_of_the_gate(gated);
+    let mut cut = cut_of_the_gate(gated);
     for m in order.iter() {
         let (key, c, signals, _) = &ranked[m.row];
         if passed_over.contains(key) {
@@ -232,12 +232,12 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
         served.push(served_row(core, view, key, c, *signals, m));
     }
     // The reader's budget in o200k_base tokens (0: no cut), critical rows offered first. A budget that cut every
-    // row served none of those that matched: the reply says so, with the ported hint for a budget cut.
+    // row served none of those that matched: the reply is `degraded`, empty for `filter_matched_none` with the ported
+    // hint for a budget cut, and names each row in `cut`; the frozen form has no Why value of its own for it.
     let mut dropped = None;
     if tokens != 0 {
         let budget_cut = cut_to_reader_budget(&mut served, tokens, &is_critical);
         if served.is_empty() && !budget_cut.is_empty() {
-            why.push(Why::ReaderBudget { tokens });
             dropped = Some(DroppedFor::TokenBudget);
         }
         cut.extend(budget_cut);
@@ -248,11 +248,11 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     let empty = empty_reason(!served.is_empty(), None, considered).map(|reason| empty_of(reason, dropped));
     let mark = match () {
         _ if why.iter().any(|why| matches!(why, Why::Deadline { .. })) => Mark::Partial,
-        _ if why.is_empty() => Mark::Full,
+        _ if why.is_empty() && dropped.is_none() => Mark::Full,
         _ => Mark::Degraded,
     };
     let text = form.map(|form| render::rows_in_form(form, &served)).transpose()?;
-    Ok(Reply { mark, why, effort: effort.name().into(), rows: served, cut, withheld_by_floor: withheld, withheld_unreadable, empty, reads, run: None, text, handle: None })
+    Ok(Reply { mark, why, effort: effort.name().into(), rows: served, cut, withheld_by_floor: withheld, empty, reads, run: None, text, handle: None })
 }
 
 /// Whether the act has spent its deadline, in the whole milliseconds the core measures; the first time, the reply
@@ -370,7 +370,8 @@ fn read_by_learned_time(core: &dyn CoreCalls, view: &dyn View, from_ms: Option<u
 pub(super) enum Gated {
     /// Not served; its key goes to `cut` with this reason.
     Cut(CutWhy),
-    /// Its body does not decode: not served, counted in `withheld_unreadable`, named nowhere, and no read fails.
+    /// Its body does not decode: not served, named nowhere and not counted in the reply (the frozen form has no
+    /// field for it), and no read fails.
     Unreadable,
 }
 
@@ -398,20 +399,15 @@ fn passes_status_gate(key: &RowKey, row: &Row, gated: &mut BTreeMap<RowKey, Gate
     false
 }
 
-/// The keys the status gate names in `cut`, with their reasons, and how many claims it withheld unread.
-pub(super) fn cut_of_the_gate(gated: BTreeMap<RowKey, Gated>) -> (Vec<Cut>, u32) {
-    let mut unreadable = 0_u32;
-    let cut = gated
+/// The keys the status gate names in `cut`, with their reasons; a claim it withheld unread is named nowhere.
+pub(super) fn cut_of_the_gate(gated: BTreeMap<RowKey, Gated>) -> Vec<Cut> {
+    gated
         .into_iter()
         .filter_map(|(key, gate)| match gate {
             Gated::Cut(why) => Some(Cut { key, why }),
-            Gated::Unreadable => {
-                unreadable += 1;
-                None
-            }
+            Gated::Unreadable => None,
         })
-        .collect();
-    (cut, unreadable)
+        .collect()
 }
 
 /// A message hit folds into its turn (old `crates/oneiron/src/pipeline/execution/channels/turn_fold.rs`, by

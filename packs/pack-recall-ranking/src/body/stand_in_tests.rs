@@ -230,12 +230,12 @@ fn a_claim_whose_body_does_not_decode_is_not_served_named_or_refused() {
     let reply = ask(&cx(), &NoRows, &core, &light("heron"), None).expect("no read fails");
     assert_eq!(reply.rows.iter().map(|row| row.key.clone()).collect::<Vec<_>>(), vec![record.0.clone()], "the record alone is served");
     assert!(reply.cut.iter().all(|cut| cut.key != unreadable.0), "and the claim is named nowhere: {:?}", reply.cut);
-    assert_eq!(reply.withheld_unreadable, 1, "counted, never named");
+    assert!(crate::tests::an_older_callers_copy_of_the_reply::reads_exactly(&reply), "and not counted in the frozen form");
     let core = Records { sources: vec![unreadable.0.clone()], ..Records::handing(BTreeMap::from([unreadable.clone()]), vec![record]) };
     let first = super::step::step(&cx(), &NoRows, &core, &StepArgs { handle: None, step: Step::Search(light("heron")) }).expect("a search");
     let drill = super::step::step(&cx(), &NoRows, &core, &StepArgs { handle: first.handle, step: Step::Drill { row: first.rows[0].key.clone() } }).expect("a drill fails no read");
     assert!(drill.rows.is_empty() && drill.cut.is_empty(), "a drill serves and names no unreadable source: {:?}", drill.cut);
-    assert_eq!(drill.withheld_unreadable, 1);
+    assert!(crate::tests::an_older_callers_copy_of_the_reply::reads_exactly(&drill));
 }
 
 /// An entity is served and counted by its label, its summary rung (the PORT rule: a search over documents shows
@@ -264,16 +264,19 @@ fn a_continue_offers_again_first_the_rows_the_reader_budget_cut() {
     assert!(next.cut.iter().any(|cut| cut.key == long.0 && cut.why == CutWhy::ReaderBudget), "the row the budget cut is offered again: {:?}", next.cut);
 }
 
-/// A reply whose every row the reader's budget cut does not say `full` or that nothing matched: it names the
-/// budget in its Why and carries the ported hint for a budget cut.
+/// A reply whose every row the reader's budget cut does not say `full`: it is `degraded`, empty for
+/// `filter_matched_none` with the ported hint for a budget cut, names each row in `cut`, and uses no Why value the
+/// frozen reply form lacks: an eleven-field copy of the form reads it exactly.
 #[test]
-fn a_reply_whose_every_row_the_budget_cut_says_so() {
+fn a_reply_whose_every_row_the_budget_cut_is_degraded_in_the_frozen_form() {
     let core = Records::handing(BTreeMap::new(), vec![(RowKey::new(TABLE_ENTITY, id(b"heron").to_stored().to_vec()), entity("memory.entity", "the heron stood in the shallows", &[]))]);
     let reply = ask(&cx(), &NoRows, &core, &AskArgs { reader_tokens: Some(1), ..light("heron") }, None).expect("answered");
     assert!(reply.rows.is_empty() && reply.cut.iter().all(|cut| cut.why == CutWhy::ReaderBudget) && !reply.cut.is_empty(), "{:?}", reply.cut);
-    assert_ne!(reply.mark, Mark::Full);
-    assert!(reply.why.contains(&Why::ReaderBudget { tokens: 1 }), "{:?}", reply.why);
-    assert!(reply.empty.as_ref().is_some_and(|empty| empty.hint.starts_with("Raise budget.token_budget")), "{:?}", reply.empty);
+    assert_eq!(reply.mark, Mark::Degraded);
+    let empty = reply.empty.as_ref().expect("an empty reply says why");
+    assert_eq!(empty.reason, "filter_matched_none");
+    assert!(empty.hint.starts_with("Raise budget.token_budget"), "{empty:?}");
+    assert!(crate::tests::an_older_callers_copy_of_the_reply::reads_exactly(&reply), "the frozen form reads it: {:?}", reply.why);
 }
 
 /// The word read asks again, doubled, until it holds enough distinct RESULTS once its messages fold into their

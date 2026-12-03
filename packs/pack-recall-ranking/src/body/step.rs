@@ -82,8 +82,8 @@ fn drill(view: &dyn View, core: &dyn CoreCalls, row: &core_pack_api::rows::store
         })
         .collect();
     let reads = vec![crate::forms::ReadMade { read: Read::Sources, hits: rows.len() as u32 }];
-    let (cut, withheld_unreadable) = cut_of_the_gate(gated);
-    Ok(Reply { effort: String::new(), rows, cut, withheld_unreadable, reads, run: None, handle: Some(encode(&h)?), ..Reply::default() })
+    let cut = cut_of_the_gate(gated);
+    Ok(Reply { effort: String::new(), rows, cut, reads, run: None, handle: Some(encode(&h)?), ..Reply::default() })
 }
 
 fn encode(h: &Handle) -> Result<Vec<u8>, Refusal> {

@@ -133,16 +133,12 @@ pub struct Reply {
     pub empty: Option<Empty>,
     /// Each read made, with how many hits it gave the reader.
     pub reads: Vec<ReadMade>,
-    /// The run's id, under which the work after `recall.ask` writes its run row; `None` for a skipped ask and from
-    /// `recall.step`.
+    /// The run's id: `None` until run rows exist (RANK-N1), so no reply names an id that nothing resolves.
     pub run: Option<Id>,
     /// The rows written in the asked form; `None` when no form was asked.
     pub text: Option<String>,
     /// `recall.step`: the handle to hand the next step; `None` from `recall.ask` and after `Step::Stop`.
     pub handle: Option<Vec<u8>>,
-    /// How many claims the status gate withheld because their body does not decode (counted, never named: a row
-    /// whose body the reader's reply cannot read is named nowhere). Added at the end of the form.
-    pub withheld_unreadable: u32,
 }
 
 /// The quality mark of a reply.
@@ -175,16 +171,11 @@ pub enum Why {
     StageNotStarted { stage: ModelStage, why: String },
     /// Every score lay under its floor with no word hit, or the question was malformed text.
     NoEvidence,
-    /// A read met a ceiling of the code: it read `at_most` rows and stopped, so rows past them were not ranked. For
-    /// the read by time (`Read::Time`) the rows past it are dropped by KEY order, not by nearness to the window: the
-    /// newest rows of a window that holds more may be among them (a read ordered by time is G11).
+    /// A read met a ceiling of the code: it read `at_most` rows and stopped, so rows past them were not ranked.
     ReadCeiling { read: Read, at_most: u32 },
     /// The rows asked (0, no cut, or more than the ceiling) met the ceiling of the code: at most `at_most` rows are
     /// served, and more stood.
     RowsCeiling { at_most: u32 },
-    /// The reader's budget, in o200k_base tokens, cut every row that bore on the question: none is served, and
-    /// each is named in `cut`.
-    ReaderBudget { tokens: u64 },
 }
 
 /// The reads of a plan.
