@@ -352,6 +352,68 @@ fn what_the_backstop_reads_of_saved_query_waits_for_a_person_and_accepted_an_ent
     assert_eq!(his_entries, 2, "one entry for each of his two entries into the campaign, and no more however often the backstop runs");
 }
 
+/// Sentence 2 through the HEARING (CHID-N4, this pack's CRM-N1, built in the core): a sweep of the real saved-query
+/// pack writes its change, and `crm.enrol` hears it at the next ticks, before the backstop's next run. "Entered"
+/// delivered twice (the change written again in place, heard again) is one membership and one due send; "left"
+/// exits the membership the query made and no membership a person made. What the job states waits for a person
+/// (CRM-N2), as through the backstop.
+#[test]
+fn a_change_of_saved_query_heard_by_crm_enrol_entered_twice_is_one_membership_and_one_due_send_and_left_exits_only_the_querys_membership() {
+    use core_gate::core_body::part_a::memory::{SUPERSEDE_CLAIM, StateClaimInput, SupersedeClaimInput};
+    use pack_crm::kinds::MEMBER;
+    use pack_saved_query::forms::{EvaluateAnswer, Matcher, PutAnswer, PutArgs, SweepArgs};
+    let mut crm = Crm::opened();
+    let query: PutAnswer = crm.owner(pack_saved_query::verbs::PUT, &PutArgs { query: None, seen_version: 0, label: "gold tier".into(), entity_kind: core_memory::contact::KIND_CONTACT, filter: r#"{"op":"claim","predicate":"tier","cmp":"eq","value":"gold"}"#.into(), matcher: Matcher::Hard { expression: r#"{"op":"field","name":"city","cmp":"exists"}"#.into() } });
+    // A sweep, then three ticks a second apart: what ran in them. The backstop runs every 30 seconds and has just
+    // run, so only the hearing can take the change in these ticks.
+    let heard = |crm: &mut Crm| -> (EvaluateAnswer, Vec<core_pack_api::base::register::Name>) {
+        crm.vault.machine.later(30_000);
+        crm.vault.ticks(6);
+        let swept = crm.owner(pack_saved_query::verbs::SWEEP, &SweepArgs { query: query.query, version: 0, after: None });
+        (swept, crm.vault.ticks(3).into_iter().map(|receipt| receipt.verb).collect())
+    };
+    let to_silver = |crm: &mut Crm, subject, old: &core_pack_api::rows::store::RowKey, origin: &str| {
+        let (_, old) = core_pack_api::rows::memory::claim_of_key(old).expect("a claim's key");
+        let claim = StateClaimInput { kind: core_memory::shapes::KIND_CLAIM, subject, predicate: core_pack_api::base::register::Name::new("tier"), value: "silver".into(), holds: core_pack_api::rows::scope::Window::ALWAYS, source: core_pack_api::rows::memory::Source::UserStated, stake: core_pack_api::rows::memory::Stake::Ordinary, level: core_pack_api::rows::scope::level::PRIVATE, written_from: Vec::new(), origin: origin.as_bytes().to_vec() };
+        let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&SupersedeClaimInput { old, claim }).expect("plain data"), ..Default::default() };
+        let _: core_pack_api::rows::store::RowKey = done_as(crm.vault.owner_frame(SUPERSEDE_CLAIM, frame, home()));
+    };
+    // She entered the query and left it before any campaign drew from it; a person enrols her by hand.
+    let by_hand = crm.reachable_contact("lead 9c1d", "lead-9c1d@example.org");
+    let her_tier = crm.core_claim(by_hand, "tier", "gold", "her tier");
+    assert_eq!(heard(&mut crm).0.entered, 1);
+    to_silver(&mut crm, by_hand, &her_tier, "her tier, silver");
+    assert_eq!(heard(&mut crm).0.left, 1);
+    let (campaign, _) = crm.campaign(Some(query.query), 3_600, true);
+    crm.launch(campaign);
+    crm.enroll(campaign, by_hand);
+    // He enters the query: the hearing proposes his membership in the ticks after the sweep.
+    let by_query = crm.reachable_contact("lead 7f3a", CONTACT);
+    let his_tier = crm.core_claim(by_query, "tier", "gold", "his tier");
+    let (swept, ran) = heard(&mut crm);
+    assert_eq!(swept.entered, 1);
+    assert!(ran.contains(&verbs::ENROL) && !ran.contains(&verbs::ENROL_SCAN), "the hearing took the change, not the backstop: {ran:?}");
+    assert_eq!((crm.waiting(&MEMBER).len(), crm.members(campaign).len(), crm.entries().len()), (1, 1, 1), "one head waits; nothing is built on it yet");
+    crm.accept_the_one_waiting(&MEMBER, by_query);
+    assert_eq!((crm.members(campaign).len(), crm.entries().len()), (2, 2), "accepted: one membership and one due send");
+    // The same Entered written again in place (a new row decided it) and heard again: nothing new.
+    let his_second = crm.core_claim(by_query, "tier", "gold", "his tier, stated again");
+    let (_, ran) = heard(&mut crm);
+    assert!(ran.contains(&verbs::ENROL), "the Entered written again is heard again: {ran:?}");
+    assert_eq!((crm.entries().len(), crm.stored_claims(&MEMBER), crm.waiting(&MEMBER).len()), (2, 2, 0), "entered delivered twice: one membership, one due send");
+    // He leaves the query: the hearing proposes the exit of the membership the query made, and of no other.
+    to_silver(&mut crm, by_query, &his_tier, "his tier, silver");
+    to_silver(&mut crm, by_query, &his_second, "his tier, silver again");
+    let (swept, ran) = heard(&mut crm);
+    assert!(swept.left == 1 && ran.contains(&verbs::ENROL), "{ran:?}");
+    let waiting = crm.waiting(&MEMBER);
+    assert!(waiting.len() == 1 && waiting[0].0 == by_query, "one exit waits, his: {waiting:?}");
+    crm.accept_the_one_waiting(&MEMBER, by_query);
+    let members = crm.members(campaign);
+    assert_eq!(members.iter().find(|member| member.person == by_query).map(|member| member.state), Some(MemberStateSeen::Exited), "left exits the membership the query made");
+    assert_eq!(members.iter().find(|member| member.person == by_hand).map(|member| (member.state, member.by_query)), Some((MemberStateSeen::Enrolled, None)), "a membership a person made stands");
+}
+
 /// An enrolment the job proposed is accepted only while its entry into the query still stands: a person who
 /// accepts after the query's "left" is refused, and nothing is enrolled.
 #[test]
