@@ -1,6 +1,14 @@
-# The work-planning pack (`plan`): notes of its first build and its two mends
+# The work-planning pack (`plan`): notes of its first build and its three mends
 
 ## The three numbers (on the builders' machine, while other builds ran)
+After the third mend (load 5 to 24):
+- `cargo check -p pack-work-planning` after a one-line edit, three runs: 0.46, 0.45, 0.45 s.
+- `cargo test -p pack-work-planning` (build and run): 3.9 and 4.1 s after a one-line edit of a pure module, 8.5 s
+  after an edit of the body; the 37 doors through the base host run in 2.4 to 3.2 s, the 72 tests of the pure
+  parts in under 0.05 s.
+- Lines of Rust: 8,528 in the crate. The third mend added 50 and took out 30 lines of code and added 127 and took
+  out 34 lines of tests.
+
 After the second mend (load 56 to 104):
 - `cargo check -p pack-work-planning` after a one-line edit, three runs: 1.39, 1.03, 0.91 s.
 - `cargo test -p pack-work-planning` after a one-line edit (build and run), two runs: 16.5, 15.1 s at a load
@@ -24,7 +32,7 @@ PASSED stands only where a test through the base host proves the sentence as it 
 |---|---|---|---|
 | 1 | A cut of a goal into five tasks is applied through `tasks.create`, each waiting on what the plan says; a ring or a missing key is refused and writes nothing | PASSED | `gate::a_cut_of_a_goal_into_five_tasks_is_applied_through_tasks_create_each_waiting_on_what_the_plan_says_and_a_ring_or_a_missing_key_is_refused_and_writes_nothing` (the real tasks pack; across the two refused cuts every stored row but the Gate's own record of the calls is compared key for key and byte for byte) |
 | 2 | The process is stopped in the middle of an apply and after the first spawn of a launch; after a close, a reopen and a tick the acts sent again make the rest | PART | A STOP INSIDE ONE ACT: `gate::an_apply_and_a_launch_closed_while_the_one_act_is_half_done_go_on_after_a_reopen_and_a_tick_and_make_only_the_rest` (an agent's apply waits for the Owner at each task and its launch at each child; the vault is closed with two of three tasks made, and again with one of two children started; after the reopen and a tick each act goes on and makes only the rest, and the same acts sent again make nothing). Beside it `gate::an_apply_whose_first_two_tasks_stand_and_a_launch_stopped_after_its_first_spawn_make_only_the_rest_when_sent_again_after_a_close_a_reopen_and_a_tick` (a launch refused at its second spawn). Missing: the real `dispatch.spawn` (a fixture: the pack `agent-dispatch` is not in the tree) |
-| 3 | A launch of three children on a line with room for two is refused whole by the hold, with the numbers; after the cap is raised it goes; the children draw from the one hold and the rest comes back | NOT PASSED | G55, BOTH halves. A launch takes no hold: a nested paid call's money is the callee's, and a hold of the launch's own is settled as spent when the launch lands, beside every child's own charge. What the pack does instead, and proves: its own cap (`reading::a_launch_whose_forecast_is_above_the_plans_cap_is_refused_with_the_numbers_before_any_child_and_takes_no_hold`: `plan.forecast_over_cap` with 24000 and 16000, no child, no row, no hold) and no charge at the launch (`reading::a_launch_of_two_children_takes_no_hold_and_charges_nothing_and_each_childs_own_paid_call_is_charged_once`) |
+| 3 | A launch of three children on a line with room for two is refused whole by the hold, with the numbers; after the cap is raised it goes; the children draw from the one hold and the rest comes back | NOT PASSED | G55, BOTH halves. A launch takes no hold: a nested paid call's money is the callee's, and a hold of the launch's own is settled as spent when the launch lands, beside every child's own charge. The pack has NO cap of its own: its forecast is a quote and stops no launch (`reading::a_launch_whose_forecast_is_above_what_the_cut_asked_for_the_plan_is_not_refused_by_the_pack_and_starts_every_child`). What it proves beside that: no charge at the launch (`reading::a_launch_of_two_children_takes_no_hold_and_charges_nothing_and_leaves_the_lines_whole_room_to_calls_paid_after_it`) |
 | 4 | Children that spend past the forecast take a further hold; at the cap the tries park and wake | NOT PASSED | G55 |
 | 5a | A launch above `plan.wide_above` under full access meets the model's check: "sure" lets it go, "unsure" asks | NOT PASSED | G90 (a check-in class of the pack's own). The launch is MARKED wide (its row, its answer, the forecast; the key counts runs) and nothing more; "lets it go with no person" also needs PLAN-N1 |
 | 5b | A Member's write of `plan.wide_above` is refused and the Owner's lands | PASSED | `gate::a_members_write_of_plan_wide_above_is_refused_and_the_owners_lands_and_a_launch_above_it_is_marked_wide` |
@@ -40,6 +48,56 @@ Beside the gate: `owed::an_agents_plan_is_stored_only_after_the_owners_yes_and_i
 the forms sent to other packs byte for byte, the saved workflow, the shapes, the withdraw and the keys' bounds; and
 `reading::*`, one test for each line of the two readings that was mended (below).
 
+## The third mend: what the reading of the second mend changed
+
+- NO FORECAST OF THE PACK STOPS A LAUNCH. The second mend refused a launch whose forecast was above what the cut
+  asked (`plan.forecast_over_cap`). That was a second cap, against the brief's section 3 (the forecast "is a quote
+  and not a second cap"; "nothing but the cap of its line stops a launch"), and it bounded how many children a
+  plan had, not what they spend (the forecast is a fixed prior for each run). The refusal and its word are gone.
+  `CutArgs::budget_ask` stays a field of the cut, read back with the plan, and stops nothing. The line's cap is
+  the core's, a hold the children draw from: G55, so the gate's sentence 3 stays NOT PASSED in both halves.
+  `reading::a_launch_whose_forecast_is_above_what_the_cut_asked_for_the_plan_is_not_refused_by_the_pack_and_starts_every_child`
+  (run red before the change: the launch was refused).
+- A TEAM'S PICK NEVER DISAGREES WITH ITS TASK'S RESULT. A nested `tasks.finish` lands by itself, before the rows
+  of the record that nests it. The record finished the task first and drafted its own rows after: when those
+  were refused (a loser's submission the Owner had erased refused its archive), the task stood done with a result
+  that named one submission, and no pick; a second record that named another member found the task done, skipped
+  the finish and wrote a pick against the result. The same split followed a task its lead had finished in other
+  words. Three changes: (1) the record reads the task's result first, and a task that is done takes only the pick
+  whose submission its result names, else `plan.pick_not_the_tasks_result` and nothing is written (a task
+  finished in other words names no submission and takes no pick); (2) the record's own rows are drafted BEFORE
+  the finish it nests, so what Memory refuses of them is refused before the task is finished; what is left of
+  the window is the commit of the record's own batch, which (1) covers; (3) a loser's record that is not shown
+  any more (erased, archived before) is left as it is, where it refused every record of that team before. The
+  result's words are one function, `result_of_a_pick`, and the head read of `tasks.get` reaches the result's
+  words. Doors, both run red before the change:
+  `reading::a_record_whose_pick_the_done_tasks_result_does_not_name_is_refused_and_writes_nothing_and_the_pick_the_result_names_is_written`
+  and `reading::a_record_made_after_a_losers_submission_was_erased_writes_the_pick_the_tasks_result_names_and_no_later_record_moves_it`
+  (before: the first record was refused after its finish had landed, and the second wrote the other member's
+  pick). After change (2) no door can refuse a record's batch after its nested finish, so the first door reaches
+  the same state by the lead's own `tasks.finish`.
+- WHY `plan.launch` AND `plan.workflow.run` DECLARE NO MONEY, against the brief's section 2 (both list money
+  leaving, a quote and a payer). The core settles a quote's hold as spent when the act that carries it lands,
+  and refuses a loss that names no quote. A launch reaches only its own rows: a declared launch was charged its
+  whole quote at its own commit, and each child's paid call was charged again. So the declaration is a GAP
+  against section 2, forced by the core as it stands, until one hold for a root of work that the children draw
+  from (G55); the order for every pack is that a nested paid call's money is the callee's. The unit test
+  `tests::the_declaration_has_no_verb_that_leaves_the_store_and_calls_nothing_that_mints_a_project_or_gives_a_grant`
+  records the gap in its comment and is no promise that a launch stays free of a declaration.
+- ONE OVERRIDER'S LOG HAS A CEILING: `ceilings::OVERRIDES` (1,024 overrides of one overrider on one market;
+  the next is refused, the ceiling named). No door proves it: it takes over a thousand calls through the base host.
+- The door of a stop inside one act asserts that each act sent again is DONE (at once, or applied after the
+  Owner's yes with nothing refused on the way): a refused act left every count unchanged too. The test of a
+  launch that takes no hold is named for what it proves
+  (`reading::a_launch_of_two_children_takes_no_hold_and_charges_nothing_and_leaves_the_lines_whole_room_to_calls_paid_after_it`):
+  the two paid calls after the launch are the test's own.
+- NOT DONE, the reading's line on a launch whose opener can no longer act (an Owner may continue it): a child's
+  id is made from its asker, and a spawn lands by itself before the launch's row that names it. An Owner who
+  continues a launch in that window would start the same task's child a second time under his own id, and the
+  children spend. It needs the child's id made from the plan alone on the side of `agent-dispatch` (or a read of
+  the children a plan's opener started), not a few lines here.
+- Still as the second mend left them: a market's close writes no task result; `dispatch.spawn` is a fixture.
+
 ## The second mend: what the reading of the first mend changed
 
 - A LAUNCH DECLARES NO MONEY (the reading's first new line, and the order's ruling for every pack: a nested paid
@@ -48,14 +106,12 @@ the forms sent to other packs byte for byte, the saved workflow, the shapes, the
   paid call was charged again, at every re-launch. Now `plan.launch` and `plan.workflow.run` declare no loss, no
   quote and no payer; a frame that carries an amount or a payer is refused by the core; `WorkflowRunArgs` lost
   `payer` and `quote`. Each child's paid call carries its own quote and line and is judged where it is made.
-  Proved: `reading::a_launch_of_two_children_takes_no_hold_and_charges_nothing_and_each_childs_own_paid_call_is_charged_once`
-  (a line with room for exactly the two children's calls: both go, each charged once; the launch and the launch
-  sent again charge nothing). The children's paid calls in that test are a paid verb of the tests' fixture, called
-  by the test: the real ones are model calls below a child's run, which is the pack `agent-dispatch`'s.
-- THE PLAN'S CAP is the pack's own check, with no hold: what the cut asked for the whole plan (`budget_ask`) is
-  compared with the launch's forecast, and a forecast above it is refused before any child with both numbers
-  (`plan.forecast_over_cap`). Both are numbers in the forecast's unit (the labelled prior of 8,000 for a run): the
-  forecast in the unit of the line that pays is not built (below).
+  Proved: `reading::a_launch_of_two_children_takes_no_hold_and_charges_nothing_and_leaves_the_lines_whole_room_to_calls_paid_after_it`
+  (a line with room for exactly two paid calls: both go after the launch; the launch and the launch sent again
+  charge nothing). The paid calls in that test are a paid verb of the tests' fixture, called by the test: the
+  real ones are model calls below a child's run, which is the pack `agent-dispatch`'s.
+- (The second mend also made what the cut asked a cap of the pack's own, `plan.forecast_over_cap`: the third mend
+  took it out, above.)
 - `plan.launch.open` IS REFUSED OUTSIDE A LAUNCH (the reading's third new line; chosen: refuse, not fold, so
   that the launch's own row still lands before any child). The body asks the core which pack's body called
   (`calling_pack`): only `plan.launch` calls the verb, with its own plan. Called through the door by a holder of
@@ -70,13 +126,13 @@ the forms sent to other packs byte for byte, the saved workflow, the shapes, the
   the tasks pack's holder rule judges the lead, so a lead who does not hold the task's try is refused
   (`tasks.not_holder`) and no pick is written. The result NAMES the picked submission (its ballot and its member)
   and copies none of its words: `tasks.finish` takes no source, so a copy would stay after an erase of the
-  submission alone. A task that already reads as done keeps its result and the pick lands beside it; a picked
-  member who handed in nothing leaves no result to name. A market's close writes no result (not built).
+  submission alone. A task that already reads as done keeps its result, and takes only the pick that result
+  names (the third mend, above); a picked member who handed in nothing leaves no result to name. A market's close writes no result (not built).
   `reading::a_leads_pick_is_written_as_the_tasks_result_naming_the_picked_submission_and_a_lead_who_does_not_hold_the_task_is_refused_and_writes_no_pick`.
 - EVERY OVERRIDE of a market is kept: its row is keyed by its act, so a lead's second override stands beside the
   first (`reading::a_leads_second_override_of_a_market_is_logged_beside_the_first`).
 - THE FROZEN CUT at a launch: another need, a cut that froze none, models and a team's shape are refused
-  (`plan.launch_not_as_reviewed`, one door for each case); the budget is the plan's cap above.
+  (`plan.launch_not_as_reviewed`, one door for each case); the budget the cut asked stops nothing (the third mend, above).
 
 ## The first mend: what a second reader's 39 lines changed
 
@@ -253,10 +309,10 @@ AN ERASE OF A PLAN TAKES THE TASKS MADE FROM IT (they are written from it), with
   31, its last clause): G76.
 - A stop of the PROCESS inside an act that is not held (a crash between two inner acts of the Owner's own apply):
   no test can make one without a test door; the door above stops the vault while a held act is half done.
-- Not reached in either mend, each a line of the first reading: the planner's ladder fed with admitted seats and
+- Not reached in any mend, each a line of the first reading: the planner's ladder fed with admitted seats and
   line terms (22), the shapes read from the admitted skill (23), the learned shapes' real outcomes (24), the
   forecast from settled spend and in the unit of the line that pays (25; `ForecastSeen::unpriced` still counts
-  every part, and the plan's cap is compared in the forecast's unit), the seed files (33), a solo run's outcome
+  every part), the seed files (33), a solo run's outcome
   (35), the planner's own paid call at `plan.cut` (36), the ported modules no verb calls yet, which stay exported
   (38).
 
