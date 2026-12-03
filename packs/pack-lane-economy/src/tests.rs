@@ -76,14 +76,14 @@ fn the_machines_of_an_order_are_read_from_the_bytes_of_the_gpu_packs_own_form() 
         output_to: None,
     };
     let bytes = postcard::to_allocvec(&order).expect("the form encodes");
-    assert_eq!(crate::body::machines_of_order(&bytes), Some(vec![id(1), id(2), id(3)]));
+    assert_eq!(crate::body::machines_order_is_bound_to(&bytes), Some(vec![id(1), id(2)]), "the limits bind; the wish does not");
     let keyed = postcard::to_allocvec(&(order.clone(), b"a caller's key".to_vec())).expect("the form encodes");
-    assert_eq!(crate::body::machines_of_order(&keyed), Some(vec![id(1), id(2), id(3)]), "a caller's key after the order is read past");
+    assert_eq!(crate::body::machines_order_is_bound_to(&keyed), Some(vec![id(1), id(2)]), "a caller's key after the order is read past");
     order.request = None;
     order.limits = Limits::default();
     order.wishes = Wishes::default();
-    assert_eq!(crate::body::machines_of_order(&postcard::to_allocvec(&order).expect("the form encodes")), Some(Vec::new()), "an order that names no machine");
-    assert_eq!(crate::body::machines_of_order(&[0xff, 0xff]), None);
+    assert_eq!(crate::body::machines_order_is_bound_to(&postcard::to_allocvec(&order).expect("the form encodes")), Some(Vec::new()), "an order bound to no machine");
+    assert_eq!(crate::body::machines_order_is_bound_to(&[0xff, 0xff]), None);
 }
 
 mod properties {
@@ -167,7 +167,7 @@ mod properties {
         /// Hostile bytes: whatever stands in the place of an order, the reader answers and does not stop.
         #[test]
         fn bytes_that_are_no_order_are_answered_and_never_stop_the_reader(bytes in proptest::collection::vec(any::<u8>(), 0..512)) {
-            let _ = crate::body::machines_of_order(&bytes);
+            let _ = crate::body::machines_order_is_bound_to(&bytes);
         }
     }
 }

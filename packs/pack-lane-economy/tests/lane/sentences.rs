@@ -444,7 +444,7 @@ fn the_leads_verdict_is_one_write_a_hold_keeps_the_rung_open_once_a_kill_scores_
 /// order on an offer no lane names runs; the Owner takes the offer back from the lane by one Setting, and his next
 /// order with no claim on it runs.
 #[test]
-fn an_order_with_no_claim_on_an_offer_lane_offers_names_is_skipped_with_lane_offer_managed_an_owners_too_and_the_same_order_on_an_offer_no_lane_names_runs() {
+fn an_order_with_no_claim_that_could_land_on_an_offer_lane_offers_names_is_skipped_and_one_bound_to_offers_no_lane_names_runs_whatever_it_wishes() {
     use pack_gpu_jobs::forms::{DeviceClaim, Limits, NETWORK_NONE, OrderClass, OrderOutcome, PlaceArgs, Request, Sharing, Wait, Wishes, WorkloadPin, WorkloadRef};
     use pack_gpu_jobs::verbs as gpu;
     let mut vault = Vault::open(Build::default().with_pack(pack_gpu_jobs::declaration(), pack_gpu_jobs::body()).with_pack(declaration(), body()));
@@ -475,15 +475,18 @@ fn an_order_with_no_claim_on_an_offer_lane_offers_names_is_skipped_with_lane_off
     };
     let orders = |vault: &mut Vault| stored(vault, &Name::new("gpu.order")).len();
 
-    // The Owner's own order on the managed offer: skipped, by a limit and by a wish; no order is stored.
-    for asked in [order(Some(managed), None), order(None, Some(managed))] {
+    // The Owner's own order bound to the managed offer, and one that names nothing (it could land on the managed
+    // offer: `gpu` chooses after the hook): both skipped; no order is stored.
+    for asked in [order(Some(managed), None), order(None, None)] {
         let skipped = refused(vault.owner_answer(gpu::ORDER_PLACE, &asked, lane));
         assert_eq!(skipped.word, Name::new("gate.skipped_by_hook"));
         assert_eq!(skipped.why, words::OFFER_MANAGED.to_string(), "the hook's word");
     }
-    assert_eq!(orders(&mut vault), 0, "nothing was placed on the managed offer");
-    // The same order on an offer no lane names runs.
-    let placed: OrderOutcome = vault.owner(gpu::ORDER_PLACE, &order(Some(plain), None), lane);
+    // A wish binds nothing: an order that only wishes for a plain machine is judged by where it could land.
+    assert_eq!(refused(vault.owner_answer(gpu::ORDER_PLACE, &order(None, Some(plain)), lane)).why, words::OFFER_MANAGED.to_string());
+    assert_eq!(orders(&mut vault), 0, "nothing was placed where a managed offer could take it");
+    // An order bound to an offer no lane names runs, also when it wishes for the managed one.
+    let placed: OrderOutcome = vault.owner(gpu::ORDER_PLACE, &order(Some(plain), Some(managed)), lane);
     assert_eq!(orders(&mut vault), 1);
     // The Owner takes the offer back by one Setting; his next order with no claim on it runs.
     set_at(&mut vault, lane, keys::OFFERS, Value::List(Vec::new()));

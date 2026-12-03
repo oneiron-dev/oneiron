@@ -311,9 +311,16 @@ impl LaneBody {
 
     // ---- the hook ----
 
-    /// Before `gpu.order.place` and `gpu.order.place_open`: an order that names a machine whose offer `lane.offers`
-    /// (in force at the order's place) manages is skipped; any other order goes on.
+    /// Before `gpu.order.place` and `gpu.order.place_open` (the ruling: a managed machine takes no order that has no
+    /// claim, and an order that cannot land on one is never stopped). `gpu` fits and chooses the machine AFTER this
+    /// hook, so what the order may land on is read from its BINDING words alone: the machines its limits require (a
+    /// wish binds nothing and is not read). An order with no claim goes on only when those limits name machines and
+    /// none is an offer `lane.offers` manages (in force at the order's place); every other order is skipped.
     // CHOICE[LANE-Q1]: reading A. An offer no lane names meets no rule of this pack. Under reading B this hook goes.
+    // NAMES-GAP[gpu-jobs]: no read of the offers an order may land on, no placement that leaves out the offers another
+    // pack manages, and the chosen machine is not told before the send: until one is published this FAILS CLOSED: a
+    // managed offer at the place counts as one the order could land on, so an order its limits do not bind away from
+    // every managed offer is skipped, also when no machine it could land on is managed.
     fn managed_offer(&self, cx: &ActContext, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         if point.phase != Phase::Before || ![gpu::ORDER_PLACE, gpu::ORDER_PLACE_OPEN].contains(&point.verb) {
             return Err(no_such_entry(&point.verb));
@@ -325,13 +332,14 @@ impl LaneBody {
         }
         // An order this hook cannot read on a place where a lane manages offers does not go on unread.
         let frame: ActInput = postcard::from_bytes(&point.args).map_err(|_| unreadable("the frame of the order"))?;
-        let named = machines_of_order(&frame.args).ok_or_else(|| unreadable("the order"))?;
+        let bound = machines_order_is_bound_to(&frame.args).ok_or_else(|| unreadable("the order"))?;
         // NEED LANE-N1: a hook is not told the outer act of a nested call, so an order placed by a claim of this lane
-        // cannot be told from any other; no claim is built (need G57), so every order on a managed offer is skipped.
-        if named.iter().any(|machine| managed.contains(&offer_of_machine(machine).as_str())) {
-            return Ok(vec![HookOutcome::Skip { reason: words::OFFER_MANAGED.to_string() }]);
+        // cannot be told from any other; no claim is built (need G57), so every order is one with no claim.
+        let bound_away = !bound.is_empty() && bound.iter().all(|machine| !managed.contains(&offer_of_machine(machine).as_str()));
+        if bound_away {
+            return Ok(vec![HookOutcome::Continue]);
         }
-        Ok(vec![HookOutcome::Continue])
+        Ok(vec![HookOutcome::Skip { reason: words::OFFER_MANAGED.to_string() }])
     }
 }
 
@@ -375,16 +383,15 @@ impl CompiledBody for LaneBody {
     }
 }
 
-/// The part of the input of `gpu.order.place` this pack reads: the machines an order limits itself to and the one
-/// it wishes for. The fields before them are read past in their published order.
-// NAMES[gpu-jobs]: `PlaceArgs { workload, request, cutoff_ms, limits, wishes, .. }` of the published names (fifteenth issue); `tests` compares the bytes with that pack's own form.
+/// The part of the input of `gpu.order.place` this pack reads: the machines an order's limits bind it to. The
+/// fields before them are read past in their published order; nothing after them is read.
+// NAMES[gpu-jobs]: `PlaceArgs { workload, request, cutoff_ms, limits, .. }` of the published names (fifteenth issue); `tests` compares the bytes with that pack's own form.
 #[derive(Deserialize)]
-struct OrderMachines {
+struct OrderLimitsRead {
     _workload: Id,
     _request: Option<OrderRequest>,
     _cutoff_ms: Option<u64>,
     limits: OrderLimits,
-    wishes: OrderWishes,
 }
 
 #[derive(Deserialize)]
@@ -400,20 +407,13 @@ struct OrderRequest {
 #[derive(Deserialize)]
 struct OrderLimits {
     machines: Vec<Id>,
-    _devices: Vec<String>,
-    _caps: Vec<String>,
 }
 
-#[derive(Deserialize)]
-struct OrderWishes {
-    machine: Option<Id>,
-}
-
-/// The machines an order names: those it limits itself to and the one it wishes for. `None`: the bytes are not
-/// the input of `gpu.order.place` (a caller's key may follow it; it is not read).
-pub(crate) fn machines_of_order(args: &[u8]) -> Option<Vec<Id>> {
-    let (order, _) = postcard::take_from_bytes::<OrderMachines>(args).ok()?;
-    Some(order.limits.machines.into_iter().chain(order.wishes.machine).collect())
+/// The machines an order's limits bind it to (empty: any machine). `None`: the bytes are not the input of
+/// `gpu.order.place` (a caller's key may follow it; it is not read).
+pub(crate) fn machines_order_is_bound_to(args: &[u8]) -> Option<Vec<Id>> {
+    let (order, _) = postcard::take_from_bytes::<OrderLimitsRead>(args).ok()?;
+    Some(order.limits.machines)
 }
 
 /// An offer as `lane.offers` names it: its machine's id, 32 bytes in lower-case hex (`gpu.offer` is keyed by the machine's id).
