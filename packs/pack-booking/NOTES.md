@@ -1,4 +1,4 @@
-# pack-booking: notes (the first build in two runs, then the first mend run)
+# pack-booking: notes (the first build in two runs, then three mend runs)
 
 THE INVITATION IS CLOSED UNTIL MAIL'S DRAFT SOURCES ITS RECIPIENTS (the need MAIL-RECIPIENT-SOURCE; the word of the
 close: `booking.invitation_not_offered`). The invitation hands the booker's address to mail's draft, and mail's
@@ -58,6 +58,12 @@ tests (87 in the crate, 32 doors, which ran in 2.6 s); 9,307 lines of Rust (7,76
 code), 6 in and 5 out of the unit tests, 140 in and 125 out under `tests/` (the three doors of the invitation left
 with its close; four doors came). `cargo check` after the run's edits: 4.0 s, measured once by hand, not by
 `tools/crate_seconds.sh`.
+After the third mend run (the cancel of a series refused, a page naming a mail account refused at its put and its
+publish, the Grant and the declaration without the invitation's powers and effects, the need of a sourced
+recipient said): 120 tests (87 in the crate, 33 doors); 9,374 lines of Rust (7,793 under `src/`, 1,581 under
+`tests/`); the run changed 62 lines in and 40 out under `src/` (about half of them notes in the code; 14 in and 13
+out of the unit test) and 44 in and 6 out under `tests/`. `tools/crate_seconds.sh pack-booking` on the builders'
+machine: `cargo check` after a one-line edit 0.86 s, the tests 5.31 s.
 
 Built in the first run: the declaration, the forms, the body (`src/body/`: `mod.rs` the shared parts and the solve,
 `terms.rs` the owner's terms, `moves.rs` the moves of a booking, the hearing and the work, `deposit.rs` the deposit),
