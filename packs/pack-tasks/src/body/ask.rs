@@ -12,6 +12,7 @@ use crate::tree::{self, Role};
 use crate::{ask_label_guard, consult, jobs, keys, kinds, receipts, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::rows::memory::EntityId;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::TABLE_ENTITY;
@@ -30,10 +31,18 @@ impl Act<'_> {
     }
 
     /// Makes the ask's task, its owner fact and its cutoff. `parent`: the task it is asked for.
-    /// `caller_key`: with it the ask's id is made from the key, the place and the asker, and an ask of that key
-    /// that stands is answered with nothing written.
+    /// `caller_key`: with it the ask's id is made from the key, the place, the asker and the calling pack, and an
+    /// ask of that key that stands, and that this act reads, is answered with nothing written, BEFORE the checks only
+    /// a new ask needs (its `until`, the guard, the parent, the sources shown): a late retry is answered, not refused.
     fn put_ask(&self, parent: Option<Id>, spec: AskSpec, context: Vec<Id>, parties: Option<Fact>, caller_key: Option<&[u8]>) -> Result<Answer, Refusal> {
         self.fits_a_callers_key(caller_key)?;
+        let keyed = caller_key.map(|key| self.keyed_ask_origin(key));
+        // Memory's rule for an entity's id: its kind and its origin (`EntityId::of`), as pack-agent-definitions reads it.
+        if let Some(origin) = &keyed
+            && let Some(standing) = self.try_load(EntityId::of(&[kinds::TASK.as_str().as_bytes(), origin]).0)
+        {
+            return done(&Asked { ask: standing.id, state: standing.state, already_stood: true }, Batch::new());
+        }
         self.guard(&spec)?;
         ask_rule::check(&spec, &ASK_LIMITS).map_err(|fault| refuse(words::ASK_MALFORMED, fault.why))?;
         // An "until" that has passed would settle the ask by its default at the next tick, before anyone read it.
@@ -55,16 +64,10 @@ impl Act<'_> {
         // An ask about a person or an agent is written from that one's row: it goes with that one's erase.
         let about = spec.about.map(|about| RowKey::by_id(TABLE_ENTITY, about)).into_iter().collect();
         let meta = Meta { parent: parent.map(|parent| parent.id), ask: Some(spec), context, ..Meta::of_role(Role::Ask) };
-        let (ask, mut batch) = match caller_key {
+        let (ask, mut batch) = match keyed {
             None => self.put_task(line, &meta, b"ask", None, about)?,
-            Some(key) => self.put_task_of(self.keyed_origin(b"ask caller key", key), line, &meta, None, about)?,
+            Some(origin) => self.put_task_of(origin, line, &meta, None, about)?,
         };
-        // The ask of this caller's key stands: nothing is written, and the answer is the standing ask.
-        if caller_key.is_some()
-            && let Some(standing) = self.try_load(ask)
-        {
-            return done(&Asked { ask, state: standing.state, already_stood: true }, Batch::new());
-        }
         batch = batch.put(self.fact(ask, self.cx.place, Fact::Owner { owner: self.me() })?);
         if let Some(parties) = parties {
             batch = batch.put(self.fact(ask, self.cx.place, parties)?);

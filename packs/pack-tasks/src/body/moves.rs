@@ -224,6 +224,14 @@ impl Act<'_> {
         Id::of(purposes::TASK, &[sort, key, &place, &self.me().to_stored()]).to_stored().to_vec()
     }
 
+    /// The origin of an ask made under a caller's key: the key, the place, the asker AND the calling pack (none for
+    /// a person through the door), so two packs acting for one person with one key do not meet each other's ask.
+    /// (A create's key keeps its id without the pack: landed callers lean on it.)
+    pub(super) fn keyed_ask_origin(&self, key: &[u8]) -> Vec<u8> {
+        let caller = self.core.calling_pack().map(|pack| pack.as_str().as_bytes().to_vec()).unwrap_or_default();
+        self.keyed_origin(&[b"ask caller key".as_slice(), &caller].concat(), key)
+    }
+
     /// A text a move must carry: the line of a task, the reason of a give-back, the cause of a failure.
     fn not_blank(&self, what: &str, text: &str) -> Result<(), Refusal> {
         if text.trim().is_empty() { Err(refuse(words::INPUT_UNREADABLE, format!("{what} must not be blank"))) } else { Ok(()) }

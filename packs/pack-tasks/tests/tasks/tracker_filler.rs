@@ -20,6 +20,8 @@ const EFFECT: Name = Name::new("tracker.rows");
 /// `tasks.revise` (the old mirrored edit).
 pub const CANCEL_TASK: Name = Name::new("tracker.cancel_task");
 pub const REVISE_TASK: Name = Name::new("tracker.revise_task");
+/// An ask the tracker's BODY puts as a nested call of `tasks.ask` (the same arguments).
+pub const ASK_TASK: Name = Name::new("tracker.ask");
 
 /// What the fixture keeps of one task: how often it was told, and what the last telling said.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,8 +49,9 @@ pub fn declaration() -> Declaration {
     d.verbs = vec![VerbDecl::write(ENTRY, forms::names::TRACKER_CHANGED, forms::names::TRACKER_TOLD, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT]).filling(ports::TRACKER, ports::TRACKER_CHANGED)];
     d.verbs.push(VerbDecl::write(CANCEL_TASK, forms::names::NOTE_ARGS, forms::names::MOVED, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT]));
     d.verbs.push(VerbDecl::write(REVISE_TASK, forms::names::REVISE_ARGS, forms::names::REVISED, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT]));
+    d.verbs.push(VerbDecl::write(ASK_TASK, forms::names::ASK_ARGS, forms::names::ASKED, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT]));
     d.ports_filled = vec![ports::TRACKER];
-    d.grant_asked.powers = [ENTRY, CANCEL_TASK, REVISE_TASK, pack_tasks::verbs::CANCEL, pack_tasks::verbs::REVISE, core_pack_api::decls::grant::powers::READ].into_iter().collect();
+    d.grant_asked.powers = [ENTRY, CANCEL_TASK, REVISE_TASK, ASK_TASK, pack_tasks::verbs::CANCEL, pack_tasks::verbs::REVISE, pack_tasks::verbs::ASK, core_pack_api::decls::grant::powers::READ].into_iter().collect();
     d.words.error_words = vec![Name::new("tracker.unreadable")];
     d
 }
@@ -66,8 +69,8 @@ impl CompiledBody for Tracker {
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         // The mirrored moves: the same arguments, passed on to the tasks pack's verb at the call's place.
-        if name == &CANCEL_TASK || name == &REVISE_TASK {
-            let verb = if name == &CANCEL_TASK { pack_tasks::verbs::CANCEL } else { pack_tasks::verbs::REVISE };
+        if name == &CANCEL_TASK || name == &REVISE_TASK || name == &ASK_TASK {
+            let verb = if name == &CANCEL_TASK { pack_tasks::verbs::CANCEL } else if name == &REVISE_TASK { pack_tasks::verbs::REVISE } else { pack_tasks::verbs::ASK };
             let outer = postcard::from_bytes::<ActInput>(input).map_err(|_| Refusal::new(Name::new("tracker.unreadable"), "the input does not read"))?;
             return match core.call_verb(&verb, &ActInput { args: outer.args, ..ActInput::default() }.encode()) {
                 core_pack_api::InnerCall::Done(output) => Ok(Answer { output, ..Answer::default() }),

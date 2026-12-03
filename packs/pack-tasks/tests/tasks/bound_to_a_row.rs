@@ -215,6 +215,15 @@ fn a_callers_key_makes_one_ask_from_two_acts_and_the_second_ask_writes_nothing_a
     let again: Asked = tasks.done(None, verbs::ASK, &keyed(b"run 12"));
     assert_eq!((again.ask, again.state, again.already_stood), (first.ask, TaskState::Asked, true), "the second act with the key answers the standing ask and says nothing was made");
     assert_eq!(rows_of_the_pack(&mut tasks), before, "the second ask wrote no row of the pack");
+    // A late retry whose `until` has passed is answered with the standing ask, before the checks a new ask needs.
+    let late = AskArgs { spec: yes_or_no("is the run worth a second seed", &[bea.id], Some(Moment(1))), ..keyed(b"run 12") };
+    let retried: Asked = tasks.done(None, verbs::ASK, &late);
+    assert_eq!((retried.ask, retried.already_stood), (first.ask, true), "a late retry is answered, not refused");
+    // A keyed ask about a person, said twice: one ask.
+    let about = |key: &[u8]| AskArgs { spec: AskSpec { about: Some(bea.id), ..yes_or_no("is Bea's seed log kept", &[bea.id], None) }, ..keyed(key) };
+    let once: Asked = tasks.done(None, verbs::ASK, &about(b"log"));
+    let twice: Asked = tasks.done(None, verbs::ASK, &about(b"log"));
+    assert_eq!((twice.ask, twice.already_stood), (once.ask, true));
     let hers: Asked = tasks.done(Some(&bea), verbs::ASK, &keyed(b"run 12"));
     assert!(hers.ask != first.ask && !hers.already_stood, "another asker's key is another ask");
     let there: Asked = tasks.vault.done_by(None, verbs::ASK, &keyed(b"run 12"), elsewhere());

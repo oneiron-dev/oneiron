@@ -556,3 +556,20 @@ fn the_body_of_the_pack_the_filler_key_names_revises_at_the_number_it_read_and_c
     }
     assert_ne!(tasks.get(None, task).state, TaskState::Cancelled);
 }
+
+/// THE KEYED ASK'S ID names the calling pack: the Owner through the door and the tracker's body acting for the Owner
+/// with one key put two asks and do not meet each other's; each one said again is answered with its own.
+#[test]
+fn two_packs_acting_for_one_person_with_one_key_do_not_meet_each_others_ask() {
+    use pack_tasks::forms::{AskArgs, Asked};
+    use super::harness::yes_or_no;
+    use super::tracker_filler::ASK_TASK;
+    let mut tasks = Tasks::open_with_a_tracker();
+    let bea = tasks.member("Bea", Some(project()));
+    let keyed = |what: &str| AskArgs { task: None, spec: yes_or_no(what, &[bea.id], None), caller_key: Some(b"one key".to_vec()) };
+    let by_the_door: Asked = tasks.done(None, verbs::ASK, &keyed("is the roadmap clear"));
+    let by_the_tracker: Asked = tasks.done(None, ASK_TASK, &keyed("is the tracker's board clear"));
+    assert!(by_the_tracker.ask != by_the_door.ask && !by_the_tracker.already_stood, "the tracker's ask is its own: {by_the_tracker:?}");
+    let again: Asked = tasks.done(None, ASK_TASK, &keyed("is the tracker's board clear"));
+    assert_eq!((again.ask, again.already_stood), (by_the_tracker.ask, true));
+}
