@@ -3,7 +3,10 @@
 use crate::effort_plan::{DEFAULT_HALF_LIFE_DAYS, Effort, HALF_LIFE_DAYS_BY_KIND};
 use crate::forms::names as form;
 use crate::reply_presentation::READER_TOKEN_BUDGET;
-use crate::{PACK, keys, verbs, words};
+use crate::{EFFECT_RUN_ROWS, HOOK_KEEP_RUN, PACK, keys, kinds, verbs, words};
+use core_pack_api::decls::checkin::classes::STANDING_GRANT_WORK;
+use core_pack_api::rows::store::{KindDecl, Shape};
+use core_pack_api::{Callers, EffectDecl, GrantAsked, HookAt, HookDecl, OutcomeKind, Undo, VerbPattern, VerbSelector, WorkDecl};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::roles::{MEMBER, STEWARD};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
@@ -22,11 +25,18 @@ pub const FLOOR_WEAK: i64 = 30;
 pub const FLOOR_STRONG: i64 = 50;
 /// The entry of a map key that holds the value for anything the map does not name.
 pub const DEFAULT_ENTRY: &str = "default";
+/// `recall.capture.runs` by default: OFF (the brief's section 2 says on) until `recall.prune` and
+/// `recall.runs.keep_for` are built, so that no run row is written that nothing prunes or drops.
+pub const CAPTURE_RUNS: bool = false;
 /// The value of `recall.reader_budget` that skips ranked search.
 pub const NO_SEARCH: &str = "none";
 
 /// The text for models that says what the pack is for. The core stores and hashes it and does not read it.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
+
+/// Why a run row stays on the machine that ranked (the brief's section 2): it measures that machine's ask, and each
+/// machine prunes its own rows.
+pub const RUN_ROWS_STAY: &str = "a run row measures one machine's ask; each machine prunes its own rows";
 
 /// The pack's declaration.
 pub fn declaration() -> Declaration {
@@ -34,9 +44,24 @@ pub fn declaration() -> Declaration {
     d.body = BodyForm::Compiled;
     d.verbs = declared_verbs();
     d.keys = declared_keys();
+    // The run rows (RANK-N1, answered by the core: a hook after a read may enqueue its own work). A plain table of
+    // its own, no reader rule: the rows go to this pack's body only. The hook after `recall.ask` enqueues one piece
+    // of the work `recall.run.record`, holding the ask's act id only; the core runs it once as the pack's own act,
+    // at the ask's place, under the pack's own Grant. The work writes one row and sends nothing: it reaches no
+    // guarded effect, and a second try writes the same row again.
+    d.kinds = vec![KindDecl::new(kinds::RUN, kinds::TABLE_RUN, Shape::Table).stays_on_one_machine(RUN_ROWS_STAY)];
+    d.effects = vec![EffectDecl { name: EFFECT_RUN_ROWS, guarded: false }];
+    d.work = vec![WorkDecl { may_be_taken_again: true, ..WorkDecl::new(verbs::RUN_RECORD) }];
+    d.hooks = vec![HookDecl {
+        name: HOOK_KEEP_RUN,
+        at: HookAt::After(VerbSelector { verbs: vec![VerbPattern::Exact(verbs::ASK)], keys: Vec::new() }),
+        actors: Vec::new(),
+        priority: 0,
+        outcomes: vec![OutcomeKind::Enqueue],
+    }];
+    d.grant_asked = GrantAsked { powers: [verbs::RUN_RECORD].into_iter().collect() };
     d.words = Words {
-        // No purpose: a run's id is answered once run rows exist (RANK-N1).
-        purposes: Vec::new(),
+        purposes: vec![Name::new(crate::RUN_PURPOSE.as_str())],
         receipt_words: words::RECEIPT.to_vec(),
         error_words: words::ERRORS.to_vec(),
         role_presets: vec![
@@ -57,7 +82,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         answer_not_kept: true,
         ..VerbDecl::read(name, input, form::REPLY)
     };
-    vec![read(verbs::ASK, form::ASK_ARGS), read(verbs::STEP, form::STEP_ARGS)]
+    let record = VerbDecl::write(verbs::RUN_RECORD, form::RUN_WORK, form::RUN_ROW, STANDING_GRANT_WORK, Undo::Unstated, &[EFFECT_RUN_ROWS]);
+    vec![read(verbs::ASK, form::ASK_ARGS), read(verbs::STEP, form::STEP_ARGS), VerbDecl { callers: Callers::CoreOnly, ..record }]
 }
 
 /// The keys. Each is NORMAL: a preference that refuses nothing (the brief's ruling (a)). Each is honoured by the
@@ -74,6 +100,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         key(keys::DECAY_HALF_LIFE, half_lives_today()),
         key(keys::BLEND_WEIGHTS, seed_weights()),
         key(keys::DECAY_ACCESS, access_today()),
+        key(keys::CAPTURE_RUNS, Value::Bool(CAPTURE_RUNS)),
     ]
 }
 

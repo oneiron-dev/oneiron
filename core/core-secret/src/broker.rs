@@ -103,8 +103,9 @@ impl Placement {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Classified {
     Listed(RequestClass),
-    /// No row names the shape. "Unknown shapes pass biased-permissive as they do today"
-    /// (ARCH-0069 `#door-reads-action`): the Gate judges it as such; Secret does not refuse it.
+    /// No row names the shape. Secret sorts and does not refuse: the Gate refuses a PACK's request that no row of
+    /// its own table covers, with a login or without (the core audit's H6); a verb of the core's own is not held to
+    /// a pack's table.
     Unlisted,
 }
 
@@ -150,15 +151,24 @@ pub fn plain_path(path: &str) -> bool {
         && (rest.is_empty() || rest.split('/').all(|seg| !seg.is_empty() && seg != "." && seg != ".."))
 }
 
-/// Sorts a request by the pack's table: the first row whose host, method and path match.
-// CHOICE[C73]: D10 is pack data; placing the value and stripping the answer stay the broker's; an unlisted shape passes as the page says.
+/// Sorts a request without a login by the pack's table: [`classify_for`] with no login's destination.
 pub fn classify(table: &RequestTable, request: &OutsideRequest) -> Classified {
+    classify_for(table, request, None)
+}
+
+/// Sorts a request by the pack's table: the first row whose host, method and path match. A row at
+/// [`RequestShape::BOUND_LOGIN_DESTINATION`] matches only where the request names a kept login (`login`, its binding's
+/// destination) and goes there.
+// CHOICE[C73]: D10 is pack data; placing the value and stripping the answer stay the broker's; a PACK's request leaves only under a row of its own table, with a kept login or without (the core audit's H6; the Gate refuses an unlisted one), and a row whose host is known only at run time names the bound login's destination; the core's own verbs are held to the binding alone.
+pub fn classify_for(table: &RequestTable, request: &OutsideRequest, login: Option<&Destination>) -> Classified {
+    let host_matches = |row: &str| match row {
+        RequestShape::BOUND_LOGIN_DESTINATION => login.is_some_and(|d| destination_admits(d, &request.host)),
+        row => row.eq_ignore_ascii_case(&request.host),
+    };
     table
         .shapes
         .iter()
-        .find(|s| {
-            s.host.eq_ignore_ascii_case(&request.host) && s.method.eq_ignore_ascii_case(&request.method) && path_matches(&s.path, &request.path)
-        })
+        .find(|s| host_matches(&s.host) && s.method.eq_ignore_ascii_case(&request.method) && path_matches(&s.path, &request.path))
         .map_or(Classified::Unlisted, |s| Classified::Listed(s.class))
 }
 
@@ -239,7 +249,7 @@ pub fn admit_use(record: &CustodyRecord, ask: UseAsk, table: &RequestTable) -> R
     if !plain_path(&ask.request.path) {
         return Err(Refusal::new(words::PATH_NOT_PLAIN, "the request's path is not plain (an escape, a dot segment, an empty segment or a fragment): the pack's table cannot sort it"));
     }
-    let class = classify(table, &ask.request);
+    let class = classify_for(table, &ask.request, Some(&binding.destination));
     // TRIAL[secret-6]: a use is paid when the owner marked the value paid, or when the pack's table sorts the request as "pay".
     let paid = record.paid || class == Classified::Listed(RequestClass::Pay);
     if paid && ask.hold.is_none() {

@@ -1,6 +1,6 @@
 //! The vault's own mail service (`nativemail`): a mailbox is made and read back on a mail server the vault names
 //! (no close is known: `release` and `signals` answer `identity.not_offered`). It fills ONE port,
-//! `identity.provider`, which the pack `identity` offers; it keeps one row per make whose outcome is not known yet
+//! `identity.provider`, which the pack `identity` offers; it keeps one row per make whose outcome is not told yet
 //! (`nativemail.make`: the journalled request and the server, no account, no address), offers no verb of its own and
 //! runs no job. The fetch and the submission of mail on that server are `mail`'s (the brief, section 8).
 //!
@@ -36,6 +36,11 @@ pub mod keys {
     /// only when the server's whole list holds it by name; empty: the server's one eligible domain. RISKY, the same
     /// places as `nativemail.server` (the lead's ruling on MED 5 of the third reading; old `native_mail.rs` 432-442).
     pub const DOMAIN: Name = Name::new("nativemail.domain");
+    /// The server's kept login, as the Owner's `secret.put` answered it: Text, the hex of the login's stored id,
+    /// default empty. Empty: `provision` and `prove` send nothing. The core gives a kept value its own id at the put,
+    /// so the pack cannot derive it (NMAIL-LOGIN-HANDLE). RISKY, the same places as `nativemail.server`: the broker
+    /// places this login's value into the pack's requests.
+    pub const LOGIN: Name = Name::new("nativemail.login");
 }
 
 /// The entries that fill `identity.provider`: one per operation.

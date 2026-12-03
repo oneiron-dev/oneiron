@@ -476,7 +476,9 @@ fn check_put(owner: &Name, core: bool, d: &Draft, tables: &Tables, side: &Memory
     let side_row = (d.kind == KIND_LINEAGE && row_of_lineage_key(&d.key).is_some_and(|r| side.own.contains(&r) || side.with_lineage.contains(&r)))
         || (d.kind == KIND_ARCHIVE_MARK && row_of_archive_key(&d.key).is_some())
         || (d.kind == KIND_DOCUMENT_EDIT && side.with_lineage.contains(&d.key));
-    if side_row || (is_index_table(&d.key.table) && side.admits_index(&Want::Put(d.clone()))) {
+    // Need TASK-ABOUT-READ: a bind's row, taken only as Memory's move made it in this act (`check_side_rows_over`).
+    let bind = d.kind == core_memory::KIND_GOES_WITH && d.key.table == core_memory::TABLE_GOES_WITH;
+    if side_row || bind || (is_index_table(&d.key.table) && side.admits_index(&Want::Put(d.clone()))) {
         return Ok(());
     }
     // TRIAL[gate-g5-12]: an edge, a delete or erase mark are kinds of Memory's own, so a pack cannot write them even through Memory's moves.

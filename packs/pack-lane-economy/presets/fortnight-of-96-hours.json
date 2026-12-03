@@ -1,0 +1,21 @@
+{
+  "what": "A lane of 96 hours of compute a fortnight, a third pinned for the interest track, floors of two first rungs. The values of the first lane the old engine ran (its tests' own preset). A file of values: nothing applies it; an Owner who accepts it sets each key at the lane's project.",
+  "values": {
+    "lane.period": 1209600,
+    "lane.allowance": 345600,
+    "lane.rungs": [1800, 10800, 172800],
+    "lane.pinned": 333,
+    "lane.pinned.track": "interest",
+    "lane.floor.arms": 2,
+    "lane.seat_cap": 6,
+    "lane.reserve": 1,
+    "lane.new_idea.slots": 4,
+    "lane.review.seconds": 600,
+    "lane.running_per_family": 1,
+    "lane.forecast.required": true,
+    "lane.window_periods": 3
+  },
+  "notes": {
+    "lane.pinned": "The old preset pinned one third (1 of 3 parts); the key is per mille, so 333."
+  }
+}

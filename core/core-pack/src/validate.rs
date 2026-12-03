@@ -362,11 +362,12 @@ fn check_outside(decl: &Declaration, verb: &crate::declaration::VerbDecl) -> Res
     Ok(())
 }
 
-/// Memory's tables for its shapes, where a pack's records, claims and entities live (memory-2).
+/// Memory's tables for its shapes, where a pack's records, claims, entities and edges live (memory-2; need SI-EDGE).
 const MEMORY_SHAPE_TABLES: &[Name] = &[
     core_rows::memory::TABLE_RECORD,
     core_rows::memory::TABLE_CLAIM,
     core_rows::memory::TABLE_ENTITY,
+    core_rows::memory::TABLE_EDGE,
 ];
 
 fn check_hook(decl: &Declaration, prefixes: &[Name], hook: &crate::declaration::HookDecl) -> Result<(), Refusal> {

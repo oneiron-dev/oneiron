@@ -37,7 +37,7 @@ use core_rows::scope::{Moment, Place, Window};
 use core_rows::store::{Batch, DocumentForm, Draft, Expected, KindDecl, Row, RowKey, Shape, View};
 use std::collections::BTreeSet;
 
-pub use core_rows::memory::{NewClaim, NewEntity, NewRecord};
+pub use core_rows::memory::{NewClaim, NewEdge, NewEntity, NewRecord};
 
 use PresenceMove as PM;
 use PresenceState as PS;
@@ -250,6 +250,24 @@ pub(crate) fn put_entity_in(
     written_from: &[RowKey],
     edit: Option<&DocumentEdit>,
 ) -> Result<Batch, Refusal> {
+    put_entity_read(view, ix, kind, cx, id, place, body, written_from, edit, &|from| lineage_for(view, from))
+}
+
+/// [`put_entity_in`] with the lineage of the sources made by `read` (`crate::source_in_batch` reads a row of the
+/// calling pack's own plain table there).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn put_entity_read(
+    view: &dyn View,
+    ix: &mut Upkeep<'_>,
+    kind: &KindDecl,
+    cx: &WriteContext,
+    id: EntityId,
+    place: Place,
+    body: &EntityBody,
+    written_from: &[RowKey],
+    edit: Option<&DocumentEdit>,
+    read: &dyn Fn(&[RowKey]) -> Result<Lineage, Refusal>,
+) -> Result<Batch, Refusal> {
     check_shape(kind, &TABLE_ENTITY, matches!(kind.shape, Shape::Entity { .. }) && body.kind == kind.name)?;
     writes_content(cx.writer.class)?;
     check_entity_id(kind, id, body)?;
@@ -257,7 +275,7 @@ pub(crate) fn put_entity_in(
     if let Some(m) = mark_of(view, &key).filter(Mark::keeps_out) {
         return Err(gone(&m));
     }
-    let mut lineage = lineage_for(view, written_from)?;
+    let mut lineage = read(written_from)?;
     let edit_lineage = lineage.clone();
     let mut batch = Batch::new();
     let indexed = match view.get(&key) {
@@ -499,15 +517,16 @@ pub(crate) fn admits_none(_: &RowKey) -> bool {
 /// States a claim about an entity. Approved at birth or held for approval by
 /// [`approval_at_birth`]; held as well when it disagrees with a person's word (ARCH-0040).
 pub fn state_claim(view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
-    state_claim_admitted(view, kind, cx, new, &admits_none, &BTreeSet::new())
+    state_claim_admitted(view, kind, cx, new, &admits_none, &BTreeSet::new(), true)
 }
 
 /// [`state_claim`] under the import Setting: an ordinary claim labelled imported whose every source is admitted
 /// (`admits`) is approved at birth ([`crate::belief::approval_at_birth_admitted`]). `accounts` as for
 /// [`claim_batch_for_new_subject`].
-pub(crate) fn state_claim_admitted(view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewClaim, admits: AdmitsImport<'_>, accounts: &BTreeSet<RowKey>) -> Result<(ClaimId, Batch), Refusal> {
+/// `about_entity`: false for a claim about a record (need CHAN-R3), whose subject is no entity that stands.
+pub(crate) fn state_claim_admitted(view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewClaim, admits: AdmitsImport<'_>, accounts: &BTreeSet<RowKey>, about_entity: bool) -> Result<(ClaimId, Batch), Refusal> {
     let mut ix = Upkeep::new(view);
-    let (id, _, batch) = claim_batch(view, &mut ix, kind, cx, new, None, true, admits, accounts)?;
+    let (id, _, batch) = claim_batch(view, &mut ix, kind, cx, new, None, about_entity, admits, accounts)?;
     Ok((id, batch.and(ix.finish())))
 }
 
@@ -613,20 +632,13 @@ pub fn reject_claim(view: &dyn View, subject: EntityId, id: ClaimId) -> Result<B
 // Edges
 // ---------------------------------------------------------------------------------------------
 
-/// An edge to put between two entities.
-#[derive(Clone, Debug, PartialEq)]
-pub struct NewEdge {
-    pub from: EntityId,
-    pub to: EntityId,
-    pub relation: Name,
-    pub weight: f32,
-    pub place: Place,
-    pub level: u8,
-    pub written_from: Vec<RowKey>,
-}
-
 /// Puts an edge between two entities that are there.
 pub fn put_edge(view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewEdge) -> Result<Batch, Refusal> {
+    put_edge_read(view, kind, cx, new, &|from| lineage_for(view, from))
+}
+
+/// [`put_edge`] with the lineage of the sources made by `read` (`crate::put_edge_in_batch`).
+pub(crate) fn put_edge_read(view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewEdge, read: &dyn Fn(&[RowKey]) -> Result<Lineage, Refusal>) -> Result<Batch, Refusal> {
     check_shape(kind, &TABLE_EDGE, kind.shape == Shape::Table)?;
     writes_content(cx.writer.class)?;
     if !new.weight.is_finite() {
@@ -637,7 +649,7 @@ pub fn put_edge(view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewEdg
     }
     let key = edge_key(new.from, new.to, &new.relation);
     refuse_if_there(view, &key)?;
-    let lineage = lineage_for(view, &new.written_from)?;
+    let lineage = read(&new.written_from)?;
     let state = birth(&lineage)?;
     let body = EdgeBody { from: new.from, to: new.to, relation: new.relation, weight: new.weight, level: new.level, writer: cx.writer };
     let mut batch = Batch::new().expect(key.clone(), Expected::Absent).put(crate::stored::draft(key.clone(), kind.name.clone(), new.place, &body));

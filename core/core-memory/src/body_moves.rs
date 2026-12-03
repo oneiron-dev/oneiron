@@ -13,7 +13,7 @@ use crate::belief::{source_fits_writer, writes_content};
 use crate::index::Upkeep;
 use crate::lineage::{Held, Lineage, hangs_on, lineage_draft, lineage_for, lineage_held, lineage_key};
 use crate::marks::{Mark, erase_marks_all_by_key, erase_marks_at, mark_of};
-use crate::moves::{AdmitsImport, admits_none, claim_batch_for_new_subject, document_edits, document_text, put_entity_in};
+use crate::moves::{AdmitsImport, admits_none, claim_batch_for_new_subject, document_edits, document_text, put_entity_read};
 use crate::source_in_batch::claim_sources;
 use crate::life::PresenceState;
 use crate::shapes::{ClaimId, DocumentEdit, MEMORY, TABLE_DOCUMENT, TABLE_MARK, WriteContext, WriterClass, check_origin, claim_id, claim_key, entity_id, entity_key, key_from_bytes};
@@ -105,7 +105,7 @@ pub fn put_entity_with_claims(
 /// `memory.row_deleted`. It reads nothing else through `side` and answers nothing of the mark but its word.
 #[allow(clippy::too_many_arguments)]
 pub fn put_entity_with_claims_over(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, kind: &KindDecl, cx: &WriteContext, new: NewEntity, claims: Vec<(&KindDecl, NewClaim)>) -> Result<(EntityId, Vec<ClaimId>, Batch), Refusal> {
-    entity_with_claims(view, side, None, shown, &|_, _| true, &admits_none, kind, cx, new, claims)
+    entity_with_claims(view, side, None, shown, &|_, _| true, &admits_none, kind, cx, new, claims, &|from| lineage_for(view, from))
 }
 
 /// [`put_entity_with_claims_over`] under the import Setting (`core_decls::setting::import_settles_key`): each claim
@@ -119,15 +119,16 @@ pub fn put_entity_with_claims_over(view: &dyn View, side: SideRows<'_>, shown: I
 /// (`crate::source_in_batch::claim_sources` says which rows it takes).
 #[allow(clippy::too_many_arguments)]
 pub fn put_entity_with_claims_admitted(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, could_see: &dyn Fn(Option<&Name>, &Place) -> bool, admits: AdmitsImport<'_>, kind: &KindDecl, cx: &WriteContext, new: NewEntity, claims: Vec<(&KindDecl, NewClaim)>) -> Result<(EntityId, Vec<ClaimId>, Batch), Refusal> {
-    entity_with_claims(view, side, Some(side), shown, could_see, admits, kind, cx, new, claims)
+    entity_with_claims(view, side, Some(side), shown, could_see, admits, kind, cx, new, claims, &|from| lineage_for(view, from))
 }
 
-/// The two entity doors above; `accounts` holds the side rows an account row of the pack is read in (`None` for
-/// the door without the import Setting, which takes no source outside Memory's tables, as before).
+/// The entity doors above and `crate::put_entity_with_claims_from_own_rows`; `accounts` holds the side rows an account
+/// row of the pack is read in (`None` for the door without the import Setting, which takes no source outside Memory's
+/// tables, as before); `read` makes the entity's lineage from its sources.
 #[allow(clippy::too_many_arguments)]
-fn entity_with_claims(view: &dyn View, side: SideRows<'_>, accounts: Option<SideRows<'_>>, shown: IsShown<'_>, could_see: &dyn Fn(Option<&Name>, &Place) -> bool, admits: AdmitsImport<'_>, kind: &KindDecl, cx: &WriteContext, new: NewEntity, claims: Vec<(&KindDecl, NewClaim)>) -> Result<(EntityId, Vec<ClaimId>, Batch), Refusal> {
+pub(crate) fn entity_with_claims(view: &dyn View, side: SideRows<'_>, accounts: Option<SideRows<'_>>, shown: IsShown<'_>, could_see: &dyn Fn(Option<&Name>, &Place) -> bool, admits: AdmitsImport<'_>, kind: &KindDecl, cx: &WriteContext, new: NewEntity, claims: Vec<(&KindDecl, NewClaim)>, read: &dyn Fn(&[RowKey]) -> Result<Lineage, Refusal>) -> Result<(EntityId, Vec<ClaimId>, Batch), Refusal> {
     let mut ix = Upkeep::new(view);
-    let (id, mut batch) = entity_in(view, side, &mut ix, shown, could_see, kind, cx, new)?;
+    let (id, mut batch) = entity_in(view, side, &mut ix, shown, could_see, kind, cx, new, read)?;
     let mut stated = Vec::new();
     for (claim_kind, mut claim) in claims {
         sources_shown(&claim.written_from, shown)?;
@@ -148,7 +149,7 @@ fn entity_with_claims(view: &dyn View, side: SideRows<'_>, accounts: Option<Side
 /// [`closed_by_a_mark_for`] answers it to `could_see`; a delete mark, `memory.row_deleted` where `could_see` holds for
 /// the kind and place the mark keeps, else the one word (a reader who could not see the row learns nothing of it).
 #[allow(clippy::too_many_arguments)]
-fn entity_in(view: &dyn View, side: SideRows<'_>, ix: &mut Upkeep<'_>, shown: IsShown<'_>, could_see: &dyn Fn(Option<&Name>, &Place) -> bool, kind: &KindDecl, cx: &WriteContext, new: NewEntity) -> Result<(EntityId, Batch), Refusal> {
+fn entity_in(view: &dyn View, side: SideRows<'_>, ix: &mut Upkeep<'_>, shown: IsShown<'_>, could_see: &dyn Fn(Option<&Name>, &Place) -> bool, kind: &KindDecl, cx: &WriteContext, new: NewEntity, read: &dyn Fn(&[RowKey]) -> Result<Lineage, Refusal>) -> Result<(EntityId, Batch), Refusal> {
     sources_shown(&new.written_from, shown)?;
     let content: Vec<&str> = std::iter::once(new.label.as_str()).chain(new.fields.values().map(String::as_str)).chain(new.document.as_deref()).collect();
     check_origin(kind, &new.origin, &content)?;
@@ -176,7 +177,7 @@ fn entity_in(view: &dyn View, side: SideRows<'_>, ix: &mut Upkeep<'_>, shown: Is
     };
     let mut body = EntityBody::new(kind.name.clone(), new.label);
     (body.fields, body.level) = (new.fields, new.level);
-    let batch = put_entity_in(view, ix, kind, cx, id, new.place, &body, &new.written_from, edit.as_ref())?;
+    let batch = put_entity_read(view, ix, kind, cx, id, new.place, &body, &new.written_from, edit.as_ref(), read)?;
     Ok((id, batch))
 }
 
@@ -184,7 +185,7 @@ fn entity_in(view: &dyn View, side: SideRows<'_>, ix: &mut Upkeep<'_>, shown: Is
 /// reader is shown. A subject or a source that is not shown refuses the move; the claim's own
 /// rules (who states, what waits for approval, an origin outside its content) are `state_claim`'s.
 pub fn state_claim_from_shown(view: &dyn View, shown: IsShown<'_>, kind: &KindDecl, cx: &WriteContext, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
-    claim_from_shown(view, None, shown, &|_, _| true, &admits_none, kind, cx, new)
+    claim_from_shown(view, None, shown, &|_, _| true, &admits_none, kind, cx, new, true)
 }
 
 /// [`state_claim_from_shown`] under the import Setting: an ordinary claim labelled imported that names among its
@@ -194,7 +195,7 @@ pub fn state_claim_from_shown(view: &dyn View, shown: IsShown<'_>, kind: &KindDe
 /// A source may be an account the pack keeps as a row of its own plain table, read in `side` (the Gate's whole
 /// view; `crate::source_in_batch::claim_sources` says which rows it takes).
 pub fn state_claim_from_shown_admitted(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, admits: AdmitsImport<'_>, kind: &KindDecl, cx: &WriteContext, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
-    claim_from_shown(view, Some(side), shown, &|_, _| true, admits, kind, cx, new)
+    claim_from_shown(view, Some(side), shown, &|_, _| true, admits, kind, cx, new, true)
 }
 
 /// [`state_claim_from_shown_admitted`] for a door that knows its reader's judged place: at a claim's id where a row
@@ -203,19 +204,37 @@ pub fn state_claim_from_shown_admitted(view: &dyn View, side: SideRows<'_>, show
 /// [`state_claim_from_shown_admitted`] does, and tells a reader who could not see that row nothing of it.
 #[allow(clippy::too_many_arguments)]
 pub fn state_claim_from_shown_for(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, could_see: &dyn Fn(Option<&Name>, &Place) -> bool, admits: AdmitsImport<'_>, kind: &KindDecl, cx: &WriteContext, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
-    claim_from_shown(view, Some(side), shown, could_see, admits, kind, cx, new)
+    claim_from_shown(view, Some(side), shown, could_see, admits, kind, cx, new, true)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn claim_from_shown(view: &dyn View, accounts: Option<SideRows<'_>>, shown: IsShown<'_>, could_see: &dyn Fn(Option<&Name>, &Place) -> bool, admits: AdmitsImport<'_>, kind: &KindDecl, cx: &WriteContext, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
+/// Need CHAN-R3: [`state_claim_from_shown`] about the RECORD at `record` (a reaction is a claim about a turn). The
+/// claim is stated under [`core_rows::memory::record_subject`] of the record, with the record named among its
+/// sources, so only a reader of the record reads the claim and an erase of the record takes it. One answer,
+/// `memory.not_shown`, where no record the reader is shown stands at `record`. It can NOT reach a record the reader
+/// is not shown, nor read the claim looser than the record.
+/// `side`, `could_see` and `admits` are read as [`state_claim_from_shown_for`] reads them.
+#[allow(clippy::too_many_arguments)]
+pub fn state_claim_about_record(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, could_see: &dyn Fn(Option<&Name>, &Place) -> bool, admits: AdmitsImport<'_>, kind: &KindDecl, cx: &WriteContext, record: &RowKey, mut new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
+    let id = core_base::fingerprint::Id::from_stored(&record.key).map(core_rows::memory::RecordId);
+    let id = id.filter(|id| core_rows::memory::record_key(*id) == *record && shown(record) && view.get(record).is_some()).ok_or_else(|| Refusal::new(words::NOT_SHOWN, "no record this reader is shown stands at this key"))?;
+    new.subject = core_rows::memory::record_subject(id);
+    if !new.written_from.contains(record) {
+        new.written_from.push(record.clone());
+    }
+    claim_from_shown(view, Some(side), shown, could_see, admits, kind, cx, new, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn claim_from_shown(view: &dyn View, accounts: Option<SideRows<'_>>, shown: IsShown<'_>, could_see: &dyn Fn(Option<&Name>, &Place) -> bool, admits: AdmitsImport<'_>, kind: &KindDecl, cx: &WriteContext, new: NewClaim, about_entity: bool) -> Result<(ClaimId, Batch), Refusal> {
     sources_shown(&new.written_from, shown)?;
-    if !shown(&entity_key(new.subject)) {
+    if about_entity && !shown(&entity_key(new.subject)) {
         return Err(not_shown());
     }
     let key = claim_key(new.subject, claim_id(new.subject, &new.predicate, &new.origin));
     taken_unless_given(view, accounts.unwrap_or(SideRows(view)), shown, could_see, &key)?;
     let (reading, plain) = claim_sources(view, accounts, &kind.name, &new.written_from)?;
-    crate::moves::state_claim_admitted(&reading, kind, cx, new, admits, &plain)
+    crate::moves::state_claim_admitted(&reading, kind, cx, new, admits, &plain, about_entity)
 }
 
 /// The ONE answer for a claim a body's move may not change: none stands at the key, the key is no claim's, or the

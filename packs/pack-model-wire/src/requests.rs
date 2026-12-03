@@ -2,11 +2,11 @@
 //! a row of its own wire's table.
 //!
 //! The design says "the host of every row is the destination of the binding the offer's provider row names" (need
-//! G17): a row cannot say that today. So each wire declares its rows at the public host of the provider whose
-//! protocol it is. A provider row with a host of the owner's own (System One, Irodori and MOSS, VoxCPM2, ComfyUI,
-//! a chat server of his) is a host known only at run time: need G19, and those wires declare no row yet.
-//! The two sessions (`/v1/responses` over a socket, Soniox's `/transcribe-websocket`) wait for need G25.
-
+//! G17): a row cannot say that today. So each wire with a provider's public host declares its rows at that host. A
+//! wire whose host is the route's, given at run time (System One, ComfyUI), declares its rows at the marker
+//! `RequestShape::BOUND_LOGIN_DESTINATION`: each covers a request that carries the route's kept login, sent to that
+//! login's destination, with the method, path and class of its fixed-host twins.
+//! The three sessions (Soniox, VoxCPM2, Irodori and MOSS over a socket) build no request frame: need G25.
 use crate::Wire;
 use core_pack_api::decls::secret::{RequestClass, RequestShape, RequestTable};
 
@@ -19,6 +19,8 @@ pub mod hosts {
     pub const COHERE: &str = "api.cohere.com";
     pub const CARTESIA: &str = "api.cartesia.ai";
     pub const ELEVENLABS: &str = "api.elevenlabs.io";
+    /// A host known only at run time: the destination of the kept login the route carries.
+    pub const AT_LOGIN: &str = core_pack_api::decls::secret::RequestShape::BOUND_LOGIN_DESTINATION;
 }
 
 /// The table of outside requests of one wire. No row is class pay (brief section 2).
@@ -32,8 +34,10 @@ pub fn requests(wire: Wire) -> RequestTable {
         // every POST under `/v1beta/models/` is a send until a row can say more.
         Wire::Gemini => &[(GEMINI, "POST", "/v1beta/models/*", Send), (GEMINI, "GET", "/v1beta/models", Read)],
         Wire::Responses => &[(OPENAI, "POST", "/v1/responses", Send)],
-        Wire::Embed => &[(OPENAI, "POST", "/v1/embeddings", Send), (COHERE, "POST", "/v2/embed", Send)],
-        Wire::Rerank => &[(COHERE, "POST", "/v1/rerank", Send)],
+        // A provider row has ONE base path for all its codecs: a Cohere row serving the embedding and the rerank
+        // builds both under `/v1` or both under `/v2`, so each path has its row at both.
+        Wire::Embed => &[(OPENAI, "POST", "/v1/embeddings", Send), (COHERE, "POST", "/v2/embed", Send), (COHERE, "POST", "/v1/embed", Send)],
+        Wire::Rerank => &[(COHERE, "POST", "/v1/rerank", Send), (COHERE, "POST", "/v2/rerank", Send)],
         Wire::SpeechHosted => &[
             (OPENAI, "POST", "/v1/audio/transcriptions", Send),
             (OPENAI, "POST", "/v1/audio/speech", Send),
@@ -58,8 +62,12 @@ pub fn requests(wire: Wire) -> RequestTable {
         ],
         Wire::ImageGemini => &[(GEMINI, "POST", "/v1beta/models/*", Send), (GEMINI, "GET", "/v1beta/models/*/operations/*", Read)],
         Wire::ImageOpenrouter => &[(OPENROUTER, "POST", "/api/v1/images", Send)],
-        // Need G19 (a host known only at run time) and G25 (a session held by the broker).
-        Wire::SystemOne | Wire::SpeechSoniox | Wire::SpeechVoxcpm2 | Wire::SpeechIrodori | Wire::ImageComfyui => &[],
+        // A host of the owner's own, given at run time: rows at the bound login's destination.
+        Wire::SystemOne => &[(AT_LOGIN, "POST", "/systemone", Send)],
+        // A reference's upload and the workflow's submit are sends; the job's history and its image are reads.
+        Wire::ImageComfyui => &[(AT_LOGIN, "POST", "/upload/image", Send), (AT_LOGIN, "POST", "/prompt", Send), (AT_LOGIN, "GET", "/history/*", Read), (AT_LOGIN, "GET", "/view", Read)],
+        // A session held by the broker (need G25): no request frame, so no row.
+        Wire::SpeechSoniox | Wire::SpeechVoxcpm2 | Wire::SpeechIrodori => &[],
     };
     RequestTable { shapes: rows.iter().map(|(host, method, path, class)| RequestShape { host: host.to_string(), method: method.to_string(), path: path.to_string(), class: *class }).collect() }
 }

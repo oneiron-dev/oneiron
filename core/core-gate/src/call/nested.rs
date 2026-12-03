@@ -37,12 +37,44 @@ use core_rows::scope::Place;
 use core_rows::store::{Batch, BlobHash, ByteRange, Expected, RowKey, View};
 use std::cell::{Cell, RefCell};
 
+#[cfg(feature = "opened_for_its_tests")]
+/// The most calls inside calls that run at one moment: a body's call of a verb, or of a port's filler.
+// TRIAL[gate-g6-13]: the design sets no bound on calls inside calls; without one, two packs that call each other, or a filler that calls the port it fills, recurse until the stack ends. Built: a bound of eight calls inside calls, counted by the Gate where they start (`run_nested`); the holders on the way do not count them, since a pack that is on the way twice is one holder.
+#[doc(hidden)]
+pub const MAX_NESTED: u8 = 8;
+#[cfg(not(feature = "opened_for_its_tests"))]
 /// The most calls inside calls that run at one moment: a body's call of a verb, or of a port's filler.
 // TRIAL[gate-g6-13]: the design sets no bound on calls inside calls; without one, two packs that call each other, or a filler that calls the port it fills, recurse until the stack ends. Built: a bound of eight calls inside calls, counted by the Gate where they start (`run_nested`); the holders on the way do not count them, since a pack that is on the way twice is one holder.
 pub(crate) const MAX_NESTED: u8 = 8;
 
-/// The large bytes one body staged, by hash, waiting in working memory for its act's commit (need G3).
-pub(crate) type Staged = std::collections::BTreeMap<BlobHash, Vec<u8>>;
+/// The parts one body staged, by hash (need G3). Their bytes are not here: each part is in the Store's staging on
+/// this machine, sealed, from its staging on, until its act's commit binds it or the act ends (`super::go_on`).
+pub(crate) type Staged = std::collections::BTreeMap<BlobHash, StagedPart>;
+
+/// One part a body staged: what Secret's scan found in it while its bytes were in hand.
+#[derive(Clone, Debug)]
+pub(crate) struct StagedPart {
+    /// The first pattern of Secret's scan in the part, and the first other than that one: with them the scan's
+    /// answer for any one allowed pattern is known without the bytes ([`StagedPart::pattern_other_than`]).
+    found: (Option<Name>, Option<Name>),
+}
+
+impl StagedPart {
+    /// Scans `bytes` as a put's body is scanned (`first_pattern_in_stored`), for every allowed pattern at once.
+    fn scanned(bytes: &[u8]) -> StagedPart {
+        let first = core_secret::scan::first_pattern_in_stored(bytes, None);
+        let next = first.as_ref().and_then(|first| core_secret::scan::first_pattern_in_stored(bytes, Some(first)));
+        StagedPart { found: (first, next) }
+    }
+
+    /// The first pattern in the part other than `allowed`: what `first_pattern_in_stored(bytes, allowed)` answers.
+    pub(crate) fn pattern_other_than(&self, allowed: Option<&Name>) -> Option<Name> {
+        match &self.found.0 {
+            Some(first) if Some(first) == allowed => self.found.1.clone(),
+            first => first.clone(),
+        }
+    }
+}
 
 /// What the port calls of one body are judged and recorded with.
 pub(crate) struct PortFacts<'g> {
@@ -77,7 +109,6 @@ pub(crate) struct PortFacts<'g> {
     pub cover: Option<super::held::Cover>,
 }
 
-/// The Gate's `CoreCalls` for one run of one pack's body.
 /// Whether the sending pack, or the pack that offers the port, lists this operation in `Declaration::never_sent_again`
 /// (need BROWSER-N6), read from the build's declarations: the intent freezes it at the bind.
 pub(super) fn never_sent_again(gate: &Gate, sender: &Name, call: &PortCall) -> bool {
@@ -86,6 +117,7 @@ pub(super) fn never_sent_again(gate: &Gate, sender: &Name, call: &PortCall) -> b
     gate.compiled.iter().filter(|d| d.name == *sender || Some(&d.name) == offerer).any(|d| d.never_sent_again.contains(&marked))
 }
 
+/// The Gate's `CoreCalls` for one run of one pack's body.
 pub(crate) struct GateCalls<'g> {
     gate: RefCell<&'g mut Gate>,
     outer: CallId,
@@ -117,8 +149,10 @@ pub(crate) struct GateCalls<'g> {
     stopped: RefCell<Option<Refusal>>,
     /// What the inner acts of this body read, each handed up with the bytes of its answer (`super::InnerRead`).
     read_inside: RefCell<Vec<super::InnerRead>>,
-    /// The large bytes this body staged so far.
+    /// The parts this body staged so far.
     staged: RefCell<Staged>,
+    /// The bytes of those parts in all, kept as each is staged (the packs' need TRAIN-N3).
+    staged_sum: Cell<u64>,
     /// True once this body read large bytes, or an inner act of it did: the act then keeps no answer.
     read_bytes: Cell<bool>,
     /// Needs HEALTH-RANDOM and ESIGN-LINK: the seed of this act's random bytes (`Flight::random_seed`) and the
@@ -136,7 +170,7 @@ impl<'g> GateCalls<'g> {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(gate: &'g mut Gate, pack: Name, outer: CallId, chain: Vec<Holder>, of_first: crate::judge::FirstProof, for_whom: Option<Holder>, place: Place, times: Times, dropped: Option<(HeldId, Refusal)>, handed: Option<(HeldId, super::waiting::Handed)>, header: PortFacts<'g>) -> GateCalls<'g> {
         let started = gate.ports.steady_micros();
-        GateCalls { gate: RefCell::new(gate), outer, chain, of_first, for_whom, place, times, next: Cell::new(0), fill_slots: RefCell::new(Default::default()), outside: RefCell::new(Vec::new()), dropped, handed, pack, bound: RefCell::new(Default::default()), header, reads: Cell::new(0), stopped: RefCell::new(None), read_inside: RefCell::new(Vec::new()), staged: RefCell::new(Staged::new()), read_bytes: Cell::new(false), random: ([0; 32], Cell::new(0)), started, calling: None, run: None }
+        GateCalls { gate: RefCell::new(gate), outer, chain, of_first, for_whom, place, times, next: Cell::new(0), fill_slots: RefCell::new(Default::default()), outside: RefCell::new(Vec::new()), dropped, handed, pack, bound: RefCell::new(Default::default()), header, reads: Cell::new(0), stopped: RefCell::new(None), read_inside: RefCell::new(Vec::new()), staged: RefCell::new(Staged::new()), staged_sum: Cell::new(0), read_bytes: Cell::new(false), random: ([0; 32], Cell::new(0)), started, calling: None, run: None }
     }
 
     /// The act's own: the seed of its random bytes, the pack whose body called it and the run it belongs to.
@@ -152,6 +186,12 @@ impl<'g> GateCalls<'g> {
     /// stopped with that word.
     /// The last value: the large bytes the body staged (need G3).
     /// The value after it: true when the body, or an inner act of it, read large bytes.
+    /// True when the body used its act's seed: it drew random bytes, or called a verb or a port, whose acts take
+    /// their seeds from it (c-gate-16b's MED 13: only then does a refusal keep the seed).
+    pub(crate) fn used_the_seed(&self) -> bool {
+        self.random.1.get() > 0 || self.next.get() > 0 || !self.fill_slots.borrow().is_empty()
+    }
+
     pub(crate) fn finish(self) -> Result<(Vec<OutsideRequest>, Batch, Vec<super::InnerRead>, Staged, bool), Refusal> {
         if let Some(refusal) = self.stopped.into_inner() {
             return Err(refusal);
@@ -191,9 +231,56 @@ impl<'g> GateCalls<'g> {
     }
 
     fn inner_call(&self, verb: &Name, input: &[u8]) -> CallId {
-        let n = self.next.get();
-        self.next.set(n.saturating_add(1));
-        CallId::of(&[&self.slot_base(input)[..], &n.to_le_bytes()[..], verb.as_str().as_bytes()])
+        let call = self.next_inner_call(verb, input);
+        self.next.set(self.next.get().saturating_add(1));
+        call
+    }
+
+    /// The id the next inner call of `verb` with `input` takes ([`Self::inner_call`]), taking no number.
+    fn next_inner_call(&self, verb: &Name, input: &[u8]) -> CallId {
+        CallId::of(&[&self.slot_base(input)[..], &self.next.get().to_le_bytes()[..], verb.as_str().as_bytes()])
+    }
+
+    /// Needs BOOK-N3 and MR-12: the outcome of the inner act the next `call_verb` of `verb` with `input` would find
+    /// (`CoreCalls::inner_outcome`), read from the act's kept call; it starts nothing and takes no number. An answer
+    /// made from served rows is handed only where `call_verb` hands it on a run again: the inner act this act waited on.
+    fn inner_outcome_read(&self, verb: &Name, input: &[u8]) -> Result<Option<InnerCall>, Refusal> {
+        if let Some(refusal) = self.stopped.borrow().clone() {
+            return Err(refusal);
+        }
+        let (input, _) = self.placed(verb, input)?;
+        let call = self.next_inner_call(verb, &input);
+        let held = crate::judge::held_of(call);
+        if let Some((dropped, refusal)) = &self.dropped
+            && *dropped == held
+        {
+            return Ok(Some(self.inner_refused(refusal.clone())));
+        }
+        let gate = self.gate.try_borrow().map_err(|_| Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"))?;
+        let now = gate.store.snapshot();
+        let Some(kept) = crate::commit::find_call(&now, &call) else { return Ok(None) };
+        use crate::types::ReceiptEnd;
+        match kept.end {
+            ReceiptEnd::Held => return Ok(Some(InnerCall::Held(HeldAct(held.0)))),
+            ReceiptEnd::Refused | ReceiptEnd::Dropped => {
+                let word = crate::commit::read_receipt(&now, &kept.receipt).and_then(|receipt| receipt.word).unwrap_or(super::words::KEPT_RECEIPT_MISSING);
+                return Ok(Some(InnerCall::Refused(Refusal::new(word, format!("the inner act of {verb} this act started ended refused")))));
+            }
+            _ => {}
+        }
+        // The answer handed over at the resume is given only where the kept call keeps none, as `call_verb` and
+        // `fill_outcome` give it: a kept answer is judged by today's rule below.
+        Ok(Some(match (&self.handed, kept.answer) {
+            (Some((handed_held, handed)), None) if *handed_held == held => {
+                let read = handed.inner_read();
+                self.read_bytes.set(self.read_bytes.get() || read.read_bytes);
+                self.read_inside.borrow_mut().push(read);
+                InnerCall::Done(handed.answer.clone())
+            }
+            (_, None) => InnerCall::DoneNotAtHand(core_pack_api::AnswerNotAtHand::NotKept),
+            (_, Some(answer)) if super::read_measurement(&now, &call).is_none_or(|m| m.served.is_empty()) => InnerCall::Done(answer),
+            (_, Some(_)) => InnerCall::DoneNotAtHand(core_pack_api::AnswerNotAtHand::Withheld),
+        }))
     }
 
     /// The stable slot of a fill: the outer act, the port operation, and the number of this body's call of that
@@ -528,6 +615,26 @@ impl CoreCalls for GateCalls<'_> {
     fn memory(&self) -> &dyn core_rows::memory::MemoryCalls {
         &self.header.memory
     }
+    fn supersede_own_claim(&self, _view: &dyn View, kind: &core_rows::store::KindDecl, cx: &core_rows::memory::WriteContext, old: &RowKey, new: core_rows::memory::NewClaim) -> Result<(core_rows::memory::ClaimId, Batch), Refusal> {
+        self.header.memory.supersede_own_claim(kind, cx, old, new)
+    }
+    /// Need TASK-DEL: the field comes from the CALLING pack's own `Declaration::parent_fields` for the row's kind; a
+    /// kind it does not name there is deleted as `delete_own_kind` deletes it, and the pick is not read.
+    fn delete_own_kind_picked(&self, view: &dyn View, cx: &core_rows::memory::WriteContext, key: &RowKey, pick: Option<core_pack_api::ChildPick>) -> Result<Batch, Refusal> {
+        let kind = self.header.memory.act_view().whole().get(key).map(|row| row.kind);
+        let field = {
+            let gate = self.gate.try_borrow().map_err(|_| Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"))?;
+            gate.compiled.iter().filter(|d| d.name == self.pack).flat_map(|d| d.parent_fields.iter()).find(|(named, _)| Some(named) == kind.as_ref()).map(|(_, field)| field.clone())
+        };
+        match field {
+            Some(field) => self.header.memory.delete_own_kind_picked(cx, key, &field, pick),
+            None => core_rows::memory::MemoryCalls::delete_own_kind(&self.header.memory, view, cx, key),
+        }
+    }
+    /// Need TASK-ABOUT-READ: Memory's bind over the act's own view (`ActMemory::bind_goes_with`).
+    fn bind_goes_with(&self, _view: &dyn View, entity: &RowKey, rows: &[RowKey]) -> Result<Batch, Refusal> {
+        self.header.memory.bind_goes_with(entity, rows)
+    }
 
     // Need G4: Run's own word for failed work of the CALLING pack that an enqueue would not ask again here.
     fn work_not_asked_again(&self, kind: &Name, key: &[u8]) -> Option<Name> {
@@ -576,32 +683,38 @@ impl CoreCalls for GateCalls<'_> {
         }
     }
 
-    // Need G3. Staged bytes wait in this body's working memory, bounded by two Settings; they are sealed into the
-    // Store only for a use of the act's batch, right before its commit (`super::write`).
+    // Need G3. Each staging is one part, bounded by a Setting as the working memory it takes; the part is sealed
+    // into the Store's staging on this machine at once, and only its hash and its scan stay here, with the act's sum.
+    // The act's commit binds the parts its batch uses as they lie; the act's end removes those no row uses
+    // (`super::go_on`). A part that holds a pattern of Secret's scan lies sealed on the disk until its act ends.
     fn stage_blob(&self, bytes: &[u8]) -> Result<BlobHash, Refusal> {
         if let Some(refusal) = self.stopped.borrow().clone() {
             return Err(refusal);
         }
-        use crate::tables::{LARGE_BYTES_ACT_DEFAULT, LARGE_BYTES_ONE_DEFAULT, keys};
-        let (one, act) = {
-            let gate = self.gate.try_borrow().map_err(|_| Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"))?;
-            (crate::tick::number_in_force(&gate, &keys::LARGE_BYTES_ONE_MAX, LARGE_BYTES_ONE_DEFAULT)?, crate::tick::number_in_force(&gate, &keys::LARGE_BYTES_ACT_MAX, LARGE_BYTES_ACT_DEFAULT)?)
-        };
+        use crate::tables::{LARGE_BYTES_ONE_DEFAULT, keys};
+        let mut gate = self.gate.try_borrow_mut().map_err(|_| Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"))?;
+        let (one, act) = (crate::tick::number_in_force(&gate, &keys::LARGE_BYTES_ONE_MAX, LARGE_BYTES_ONE_DEFAULT)?, crate::tick::bound_in_force(&gate, &keys::LARGE_BYTES_ACT_MAX)?);
         // Both bounds are judged on the length alone, before a byte is hashed or copied.
         let size = bytes.len() as u64;
         if size > one {
             return Err(Refusal::new(super::words::LARGE_BYTES_OVER_BOUND, format!("{size} bytes staged at once, and the Setting {} allows {one}", keys::LARGE_BYTES_ONE_MAX)));
         }
         let mut staged = self.staged.borrow_mut();
-        let held: u64 = staged.values().map(|kept| kept.len() as u64).sum();
+        let held = self.staged_sum.get();
         let hash = BlobHash::of(bytes);
         if staged.contains_key(&hash) {
             return Ok(hash);
         }
-        if held.saturating_add(size) > act {
+        if let Some(act) = act.filter(|act| held.saturating_add(size) > *act) {
             return Err(Refusal::new(super::words::LARGE_BYTES_OVER_BOUND, format!("{size} bytes staged after {held} in this act, and the Setting {} allows {act} for one act", keys::LARGE_BYTES_ACT_MAX)));
         }
-        staged.insert(hash, bytes.to_vec());
+        let part = StagedPart::scanned(bytes);
+        crate::commit::stage_blob(&mut gate, bytes)?;
+        // Each open act holds what it staged (S71's second reading, HIGH): an inner act that stages and binds the same
+        // bytes gives back its own hold at its end, and the outer act's hold keeps the file until the outer act ends.
+        gate.staged_parts.push(hash);
+        staged.insert(hash, part);
+        self.staged_sum.set(held.saturating_add(size));
         Ok(hash)
     }
 
@@ -677,6 +790,10 @@ impl CoreCalls for GateCalls<'_> {
     // Need MR-8 of the fan-out: the fill this act already started, read and never started.
     fn fill_outcome(&self, call: &PortCall) -> Option<PortAnswer> {
         self.fill_outcome_read(call).unwrap_or_else(|refusal| Some(PortAnswer::Refused(refusal)))
+    }
+
+    fn inner_outcome(&self, verb: &Name, input: &[u8]) -> Option<InnerCall> {
+        self.inner_outcome_read(verb, input).unwrap_or_else(|refusal| Some(InnerCall::Refused(refusal)))
     }
 
     // Needs HEALTH-RANDOM and ESIGN-LINK: the n-th draw of the act's seed, for this pack.
@@ -789,7 +906,7 @@ impl GateCalls<'_> {
         let number = self.reads.get();
         self.reads.set(number.saturating_add(1));
         let mut gate = self.gate.try_borrow_mut().map_err(|_| lent())?;
-        let carried = self.header.route.clone().map(|route| Carried::of(route, &(self.header.shown)()));
-        crate::effect::read_outside(&mut gate, &self.header.act, carried.as_ref(), call, number, request, self.times).map(PortAnswer::Answered)
+        let (carried, marked) = (self.header.route.clone().map(|route| Carried::of(route, &(self.header.shown)())), never_sent_again(&gate, &self.pack, call));
+        crate::effect::read_outside(&mut gate, &self.header.act, carried.as_ref(), call, number, request, marked, self.times).map(PortAnswer::Answered)
     }
 }

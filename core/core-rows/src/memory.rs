@@ -52,6 +52,21 @@ pub fn entity_draft(id: EntityId, place: Place, body: &EntityBody) -> Draft {
     Draft::of(RowKey::by_id(TABLE_ENTITY, id.0), body.kind.clone(), place, body)
 }
 
+/// The id of an entity from its kind and its origin: the ONE rule Memory's puts use (need SLATE-CR-6), so a body
+/// finds an entity by its origin before or without a put. A pure function of its two values: it reads no row and
+/// tells nothing of whether the entity stands or whether the reader is shown it (read it with `read_row`).
+pub fn entity_id(kind: &Name, origin: &[u8]) -> EntityId {
+    EntityId::of(&[kind.as_str().as_bytes(), origin])
+}
+
+/// The subject a claim ABOUT A RECORD is stated under (need CHAN-R3: a reaction is a claim about a turn): the
+/// claims about one record are the one prefix of `claim_key` this id starts. A pure function: no entity stands
+/// under it, and it reaches no row; who reads such a claim is said by [`MemoryCalls::state_claim_about_record`].
+/// Three parts, so it never meets an [`entity_id`] (two parts), whatever a kind is named.
+pub fn record_subject(record: RecordId) -> EntityId {
+    EntityId::of(&[TABLE_RECORD.as_str().as_bytes(), &record.0.to_stored(), b"subject"])
+}
+
 /// Reads an entity by id. Narrowing to what a reader may see is done by the view the Gate gives.
 pub fn read_entity(view: &dyn View, id: &EntityId) -> Option<(Row, EntityBody)> {
     let row = view.get(&RowKey::by_id(TABLE_ENTITY, id.0))?;
@@ -147,6 +162,18 @@ pub struct RecordBody {
 /// The key of a record.
 pub fn record_key(id: RecordId) -> RowKey {
     RowKey::by_id(TABLE_RECORD, id.0)
+}
+
+/// An edge to put between two entities.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewEdge {
+    pub from: EntityId,
+    pub to: EntityId,
+    pub relation: Name,
+    pub weight: f32,
+    pub place: Place,
+    pub level: u8,
+    pub written_from: Vec<RowKey>,
 }
 
 /// A record to put: immutable evidence.
@@ -468,6 +495,16 @@ pub trait MemoryCalls {
     fn state_claim(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
         move_not_made("state_claim")
     }
+    /// Need CHAN-R3: states a claim of a kind whose shape is `Claim` about the RECORD at `record` (a reaction about a
+    /// turn), as [`MemoryCalls::state_claim`] states one about an entity: `new.subject` is set to
+    /// [`record_subject`] of the record, and the record is named among the claim's sources, so ONLY A READER OF THE
+    /// RECORD reads the claim and an erase of the record takes it. One answer, `memory.not_shown`, where no record
+    /// stands at `record` that the act's reader is shown. It can NOT reach: a record the reader is not shown (not
+    /// there and not shown answer the same), a looser reading of the claim than of the record, a claim kind the
+    /// calling pack did not declare (the Gate's to judge). A Memory that does not make it: `memory.move_not_made`.
+    fn state_claim_about_record(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _record: &RowKey, _new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
+        move_not_made("state_claim_about_record")
+    }
     /// Puts one row of a plain table (a kind whose shape is `Table`, in a table that is not Memory's) that
     /// names its sources: the row and its lineage in one batch, so the reader rule and an erase of a source
     /// reach it. It reaches no row the reader is not shown: a source the reader may not read refuses the
@@ -496,6 +533,18 @@ pub trait MemoryCalls {
     /// `batch` writes. A Memory that does not make it: `memory.move_not_made`.
     fn put_record_in_batch(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _new: NewRecord, _batch: &Batch) -> Result<(RecordId, Batch), Refusal> {
         move_not_made("put_record_in_batch")
+    }
+    /// Need SI-EDGE: an edge of the calling pack's own kind (a kind in `memory.edge`) between two entities of the
+    /// pack's own kinds that `batch` puts, or that stand and the reader is shown. `batch` is what the act's body has
+    /// so far; the answer is the edge, its lineage and its index entries, to join to `batch`. The edge's lineage
+    /// names both ends (and `new.written_from`), each read as [`MemoryCalls::put_table_row_in_batch`] reads a source,
+    /// so ONLY A READER OF BOTH ENDS reads the edge, and an erase of either end takes it. Refused: an end that is no
+    /// entity of the pack's own kinds, or that `batch` does not put and the reader is not shown
+    /// (`memory.source_not_shown`); every other refusal is that of a source of `put_table_row_in_batch`. It can NOT
+    /// reach: a row the reader is not shown, an entity of another pack's kind, a looser reading of an end than
+    /// `batch` writes. A Memory that does not make it: `memory.move_not_made`.
+    fn put_edge_in_batch(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _new: NewEdge, _batch: &Batch) -> Result<Batch, Refusal> {
+        move_not_made("put_edge_in_batch")
     }
     /// Deletes the row at `key`, of a kind the calling pack declares, WHOEVER wrote it (the pack's job or a person's
     /// earlier act), with what the kinds in force declare as going with it: one batch the body joins to its own, so

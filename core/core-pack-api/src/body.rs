@@ -422,9 +422,11 @@ pub trait CoreCalls {
     fn call_port(&self, call: &PortCall, request: &[u8], bound: Option<&BoundEnvelope>) -> PortAnswer;
     /// Stages large bytes for this act and answers with their hash. Staged bytes are kept only when a row of
     /// the act's batch uses them (`Batch::use_blob`, on a row that same batch puts); the hash alone opens nothing.
-    /// They wait in working memory with the act and reach the Store, sealed beside the rows, only in the commit
-    /// that pins them to their row: an act that refuses, is held or kept waiting, or whose batch uses none of
-    /// them, leaves no byte. Two bounds, each a Setting the refusal names: on one staging and on an act's sum.
+    /// Each call stages its bytes to the disk at once, sealed, and the act keeps only their hash and length in
+    /// working memory; they are kept only by the commit that pins them to their row: an act that refuses, is held
+    /// or kept waiting, or whose batch uses none of them, leaves no byte (the core takes the staged file back). A
+    /// staging the disk cannot take is refused `store.staging_not_written` and leaves nothing. Two bounds, each a
+    /// Setting the refusal names: on one staging and on an act's sum.
     /// The bytes go with the LAST row that uses them: when that row is deleted or erased, their file leaves this
     /// machine after that commit. An archived row keeps its bytes (it may be restored).
     /// It can NOT bind bytes the act did not stage itself (a hash of bytes another row keeps is refused), nor
@@ -444,13 +446,15 @@ pub trait CoreCalls {
     /// propose. The rules are Memory's; the body names only this trait.
     // CHOICE[T14]: Memory's own code makes the index, mark and lineage rows of a pack's record; the body gets the batch back.
     fn memory(&self) -> &dyn MemoryCalls;
-    /// Need TASK-ABOUT-READ: an ERASE-ONLY bind. The entity at `entity`, of the calling pack's own kind and shown
-    /// to the act's reader, goes with the erase of each row of `rows` (each shown to that reader too); else ONE word,
+    /// Need TASK-ABOUT-READ: an ERASE-ONLY bind. The entity or the Record at `entity` (need LANE-N2: a row about a
+    /// project goes with the project's erase), of the calling pack's own kind and shown to the act's reader, goes
+    /// with the erase of each row of `rows` (each shown to that reader too); else ONE word,
     /// `memory.not_shown`. The batch joins the body's answer. Binding again writes nothing. Unlike
     /// [`crate::rows::memory::NewEntity::written_from`], it does NOT narrow who reads the entity. A core that does not
     /// make this move refuses it (`memory.move_not_made`).
-    /// It can NOT: reach a row by its delete, narrow or widen any reader, bind an entity of another pack's kind or
-    /// of the core's, or name a row its reader is not shown.
+    /// It can NOT: reach a row by its delete, narrow or widen any reader, bind a row of another pack's kind or of
+    /// the core's, bind a row of a plain table (a plain kind declares `KindDecl::goes_with` by key instead), or name a
+    /// row its reader is not shown.
     fn bind_goes_with(&self, _view: &dyn View, _entity: &RowKey, _rows: &[RowKey]) -> Result<Batch, Refusal> {
         Err(Refusal::new(core_rows::memory::MOVE_NOT_MADE, "this core does not make the move bind_goes_with"))
     }
@@ -561,6 +565,19 @@ pub trait CoreCalls {
     /// the act's own rules would withhold from `call_port`; it runs no entry and opens no ask. No default body: a
     /// core that answered `None` without looking would hand a pack a fill it may start a second time.
     fn fill_outcome(&self, call: &PortCall) -> Option<PortAnswer>;
+    /// Needs BOOK-N3 and MR-12 of the fan-out: the outcome of the inner act of `verb` with `input` that THIS act
+    /// started before (in an earlier run, before a hold), as [`CoreCalls::call_verb`] would answer it when the act runs
+    /// again: done with its answer, held, done with its answer not at hand, or refused. `None`: this act started no
+    /// such inner act that stands. It is the act the NEXT `call_verb` of `verb` with `input` in this run would find, so
+    /// a body asks it BEFORE it does its reads again. It STARTS NOTHING and takes no number: the next `call_verb`
+    /// finds the same inner act. An answer made from rows is handed only as `call_verb` hands it on a run again (the
+    /// inner act this act waited on, in this run); else it is `DoneNotAtHand(Withheld)`.
+    /// It can NOT tell of an inner act another act started, nor run a verb or open an ask. The default body refuses
+    /// (`pack.no_inner_outcome`): a stand-in of a test hands its own.
+    fn inner_outcome(&self, verb: &Name, input: &[u8]) -> Option<InnerCall> {
+        let _ = (verb, input);
+        Some(InnerCall::Refused(Refusal::new(words::NO_INNER_OUTCOME, "this core keeps no outcome of an inner call for this body")))
+    }
     /// Needs HEALTH-RANDOM and ESIGN-LINK of the fan-out: the NEXT 32 random bytes of this act (a link's token, the
     /// draw of a sample). The Gate draws them for the act and keeps them with it: a run again of the same act after
     /// an inner act it waited on was decided (also across a close and reopen) is handed the same bytes in the same

@@ -780,9 +780,10 @@ pub struct Declaration {
     /// Kinds of this pack's own that a body of ANOTHER pack may name among the rows a held call of one of this
     /// pack's verbs binds (`crate::ActInput::binds`): such a row is frozen at the ask through the called verb's own
     /// view, and an act below the held call bound to it goes under the one yes. The ask shows the person only the
-    /// row's key and this pack's name. A row of another kind of this pack's, or one the called verb's view does not
-    /// give, is refused at the ask (`gate.named_row_not_nameable`). A declaration that names none keeps the bytes
-    /// and the pin it had before this item existed.
+    /// row's key and this pack's name. A row of another kind of this pack's is refused at the ask
+    /// (`gate.named_row_not_nameable`); a marked row the called verb's view does not give is held as an absent one,
+    /// whether the vault holds it or not, so the caller learns nothing of it. A declaration that names none keeps
+    /// the bytes and the pin it had before this item existed.
     /// It can NOT: show the calling pack's body a row, its content or its version; name a kind of the core's or of
     /// another pack (a name that is not one of this declaration's kinds marks nothing); or widen what any body reads.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

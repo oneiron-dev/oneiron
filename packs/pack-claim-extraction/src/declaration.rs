@@ -67,7 +67,9 @@ fn declared_kinds() -> Vec<KindDecl> {
     hint.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
     // Written naming the turn only: it outlives an erase of the message it ties, and goes with the turn's.
     let turn_of = KindDecl::new(kinds::TURN_OF, kinds::TURN_OF, Shape::Table).read_by(ReaderRule::ReadersOfSources);
-    vec![owed, hint, turn_of]
+    // Written naming the source of the last owed row looked at: it goes with that source's erase.
+    let recheck_at = KindDecl::new(kinds::RECHECK_AT, kinds::RECHECK_AT, Shape::Table).read_by(ReaderRule::ReadersOfSources);
+    vec![owed, hint, turn_of, recheck_at]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {

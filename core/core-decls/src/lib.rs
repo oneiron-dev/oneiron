@@ -3,6 +3,7 @@
 //! One module per owner, named after it:
 //! - [`checkin`]: the names of the core's act classes and of the nine guarded effects.
 //! - [`grant`]: who holds a Grant, where it reaches, its kinds, and the input form of `grant.give`.
+//! - [`pack`]: Pack's Setting key (the hold of code until its tests pass) and the warning words of its answers.
 //! - [`people`]: the id and the kind of a person, and the forms of `people.invite` and of the accept.
 //! - [`schedule`]: the declaration of a job.
 //! - [`secret`]: a pack's table of request classes.
@@ -20,6 +21,7 @@
 
 pub mod checkin;
 pub mod grant;
+pub mod pack;
 pub mod people;
 pub mod schedule;
 pub mod secret;

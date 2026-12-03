@@ -39,12 +39,13 @@ fn a_judgement_that_refuses_ends_its_call_and_a_stopped_store_judges_nothing() {
     }
 }
 
-/// The fail-stop of the files boundary covers large bytes: a write of them that the files refuse
-/// stops the store (the bytes may be on the disk in part, or there and not durable), and the next
-/// open goes on from every commit before it.
-/// Old-fix property ST14 of brief 06 (the table in `NOTES.md`).
+/// A write of large bytes that the files refuse at each of its writes (the file written, as on a full disk; its
+/// rename; the flush of the folder) refuses with its own word and leaves no file of them; the store stays open, the
+/// same bytes are staged again and a commit binds them, and the next open goes on from every commit before it. The
+/// store still stops when the removal of the failed files is refused too (the next open sweeps them).
+/// Old-fix property ST14 of brief 06 (the table in `NOTES.md`); the found medium of fo/c-gate-20 (need G3).
 #[test]
-fn st_2_a_write_of_large_bytes_that_fails_stops_the_store() {
+fn st_2_a_write_of_large_bytes_that_fails_leaves_no_file_and_the_store_open() {
     let fk = Arc::new(FileKey::generate());
     for n in 1..=3 {
         let dir = tempfile::tempdir().unwrap();
@@ -52,14 +53,14 @@ fn st_2_a_write_of_large_bytes_that_fails_stops_the_store() {
         let (store, mut w) = Store::open_on(files.clone(), fk.clone(), BUILD).unwrap();
         commit(&mut w, put("a", "1"));
         files.refuse_in(n);
-        assert_eq!(w.stage_blob(b"large bytes").unwrap_err().word, words::IO, "write {n}");
-        assert_eq!(w.stage_blob(b"other bytes").unwrap_err().word, words::STOPPED, "write {n}");
-        assert_eq!(w.apply(Change::from_batch(put("b", "1"), &stamp())).unwrap_err().word, words::STOPPED, "write {n}");
+        assert_eq!(w.stage_blob(b"large bytes").unwrap_err().word, crate::files::STAGING_NOT_WRITTEN, "write {n}");
+        assert_eq!(std::fs::read_dir(dir.path().join("blobs")).unwrap().count(), 0, "no file of them, write {n}");
+        let hash = w.stage_blob(b"large bytes").expect("the store goes on");
+        w.apply(Change::from_batch(put("b", "1").use_blob(key("b"), hash), &stamp())).expect("a commit binds them");
         drop((store, w));
-        let (store, mut w) = Store::open(dir.path(), fk.clone(), BUILD).unwrap();
-        assert_eq!((value(&store.snapshot(), "a").as_deref(), value(&store.snapshot(), "b")), (Some("1"), None));
-        assert!(store.old_carriers().unwrap().iter().all(|c| !matches!(c, Carrier::UnusedBlobFiles { .. })), "the open swept it");
-        commit(&mut w, put("b", "1"));
+        let (store, _w) = Store::open(dir.path(), fk.clone(), BUILD).unwrap();
+        assert_eq!((value(&store.snapshot(), "a").as_deref(), value(&store.snapshot(), "b").as_deref()), (Some("1"), Some("1")));
+        assert_eq!(store.blob_uses(&hash), 1, "write {n}");
     }
 }
 

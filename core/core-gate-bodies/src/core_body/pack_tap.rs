@@ -17,12 +17,12 @@ use crate::types::{ActDraft, CoreAnswer, CoreFacts, CoreVerb};
 use core_base::register::{Name, Refusal};
 use core_checkin::classes;
 use core_decls::grant::powers;
-use core_pack_api::{ADMIT_AGENT, AGENTS_BROUGHT, ActContext, AdmitAgentArgs, AgentOnScreen, Declaration, PlaceFrom, Undo, VerbDecl};
+use core_pack_api::{ADMIT_AGENT, ADMIT_AGENT_OF_ACT, AGENTS_BROUGHT, ActContext, AdmitAgentArgs, AdmitOfActArgs, AgentOnScreen, Declaration, PlaceFrom, Undo, VerbDecl};
 use core_people::PersonId;
 use core_rows::store::{Batch, View};
 
 pub(crate) fn verbs() -> Vec<CoreVerb> {
-    vec![CoreVerb { decl: agents_brought_decl(), run: agents_brought }, CoreVerb { decl: admit_agent_decl(), run: admit_agent }]
+    vec![CoreVerb { decl: agents_brought_decl(), run: agents_brought }, CoreVerb { decl: admit_agent_decl(), run: admit_agent }, CoreVerb { decl: admit_of_act_decl(), run: admit_agent }]
 }
 
 fn agents_brought_decl() -> VerbDecl {
@@ -36,6 +36,11 @@ fn admit_agent_decl() -> VerbDecl {
         power: powers::INVITE,
         ..VerbDecl::write(ADMIT_AGENT, Name::new("pack.admit_agent_args"), Name::new("people.person"), classes::MEMBER_ADD, Undo::ByVerb { verb: super::people::PUT_OUT }, &reaches)
     }
+}
+
+/// Need ADEF-NEW-6: the admission of one agent inside a person's own act, judged as the tap's is, under `people.invite`.
+fn admit_of_act_decl() -> VerbDecl {
+    VerbDecl { name: ADMIT_AGENT_OF_ACT, input: Name::new("pack.admit_of_act_args"), ..admit_agent_decl() }
 }
 
 /// The permissions screen: each agent the declaration brings, with its digest, its powers and its definition to
@@ -106,6 +111,37 @@ pub fn tapped_admission(cx: &ActContext, view: &dyn View, input: &[u8], facts: &
     }
     let admitted = core_people::invitation::admit_brought(&facts.folded.people, signer, &agent.label, &seed, cx.place, true)?;
     let acts = admitted.admission.into_iter().map(super::act).chain([give(admitted.person, agent.grant.powers.clone())]).collect();
+    Ok(TappedAdmission { person: admitted.person, batch: admitted.batch, acts, signer })
+}
+
+/// Need ADEF-NEW-6: the Gate's check of a body's admission of ONE agent inside a person's own act (`ADMIT_AGENT_OF_ACT`),
+/// signed, as the core's invite is, with the key of that person (`signer`). The call comes from the body of a pack
+/// (`CoreFacts::called_by`) inside an act whose proved actor is a person and which is not the pack's own act; the
+/// person may add an agent member at the act's place today (`people.invite`); the agent is named under the pack's
+/// own name; every power of its Grant is one the person holds at the vault, where it is given. Its id is made of the
+/// pack, the agent's name and the digest, so each version's agent is admitted once.
+/// It can NOT give a power past the caller's, admit for a job, an entry that hears or a hook, or sign any other act.
+pub fn act_admission(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<TappedAdmission, Refusal> {
+    super::needs_root(&ADMIT_AGENT_OF_ACT, facts)?;
+    let a: AdmitOfActArgs = args(&admit_of_act_decl(), cx, input)?;
+    let not_tapped = |why: String| Refusal::new(core_pack::words::AGENT_NOT_TAPPED, why);
+    let pack = facts.called_by.ok_or_else(|| not_tapped(format!("{ADMIT_AGENT_OF_ACT} is called by the body of the pack that makes the agent")))?;
+    let signer = super::person_of(cx).ok().filter(|_| !cx.is_own_act_of(pack)).ok_or_else(|| not_tapped(format!("{ADMIT_AGENT_OF_ACT} runs inside a person's own act, not in an act {pack} started itself")))?;
+    if !a.agent.is_under(pack) {
+        return Err(not_tapped(format!("the agent {} is not named under the pack's own name {pack}", a.agent)));
+    }
+    if !crate::core_body::within_reach(cx, view, facts, powers::INVITE).covers(&cx.place) {
+        return Err(Refusal::new(crate::core_body::part_a::words::OUTSIDE_THE_PLACE, format!("the caller may not add an agent member here ({}): the admission is never stronger than the core's invite", powers::INVITE)));
+    }
+    if let Some(power) = a.grant.powers.iter().find(|power| !crate::core_body::within_reach(cx, view, facts, (*power).clone()).covers_reach(&core_grant::Reach::Vault)) {
+        return Err(Refusal::new(crate::core_body::part_a::words::OUTSIDE_THE_PLACE, format!("the agent's Grant names {power}, which the caller does not hold at the vault: it is given no power past the caller's")));
+    }
+    let seed: [&[u8]; 3] = [pack.as_str().as_bytes(), a.agent.as_str().as_bytes(), &a.digest.0];
+    if facts.folded.people.standing(&PersonId::of(&seed)).is_some() {
+        return Err(Refusal::new(core_pack::words::AGENT_ADMITTED_ALREADY, format!("{} with this digest was admitted already", a.agent)));
+    }
+    let admitted = core_people::invitation::admit_brought(&facts.folded.people, signer, &a.label, &seed, cx.place, true)?;
+    let acts = admitted.admission.into_iter().map(super::act).chain([give(admitted.person, a.grant.powers)]).collect();
     Ok(TappedAdmission { person: admitted.person, batch: admitted.batch, acts, signer })
 }
 

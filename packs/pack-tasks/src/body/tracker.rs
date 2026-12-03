@@ -5,10 +5,9 @@
 use super::rows::{task_of_key, task_of_part_key};
 use super::{Act, done, refuse};
 use crate::forms::{TrackerChanged, TrackerHow};
-use crate::{PACK, jobs, keys, kinds, ports, words};
+use crate::{PACK, jobs, kinds, ports, words};
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::decls::setting::Value;
+use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::store::Batch;
 use core_pack_api::{Answer, HeardChanges, HeardHow, PortAnswer, PortCall};
 use std::collections::BTreeMap;
@@ -19,12 +18,8 @@ impl Act<'_> {
             return Err(refuse(words::NO_SUCH_ENTRY, format!("{} is run by the pack's own hearing job alone", jobs::TRACKER_TELL)));
         }
         let heard = HeardChanges::read(input)?;
-        let filler = match self.cx.settings.get(&keys::TRACKER_FILLER) {
-            Some(Value::Text(name)) if !name.is_empty() => Name::parse(name).ok(),
-            _ => None,
-        };
         // Answering acknowledges the stretch. With no filler there is nobody to tell.
-        let Some(filler) = filler else { return done(&0u32, Batch::new()) };
+        let Some(filler) = self.tracker_filler() else { return done(&0u32, Batch::new()) };
         // The tasks the stretch is about, each once: the task of a fact or a result is the first id of its key.
         let mut tasks: BTreeMap<Id, bool> = BTreeMap::new();
         for change in &heard.changes {
@@ -38,7 +33,9 @@ impl Act<'_> {
             // A task that is gone, or that this act's view does not give, is told as gone: no word of it leaves.
             let loaded = if gone { None } else { self.try_load(task) };
             let (place, seen) = (loaded.as_ref().map(|task| task.place), loaded.as_ref().map(|task| self.seen(task, true, &BTreeMap::new())));
-            let request = TrackerChanged { task, how: if seen.is_some() { TrackerHow::Changed } else { TrackerHow::Gone }, seen, place };
+            // The edit number the tracker names in its revise (`ReviseArgs::expected`): it learns it here.
+            let edits = loaded.as_ref().map_or(0, |task| task.meta.edits);
+            let request = TrackerChanged { task, how: if seen.is_some() { TrackerHow::Changed } else { TrackerHow::Gone }, seen, place, edits };
             // The fill is judged AT the task's place, read from the task's row this act's view gave (TASKS-FILL-AT):
             // the filler's entry reads and writes its own rows there. A task told as gone names no place: its fill
             // runs at the vault's level, where this job runs.

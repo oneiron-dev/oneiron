@@ -38,8 +38,8 @@ pub struct CheckRow {
     /// The pin of the try's result the seal speaks of: the check runs against it (old `result_ref`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<Id>,
-    /// The random draw, once, with the value it drew by; `at_random`: the seal was picked for an audit of every
-    /// objective. `None` until a random value reaches a body (HEALTH-RANDOM).
+    /// The random draw, once, with the sample it drew by; `at_random`: the seal was picked for an audit of every
+    /// objective. `None` until the draw's job reached the seal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audit: Option<Draw>,
     /// The completions of the random audit (those of the doubt's check are `completions`).
@@ -106,7 +106,7 @@ pub struct Draw {
     pub for_doubt: bool,
     pub at_random: bool,
     pub at: Moment,
-    /// The random value (0 to 999) the draw was made by; `None` until a random draw ran (need HEALTH-RANDOM).
+    /// The sample (0 to 999, `audit::sample_of`) the random draw was made by; `None` for the check a doubt asks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample: Option<u32>,
 }
@@ -178,22 +178,22 @@ impl HealthBody {
         Ok(Answer { output: encode(&Sealed { seal }), batch, ..Answer::default() }.ending_in(receipts::SEALED))
     }
 
-    /// The random draw: every seal inside the act's place not yet drawn is drawn once by a random value handed to
-    /// the body with the act (`CheckRow::stamp_random`, whose rule a property test drives with a value handed in).
-    /// With no random value (need HEALTH-RANDOM: no random number is made below the host, and a value the caller
-    /// can foresee, the act's id, would tell an agent beforehand that its try goes unchecked) it draws NOTHING and
-    /// stamps nothing: no seal is closed to a later, real draw. The check a flaw or a doubt asks is made in the act
-    /// that seals, not here.
-    pub(super) fn draw(&self, cx: &ActContext, view: &dyn View, _args: DrawArgs) -> Result<Answer, Refusal> {
+    /// The random draw (old `draw_audits_in_txn`): every seal inside the act's place not yet drawn is drawn once, at
+    /// the rate in force in this act, by its own sample from the act's random bytes and the seal's id
+    /// (`audit::sample_of`), stamped on its check with that sample (`CheckRow::stamp_random`). A run again of the
+    /// same act is handed the same bytes; a seal drawn before is never drawn again. Where the core draws no bytes
+    /// for the act (`pack.no_act_random`) the draw is refused and stamps nothing. The check a flaw or a doubt asks is
+    /// made in the act that seals, not here.
+    pub(super) fn draw(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, _args: DrawArgs) -> Result<Answer, Refusal> {
         let rate = audit::rate_in_range(self.int(cx, &keys::AUDIT_RATE)).ok_or_else(|| {
             Refusal::new(words::RATE_OUT_OF_RANGE, "the key health.audit.rate is outside 1 to 1000 per mille")
         })?;
         let mut drawn = Drawn { rate_per_mille: rate, ..Drawn::default() };
         let mut batch = Batch::new();
-        // NEED[HEALTH-RANDOM]: the random value the act would carry; none reaches a body yet, and this loop is untried.
-        let Some(sample) = None::<u32> else { return Ok(Answer { output: encode(&drawn), ..Answer::default() }.ending_in(receipts::DRAWN)) };
+        let random = core.act_random()?;
         for (key, row, mut check) in check_rows(cx, view) {
-            let Some(picked) = check.stamp_random(rate, sample, cx.at) else { continue };
+            let Some(seal) = Id::from_stored(&key.key[..key.key.len().saturating_sub(b"/check".len())]) else { continue };
+            let Some(picked) = check.stamp_random(rate, audit::sample_of(&random, seal), cx.at) else { continue };
             drawn.seals += 1;
             drawn.for_doubt += u32::from(check.draw.is_some_and(|d| d.for_doubt));
             drawn.at_random += u32::from(picked);
