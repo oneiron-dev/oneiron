@@ -300,7 +300,8 @@ pub struct PageTerms {
     pub key: String,
     pub display_name: String,
     pub event_types: Vec<Id>,
-    /// The mail account (mail's id) the booking's invitation leaves from; none: no invitation is sent.
+    /// The mail account (mail's id) the booking's invitation leaves from; none: no invitation is sent. While the
+    /// invitation is closed a page that names one is refused (`booking.invitation_not_offered`).
     #[serde(default)]
     pub invite_from: Option<Id>,
 }

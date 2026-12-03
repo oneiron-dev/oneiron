@@ -4,6 +4,7 @@
 use super::*;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
+use pack_booking::words;
 
 const ORGANISER: &str = "host-desk@example.com";
 
@@ -22,8 +23,11 @@ fn vault_with_mail() -> (Vault, Id) {
 
 fn inviting_page(vault: &mut Vault, from: Id) -> Page {
     let event_type = event_type(vault, &terms("intro"));
-    let terms = PageTerms { key: "invite-door".to_owned(), display_name: "Office hours".to_owned(), event_types: vec![event_type], invite_from: Some(from) };
-    let stored: PageStored = vault.owner(verbs::PAGE_PUT, &PagePut { terms }, home());
+    let naming = |invite_from| PagePut { terms: PageTerms { key: "invite-door".to_owned(), display_name: "Office hours".to_owned(), event_types: vec![event_type], invite_from } };
+    let before = own_rows(vault).len();
+    assert_eq!(refusal_word(vault.owner_answer(verbs::PAGE_PUT, &naming(Some(from)), home())), words::INVITATION_NOT_OFFERED.as_str(), "a page that names a mail account is refused at its put");
+    assert_eq!(own_rows(vault).len(), before, "and nothing is written: the name is not kept");
+    let stored: PageStored = vault.owner(verbs::PAGE_PUT, &naming(None), home());
     let published: Published = vault.owner(verbs::PAGE_PUBLISH, &PageRef { page: stored.page }, home());
     Page { page: stored.page, token: published.page_token, event_type }
 }
@@ -42,12 +46,13 @@ fn invitation_acts(receipts: &[core_gate::types::Receipt]) -> usize {
 }
 
 /// The close, on a vault where the invitation would otherwise go (a connected mail account, calendar's agreement
-/// Setting off): a page that names a mail account is accepted and the booking's row keeps the name; the confirm, a
+/// Setting off): a page that names a mail account is REFUSED at its put with `booking.invitation_not_offered` and
+/// nothing is written; the same page without the name is put and published, and the booking's row names no account; the confirm, a
 /// press again, the Owner's move, a move heard from calendar, the Owner's cancel and a cancel heard from calendar
 /// each open no ask, run neither the pack's job `booking.invite.send` nor `calendar.invite.send` (counted over
 /// every tick's receipts: none), and leave no row of an invitation in calendar and no draft in mail.
 #[test]
-fn while_the_invitation_is_closed_a_confirm_a_move_and_a_cancel_pressed_or_heard_on_a_page_that_names_a_mail_account_open_no_ask_run_no_invitation_act_and_leave_no_draft_in_mail() {
+fn while_the_invitation_is_closed_a_page_that_names_a_mail_account_is_refused_at_its_put_and_a_confirm_a_move_and_a_cancel_pressed_or_heard_open_no_ask_run_no_invitation_act_and_leave_no_draft_in_mail() {
     let (mut vault, account) = vault_with_mail();
     let off = vault.set(None, pack_calendar::keys::INVITE_REQUIRES_AGREEMENT, Value::Bool(false));
     vault.done_or_confirmed(off, &Name::new("setting.set"));
@@ -65,9 +70,9 @@ fn while_the_invitation_is_closed_a_confirm_a_move_and_a_cancel_pressed_or_heard
     let first = confirm(&mut vault, &page, "ada", &held, nine);
     let event = first.booking.expect("booked");
     nothing_of_an_invitation(&mut vault, "the confirm");
-    // The name the page was given is kept: the booking's own row pins it, beside the booker.
+    // The page names no account, and the booking's own row pins none, beside the booker.
     let pinned: Vec<pack_booking::forms::BookingSeen> = own_rows(&mut vault).iter().filter(|(_, row)| row.kind == pack_booking::kinds::BOOKING).filter_map(|(_, row)| row.read_in_form().ok()).collect();
-    assert!(pinned.len() == 1 && pinned[0].booker == BOOKER && pinned[0].invite_from == Some(account), "the booking's row keeps the page's mail account and the booker: {pinned:?}");
+    assert!(pinned.len() == 1 && pinned[0].booker == BOOKER && pinned[0].invite_from.is_none(), "the booking's row pins the booker and no mail account: {pinned:?}");
 
     let again: Confirmed = vault.owner(verbs::CONFIRM, &confirm_ask(&page, "ada", &held, nine), home());
     assert_eq!(again, first);

@@ -6,7 +6,8 @@
 //! operation of the port `booking.payment` is called. The deposit's code stays in the tree, unreached.
 //!
 //! THE INVITATION IS CLOSED UNTIL MAIL'S DRAFT SOURCES ITS RECIPIENTS: no draft is made and no send is armed; a page
-//! that names a mail account is accepted and nothing is sent. The invitation's code stays in the tree, unreached.
+//! that names a mail account is refused at its put and its publish, and nothing is sent. The invitation's code
+//! stays in the tree, unreached.
 //!
 //! Every name the pack declares is a constant here. [`declaration`] is the data the core carries it by; [`body`]
 //! is the compiled body. `PORTED.md` says which old file each pure module stands for.
@@ -297,8 +298,8 @@ pub mod words {
     /// `booking.payment` is called.
     pub const DEPOSIT_NOT_OFFERED: Name = Name::new("booking.deposit_not_offered");
     /// THE INVITATION IS CLOSED UNTIL MAIL'S DRAFT SOURCES ITS RECIPIENTS: no invitation is offered for a booking.
-    /// The word of the close, declared for a caller that asks for one. No verb of this version refuses with it: a
-    /// page that names a mail account is accepted and the name kept, and nothing is sent.
+    /// A page that names a mail account to invite from is refused with it at its put and at its publish, before
+    /// anything is written: the name is not kept, and nothing is sent.
     pub const INVITATION_NOT_OFFERED: Name = Name::new("booking.invitation_not_offered");
     pub const ALL: &[Name] = &[
         PAGE_GONE,

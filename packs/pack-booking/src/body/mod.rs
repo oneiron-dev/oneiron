@@ -51,8 +51,9 @@ pub(crate) fn offered_while_money_is_closed(terms: &EventType) -> Result<(), Ref
 /// mail's draft takes no source for a recipient: an erase of the event would leave the address in the draft. While
 /// this is `false`, the confirm, the move, the cancel and the hearing arm no send, and the job
 /// `booking.invite.send` finds nothing and calls nothing: no draft is made. A page that names a mail account is
-/// accepted and the name is kept (the booking's row pins it); nothing is sent. The invitation's code stays in the
-/// tree behind it, unreached.
+/// refused at its put and at its publish with `booking.invitation_not_offered`; nothing is sent. The Grant asks
+/// none of the invitation's powers and no verb declares its effects. The invitation's code stays in the tree
+/// behind it, unreached.
 pub(crate) const INVITATION_OPEN: bool = false;
 
 /// Whether a booking that pins the mail account `from` is sent an invitation: never while the invitation is closed.

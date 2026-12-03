@@ -1,6 +1,6 @@
 //! The owner's terms: the event type, the page, publishing a page and taking it back.
 
-use super::{BookingBody, Call, PAGE_EVENT_TYPES_CEILING, done, entity_key, offered_while_money_is_closed, page_state_key, read_row, refused, row, token_digest, unreadable};
+use super::{BookingBody, Call, INVITATION_OPEN, PAGE_EVENT_TYPES_CEILING, done, entity_key, offered_while_money_is_closed, page_state_key, read_row, refused, row, token_digest, unreadable};
 use crate::forms::{EventTypePut, EventTypeStored, PagePut, PageRef, PageStateRow, PageStored, PageTerms, Pinned, Published};
 use crate::{keys, kinds, purposes, words};
 use core_pack_api::base::fingerprint::Id;
@@ -102,6 +102,8 @@ impl BookingBody {
     /// page that offers a paid event type is not published.
     pub(super) fn page_publish(&self, call: &Call, args: PageRef) -> Result<Answer, Refusal> {
         let terms = self.page_terms(call, args.page).ok_or_else(page_gone)?;
+        // A page kept by an earlier version with a mail account named is not published while the invitation is closed.
+        offered_while_the_invitation_is_closed(&terms)?;
         let max_lengths = usize::try_from(self.int(call.cx, &keys::EVENT_TYPE_MAX_LENGTHS)).unwrap_or(usize::MAX);
         let mut pinned = Vec::with_capacity(terms.event_types.len() + 1);
         for id in std::iter::once(&args.page).chain(&terms.event_types) {
@@ -139,6 +141,16 @@ fn check_page_terms(terms: &PageTerms) -> Result<(), Refusal> {
     }
     if terms.event_types.len() > PAGE_EVENT_TYPES_CEILING {
         return bad("booking.page offers more event types than the ceiling of 1024");
+    }
+    offered_while_the_invitation_is_closed(terms)
+}
+
+/// THE INVITATION IS CLOSED UNTIL MAIL'S DRAFT SOURCES ITS RECIPIENTS: a page that names a mail account to invite
+/// from is refused at its put and at its publish, before anything is written, as a paid event type is: the host is
+/// told that no invitation goes, and the name is not kept.
+fn offered_while_the_invitation_is_closed(terms: &PageTerms) -> Result<(), Refusal> {
+    if terms.invite_from.is_some() && !INVITATION_OPEN {
+        return Err(Refusal::new(words::INVITATION_NOT_OFFERED, "no invitation is offered for a booking in this version: the page names no mail account to invite from"));
     }
     Ok(())
 }
