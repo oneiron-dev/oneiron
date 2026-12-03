@@ -192,3 +192,27 @@ fn the_booker_claim_states_the_pinned_booker_although_another_attendee_stands_fi
     let bookers: Vec<String> = own_rows(&mut vault).iter().filter_map(|(_, row)| row.read::<ClaimBody>()).filter(|claim| claim.subject.0 == event && claim.predicate == kinds::BOOKER).map(|claim| claim.value).collect();
     assert_eq!(bookers, vec![BOOKER.to_owned()]);
 }
+
+/// What sentence 2's "a replayed press" comes to with answers that are kept nowhere. A repeat of the SAME call id of
+/// a confirm is answered done with an EMPTY output and writes nothing; a press again by a NEW call that presents
+/// the hold token again is answered the recorded answer and the same links. NOT PASSED: "a replayed press gets the
+/// first answer and the same links" for a repeat of one call id.
+#[test]
+fn a_repeat_of_one_call_id_of_a_confirm_is_answered_an_empty_output_and_writes_nothing_and_a_press_again_by_a_new_call_gets_the_recorded_answer() {
+    let mut vault = vault();
+    let page = published_page(&mut vault);
+    let nine = tomorrow(&vault) + 9 * HOUR;
+    let held = hold(&mut vault, &page, "ada", nine);
+    vault.tick_after(10);
+    let call = core_gate::types::CallId::of(&[b"booking door: one confirm told twice"]);
+    let frame = core_pack_api::ActInput { args: postcard::to_allocvec(&confirm_ask(&page, "ada", &held, nine)).expect("plain data"), ..core_pack_api::ActInput::default() }.encode();
+    let tell = |vault: &mut Vault| vault.host().call_with_this_machines_key(call, verbs::CONFIRM, frame.clone(), home()).expect("this machine keeps the Owner's key");
+    let (output, _) = done(tell(&mut vault), &verbs::CONFIRM);
+    let first: Confirmed = postcard::from_bytes(&output).expect("the answer reads");
+    assert_eq!(first.outcome, PressOutcome::Done);
+    let before = own_rows(&mut vault);
+    let (repeated, _) = done(tell(&mut vault), &verbs::CONFIRM);
+    assert_eq!(repeated, Vec::<u8>::new(), "the Gate keeps no answer that carries a link: a repeat of the call id is answered empty");
+    assert_eq!(own_rows(&mut vault), before, "the repeat wrote nothing");
+    assert_eq!(confirm(&mut vault, &page, "ada", &held, nine), first, "a press again by a new call");
+}
