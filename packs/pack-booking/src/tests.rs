@@ -9,18 +9,19 @@ fn the_declaration_validates_and_its_pin_is_stable() {
     assert_eq!(d.pin(), declaration().pin());
 }
 
-/// What the declaration says of the invitation, of a link and of an undo is what the body does: every entry that
-/// arms the invitation's job declares the armed send; the job declares the guarded send, as an outbound send that is
-/// one-way; the three answers that carry a bearer link are kept nowhere; and a verb that nothing undoes says no undo.
+/// What the declaration says of the invitation, of a link and of an undo. THE INVITATION IS CLOSED: no entry arms
+/// its job today, and the declaration keeps, for the code kept in the tree, the armed send on the four entries
+/// that would arm it and the guarded send on the job, an outbound send that is one-way. What the body does today:
+/// the three answers that carry a bearer link are kept nowhere, and a verb that nothing undoes says no undo.
 #[test]
-fn every_entry_that_arms_the_invitation_declares_it_the_job_declares_the_guarded_send_an_answer_with_a_link_is_kept_nowhere_and_a_verb_nothing_undoes_says_no_undo() {
+fn the_declaration_keeps_the_armed_send_on_the_four_entries_of_the_closed_invitation_and_the_guarded_send_on_its_job_an_answer_with_a_link_is_kept_nowhere_and_a_verb_nothing_undoes_says_no_undo() {
     use crate::{effects, jobs, verbs};
     use core_pack_api::decls::checkin::classes::OUTBOUND_SEND;
     use core_pack_api::{Access, Undo};
     let d = declaration();
     let verb = |name: &core_pack_api::base::register::Name| d.verbs.iter().find(|verb| &verb.name == name).expect("a verb the pack declares");
     for arming in [verbs::CONFIRM, verbs::RESCHEDULE, verbs::CANCEL, jobs::HEARD] {
-        assert!(verb(&arming).effects.contains(&effects::INVITATION_ARMED), "{arming} arms the invitation and says so");
+        assert!(verb(&arming).effects.contains(&effects::INVITATION_ARMED), "{arming} declares the armed send of the kept code");
     }
     let job = verb(&jobs::INVITE_SEND);
     assert!(job.effects.contains(&effects::SENT_OUTSIDE));
