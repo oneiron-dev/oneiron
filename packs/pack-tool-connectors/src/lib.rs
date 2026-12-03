@@ -218,8 +218,9 @@ pub mod words {
     /// The server refused the call for its rate (a 429): the text names the wait it gave. The pack sends nothing
     /// again.
     pub const RATE_REFUSED: Name = Name::new("tools.rate_refused");
-    /// The tool was accepted under a slate mode (always ask, ask when unsure) that no call of one tool can be held
-    /// to yet: the text names the mode and what it waits for. Nothing is planned and nothing is sent.
+    /// The tool was accepted under a slate mode (always ask, ask when unsure, or no mode: the ask of its class) that
+    /// no call of one tool can be held to yet: the text names the mode and what it waits for. Nothing is planned
+    /// and nothing is sent. Only a tool whose row says "always allow" is called.
     pub const MODE_NOT_HONOURED: Name = Name::new("tools.mode_not_honoured");
     /// The tool's data ceiling would bind and nothing can enforce it for what a calling run read (the brief's G8):
     /// no call that could leave is made.

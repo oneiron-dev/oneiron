@@ -24,13 +24,14 @@ that says what it waits for, and each is proved with a login bound, with no requ
 
 | What cannot be honoured | The refusal | Waits for | Door (through the base host) |
 | --- | --- | --- | --- |
-| the mode a slate's row gave the tool: "always ask", "ask when unsure" (a row that names none, or "always allow", is called under its verb's class) | `tools.mode_not_honoured`, naming the mode, before anything is planned or previewed | the trial's CR-connectors-1 | `a_tool_accepted_under_an_asking_mode_is_refused_naming_the_mode_with_a_bound_login_and_nothing_leaves` |
+| the mode a slate's row gave the tool: "always ask", "ask when unsure", or none (the slate drafts none for an irreversible or header-bearing tool: it keeps the ask of its class). Only a row that says "always allow" is called | `tools.mode_not_honoured`, naming the mode, before anything is planned or previewed | the trial's CR-connectors-1 | `a_tool_accepted_under_an_asking_mode_is_refused_naming_the_mode_with_a_bound_login_and_nothing_leaves` |
 | the tool's data ceiling, where it binds (below `Header`) | `tools.ceiling_not_enforced`, naming G8 | G8 | `with_a_bound_login_a_read_under_a_ceiling_that_binds_is_refused_naming_g8_and_a_delete_naming_g19_and_no_request_reaches_the_server` |
 | the outcome of a write, a send or a destructive call | `tools.outcome_not_taken`, naming G19; nothing is journalled, so `tools.called` is never earned | G19 with an outcome entry | the same door; `an_explicit_destructive_call_is_refused_naming_g19_before_it_is_journalled_and_nothing_leaves` |
 
 What is still made: a preview (it sends nothing), the listing request of a tool server (`tools/list`, no argument of a
-caller), and a read of a tool whose ceiling is `Header`. The slate drafts "ask when unsure" for a reading tool, so a
-tool accepted as drafted is not called until the Owner gives its row "always allow" (`slate.edit`).
+caller), and a read of a tool whose ceiling is `Header` and whose row says "always allow". The slate drafts "ask when
+unsure" for a reading tool and no mode for a deleting or header-bearing one, so a tool accepted as drafted is neither
+previewed nor called until the Owner gives its row "always allow" (`slate.edit`).
 
 The reading's HIGH lines, one by one:
 - HIGH 1 (the preview keeps the caller's argument): MENDED. The preview names each request by its method, its host and

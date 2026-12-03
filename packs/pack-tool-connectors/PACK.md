@@ -10,8 +10,8 @@ hash.
 - Call a tool with the verb of its class: `tools.call.read`, `tools.call.write`, `tools.call.send` (a write that
   reaches a person or the public outside the vault, or whose server did not say) or `tools.call.destructive`. Name
   the tool's hash from the catalog: a call planned against an older hash is refused with the current one.
-- NOT CALLED YET, each refused with a word that says what it waits for: a tool accepted under "always ask" or "ask
-  when unsure" (`tools.mode_not_honoured`); a tool whose data ceiling is below `Header`
+- NOT CALLED YET, each refused with a word that says what it waits for: a tool whose slate row does not say "always
+  allow" (`tools.mode_not_honoured`); a tool whose data ceiling is below `Header`
   (`tools.ceiling_not_enforced`); every write, send and destructive call (`tools.outcome_not_taken`). Today only a
   read of a tool that takes a header argument is made.
 - A destructive tool shows what it would do first; it runs on a call that says `explicit`.

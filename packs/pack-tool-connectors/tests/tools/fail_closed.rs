@@ -14,9 +14,10 @@ use pack_tool_connectors::forms::*;
 use pack_tool_connectors::{form_names as form, keys, ports, verbs, words};
 use serde_json::json;
 
-/// A tool accepted under "ask when unsure" (what the slate drafts for a reading tool) or "always ask" is not
-/// called: the pack cannot hold a call of one tool to that mode, so the call is refused naming the mode, before
-/// anything is planned or previewed, with the server's login bound. Nothing reaches the server.
+/// A tool accepted under "ask when unsure" (what the slate drafts for a reading tool), under no mode (what it
+/// drafts for a deleting tool: the ask of its class) or under "always ask" is not called: the pack cannot hold a
+/// call of one tool to that mode, so the call is refused naming the mode, before anything is planned or previewed,
+/// with the server's login bound. Nothing reaches the server.
 #[test]
 fn a_tool_accepted_under_an_asking_mode_is_refused_naming_the_mode_with_a_bound_login_and_nothing_leaves() {
     let service = server();
@@ -27,6 +28,13 @@ fn a_tool_accepted_under_an_asking_mode_is_refused_naming_the_mode_with_a_bound_
     let refusal = refused(vault.owner_answer(verbs::CALL_READ, &call_args(drafted, &read, false), home()));
     assert_eq!(refusal.word, words::MODE_NOT_HONOURED, "{refusal:?}");
     assert!(refusal.why.contains("AskWhenUnsure") && refusal.why.contains("CR-connectors-1"), "the refusal names the mode and what it waits for: {refusal:?}");
+    // The deleting tool's row names no mode and keeps the ask of its class: not previewed, not called.
+    let delete = tool(&mut vault, drafted, "delete_note");
+    for explicit in [false, true] {
+        let refusal = refused(vault.owner_answer(verbs::CALL_DESTRUCTIVE, &call_args(drafted, &delete, explicit), home()));
+        assert_eq!(refusal.word, words::MODE_NOT_HONOURED, "{refusal:?}");
+        assert!(refusal.why.contains("of its class"), "the refusal names the mode: {refusal:?}");
+    }
     // The Owner's own "always ask" on every row: no read, no preview and no explicit delete is made.
     let asking = in_force_with_a_bound_login(&mut vault, "notes-2", &[READ, DELETE], Some(slate::Mode::AlwaysAsk));
     let (read, delete) = (tool(&mut vault, asking, "read_note"), tool(&mut vault, asking, "delete_note"));
@@ -55,6 +63,7 @@ fn a_tool_accepted_under_always_ask_that_narrows_in_place_keeps_its_mode_and_is_
     let read = tool(&mut vault, server, "read_note");
     let refusal = refused(vault.owner_answer(verbs::CALL_READ, &call_args(server, &read, false), home()));
     assert_eq!(refusal.word, words::MODE_NOT_HONOURED, "{refusal:?}");
+    assert!(refusal.why.contains("AlwaysAsk"), "the narrowed row still holds the mode it was accepted under: {refusal:?}");
     assert!(service.seen().is_empty(), "nothing reached the server");
 }
 

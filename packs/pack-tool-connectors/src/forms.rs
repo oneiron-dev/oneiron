@@ -154,8 +154,9 @@ pub struct ToolRow {
     /// `tools.screen.on` is off. The tool is clean of no rule named here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules_not_run: Vec<String>,
-    /// The mode the accepted slate's row gave the tool (`None`: its row named none). A call of a tool accepted
-    /// under a mode the pack cannot honour is refused (`tools.mode_not_honoured`).
+    /// The mode the accepted slate's row gave the tool (`None`: its row named none, and keeps the ask of its
+    /// class). Only a tool whose row says "always allow" is called: under any other mode the pack cannot hold the
+    /// call to it, and refuses (`tools.mode_not_honoured`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accepted_mode: Option<crate::slate_forms::Mode>,
 }

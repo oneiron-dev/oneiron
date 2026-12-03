@@ -22,7 +22,7 @@
 - G27 | the class of `tools.call` read from the tool's row | none: three verbs, one for each class (`CHOICE[call-class]`)
 - G124 | the binding of a login names its issuer | none of the gate; the hold of a changed issuer is not built
 - G5 | a login lent as a session into a fenced child process | none of the gate; a child-process server is not built
-- the trial's CR-connectors-1 | a Grant's power and a Check-in mode row that name one tool | sentence 1 in part: a slate row's mode "always ask" or "ask when unsure" cannot be applied to a call of that one tool. Until then the PACK refuses every call of a tool accepted under one of them: `tools.mode_not_honoured` (a row that names no mode, or "always allow", is called under its verb's class)
+- the trial's CR-connectors-1 | a Grant's power and a Check-in mode row that name one tool | sentence 1 in part: a slate row's mode "always ask" or "ask when unsure", and the ask of its class that a row with no mode keeps, cannot be applied to a call of that one tool. Until then the PACK calls only a tool whose row says "always allow" and refuses every other: `tools.mode_not_honoured`
 - the trial's CR-connectors-3 | a repeat of a call after its outcome answers in the verb's output form | none of the gate
 
 ## Built by the core since the brief (checked against the guide)

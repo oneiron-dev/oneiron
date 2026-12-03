@@ -53,10 +53,13 @@ impl ToolsBody {
         if tool.price_micros.is_some() {
             return Err(not_admitted("the tool states a price, and no payer's line can hold it before the request yet (the pack's need TOOLS-N1)".into()));
         }
-        // The slate's row gave the tool a mode. "Always ask" and "ask when unsure" are asks about ONE tool, and no
-        // call of one tool can be held to them yet: such a tool is not called at all, before anything is planned.
-        if let Some(mode @ (crate::slate_forms::Mode::AlwaysAsk | crate::slate_forms::Mode::AskWhenUnsure)) = tool.accepted_mode {
-            return Err(refuse(words::MODE_NOT_HONOURED, format!("the tool was accepted under the mode {mode:?}, which no call of one tool can be held to yet: it waits for a Check-in mode row that names one tool (the trial's CR-connectors-1); nothing is planned and nothing is sent")));
+        // The slate's row gave the tool a mode. "Always ask" and "ask when unsure" are asks about ONE tool, and a
+        // row that names no mode keeps the ask of its class (the slate drafts none for an irreversible or
+        // header-bearing tool): no call of one tool can be held to any of them yet. Only a tool whose row says
+        // "always allow" is called; any other is refused before anything is planned.
+        if tool.accepted_mode != Some(crate::slate_forms::Mode::AlwaysAllow) {
+            let mode = tool.accepted_mode.map_or_else(|| "of its class (its row names none and keeps its ask)".to_owned(), |mode| format!("{mode:?}"));
+            return Err(refuse(words::MODE_NOT_HONOURED, format!("the tool was accepted under the mode {mode}, which no call of one tool can be held to yet: it waits for a Check-in mode row that names one tool (the trial's CR-connectors-1); nothing is planned and nothing is sent")));
         }
         // A tool that sends is a send: called under the send verb alone (old open-world guard). A module's batch
         // says its own class, so its check waits for the plan; every other tool's class is its row's.
