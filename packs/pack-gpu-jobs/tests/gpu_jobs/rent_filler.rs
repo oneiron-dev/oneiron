@@ -101,12 +101,6 @@ pub fn provider_whose_down_asks() -> (Declaration, Provider) {
     provider_of(true, Some(true), Some(classes::DELETE_ITEMS), false)
 }
 
-/// The same, with the entry declared in the class of the offerer's own let-go (reversible work, one way): it asks
-/// when a job calls it, and one yes to a let-go of that class may cover it.
-pub fn provider_whose_down_asks_in_the_class_of_the_let_go() -> (Declaration, Provider) {
-    provider_of(true, Some(true), Some(classes::REVERSIBLE_WORK), false)
-}
-
 /// A provider whose entry that makes a box ASKS (declared one way, in a class that asks): a rent's call of it is
 /// held for the Owner's yes.
 pub fn provider_whose_up_asks() -> (Declaration, Provider) {

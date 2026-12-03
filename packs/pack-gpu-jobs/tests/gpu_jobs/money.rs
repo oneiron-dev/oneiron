@@ -842,10 +842,12 @@ fn a_held_down_of_an_unknown_box_whose_row_changed_between_the_ask_and_the_owner
 }
 
 /// A person's let-go is bound to the box's row like the loop's. A caller who is asked first names the box's row in
-/// the frame (`ActInput::binds`): the Owner's ONE yes then covers the let-go and its request to the provider.
+/// the frame (`ActInput::binds`): the Owner's ONE yes then covers the let-go and its request to the provider. The
+/// provider's entry is declared as a real provider's is: one way, in the class of deleting items. The let-go is
+/// declared in that class too (it deletes a rented machine and its disk), so the one yes covers both.
 #[test]
 fn a_members_let_go_whose_frame_names_the_boxs_row_is_one_ask_and_one_down_under_the_owners_one_yes() {
-    let (mut vault, box_id) = a_box_up_at(rent_filler::provider_whose_down_asks_in_the_class_of_the_let_go(), "box-a-member-lets-go");
+    let (mut vault, box_id) = a_box_up_at(rent_filler::provider_whose_down_asks(), "box-a-member-lets-go");
     let bea = vault.let_in("Bea", Some(home()));
     vault.give(core_pack_api::decls::grant::Holder::person(bea.person), None, &[verbs::BOX_LET_GO], core_grant::Reach::At(home()));
     let asks_before = vault.open_asks().len();
