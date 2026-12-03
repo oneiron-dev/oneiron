@@ -242,7 +242,7 @@ impl CompiledBody for HealthBody {
             n if n == &verbs::CARD_SETTLE => self.card_settle(cx, view, core, self.args(n, cx, input)?),
             n if n == &verbs::CARD_ASK => self.card_ask(cx, view, core, self.args(n, cx, input)?),
             n if n == &verbs::SEAL_CONFESS => self.confess(cx, view, core, self.args(n, cx, input)?),
-            n if n == &verbs::SEAL_DRAW => self.draw(cx, view, self.args_or_default(n, cx, input)?),
+            n if n == &verbs::SEAL_DRAW => self.draw(cx, view, core, self.args_or_default(n, cx, input)?),
             n if n == &verbs::CHECK_COMPLETE => self.complete(cx, view, core, self.args(n, cx, input)?),
             _ => Err(no_such_entry(name)),
         }
