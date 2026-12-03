@@ -1,4 +1,26 @@
-# The lane economy (`lane`): notes of the first build and of the first mend run
+# The lane economy (`lane`): notes of the first build and of the two mend runs
+
+THE SECOND MEND RUN (the second reading of the first mend; each line's answer is in the hand-in): the hook judges
+every order by ONE list of managed offers at the vault, `lane.managed_offers` (a key set at the vault only, so a hook
+at any place reads the same list); a lane's own `lane.offers` must lie inside it, and an offer outside is refused on
+the lane's acts with `lane.offer_managed_by_no_lane`; an unclaimed order placed anywhere that its limits do not bind
+away from every managed offer is skipped, naming the managed offers it could land on. A seat reads its family through
+`project.read_parent_chain` and refuses an id that names no project the act can read (`lane.family_not_under_lane`);
+the rest of the rule (not UNDER the lane, for every actor) waits on LANE-N3. A review whose project's seats cannot be
+read is refused (`lane.seats_unreadable`). The false `#[serde(default)]` claims are gone (no stored rows exist; every
+field of a stored form is written and read in its place); a stored row that does not decode is named
+(`lane.row_unreadable`, its kind and count), never dropped. The overdue door asserts the job's one firing.
+- THE THREE RECEIPTS AT THE DUE TICK (LANE-F1): traced. The body of `lane.review.overdue` is entered ONCE at the due
+  tick; the job's two other applied receipts there are the core's run of the job (Run's own bookkeeping under the
+  job's verb) and change no row of the pack. Not the pack's.
+- THE ADMIT'S UNDO, by the ruling: AS BUILT. The inverse of `lane.arm.admit` is `lane.arm.invalid` (withdrawn),
+  which closes the arm unscored; a kill would score a loss the family did not earn.
+- THE COHORT: a two-rule lane draws by the arm's hash, not by seeded blocks: this is the old code's behaviour (the
+  old admit drew by the arm's hash too and assigned no block); `cohort::cohort_rule` is ported and not called.
+- AN ERASED PERSON'S ID in arm, forecast, verdict, seat and review rows stays: the core offers a pack no hearing of
+  a person's erase for a row that NAMES an actor and is keyed by something else (`goes_with` is for a row keyed by
+  the person). Need LANE-N8.
+
 
 THE FIRST MEND RUN (the second reading of the first build, line by line; each line's answer is in the hand-in): every
 row is now written through Memory with the lane's project as its source; the hook judges an order by its binding
@@ -27,7 +49,7 @@ of seconds of this pack stands in for that line.
 |---|---|---|---|
 | 1 | one claim: the hold on the period's line, the order a nested act, no second hold on a replay; a forecast after the claim refused | NOT PASSED | G57. The late rule itself (`lane.forecast_late` when a claim was ever made at the rung) is wired: `lane.arm.forecast` reads the rows of `lane.claim`; no verb writes one yet. The rule's cases are the properties of `arm::tests`. |
 | 2 | fewer seconds billed than held: settled once, the smaller charged | NOT PASSED | G57 |
-| 3 | a claim that does not fit is refused with the short pool and the largest amount; an order with no claim on a managed offer is skipped, an Owner's too; the same order on an offer no lane names runs | NOT PASSED as a whole | First half: G57 (the same refusal is proved for an ADMIT whose first allowance does not fit: `an_arm_holds_its_first_allowance_from_its_admit_and_an_admit_that_does_not_fit_is_refused_with_the_short_pool_and_the_largest_amount_that_fits`). Second half NOT PASSED: NAMES-GAP[gpu-jobs] (no read of the offers an order may land on, no placement that leaves out another pack's offers, the chosen machine not told before the send). What is proved, failing closed (`an_order_with_no_claim_that_could_land_on_an_offer_lane_offers_names_is_skipped_and_one_bound_to_offers_no_lane_names_runs_whatever_it_wishes`): an order bound to the managed offer and one that names nothing are skipped with `lane.offer_managed`, an Owner's too; a wish alone neither blocks nor frees; an order whose limits bind it to an offer no lane names runs. Its limits are below ("The hook's reach"); the claim's own order passing the hook is need LANE-N1. |
+| 3 | a claim that does not fit is refused with the short pool and the largest amount; an order with no claim on a managed offer is skipped, an Owner's too; the same order on an offer no lane names runs | NOT PASSED as a whole | First half: G57 (the same refusal is proved for an ADMIT whose first allowance does not fit: `an_arm_holds_its_first_allowance_from_its_admit_and_an_admit_that_does_not_fit_is_refused_with_the_short_pool_and_the_largest_amount_that_fits`). Second half NOT PASSED: NAMES-GAP[gpu-jobs] (no read of the offers an order may land on, no placement that leaves out another pack's offers, the chosen machine not told before the send). What is proved, failing closed (`an_order_with_no_claim_that_could_land_on_a_managed_offer_of_the_vault_is_skipped_at_any_place_and_one_bound_to_offers_no_lane_names_runs_whatever_it_wishes`): an order bound to the managed offer and one that names nothing are skipped with `lane.offer_managed`, naming the offer, an Owner's too, at the lane and at a project with no lane; a wish alone neither blocks nor frees; an order whose limits bind it to an offer no lane names runs. Its limits are below ("The hook's reach"); the claim's own order passing the hook is need LANE-N1. |
 | 4 | two machines claim the last seconds: one stands | NOT PASSED | G57 (the line's issuer) |
 | 5 | an unknown end: the hold stays; a late receipt charges it; the Owner's write-off | NOT PASSED | G57 |
 | 6 | the admitter, the verdict's author, the reserver, the declared runner (also under a second credential) and a lead cannot confirm a promote; a reviewer who is none of them can; the confirm opens the next rung and publishes nothing | NOT PASSED as a whole | G76, LANE-N5, G57. Proved with three distinct proved actors, each refused with what it is (`the arm's admitter`, `the verdict's author`, `the declared runner`), an independent reviewer confirms, the next rung opens, the pack declares no port and no request: `the_arms_admitter_the_verdicts_author_and_the_declared_runner_cannot_confirm_a_promote_and_a_reviewer_who_is_none_of_them_can_and_the_confirm_opens_the_next_rung`. The lane's LEAD is refused by the body (read through `project.read_seats`), but no door can seat a lead (LANE-N5). The runner under a second credential is G76; the one who reserved a claim is added where claims exist (G57). |
@@ -156,11 +178,11 @@ NOT kept, each with its reason:
 - `// CHOICE[lane-notice]`, `// CHOICE[lane-10653]`, `// CHOICE[lane-10524]`, `// CHOICE[lane-4]`: as the brief has them.
 
 ## The hook's reach (what the test of sentence 3 does NOT prove)
-- The hook reads `lane.offers` in force AT THE ORDER'S PLACE. An order placed at another project is not skipped
-  unless the Owner sets `lane.offers` at the vault.
+- The hook reads the vault's one list `lane.managed_offers` (set at the vault only), the same at every place: an
+  order placed at the vault, the root or a project with no lane is judged as one placed at a lane.
 - It reads only the machines an order's limits BIND it to (`limits.machines`); a wish binds nothing and is not read.
   `gpu` chooses the machine after the hook and names no read of where an order may land: so the hook FAILS CLOSED.
-  With a managed offer at the place, an order whose limits do not bind it away from every managed offer is skipped,
+  With a managed offer in the vault, an order whose limits do not bind it away from every managed offer is skipped,
   even when no machine it could really land on is managed (NAMES-GAP[gpu-jobs], a line for the lead).
 - With no claim built, a managed offer takes no order at all; the Owner takes it back by one Setting.
 - The door places with `gpu.order.place`. `gpu.order.place_open` (a send, for a workload that opens a network) runs
