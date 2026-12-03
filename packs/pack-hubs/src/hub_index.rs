@@ -138,18 +138,31 @@ fn github_shorthand(endpoint: &str) -> Option<String> {
     (valid(owner) && valid(repo)).then(|| format!("https://github.com/{owner}/{repo}.git"))
 }
 
+const PATH_NOT_PLAIN: &str = "a path on the host is written with no `.` and no `..` part";
+
+/// An absolute path on the host as it is kept. The old fetcher kept its canonical form (`std::fs::canonicalize`);
+/// a pack opens no file, so a path with a `.` or `..` part is refused and none is kept as typed. A link in the
+/// path is the host's bounded reader's to resolve.
+fn plain_absolute_path(path: &str) -> Result<String, &'static str> {
+    if path.split('/').any(|part| part == "." || part == "..") {
+        return Err(PATH_NOT_PLAIN);
+    }
+    Ok(path.to_owned())
+}
+
 /// A git hub's endpoint as it is kept (the old git fetcher's `normalize_endpoint`): the `owner/repo` shorthand
-/// written out; an absolute path of a repository on the host, as written (the host's reader resolves it); else an
+/// written out; an absolute path of a repository on the host, in its plain form ([`plain_absolute_path`]); else an
 /// `http` or `https` URL with no user, password, query or fragment, in the URL's own form.
 ///
 /// # Errors
-/// The endpoint is none of the three: "invalid Git endpoint", or "Git endpoint scheme or credentials refused".
+/// The endpoint is none of the three: "invalid Git endpoint", or "Git endpoint scheme or credentials refused"; or
+/// its path is not plain.
 pub fn checked_git_endpoint(endpoint: &str) -> Result<String, &'static str> {
     if let Some(url) = github_shorthand(endpoint) {
         return Ok(url);
     }
     if endpoint.starts_with('/') {
-        return Ok(endpoint.to_owned());
+        return plain_absolute_path(endpoint);
     }
     let url = url::Url::parse(endpoint).map_err(|_| "invalid Git endpoint")?;
     if !matches!(url.scheme(), "https" | "http") || !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() {
@@ -163,12 +176,12 @@ pub fn checked_git_endpoint(endpoint: &str) -> Result<String, &'static str> {
 /// host's bounded reader's to say: a pack opens no file.
 ///
 /// # Errors
-/// The endpoint is no absolute path.
+/// The endpoint is no absolute path, or the path is not plain.
 pub fn checked_local_endpoint(endpoint: &str) -> Result<String, &'static str> {
     if !endpoint.starts_with('/') {
         return Err("a local folder hub requires an absolute directory on the engine host");
     }
-    Ok(endpoint.to_owned())
+    plain_absolute_path(endpoint)
 }
 
 /// `reference` joined to the endpoint, checked as the endpoint is, and of the endpoint's origin.
@@ -468,5 +481,15 @@ mod tests {
         for refused in ["https://git.example/shelf", "file:///srv/shelf", "heron/shelf", "shelf"] {
             assert!(checked_local_endpoint(refused).is_err(), "{refused}");
         }
+    }
+    /// The old fetcher kept an absolute path in its canonical form (`std::fs::canonicalize`, for a git hub and for
+    /// a local folder). A pack opens no file: a path with a `.` or `..` part is refused, never kept as typed.
+    #[test]
+    fn an_absolute_path_with_a_dot_or_dot_dot_part_is_refused_for_a_git_hub_and_for_a_local_folder() {
+        for refused in ["/srv/../etc/shelf", "/srv/./shelf", "/srv/shelf/..", "/.."] {
+            assert_eq!(checked_git_endpoint(refused), Err(PATH_NOT_PLAIN), "{refused}");
+            assert_eq!(checked_local_endpoint(refused), Err(PATH_NOT_PLAIN), "{refused}");
+        }
+        assert_eq!(checked_git_endpoint("/srv/shelf..d/.hidden"), Ok("/srv/shelf..d/.hidden".into()));
     }
 }

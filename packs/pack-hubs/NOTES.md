@@ -2,9 +2,11 @@
 
 After the second mend: `cargo check -p pack-hubs` after a one-line edit 0.48 s (with the workspace 0.64 s);
 `cargo test -p pack-hubs`, build and run after such an edit, 4.60 s (63 unit tests, 31 doors through the base
-host; the run alone 2.0 s). Lines of Rust: 5,889 (code 3,497, tests 2,392). One run of
-`tools/crate_seconds.sh pack-hubs` on the builders' machine while other builds ran (load 8). The second mend
-added 4 lines of code and 14 of tests; the old lines its one mend stands for: `skill_hub/package_work.rs` (33).
+host; the run alone 2.0 s; measured one commit before the last mend, which added one unit test: 64). Lines of
+Rust: 5,912 (code 3,510, tests 2,402). One run of `tools/crate_seconds.sh pack-hubs` on the builders'
+machine while other builds ran (load 8). The second mend added 17 lines of code and 24 of tests; the old
+lines its two mends stand for: `skill_hub/package_work.rs` (33) and the two endpoint rules of
+`skill_hub/git_fetch.rs` (lines 302 to 345).
 Files opened outside the crate in the second mend: about 40. The numbers of the runs before it:
 
 
@@ -20,12 +22,18 @@ large bytes, the taker pack's forms and declaration, nine files of the old repos
 
 ## The second mend (after a second reading of the first mend: 11 lines not mended, 4 half, one new)
 
-One line was mended; the others are stopped by the core, by the port's forms or by a ruling, each named here.
+Two lines were mended; the others are stopped by the core, by the port's forms, by a ruling or by the run's
+minutes, each named here.
 - THE COUNT OF FILES (old `skill_hub/package_work.rs`, `skill_hub/skill_archive.rs`, the fix 10100: "No source-file
   count refuses a package"; the old test `hub_package_rejects_file_count_above_limit` keeps a package of 4097
   files). The default of `hubs.package.max_files` was 4096 and refused that package; it is 5,242,880 now, the
   count the expanded bound of 40 MiB already allows at 8 bytes a file. Test (red before: 4097 files refused):
   `a_package_one_file_past_the_old_cap_of_4096_files_is_kept_under_the_default_bounds`.
+- A PATH ON THE HOST IS KEPT IN ITS PLAIN FORM (old `skill_hub/git_fetch.rs`, `normalize_endpoint` and
+  `normalize_local_endpoint`: both keep `std::fs::canonicalize` of the path). A pack opens no file, so the
+  endpoint of a git hub or of a local folder with a `.` or `..` part is refused and none is kept as typed; a
+  link in the path stays the host's bounded reader's to resolve. Test (red before: `/srv/../etc/shelf` was kept):
+  `an_absolute_path_with_a_dot_or_dot_dot_part_is_refused_for_a_git_hub_and_for_a_local_folder`.
 - THE JOB AND A HELD REF: NOT MENDED, need HUB-N3. The line is true and was run red through the base host: with
   two followed refs and the second ref's transport held for an ask, the first ref's hub is asked once at the
   firing and once more after the Owner's yes (3 requests seen where 2 are right), and while the act waits the
