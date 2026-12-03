@@ -226,6 +226,8 @@ impl ToolsBody {
             sends_outward: sends_outward(tool.class, tool.stays_inside),
             rules_not_run: tool.rules_not_run,
             not_enforced_yet: not_enforced_yet(tool.data_ceiling, tool.price_micros),
+            header_parameters: tool.header_parameters,
+            requests: tool.http,
         })
     }
 }

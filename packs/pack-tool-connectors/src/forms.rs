@@ -385,6 +385,11 @@ pub struct ToolDescribed {
     pub rules_not_run: Vec<String>,
     /// As `ToolSeen::not_enforced_yet`.
     pub not_enforced_yet: Vec<String>,
+    /// The header names its arguments travel in, as admitted (no value, no credential).
+    pub header_parameters: Vec<String>,
+    /// Where one call of it goes, as admitted (`ToolRow::http`): a described API's operation (method, path), or the
+    /// request shapes a module's tool described (host, method, path). The server's endpoint is its `Transport`.
+    pub requests: Option<String>,
 }
 
 // The forms of the port `tools.module`. A module pack spells them again from the published names.

@@ -28,6 +28,10 @@ fn a_tool_that_takes_a_header_argument_is_admitted_at_the_header_class_and_a_low
     assert_eq!(plain.not_enforced_yet, vec![CEILING_NOT_ENFORCED.to_owned()], "the catalog says it");
     let described: ToolDescribed = vault.owner(verbs::DESCRIBE, &ToolRef { server: registered.server, tool: "read_note".into() }, home());
     assert_eq!(described.not_enforced_yet, vec![CEILING_NOT_ENFORCED.to_owned()], "the describe says it");
+    // The Owner's describe shows what his yes covers: the header names and where a call goes.
+    let traced_seen: ToolDescribed = vault.owner(verbs::DESCRIBE, &ToolRef { server: registered.server, tool: "traced_read".into() }, home());
+    assert_eq!(traced_seen.header_parameters, vec!["x-trace".to_owned()]);
+    assert!(traced_seen.requests.as_deref().is_some_and(|text| text.contains("/traced_read/") && text.to_ascii_lowercase().contains("get")), "{:?}", traced_seen.requests);
     let rows = slate_seen(&mut vault, registered.slate_waiting.expect("a slate waits")).rows;
     let shown = |name: &str| rows.iter().find(|row| row.subject == slate::Subject::Thing(name.into())).expect("a row of the tool").shown;
     assert_eq!((shown("traced_read"), shown("read_note")), (slate::DataClass::Header, slate::DataClass::Public), "the slate shows the ceiling the tool is admitted with");
