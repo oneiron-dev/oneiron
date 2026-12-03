@@ -1,8 +1,8 @@
 //! Sentence 6 by the hearing way. A delivery of `channels` (a plain table read by the readers of its sources) is
 //! told to this pack's entry that hears, which writes one signal for the address that spoke.
 //!
-//! Two vaults. In the first the REAL channels pack stands beside this one with its own test platform: its send is
-//! refused today, before any delivery lands (the pin at the end says why). In the second the channels pack's REAL
+//! Two vaults. In the first the REAL channels pack stands beside this one with its own test platform: its send
+//! goes out under the address this pack selects and its delivery is heard. In the second the channels pack's REAL
 //! declaration (the kind, its reader rule) carries a body of the tests' own whose `channels.send` writes the
 //! delivery row the real send writes, in the publisher's own form and from the same two sources.
 
@@ -10,13 +10,13 @@
 #[allow(dead_code)]
 mod platform;
 
-use super::harness::{address, home, login_handle};
+use super::harness::{address, elsewhere, home, login_handle};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{RecordId, WriteContext, Writer, WriterClass, record_key};
 use core_pack_api::rows::store::{Draft, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin};
-use pack_channel_identity::forms::{BindArgs, Changed, ReadAnswer, ReadArgs, SignalSort, Standing};
+use pack_channel_identity::forms::{BindArgs, Changed, PinArgs, Pinned, ReadAnswer, ReadArgs, Selected, SignalSort, Standing};
 use pack_channel_identity::verbs;
 use pack_channels::forms::{BindArgs as ThreadArgs, Binding, Bound, Delivery, DeliveryState, Route, SendArgs};
 use pack_channels::kinds;
@@ -126,23 +126,35 @@ fn deliveries_heard_from_channels_are_written_as_signals_once_each_and_with_the_
     assert_eq!(signals(&mut vault, identity), (24, 1), "no call by hand reaches the entry that hears");
 }
 
-/// TODAY'S TRUTH, a pin that turns round when the two packs spell one frame: the real channels pack asks
-/// `identity.select` with a frame that names the thread's own place and with arguments of two fields; this pack's
-/// verb acts at the call's place and reads three. The send is refused before its platform is asked, so no
-/// delivery of the real send lands beside this pack.
+/// Sentence 6 through the base host, with the REAL channels pack beside this one: its send asks
+/// `identity.select` with a frame that names the thread's own place and with arguments of two fields (no
+/// relationship), and the thread's passport answers who speaks. One delivery lands, this pack hears it and writes
+/// one signal. A frame that names another place than the thread's own is refused: a caller chooses no place.
 #[test]
-fn today_a_send_of_the_real_channels_pack_beside_this_pack_is_refused_no_identity_and_no_delivery_lands() {
+fn a_send_of_the_real_channels_pack_goes_out_under_the_address_this_pack_selects_one_delivery_lands_and_is_heard_as_one_signal_and_a_frame_naming_another_place_is_refused() {
     let (platform_declaration, platform_body) = platform(PLATFORM, Service::Answers);
     let beside = Build::default().with_pack(pack_channels::declaration(), pack_channels::body()).with_pack(platform_declaration.clone(), platform_body);
     let mut vault = vault(beside, vec![pack_channels::declaration(), platform_declaration]);
     let identity = account(&mut vault);
     let thread: Bound = vault.owner(pack_channels::verbs::THREAD_BIND, &ThreadArgs { thread: None, to: Some(Binding { platform: Name::new(PLATFORM), outside: "conversation-1".into() }), contacts: vec![CONTACT.into()] }, home());
+    // Channels names no relationship: the thread's passport says who speaks.
+    let pinned: Pinned = vault.owner(verbs::PIN, &PinArgs { thread: thread.thread.clone(), identity }, home());
+    assert_eq!(pinned.identity, identity);
+    // The bytes channels writes, two fields, in a frame that names the thread's own place: read as no relationship.
+    let two_fields = |place| ActInput { place: Some(place), args: postcard::to_allocvec(&(thread.thread.clone(), Name::new(PLATFORM))).expect("plain data"), ..ActInput::default() };
+    let chosen: Selected = postcard::from_bytes(&done(vault.owner_frame(verbs::SELECT, two_fields(home()), home()), &verbs::SELECT).0).expect("the selection's answer");
+    assert_eq!((chosen.identity, chosen.address.as_str(), chosen.pinned), (identity, ACCOUNT, true));
+    // Another place than the thread's own, in the frame: refused, whoever asks and wherever the call is made.
+    for at in [home(), elsewhere()] {
+        let other = refused(vault.owner_frame(verbs::SELECT, two_fields(elsewhere()), at));
+        assert_eq!(other.word.as_str(), "pack.input_frame", "{other:?}");
+    }
     let turn = note(&mut vault, "the heron stands in the reeds at dawn");
     let args = SendArgs { word: "send".into(), thread: thread.thread, turn, about: None, mark: None, take_back: false };
-    let refusal = refused(vault.owner_frame(pack_channels::verbs::SEND, send_frame(&args), home()));
-    assert_eq!(refusal.word.as_str(), "channels.no_identity", "{refusal:?}");
-    assert!(refusal.why.contains("pack.input_frame"), "the frame of identity.select is what is refused: {refusal:?}");
+    done(vault.owner_frame(pack_channels::verbs::SEND, send_frame(&args), home()), &pack_channels::verbs::SEND);
     vault.ticks(8);
-    assert_eq!(signals(&mut vault, identity), (0, 0));
-    assert!(vault.stored_rows().into_iter().all(|(key, _)| key.table != kinds::TABLE_DELIVERY), "no delivery landed");
+    assert_eq!(signals(&mut vault, identity), (1, 0), "the delivery its platform took is heard as one signal");
+    vault.ticks(8);
+    assert_eq!(signals(&mut vault, identity), (1, 0), "told once");
+    assert_eq!(vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::TABLE_DELIVERY).count(), 1, "one delivery landed");
 }

@@ -93,6 +93,22 @@ fn decode<T: DeserializeOwned>(bytes: &[u8], what: &str) -> Result<T, Refusal> {
     postcard::from_bytes(bytes).map_err(|_| unreadable(what))
 }
 
+/// The arguments of `identity.select`, whole or with its LAST field left out: a caller that knows no
+/// relationship writes the thread and the platform alone, and that reads as no relationship named. Bytes cut
+/// anywhere else, and bytes with anything after the last field, do not read.
+fn select_args(bytes: &[u8]) -> Result<crate::forms::SelectArgs, Refusal> {
+    let exactly = |bytes: &[u8]| match postcard::take_from_bytes::<crate::forms::SelectArgs>(bytes) {
+        Ok((args, [])) => Ok(args),
+        Ok(_) => Err(postcard::Error::DeserializeBadEncoding),
+        Err(error) => Err(error),
+    };
+    match exactly(bytes) {
+        Err(postcard::Error::DeserializeUnexpectedEnd) => exactly(&[bytes, &[0]].concat()),
+        read => read,
+    }
+    .map_err(|_| unreadable("the selection"))
+}
+
 fn encode<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("plain data")
 }
@@ -247,9 +263,10 @@ impl CompiledBody for IdentityBody {
             return run.heard(input);
         }
         let verb = self.0.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| refuse(words::NO_SUCH_ENTRY, format!("the identity pack has no entry {name}")))?;
-        let args = read_input(verb, &cx.place, input)?.args;
+        let read = read_input(verb, &cx.place, input)?;
+        let args = read.args;
         match name {
-            n if n == &verbs::SELECT => run.select(decode(&args, "the selection")?),
+            n if n == &verbs::SELECT => run.select(select_args(&args)?, read.place),
             n if n == &verbs::READ => run.read(decode(&args, "the read")?, false),
             n if n == &verbs::READ_OWN => run.read(decode(&args, "the read")?, true),
             n if n == &verbs::PIN => run.pin(decode(&args, "the pin")?, false),
