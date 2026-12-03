@@ -72,6 +72,25 @@ fn the_packs_own_table_of_outside_requests_is_empty() {
     assert!(decl.ports_offered.iter().flat_map(|port| &port.operations).all(|operation| !operation.leaves_vault()));
 }
 
+/// The ask of a verdict is known by its question, put to people the pack would ask today: an Owner added since
+/// the ask leaves it the verdict's ask; an ask that reached anyone else, or that names another verdict, is not it.
+#[test]
+fn the_ask_of_a_verdict_is_known_by_its_question_when_an_owner_was_added_since_and_never_when_it_reached_someone_the_pack_would_not_ask() {
+    use crate::tasks_forms::{AskSpecFirst, is_the_ask_of, tradeoff_ask};
+    let id = |n: u8| core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("experiment.ask_test"), &[&[n][..]]);
+    let (verdict, first_owner, added_owner, writer) = (id(1), id(2), id(3), id(4));
+    let seen = |verdict, who: Vec<core_pack_api::base::fingerprint::Id>| {
+        let spec = tradeoff_ask(verdict, who);
+        AskSpecFirst { what: spec.what, options: spec.options, rec: spec.rec, who: spec.who, need: spec.need, decide: spec.decide, until: spec.until, default: spec.default, consult: spec.consult }
+    };
+    let today = tradeoff_ask(verdict, vec![first_owner, added_owner]);
+    assert!(is_the_ask_of(&seen(verdict, vec![first_owner]), &today), "an Owner was added since the ask");
+    assert!(is_the_ask_of(&seen(verdict, vec![added_owner, first_owner]), &today), "the order of those asked says nothing");
+    assert!(!is_the_ask_of(&seen(verdict, vec![first_owner, writer]), &today), "it reached the candidate's writer");
+    assert!(!is_the_ask_of(&seen(verdict, Vec::new()), &today), "it reached nobody");
+    assert!(!is_the_ask_of(&seen(id(9), vec![first_owner]), &today), "the ask of another verdict");
+}
+
 fn encoded<T: serde::Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("plain data")
 }

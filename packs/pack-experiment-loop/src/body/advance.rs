@@ -1,8 +1,8 @@
 //! The pack's own job: for each running campaign it confirms what was exposed and has no verdict yet, and serves a
 //! ready candidate that has no standing verdict (or an unknown one) on the newest sealed held-out cohort that has
 //! not retired. It does both by nested calls of `experiment.expose` and `experiment.confirm`, so the exposure is a
-//! commit of its own before any case is read. A verdict "trade-off" with no pick and no ask goes to
-//! `experiment.tradeoff`.
+//! commit of its own before any case is read. A verdict "trade-off" with no pick goes to `experiment.tradeoff`:
+//! with no ask yet it is asked; with an ask, its settlement is read and becomes the pick.
 //!
 //! REWRITE of one attempt end to end (old `skill_optimize/job.rs`) and PORT of the size of one pass (old
 //! `autoreason_campaign/research/continuation/pass.rs`): 16 steps over 32 roots, the rest stays owed.
@@ -137,7 +137,8 @@ pub(crate) fn heard(call: &Call, input: &[u8]) -> Result<Answer, Refusal> {
 /// A piece of work a pass found: a serving of a ready candidate, or a trade-off with no pick and no ask.
 enum Work {
     Serve { args: ScoreArgs, cohort_place: Place, exposed: bool },
-    Tradeoff { of: VerdictRef, verdict: RowKey },
+    /// `asked`: an ask of it stands; the step reads its settlement, after every fresh step.
+    Tradeoff { of: VerdictRef, verdict: RowKey, asked: bool },
 }
 
 /// One pass: over every running campaign within reach, or over those named. It goes on fairly from durable
@@ -178,9 +179,10 @@ fn pass(call: &Call, only: Option<&BTreeSet<Id>>) -> Result<Answer, Refusal> {
                 work.push((*id, *place, Work::Serve { args: ScoreArgs { candidate: of, cohort }, cohort_place, exposed }));
             }
         }
-        // A standing verdict "trade-off" that has no pick and no ask yet goes to the ladder: the pack's own act.
-        for (of, verdict) in super::scoring::unsettled_tradeoffs(call, *id, stored_campaign)? {
-            work.push((*id, *place, Work::Tradeoff { of, verdict }));
+        // A standing verdict "trade-off" that has no pick goes to the pack's own act: with no ask yet, to the
+        // ladder; with an ask, to the read of its settlement, which records the pick once one asked has answered.
+        for (of, verdict, asked) in super::scoring::unsettled_tradeoffs(call, *id, stored_campaign)? {
+            work.push((*id, *place, Work::Tradeoff { of, verdict, asked }));
         }
     }
     let mut batch = Batch::new();
@@ -191,7 +193,8 @@ fn pass(call: &Call, only: Option<&BTreeSet<Id>>) -> Result<Answer, Refusal> {
         for (id, place, piece) in &work {
             let standing = match piece {
                 Work::Serve { args, cohort_place, exposed } => serving_step(call, *id, *place, if *exposed { WaitingStep::Confirm } else { WaitingStep::Expose }, args, *cohort_place).standing(call)?,
-                Work::Tradeoff { of, verdict } => tradeoff_step(*id, *place, of, verdict).standing(call)?,
+                // The read of an ask that stands is taken after every fresh step: it waits on a person's answer.
+                Work::Tradeoff { of, verdict, asked } => tradeoff_step(*id, *place, of, verdict).standing(call)?.max(if *asked { Standing::Refused } else { Standing::Fresh }),
             };
             if standing != round {
                 advanced.owed += u32::from(round == Standing::Fresh && standing == Standing::Waits);
@@ -216,7 +219,7 @@ fn pass(call: &Call, only: Option<&BTreeSet<Id>>) -> Result<Answer, Refusal> {
                         advanced.owed += 1;
                     }
                 }
-                Work::Tradeoff { of, verdict } => {
+                Work::Tradeoff { of, verdict, .. } => {
                     tradeoff_step(*id, *place, of, verdict).tried(call, &mut batch)?;
                 }
             }

@@ -310,7 +310,7 @@ fn a_new_verdict_is_refused_for_a_candidate_that_is_no_longer_ready_and_a_standi
 // ---------------------------------------------------------------------------------------------
 
 /// A campaign with one verdict "trade-off" (slower and better), a later cohort for a second one, and no pick.
-fn a_tradeoff(bed: &mut Bed) -> (pack_experiment_loop::forms::VerdictRef, CandidateRef) {
+pub(crate) fn a_tradeoff(bed: &mut Bed) -> (pack_experiment_loop::forms::VerdictRef, CandidateRef) {
     few_families_suffice(bed, 2);
     let axes = vec![GoalAxis { name: QUALITY.into(), kind: AxisKind::Primary, from: AxisFrom::Cases }, GoalAxis { name: SPEED.into(), kind: AxisKind::Cost, from: AxisFrom::Run }];
     let opened: CampaignState = bed.vault.owner(verbs::OPEN, &bed.open_args(axes, None), home());

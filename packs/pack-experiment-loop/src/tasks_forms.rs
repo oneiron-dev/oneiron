@@ -245,3 +245,12 @@ pub fn tradeoff_ask(verdict: Id, who: Vec<Id>) -> AskSpec {
         about: None,
     }
 }
+
+/// True when an ask a read gives is the ask of the verdict that `made` is put for: the same question (its text
+/// names the verdict's id), options and rule, put to people who are ALL among those `made` asks. The list of those
+/// asked is not compared whole: an Owner added since the ask leaves it the verdict's ask; an ask that reached
+/// anyone the pack would not ask (the candidate's writer, someone who is no Owner) is another ask.
+pub fn is_the_ask_of(seen: &AskSpecFirst, made: &AskSpec) -> bool {
+    let the_question = seen.what == made.what && seen.options == made.options && seen.decide == made.decide && seen.need == made.need && seen.default == made.default && !seen.consult;
+    the_question && !seen.who.is_empty() && seen.who.iter().all(|asked| made.who.contains(asked))
+}

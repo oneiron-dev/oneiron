@@ -407,13 +407,15 @@ fn picks_of(call: &Call, campaign: &CampaignRow, verdict: Option<Id>) -> Result<
     Ok(picks)
 }
 
-/// The standing verdicts "trade-off" of a campaign that have no pick and no open ask, each with its row's key.
-pub(crate) fn unsettled_tradeoffs(call: &Call, id: Id, campaign: &CampaignRow) -> Result<Vec<(VerdictRef, core_pack_api::rows::store::RowKey)>, Refusal> {
+/// The standing verdicts "trade-off" of a campaign that have no pick, each with its row's key and whether an ask
+/// of it is already recorded: one not asked goes to the ladder, one asked has its settlement read (a read of the
+/// pack `tasks`, no new ask), so a settled trade-off becomes a pick without a caller's hand.
+pub(crate) fn unsettled_tradeoffs(call: &Call, id: Id, campaign: &CampaignRow) -> Result<Vec<(VerdictRef, core_pack_api::rows::store::RowKey, bool)>, Refusal> {
     let mut unsettled = Vec::new();
     for (key, row) in verdict_rows(call, id, &[])? {
         let verdict: VerdictRow = stored(&row, "the verdict's row")?;
-        if verdict.word == VerdictWord::Tradeoff && !verdict.voided && verdict.asked.is_none() && picks_of(call, campaign, Some(verdict.verdict))?.is_empty() {
-            unsettled.push((VerdictRef { campaign: id, verdict: verdict.verdict }, core_pack_api::rows::store::RowKey::new(kinds::VERDICT, key)));
+        if verdict.word == VerdictWord::Tradeoff && !verdict.voided && picks_of(call, campaign, Some(verdict.verdict))?.is_empty() {
+            unsettled.push((VerdictRef { campaign: id, verdict: verdict.verdict }, core_pack_api::rows::store::RowKey::new(kinds::VERDICT, key), verdict.asked.is_some()));
         }
     }
     Ok(unsettled)
@@ -512,14 +514,7 @@ pub(crate) fn tradeoff(call: &Call, of: VerdictRef) -> Result<Answer, Refusal> {
     // A pick is recorded, and an ask made, only for the goal the campaign pinned.
     campaign::pin_stands(call, &campaign)?;
     if let Some(ask) = verdict.asked {
-        return match settlement_of(call, campaign_row.place, ask, &verdict)? {
-            AskStands::Open => done(&TradeoffSettled::Asked { ask }, Batch::new()),
-            AskStands::Ended => done(&TradeoffSettled::NeedsAPick, Batch::new()),
-            AskStands::Picked { choice, by } => {
-                let (pick, batch) = put_pick(call, campaign_row.place, &campaign, &verdict, choice, PickedBy::Person, by)?;
-                done(&TradeoffSettled::Picked { pick, choice, by: PickedBy::Person }, batch)
-            }
-        };
+        return answer_of_the_ask(call, campaign_row.place, of.campaign, &campaign, verdict, ask);
     }
     // Only the pick of a person asked is learned: a rule's own pick and a judgment's are not carried as preferences.
     let choice_of = |pick: &PickRow| if pick.approved { TradeoffChoice::Approve } else { TradeoffChoice::Reject };
@@ -531,42 +526,73 @@ pub(crate) fn tradeoff(call: &Call, of: VerdictRef) -> Result<Answer, Refusal> {
             let (pick, batch) = put_pick(call, campaign_row.place, &campaign, &verdict, picked, PickedBy::Rule, call.cx.actor.id)?;
             done(&TradeoffSettled::Picked { pick, choice: picked, by: PickedBy::Rule }, batch)
         }
-        Ok(TradeoffPlan::Ask) => ask_the_owners(call, campaign_row.place, &of, verdict),
+        Ok(TradeoffPlan::Ask) => ask_the_owners(call, campaign_row.place, &of, &campaign, verdict),
         Ok(TradeoffPlan::NotATradeoff) | Err(_) => Err(Refusal::new(words::PICK_NOT_OF_A_TRADEOFF, "the verdict's axes put no trade-off: a gain on one axis against a loss on another, no floor lost")),
+    }
+}
+
+/// How the verdict's ask stands, answered as the trade-off's state: open, it is the ask; settled by one asked,
+/// its settlement IS the pick, recorded here; ended otherwise, a pick is still needed. An ask the verdict's row does
+/// not name yet (it was found again) is recorded on the row in the same batch.
+fn answer_of_the_ask(call: &Call, place: Place, id: Id, campaign: &CampaignRow, mut verdict: VerdictRow, ask: Id) -> Result<Answer, Refusal> {
+    let mut batch = Batch::new();
+    if verdict.asked != Some(ask) {
+        verdict.asked = Some(ask);
+        batch = batch.put(draft(rows::verdict_key(id, &verdict.candidate, verdict.cohort), kinds::VERDICT, place, &verdict)?);
+    }
+    match settlement_of(call, place, ask, &verdict)? {
+        AskStands::Open => done(&TradeoffSettled::Asked { ask }, batch),
+        AskStands::Ended => done(&TradeoffSettled::NeedsAPick, batch),
+        AskStands::Picked { choice, by } => {
+            let (pick, picked) = put_pick(call, place, campaign, &verdict, choice, PickedBy::Person, by)?;
+            done(&TradeoffSettled::Picked { pick, choice, by: PickedBy::Person }, batch.and(picked))
+        }
     }
 }
 
 /// The most asks of one place the pack reads to find the one it already made. A ceiling in code, no policy.
 pub const ASKS_READ_MAX: usize = 4_096;
 
-/// The ask of this verdict that already stands at the place, if one does: an open ask whose published spec is,
-/// field for field, the ask this pack makes for the verdict (the text names the verdict's id; the same people,
-/// options and rule). So an ask whose commit landed while the trade-off's own commit was lost is met again, and no
-/// second one is made. (`tasks.ask` takes no caller's key yet: the need is filed with the pack `tasks`.)
-fn standing_ask(call: &Call, place: Place, spec: &crate::tasks_forms::AskSpec) -> Result<Option<Id>, Refusal> {
-    use crate::tasks_forms::{AskSpecFirst, LIST, ListArgs, Role, TaskState, TasksSeen};
-    let made = AskSpecFirst { what: spec.what.clone(), options: spec.options.clone(), rec: spec.rec.clone(), who: spec.who.clone(), need: spec.need, decide: spec.decide.clone(), until: spec.until, default: spec.default, consult: spec.consult };
+/// The ask of this verdict that stands at the place, IN WHATEVER STATE (open, settled, ended): the ask whose
+/// question is the one this pack puts for the verdict (its text names the verdict's id; the same options and
+/// rule), put to people who are ALL among those the pack would ask today (the vault's Owners, less the
+/// candidate's writer). The list of those asked is not compared whole: an Owner added since the ask leaves it the
+/// verdict's ask. A settled one is taken before an open one, an open one before one that ended. So an ask whose
+/// commit landed while the trade-off's own commit was lost is met again, settled or not, and no second one is
+/// made. (The ask's `about` takes a person or an agent, whose erase the ask goes with, and no read gives it: the
+/// verdict is named by the question. `tasks.ask` takes no caller's key on this branch: the need is filed.)
+fn ask_of_the_verdict(call: &Call, place: Place, spec: &crate::tasks_forms::AskSpec) -> Result<Option<Id>, Refusal> {
+    use crate::tasks_forms::{LIST, ListArgs, Role, TaskState, TasksSeen};
     let (mut after, mut read) = (None, 0usize);
+    let mut found: Option<(u8, Id)> = None;
     loop {
-        let page: TasksSeen = read_of_tasks(call, &LIST, place, &ListArgs { role: Some(Role::Ask), live_only: true, after, ..ListArgs::default() })?;
+        let page: TasksSeen = read_of_tasks(call, &LIST, place, &ListArgs { role: Some(Role::Ask), live_only: false, after, ..ListArgs::default() })?;
         read += page.tasks.len();
-        if let Some((_, found)) = page.tasks.iter().find(|(_, seen)| seen.state == TaskState::Asked && seen.ask.as_ref().is_some_and(|ask| ask.spec == made)) {
-            return Ok(Some(found.task));
+        for (_, seen) in &page.tasks {
+            let Some(ask) = &seen.ask else { continue };
+            let rank = match seen.state {
+                TaskState::Settled => 0,
+                TaskState::Asked => 1,
+                _ => 2,
+            };
+            if crate::tasks_forms::is_the_ask_of(&ask.spec, spec) && found.is_none_or(|(best, _)| rank < best) {
+                found = Some((rank, seen.task));
+            }
         }
         match page.next {
             Some(next) if page.more && read <= ASKS_READ_MAX => after = Some(next),
-            Some(_) if page.more => return Err(Refusal::new(words::CEILING_REACHED, format!("more than {ASKS_READ_MAX} open asks at this place (ASKS_READ_MAX)"))),
-            _ => return Ok(None),
+            Some(_) if page.more && found.is_none() => return Err(Refusal::new(words::CEILING_REACHED, format!("more than {ASKS_READ_MAX} asks at this place (ASKS_READ_MAX)"))),
+            _ => return Ok(found.map(|(_, ask)| ask)),
         }
     }
 }
 
 /// The ask of a trade-off (the ladder's last step): ONE `tasks.ask` for a verdict, to the vault's Owners less the
-/// candidate's writer, at the campaign's place. The verdict's row keeps the ask's id, so the trade-off said again
-/// is the same ask; and before asking, the ask that already stands for the verdict is looked for. The question
-/// names the verdict by its id, no candidate and no word of a case: its reader opens the verdict under their own
-/// Grant, and the answer of one asked is the pick.
-fn ask_the_owners(call: &Call, place: Place, of: &VerdictRef, mut verdict: VerdictRow) -> Result<Answer, Refusal> {
+/// candidate's writer, at the campaign's place. Before asking, the ask that stands for the verdict is looked for
+/// in every state ([`ask_of_the_verdict`]): found, its id is recorded on the verdict's row and its settlement, if
+/// it has one, is the pick. The question names the verdict by its id, no candidate and no word of a case: its
+/// reader opens the verdict under their own Grant, and the answer of one asked is the pick.
+fn ask_the_owners(call: &Call, place: Place, of: &VerdictRef, campaign: &CampaignRow, mut verdict: VerdictRow) -> Result<Answer, Refusal> {
     use crate::tasks_forms::{ASK, AskArgs, Asked};
     let candidate_key = rows::candidate_key(of.campaign, &verdict.candidate);
     let writer = campaign::candidate(call, &crate::forms::CandidateRef { campaign: of.campaign, hash: verdict.candidate })?.writer;
@@ -576,24 +602,26 @@ fn ask_the_owners(call: &Call, place: Place, of: &VerdictRef, mut verdict: Verdi
     }
     let spec = crate::tasks_forms::tradeoff_ask(verdict.verdict, who);
     let key = rows::verdict_key(of.campaign, &verdict.candidate, verdict.cohort);
-    let mut asked = |ask: Id| -> Result<Answer, Refusal> {
-        verdict.asked = Some(ask);
-        done(&TradeoffSettled::Asked { ask }, Batch::new().put(draft(key.clone(), kinds::VERDICT, place, &verdict)?))
-    };
-    if let Some(ask) = standing_ask(call, place, &spec)? {
-        return asked(ask);
+    if let Some(ask) = ask_of_the_verdict(call, place, &spec)? {
+        return answer_of_the_ask(call, place, of.campaign, campaign, verdict, ask);
     }
     // The call may be held: it names the rows its request is made from (the verdict, and the candidate whose
     // writer is left out of those asked), so a yes covers this ask of this verdict and no other.
-    let input = core_pack_api::ActInput { place: call.is_own().then_some(place), args: super::encode(&AskArgs { task: None, spec }), binds: vec![key.clone(), candidate_key], ..core_pack_api::ActInput::default() }.encode();
+    let input = core_pack_api::ActInput { place: call.is_own().then_some(place), args: super::encode(&AskArgs { task: None, spec: spec.clone() }), binds: vec![key.clone(), candidate_key], ..core_pack_api::ActInput::default() }.encode();
     match call.core.call_verb(&ASK, &input) {
         core_pack_api::InnerCall::Done(output) => {
             let made: Asked = postcard::from_bytes(&output).map_err(|_| Refusal::new(words::FILLER_ANSWER_UNREADABLE, "the answer of tasks.ask does not read as its published form"))?;
-            asked(made.ask)
+            verdict.asked = Some(made.ask);
+            done(&TradeoffSettled::Asked { ask: made.ask }, Batch::new().put(draft(key, kinds::VERDICT, place, &verdict)?))
         }
         core_pack_api::InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
-        // The ask was made by an earlier run of this act and its handle is not at hand: a pick is still needed.
-        core_pack_api::InnerCall::DoneNotAtHand(_) => done(&TradeoffSettled::NeedsAPick, Batch::new()),
+        // The ask was made by an earlier run of this act and its handle is not at hand: it is looked up as above,
+        // by the verdict its question names, and recorded. Not shown to this act, it is met at the next pass, which
+        // looks for it before it asks: a pick is still needed, and nothing is asked a second time.
+        core_pack_api::InnerCall::DoneNotAtHand(_) => match ask_of_the_verdict(call, place, &spec)? {
+            Some(ask) => answer_of_the_ask(call, place, of.campaign, campaign, verdict, ask),
+            None => done(&TradeoffSettled::NeedsAPick, Batch::new()),
+        },
         core_pack_api::InnerCall::Refused(refusal) => Err(refusal),
     }
 }
