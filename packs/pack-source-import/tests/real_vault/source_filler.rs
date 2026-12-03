@@ -92,7 +92,9 @@ impl CompiledBody for Drive {
         if name == &READ {
             let asked: ReadAsked = postcard::from_bytes(&args).map_err(|_| unreadable())?;
             let (_, text) = files().into_iter().find(|(id, _)| id == &asked.id).ok_or_else(unreadable)?;
-            let read = ItemRead { id: asked.id.clone(), title: asked.id, content: ItemContent::Document { original: text.clone().into_bytes(), text }, readers: Vec::new() };
+            // A file whose name starts with `shared-` is one the drive shares with a reader it names.
+            let readers = if asked.id.starts_with("shared-") { vec!["a-reader-of-the-drive@example.com".to_owned()] } else { Vec::new() };
+            let read = ItemRead { id: asked.id.clone(), title: asked.id, content: ItemContent::Document { original: text.clone().into_bytes(), text }, readers };
             return answer(encode(&read), Batch::new().put(Draft::of(reads, READS, cx.place, &(count + 1))));
         }
         Err(unreadable())
@@ -237,4 +239,26 @@ fn the_rescan_job_follows_a_standing_source_another_pack_fills_with_no_call_by_h
     let before = batches(&mut vault).len();
     assert_eq!(fired(&mut vault), 1);
     assert_eq!(batches(&mut vault).len(), before, "a detached source is not run");
+}
+
+/// What the source says of an item's readers decides who reads it. No place's readers can be made from a source's
+/// own readers in this build, so an item whose source names its readers is left out with its reason: it is never
+/// landed for everyone at the run's place.
+#[test]
+fn an_item_whose_source_names_its_readers_is_left_out_with_its_reason_and_is_never_landed_for_everyone_at_the_place() {
+    let (declaration, body) = drive();
+    let mut vault = installed_with(declaration, body);
+    put(&mut vault, "ledger.txt", Some("The curlew ledger for March."));
+    put(&mut vault, "shared-minutes.txt", Some("Minutes that two people of the drive may read."));
+    let source = attach(&mut vault, Adapter::Filler(PACK), true);
+    let ran: Ran = vault.owner(verbs::RUN, &Run { source, upload: None, file_stem: None }, home());
+    assert_eq!(ran.counts, Counts { seen: 2, landed: 1, left_out: 1, ..Counts::default() });
+    assert_eq!(ran.left_out.iter().map(|left| left.why).collect::<Vec<_>>(), [pack_source_import::forms::LeftOutWhy::ReadersNotKept]);
+    assert_eq!(crate::fixtures::stored_documents(&mut vault), ["ledger.txt"], "the shared file is no document of the place");
+    let held = vault.tables_holding(b"two people of the drive");
+    vault.reopen();
+    assert!(held.iter().all(|table| !table.starts_with("import.") && !table.starts_with("memory.")), "no row of the import and none of Memory holds a word of it: {held:?}");
+    // It stays left out on a later run: the reason is said each time, and nothing lands.
+    let again: Ran = vault.owner(verbs::RUN, &Run { source, upload: None, file_stem: None }, home());
+    assert_eq!(again.counts, Counts { seen: 2, known: 1, left_out: 1, ..Counts::default() });
 }

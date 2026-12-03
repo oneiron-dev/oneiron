@@ -108,6 +108,7 @@ fn a_slack_export_is_one_document_of_turns_for_each_conversation_with_each_speak
     let files: Vec<(String, Vec<u8>)> = files.iter().map(|(name, text)| ((*name).to_owned(), text.as_bytes().to_vec())).collect();
     let gathered = gather(Format::SlackExport, &zip_of(&files), Some("Example"), &BOUNDS).expect("gathered");
     assert_eq!(gathered.items.len(), 1, "one conversation: the channel");
+    assert_eq!(gathered.names_readers.iter().collect::<Vec<_>>(), [&gathered.items[0].own_id], "the channel's own members come with it: the run decides by them");
     let turns: Vec<Turn> = postcard::from_bytes(&gathered.items[0].original).expect("turns");
     assert_eq!(turns.iter().map(|turn| (turn.speaker.as_str(), turn.at_ms, turn.text.as_str())).collect::<Vec<_>>(), [("owen", Some(1_761_955_300_000), "is the venue booked?"), ("Yuki", Some(1_761_955_400_000), "the venue is booked")]);
     // An archive with no list of members is no Slack export.

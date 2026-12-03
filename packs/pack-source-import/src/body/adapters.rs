@@ -13,7 +13,7 @@ use crate::note_markdown::{frontmatter, split_frontmatter};
 use crate::{keys, words};
 use core_pack_api::ContentHash;
 use core_pack_api::base::register::Refusal;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
 
 /// Ceilings in code on what one archive may hold (they keep the process alive; they are no policy): the folders
@@ -56,6 +56,9 @@ pub(crate) struct Gathered {
     pub complete: bool,
     /// A dry run of a filler's source alone: the items its list named that a run would read (their own ids).
     pub unread: Vec<String>,
+    /// The own ids of the items whose SOURCE names their readers (a conversation's own sharing, the `readers` a
+    /// filler hands with an item): carried with the items, and decided by the run.
+    pub names_readers: BTreeSet<String>,
 }
 
 /// The text of a document made from turns: one paragraph for each turn, the speaker and the stated time first.
@@ -232,6 +235,10 @@ fn threads(mut conversations: Vec<HistoryConversation>, bounds: &Bounds, named: 
             continue;
         }
         let title = cut(conversation.title.as_deref().unwrap_or("conversation"), bounds.title_bytes);
+        // The source's own sharing of the conversation (a channel's members, a direct message's two people).
+        if conversation.sharing.is_some() {
+            gathered.names_readers.insert(conversation.native_id.clone());
+        }
         gathered.items.push(given_turns(conversation.native_id, ordinal, title, &turns));
     }
     gathered
@@ -240,7 +247,8 @@ fn threads(mut conversations: Vec<HistoryConversation>, bounds: &Bounds, named: 
 /// A Slack workspace export as a zip archive: its JSON files read under the record bound, then the pre-ported
 /// decoder. A speaker is the member's name where `users.json` names the member, else the source's own
 /// `slack:<member id>`. A file that is no JSON is passed over. The members Slack shares a conversation with come
-/// with it and are NOT applied in this build: every conversation lands at the run's place, for its readers alone.
+/// with it (`Gathered::names_readers`): the run decides by them (old `ingest/history/sharing.rs`: a shared
+/// conversation reads to the people the source shared it with and to the importer, to nobody else).
 fn slack_export(bytes: &[u8], stem: Option<&str>, bounds: &Bounds) -> Result<Gathered, Refusal> {
     let unreadable = || Refusal::new(words::EXPORT_UNREADABLE, "the upload does not read as a Slack export");
     let mut archive = checked(bytes, bounds.archive_entries)?;

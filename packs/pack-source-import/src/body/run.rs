@@ -95,6 +95,9 @@ fn from_filler(act: &Act, pack: &core_pack_api::base::register::Name, source: Id
                 Ok(read) => read,
                 Err(held) => return Ok(FromFiller::Held(held)),
             };
+            if !read.readers.is_empty() {
+                gathered.names_readers.insert(item.id.clone());
+            }
             let title = adapters::cut(&read.title, bounds.title_bytes);
             let mut given = match read.content {
                 ItemContent::Turns(turns) => adapters::given_turns(item.id, this, title, &turns),
@@ -146,6 +149,24 @@ fn put_document(act: &Act, item: Id, batch: Id, given: &Given) -> Result<(Id, Ba
 type Sourced = (Gathered, Vec<Id>, Option<RowKey>);
 
 fn sourced(act: &Act, source: &SourceRow, args: &Run, ledger: &BTreeMap<Id, Kept>, reads: bool) -> Result<Result<Sourced, HeldAct>, Refusal> {
+    Ok(gathered_from(act, source, args, ledger, reads)?.map(|(mut gathered, unchanged, upload)| {
+        keep_readers(&mut gathered);
+        (gathered, unchanged, upload)
+    }))
+}
+
+/// What the source says of an item's readers decides who reads it (old `ingest/history/sharing.rs`: the rows of a
+/// shared conversation read to the people the source shared it with and to the importer). This build has no door
+/// that keeps them (a place whose readers are made from a mapping the Owner confirmed: the brief's G120), so an
+/// item whose source names its readers is left out with its reason. It is never landed for everyone at the place.
+fn keep_readers(gathered: &mut Gathered) {
+    let named = std::mem::take(&mut gathered.names_readers);
+    let (kept, left): (Vec<Given>, Vec<Given>) = std::mem::take(&mut gathered.items).into_iter().partition(|given| !named.contains(&given.own_id));
+    gathered.items = kept;
+    gathered.left_out.extend(left.into_iter().map(|given| (given.own_id, given.ordinal, LeftOutWhy::ReadersNotKept)));
+}
+
+fn gathered_from(act: &Act, source: &SourceRow, args: &Run, ledger: &BTreeMap<Id, Kept>, reads: bool) -> Result<Result<Sourced, HeldAct>, Refusal> {
     let bounds = bounds(act);
     match &source.adapter {
         Adapter::Shipped(format) => {

@@ -166,6 +166,9 @@ pub enum LeftOutWhy {
     Empty,
     /// The source gave its id twice in one run: the first stands.
     Twice,
+    /// The source names the item's own readers (a conversation's sharing, a filler's `readers`), and this build
+    /// has no door that keeps them: it is not landed for everyone at the run's place.
+    ReadersNotKept,
 }
 
 /// One item left out: its key (never its name or a word of it) and its place in the source's order.
