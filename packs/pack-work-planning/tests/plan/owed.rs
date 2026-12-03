@@ -161,12 +161,15 @@ fn plan_shape_ranks_solo_first_then_the_shipped_shapes_of_a_team_and_refuses_mor
 /// `tasks.create` opens names the plan's row, so a yes is a yes to that plan as it stood. HOW MANY asks the apply
 /// opens is not pinned here: today one for the apply and one more for each task (the notes name the need).
 #[test]
-fn an_agents_plan_is_stored_only_after_the_owners_yes_and_its_apply_makes_each_task_once_and_every_ask_below_it_names_the_plans_row() {
+fn an_agents_plan_is_stored_only_after_the_owners_yes_and_its_apply_and_launch_make_each_task_and_child_once_and_every_ask_below_them_names_the_rows_it_is_made_from() {
     let mut plans = Plans::open();
     let agent = plans.vault.let_in_agent("Planner", None);
     // The power `plan.cut` on an agent's Grant is what lets an agent plan: the Owner names the lead's powers on it.
-    plans.vault.give(core_pack_api::decls::grant::Holder::person(agent.person), Some(core_pack_api::decls::grant::roles::MEMBER), verbs::WRITES, core_pack_api::decls::grant::Reach::At(project()));
-    let cut = cut_of("orchard relocation", None, vec![spec("build", "dig the trenches", &[]), spec("test", "test the soil", &["build"]), spec("ship", "plant the saplings", &["test"])]);
+    // The spawn of a child is judged under the caller's Grant too: it names the dispatch verb beside the lead's.
+    let powers: Vec<Name> = verbs::WRITES.iter().cloned().chain([super::dispatch_fixture::SPAWN]).collect();
+    plans.vault.give(core_pack_api::decls::grant::Holder::person(agent.person), Some(core_pack_api::decls::grant::roles::MEMBER), &powers, core_pack_api::decls::grant::Reach::At(project()));
+    let mut cut = cut_of("orchard relocation", None, vec![spec("build", "dig the trenches", &[]), spec("test", "test the soil", &["build"]), spec("ship", "plant the saplings", &["test"])]);
+    cut.specs[0].definition = Some(definition("first"));
     let held = plans.vault.call_as(&agent.key, verbs::CUT, &cut, project());
     assert!(matches!(held, CallAnswer::Held { .. }), "an agent's cut waits for the Owner: {held:?}");
     assert_eq!(plans.rows_of("plan.plan"), 0, "nothing of the plan is stored before his yes");
@@ -199,6 +202,26 @@ fn an_agents_plan_is_stored_only_after_the_owners_yes_and_its_apply_makes_each_t
     let applied = plans.plan(None, *plan);
     assert_eq!((applied.state, applied.tasks.len(), plans.rows_of("tasks.task")), (PlanState::Applied, 3, 3), "each task exists once after {asked} ask(s)");
     assert_eq!(plans.task_seen(applied.tasks[1]).waits_on, [applied.tasks[0]]);
+    // The agent's launch is held too. Below it, the launch's own row and the one spawn: every ask a nested call
+    // opens names the rows its request is made from (the plan; for the spawn the plan and the task).
+    let planner = super::harness::Member { id: agent.person.into(), key: agent.key };
+    let held = plans.answer(Some(&planner), verbs::LAUNCH, &LaunchArgs { plan: *plan, need: Name::new("dispatch.need.work") }, project());
+    assert!(matches!(held, CallAnswer::Held { .. }), "an agent's launch waits for the Owner: {held:?}");
+    assert_eq!((plans.rows_of("dispatch.run"), plans.rows_of("plan.launch_row")), (0, 0), "no child and no row before his yes");
+    let task_row = core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, applied.tasks[0]);
+    let mut named: Vec<Vec<core_pack_api::rows::store::RowKey>> = Vec::new();
+    loop {
+        let asks = plans.vault.open_asks();
+        if asks.is_empty() {
+            break;
+        }
+        assert!(named.len() <= 8, "the asks end");
+        named.extend(asks.iter().map(|ask| ask.named.iter().map(|named| named.key.clone()).collect()));
+        plans.vault.confirm_every_open_ask();
+    }
+    assert_eq!((plans.rows_of("dispatch.run"), plans.plan(None, *plan).launches.len()), (1, 1), "the one child whose task waits on nothing is started once, after {} ask(s)", named.len());
+    assert!(named.iter().skip(1).all(|keys| keys.contains(&plan_row)), "every ask below the launch's own names the plan's row: {named:?}");
+    assert!(named.iter().any(|keys| keys.contains(&plan_row) && keys.contains(&task_row)), "the held spawn names the plan and the task: {named:?}");
 }
 
 #[test]
