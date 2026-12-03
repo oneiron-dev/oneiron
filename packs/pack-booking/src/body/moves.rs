@@ -172,8 +172,11 @@ impl BookingBody {
         let tried = WorkTry::read(input)?;
         let Some(event) = Id::from_stored(&tried.key) else { return Ok(done(&0u64, Batch::new())) };
         // Gone since (the event was erased, and the booking's rows with it): nothing to state.
-        let Some(booking) = call.view.get(&booking_key(event)).and_then(|row| row.read_in_form::<BookingSeen>().ok()) else { return Ok(done(&0u64, Batch::new())) };
-        let seen: EventSeen = match call.core.call_verb(&calendar::READ, &ActInput { place: Some(booking.place), args: encode(&EventRef { event }), ..ActInput::default() }.encode()) {
+        let Some(kept) = call.view.get(&booking_key(event)) else { return Ok(done(&0u64, Batch::new())) };
+        let Ok(booking) = kept.read_in_form::<BookingSeen>() else { return Ok(done(&0u64, Batch::new())) };
+        // The place is the row's own, as the view gives it: never a field of its body.
+        let place = kept.place;
+        let seen: EventSeen = match call.core.call_verb(&calendar::READ, &ActInput { place: Some(place), args: encode(&EventRef { event }), ..ActInput::default() }.encode()) {
             InnerCall::Done(bytes) => postcard::from_bytes(&bytes).map_err(|_| calendar_no_answer("the answer of calendar.read does not read"))?,
             InnerCall::Refused(refusal) if refusal.word.as_str().starts_with("calendar.") => return Ok(done(&0u64, Batch::new())),
             _ => return Err(calendar_no_answer("calendar.read gave no answer about a booked event")),
@@ -191,7 +194,7 @@ impl BookingBody {
         for (kind, value) in facts {
             // One claim for each fact of a booking, whatever the try: its origin is the event and the fact.
             let origin = [event.to_stored().as_slice(), b"/", kind.as_str().as_bytes()].concat();
-            match self.state_fact(call, &writer, booking.place, event, kind, value, origin) {
+            match self.state_fact(call, &writer, place, event, kind, value, origin) {
                 Ok(more) => {
                     batch = batch.and(more);
                     stated += 1;

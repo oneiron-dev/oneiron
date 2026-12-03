@@ -1,6 +1,6 @@
 //! The owner's terms: the event type, the page, publishing a page and taking it back.
 
-use super::{BookingBody, Call, done, entity_key, page_event_types_ceiling, page_state_key, read_row, refused, row, token_digest, unreadable};
+use super::{BookingBody, Call, PAGE_EVENT_TYPES_CEILING, done, entity_key, page_state_key, read_row, refused, row, token_digest, unreadable};
 use crate::forms::{EventTypePut, EventTypeStored, PagePut, PageRef, PageStateRow, PageStored, PageTerms, Published};
 use crate::{keys, kinds, purposes, words};
 use core_pack_api::base::fingerprint::Id;
@@ -130,7 +130,7 @@ fn check_page_terms(terms: &PageTerms) -> Result<(), Refusal> {
     if terms.display_name.len() > DISPLAY_NAME_CEILING {
         return bad("booking.page display name is longer than the ceiling of 1024 bytes");
     }
-    if terms.event_types.len() > page_event_types_ceiling() {
+    if terms.event_types.len() > PAGE_EVENT_TYPES_CEILING {
         return bad("booking.page offers more event types than the ceiling of 1024");
     }
     Ok(())

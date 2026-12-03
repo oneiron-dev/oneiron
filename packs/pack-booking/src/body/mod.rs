@@ -25,8 +25,8 @@ use serde::de::DeserializeOwned;
 /// The most pages of `calendar.busy` one solve reads for one host: a ceiling in code that keeps the act alive,
 /// no policy; past it the solve is refused by this name.
 const BUSY_PAGES_CEILING: usize = 256;
-/// The most hosts' keys, slots or rows a form of a caller may name where the form holds a list.
-const PAGE_EVENT_TYPES_CEILING: usize = 1_024;
+/// The most event types one page offers: a ceiling in code.
+pub(crate) const PAGE_EVENT_TYPES_CEILING: usize = 1_024;
 
 /// The body of the booking pack.
 pub struct BookingBody {
@@ -148,9 +148,10 @@ impl BookingBody {
             return Ok(SolveResult { slots: Vec::new(), flex_used: false, host_bindings: Vec::new(), full_days: Vec::new() });
         };
         let bookings: Vec<BookingSeen> = self.confirmed_bookings(call).into_iter().filter(|booking| Some(booking.booking) != ask.except_booking).collect();
+        let place_busy = self.busy(call, plan.busy_read_span)?;
         let mut busy_by_host = Vec::with_capacity(plan.event_type.hosts.len());
         for host in &plan.event_type.hosts {
-            let mut busy = self.busy(call, plan.busy_read_span, &host.calendar_refs)?;
+            let mut busy = place_busy.clone();
             let digest = host_digest(&host.host_ref);
             busy.extend(bookings.iter().filter(|b| b.hosts.contains(&digest)).map(|b| Span { start: b.start_utc, end: b.end_utc }));
             normalize(&mut busy);
@@ -167,12 +168,11 @@ impl BookingBody {
         solve_slots(&plan, &request, now, &busy_by_host, &counts, &holds, &UtcWall).map_err(refused)
     }
 
-    /// One host's busy time over `span`, as `calendar.busy` answers it at the call's place, page by page. A
-    /// calendar ref that reads as an account's id narrows the read to those accounts; a host whose refs do not all
-    /// read so is busy whenever ANY event at the place is (the safe side: an unknown ref never frees time).
-    fn busy(&self, call: &Call, span: Span, calendar_refs: &[String]) -> Result<Vec<Span>, Refusal> {
-        let accounts: Option<Vec<Id>> = calendar_refs.iter().map(|text| id_of_hex(text)).collect();
-        let mut query = BusyQuery { from_utc: span.start, to_utc: span.end.saturating_sub(1), zone: UTC.to_owned(), accounts: accounts.unwrap_or_default(), cursor: None };
+    /// The busy time over `span`, as `calendar.busy` answers it at the call's place, page by page: EVERY event at
+    /// the place. A host's calendar refs do not narrow the read in this version: a host is busy whenever any event
+    /// at the page's place is (the safe side: no ref ever frees time).
+    fn busy(&self, call: &Call, span: Span) -> Result<Vec<Span>, Refusal> {
+        let mut query = BusyQuery { from_utc: span.start, to_utc: span.end.saturating_sub(1), zone: UTC.to_owned(), accounts: Vec::new(), cursor: None };
         let mut spans = Vec::new();
         for _ in 0..BUSY_PAGES_CEILING {
             let answer = match call.core.call_verb(&calendar::BUSY, &ActInput { args: encode(&query), ..ActInput::default() }.encode()) {
@@ -252,6 +252,28 @@ impl CompiledBody for BookingBody {
     fn hook(&self, hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Err(no_such_entry(hook))
     }
+
+    /// Whether the frame's arguments read as the verb's own form, in exactly their bytes: a frame the pack cannot
+    /// read is refused before an act is held (a publish by anyone but an Owner asks first).
+    fn reads_input(&self, verb: &Name, input: &[u8]) -> bool {
+        fn reads<T: DeserializeOwned>(args: &[u8]) -> bool {
+            postcard::take_from_bytes::<T>(args).is_ok_and(|(_, rest)| rest.is_empty())
+        }
+        let Ok(frame) = postcard::from_bytes::<ActInput>(input) else { return false };
+        match verb {
+            n if n == &verbs::SLOTS => reads::<crate::forms::SlotsQuery>(&frame.args),
+            n if n == &verbs::BOOKING_READ => reads::<crate::forms::BookingRef>(&frame.args),
+            n if n == &verbs::HOLD => reads::<crate::forms::HoldAsk>(&frame.args),
+            n if n == &verbs::CONFIRM => reads::<crate::forms::ConfirmAsk>(&frame.args),
+            n if n == &verbs::RESCHEDULE => reads::<crate::forms::MoveAsk>(&frame.args),
+            n if n == &verbs::CANCEL => reads::<crate::forms::CancelAsk>(&frame.args),
+            n if n == &verbs::EVENT_TYPE_PUT => reads::<crate::forms::EventTypePut>(&frame.args),
+            n if n == &verbs::PAGE_PUT => reads::<crate::forms::PagePut>(&frame.args),
+            n if n == &verbs::PAGE_PUBLISH || n == &verbs::PAGE_UNPUBLISH => reads::<crate::forms::PageRef>(&frame.args),
+            // The core's own frames (a firing, a try, a stretch of heard changes) are read by their entries.
+            _ => true,
+        }
+    }
 }
 
 /// What a visitor is shown of the solver's slots: two instants and whether the slot lies in preferred hours.
@@ -275,20 +297,6 @@ pub(crate) fn token_digest(token: &str) -> Id {
 /// The digest of a host's key: a booking's row names its hosts by it, so no name stands in the row.
 pub(crate) fn host_digest(host_ref: &str) -> Id {
     Id::of(purposes::REF, &[b"host", host_ref.as_bytes()])
-}
-
-/// An id from its 64 lowercase hex characters.
-pub(crate) fn id_of_hex(text: &str) -> Option<Id> {
-    if text.len() != 64 || !text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
-        return None;
-    }
-    let mut stored = [0u8; 33];
-    let template = Id::of(purposes::REF, &[]).to_stored();
-    stored[0] = template[0];
-    for (index, pair) in text.as_bytes().chunks(2).enumerate() {
-        stored[index + 1] = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
-    }
-    Id::from_stored(&stored).filter(|id| id.to_hex() == text)
 }
 
 pub(crate) fn entity_key(id: Id) -> RowKey {
@@ -366,8 +374,4 @@ pub(crate) fn calendar_no_answer(what: &str) -> Refusal {
 
 pub(crate) fn no_such_entry(name: &Name) -> Refusal {
     Refusal::new(words::NO_SUCH_ENTRY, format!("the booking pack has no verb, job or hook {name}"))
-}
-
-pub(crate) fn page_event_types_ceiling() -> usize {
-    PAGE_EVENT_TYPES_CEILING
 }

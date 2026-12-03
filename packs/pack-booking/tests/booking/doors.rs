@@ -147,3 +147,30 @@ fn a_press_with_a_forged_token_writes_nothing_and_leaves_a_refusals_receipt_and_
     let event = booked.booking.expect("booked");
     assert!(!holds(b"Dentist") && !holds(BOOKER.as_bytes()) && !holds(&event.to_stored()) && !holds(b"intro"), "no title, attendee, id or key of an event in a visitor's read");
 }
+
+/// The caps count the pack's confirmed bookings by the visitor's days, and a long window is answered in pages of
+/// `booking.public.slots_page_size`.
+#[test]
+fn a_daily_cap_fills_its_day_and_a_long_window_is_answered_in_pages() {
+    let mut vault = vault();
+    let mut capped = terms("capped-hour");
+    capped.daily_cap = Some(1);
+    let capped_type = event_type(&mut vault, &capped);
+    let page = publish(&mut vault, "capped-door", capped_type);
+    let day = tomorrow(&vault);
+    assert_eq!(slots(&mut vault, &page, day, day + DAY - 1).slots.len(), 8);
+    booked(&mut vault, &page, "ada", day + 9 * HOUR);
+    let full = slots(&mut vault, &page, day, day + 2 * DAY - 1);
+    assert!(full.slots.iter().all(|slot| slot.start_utc >= day + DAY), "the capped day offers nothing more: {:?}", full.slots);
+    assert_eq!(full.slots.len(), 8, "the next day is whole");
+    assert_eq!(full.full_days, vec![pack_booking::forms::FullDayShown { day: (day / DAY) as i64, cap: pack_booking::forms::CapShown::Daily }]);
+
+    // Twenty days of eight hours: 160 slots, in pages of 128.
+    let plain = published_page(&mut vault);
+    let query = SlotsQuery { page: plain.page, page_token: plain.token.clone(), event_type: plain.event_type, from_utc: day + DAY, to_utc: day + 21 * DAY - 1, visitor_zone: "UTC".to_owned(), duration_min: None, cursor: None };
+    let first: SlotsShown = vault.owner(verbs::SLOTS, &query, home());
+    assert_eq!((first.slots.len(), first.next), (128, Some(128)));
+    let second: SlotsShown = vault.owner(verbs::SLOTS, &SlotsQuery { cursor: first.next, ..query }, home());
+    assert_eq!((second.slots.len(), second.next), (32, None));
+    assert!(first.slots.last().expect("a slot").start_utc < second.slots[0].start_utc, "the pages go on in the solver's order");
+}
