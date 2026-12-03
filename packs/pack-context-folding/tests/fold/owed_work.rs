@@ -27,10 +27,13 @@ fn epochs(vault: &mut Vault) -> usize {
 }
 
 /// One fold in flight: the first ask owes the work with its own note in the order; a second ask made while it is
-/// in flight waits beside it and is owed next when the first ends (here unlanded: no writer is reachable).
+/// in flight waits beside it and is owed next when the first ends (here unlanded: no writer is reachable). Under
+/// the Owner's row "reversible work never asks": under the default policy the work's act `fold.land` is asked first
+/// (tests/fold/writer.rs proves that policy).
 #[test]
 fn a_second_ask_while_a_fold_is_in_flight_waits_and_is_owed_next_and_with_no_writer_reachable_no_epoch_lands() {
     let mut vault = vault();
+    vault.never_ask_for_reversible_work();
     let turns = log(&mut vault, &["one", "two", "three", "four", "five"], home());
     let ask = |note: &str| CompactArgs { run: run(), turns: turns.clone(), note: Some(note.to_string()) };
     let _: CompactAsked = vault.owner(verbs::COMPACT, &ask("keep the seed list"), home());
@@ -42,9 +45,12 @@ fn a_second_ask_while_a_fold_is_in_flight_waits_and_is_owed_next_and_with_no_wri
     assert_eq!(epochs(&mut vault), 0, "no epoch landed");
 }
 
+/// Under the Owner's row "reversible work never asks" (under the default policy the land act is asked first and an
+/// erase before its yes ends the fold the same way: tests/fold/writer.rs).
 #[test]
 fn a_turn_of_the_span_erased_before_the_work_runs_ends_it_with_fold_source_gone_and_nothing_lands() {
     let mut vault = vault();
+    vault.never_ask_for_reversible_work();
     let turns = log(&mut vault, &["one", "two", "three", "four", "five"], home());
     let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: None }, home());
     // The erase is confirmed by the Owner and taken on by ticks: the work's first try runs in those ticks.
