@@ -324,9 +324,13 @@ pub struct OwedRow {
     /// still SAYS what was read (an edit by `memory.edit_document` moves no version).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scored_from: Vec<TextRead>,
-    /// When the sweep last looked again at this row while it was read; `None`: not yet (the oldest are looked at first).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub checked_at: Option<Moment>,
+}
+
+/// The body of the `extract.recheck_at` row: the owed key the sweep's last stretch looked at last (its next stretch
+/// reads on from there). Written naming that owed row's source: read by its readers, erased with it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecheckAt {
+    pub after: Vec<u8>,
 }
 
 /// The body of an `extract.turn_of` row: the turn a message (named by the row's key, a fingerprint) belongs to.
