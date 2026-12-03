@@ -468,3 +468,6 @@ another hash under them is refused at install, for a removed pack too.
 - host-node `outside::declared_request::a_request_the_pack_declared_is_sorted_by_its_row_and_an_undeclared_one_by_none`:
   the undeclared request under a login is refused at the call and nothing of it leaves (the core audit's H6); before,
   it left and its receipt named no class. The name is kept as the rule asks.
+- core-gate `call::tests::the_verbs_that_need_the_gates_hands_are_routed`: 22 routes, not 21: the admission of one
+  agent inside a person's own act (`pack.admit_agent_of_act`, need ADEF-NEW-6) is signed by the Gate's hands with
+  that person's key, as the pack tap's admission is with the installer's.
