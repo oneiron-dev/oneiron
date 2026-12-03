@@ -51,6 +51,7 @@ impl CompiledBody for Module {
                 tool("system prompt", "Reads a note.", ToolClass::Read, None),
                 tool("share_note", "Shares a note.", ToolClass::Write, None),
                 tool("tag_note", "Tags a note.", ToolClass::Write, Some(false)),
+                ModuleTool { price_micros: Some(250), ..tool("buy_note", "Reads a paid note.", ToolClass::Read, None) },
             ];
             // Listed again, the module has one tool more.
             if describe.pinned_revision.is_some() {
@@ -108,7 +109,7 @@ fn with_a_refresh_cadence_set_the_packs_own_job_lists_a_server_again_and_a_tool_
     accept_and_admit(&mut vault, server, registered.slate_waiting.expect("a slate waits"));
     let firings = |report: core_gate::tick::TickReport| report.receipts.iter().filter(|receipt| receipt.verb == verbs::REFRESH_DUE && receipt.actor.kind == HolderKind::Pack).count();
     assert_eq!(firings(vault.tick_after(30_000)), 0, "not before its cadence");
-    assert_eq!(catalog(&mut vault, server).tools.len(), 5);
+    assert_eq!(catalog(&mut vault, server).tools.len(), 6);
     assert_eq!(firings(vault.tick_after(31_000)), 1, "the job fires once at its cadence, as the pack's own act");
     let seen = catalog(&mut vault, server);
     let state = |name: &str| seen.tools.iter().find(|tool| tool.name == name).map(|tool| tool.state);
@@ -117,7 +118,7 @@ fn with_a_refresh_cadence_set_the_packs_own_job_lists_a_server_again_and_a_tool_
     assert!(vault.open_asks().is_empty(), "the job asks the Owner nothing");
     let by_hand: ServerAnswer = vault.owner(verbs::REFRESH, &RefreshArgs { server, document: Vec::new() }, home());
     let admitted = accept_and_admit(&mut vault, server, by_hand.slate_waiting.expect("a person's refresh drafts the difference"));
-    assert_eq!((admitted.admitted, admitted.staged), (4, 0));
+    assert_eq!((admitted.admitted, admitted.staged), (5, 0));
     let by_hand = refused(vault.owner_answer(verbs::REFRESH_DUE, &(), home()));
     assert_eq!(by_hand.word, pack_tool_connectors::words::NO_SUCH_ENTRY, "the job's verb runs for the pack's own act alone: {by_hand:?}");
     // Removed: the arming ends with the server's life.
@@ -135,7 +136,7 @@ fn a_module_pack_is_listed_and_screened_through_the_port_and_its_planned_call_st
     let service = server();
     let mut vault = with_module(&service);
     let registered: ServerAnswer = vault.owner(verbs::REGISTER, &module_server(), home());
-    assert_eq!((registered.staged, registered.flagged), (3, 2), "the clean tools wait for the slate, the two steering ones are kept out");
+    assert_eq!((registered.staged, registered.flagged), (4, 2), "the clean tools wait for the slate, the two steering ones are kept out");
     let server = registered.server;
     // A flagged tool is named in the catalog; one whose NAME trips the screen is named to the Owner alone.
     let member = vault.let_in("member", Some(home()));
@@ -148,7 +149,7 @@ fn a_module_pack_is_listed_and_screened_through_the_port_and_its_planned_call_st
     assert_eq!(shown, (vec![String::new(), "steer".to_owned()], vec!["steer".to_owned(), "system prompt".to_owned()]));
     accept_and_admit(&mut vault, server, registered.slate_waiting.expect("a slate waits"));
     let attested: ServerAnswer = vault.owner(verbs::ATTEST, &AttestArgs { server, declaration_hash: registered.declaration_hash }, home());
-    assert_eq!((attested.state, attested.admitted), (ServerState::Active, 3));
+    assert_eq!((attested.state, attested.admitted), (ServerState::Active, 4));
     let find = tool(&mut vault, server, "find_note");
     assert_eq!((find.class, find.data_ceiling, find.state), (ToolClass::Read, DataClass::Personal, ToolState::Admitted), "the module's class and ceiling are the row's");
     let stopped = refused(vault.owner_answer(verbs::CALL_READ, &call_args(server, &find, false), home()));
@@ -162,6 +163,12 @@ fn a_module_pack_is_listed_and_screened_through_the_port_and_its_planned_call_st
     let header = CallArgs { arguments: r#"{"id":"header"}"#.into(), ..call_args(server, &find, false) };
     let header = refused(vault.owner_answer(verbs::CALL_READ, &header, home()));
     assert_eq!(header.word, pack_tool_connectors::words::NOT_ADMITTED, "{header:?}");
+    // Sentence 9, the half the pack holds: a tool with a stated price is refused before its plan, since no payer's
+    // line can hold its price yet (TOOLS-N1); the slate shows that it spends and the catalog names why.
+    let paid = tool(&mut vault, server, "buy_note");
+    assert_eq!(paid.not_enforced_yet.last().map(String::as_str), Some(PRICE_NOT_ENFORCED));
+    let paid = refused(vault.owner_answer(verbs::CALL_READ, &call_args(server, &paid, false), home()));
+    assert!(paid.word == pack_tool_connectors::words::NOT_ADMITTED && paid.why.contains("TOOLS-N1"), "{paid:?}");
     assert!(service.seen().is_empty(), "nothing reached the server");
 }
 

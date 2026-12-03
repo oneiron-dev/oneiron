@@ -1,8 +1,9 @@
 //! The three call verbs: what is checked before a request is made, the request of each transport, and the reply.
 //!
 //! The order of the checks is the order a caller is told in: the server and the tool are there; the server is in
-//! force; the tool is admitted; the hash named is the current one; that exact shape is vouched for; the verb is
-//! the one of the tool's class; a destructive tool is previewed first. Only then is a request made.
+//! force; the tool is admitted; the hash named is the current one; that exact shape is vouched for; it states no
+//! price (none can be held yet); the verb is the one of the tool's class; a destructive tool is previewed first.
+//! Only then is a request made.
 
 use super::life::stale;
 use super::listing::{endpoint_parts, json_rpc_frame, planned_within, with_login};
@@ -44,6 +45,11 @@ impl ToolsBody {
         let qualified = super::qualification(view, args.server).is_some_and(|q| q.shapes.contains(&tool.hash));
         if !qualified && !self.switch(cx, &keys::CALL_UNQUALIFIED) {
             return Err(not_admitted(format!("neither the probes nor the Owner vouched for this tool as it stands ({}); the Setting {} lets a call through without", verbs::ATTEST, keys::CALL_UNQUALIFIED)));
+        }
+        // A stated price is held on the payer's line before the request, or no request is made: no line can hold a
+        // tool's price yet (TOOLS-N1), so a call of a priced tool is refused here.
+        if tool.price_micros.is_some() {
+            return Err(not_admitted("the tool states a price, and no payer's line can hold it before the request yet (the pack's need TOOLS-N1)".into()));
         }
         // A tool that sends is a send: called under the one-way verb alone (old open-world guard).
         let called_as = called_as(tool.class, tool.stays_inside);

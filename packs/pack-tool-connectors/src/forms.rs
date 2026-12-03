@@ -346,10 +346,10 @@ pub struct ToolSeen {
 
 /// The words for a bound the slate shows that is NOT ENFORCED YET. What the pack sees of a call's data is its
 /// header arguments (class `Header`): a tool that takes one is admitted with that ceiling, so no call of it shows
-/// more than the slate says. What a calling run read before it calls is seen by the Gate alone (G8); a stated price
-/// is not held on a payer's line (TOOLS-N1).
+/// more than the slate says. What a calling run read before it calls is seen by the Gate alone (G8). A stated price
+/// cannot be held on a payer's line yet (TOOLS-N1): a call of a priced tool is refused, and the answer says why.
 pub const CEILING_NOT_ENFORCED: &str = "data ceiling: NOT ENFORCED YET for what a calling run read (G8); only header arguments are held to it";
-pub const PRICE_NOT_ENFORCED: &str = "price: NOT ENFORCED YET, no payer's line is held before a call (TOOLS-N1)";
+pub const PRICE_NOT_ENFORCED: &str = "price: no payer's line can hold it before a call yet (TOOLS-N1): every call of the tool is refused";
 
 /// The bounds the slate shows for this tool that nothing enforces yet.
 pub fn not_enforced_yet(data_ceiling: DataClass, price_micros: Option<u64>) -> Vec<String> {

@@ -35,7 +35,7 @@ fn the_declaration_validates_its_pin_is_stable_and_every_name_resolves() {
 }
 
 /// The three keys that guard outside text steering an agent, a secret leaving and data with no copy are RISKY, each
-/// with its strictest value as its default; the parsers' bounds are normal and hold today's seven numbers.
+/// with its strictest value as its default; the parsers' bounds are normal and hold today's nine numbers.
 #[test]
 fn the_three_guards_are_risky_keys_at_their_strictest_and_the_parsers_bounds_are_todays_numbers() {
     use core_pack_api::decls::setting::{SetBy, Value};

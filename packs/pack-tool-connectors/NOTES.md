@@ -19,19 +19,20 @@ requests. A child process is named and not built.
 ## The gate (pack brief, section 6), sentence by sentence
 | # | Sentence | Result | Test, or the need |
 | --- | --- | --- | --- |
-| 1 | a server with a reading and a deleting tool is registered, accepted and attested: the read is answered with the server's reply; the delete asks, with a preview that names what it would delete | NOT PASSED | G19 (no request reaches a server's host), G6 (the slate's one yes does not run `tools.admit`), G92 (the preview). The half the pack decides is proved: `a_server_with_a_reading_and_a_deleting_tool_is_registered_accepted_and_attested_and_each_call_reaches_the_exit_under_its_own_class` |
+| 1 | a server with a reading and a deleting tool is registered, accepted and attested: the read is answered with the server's reply; the delete asks, with a preview that names what it would delete | NOT PASSED | G19 (no request reaches a server's host), G6 (the slate's one yes does not run `tools.admit`), G92 (the preview). The half the pack decides is proved: `a_server_with_a_reading_and_a_deleting_tool_is_registered_accepted_and_attested_and_each_call_reaches_the_exit_under_its_own_class`; the destructive send as far as the Gate lets it go (stopped `gate.request_not_declared` before it leaves, no ask to send it again, nothing reached the server): `an_explicit_destructive_call_stops_at_the_gate_before_it_leaves_and_no_ask_offers_to_send_it_again`. A reply that settles nothing is not reached (G19) |
 | 2 | before the probes pass or the Owner attests, `tools.call` is refused `tools.not_admitted`; an Owner who sets `tools.call.unqualified` leaves a row in the list of changes | PASSED | `before_the_owner_attests_a_call_is_refused_not_admitted_and_an_owner_who_sets_call_unqualified_leaves_a_row_in_the_list_of_changes` |
 | 3 | the server adds a tool: the old tools still run and the new one waits for one yes about one row; after a close, a reopen and a tick it still waits and nothing was called twice | NOT PASSED | G19 ("still run" and "called twice" need a call that leaves). The half the pack decides is proved: `the_server_adds_a_tool_the_old_tool_stays_in_force_and_the_new_one_waits_for_one_yes_about_one_row_also_after_a_reopen` |
 | 4 | a call that names a stale hash is refused with the current hash and nothing leaves | PASSED | `a_call_that_names_a_stale_hash_is_refused_with_the_current_hash_and_nothing_leaves` |
-| 5 | a listing with one tool whose description hides an instruction admits the others and names that tool as flagged; no text of it reached a model; the Owner's `tools.admit_flagged` admits it, and a change of that tool keeps it out again | PASSED, with one rule of the screen missing | `a_listing_with_one_tool_that_hides_an_instruction_admits_the_others_flags_that_tool_and_only_the_owners_admit_flagged_lets_it_in_until_it_changes`. The secret-shaped rule is not applied (TOOLS-N2) |
+| 5 | a listing with one tool whose description hides an instruction admits the others and names that tool as flagged; no text of it reached a model; the Owner's `tools.admit_flagged` admits it, and a change of that tool keeps it out again | PASSED | `a_listing_with_one_tool_that_hides_an_instruction_admits_the_others_flags_that_tool_and_only_the_owners_admit_flagged_lets_it_in_until_it_changes`: the clean-only slate admitted first, an agent member's catalog and describe hold no text of the flagged tool, the exact lift, the slate's admitted shape, the admission and the hash's change. The secret-shape rule (not a word of the sentence) does not run (TOOLS-N2), and every answer that shows a tool says so (`rules_not_run`) |
 | 6 | a member with no Grant for a server's place reads neither the server nor its tools in `tools.catalog` | PASSED | `a_member_with_no_grant_for_a_servers_place_reads_neither_the_server_nor_its_tools_in_the_catalog` |
 | 7 | an erase of a removed server's rows reaches its tools and its qualification receipts | PASSED | `an_erase_of_a_removed_servers_row_reaches_its_tools_and_its_qualification_receipt_with_the_pack_switched_off` |
-| 8 | a secret leaving: a call from a run that read a row above the tool's ceiling is stopped or asks; no login is in a body, a row, a receipt or a kept answer | NOT PASSED | G8 (the ceiling), G19. The pack holds the HANDLE of a login alone and names it on the frame (pure test `a_request_to_a_tool_server_is_one_json_post_that_names_the_pinned_revision_and_its_login_by_handle`) |
-| 9 | money leaving: a tool with a stated price holds that price on the payer's line before the request | NOT PASSED | TOOLS-N1 (a quote read from the tool's row), G19. The price is kept in the tool's row and is a part of its hash |
+| 8 | a secret leaving: a call from a run that read a row above the tool's ceiling is stopped or asks; no login is in a body, a row, a receipt or a kept answer | NOT PASSED | G8 (what a calling run read is seen by the Gate alone), G19. What the body sees of a call's data, its header arguments (class `Header`), is held to the ceiling: a tool that takes one is admitted at that class and the slate shows it (`a_tool_that_takes_a_header_argument_is_admitted_at_the_header_class_and_a_lower_ceiling_says_not_enforced_yet`); a lower ceiling is named NOT ENFORCED YET on the catalog and the describe. The pack holds the HANDLE of a login alone (pure test `a_request_to_a_tool_server_is_one_json_post_that_names_the_pinned_revision_and_its_login_by_handle`) |
+| 9 | money leaving: a tool with a stated price holds that price on the payer's line before the request | NOT PASSED | TOOLS-N1 (a quote read from the tool's row), G19. The price is kept in the tool's row and is a part of its hash; until a line can hold it, every call of a priced tool is refused before its plan and the catalog says why (`a_module_pack_is_listed_and_screened_through_the_port_and_its_planned_call_stops_at_the_undeclared_host`) |
 
 "No text of it reached a model" (sentence 5) is proved as: the text stands in the tool's own row and in no other stored
-row; `tools.catalog` shows a flagged tool's name, hash and rule and never its description; `tools.describe` answers a
-flagged tool to the Owner's own call alone; the slate's draft does not hold the tool.
+row; an agent member of the place (the model-facing caller) reads the catalog and the describe and gets no byte of it,
+before the lift, after the lift (a lift alone only stages the tool) and after a change; `tools.describe` answers a
+flagged tool to the Owner's own call alone until that exact shape is lifted AND admitted by the slate's yes.
 
 Other doors: `a_refresh_changes_a_narrowed_tool_in_place_stages_a_widened_one_beside_the_one_in_force_and_drops_a_tool_listed_no_more`
 (the compare: only a widening asks again), `with_the_screen_switched_off_a_listing_is_not_screened_and_with_the_preview_off_a_destructive_call_is_made_at_once`
@@ -47,7 +48,9 @@ who must not see (sentence 6's test: the same place without the power, another p
 switched off (sentence 7's test).
 
 ## The stand-in
-A service on loopback answers for the made-up host `tools.example` (GET and DELETE under `/api/`). NO request reaches
+A service on loopback answers for the made-up host `tools.example` at the exact paths of the description file's two
+operations for the note `n1`, with the status they document (200, a JSON body): the fixture's own API, no provider's
+shape. NO request reaches
 it in any test: each test asserts that it saw nothing. So no answer shape of a provider is proved through a door. The
 shapes the pack would read are proved as pure parts: a tool server's listing (`result.tools[]` with `name`,
 `description`, `inputSchema`, `outputSchema`, `annotations`, the protocol's own page; read as a JSON body and as an
@@ -58,9 +61,9 @@ event stream with the reader ported from old `connector_call_host/reply_read.rs`
 Old paths are relative to the old repository. "Pure" is the module ported ahead of this build (`PORTED.md`).
 | Piece (brief, section 3) | Old lines | New | State |
 | --- | --- | --- | --- |
-| Resolve and screen a tool's declaration (PORT) | 892 | `tool_schema.rs` 619, `screening.rs` 281, `body/listing.rs` (the screen of a listing) | DONE but the secret-shaped rule (TOOLS-N2); the Owner's own list of known-bad patterns has no Setting in the brief and is empty |
+| Resolve and screen a tool's declaration (PORT) | 892 | `tool_schema.rs` 619, `screening.rs` 281, `body/listing.rs` (the screen of a listing) | DONE but the secret-shaped rule (TOOLS-N2), which every answer names as not run; the Owner's known-bad patterns are the risky Setting `tools.screen.known_bad_patterns` (old: the pack install policy's) |
 | The compare of two declarations (PORT) | 971 | `declaration_drift.rs` 455, `merged_schema.rs` 480, `declaration_staging.rs` 141, `body/life.rs` (`refresh`) | DONE: the refresh asks `DeclarationDrift::between` which tools in force widen. `declaration_staging.rs` is ported and not called: the old candidate's own probe run before its approval waits for the probes |
-| The probes and their receipt (PORT) | 2,582 | `qualification_receipt.rs` 186, `body/life.rs` (`attest`) | PART: the Owner's attestation and its receipt. The probes are not built (`tools.qualify` is not declared) |
+| The probes and their receipt (PORT) | 2,582 | `qualification_receipt.rs` 186, `body/life.rs` (`attest`) | PART: the Owner's attestation and its receipt, bound to the exact tool shapes it was made for. The probes are not built (`tools.qualify` is not declared) |
 | The translator (PORT) | 2,198 | `translate.rs` 253, `translate/` 1,573 | DONE (pure) and called by a registration and a refresh |
 | The shapes of a request and of a reply (PORT) | 1,132 | `reply_wire.rs` 295, `http_call.rs` 378, `body/call.rs` 114 | DONE as far as the exit: the frames are built and the replies read; no door reaches a reply (G19) |
 | A changed issuer (PORT) | 243 | `issuer_metadata.rs` 155 | PART: the parse; no code calls it (G19, G124) |
@@ -77,10 +80,11 @@ Old paths are relative to the old repository. "Pure" is the module ported ahead 
 - `CHOICE[tables]`: the three kinds are plain tables. The qualification receipt is a table row too (the brief says a
   record): it holds a suite's name, two hashes, a revision and a moment, no content, and as a row keyed under the
   server's id it goes with the server's erase.
-- The receipt is carried over a refresh: a wider shape waits beside the one in force and the tools in force go on
-  (old `lifecycle/manifest_ops.rs`: a staged candidate leaves the status and the receipt unless the protocol revision
-  changed). The old code ran the probes on the candidate before its approval; with the probes not built, an admitted
-  candidate runs under the carried receipt. A changed revision is refused: it is a new registration.
+- A qualification is of the exact candidate (old `lifecycle/manifest_ops.rs`: the receipt names the manifest hash it
+  was made for): the receipt row names the tool shapes it qualifies, the newest shape of every tool of the declaration
+  attested and the shapes in force the receipt before it qualified. A tool admitted or changed later (a narrowing
+  too) waits for the Owner's attestation of the declaration in force while the qualified shape goes on; the server
+  reads `Stamped` until then. A changed revision is refused: it is a new registration.
 - A destructive tool with `tools.destructive.preview` on and no `explicit`: the answer is `Previewed` and nothing is
   made. What the call would do is not put into words by the pack (G92).
 - `tools.admit` reads the slate through `slate.read` and takes only the slate that WAITS for the server (the one this
@@ -89,8 +93,15 @@ Old paths are relative to the old repository. "Pure" is the module ported ahead 
 - The undo of `tools.admit_flagged` is not stated (the brief names `tools.disable`): switching the server off stops its
   calls and leaves the lifted text shown. `tools.disable` and `tools.remove` state no undo either (the brief names
   `tools.register`): a registration over a switched-off server starts again and restores nothing.
-- A tool's text is kept from every reader but the Owner while the screen's finding stands and is not lifted, whatever
-  the tool's state: a flagged tool the server lists no more is `Dropped` and still not shown.
+- A tool's text is kept from every reader but the Owner while the screen's finding stands, until that exact shape is
+  lifted by the Owner AND in force by a slate's yes: a flagged tool the server lists no more is `Dropped` and still not
+  shown.
+- Every write about a server changes its rows at the place the server was registered at, whatever containing place
+  the act was called at; `tools.disable` and `tools.remove` put every tool row again, so a write journalled before the
+  switch is fenced (its bound version changed) and does not leave.
+- A tool server's listing is read page by page (`nextCursor`), a repeated cursor refuses it (FIX 8196), at most 4,096
+  pages (a ceiling in code); its frames carry the endpoint's query. An endpoint that is not `https` or names a port is
+  refused: a request names its host alone (TOOLS-N4).
 - The pack's own job (`tools.refresh.due`) stages what it finds and drafts no slate: `slate.diff` called from a pack's
   own job is held for an ask of its own. A person's `tools.refresh` drafts what waits. The job is armed at each move
   of a person about the server (a registration, a refresh, an admission), so a cadence set later takes hold at the
@@ -132,6 +143,19 @@ Old paths are relative to the old repository. "Pure" is the module ported ahead 
 - Header declarations in a branch, a `patternProperties` or an `additionalProperties` (old FIX 9284) are not sent:
   such a tool is kept out (flagged, never lifted) rather than sent with a header lost.
 
+## The second mend run (the same reading)
+- Mended, each with a door or a test that was red before: HIGH 4 (a switched-off server's journalled write is fenced),
+  5 (a qualification binds the exact shapes), 10 (a row is changed at its registered place), 6 (the Owner's patterns,
+  the rules that did not run named on every answer), 7 (header arguments held to the ceiling, the rest named NOT
+  ENFORCED YET), 3 (sentence 5 on its whole words; it found that a lift alone showed the text), the door of 1 as far
+  as the Gate goes; MED: refresh and lift of a switched-off server, a refresh of an all-flagged listing, the listing
+  bound counts header names and request shapes, the TypeScript bounds are Setting entries, a held module describe
+  waits, the change row is read, exact fixture routes, a tool server's 429 keeps its wait, the describe shows the
+  request shapes and header names, a narrowing asks no new yes, every listing page is read, the endpoint's query
+  travels, the skipped operations are counted, a zero-request plan is refused, the job refuses a call by a body.
+- The refresh job's verb cannot be `Callers::CoreOnly`: the core then refuses its firing (`gate.no_such_verb`); the
+  body refuses a firing a body called (`calling_pack`).
+
 ## Not done, each with its reason
 - The probes (`tools.qualify`): about 2,580 old lines; every probe is a request to the server (G19). The pure graders
   of the old runner are listed for another builder in this run's `PORTS.md`.
@@ -140,7 +164,12 @@ Old paths are relative to the old repository. "Pure" is the module ported ahead 
   `read_back` is published for module packs and has no caller yet.
 - A deferred task and an open stream (`reply_wire::remote_task_from_result`, `EventStream` are ported and not called).
 - A changed issuer's hold (`ToolState::HeldIssuer` is named and never written).
-- A tool's price on the payer's line (TOOLS-N1); the ceiling on what a call shows to the server (G8).
+- A tool's price on the payer's line (TOOLS-N1): a priced tool's call is refused until then; the ceiling on what a
+  calling run read (G8). Both are named on the catalog and the describe (`not_enforced_yet`). The slate the Owner accepts cannot say it: grant-slate's forms hold
+  no words of the caller's.
+- The qualification receipt as a Memory evidence record (it is a plain row under the server's key, erased with it).
+- An MCP session's lifecycle (`initialize`, `Mcp-Session-Id`) and a refusal sent back to a server's own request in an
+  event stream: each is a request to the server's host (G19).
 - A slate row's mode for one tool (always ask, ask when unsure): the trial's CR-connectors-1. "Never allow" is applied.
 - The secret-shaped rule of the screen (TOOLS-N2).
 - Per-server values of the keys (above).
