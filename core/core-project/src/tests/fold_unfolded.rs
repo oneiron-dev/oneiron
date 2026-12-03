@@ -43,7 +43,7 @@ fn a_machine_that_took_in_a_peers_revisions_folds_their_state_in_force_parents_f
 
     carry(&a, &mut b);
     assert!(links(&b.view()).is_empty(), "the revisions arrived and no state in force with them");
-    assert_eq!(fold_until_none_is_left(&mut b, &v.handed()), 3, "one level of the tree a pass: the root, x, then y");
+    assert_eq!(fold_until_none_is_left(&mut b, &v.handed()), 1, "one batch, the root, x, then y each on its parents as the batch leaves them");
     for p in [root, x, y] {
         assert_eq!(read_in_force(&b.view(), p), read_in_force(&a.view(), p), "the same state in force on both machines");
     }
@@ -56,4 +56,52 @@ fn a_machine_that_took_in_a_peers_revisions_folds_their_state_in_force_parents_f
     assert_eq!(fold_until_none_is_left(&mut b, &v.handed()), 1);
     assert_eq!(read_in_force(&b.view(), x), read_in_force(&a.view(), x));
     assert!(read_seats(&b.view(), &x).expect("in force").members.contains(&person("mia")));
+}
+
+/// A paired machine took in, beside y's real rows, a forged birth of a new project q and a forged
+/// revision of y naming q as its parent (Replica takes revision rows unchecked): neither counts,
+/// so q folds to nothing and never holds y back.
+#[test]
+fn a_parent_that_folds_to_nothing_never_holds_a_child_back() {
+    let v = Vault::new();
+    let (mut a, mut b) = (Machine::new("a"), Machine::new("b"));
+    let root = rooted(&v, &mut [&mut a]);
+    let x = start(&v, &mut [&mut a], plan("x", &[root], None, &["bob"], &[]));
+    let y = start(&v, &mut [&mut a], plan("y", &[x], None, &["cat"], &[]));
+    carry(&a, &mut b);
+    let q = ProjectId(id("q"));
+    let mut birth = history(&a.view(), y).into_iter().find(|r| r.body.kind == RevisionKind::Birth).expect("y's birth");
+    birth.body.project = q;
+    let mut forged = change(&v, &a, y, "cat", |r| r.seats.members.push(person("eve")));
+    forged.body.seats.parents.push(q);
+    for r in [&birth, &forged] {
+        b.apply(Batch::new().put(Draft::of(revision_key(r.body.project, r.id()), KIND_REVISION, r.body.place, r)));
+    }
+    fold_until_none_is_left(&mut b, &v.handed());
+    assert!(read_in_force(&b.view(), q).is_none(), "nothing of q counts");
+    let folded = read_in_force(&b.view(), y).expect("y folds although its forged revision names q");
+    assert_eq!((folded.seats, folded.head), (read_seats(&a.view(), &y).expect("in force"), read_in_force(&a.view(), y).expect("in force").head));
+}
+
+/// lou leads x and so sits on y's board; lou's revision of y counts. Then x's board drops lou:
+/// y is folded again with x as it now stands, on the first machine in the commit of x's revision,
+/// and on the paired machine from the rows it took in, so both hold the same state in force of y.
+#[test]
+fn a_parents_change_folds_its_children_again_on_both_machines() {
+    let v = Vault::new();
+    let (mut a, mut b) = (Machine::new("a"), Machine::new("b"));
+    let root = rooted(&v, &mut [&mut a]);
+    let x = start(&v, &mut [&mut a], plan("x", &[root], Some("lou"), &["bob"], &[]));
+    let y = start(&v, &mut [&mut a], plan("y", &[x], None, &["cat"], &[]));
+    let add_eve = change(&v, &a, y, "lou", |r| r.seats.members.push(person("eve")));
+    a.apply(revise(&a.view(), &add_eve, &v.handed()).expect("x's lead revises y"));
+    let drop_lou = change(&v, &a, x, "bob", |r| r.seats.lead = None);
+    a.apply(revise(&a.view(), &drop_lou, &v.handed()).expect("x's board drops its lead"));
+    assert!(!read_seats(&a.view(), &y).expect("in force").members.contains(&person("eve")), "lou no longer sits on y's board through x");
+
+    carry(&a, &mut b);
+    fold_until_none_is_left(&mut b, &v.handed());
+    for p in [root, x, y] {
+        assert_eq!(read_in_force(&b.view(), p), read_in_force(&a.view(), p), "the same state in force on both machines");
+    }
 }

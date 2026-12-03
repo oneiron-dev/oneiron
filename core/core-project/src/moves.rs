@@ -9,8 +9,8 @@ use crate::fold::{Handed, InForce, counts_after, in_force, may, moves_between, s
 use crate::graph::{Link, check_no_cycle, chain_from_links};
 use crate::life::{PROJECT_LIFE, ProjectMove, ProjectState};
 use crate::read::{
-    effective_slice, held_ids, history, in_force_key, links, read_in_force, read_revision, revision_key, root_key, root_project,
-    through_parent, unknown_project,
+    Fresh, effective_slice, held_ids, history, in_force_key, links, read_in_force, read_revision, revision_key, root_key, root_project,
+    through_parent, through_parent_as, unknown_project,
 };
 use crate::revision::{
     CardId, GoalRecord, Revision, RevisionId, RevisionKind, SignedRevision, Slice, folded_digest, home_room_of, place_of,
@@ -328,7 +328,7 @@ pub fn revise(view: &dyn View, signed: &SignedRevision, handed: &Handed) -> Resu
     if signed.body.seats.parents != followed.body.seats.parents || signed.body.slice != followed.body.slice {
         check_links_and_slice(view, project, &signed.body)?;
     }
-    Ok(put_revision(signed).and(refresh_with(view, project, std::slice::from_ref(signed), handed)?.1))
+    Ok(put_revision(signed).and(refreshed_with_children(view, signed, handed)?.1))
 }
 
 /// The body of a resolution of the fork in force: the state now in force (the meet), following the
@@ -377,7 +377,7 @@ pub fn resolve(view: &dyn View, signed: &SignedRevision, handed: &Handed) -> Res
     counts_after(&followed.body, signed, signer, &at_anchor)?;
     check_seated(handed.people, &signed.body.seats)?;
     check_links_and_slice(view, project, &signed.body)?;
-    installed(signed, refresh_with(view, project, std::slice::from_ref(signed), handed)?)
+    installed(signed, refreshed_with_children(view, signed, handed)?)
 }
 
 /// The body of an Owner's seal over the state in force, naming every seal held. At the rooting, a
@@ -439,7 +439,7 @@ pub fn seal(view: &dyn View, signed: &SignedRevision, handed: &Handed) -> Result
     }
     check_seated(handed.people, &signed.body.seats)?;
     check_links_and_slice(view, project, &signed.body)?;
-    installed(signed, refresh_with(view, project, std::slice::from_ref(signed), handed)?)
+    installed(signed, refreshed_with_children(view, signed, handed)?)
 }
 
 /// The revision's batch, once its fold makes it the revision in force ("The live write then refuses
@@ -449,6 +449,17 @@ fn installed(signed: &SignedRevision, (after, refresh): (Option<InForce>, Batch)
         return Err(Refusal::new(words::DID_NOT_INSTALL, "the revision would not be the one in force"));
     }
     Ok(put_revision(signed).and(refresh))
+}
+
+/// The project's state in force with `signed` folded in, and in the same batch every project below
+/// it folded again on the state it leaves: a parent's change reaches its children on the machine
+/// where it is made as on the one that takes it in (need LANE-N4).
+fn refreshed_with_children(view: &dyn View, signed: &SignedRevision, handed: &Handed) -> Result<(Option<InForce>, Batch), Refusal> {
+    let project = signed.body.project;
+    let (after, refresh) = refresh_with(view, project, std::slice::from_ref(signed), handed)?;
+    let fresh = Fresh::from([(project, after.clone())]);
+    let below = crate::read::descendants_as(view, project, &fresh).into_iter().collect();
+    Ok((after, refresh.and(fold_again(view, below, fresh, handed))))
 }
 
 /// Receive: a revision from another machine. Its form and signature are checked; whether it counts
@@ -469,31 +480,55 @@ pub fn refresh(view: &dyn View, project: ProjectId, handed: &Handed) -> Result<B
     Ok(refresh_with(view, project, &[], handed)?.1)
 }
 
-/// The state in force of every project this machine holds and has not folded as it stands (its row
-/// missing, or stale since revisions arrived from a peer), folded here: the row stays on one machine
-/// and each machine folds its own (need LANE-N4). A project waits while a parent it names is held here
-/// unfolded, since its fold reads the board seated through that parent: the Gate commits the batch and
-/// calls again until it is empty, one level of the tree each time. It writes `project.in_force` alone;
-/// it reaches no revision, no card and no row of another part.
+/// The state in force of every project this machine holds whose row is not what a fold here gives
+/// now (the row missing; stale since revisions arrived from a peer; or folded before a parent's
+/// state in force changed), folded again in ONE batch: the row stays on one machine and each
+/// machine folds its own (need LANE-N4). It writes `project.in_force` alone; it reaches no
+/// revision, no card and no row of another part.
 pub fn fold_unfolded(view: &dyn View, handed: &Handed) -> Batch {
-    let unfolded: BTreeSet<ProjectId> = crate::read::held_projects(view).into_iter().filter(|p| read_in_force(view, *p).is_none()).collect();
+    fold_again(view, crate::read::held_projects(view), Fresh::new(), handed)
+}
+
+/// `pending` folded again, parents first, each on its parents as this batch leaves them (`fresh`),
+/// and written where its fold differs from its row. A project waits while a parent that one of its
+/// OWN signed revisions names is still pending; a parent that folds to nothing (no revision of it
+/// counts, or it is torn down) is done at once and never holds a child back. A child whose parent
+/// this batch writes is folded again (read::descendants); each project is written at most once, so
+/// the batch ends, and a ring of parents is left as it stands.
+fn fold_again(view: &dyn View, mut pending: BTreeSet<ProjectId>, mut fresh: Fresh, handed: &Handed) -> Batch {
     let mut batch = Batch::new();
-    for p in &unfolded {
-        let waits = history(view, *p).iter().flat_map(|r| r.body.seats.parents.iter()).any(|q| q != p && unfolded.contains(q));
-        if !waits && let Ok(b) = refresh(view, *p, handed) {
-            batch = batch.and(b);
+    let names_as_parent = |p: ProjectId, q: ProjectId| {
+        history(view, p).iter().any(|r| r.body.project == p && r.body.seats.parents.contains(&q) && r.check_form().and_then(|()| signer_of(r, handed)).is_ok())
+    };
+    loop {
+        let ready: Vec<ProjectId> = pending.iter().filter(|p| !pending.iter().any(|q| q != *p && names_as_parent(**p, *q))).copied().collect();
+        if ready.is_empty() {
+            return batch;
+        }
+        for p in ready {
+            pending.remove(&p);
+            let row: Option<InForce> = view.get(&in_force_key(p)).and_then(|r| r.read());
+            let (after, write) = refresh_as(view, p, &[], handed, &fresh);
+            if after != row && !fresh.contains_key(&p) {
+                batch = batch.and(write);
+                pending.extend(crate::read::descendants_as(view, p, &fresh).into_iter().filter(|d| !fresh.contains_key(d)));
+                fresh.insert(p, after);
+            }
         }
     }
-    batch
 }
 
 fn refresh_with(view: &dyn View, project: ProjectId, extra: &[SignedRevision], handed: &Handed) -> Result<(Option<InForce>, Batch), Refusal> {
+    Ok(refresh_as(view, project, extra, handed, &Fresh::new()))
+}
+
+fn refresh_as(view: &dyn View, project: ProjectId, extra: &[SignedRevision], handed: &Handed, fresh: &Fresh) -> (Option<InForce>, Batch) {
     let mut held = history(view, project);
     held.extend(extra.iter().cloned());
     let mut ids = held_ids(view, project);
     ids.extend(extra.iter().map(SignedRevision::id));
     let mut values = handed.clone();
-    values.through_parent = through_parent(view, held.iter().flat_map(|r| r.body.seats.parents.iter().copied()).collect::<BTreeSet<_>>());
+    values.through_parent = through_parent_as(view, held.iter().flat_map(|r| r.body.seats.parents.iter().copied()).collect::<BTreeSet<_>>(), fresh);
     let key = in_force_key(project);
     let current = view.get(&key);
     let expect = current.as_ref().map_or(Expected::Absent, |r| Expected::Version(r.version()));
@@ -502,10 +537,10 @@ fn refresh_with(view: &dyn View, project: ProjectId, extra: &[SignedRevision], h
         Some(mut f) => {
             f.folded = folded_digest(&ids);
             let batch = Batch::new().expect(key.clone(), expect).put(Draft::of(key, KIND_IN_FORCE, f.place, &f));
-            Ok((Some(f), batch))
+            (Some(f), batch)
         }
-        None if current.is_some() => Ok((None, Batch::new().expect(key.clone(), expect).delete(key))),
-        None => Ok((None, Batch::new())),
+        None if current.is_some() => (None, Batch::new().expect(key.clone(), expect).delete(key)),
+        None => (None, Batch::new()),
     }
 }
 

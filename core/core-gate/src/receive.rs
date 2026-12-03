@@ -689,6 +689,7 @@ fn flush(gate: &mut Gate, run: &mut Option<RowRun>, cx: &Receiving, report: &mut
             report.receipts.push(done.receipt);
             after_commit(gate, cx, thens, report);
             move_holds_of_arrived_intents(gate, cx, &units, report);
+            fold_arrived_projects(gate, cx, &units, report);
         }
         // The run is refused whole (GA-6): each unit is taken again alone, so one that cannot
         // land does not keep the others out.
@@ -765,6 +766,24 @@ fn move_holds_of_arrived_intents(gate: &mut Gate, cx: &Receiving, units: &[Unit]
             Err(r) if r.word == core_line::words::NOT_THE_ISSUER => {}
             Err(r) => report.refused.push(r),
         }
+    }
+}
+
+/// A project's revision or the root's marker arrived: Project's state in force stays on one machine,
+/// so this machine folds its own in a commit of its own (need LANE-N4), every project whose row is
+/// not what a fold gives now, parents first (`core_project::moves::fold_unfolded`).
+fn fold_arrived_projects(gate: &mut Gate, cx: &Receiving, units: &[Unit], report: &mut ReceiveReport) {
+    let project_row = |u: &Unit| matches!(u, Unit::Row(c) if c.key.table == core_project::TABLE_REVISION || c.key.table == core_project::TABLE_ROOT);
+    if !units.iter().any(project_row) {
+        return;
+    }
+    let batch = core_project::moves::fold_unfolded(&gate.store.snapshot(), &core_gate_read::fold::project_handed(&gate.folded));
+    if batch.is_empty() {
+        return;
+    }
+    match crate::commit::commit_at(gate, plan(header(cx), ReceiptEnd::Received, batch, Vec::new(), Vec::new()), cx.times) {
+        Ok(done) => report.receipts.push(done.receipt),
+        Err(refusal) => report.refused.push(refusal),
     }
 }
 
