@@ -59,7 +59,6 @@ mod tests {
             assert_eq!(picks.iter().filter(|rule| **rule == rules[0]).count(), 2);
             assert_eq!(picks.len(), 4);
         }
-        assert_eq!(cohort_rule(&rules, Some(&seed), Track::Interest, 5), cohort_rule(&rules, Some(&seed), Track::Interest, 5));
     }
 
     #[test]

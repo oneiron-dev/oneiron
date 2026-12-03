@@ -3,7 +3,6 @@
 
 use crate::arm::{ArmState, HoldEnd, InvalidReason, LedgerRowRef, ReviewVerdict, RungState};
 use crate::division::{PeriodDivision, SeatTerms};
-use crate::forecast_score::ForecastScoreRow;
 use crate::policy::{RuleRef, Track};
 use crate::room::AllowanceHold;
 use core_pack_api::base::fingerprint::Id;
@@ -228,9 +227,6 @@ pub struct ArmSeen {
     pub row: ArmRow,
     pub reviews: Vec<ReviewRow>,
 }
-
-/// What `lane.forecast.score` answers: one row for each runner model.
-pub type Scores = Vec<ForecastScoreRow>;
 
 // ---- writes ----
 
