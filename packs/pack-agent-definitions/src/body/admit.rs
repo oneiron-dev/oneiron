@@ -18,11 +18,16 @@ impl AgentDefinitionsBody {
     /// `made` row that names the version and the giver. A second admit of the same version is the core's
     /// `pack.agent_admitted_already` and writes nothing.
     /// After a hold the core's outcome of the admission is asked FIRST: an admission the core applied (its answer at
-    /// hand or not) gets its `made` row whatever happened to the definition since, and the answer says when the
-    /// definition was set off or retired meanwhile; only an admission not yet applied is refused by the state.
+    /// hand or not) gets its `made` row though the definition was set off since, and the answer says so; only an
+    /// admission not yet applied is refused by the state. A retired definition is refused `agentdef.retired` before
+    /// its version is read: retire archives every version and the act's view shows none, so the request cannot be
+    /// made again to ask its outcome (an admission applied before a retire gets no row: need ADMIT-RETIRED-OUTCOME).
     pub(super) fn admit(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: AdmitArgs) -> Result<Answer, Refusal> {
         let (state, _) = state_to_write(view, cx, &args.definition)?;
-        let stopped = if state.retired { Some(words::RETIRED) } else if !state.on { Some(words::OFF) } else { None };
+        if state.retired {
+            return Err(Refusal::new(words::RETIRED, "the definition is retired: nothing new is made from it"));
+        }
+        let stopped = (!state.on).then_some(words::OFF);
         let from = VersionRef { definition: args.definition, version: args.version };
         let (definition, _) = self.version_of(view, cx, core.memory(), &from)?;
         let asked = admission_of(&from, &definition)?;
@@ -31,13 +36,10 @@ impl AgentDefinitionsBody {
         let input = ActInput { args: encoded(&asked), binds, ..ActInput::default() }.encode();
         let call = match core.inner_outcome(&ADMIT_AGENT_OF_ACT, &input) {
             Some(started @ (InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) | InnerCall::Held(_))) => started,
-            Some(InnerCall::Refused(_)) | None => {
-                match stopped {
-                    Some(word) if word == words::RETIRED => return Err(Refusal::new(word, "the definition is retired: nothing new is made from it")),
-                    Some(word) => return Err(Refusal::new(word, "the definition is off: nothing is made from it until it is switched on (agentdef.set_on)")),
-                    None => core.call_verb(&ADMIT_AGENT_OF_ACT, &input),
-                }
-            }
+            Some(InnerCall::Refused(_)) | None => match stopped {
+                Some(word) => return Err(Refusal::new(word, "the definition is off: nothing is made from it until it is switched on (agentdef.set_on)")),
+                None => core.call_verb(&ADMIT_AGENT_OF_ACT, &input),
+            },
         };
         let agent: PersonId = match call {
             InnerCall::Done(output) => postcard::from_bytes(&output).map_err(|_| Refusal::new(words::STORED_UNREADABLE, "the core's admission did not answer a person"))?,

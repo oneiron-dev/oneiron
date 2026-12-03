@@ -159,8 +159,9 @@ pub struct Admitted {
     pub agent: Id,
     pub from: VersionRef,
     pub digest: ContentHash,
-    /// `agentdef.off` or `agentdef.retired` when the definition was set off or retired while the admission was held:
-    /// the core applied it at the yes, so the agent is in and its `made` row stands. An answer, never stored.
+    /// `agentdef.off` when the definition was set off while the admission was held and the core had applied it: the
+    /// agent is in and its `made` row stands. A retired definition admits nobody (`agentdef.retired`). An answer,
+    /// never stored.
     pub definition_stopped: Option<Name>,
 }
 

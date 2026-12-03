@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 
 /// A definition saved at the vault's own place, where the core's invite path lets the Owner add an agent member.
 /// The vault asks no person for reversible work (an Owner's Setting), so the only ask is the core's admission's.
-fn save_at_the_vault(vault: &mut Vault, fields: Definition) -> Saved {
+pub(crate) fn save_at_the_vault(vault: &mut Vault, fields: Definition) -> Saved {
     vault.never_ask_for_reversible_work();
     vault.owner(verbs::SAVE, &SaveArgs { definition: None, after: None, fields }, log_place())
 }
@@ -152,6 +152,25 @@ fn a_definition_set_off_during_a_held_admit_lets_nobody_in_and_writes_no_made_ro
     assert!(!off.on);
     let (_, refused) = vault.confirm_every_open_ask();
     assert_eq!(refused.iter().map(|r| r.word.clone()).collect::<Vec<_>>(), vec![words::OFF], "the admission not applied is refused by the state");
+    let made: Vec<MadeSeen> = vault.owner(verbs::MADE_FROM, &MadeFromArgs { definition: saved.made.definition }, log_place());
+    assert_eq!((agents(&mut vault).len(), made.len()), (0, 0), "no agent is in, and no made row stands for one");
+}
+
+/// A definition retired while a person's admit is held: retire changes the state row the held call named, so the yes
+/// does not apply the admission, and the act run again is refused by the definition's state with its own word
+/// (`agentdef.retired`), not as a definition that is not there: nobody is let in and no `made` row is written.
+#[test]
+fn a_definition_retired_during_a_held_admit_is_refused_retired_and_writes_no_made_row() {
+    let mut vault = Vault::installed_hosted();
+    let saved = save_at_the_vault(&mut vault, heron_counter());
+    let bob = vault.let_in_by_account("Bob", Some(log_place()));
+    vault.give(Holder::person(bob), None, &[verbs::ADMIT, verbs::GET, powers::INVITE, Name::new("notes.note.put"), Name::new("notes.note.list")], Reach::Vault);
+    let answer = vault.signed_in(bob, verbs::ADMIT, &AdmitArgs { definition: saved.made.definition, version: saved.made.version }, log_place());
+    assert!(matches!(answer, core_gate::types::CallAnswer::Held { .. }), "{answer:?}");
+    let retired: Switched = vault.owner(verbs::RETIRE, &SwitchArgs { definition: saved.made.definition }, log_place());
+    assert!(retired.retired);
+    let (_, refused) = vault.confirm_every_open_ask();
+    assert_eq!(refused.iter().map(|r| r.word.clone()).collect::<Vec<_>>(), vec![words::RETIRED], "the admission not applied is refused by the state: {refused:?}");
     let made: Vec<MadeSeen> = vault.owner(verbs::MADE_FROM, &MadeFromArgs { definition: saved.made.definition }, log_place());
     assert_eq!((agents(&mut vault).len(), made.len()), (0, 0), "no agent is in, and no made row stands for one");
 }
