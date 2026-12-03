@@ -31,7 +31,13 @@ The send (`encode`), in its order (the first mend run, from the second reading's
    a read) and nothing else: still `browser.prepared` (the ask was refused or ran out): `NotPressed
    { press_not_made_after_ask }` and `Failed`; `browser.not_made`: `NotPressed { press_not_made }`; any other state (the
    press went): `Pressed` (the ids seen before stay those of the first look) and `Leaving`; no answer at hand, or a
-   step the box does not know: `NotKnown { step_not_told }` and `Unknown`, the look-up cannot tell, and a person looks.
+   step the box does not know: `NotKnown { step_not_told }` and `Unknown`; the look-up reads it back as a press
+   (CHANGED, the fourth mend run: taken only on proof, waits while a person holds the seat, else cannot tell). Still
+   prepared or not made: the message box is cleared, found again by its exact name on a fresh look of the same
+   conversation (the fourth mend run: A REFUSED SEND LEAVES NOTHING TYPED). `press_not_made_after_ask` is neutral: the
+   Owner's no, an ask that ran out, or a yes whose resumed press the box refused. The last journal write after a press
+   that went, refused or held: `Unknown` (never `Leaving` over a row left `Asked`), and the look-up reads an asked
+   press (a row with its prepared step) back.
    A row of the same act whose press was never asked goes on from the start.
 4. WHO SENDS: the member's own bound seat row (keyed by the member first, then the identity); `identity.read.own`
    must answer the identity as a live `Delegated` LinkedIn address that speaks for the person the act is for, and the
@@ -48,6 +54,8 @@ The send (`encode`), in its order (the first mend run, from the second reading's
    show `browser.acted` in
    `browser.step.list`, and a fresh look the same conversation, the same account and exactly the words in the message
    box. Otherwise the box is cleared, the journal says `NotPressed { reason }`, and the send fails with the reason.
+   When the clearing act is refused or held, or the box is not found again, the reason ends `+words_may_stand_in_the_box`
+   in the answer, the journal and the look-up: never "nothing typed".
    A connect looks again too (CHANGED, the second mend run): the target's own profile, the member's account and the
    same control of the target's; else `NotPressed { control_differs }`.
 8. A PRESS IS TWO CALLS: `browser.press.prepare`, then (CHANGED, the second mend run) the journal is written again
@@ -65,8 +73,19 @@ where the box attributes the row, else the page's fallback id), the member's pro
 never the box's look. A display name two members share binds no message. CHANGED, the second mend run: an attributed
 message is handed on only when its sender is the profile key of another member the conversation shows (the seat's own
 turn read by its display name is not); the pull skips what stands up to the LAST copy of its cursor on the page, and a page cut at 10,000
-answers `more` with the cursor at the cut. The cursor moves only over what is handed on. A cursor the page does not
-show (CHANGED, the third mend run) hands on nothing and stays, `more` false (the form has no "not known").
+answers `more` with the cursor at the cut. The cursor moves only over what is handed on. A PULL NEVER STALLS IN
+SILENCE (CHANGED, the fourth mend run; the third run's "hands on nothing and stays" is taken back): a cursor the page
+does not show (its message deleted, more new messages than one look shows) hands on the page as it stands and moves
+the cursor to the page's last id, as old LC/inbox_sync.rs hands a message on once BY ITS ID. Dropping a message handed
+on twice is `channels.land`'s, by its id: UNTIL `channels.land` STANDS, A LOST CURSOR HANDS A PAGE AGAIN. `Pulled` has no
+word for a lost cursor (NAMES-GAP[channels], beside LI-PULL-MORE).
+
+The page-text fallback id (CHANGED, the fourth mend run) holds the thread, the SENDER's line, the time label, the words
+and the count of equal earlier messages of the page (old FIX 12329: the recipient can write the same words), so equal
+lines of one minute from two members, or twice from one, are two ids. Labels KEPT in an id: a clock time (`10:42 AM`)
+and a date (`Mar 4`, `March 4, 2025`). Labels LEFT OUT (they drift as the page is read again): `<n> ago`, `today`,
+`yesterday`. A message whose label turns from a clock time into a date gets a new id: its cursor is lost and its page
+handed on again (above).
 
 Where it differs from its brief, and why:
 - KINDS: the brief said "no kind". It has two plain tables: `linkedin.seat` (ids: which seat a member's LinkedIn
