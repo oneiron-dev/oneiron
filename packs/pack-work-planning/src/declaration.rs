@@ -8,7 +8,11 @@ use core_pack_api::decls::grant::{powers, roles};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, ReaderRule, Shape};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
+use core_pack_api::decls::setting::Loss;
+use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, MoneyOut, PayerLine, Quote, RolePreset, ShownTo, Undo, VerbDecl, Version, Words};
+
+/// The unit of a launch's quote: the unit of the line that pays, whatever it is.
+pub const UNIT_OF_PAYER: Name = Name::new("line.unit_of_payer");
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 1, 0);
@@ -81,15 +85,21 @@ fn declared_kinds() -> Vec<KindDecl> {
 }
 
 /// The verbs. Every one acts at the call's place and reaches the one effect `plan.rows`; none reaches a guarded
-/// effect and none leaves the vault.
+/// effect and none leaves the vault. A launch makes money leave, and a workflow's run through the launch it nests.
 fn declared_verbs() -> Vec<VerbDecl> {
     let write = |name: Name, input: Name, output: Name, undo: Undo| VerbDecl::write(name, input, output, classes::REVERSIBLE_WORK, undo, &[EFFECT_ROWS]);
     let by = |verb: Name| Undo::ByVerb { verb };
-    // A launch starts children; their paid calls make money leave, each in an act of its own that meets the
-    // line's cap by itself. The launch takes NO hold of its own and so declares no money: one hold for a root of
-    // work, which children draw from and whose rest comes back, is not built in the core (need G55), and a hold
-    // nothing draws from would only lock the line.
-    let launches = |name: Name, input: Name| write(name, input, form::LAUNCHED, Undo::Unstated);
+    // A launch starts children whose paid calls make money leave. The frame carries the quote (the forecast's
+    // expected spend, in the unit of the line that pays) and names that line; the Gate holds the quote on it before
+    // the body runs, or refuses the launch whole. The people of the project are its audience, when the frame
+    // lists them. What the children draw from that hold, and its rest coming back, wait for the core (need G55).
+    let paid = |name: Name, input: Name| {
+        let mut verb = write(name, input, form::LAUNCHED, Undo::Unstated);
+        verb.losses = vec![Loss::MoneyLeaving];
+        verb.money = Some(MoneyOut { quote: Quote::Input { unit: UNIT_OF_PAYER }, payer: PayerLine::Input });
+        verb.shows_to = ShownTo::Input { people: true, contacts: false };
+        verb
+    };
     vec![
         VerbDecl::read(verbs::SHAPE, form::SHAPE_ARGS, form::SHAPES),
         write(verbs::CUT, form::CUT_ARGS, form::CUT, by(verbs::WITHDRAW)),
@@ -99,8 +109,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::APPLY, form::PLAN_REF, form::APPLIED, Undo::Unstated),
         VerbDecl::read(verbs::GET, form::PLAN_REF, form::PLAN_SEEN),
         VerbDecl::read(verbs::FORECAST, form::FORECAST_ARGS, form::FORECAST_SEEN),
-        launches(verbs::LAUNCH, form::LAUNCH_ARGS),
-        launches(verbs::LAUNCH_OPEN, form::PLAN_REF),
+        paid(verbs::LAUNCH, form::LAUNCH_ARGS),
+        // The launch's own row, written before a child starts: it holds nothing and starts nothing.
+        write(verbs::LAUNCH_OPEN, form::PLAN_REF, form::LAUNCHED, Undo::Unstated),
         write(verbs::TEAM_START, form::TEAM_START_ARGS, form::TEAM_STARTED, Undo::Unstated),
         // A vote is not taken back: a first vote cannot be removed, and none is replaced once the pick stands.
         write(verbs::TEAM_VOTE, form::VOTE_ARGS, form::BALLOT_PUT, Undo::Unstated),
@@ -111,7 +122,11 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // A save adds a revision and never removes one; the first revision has none before it: no way named.
         write(verbs::WORKFLOW_SAVE, form::WORKFLOW_SAVE_ARGS, form::WORKFLOW_SAVED, Undo::Unstated),
         VerbDecl::read(verbs::WORKFLOW_GET, form::WORKFLOW_REF, form::WORKFLOW_SEEN),
-        launches(verbs::WORKFLOW_RUN, form::WORKFLOW_RUN_ARGS),
+        // A workflow's run makes money leave only through the one launch it nests, which holds the quote. The run
+        // declares no loss of its own: the validator refuses a declared money loss with no quote and payer
+        // (`pack.money_without_quote`), and with them the Gate holds the quote a second time beside the launch's
+        // (need PLAN-N5).
+        write(verbs::WORKFLOW_RUN, form::WORKFLOW_RUN_ARGS, form::LAUNCHED, Undo::Unstated),
     ]
 }
 

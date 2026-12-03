@@ -127,7 +127,8 @@ fn a_saved_workflow_keeps_its_revisions_and_its_run_makes_one_task_for_each_step
     let edited: WorkflowSaved = plans.done(None, verbs::WORKFLOW_SAVE, &save(Some(fork.workflow), 1, "the pamphlet line", vec![draft], None));
     let edited_seen: WorkflowSeen = plans.done(None, verbs::WORKFLOW_GET, &WorkflowRef { workflow: fork.workflow, revision: edited.revision });
     assert_eq!((edited_seen.forked_from, edited_seen.definitions), (Some(first.workflow), vec![draft]), "the lineage stays through an edit");
-    let launched: Launched = plans.done(None, verbs::WORKFLOW_RUN, &WorkflowRunArgs { workflow: first.workflow, revision: 0, line: "print the spring issue".into(), need: Name::new("dispatch.need.work") });
+    let payer = plans.line_of(None);
+    let launched: Launched = plans.done(None, verbs::WORKFLOW_RUN, &WorkflowRunArgs { workflow: first.workflow, revision: 0, line: "print the spring issue".into(), need: Name::new("dispatch.need.work"), payer: Some(payer), quote: Some(super::harness::QUOTE) });
     // Steps run in order: each step's task waits on the task of the step before it, and the first step's child
     // starts alone (the later steps: `reading::a_workflows_run_starts_its_first_step_alone_...`).
     let tasks = plans.plan(None, launched.plan).tasks;

@@ -43,7 +43,10 @@ fn the_declaration_has_no_verb_that_leaves_the_store_and_calls_nothing_that_mint
     assert!(decl.ports_offered.is_empty() && decl.ports_filled.is_empty() && decl.requests == Default::default(), "no port and no outside request");
     assert!(decl.jobs.is_empty() && decl.hears.is_empty() && decl.hooks.is_empty() && decl.work.is_empty());
     for verb in &decl.verbs {
-        assert!(verb.ports.is_empty() && verb.money.is_none() && verb.on_outcome.is_none() && !verb.reads_recipients, "{} stays inside the vault", verb.name);
+        assert!(verb.ports.is_empty() && verb.on_outcome.is_none() && !verb.reads_recipients, "{} stays inside the vault", verb.name);
+        // Money leaves by a launch, whose frame carries the quote and the payer's line, and by no other verb: a
+        // workflow's run reaches it only through the launch it nests, and takes no hold of its own.
+        assert_eq!((verb.money.is_some(), !verb.losses.is_empty()), (verb.name == verbs::LAUNCH, verb.name == verbs::LAUNCH), "{}", verb.name);
         assert!(verb.effects.iter().all(|effect| effect == &EFFECT_ROWS), "{} reaches the pack's rows and nothing guarded", verb.name);
         assert!(matches!(&verb.access, core_pack_api::Access::Read) || matches!(&verb.access, core_pack_api::Access::Write { class, .. } if class == &classes::REVERSIBLE_WORK), "{} is a read or reversible work", verb.name);
     }

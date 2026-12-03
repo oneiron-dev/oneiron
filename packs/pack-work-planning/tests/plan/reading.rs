@@ -136,9 +136,13 @@ fn a_workflows_run_starts_its_first_step_alone_and_a_later_step_only_when_the_st
     let mut plans = Plans::open();
     let (draft, review, publish) = (plans.saved_definition("Drafter"), plans.saved_definition("Reviewer"), plans.saved_definition("Publisher"));
     let saved: WorkflowSaved = plans.done(None, verbs::WORKFLOW_SAVE, &WorkflowSaveArgs { workflow: None, expected_revision: 0, name: "the almanac line".into(), definitions: vec![draft, review, publish], forked_from: None });
-    let run: Launched = plans.done(None, verbs::WORKFLOW_RUN, &WorkflowRunArgs { workflow: saved.workflow, revision: 0, line: "print the spring issue".into(), need: need() });
+    let payer = plans.line_of(None);
+    let run: Launched = plans.done(None, verbs::WORKFLOW_RUN, &WorkflowRunArgs { workflow: saved.workflow, revision: 0, line: "print the spring issue".into(), need: need(), payer: Some(payer), quote: Some(super::harness::QUOTE) });
     let tasks = plans.plan(None, run.plan).tasks;
     assert_eq!((tasks.len(), run.children.iter().map(|child| child.task).collect::<Vec<_>>(), run.waiting, plans.rows_of("dispatch.run")), (3, vec![tasks[0]], 2, 1), "the first step starts alone");
+    let line = plans.line_of(None);
+    let held: Vec<u64> = plans.stored().into_iter().filter_map(|(_, row)| core_line::hold_row_of(&row)).filter(|hold| hold.line.0 == line).map(|hold| hold.amount).collect();
+    assert_eq!(held, vec![super::harness::QUOTE], "the run's quote is held once on the line that pays");
     // Sent again while the first step has no result: nothing starts and no row is written.
     let rows = plans.rows_of("plan.launch_row");
     let again: Launched = plans.done(None, verbs::LAUNCH, &LaunchArgs { plan: run.plan, need: need() });
@@ -214,4 +218,42 @@ fn a_launch_starts_what_the_cut_froze_or_nothing_another_need_or_choices_a_spawn
     assert_eq!((plans.rows_of("dispatch.run"), plans.rows_of("plan.launch_row")), (0, 0), "a refused launch started no child and opened nothing");
     let done: Launched = plans.done(None, verbs::LAUNCH, &LaunchArgs { plan: reviewed, need: need() });
     assert_eq!((done.children.len(), plans.rows_of("dispatch.run")), (1, 1), "the launch as reviewed goes");
+}
+
+/// The gate's sentence 3, its first half: money leaving. A launch quoted above the room of the line that pays is
+/// refused whole by the Gate's hold, with the numbers, and starts nothing; after the cap is raised it goes, under
+/// one hold of the quote. (The children's draw from that hold and its rest coming back wait for the core.)
+#[test]
+fn a_launch_quoted_above_the_room_of_its_line_is_refused_whole_with_the_numbers_and_goes_after_the_cap_is_raised_under_one_hold() {
+    use core_pack_api::ActInput;
+    let mut plans = Plans::open();
+    let mut specs = vec![spec("build", "dig the trenches", &[]), spec("docs", "draw the map", &[]), spec("ship", "plant the saplings", &[])];
+    for (spec, label) in specs.iter_mut().zip(["first", "second", "third"]) {
+        spec.definition = Some(definition(label));
+    }
+    let plan = plans.cut(None, &cut_of("orchard relocation", None, specs));
+    plans.apply(None, plan);
+    // Three children at the forecast's prior of 8,000 are quoted at 24,000; the line has room for two.
+    let owner = plans.vault.owner_person();
+    let line = plans.vault.open_line_with_cap(owner, super::harness::unit(), project(), 16_000);
+    let launch = |plans: &mut Plans| {
+        let frame = ActInput { args: postcard::to_allocvec(&LaunchArgs { plan, need: need() }).expect("plain data"), payer: Some(line.0), amount: Some(24_000), ..Default::default() };
+        plans.vault.call(None, verbs::LAUNCH, frame, project())
+    };
+    let holds = |plans: &mut Plans| -> Vec<u64> {
+        let holds = plans.vault.stored_rows().into_iter().filter_map(|(_, row)| core_line::hold_row_of(&row)).filter(|hold| hold.line == line).map(|hold| hold.amount).collect();
+        plans.vault.reopen();
+        holds
+    };
+    let refusal = refused(launch(&mut plans));
+    assert_eq!(refusal.word, core_line::words::OVER_CAP, "{}", refusal.why);
+    assert!(refusal.why.contains("24000") && refusal.why.contains("16000"), "the refusal carries the numbers: {}", refusal.why);
+    assert_eq!((plans.rows_of("dispatch.run"), plans.rows_of("plan.launch_row"), holds(&mut plans)), (0, 0, Vec::new()), "refused whole: no child, no row, no hold");
+    // The Owner raises the cap at the line's own item: the same launch goes.
+    use core_gate::core_body::part_a::setting::{SET, SlotValue};
+    let cap = SlotValue { key: core_line::KEY_CAP, place: core_line::cap_place(&line), value: core_pack_api::decls::setting::Value::Int(24_000) };
+    let set = plans.vault.owner_answer(SET, &cap, core_vault::log::log_place());
+    plans.vault.done_or_confirmed(set, &SET);
+    let launched: Launched = proofs_host::decode(&done(launch(&mut plans), &verbs::LAUNCH).0);
+    assert_eq!((launched.children.len(), plans.rows_of("dispatch.run"), holds(&mut plans)), (3, 3, vec![24_000]), "the three children start under one hold of the quote");
 }

@@ -517,6 +517,10 @@ pub struct WorkflowRunArgs {
     /// The one line of the work the workflow is run for.
     pub line: String,
     pub need: Name,
+    /// The line that pays and the quote in its unit, handed on to the run's `plan.launch`, the one paid act: the
+    /// Gate judges and holds them there, once. (The run's own frame carries no money: a second hold would stand.)
+    pub payer: Option<Id>,
+    pub quote: Option<u64>,
 }
 
 // ---------------------------------------------------------------------------------------------

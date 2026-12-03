@@ -38,6 +38,16 @@ pub fn definition(label: &str) -> Id {
 
 pub struct Plans {
     pub vault: Vault,
+    /// The line each payer's launches are quoted on, opened by the Owner when that payer first launches.
+    lines: std::collections::BTreeMap<Id, Id>,
+}
+
+/// What the tests' launches quote, in the line's unit: three runs at the forecast's prior of 8,000.
+pub const QUOTE: u64 = 24_000;
+
+/// The unit of a launch's quote: the payer's line's own.
+pub fn unit() -> proofs_host::Unit {
+    proofs_host::Unit::new(proofs_host::UnitClass::Cash, Name::new("line.unit_of_payer"))
 }
 
 /// A member let in: their id as the pack's rows name them, and the key that proves their calls.
@@ -60,7 +70,7 @@ impl Plans {
         vault.install(&pack_agent_definitions::declaration());
         vault.install(&dispatch_fixture::declaration());
         vault.install(&declaration());
-        Plans { vault }
+        Plans { vault, lines: std::collections::BTreeMap::new() }
     }
 
     pub fn member(&mut self, label: &str, at: Option<Place>) -> Member {
@@ -88,14 +98,29 @@ impl Plans {
 
     /// A call at the project that must be done: by the Owner (`None`) or a member.
     pub fn done<T: Serialize, O: DeserializeOwned>(&mut self, who: Option<&Member>, verb: Name, args: &T) -> O {
-        self.vault.done_by(who.map(|member| member.key), verb, args, project())
+        let answer = self.answer(who, verb.clone(), args, project());
+        proofs_host::decode(&proofs_host::done(answer, &verb).0)
     }
 
-    pub fn answer<T: Serialize>(&mut self, who: Option<&Member>, verb: Name, args: &T, place: Place) -> CallAnswer {
-        match who {
-            Some(member) => self.vault.call_as(&member.key, verb, args, place),
-            None => self.vault.owner_answer(verb, args, place),
+    /// The caller's own line with room for every quote of the tests, opened by the Owner at the project.
+    pub fn line_of(&mut self, who: Option<&Member>) -> Id {
+        let payer = who.map_or_else(|| self.vault.owner_person().into(), |member| member.id);
+        if let Some(line) = self.lines.get(&payer) {
+            return *line;
         }
+        let line = self.vault.open_line_with_cap(core_pack_api::decls::people::PersonId(payer), unit(), project(), 1_000_000).0;
+        self.lines.insert(payer, line);
+        line
+    }
+
+    /// One call. A launch makes money leave: its frame names the quote and the caller's line.
+    pub fn answer<T: Serialize>(&mut self, who: Option<&Member>, verb: Name, args: &T, place: Place) -> CallAnswer {
+        let mut frame = core_pack_api::ActInput { args: postcard::to_allocvec(args).expect("plain data"), ..Default::default() };
+        if verb == verbs::LAUNCH {
+            frame.payer = Some(self.line_of(who));
+            frame.amount = Some(QUOTE);
+        }
+        self.vault.call(who.map(|member| member.key), verb, frame, place)
     }
 
     /// A call at the project that must be refused: its refusal.
