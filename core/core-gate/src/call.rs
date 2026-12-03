@@ -1588,8 +1588,7 @@ fn receipt_word(gate: &Gate, judged: &Judged, ends_in: Option<Name>) -> Result<O
 /// Need SKILL-N4: the one pattern of Secret's scan that the risky Setting `secret.scan_allows_pattern`, in force at
 /// the vault, lets through; none by default.
 fn pattern_scan_allows(read: &ReadState) -> Option<Name> {
-    let value = core_setting::value_in_force(&read.snapshot, &read.tables.keys, &core_secret::scan::KEY_SCAN_ALLOWS_PATTERN, &core_setting::ReadAt::vault()).ok().map(|in_force| in_force.value);
-    core_secret::scan::allowed_pattern_in_force(value.as_ref())
+    core_secret::scan::allowed_pattern_in_force(crate::tables::value_at_vault(&read.snapshot, &read.tables.keys, &core_secret::scan::KEY_SCAN_ALLOWS_PATTERN).as_ref())
 }
 
 /// Need SKILL-N4: the first pattern of Secret's scan, other than `allowed`, in what a pack's act puts: each row's key,

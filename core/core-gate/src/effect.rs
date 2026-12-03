@@ -467,9 +467,7 @@ pub(crate) fn hold_move_for_act(gate: &Gate, view: &dyn View, call: &CallId) -> 
 /// The Setting "keep what was sent" in force in this vault. Off when the tables declare no such key, when no value
 /// was set and when the value does not read.
 pub(crate) fn keeps_what_was_sent(gate: &Gate) -> bool {
-    let key = crate::tables::keys::KEEP_WHAT_WAS_SENT;
-    gate.tables.keys.get(&key).is_some()
-        && core_setting::value_in_force(&gate.store.snapshot(), &gate.tables.keys, &key, &core_setting::ReadAt::vault()).is_ok_and(|v| v.value.as_bool() == Some(true))
+    crate::tables::value_at_vault(&gate.store.snapshot(), &gate.tables.keys, &crate::tables::keys::KEEP_WHAT_WAS_SENT).and_then(|v| v.as_bool()) == Some(true)
 }
 
 /// For the commit that ends an outcome's mark (the pack's entry landed, the pack was removed, a holder let it go):

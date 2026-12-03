@@ -270,6 +270,11 @@ pub(crate) fn put_together(core: &Declaration, compiled: &[Declaration]) -> Resu
     core_pack::put_together_with(core, compiled, &supplied_rules())
 }
 
+/// A Setting's value in force at the vault; none when the tables declare no such key or its rows do not read.
+pub(crate) fn value_at_vault(view: &dyn View, keys: &KeyTable, key: &Name) -> Option<Value> {
+    core_setting::value_in_force(view, keys, key, &core_setting::ReadAt::vault()).ok().map(|in_force| in_force.value)
+}
+
 /// "Keep what was sent": a normal Setting, off by default. It refuses no work and stands before no loss: off, the
 /// Gate keeps of a send only what proves it; on, it keeps the request and the answer until the row the send was
 /// bound to is erased.

@@ -435,10 +435,7 @@ const SETTING: Name = Name::new("setting");
 pub(crate) fn relax_store(gate: &mut Gate) {
     let view = gate.store.snapshot();
     let keys = &gate.tables.keys;
-    let off = |key: &Name| {
-        let in_force = keys.get(key).map(|_| core_setting::value_in_force(&view, keys, key, &core_setting::ReadAt::vault()));
-        matches!(in_force, Some(Ok(f)) if f.value == core_decls::setting::Value::Bool(false))
-    };
+    let off = |key: &Name| crate::tables::value_at_vault(&view, keys, key) == Some(core_decls::setting::Value::Bool(false));
     let relaxed = core_store::Relaxed {
         second_reader: false,
         stale_change: off(&core_store::KEY_REFUSE_A_STALE_CHANGE),
