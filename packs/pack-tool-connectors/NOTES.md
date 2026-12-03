@@ -185,6 +185,18 @@ Old paths are relative to the old repository. "Pure" is the module ported ahead 
   another of its items. Landing 79: no row of this pack is put with sources (every row is a plain table row), so no
   put again drops a source.
 
+## The fourth mend run (one MED and one LOW of the third reading)
+
+- MED, the order of classes: `ToolClass` has no derived order any more. `ToolClass::within` says which batch class a
+  described class admits (Read < Write < Destructive and Read < Write < Send; Send and Destructive each their own
+  class); `ToolClass::listed_under` gives the classes the compare of two declarations lists a tool under (each step
+  of Read < Write < Destructive up to its own; a Send tool under `class:Send` alone). A move between Send and any
+  other class now waits for the Owner's yes; Destructive to Write still narrows. A Send batch for a Destructive tool
+  is refused as not within it. `Send` stays the last variant. Tests: `body::life::class_tests` (both red with the
+  old ordering). `ToolClass::rank()` is gone (names page CHANGED).
+- LOW, the page of `ModuleRequestShape`: a last `*` is one segment, a last `**` one or more, as `path_fits` reads
+  them; text only.
+
 ## Not done, each with its reason
 - The probes (`tools.qualify`): about 2,580 old lines; every probe is a request to the server (G19). The pure graders
   of the old runner are listed for another builder in this run's `PORTS.md`.
