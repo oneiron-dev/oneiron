@@ -265,3 +265,11 @@ Nine lines were read; each was checked in the code first.
 - The role presets: MENDED for the launch and the review; `crm.step.send` in a preset is NOT A FAULT to mend: the
   core gives no verb with a guarded effect by a role. CHOICE[CRM-7] says the rest.
 - `crm.last_contact.at`: NOT DONE as asked (CRM-N7); the moment is now at most one look after the send.
+- What the pack's JOB writes, row by row (the ruling on CRM-N2: what no person wrote is held at birth by the
+  design): an ENTRY, with its `AwaitsSender` and its count of looks, stands in the pack's own plain table
+  `crm.entry` and is held by nobody; a membership the backstop derives, a wake at the date of a pause and the last
+  contact of a proved send stay CLAIMS held at birth until a person accepts them, and sentence 2 stays NOT PASSED
+  with CRM-N2.
+- What the core offers for "a send for the launcher", as read for this mend: a job's power is a power of its
+  pack's own Grant; a body's arming of a job records no armer; `CoreCalls` holds no read of whether a named person
+  holds a power at a place. So the job sends nothing, and CRM-N6 asks for one of the two.
