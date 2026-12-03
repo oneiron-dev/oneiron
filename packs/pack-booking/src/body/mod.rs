@@ -1,6 +1,7 @@
 //! The compiled body: the owner's terms (`terms`), the moves of a booking (`moves`), and the parts they share:
 //! the page and its token, the event type, the solve over `calendar.busy`, the pack's own rows.
 
+mod deposit;
 mod moves;
 mod terms;
 
@@ -242,6 +243,10 @@ impl CompiledBody for BookingBody {
             n if n == &verbs::PAGE_PUT => self.page_put(&call, self.args(n, cx, input)?),
             n if n == &verbs::PAGE_PUBLISH => self.page_publish(&call, self.args(n, cx, input)?),
             n if n == &verbs::PAGE_UNPUBLISH => self.page_unpublish(&call, self.args(n, cx, input)?),
+            n if n == &verbs::PAYMENT_FILLER_SET => self.payment_filler_set(&call, self.args(n, cx, input)?),
+            n if n == &verbs::CHECKOUT_OPEN => self.checkout_open(&call, self.args(n, cx, input)?),
+            n if n == &jobs::CHECKOUT_EXPIRE => self.checkout_expire(&call, input),
+            n if n == &jobs::DEPOSIT_SETTLE => self.deposit_settle(&call),
             n if n == &jobs::HOLD_SWEEP => self.hold_sweep(&call),
             n if n == &work::FACTS_STATE => self.facts_state(&call, input),
             n if n == &jobs::HEARD => self.heard(&call, input),
@@ -270,6 +275,8 @@ impl CompiledBody for BookingBody {
             n if n == &verbs::EVENT_TYPE_PUT => reads::<crate::forms::EventTypePut>(&frame.args),
             n if n == &verbs::PAGE_PUT => reads::<crate::forms::PagePut>(&frame.args),
             n if n == &verbs::PAGE_PUBLISH || n == &verbs::PAGE_UNPUBLISH => reads::<crate::forms::PageRef>(&frame.args),
+            n if n == &verbs::PAYMENT_FILLER_SET => reads::<crate::forms::Filler>(&frame.args),
+            n if n == &verbs::CHECKOUT_OPEN => reads::<crate::forms::CheckoutAsk>(&frame.args),
             // The core's own frames (a firing, a try, a stretch of heard changes) are read by their entries.
             _ => true,
         }

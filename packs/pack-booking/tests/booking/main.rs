@@ -2,11 +2,13 @@
 //! sentence of the pack's gate (its brief, section 6) that this version can prove is one test, named as the
 //! sentence. Every test runs with the REAL pack `calendar` installed beside this one.
 
+mod deposits;
 mod doors;
 mod hearing;
 mod moves;
 mod readers;
 mod real_calendar;
+mod teller;
 
 use core_gate::types::CallAnswer;
 use core_pack_api::base::fingerprint::{Id, Purpose};

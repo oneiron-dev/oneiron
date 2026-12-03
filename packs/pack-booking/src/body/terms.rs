@@ -95,14 +95,14 @@ impl BookingBody {
 
     /// `booking.page.publish`: from now a press that proves the page's token is served. The token is answered
     /// once; the row keeps its digest. A page that offers an event type with a deposit is not published while no
-    /// pack fills `booking.payment` (the deposit's moves are not built in this version).
+    /// pack fills `booking.payment`.
     pub(super) fn page_publish(&self, call: &Call, args: PageRef) -> Result<Answer, Refusal> {
         let terms = self.page_terms(call, args.page).ok_or_else(page_gone)?;
         let max_lengths = usize::try_from(self.int(call.cx, &keys::EVENT_TYPE_MAX_LENGTHS)).unwrap_or(usize::MAX);
         for event_type in &terms.event_types {
             let event_type = self.event_type(call, *event_type)?;
             event_type.validate(max_lengths).map_err(refused)?;
-            if event_type.deposit.is_some() {
+            if event_type.deposit.is_some() && self.filler(call).is_none() {
                 return Err(deposit_not_served());
             }
         }
@@ -140,7 +140,7 @@ pub(super) fn page_gone() -> Refusal {
     Refusal::new(words::PAGE_GONE, "no page with that id is shown at the call's place")
 }
 
-/// An event type with a deposit is served only with a filler of `booking.payment`; this version moves no money.
+/// An event type with a deposit is published only with a filler of `booking.payment`.
 pub(super) fn deposit_not_served() -> Refusal {
     Refusal::new(words::DEPOSIT_NOT_PAID, "the event type asks a deposit and no pack fills booking.payment in this vault")
 }

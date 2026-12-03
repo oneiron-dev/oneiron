@@ -2,16 +2,18 @@
 //! lapsed holds. PORTED FROM `crates/oneiron/src/booking/lifecycle/transition.rs` @ fc850abbb26: each rule of the
 //! old file stands where its comment names it; the old writer's lease, receipts and queue are the Gate's.
 
-use super::terms::{deposit_not_served, fresh_token};
+use super::deposit::deposit_key;
+use super::terms::fresh_token;
+use crate::deposit_moves::{DepositState, host_cancel_move, visitor_cancel_move, visitor_move_refund_cap};
 use super::{BookingBody, Call, SolveAsk, booking_key, calendar_no_answer, done, encode, entity_key, full_days_shown, hold_key, host_digest, own_firing, read_row, refused, row, shown, token_digest, token_key};
 use crate::calendar_forms::{AttendeeSaid, EventPut, EventPutOutput, EventRef, EventSeen, OriginSaid, StatusSaid, TimeKindSaid};
-use crate::forms::{BookingRef, BookingSeen, BookingState, CancelAsk, Cancelled, ConfirmAsk, Confirmed, Held, HoldAsk, HoldRow, MoveAsk, Moved, PressOutcome, SlotsQuery, SlotsShown, TokenRow};
+use crate::forms::{BookingRef, BookingSeen, BookingState, CancelAsk, Cancelled, ConfirmAsk, Confirmed, DepositRow, Held, HoldAsk, HoldRow, MoveAsk, Moved, PressOutcome, SlotsQuery, SlotsShown, TokenRow};
 use crate::hold_expiry::{is_expired, ordinary_hold_expires_at};
 use crate::slot_occurrence::{confirm_solve_window, inclusive_occurrence, offers_slot, validate_slot};
 use crate::solver::{SlotHostBinding, SolveResult, slot_duration_min};
 use crate::span::Span;
 use crate::event_type::EventType;
-use crate::{calendar, keys, kinds, purposes, receipts, words, work};
+use crate::{calendar, jobs, keys, kinds, purposes, receipts, words, work};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{BeliefState, ClaimBody, ClaimId, EntityId, Filter, NewClaim, Source, Stake, TABLE_CLAIM, WriteContext, WriterClass, claim_of_key};
@@ -50,9 +52,6 @@ impl BookingBody {
     pub(super) fn hold(&self, call: &Call, ask: HoldAsk) -> Result<Answer, Refusal> {
         let page = self.open_page(call, ask.page, &ask.page_token)?;
         let terms = self.offered(call, &page.event_types, ask.event_type)?;
-        if terms.deposit.is_some() {
-            return Err(deposit_not_served());
-        }
         let slot = Span { start: ask.start_utc, end: ask.end_utc };
         validate_slot(slot).map_err(refused)?;
         let solve = SolveAsk { page: ask.page, event_type: ask.event_type, terms: &terms, window: inclusive_occurrence(slot).map_err(refused)?, visitor_zone: &ask.visitor_zone, duration_min: slot_duration_min(slot), own_session: Some(ask.session), except_booking: None };
@@ -97,9 +96,7 @@ impl BookingBody {
         }
         let terms = self.event_type(call, hold.event_type)?;
         // A deposit event type confirms only on its authorised deposit, checked here so a refusal writes nothing.
-        if terms.deposit.is_some() {
-            return Err(deposit_not_served());
-        }
+        let checkout = if terms.deposit.is_some() { Some(self.authorised_checkout(call, ask.page, ask.session)?) } else { None };
         // (3) Fresh availability, the session's own hold apart. The wide solve carries the alternatives; it offers
         // the flex pool only where no ordinary slot exists in its window, so a held slot it does not offer is
         // asked again over exactly its own interval, under the same ordinary-before-flex rule.
@@ -149,7 +146,17 @@ impl BookingBody {
             return Err(span.err().unwrap_or_else(wall_is_not_the_slot));
         }
         let booking = BookingSeen { booking: event, page: ask.page, event_type: hold.event_type, start_utc: slot.start, end_utc: slot.end, state: BookingState::Confirmed, revision: written.revision, hosts, confirmed_at: call.now(), place: call.cx.place };
-        let batch = Batch::new()
+        let mut answer_arms = None;
+        let mut batch = Batch::new();
+        // The capture is due in the booking's own commit: a confirmed booking always names its deposit, at the
+        // event's key, and the settle job captures it. The checkout's row says it was taken, and its lease's job
+        // is disarmed.
+        if let Some((checkout_key, deposit)) = checkout {
+            let due = DepositRow { state: DepositState::CaptureDue { amount_minor: deposit.terms.amount_minor }, start_utc: slot.start, confirmed: true, ..deposit.clone() };
+            batch = batch.put(row(call, deposit_key(event), kinds::DEPOSIT, &due)?).put(row(call, checkout_key.clone(), kinds::DEPOSIT, &DepositRow { confirmed: true, ..deposit })?);
+            answer_arms = Some(checkout_key);
+        }
+        let batch = batch
             .put(row(call, booking_key(event), kinds::BOOKING, &booking)?)
             .put(row(call, token_key(event, "cancel"), kinds::TOKEN, &TokenRow { digest: token_digest(&cancel_token) })?)
             .put(row(call, token_key(event, "move"), kinds::TOKEN, &TokenRow { digest: token_digest(&move_token) })?)
@@ -161,7 +168,11 @@ impl BookingBody {
         // The booking's facts on the event are stated by the pack's own work at the next tick: this act is not
         // shown the event its own inner call just put (`memory.source_not_shown`; the need BOOK-N2). The work is
         // keyed by the event and carries no word.
-        Ok(done(&out, batch).ending_in(receipts::CONFIRMED).enqueuing(work::FACTS_STATE, &event.to_stored(), Vec::new()))
+        let answer = done(&out, batch).ending_in(receipts::CONFIRMED).enqueuing(work::FACTS_STATE, &event.to_stored(), Vec::new());
+        Ok(match answer_arms {
+            Some(checkout_key) => answer.disarming(jobs::CHECKOUT_EXPIRE, checkout_key),
+            None => answer,
+        })
     }
 
     /// The work `booking.facts.state`: the booking's facts as claims on `calendar`'s event, written from the
@@ -210,7 +221,7 @@ impl BookingBody {
 
     /// `booking.reschedule`: the same event at another slot, the revision up (old `execute_reschedule`).
     pub(super) fn reschedule(&self, call: &Call, ask: MoveAsk) -> Result<Answer, Refusal> {
-        let (_, booking) = self.booking_for(call, ask.booking, ask.token.as_deref(), "move")?;
+        let (by_owner, booking) = self.booking_for(call, ask.booking, ask.token.as_deref(), "move")?;
         let seen = self.event_seen(call, ask.booking)?;
         // A cancelled booking is not a booking at an inconvenient time: its slot is back in the host's
         // availability. A cancel said in `calendar` counts although the pack's own row still says confirmed (the
@@ -252,8 +263,16 @@ impl BookingBody {
             let _ = calendar_call::<_, EventPutOutput>(call, &calendar::EVENT_PUT, &before);
             return Err(span.err().unwrap_or_else(wall_is_not_the_slot));
         }
+        let mut batch = Batch::new();
+        // A visitor's own move sets a ceiling on what a later cancel of his gives back: what a cancel now, of the
+        // slot he leaves, would give (old `visitor_move_refund_cap`). A host's move sets none.
+        if let Some((_, deposit)) = read_row::<DepositRow>(call, &deposit_key(ask.booking)) {
+            let cap = if by_owner { None } else { visitor_move_refund_cap(&deposit.terms, deposit.refund_cap_minor, booking.start_utc, call.now()) };
+            let moved = DepositRow { start_utc: target.start, refund_cap_minor: cap.or(deposit.refund_cap_minor), ..deposit };
+            batch = batch.put(row(call, deposit_key(ask.booking), kinds::DEPOSIT, &moved)?);
+        }
         let after = BookingSeen { start_utc: target.start, end_utc: target.end, revision: written.revision, ..booking };
-        let batch = Batch::new().put(row(call, booking_key(ask.booking), kinds::BOOKING, &after)?);
+        let batch = batch.put(row(call, booking_key(ask.booking), kinds::BOOKING, &after)?);
         Ok(done(&Moved { outcome: PressOutcome::Done, booking: ask.booking, revision: written.revision, alternatives: Vec::new() }, batch).ending_in(receipts::MOVED))
     }
 
@@ -261,13 +280,30 @@ impl BookingBody {
     pub(super) fn cancel(&self, call: &Call, ask: CancelAsk) -> Result<Answer, Refusal> {
         let (by_owner, booking) = self.booking_for(call, ask.booking, ask.token.as_deref(), "cancel")?;
         if booking.state != BookingState::Confirmed {
-            return Ok(done(&Cancelled { booking: ask.booking, revision: booking.revision, refund_owed_minor: 0 }, Batch::new()).ending_in(receipts::CANCELLED));
+            // The press again: what is owed now, as the deposit's row says it; nothing is written.
+            let owed = read_row::<DepositRow>(call, &deposit_key(ask.booking)).map_or(0, |(_, deposit)| match deposit.state {
+                DepositState::RefundDue { amount_minor } => amount_minor,
+                _ => 0,
+            });
+            return Ok(done(&Cancelled { booking: ask.booking, revision: booking.revision, refund_owed_minor: owed }, Batch::new()).ending_in(receipts::CANCELLED));
         }
         let written = calendar_write(call, &calendar::EVENT_CANCEL, &EventRef { event: ask.booking }, vec![entity_key(ask.booking)])?;
         let (state, said) = if by_owner { (BookingState::CancelledByHost, "cancelled;host") } else { (BookingState::CancelledByVisitor, "cancelled;visitor") };
-        let after = BookingSeen { state, revision: written.revision, ..booking };
-        let batch = self.cancel_status(call, call.cx.place, ask.booking, said)?.put(row(call, booking_key(ask.booking), kinds::BOOKING, &after)?);
-        Ok(done(&Cancelled { booking: ask.booking, revision: written.revision, refund_owed_minor: 0 }, batch).ending_in(receipts::CANCELLED))
+        let after = BookingSeen { state, revision: written.revision, ..booking.clone() };
+        let mut batch = self.cancel_status(call, call.cx.place, ask.booking, said)?.put(row(call, booking_key(ask.booking), kinds::BOOKING, &after)?);
+        // The cancel token is the visitor's: its refund follows the deposit's frozen terms, decided in the
+        // cancel's own commit. A host's cancel before the start owes the deposit back whole.
+        let mut refund_owed_minor = 0;
+        if let Some((_, deposit)) = read_row::<DepositRow>(call, &deposit_key(ask.booking)) {
+            let next = if by_owner { host_cancel_move(deposit.state, false, call.now(), booking.start_utc) } else { visitor_cancel_move(deposit.state, &deposit.terms, deposit.refund_cap_minor, booking.start_utc, call.now()).map(|moved| moved.next) };
+            if let Some(next) = next {
+                if let DepositState::RefundDue { amount_minor } = next {
+                    refund_owed_minor = amount_minor;
+                }
+                batch = batch.put(row(call, deposit_key(ask.booking), kinds::DEPOSIT, &DepositRow { state: next, ..deposit })?);
+            }
+        }
+        Ok(done(&Cancelled { booking: ask.booking, revision: written.revision, refund_owed_minor }, batch).ending_in(receipts::CANCELLED))
     }
 
     /// The cancel's status as a claim on the event, the newest in force: every earlier status that still stands,
@@ -314,6 +350,15 @@ impl BookingBody {
             };
             let after = if seen.status == StatusSaid::Cancelled {
                 batch = batch.and(self.cancel_status(call, kept.place, event, "cancelled;host")?);
+                // A host's cancel first seen before the start owes the deposit back whole.
+                if let Some(held) = call.view.get(&deposit_key(event)) {
+                    if let Ok(deposit) = held.read_in_form::<DepositRow>() {
+                        if let Some(next) = host_cancel_move(deposit.state, false, call.now(), booking.start_utc) {
+                            let draft = Draft::in_form(deposit_key(event), kinds::DEPOSIT, held.place, &DepositRow { state: next, ..deposit }).map_err(|_| super::unreadable("a row of the pack"))?;
+                            batch = batch.put(draft);
+                        }
+                    }
+                }
                 BookingSeen { state: BookingState::CancelledByHost, revision: seen.revision, ..booking }
             } else {
                 match seen.span_utc {

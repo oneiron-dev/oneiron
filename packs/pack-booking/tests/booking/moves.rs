@@ -211,7 +211,7 @@ fn an_unpublished_page_opens_nothing_and_its_old_token_stays_dead() {
     hold(&mut vault, &fresh, "ada", day + 9 * HOUR);
 }
 
-/// An event type with a deposit is not published and not held while this version moves no money.
+/// An event type with a deposit is not published while no pack fills the port `booking.payment`.
 #[test]
 fn an_event_type_with_a_deposit_is_not_published_while_no_pack_fills_the_payment_port() {
     use pack_booking::deposit_terms::{DepositRefundRule, DepositTerms};

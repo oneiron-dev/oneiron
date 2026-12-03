@@ -21,6 +21,14 @@ pub mod defaults {
     pub const HOLD_TTL_SECS: i64 = 300;
     /// The sweep of lapsed holds: once an hour (the brief's default), in milliseconds.
     pub const HOLD_SWEEP_EVERY_MS: u64 = 3_600_000;
+    /// `DEPOSIT_CHECKOUT_WINDOW_SECS` and `MAX_CHECKOUT_HOLD_TTL_SECS` (old `booking/lifecycle/deposit.rs`): 15 and
+    /// 30 minutes.
+    pub const CHECKOUT_TTL_SECS: i64 = 900;
+    pub const CHECKOUT_MAX_SECS: i64 = 1_800;
+    /// The settle job's cadence (the brief's default, 60 seconds), in milliseconds.
+    pub const DEPOSIT_SETTLE_EVERY_MS: u64 = 60_000;
+    /// The wait before a move of money that was not proved is tried again (old 300 seconds).
+    pub const DEPOSIT_RETRY_SECS: i64 = 300;
     /// The old public view's fixed prefix (`booking/public_lens.rs`): 128 slots.
     pub const PUBLIC_SLOTS_PAGE_SIZE: i64 = 128;
     /// `MAX_ALLOWED_DURATIONS` (old `booking/config.rs`): 8.
@@ -47,6 +55,8 @@ pub fn declaration() -> Declaration {
     d.jobs = vec![
         JobDecl::new(jobs::HOLD_SWEEP, When::Setting(keys::HOLD_SWEEP_EVERY)).on_the_home_machine().may_be_taken_again().under_power(jobs::HOLD_SWEEP),
         JobDecl::hearing(jobs::HEARD).under_power(jobs::HEARD),
+        JobDecl::new(jobs::DEPOSIT_SETTLE, When::Setting(keys::DEPOSIT_SETTLE_EVERY)).on_the_home_machine().may_be_taken_again().under_power(jobs::DEPOSIT_SETTLE),
+        JobDecl::new(jobs::CHECKOUT_EXPIRE, When::PerArming).at_its_subject().under_power(jobs::CHECKOUT_EXPIRE).on_the_home_machine().may_be_taken_again(),
     ];
     // What `calendar` says of an event that carries a booking: the event itself, a status (a cancel said in
     // calendar, with its basis), a new wall time. Only changes after the install are told.
@@ -57,7 +67,7 @@ pub fn declaration() -> Declaration {
     // rows, and the four verbs of `calendar` its body calls inside a caller's act (every holder on the way of a
     // nested call holds the called verb's power). Nothing that sends.
     d.grant_asked = GrantAsked {
-        powers: [jobs::HOLD_SWEEP, jobs::HEARD, work::FACTS_STATE, powers::READ, powers::WORK, calendar::BUSY, calendar::READ, calendar::EVENT_PUT, calendar::EVENT_CANCEL].into_iter().collect(),
+        powers: [jobs::HOLD_SWEEP, jobs::HEARD, jobs::DEPOSIT_SETTLE, jobs::CHECKOUT_EXPIRE, work::FACTS_STATE, powers::READ, powers::WORK, calendar::BUSY, calendar::READ, calendar::EVENT_PUT, calendar::EVENT_CANCEL].into_iter().collect(),
     };
     d.words = Words {
         purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(),
@@ -99,7 +109,7 @@ fn declared_kinds() -> Vec<KindDecl> {
     vec![
         entity(kinds::EVENT_TYPE, &[]),
         // The page's published state and its holds are keyed under the page's stored id: they go with it.
-        entity(kinds::PAGE, &[kinds::PAGE_STATE, kinds::HOLD]),
+        entity(kinds::PAGE, &[kinds::PAGE_STATE, kinds::HOLD, kinds::DEPOSIT]),
         KindDecl::new(kinds::PAGE_STATE, kinds::PAGE_STATE, Shape::Table),
         claim(kinds::STATUS),
         claim(kinds::EVENT_TYPE_REF),
@@ -108,6 +118,9 @@ fn declared_kinds() -> Vec<KindDecl> {
         KindDecl::new(kinds::BOOKING, kinds::BOOKING, Shape::Table).goes_with(&[calendar::EVENT]),
         KindDecl::new(kinds::TOKEN, kinds::TOKEN, Shape::Table).goes_with(&[calendar::EVENT]),
         KindDecl::new(kinds::HOLD, kinds::HOLD, Shape::Table),
+        // A checkout's row is keyed under its page, a booking's deposit under its event: each goes with its own.
+        KindDecl::new(kinds::DEPOSIT, kinds::DEPOSIT, Shape::Table).goes_with(&[calendar::EVENT]),
+        KindDecl::new(kinds::PAYMENT_FILLER, kinds::PAYMENT_FILLER, Shape::Table),
     ]
 }
 
@@ -120,7 +133,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::BOOKING_READ, form::BOOKING_REF, form::BOOKING_SEEN),
         // A hold lapses by itself, and a new hold of the session replaces it: the verb undoes its own earlier call.
         write(verbs::HOLD, form::HOLD_ASK, form::HELD, Undo::ByVerb { verb: verbs::HOLD }),
-        write(verbs::CONFIRM, form::CONFIRM_ASK, form::CONFIRMED, Undo::ByVerb { verb: verbs::CANCEL }),
+        write(verbs::CONFIRM, form::CONFIRM_ASK, form::CONFIRMED, Undo::ByVerb { verb: verbs::CANCEL }).calling(payment::PORT, payment::READ),
         write(verbs::RESCHEDULE, form::MOVE_ASK, form::MOVED, Undo::ByVerb { verb: verbs::RESCHEDULE }),
         write(verbs::CANCEL, form::CANCEL_ASK, form::CANCELLED, Undo::OneWay),
         write(verbs::EVENT_TYPE_PUT, form::EVENT_TYPE_PUT, form::EVENT_TYPE_STORED, Undo::ByVerb { verb: verbs::EVENT_TYPE_PUT }),
@@ -129,6 +142,18 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // (`checkin.class.outbound_send` until a class for "open to the public" stands, G90).
         VerbDecl::write(verbs::PAGE_PUBLISH, form::PAGE_REF, form::PUBLISHED, OUTBOUND_SEND, Undo::ByVerb { verb: verbs::PAGE_UNPUBLISH }, &[effects::ROWS, effects::SHOWN_TO_PUBLIC]),
         write(verbs::PAGE_UNPUBLISH, form::PAGE_REF, form::PAGE_STORED, Undo::ByVerb { verb: verbs::PAGE_PUBLISH }),
+        // An Owner in person names the pack that moves a deposit's money; a second naming replaces the first.
+        write(verbs::PAYMENT_FILLER_SET, form::FILLER, form::FILLER, Undo::ByVerb { verb: verbs::PAYMENT_FILLER_SET }),
+        // The checkout opens an authorisation at the far side; the lease's job lets it go.
+        write(verbs::CHECKOUT_OPEN, form::CHECKOUT_ASK, form::CHECKOUT_OPENED, Undo::Unstated).calling(payment::PORT, payment::OPEN),
+        // The two jobs of the deposit: the body refuses any call but the pack's own firing.
+        write(jobs::DEPOSIT_SETTLE, form::CORE_FRAME, form::COUNT, Undo::Unstated)
+            .calling(payment::PORT, payment::READ)
+            .calling(payment::PORT, payment::CAPTURE)
+            .calling(payment::PORT, payment::VOID)
+            .calling(payment::PORT, payment::REFUND)
+            .calling(payment::PORT, payment::FIND_REFUNDS),
+        write(jobs::CHECKOUT_EXPIRE, form::CORE_FRAME, form::COUNT, Undo::Unstated).calling(payment::PORT, payment::READ).calling(payment::PORT, payment::VOID),
         // The sweep's verb: the body refuses any call but the pack's own firing.
         write(jobs::HOLD_SWEEP, form::CORE_FRAME, form::COUNT, Undo::Unstated),
         // The entry that hears, and the entry of the pack's work: only the core calls them.
@@ -141,7 +166,12 @@ fn declared_verbs() -> Vec<VerbDecl> {
 fn declared_keys() -> Vec<KeyDecl> {
     let int = |name, n: i64| KeyDecl::new(name, Value::Int(n), Value::Int(n), CompareRule::NotComparable).at(&[PlaceKind::Vault]);
     let every = Trigger::Every { period_ms: defaults::HOLD_SWEEP_EVERY_MS, first: None }.to_value();
+    let settle = Trigger::Every { period_ms: defaults::DEPOSIT_SETTLE_EVERY_MS, first: None }.to_value();
     vec![
+        KeyDecl::new(keys::DEPOSIT_SETTLE_EVERY, settle.clone(), settle, CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![jobs::DEPOSIT_SETTLE], waits_cleared: Vec::new() }),
+        int(keys::CHECKOUT_TTL_SECS, defaults::CHECKOUT_TTL_SECS),
+        int(keys::CHECKOUT_MAX_SECS, defaults::CHECKOUT_MAX_SECS),
+        int(keys::DEPOSIT_RETRY_SECS, defaults::DEPOSIT_RETRY_SECS),
         KeyDecl::new(keys::HOLD_SWEEP_EVERY, every.clone(), every, CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![jobs::HOLD_SWEEP], waits_cleared: Vec::new() }),
         // Off: a booking that has started is not moved (it keeps a no-show's deposit rule whole).
         KeyDecl::new(keys::RESCHEDULE_AFTER_START, Value::Bool(false), Value::Bool(false), CompareRule::NotComparable).at(&[PlaceKind::Vault]),

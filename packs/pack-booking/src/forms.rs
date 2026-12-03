@@ -36,8 +36,6 @@ pub mod names {
     pub const FILLER: Name = Name::new("booking.form.payment_filler");
     pub const CHECKOUT_ASK: Name = Name::new("booking.form.checkout_ask");
     pub const CHECKOUT_OPENED: Name = Name::new("booking.form.checkout_opened");
-    pub const DEPOSIT_RETURN: Name = Name::new("booking.form.deposit_return");
-    pub const DEPOSIT_SEEN: Name = Name::new("booking.form.deposit_seen");
     pub const PAYMENT_OPEN: Name = Name::new("booking.form.payment_open");
     pub const PAYMENT_REF: Name = Name::new("booking.form.payment_ref");
     pub const PAYMENT_CAPTURE: Name = Name::new("booking.form.payment_capture");
@@ -303,54 +301,20 @@ pub struct Filler {
 pub struct CheckoutAsk {
     pub page: Id,
     pub page_token: String,
-    pub hold: Id,
+    pub hold_token: String,
     pub session: Id,
 }
 
 /// The answer of `booking.checkout.open`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckoutOpened {
-    /// The payment's reference: the hold's id.
+    /// The payment's reference: the far side finds the payment by it again.
     pub reference: Id,
     pub amount_minor: u64,
     pub currency: String,
     /// The lease's end: the hold lasts until then, and an authorisation not confirmed by then is voided.
     pub expires_at: u64,
     pub state: PaymentState,
-}
-
-/// `booking.deposit.return` (write): the Owner gives back `amount_minor` of one booking's deposit.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DepositReturn {
-    pub booking: Id,
-    pub amount_minor: u64,
-    pub currency: String,
-}
-
-/// A deposit's state as the pack keeps it: `paid` only when the port's answer proved the capture.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum DepositStateSeen {
-    /// Opened, not yet authorised.
-    Open,
-    Authorised,
-    Captured,
-    Voided,
-    /// A move of money was asked and its outcome is not known: it is looked up.
-    Unknown,
-}
-
-/// The answer of `booking.deposit.return`, and the body of a `booking.deposit` row.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DepositSeen {
-    pub reference: Id,
-    pub state: DepositStateSeen,
-    /// The terms frozen at checkout (BOOK-I8: the terms shown are the terms kept).
-    pub terms: DepositTerms,
-    pub captured_minor: u64,
-    /// What went back, proved by the port's answers.
-    pub refunded_minor: u64,
-    /// What is owed back and has not gone yet (BOOK-I4: it does not go down, and does not pass what came in).
-    pub owed_minor: u64,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -470,4 +434,31 @@ pub struct HoldRow {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TokenRow {
     pub digest: Id,
+}
+
+/// `booking.payment_filler`, keyed `filler`: the pack that fills `booking.payment` for the vault.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FillerRow {
+    pub pack: Name,
+}
+
+/// `booking.deposit`: one deposit. Before the confirm it is keyed `<page stored id>/checkout/<session stored id>`
+/// (it goes with the page); the confirm writes it again at `<event stored id>/deposit` (it goes with the event).
+/// The amounts in `state` are what the port's answers proved, or what is owed by the frozen terms; they become
+/// entries of a line when money that comes in is the core's (G58).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DepositRow {
+    pub reference: Id,
+    /// The terms frozen at checkout: the terms shown are the terms kept (BOOK-I8).
+    pub terms: DepositTerms,
+    pub state: crate::deposit_moves::DepositState,
+    /// The lease's end: an authorisation not confirmed by then is let go.
+    pub lease_expires_at: u64,
+    /// The booking's start; 0 before the confirm.
+    pub start_utc: u64,
+    /// True once the confirm took this checkout: its row at the event's key carries the deposit on.
+    pub confirmed: bool,
+    /// The ceiling a visitor's own move set on what a later cancel of his gives back: what a cancel at the moment
+    /// of the move would have given (a move far ahead does not buy back a late cancel's full refund).
+    pub refund_cap_minor: Option<u64>,
 }
