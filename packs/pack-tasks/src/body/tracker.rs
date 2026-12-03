@@ -33,7 +33,9 @@ impl Act<'_> {
             // A task that is gone, or that this act's view does not give, is told as gone: no word of it leaves.
             let loaded = if gone { None } else { self.try_load(task) };
             let (place, seen) = (loaded.as_ref().map(|task| task.place), loaded.as_ref().map(|task| self.seen(task, true, &BTreeMap::new())));
-            let request = TrackerChanged { task, how: if seen.is_some() { TrackerHow::Changed } else { TrackerHow::Gone }, seen, place };
+            // The edit number the tracker names in its revise (`ReviseArgs::expected`): it learns it here.
+            let edits = loaded.as_ref().map_or(0, |task| task.meta.edits);
+            let request = TrackerChanged { task, how: if seen.is_some() { TrackerHow::Changed } else { TrackerHow::Gone }, seen, place, edits };
             // The fill is judged AT the task's place, read from the task's row this act's view gave (TASKS-FILL-AT):
             // the filler's entry reads and writes its own rows there. A task told as gone names no place: its fill
             // runs at the vault's level, where this job runs.

@@ -110,13 +110,9 @@ impl TasksBody {
             };
         }
         match name {
-            // The first published form of the arguments of a create, an ask and a list or a tree ends before the
-            // field added at its end: it still reads.
-            v if v == &verbs::CREATE => act.create(
-                self.args(name, cx, input)
-                    .or_else(|_| self.args::<crate::forms::CreateArgsSecond>(name, cx, input).map(Into::into))
-                    .or_else(|_| self.args::<crate::forms::CreateArgsFirst>(name, cx, input).map(Into::into))?,
-            ),
+            // Every published form of a verb's arguments reads through the real type: a field added at the end of a
+            // form reads as its default when a caller's bytes from before end before it (`forms::tail`).
+            v if v == &verbs::CREATE => act.create(args!()),
             v if v == &verbs::ASSIGN => act.assign(v, args!()),
             v if v == &verbs::REASSIGN => act.reassign(v, args!()),
             v if v == &verbs::ACCEPT => act.accept(v, args!(), false),
@@ -132,18 +128,14 @@ impl TasksBody {
             v if v == &verbs::CANCEL => act.cancel(v, args!(), false),
             v if v == &verbs::CANCEL_FORCE => act.cancel(v, args!(), true),
             v if v == &verbs::CHECKIN => act.checkin(args!()),
-            v if v == &verbs::ASK => act.ask(
-                self.args(name, cx, input)
-                    .or_else(|_| self.args::<crate::forms::AskArgsSecond>(name, cx, input).map(Into::into))
-                    .or_else(|_| self.args::<crate::forms::AskArgsFirst>(name, cx, input).map(Into::into))?,
-            ),
+            v if v == &verbs::ASK => act.ask(args!()),
             v if v == &verbs::CONSULT => act.consult(args!()),
             v if v == &verbs::ANSWER => act.answer(args!()),
             v if v == &verbs::ASK_WITHDRAW => act.withdraw(args!()),
             v if v == &verbs::GET => act.get(args!()),
-            v if v == &verbs::LIST => act.list(self.args(name, cx, input).or_else(|_| self.args::<crate::forms::ListArgsFirst>(name, cx, input).map(Into::into))?),
-            v if v == &verbs::TREE => act.tree(self.args(name, cx, input).or_else(|_| self.args::<crate::forms::TreeArgsFirst>(name, cx, input).map(Into::into))?),
-            v if v == &verbs::REVISE => act.revise(self.args(name, cx, input).or_else(|_| self.args::<crate::forms::ReviseArgsFirst>(name, cx, input).map(Into::into))?),
+            v if v == &verbs::LIST => act.list(args!()),
+            v if v == &verbs::TREE => act.tree(args!()),
+            v if v == &verbs::REVISE => act.revise(args!()),
             v if v == &verbs::BRIEF => act.brief(args!()),
             v if v == &jobs::ASK_CUTOFF => act.cutoff(input),
             v if v == &jobs::WATCH => act.watch(input),

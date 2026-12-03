@@ -88,10 +88,11 @@ impl Act<'_> {
             let expected = args.expected.map_or_else(|| "no number".to_string(), |number| format!("edit {number}"));
             return Err(refuse(words::MOVED_SINCE_READ, format!("the revise read {expected}; the task stands at edit {}: read it again", task.meta.edits)));
         }
-        // The old inbound edit set the label (the tracker's title) and kept the tracker's description and priority:
-        // the tracker's body changes the line, the objective and the priority, no other part of the brief.
-        if by_the_tracker && [args.intent.is_some(), args.limits.is_some(), args.read_first.is_some(), args.done_means.is_some(), args.ask_when.is_some()].contains(&true) {
-            return Err(refuse(words::NOT_OWNER, "a tracker revises a task's line, its objective (the tracker's description) and its priority: only the task's owner revises the rest of its brief"));
+        // The old inbound edit set the label from the tracker's title and kept the tracker's description, priority
+        // and status as mirror fields in the tracker's own rows ("Preserve execution spec", old
+        // `task_verb/linear_store.rs` `apply_issue_fields`): the tracker's body revises the line, nothing else.
+        if by_the_tracker && (ReviseArgs { line: None, expected: None, ..args.clone() }) != ReviseArgs::of(args.task) {
+            return Err(refuse(words::NOT_OWNER, "a tracker revises a task's line only: its description, priority and status are mirror fields the tracker keeps in its own rows, and only the task's owner revises the brief or the priority"));
         }
         if matches!(task.meta.role, Role::Ask | Role::Checkin) {
             return Err(refuse(words::NOT_IN_THAT_STATE, "an ask's words are its form and a check-in has no brief: neither is revised"));
@@ -153,7 +154,7 @@ impl Act<'_> {
     }
 
     /// `tasks.revise`: the task's owner, or the BODY of the one pack the risky key `tasks.tracker.filler` names, as
-    /// the Gate proved it (`calling_pack`; section 2, "a change from outside": a title, a description, a priority).
+    /// the Gate proved it (`calling_pack`; section 2, "a change from outside": the line, from the tracker's title).
     /// No other pack's body, and nobody through the door. True when the tracker's body is the caller. A tracker ends
     /// no task: `tasks.cancel` and `tasks.finish` keep the owner's and the holder's checks (old
     /// `task_verb/linear_store.rs`: inbound status "never authors Working or Terminal").
@@ -165,6 +166,15 @@ impl Act<'_> {
             return Ok(false);
         }
         Err(refuse(words::NOT_OWNER, format!("only the task's owner, or the body of the pack the key {} names, makes this move", keys::TRACKER_FILLER)))
+    }
+
+    /// A tracker ends no task (old `task_verb/linear_store.rs`: inbound status "never authors Working or Terminal"):
+    /// its body is refused every end, `tasks.cancel.force` too, whatever its actor owns or holds or its Grant gives.
+    fn ends_by_the_tracker(&self, verb: &Name) -> Result<(), Refusal> {
+        if self.by_the_tracker() {
+            return Err(refuse(words::NOT_OWNER, format!("a tracker's status ends no task: {verb} is the task's owner's or holder's move, never the body of the pack the key {} names", keys::TRACKER_FILLER)));
+        }
+        Ok(())
     }
 
     /// The caller is the body of the pack the risky key `tasks.tracker.filler` names.
@@ -466,6 +476,7 @@ impl Act<'_> {
     /// `tasks.finish`: the result of the caller's open try, expecting no result of that try yet.
     pub fn finish(&self, args: FinishArgs) -> Result<Answer, Refusal> {
         let task = self.load(args.task)?;
+        self.ends_by_the_tracker(&verbs::FINISH)?;
         let holder = self.holder_only(&task)?;
         if args.attempt.is_some_and(|attempt| attempt != holder.attempt) {
             return Err(refuse(words::CLOSED_TRY, "the try named is not the try that stands"));
@@ -494,6 +505,7 @@ impl Act<'_> {
     pub fn fail(&self, verb: &Name, args: NoteArgs) -> Result<Answer, Refusal> {
         self.not_blank("the cause of a failure", &args.text)?;
         let task = self.load(args.task)?;
+        self.ends_by_the_tracker(verb)?;
         self.owner_only(&task)?;
         self.in_state(&task, verb, &[TaskState::Open, TaskState::Assigned, TaskState::Taken, TaskState::Blocked, TaskState::Unconfirmed])?;
         let (_, draft) = self.result(task.id, task.place, None, Outcome::Failed, args.text, None)?;
@@ -507,10 +519,8 @@ impl Act<'_> {
     /// stops a task's live tries and writes the Cancelled fact, nothing else).
     pub fn cancel(&self, verb: &Name, args: NoteArgs, forced: bool) -> Result<Answer, Refusal> {
         let task = self.load(args.task)?;
+        self.ends_by_the_tracker(verb)?;
         if !forced {
-            if self.by_the_tracker() {
-                return Err(refuse(words::NOT_OWNER, "a tracker's status ends no task: only the task's owner cancels it (old task_verb/linear_store.rs: imported status never authors an end)"));
-            }
             self.owner_only(&task)?;
         }
         if task.state.is_end() {

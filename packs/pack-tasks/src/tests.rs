@@ -383,7 +383,7 @@ fn the_first_published_form_of_the_trackers_request_still_reads_the_bytes_of_the
         how: TrackerHow,
         seen: Option<TaskSeen>,
     }
-    let now = TrackerChanged { task: id(7), how: TrackerHow::Gone, seen: None, place: Some(core_pack_api::rows::scope::Place::whole_world(id(8))) };
+    let now = TrackerChanged { task: id(7), how: TrackerHow::Gone, seen: None, place: Some(core_pack_api::rows::scope::Place::whole_world(id(8))), edits: 3 };
     let first: FirstTrackerChanged = postcard::from_bytes(&postcard::to_allocvec(&now).expect("plain data")).expect("the first form reads the new bytes");
     assert!((first.task, first.how) == (id(7), TrackerHow::Gone) && first.seen.is_none());
 }

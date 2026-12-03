@@ -6,7 +6,7 @@ use super::rows::{Loaded, Meta, act_row_id, id_key, settlement_key, task_key};
 use super::{Act, done, refuse};
 use crate::ask_rule::{self, ASK_LIMITS, AskSpec, Settled, WordSeen};
 use crate::facts::Fact;
-use crate::forms::{AnswerArgs, AnswerRow, Answered, AskArgs, Asked, ConsultArgs, Moved, SettlementRow, TaskRef};
+use crate::forms::{AnswerArgs, AnswerRow, Answered, AskArgs, Asked, ConsultArgs, KeyedAskArgs, KeyedAsked, Moved, SettlementRow, TaskRef};
 use crate::state::TaskState;
 use crate::tree::{self, Role};
 use crate::{ask_label_guard, consult, jobs, keys, kinds, receipts, words};
@@ -41,7 +41,7 @@ impl Act<'_> {
         if let Some(origin) = &keyed
             && let Some(standing) = self.try_load(EntityId::of(&[kinds::TASK.as_str().as_bytes(), origin]).0)
         {
-            return done(&Asked { ask: standing.id, state: standing.state, already_stood: true }, Batch::new());
+            return done(&KeyedAsked { asked: Asked { ask: standing.id, state: standing.state }, already_stood: true }, Batch::new());
         }
         self.guard(&spec)?;
         ask_rule::check(&spec, &ASK_LIMITS).map_err(|fault| refuse(words::ASK_MALFORMED, fault.why))?;
@@ -64,15 +64,22 @@ impl Act<'_> {
         // An ask about a person or an agent is written from that one's row: it goes with that one's erase.
         let about = spec.about.map(|about| RowKey::by_id(TABLE_ENTITY, about)).into_iter().collect();
         let meta = Meta { parent: parent.map(|parent| parent.id), ask: Some(spec), context, ..Meta::of_role(Role::Ask) };
-        let (ask, mut batch) = match keyed {
+        let (ask, mut batch) = match keyed.clone() {
             None => self.put_task(line, &meta, b"ask", None, about)?,
             Some(origin) => self.put_task_of(origin, line, &meta, None, about)?,
         };
+        // The second guard: should the id rule copied above ever miss Memory's, a keyed ask that stands is still
+        // answered here, before its row is written again in place.
+        if keyed.is_some()
+            && let Some(standing) = self.try_load(ask)
+        {
+            return done(&KeyedAsked { asked: Asked { ask: standing.id, state: standing.state }, already_stood: true }, Batch::new());
+        }
         batch = batch.put(self.fact(ask, self.cx.place, Fact::Owner { owner: self.me() })?);
         if let Some(parties) = parties {
             batch = batch.put(self.fact(ask, self.cx.place, parties)?);
         }
-        let answer = done(&Asked { ask, state: TaskState::Asked, already_stood: false }, batch)?;
+        let answer = done(&KeyedAsked { asked: Asked { ask, state: TaskState::Asked }, already_stood: false }, batch)?;
         // The cutoff: one deadline for this ask, armed in this commit.
         Ok(match until {
             Some(until) => answer.arming(jobs::ASK_CUTOFF, task_key(ask), until),
@@ -80,11 +87,12 @@ impl Act<'_> {
         })
     }
 
-    pub fn ask(&self, args: AskArgs) -> Result<Answer, Refusal> {
-        if args.spec.consult {
+    pub fn ask(&self, args: KeyedAskArgs) -> Result<Answer, Refusal> {
+        let KeyedAskArgs { ask: AskArgs { task, spec }, caller_key } = args;
+        if spec.consult {
             return Err(refuse(words::ASK_MALFORMED, "a consult is made by tasks.consult"));
         }
-        self.put_ask(args.task, args.spec, Vec::new(), None, args.caller_key.as_deref())
+        self.put_ask(task, spec, Vec::new(), None, caller_key.as_deref())
     }
 
     pub fn consult(&self, args: ConsultArgs) -> Result<Answer, Refusal> {

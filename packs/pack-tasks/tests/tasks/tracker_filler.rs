@@ -24,6 +24,8 @@ pub const REVISE_TASK: Name = Name::new("tracker.revise_task");
 pub const REVISE_THROUGH_A_THIRD: Name = Name::new("tracker.revise_through_a_third");
 /// An ask the tracker's BODY puts as a nested call of `tasks.ask` (the same arguments).
 pub const ASK_TASK: Name = Name::new("tracker.ask");
+pub const CANCEL_FORCE_TASK: Name = Name::new("tracker.cancel_force_task");
+pub const FINISH_TASK: Name = Name::new("tracker.finish_task");
 
 /// What the fixture keeps of one task: how often it was told, and what the last telling said.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,6 +37,8 @@ pub struct Told {
     pub with_the_brief: bool,
     /// The task's place, as the request named it.
     pub place: Option<core_pack_api::rows::scope::Place>,
+    /// The task's edit number the request gave.
+    pub edits: u32,
 }
 
 pub fn told_key(task: Id) -> RowKey {
@@ -53,8 +57,10 @@ pub fn declaration() -> Declaration {
     d.verbs.push(VerbDecl::write(REVISE_TASK, forms::names::REVISE_ARGS, forms::names::REVISED, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT]));
     d.verbs.push(VerbDecl::write(ASK_TASK, forms::names::ASK_ARGS, forms::names::ASKED, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT]));
     d.verbs.push(VerbDecl::write(REVISE_THROUGH_A_THIRD, forms::names::REVISE_ARGS, forms::names::REVISED, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT]));
+    d.verbs.push(VerbDecl::write(CANCEL_FORCE_TASK, forms::names::NOTE_ARGS, forms::names::MOVED, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT]));
+    d.verbs.push(VerbDecl::write(FINISH_TASK, forms::names::FINISH_ARGS, forms::names::MOVED, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT]));
     d.ports_filled = vec![ports::TRACKER];
-    d.grant_asked.powers = [ENTRY, CANCEL_TASK, REVISE_TASK, ASK_TASK, REVISE_THROUGH_A_THIRD, proofs_host::calling_pack::CALL, pack_tasks::verbs::CANCEL, pack_tasks::verbs::REVISE, pack_tasks::verbs::ASK, core_pack_api::decls::grant::powers::READ].into_iter().collect();
+    d.grant_asked.powers = [ENTRY, CANCEL_TASK, REVISE_TASK, ASK_TASK, REVISE_THROUGH_A_THIRD, proofs_host::calling_pack::CALL, pack_tasks::verbs::CANCEL, pack_tasks::verbs::REVISE, pack_tasks::verbs::ASK, CANCEL_FORCE_TASK, FINISH_TASK, pack_tasks::verbs::CANCEL_FORCE, pack_tasks::verbs::FINISH, core_pack_api::decls::grant::powers::READ].into_iter().collect();
     d.words.error_words = vec![Name::new("tracker.unreadable")];
     d
 }
@@ -72,11 +78,13 @@ impl CompiledBody for Tracker {
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         // The mirrored moves: the same arguments, passed on to the tasks pack's verb at the call's place.
-        if name == &CANCEL_TASK || name == &REVISE_TASK || name == &ASK_TASK || name == &REVISE_THROUGH_A_THIRD {
+        if [&CANCEL_TASK, &REVISE_TASK, &ASK_TASK, &REVISE_THROUGH_A_THIRD, &CANCEL_FORCE_TASK, &FINISH_TASK].contains(&name) {
             let verb = match name {
                 n if n == &CANCEL_TASK => pack_tasks::verbs::CANCEL,
                 n if n == &REVISE_TASK => pack_tasks::verbs::REVISE,
                 n if n == &ASK_TASK => pack_tasks::verbs::ASK,
+                n if n == &CANCEL_FORCE_TASK => pack_tasks::verbs::CANCEL_FORCE,
+                n if n == &FINISH_TASK => pack_tasks::verbs::FINISH,
                 _ => proofs_host::calling_pack::CALL,
             };
             let outer = postcard::from_bytes::<ActInput>(input).map_err(|_| Refusal::new(Name::new("tracker.unreadable"), "the input does not read"))?;
@@ -99,7 +107,7 @@ impl CompiledBody for Tracker {
         }
         let times = before.and_then(|row| row.read::<Told>()).map_or(0, |told| told.times) + 1;
         let seen = changed.seen.as_ref();
-        let told = Told { times, gone: changed.how == TrackerHow::Gone, state: seen.map(|seen| seen.state), assignee: seen.and_then(|seen| seen.assignee), with_the_brief: seen.is_some_and(|seen| seen.brief.is_some()), place: changed.place };
+        let told = Told { times, gone: changed.how == TrackerHow::Gone, state: seen.map(|seen| seen.state), assignee: seen.and_then(|seen| seen.assignee), with_the_brief: seen.is_some_and(|seen| seen.brief.is_some()), place: changed.place, edits: changed.edits };
         // The row is written at the place the FILL was judged at: the task's place, which the tasks pack names in
         // the fill (`PortCall::at`); a task told as gone is filled at the vault's level.
         Ok(Answer { output, batch: Batch::new().put(Draft::of(key, TOLD, cx.place, &told)), ..Answer::default() })
