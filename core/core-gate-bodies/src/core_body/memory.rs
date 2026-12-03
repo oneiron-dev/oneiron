@@ -638,7 +638,7 @@ fn delete_own(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<
 /// every roster that names them (SC5).
 fn erase(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let key: RowKey = args(&erase_decl(), cx, input)?;
-    erase_row(cx, view, facts, key, None)
+    erase_row(cx, view, facts, key, &ERASE, None)
 }
 
 /// Need TASK-DEL: `memory.erase` with the person's pick ([`PickedRow`]): a cascade takes the rows below into the one
@@ -647,10 +647,11 @@ fn erase(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) 
 fn erase_picked(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let PickedRow { key, pick } = args(&erase_picked_decl(), cx, input)?;
     let field = view.get(&key).and_then(|row| parent_field(facts, &row));
-    erase_row(cx, view, facts, key, field.map(|field| (field, pick)))
+    erase_row(cx, view, facts, key, &ERASE_PICKED, field.map(|field| (field, pick)))
 }
 
-fn erase_row(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: RowKey, children: Children<'_>) -> Result<CoreAnswer, Refusal> {
+/// The erase of the verb `verb`, whose name its entry of the vault's activity carries.
+fn erase_row(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: RowKey, verb: &Name, children: Children<'_>) -> Result<CoreAnswer, Refusal> {
     not_another_notions(&key)?;
     // TRIAL[verbs-a-11]: a deleted row is gone with its place, so an erase of it cannot be held to the act's place; only the guarded effect fences it.
     let found = view.get(&key);
@@ -677,7 +678,7 @@ fn erase_row(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: RowKe
     }
     // The ruling ERASE-WAIT: the erase's entry of the vault's activity, in the erase's own commit.
     let what = if person.is_some() { core_checkin::Erased::Person } else { core_checkin::Erased::Row(key.clone()) };
-    erased.batch = erased.batch.and(crate::core_body::erase_entry(cx, ERASE, what, person.map(core_people::PersonId)));
+    erased.batch = erased.batch.and(crate::core_body::erase_entry(cx, verb.clone(), what, person.map(core_people::PersonId)));
     Ok(erased)
 }
 
