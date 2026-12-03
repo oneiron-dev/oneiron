@@ -113,9 +113,17 @@ hash of the last one, who drafted, the frozen hashes), `esign.event_ref`, `esign
   leaves; nothing can prove a link either (G16, G8). `revoked` is written false and no verb sets it yet.
 - A VOID OVER A FORK WITH AN ENDED BRANCH IS REFUSED (the old fix 9608 over a fork): when a branch holds a seal
   or an expiry the sender's void ends `esign.request_ended` and writes nothing. Before, the void was appended to
-  the part the branches share, where the request still waits, and voided a completed request. FOUND, NOT MENDED:
-  the read over such a fork still shows the state of the shared part ("pending") beside both branches; a verb
-  that settles a fork is not built.
+  the part the branches share, where the request still waits, and voided a completed request.
+- A BRANCH THAT ENDED THE REQUEST DECIDES ITS STATUS OVER A FORK (READ-OVER-A-SEALED-FORK, mended): the read
+  folds that branch whole on the shared part, so `esign.read` and `esign.list` say "completed", "rejected",
+  "expired" or "voided" beside both branches, and never "pending" beside a sealed copy. When two branches ended
+  it differently a seal wins, then an expiry, then a void (the sealed copy stands; the old fix 9608 voids no
+  completed request); between two ends of one kind, the earlier, then the lower hash. Every act that would extend
+  such a chain (a sign step, an image, an extend, an expiry) is refused `esign.request_ended`, not the fork's
+  word; the seal work ends. Over a single ended request a sign step answers `ended` (or `esign.window_ended` past
+  the window) and writes no event: over a fork no event can be appended, so it refuses. The list reads each
+  request as the read does (before, it showed the row's status: over a fork, one branch's). A verb that settles a
+  fork is not built.
 
 ### The draft and the send
 - A draft takes BYTES and names no item: the request's items are the hash and the length of the bytes handed in,
@@ -169,7 +177,7 @@ hash of the last one, who drafted, the frozen hashes), `esign.event_ref`, `esign
 | 4 | NOT PASSED as worded: "until `esign.extend`". BUILT since the landing: the second link is made in the commit of the first signature (the last part of the link's door named in row 1) | Proved: `two_signers_in_order_a_signer_out_of_turn_gets_esign_not_your_turn_and_after_the_window_esign_window_ended`. The old ruling stands (the owner's: an extend moves only a pending request whose windows are all still open): `esign_extend_before_the_window_ends_moves_it_and_the_signer_signs_after_the_first_end`. |
 | 5 | NOT PASSED: G12 (the reminder) | Proved for the seal, counted at the filler: `after_a_close_a_reopen_and_a_tick_a_request_signed_before_the_close_is_sealed_once`, `a_seal_interrupted_between_the_fillers_answer_and_the_commit_is_made_once_across_a_close_and_a_reopen`. No reminder is built. |
 | 6 | NOT PASSED: G212 (`esign.sign_as`), G110 | Proved: `an_agents_esign_sign_ends_in_an_ask_to_a_human_and_with_the_dial_closed_in_esign_needs_a_human` (both halves: the dial and the request's rule). |
-| 7 | NOT PASSED: a link's holder has no verb yet (G16), so "every link is dead" has nothing to refuse; and the promises. ADDED: a void over a fork one of whose branches was sealed is refused (`the_senders_void_over_a_fork_one_of_whose_branches_was_sealed_is_refused_esign_request_ended`) | Proved: `esign_void_before_the_last_signature_ends_the_request_and_no_seal_runs` (the filler is asked for nothing). |
+| 7 | NOT PASSED: a link's holder has no verb yet (G16), so "every link is dead" has nothing to refuse; and the promises. ADDED: a void over a fork one of whose branches was sealed is refused (`the_senders_void_over_a_fork_one_of_whose_branches_was_sealed_is_refused_esign_request_ended`), and so is one over a fork whose branch expired, where the read and the list say "expired" (`over_a_fork_one_of_whose_branches_expired_the_read_and_list_say_expired_and_sign_and_void_are_refused_esign_request_ended`) | Proved: `esign_void_before_the_last_signature_ends_the_request_and_no_seal_runs` (the filler is asked for nothing). |
 | 8 | first half PASSED; second half NOT PASSED: G16, G8 | `a_member_with_no_esign_read_at_the_requests_place_sees_no_request_recipient_field_or_event`, `every_read_of_a_request_is_under_its_read_power_and_a_caller_who_may_not_see_it_hears_the_word_of_one_that_does_not_stand` (the item, the sealed copy and the report without the read power; the sign verbs for a caller who is no recipient). |
 | 9 | NOT PASSED as worded: the artifact (the request is not moved onto `artifacts` yet). BUILT since the landing: a link's row goes in the erase (`erase_a_request_sent_to_an_outsider_and_the_links_row_is_gone_with_it`), and no row holds a link | Proved for the erase of the REQUEST, the events' records included: `erase_the_request_its_events_items_and_sealed_copies_are_gone_in_the_erases_commit_with_the_body_switched_off`. A sealed version is added beside the original: `esign_reseal_adds_a_new_sealed_version_beside_the_older_one_and_none_is_written_over`. |
 
@@ -257,8 +265,8 @@ machine still holds is never read or listed again.
 - The promises of `commitments`: not started (`promise_moves` is ported and called by nothing yet).
 - `artifacts`: no names are published (see "The draft and the send").
 - A verb that settles a fork of a chain: the family of the need HOME-MACHINE-CLAIM. A sealed copy's read and the
-  report over a fork go through the loader the other reads use; no test holds a request that is both sealed and
-  forked (no door makes one on two test machines today).
+  report over a fork go through the loader the other reads use; a request both sealed and forked, and one both
+  expired and forked, are held by doors on two test machines (event_records.rs).
 - `body.rs` is 972 lines, over the bound of 800 (the reading's light line): the seal work and the reads are not
   yet moved into files of their own.
 - The expiry fires on the machine where it was armed (the needs CAL-N5 and HOME-MACHINE-CLAIM): a request whose

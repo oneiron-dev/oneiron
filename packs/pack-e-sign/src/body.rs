@@ -252,6 +252,10 @@ impl Loaded {
     /// refused with the fork's word while a fork stands.
     fn read(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, id: Id) -> Result<Loaded, Refusal> {
         let request = Loaded::read_over_a_fork(cx, view, core, id)?;
+        // A branch that ended the request refuses every act that would extend it, as an ended request does.
+        if !request.fork.is_empty() && matches!(request.state.status, DocumentStatus::Completed | DocumentStatus::Rejected | DocumentStatus::Expired | DocumentStatus::Voided) {
+            return Err(refusal(words::REQUEST_ENDED, format!("a branch of this request's fork ended it ({:?}): an ended request takes no other act", status_of(&request.state))));
+        }
         if !request.fork.is_empty() {
             return Err(refusal(words::CHAIN_FORKED, "two events of this request name the same event before them: two machines each appended at one place, and both events are kept; the request is read and may be voided, and takes no other act until the fork is settled"));
         }
@@ -296,9 +300,25 @@ impl Loaded {
             return Err(invalid(Refused("broken document hash chain")));
         }
         let mut state = fold_event_rows(&events).map_err(invalid)?.ok_or_else(gone)?;
-        // A void among the branches ends the request on every branch: the first one the shared part's state takes.
-        for voided in fork.iter().filter(|row| matches!(row.event, EsignEvent::Voided { .. })) {
-            state.apply(&voided.event, voided.at).ok();
+        // A branch that ended the request ends it on every branch: the state is the shared part's with that branch
+        // folded on it, so a read beside a sealed copy says "completed" or "rejected", never "pending". When two
+        // branches ended it differently, a seal wins (its sealed copy stands, and the old fix 9608 voids no completed
+        // request), then an expiry, then a void; between two ends of one kind, the earlier, then the lower hash.
+        let rank = |event: &EsignEvent| match event {
+            EsignEvent::Sealed { .. } => Some(0),
+            EsignEvent::Expired { .. } => Some(1),
+            EsignEvent::Voided { .. } => Some(2),
+            _ => None,
+        };
+        if let Some(end) = fork.iter().filter_map(|row| Some((rank(&row.event)?, row.at, event_hash(row), row))).min_by_key(|(rank, at, hash, _)| (*rank, *at, *hash)).map(|(.., row)| row) {
+            let by_place: BTreeMap<(u64, [u8; 32]), &EsignEventRow> = fork.iter().map(|row| ((row.sequence + 1, event_hash(row)), row)).collect();
+            let mut branch = vec![end];
+            while let Some(before) = branch.last().and_then(|row| by_place.get(&(row.sequence, row.previous_sha256))) {
+                branch.push(before);
+            }
+            for row in branch.into_iter().rev() {
+                state.apply(&row.event, row.at).map_err(invalid)?;
+            }
         }
         Ok(Loaded { id, row, version: Some(stored.version()), place: stored.place, read_events: events.len(), events, state, fork })
     }
@@ -823,6 +843,8 @@ impl EsignBody {
             Err(gone) if gone.word == words::NO_SUCH_REQUEST => return Ok(Answer::default()),
             // No seal starts while a fork stands: the work ends with the fork's word, and what settles the fork owes it again.
             Err(fork) if fork.word == words::CHAIN_FORKED => return Ok(Answer::default().then(NextMove::GiveUp { word: words::CHAIN_FORKED })),
+            // A branch of a fork ended the request (sealed, expired, voided): it owes no seal here.
+            Err(ended) if ended.word == words::REQUEST_ENDED => return Ok(Answer::default()),
             read => read?,
         };
         if !request.state.ready_to_seal() {
@@ -950,11 +972,11 @@ impl EsignBody {
     }
 
     fn list(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let requests = view.scan(&kinds::REQUEST, &[]).into_iter().filter(|(_, row)| row.place.is_inside(&cx.place)).filter_map(|(key, row)| {
-            let kept = row.read_in_form::<RequestRow>().ok().filter(|kept| kept.status != Status::Discarded)?;
-            // The rule of the read: a request whose first event's record does not stand is not listed.
-            let request = Id::from_stored(&key).filter(|id| root_stands(view, core, *id))?;
-            Some(RequestState { request, status: kept.status, events: kept.events })
+        let requests = view.scan(&kinds::REQUEST, &[]).into_iter().filter(|(_, row)| row.place.is_inside(&cx.place)).filter_map(|(key, _)| {
+            // The rule of the read, and its status: a discarded draft or a request whose first event's record does
+            // not stand is not listed, and over a fork (whose row is one branch's) a branch that ended the request
+            // decides the status. A request the read does not answer is not listed.
+            Some(Loaded::read_over_a_fork(cx, view, core, Id::from_stored(&key)?).ok()?.shown())
         });
         Ok(Answer { output: encode(&Listed { requests: requests.collect() }), ..Answer::default() })
     }
