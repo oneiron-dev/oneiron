@@ -622,3 +622,25 @@ fn an_arrived_note_is_sealed_a_member_of_the_inboxs_place_finds_nothing_of_it_an
     let found: Vec<memory_verbs::SearchHit> = vault.owner(memory_verbs::SEARCH, &query, inbox());
     assert_eq!(found.len(), 1, "the Owner's search finds the note by its words");
 }
+
+/// The request table's row at the destination of a maker's kept login covers any POST to the bound host, so
+/// the binding is where the code host is held to its one shape: a maker bound at the code host is bound to
+/// `/repos/{owner}/{repo}/issues` and to no other path there, however the host is spelled; the refusal writes
+/// nothing. A maker's own host takes any plain path.
+#[test]
+fn a_binding_at_the_code_host_to_another_path_than_a_repositorys_issues_is_refused_and_writes_nothing() {
+    let mut vault = Vault::installed();
+    let (hub, _) = vault.package_from_a_hub("Quillfeather shelf", "# Heron ledger\n");
+    let maker = pack_maker_feedback::maker_of_hub(hub);
+    let bind = |host: &str, path: &str| MakerBind { maker, host: host.into(), path: path.into(), login: None, encrypted: true };
+    for (host, path) in [(CODE_HOST, "/user/repos"), (CODE_HOST, "/repos/acme/issues"), (CODE_HOST, "/repos/acme/skills/issues/1/comments"), (CODE_HOST, "/orgs/acme/skills/issues"), ("API.GitHub.com", "/user/repos"), ("API.GitHub.com", "/repos/a/b/issues"), ("api.github.com:443", "/user/repos")] {
+        let no = refused(vault.owner_answer(verbs::MAKER_BIND, &bind(host, path), home()));
+        assert_eq!(no.word, words::BAD_ADDRESS, "{host}{path}: {}", no.why);
+    }
+    let nothing = refused(vault.owner_answer(verbs::MAKER_UNBIND, &MakerRef { maker }, home()));
+    assert_eq!(nothing.word, words::MAKER_NOT_BOUND, "a refused binding wrote nothing: {}", nothing.why);
+    let taken: MakerMoved = vault.owner(verbs::MAKER_BIND, &bind(CODE_HOST, "/repos/a/b/issues"), home());
+    assert!(taken.bound, "the path of a repository's issues is taken");
+    let own: MakerMoved = vault.owner(verbs::MAKER_BIND, &bind(INBOX_HOST, "/user/repos"), home());
+    assert!(own.bound, "a maker's own host takes any plain path");
+}

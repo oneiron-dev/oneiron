@@ -5,6 +5,7 @@
 
 use super::{FeedbackBody, done, id_of_text, id_text, write_context};
 use crate::forms::{MakerBind, MakerMoved, MakerRef};
+use crate::declaration::CODE_HOST;
 use crate::{kinds, purposes, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
@@ -42,7 +43,8 @@ fn standing(view: &dyn View, core: &dyn CoreCalls, maker: Id) -> Vec<(RowKey, Mo
     seen.into_iter().filter_map(|seen| Some((seen.key, seen.row.stamp.when, seen.row.read::<EntityBody>()?))).filter(|(_, _, entity)| entity.fields.get("maker") == Some(&named)).collect()
 }
 
-/// The binding the act's view gives for a maker; none: not bound, or bound where this act does not reach. Where
+/// The binding the act's view gives for a maker; none: not bound, bound where this act does not reach, or bound
+/// at an address `address_taken` refuses. Where
 /// two stand (two machines bound the same maker apart), the later write is read, and of two at one moment the
 /// greater key: the same rows give the same address.
 pub(super) fn binding_of(view: &dyn View, core: &dyn CoreCalls, maker: Id) -> Option<Binding> {
@@ -51,7 +53,10 @@ pub(super) fn binding_of(view: &dyn View, core: &dyn CoreCalls, maker: Id) -> Op
         Some(text) => Some(id_of_text(text)?),
         None => None,
     };
-    Some(Binding { host: entity.fields.get("host")?.clone(), path: entity.fields.get("path")?.clone(), login, encrypted: entity.fields.get("encrypted").map(String::as_str) == Some("true") })
+    let binding = Binding { host: entity.fields.get("host")?.clone(), path: entity.fields.get("path")?.clone(), login, encrypted: entity.fields.get("encrypted").map(String::as_str) == Some("true") };
+    // A binding that stands from before the rule of `address_taken` (or was written by another hand) is no
+    // address: nothing is sent to it.
+    address_taken(&binding.host, &binding.path).then_some(binding)
 }
 
 /// The deletes of every binding that stands for a maker, as one batch.
@@ -80,11 +85,28 @@ fn plain_path(path: &str) -> bool {
     path.len() <= PATH_MAX_BYTES && path.strip_prefix('/').is_some_and(|rest| rest.split('/').all(segment))
 }
 
+/// Whether a host is the code host's, however it is spelled: the broker and the request table compare hosts
+/// without case, and a port does not make another host of it.
+fn names_code_host(host: &str) -> bool {
+    host.rsplit_once(':').map_or(host, |(name, _)| name).eq_ignore_ascii_case(CODE_HOST)
+}
+
+/// Whether a maker may be bound at this host and path, and a send may leave to them. The request table's row
+/// at the destination of a maker's kept login covers ANY POST to the bound host, so the code host is held to
+/// its one shape here: the code host is named exactly, with no port, and its path is
+/// `/repos/{owner}/{repo}/issues`, one segment each. The maker's login then reaches the filing of an issue and
+/// no other path of the code host (not `/user/repos`, not a comment). A maker's own host takes any plain path.
+fn address_taken(host: &str, path: &str) -> bool {
+    let issues = || matches!(path.split('/').collect::<Vec<_>>().as_slice(), ["", "repos", _, _, "issues"]);
+    bare_host(host) && plain_path(path) && (!names_code_host(host) || (host == CODE_HOST && issues()))
+}
+
 /// `feedback.maker.bind`: the address and the token's handle for one maker. A bind over a binding that stands
-/// replaces it: the earlier entity is deleted in the same batch.
+/// replaces it: the earlier entity is deleted in the same batch. An address that is not taken is refused before
+/// anything is read or written.
 pub(super) fn bind(body: &FeedbackBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: MakerBind) -> Result<Answer, Refusal> {
-    if !bare_host(&args.host) || !plain_path(&args.path) {
-        return Err(Refusal::new(words::BAD_ADDRESS, "a maker's address is a bare host with an optional port, and a plain path that starts with a slash"));
+    if !address_taken(&args.host, &args.path) {
+        return Err(Refusal::new(words::BAD_ADDRESS, "a maker's address is a bare host with an optional port, and a plain path that starts with a slash; at the code host it is api.github.com with no port and the path /repos/{owner}/{repo}/issues, and no other path there"));
     }
     let mut fields = BTreeMap::from([("maker".to_string(), id_text(args.maker)), ("host".to_string(), args.host), ("path".to_string(), args.path), ("encrypted".to_string(), args.encrypted.to_string())]);
     if let Some(login) = args.login {
@@ -130,6 +152,18 @@ mod tests {
         let binding = Binding { host: "maker.example".into(), path: "/v1/feedback".into(), login: None, encrypted: true };
         assert_eq!(binding.address(), "https://maker.example/v1/feedback");
         assert_eq!(Binding { encrypted: false, ..binding }.address(), "http://maker.example/v1/feedback");
+    }
+
+    /// The maker's login reaches the filing of an issue and no other path of the code host, however the host is
+    /// spelled (the broker compares hosts without case); a maker's own host takes any plain path.
+    #[test]
+    fn at_the_code_host_only_the_path_of_a_repositorys_issues_is_an_address() {
+        for (host, path) in [("api.github.com", "/repos/acme/skills/issues"), ("api.github.com", "/repos/a/b/issues"), ("maker.example", "/user/repos"), ("github.com.maker.example", "/user/repos"), ("maker.example:443", "/v1/feedback")] {
+            assert!(address_taken(host, path), "{host}{path}");
+        }
+        for (host, path) in [("api.github.com", "/user/repos"), ("api.github.com", "/repos/acme/issues"), ("api.github.com", "/repos/acme/skills/issues/1/comments"), ("api.github.com", "/repos/acme/skills/pulls"), ("api.github.com", "/Repos/acme/skills/issues"), ("API.GITHUB.COM", "/repos/acme/skills/issues"), ("Api.GitHub.com", "/user/repos"), ("api.github.com:443", "/repos/acme/skills/issues"), ("api.github.com:8080", "/user/repos"), ("maker.example", "/v1/../x"), ("maker.example/x", "/v1")] {
+            assert!(!address_taken(host, path), "{host}{path}");
+        }
     }
 
     proptest::proptest! {
