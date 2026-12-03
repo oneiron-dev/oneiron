@@ -3,10 +3,10 @@
 **The three numbers** (on the builders' machine, at the end of the second mend run, load about 30):
 `cargo check -p pack-experiment-loop` after a one-line edit 1.00 and 0.79 s (budget 10 s); its tests 17.7 s for the
 whole command at that load (the binary of the doors ran 3.1 to 6.3 s over the run's five full runs) (86 unit tests,
-48 doors through the base host in ONE binary); 11,576 lines of Rust in the crate (budget 40,000). The first build
+48 doors through the base host in ONE binary); 11,577 lines of Rust in the crate (budget 40,000). The first build
 added 2,545 lines of code and 1,197 of tests, and a second run the three ported modules of 494 lines; the first
 mend run added 1,092 lines of code and took 270 away (822 more), and added 772 lines of tests and took 49 away
-(723 more); the second mend run added 226 lines of code and took 77 away (149 more), and added 222 lines of tests
+(723 more); the second mend run added 228 lines of code and took 78 away (150 more), and added 222 lines of tests
 and took 15 away (207 more); the pure modules ported before are the rest (`PORTED.md`).
 
 The pack is the engine's one improver: a campaign tries a candidate of any target against the axes of a goal and
