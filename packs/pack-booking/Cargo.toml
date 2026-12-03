@@ -18,6 +18,7 @@ postcard = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
+core-checkin = { workspace = true }
 core-gate = { workspace = true }
 core-pack = { workspace = true }
 core-vault = { workspace = true }

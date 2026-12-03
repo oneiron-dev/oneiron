@@ -3007,6 +3007,7 @@ dependencies = [
 name = "pack-booking"
 version = "0.0.1"
 dependencies = [
+ "core-checkin",
  "core-gate",
  "core-pack",
  "core-pack-api",
@@ -3303,6 +3304,27 @@ dependencies = [
  "proofs-host",
  "proptest",
  "serde",
+]
+
+[[package]]
+name = "pack-crm"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-memory",
+ "core-pack",
+ "core-pack-api",
+ "core-people",
+ "core-secret",
+ "core-vault",
+ "pack-compliance",
+ "pack-mail",
+ "pack-saved-query",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -4214,6 +4236,25 @@ dependencies = [
  "serde",
  "serde_json",
  "url",
+]
+
+[[package]]
+name = "pack-work-planning"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-line",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "core-vault",
+ "pack-agent-definitions",
+ "pack-tasks",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
 ]
 
 [[package]]

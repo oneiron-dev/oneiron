@@ -1,4 +1,4 @@
-# pack-booking: notes (the first build in two runs, then three mend runs)
+# pack-booking: notes (the first build in two runs, three mend runs, then a run after the landing)
 
 THE INVITATION IS CLOSED UNTIL MAIL'S DRAFT SOURCES ITS RECIPIENTS (the need MAIL-RECIPIENT-SOURCE; the word of the
 close: `booking.invitation_not_offered`). The invitation hands the booker's address to mail's draft, and mail's
@@ -78,7 +78,7 @@ kept nowhere; and the doors that proved less than their names, renamed or made t
 | # | State | What is proved, and by which test (`tests/booking/`) |
 |---|---|---|
 | 1 | PASSED IN PART | `doors::a_published_page_with_one_event_type_booking_slots_gives_the_slots_computed_by_hand_for_fixed_hours_and_busy_spans_and_offers_no_time_at_which_the_host_is_busy`: the door's slots equal slots computed BY HAND (one host, 09:00 to 17:00 UTC on the hour; nothing busy; one busy hour; a busy span that cuts into two hours). NOT PASSED: "the same slots as today's oracle" over routing and a zone other than UTC (BOOK-N1: no civil time in the contract; another zone is refused, `moves::a_zone_other_than_utc_is_refused_by_its_own_word`), and each host's OWN busy union (see NOT done: a host's calendar refs do not narrow `calendar.busy`). |
-| 2 | PASSED IN PART; its clause "exactly one invitation leaves" NOT PASSED with MAIL-RECIPIENT-SOURCE (THE INVITATION IS CLOSED; the close: `invite::while_the_invitation_is_closed_...`) | `doors::two_presses_of_one_slot_by_a_holder_of_the_power_through_two_pages_...`: the first confirm writes the event, the booking's row and the tokens' digests; the second press (through a second page: holds are a page's own) is answered `taken` with other slots and writes nothing; a press again (a NEW call that re-presents the hold token) is answered the recorded answer and the same links and writes nothing; no row of any table keeps a link. The recorded answer outlives a move and the sweep of the hold: `moves::a_press_again_is_answered_the_revision_the_confirm_recorded_after_a_move_after_the_sessions_next_hold_replaced_its_hold_and_after_the_sweep`. NOT PASSED: "two VISITORS" admitted by the page's token (G24); a repeat of the SAME call id (the answers that carry a link are kept nowhere, so the Gate answers such a repeat an empty output, and a press again by a new call is answered from the rows: `doors::a_repeat_of_one_call_id_of_a_confirm_is_answered_an_empty_output_and_writes_nothing_and_a_press_again_by_a_new_call_gets_the_recorded_answer`); "in one commit" (LADOPT-N5: the event commits in calendar's own inner act; BOOK-N2: the claims are stated one tick later); "the confirmation" (the record of intake answers is not built). "Exactly one invitation leaves": PASSED as far as a test vault reaches (`invite::a_confirmed_booking_on_a_page_that_names_a_mail_account_asks_one_invitation_and_calendar_drafts_one_mail_to_its_booker_a_press_again_adds_none_a_move_drafts_the_next_sequence_and_a_cancel_is_refused_where_no_invitation_left`, and `invite::a_move_and_a_cancel_heard_from_calendar_each_reach_the_invitation_which_goes_to_the_pinned_booker_alone_from_the_pinned_account_although_an_attendee_was_added_and_the_page_edited_and_then_erased_since`); NOT PASSED: "leaves", COUNTED AT A MAIL SERVICE (the doors count calendar's row of the invitation and mail's draft; a stand-in of the mail service on loopback is not set up in this pack's doors yet), and under calendar's default agreement Setting the invitation is refused `calendar.no_agreement` (`invite::under_calendars_default_agreement_setting_the_invitation_is_refused_and_writes_no_draft`): the page Grant that gives leave to invite the booker is G39. |
+| 2 | PASSED IN PART; its clause "exactly one invitation leaves" NOT PASSED with MAIL-RECIPIENT-SOURCE (THE INVITATION IS CLOSED; the close: `invite::while_the_invitation_is_closed_...`) | `doors::two_presses_of_one_slot_by_a_holder_of_the_power_through_two_pages_...`: the first confirm writes the event, the booking's row and the tokens' digests; the second press (through a second page: holds are a page's own) is answered `taken` with other slots and writes nothing; a press again (a NEW call that re-presents the hold token) is answered the recorded answer and the same links and writes nothing; no row of any table keeps a link. The recorded answer outlives a move and the sweep of the hold: `moves::a_press_again_is_answered_the_revision_the_confirm_recorded_after_a_move_after_the_sessions_next_hold_replaced_its_hold_and_after_the_sweep`. NOT PASSED: "two VISITORS" admitted by the page's token (G24); a repeat of the SAME call id (the answers that carry a link are kept nowhere, so the Gate answers such a repeat an empty output, and a press again by a new call is answered from the rows: `doors::a_repeat_of_one_call_id_of_a_confirm_is_answered_an_empty_output_and_writes_nothing_and_a_press_again_by_a_new_call_gets_the_recorded_answer`); "in one commit" (LADOPT-N5: the event commits in calendar's own inner act; the claims are now stated in the confirm's own commit, written from the event its put wrote: `readers::the_confirm_states_the_bookings_facts_in_its_own_act_and_an_owners_press_lands_them_believed_at_once`); "the confirmation" (the record of intake answers is not built: the page keeps no intake questions yet). A press of a caller for whom `calendar.event.put` asks WAITS on the held put and, after the Owner's yes, books once on the event the put wrote; a no leaves no event and no booking: `readers::a_confirm_by_a_caller_for_whom_calendars_put_asks_waits_on_it_and_after_the_yes_books_once_on_its_event_and_after_a_no_leaves_none`. "Exactly one invitation leaves": PASSED as far as a test vault reaches (`invite::a_confirmed_booking_on_a_page_that_names_a_mail_account_asks_one_invitation_and_calendar_drafts_one_mail_to_its_booker_a_press_again_adds_none_a_move_drafts_the_next_sequence_and_a_cancel_is_refused_where_no_invitation_left`, and `invite::a_move_and_a_cancel_heard_from_calendar_each_reach_the_invitation_which_goes_to_the_pinned_booker_alone_from_the_pinned_account_although_an_attendee_was_added_and_the_page_edited_and_then_erased_since`); NOT PASSED: "leaves", COUNTED AT A MAIL SERVICE (the doors count calendar's row of the invitation and mail's draft; a stand-in of the mail service on loopback is not set up in this pack's doors yet), and under calendar's default agreement Setting the invitation is refused `calendar.no_agreement` (`invite::under_calendars_default_agreement_setting_the_invitation_is_refused_and_writes_no_draft`): the page Grant that gives leave to invite the booker is G39. |
 | 3 | PASSED IN PART | `doors::a_press_by_a_holder_of_the_power_with_a_forged_page_token_writes_nothing_and_leaves_a_refusals_receipt_and_a_read_of_slots_has_no_field_of_an_event`. NOT PASSED: the same at a VISITOR's door, and "a good one leaves a receipt that names the door" (G24, G36: no door admits a press that proves a token; a press is a call of a holder of the verb's power). |
 | 4 | NOT PASSED with G58 (CLOSED) | THE MONEY PATH IS CLOSED. The close itself: `deposits::a_page_that_offers_a_paid_event_type_is_refused_at_its_put_and_at_its_publish_with_deposit_not_offered_a_type_that_turns_paid_after_the_publish_is_not_offered_and_the_payment_filler_is_never_called`. |
 | 5 | NOT PASSED with G58 (CLOSED) | The close: `deposits::the_checkout_the_owners_return_and_the_naming_of_a_filler_answer_deposit_not_offered_the_deposits_settle_job_fires_and_writes_nothing_and_the_payment_filler_is_never_called`. |
@@ -93,17 +93,50 @@ reader (sentence 8's test); an erase with the body switched off (the same test).
 
 ## What the tests found, and what was built for it
 
-- A BODY IS NOT SHOWN THE ROW ITS OWN INNER ACT PUT (BOOK-N2). The confirm cannot state a claim about the event
-  `calendar.event.put` just wrote (`memory.source_not_shown`). The booking's facts are stated by the pack's own work
-  `booking.facts.state` at the next tick, keyed by the event, carrying no word (the booker is read from the event's
-  attendee). They are a machine's claims and land PROPOSED: a reader of believed claims does not count a booking's
-  facts until a person accepts them (`readers::the_facts_the_packs_own_work_states_wait_for_approval_...`). The
-  pack's own reads use its row `booking.booking`, never the claims.
-- A BODY THAT WAITS RE-READS ITS OWN INNER WRITE (BOOK-N3). A confirm that waited on a held `calendar.event.put` ran
-  again after the yes, solved again, found the slot busy by the event the put had just written, answered `taken`
-  and left the event standing. The writes of calendar's are not waited on: a held write ends the press refused and
-  the held write ends with it (`readers::a_confirm_by_a_caller_for_whom_calendars_put_asks_is_not_waited_on_it_ends_refused_and_leaves_no_event_and_no_booking`).
-  So a caller for whom `calendar.event.put` asks cannot press.
+- THE CONFIRM STATES THE BOOKING'S FACTS IN ITS OWN ACT (BOOK-N2, answered by the core: an act is shown the row
+  its own inner act just put). The four facts (the event type, the page, the status, the booker the booking's row
+  pins) are claims about the event `calendar.event.put` just wrote, written from that event (they go with its
+  erase), stated by the caller's hand in the confirm's own commit. A press of the Owner's lands them approved: a
+  reader of believed claims counts them at once, with no tick between
+  (`readers::the_confirm_states_the_bookings_facts_in_its_own_act_and_an_owners_press_lands_them_believed_at_once`;
+  run red before: they were the pack's own work's claims, PROPOSED, one tick later). The work `booking.facts.state`
+  is removed: nothing else enqueued it. The pack's own reads use its row `booking.booking`, never the claims.
+- A CONFIRM WAITS ON ITS HELD PUT (BOOK-N3, answered by `CoreCalls::inner_outcome`). The core finds an inner act
+  by its place among the act's calls, so the resumed confirm asks what became of its put AFTER the same solve's
+  calls and BEFORE it judges that solve (which now finds the slot busy by its own event). Handed the put that ran,
+  it books on the event that put wrote, asks the solver only which hosts the slot binds (the busy time of its own
+  event set apart: `SolveAsk::own_event`) and never puts again; a lapsed hold is judged at the press, not after the
+  yes. A no to the put leaves no event and no booking
+  (`readers::a_confirm_by_a_caller_for_whom_calendars_put_asks_waits_on_it_and_after_the_yes_books_once_on_its_event_and_after_a_no_leaves_none`;
+  run red before: the press ended refused `booking.calendar_no_answer`). The move and the cancel ask the same at
+  their write's place (after the same reads); their write's answer, made from the event's row, is handed as done
+  and not at hand, so the move reads the event's revision again and the cancel takes the one it read
+  (`readers::a_move_by_a_caller_for_whom_calendars_put_asks_waits_on_it_and_after_the_yes_moves_the_same_event_once`,
+  `readers::a_cancel_by_a_caller_for_whom_calendars_cancel_asks_waits_on_it_and_after_the_yes_cancels_once_as_the_visitors`;
+  both run red before: `booking.calendar_no_answer`). A confirm's put of a new event is handed its answer; were it
+  held back, the confirm would end refused (it cannot name the event otherwise).
+- A RESUMED ACT IS NOT REFUSED AFTER ITS WRITE RAN, where the pack can see to it (the second reading of the held
+  path, its lines A and B). The move judges "the booking has started" ONCE, at the press, before any put, and not
+  again at the yes's moment; its put names the booking's row and its event type's, so a change of the rows its host
+  checks read drops the put at the yes
+  (`readers::a_move_pressed_before_the_start_and_said_yes_to_after_the_start_stands_and_the_booking_and_its_event_agree`;
+  run red before: `booking.not_movable`, the event at the new hour, the booking at the old). The confirm's put names
+  the page's entity and state rows: a page unpublished, re-tokened or edited while the Owner decides drops the put,
+  and no event is written, however often the Owner says yes
+  (`readers::a_held_confirm_whose_page_is_unpublished_while_the_owner_decides_leaves_no_event_without_a_booking`;
+  run red before: one event, no booking). The resumed confirm's solve sets every session's hold aside (its put took
+  the slot), so a hold another visitor took after this confirm's 300 s hold lapsed while the Owner decided does not
+  refuse it (`readers::a_held_confirm_said_yes_to_after_its_hold_lapsed_and_another_visitor_held_the_slot_books_once_on_its_one_event`;
+  run red before: `booking.slot_taken`, one event, no booking). The cancel's resume refuses nothing after its
+  cancel ran: no change there.
+  WHICH OF THE TWO the order offered: NEITHER is built. The hold's lease still runs from the press, and the slot is
+  not kept from other presses while the ask is open: the Gate applies nothing of a waiting answer (no lease can be
+  written by the press that waits), and no body is told that an ask on a row is open (the need BOOK-N6). LEFT until
+  BOOK-N6: a second visitor who holds the slot after the lapse, and whose own held confirm the Owner says yes to
+  FIRST, books it; the first confirm's resume then finds the slot bound by that booking and is refused
+  `booking.slot_taken`, and the event its put wrote stands with no booking: no state of a booking names it yet (NOT
+  DONE). Also left, on the closed money path (not touched): a visitor's move sets its refund ceiling at the
+  resume's moment.
 - MEMORY REFUSES AN ORIGIN THAT HOLDS THE ROW'S OWN WORDS. The entities' origins are fingerprints of what they are
   and their key; the label is a fixed word.
 - THE PACK'S ROW IS A COPY OF THE SLOT. Without the hearing a cancel made in calendar left the hour held for good.
@@ -191,10 +224,6 @@ reader (sentence 8's test); an erase with the body switched off (the same test).
 - UNDO IS SAID ONLY WHERE A VERB UNDOES. `booking.hold`, `booking.event_type.put`, `booking.page.put` and
   `booking.payment.filler.set` say `Unstated` (no verb releases a hold or restores the terms before); a move is
   undone by a move back, a confirm by the cancel, publish and unpublish by each other.
-- BOOK-N3, SAID HONESTLY. A caller for whom `calendar.event.put` asks cannot press: the confirm does not wait on a
-  held put (a body that waited would solve again after the yes and find its own event busy), so the press ends
-  refused and nothing is left (`readers::a_confirm_by_a_caller_for_whom_calendars_put_asks_is_not_waited_on_it_ends_refused_and_leaves_no_event_and_no_booking`).
-  That door proves the clean refusal; it does NOT prove an approved press that books.
 - THE FILLER DOES NOT CHANGE while a deposit stands open, captured or owed (another pack knows none of the payments).
 - An authorisation that lapses at the far side between the confirm and the capture leaves a confirmed booking whose
   deposit reads `voided`: nothing is charged, and nothing tells the host. Not handled.
@@ -206,7 +235,7 @@ reader (sentence 8's test); an erase with the body switched off (the same test).
 | `lib.rs`, `declaration.rs`, `forms.rs`, `calendar_forms.rs` | 1,143 | `B/mod.rs`, `B/lifecycle/mod.rs`, `oneiron-verb-wire/src/booking/` (4 files), `oneiron-records/src/booking/` (24 files) | 2,791 |
 | `body/mod.rs` (the page, the solve, the reads of busy, holds and bookings, the close of the money path) | 415 | `B/solver/hold_source.rs`, `B/lifecycle/hold_source.rs`, the read side of `B/solver/oracle.rs`, `B/lifecycle/token.rs`, `B/lifecycle/public_authority.rs` | about 620 |
 | `body/terms.rs` | 143 | `B/config.rs` 241 to 762, `B/publication.rs`, `B/publication/mutation.rs` | 1,051 |
-| `body/moves.rs` | 598 | `B/lifecycle/transition.rs`, `claim.rs`, `claim/family.rs`, `passport.rs`, `feed_move.rs`, `confirmation_state.rs`, `types.rs` | 2,646 |
+| `body/moves.rs` | 619 | `B/lifecycle/transition.rs`, `claim.rs`, `claim/family.rs`, `passport.rs`, `feed_move.rs`, `confirmation_state.rs`, `types.rs` | 2,646 |
 | `body/invite.rs` | 61 | the invitation step of `B/lifecycle/transition.rs`, the revised REQUEST of `B/lifecycle/feed_move.rs` 7 to 16; `B/invite_grant/` (6 files, 1,303: DROP, the Gate) | about 130 |
 | the Owner's return in `body/deposit.rs` | 43 | `B/lifecycle/owner_card/held_deposit.rs` (the return's moves), `B/lifecycle/deposit.rs` (its rows) | about 400 |
 | `body/deposit.rs` (the rest; CLOSED, unreached) | 287 | `B/lifecycle/deposit.rs` (the row's moves), `deposit/settle.rs`, `deposit/settle_row.rs`, `deposit/home_fence.rs` | about 1,900 |

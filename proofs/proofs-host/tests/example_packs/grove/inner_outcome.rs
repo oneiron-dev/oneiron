@@ -22,3 +22,18 @@ fn a_resumed_act_is_handed_the_outcome_of_the_inner_call_it_started_before_the_h
     assert!(tag_stands(&mut vault, "told-before"), "the run again was handed the send it started before the hold");
     assert!(!tag_stands(&mut vault, "told-now"));
 }
+
+/// The other side (the reading of c-gate-22, MED 3): `inner_outcome` tells an act only of an inner call IT started.
+/// A second act of the same member, with the same verb and input, is told nothing of the first act's held send: it
+/// calls its own send, which asks again (were it handed the first act's held send, it would wait on an act that
+/// is not its own, and no second ask would open).
+#[test]
+fn an_act_is_told_nothing_of_an_inner_call_another_act_started() {
+    let mut vault = vault();
+    let bob = vault.let_in("Bob", Some(home()));
+    let first = vault.call_as(&bob.key, SEND_THEN_TELL, &(), home());
+    assert!(matches!(first, core_gate::types::CallAnswer::Held { .. }), "the first act waits on its inner send: {first:?}");
+    let second = vault.call_as(&bob.key, SEND_THEN_TELL, &(), home());
+    assert!(matches!(second, core_gate::types::CallAnswer::Held { .. }), "the second act waits on a send of its own: {second:?}");
+    assert_eq!(vault.open_asks().len(), 2, "the second act was told nothing of the first one's send and asked again");
+}

@@ -190,6 +190,11 @@ impl MemoryCalls for ActMemory<'_> {
     fn state_claim(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
         self.kept(core_memory::state_claim_from_shown_for(self.0, SideRows(&self.0.whole()), &|key| self.shown(key), &|kind, place| self.erase_word_seen(kind, place), &|key| self.import_admitted(key), self.own_kind(kind)?, &self.proved(cx), new), |(_, batch)| batch)
     }
+    /// Need CHAN-R3: over the act's own view, read as `state_claim` reads it; a record the act's reader is not shown
+    /// answers the one word.
+    fn state_claim_about_record(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, record: &RowKey, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
+        self.kept(core_memory::state_claim_about_record(self.0, SideRows(&self.0.whole()), &|key| self.shown(key), &|kind, place| self.erase_word_seen(kind, place), &|key| self.import_admitted(key), self.own_kind(kind)?, &self.proved(cx), record, new), |(_, batch)| batch)
+    }
     /// At a key an erase closed: the erase's word only for a row of the pack's own kind that every reader of the act
     /// could have been shown ([`Self::erase_word_seen`]), else the one word.
     fn put_table_row(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey]) -> Result<Batch, Refusal> {

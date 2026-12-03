@@ -54,6 +54,14 @@ impl CompiledBody for Makers {
             for change in &heard.changes {
                 batch = batch.put(core_pack_api::rows::store::Draft::of(core_pack_api::rows::store::RowKey::new(SEEN, change.key.key.clone()), SEEN, cx.place, &format!("{:?}", change.how)));
             }
+            // For the door of "only inside a person's own act": the entry, an act the pack started itself, asks for
+            // an admission too, and keeps the word it got under the key `admit`.
+            let asked = AdmitOfActArgs { agent: Name::new("makers.by_its_job"), digest: ContentHash::of(b"Made by the job."), label: "By its job".into(), grant: GrantAsked { powers: [powers::READ].into_iter().collect() } };
+            let word = match core.call_verb(&ADMIT_AGENT_OF_ACT, &ActInput { args: postcard::to_allocvec(&asked).expect("plain data"), ..ActInput::default() }.encode()) {
+                InnerCall::Refused(refusal) => refusal.word.as_str().to_string(),
+                other => format!("{other:?}"),
+            };
+            batch = batch.put(core_pack_api::rows::store::Draft::of(core_pack_api::rows::store::RowKey::new(SEEN, b"admit".to_vec()), SEEN, cx.place, &word));
             return Ok(Answer { batch, ..Answer::default() });
         }
         let frame: ActInput = postcard::from_bytes(input).map_err(|_| unreadable())?;
@@ -159,4 +167,35 @@ fn the_ask_of_an_admission_inside_an_act_shows_the_versions_digest_label_and_gra
     let shown: Vec<Option<AdmitOfActArgs>> = vault.open_asks().into_iter().map(|ask| ask.admits).collect();
     let admits = AdmitOfActArgs { agent: Name::new("makers.reader"), digest: ContentHash::of(b"Reads."), label: "The reader".to_string(), grant: GrantAsked { powers: [powers::READ].into_iter().collect() } };
     assert_eq!(shown, vec![Some(admits)], "the one ask shows the agent, the version's digest, its label and its Grant");
+}
+
+/// The other side of "only inside a person's own act" (the reading of c-gate-22, MED 4): the pack's own entry that
+/// hears, an act the pack started itself, asks for an admission when it is told of a person let in. It is refused
+/// `pack.agent_not_tapped` and nobody is admitted.
+#[test]
+fn an_admission_asked_in_an_act_the_pack_started_itself_is_refused() {
+    let mut vault = vault();
+    let _bob = vault.let_in("Bob", Some(vault_place()));
+    let _ = vault.ticks_and_refusals(3);
+    let rows = vault.stored_rows();
+    vault.reopen();
+    let words: Vec<String> = rows.into_iter().filter(|(key, _)| key.table == SEEN && key.key == b"admit").filter_map(|(_, row)| row.read::<String>()).collect();
+    assert_eq!(words, vec![core_pack::words::AGENT_NOT_TAPPED.as_str().to_string()], "the entry that hears was refused the admission");
+    assert!(agents(&mut vault).is_empty(), "nobody was admitted");
+}
+
+/// The other side of "signed with that person's key" (the reading of c-gate-22, MED 4): a member who may invite
+/// admits an agent inside their own act, and the Owner says yes to its ask. The member's key is on a device of
+/// their own, not kept on this machine: the admission is refused `gate.no_key_here`, no other key (the Owner's, the
+/// machine's) signs it in their place, and nobody is admitted.
+#[test]
+fn a_members_admission_is_signed_with_no_key_but_the_members() {
+    let mut vault = vault();
+    let bob = vault.let_in("Bob", Some(vault_place()));
+    vault.give(Holder::person(bob.person), None, &[powers::INVITE, ADMIT, powers::READ], Reach::Vault);
+    let answer = vault.call_as(&bob.key, ADMIT, &asked("reader", "Reads.", &[powers::READ]), vault_place());
+    assert!(matches!(answer, core_gate::types::CallAnswer::Held { .. }), "{answer:?}");
+    let (_, refusals) = vault.confirm_every_open_ask();
+    assert!(refusals.iter().any(|r| r.word == Name::new("gate.no_key_here") && r.why.contains("admits the agent")), "refused for the member's key: {refusals:?}");
+    assert!(agents(&mut vault).is_empty(), "nobody was admitted");
 }

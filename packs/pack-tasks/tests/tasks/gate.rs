@@ -196,10 +196,8 @@ fn with_the_key_at_its_default_an_ask_whose_text_asks_for_a_password_is_refused_
     assert_eq!(tasks.changes_naming(keys::ASK_SECRET_LABEL_GUARD.as_str()), changes_before + 1, "the Owner's switch leaves one row in the list of changes");
 }
 
-/// Sentence 6, the half the core carries today: Memory's delete of a task takes its facts, results and reports,
-/// and of an ask its answers and its settlement. The caller's pick for the CHILDREN (cascade or promote): TASK-DEL's
-/// Memory half has landed, the Gate's half not (TASK-DEL-GATE): the core's delete takes no pick through the base
-/// host, so that half is not passed and the pack declares no parent field.
+/// Sentence 6, the rows that hang on a task: Memory's delete of a task takes its facts, results and reports, and of
+/// an ask its answers and its settlement. The children are the next test's.
 #[test]
 fn memorys_delete_of_a_task_removes_its_facts_results_and_reports_and_of_an_ask_its_answers_and_settlement() {
     use core_gate::core_body::part_a::memory as memory_verbs;
@@ -228,6 +226,71 @@ fn memorys_delete_of_a_task_removes_its_facts_results_and_reports_and_of_an_ask_
         tasks.vault.ticks(4);
         assert_eq!(hanging(&mut tasks, TaskRef { task: row }), Vec::<String>::new(), "nothing of the pack hangs on the deleted row");
         assert_eq!(tasks.refused(None, verbs::GET, &TaskRef { task: row }).word, words::NO_SUCH_TASK);
+    }
+}
+
+/// Sentence 6, the children: a task names its parent in a declared field, so Memory's delete and erase through the
+/// base host take the person's pick. A leaf goes at once with no pick and no reason asked (the owner's S36); a
+/// parent asked with no pick is refused with the core's word and stands; with `promote` the children stand under the
+/// deleted one's parent, or at the top, as `tasks.get` names them; with `cascade` the whole subtree goes.
+#[test]
+fn a_leaf_task_goes_at_once_a_parent_needs_the_pick_promote_hands_its_children_up_and_cascade_takes_the_subtree() {
+    use core_gate::core_body::part_a::memory as memory_verbs;
+    use core_pack_api::{ActInput, ChildPick};
+    use pack_tasks::forms::Role;
+    let mut tasks = Tasks::open();
+    let place = super::harness::project();
+    let at = |args: Vec<u8>| ActInput { place: Some(super::harness::project()), args, ..ActInput::default() };
+    let plain = |row: Id| at(postcard::to_allocvec(&super::harness::task_row(row)).expect("plain data"));
+    let picked = |row: Id, pick: ChildPick| at(postcard::to_allocvec(&(super::harness::task_row(row), Some(pick))).expect("plain data"));
+    let under = |tasks: &mut Tasks, line: &str, role: Role, parent: Option<Id>| tasks.create(None, &CreateArgs { role, parent, ..CreateArgs::line(line) });
+    let bea = tasks.member("Bea", Some(super::harness::project()));
+    let gone = |tasks: &mut Tasks, row: Id| tasks.refused(None, verbs::GET, &TaskRef { task: row }).word == words::NO_SUCH_TASK;
+    for (plain_verb, picked_verb) in [(memory_verbs::DELETE, memory_verbs::DELETE_PICKED), (memory_verbs::ERASE, memory_verbs::ERASE_PICKED)] {
+        let act = |tasks: &mut Tasks, verb: &Name, frame: ActInput| {
+            let answer = tasks.vault.owner_frame(verb.clone(), frame, place.clone());
+            if *verb == memory_verbs::DELETE || *verb == memory_verbs::DELETE_PICKED {
+                assert!(matches!(answer, CallAnswer::Done { .. }), "a delete is one act, done at once: {answer:?}");
+            } else {
+                // An erase is held for the Owner's own confirm of the erase, which asks no pick and no reason.
+                tasks.vault.done_or_confirmed(answer, verb);
+            }
+            tasks.vault.ticks(4);
+        };
+        // A goal, two milestones under it, two tasks under the first, an ask under one of them: the shapes the
+        // pack's own tree admits, kept so by each move below.
+        let top = under(&mut tasks, "the garden", Role::Goal, None);
+        let middle = under(&mut tasks, "the beds", Role::Milestone, Some(top));
+        let side = under(&mut tasks, "the hedge", Role::Milestone, Some(top));
+        let low = under(&mut tasks, "lift the dahlias", Role::Task, Some(middle));
+        let leaf = under(&mut tasks, "set the stakes", Role::Task, Some(middle));
+        let lowest = tasks.done::<_, Asked>(None, verbs::ASK, &AskArgs { task: Some(low), spec: yes_or_no("store them dry?", &[bea.id], None) }).ask;
+        act(&mut tasks, &plain_verb, plain(leaf));
+        assert!(gone(&mut tasks, leaf), "{plain_verb}: a leaf goes with no pick");
+        let word = match tasks.vault.owner_frame(plain_verb.clone(), plain(middle), place.clone()) {
+            CallAnswer::Refused { refusal, .. } => refusal.word.as_str().to_string(),
+            // An erase is held for the Owner's confirm first; the pick is judged when the confirmed erase runs.
+            CallAnswer::Held { held, .. } => {
+                tasks.vault.answer_the_ask_of(held);
+                let (_, refusals) = tasks.vault.ticks_and_refusals(8);
+                let [refusal] = refusals.as_slice() else { panic!("{plain_verb}: the confirmed erase is refused once: {refusals:?}") };
+                refusal.word.as_str().to_string()
+            }
+            other => panic!("{plain_verb}: a parent asked with no pick is refused: {other:?}"),
+        };
+        assert_eq!(word, "memory.children_need_a_pick", "{plain_verb}: a parent asked with no pick is refused with the core's word");
+        assert_eq!(tasks.get(None, middle).parent, Some(top), "{plain_verb}: the refused parent stands");
+        assert_eq!(tasks.get(None, low).parent, Some(middle), "{plain_verb}: and its child under it");
+        assert_eq!(tasks.get(None, lowest).parent, Some(low), "{plain_verb}: and the subtree below");
+        act(&mut tasks, &picked_verb, picked(low, ChildPick::Promote));
+        assert!(gone(&mut tasks, low), "{picked_verb}: the picked task goes");
+        assert_eq!(tasks.get(None, lowest).parent, Some(middle), "{picked_verb}: its child stands under its parent");
+        act(&mut tasks, &picked_verb, picked(middle, ChildPick::Cascade));
+        assert!(gone(&mut tasks, middle) && gone(&mut tasks, lowest), "{picked_verb}: a cascade takes the subtree");
+        assert_eq!(tasks.get(None, side).parent, Some(top), "{picked_verb}: a cascade takes nothing beside it");
+        act(&mut tasks, &picked_verb, picked(top, ChildPick::Promote));
+        assert!(gone(&mut tasks, top));
+        assert_eq!(tasks.get(None, side).parent, None, "{picked_verb}: the child of a task at the top stands at the top");
     }
 }
 

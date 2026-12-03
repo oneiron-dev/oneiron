@@ -57,7 +57,7 @@ fn a_published_page_with_one_event_type_booking_slots_gives_the_slots_computed_b
 /// person) through two pages, one after the other, and the press again is a NEW call that re-presents the hold
 /// token. NOT PASSED in it: two VISITORS admitted by the page's token (G24: no door admits a press that proves a
 /// token); a replay of the same call id; the "one commit" (the event commits in `calendar`'s own inner act, the
-/// known limit LADOPT-N5, and the claims at the next tick, BOOK-N2). The invitation has its own doors (`invite.rs`).
+/// known limit LADOPT-N5; the claims are stated in the confirm's own act). The invitation has its own doors (`invite.rs`).
 #[test]
 fn two_presses_of_one_slot_by_a_holder_of_the_power_through_two_pages_the_first_confirm_writes_the_event_and_the_token_digests_the_second_gets_taken_with_other_slots_and_nothing_written_a_press_again_gets_the_recorded_answer_and_the_same_links_and_no_row_of_any_table_keeps_a_link() {
     let mut vault = vault();
@@ -77,10 +77,8 @@ fn two_presses_of_one_slot_by_a_holder_of_the_power_through_two_pages_the_first_
     let seen: EventSeen = vault.owner(pack_calendar::verbs::READ, &EventRef { event }, home());
     assert_eq!(seen.span_utc, Some((nine, nine + HOUR - 1)));
     assert_eq!(seen.attendees.iter().map(|a| a.who.as_str()).collect::<Vec<_>>(), vec![BOOKER]);
-    // The booking's row and the two token rows are written by the confirm; the claims by the pack's own work at
-    // the next tick (BOOK-N2); the rows keep digests, never a token.
-    assert_eq!(own_rows(&mut vault).iter().filter(|(_, row)| row.read::<ClaimBody>().is_some_and(|claim| claim.subject.0 == event)).count(), 0, "no claim before the tick");
-    vault.ticks(2);
+    // The booking's row, the token rows and the four claims are written by the confirm, in its own commit, before
+    // any tick; the rows keep digests, never a token.
     let rows = own_rows(&mut vault);
     let claims: Vec<(String, String)> = rows.iter().filter_map(|(_, row)| row.read::<ClaimBody>().filter(|claim| claim.subject.0 == event).map(|claim| (claim.predicate.as_str().to_owned(), claim.value))).collect();
     for (predicate, value) in [(kinds::STATUS, "confirmed".to_owned()), (kinds::EVENT_TYPE_REF, first_page.event_type.to_hex()), (kinds::BOOKER, BOOKER.to_owned()), (kinds::SOURCE_PAGE, first_page.page.to_hex())] {

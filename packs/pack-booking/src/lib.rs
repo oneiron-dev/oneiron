@@ -133,14 +133,6 @@ pub mod jobs {
 
 }
 
-/// Its kinds of work, each also a write verb of the same name that only the core calls.
-pub mod work {
-    use core_pack_api::base::register::Name;
-    /// States a new booking's facts as claims on `calendar`'s event, one tick after the confirm: the confirm's own
-    /// act is not shown the event its inner call just put (`memory.source_not_shown`, the need BOOK-N2).
-    pub const FACTS_STATE: Name = Name::new("booking.facts.state");
-}
-
 /// The port the payment connector fills, and its six operations. All answer inside the vault: the connector pack
 /// declares its own requests that leave it.
 pub mod payment {
