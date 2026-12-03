@@ -487,29 +487,34 @@ fn a_pack_that_hears_tasks_report_learns_of_a_give_back_and_reads_the_live_try_w
     assert!(after.times > told.times, "the give-back was told");
 }
 
-/// THE TRACKER'S MOVES (TRACKER-MOVES, asked by the pack `linear`; the core's `calling_pack`): the BODY of the one
-/// pack the risky key `tasks.tracker.filler` names revises and cancels a task it does not own; with the key not set,
-/// or naming another pack, that same body is refused with the pack's word, and through the door a caller who is not
-/// the task's owner is refused as before.
+/// THE TRACKER'S MOVES (TRACKER-MOVES, asked by the pack `linear`; the core's `calling_pack`; old
+/// `task_verb/linear_store.rs`): the BODY of the one pack the risky key `tasks.tracker.filler` names revises a task it
+/// does not own, naming the edit number it read: without one, or with one the task has moved past (the owner edited
+/// in between), it is refused `tasks.moved_since_read` and the owner's edit stands; with the right number it lands
+/// and bumps the number. It CANCELS NOTHING: a task, a habit, a goal and an ask are refused `tasks.not_owner` (a
+/// tracker's status ends no task). With the key not set, or naming another pack, that same body is refused; through
+/// the door a caller who is not the task's owner is refused as before; the owner's revise in the first form of
+/// `ReviseArgs` (before `expected`) still calls.
 #[test]
-fn the_body_of_the_pack_the_filler_key_names_revises_and_cancels_a_task_and_no_other_pack_or_caller_does() {
+fn the_body_of_the_pack_the_filler_key_names_revises_at_the_number_it_read_and_cancels_nothing() {
     use core_gate::types::CallAnswer;
     use core_pack_api::decls::setting::Value;
-    use pack_tasks::forms::{Moved, NoteArgs, ReviseArgs, Revised};
+    use pack_tasks::forms::{AskArgs, Asked, NoteArgs, ReviseArgs, ReviseArgsFirst, Revised, Role};
+    use super::harness::yes_or_no;
     use pack_tasks::words;
     use super::tracker_filler::{CANCEL_TASK, PACK as TRACKER, REVISE_TASK};
     let mut tasks = Tasks::open_with_a_tracker();
     let bea = tasks.member("Bea", Some(project()));
     let task = tasks.create(Some(&bea), &CreateArgs::line("mirror the roadmap"));
-    let cancel = NoteArgs { task, text: "closed in the tracker".into() };
-    let revise = ReviseArgs { task, line: Some("mirror the roadmap, second draft".into()), objective: None, intent: None, limits: None, read_first: None, done_means: None, ask_when: None, priority: Some(2) };
+    let cancel = |task| NoteArgs { task, text: "closed in the tracker".into() };
+    let revise = |expected| ReviseArgs { line: Some("mirror the roadmap, second draft".into()), priority: Some(2), expected, ..ReviseArgs::of(task) };
     let name_the_filler = |tasks: &mut Tasks, name: &str| match tasks.vault.set(None, pack_tasks::keys::TRACKER_FILLER, Value::Text(name.into())) {
         CallAnswer::Done { .. } => {}
         CallAnswer::Held { .. } => drop(tasks.vault.confirm_the_one_open_ask()),
         other => panic!("the Owner names the tracker's filler: {other:?}"),
     };
     let not_owner = |tasks: &mut Tasks, verb: core_pack_api::base::register::Name, cancelling: bool| {
-        let refusal = if cancelling { tasks.refused(None, verb.clone(), &cancel) } else { tasks.refused(None, verb.clone(), &revise) };
+        let refusal = if cancelling { tasks.refused(None, verb.clone(), &cancel(task)) } else { tasks.refused(None, verb.clone(), &revise(Some(0))) };
         assert_eq!(refusal.word, words::NOT_OWNER, "{verb}: {}", refusal.why);
     };
     // The key names no pack: the tracker's body is taken for no one.
@@ -523,9 +528,31 @@ fn the_body_of_the_pack_the_filler_key_names_revises_and_cancels_a_task_and_no_o
     // Through the door the Owner of the vault, who is not the task's owner, is refused as before.
     not_owner(&mut tasks, pack_tasks::verbs::CANCEL, true);
     not_owner(&mut tasks, pack_tasks::verbs::REVISE, false);
-    // The body of the pack the key names: both moves are taken.
-    let revised: Revised = tasks.done(None, REVISE_TASK, &revise);
-    assert_eq!(tasks.get(None, revised.task).line, "mirror the roadmap, second draft");
-    let cancelled: Moved = tasks.done(None, CANCEL_TASK, &cancel);
-    assert_eq!((cancelled.task, cancelled.state), (task, TaskState::Cancelled));
+    // The tracker's body names no number, then a number the owner's edit has moved past: refused, nothing written.
+    let moved = tasks.refused(None, REVISE_TASK, &revise(None));
+    assert_eq!(moved.word, words::MOVED_SINCE_READ, "{}", moved.why);
+    let owners: Revised = tasks.done(Some(&bea), pack_tasks::verbs::REVISE, &ReviseArgs { line: Some("mirror the roadmap, Bea's words".into()), ..ReviseArgs::of(task) });
+    assert_eq!(owners.edits, 1, "the owner's revise bumps the edit number");
+    let stale = tasks.refused(None, REVISE_TASK, &revise(Some(0)));
+    assert_eq!(stale.word, words::MOVED_SINCE_READ, "{}", stale.why);
+    assert!(stale.why.contains("edit 0") && stale.why.contains("edit 1"), "the refusal names the number read and the number found: {}", stale.why);
+    assert_eq!(tasks.get(None, task).line, "mirror the roadmap, Bea's words", "the owner's edit stands");
+    // With the number it read, the tracker's revise lands and bumps it.
+    let revised: Revised = tasks.done(None, REVISE_TASK, &revise(Some(1)));
+    assert_eq!((revised.task, revised.edits), (task, 2));
+    assert_eq!(tasks.get(None, task).line, "mirror the roadmap, second draft");
+    // The owner's revise in the form from before `expected` still calls, and is not bound to a number.
+    let first = ReviseArgsFirst { task, line: Some("mirror the roadmap, third draft".into()), objective: None, intent: None, limits: None, read_first: None, done_means: None, ask_when: None, priority: None };
+    let again: Revised = tasks.done(Some(&bea), pack_tasks::verbs::REVISE, &first);
+    assert_eq!(again.edits, 3);
+    // The tracker's body cancels nothing: a task, a habit, a goal and an ask (its own, made by its owner Bea).
+    let habit = tasks.create(Some(&bea), &CreateArgs { role: Role::Habit, ..CreateArgs::line("tidy the board") });
+    let goal = tasks.create(Some(&bea), &CreateArgs { role: Role::Goal, ..CreateArgs::line("a clear roadmap") });
+    let ask = tasks.done::<_, Asked>(Some(&bea), verbs::ASK, &AskArgs { task: None, spec: yes_or_no("is the roadmap clear", &[bea.id], None), caller_key: None }).ask;
+    for ended in [task, habit, goal, ask] {
+        let refusal = tasks.refused(None, CANCEL_TASK, &cancel(ended));
+        assert_eq!(refusal.word, words::NOT_OWNER, "{}", refusal.why);
+        assert!(refusal.why.contains("ends no task"), "the reason says a tracker's status ends no task: {}", refusal.why);
+    }
+    assert_ne!(tasks.get(None, task).state, TaskState::Cancelled);
 }

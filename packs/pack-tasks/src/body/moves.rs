@@ -81,7 +81,13 @@ impl Act<'_> {
     // him when the roster can be read: TASK-ROSTER).
     pub fn revise(&self, args: ReviseArgs) -> Result<Answer, Refusal> {
         let task = self.load(args.task)?;
-        self.owner_or_tracker(&task)?;
+        let by_the_tracker = self.owner_or_tracker(&task)?;
+        // The old inbound edit was refused when the task had moved since the tracker read it (old
+        // `task_verb/linear_store.rs`, `Conflict { expected_revision, found }`): the tracker names what it read.
+        if (by_the_tracker || args.expected.is_some()) && args.expected != Some(task.meta.edits) {
+            let expected = args.expected.map_or_else(|| "no number".to_string(), |number| format!("edit {number}"));
+            return Err(refuse(words::MOVED_SINCE_READ, format!("the revise read {expected}; the task stands at edit {}: read it again", task.meta.edits)));
+        }
         if matches!(task.meta.role, Role::Ask | Role::Checkin) {
             return Err(refuse(words::NOT_IN_THAT_STATE, "an ask's words are its form and a check-in has no brief: neither is revised"));
         }
@@ -105,15 +111,15 @@ impl Act<'_> {
         let priority = args.priority.or(task.meta.priority);
         let revised = brief != held || before.is_empty();
         if !revised && line == task.line && priority == task.meta.priority {
-            return done(&Revised { task: task.id, revision: task.meta.revision }, Batch::new());
+            return done(&Revised { task: task.id, revision: task.meta.revision, edits: task.meta.edits }, Batch::new());
         }
         self.fits("the revisions of a brief", before.len() + usize::from(revised), ceilings::REVISIONS)?;
         let number = task.meta.revision + u32::from(revised);
         // The document after this write: every revision before, then the new one.
         let document = revised.then(|| before.iter().zip(1u32..).map(|(brief, number)| revisions::block(number, brief)).chain([revisions::block(number, &brief)]).collect::<String>());
-        let meta = Meta { revision: number, priority, ..task.meta.clone() };
+        let meta = Meta { revision: number, priority, edits: task.meta.edits + 1, ..task.meta.clone() };
         let (_, batch) = self.write_entity(task.meta.made_as.clone(), task.place, line, &meta, document, Vec::new())?;
-        done(&Revised { task: task.id, revision: number }, batch)
+        done(&Revised { task: task.id, revision: number, edits: meta.edits }, batch)
     }
 
     /// `tasks.brief`: one revision of a task's brief, by its number (0: the newest).
@@ -141,16 +147,24 @@ impl Act<'_> {
         if task.standing.owner == Some(self.me()) { Ok(()) } else { Err(refuse(words::NOT_OWNER, "only the task's owner makes this move")) }
     }
 
-    /// `tasks.revise` and `tasks.cancel`: the task's owner, or the BODY of the one pack the risky key
-    /// `tasks.tracker.filler` names, as the Gate proved it (`calling_pack`; section 2, "a change from outside": a
-    /// title, a description, a priority or a cancel from the tracker). No other pack's body, and nobody through the
-    /// door. A tracker never finishes a task: `tasks.finish` keeps its holder's check.
-    fn owner_or_tracker(&self, task: &Loaded) -> Result<(), Refusal> {
-        let by_the_tracker = self.core.calling_pack().is_some_and(|caller| self.tracker_filler() == Some(caller));
-        if task.standing.owner == Some(self.me()) || by_the_tracker {
-            return Ok(());
+    /// `tasks.revise`: the task's owner, or the BODY of the one pack the risky key `tasks.tracker.filler` names, as
+    /// the Gate proved it (`calling_pack`; section 2, "a change from outside": a title, a description, a priority).
+    /// No other pack's body, and nobody through the door. True when the tracker's body is the caller. A tracker ends
+    /// no task: `tasks.cancel` and `tasks.finish` keep the owner's and the holder's checks (old
+    /// `task_verb/linear_store.rs`: inbound status "never authors Working or Terminal").
+    fn owner_or_tracker(&self, task: &Loaded) -> Result<bool, Refusal> {
+        if self.by_the_tracker() {
+            return Ok(true);
+        }
+        if task.standing.owner == Some(self.me()) {
+            return Ok(false);
         }
         Err(refuse(words::NOT_OWNER, format!("only the task's owner, or the body of the pack the key {} names, makes this move", keys::TRACKER_FILLER)))
+    }
+
+    /// The caller is the body of the pack the risky key `tasks.tracker.filler` names.
+    fn by_the_tracker(&self) -> bool {
+        self.core.calling_pack().is_some_and(|caller| self.tracker_filler() == Some(caller))
     }
 
     /// The pack the risky key `tasks.tracker.filler` names; `None` while it names none.
@@ -481,7 +495,10 @@ impl Act<'_> {
     pub fn cancel(&self, verb: &Name, args: NoteArgs, forced: bool) -> Result<Answer, Refusal> {
         let task = self.load(args.task)?;
         if !forced {
-            self.owner_or_tracker(&task)?;
+            if self.by_the_tracker() {
+                return Err(refuse(words::NOT_OWNER, "a tracker's status ends no task: only the task's owner cancels it (old task_verb/linear_store.rs: imported status never authors an end)"));
+            }
+            self.owner_only(&task)?;
         }
         if task.state.is_end() {
             return Err(refuse(words::NOT_IN_THAT_STATE, format!("the task reads as {}, and {verb} is no move from there", task.state.word())));

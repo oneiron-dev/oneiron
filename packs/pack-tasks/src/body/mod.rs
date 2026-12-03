@@ -143,7 +143,7 @@ impl TasksBody {
             v if v == &verbs::GET => act.get(args!()),
             v if v == &verbs::LIST => act.list(self.args(name, cx, input).or_else(|_| self.args::<crate::forms::ListArgsFirst>(name, cx, input).map(Into::into))?),
             v if v == &verbs::TREE => act.tree(self.args(name, cx, input).or_else(|_| self.args::<crate::forms::TreeArgsFirst>(name, cx, input).map(Into::into))?),
-            v if v == &verbs::REVISE => act.revise(args!()),
+            v if v == &verbs::REVISE => act.revise(self.args(name, cx, input).or_else(|_| self.args::<crate::forms::ReviseArgsFirst>(name, cx, input).map(Into::into))?),
             v if v == &verbs::BRIEF => act.brief(args!()),
             v if v == &jobs::ASK_CUTOFF => act.cutoff(input),
             v if v == &jobs::WATCH => act.watch(input),

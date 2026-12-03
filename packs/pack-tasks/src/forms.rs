@@ -78,12 +78,38 @@ pub struct ReviseArgs {
     pub ask_when: Option<Vec<String>>,
     /// A small number a tracker gives (0: none). Kept, never read by this pack.
     pub priority: Option<u8>,
+    /// The task's edit number the caller read (`Revised::edits`; every revise that writes bumps it). The body of
+    /// the tracker's pack MUST name it, and a task that moved since is refused `tasks.moved_since_read`, nothing
+    /// written; for the owner it is optional. (Added at the end of the form after its first publication: a caller
+    /// that sends the form ending at `priority` still calls, through the decode chain, as `None`.)
+    pub expected: Option<u32>,
 }
 
 impl ReviseArgs {
     /// A revision of this task that changes nothing yet.
     pub fn of(task: Id) -> ReviseArgs {
-        ReviseArgs { task, line: None, objective: None, intent: None, limits: None, read_first: None, done_means: None, ask_when: None, priority: None }
+        ReviseArgs { task, line: None, objective: None, intent: None, limits: None, read_first: None, done_means: None, ask_when: None, priority: None, expected: None }
+    }
+}
+
+/// The first published form of [`ReviseArgs`] (it ends at `priority`), which a caller built against it still sends.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviseArgsFirst {
+    pub task: Id,
+    pub line: Option<String>,
+    pub objective: Option<String>,
+    pub intent: Option<String>,
+    pub limits: Option<Vec<String>>,
+    pub read_first: Option<Vec<String>>,
+    pub done_means: Option<Vec<String>>,
+    pub ask_when: Option<Vec<String>>,
+    pub priority: Option<u8>,
+}
+
+impl From<ReviseArgsFirst> for ReviseArgs {
+    fn from(first: ReviseArgsFirst) -> ReviseArgs {
+        let ReviseArgsFirst { task, line, objective, intent, limits, read_first, done_means, ask_when, priority } = first;
+        ReviseArgs { task, line, objective, intent, limits, read_first, done_means, ask_when, priority, expected: None }
     }
 }
 
@@ -92,6 +118,9 @@ impl ReviseArgs {
 pub struct Revised {
     pub task: Id,
     pub revision: u32,
+    /// The task's edit number after this revise: name it as `ReviseArgs::expected` in the next one. (Added at the
+    /// end after the form's first publication: a caller's copy that ends at `revision` reads the answer.)
+    pub edits: u32,
 }
 
 /// The input of `tasks.brief`: the task and the revision asked (0: the newest).
@@ -136,7 +165,9 @@ pub struct CreateArgs {
     /// The rows of Memory the task is made from (a repository, a finding): its entity is written from them, Memory
     /// refuses one the caller is not shown, and an erase of one takes the task and every row that hangs on it. At
     /// most `ceilings::SOURCES`. (Added at the end of the form after its first publication; the first form, which
-    /// ends at `origin`, still calls.) Always written, so that the field after it reads in its own place.
+    /// ends at `origin`, still calls, through the decode chain: postcard gives no default for a missing last field,
+    /// and `default` serves a self-describing reader only.) Always written, so that the field after it reads in its
+    /// own place.
     #[serde(default)]
     pub written_from: Vec<RowKey>,
     /// A caller's key, at most `ceilings::CALLER_KEY_BYTES` bytes: with it the task's id is made from the key, the
@@ -199,7 +230,9 @@ pub struct Created {
     pub state: TaskState,
     /// True when the create named a caller's key whose task stood already: nothing was made, and `task` and `state`
     /// are the standing task's. (Added at the end after the form's first publication: a caller's copy that ends at
-    /// `state` reads the answer.)
+    /// `state` reads the answer, as postcard leaves trailing bytes unread; a reader of THIS form does not read an
+    /// answer made before it: postcard gives no default for a missing last field; `default` serves a
+    /// self-describing reader only.)
     #[serde(default)]
     pub already_stood: bool,
 }
@@ -275,7 +308,9 @@ pub struct AskArgs {
     /// place and the asker, not from the act, so one asker asking "the one ask of this" from two acts gets one ask:
     /// an ask that finds the ask of that key standing writes nothing and answers it (`Asked::already_stood`).
     /// `None`: every ask makes an ask, as before. (Added at the end of the form after its second publication; the
-    /// forms that end at `consult` and at `about` still call.)
+    /// forms that end at `consult` and at `about` still call: they are read by the decode chain, `AskArgsSecond` and
+    /// `AskArgsFirst`: postcard gives no default for a missing last field, and `default` serves a self-describing
+    /// reader only.)
     #[serde(default)]
     pub caller_key: Option<Vec<u8>>,
 }
@@ -339,7 +374,9 @@ pub struct Asked {
     pub state: TaskState,
     /// True when the ask named a caller's key whose ask stood already: nothing was made, and `ask` and `state` are
     /// the standing ask's. (Added at the end after the form's first publication: a caller's copy that ends at
-    /// `state` reads the answer.)
+    /// `state` reads the answer, as postcard leaves trailing bytes unread; a reader of THIS form does not read an
+    /// answer made before it: postcard gives no default for a missing last field; `default` serves a
+    /// self-describing reader only.)
     #[serde(default)]
     pub already_stood: bool,
 }
