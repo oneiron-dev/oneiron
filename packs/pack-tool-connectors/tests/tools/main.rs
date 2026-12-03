@@ -6,6 +6,7 @@
 
 mod harness;
 mod module_port;
+mod qualification;
 mod sentences;
 mod server_rows;
 mod slate_names;

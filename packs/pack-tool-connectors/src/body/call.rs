@@ -1,8 +1,8 @@
 //! The three call verbs: what is checked before a request is made, the request of each transport, and the reply.
 //!
 //! The order of the checks is the order a caller is told in: the server and the tool are there; the server is in
-//! force and vouched for; the tool is admitted; the hash named is the current one; the verb is the one of the
-//! tool's class; a destructive tool is previewed first. Only then is a request made.
+//! force; the tool is admitted; the hash named is the current one; that exact shape is vouched for; the verb is
+//! the one of the tool's class; a destructive tool is previewed first. Only then is a request made.
 
 use super::life::stale;
 use super::listing::{endpoint_parts, json_rpc_frame, planned_within, with_login};
@@ -33,14 +33,17 @@ impl ToolsBody {
         if !matches!(server.state, ServerState::Stamped | ServerState::Active) {
             return Err(not_admitted("the server has no accepted slate, or it is switched off".into()));
         }
-        if server.qualified_for.is_none() && !self.switch(cx, &keys::CALL_UNQUALIFIED) {
-            return Err(not_admitted(format!("neither the probes nor the Owner vouched for this server ({}); the Setting {} lets a call through without", verbs::ATTEST, keys::CALL_UNQUALIFIED)));
-        }
         if tool.state != ToolState::Admitted {
             return Err(not_admitted("the tool is not admitted by an accepted slate".into()));
         }
         if tool.hash != args.hash {
             return Err(stale(&tool.hash));
+        }
+        // A qualification is of the exact shape: the receipt names the tool shapes it was made for, and a shape
+        // admitted or changed since waits for its own (old `lifecycle/manifest_ops.rs`).
+        let qualified = super::qualification(view, args.server).is_some_and(|q| q.shapes.contains(&tool.hash));
+        if !qualified && !self.switch(cx, &keys::CALL_UNQUALIFIED) {
+            return Err(not_admitted(format!("neither the probes nor the Owner vouched for this tool as it stands ({}); the Setting {} lets a call through without", verbs::ATTEST, keys::CALL_UNQUALIFIED)));
         }
         // A tool that sends is a send: called under the one-way verb alone (old open-world guard).
         let called_as = called_as(tool.class, tool.stays_inside);

@@ -102,6 +102,11 @@ pub(crate) fn qualification_key(server: Id) -> RowKey {
     RowKey::new(kinds::QUALIFICATION, under(server, b"/qualification"))
 }
 
+/// The qualification receipt of a server, when one stands.
+pub(crate) fn qualification(view: &dyn View, server: Id) -> Option<QualificationRow> {
+    view.get(&qualification_key(server)).filter(|row| row.kind == kinds::QUALIFICATION).and_then(|row| row.read_in_form::<QualificationRow>().ok())
+}
+
 pub(crate) fn refuse(word: Name, text: impl Into<String>) -> Refusal {
     Refusal::new(word, text.into())
 }
@@ -194,7 +199,7 @@ impl ToolsBody {
                 revision: s.revision,
                 state: s.state,
                 declaration_hash: s.declaration_hash,
-                qualified: s.qualified_for.is_some(),
+                qualified: s.qualified_for == Some(s.declaration_hash),
                 slate: s.slate,
                 slate_waiting: s.slate_waiting,
             });

@@ -167,6 +167,10 @@ pub struct QualificationRow {
     pub declaration_hash: Id,
     /// Milliseconds since the epoch.
     pub qualified_at_ms: u64,
+    /// The tool shapes (their hashes) it qualifies: the newest shape of every tool of that declaration, and the
+    /// shapes in force that the receipt before it qualified. A tool runs only in a shape named here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shapes: Vec<Id>,
 }
 
 /// The input of `tools.register`.

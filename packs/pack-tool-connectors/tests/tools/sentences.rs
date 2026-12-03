@@ -204,7 +204,9 @@ fn the_server_adds_a_tool_the_old_tool_stays_in_force_and_the_new_one_waits_for_
     assert_eq!(again.slate_waiting, Some(waiting));
     // The one yes admits the new tool.
     let admitted = accept_and_admit(&mut vault, server, waiting);
-    assert_eq!((admitted.state, admitted.admitted, admitted.staged), (ServerState::Active, 2, 0));
+    // The attestation was of the declaration before the new tool: the server is stamped until the Owner attests
+    // the one in force (a qualification is of the exact candidate; tests/tools/qualification.rs).
+    assert_eq!((admitted.state, admitted.admitted, admitted.staged), (ServerState::Stamped, 2, 0));
     assert!(service.seen().is_empty(), "nothing reached the server");
 }
 

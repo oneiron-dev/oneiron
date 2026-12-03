@@ -320,7 +320,7 @@ impl ToolsBody {
         }
         let tools = self.in_force_by(core, args.server, args.slate, tool_rows(cx, view, args.server).into_iter().map(|(_, _, tool)| tool).collect())?;
         (row.slate, row.slate_waiting) = (Some(args.slate), None);
-        row.state = if row.qualified_for.is_some() { ServerState::Active } else { ServerState::Stamped };
+        row.state = if row.qualified_for == Some(row.declaration_hash) { ServerState::Active } else { ServerState::Stamped };
         Ok(self.answer(cx, at.place, args.server, &row, tools, Batch::new())?)
     }
 
@@ -364,12 +364,18 @@ impl ToolsBody {
         let report_hash = super::hex(&Id::of(crate::purposes::DECLARATION, &[b"owner_attested", &cx.actor.id.to_stored(), row.declaration_hash.as_bytes()]));
         let receipt = QualificationReceipt::owner_attested(report_hash, row.revision.clone(), *row.declaration_hash.as_bytes(), cx.at.0 / 1000).map_err(|why| refuse(words::INPUT_UNREADABLE, why))?;
         receipt.validate_as(OWNER_ATTESTED_QUALIFICATION_SUITE).map_err(|why| refuse(words::INPUT_UNREADABLE, why))?;
-        let kept = QualificationRow { suite: receipt.suite, report_hash: receipt.report_hash, revision: receipt.protocol_revision, declaration_hash: row.declaration_hash, qualified_at_ms: cx.at.0 };
+        let tools: Vec<ToolRow> = tool_rows(cx, view, args.server).into_iter().map(|(_, _, tool)| tool).collect();
+        // The attestation is of the exact candidate (old `lifecycle/manifest_ops.rs`: the receipt names the manifest
+        // hash it was made for): the newest shape of every tool the declaration hash names. A shape in force that
+        // the receipt before qualified stays qualified while its candidate waits.
+        let before = super::qualification(view, args.server).map(|q| q.shapes).unwrap_or_default();
+        let mut shapes: BTreeSet<Id> = tools.iter().filter(|t| t.state != ToolState::Dropped).map(|t| t.staged.as_ref().map_or(t.hash, |shape| shape.hash)).collect();
+        shapes.extend(tools.iter().filter(|t| t.state == ToolState::Admitted && before.contains(&t.hash)).map(|t| t.hash));
+        let kept = QualificationRow { suite: receipt.suite, report_hash: receipt.report_hash, revision: receipt.protocol_revision, declaration_hash: row.declaration_hash, qualified_at_ms: cx.at.0, shapes: shapes.into_iter().collect() };
         row.qualified_for = Some(row.declaration_hash);
         if row.state == ServerState::Stamped {
             row.state = ServerState::Active;
         }
-        let tools: Vec<ToolRow> = tool_rows(cx, view, args.server).into_iter().map(|(_, _, tool)| tool).collect();
         let batch = Batch::new().put(put(server_key(args.server), kinds::SERVER, at.place, &row)?).put(put(qualification_key(args.server), kinds::QUALIFICATION, at.place, &kept)?);
         Ok(Answer { output: encode(&server_answer(args.server, &row, &tools)), batch, ..Answer::default() }.ending_in(words::OWNER_ATTESTED))
     }
