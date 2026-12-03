@@ -3,7 +3,7 @@
 //! carries. The state of its send is a row of the pack's own under the record's key.
 
 use super::maker::binding_of;
-use super::neighbours::{issue_shown, route_of_subject};
+use super::neighbours::{IssueSeen, IssueState, issue_shown, route_of_subject};
 use super::{FeedbackBody, bundle_record_key, delivery_key, done, encode, id_of_text, id_text, write_context};
 use crate::bundle_codec::{BundleEncoding, BundleRefused, FeedbackBundle, FeedbackCategory, FeedbackPlatform, FeedbackProposal, bundle_digest, encode_bundle};
 use crate::declaration::VERSION;
@@ -73,6 +73,16 @@ pub(super) fn put_delivery(key: RowKey, row: &DeliveryRow, place: core_pack_api:
     Ok(Batch::new().expect(key, expected).put(draft))
 }
 
+/// The issue, when it stands open. A report its reporter withdrew, or one closed as no fault, is not previewed
+/// and not sent (the old route gave no payload for a rejected report or one whose disclosure was taken back).
+pub(super) fn open_issue(core: &dyn CoreCalls, issue: Id) -> Result<IssueSeen, Refusal> {
+    let seen = issue_shown(core, issue)?;
+    if seen.state != IssueState::Open {
+        return Err(Refusal::new(words::WRONG_STATE, "this report was withdrawn or closed as no fault: nothing of it is previewed or sent"));
+    }
+    Ok(seen)
+}
+
 /// `feedback.route`: where a report about this issue goes.
 pub(super) fn route(view: &dyn View, core: &dyn CoreCalls, args: IssueRef) -> Result<Answer, Refusal> {
     let issue = issue_shown(core, args.issue)?;
@@ -83,7 +93,7 @@ pub(super) fn route(view: &dyn View, core: &dyn CoreCalls, args: IssueRef) -> Re
 /// `feedback.preview`: the exact bytes of a report for its maker, kept as a bundle written from the issue.
 // CHOICE[maker-4]: a preview has no life span; the old 3,600 seconds and its 60 seconds of clock skew are not carried.
 pub(super) fn preview(body: &FeedbackBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: PreviewArgs) -> Result<Answer, Refusal> {
-    let issue = issue_shown(core, args.issue)?;
+    let issue = open_issue(core, args.issue)?;
     let seen = route_of_subject(core, &issue.subject, |_| false);
     let route = match &seen {
         RouteSeen::Local => ReportRoute::OwnerInbox,

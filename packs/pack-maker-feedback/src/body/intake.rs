@@ -3,7 +3,7 @@
 //! outside source and proposes only; the caller is answered an id and nothing of the vault.
 
 use super::bundle::{DeliveryRow, bundle_refused};
-use super::{FeedbackBody, done, encode, id_of_text};
+use super::{FeedbackBody, done, encode};
 use crate::bundle_codec::{BundleEncoding, bundle_digest, decode_bundle};
 use crate::forms::{ArrivedHow, ArrivedSeen, ListArgs, SentSeen, TakeArgs, Taken};
 use crate::inbox_intake::{FloodWindow, SenderAddress, plain_note, sender_bucket};
@@ -67,7 +67,7 @@ pub(super) fn take(body: &FeedbackBody, cx: &ActContext, view: &dyn View, core: 
         return Err(Refusal::new(words::NOTE_TOO_LONG, "the note is too long: the Setting feedback.inbox.max_bytes holds the number"));
     }
     let (how, text, mut fields) = match (args.bundle, args.encoding) {
-        (Some(bytes), Some(token)) => {
+        (Some(bytes), Some(token)) if args.note.is_none() && args.category.is_none() => {
             let encoding = BundleEncoding::from_token(&token).map_err(bundle_refused)?;
             // A hop's relation is checked against Memory's edge names; the contract hands a pack no such list
             // yet, so a bundle that carries hops is refused here (the stricter side).
@@ -86,7 +86,7 @@ pub(super) fn take(body: &FeedbackBody, cx: &ActContext, view: &dyn View, core: 
             }
             (ArrivedHow::Note, note.text, fields)
         }
-        _ => return Err(Refusal::new(words::NOTE_REFUSED, "a bundle comes with its encoding's token, and a note with neither")),
+        _ => return Err(Refusal::new(words::NOTE_REFUSED, "a bundle comes with its encoding's token and nothing else, and a note with neither")),
     };
     fields.insert("how".to_string(), if how == ArrivedHow::Bundle { "bundle" } else { "note" }.to_string());
     // What arrives is the outside's: the record says so whoever handed it in, and it claims no person.
@@ -132,7 +132,3 @@ pub(super) fn sent_list(cx: &ActContext, view: &dyn View, args: ListArgs) -> Res
     Ok(Answer { output: encode(&sent), ..Answer::default() })
 }
 
-#[allow(dead_code)]
-fn _ids_read_back(text: &str) -> Option<Id> {
-    id_of_text(text)
-}

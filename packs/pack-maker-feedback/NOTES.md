@@ -1,10 +1,10 @@
 # pack-maker-feedback: notes of the first build
 
-`cargo check -p pack-maker-feedback` after a one-line edit: MEASURED-CHECK s (with the workspace MEASURED-WS s).
-`cargo test -p pack-maker-feedback`, build and run after such an edit: MEASURED-TEST s (67 unit tests, 14 doors through
-the base host; the doors' run alone 11 to 19 s while other builds ran). Lines of Rust: MEASURED-LINES. Measured with
+`cargo check -p pack-maker-feedback` after a one-line edit: 0.59 to 0.85 s (with the workspace 0.84 to 1.04 s).
+`cargo test -p pack-maker-feedback`, build and run after such an edit: 13.3 to 14.5 s (67 unit tests, 17 doors through
+the base host; the doors' run alone 11 to 19 s). Lines of Rust: 5,340 at the third run (5,460 with the last three doors), of which this build's code about 1,850 and its tests about 1,110; the rest is the pure rules ported before. Measured with
 `tools/crate_seconds.sh pack-maker-feedback` on the builders' machine while other builds ran (its load between
-26 and 50): MEASURED-RUNS. Files opened outside the crate in this build: about 75 (the order, the rules, the
+24 and 50): three runs, each the median of three checks. Files opened outside the crate in this build: about 75 (the order, the rules, the
 guide, the brief and the design, 24 pages of the core's news, five names pages, the contract's declaration, body
 and outside calls, the kinds and Memory's forms, the test set-up's notes, vault and people, the mail pack's
 declaration, body and tests, the hubs and self-heal packs' forms and tests, the tagging pack's call of the hub,
@@ -35,6 +35,9 @@ Beside the gate: `gate::a_person_edits_an_interview_digest_and_her_yes_to_one_te
 request table names, reached under the token's binding; the inbox answers as the old open inbox did),
 `gate::today_a_send_without_a_token_to_a_host_no_row_names_is_refused_and_nothing_leaves` (need G19, pinned on
 its safe side: turn it round when the core gives a host read from a row),
+`gate::a_report_its_reporter_withdrew_after_the_preview_is_not_sent`,
+`owed::the_bytes_a_send_carries_are_what_a_makers_inbox_takes` (sender and taker share one wire form),
+`owed::an_erase_of_a_settled_interview_leaves_no_word_and_no_state_of_its_send`,
 `owed::a_member_of_another_world_does_not_read_a_bundle_and_a_member_of_its_world_does`,
 `owed::a_maker_unbound_is_bound_again_and_a_send_waits_while_no_address_stands`,
 `owed::the_copied_forms_of_self_heal_and_hubs_are_those_packs_own_bytes`. The four every pack owes: installed and
@@ -74,12 +77,15 @@ holds the encoding's token and the bundle's bytes as base64 in a fenced block) i
 | The interview digest (rung 5) | REWRITE | 243 | `body/interview.rs` 125 | DONE |
 | The filter | REWRITE | 493 | `text_filter.rs` 124 (the pure rule: spans applied to a text, every free text of a bundle, one failure stops the bundle) | PART: the rule is ported and tested; the nested `model.tag` that recognises the spans is not built, so no preview is filtered |
 
-This build added about 1,830 lines of Rust that are not tests (the body 1,009 with its shared module, the
+This build added about 1,850 lines of Rust that are not tests (the body 1,030 with its shared module, the
 declaration 151, the names 231, the forms 299, the filter's pure rule 124, seven in a ported module) and about
-1,010 lines of tests (285 beside the code, 725 through the base host). The pieces it finished stand for 5,100 old lines (the bundle's spine, the maker's
+1,110 lines of tests (285 beside the code, 825 through the base host). The pieces it finished stand for 5,100 old lines (the bundle's spine, the maker's
 route, the preview and the yes, the send and its outcome, the interview, the declaration).
 
 ## Rules of the old code that this build did not carry, and why
+
+(Carried, and easy to miss: a report its reporter withdrew, or one closed as no fault, is neither previewed nor
+sent; the send reads the issue again at every call, as the old route gave no payload for a rejected report.)
 
 - An Owner's own route for a subject (old `feedback/report/routing.rs`, `set_report_route` and
   `bind_report_subject`): the route is read from `hubs.origin` alone, as the design says ("from where the thing

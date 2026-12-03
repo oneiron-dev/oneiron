@@ -323,3 +323,20 @@ fn today_a_send_without_a_token_to_a_host_no_row_names_is_refused_and_nothing_le
     assert!(vault.inbox.seen().is_empty(), "nothing left");
     assert_eq!(vault.state_of(kept.previewed.bundle), DeliveryState::Previewed, "the bundle waits as it was");
 }
+
+/// A report its reporter took back does not leave: the send reads the issue again, and a withdrawn one is
+/// refused, whatever was previewed and approved before.
+#[test]
+fn a_report_its_reporter_withdrew_after_the_preview_is_not_sent() {
+    use pack_self_heal::forms::{IssueMoved, IssueRef as HealIssueRef};
+    let mut vault = Vault::installed();
+    let mia = vault.let_in("Mia", Some(home()));
+    let kept = vault.with_a_preview(Some(mia.key.clone()));
+    let _: IssueMoved = vault.done_by(Some(mia.key.clone()), pack_self_heal::verbs::ISSUE_CLOSE, &HealIssueRef { issue: kept.issue }, home());
+    let withdrawn = refused(vault.send(None, kept.previewed.bundle, &kept.previewed.digest));
+    assert_eq!(withdrawn.word, words::WRONG_STATE, "{}", withdrawn.why);
+    let again = refused(vault.call_as(&mia.key, verbs::PREVIEW, &PreviewArgs { issue: kept.issue, category: "bug".into() }, home()));
+    assert_eq!(again.word, words::WRONG_STATE, "a withdrawn report is not previewed again");
+    vault.ticks(4);
+    assert_eq!(vault.sends_seen(), 0, "nothing of a withdrawn report leaves");
+}

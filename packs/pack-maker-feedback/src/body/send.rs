@@ -100,6 +100,9 @@ fn kept_of(view: &dyn View, core: &dyn CoreCalls, row: &DeliveryRow) -> Result<(
     match row.what {
         SentWhat::Bundle => {
             let (bound, record, bytes) = bundle_of(view, core, row.record)?;
+            // The report is read again at every send: one withdrawn since its preview does not leave.
+            let issue = record.fields.get("issue").and_then(|text| super::id_of_text(text)).ok_or_else(|| Refusal::new(words::NO_SUCH_BUNDLE, "the bundle names no issue"))?;
+            super::bundle::open_issue(core, issue)?;
             let encoding = BundleEncoding::from_token(record.fields.get("encoding").map(String::as_str).unwrap_or_default()).map_err(super::bundle::bundle_refused)?;
             Ok((super::bundle_record_key(row.record), bound, Kept::Bundle { encoding, bytes }))
         }
