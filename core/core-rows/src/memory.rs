@@ -62,8 +62,9 @@ pub fn entity_id(kind: &Name, origin: &[u8]) -> EntityId {
 /// The subject a claim ABOUT A RECORD is stated under (need CHAN-R3: a reaction is a claim about a turn): the
 /// claims about one record are the one prefix of `claim_key` this id starts. A pure function: no entity stands
 /// under it, and it reaches no row; who reads such a claim is said by [`MemoryCalls::state_claim_about_record`].
+/// Three parts, so it never meets an [`entity_id`] (two parts), whatever a kind is named.
 pub fn record_subject(record: RecordId) -> EntityId {
-    EntityId::of(&[TABLE_RECORD.as_str().as_bytes(), &record.0.to_stored()])
+    EntityId::of(&[TABLE_RECORD.as_str().as_bytes(), &record.0.to_stored(), b"subject"])
 }
 
 /// Reads an entity by id. Narrowing to what a reader may see is done by the view the Gate gives.
