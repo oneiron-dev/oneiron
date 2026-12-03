@@ -284,12 +284,12 @@ fn takes_words_back(view: &dyn core_rows::store::View, ask: &AskRow) -> bool {
 }
 
 /// The packs' need MR18-1 (the design's rule "an erase leaves nothing", step 3, 1.5): an erase whose ask settled is
-/// taken on FIRST, and so is a held redaction ([`takes_words_back`]), so a yes given between the Owner's confirm of an erase and this tick is read after the erase's
-/// mark is in the store, and a held act whose chain read the erased row ends dropped below with nothing sent. One
-/// with a go that did not end in this pass (its resume refused with nothing written, its marker kept) holds
-/// every other go back to a later pass, where the erase is tried first again; drops and denials still run. The
-/// limit: while such an erase fails at every pass, no yes resumes (the safe side: nothing leaves, the refusal is
-/// reported at each tick).
+/// taken on FIRST, and so is a held redaction ([`takes_words_back`]), so a yes given between the Owner's confirm of
+/// one and this tick is read after its mark is in the store, and a held act whose chain read the row ends dropped
+/// below with nothing sent. One with a go that did not end in this pass (its resume refused with nothing written, its
+/// marker kept) holds back every go that takes no words back to a later pass, where it is tried first again; drops,
+/// denials and the other erases still run. The limit: while such an erase fails at every pass, no yes resumes (the
+/// safe side: nothing leaves, and its refusal is reported at each tick).
 fn settled_asks(gate: &mut Gate, pass: &mut Pass<'_>) {
     let view = gate.store.snapshot();
     let ask_of = |marker: &Marker| Id::from_stored(&marker.key).and_then(|id| core_checkin::read_ask(&view, AskId(id)).ok()).map(|(ask, _)| ask);
@@ -299,7 +299,7 @@ fn settled_asks(gate: &mut Gate, pass: &mut Pass<'_>) {
     let mut held_back = false;
     for (takes_back, ask, marker) in first.chain(then.into_iter().map(|(ask, marker)| (false, ask, marker))) {
         let go = ask.as_ref().is_some_and(is_go);
-        if held_back && go {
+        if held_back && go && !takes_back {
             continue;
         }
         if !pass.take() {
