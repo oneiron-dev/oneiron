@@ -444,13 +444,15 @@ pub trait CoreCalls {
     /// propose. The rules are Memory's; the body names only this trait.
     // CHOICE[T14]: Memory's own code makes the index, mark and lineage rows of a pack's record; the body gets the batch back.
     fn memory(&self) -> &dyn MemoryCalls;
-    /// Need TASK-ABOUT-READ: an ERASE-ONLY bind. The entity at `entity`, of the calling pack's own kind and shown
-    /// to the act's reader, goes with the erase of each row of `rows` (each shown to that reader too); else ONE word,
+    /// Need TASK-ABOUT-READ: an ERASE-ONLY bind. The entity or the Record at `entity` (need LANE-N2: a row about a
+    /// project goes with the project's erase), of the calling pack's own kind and shown to the act's reader, goes
+    /// with the erase of each row of `rows` (each shown to that reader too); else ONE word,
     /// `memory.not_shown`. The batch joins the body's answer. Binding again writes nothing. Unlike
     /// [`crate::rows::memory::NewEntity::written_from`], it does NOT narrow who reads the entity. A core that does not
     /// make this move refuses it (`memory.move_not_made`).
-    /// It can NOT: reach a row by its delete, narrow or widen any reader, bind an entity of another pack's kind or
-    /// of the core's, or name a row its reader is not shown.
+    /// It can NOT: reach a row by its delete, narrow or widen any reader, bind a row of another pack's kind or of
+    /// the core's, bind a row of a plain table (a plain kind declares `KindDecl::goes_with` by key instead), or name a
+    /// row its reader is not shown.
     fn bind_goes_with(&self, _view: &dyn View, _entity: &RowKey, _rows: &[RowKey]) -> Result<Batch, Refusal> {
         Err(Refusal::new(core_rows::memory::MOVE_NOT_MADE, "this core does not make the move bind_goes_with"))
     }

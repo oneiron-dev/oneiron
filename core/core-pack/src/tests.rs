@@ -213,6 +213,17 @@ fn validate_refuses_a_name_not_under_the_packs_own() {
     validate(&d).expect("a pack's record kind in Memory's record table");
 }
 
+/// Need SI-EDGE: a pack declares a kind of edge between its entities in Memory's edge table, under its own name only.
+#[test]
+fn validate_takes_a_packs_edge_kind_in_memorys_edge_table() {
+    let mut d = mail(Version::new(1, 0, 0));
+    d.kinds.push(KindDecl::new(n("mail.links_to"), core_rows::memory::TABLE_EDGE, Shape::Table));
+    validate(&d).expect("a pack's edge kind in Memory's edge table");
+    let mut d = mail(Version::new(1, 0, 0));
+    d.kinds.push(KindDecl::new(n("other.links_to"), core_rows::memory::TABLE_EDGE, Shape::Table));
+    refused_with(validate(&d), words::NOT_UNDER_OWN_NAME);
+}
+
 #[test]
 fn validate_refuses_a_name_declared_twice_inside_one_pack() {
     let mut d = mail(Version::new(1, 0, 0));
