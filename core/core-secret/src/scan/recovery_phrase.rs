@@ -7,9 +7,8 @@
 // each run of ASCII digits read as one 0 and each byte that is neither printable ASCII nor a blank read as one
 // framing byte; a gap of more than 6 bytes, or one that holds a non-ASCII letter, breaks. A UNIFORM RUN is a maximal
 // sequence of list words whose gaps have one class. Its first word may carry letters before it (a length byte that
-// is a letter, a field's last letters: each list word that ends them; a list word that starts with a capital
-// or follows a byte of framing is also read without its first letter), its last word letters after it (each list
-// word that starts them); the checksum chooses among those readings. A PHRASE is the whole
+// is a letter, a field's last letters: the whole word and each list word that ends them), its last word letters
+// after it (the whole word and each list word that starts them); the checksum chooses among those readings. A PHRASE is the whole
 // run when its length is 12, 15, 18, 21 or 24 and the checksum holds, or a window of such a length at either end of
 // the run that leaves at most 2 of its words outside. Not promised: a phrase cut in pieces across rows, encoded, or
 // spelled with gaps of more than one class.
@@ -93,16 +92,14 @@ fn readings(found: impl Iterator<Item = (u16, usize)>) -> Readings {
 struct Letters {
     start: usize,
     len: usize,
-    /// Its first letter may be a length byte: a capital, or a letter right after a byte of framing.
-    may_lead: bool,
     head: [u8; MAX_LIST_WORD_LEN],
     tail: [u8; MAX_LIST_WORD_LEN],
 }
 
 impl Letters {
-    fn push(&mut self, byte: u8, at: usize, before: Option<u8>) {
+    fn push(&mut self, byte: u8, at: usize) {
         if self.len == 0 {
-            (self.start, self.may_lead) = (at, byte.is_ascii_uppercase() || before.is_some_and(|b| framing(b) == 0));
+            self.start = at;
         }
         let lower = byte.to_ascii_lowercase();
         if let Some(slot) = self.head.get_mut(self.len) {
@@ -118,15 +115,11 @@ impl Letters {
         let (head, tail) = (&self.head[..kept], &self.tail[MAX_LIST_WORD_LEN - kept..]);
         let whole = (self.len <= MAX_LIST_WORD_LEN).then(|| list_word_of(head)).flatten();
         let ending = |k: usize| list_word_of(&tail[kept - k..]).map(|i| (i, end - k));
-        let first = match whole {
-            Some(i) => readings([Some((i, self.start)), (self.may_lead && kept > 3).then(|| ending(kept - 1)).flatten()].into_iter().flatten()),
-            None => readings((3..=kept).rev().filter_map(ending)),
-        };
+        // At either edge the whole word (when it is one) and each shorter list word that ends (first) or starts (last)
+        // the letters, the longest first: at most six; the checksum chooses.
+        let first = readings(whole.map(|i| (i, self.start)).into_iter().chain((3..=kept).rev().filter(|&k| whole.is_none() || k < kept).filter_map(ending)));
         let starting = |k: usize| list_word_of(&head[..k]).map(|i| (i, self.start + k));
-        let last = match whole {
-            Some(i) => readings(std::iter::once((i, end))),
-            None => readings((3..=kept).rev().filter_map(starting)),
-        };
+        let last = readings(whole.map(|i| (i, end)).into_iter().chain((3..=kept).rev().filter(|&k| whole.is_none() || k < kept).filter_map(starting)));
         Word { whole, first, last }
     }
 }
@@ -213,10 +206,10 @@ pub(super) fn phrase_spans(bytes: impl IntoIterator<Item = u8>) -> Vec<(usize, u
     let mut out = Vec::new();
     let (mut run, mut letters) = (Run::default(), Letters::default());
     let (mut gap, mut gap_len) = ([0_u8; MAX_GAP_BYTES + 1], 0_usize);
-    let (mut at, mut before) = (0, None);
+    let mut at = 0;
     for byte in bytes.into_iter().chain(std::iter::once(b' ')) {
         if byte.is_ascii_alphabetic() {
-            letters.push(byte, at, before);
+            letters.push(byte, at);
         } else {
             if letters.len > 0 {
                 let word = letters.word(at);
@@ -250,7 +243,7 @@ pub(super) fn phrase_spans(bytes: impl IntoIterator<Item = u8>) -> Vec<(usize, u
             }
             gap_len += 1;
         }
-        (at, before) = (at + 1, Some(byte));
+        at += 1;
     }
     run.close(&mut out);
     out.sort_unstable();

@@ -125,13 +125,19 @@ fn a_recovery_phrase_is_named_in_every_named_layout_of_a_stored_body() {
 
 /// The reading of c-gate-18e, HIGH: at a run's edge the glued letters (a length byte, a field before or after) may
 /// end or start a longer list word than the phrase's own first or last word (`title` + `G` + `host` reads `ghost`).
-/// Each layout the table names with letters glued at an edge, drawn over 3,000 phrases made from a counter (no
-/// random source): every phrase is named.
+/// Each layout the table names with letters glued at an edge, drawn over 3,000 phrases of each length (12, 15, 18
+/// and 24 words) made from a counter (no random source): every phrase is named. The second reading of piece 00 adds
+/// a letter byte after the phrase that makes its last word a longer list word ('sea' + 't'), and a lowercase length
+/// letter that makes its first word one ('a' + 'void').
 #[test]
 fn a_phrase_with_letters_glued_at_its_edges_is_named_for_every_drawn_phrase() {
     let id = (1u8, [b'k'; 32]);
     let y100 = "y".repeat(100);
-    let layouts: [(&str, fn(&str, &[&str], &(u8, [u8; 32]), &str) -> Vec<u8>); 11] = [
+    let layouts: [(&str, fn(&str, &[&str], &(u8, [u8; 32]), &str) -> Vec<u8>); 15] = [
+        ("the phrase alone, positional", |p, _, _, _| pc(&(p,))),
+        ("note 1, P, a plain line", |p, _, _, _| pc(&("note 1", p, "a plain line"))),
+        ("P, then the number 100", |p, _, _, _| pc(&("a title", p, 100u32))),
+        ("P, then a 100-byte text that starts with a digit", |p, _, _, y| pc(&("a title", p, format!("1{}", &y[1..])))),
         ("after a text field", |p, _, _, _| pc(&("a title", p))),
         ("after an id whose last byte is printable", |p, _, id, _| pc(&(id, p, b'z'))),
         ("after a number", |p, _, _, _| pc(&(65u32, p, "x"))),
@@ -144,12 +150,12 @@ fn a_phrase_with_letters_glued_at_its_edges_is_named_for_every_drawn_phrase() {
         ("recovery phrase: P, a 100-byte text after", |p, _, _, y| pc(&("a title", format!("recovery phrase: {p}"), y))),
         ("backup of 3 May: P, a 100-byte text after", |p, _, _, y| pc(&("a title", format!("backup of 3 May: {p}"), y))),
     ];
-    let phrases: Vec<String> = (0..3_000u32).map(|n| phrase_of(&Sha256::digest(n.to_be_bytes())[..16])).collect();
+    let phrases: Vec<String> = [16, 20, 24, 32].into_iter().flat_map(|bytes| (0..3_000u32).map(move |n| phrase_of(&Sha256::digest(n.to_be_bytes())[..bytes]))).collect();
     let missed: Vec<String> = layouts
         .iter()
         .filter_map(|(name, body)| {
             let missed: Vec<&String> = phrases.iter().filter(|p| first_pattern_in_stored(&body(p, &p.split(' ').collect::<Vec<_>>(), &id, &y100), None) != Some(RECOVERY_PHRASE)).collect();
-            (!missed.is_empty()).then(|| format!("{name}: {} of 3000, the first: {}", missed.len(), missed[0]))
+            (!missed.is_empty()).then(|| format!("{name}: {} of 12000, the first: {}", missed.len(), missed[0]))
         })
         .collect();
     assert!(missed.is_empty(), "phrases not named: {missed:#?}");
