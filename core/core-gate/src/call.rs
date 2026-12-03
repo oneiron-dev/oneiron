@@ -41,15 +41,27 @@ mod hands;
 pub(crate) mod heard;
 mod held;
 mod hooks;
+#[cfg(feature = "opened_for_its_tests")]
 #[doc(hidden)]
 pub mod invitee;
+#[cfg(not(feature = "opened_for_its_tests"))]
+pub(crate) mod invitee;
+#[cfg(feature = "opened_for_its_tests")]
 #[doc(hidden)]
 pub mod measurement;
+#[cfg(not(feature = "opened_for_its_tests"))]
+pub(crate) mod measurement;
+#[cfg(feature = "opened_for_its_tests")]
 #[doc(hidden)]
 pub mod nested;
+#[cfg(not(feature = "opened_for_its_tests"))]
+pub(crate) mod nested;
 pub(crate) mod sign;
+#[cfg(feature = "opened_for_its_tests")]
 #[doc(hidden)]
 pub mod waiting;
+#[cfg(not(feature = "opened_for_its_tests"))]
+pub(crate) mod waiting;
 mod work;
 #[cfg(test)]
 mod bound_fill_tests;
@@ -521,11 +533,12 @@ enum Stage {
     Write,
 }
 
+opened! {
 /// One act, whoever started it: a host's call, a due job (`Origin::Job`, from `tick`), a call of
 /// one pack's body into another pack's verb (`Origin::Nested`).
-#[doc(hidden)]
 pub fn run(gate: &mut Gate, req: CallReq, origin: Origin, times: Times) -> CallAnswer {
     run_step(gate, req, origin, times).0
+}
 }
 
 /// [`run`] for an act that is a step of a try (`tick`'s firing of a due job): the answer, and what
@@ -760,6 +773,7 @@ fn job_is_the_packs(read: &ReadState, row: &VerbRow, pack: &Name, job: &Name) ->
     Ok(())
 }
 
+opened! {
 /// GA-3: the same request again gives the first answer and writes nothing (a held act or an
 /// intent gives its stage); the same id with another request is refused. A refusal is never kept,
 /// so a refused request finds no key and runs again.
@@ -771,9 +785,9 @@ fn job_is_the_packs(read: &ReadState, row: &VerbRow, pack: &Name, job: &Name) ->
 /// (`Origin::Nested::fills`, which only `nested::GateCalls` makes after the caller's verb was found to declare the
 /// operation) and by nothing else: not by its name from a host, a job or a body's `call_verb`, and not by the
 /// telling of an outcome. A verb that fills nothing is not reached by a port call.
-#[doc(hidden)]
 pub fn callers_admit(verb: &core_pack_api::VerbDecl, owner: &Name, origin: &Origin) -> Result<(), Refusal> {
     callers_admit_at(verb, owner, origin, false, false)
+}
 }
 
 /// [`callers_admit`] at the door of a fresh call. Need G2, `hearing`: the origin is the firing of the pack's job
@@ -1983,12 +1997,13 @@ fn after_commit(gate: &mut Gate, done: &CommitDone, times: Times) {
     }
 }
 
+opened! {
 /// A held act whose ask settled with a go: the act goes on from "go" (GA-4: admitted at most
 /// once, for the exact effect that was asked about; the answer is spent in the act's commit).
 #[cfg_attr(not(test), allow(dead_code, reason = "the fixed seam; tick resumes through resume_held_clearing"))]
-#[doc(hidden)]
 pub fn resume_held(gate: &mut Gate, held: HeldId, times: Times) -> CallAnswer {
     resume_held_clearing(gate, held, Vec::new(), times)
+}
 }
 
 /// [`resume_held`], with the markers that settled it (Check-in's `checkin.settled`) cleared in the
@@ -2103,11 +2118,11 @@ fn resume_held_asked(gate: &mut Gate, held: HeldId, clear: Vec<Marker>, times: T
     go_on(gate, flight, times, asked)
 }
 
+opened! {
 /// The act that waits on the held act `inner`, now that `inner` is decided: its body runs again, as
 /// the act that was proved and called, judged again on today's state (its Grant is live; it asks
 /// nobody again). The commit that ends it removes its row and clears `clear` (the tick's marker).
 /// With what the body said its try was asked to read, as [`run_step`].
-#[doc(hidden)]
 pub fn run_again(gate: &mut Gate, inner: HeldId, clear: Vec<Marker>, times: Times) -> (CallAnswer, Vec<AskedToRead>) {
     let mut asked = Vec::new();
     let read = gate.read_state(times);
@@ -2153,6 +2168,7 @@ pub fn run_again(gate: &mut Gate, inner: HeldId, clear: Vec<Marker>, times: Time
     };
     let answer = go_on(gate, flight, times, &mut asked);
     (answer, asked)
+}
 }
 
 /// For an erase's sweep and for the sweep a redaction owes (the packs' needs CHAN-R5 and TAG-N8): every held or

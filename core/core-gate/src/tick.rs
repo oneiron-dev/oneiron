@@ -25,15 +25,21 @@
 //! Many commits, not one: see `NOTES-G7-TICK.md`, "One tick, many commits", and `NOTES-J2.md`.
 
 pub(crate) mod deposits;
+#[cfg(feature = "opened_for_its_tests")]
 #[doc(hidden)]
 pub mod due;
+#[cfg(not(feature = "opened_for_its_tests"))]
+pub(crate) mod due;
 mod erase;
 pub(crate) mod hear;
 mod markers;
 mod owed;
 pub(crate) mod pack_work;
+#[cfg(feature = "opened_for_its_tests")]
 #[doc(hidden)]
 pub mod people_jobs;
+#[cfg(not(feature = "opened_for_its_tests"))]
+pub(crate) mod people_jobs;
 mod settle;
 mod test_runs;
 #[cfg(test)]
@@ -43,8 +49,11 @@ mod tests_round3;
 mod upkeep;
 mod waits;
 
+#[cfg(feature = "opened_for_its_tests")]
 #[doc(hidden)]
 pub use due::{CORE_JOBS, CoreJob};
+#[cfg(not(feature = "opened_for_its_tests"))]
+pub(crate) use due::{CORE_JOBS, CoreJob};
 #[cfg_attr(not(test), allow(unused_imports, reason = "the door of a holder who lets an owed outcome go: no verb calls it yet (TRIAL[join-T12-let-go])"))]
 pub(crate) use markers::{OUTCOME_LET_GO, OUTCOME_PACK_REMOVED, end_owed_outcome};
 
@@ -199,10 +208,11 @@ pub(crate) const STEPS: &[Step] = &[
     Step { name: "next_wake", run: upkeep::next_wake },
 ];
 
+opened! {
 /// One tick, with the table of the core's jobs that are not verbs handed in.
-#[doc(hidden)]
 pub fn tick_with(gate: &mut Gate, times: Times, budget: TickBudget, core_jobs: &[CoreJob]) -> TickReport {
     run_steps(gate, times, budget, core_jobs, None)
+}
 }
 
 /// The recheck of the Grants of this machine's open tries, alone and with no budget: what `open`
@@ -216,7 +226,7 @@ pub(crate) fn recheck_grants(gate: &mut Gate, times: Times) -> Vec<Refusal> {
     report.refused
 }
 
-#[doc(hidden)]
+opened! {
 pub fn run_steps(gate: &mut Gate, times: Times, budget: TickBudget, core_jobs: &[CoreJob], stop_after: Option<&'static [u8]>) -> TickReport {
     let mut report = TickReport::default();
     // Vault's end row first (VA4): a vault that is deleted, gone or erased, or whose end row does not
@@ -243,6 +253,7 @@ pub fn run_steps(gate: &mut Gate, times: Times, budget: TickBudget, core_jobs: &
         }
     }
     report
+}
 }
 
 /// What every step of one tick shares: the two clocks, what is left of the budget, the report.
@@ -301,9 +312,9 @@ impl Pass<'_> {
     }
 }
 
+opened! {
 /// One commit of the core's own work at `tick`: who acts (this machine, for the core), where, on
 /// what basis, and what it writes.
-#[doc(hidden)]
 pub struct CoreCommit {
     /// The act this commit is, when it has an id of its own (a firing's act): the commit then
     /// writes the key of that call (GA-3), so a firing after a crash finds it applied.
@@ -320,6 +331,7 @@ pub struct CoreCommit {
     pub arrived: Vec<Op>,
     pub acts: Vec<SignedAct>,
     pub clear: Vec<Marker>,
+}
 }
 
 impl CoreCommit {
@@ -366,10 +378,10 @@ pub(crate) fn core_call(verb: &Name, subject: &[u8], recorded: Moment) -> CallId
     CallId(Id::of(PURPOSE_TICK, &[b"commit", verb.as_str().as_bytes(), subject, &recorded.0.to_le_bytes()]))
 }
 
+opened! {
 /// Applies one commit of the core's own work: its receipt is "applied" (GA-1: no change without
 /// its receipt). The call id is [`core_call`]'s; a commit that is an act of its own (`c.call`)
 /// keeps that act's id and writes the key of the call.
-#[doc(hidden)]
 pub fn land(gate: &mut Gate, c: CoreCommit, times: Times) -> Result<CommitDone, Refusal> {
     let own = c.call;
     let call = own.unwrap_or_else(|| core_call(&c.verb, &c.subject, times.recording));
@@ -397,4 +409,5 @@ pub fn land(gate: &mut Gate, c: CoreCommit, times: Times) -> Result<CommitDone, 
         Some(call) => commit::commit_call_at(gate, plan, times, Id::of(PURPOSE_TICK, &[b"request", &call.0.to_stored()])),
         None => commit::commit_at(gate, plan, times),
     }
+}
 }

@@ -321,12 +321,13 @@ pub const FORMAT_STAMP: &str = "oneiron core trial, core 0.0.1";
 // Values `open` makes and the other entries use
 // ---------------------------------------------------------------------------------------------
 
+opened! {
 /// The one place of the vault's own rows: the first commit's rows, the rooting's, the views of the
 /// fold. No notion makes the first world, and Scope has no place for the whole vault.
 // TRIAL[gate-g6-4]: no notion makes the world of the first place (the second design makes it from the nonce); every row of the first commit sits at Vault's log place, the place G4's views and part B's bodies already use (TRIAL[gate-g4-10]).
-#[doc(hidden)]
 pub fn vault_place() -> Place {
     core_vault::log::log_place()
+}
 }
 
 /// 32 bytes no one can foresee, for a storage id, a nonce, a first person's id, a boot number.
@@ -427,8 +428,8 @@ pub(crate) fn local_batch(view: &dyn View, row: &LocalRow) -> Batch {
     Batch::new().expect(key.clone(), is).put(Draft::of(key, crate::kinds::KIND_LOCAL, vault_place(), row))
 }
 
+opened! {
 /// The plan of one of `open`'s own commits: no Grant, no signed act passed to the door.
-#[doc(hidden)]
 pub fn plan_of(call: CallId, verb: Name, actor: Holder, origin: Origin, end: ReceiptEnd, batch: Batch) -> CommitPlan {
     CommitPlan {
         header: ActHeader { call, verb, actor, for_whom: actor, place: vault_place(), under: Vec::new(), origin, proved: None },
@@ -440,6 +441,7 @@ pub fn plan_of(call: CallId, verb: Name, actor: Holder, origin: Origin, end: Rec
         clear: Vec::new(),
         keep_answer: None,
     }
+}
 }
 
 // ---------------------------------------------------------------------------------------------

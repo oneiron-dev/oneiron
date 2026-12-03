@@ -55,8 +55,11 @@ mod receipt;
 mod tests;
 
 pub use call_key::KeptCall;
+#[cfg(feature = "opened_for_its_tests")]
 #[doc(hidden)]
 pub use call_key::find_call;
+#[cfg(not(feature = "opened_for_its_tests"))]
+pub(crate) use call_key::find_call;
 pub(crate) use call_key::{request_digest, same_request};
 #[allow(unused_imports)]
 pub(crate) use check::check_batch;
@@ -134,11 +137,12 @@ pub(crate) fn commit(gate: &mut Gate, plan: CommitPlan) -> Result<CommitDone, Re
     land(gate, plan, times, None)
 }
 
+opened! {
 /// Applies a plan with the two clocks handed in (a test; a host with no clock port that read its
 /// clock just before).
-#[doc(hidden)]
 pub fn commit_at(gate: &mut Gate, plan: CommitPlan, times: Times) -> Result<CommitDone, Refusal> {
     land(gate, plan, times, None)
+}
 }
 
 /// [`commit`], and the key of the call is written for `request` ([`request_digest`] of the request

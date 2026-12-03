@@ -43,7 +43,7 @@ pub enum FrozenActor {
 }
 
 impl FrozenActor {
-    #[doc(hidden)]
+    opened! {
     pub fn freeze(actor: &ProvedActor) -> FrozenActor {
         match actor {
             ProvedActor::Person(p) => FrozenActor::Person(*p),
@@ -55,8 +55,9 @@ impl FrozenActor {
             ProvedActor::Invitee { proved, invitation, kind } => FrozenActor::Invitee { proved: *proved, invitation: *invitation, kind: *kind },
         }
     }
+    }
 
-    #[doc(hidden)]
+    opened! {
     pub fn thaw(&self) -> ProvedActor {
         match self {
             FrozenActor::Person(p) => ProvedActor::Person(*p),
@@ -71,6 +72,7 @@ impl FrozenActor {
             },
             FrozenActor::Invitee { proved, invitation, kind } => ProvedActor::Invitee { proved: *proved, invitation: *invitation, kind: *kind },
         }
+    }
     }
 }
 
@@ -144,7 +146,7 @@ pub(crate) fn callee_of(gate: &Gate, owner: &Name, by_pack: Option<&Name>) -> Op
 }
 
 impl FrozenOrigin {
-    #[doc(hidden)]
+    opened! {
     pub fn freeze(origin: &Origin) -> FrozenOrigin {
         let act = match origin {
             Origin::Job { pack, job, work } => FrozenOrigin::Job { pack: pack.clone(), job: job.clone(), work: *work },
@@ -166,8 +168,9 @@ impl FrozenOrigin {
             _ => act,
         }
     }
+    }
 
-    #[doc(hidden)]
+    opened! {
     pub fn thaw(&self) -> Origin {
         match self {
             FrozenOrigin::Host => Origin::Host,
@@ -192,6 +195,7 @@ impl FrozenOrigin {
             },
             FrozenOrigin::NamedRows { act, .. } | FrozenOrigin::CalledBy { act, .. } | FrozenOrigin::CalleeRows { act, .. } => act.thaw(),
         }
+    }
     }
 
     /// The held act's origin with the pack whose body made the call, when one did.

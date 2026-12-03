@@ -61,8 +61,11 @@ use core_rows::store::{Batch, Expected, View};
 use rows::{intent_draft, request_digest};
 
 pub(crate) use broker::{clean_request, declared};
+#[cfg(feature = "opened_for_its_tests")]
 #[doc(hidden)]
 pub use read::read_outside;
+#[cfg(not(feature = "opened_for_its_tests"))]
+pub(crate) use read::read_outside;
 pub(crate) use step::this_machine;
 
 /// One effect outside a body asks for, through an operation of a declared port whose reach is an effect outside
@@ -233,9 +236,9 @@ pub fn purposes() -> Vec<core_base::fingerprint::Purpose> {
     ]
 }
 
+opened! {
 /// What `call` knows of an act's outside requests that the seam's header does not carry.
 #[derive(Clone, Debug, Default)]
-#[doc(hidden)]
 pub struct JournalFacts {
     /// The route the act was judged on and the rows its view served (step 2, seam 4).
     pub carried: Option<Carried>,
@@ -251,6 +254,7 @@ pub struct JournalFacts {
     pub reads_recipients: bool,
     /// The pack that sends (the owner of the verb): its pin in force is recorded on the intent.
     pub pack: Option<Name>,
+}
 }
 
 /// At admission: the recipients of a bound envelope are the addresses the act was judged for, every role, Bcc

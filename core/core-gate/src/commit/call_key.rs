@@ -54,10 +54,11 @@ fn enc<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("a holder and a place encode: plain data")
 }
 
+opened! {
 /// The key of a call already made, when this view holds one for `call`.
-#[doc(hidden)]
 pub fn find_call(view: &dyn View, call: &CallId) -> Option<KeptCall> {
     view.get(&call_key(call))?.read()
+}
 }
 
 /// True when `req`, proved as `actor`, is the request the kept call was made with.

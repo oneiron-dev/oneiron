@@ -17,9 +17,13 @@ use core_schedule::DueItem;
 use core_rows::store::{Batch, View};
 use core_vault::ActId;
 
+#[cfg(feature = "opened_for_its_tests")]
 /// An invitation's end.
 #[doc(hidden)]
 pub const JOB_INVITATION_END: Name = Name::new("people.invitation_end");
+#[cfg(not(feature = "opened_for_its_tests"))]
+/// An invitation's end.
+pub(crate) const JOB_INVITATION_END: Name = Name::new("people.invitation_end");
 /// The end of the wait of a way back in by sign-in.
 pub(crate) const JOB_WAY_BACK_LANDING: Name = Name::new("people.way_back_landing");
 

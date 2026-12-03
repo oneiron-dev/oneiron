@@ -13,10 +13,10 @@ use core_base::register::Refusal;
 use core_pack_api::PortCall;
 use core_rows::store::{Batch, Expected, View};
 
+opened! {
 /// Sends one read outside of the act `header` names and answers with what the far side said, stripped of every
 /// secret value. `number` is the read's own within its act. A read the route or the login refuses did not leave
 /// and leaves no record. A `marked` operation (`Declaration::never_sent_again`) leaves once: no renewal resends it.
-#[doc(hidden)]
 pub fn read_outside(gate: &mut Gate, header: &ActHeader, carried: Option<&Carried>, call: &PortCall, number: u16, request: &[u8], marked: bool, times: Times) -> Result<Vec<u8>, Refusal> {
     let Some(port) = gate.ports.outside.get(&call.port).cloned() else {
         return Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, format!("no port {} through which a read leaves is filled on this machine", call.port)));
@@ -57,4 +57,5 @@ pub fn read_outside(gate: &mut Gate, header: &ActHeader, carried: Option<&Carrie
         SendOutcome::Failed { why } => Err(Refusal::new(words::SEND_FAILED, why)),
         SendOutcome::Unknown => Err(Refusal::new(words::READ_OUTCOME_UNKNOWN, "the read left and nobody can tell what the far side answered")),
     }
+}
 }

@@ -52,12 +52,13 @@ impl Gate {
     }
 }
 
+opened! {
 /// What an invitee's host does, for the tests: the request of `people.accept_invite` proved by
 /// the device's key (over the challenge and the invitation), then in a rooted vault the prepare
 /// step, the device's signature of the body as its key's first act, and the land; with no root the
 /// land at once.
+#[cfg(any(test, feature = "opened_for_its_tests"))]
 #[allow(clippy::too_many_arguments)]
-#[doc(hidden)]
 pub fn accept_on_own_proof(
     gate: &mut Gate,
     keys: &core_secret::Keystore,
@@ -88,4 +89,5 @@ pub fn accept_on_own_proof(
     };
     let req = request(gate, signed);
     Ok(gate.call(req, times))
+}
 }

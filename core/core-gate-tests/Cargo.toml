@@ -13,7 +13,8 @@ row = 24
 core-base = { workspace = true }
 core-checkin = { workspace = true }
 core-decls = { workspace = true }
-core-gate = { workspace = true }
+# The one crate that turns this on (tools/lint_boundaries.py rule j): it opens the steps its tests call.
+core-gate = { workspace = true, features = ["opened_for_its_tests"] }
 core-gate-bodies = { workspace = true }
 core-gate-read = { workspace = true }
 core-grant = { workspace = true }
