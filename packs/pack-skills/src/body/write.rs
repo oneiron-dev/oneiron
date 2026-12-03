@@ -112,9 +112,10 @@ struct Birth {
 
 /// `skills.save`.
 pub(crate) fn save(act: &Act, args: SaveArgs) -> Result<Answer, Refusal> {
-    // What the caller says of the bytes is data: the origin is a pack's only when the act is proved that pack's own.
+    // What the caller says of the bytes is data: the origin is a pack's only when the act is proved that pack's own
+    // and that pack's body is the one that called.
     let origin = match args.shipped_by {
-        Some(pack) if act.cx.is_own_act_of(&pack) => Origin::Shipped { pack },
+        Some(pack) if act.cx.is_own_act_of(&pack) && act.core.calling_pack().as_ref() == Some(&pack) => Origin::Shipped { pack },
         _ => Origin::Written,
     };
     // A name's tier is a person's mark: `protected` from any other proved writer marks nothing.
@@ -183,13 +184,17 @@ fn birth(act: &Act, born: Birth) -> Result<Answer, Refusal> {
         _ => FitKind::OwnerAsked,
     };
     let fit = fit_package(&FitInput { kind, file_paths: &paths, surface: &surface, scan: &NO_SCAN, caller_holds: &holds, advisory_ids: &[], advisory_ask: act.flag(&keys::FIT_ADVISORY_ASK), analysis_bytes: act.int(&keys::FIT_ANALYSIS_BYTES), hold_code });
-    // The owner's S44: code that waits only for its tests (a program, a file a pack ships in its own job, whose
-    // bytes the core pinned at the Owner's install) comes into use at once with a warning, unless the hold is on.
-    let shipped = matches!(born.origin, Origin::Shipped { .. });
-    let code = shipped || file.role == FileRole::Callable || paths.iter().any(|path| path.starts_with("scripts/"));
+    // The owner's S44: code a person saves comes into use at once with a warning, unless the hold is on.
+    let code = file.role == FileRole::Callable || paths.iter().any(|path| path.starts_with("scripts/"));
     let ready = fit.outcome == FitOutcome::Ready && !(code && hold_code);
-    // A save in a person's act comes into use when nothing hit, also when another pack's body handed it in.
-    let state = life::born(act.in_a_persons_act() || shipped, ready);
+    // A name's tier is a person's mark: a save may set it, and no save clears it.
+    let protected = here.iter().filter_map(|version| version.tier).chain(born.mark).max();
+    // Another pack's body inside a person's act brings into use what nothing hit, when it carries no code and the
+    // name is not protected (the admit's own rule for no person). A pack's own shipped file waits for a person too:
+    // no call lets a body check its bytes against the file its pack's declaration pins (SKILLS-SHIPPED-PIN).
+    let shipped = matches!(born.origin, Origin::Shipped { .. });
+    let a_body_may = act.in_a_persons_act() && !shipped && !code && (protected != Some(true) || act.flag(&keys::PROTECTED_AGENT_ADMIT));
+    let state = life::born(by_a_person || a_body_may, ready);
     let hits = u32::from(!ready);
     // The reason kept with the decision, in the old order: a rule hit, then code that waits, then the fit's own.
     let bound = act.int(&keys::FIT_ANALYSIS_BYTES);
@@ -203,8 +208,6 @@ fn birth(act: &Act, born: Birth) -> Result<Answer, Refusal> {
         fit.analysis
     };
 
-    // A name's tier is a person's mark: a save may set it, and no save clears it.
-    let protected = here.iter().filter_map(|version| version.tier).chain(born.mark).max();
     let list = |set: &std::collections::BTreeSet<String>| set.iter().cloned().collect();
     let meta = Meta {
         version,

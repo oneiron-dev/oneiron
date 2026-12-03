@@ -197,8 +197,8 @@ board's frame).
 to hold `memory.read` itself, since the entry reads under the filler's own Grant. No job, no hearing entry yet.
 
 ## The owner's S44: code runs at once with a warning unless the Owner holds it
-- A person's save (or a save another pack's body hands in inside a person's act) that brings code, a `scripts/` file
-  or a callable's program, comes into use at once after the fit step, and its receipt ends in
+- A person's own save that brings code, a `scripts/` file or a callable's program, comes into use at once after the
+  fit step, and its receipt ends in
   `skills.code_not_tested_yet`: the pack's word for the core's warning `pack.code_not_tested_yet` (a pack's words
   stand under its own name). The analysis kept with the version names the core's word and the key.
 - The hold: the risky key `skills.hold_code_until_its_tests_pass` (boolean, off by default, true is stricter), the
@@ -211,7 +211,22 @@ to hold `memory.read` itself, since the entry reads under the filler's own Grant
   (was a_save_that_carries_code_lands_as_a_candidate_with_the_word_of_a_hit_whatever_the_sender_says_of_it);
   a_callable_in_use_is_resolved_by_exact_hash_to_its_program_with_the_calls_arguments_and_unfit_arguments_are_refused
   (its program is in use at once); code_alone_asks_only_while_the_hold_is_on (the fit rule);
-  a_skill_file_a_pack_ships_in_its_own_job_needing_nothing_new_is_in_use_at_the_yes_and_a_candidate_while_the_hold_is_on (new).
+  a_skill_file_a_pack_ships_in_its_own_job_needing_nothing_new_is_in_use_at_the_yes_and_a_candidate_while_the_hold_is_on (new;
+  turned back by the mend below).
+- TWO SWITCHES, as they are: until SKILLS-READ-CORE-HOLD lands, the Owner who turns on the core's
+  `pack.hold_code_until_its_tests_pass` still gets this pack's code in use at once; only
+  `skills.hold_code_until_its_tests_pass` holds it. Nothing runs a skill's tests: only a person's admit ends the hold.
+- The mend after the second reading (red against the earlier body, green now). (1) A shipped file is no code by itself,
+  and it lands in use only where its bytes are proved to be the file its pack's declaration pins; no call lets a body
+  read another pack's declared files (need SKILLS-SHIPPED-PIN), so every shipped file is a candidate until a person
+  admits it, and its origin is the pack's only when that pack's own act is the one its body called from
+  (`CoreCalls::calling_pack`): bytes_a_packs_job_hands_in_other_than_its_declared_file_are_a_candidate_not_in_use,
+  a_skill_file_a_pack_ships_in_its_own_job_is_a_candidate_until_a_person_admits_it_with_the_hold_on_or_off (turned).
+  (2) Code that another pack's BODY hands in inside a person's act is bytes that body chose, not a person's import: a
+  candidate with the hold off (code_another_packs_body_hands_in_inside_a_persons_act_is_a_candidate_with_the_hold_off).
+  (3) Its twin: a clean save that body hands in over a name a person marked protected is a candidate, as an admit by
+  no person would be refused (a_clean_save_another_packs_body_hands_in_over_a_protected_name_is_a_candidate_and_the_protected_version_stays).
+  A fork is born by the same rule.
 - Stand, not S44: an agent's save is a candidate (a_persons_save_is_in_use_after_the_fit_step_the_same_save_by_an_agent_is_a_candidate_and_each_receipt_names_the_writer_the_core_stamped,
   the_writing_agents_own_run_is_refused_at_admit_of_its_candidate_a_person_admits_it_and_revert_brings_the_earlier_version_back_and_the_later_one_is_a_candidate);
   a need no version in use names is a candidate (a_save_another_packs_body_hands_in_inside_a_persons_act_that_names_a_need_no_version_in_use_names_is_a_candidate_on_a_hit,
@@ -225,8 +240,8 @@ to hold `memory.read` itself, since the entry reads under the filler's own Grant
 - `CHOICE[skills-2]`: a person's direct save or fork is in use after the fit step.
 - A skill a pack's own job ships, when it names a need no version in use names (the shipped file of the tests does),
   takes TWO words of a person: Check-in's yes to the job's held save, and the admit of the candidate it lands as
-  (a new need is not the owner's S44: it stands). One that needs nothing new comes into use at that yes with
-  `skills.code_not_tested_yet` unless the Owner's hold is on (S44): a_skill_file_a_pack_ships_in_its_own_job_needing_nothing_new_is_in_use_at_the_yes_and_a_candidate_while_the_hold_is_on.
+  (a new need is not the owner's S44: it stands). One that needs nothing new is a candidate too, until a body can
+  check its bytes against its pack's pin (SKILLS-SHIPPED-PIN; the mend above).
 - `CHOICE[skills-risky-keys]`: four keys are risky. Declared and read: `skills.fit.kind`,
   `skills.hold_code_until_its_tests_pass`, `skills.fit.advisory_ask`, `skills.protected.agent_or_verdict_admit`.
 - `CHOICE[skills-line]`: a token of the index line is counted as four bytes (the old code names no measure).
@@ -267,7 +282,7 @@ to hold `memory.read` itself, since the entry reads under the filler's own Grant
   is no person meets. A SAVE so nested comes into use after the fit step when the fit finds nothing, as a take from a
   hub does, and the core stamps the person who started the act as its writer; but the fit's rules run on it as on a
   save by anyone who is no person: a need that the version in use of the name does not name makes it a candidate
-  (`skills.candidate_on_hit`); code alone makes it a candidate only while the Owner's hold is on (S44).
+  (`skills.candidate_on_hit`); code, or a name a person marked protected, makes it a candidate (`skills.candidate`).
   Proved through the base host: a_clean_save_another_packs_body_hands_in_inside_a_persons_act_lands_in_use_after_the_fit_step,
   a_save_another_packs_body_hands_in_inside_a_persons_act_that_names_a_need_no_version_in_use_names_is_a_candidate_on_a_hit,
   a_protected_mark_another_packs_body_hands_in_inside_the_owners_act_marks_nothing_and_the_owners_own_mark_does,
