@@ -46,11 +46,13 @@ pub(super) struct Leaving<'a> {
     pub may_repeat: Option<bool>,
     /// True: `request` is the look-up's own request of an effect, not the effect's.
     pub is_look_up: bool,
+    /// The pack whose act called the core's verb that made the request ([`IntentRow::called_by`]): its rows sort it.
+    pub called_by: Option<&'a Name>,
 }
 
 impl<'a> Leaving<'a> {
     pub fn of(row: &'a IntentRow) -> Leaving<'a> {
-        Leaving { verb: &row.verb, hold: row.hold, carried: row.carried.as_ref(), request: &row.request, sent_under: row.key.sent_under(), number: row.key.number, may_repeat: row.idempotent_outside, is_look_up: false }
+        Leaving { verb: &row.verb, hold: row.hold, carried: row.carried.as_ref(), request: &row.request, sent_under: row.key.sent_under(), number: row.key.number, may_repeat: row.idempotent_outside, is_look_up: false, called_by: row.called_by.as_ref() }
     }
 }
 
@@ -75,7 +77,10 @@ fn route_check(leaving: &Leaving) -> Result<(), Refusal> {
 /// Secret's admission of one use: the record as it stands now, the binding the request names, the
 /// verb's pack's table of requests (D10), the act's hold for a paid use (LN-4).
 fn admission(gate: &Gate, view: &dyn View, leaving: &Leaving, frame: &RequestFrame) -> Result<Option<(CustodyRecord, AdmittedUse)>, Refusal> {
-    declared(&gate.tables, leaving.verb, frame)?;
+    match leaving.called_by {
+        Some(pack) => declared_by(&gate.tables, Some(pack), leaving.verb, frame)?,
+        None => declared(&gate.tables, leaving.verb, frame)?,
+    }
     let Some(login) = &frame.login else { return Ok(None) };
     // TRIAL[gate-g7-12]: "the purpose its verb declared": `VerbDecl` declares no purpose, so the verb's own name is the purpose of the binding the use is admitted under; Secret refuses a value that is not bound to it.
     let binding = Binding { account: login.account, destination: login.destination.clone(), purpose: leaving.verb.clone() };
@@ -91,7 +96,12 @@ fn admission(gate: &Gate, view: &dyn View, leaving: &Leaving, frame: &RequestFra
 
 /// The table of request classes of the pack that owns `verb` (D10); empty when it declares none.
 fn table_of(tables: &core_pack::Tables, verb: &Name) -> RequestTable {
-    tables.verbs.owner_of(verb).and_then(|pack| crate::tables::requests_for_broker(tables, pack)).cloned().unwrap_or_default()
+    table_of_pack(tables, tables.verbs.owner_of(verb))
+}
+
+/// The table of request classes of `pack` (D10); empty for none or one that declares none.
+fn table_of_pack(tables: &core_pack::Tables, pack: Option<&Name>) -> RequestTable {
+    pack.and_then(|pack| crate::tables::requests_for_broker(tables, pack)).cloned().unwrap_or_default()
 }
 
 /// What a request in the contract's form asks of the far side, as the broker sorts it: the host, the method, the path.
@@ -127,8 +137,7 @@ pub(crate) fn declared_by(tables: &core_pack::Tables, pack: Option<&Name>, verb:
         return Err(Refusal::new(core_secret::words::PATH_NOT_PLAIN, format!("{verb} asked for a path that is not plain (an escape, a dot segment, an empty segment or a fragment): the pack's table cannot sort it")));
     }
     let login = frame.login.as_ref().map(|l| &l.destination);
-    let table = pack.and_then(|pack| crate::tables::requests_for_broker(tables, pack)).cloned().unwrap_or_default();
-    match classify_for(&table, &asked, login) {
+    match classify_for(&table_of_pack(tables, pack), &asked, login) {
         Classified::Listed(_) => Ok(()),
         Classified::Unlisted => Err(Refusal::new(words::REQUEST_NOT_DECLARED, format!("{verb} asked for {} {}{}{}, and no row of the declared requests of {} covers it: a request leaves only under a row of its own pack's table (`requests`: host, method, path), with a kept login or without; a host known only at run time is the row's `RequestShape::BOUND_LOGIN_DESTINATION`", asked.method, asked.host, asked.path, if login.is_some() { " under a kept login" } else { "" }, pack.map_or("a pack that is not in force".to_string(), |pack| format!("the pack {pack}"))))),
     }

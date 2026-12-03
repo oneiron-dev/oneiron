@@ -226,6 +226,10 @@ pub struct IntentRow {
     /// frozen at the bind: a send nobody can tell the end of closes not confirmed, with no ask to send it again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub never_sent_again: bool,
+    /// The pack whose act called the core's verb that made this request (a nested `secret.use`): each send sorts it
+    /// again by that pack's rows, as that pack's own request is sorted. `None`: no pack called it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub called_by: Option<Name>,
 }
 
 impl IntentRow {

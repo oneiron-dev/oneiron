@@ -26,7 +26,7 @@ pub fn read_outside(gate: &mut Gate, header: &ActHeader, carried: Option<&Carrie
     commit::power_still_stands(&gate.folded, &header.under)?;
     broker::sorted_as_a_read(gate, &header.verb, request)?;
     let left = ReadLeft { key: IntentKey { call: header.call, number }, verb: header.verb.clone(), port: call.port.clone(), operation: call.operation.clone(), written: times.recording, request: Some(super::rows::request_digest(&call.port, request)) };
-    let leaving = Leaving { verb: &header.verb, hold: None, carried, request, sent_under: left.sent_under(), number, may_repeat: Some(!marked), is_look_up: false };
+    let leaving = Leaving { verb: &header.verb, hold: None, carried, request, sent_under: left.sent_under(), number, may_repeat: Some(!marked), is_look_up: false, called_by: None };
     let view = gate.store.snapshot();
     // A marked read is known by what it is (its port, operation and request), not by its number in the run: an act
     // run again whose body reads once more or once less before it neither sends it twice nor refuses one never sent.
