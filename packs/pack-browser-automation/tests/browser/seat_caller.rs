@@ -9,8 +9,8 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::{powers, roles};
 use core_pack_api::rows::store::View;
 use core_pack_api::rows::memory::{RecordId, record_key};
-use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, InnerCall, Pin, RolePreset, Undo, VerbDecl, Version};
-use pack_browser_automation::forms::{SeatRef, SeatSeen};
+use core_pack_api::{ActContext, ActInput, Answer, BodyForm, Callers, CompiledBody, WorkDecl, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, InnerCall, Pin, RolePreset, Undo, VerbDecl, Version};
+use pack_browser_automation::forms::{OpenArgs, SeatRef, SeatSeen};
 use pack_browser_automation::{verbs, words};
 
 /// The caller whose Grant holds the core's `read`: its reader on the way sees what the person it acts for sees.
@@ -24,6 +24,9 @@ pub const PRESS: Name = Name::new("seat_caller.press");
 pub const BLIND: Name = Name::new("seat_caller_blind");
 pub const BLIND_READ_SEAT: Name = Name::new("seat_caller_blind.read_seat");
 pub const BLIND_PRESS: Name = Name::new("seat_caller_blind.press");
+/// A write of the caller's that enqueues its own job; the job's entry opens a browser seat as the pack's own act.
+pub const START: Name = Name::new("seat_caller.start");
+pub const OPEN_JOB: Name = Name::new("seat_caller.open_job");
 
 pub fn declaration() -> Declaration {
     caller(PACK, [READ_SEAT, PRESS], true)
@@ -42,6 +45,13 @@ fn caller(pack: Name, own: [Name; 2], reads: bool) -> Declaration {
     d.words.error_words = vec![word("unreadable")];
     d.grant_asked.powers = own.iter().cloned().chain([verbs::SEAT_READ, verbs::PRESS_DESTRUCTIVE]).chain(reads.then_some(powers::READ)).collect();
     d.words.role_presets = vec![RolePreset { role: roles::MEMBER, powers: own.to_vec() }];
+    if reads {
+        let job = VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(OPEN_JOB, word("ask"), word("reply"), Name::new("checkin.class.standing_grant_work"), Undo::Unstated, &[word("read")]) };
+        d.verbs.extend([VerbDecl::write(START, word("ask"), word("reply"), Name::new("checkin.class.reversible_work"), Undo::Unstated, &[word("read")]), job]);
+        d.work = vec![WorkDecl::new(OPEN_JOB).may_be_taken_again(&[Name::new("gate.work_entry_guarded")])];
+        d.grant_asked.powers.extend([OPEN_JOB, verbs::OPEN]);
+        d.words.role_presets[0].powers.push(START);
+    }
     d
 }
 
@@ -62,6 +72,18 @@ impl CompiledBody for SeatCaller {
 
     fn call(&self, name: &Name, _cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let unreadable = || Refusal::new(self.0.words.error_words[0].clone(), "the input is no frame, or the inner answer is not at hand");
+        if name == &START {
+            return Ok(Answer::default().enqueuing(OPEN_JOB, b"one", Vec::new()));
+        }
+        if name == &OPEN_JOB {
+            let open = ActInput { args: postcard::to_allocvec(&OpenArgs::default()).expect("plain data"), ..ActInput::default() };
+            return match core.call_verb(&verbs::OPEN, &open.encode()) {
+                InnerCall::Done(output) => Ok(Answer { output, ..Answer::default() }),
+                InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
+                InnerCall::DoneNotAtHand(_) => Err(unreadable()),
+                InnerCall::Refused(refusal) => Err(refusal),
+            };
+        }
         let frame: ActInput = postcard::from_bytes(input).map_err(|_| unreadable())?;
         let inner_verb = if name.as_str().ends_with(".press") { verbs::PRESS_DESTRUCTIVE } else { verbs::SEAT_READ };
         let inner = ActInput { args: frame.args, binds: frame.binds, ..ActInput::default() };
@@ -120,4 +142,24 @@ fn a_press_held_through_another_pack_shows_the_owner_the_steps_record_as_the_cal
     }
     assert_eq!(named, vec![vec![(true, None)], vec![(false, None)]], "the step's record, through each caller's view");
     assert_eq!(vault.presses_seen(), 0, "nothing was pressed before a yes");
+}
+
+
+/// A pack's OWN JOB that holds the grant opens a seat (the line BOX-1 of a caller's builder: the run's record was
+/// labelled observed, which only a person or an agent may write, so a job's open was refused
+/// `memory.source_not_the_writers`). Every record of the pack is labelled by its proved writer: a pack's own work
+/// writes a tool's output.
+#[test]
+fn a_packs_own_job_that_holds_the_grant_opens_a_seat() {
+    let mut vault = Vault::installed();
+    proofs_host::Vault::install(&mut vault, &declaration());
+    // The Owner's own row lets reversible work go with no ask (the vault's start asks about a pack's own call of
+    // another pack's verb, BROWSER-N3): set with the core's verb, as an Owner sets it.
+    vault.never_ask_for_reversible_work();
+    let member = vault.let_in("member-a", Some(home())).key;
+    done(vault.call_with(Some(member), START, &(), home()), &START);
+    let refused = vault.ticks_and_refusals(6);
+    assert!(vault.open_asks().is_empty(), "the job's open asks nothing");
+    let seats = vault.stored_rows().into_iter().filter(|(key, _)| key.table == pack_browser_automation::kinds::TABLE_SEAT).count();
+    assert_eq!(seats, 1, "the job opened one seat: {refused:?}");
 }

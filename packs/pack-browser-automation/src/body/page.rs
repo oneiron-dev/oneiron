@@ -7,7 +7,7 @@
 //! history (rows of `browser.step`), the host's sink for pictures (staged bytes).
 
 use super::seat::{control_words, listed_at, origin_mark};
-use super::{BrowserBody, agent_has, done, seat_key, seat_row, step_state_key, step_state_prefix, write_context};
+use super::{BrowserBody, agent_has, done, seat_key, seat_row, source_of, step_state_key, step_state_prefix, write_context};
 use crate::effect_class::ControlTextTooLong;
 use crate::forms::driver::{CLASS_NONE, OPERAND_BYTES_CEILING, RECORDED_STEPS_AT_MOST, DriverAct, DriverFailure, EffectReceipt, Frozen, HOST, Observation, PATH_ACT, PATH_IMAGE, PATH_OBSERVE, PATH_PRESS, PATH_RECEIPT, PATH_RECORDED, PATH_RENDER, PATH_SCREENSHOT, RecordedTrail, RenderedPage, Screenshot};
 use crate::forms::web::{RenderAnswer, RenderFailure, RenderRequest, Rendered};
@@ -21,7 +21,7 @@ use crate::typed_secret::typed_secret_kind;
 use crate::{keys, kinds, ports, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{NewRecord, RecordBody, RecordId, Source, record_key};
+use core_pack_api::rows::memory::{NewRecord, RecordBody, RecordId, record_key};
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{Batch, Draft, Expected, View};
 use core_pack_api::{ActContext, Answer, BoundEnvelope, CoreCalls, FarAnswer, LookUpFrame, OutcomeTold, OutsideOutcome, PortCall, RequestFrame};
@@ -262,8 +262,9 @@ fn journal(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, seat: Id, ope
 fn step_rows(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, seat: Id, place: core_pack_api::rows::scope::Place, about: &str, mut fields: BTreeMap<String, String>, state: impl FnOnce(Id) -> StepStateRow) -> Result<(Id, u64, Batch), Refusal> {
     let sequence = next_sequence(view, seat);
     fields.insert("sequence".to_string(), sequence.to_string());
-    let record = NewRecord { place, text: format!("{about} on a browser page"), fields, source: Source::Observed, level: level::PRIVATE, written_from: vec![record_key(RecordId(seat))], origin: cx.act.to_stored().to_vec() };
-    let (RecordId(id), batch) = core.memory().put_record(view, body.kind(&kinds::STEP), &write_context(cx, core), record)?;
+    let writer = write_context(cx, core);
+    let record = NewRecord { place, text: format!("{about} on a browser page"), fields, source: source_of(&writer, false), level: level::PRIVATE, written_from: vec![record_key(RecordId(seat))], origin: cx.act.to_stored().to_vec() };
+    let (RecordId(id), batch) = core.memory().put_record(view, body.kind(&kinds::STEP), &writer, record)?;
     let key = step_state_key(seat, sequence);
     let draft = Draft::in_form(key.clone(), kinds::STEP_STATE, place, &state(id)).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the step's state does not encode"))?;
     // The state is written from its step's record: its readers are the step's readers, the run's.

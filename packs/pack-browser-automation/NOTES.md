@@ -324,6 +324,16 @@ the list above stand as they were: the second run had the three lines and nothin
    the activity's, from its own work). `never_sent_again`: used (item 2). A person's act that takes away its own
    pack's job's rows: not this pack's (no job of its own writes rows a person's act removes). A Record from a row of
    the same batch: not this pack's (each step's record is put first and its state is written from it).
+4. A PACK'S OWN JOB OPENS A SEAT (the lead's line BOX-1, from a caller's builder: `browser.open` labelled its run's
+   record `Source::Observed`, which only a person or an agent may write, so another pack's own work was refused
+   `memory.source_not_the_writers`). MENDED at the root: ONE RULE, `body::source_of`, labels every record of the pack
+   by its proved writer (the core's rule that the label follows the writer): what the caller states is a person's
+   statement or an agent's output, what the pack saw is observed by either, and any other writer (another pack's
+   own work, a machine) brings a tool's output. The twins, mended by the same rule: the record of every step
+   (`page::step_rows`, observed), the reason of a takeover's offer (a pack's own work wrote `Generated`, refused the
+   same way), and a site action's record (`UserStated` for every writer, refused for an agent).
+   Door: `a_packs_own_job_that_holds_the_grant_opens_a_seat` (the stand-in caller's own job; it fails before the mend
+   with `memory.source_not_the_writers`).
 
 ## The names other packs lean on
 `linkedin` and `workflow-replay` call the verbs; the pack `web` calls the entry `browser.web_render` through its port
