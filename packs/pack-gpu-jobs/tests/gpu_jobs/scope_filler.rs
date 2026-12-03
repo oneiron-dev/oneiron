@@ -93,28 +93,34 @@ fn entry(last: &str) -> Name {
 }
 
 pub fn filler() -> (Declaration, ScopeFiller) {
-    filler_of(false)
+    filler_of(None)
 }
 
 /// A scope whose entry that launches ASKS (declared one way, in a class that asks): the serving loop's call of it
 /// is held for the Owner's yes.
 pub fn filler_whose_launch_asks() -> (Declaration, ScopeFiller) {
-    filler_of(true)
+    filler_of(Some("launch"))
 }
 
-fn filler_of(launch_asks: bool) -> (Declaration, ScopeFiller) {
+/// A scope whose entry that signals ASKS in the same way: each signal of the serving loop is held.
+pub fn filler_whose_signal_asks() -> (Declaration, ScopeFiller) {
+    filler_of(Some("signal"))
+}
+
+fn filler_of(asks: Option<&str>) -> (Declaration, ScopeFiller) {
     let mut d = Declaration::new(Name::new(FILLER), Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
     d.kinds = vec![KindDecl::new(RUN, RUN, Shape::Table), KindDecl::new(DRAINED, DRAINED, Shape::Table)];
     d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
     let read = |last: &str, operation: Name, request: Name, answer: Name| VerbDecl::read(entry(last), request, answer).filling(ports::SCOPE, operation);
     let write = |name: Name, input: Name| VerbDecl::write(name, input, form::SCOPE_STATE, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]);
+    let asking = |last: &str, input: Name| if asks == Some(last) { VerbDecl::write(entry(last), input, form::SCOPE_STATE, classes::DELETE_ITEMS, Undo::OneWay, &[ROWS]) } else { write(entry(last), input) };
     d.verbs = vec![
         read("describe", ports::SCOPE_DESCRIBE, form::NOTHING, form::SCOPE_FACTS),
-        if launch_asks { VerbDecl::write(entry("launch"), form::SCOPE_LAUNCH, form::SCOPE_STATE, classes::DELETE_ITEMS, Undo::OneWay, &[ROWS]) } else { write(entry("launch"), form::SCOPE_LAUNCH) }.filling(ports::SCOPE, ports::SCOPE_LAUNCH),
+        asking("launch", form::SCOPE_LAUNCH).filling(ports::SCOPE, ports::SCOPE_LAUNCH),
         write(entry("stop"), form::SCOPE_KEY).filling(ports::SCOPE, ports::SCOPE_STOP),
         write(entry("forget"), form::SCOPE_KEY).filling(ports::SCOPE, ports::SCOPE_FORGET),
-        write(entry("signal"), form::SCOPE_SIGNAL).filling(ports::SCOPE, ports::SCOPE_SIGNAL),
+        asking("signal", form::SCOPE_SIGNAL).filling(ports::SCOPE, ports::SCOPE_SIGNAL),
         read("look_up", ports::SCOPE_LOOK_UP, form::SCOPE_KEY, form::SCOPE_STATE),
         read("output", ports::SCOPE_OUTPUT, form::SCOPE_OUTPUT_ASK, form::SCOPE_OUTPUT_BYTES),
         write(FINISH, form::SCOPE_KEY),

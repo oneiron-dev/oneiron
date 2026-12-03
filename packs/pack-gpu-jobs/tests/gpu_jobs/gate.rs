@@ -835,3 +835,31 @@ fn a_held_launch_whose_workloads_row_changed_between_the_ask_and_the_owners_yes_
     assert!(ended.contains(&format!("{FILLER}.launch gate.envelope_changed")), "the yes to a row that changed drops the held launch: {ended:?}");
     assert!(runs(&mut vault).is_empty(), "no launch reached the scope");
 }
+
+/// A signal, a stop, a fetch of an output and the forget of a settled key each name the attempt's key, read from
+/// the attempt's row, and each may be held: the serving loop's call names that row at the version the pass read.
+/// Here every signal is held. The attempt ends at its maximum before the Owner answers: his yes sends no signal to
+/// a workload whose attempt he was not shown as it then stood.
+#[test]
+fn a_held_signal_whose_attempts_row_changed_between_the_ask_and_the_owners_yes_ends_envelope_changed_and_is_not_sent() {
+    let (filler, filler_body) = scope_filler::filler_whose_signal_asks();
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(filler.clone(), filler_body));
+    vault.install(&declaration());
+    vault.install(&filler);
+    serving(&mut vault);
+    let asks_before = vault.open_asks().len();
+    let WorkloadRef { workload } = vault.owner(verbs::WORKLOAD_PIN, &pin(NETWORK_NONE), home());
+    let outcome: OrderOutcome = vault.owner(verbs::ORDER_PLACE, &PlaceArgs { cutoff_ms: Some(300_000), ..order_of(workload) }, home());
+    passes(&mut vault, 14);
+    let held = vault.open_asks().len() - asks_before;
+    let [run] = runs(&mut vault).try_into().expect("one workload was launched");
+    assert!(held >= 1 && run.signals.is_empty(), "the scope's entry asks: every signal is held ({held}), and none reached the workload");
+    let read = seen(&mut vault, outcome.order);
+    assert_eq!(read.attempts.iter().map(|(_, attempt)| attempt.end.as_ref().map(|end| end.cause.clone())).collect::<Vec<_>>(), vec![Some(words::TIME_LIMIT)], "the attempt ended at its maximum meanwhile");
+    let (receipts, refused) = vault.confirm_every_open_ask();
+    assert!(refused.is_empty(), "{refused:?}");
+    let ended: Vec<String> = receipts.iter().filter_map(|receipt| Some(format!("{} {}", receipt.verb, receipt.word.as_ref()?))).collect();
+    assert_eq!(ended, vec![format!("{FILLER}.signal gate.envelope_changed"); held], "each yes to a row that changed drops its held signal");
+    let [run] = runs(&mut vault).try_into().expect("one workload was launched");
+    assert!(run.signals.is_empty(), "no signal reached the workload: {:?}", run.signals);
+}

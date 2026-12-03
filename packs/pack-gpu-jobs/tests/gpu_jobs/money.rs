@@ -877,3 +877,38 @@ fn a_held_create_of_a_box_whose_order_was_erased_between_the_ask_and_the_owners_
     assert_eq!(asked(&mut vault).iter().map(|one| one.ups).sum::<u32>(), 0, "no box was asked of the provider for the erased order");
     assert_eq!(vault.open_asks().len() - asks_before, 0, "no ask is left");
 }
+
+/// A person's let-go is bound to the box's row like the loop's. A caller who is asked first names the box's row in
+/// the frame (`ActInput::binds`): the Owner's ONE yes then covers the let-go and its request to the provider.
+#[test]
+fn a_members_let_go_whose_frame_names_the_boxs_row_is_one_ask_and_one_down_under_the_owners_one_yes() {
+    let (mut vault, box_id) = a_box_up_at(rent_filler::provider_whose_down_asks_in_the_class_of_the_let_go(), "box-a-member-lets-go");
+    let bea = vault.let_in("Bea", Some(home()));
+    vault.give(core_pack_api::decls::grant::Holder::person(bea.person), None, &[verbs::BOX_LET_GO], core_grant::Reach::At(home()));
+    let asks_before = vault.open_asks().len();
+    let frame = ActInput { args: postcard::to_allocvec(&BoxRef { box_id }).expect("plain data"), binds: vec![core_pack_api::rows::store::RowKey::by_id(kinds::BOX, box_id)], ..ActInput::default() };
+    let CallAnswer::Held { held, .. } = vault.call(Some(bea.key), verbs::BOX_LET_GO, frame, home()) else { panic!("a member's let-go asks the Owner first") };
+    assert_eq!((vault.open_asks().len() - asks_before, downs(&mut vault)), (1, 0), "one ask, and nothing went out before his yes");
+    vault.answer_the_ask_of(held);
+    let (_, refused) = vault.ticks_and_refusals(8);
+    assert!(refused.is_empty(), "{refused:?}");
+    assert_eq!((vault.open_asks().len() - asks_before, downs(&mut vault)), (0, 1), "his one yes covered the let-go and its request: one request went out, and no second ask stands");
+}
+
+/// Every act that writes a box's row takes the mark of its held request away, so an ask can stand with no mark.
+/// Here the loop's request is held, and the Owner then lets the box go himself: his own call is not held, sends one
+/// request at once and writes the box's row. His later yes to the old ask sends nothing more: that request was
+/// bound to the row as it stood.
+#[test]
+fn a_held_down_whose_box_the_owner_then_lets_go_himself_ends_envelope_changed_at_his_yes_and_one_request_was_sent() {
+    let (mut vault, box_id) = a_box_up_at(rent_filler::provider_whose_down_asks(), rent_filler::DELETE_DOES_NOT_TAKE);
+    let asks_before = vault.open_asks().len();
+    vault.tick_after(31_000);
+    assert_eq!((vault.open_asks().len() - asks_before, downs(&mut vault), marks_and_box_versions(&mut vault).0), (1, 0, 1), "the loop's request is held and marked beside the box");
+    done(vault.owner_answer(verbs::BOX_LET_GO, &BoxRef { box_id }, home()), &verbs::BOX_LET_GO);
+    assert_eq!((let_go_so_far(&mut vault), marks_and_box_versions(&mut vault).0), ((1, vec![(BoxState::LettingGo, 1)]), 0), "his own request went out at once, is counted on the box's row, and the mark is gone");
+    let (receipts, _) = vault.confirm_every_open_ask();
+    let ended: Vec<String> = receipts.iter().filter_map(|receipt| Some(format!("{} {}", receipt.verb, receipt.word.as_ref()?))).collect();
+    assert_eq!(ended, vec![format!("{} gate.envelope_changed", rent_filler::entry("down"))], "the yes to the old ask drops the held request");
+    assert_eq!((vault.open_asks().len() - asks_before, downs(&mut vault)), (0, 1), "one request reached the provider in all, and no ask is left");
+}

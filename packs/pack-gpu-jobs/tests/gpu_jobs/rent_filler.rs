@@ -92,22 +92,28 @@ pub fn provider(ends_box: bool) -> (Declaration, Provider) {
 
 /// A provider whose create is told `word` (`None`: the core has told nothing yet; a test says it with `core_tells`).
 pub fn provider_told(ends_box: bool, word: Option<bool>) -> (Declaration, Provider) {
-    provider_of(ends_box, word, false, false)
+    provider_of(ends_box, word, None, false)
 }
 
 /// A provider whose entry that takes a box down ASKS (it deletes, one way): a call of it from a job is held for
 /// the Owner's yes.
 pub fn provider_whose_down_asks() -> (Declaration, Provider) {
-    provider_of(true, Some(true), true, false)
+    provider_of(true, Some(true), Some(classes::DELETE_ITEMS), false)
+}
+
+/// The same, with the entry declared in the class of the offerer's own let-go (reversible work, one way): it asks
+/// when a job calls it, and one yes to a let-go of that class may cover it.
+pub fn provider_whose_down_asks_in_the_class_of_the_let_go() -> (Declaration, Provider) {
+    provider_of(true, Some(true), Some(classes::REVERSIBLE_WORK), false)
 }
 
 /// A provider whose entry that makes a box ASKS (declared one way, in a class that asks): a rent's call of it is
 /// held for the Owner's yes.
 pub fn provider_whose_up_asks() -> (Declaration, Provider) {
-    provider_of(true, Some(true), false, true)
+    provider_of(true, Some(true), None, true)
 }
 
-fn provider_of(ends_box: bool, word: Option<bool>, down_asks: bool, up_asks: bool) -> (Declaration, Provider) {
+fn provider_of(ends_box: bool, word: Option<bool>, down_asks: Option<Name>, up_asks: bool) -> (Declaration, Provider) {
     let mut d = Declaration::new(Name::new(PROVIDER), Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
     d.kinds = vec![KindDecl::new(BOXES, BOXES, Shape::Table), KindDecl::new(REPORTS, REPORTS, Shape::Table)];
@@ -115,7 +121,10 @@ fn provider_of(ends_box: bool, word: Option<bool>, down_asks: bool, up_asks: boo
     d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
     let read = |last: &str, operation: Name, request: Name, answer: Name| VerbDecl::read(entry(last), request, answer).filling(ports::RENT, operation);
     let write = |last: &str, operation: Name, request: Name| VerbDecl::write(entry(last), request, form::RENT_STATE, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]).filling(ports::RENT, operation);
-    let down = if down_asks { VerbDecl::write(entry("down"), form::RENT_DOWN, form::RENT_STATE, classes::DELETE_ITEMS, Undo::OneWay, &[ROWS]).filling(ports::RENT, ports::RENT_DOWN) } else { write("down", ports::RENT_DOWN, form::RENT_DOWN) };
+    let down = match down_asks {
+        Some(class) => VerbDecl::write(entry("down"), form::RENT_DOWN, form::RENT_STATE, class, Undo::OneWay, &[ROWS]).filling(ports::RENT, ports::RENT_DOWN),
+        None => write("down", ports::RENT_DOWN, form::RENT_DOWN),
+    };
     let up = if up_asks { VerbDecl::write(entry("up"), form::RENT_UP, form::RENT_STATE, classes::DELETE_ITEMS, Undo::OneWay, &[ROWS]).filling(ports::RENT, ports::RENT_UP) } else { write("up", ports::RENT_UP, form::RENT_UP) };
     let becomes = VerbDecl::write(BECOMES, form::RENT_STATE, form::RENT_STATE, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]);
     let core_tells = VerbDecl::write(CORE_TELLS, form::UP_TOLD, form::NOTHING, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]);
