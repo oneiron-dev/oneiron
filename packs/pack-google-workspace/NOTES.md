@@ -1,14 +1,12 @@
 # pack-google-workspace: notes of the first build and of its first mend run
 
-- Lines of Rust: 2,602, of which tests 1,106 and code 1,496 (`tools/check_budget.py`; `src/tests.rs`,
-  `tests/google_workspace/`), against 2,984 old lines carried (3,292 in scope, less the 308 the brief drops; the
-  Microsoft workbook module of 418 lines is not this pack's).
-- `cargo check -p pack-google-workspace` after a one-line edit: 0.24 s (workspace 0.36 s); `cargo test -p
-  pack-google-workspace`: 1.30 s (`tools/crate_seconds.sh` on the builders' machine with other builders running).
-- Tests: 30 (18 of the declaration and the pure parts, six of them properties; 12 through the Gate in one binary).
-  All 30 were run again after the merge of `rebuild` that brought the secret scan on every save and the cut of the
-  Gate's own tests: 30 passed, none ignored; no door went red on the scan, and no test of this pack uses an opened
-  step of the Gate. The two pins of G17 ("today") still hold: the core has not changed there.
+- Lines of Rust: 2,773, of which tests 1,230 and code 1,543 (after the first mend run: code +47, tests +124; the
+  first build had 1,496 and 1,106), against 2,984 old lines carried (3,292 in scope, less the 308 the brief drops;
+  the Microsoft workbook module of 418 lines is not this pack's).
+- `cargo check -p pack-google-workspace` after a one-line edit: 0.37 s; `cargo test -p pack-google-workspace`:
+  2.57 s, on the builders' machine with other builders running.
+- Tests: 34 (20 of the declaration and the pure parts, six of them properties; 14 through the Gate in one binary),
+  all passed, none ignored, after the merge of `rebuild` that brought landing 83.
 
 ## What it is
 The pack `google`: twelve typed tools for Google Sheets, Docs, Slides and Drive behind the port `tools.module` of
