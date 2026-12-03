@@ -113,17 +113,19 @@ pub enum DrawStep {
 }
 
 /// The pools a track draws, in order: one order for rung 1 and one for every later rung. What the three tracks
-/// mean, not a lane's number: demand takes the hold, the floor, the market; interest the hold, the floor, the
-/// pinned pool, the market; a new idea the hold and its slot, at rung 1 only.
-pub fn draw_steps(track: Track, first_rung: bool) -> &'static [DrawStep] {
+/// mean, not a lane's number: the track the lane PINS (`lane.pinned.track`, interest or demand) takes the hold, the
+/// floor, the pinned pool, the market, and the pinned pool then the market at later rungs; the other of the two
+/// takes the hold, the floor, the market; a new idea the hold and its slot, at rung 1 only (old `gpu_line/fold.rs`:
+/// the pinned step pays only the policy's pinned track).
+pub fn draw_steps(track: Track, pinned_track: Track, first_rung: bool) -> &'static [DrawStep] {
     use DrawStep::{FirstAllowance, Floor, Market, Pinned};
-    match (track, first_rung) {
-        (Track::Demand, true) => &[FirstAllowance, Floor, Market],
-        (Track::Demand, false) => &[Market],
-        (Track::Interest, true) => &[FirstAllowance, Floor, Pinned, Market],
-        (Track::Interest, false) => &[Pinned, Market],
-        (Track::NewIdea, true) => &[FirstAllowance, Floor],
-        (Track::NewIdea, false) => &[],
+    match (track, track == pinned_track, first_rung) {
+        (Track::NewIdea, _, true) => &[FirstAllowance, Floor],
+        (Track::NewIdea, _, false) => &[],
+        (_, true, true) => &[FirstAllowance, Floor, Pinned, Market],
+        (_, true, false) => &[Pinned, Market],
+        (_, false, true) => &[FirstAllowance, Floor, Market],
+        (_, false, false) => &[Market],
     }
 }
 
@@ -536,9 +538,13 @@ pub(crate) mod tests {
 
     #[test]
     fn the_draw_steps_keep_the_meaning_of_each_track() {
-        assert_eq!(draw_steps(Track::NewIdea, false), &[] as &[DrawStep]);
-        assert_eq!(draw_steps(Track::Interest, true)[0], DrawStep::FirstAllowance);
-        assert!(!draw_steps(Track::Demand, true).contains(&DrawStep::Pinned));
+        assert_eq!(draw_steps(Track::NewIdea, Track::Interest, false), &[] as &[DrawStep]);
+        assert_eq!(draw_steps(Track::Interest, Track::Interest, true)[0], DrawStep::FirstAllowance);
+        assert!(!draw_steps(Track::Demand, Track::Interest, true).contains(&DrawStep::Pinned));
+        // A lane that pins demand: demand draws the pinned pool at every rung, interest never does.
+        assert_eq!(draw_steps(Track::Demand, Track::Demand, false), &[DrawStep::Pinned, DrawStep::Market]);
+        assert!(draw_steps(Track::Demand, Track::Demand, true).contains(&DrawStep::Pinned));
+        assert!(!draw_steps(Track::Interest, Track::Demand, true).contains(&DrawStep::Pinned));
         assert_eq!(ShareRule::of_name("posterior"), Some(ShareRule::Posterior));
         assert!(offers_valid(&["a".into(), "b".into()]) && !offers_valid(&["a".into(), "a".into()]));
         assert!(!offers_valid(&[" ".into()]));

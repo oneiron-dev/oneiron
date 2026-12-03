@@ -317,7 +317,7 @@ pub struct NoRoom {
 pub fn draw_order(room: &PeriodRoom<'_>, ask: &DrawAsk) -> Vec<Pool> {
     let policy = &room.period().policy;
     let first_rung = matches!(ask.purpose, DrawPurpose::Claim { rung: 1 } | DrawPurpose::FirstAllowanceHold);
-    draw_steps(ask.track, first_rung)
+    draw_steps(ask.track, policy.pinned_track, first_rung)
         .iter()
         .filter_map(|step| match step {
             DrawStep::FirstAllowance => {

@@ -124,12 +124,13 @@ NOT kept, each with its reason:
   from the next period on, not inside the standing one.
 - `lane.offers` names a machine by its full id as text (`Id::to_hex`, 66 characters; `offer_of_machine`): `gpu.offer` is keyed by
   the machine's id.
-- `// CHOICE[lane-plain-tables]`: ALL SEVEN KINDS ARE PLAIN TABLES of the pack's own. The brief declares
-  `lane.period`, `lane.arm` and `lane.claim` as Entities and `lane.seat`, `lane.review`, `lane.notice` as Records of
-  Memory's. An arm's row therefore holds its title, contract path and runner model in a table row: the core's search
-  does not find an arm by its title, and the arm goes with no erase but its own (which the core's `memory.erase`
-  does reach, with the reviews and notices under it: proved). A second run that makes the arm an Entity with its
-  title as the document keeps the keys under it as they are (`<arm>/<part>`).
+- `// CHOICE[lane-plain-tables]`, AS MENDED by the second reading's ruling (what a person or an agent wrote about a
+  lane is Memory's, with the project as its source): the seven kinds stay tables of the pack's own, but EVERY row is
+  written through Memory's `put_table_row` naming the lane's project (an Entity of Memory's) as its source, so the
+  Owner's erase of the lane's project takes them all with the body switched off (proved by a scan of every stored
+  row). NOT DONE: the brief's shapes (`lane.period`, `lane.arm`, `lane.claim` Entities; `lane.seat`, `lane.review`,
+  `lane.notice` Records), so the core's search does not find an arm by its title; and the FAMILY as a source (need
+  LANE-N2, narrowed: its project is not shown at the lane's place, and a row of a pack's table is no source).
 - An arm's id is its logical key (the lane, the family, the contract it pins, the arm it supersedes): the admit's own
   rules leave one arm for each, so the same admit on two machines is one row. An arm's key is that id alone, so its
   reviews and notices go with its erase; the price is that a read of a lane's arms scans the arms' table and keeps
@@ -158,13 +159,17 @@ NOT kept, each with its reason:
   the same code of the hook and is not tried through a door.
 
 ## What stays after an erase, and why
-- The Owner's erase of an arm's row takes the row (its title, contract path, runner model, ledger ids, card digest)
-  and, by `erased_with`, its reviews, its notices and (when built) its claims: all are keyed `<arm>/<part>`. Proved
-  by a scan of every stored row for the title, with the body switched off.
-- What stays: `lane.period` (the policy, ids of families and seats, seconds, a two-rule period's seed of random
-  bytes: a minted period keeps the tallies it was divided by, as numbers by family id), `lane.seat` (ids, a track, the actor who seated), `lane.proposal` (ids and
-  seconds). None holds a word of content, an address or a name. A verdict's text is checked against its bound and
-  not stored; a review keeps the SHA-256 of its evidence, not the evidence.
+- The Owner's erase of the LANE'S PROJECT takes every row the lane wrote (period, seat, proposal, arm, review,
+  notice) and their lineage: each names the project as its source. Proved by a scan of every stored row, body off.
+- The Owner's erase of an arm's row takes the row (its title, contract path, runner model, ledger ids, card digest,
+  each rung's verdict with its text, numbers, result and evidence digests) and, by `erased_with`, its reviews, its
+  notices and (when built) its claims: all are keyed `<arm>/<part>`. Proved by a scan for the title, body off.
+- The erase of a FAMILY's project reaches none of the lane's rows about it (need LANE-N2, narrowed). Until then the
+  arm's and the seat's rows keep the ids of the actors who admitted, judged, reviewed and seated (the old code
+  scrubbed them on a person's erase: NOT DONE).
+- What stays while the lane stands: `lane.period` (the policy, ids of families and seats, seconds, a two-rule
+  period's seed of random bytes, stored in clear until its end: need LANE-N6), `lane.seat` (ids, a track, the actor
+  who seated, the seats it replaced in the period), `lane.proposal` (ids and seconds).
 - A write answers ids and states only.
 
 ## NOT done, each with its reason
