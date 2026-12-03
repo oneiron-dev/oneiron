@@ -8,8 +8,8 @@
 // sentence stops, commas, quotes, brackets and `=`. A phrase is one segment of only list words
 // (`words: a b c ...`, a quoted value), or a run of one-word segments (`1. a` `2. b` ..., `a, b,
 // c`, a JSON array), where a segment of only digits (a number of a list) does not break the run
-// and one more list word on either edge is a label. A run of list words inside a sentence is prose,
-// and a run with a wrong checksum is no wallet.
+// and one more list word on one edge is a label; a longer run is a list, not a phrase. A run of
+// list words inside a sentence is prose, and a run with a wrong checksum is no wallet.
 
 use super::wordlist::WORDS;
 use sha2::{Digest, Sha256};
