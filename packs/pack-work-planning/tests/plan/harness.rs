@@ -33,14 +33,9 @@ pub fn definition(label: &str) -> Id {
 
 pub struct Plans {
     pub vault: Vault,
-    /// The line each payer's launches are quoted on, opened by the Owner when that payer first launches.
-    lines: std::collections::BTreeMap<Id, Id>,
 }
 
-/// What the tests' launches quote, in the line's unit: three runs at the forecast's prior of 8,000.
-pub const QUOTE: u64 = 24_000;
-
-/// The unit of a launch's quote: the payer's line's own.
+/// The unit of the line a child's paid call is quoted on.
 pub fn unit() -> proofs_host::Unit {
     proofs_host::Unit::new(proofs_host::UnitClass::Cash, Name::new("line.unit_of_payer"))
 }
@@ -65,7 +60,7 @@ impl Plans {
         vault.install(&pack_agent_definitions::declaration());
         vault.install(&dispatch_fixture::declaration());
         vault.install(&declaration());
-        Plans { vault, lines: std::collections::BTreeMap::new() }
+        Plans { vault }
     }
 
     pub fn member(&mut self, label: &str, at: Option<Place>) -> Member {
@@ -97,25 +92,20 @@ impl Plans {
         proofs_host::decode(&proofs_host::done(answer, &verb).0)
     }
 
-    /// The caller's own line with room for every quote of the tests, opened by the Owner at the project.
-    pub fn line_of(&mut self, who: Option<&Member>) -> Id {
-        let payer = who.map_or_else(|| self.vault.owner_person().into(), |member| member.id);
-        if let Some(line) = self.lines.get(&payer) {
-            return *line;
-        }
-        let line = self.vault.open_line_with_cap(core_pack_api::decls::people::PersonId(payer), unit(), project(), 1_000_000).0;
-        self.lines.insert(payer, line);
-        line
+    /// One call. No frame of the pack's carries money: a launch names no quote and no payer.
+    pub fn answer<T: Serialize>(&mut self, who: Option<&Member>, verb: Name, args: &T, place: Place) -> CallAnswer {
+        let frame = core_pack_api::ActInput { args: postcard::to_allocvec(args).expect("plain data"), ..Default::default() };
+        self.vault.call(who.map(|member| member.key), verb, frame, place)
     }
 
-    /// One call. A launch makes money leave: its frame names the quote and the caller's line.
-    pub fn answer<T: Serialize>(&mut self, who: Option<&Member>, verb: Name, args: &T, place: Place) -> CallAnswer {
-        let mut frame = core_pack_api::ActInput { args: postcard::to_allocvec(args).expect("plain data"), ..Default::default() };
-        if verb == verbs::LAUNCH {
-            frame.payer = Some(self.line_of(who));
-            frame.amount = Some(QUOTE);
-        }
-        self.vault.call(who.map(|member| member.key), verb, frame, place)
+    /// Every hold that stands in the vault, on any line: its amount and its stage.
+    pub fn holds(&mut self) -> Vec<(u64, core_line::HoldStage)> {
+        self.stored().into_iter().filter_map(|(_, row)| core_line::hold_row_of(&row)).map(|hold| (hold.amount, hold.stage)).collect()
+    }
+
+    /// What a line's count says was charged.
+    pub fn spent(&mut self, line: Id) -> u64 {
+        self.stored().into_iter().filter(|(key, _)| key.table == core_line::TABLE_COUNT).filter_map(|(_, row)| row.read::<core_line::CountRow>()).filter(|count| count.line.0 == line).map(|count| count.spent).sum()
     }
 
     /// A call at the project that must be refused: its refusal.

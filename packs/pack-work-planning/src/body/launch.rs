@@ -1,5 +1,5 @@
-//! The forecast and the launch: `plan.forecast`, `plan.launch.open`, `plan.launch`. The forecast is a quote and no
-//! second cap; the launch writes its own row first, then starts one child for each task that names an agent
+//! The forecast and the launch: `plan.forecast`, `plan.launch.open`, `plan.launch`. The forecast is a quote; the
+//! launch holds no money (each child's paid call carries its own), writes its own row first, then starts one child for each task that names an agent
 //! definition and waits on nothing without a result, through `dispatch.spawn`, each under an id made from the plan
 //! and the task's local key, so the same launch sent again starts nothing twice.
 
@@ -63,24 +63,35 @@ impl Act<'_> {
     }
 
     /// The launch starts what was reviewed, or nothing. A spawn carries a definition, a need and a prompt: a cut
-    /// whose choices hold more (models, a team's shape and width, a budget asked) cannot be started as reviewed
-    /// yet, and a cut that froze no need has none to start a child for.
-    fn as_reviewed<'p>(&self, plan: &'p Loaded) -> Result<&'p Name, Refusal> {
+    /// whose choices hold more (models, a team's shape and width) cannot be started as reviewed yet, and a cut
+    /// that froze no need has none to start a child for. What the cut asked for the whole plan is the plan's cap:
+    /// a forecast above it starts nothing. The pack's own check, in the forecast's unit: it takes no hold.
+    fn as_reviewed<'p>(&self, plan: &'p Loaded) -> Result<(&'p Name, Forecast), Refusal> {
         let not = |why: &str| Refusal::new(words::LAUNCH_NOT_AS_REVIEWED, format!("the launch would not start what was reviewed: {why}"));
         let choices = &plan.record.choices;
         if !(choices.shape.trim().is_empty() || choices.shape.trim().eq_ignore_ascii_case("solo")) || choices.width > 1 {
             return Err(not("the cut chose a team's shape, and a launch starts no team yet"));
         }
-        if !choices.models.is_empty() || plan.record.budget_ask.is_some() {
-            return Err(not("the cut chose models or asked a budget, and a spawn carries neither yet"));
+        if !choices.models.is_empty() {
+            return Err(not("the cut chose models, and a spawn carries none yet"));
         }
-        plan.record.need.as_ref().ok_or_else(|| not("the cut froze no need for its children"))
+        let need = plan.record.need.as_ref().ok_or_else(|| not("the cut froze no need for its children"))?;
+        let stated = self.state(plan, crate::forecast::UNIT_TOKENS, &LineTerms { cap: None, spendable: None })?;
+        match plan.record.budget_ask {
+            Some(cap) if stated.expected.units > cap => Err(Refusal::new(words::FORECAST_OVER_CAP, format!("the launch is forecast at {} and the plan's cap is {cap}: cut the plan with a cap that holds its forecast", stated.expected.units))),
+            _ => Ok((need, stated)),
+        }
     }
 
     /// `plan.launch.open`: the first half of a launch, the launch's own row. `plan.launch` calls it before it
     /// starts a child, as an act of its own that lands by itself: no child stands before the row that says the
     /// plan was launched, by whom, when and at what forecast. A plan has one launch: opened again, it answers.
+    /// Only `plan.launch` calls it (the one call of this verb in the pack's body, with the launch's own plan): a
+    /// call no body of this pack made is refused, so the row never stands for a launch that did not run.
     pub fn launch_open(&self, args: PlanRef) -> Result<Answer, Refusal> {
+        if self.core.calling_pack() != Some(crate::PACK) {
+            return Err(Refusal::new(words::NOT_INSIDE_A_LAUNCH, "the launch's own row is written inside plan.launch: launch the plan"));
+        }
         let plan = self.load_plan(args.plan)?;
         self.planner_at_the_plans_place(&plan)?;
         self.applied(&plan).ok_or_else(|| Refusal::new(words::PLAN_NOT_APPLIED, "the plan's tasks are not made yet: apply it first"))?;
@@ -90,8 +101,7 @@ impl Act<'_> {
         if let Some(stands) = self.view.get(&key).and_then(|row| row.read_in_form::<LaunchRow>().ok()) {
             return done(&opened(stands.wide), Batch::new());
         }
-        self.as_reviewed(&plan)?;
-        let stated = self.state(&plan, crate::forecast::UNIT_TOKENS, &LineTerms { cap: None, spendable: None })?;
+        let (_, stated) = self.as_reviewed(&plan)?;
         let wide = self.wide(&stated);
         let row = LaunchRow { plan: plan.plan, launch, children: Vec::new(), expected_units: stated.expected.units, wide };
         let batch = self.core.memory().put_table_row(self.view, self.kind(&kinds::LAUNCH), &self.writer(), self.draft(key, &kinds::LAUNCH, plan.place, &row)?, std::slice::from_ref(&plan.key))?;
@@ -106,7 +116,7 @@ impl Act<'_> {
         self.planner_at_the_plans_place(&plan)?;
         let tasks = self.applied(&plan).ok_or_else(|| Refusal::new(words::PLAN_NOT_APPLIED, "the plan's tasks are not made yet: apply it first"))?;
         // The need is the one the cut froze: the caller's is compared with it, never taken in its place.
-        let need = self.as_reviewed(&plan)?;
+        let (need, _) = self.as_reviewed(&plan)?;
         if need != &args.need {
             return Err(Refusal::new(words::LAUNCH_NOT_AS_REVIEWED, format!("the launch names the need {} and the cut froze {need}", args.need)));
         }

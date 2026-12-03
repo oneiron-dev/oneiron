@@ -174,8 +174,7 @@ impl Act<'_> {
             Nested::Held(held) => return Ok(Answer::waiting_on(held)),
             Nested::Done(_) | Nested::DoneBefore => {}
         }
-        // The launch is the one paid act: the Gate judges the line and holds the quote there.
-        match self.nested_paid::<_, Launched>(&verbs::LAUNCH, &LaunchArgs { plan, need: args.need }, binds, args.payer, args.quote)? {
+        match self.nested::<_, Launched>(&verbs::LAUNCH, &LaunchArgs { plan, need: args.need }, binds)? {
             Nested::Done(launched) => Ok(done(&launched, Batch::new())?.ending_in(receipts::LAUNCHED)),
             Nested::Held(held) => Ok(Answer::waiting_on(held)),
             Nested::DoneBefore => Err(Refusal::new(words::TASK_NOT_AT_HAND, "the run was launched before and its answer is withheld")),

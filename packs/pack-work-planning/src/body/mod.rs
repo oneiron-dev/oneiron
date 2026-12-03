@@ -92,12 +92,6 @@ impl<'a> Act<'a> {
         self.nested_frame(verb, ActInput { args: encode(args), binds, ..ActInput::default() })
     }
 
-    /// A nested call of a verb that makes money leave: its frame names the line that pays and the quote, which the
-    /// Gate judges and holds for that inner act.
-    pub fn nested_paid<A: Serialize, T: DeserializeOwned>(&self, verb: &Name, args: &A, binds: Vec<RowKey>, payer: Option<Id>, amount: Option<u64>) -> Result<Nested<T>, Refusal> {
-        self.nested_frame(verb, ActInput { args: encode(args), binds, payer, amount, ..ActInput::default() })
-    }
-
     fn nested_frame<T: DeserializeOwned>(&self, verb: &Name, frame: ActInput) -> Result<Nested<T>, Refusal> {
         match self.core.call_verb(verb, &frame.encode()) {
             InnerCall::Done(bytes) => postcard::from_bytes(&bytes).map(Nested::Done).map_err(|_| Refusal::new(words::ROW_UNREADABLE, format!("the answer of {verb} does not read as its published form"))),

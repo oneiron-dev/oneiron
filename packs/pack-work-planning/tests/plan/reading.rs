@@ -136,13 +136,10 @@ fn a_workflows_run_starts_its_first_step_alone_and_a_later_step_only_when_the_st
     let mut plans = Plans::open();
     let (draft, review, publish) = (plans.saved_definition("Drafter"), plans.saved_definition("Reviewer"), plans.saved_definition("Publisher"));
     let saved: WorkflowSaved = plans.done(None, verbs::WORKFLOW_SAVE, &WorkflowSaveArgs { workflow: None, expected_revision: 0, name: "the almanac line".into(), definitions: vec![draft, review, publish], forked_from: None });
-    let payer = plans.line_of(None);
-    let run: Launched = plans.done(None, verbs::WORKFLOW_RUN, &WorkflowRunArgs { workflow: saved.workflow, revision: saved.revision, line: "print the spring issue".into(), need: need(), payer: Some(payer), quote: Some(super::harness::QUOTE) });
+    let run: Launched = plans.done(None, verbs::WORKFLOW_RUN, &WorkflowRunArgs { workflow: saved.workflow, revision: saved.revision, line: "print the spring issue".into(), need: need() });
     let tasks = plans.plan(None, run.plan).tasks;
     assert_eq!((tasks.len(), run.children.iter().map(|child| child.task).collect::<Vec<_>>(), run.waiting, plans.rows_of("dispatch.run")), (3, vec![tasks[0]], 2, 1), "the first step starts alone");
-    let line = plans.line_of(None);
-    let held: Vec<u64> = plans.stored().into_iter().filter_map(|(_, row)| core_line::hold_row_of(&row)).filter(|hold| hold.line.0 == line).map(|hold| hold.amount).collect();
-    assert_eq!(held, vec![super::harness::QUOTE], "the run's quote is held once on the line that pays");
+    assert_eq!(plans.holds(), Vec::new(), "the run takes no hold: each child's paid call carries its own money");
     // Sent again while the first step has no result: nothing starts and no row is written.
     let rows = plans.rows_of("plan.launch_row");
     let again: Launched = plans.done(None, verbs::LAUNCH, &LaunchArgs { plan: run.plan, need: need() });
@@ -188,7 +185,8 @@ fn an_apply_stops_with_a_word_at_a_task_that_stands_under_the_plans_key_and_is_n
 }
 
 /// A launch starts what the cut froze, or nothing: another need than the cut's, a cut that froze none, and choices
-/// a spawn cannot carry (models, a team's shape, a budget asked) are refused and start no child.
+/// a spawn cannot carry (models, a team's shape) are refused and start no child. (The budget the cut asked is the
+/// plan's cap: its own door below.)
 #[test]
 fn a_launch_starts_what_the_cut_froze_or_nothing_another_need_or_choices_a_spawn_cannot_carry_are_refused_and_start_no_child() {
     let mut plans = Plans::open();
@@ -208,7 +206,6 @@ fn a_launch_starts_what_the_cut_froze_or_nothing_another_need_or_choices_a_spawn
         pack_work_planning::forms::CutArgs { need: None, ..cut("no need frozen") },
         pack_work_planning::forms::CutArgs { choices: Choices { shape: "solo".into(), models: vec!["stand-in-model".into()], width: 1 }, ..cut("a model chosen") },
         pack_work_planning::forms::CutArgs { choices: Choices { shape: "vote:3".into(), models: Vec::new(), width: 3 }, ..cut("a team's shape") },
-        pack_work_planning::forms::CutArgs { budget_ask: Some(5_000), ..cut("a budget asked") },
     ];
     for args in odd {
         let title = args.title.clone();
@@ -220,42 +217,75 @@ fn a_launch_starts_what_the_cut_froze_or_nothing_another_need_or_choices_a_spawn
     assert_eq!((done.children.len(), plans.rows_of("dispatch.run")), (1, 1), "the launch as reviewed goes");
 }
 
-/// The gate's sentence 3, its first half: money leaving. A launch quoted above the room of the line that pays is
-/// refused whole by the Gate's hold, with the numbers, and starts nothing; after the cap is raised it goes, under
-/// one hold of the quote. (The children's draw from that hold and its rest coming back wait for the core.)
+/// A nested paid call's money is the callee's: a launch declares none, so its frame carries no quote and no payer
+/// and it takes no hold. Each child's own paid call is charged to the line once; the launch, and the launch sent
+/// again, charge nothing. (The children's paid calls are the fixture's paid verb, called by the test.)
 #[test]
-fn a_launch_quoted_above_the_room_of_its_line_is_refused_whole_with_the_numbers_and_goes_after_the_cap_is_raised_under_one_hold() {
-    use core_pack_api::ActInput;
+fn a_launch_of_two_children_takes_no_hold_and_charges_nothing_and_each_childs_own_paid_call_is_charged_once() {
+    use super::dispatch_fixture::PAID_CALL;
+    use core_line::HoldStage::Spent;
     let mut plans = Plans::open();
-    let mut specs = vec![spec("build", "dig the trenches", &[]), spec("docs", "draw the map", &[]), spec("ship", "plant the saplings", &[])];
-    for (spec, label) in specs.iter_mut().zip(["first", "second", "third"]) {
+    let mut specs = vec![spec("build", "dig the trenches", &[]), spec("docs", "draw the map", &[])];
+    for (spec, label) in specs.iter_mut().zip(["first", "second"]) {
         spec.definition = Some(definition(label));
     }
     let plan = plans.cut(None, &cut_of("orchard relocation", None, specs));
     plans.apply(None, plan);
-    // Three children at the forecast's prior of 8,000 are quoted at 24,000; the line has room for two.
+    // The line has room for exactly the two children's calls: both go only if the launch took none of it.
     let owner = plans.vault.owner_person();
-    let line = plans.vault.open_line_with_cap(owner, super::harness::unit(), project(), 16_000);
-    let launch = |plans: &mut Plans| {
-        let frame = ActInput { args: postcard::to_allocvec(&LaunchArgs { plan, need: need() }).expect("plain data"), payer: Some(line.0), amount: Some(24_000), ..Default::default() };
-        plans.vault.call(None, verbs::LAUNCH, frame, project())
+    let line = plans.vault.open_line_with_cap(owner, super::harness::unit(), project(), 16_000).0;
+    let launch = LaunchArgs { plan, need: need() };
+    let launched: Launched = plans.done(None, verbs::LAUNCH, &launch);
+    assert_eq!((launched.children.len(), plans.holds(), plans.spent(line)), (2, Vec::new(), 0), "the launch started two children, held nothing and charged nothing");
+    for child in &launched.children {
+        let frame = core_pack_api::ActInput { args: postcard::to_allocvec(&child.child).expect("plain data"), payer: Some(line), amount: Some(8_000), ..Default::default() };
+        done(plans.vault.call(None, PAID_CALL, frame, project()), &PAID_CALL);
+    }
+    assert_eq!((plans.holds(), plans.spent(line)), (vec![(8_000, Spent), (8_000, Spent)], 16_000), "each child's call is charged once, and the whole room was the children's");
+    let again: Launched = plans.done(None, verbs::LAUNCH, &launch);
+    assert_eq!((again.children, plans.holds().len(), plans.spent(line)), (launched.children, 2, 16_000), "the launch sent again charges nothing");
+}
+
+/// The launch's cap is the plan's own, and the pack's own check: a launch whose forecast is above what the cut
+/// asked for the whole plan is refused with the numbers before any child and takes no hold; the same work cut
+/// with room for its forecast goes. (The gate's sentence 3 asks a refusal by the hold of a root of work: G55.)
+#[test]
+fn a_launch_whose_forecast_is_above_the_plans_cap_is_refused_with_the_numbers_before_any_child_and_takes_no_hold() {
+    let mut plans = Plans::open();
+    // Three children at the forecast's prior of 8,000 are forecast at 24,000.
+    let three = |title: &str, cap: u64| {
+        let mut specs = vec![spec("build", "dig the trenches", &[]), spec("docs", "draw the map", &[]), spec("ship", "plant the saplings", &[])];
+        for (spec, label) in specs.iter_mut().zip(["first", "second", "third"]) {
+            spec.definition = Some(definition(label));
+        }
+        pack_work_planning::forms::CutArgs { budget_ask: Some(cap), ..cut_of(title, None, specs) }
     };
-    let holds = |plans: &mut Plans| -> Vec<u64> {
-        let holds = plans.vault.stored_rows().into_iter().filter_map(|(_, row)| core_line::hold_row_of(&row)).filter(|hold| hold.line == line).map(|hold| hold.amount).collect();
-        plans.vault.reopen();
-        holds
-    };
-    let refusal = refused(launch(&mut plans));
-    assert_eq!(refusal.word, core_line::words::OVER_CAP, "{}", refusal.why);
+    let tight = plans.cut(None, &three("orchard relocation", 16_000));
+    plans.apply(None, tight);
+    let refusal = plans.refused(None, verbs::LAUNCH, &LaunchArgs { plan: tight, need: need() });
+    assert_eq!(refusal.word, words::FORECAST_OVER_CAP, "{}", refusal.why);
     assert!(refusal.why.contains("24000") && refusal.why.contains("16000"), "the refusal carries the numbers: {}", refusal.why);
-    assert_eq!((plans.rows_of("dispatch.run"), plans.rows_of("plan.launch_row"), holds(&mut plans)), (0, 0, Vec::new()), "refused whole: no child, no row, no hold");
-    // The Owner raises the cap at the line's own item: the same launch goes.
-    use core_gate::core_body::part_a::setting::{SET, SlotValue};
-    let cap = SlotValue { key: core_line::KEY_CAP, place: core_line::cap_place(&line), value: core_pack_api::decls::setting::Value::Int(24_000) };
-    let set = plans.vault.owner_answer(SET, &cap, core_vault::log::log_place());
-    plans.vault.done_or_confirmed(set, &SET);
-    let launched: Launched = proofs_host::decode(&done(launch(&mut plans), &verbs::LAUNCH).0);
-    assert_eq!((launched.children.len(), plans.rows_of("dispatch.run"), holds(&mut plans)), (3, 3, vec![24_000]), "the three children start under one hold of the quote");
+    assert_eq!((plans.rows_of("dispatch.run"), plans.rows_of("plan.launch_row"), plans.holds()), (0, 0, Vec::new()), "refused whole: no child, no row, no hold");
+    let roomy = plans.cut(None, &three("orchard relocation, with room", 24_000));
+    plans.apply(None, roomy);
+    let launched: Launched = plans.done(None, verbs::LAUNCH, &LaunchArgs { plan: roomy, need: need() });
+    assert_eq!((launched.children.len(), plans.rows_of("dispatch.run"), plans.holds()), (3, 3, Vec::new()), "a forecast at the plan's cap goes, and holds nothing");
+}
+
+/// The launch's own row is written only inside `plan.launch` of the plan: its verb called by itself, by one who
+/// holds its power, is refused and writes nothing, and the launch then opens its own row.
+#[test]
+fn the_launchs_own_row_is_written_only_inside_a_launch_and_its_verb_called_by_itself_is_refused_and_writes_nothing() {
+    let mut plans = Plans::open();
+    let mut cut = cut_of("orchard relocation", None, vec![spec("build", "dig the trenches", &[])]);
+    cut.specs[0].definition = Some(definition("first"));
+    let plan = plans.cut(None, &cut);
+    plans.apply(None, plan);
+    let refusal = plans.refused(None, verbs::LAUNCH_OPEN, &PlanRef { plan });
+    assert_eq!(refusal.word, words::NOT_INSIDE_A_LAUNCH, "{}", refusal.why);
+    assert_eq!((plans.rows_of("plan.launch_row"), plans.plan(None, plan).state), (0, PlanState::Applied), "nothing says the plan was launched");
+    let launched: Launched = plans.done(None, verbs::LAUNCH, &LaunchArgs { plan, need: need() });
+    assert_eq!((launched.children.len(), plans.plan(None, plan).launches.len()), (1, 1), "the launch itself opens its row and starts its child");
 }
 
 /// The Owner sets a normal key of the pack; a risky one is confirmed where the vault asks him.
@@ -326,17 +356,15 @@ fn a_run_of_a_workflow_that_names_no_revision_is_refused_and_makes_nothing() {
     let mut plans = Plans::open();
     let draft = plans.saved_definition("Drafter");
     let saved: WorkflowSaved = plans.done(None, verbs::WORKFLOW_SAVE, &WorkflowSaveArgs { workflow: None, expected_revision: 0, name: "the almanac line".into(), definitions: vec![draft], forked_from: None });
-    let payer = plans.line_of(None);
-    let refusal = plans.refused(None, verbs::WORKFLOW_RUN, &WorkflowRunArgs { workflow: saved.workflow, revision: 0, line: "print the spring issue".into(), need: need(), payer: Some(payer), quote: Some(super::harness::QUOTE) });
+    let refusal = plans.refused(None, verbs::WORKFLOW_RUN, &WorkflowRunArgs { workflow: saved.workflow, revision: 0, line: "print the spring issue".into(), need: need() });
     assert_eq!(refusal.word, words::INPUT_UNREADABLE, "{}", refusal.why);
     assert_eq!((plans.rows_of("plan.plan"), plans.rows_of("tasks.task")), (0, 0));
 }
 
-/// A nested paid call's money is the callee's: a workflow's run declares none, and `plan.launch`, which it nests, is
-/// the paid act. For an agent's run the Gate asks at THAT call, once, naming the row the call binds (the
-/// workflow), and holds the quote once on the line that pays.
+/// A workflow's run declares no money and nests no paid act: an agent's run waits for the Owner, the acts it nests
+/// that are asked name the row their request is made from (the workflow), and no hold is taken on any line.
 #[test]
-fn an_agents_run_of_a_workflow_is_asked_once_for_the_paid_launch_it_nests_which_names_the_workflow_and_holds_the_quote_once() {
+fn an_agents_run_of_a_workflow_waits_for_the_owner_takes_no_hold_and_its_nested_asks_name_the_workflow() {
     use core_pack_api::decls::grant::{Holder, Reach, roles};
     use core_pack_api::rows::store::RowKey;
     let mut plans = Plans::open();
@@ -346,8 +374,7 @@ fn an_agents_run_of_a_workflow_is_asked_once_for_the_paid_launch_it_nests_which_
     let runner = super::harness::Member { id: agent.person.into(), key: agent.key };
     let draft = plans.saved_definition("Drafter");
     let saved: WorkflowSaved = plans.done(None, verbs::WORKFLOW_SAVE, &WorkflowSaveArgs { workflow: None, expected_revision: 0, name: "the almanac line".into(), definitions: vec![draft], forked_from: None });
-    let payer = plans.line_of(Some(&runner));
-    let run = WorkflowRunArgs { workflow: saved.workflow, revision: saved.revision, line: "print the spring issue".into(), need: need(), payer: Some(payer), quote: Some(super::harness::QUOTE) };
+    let run = WorkflowRunArgs { workflow: saved.workflow, revision: saved.revision, line: "print the spring issue".into(), need: need() };
     let held = plans.answer(Some(&runner), verbs::WORKFLOW_RUN, &run, project());
     assert!(matches!(held, core_gate::types::CallAnswer::Held { .. }), "an agent's run waits for the Owner: {held:?}");
     assert_eq!((plans.rows_of("plan.plan"), plans.rows_of("dispatch.run")), (0, 0), "nothing before his yes");
@@ -362,10 +389,8 @@ fn an_agents_run_of_a_workflow_is_asked_once_for_the_paid_launch_it_nests_which_
         named.extend(asks.iter().map(|ask| ask.named.iter().map(|named| named.key.clone()).collect()));
         plans.vault.confirm_every_open_ask();
     }
-    let held: Vec<u64> = plans.stored().into_iter().filter_map(|(_, row)| core_line::hold_row_of(&row)).filter(|hold| hold.line.0 == payer).map(|hold| hold.amount).collect();
-    assert_eq!((plans.rows_of("dispatch.run"), held), (1, vec![super::harness::QUOTE]), "the one step's child is started, under one hold of the quote, after {} ask(s): {named:?}", named.len());
-    // Below the run's own ask, the asks that name the workflow's row are the nested calls the run itself makes;
-    // the paid launch is among them and is asked once.
+    assert_eq!((plans.rows_of("dispatch.run"), plans.holds()), (1, Vec::new()), "the one step's child is started and no hold is taken, after {} ask(s): {named:?}", named.len());
+    // Below the run's own ask, one ask names the workflow's row alone: an act the run nests, asked once.
     let of_the_run: Vec<_> = named.iter().skip(1).filter(|keys| keys.as_slice() == [workflow_row.clone()]).collect();
-    assert_eq!(of_the_run.len(), 1, "the paid launch the run nests is asked once, and names the workflow: {named:?}");
+    assert_eq!(of_the_run.len(), 1, "one act the run nests is asked, once, and names the workflow: {named:?}");
 }

@@ -92,7 +92,8 @@ pub struct CutArgs {
     pub role: tasks::Role,
     pub specs: Vec<TaskSpec>,
     pub choices: Choices,
-    /// What the planner asks for the whole plan, in the line's unit; `None`: no ask.
+    /// The plan's cap: what the planner asks for the whole plan, in the forecast's unit. A launch whose forecast
+    /// is above it is refused before any child (`plan.forecast_over_cap`). `None`: no cap of the plan's own.
     pub budget_ask: Option<u64>,
     /// Other rows of Memory the cut was made from (what the planner's run was served): the plan goes with the
     /// erase of any of them. At most `ceilings::SOURCES`.
@@ -517,10 +518,6 @@ pub struct WorkflowRunArgs {
     /// The one line of the work the workflow is run for.
     pub line: String,
     pub need: Name,
-    /// The line that pays and the quote in its unit, handed on to the run's `plan.launch`, the one paid act: the
-    /// Gate judges and holds them there, once. (The run's own frame carries no money: a second hold would stand.)
-    pub payer: Option<Id>,
-    pub quote: Option<u64>,
 }
 
 // ---------------------------------------------------------------------------------------------

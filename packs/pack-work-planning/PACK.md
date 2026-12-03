@@ -17,13 +17,14 @@ verbs for the lead, a person or an agent.
   was not applied. Only the one who cut a plan applies, launches or withdraws it.
 - `plan.get` shows a plan, where it stands (cut, withdrawn, applied, launched), its tasks and its one launch.
 - `plan.forecast` states, before a launch, the runs, the tasks, the expected spend and what the line has left. It
-  is a quote: only the cap of the line stops a launch.
-- `plan.launch` makes money leave: its frame names the quote (in the unit of the line that pays) and that line,
-  and the Gate holds the quote before anything starts, or refuses the launch whole. The launch writes its own
-  row first (`plan.launch.open`), then starts one child for each task that names an agent definition and waits
-  on nothing without a result, through `dispatch.spawn`. Sent again, it starts the children whose waits are done
-  since; a child that stands is never started twice. It starts what the cut froze: the cut's need, and nothing
-  for a cut that chose models, a team's shape or a budget (`plan.launch_not_as_reviewed`: a spawn cannot carry
+  is a quote and holds nothing.
+- `plan.launch` holds no money and names no line: each child's paid call carries its own quote and line, and is
+  judged where it is made. What the cut asked for the whole plan is the plan's cap: a launch forecast above it
+  is refused before any child (`plan.forecast_over_cap`). The launch writes its own row first (`plan.launch.open`,
+  refused when it is called outside a launch), then starts one child for each task that names an agent definition
+  and waits on nothing without a result, through `dispatch.spawn`. Sent again, it starts the children whose waits
+  are done since; a child that stands is never started twice. It starts what the cut froze: the cut's need, and
+  nothing for a cut that chose models or a team's shape (`plan.launch_not_as_reviewed`: a spawn cannot carry
   them yet).
 - `plan.shape` ranks the shapes of a team for a need, solo first: the lead decides, a committee, a vote, a market,
   a rotation.
@@ -39,6 +40,6 @@ verbs for the lead, a person or an agent.
   record that names nobody closes the market: its award is settled once, and after it no submission, verdict or
   override is taken.
 - `plan.workflow.save`, `plan.workflow.get`, `plan.workflow.run` keep a named, ordered list of agent definitions
-  with its revisions; an edit is made at the workflow's own place. A run names the revision, the line that pays
-  and the quote; it makes one task for each step, each waiting on the one before, and starts the first step.
+  with its revisions; an edit is made at the workflow's own place. A run names the revision and carries no
+  money; it makes one task for each step, each waiting on the one before, and starts the first step.
   `plan.launch` of the plan the run answers starts each later step once the step before it has its result.

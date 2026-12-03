@@ -8,7 +8,8 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::roles;
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
-use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, RolePreset, Undo, VerbDecl, Version};
+use core_pack_api::decls::setting::Loss;
+use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, MoneyOut, PayerLine, Pin, Quote, RolePreset, Undo, VerbDecl, Version};
 use pack_work_planning::forms::dispatch::{SpawnArgs, Spawned};
 use serde::{Deserialize, Serialize};
 
@@ -18,6 +19,9 @@ const OFF: Name = Name::new("dispatch.fixture_off");
 pub const SPAWN: Name = Name::new("dispatch.spawn");
 /// The fixture's own switch: a definition that is off refuses its spawn, as the pack does (`dispatch.agent_off`).
 pub const SWITCH: Name = Name::new("dispatch.fixture_switch");
+/// A child's own paid call (in the engine a model call below the child's run, with its own quote and line): a
+/// verb that makes money leave, quoted in its frame on the line its frame names, and writes nothing.
+pub const PAID_CALL: Name = Name::new("dispatch.fixture_paid_call");
 const EFFECT: Name = Name::new("dispatch.rows");
 pub const AGENT_OFF: Name = Name::new("dispatch.agent_off");
 const NOT_A_REPEAT: Name = Name::new("dispatch.not_a_repeat");
@@ -35,7 +39,10 @@ pub fn declaration() -> Declaration {
     d.kinds = vec![KindDecl::new(RUN, RUN, Shape::Table), KindDecl::new(OFF, OFF, Shape::Table)];
     d.effects = vec![EffectDecl { name: EFFECT, guarded: false }];
     let write = |name: Name| VerbDecl::write(name, FORM, FORM, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT]);
-    d.verbs = vec![write(SPAWN), write(SWITCH)];
+    let mut paid = write(PAID_CALL);
+    paid.losses = vec![Loss::MoneyLeaving];
+    paid.money = Some(MoneyOut { quote: Quote::Input { unit: Name::new("line.unit_of_payer") }, payer: PayerLine::Input });
+    d.verbs = vec![write(SPAWN), write(SWITCH), paid];
     d.words.error_words = vec![AGENT_OFF, NOT_A_REPEAT];
     // As published: a delegate (an agent's Grant) holds the spawn; the Owner holds every power.
     d.words.role_presets = vec![RolePreset { role: roles::DELEGATE, powers: vec![SPAWN] }];
@@ -61,6 +68,9 @@ impl CompiledBody for Dispatch {
             let key = RowKey::by_id(OFF, switch.definition);
             let batch = if switch.off { Batch::new().put(Draft::of(key, OFF, cx.place, &true)) } else { Batch::new().delete(key) };
             return Ok(Answer { batch, ..Answer::default() });
+        }
+        if name == &PAID_CALL {
+            return Ok(Answer::default());
         }
         let spawn: SpawnArgs = postcard::from_bytes(&args).map_err(|_| unreadable())?;
         if view.get(&RowKey::by_id(OFF, spawn.definition)).is_some() {
