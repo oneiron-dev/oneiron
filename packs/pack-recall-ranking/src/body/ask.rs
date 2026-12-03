@@ -37,8 +37,9 @@ pub const PER_SCAN_CAP_FACTOR: usize = 4;
 /// window that holds more is read this far, in key order, and the reply says so.
 pub const TIME_READ_ROWS_AT_MOST: usize = 8_192;
 
-/// What a step hands down: the rows already served, passed over by key. A row the reader's budget cut was not served:
-/// it is offered again, in its place, before the rows not yet ranked so high.
+/// What a step hands down: the rows already served and the rows longer than the reader's whole budget, passed over by
+/// key. A row the budget cut for want of room was not served: it is offered again, in its place, before the rows not
+/// yet ranked so high.
 pub struct Skip(pub BTreeSet<RowKey>);
 
 /// One candidate as the blend sees it.
@@ -50,6 +51,12 @@ struct Candidate {
 }
 
 pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArgs, skip: Option<Skip>) -> Result<Reply, Refusal> {
+    ask_with_rows_past_budget(cx, view, core, args, skip).map(|(reply, _)| reply)
+}
+
+/// The ask, and the rows of its `cut` each longer than the reader's WHOLE budget: no later step under that budget
+/// can serve them. A row cut only because the rows ranked above it filled the budget is not among them.
+pub(super) fn ask_with_rows_past_budget(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArgs, skip: Option<Skip>) -> Result<(Reply, BTreeSet<RowKey>), Refusal> {
     check_ceilings(args)?;
     let keys = Keys::read(&cx.settings);
     let asked = match &args.effort {
@@ -69,7 +76,7 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     // `recall.reader_budget` is `none`: no ranked search, no run, whatever number the caller names (the Owner's
     // Setting says skip). Else the caller's number wins over the Setting's.
     let Some(tokens) = keys.reader_tokens(args.reader.as_deref()).map(|budget| args.reader_tokens.unwrap_or(budget)) else {
-        return Ok(Reply { mark: Mark::Skipped, why: vec![Why::SkippedByProfile], effort: effort.name().into(), empty: Some(empty_of(EmptyReason::SkippedByReader, None)), ..Reply::default() });
+        return Ok((Reply { mark: Mark::Skipped, why: vec![Why::SkippedByProfile], effort: effort.name().into(), empty: Some(empty_of(EmptyReason::SkippedByReader, None)), ..Reply::default() }, BTreeSet::new()));
     };
     // The caller's rows under the ceiling of the code (old `MAX_SEARCH_LIMIT`, or the list depth where deeper): 0 (no
     // cut) and a number past it serve at most the ceiling, and a reply that meets it says so.
@@ -167,7 +174,7 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
         let cut = cut_of_the_gate(gated);
         // A ceiling a read met is named after the reason of the mark.
         let why = std::iter::once(Why::NoEvidence).chain(why.into_iter().filter(|why| matches!(why, Why::ReadCeiling { .. }))).collect();
-        return Ok(Reply { mark: Mark::Abstained, why, effort: effort.name().into(), reads, cut, run: None, empty: Some(empty_of(EmptyReason::BelowThreshold, None)), ..Reply::default() });
+        return Ok((Reply { mark: Mark::Abstained, why, effort: effort.name().into(), reads, cut, run: None, empty: Some(empty_of(EmptyReason::BelowThreshold, None)), ..Reply::default() }, BTreeSet::new()));
     }
     let mut withheld = 0_u32;
     found.retain(|_, c| {
@@ -235,8 +242,10 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     // row served none of those that matched: the reply is `degraded`, empty for `filter_matched_none` with the ported
     // hint for a budget cut, and names each row in `cut`; the frozen form has no Why value of its own for it.
     let mut dropped = None;
+    let mut past_budget = BTreeSet::new();
     if tokens != 0 {
-        let budget_cut = cut_to_reader_budget(&mut served, tokens, &is_critical);
+        let (budget_cut, longer_than_budget) = cut_to_reader_budget(&mut served, tokens, &is_critical);
+        past_budget = longer_than_budget;
         if served.is_empty() && !budget_cut.is_empty() {
             dropped = Some(DroppedFor::TokenBudget);
         }
@@ -252,7 +261,7 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
         _ => Mark::Degraded,
     };
     let text = form.map(|form| render::rows_in_form(form, &served)).transpose()?;
-    Ok(Reply { mark, why, effort: effort.name().into(), rows: served, cut, withheld_by_floor: withheld, empty, reads, run: None, text, handle: None })
+    Ok((Reply { mark, why, effort: effort.name().into(), rows: served, cut, withheld_by_floor: withheld, empty, reads, run: None, text, handle: None }, past_budget))
 }
 
 /// Whether the act has spent its deadline, in the whole milliseconds the core measures; the first time, the reply
@@ -488,21 +497,24 @@ fn is_critical(_row: &Served) -> bool {
 /// Cuts the served rows to the reader's budget in o200k_base tokens of their words (the old count,
 /// `oneiron-base/src/tokenizer.rs`): critical rows are offered first, then the rest, each in order; a row past what
 /// is left goes to `cut` and a later, shorter row may still fit (`budget_cut::select_critical_first`). The kept
-/// rows keep their order.
-pub(super) fn cut_to_reader_budget(served: &mut Vec<Served>, tokens: u64, critical: &dyn Fn(&Served) -> bool) -> Vec<Cut> {
+/// rows keep their order. It also returns the cut rows each longer than the whole budget on its own.
+pub(super) fn cut_to_reader_budget(served: &mut Vec<Served>, tokens: u64, critical: &dyn Fn(&Served) -> bool) -> (Vec<Cut>, BTreeSet<RowKey>) {
     let before: Vec<RowKey> = served.iter().map(|row| row.key.clone()).collect();
     let tokenizer = tiktoken_rs::o200k_base_singleton();
     let mut left = tokens;
+    let mut longer_than_budget = BTreeSet::new();
     select_critical_first(served, critical, |row| {
         let cost = tokenizer.count_ordinary(&row.text) as u64;
         let fits = cost <= left;
         if fits {
             left -= cost;
+        } else if cost > tokens {
+            longer_than_budget.insert(row.key.clone());
         }
         fits
     });
     let kept: HashSet<&RowKey> = served.iter().map(|row| &row.key).collect();
-    before.into_iter().filter(|key| !kept.contains(key)).map(|key| Cut { key, why: CutWhy::ReaderBudget }).collect()
+    (before.into_iter().filter(|key| !kept.contains(key)).map(|key| Cut { key, why: CutWhy::ReaderBudget }).collect(), longer_than_budget)
 }
 
 /// A served row: its key, version, kind, place, sources and words as the reader is given them.

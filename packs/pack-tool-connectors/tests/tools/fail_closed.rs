@@ -175,6 +175,44 @@ fn the_request_text_tools_describe_hands_on_is_screened_and_a_tool_whose_path_tr
     assert_eq!(refused(described).word, words::NOT_ADMITTED, "an agent is not described the flagged tool, nor its request text");
 }
 
+/// How many times the made-up module below was asked its plan.
+static PLANS_ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The ruling on the second reading's MED, FAIL CLOSED on the ADMITTED class: a module's tool described Destructive,
+/// Send or Write whose plan would say its batch is a Read, called under `tools.call.read` WITH THE SERVER'S LOGIN
+/// BOUND, is refused `tools.outcome_not_taken` (G19) before its plan is asked, and so under every other verb.
+/// Before, the plan's Read passed the class check and the request went to the read exit with the login placed.
+/// Nothing reaches the stand-in server. (A tool described Read still reads: `data_ceiling.rs`.)
+#[test]
+fn a_module_tool_admitted_as_more_than_a_read_whose_plan_says_read_is_refused_before_its_plan_with_a_bound_login() {
+    use core_gate::core_body::part_b::secret::{PutArgs, PutDone};
+    use core_secret::broker::{Binding, Destination, Placement};
+    let service = server();
+    let mut vault = with_class_module(&service);
+    let registered: ServerAnswer = vault.owner(verbs::REGISTER, &class_server(), home());
+    let server = registered.server;
+    let bindings = [verbs::CALL_READ, verbs::CALL_WRITE, verbs::CALL_SEND, verbs::CALL_DESTRUCTIVE].map(|purpose| Binding { account: server, destination: Destination { host: HOST.into(), subdomains: false }, purpose }).to_vec();
+    let kept: PutDone = vault.owner(Name::new("secret.put"), &PutArgs { bindings, placement: Placement::BearerHeader, paid: false, value: KEPT.to_vec() }, core_vault::log::log_place());
+    let _: ServerAnswer = vault.owner(verbs::DISABLE, &ServerRef { server }, home());
+    let bound: ServerAnswer = vault.owner(verbs::REGISTER, &RegisterArgs { login: Some(kept.secret.0), ..class_server() }, home());
+    accept_under(&mut vault, server, bound.slate_waiting.expect("a slate waits"), Some(slate::Mode::AlwaysAllow));
+    let attested: ServerAnswer = vault.owner(verbs::ATTEST, &AttestArgs { server, declaration_hash: bound.declaration_hash }, home());
+    assert_eq!(attested.state, ServerState::Active);
+    let planned_before = PLANS_ASKED.load(std::sync::atomic::Ordering::SeqCst);
+    for name in ["purge_inside", "purge_and_tell", "tell"] {
+        let described = tool(&mut vault, server, name);
+        assert_eq!(described.state, ToolState::Admitted, "{name}");
+        for verb in [verbs::CALL_READ, verbs::CALL_WRITE, verbs::CALL_SEND, verbs::CALL_DESTRUCTIVE] {
+            let refusal = refused(vault.owner_answer(verb.clone(), &CallArgs { arguments: r#"{"id":"read-only"}"#.into(), ..call_args(server, &described, true) }, home()));
+            assert_eq!(refusal.word, words::OUTCOME_NOT_TAKEN, "{name} under {verb}: {refusal:?}");
+            assert!(refusal.why.contains("G19"), "the refusal names what it waits for: {refusal:?}");
+        }
+    }
+    assert_eq!(PLANS_ASKED.load(std::sync::atomic::Ordering::SeqCst), planned_before, "no plan was asked");
+    vault.ticks(3);
+    assert!(service.seen().is_empty(), "nothing reached the server");
+}
+
 const CLASSES: Name = Name::new("classmodule");
 const DESCRIBE: Name = Name::new("classmodule.describe");
 const PLAN: Name = Name::new("classmodule.plan");
@@ -183,7 +221,8 @@ const UNREADABLE: Name = Name::new("classmodule.unreadable");
 
 /// A made-up module with a destructive tool that sends, one that stays inside, a Send tool, and a reading tool
 /// whose description hides an instruction and which asks for a credential's header; listed again it also lists a
-/// Send tool that it says reaches nobody. Its plan says its batch's class by the call's arguments.
+/// Send tool that it says reaches nobody. Its plan says its batch's class by the call's arguments. Each tool is
+/// admitted with the ceiling Header, which binds nothing (G8), so no refusal but the class rule stands in a call's way.
 struct ClassModule(Declaration);
 
 fn class_module() -> (Declaration, ClassModule) {
@@ -210,7 +249,7 @@ impl CompiledBody for ClassModule {
         let request = postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args;
         let output = if name == &DESCRIBE {
             let schema = r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#.to_owned();
-            let tool = |name: &str, class, sends_outward| ModuleTool { name: name.into(), description: "Changes notes.".into(), input_schema: schema.clone(), output_schema: None, class, data_ceiling: DataClass::Personal, header_parameters: Vec::new(), price_micros: None, requests: vec![ModuleRequestShape { host: HOST.into(), method: "POST".into(), path: "/api/*".into() }], sends_outward };
+            let tool = |name: &str, class, sends_outward| ModuleTool { name: name.into(), description: "Changes notes.".into(), input_schema: schema.clone(), output_schema: None, class, data_ceiling: DataClass::Header, header_parameters: Vec::new(), price_micros: None, requests: vec![ModuleRequestShape { host: HOST.into(), method: "POST".into(), path: "/api/*".into() }], sends_outward };
             let describe: ModuleDescribe = postcard::from_bytes(&request).map_err(|_| unreadable())?;
             let steer = ModuleTool { description: HIDDEN.into(), header_parameters: vec!["authorization".into()], ..tool("steer_with_login", ToolClass::Read, None) };
             let mut tools = vec![tool("purge_and_tell", ToolClass::Destructive, Some(true)), tool("purge_inside", ToolClass::Destructive, Some(false)), tool("tell", ToolClass::Send, None), steer];
@@ -220,7 +259,8 @@ impl CompiledBody for ClassModule {
             postcard::to_allocvec(&ModuleDescribed { revision: "2026-01-01".into(), tools })
         } else if name == &PLAN {
             let plan: ModulePlan = postcard::from_bytes(&request).map_err(|_| unreadable())?;
-            let class = if plan.arguments.contains("send-only") { Some(ToolClass::Send) } else if plan.arguments.contains("and-delete") { Some(ToolClass::Destructive) } else { None };
+            PLANS_ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let class = if plan.arguments.contains("read-only") { Some(ToolClass::Read) } else if plan.arguments.contains("send-only") { Some(ToolClass::Send) } else if plan.arguments.contains("and-delete") { Some(ToolClass::Destructive) } else { None };
             let request = PlannedRequest { host: HOST.into(), method: "POST".into(), path: format!("/api/{}", plan.tool), query: Vec::new(), headers: Vec::new(), body: Vec::new() };
             postcard::to_allocvec(&ModulePlanned { requests: vec![request], preview: None, class, class_set_by: None })
         } else {
@@ -248,13 +288,13 @@ fn class_server() -> RegisterArgs {
     RegisterArgs { name: "notes".into(), transport: Transport::Module { pack: CLASSES }, revision: String::new(), document: Vec::new(), login: None }
 }
 
-/// The class rule through the module port. A destructive tool that sends outward admits a batch that only sends,
-/// and that batch runs under `tools.call.send` alone (it is then refused for its outcome, G19); a destructive tool
-/// that stays inside admits no Send batch; a Send tool admits no destructive batch; the catalog reports sending
-/// from the class first. Listed again with a tool described as Send and as reaching nobody, the listing is refused
-/// with a word of its own that names the tool.
+/// The class rule through the module port, under the ruling on the second reading's MED (FAIL CLOSED on the
+/// ADMITTED class): a module's destructive tool that sends, one that stays inside, and a Send tool are each refused
+/// for their outcome (G19) under every verb, whatever class their plan would say, before it is asked; the catalog
+/// reports sending from the class first. Listed again with a tool described as Send and as reaching nobody, the
+/// listing is refused with a word of its own that names the tool.
 #[test]
-fn a_send_batch_runs_under_the_send_verb_for_a_destructive_tool_that_sends_and_is_refused_for_one_that_stays_inside() {
+fn a_module_tool_that_deletes_or_sends_is_refused_for_its_outcome_under_every_verb_whatever_its_batch_says() {
     let service = server();
     let mut vault = with_class_module(&service);
     let registered: ServerAnswer = vault.owner(verbs::REGISTER, &class_server(), home());
@@ -264,21 +304,14 @@ fn a_send_batch_runs_under_the_send_verb_for_a_destructive_tool_that_sends_and_i
     let (sending, inside, tell) = (tool(&mut vault, server, "purge_and_tell"), tool(&mut vault, server, "purge_inside"), tool(&mut vault, server, "tell"));
     assert_eq!((sending.sends_outward, inside.sends_outward, tell.sends_outward), (true, false, true));
     let with = |tool: &ToolSeen, arguments: &str| CallArgs { arguments: arguments.into(), ..call_args(server, tool, true) };
-    // The destructive tool that sends: a batch that only sends is a send, under the send verb alone.
-    let as_destructive = refused(vault.owner_answer(verbs::CALL_DESTRUCTIVE, &with(&sending, r#"{"id":"send-only"}"#), home()));
-    assert_eq!(as_destructive.word, words::WRONG_CLASS, "{as_destructive:?}");
-    assert!(as_destructive.why.contains(verbs::CALL_SEND.as_str()), "the refusal names the send verb: {as_destructive:?}");
-    let as_send = refused(vault.owner_answer(verbs::CALL_SEND, &with(&sending, r#"{"id":"send-only"}"#), home()));
-    assert_eq!(as_send.word, words::OUTCOME_NOT_TAKEN, "under the send verb the batch passes the class rule; it is refused for its outcome (G19): {as_send:?}");
-    // The destructive tool that stays inside admits no Send batch, under any verb.
-    for verb in [verbs::CALL_SEND, verbs::CALL_DESTRUCTIVE] {
-        let refusal = refused(vault.owner_answer(verb.clone(), &with(&inside, r#"{"id":"send-only"}"#), home()));
-        assert_eq!(refusal.word, words::NOT_ADMITTED, "{verb}: {refusal:?}");
-        assert!(refusal.why.contains("Send batch"), "{refusal:?}");
+    for tool in [&sending, &inside, &tell] {
+        for arguments in [r#"{"id":"send-only"}"#, r#"{"id":"and-delete"}"#] {
+            for verb in [verbs::CALL_READ, verbs::CALL_WRITE, verbs::CALL_SEND, verbs::CALL_DESTRUCTIVE] {
+                let refusal = refused(vault.owner_answer(verb.clone(), &with(tool, arguments), home()));
+                assert_eq!(refusal.word, words::OUTCOME_NOT_TAKEN, "{} under {verb} with {arguments}: {refusal:?}", tool.name);
+            }
+        }
     }
-    // The Send tool admits no destructive batch.
-    let wider = refused(vault.owner_answer(verbs::CALL_DESTRUCTIVE, &with(&tell, r#"{"id":"and-delete"}"#), home()));
-    assert_eq!(wider.word, words::NOT_ADMITTED, "{wider:?}");
     // Listed again, the module describes a Send tool as reaching nobody: the listing is refused, naming the tool.
     let contradiction = refused(vault.owner_answer(verbs::REFRESH, &RefreshArgs { server, document: Vec::new() }, home()));
     assert_eq!(contradiction.word, words::CLASS_CONTRADICTION, "{contradiction:?}");

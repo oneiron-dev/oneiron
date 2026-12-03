@@ -4,6 +4,7 @@ use crate::bounds::ParseBounds;
 use crate::{PACK, effects, form_names as form, keys, kinds, ports, purposes, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, OUTBOUND_SEND, REVERSIBLE_WORK};
+use core_pack_api::decls::secret::{RequestClass, RequestShape};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::decls::schedule::{JobDecl, When};
@@ -51,11 +52,23 @@ pub fn declaration() -> Declaration {
         FileDecl::of("phrases/hidden_instructions.txt", HIDDEN_INSTRUCTIONS.as_bytes()),
         FileDecl::of("phrases/parameter_injection.txt", PARAMETER_INJECTION.as_bytes()),
     ];
-    // The table of outside requests holds no row: a server's host is known only when the Owner types it (the
-    // brief's need G19). That table sorts and prices, it does not admit: a request that names a kept login the
-    // Owner bound leaves to that binding's destination. What may leave is therefore this body's own decision
-    // (`body/call.rs`): it refuses every call it cannot honour before a request is made.
+    d.requests.shapes = read_rows_at_the_bound_logins_destination();
     d
+}
+
+/// The methods of the reads a registered server's listing and read calls send through `tools.exit.read`: a tool
+/// server's `tools/list` and `tools/call` are each one JSON-RPC `POST` (`body/listing.rs`), and a description file's
+/// read is a `GET` or a `HEAD` (`translate/openapi.rs`, `translate/discovery.rs`).
+pub const READ_METHODS: [&str; 3] = ["POST", "GET", "HEAD"];
+
+/// The pack's rows of outside requests: one READ row for each method of [`READ_METHODS`] at the bound login's
+/// destination. A server's host and path are known only when the Owner types its address, so the host is the
+/// core's marker for the destination of the server's kept login and the path is `/**`, the narrowest pattern that
+/// covers every path an address can name. Such a row covers only a request that names the server's kept login and
+/// goes to its binding's destination; a request without a login has no row. A write, a send or a destructive
+/// request has no row: the body refuses each before a request is made (`body/call.rs`).
+fn read_rows_at_the_bound_logins_destination() -> Vec<RequestShape> {
+    READ_METHODS.iter().map(|method| RequestShape::at_the_bound_logins_destination(method, "/**", RequestClass::Read)).collect()
 }
 
 /// The kinds: three tables of the pack's own. A server's tools and its receipt are keyed under its stored id and
