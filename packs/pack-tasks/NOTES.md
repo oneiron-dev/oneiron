@@ -11,7 +11,12 @@ the landed pack, added 105 lines of code and 26 taken out (the caller's key on `
 `cargo check -p pack-tasks` after a one-line edit 4.1 s at that load. The NINTH run, on the landed pack (the second reading's 2 MED and 6 LOW: the tracker ends no task, its revise
 names the edit it read, the keyed ask by pack and answered first), added 108 lines of code and took out 30, and 131
 lines of tests; `tools/test_change.py`: build 1.6 s and run 1.5 s (75 tests: 36 and 39); `cargo check -p pack-tasks`
-after a one-line edit 1.35 s, on the builders' machine at a load of about 16.
+after a one-line edit 1.35 s, on the builders' machine at a load of about 16. The TENTH run, on the landed pack (the
+forms byte for byte as landed, the tracker's edit number in the port's request, the tracker's line-only revise, no end
+by the tracker, also by force), added 110 lines of code and took out 103, and 185 lines of tests (66 out);
+`tools/test_change.py`: build 4.0 s and run 2.6 s (76 tests: 37 and 39); `cargo check -p pack-tasks` after a one-line
+edit 0.95 s; the ten crates that name this one pass unchanged (573 tests), on the builders' machine at a load of
+about 9 to 18.
 
 The tasks pack: a piece of work kept as a promise. One row with a role (task, goal, milestone, habit, check-in,
 ask), the facts of who owns it, who it is assigned to and who holds it, its results, and its questions to people. A
