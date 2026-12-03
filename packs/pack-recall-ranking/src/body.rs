@@ -31,11 +31,17 @@ impl CompiledBody for RecallBody {
     }
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        if *name == verbs::RUN_RECORD {
+            return record_run(cx, input);
+        }
         let d = declaration();
         let verb = d.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| refused(words::INPUT_REFUSED, format!("{PACK} has no verb {name}")))?;
         let frame = read_input(verb, &cx.place, input)?;
         let reply = if *name == verbs::ASK {
-            ask::ask(cx, view, core, &decode(&frame.args)?, None)?
+            let mut reply = ask::ask(cx, view, core, &decode(&frame.args)?, None)?;
+            // Every ask that was not skipped has a run, whose row the work enqueued after it writes.
+            reply.run = (reply.mark != Mark::Skipped).then(|| crate::run_of(cx.act));
+            reply
         } else if *name == verbs::STEP {
             step::step(cx, view, core, &decode(&frame.args)?)?
         } else {
@@ -44,9 +50,33 @@ impl CompiledBody for RecallBody {
         answer(reply)
     }
 
-    fn hook(&self, hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
-        Err(refused(words::INPUT_REFUSED, format!("{PACK} declares no hook {hook}")))
+    /// `recall.keep_run`, after `recall.ask`: one piece of the work `recall.run.record` holding the ask's act id,
+    /// unless `recall.reader_budget` is `none` for the ask's reader (skipped: no run row, no run id).
+    fn hook(&self, hook: &Name, cx: &ActContext, _view: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        if *hook != crate::HOOK_KEEP_RUN || point.verb != verbs::ASK {
+            return Err(refused(words::INPUT_REFUSED, format!("{PACK} declares no hook {hook} on {}", point.verb)));
+        }
+        let d = declaration();
+        let verb = d.verbs.iter().find(|verb| verb.name == verbs::ASK).ok_or_else(|| refused(words::INPUT_REFUSED, "no verb recall.ask"))?;
+        let args: crate::forms::AskArgs = decode(&read_input(verb, &cx.place, &point.args)?.args)?;
+        if Keys::read(&cx.settings).reader_tokens(args.reader.as_deref()).is_none() {
+            return Ok(Vec::new());
+        }
+        let work = postcard::to_allocvec(&crate::forms::RunWork { act: cx.act }).map_err(|e| refused(words::INPUT_REFUSED, format!("the run's work does not encode: {e}")))?;
+        Ok(vec![HookOutcome::Enqueue { verb: verbs::RUN_RECORD, input: work }])
     }
+}
+
+/// `recall.run.record`, the entry of the pack's one kind of work: the run row of the ask whose act the hook named,
+/// keyed by its run id, at the ask's place. A second try writes the same row again.
+fn record_run(cx: &ActContext, input: &[u8]) -> Result<Answer, Refusal> {
+    use core_pack_api::rows::store::{Batch, Draft, RowKey};
+    let work: crate::forms::RunWork = postcard::from_bytes(&core_pack_api::WorkTry::read(input)?.bytes).map_err(|e| refused(words::INPUT_REFUSED, format!("the run's work does not read: {e}")))?;
+    let run = crate::run_of(work.act);
+    let row = crate::forms::RunRow { run, act: work.act, at: cx.at };
+    let draft = Draft::in_form(RowKey::new(crate::kinds::TABLE_RUN, run.to_stored().to_vec()), crate::kinds::RUN, cx.place.clone(), &row).map_err(|e| refused(words::INPUT_REFUSED, format!("the run row does not encode: {e:?}")))?;
+    let output = postcard::to_allocvec(&row).map_err(|e| refused(words::INPUT_REFUSED, format!("the run row does not encode: {e}")))?;
+    Ok(Answer { output, batch: Batch::new().put(draft), ..Answer::default() })
 }
 
 /// The reply as the output, its receipt ending in the word of its mark (none for a full reply).

@@ -52,6 +52,29 @@ pub mod verbs {
     pub const ASK: Name = Name::new("recall.ask");
     /// One step of an agent's own loop: `forms::StepArgs` in, `forms::Reply` out.
     pub const STEP: Name = Name::new("recall.step");
+    /// The entry of the pack's one kind of work, of the same name: it writes the run row of an ask
+    /// (`forms::RunWork` in, `forms::RunRow` out). Only the core calls it, with the bytes the hook gave.
+    pub const RUN_RECORD: Name = Name::new("recall.run.record");
+}
+
+/// The kinds of rows the pack keeps.
+pub mod kinds {
+    use core_pack_api::base::register::Name;
+    /// One run row per ask that was not skipped (`forms::RunRow`): no word of a question or of a row.
+    pub const RUN: Name = Name::new("recall.run");
+    pub const TABLE_RUN: Name = Name::new("recall.run");
+}
+
+/// The hook after `recall.ask` that enqueues one piece of the work `recall.run.record`: the ask's act id only.
+pub const HOOK_KEEP_RUN: Name = Name::new("recall.keep_run");
+/// The effect of the work: rows of the pack's own table `recall.run`.
+pub const EFFECT_RUN_ROWS: Name = Name::new("recall.run_rows");
+/// The purpose of a run's id, made from the ask's act id.
+pub const RUN_PURPOSE: core_pack_api::base::fingerprint::Purpose = core_pack_api::base::fingerprint::Purpose::new("recall.run");
+
+/// The id of the run of the ask whose act is `act`: the reply names it, the run row is keyed by it.
+pub fn run_of(act: core_pack_api::base::Id) -> core_pack_api::base::Id {
+    core_pack_api::base::Id::of(RUN_PURPOSE, &[act.to_stored().as_slice()])
 }
 
 /// Its Setting keys. All are NORMAL (the brief's ruling (a)): none stands before one of the four losses. A key is
