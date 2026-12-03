@@ -74,6 +74,8 @@ fn questions(decl: &VerbDecl, scene: &Scene) -> Vec<Vec<u8>> {
         ["seeds", "cellar"].map(|words| encode(&FindArgs { words: words.into(), count: None })).to_vec()
     } else if *name == pack_notes::verbs::DIGEST_READ {
         vec![encode(&DigestArgs {})]
+    } else if *name == core_pack_api::AGENTS_BROUGHT {
+        vec![pack_notes::declaration().encode()]
     } else {
         Vec::new()
     }

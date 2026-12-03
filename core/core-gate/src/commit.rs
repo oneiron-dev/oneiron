@@ -333,6 +333,9 @@ fn land_with_outcomes(
     // Need G81: what is armed about a row ends in the commit by which the row leaves.
     let disarmed = crate::call::arming::disarmed_with(&before, &gate.tables, &batch, &plan.arrived, times.recording);
     batch = batch.and(disarmed);
+    // What a redaction owes the acts that are held or wait on this machine (the packs' need TAG-N8).
+    let swept = crate::call::owed_by_a_redaction(&before, &batch, &plan.arrived);
+    batch = batch.and(swept);
 
     // e. The key of the call.
     if let Some(request) = request {

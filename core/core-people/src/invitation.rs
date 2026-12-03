@@ -24,10 +24,8 @@ use core_rows::store::{Batch, Draft, Expected, KindDecl, OverLive, RowKey, Shape
 use core_vault::SignedAct;
 use serde::{Deserialize, Serialize};
 
-core_base::typed_id!(
-    /// The id of an invitation.
-    pub InvitationId, "people.invitation"
-);
+/// The id of an invitation is a form of the seam (a pack reads it from the answer of `people.invite`).
+pub use core_decls::people::InvitationId;
 
 /// The table invitations live in.
 pub const TABLE_INVITATION: Name = Name::new("people.invitation");
@@ -220,6 +218,30 @@ pub fn accept(view: &dyn View, id: &InvitationId, this_machine: Id, now: Moment,
         .put(draft(&closed, place))
         .put(person_draft(&row, place));
     Ok(Accepted { person: inv.person, batch, admission: inv.admission })
+}
+
+/// What [`admit_brought`] gives: the agent's id, its row, and in a rooted vault the admission for the Gate to sign.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdmittedBrought {
+    pub person: PersonId,
+    pub batch: Batch,
+    pub admission: Option<ActDraft>,
+}
+
+/// The pack tap (one act per pack names its agents): an agent a pack brings, admitted with no invitation, as
+/// the act of `by`, the person whose install act named it. Its row lands at once; the admission names no
+/// invitation and is `by`'s act, judged by People's rule as any admission by them: they must hold the power to add
+/// people. `seed` makes the id (the pack, the agent's name and its digest: a second admission meets the first).
+pub fn admit_brought(part: &PeoplePart, by: PersonId, label: &str, seed: &[&[u8]], place: Place, rooted: bool) -> Result<AdmittedBrought, Refusal> {
+    if !part.is_in(&by) {
+        return Err(Refusal::new(words::PERSON_NOT_IN, "the person whose act named the agent is not in"));
+    }
+    PERSON_LIFE.go(PersonState::Invited, PersonMove::Accept, PersonState::In)?;
+    let person = PersonId::of(seed);
+    let row = PersonRow { person, kind: PersonKind::Agent, standing: Standing::In, label: label.to_string(), first: false };
+    let batch = Batch::new().expect(RowKey::by_id(core_rows::memory::TABLE_ENTITY, person.0), Expected::Absent).put(person_draft(&row, place));
+    let admission = rooted.then(|| ActDraft::of(KIND_PERSON_ADMITTED, &Admitted { person, kind: PersonKind::Agent, invitation: None, rooting: false, first: false }));
+    Ok(AdmittedBrought { person, batch, admission })
 }
 
 fn close(view: &dyn View, id: &InvitationId, by: PersonMove, to: InvitationState, place: Place) -> Result<Batch, Refusal> {

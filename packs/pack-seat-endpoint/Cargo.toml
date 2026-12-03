@@ -1,0 +1,21 @@
+[package]
+name = "pack-seat-endpoint"
+description = "A seat of agent-dispatch: an agent behind a model endpoint the Owner configured, reached by one call into model-routing."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+
+# The pack in a real vault beside the landed packs it calls (`model-routing`) and a row it must leave standing (`tasks`).
+[dev-dependencies]
+proofs-host = { workspace = true }
+pack-model-routing = { path = "../pack-model-routing" }
+pack-tasks = { path = "../pack-tasks" }
+core-gate = { workspace = true }

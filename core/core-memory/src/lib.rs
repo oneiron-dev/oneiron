@@ -68,6 +68,7 @@ pub mod moves;
 pub mod narrowed;
 pub mod read;
 pub mod shapes;
+mod source_in_batch;
 pub mod stored;
 pub mod words;
 
@@ -77,8 +78,8 @@ mod tests_marks_by_key;
 mod tests_second_pass;
 
 pub use arrived::{Arrived, MarkLanding, delete_arrived, delete_arrived_with, erase_arrived, erase_arrived_with, redaction_arrived};
-pub use body_moves::{SideRows, accept_claim_shown, delete_of_table_row, kept_out_by_a_mark, put_entity_with_claims, put_entity_with_document, put_table_row, sources_seen, state_claim_from_shown, withdraw_claim_shown};
-pub use belief::{approval_at_birth, may_replace, source_fits_writer, states_beliefs, writes_content};
+pub use body_moves::{SideRows, accept_claim_shown, closed_by_a_mark, closed_by_a_mark_for, could_see_erased, delete_of_own_kind, delete_of_table_row, kept_out_by_a_mark, put_entity_with_claims, put_entity_with_claims_admitted, put_entity_with_claims_over, put_entity_with_document, put_table_row, put_table_row_for, rows_written_from, sources_of, sources_seen, state_claim_from_shown, state_claim_from_shown_admitted, state_claim_from_shown_for, withdraw_claim_shown};
+pub use belief::{approval_at_birth, approval_at_birth_admitted, may_replace, source_fits_writer, states_beliefs, writes_content};
 pub use contact::{KIND_CONTACT, NewContact, PREDICATE_ADDRESS, add_contact, contact_id, contacts_for_address};
 pub use erase_steps::{EraseProgress, EraseStep, Erased, HolderFacts, Needs, carry_step, erase_progress, purge_step, sweep_step, sweep_step_scrubbed};
 pub use indexing::{index_arrived, index_arrived_many};
@@ -99,7 +100,7 @@ pub use lineage::{
 pub use marks::{EraseCase, Mark, SweptHere, archive_key_of, case_kept, erase_case, erase_marks_by_key, is_archived, mark_key_of, mark_of, presence, swept_here, swept_record};
 pub use narrowed::{ReaderScope, ScopeSeal};
 pub use moves::{
-    DeleteCause, DocumentChange, NewClaim, NewEdge, NewEntity, NewRecord, WayIn, accept_claim, admit_way_in, archive,
+    AdmitsImport, DeleteCause, DocumentChange, NewClaim, NewEdge, NewEntity, NewRecord, WayIn, accept_claim, admit_way_in, archive,
     close_erase_case, confirm_erase, delete, delete_with, document_text, drop_by_retention, edit_document, erase_begin, erase_taken,
     erase_taken_with, purge,
     put_edge, put_entity, put_record, redact, reject_claim, restore, set_edge_weight, state_claim, supersede_claim,
@@ -108,8 +109,9 @@ pub use moves::{
 pub use read::{
     ChainEnd, Cursor, Filter, Found, Seen, believed_about, claims_about, count_rows, narrow_hits, plain_search, read_by_kind, read_by_place, read_by_time,
     read_page, succession,
-    read_claim, read_document, read_entity_seen, read_record, read_row, read_row_ignoring_archive, read_rows,
+    read_claim, read_document, read_document_by_one_reader, read_entity_seen, read_record, read_row, read_row_by_one_reader, read_row_ignoring_archive, read_rows,
 };
+pub use source_in_batch::{SeesReading, put_record_in_batch, put_table_row_in_batch, put_table_row_in_batch_for, put_table_row_in_batch_judged, sources_read_as_the_batch_writes};
 pub use stored::Body;
 pub use shapes::{
     ClaimBody, ClaimId, DocumentEdit, EdgeBody, RecordBody, RecordId, Source, Stake, WriteContext, Writer, WriterClass,

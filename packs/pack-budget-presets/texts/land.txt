@@ -1,0 +1,1 @@
+Budget is at or above 95%. Enter LAND: start no new work, write durable checkpoints, and list unfinished work as cold-resumable TODOs. An incomplete-but-honest checkpoint is a successful landing.

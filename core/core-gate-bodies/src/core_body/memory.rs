@@ -328,6 +328,41 @@ fn not_another_notions(key: &RowKey) -> Result<(), Refusal> {
     if another_notions { Err(Refusal::new(core_memory::words::NO_SUCH_ROW, "no such row")) } else { Ok(()) }
 }
 
+/// The packs' need COMP-CC3: a row of a PACK'S OWN TABLE is that pack's to remove and to archive, by its own verbs
+/// and under their powers: a pack's rule, relation or decision is not taken out of force by whoever holds the
+/// core's power to delete, to delete one's own or to archive (the Member role holds the last two). The core's
+/// verbs (and the restore of an archived row) leave such a row alone, and the word's line names the pack. NOT refused: the pack's OWN act (its
+/// job, its entry: `ActContext::is_own_act_of`) calling the core's verb for a row of its own table; a row in
+/// Memory's own content tables, of whatever kind (a person's content is theirs to delete and to archive, as
+/// before); and an erase, a redaction and its restore, which reach every row. That is meant: a person's words leave
+/// a pack's row as they leave any row. The pack's rule row is the pack's to write; its words are not the pack's
+/// to keep. A claim of a pack's Claim kind is the exception: it is taken out only by that pack ([`not_a_packs_claim_kind`]).
+fn not_a_packs_own(cx: &ActContext, facts: &CoreFacts<'_>, key: &RowKey, row: &Row, verb: &Name) -> Result<(), Refusal> {
+    if key.table == core_rows::memory::TABLE_CLAIM {
+        return not_a_packs_claim_kind(cx, facts, &row.kind, verb);
+    }
+    match facts.tables.kinds.owner_of(&row.kind) {
+        Some(pack) if *pack != core_pack::CORE && !key.table.is_under(&core_rows::memory::MEMORY) && !cx.is_own_act_of(pack) => {
+            Err(Refusal::new(super::words::ROW_OF_A_PACKS_KIND, format!("the row is of the kind {}, in a table of the pack {pack}: its rows are removed and archived by that pack's own verbs, not by {verb}", row.kind)))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Need CLAIM-KIND-DOOR of the fan-out: a Claim of a kind a PACK declares is that pack's to state, supersede and
+/// withdraw, by its own acts (`ActContext::is_own_act_of`), by its body through the Memory door, which takes only
+/// the pack's own kinds, and by its body's call of these verbs (`CoreFacts::called_by`); archived and deleted the
+/// same way (`memory.archive`, `memory.restore`, `memory.delete`, `memory.delete_own`). The core's generic claim
+/// verbs leave such a kind alone to every other caller, whoever holds the power to write,
+/// the Owner included: the pack's claim head may decide something (an ask stopped, a piece of evidence), and a claim
+/// stated through the core's verb is no act of that pack's. A claim of the core's own kind passes on to Memory.
+fn not_a_packs_claim_kind(cx: &ActContext, facts: &CoreFacts<'_>, kind: &Name, verb: &Name) -> Result<(), Refusal> {
+    match facts.tables.kinds.owner_of(kind) {
+        Some(pack) if *pack != core_pack::CORE && !cx.is_own_act_of(pack) && facts.called_by != Some(pack) => Err(Refusal::new(super::words::ROW_OF_A_PACKS_KIND, format!("the claim kind {kind} is declared by the pack {pack}: its claims are stated, superseded and withdrawn by that pack's own verbs, not by {verb}"))),
+        _ => Ok(()),
+    }
+}
+
 /// A row that is there, inside the act's place.
 fn row_inside(view: &dyn View, cx: &ActContext, key: &RowKey) -> Result<Row, Refusal> {
     let row = view.get(key).ok_or_else(|| Refusal::new(core_memory::words::NO_SUCH_ROW, "no such row"))?;
@@ -406,6 +441,7 @@ fn edit_document(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFac
 
 fn state_claim(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: StateClaimInput = args(&state_claim_decl(), cx, input)?;
+    not_a_packs_claim_kind(cx, facts, &a.kind, &STATE_CLAIM)?;
     let kind = kind_decl(facts, &a.kind)?;
     let wcx = write_context(cx, facts)?;
     let subject = a.subject;
@@ -415,7 +451,9 @@ fn state_claim(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts
 
 fn supersede_claim(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: SupersedeClaimInput = args(&supersede_claim_decl(), cx, input)?;
-    row_inside(view, cx, &claim_key(a.claim.subject, a.old))?;
+    let old = row_inside(view, cx, &claim_key(a.claim.subject, a.old))?;
+    not_a_packs_claim_kind(cx, facts, &old.kind, &SUPERSEDE_CLAIM)?;
+    not_a_packs_claim_kind(cx, facts, &a.claim.kind, &SUPERSEDE_CLAIM)?;
     let kind = kind_decl(facts, &a.claim.kind)?;
     let wcx = write_context(cx, facts)?;
     let subject = a.claim.subject;
@@ -426,7 +464,7 @@ fn supersede_claim(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreF
 fn withdraw_claim(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: ClaimRef = args(&withdraw_claim_decl(), cx, input)?;
     let key = claim_key(a.subject, a.id);
-    row_inside(view, cx, &key)?;
+    not_a_packs_claim_kind(cx, facts, &row_inside(view, cx, &key)?.kind, &WITHDRAW_CLAIM)?;
     let batch = core_memory::withdraw_claim(view, &write_context(cx, facts)?, a.subject, a.id)?;
     Ok(answer(&key, batch))
 }
@@ -470,23 +508,29 @@ fn search(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>
 
 fn archive(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let key: RowKey = args(&archive_decl(), cx, input)?;
-    row_inside(view, cx, &key)?;
+    not_a_packs_own(cx, facts, &key, &row_inside(view, cx, &key)?, &ARCHIVE)?;
     let batch = core_memory::archive(view, &write_context(cx, facts)?, &key)?;
     Ok(answer(&key, batch))
 }
 
-fn restore(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+fn restore(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let key: RowKey = args(&restore_decl(), cx, input)?;
-    row_inside(view, cx, &key)?;
+    // A row a pack archived is that pack's to restore, as to archive.
+    not_a_packs_own(cx, facts, &key, &row_inside(view, cx, &key)?, &RESTORE)?;
     let batch = core_memory::restore(view, &key)?;
     Ok(answer(&key, batch))
 }
 
 /// The delete of one row with what the kinds in force declare as going with it (`KindDecl::erased_with`; need
 /// G85), every row it reaches judged before the batch is answered ([`judge_reach`]).
-fn delete_row(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: RowKey, power: Name) -> Result<CoreAnswer, Refusal> {
+/// A claim of a pack's kind that goes with the row is that pack's to take out: the
+/// whole delete is refused ([`not_a_packs_claim_kind`]); an erase is not judged so.
+fn delete_row(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: RowKey, power: Name, verb: &Name) -> Result<CoreAnswer, Refusal> {
     let (statement, batch) = core_memory::delete_with(view, &facts.tables.kinds, &write_context(cx, facts)?, &key, core_memory::DeleteCause::Asked)?;
     judge_reach(cx, view, facts, power, &statement)?;
+    for claim in statement.reach.iter().filter(|reached| reached.key != statement.asked && reached.key.table == core_rows::memory::TABLE_CLAIM).filter_map(|reached| view.get(&reached.key)) {
+        not_a_packs_claim_kind(cx, facts, &claim.kind, verb)?;
+    }
     Ok(answer(&key, batch))
 }
 
@@ -512,8 +556,8 @@ fn judge_reach(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, power: N
 fn delete(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let key: RowKey = args(&delete_decl(), cx, input)?;
     not_another_notions(&key)?;
-    row_inside(view, cx, &key)?;
-    delete_row(cx, view, facts, key, powers::DELETE)
+    not_a_packs_own(cx, facts, &key, &row_inside(view, cx, &key)?, &DELETE)?;
+    delete_row(cx, view, facts, key, powers::DELETE, &DELETE)
 }
 
 /// "Delete one's own items" (ARCH-0043 `#delete-own-items`): a row the actor wrote, by the stamp.
@@ -522,10 +566,11 @@ fn delete_own(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<
     let key: RowKey = args(&delete_own_decl(), cx, input)?;
     not_another_notions(&key)?;
     let row = row_inside(view, cx, &key)?;
+    not_a_packs_own(cx, facts, &key, &row, &DELETE_OWN)?;
     if row.stamp.who != cx.actor.id {
         return Err(Refusal::new(super::words::NOT_OWN_ROW, "the row was written by someone else"));
     }
-    delete_row(cx, view, facts, key, powers::DELETE_OWN)
+    delete_row(cx, view, facts, key, powers::DELETE_OWN, &DELETE_OWN)
 }
 
 /// Memory's erase, TAKEN in one commit (card T11): the mark, the purge, the owed sweep and the
@@ -554,6 +599,9 @@ fn erase(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) 
         erased.batch = erased.batch.and(core_checkin::erase_person(view, core_people::PersonId(person))).and(rosters);
         erased.acts = acts;
     }
+    // The ruling ERASE-WAIT: the erase's entry of the vault's activity, in the erase's own commit.
+    let what = if person.is_some() { core_checkin::Erased::Person } else { core_checkin::Erased::Row(key.clone()) };
+    erased.batch = erased.batch.and(crate::core_body::erase_entry(cx, ERASE, what, person.map(core_people::PersonId)));
     Ok(erased)
 }
 

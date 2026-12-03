@@ -87,6 +87,7 @@ fn take_cut(c: &mut Copy, v: &Vault, from: MachineId, unit: &Unit, cuts: &BTreeM
         protected: &v.protected,
         removed_through: &v.removed_through,
         pins: &v.pins,
+        catalogue_table: None,
         at: Moment(900),
     };
     receive_with_cuts(&view, unit, &h, cuts).map(|t| t.outcome)
@@ -373,6 +374,7 @@ fn rp_13_the_cut_of_a_removed_machine_by_the_log_s_ancestry_and_by_a_moment() {
         protected: &v.protected,
         removed_through: &v.removed_through,
         pins: &v.pins,
+        catalogue_table: None,
         at: Moment(900),
     };
     assert_eq!(receive(&view, &unit, &h).unwrap_err().word, words::WRITTEN_AFTER_REMOVAL);
