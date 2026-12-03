@@ -11,8 +11,13 @@ Ranked search: the rows of the vault that bear on a question, best first, and wh
 - `recall.step` is one step of your own loop: search, continue (the next rows), widen (twice the rows), drill (the
   rows a served row was written from), stop. Hand each step the handle the last one answered.
 - Name the people the answer will be shown to in the frame's audience: rows they may not read are left out.
-- Ask for `rows` you need (0 or more than 1,000 serve at most 1,000, and the reply says so); `txt` or `md` gives the
-  rows as text. The reply is cut to the reader's budget in tokens (`reader_tokens`, else `recall.reader_budget`;
-  0 is no cut); a row past it is named in `cut`. When the vault's budget is `none`, no number of yours searches.
-- A claim the vault replaced, withdrew or has not approved is never served: it is named in `cut` with its reason.
+- Ask for `rows` you need (0 or more than 1,000 serve at most 1,000, and the reply says so); `txt`, `md` or `json`
+  gives the rows as text. A search by time reads at most 8,192 rows of each table, in key order: in a window that
+  holds more, the rows past them are dropped by key, not by nearness (the newest may be among them), and the reply
+  names the ceiling. The reply is cut to the reader's budget in tokens (`reader_tokens`, else `recall.reader_budget`;
+  0 is no cut); a row past it is named in `cut`, and a `continue` offers it again first. A reply whose every row the
+  budget cut is `degraded` and says so. When the vault's budget is `none`, no number of yours searches.
+- An entity is served by its label; its document is a read of its own.
+- A claim the vault replaced, withdrew or has not approved is never served: it is named in `cut` with its reason. A
+  claim whose body does not decode is not served either: it is only counted (`withheld_unreadable`).
 - A message found by its words comes back as its turn.

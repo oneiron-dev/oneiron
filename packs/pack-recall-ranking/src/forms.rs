@@ -156,7 +156,9 @@ pub enum Why {
     StageNotStarted { stage: ModelStage, why: String },
     /// Every score lay under its floor with no word hit, or the question was malformed text.
     NoEvidence,
-    /// A read met a ceiling of the code: it read `at_most` rows and stopped, so rows past them were not ranked.
+    /// A read met a ceiling of the code: it read `at_most` rows and stopped, so rows past them were not ranked. For
+    /// the read by time (`Read::Time`) the rows past it are dropped by KEY order, not by nearness to the window: the
+    /// newest rows of a window that holds more may be among them (a read ordered by time is G11).
     ReadCeiling { read: Read, at_most: u32 },
     /// The rows asked (0, no cut, or more than the ceiling) met the ceiling of the code: at most `at_most` rows are
     /// served, and more stood.
