@@ -107,9 +107,18 @@ fn from_filler(act: &Act, pack: &core_pack_api::base::register::Name, source: Id
                 gathered.unread.push(item.id);
                 continue;
             }
-            let read: ItemRead = match ask(act, pack, port::READ, encode(&ReadAsked { id: item.id.clone(), source }))? {
-                Ok(read) => read,
-                Err(held) => return Ok(FromFiller::Held(held)),
+            let read: ItemRead = match ask(act, pack, port::READ, encode(&ReadAsked { id: item.id.clone(), source })) {
+                Ok(Ok(read)) => read,
+                Ok(Err(held)) => return Ok(FromFiller::Held(held)),
+                // The filler's OWN refusal of this one item (a word under the filler's name: it cannot read the
+                // item): the item is left out as unreadable, what it became before is left alone, and the other
+                // items go on (old `note/folder_source/reconcile.rs`: a refused file is tried again next pass and
+                // the others still land). Any other refusal is of the call itself and refuses the run.
+                Err(refusal) if refusal.word.as_str().strip_prefix(pack.as_str()).is_some_and(|rest| rest.starts_with('.')) => {
+                    gathered.left_out.push((item.id, this, LeftOutWhy::Unreadable));
+                    continue;
+                }
+                Err(refusal) => return Err(refusal),
             };
             // The read is accepted only for the item that was asked for: an answer under another id has not given
             // this item, and its words are not stored under this item's key.

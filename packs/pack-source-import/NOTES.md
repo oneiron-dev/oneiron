@@ -5,7 +5,7 @@ commit of the mend run): check after a one-line edit 0.48 to 0.50 s (three runs;
 dependency 1.5 s); tests, build and run, 3.3 s, run again 2.7 s; lines of Rust 12,206 (2,611 of them tests). Of these
 the pure modules ported ahead of the first build are about 7,800 lines (`PORTED.md` says which old file each stands
 for); the first build added 2,094 lines of code and 1,087 of tests; the mend run added 322 lines of code (107 taken
-out) and 512 of tests. 84 tests: 52 in `src/` and 32 through the Gate in ONE binary (`tests/real_vault/`).
+out) and 512 of tests. 85 tests: 52 in `src/` and 33 through the Gate in ONE binary (`tests/real_vault/`).
 
 ## The first mend run (after a second reader's 43 lines)
 What changed, by the rule each mend carries:
@@ -51,7 +51,7 @@ and an inner act commits by itself.
 | # | sentence | state | test, or the need |
 |---|----------|-------|-------------------|
 | 1 | a folder of text files is imported into a private place: each file is one row; a second run lands nothing | PART. Proved for a folder handed in as a zip archive: each file one row, a second run nothing, and as far as a PLACE makes it private (imported at the importer's own desk, a second member at another desk of the same study is given nothing; every stored row holding a word of it stands at that desk). NOT proved: private to the importer among two members of ONE place (need SI-OWN-ROWS), the document's lineage to its source (need SI-ENTITY-FROM-OWN-ROW), and a folder on a disk (the brief's section 5, NEW) | a_folder_of_text_files_is_imported_into_a_private_place_each_file_is_one_row_and_a_second_run_lands_nothing |
-| 2 | one file changed, one removed, one made unreadable: one new version, one retraction, the unreadable one alone; the same after a close, a reopen and a tick; nothing twice | PART. Proved for a rescan by a second archive of the same standing source, at the store (the removed file's document: a read refused, its archive mark stored, its row still stored), before and after the close, the reopen and the ticks. The job's rescan is proved for a source a test pack fills (new, changed, gone), not for an unreadable item and not for a folder on a disk (the brief's NEW) | one_file_is_changed_one_removed_and_one_made_unreadable_the_rescan_leaves_one_new_version_one_retraction_and_the_unreadable_one_alone_and_after_a_close_a_reopen_and_a_tick_the_same_holds_and_nothing_landed_twice |
+| 2 | one file changed, one removed, one made unreadable: one new version, one retraction, the unreadable one alone; the same after a close, a reopen and a tick; nothing twice | PART. Proved for a rescan by a second archive of the same standing source, at the store (the removed file's document: a read refused, its archive mark stored, its row still stored), before and after the close, the reopen and the ticks. The job's own rescan is proved for a source a test pack fills: one changed, one removed, one the filler can no longer read (left alone), the same after a close, a reopen and a firing (the_rescan_job_leaves_one_new_version_one_retraction_and_the_item_its_filler_can_no_longer_read_alone). NOT proved: a folder on a disk (the brief's NEW) | one_file_is_changed_one_removed_and_one_made_unreadable_the_rescan_leaves_one_new_version_one_retraction_and_the_unreadable_one_alone_and_after_a_close_a_reopen_and_a_tick_the_same_holds_and_nothing_landed_twice |
 | 3 | a history with two speakers and old dates lands as turns that carry the stated speaker and time, while the stamp names the importer | PART. Proved into the pack's own document: its turns are read back with the source's speaker and time, the stamp names the importer and its moment is the moment of the run's receipt. NOT proved as turns of `talk` (rows with a stated speaker and time): `talk` is not built, and G51 | a_history_with_two_speakers_and_old_dates_lands_as_a_document_whose_turns_carry_the_stated_speaker_and_time_while_the_stamp_names_the_importer |
 | 4 | extraction proposes from the batch: one answer accepts all, one receipt names them, a declined claim does not come back | NOT PASSED: G6 (one answer for a named list); `import.review.settle` is not declared; and `claim-extraction`'s sweep does not hear `import.document` yet | none |
 | 5 | a source that names its readers: a mapped person reads, an unmapped one is a contact and reads nothing, a member who is neither reads no row | NOT PASSED: G120 (a place with a roster made from a mapping the owner confirmed). What holds today: an item whose source names its readers is left out with its reason and is never landed for everyone (an_item_whose_source_names_its_readers_is_left_out_with_its_reason_and_is_never_landed_for_everyone_at_the_place) | none |
@@ -169,9 +169,11 @@ sorted, so such an id is not the old engine's. Neither is reached by a format th
   a filler's source does not read items, so it counts such an item as one that would land.
 - A document's lineage to its source: SI-ENTITY-FROM-OWN-ROW. Private to the importer among members of one place:
   SI-OWN-ROWS.
-- One refused item must not hold up its siblings (old `N/folder_source/reconcile.rs`): a put that Memory refuses
-  for a reason other than an erased or hidden key still refuses the whole run. No refusal of ONE item could be
-  produced through the base host to prove a mend (Memory took an untitled document), so nothing was changed.
+- One refused item must not hold up its siblings (old `N/folder_source/reconcile.rs`). On the READ side this
+  holds now: a filler's own refusal of one item's read leaves that item out as unreadable and the others land. On
+  the WRITE side a put that Memory refuses for a reason other than an erased or hidden key still refuses the whole
+  run: no refusal of ONE item's put could be produced through the base host to prove a mend (Memory took an
+  untitled document), so that side was not changed.
 - The speech steps (`I/meeting_audio/`): they are calls of `model-routing` (a paid call: MW-1) and of
   `speaker-recognition`; the ported arithmetic (`speech_steps`) is not called and `import.speech.pack_ms` is not
   declared.

@@ -99,6 +99,10 @@ impl CompiledBody for Drive {
         if name == &READ {
             let asked: ReadAsked = postcard::from_bytes(&args).map_err(|_| unreadable())?;
             let (_, text) = files_of(asked.source).into_iter().find(|(id, _)| id == &asked.id).ok_or_else(unreadable)?;
+            // A file whose text starts with `TORN` is one the drive lists and cannot read: its own refusal.
+            if text.starts_with("TORN") {
+                return Err(Refusal::new(UNREADABLE, "the drive cannot read this file"));
+            }
             // A file whose name starts with `shared-` is one the drive shares with a reader it names.
             let readers = if asked.id.starts_with("shared-") { vec!["a-reader-of-the-drive@example.com".to_owned()] } else { Vec::new() };
             // A file whose name starts with `misfiled-` is answered under another item's id.
@@ -332,4 +336,47 @@ fn an_erase_of_a_document_a_filler_brought_leaves_its_words_in_no_row_but_the_fi
     // And the erased item does not land again from this source.
     let again: Ran = vault.owner(verbs::RUN, &Run { source, upload: None, file_stem: None }, home());
     assert_eq!(again.counts, Counts { seen: 1, known: 1, ..Counts::default() });
+}
+
+/// Sentence 2 through the job, for a source a pack fills: one file changed, one removed, one the filler can no
+/// longer read. The firing leaves one new version, one retraction and the unreadable one alone (its earlier
+/// document stands); a filler's refusal of ONE item does not refuse the run of its source.
+#[test]
+fn the_rescan_job_leaves_one_new_version_one_retraction_and_the_item_its_filler_can_no_longer_read_alone() {
+    let (declaration, body) = drive();
+    let mut vault = installed_with(declaration, body);
+    put(&mut vault, "heron.txt", Some("A heron stands in the reeds."));
+    put(&mut vault, "otter.txt", Some("An otter crosses the weir."));
+    put(&mut vault, "plover.txt", Some("A plover runs on the shingle."));
+    let source = attach(&mut vault, Adapter::Filler(PACK), true);
+    let period = pack_source_import::RESCAN_EVERY_MS + 1;
+    let last = |vault: &mut proofs_host::Vault| -> (pack_source_import::forms::BatchSeen, usize) {
+        let ReadAnswer::Batches(mut batches) = read(vault, Read::Batches { source: Some(source) }) else { panic!("batches") };
+        batches.sort_by_key(|batch| batch.at);
+        (batches.last().cloned().expect("a batch"), batches.len())
+    };
+    vault.tick_after(period);
+    let (first, _) = last(&mut vault);
+    assert_eq!(first.counts, Counts { seen: 3, landed: 3, ..Counts::default() });
+    put(&mut vault, "heron.txt", Some("The heron has flown to the estuary."));
+    put(&mut vault, "plover.txt", None);
+    put(&mut vault, "otter.txt", Some("TORN: the drive lists this file and cannot read it"));
+    vault.tick_after(period);
+    let (rescan, count) = last(&mut vault);
+    assert_eq!(count, 2, "the firing's run of the source was not refused: it left its batch");
+    assert_eq!(rescan.counts, Counts { seen: 2, superseded: 1, retracted: 1, left_out: 1, ..Counts::default() });
+    let check = |vault: &mut proofs_host::Vault| {
+        let ids: Vec<_> = [first.batch, rescan.batch].into_iter().flat_map(|batch| documents_of(vault, batch)).collect();
+        let standing: Vec<String> = ids.into_iter().map(|id| document(vault, id).text).collect();
+        assert!(standing.iter().any(|text| text.contains("flown to the estuary")), "the new version stands: {standing:?}");
+        assert!(standing.iter().any(|text| text.contains("An otter crosses the weir.")), "the unreadable one is left alone: its earlier words stand: {standing:?}");
+        assert!(!standing.iter().any(|text| text.contains("plover") || text.contains("stands in the reeds")), "the removed one and the old version are given to no read: {standing:?}");
+        assert_eq!(crate::fixtures::stored_documents(vault).len(), 4, "four rows: nothing erased, nothing twice");
+    };
+    check(&mut vault);
+    vault.close();
+    vault.reopen();
+    vault.tick_after(period);
+    check(&mut vault);
+    assert_eq!(last(&mut vault).0.counts, Counts { seen: 2, known: 1, left_out: 1, ..Counts::default() }, "the next firing lands nothing twice");
 }
