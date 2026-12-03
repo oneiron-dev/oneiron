@@ -1,11 +1,15 @@
 //! CF-13's own row (a pack's name and version -> the first hash that stood under them): no removal, forget, replace,
 //! upgrade or reinstall deletes or changes it, so no path through those verbs brings another hash in under a version.
-use super::{accept_upgrade_given, forget, install_given, lift_hold, remove, upgrade, version_hash_key};
+//! And card T13, PK-2: code switched off before its tick owes its test run again at switch-on.
+use super::{
+    WORK_TEST_RUN, accept_upgrade_given, forget, install_given, lift_hold, pins_owed_a_test_run, read_row, remove, switch_off, switch_on, upgrade,
+    version_hash_key,
+};
 use crate::declaration::{ContentHash, Declaration, Version};
 use crate::tests::{apply, mail, place, refused_with, store_with_core};
 use crate::words;
 use core_base::register::Name;
-use core_rows::store::View;
+use core_rows::store::{View, Want};
 
 fn changed(d: &Declaration) -> Declaration {
     let mut d = d.clone();
@@ -68,4 +72,19 @@ fn cf_13_a_version_keeps_the_first_hash_that_stood_under_it_on_every_path() {
     apply(&mut w, remove(&store.snapshot(), &a.name, place()).unwrap());
     assert!(store.snapshot().get(&version_hash_key(&a.name, a.version)).is_none());
     install_given(&store.snapshot(), &changed(&a), true, place()).expect("a candidate that never stood is free to change");
+}
+
+/// Card T13, PK-2: code in force with the hold off and switched off before its tick (whose run the tick drops) owes its
+/// test run again at switch-on; code with a verdict for its hash owes none.
+#[test]
+fn t13_code_switched_off_before_its_tick_owes_its_test_run_again_at_switch_on() {
+    let (store, mut w) = store_with_core();
+    let a = mail(Version::new(1, 0, 0));
+    apply(&mut w, install_given(&store.snapshot(), &a, false, place()).unwrap().1);
+    apply(&mut w, switch_off(&store.snapshot(), &a.name, place()).unwrap());
+    let owes = |b: &core_rows::store::Batch| b.wants.iter().any(|want| matches!(want, Want::Owe { work, .. } if *work == WORK_TEST_RUN));
+    let on = switch_on(&store.snapshot(), &a.name, place()).unwrap();
+    assert!(owes(&on), "the run is owed at switch-on: no verdict for the hash in force");
+    apply(&mut w, on);
+    assert_eq!(pins_owed_a_test_run(&read_row(&store.snapshot(), &a.name).unwrap().unwrap().1), vec![a.pin()]);
 }

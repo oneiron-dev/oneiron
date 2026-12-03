@@ -916,10 +916,13 @@ pub fn switch_off(view: &dyn View, pack: &Name, place: Place) -> Result<Batch, R
     Ok(write(Some(&found), &mut row, place, true))
 }
 
+/// Switch on. Card T13, PK-2: code switched off before its tick (the tick clears the mark of a pack that is off) owes
+/// its test run again here, while no verdict is recorded for the hash in force or for the upgrade beside it.
 pub fn switch_on(view: &dyn View, pack: &Name, place: Place) -> Result<Batch, Refusal> {
     let (found, mut row) = need_row(view, pack)?;
     row.state = PACK_LIFE.go(row.state, M::SwitchOn, S::Active)?;
-    Ok(write(Some(&found), &mut row, place, true))
+    let batch = write(Some(&found), &mut row, place, true);
+    Ok(if pins_owed_a_test_run(&row).is_empty() { batch } else { batch.owe(WORK_TEST_RUN, pack.as_str().as_bytes()) })
 }
 
 // CHOICE[C61]: a pack's declaration is enough to keep, sync, export and erase its rows, and stays until those rows are gone.
