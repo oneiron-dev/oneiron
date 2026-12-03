@@ -5,16 +5,20 @@ seventh run at a load of about 12; `tools/test_change.py`: build 0.2 s and run 2
 and the pure parts, 35 through the base host). Lines of Rust: 6,102, of which 3,707 are code and 2,395 tests (the
 seventh run added 59 lines of code and 191 of tests: the fill at the task's place, the caller's key on
 `tasks.create`, and a fixture hearer of `tasks.report`). Measured on the builders' machine with
-`tools/crate_seconds.sh pack-tasks` and `tools/check_budget.py` (sixth run: 0.59 s and 4.48 s).
+`tools/crate_seconds.sh pack-tasks` and `tools/check_budget.py` (sixth run: 0.59 s and 4.48 s). The EIGHTH run, on
+the landed pack, added 105 lines of code and 26 taken out (the caller's key on `tasks.ask`; the tracker's moves) and
+113 lines of tests; `tools/test_change.py`: build 3.2 s and run 1.3 s at a load of about 16 (73 tests: 36 and 37);
+`cargo check -p pack-tasks` after a one-line edit 4.1 s at that load.
 
 The tasks pack: a piece of work kept as a promise. One row with a role (task, goal, milestone, habit, check-in,
 ask), the facts of who owns it, who it is assigned to and who holds it, its results, and its questions to people. A
-task's state is READ from its facts, its results and its reports; it is stored nowhere. Built in seven runs: the first build, then three mend runs, each after a second reader read
+task's state is READ from its facts, its results and its reports; it is stored nowhere. Built in eight runs: the first build, then three mend runs, each after a second reader read
 it (the readings' lines and what became of each are in those runs' hand-ins), a fifth that tests the board's
 half of sentence 5 against the landed board pack, and a sixth that binds an ask to whom it is about and a task to
 the rows it is made from, so that each goes with their erase, and a seventh, on the landed pack, for what other packs
 asked of it: the tracker's fill at the task's place, a caller's key on `tasks.create`, and `tasks.report` as a kind
-others hear. Every declared verb runs.
+others hear, and an eighth, on the landed pack, for a caller's key on `tasks.ask` and the tracker's moves. Every
+declared verb runs.
 
 ## Its gate, sentence by sentence
 
@@ -222,12 +226,6 @@ words with the body switched off. What does stay:
 - `tasks.cancel` leaves the task's open asks open, with their cutoffs armed: the old moves left them too
   (`TV/query_facade/cancel_effect.rs` stops a task's live tries and writes the Cancelled fact, nothing else), and the
   lead ruled to leave what the old code left. Each such ask settles by its own rule or its asker's default.
-- The tracker's moves (TRACKER-MOVES, asked by the pack `linear`): `tasks.revise` and `tasks.cancel` called by the
-  BODY of the pack `tasks.tracker.filler` names should pass the owner's check, as the old mirrored edit did
-  (`TV/mirror_edit.rs`, `TV/linear_store.rs`), and `tasks.finish` stays closed to it (a tracker's status never
-  authors a completion). Not built: the core tells a body THAT a body called it (`called_by_a_body`), not WHICH
-  pack's body (need TASKS-CALLER-PACK). Until then a title, a description or a status from the tracker is refused
-  as any other caller's who is not the owner or the holder.
 - A task told to the tracker's filler as GONE (archived or erased) names no place: its fill runs at the vault's
   level. A filler's row at the task's place goes with the task's erase when its kind declares
   `goes_with(tasks.task)` and its key is the task's id, as the fixture's does.
@@ -269,9 +267,14 @@ Every verb acts at the call's place; its power is its own name; postcard, fields
   `TrackerTold`), filled by the pack the RISKY key `tasks.tracker.filler` names and called by the pack's own hearing
   job `tasks.tracker.tell` for each task that changed, AT THE TASK'S PLACE (`PortCall::at`, since the seventh run;
   a task told as gone at the vault's level). A change from outside is a call of the verbs above under the caller's
-  own Grant (the owner's and the holder's checks hold for it: TRACKER-MOVES is not built). Until the core tells which
-pack calls (TASKS-CALLER-PACK), a tracker's change to a task it does not own or hold is refused, and the tracker
-keeps it as a clash for a person. Proved with a fixture filler (`tests/tasks/tracker_filler.rs`,
+  own Grant, with ONE exception since the eighth run (TRACKER-MOVES, asked by the pack `linear`; the core's
+  `calling_pack`): `tasks.revise` and `tasks.cancel` take, beside the task's owner, the BODY of the one pack the
+  risky key `tasks.tracker.filler` names (a title, a description, a priority or a cancel from the tracker, as the old
+  mirrored edit did: `TV/mirror_edit.rs`, `TV/linear_store.rs`). No other pack's body and nobody through the door;
+  with the key not set no pack is taken; `tasks.finish` keeps its holder's check (a tracker's status never authors a
+  completion). Proved: `owed::the_body_of_the_pack_the_filler_key_names_revises_and_cancels_a_task_and_no_other_pack_or_caller_does`.
+  Any other change of the tracker's to a task it does not hold is refused, and the tracker keeps it as a clash for a
+  person. Proved with a fixture filler (`tests/tasks/tracker_filler.rs`,
   `owed::a_changed_task_is_told_to_the_one_pack_the_owners_risky_key_names_and_to_nobody_while_it_names_none`).
 - The entry `tasks.board_section` fills `board.section` of the pack `board` with typed rows. The three rules the
   board's names give a filler, and how each is kept: (1) a typed row's key is a row the board's own view gives: it is
@@ -291,6 +294,12 @@ keeps it as a clash for a person. Proved with a fixture filler (`tests/tasks/tra
   always written so that the key after it reads in its place; a caller's copy that ends at `origin` or at
   `written_from` still calls (`CreateArgsFirst`, `CreateArgsSecond`), and a copy of `Created` that ends at `state`
   reads the answer.
+- ADDED IN THE EIGHTH RUN, each at an end: `AskArgs::caller_key: Option<Vec<u8>>` (at most 256 bytes; the ask's id
+  is made from the key, the place and the asker, and an ask that finds that ask standing writes nothing and answers
+  it; asked by the pack `experiment-loop`) and `Asked::already_stood: bool`. Inside `AskArgs` the ask's form is now
+  written whole (`about` with its tag) so that the key after it reads in its place; a caller's copy that ends at
+  `consult` or at `about` still calls (`AskArgsFirst`, `AskArgsSecond`), and a copy of `Asked` that ends at `state`
+  reads the answer. Proved: `bound_to_a_row::a_callers_key_makes_one_ask_from_two_acts_and_the_second_ask_writes_nothing_and_answers_the_standing_ask`.
 - The stand-in of the tests: none of an outside service (the pack makes no request outside). The board's half of
   sentence 5 runs the board pack itself; `tracker_filler` is a pack-shaped fixture of the tracker's port, `report_hearer` one that hears `tasks.report`.
 
