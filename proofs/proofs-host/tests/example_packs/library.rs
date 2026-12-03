@@ -88,6 +88,8 @@ pub mod verbs {
     /// For the doors only: a draft of a card the body made by hand, with no move of Memory's.
     pub const BARE_CARD: Name = Name::new("library.card.bare");
     pub const DROP_SHELF: Name = Name::new("library.shelf.drop");
+    /// A shelf, a row of the pack's own plain table, taken away by Memory's move (`MemoryCalls::delete_own_kind`).
+    pub const DROP_SHELF_BY_MEMORY: Name = Name::new("library.shelf.drop_by_memory");
     /// For the doors only: puts a crate, a row of another kind, over a shelf's key.
     pub const CRATE_OVER_SHELF: Name = Name::new("library.shelf.crate_over");
     /// For the doors only: a topic put from no source at all (`written_from` empty), by its name and its text.
@@ -219,7 +221,7 @@ pub fn declaration() -> Declaration {
     d.kinds = declared_kinds();
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     let write = |name: Name| VerbDecl::write(name, FORM, FORM, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS]);
-    let writes = [verbs::ADD_PAGE, verbs::PUT_AT_ORIGIN, verbs::UNARCHIVE_BY_HAND, verbs::ADD_PAGE_WITH_CARD, verbs::ARCHIVE_TOPIC, verbs::RESTORE_TOPIC, verbs::PUT_TOPIC_WITH_FACT, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD, verbs::DROP_SHELF, verbs::CRATE_OVER_SHELF, verbs::CARD_OF_TOPIC, verbs::PUT_TOPIC_FROM_NOTHING, verbs::DRAFT_FACT, verbs::STATE_FACT_CHANGED, verbs::STATE_FACT_ALONE, verbs::STATE_FACT_TOUCHED, verbs::PUT_SHELF_SAYING, verbs::IMPORT_FACT, verbs::ACCEPT_FACT, verbs::WITHDRAW_FACT, verbs::SETTLE_FACT_WITH_LINEAGE, verbs::ARCHIVE_FACT, verbs::DROP_PAGE];
+    let writes = [verbs::ADD_PAGE, verbs::PUT_AT_ORIGIN, verbs::UNARCHIVE_BY_HAND, verbs::ADD_PAGE_WITH_CARD, verbs::ARCHIVE_TOPIC, verbs::RESTORE_TOPIC, verbs::PUT_TOPIC_WITH_FACT, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD, verbs::DROP_SHELF, verbs::DROP_SHELF_BY_MEMORY, verbs::CRATE_OVER_SHELF, verbs::CARD_OF_TOPIC, verbs::PUT_TOPIC_FROM_NOTHING, verbs::DRAFT_FACT, verbs::STATE_FACT_CHANGED, verbs::STATE_FACT_ALONE, verbs::STATE_FACT_TOUCHED, verbs::PUT_SHELF_SAYING, verbs::IMPORT_FACT, verbs::ACCEPT_FACT, verbs::WITHDRAW_FACT, verbs::SETTLE_FACT_WITH_LINEAGE, verbs::ARCHIVE_FACT, verbs::DROP_PAGE];
     let reads = [verbs::READ_CARD, verbs::LOAN_DAYS, verbs::LOAN_DAYS_OF_PERSON, verbs::LOAN_DAYS_BESIDE, verbs::PAGES_AFTER, verbs::READ_ARCHIVED_TOPIC, verbs::READ_TOPIC, verbs::READ_FACT, verbs::CARD_SOURCES, verbs::FACTS_ABOUT, verbs::WHO_WRITES, verbs::CARD_SOURCES_OF, verbs::CARDS_FROM];
     d.verbs = writes.iter().cloned().map(write).chain(reads.iter().cloned().map(|name| VerbDecl::read(name, FORM, FORM))).collect();
     // A Setting at a row: the key names the kind of its rows, a kind of this pack, and says `sync: install`: a
@@ -480,6 +482,9 @@ impl CompiledBody for LibraryBody {
             let (topic, fact): (Id, Id) = args(input)?;
             let claim = memory.read_row(view, &claim_key(EntityId(topic), ClaimId(fact))).and_then(|row| row.read::<ClaimBody>());
             done(&claim.map(|claim| (claim.predicate.as_str().to_string(), claim.value, claim.belief == BeliefState::Believed)), Batch::new())
+        } else if name == &verbs::DROP_SHELF_BY_MEMORY {
+            let shelf: BareArgs = args(input)?;
+            done(&(), memory.delete_own_kind(view, &writer(cx), &RowKey::new(kinds::SHELF, shelf.key))?)
         } else if name == &verbs::DROP_SHELF {
             // A delete of the body's own making: the row is read first, since the commit takes a bare delete of a
             // row of a kind with a reader rule only where this act's view gave the row.

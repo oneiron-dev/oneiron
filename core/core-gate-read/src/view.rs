@@ -210,10 +210,11 @@ impl MadeByMemory {
         self.moves.iter().any(|made| Self::deletes(made) && made.wants.contains(step) && made.wants.iter().all(|want| batch.wants.contains(want)) && made.expects.iter().all(|e| batch.expects.contains(e)))
     }
 
-    /// True for a batch that deletes a row of Memory's content tables: only Memory's delete answers one to a body.
+    /// True for a batch that deletes a row of Memory's content tables, or that puts a delete mark (a row of the pack's
+    /// own plain table, need FOLD-OWN-ROW-DELETE): only Memory's delete answers either to a body.
     fn deletes(batch: &Batch) -> bool {
         let content = [core_rows::memory::TABLE_RECORD, core_rows::memory::TABLE_ENTITY, core_rows::memory::TABLE_CLAIM, core_rows::memory::TABLE_EDGE];
-        batch.wants.iter().any(|want| matches!(want, Want::Delete(key) if content.contains(&key.table)))
+        batch.wants.iter().any(|want| matches!(want, Want::Delete(key) if content.contains(&key.table)) || matches!(want, Want::Put(d) if d.kind == core_memory::shapes::KIND_DELETE_MARK))
     }
 
     /// True for a table whose rows enter only by a move of Memory's: a claim and an edge carry their approval,
