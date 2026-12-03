@@ -101,9 +101,13 @@ fn take(call: &Call, program: &ProgramStored, mut answer: Answer) -> Result<Answ
         by_person.entry(change.entity).or_default().push(change);
     }
     for (entity, changes) in by_person {
-        let carried = member::of(call, EntityId(entity), program.campaign)?.and_then(|member| member.effective.value.derivation.as_ref().map(|derivation| derivation.epoch));
+        let standing = member::of(call, EntityId(entity), program.campaign)?;
+        let carried = standing.as_ref().and_then(|member| member.effective.value.derivation.as_ref().map(|derivation| derivation.epoch));
         let left = |epoch: Id| changes.iter().find(|change| change.transition == Transition::Left && change.epoch == epoch);
-        let ends_the_carried = carried.and_then(left);
+        // The Left of the carried entry is taken only while that entry still runs (enrolled or paused): once it
+        // has exited the member, the epoch that stands open is what is left to take (a re-entry).
+        let runs = standing.as_ref().is_some_and(|member| matches!(member.state(), MemberState::Enrolled | MemberState::Paused { .. }));
+        let ends_the_carried = carried.filter(|_| runs).and_then(left);
         let open = changes.iter().find(|change| change.transition == Transition::Entered && left(change.epoch).is_none());
         let Some(change) = ends_the_carried.or(open) else { continue };
         answer = match apply(call, change, program, answer.clone()) {

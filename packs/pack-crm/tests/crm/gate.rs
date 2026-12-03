@@ -273,6 +273,14 @@ fn a_change_entered_from_saved_query_delivered_twice_gives_one_membership_and_on
     crm.vault.machine.later(3_600_000);
     let (_, refusals) = crm.vault.ticks_and_refusals(6);
     assert!(refusals.iter().any(|refusal| refusal.word == words::MEMBER_NOT_DUE), "{refusals:?}");
+    // He enters the query again: a new epoch is a new entry into the campaign, with a first step of its own.
+    crm.core_claim(by_query, "tier", "gold", "his tier, gold once more");
+    assert_eq!(sweep(&mut crm).entered, 1);
+    sweep(&mut crm);
+    let members = crm.members(campaign);
+    assert_eq!(his(&members).map(|member| (member.state, member.heads)), Some((MemberStateSeen::Enrolled, 1)), "a newer entered enrols again");
+    let his_entries = crm.entries().into_iter().filter(|entry| entry.person == by_query).count();
+    assert_eq!(his_entries, 2, "one entry for each of his two entries into the campaign, and no more however often the backstop runs");
 }
 
 /// One entry is one send, also when a person and the pack's own job both reach for it: a person's own send of a
