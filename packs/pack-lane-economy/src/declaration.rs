@@ -128,7 +128,10 @@ fn declared_keys() -> Vec<KeyDecl> {
     let int = |name: Name, n: i64| key(name, Value::Int(n));
     vec![
         // The ruling, fail closed vault-wide: a hook at any place reads this one list, so it is set at the vault only.
-        KeyDecl::new(keys::MANAGED_OFFERS, Value::List(Vec::new()), Value::List(Vec::new()), CompareRule::NotComparable).at(&[PlaceKind::Vault]),
+        // Its strictest, which the core reads for a vault slot it cannot read or two heads at the vault, says every
+        // offer is managed (`body::managed_offers`), never "none".
+        KeyDecl::new(keys::MANAGED_OFFERS, Value::List(Vec::new()), Value::List(vec![Value::Name(words::MANAGED_OFFERS_NOT_READ)]), CompareRule::NotComparable)
+            .at(&[PlaceKind::Vault]),
         key(keys::OFFERS, Value::List(Vec::new())),
         // 0 reads as "no lane" (a key that is not set until set is need G193).
         int(keys::PERIOD, 0),

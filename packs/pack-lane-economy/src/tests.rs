@@ -57,6 +57,29 @@ fn the_preset_names_only_declared_keys_and_its_values_pass_the_policys_check() {
     assert_eq!(policy.check(core_pack_api::rows::scope::Moment(0), seats), Ok(()));
 }
 
+/// The door "the vault's list fails closed when the core cannot read it": the core gives `lane.managed_offers` its
+/// declared strictest where the vault's slot cannot be read (SG-2) and where two heads of it meet at the vault with no
+/// value below both. That value says every offer is managed: an order with no claim, bound to no machine or bound to
+/// one, is skipped, naming why. The plain empty list (the default, or the Owner's) still lets the order run.
+#[test]
+fn the_strictest_of_the_vaults_managed_offers_skips_an_unclaimed_order_and_the_empty_list_lets_it_run() {
+    use core_pack_api::HookOutcome;
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::decls::setting::Value;
+    let d = declaration();
+    let key = d.keys.iter().find(|k| k.name == crate::keys::MANAGED_OFFERS).expect("declared");
+    let not_read = |outcome: Result<HookOutcome, _>| match outcome {
+        Ok(HookOutcome::Skip { reason }) => reason.starts_with(crate::words::MANAGED_OFFERS_NOT_READ.as_str()),
+        _ => false,
+    };
+    assert!(not_read(crate::body::judge_unclaimed_order(&key.strictest, || Ok(Vec::new()))), "an unread or conflicted vault slot lets no order with no claim through");
+    let machine = Id::of(Purpose::new("lane.test"), &[&[1]]);
+    assert!(not_read(crate::body::judge_unclaimed_order(&key.strictest, || Ok(vec![machine]))), "every offer stands as managed, so a bound order too");
+    assert!(matches!(crate::body::managed_offers(&key.strictest), crate::body::ManagedOffers::Every), "a lane's own list lies inside it");
+    assert_eq!(crate::body::judge_unclaimed_order(&key.default, || Ok(Vec::new())), Ok(HookOutcome::Continue), "no offer managed by default");
+    assert_eq!(crate::body::judge_unclaimed_order(&Value::List(Vec::new()), || Ok(Vec::new())), Ok(HookOutcome::Continue), "the Owner's empty list lets it run");
+}
+
 /// The input of `gpu.order.place` as this pack reads it, against that pack's own form, byte for byte: with a
 /// request and without, with a caller's key after it, and a form that is not an order.
 // NAMES[gpu-jobs]

@@ -99,9 +99,14 @@ impl LaneBody {
             return Err(policy_refused(keys::OFFERS.as_str()));
         }
         // The ruling, fail closed vault-wide: a lane's list lies inside the vault's one list, which the hook judges by.
+        // The key's strictest says every offer is managed: then every offer of the lane lies inside it.
         let vault_list = self.value(cx, &keys::MANAGED_OFFERS);
-        let held = vault_list.as_list().unwrap_or(&[]);
-        if let Some(outside) = offers.iter().find(|offer| !held.iter().any(|v| v.as_text() == Some(offer.as_str()))) {
+        let held = match managed_offers(&vault_list) {
+            ManagedOffers::Every => None,
+            ManagedOffers::Listed(held) => Some(held),
+            ManagedOffers::NoList => Some(Vec::new()),
+        };
+        if let Some(outside) = held.and_then(|held| offers.iter().find(|offer| !held.contains(&offer.as_str())).cloned()) {
             return Err(Refusal::new(
                 words::OFFER_MANAGED_BY_NO_LANE,
                 format!("{} names the offer {outside}, which {} at the vault does not hold: no lane manages it; add it there, or take it out of {}", keys::OFFERS, keys::MANAGED_OFFERS, keys::OFFERS),
@@ -353,28 +358,12 @@ impl LaneBody {
             return Err(no_such_entry(&point.verb));
         }
         let list = self.value(cx, &keys::MANAGED_OFFERS);
-        // A list that is no list of offers does not let an order through unread.
-        let Some(managed) = list.as_list().map(|offers| offers.iter().map(|offer| offer.as_text().unwrap_or("")).collect::<Vec<&str>>()) else {
-            return Ok(vec![HookOutcome::Skip { reason: format!("{}: {} at the vault is no list of offers", words::OFFER_MANAGED, keys::MANAGED_OFFERS) }]);
+        let bound = || {
+            // An order this hook cannot read while an offer is managed does not go on unread.
+            let frame: ActInput = postcard::from_bytes(&point.args).map_err(|_| unreadable("the frame of the order"))?;
+            machines_order_is_bound_to(&frame.args).ok_or_else(|| unreadable("the order"))
         };
-        if managed.is_empty() {
-            return Ok(vec![HookOutcome::Continue]);
-        }
-        // An order this hook cannot read while an offer is managed does not go on unread.
-        let frame: ActInput = postcard::from_bytes(&point.args).map_err(|_| unreadable("the frame of the order"))?;
-        let bound = machines_order_is_bound_to(&frame.args).ok_or_else(|| unreadable("the order"))?;
-        // NEED LANE-N1: a hook is not told the outer act of a nested call, so an order placed by a claim of this lane
-        // cannot be told from any other; no claim is built (need G57), so every order is one with no claim.
-        let could_land_on: Vec<&str> = if bound.is_empty() {
-            managed
-        } else {
-            let bound: Vec<String> = bound.iter().map(offer_of_machine).collect();
-            managed.into_iter().filter(|offer| bound.iter().any(|b| b == offer)).collect()
-        };
-        if could_land_on.is_empty() {
-            return Ok(vec![HookOutcome::Continue]);
-        }
-        Ok(vec![HookOutcome::Skip { reason: format!("{}: the order could land on the managed offer(s) {}", words::OFFER_MANAGED, could_land_on.join(", ")) }])
+        Ok(vec![judge_unclaimed_order(&list, bound)?])
     }
 }
 
@@ -449,6 +438,60 @@ struct OrderLimits {
 pub(crate) fn machines_order_is_bound_to(args: &[u8]) -> Option<Vec<Id>> {
     let (order, _) = postcard::take_from_bytes::<OrderLimitsRead>(args).ok()?;
     Some(order.limits.machines)
+}
+
+/// The vault's `lane.managed_offers` as read: the key's strictest, a list holding the one entry
+/// `words::MANAGED_OFFERS_NOT_READ` as a name, says EVERY offer is managed. The core gives a key its strictest where
+/// it cannot read the vault's slot (SG-2) and where two heads at the vault meet with no value below both, so neither
+/// reads as "no offer managed".
+pub(crate) enum ManagedOffers<'a> {
+    Every,
+    Listed(Vec<&'a str>),
+    NoList,
+}
+
+pub(crate) fn managed_offers(value: &Value) -> ManagedOffers<'_> {
+    let Some(entries) = value.as_list() else { return ManagedOffers::NoList };
+    if entries.iter().any(|entry| entry.as_name() == Some(&words::MANAGED_OFFERS_NOT_READ)) {
+        return ManagedOffers::Every;
+    }
+    ManagedOffers::Listed(entries.iter().map(|offer| offer.as_text().unwrap_or("")).collect())
+}
+
+/// The hook's judgement of an order with no claim, given the vault's `lane.managed_offers` and the machines the
+/// order's limits bind (read only when an offer is managed). It goes on only when no offer is managed, or when its
+/// limits name machines and none is a managed offer; every other order is skipped, naming why.
+pub(crate) fn judge_unclaimed_order(list: &Value, bound: impl FnOnce() -> Result<Vec<Id>, Refusal>) -> Result<HookOutcome, Refusal> {
+    let managed = match managed_offers(list) {
+        // A list that is no list of offers does not let an order through unread.
+        ManagedOffers::NoList => return Ok(HookOutcome::Skip { reason: format!("{}: {} at the vault is no list of offers", words::OFFER_MANAGED, keys::MANAGED_OFFERS) }),
+        ManagedOffers::Every => {
+            return Ok(HookOutcome::Skip {
+                reason: format!(
+                    "{}: {} at the vault could not be read, or two heads of it meet there: every offer stands as managed until the Owner sets the list at the vault again",
+                    words::MANAGED_OFFERS_NOT_READ,
+                    keys::MANAGED_OFFERS
+                ),
+            });
+        }
+        ManagedOffers::Listed(managed) => managed,
+    };
+    if managed.is_empty() {
+        return Ok(HookOutcome::Continue);
+    }
+    let bound = bound()?;
+    // NEED LANE-N1: a hook is not told the outer act of a nested call, so an order placed by a claim of this lane
+    // cannot be told from any other; no claim is built (need G57), so every order is one with no claim.
+    let could_land_on: Vec<&str> = if bound.is_empty() {
+        managed
+    } else {
+        let bound: Vec<String> = bound.iter().map(offer_of_machine).collect();
+        managed.into_iter().filter(|offer| bound.iter().any(|b| b == offer)).collect()
+    };
+    if could_land_on.is_empty() {
+        return Ok(HookOutcome::Continue);
+    }
+    Ok(HookOutcome::Skip { reason: format!("{}: the order could land on the managed offer(s) {}", words::OFFER_MANAGED, could_land_on.join(", ")) })
 }
 
 /// An offer as `lane.offers` names it: its machine's full id as text (`Id::to_hex`, 66 characters): `gpu.offer` is
