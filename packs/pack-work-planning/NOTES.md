@@ -3,10 +3,11 @@
 ## The three numbers (on the builders' machine, three runs each, while other builds ran: load 14 to 22)
 - `cargo check -p pack-work-planning` after a one-line edit: 0.43, 0.45, 0.51 s.
 - `cargo test -p pack-work-planning` after a one-line edit (build and run): 3.07, 3.16, 3.23 s; the 15 doors
-  through the base host run in 1.6 to 2.4 s, the 47 tests of the pure parts in under 0.01 s.
-- Lines of Rust: 6,002, of them 1,627 tests (`tools/check_budget.py`): 4,375 of code. Of the code about 2,060 are
-  the pure modules ported before this build (`PORTED.md`); this build added about 2,320 (the body 1,063, the forms
-  646, the declaration and the names 390, four pure modules 240) and about 1,000 lines of tests.
+  through the base host run in 1.6 to 2.4 s, the 47 tests of the pure parts in under 0.01 s
+  (`tools/test_change.py`: 62 passed, 0 failed, 0 ignored).
+- Lines of Rust: 6,040, of them 1,656 tests (`tools/check_budget.py`): 4,384 of code. Of the code about 2,060 are
+  the pure modules ported before this build (`PORTED.md`); this build added about 2,320 (the body 1,070, the forms
+  646, the declaration and the names 390, four pure modules 240) and about 1,030 lines of tests.
 
 ## The gate, sentence by sentence (the brief's section 6)
 
