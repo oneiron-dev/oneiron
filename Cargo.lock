@@ -3589,9 +3589,17 @@ dependencies = [
 name = "pack-maker-feedback"
 version = "0.0.1"
 dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack",
  "core-pack-api",
+ "core-secret",
+ "core-vault",
  "icu_segmenter",
+ "pack-hubs",
+ "pack-self-heal",
  "postcard",
+ "proofs-host",
  "proptest",
  "rmp-serde",
  "rmpv",

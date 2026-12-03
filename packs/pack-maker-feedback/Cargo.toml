@@ -1,6 +1,6 @@
 [package]
 name = "pack-maker-feedback"
-description = "Feedback to makers: the pure rules ported ahead of the pack's first build (no declaration, no body yet)."
+description = "Feedback to makers: what a vault tells the maker of something it runs, and what a maker's vault takes in."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -25,5 +25,13 @@ unicode-script = "0.5"
 icu_segmenter = { version = "2.2", default-features = false, features = ["compiled_data", "auto"] }
 
 [dev-dependencies]
+core-gate = { workspace = true }
+core-grant = { workspace = true }
+core-pack = { workspace = true }
+core-secret = { workspace = true }
+core-vault = { workspace = true }
+proofs-host = { workspace = true }
+pack-hubs = { path = "../pack-hubs" }
+pack-self-heal = { path = "../pack-self-heal" }
 proptest = { workspace = true }
 rmpv = { workspace = true, features = ["with-serde"] }
