@@ -2,9 +2,9 @@
 
 Three numbers (by hand as `tools/crate_seconds.sh` measures them, JOBS=4, on the builders' machine shared with other
 builders, load 8 to 22; measured twice, an hour of work apart): check after a one-line edit 0.54 to 0.59 s (six
-runs); tests, build and run, 3.01 and 4.45 s; lines of Rust 11,075 (2,164 of them tests, by `tools/check_budget.py`).
+runs); tests, build and run, 3.01 and 4.45 s; lines of Rust 11,101 (2,190 of them tests, by `tools/check_budget.py`).
 Of these the pure modules ported ahead of this build are 7,777 lines (1,083 of them tests; `PORTED.md` says which old
-file each stands for); this build added 1,830 lines of code and 954 of tests. 63 tests: 47 in `src/` (38 of the
+file each stands for); this build added 1,830 lines of code and 955 of tests. 63 tests: 47 in `src/` (38 of the
 ported modules; 9 of this build: the declaration, five cases of the adapters, three properties) and 16 through the
 Gate in ONE binary (`tests/real_vault/`).
 
