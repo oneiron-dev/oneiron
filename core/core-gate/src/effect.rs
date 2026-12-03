@@ -257,6 +257,9 @@ pub struct JournalFacts {
     /// The pack whose act called a verb of the core's own that sends (`secret.use` nested): its rows sort the
     /// request at the call and again at each send (the core audit's H6).
     pub called_by: Option<Name>,
+    /// The rows the act's requests may have been made from, at the version each was served
+    /// ([`rows::IntentRow::read`]). Empty: a step of the Gate's own, which read no row for a person.
+    pub read: Vec<(core_rows::store::RowKey, core_base::fingerprint::Id)>,
 }
 }
 
@@ -352,6 +355,7 @@ pub(crate) fn journal_with(
             look_up: request.look_up,
             sent_by: sent_by.clone(),
             never_sent_again: request.never_sent_again,
+            read: facts.read.clone(),
         };
         // The envelope a send to people is admitted with is the one this commit sees: the outgoing row at the
         // revision the envelope names, expected again by the commit itself.
@@ -489,15 +493,16 @@ pub(crate) fn mark_ended(gate: &Gate, view: &dyn View, request_key: &[u8]) -> Ba
     }
 }
 
-/// For an erase's sweep: the request and the answer of every intent bound to the erased row leave the store,
-/// whatever "keep what was sent" says and whether or not the outcome's mark has ended. An intent not sent yet is
-/// not sent after it: its outgoing row is gone, which is a changed envelope.
+/// For an erase's sweep: the request and the answer of every intent bound to the erased row, or made from it
+/// ([`IntentRow::read`]), leave the store, whatever "keep what was sent" says and whether or not the outcome's mark
+/// has ended. An intent not sent yet is not sent after it: its outgoing row is gone, or a row it read does not
+/// stand, which is a changed envelope.
 pub(crate) fn drop_kept_of_row(view: &dyn View, erased: &core_rows::store::RowKey) -> Batch {
     let bound: Vec<IntentKey> = view
         .scan(&crate::kinds::TABLE_INTENT, &[])
         .into_iter()
         .filter_map(|(_, row)| row.read_in_form::<IntentRow>().ok())
-        .filter(|intent| intent.bound.as_ref().is_some_and(|b| b.row == *erased))
+        .filter(|intent| intent.bound.as_ref().is_some_and(|b| b.row == *erased) || intent.read.iter().any(|(read, _)| read == erased))
         .map(|intent| intent.key)
         .collect();
     drop_kept(view, &bound)
