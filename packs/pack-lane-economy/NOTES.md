@@ -1,0 +1,140 @@
+# The lane economy (`lane`): notes of the first build
+
+The three numbers, on the builders' machine (shared with other builders):
+- `cargo check -p pack-lane-economy` after a one-line edit: 2.2 s, 1.1 s, 0.5 s in three runs (median 1.1 s).
+- `cargo test -p pack-lane-economy`: 3.5 s built and run after a one-line edit; 1.6 s run again (37 unit tests in
+  0.1 s, 10 doors through the base host in about 1 s).
+- Lines of Rust: 3,496 of code and 1,125 of tests. Of the code, 2,049 lines are the pure modules ported ahead of
+  this build (`PORTED.md`) and 1,447 are this build's (the declaration 158, the forms 298, the names 190, the body 801).
+
+What this build is: the declaration, the period and its mint, the seats, the proposal, the arm with its forecast,
+verdicts and review, the notice of an overdue review, the hook before the two placing verbs of `gpu`, and four reads.
+What it is not: THE CLAIM IS NOT BUILT. A claim is a hold in seconds on a line of the core (need G57), and no table
+of seconds of this pack stands in for that line.
+
+## The gate, sentence by sentence (the pack's brief, section 6)
+
+| # | Sentence | Result | Test, or the need |
+|---|---|---|---|
+| 1 | one claim: the hold on the period's line, the order a nested act, no second hold on a replay; a forecast after the claim refused | NOT PASSED | G57. The late rule itself (`lane.forecast_late` when a claim was ever made at the rung) is wired: `lane.arm.forecast` reads the rows of `lane.claim`; no verb writes one yet. The rule's cases are the properties of `arm::tests`. |
+| 2 | fewer seconds billed than held: settled once, the smaller charged | NOT PASSED | G57 |
+| 3 | a claim that does not fit is refused with the short pool and the largest amount; an order with no claim on a managed offer is skipped, an Owner's too; the same order on an offer no lane names runs | NOT PASSED as a whole | First half: G57 (the same refusal is proved for an ADMIT whose first allowance does not fit: `an_arm_holds_its_first_allowance_from_its_admit_and_an_admit_that_does_not_fit_is_refused_with_the_short_pool_and_the_largest_amount_that_fits`). Second half: proved for an order that NAMES the managed machine, placed at the lane's place: `an_order_with_no_claim_on_an_offer_lane_offers_names_is_skipped_with_lane_offer_managed_an_owners_too_and_the_same_order_on_an_offer_no_lane_names_runs`. Its limits are below ("The hook's reach"); the claim's own order passing the hook is need LANE-N1. |
+| 4 | two machines claim the last seconds: one stands | NOT PASSED | G57 (the line's issuer) |
+| 5 | an unknown end: the hold stays; a late receipt charges it; the Owner's write-off | NOT PASSED | G57 |
+| 6 | the admitter, the verdict's author, the reserver, the declared runner (also under a second credential) and a lead cannot confirm a promote; a reviewer who is none of them can; the confirm opens the next rung and publishes nothing | NOT PASSED as a whole | G76. Proved on the proved actor's id: the admitter, the verdict's author and the declared runner are refused, an independent reviewer confirms, the next rung opens, the pack declares no port and no request: `the_arms_admitter_the_verdicts_author_and_the_declared_runner_cannot_confirm_a_promote_and_a_reviewer_who_is_none_of_them_can_and_the_confirm_opens_the_next_rung`. Not checked: the runner under a second credential, a lead of the lane (a Grant a body cannot read), the reserver of a claim (no claim). |
+| 7 | after a close and a reopen one tick releases a claim whose order did not start, once; `lane.preview` and `lane.get` make no period | NOT PASSED as a whole | First half: G57. Second half PASSED: `lane_preview_and_lane_get_make_no_period_and_a_period_is_made_once_at_the_first_write_inside_it`. The same promise of a job (close, reopen, one tick, once) is proved for the job this build has: `after_a_close_and_a_reopen_one_tick_writes_the_notice_of_an_overdue_review_once`. |
+| 8 | a member with no role on the lane reads no period, arm or claim of it; an erase of a family reaches its seats, arms, claims and reviews | NOT PASSED as a whole | First half PASSED: `a_member_with_no_role_on_the_lane_reads_no_period_and_no_arm_of_it` (in the lane without the power; in another place with it). Second half: need LANE-N2 (a family is a child project and a place does not nest projects; no declaration makes a pack's rows go with the erase of a project). What an erase does reach is below. |
+| 9 | the losses: no hold on a line of money on the owner's machines; the Owner takes an offer back by one Setting and his next order runs | NOT PASSED as a whole | Money: G57 (nothing of this build takes any hold; the pack declares no money effect). The owner locked out: PASSED in the test of sentence 3 (he empties `lane.offers` and his order on that machine is placed). |
+
+Beside the gate: `the_lead_seats_a_family_inside_the_seat_keys_and_a_seat_beyond_them_is_the_owners`,
+`the_planners_proposal_for_the_next_period_is_checked_at_its_mint_and_a_later_one_replaces_it` (#10524),
+`the_leads_verdict_is_one_write_a_hold_keeps_the_rung_open_once_a_kill_scores_at_once_and_an_invalid_closes_it_unscored`
+(#10446), and the four every pack owes: installed and used with no step by hand (every door), close, reopen and
+tick with the same result once (the two tests of sentence 7), the second reader (sentence 8), and
+`an_erase_of_an_arm_takes_its_row_its_review_and_its_notice_with_the_packs_body_switched_off`.
+
+## Old lines (the old repository, `crates/oneiron/src/`, at commit fc850abbb26)
+
+| Piece | Old files | Old lines | New lines of code | State |
+|---|---|---|---|---|
+| The division: pools, draw order, sharing rules | `gpu_line/mint.rs`, `fold.rs`, `cohort.rs` | 2,079 | 1,430 (`policy`, `division`, `room`, `cohort`) and the mint in `body/mod.rs` | PORT, done but the seed of a two-rule period |
+| The arm, its rungs, the forecast and its score | `experiment_arm/mod.rs`, `admit.rs`, `forecast.rs`, `score.rs`, `read.rs` | 1,514 | 619 (`arm`, `forecast_score`) and `body/arms.rs` 304 | PORT, done but the contract note's check |
+| The declaration: kinds, the policy as keys | `gpu_line/defaults.rs`, `wire.rs`, `mod.rs`, `tables.rs`, `claim/tables.rs`, `experiment_arm/wire.rs`, `tables.rs` | 421 | 646 (`declaration`, `forms`, `lib`) | REWRITE, done without the claim's names |
+| The verbs of a lane | `gpu_line/doors.rs` | 482 | `body/mod.rs` 497 (with the mint, the reads and the hook) | REWRITE, done |
+| The claim as a hold, the order as its nested act | `gpu_line/claim/mod.rs`, `claim/allocation.rs`, `store.rs` | 1,356 | 0 | NOT STARTED (G57) |
+| A repeat-safe key and a role check of its own | `gpu_line/intent.rs`, `doors_caller.rs` | 318 | 0 | DROP: a replay is the Gate's by the act's id; the same ask under another act answers the seat or the arm already made; who may call is the Grant |
+
+3,496 new lines of code stand for 4,496 old lines (the claim's 1,356 and the dropped 318 apart). The brief's estimate
+of "under 3,000 of code" is passed already, with the claim still to come: the stored and read forms (298) and the
+names (190) are larger than the estimate allowed for.
+
+## What the old doors' rules became (read line by line against `gpu_line/doors.rs` and `experiment_arm/admit.rs`)
+
+Kept: every write of the lane mints the current period first. A seat's key is its family: the same ask answers the
+seat already made, another track is refused. A lead's cap by track under the minted period's policy (the pinned
+track `lane.pinned_seat_cap`, demand `lane.seat_cap`, none on an interest track the lane does not pin, no cap for a
+new idea); past it the seat is the Owner's own act. A seat asked after its period began counts from the next mint and
+takes a floor at once from its side's reserve while one is left; a new idea takes a free slot or is refused; a seat
+that replaces one which held a floor this period gets no second floor. The policy in force must fund the new seat.
+An arm's logical key (an open arm of the family that pins the contract): the same ask answers it under any act,
+another ask is a conflict; the live seat; the supersedes rules; a first allowance planned in the draw order of the
+seat's track, and `lane.no_room` with the short pool and the largest amount that fits when none fits.
+
+NOT kept, each with its reason:
+- "The family is a project and a child of the lane's project" (`NoProject`, `NotChild`) and "a family seated on
+  another lane is refused" (`seated_elsewhere`): a body cannot read a project's card, and a row of another lane lies
+  outside the place the act was judged at. A family is an id here. Need LANE-N3.
+- The contract note's check (`experiment_arm/admit.rs` 366 to 385: the note is sealed and its text hashes to the
+  pin): the note is a row of another pack; this build pins the hash the caller states. One line for the lead.
+- "The schedule is fixed once a period is minted" (the old `set` door): the brief has a change of `lane.period`
+  apply from the next mint. Periods are counted from the epoch of the recording clock, so no machine's first write
+  sets the count; after a change of the length the count goes on from the newest minted period and a period never
+  starts before the one before it ended.
+- `period_not_begun`: a lane has no start before which it admits nothing; the first write mints the period that holds it.
+
+## Choices to confirm
+- `// CHOICE[LANE-Q1]` (the Owner's, open): READING A is built. A lane refuses only inside a lane he set up (a
+  project where `lane.allowance` and `lane.period` are set); an offer no lane names meets no rule of this pack. Under
+  reading B the hook `lane.managed_offer`, the refusal `lane.no_room` and the first allowance's room go (they are
+  marked), and the division stays.
+- `// CHOICE[lane-family-place]`: every verb acts at the LANE's project and a family is an id in the input. The
+  design acts on an arm "at the family" (a child project); a place does not nest projects, and the lane's keys are
+  read at the lane.
+- `// CHOICE[lane-admit-undo]`: the undo of `lane.arm.admit` is declared as `lane.arm.invalid` (reason: withdrawn),
+  not `lane.arm.kill` as the brief has it: a kill scores a loss in the family's next division.
+- `// CHOICE[lane-overdue-machine]`: the job `lane.review.overdue` fires on the machine of the promote, not "on the
+  home machine": a job for the home machine that is armed on another machine never fires.
+- The undo of `lane.family.seat` is `lane.family.unseat`: the seat ends from the next mint, and the floor it took in
+  the standing period stays the family's (a seat again in that period restores its terms as they were). It is an undo
+  from the next period on, not inside the standing one.
+- `lane.offers` names a machine by its id, 32 bytes in lower-case hex (`offer_of_machine`): `gpu.offer` is keyed by
+  the machine's id.
+- `// CHOICE[lane-notice]`, `// CHOICE[lane-10653]`, `// CHOICE[lane-10524]`, `// CHOICE[lane-4]`: as the brief has them.
+
+## The hook's reach (what the test of sentence 3 does NOT prove)
+- The hook reads `lane.offers` in force AT THE ORDER'S PLACE. An order placed at another project is not skipped
+  unless the Owner sets `lane.offers` at the vault.
+- It reads the machines an order NAMES (`limits.machines`, `wishes.machine`). An order that names no machine may
+  still be placed on a managed machine by the placing loop of `gpu`: that pack's order has no "not these machines".
+  One line for the lead.
+- With no claim built, a managed offer takes no order at all; the Owner takes it back by one Setting.
+
+## What stays after an erase, and why
+- The Owner's erase of an arm's row takes the row (its title, contract path, runner model, ledger ids, card digest)
+  and, by `erased_with`, its reviews, its notices and (when built) its claims: all are keyed `<arm>/<part>`. Proved
+  by a scan of every stored row for the title, with the body switched off.
+- What stays: `lane.period` (the policy, ids of families and seats, seconds: a minted period keeps the tallies it was
+  divided by, as numbers by family id), `lane.seat` (ids, a track, the actor who seated), `lane.proposal` (ids and
+  seconds). None holds a word of content, an address or a name. A verdict's text is checked against its bound and
+  not stored; a review keeps the SHA-256 of its evidence, not the evidence.
+- A write answers ids and states only.
+
+## NOT done, each with its reason
+- The claim, its cancel, its settle on the heard end of the order, its sweep and the job `lane.claim.sweep`; the
+  kinds `lane.refusal`; the keys `lane.machines`, `lane.custody.sweep`, `lane.unknown.write_off_after`; hearing
+  `gpu.order_state` and `gpu.attempt`; the checks `lane.running_per_family` and `lane.forecast.required` (both judged
+  at a claim): G57. `ClaimRow` with the binding's field (#10653) is in `forms.rs`; the refusal word
+  `lane.result_binding_unreadable` is the claim's.
+- The seed of a two-rule period (`cohort::cohort_rule` is ported and not called): the mint would draw it and no
+  read may show it before the period's end. With two rules in `lane.rule` the market pool IS halved and an arm's
+  cohort stays empty. Not built for time; whether hiding it needs the core was not checked.
+- A new-idea family's move to demand or interest on a confirmed promote (#10457, second clause): the old tree has
+  the field (`graduated`) and no door that writes it, and the brief does not say who names the new track.
+- The notices of an ended order, an unknown end and a returned machine (they hear `gpu`), and "no lead stands" (a
+  Grant a body cannot read): only the overdue review's notice is written.
+- The files `skills/lane-lead/SKILL.md` and the preset of values: not written.
+- `lane.unknown.write_off_after` and the Owner's write-off: Line's (G57).
+- A scarce thing counted by this pack's rows on one machine: the last reserved floor (a seat's late floor) and the
+  room of a first allowance are read from the rows the act sees. Two machines may each give the last one before
+  they meet; the fold then counts both. The one count across machines is the Line's issuer (G57, sentence 4).
+
+## Needs of the core
+In `CORE-CHANGE-REQUESTS.md`: LANE-N1, LANE-N2, LANE-N3 (filed by this build); G57, G56, G76, G193 (the brief's,
+not filed again). Built since the brief and used here: a job armed for one row (`When::PerArming`), a hook that
+reads its own pack's Settings and asks `run_before`, the receipt's word, an erase that reaches a row of a pack's
+own table, the Owners told to a body.
+
+## The names others lean on
+None: no pack leans on `lane`. It leans on `gpu` by two names of verbs its hook stands before
+(`gpu.order.place`, `gpu.order.place_open`) and by the input form of that verb, read in `body/mod.rs`
+(`// NAMES[gpu-jobs]`) and compared byte for byte with that pack's own form in `src/tests.rs`.

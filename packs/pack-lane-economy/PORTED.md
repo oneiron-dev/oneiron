@@ -118,3 +118,12 @@ under four purposes the declaration must list: `lane.posterior_draw`, `lane.mark
 - An arm's erase of an actor and its row reads (X/mod.rs 410-492): the core's erase.
 - `X/read.rs` (146) and `X/wire.rs`: the reader's view is the Gate's; the views are the spine's forms.
 - The REWRITE rows (the claim as a hold, the doors, the declaration) and the DROP row are not this run's.
+
+## Changed by the first build (the declaration and the body)
+
+- `LanePolicy::pinned_mode`, `LanePolicy::invalid_cost` and `ShareTable::proposal_refused` are ALWAYS written now: a
+  period's row is also part of a read's positional answer, and a field left out of it shifted every field after it.
+- `cohort::cohort_rule` and `cohort_seed_commit` are not called yet: the seed of a two-rule period is not built
+  (`NOTES.md`, "NOT done").
+- `room::plan_draws` is called by the admit for the arm's first allowance; `SpendRow::Claim` is built by no caller
+  until the claim is.
