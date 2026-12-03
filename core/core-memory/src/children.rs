@@ -25,7 +25,8 @@ pub fn children_of(view: &dyn View, parent: &RowKey, field: &str) -> Vec<RowKey>
 
 /// The delete of the entity at `key` ([`crate::delete_with`]) for a kind that names its parent in `field`. With no
 /// child it is that delete, whatever the pick; with children and no pick it is refused
-/// ([`words::CHILDREN_NEED_A_PICK`]). [`ChildPick::Cascade`]: every row below goes in the same batch and is in the
+/// ([`words::CHILDREN_NEED_A_PICK`], which names the two picks and gives no count, so a reader not shown the
+/// children learns no number). [`ChildPick::Cascade`]: every row below goes in the same batch and is in the
 /// statement; [`ChildPick::Promote`]: the children are written again with the deleted one's parent (or none) and
 /// are NOT in the statement: the caller judges them as writes of those rows ([`children_of`]). A promote hands the
 /// children only to a parent that stands, is of the same kind and that `shown` (the caller's reader) is shown; else
@@ -99,8 +100,9 @@ impl<'a> Tree<'a> {
         if self.children.is_empty() {
             return Ok(None);
         }
-        let why = || format!("this entity has {} children: pick `cascade` (the whole subtree goes with it) or `promote` (its children are handed to its parent)", self.children.len());
-        let pick = pick.ok_or_else(|| Refusal::new(words::CHILDREN_NEED_A_PICK, why()))?;
+        // No count: the children may be rows the reader is not shown, and a delete never orphans them either.
+        let why = "this entity has children: pick `cascade` (the whole subtree goes with it) or `promote` (its children are handed to its parent)";
+        let pick = pick.ok_or_else(|| Refusal::new(words::CHILDREN_NEED_A_PICK, why))?;
         let stands = |key: &RowKey| crate::presence(view, key).is_some_and(|state| state != PresenceState::Deleted && !state.is_erase());
         let given = self.above_key.as_ref().is_some_and(|above| stands(above) && shown(above));
         if pick == ChildPick::Promote && self.above.is_some() && !given {

@@ -174,3 +174,20 @@ fn a_bodys_own_kind_delete_takes_no_child_its_reader_is_not_shown_and_no_child_o
     v.apply(&human(20), batch);
     assert!(gone(&v, &milestone) && !gone(&v, &one) && !gone(&v, &step));
 }
+
+#[test]
+fn a_reader_shown_a_parent_whose_children_are_hidden_learns_that_it_has_children_and_no_number() {
+    let mut v = Vault::new();
+    let [_, milestone, one, ..] = tree(&mut v);
+    let view = v.view();
+    let own = |kind: &core_base::register::Name| *kind == TASK;
+    let refusal = |key: &RowKey| {
+        let only = |shown: &RowKey| shown == key;
+        delete_of_own_kind_with_children(SideRows(&view), &only, &own, &kinds(), &human(20), key, PARENT, None).unwrap_err()
+    };
+    let (two_hidden, one_hidden) = (refusal(&milestone), refusal(&one));
+    assert_eq!(two_hidden.word, words::CHILDREN_NEED_A_PICK, "a delete never orphans a hidden child: the parent still needs a pick");
+    assert!(two_hidden.why.contains("cascade") && two_hidden.why.contains("promote") && two_hidden.why.contains("children"), "{}", two_hidden.why);
+    assert!(!two_hidden.why.chars().any(|c| c.is_ascii_digit()), "no count of hidden children: {}", two_hidden.why);
+    assert_eq!((two_hidden.word, two_hidden.why), (one_hidden.word, one_hidden.why), "two hidden children and one read alike");
+}
