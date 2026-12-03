@@ -9,6 +9,7 @@ mod children;
 mod claims_from_a_body;
 mod derived_again;
 mod document_read_back;
+mod edge_in_batch;
 mod edit_key;
 mod erased_edit;
 mod erased_key_closed;
