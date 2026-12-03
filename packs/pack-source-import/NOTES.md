@@ -56,7 +56,7 @@ stay attached is refused as standing, and the job's verb called by hand reaches 
 | landing once for each id of the source (PORT) | `I/history/ledger.rs` 372, `land.rs` 690, `land/` 556, `plan.rs` 265: 1,883 | `body/run.rs` 406 | the key, known by the hash, changed supersedes, a dry run, a failure writes nothing; at the ITEM's grain (a thread, a file), not the message's: see "NOT done" |
 | the attached folder: supersede and retract (PORT) | `N/folder_source/` 1,448 of the row's 5,648 | `body/run.rs` (the same lines) | new lands, changed supersedes, missing retracts only after a complete read of a standing source, a person's edit stands, a person's own archive stands, the original bytes are kept; the walk of the disk and a note's links are not built |
 | the reads | none of its own | `body/read.rs` | |
-| the OKF file written out (PORT) | `crates/oneiron-store/src/serialize/okf_bundle.rs` 406, `crates/oneiron/src/serialize/okf_bundle.rs` 172: 578 | `src/okf_form.rs` (the form, pure) and `okf_write` in `body/read.rs` | kept: the front matter's keys and order, titles and descriptions and their cuts, links for exported ids, an index for each kind, the root index with what the bundle drops, one zip. Not kept: the readers of the old stored body codecs (old FIX 10097, 10101 guard those; the new rows are typed), the old type byte (the kind's name stands there), a claim's citations (its sources are not read yet), and the order of the zip's members (here by path; the old wrote the concepts, then each kind's index, then the root index last) |
+| the OKF file written out (PORT) | `crates/oneiron-store/src/serialize/okf_bundle.rs` 406, `crates/oneiron/src/serialize/okf_bundle.rs` 172: 578 | `src/okf_form.rs` (the form, pure) and `okf_write` in `body/read.rs` | kept: the front matter's keys and order, titles and descriptions and their cuts, links for exported ids, an index for each kind, the root index with what the bundle drops, one zip. Not kept: the readers of the old stored body codecs (old FIX 10097, 10101 guard those; the new rows are typed), the old type byte (the kind's name stands there), and the order of the zip's members (here by path; the old wrote the concepts, then each kind's index, then the root index last) |
 | the pure modules | `PORTED.md`, about 7,200 old lines | 6,694 and 1,083 of tests | called by this build: the history decoders (seven), the provider and transcript normalisers, the documents export and its segments, the dropped transcript, a note's front matter, the archive check. Not called yet: `normalized::exports`, `normalized::ag_ui`, `speech_steps`, `note_markdown::wikilinks`, Slack's member map |
 
 One signature of the ported modules changed: `archive_precheck::EntryReader` gained `Text` (no first bytes to check;
@@ -136,10 +136,11 @@ sorted, so such an id is not the old engine's. Neither is reached by a format th
   decoded stream; the sentence waits for a PDF leaf with such a bound (the chief's ruling; nothing filed).
 - Pictures and their own date (`I/image.rs`), the documents batch with the owner's approval (`I/docs_import.rs`),
   the screen capture's rows (`I/ag_ui/`): not reached in this run.
-- `import.okf.write` writes no citations: a claim's sources would be one read of its lineage for each claim. And
-  what the bundle holds is what the Gate's view gives this pack's body for the caller at the call's place: proved
-  for the pack's own documents; whether rows of another pack's kind in Memory's tables are in that view is the
-  core's to say, and the body reads nothing past it (L16 for the lead).
+- `import.okf.write`: what the bundle holds is what the Gate's view gives this pack's body for the caller at the
+  call's place. Proved for the pack's own documents and for a claim of the core's own kind about one of them (its
+  link to its subject, its citation of the row it was written from); rows of another PACK's kind in Memory's tables
+  that the view gives would be in it too, and the body reads nothing past the view (L16 for the lead). A record's
+  concept and an edge's link are built and have no door of their own (no pack in this build's tests writes one).
 - The old registry's second path, fifteen sources through the export layouts (`normalized::exports`): six of them
   are read here by the history decoders, which keep more (threads, branches, skips). The other nine (an activity
   takeout, a character log, memory directories, a markdown file, a knowledge file, an agent, a session and a memory

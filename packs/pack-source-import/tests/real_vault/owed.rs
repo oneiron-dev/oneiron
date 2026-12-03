@@ -181,6 +181,24 @@ fn the_callers_own_view_is_written_as_an_okf_bundle_with_one_concept_for_each_ro
     assert!(root.contains(pack_source_import::okf_form::LOSS_DECLARATION) && root.contains("- [Import.document](/import.document/index.md) 1 records"));
     let there: OkfWritten = vault.owner(verbs::OKF_WRITE, &OkfAsked {}, elsewhere());
     assert_eq!(there.concepts, 0, "another place's bundle holds nothing of the import");
+
+    // A claim about the document, written from it (the core's own verb, by the Owner): one more concept, which
+    // links to what it is about and cites what it was written from.
+    use core_gate::core_body::part_a::memory::{STATE_CLAIM, StateClaimInput};
+    use core_pack_api::rows::memory::Stake;
+    use core_pack_api::rows::scope::{Window, level};
+    let claim = StateClaimInput { kind: core_pack_api::base::register::Name::new("memory.claim"), subject: EntityId(ledger), predicate: core_pack_api::base::register::Name::new("ledger.counted"), value: "forty sandpipers".into(), holds: Window::ALWAYS, source: Source::UserStated, stake: Stake::Ordinary, level: level::PRIVATE, written_from: vec![RowKey::by_id(TABLE_ENTITY, ledger)], origin: b"claim-1".to_vec() };
+    let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&claim).expect("plain data"), ..core_pack_api::ActInput::default() };
+    done(vault.owner_frame(STATE_CLAIM, frame, home()), &STATE_CLAIM);
+    let written: OkfWritten = vault.owner(verbs::OKF_WRITE, &OkfAsked {}, home());
+    assert_eq!(written.concepts, 2);
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(written.bundle)).expect("the bundle is a zip");
+    let stated = (0..archive.len()).map(|at| archive.by_index(at).expect("an entry").name().to_owned()).find(|name| name.starts_with("memory.claim/") && !name.ends_with("index.md")).expect("the claim's concept");
+    let mut text = String::new();
+    archive.by_name(&stated).expect("the claim").read_to_string(&mut text).expect("text");
+    let link = format!("[Godwit ledger](/{concept})");
+    assert!(text.contains("title: \"ledger.counted\"") && text.contains("forty sandpipers"), "the claim's predicate and value: {text}");
+    assert!(text.contains(&format!("# Links\n\n- about: {link}")) && text.contains(&format!("# Citations\n\n[1] {link}")), "it links to its subject and cites its source: {text}");
 }
 
 /// The pack's other doors: a discarded upload is gone, a detached source runs no more and keeps what it brought.

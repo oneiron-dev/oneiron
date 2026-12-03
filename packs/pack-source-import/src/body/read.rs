@@ -83,7 +83,7 @@ pub const OKF_ROWS_CEILING: usize = 100_000;
 
 /// `import.okf.write`: what the caller's view gives at the call's place, as an Open Knowledge Format bundle in one
 /// zip. An entity (with its document), a record and a claim are one concept each; an edge is a link of the entity
-/// it starts from, a claim links to what it is about. The view decides what is in it: nothing is read past it, and
+/// it starts from, a claim links to what it is about and cites the rows it was written from. The view decides what is in it: nothing is read past it, and
 /// a kept value is never in a row of Memory's, so none is in the bundle.
 pub(crate) fn okf_write(act: &Act) -> Result<Answer, Refusal> {
     let filter = Filter { inside: Some(act.place), ..Filter::default() };
@@ -111,7 +111,10 @@ pub(crate) fn okf_write(act: &Act) -> Result<Answer, Refusal> {
     }
     for seen in rows_of(&TABLE_CLAIM)? {
         let (Some((_, claim)), Some(body)) = (claim_of_key(&seen.key), seen.row.read::<ClaimBody>()) else { continue };
-        rows.push(OkfRow { title: Some(body.predicate.as_str().to_owned()), text: Some(body.value), links: vec![("about".to_owned(), body.subject.0.to_hex())], ..row_of(&seen, claim.0) });
+        // What the claim was written from, as far as the view shows it: the form's citations.
+        let cited = act.memory().sources_of(act.view, &seen.key).map(|sources| sources.shown).unwrap_or_default();
+        let citations = cited.iter().filter_map(|key| claim_of_key(key).map(|(_, claim)| claim.0).or_else(|| Id::from_stored(&key.key))).map(|id| id.to_hex()).collect();
+        rows.push(OkfRow { title: Some(body.predicate.as_str().to_owned()), text: Some(body.value), links: vec![("about".to_owned(), body.subject.0.to_hex())], citations, ..row_of(&seen, claim.0) });
     }
     let Some(bundle) = bundle_zip(&rows, act.cx.at.0 / 1000) else { return refuse(words::OVER_CEILING, "the bundle is past what one archive holds") };
     done(&OkfWritten { concepts: rows.len() as u32, bundle }, Batch::new())
