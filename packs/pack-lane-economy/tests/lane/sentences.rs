@@ -300,6 +300,12 @@ fn after_a_close_and_a_reopen_one_tick_writes_the_notice_of_an_overdue_review_on
     let fired = |receipts: &[core_gate::types::Receipt]| receipts.iter().filter(|r| r.verb == pack_lane_economy::jobs::REVIEW_OVERDUE).count();
     let wrote = report.receipts.iter().filter(|r| r.verb == pack_lane_economy::jobs::REVIEW_OVERDUE && r.word == Some(Name::new("lane.review_overdue"))).count();
     assert_eq!(wrote, 1, "one firing at the due tick wrote the notice, with its receipt");
+    // The firing is the one receipt of the job that changed a row of the pack: the notice. The job's other receipts
+    // at that tick are the core's run of the job (the body is entered once) and change no row of the pack.
+    let of_the_pack = |r: &&core_gate::types::Receipt| r.changed.iter().any(|key| key.table.as_str().starts_with("lane."));
+    let firings: Vec<_> = report.receipts.iter().filter(|r| r.verb == pack_lane_economy::jobs::REVIEW_OVERDUE).filter(of_the_pack).collect();
+    assert_eq!(firings.len(), 1, "one firing at the due tick: {firings:?}");
+    assert!(firings[0].changed.iter().any(|key| key.table == kinds::NOTICE) && firings[0].word == Some(Name::new("lane.review_overdue")));
     let at_due: LaneSeen = vault.owner(verbs::GET, &Nothing {}, lane);
     assert_eq!(at_due.notices.len(), 1, "the notice is there right after the due tick");
     let notice_row = stored_rows_of(&mut vault, &kinds::NOTICE);
@@ -307,6 +313,7 @@ fn after_a_close_and_a_reopen_one_tick_writes_the_notice_of_an_overdue_review_on
     let mut later = vault.ticks(3);
     later.extend(vault.tick_after(8 * DAY_MS).receipts);
     assert_eq!(fired(&later), 0, "the job does not fire again");
+    assert!(later.iter().filter(|r| r.verb == pack_lane_economy::jobs::REVIEW_OVERDUE).all(|r| !of_the_pack(&r)), "no later receipt of the job changes a row of the pack");
     assert_eq!(stored_rows_of(&mut vault, &kinds::NOTICE), notice_row, "the notice is the same row, not written again");
     let late: LaneSeen = vault.owner(verbs::GET, &Nothing {}, lane);
     assert_eq!(late.notices.len(), 1, "one notice, after more ticks too");
