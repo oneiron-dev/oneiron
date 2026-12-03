@@ -2,10 +2,10 @@
 
 The three numbers, on the builders' machine (shared with other builders):
 - `cargo check -p pack-lane-economy` after a one-line edit: 2.2 s, 1.1 s, 0.5 s in three runs (median 1.1 s).
-- `cargo test -p pack-lane-economy`: 3.5 s built and run after a one-line edit; 1.6 s run again (37 unit tests in
-  0.1 s, 10 doors through the base host in about 1 s).
-- Lines of Rust: 3,496 of code and 1,125 of tests. Of the code, 2,049 lines are the pure modules ported ahead of
-  this build (`PORTED.md`) and 1,447 are this build's (the declaration 158, the forms 298, the names 190, the body 801).
+- `cargo test -p pack-lane-economy`: 3.5 s built and run after a one-line edit; 1.6 s run again (41 unit tests in
+  0.1 s, four of them properties; 10 doors through the base host in about 1 s). `tools/test_change.py`: 4.2 s.
+- Lines of Rust: 3,498 of code and 1,213 of tests. Of the code, 2,049 lines are the pure modules ported ahead of
+  this build (`PORTED.md`) and 1,449 are this build's (the declaration 158, the forms 298, the names 190, the body 803).
 
 What this build is: the declaration, the period and its mint, the seats, the proposal, the arm with its forecast,
 verdicts and review, the notice of an overdue review, the hook before the two placing verbs of `gpu`, and four reads.
@@ -26,6 +26,10 @@ of seconds of this pack stands in for that line.
 | 8 | a member with no role on the lane reads no period, arm or claim of it; an erase of a family reaches its seats, arms, claims and reviews | NOT PASSED as a whole | First half PASSED: `a_member_with_no_role_on_the_lane_reads_no_period_and_no_arm_of_it` (in the lane without the power; in another place with it). Second half: need LANE-N2 (a family is a child project and a place does not nest projects; no declaration makes a pack's rows go with the erase of a project). What an erase does reach is below. |
 | 9 | the losses: no hold on a line of money on the owner's machines; the Owner takes an offer back by one Setting and his next order runs | NOT PASSED as a whole | Money: G57 (nothing of this build takes any hold; the pack declares no money effect). The owner locked out: PASSED in the test of sentence 3 (he empties `lane.offers` and his order on that machine is placed). |
 
+The pure parts, as properties (`src/tests.rs`): the same seats and tallies in any order give the same period and it
+balances; a moment lies inside the bounds of the period that holds it; a window's tallies do not depend on the order
+of its rows; bytes that are no order never stop the reader of an order's machines.
+
 Beside the gate: `the_lead_seats_a_family_inside_the_seat_keys_and_a_seat_beyond_them_is_the_owners`,
 `the_planners_proposal_for_the_next_period_is_checked_at_its_mint_and_a_later_one_replaces_it` (#10524),
 `the_leads_verdict_is_one_write_a_hold_keeps_the_rung_open_once_a_kill_scores_at_once_and_an_invalid_closes_it_unscored`
@@ -38,13 +42,13 @@ tick with the same result once (the two tests of sentence 7), the second reader 
 | Piece | Old files | Old lines | New lines of code | State |
 |---|---|---|---|---|
 | The division: pools, draw order, sharing rules | `gpu_line/mint.rs`, `fold.rs`, `cohort.rs` | 2,079 | 1,430 (`policy`, `division`, `room`, `cohort`) and the mint in `body/mod.rs` | PORT, done but the seed of a two-rule period |
-| The arm, its rungs, the forecast and its score | `experiment_arm/mod.rs`, `admit.rs`, `forecast.rs`, `score.rs`, `read.rs` | 1,514 | 619 (`arm`, `forecast_score`) and `body/arms.rs` 304 | PORT, done but the contract note's check |
+| The arm, its rungs, the forecast and its score | `experiment_arm/mod.rs`, `admit.rs`, `forecast.rs`, `score.rs`, `read.rs` | 1,514 | 619 (`arm`, `forecast_score`) and `body/arms.rs` 306 | PORT, done but the contract note's check |
 | The declaration: kinds, the policy as keys | `gpu_line/defaults.rs`, `wire.rs`, `mod.rs`, `tables.rs`, `claim/tables.rs`, `experiment_arm/wire.rs`, `tables.rs` | 421 | 646 (`declaration`, `forms`, `lib`) | REWRITE, done without the claim's names |
 | The verbs of a lane | `gpu_line/doors.rs` | 482 | `body/mod.rs` 497 (with the mint, the reads and the hook) | REWRITE, done |
 | The claim as a hold, the order as its nested act | `gpu_line/claim/mod.rs`, `claim/allocation.rs`, `store.rs` | 1,356 | 0 | NOT STARTED (G57) |
 | A repeat-safe key and a role check of its own | `gpu_line/intent.rs`, `doors_caller.rs` | 318 | 0 | DROP: a replay is the Gate's by the act's id; the same ask under another act answers the seat or the arm already made; who may call is the Grant |
 
-3,496 new lines of code stand for 4,496 old lines (the claim's 1,356 and the dropped 318 apart). The brief's estimate
+3,498 new lines of code stand for 4,496 old lines (the claim's 1,356 and the dropped 318 apart). The brief's estimate
 of "under 3,000 of code" is passed already, with the claim still to come: the stored and read forms (298) and the
 names (190) are larger than the estimate allowed for.
 
@@ -89,6 +93,8 @@ NOT kept, each with its reason:
   from the next period on, not inside the standing one.
 - `lane.offers` names a machine by its id, 32 bytes in lower-case hex (`offer_of_machine`): `gpu.offer` is keyed by
   the machine's id.
+- A review names the verdict it read by `verdict_revision`, a number kept inside the arm's row (the verdicts the
+  rung has taken); a review of another number, or of a rung that does not await its review, is refused.
 - `// CHOICE[lane-notice]`, `// CHOICE[lane-10653]`, `// CHOICE[lane-10524]`, `// CHOICE[lane-4]`: as the brief has them.
 
 ## The hook's reach (what the test of sentence 3 does NOT prove)
@@ -98,6 +104,8 @@ NOT kept, each with its reason:
   still be placed on a managed machine by the placing loop of `gpu`: that pack's order has no "not these machines".
   One line for the lead.
 - With no claim built, a managed offer takes no order at all; the Owner takes it back by one Setting.
+- The door places with `gpu.order.place`. `gpu.order.place_open` (a send, for a workload that opens a network) runs
+  the same code of the hook and is not tried through a door.
 
 ## What stays after an erase, and why
 - The Owner's erase of an arm's row takes the row (its title, contract path, runner model, ledger ids, card digest)
