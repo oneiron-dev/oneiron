@@ -33,7 +33,7 @@ pub use body::{
     AnswerNotAtHand, HeardChange, HeardChanges, HeardHow, HeldAct, HookEnd, HookOutcome, HookPoint, InnerCall, InputRead, LineRead, MoneyRead, OutcomeTold, OutsideOutcome, Recipient,
     RecipientRole, SettingsInForce, TestRun, armed_about, check_outcomes, read_input,
 };
-pub use agents::{ADMIT_AGENT, AGENTS_BROUGHT, AdmitAgentArgs, AgentBrought, AgentOnScreen};
+pub use agents::{ADMIT_AGENT, ADMIT_AGENT_OF_ACT, AGENTS_BROUGHT, AdmitAgentArgs, AdmitOfActArgs, AgentBrought, AgentOnScreen};
 pub use setting_read::{SettingOrigin, SigningAct};
 pub use outside::{FarAnswer, LoginUse, LookUpFrame, LookUpVerdict, PortAnswer, RequestFrame, RequestKey};
 pub use declaration::{
