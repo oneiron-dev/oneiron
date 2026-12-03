@@ -122,6 +122,9 @@ pub struct NarrowedView {
     /// The store as this act reads it: as it stood at the act's start, and after each inner act of this act committed
     /// ([`NarrowedView::see_own_inner_commit`]).
     base: RefCell<Snapshot>,
+    /// The stores this view read before each inner commit of this act replaced `base`, oldest first: a row served
+    /// from one of them is judged as it was served ([`NarrowedView::sources`]).
+    earlier: RefCell<Vec<Snapshot>>,
     tables: Arc<Tables>,
     body: BodyOf,
     /// The caller first, then each of the audience. Never empty.
@@ -229,6 +232,7 @@ impl NarrowedView {
         readers.extend(audience);
         NarrowedView {
             base: RefCell::new(read.snapshot.clone().shown()),
+            earlier: RefCell::new(Vec::new()),
             tables: read.tables.clone(),
             body,
             readers,
@@ -283,8 +287,11 @@ impl NarrowedView {
     /// act just wrote, through the same narrowing (the readers, the body's kinds, every reader rule). Only the Gate
     /// calls it, right after that commit, while the act holds the Gate: no other commit lands in between.
     /// It can NOT show a row the act's readers may not read, nor a row of a commit that is not this act's own.
+    /// The store it read before is kept: a row served from it is judged as it was served, so a row the inner act
+    /// deleted since still counts for what the act already read of it.
     pub fn see_own_inner_commit(&self, now: Snapshot) {
-        *self.base.borrow_mut() = now.shown();
+        let before = std::mem::replace(&mut *self.base.borrow_mut(), now.shown());
+        self.earlier.borrow_mut().push(before);
     }
 
     /// Whose body this view was made for.
@@ -323,13 +330,17 @@ impl NarrowedView {
     fn shown_and_proof(&self) -> (Vec<Shown>, bool) {
         let mut out: BTreeMap<Id, Shown> = BTreeMap::new();
         let mut proved = true;
+        let (base, earlier) = (self.base.borrow(), self.earlier.borrow());
         for s in self.served.borrow().values() {
-            let row = self.base.borrow().get(&s.key);
+            // A served row is judged in the store it was served from: the view as it reads now, else the newest store
+            // before an inner commit of this act that holds it (a row the act's own inner act deleted since).
+            let at = std::iter::once(&*base).chain(earlier.iter().rev()).find(|snapshot| snapshot.get(&s.key).is_some()).unwrap_or(&*base);
+            let row = at.get(&s.key);
             proved &= row.is_some();
-            let level = row.map_or(level::SEALED, |row| level_of(&*self.base.borrow(), &s.key, &row));
+            let level = row.map_or(level::SEALED, |row| level_of(at, &s.key, &row));
             let id = shown_id(&s.key);
             out.insert(id, Shown { row: id, place: s.place, written: s.written, level });
-            if let Some(lineage) = core_memory::lineage_of(&*self.base.borrow(), &s.key) {
+            if let Some(lineage) = core_memory::lineage_of(at, &s.key) {
                 for (source, mark) in &lineage.sources {
                     let id = shown_id(source);
                     let shown = match mark {
