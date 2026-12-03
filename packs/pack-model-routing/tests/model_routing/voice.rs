@@ -36,3 +36,18 @@ fn a_voice_that_names_no_provider_is_served_by_the_roles_first_bound_offer_while
     assert_eq!(answered.served.offer, offer_of("filler-a"), "the voice's own provider serves");
     assert_eq!((requests_at(&mut vault, "filler-a"), voices_at(&mut vault, "filler-a")), (1, vec![Some("voice-one".to_string())]));
 }
+
+// Every offer of the role is the voice's provider's, and it answers rate limited: the voice kept the call from no
+// offer, so the call ends as any call whose offers all rest, with the word a caller waits a rest out by and its
+// moment, at the call that met the limit and at the next one, which finds the offer resting.
+#[test]
+fn a_call_that_names_a_voice_ends_with_the_word_of_a_rest_when_every_offer_of_the_role_is_the_voices_providers_and_rests() {
+    let mut vault = vault_with(&[offered("filler-a", rate_limited)]);
+    serve_also(&mut vault, CallKind::Speak);
+    for voice in ["voice-one", "filler-a/voice-one"] {
+        let refusal = refused(vault.owner_answer(verbs::SPEAK, &speak(voice), home()));
+        assert_eq!(refusal.word, words::ALL_COOLING, "{voice}: {refusal}");
+        assert!(refusal.why.contains("back at"), "{voice}: the word comes with the moment the offer is back: {refusal}");
+    }
+    assert_eq!(requests_at(&mut vault, "filler-a"), 1, "one request met the limit; the second call found the offer resting");
+}

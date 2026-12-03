@@ -175,11 +175,16 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
             }
         }
     }
-    // No offer of the voice's provider served (each rested or failed): said with the word of the voice, and nothing
-    // was sent to another provider's offer. (A rung whose fill was dropped, with no failure: the word of that.)
-    if let (Some(provider), false) = (voice_at, met.changed && met.last.is_none()) {
-        let (shown, last): (String, String) = (provider.chars().take(64).collect(), met.last.map_or(String::new(), |class| format!(" (the last one failed: {})", class.word())));
-        return Err(voice_not_served(&format!("no offer of the voice's provider {shown} served{last}: nothing was sent to another provider's offer")));
+    if let Some(provider) = voice_at {
+        // The voice kept the call from an offer of another provider that could have been asked: said with the word
+        // of the voice. (A rung whose fill was dropped, with no failure: the word of that.)
+        if bound.able.iter().any(|able| able.provider != provider) && !(met.changed && met.last.is_none()) {
+            let (shown, last): (String, String) = (provider.chars().take(64).collect(), met.last.map_or(String::new(), |class| format!(" (the last one failed: {})", class.word())));
+            return Err(voice_not_served(&format!("no offer of the voice's provider {shown} served{last}: nothing was sent to another provider's offer")));
+        }
+        // It kept the call from none: the call ends as any call no offer served, by the offers of the voice's own
+        // provider alone, so that a caller reads the word of a rest and the moment it ends.
+        passed.retain(|passed| catalogue.offers.get(&passed.offer).is_some_and(|offer| offer.provider == provider));
     }
     Err(none_served(act, &deadline, &passed, &met))
 }
