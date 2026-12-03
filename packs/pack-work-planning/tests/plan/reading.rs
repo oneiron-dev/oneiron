@@ -310,6 +310,34 @@ fn another_lead_launches_and_withdraws_a_plan_and_the_launch_stays_with_the_one_
     assert_eq!(plans.plan(Some(&lee), other).state, PlanState::Withdrawn, "another lead withdraws a plan");
 }
 
+/// A team's pick becomes its task's result, written by the tasks pack's own `tasks.finish` under the lead, who
+/// holds the task: the result names the picked submission and copies none of its words. A lead who does not hold
+/// the task is refused in the tasks pack's own word, and no pick is written.
+#[test]
+fn a_leads_pick_is_written_as_the_tasks_result_naming_the_picked_submission_and_a_lead_who_does_not_hold_the_task_is_refused_and_writes_no_pick() {
+    let mut plans = Plans::open();
+    let (lee, ann, bo, cy) = (plans.lead("Lee"), plans.team_member("Ann"), plans.team_member("Bo"), plans.team_member("Cy"));
+    let task = plans.task(None, "name the new variety", Role::Task);
+    let team = plans.done::<_, TeamStarted>(Some(&lee), verbs::TEAM_START, &TeamStartArgs { task, pattern: "vote".into(), lead_run: None, members: vec![ann.id, bo.id, cy.id], referee: None }).team;
+    let hand_in = |words: &str| SubmitArgs { task, team, result: words.into(), harness: String::new(), model: String::new(), bid: None };
+    let of_ann: BallotPut = plans.done(Some(&ann), verbs::TEAM_SUBMIT, &hand_in("the name amber"));
+    let _: BallotPut = plans.done(Some(&bo), verbs::TEAM_SUBMIT, &hand_in("the name russet"));
+    let pick = RecordArgs { task, team, pick: Some(ann.id), score: None, charged: None, digest: None, candidate: None, run: None };
+    let refusal = plans.refused(Some(&lee), verbs::TEAM_RECORD, &pick);
+    assert_eq!(refusal.word, pack_tasks::words::NOT_HOLDER, "{}", refusal.why);
+    let open: TeamSeen = plans.done(Some(&lee), verbs::TEAM_GET, &TeamRef { task, team });
+    assert_eq!((open.pick, plans.task_seen(task).result), (None, None), "no pick and no result");
+    plans.held_by(task, Some(&lee));
+    let recorded: Recorded = plans.done(Some(&lee), verbs::TEAM_RECORD, &pick);
+    let seen = plans.task_seen(task);
+    let result = seen.result.expect("the task has its result");
+    assert_eq!((recorded.pick, seen.state, result.by), (Some(ann.id), pack_tasks::state::TaskState::Done, lee.id), "the task is done by the lead's pick");
+    assert!(result.text.contains(&of_ann.ballot.to_hex()) && result.text.contains(&ann.id.to_hex()), "the result names the picked submission and its member: {}", result.text);
+    assert_eq!(plans.holding(b"the name amber"), ["memory.record (plan.submission)"], "the picked words stand once, in the submission's record");
+    let again: Recorded = plans.done(Some(&lee), verbs::TEAM_RECORD, &pick);
+    assert_eq!(again.pick, Some(ann.id), "the record sent again answers the pick that stands");
+}
+
 /// The Owner sets a normal key of the pack; a risky one is confirmed where the vault asks him.
 fn set(plans: &mut Plans, key: Name, value: i64) {
     match plans.vault.set(None, key, core_pack_api::decls::setting::Value::Int(value)) {

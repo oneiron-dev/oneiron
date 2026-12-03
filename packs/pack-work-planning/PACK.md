@@ -33,7 +33,8 @@ verbs for the lead, a person or an agent.
   on one task. One lead has one team on a task; it is started at the task's own place, by its lead, and names no
   lead's run. The team, each ballot and the pick are rows written once. A vote is counted when every member has
   voted. A submission states no harness and no model. A submission that was not picked is archived and still
-  read.
+  read. The lead's pick is written as the task's result through `tasks.finish` (the lead holds the task): the
+  result names the picked submission and copies none of its words.
 - A market's referee is fixed at the start. Every submission is a candidate of its own. A verdict names its
   candidate and the referee's sealed run, and counts only for what that run proved: nothing hands this pack that
   proof yet, so every verdict is refused (`plan.verdict_not_proved`) and no score is taken on a caller's word.

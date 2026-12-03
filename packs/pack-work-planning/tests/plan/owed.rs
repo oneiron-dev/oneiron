@@ -97,6 +97,15 @@ fn the_forms_this_pack_sends_to_tasks_and_agent_definitions_are_byte_for_byte_th
         let read: forms::tasks::Created = postcard::from_bytes(&answered).expect("this pack's copy reads the tasks pack's answer");
         assert_eq!((read.task, read.already_stood, postcard::to_allocvec(&read).expect("encodes")), (id("task"), already_stood, answered));
     }
+    // The pick's finish: the same bytes as the tasks pack's own input, its answer read by this pack's copy, and
+    // "done" the state this pack's number names.
+    let finish = |judged: bool| (forms::tasks::FinishArgs { task: id("task"), attempt: Some(id("try")), result: "the pick".into(), behind: None, judged: judged.then(|| (2, id("judge"))) }, pack_tasks::forms::FinishArgs { task: id("task"), attempt: Some(id("try")), result: "the pick".into(), behind: None, judged: judged.then(|| pack_tasks::forms::Judged { brief_revision: 2, by: id("judge") }) });
+    for (ours, theirs) in [finish(false), finish(true)] {
+        assert_eq!(postcard::to_allocvec(&ours).expect("encodes"), postcard::to_allocvec(&theirs).expect("encodes"));
+    }
+    let moved = postcard::to_allocvec(&pack_tasks::forms::Moved { task: id("task"), state: pack_tasks::forms::TaskState::Done, attempt: Some(id("try")) }).expect("encodes");
+    let read: forms::tasks::Moved = postcard::from_bytes(&moved).expect("this pack's copy reads the tasks pack's answer");
+    assert_eq!((read.state, postcard::to_allocvec(&read).expect("encodes")), (forms::tasks::STATE_DONE, moved));
 }
 
 #[test]

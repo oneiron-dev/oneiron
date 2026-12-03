@@ -3,12 +3,12 @@
 //! takes them. The count and the pick are read from the rows, which meet as a set.
 
 use super::plan::task_key;
-use super::{Act, done, encode};
-use crate::forms::{BallotPut, BallotRow, BallotSeen, BallotSort, RecordArgs, Recorded, RefereeTerms, SubmitArgs, TeamRef, TeamRow, TeamSeen, TeamStartArgs, TeamStarted, VoteArgs};
+use super::{Act, Nested, done, encode};
+use crate::forms::{self, BallotPut, BallotRow, BallotSeen, BallotSort, RecordArgs, Recorded, RefereeTerms, SubmitArgs, TeamRef, TeamRow, TeamSeen, TeamStartArgs, TeamStarted, VoteArgs};
 use crate::market::{MarketMode, MarketRefusal, Member, Shares, Submission, close_market, shares_of, spend_share};
 use crate::team_observations::tally_choices;
 use crate::team_shape::CoordinationPattern;
-use crate::{ceilings, keys, kinds, purposes, receipts, words};
+use crate::{ceilings, keys, kinds, leans_on, purposes, receipts, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
@@ -267,6 +267,24 @@ impl Act<'_> {
             // The most votes of a tally that is known; of members with the same count, the one whose id sorts first.
             None => count.as_ref().and_then(|count| count.iter().max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0))).map(|(member, _)| *member)).ok_or_else(|| Refusal::new(words::NOTHING_TO_PICK, "a member has not voted yet, so the tally is unknown, and the record names no pick"))?,
         };
+        // The pick becomes the task's result through the tasks pack's own `tasks.finish`, whose holder rule judges
+        // the lead (a lead who does not hold the task's try is refused there, and no pick is written). The result
+        // NAMES the picked submission and copies none of its words: they stand once, in the submission's record,
+        // and go with its erase. A task that reads as done has its result; a member who handed in nothing leaves
+        // none to name.
+        let handed_in = ballots.iter().filter(|ballot| ballot.row.sort == BallotSort::Submission && ballot.row.member == pick).find_map(|ballot| ballot.row.record.filter(|record| self.result_of(*record).is_some_and(|(_, archived)| !archived)).map(|record| (ballot.row.ballot, record)));
+        if let Some((submission, record)) = handed_in {
+            let has_its_result = match self.task_seen(team.row.task)? {
+                Nested::Done(seen) => seen.state == forms::tasks::STATE_DONE,
+                Nested::Held(held) => return Ok(Answer::waiting_on(held)),
+                Nested::DoneBefore => false,
+            };
+            let result = format!("the team's pick: the submission {} of the member {} (its words: plan.team.get)", submission.to_hex(), pick.to_hex());
+            let finish = forms::tasks::FinishArgs { task: team.row.task, attempt: None, result, behind: None, judged: None };
+            if !has_its_result && let Nested::Held(held) = self.nested::<_, forms::tasks::Moved>(&leans_on::TASKS_FINISH, &finish, vec![task_key(team.row.task), record_key(RecordId(record))])? {
+                return Ok(Answer::waiting_on(held));
+            }
+        }
         let ballot = ballot_id(team.row.team, BallotSort::Pick, &[]);
         let row = BallotRow { task: team.row.task, team: team.row.team, ballot, sort: BallotSort::Pick, member: pick, record: None, harness: String::new(), model: String::new(), bid: None, score: None, charged: None };
         let mut batch = self.put_ballot(team, b"pick", &row)?;

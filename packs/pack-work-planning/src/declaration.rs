@@ -55,9 +55,9 @@ pub fn declaration() -> Declaration {
         role_presets: role_presets(),
     };
     // The Grant the pack asks for itself: the verbs its nested calls reach (every holder on the way of a nested
-    // call must hold the inner power): the four of other packs, its own three that a workflow's run calls, and the
+    // call must hold the inner power): the five of other packs, its own three that a workflow's run calls, and the
     // first half of a launch.
-    d.grant_asked = GrantAsked { powers: [powers::READ, leans_on::TASKS_CREATE, leans_on::TASKS_GET, leans_on::DISPATCH_SPAWN, leans_on::AGENTDEF_GET, verbs::CUT, verbs::APPLY, verbs::LAUNCH, verbs::LAUNCH_OPEN].into_iter().collect() };
+    d.grant_asked = GrantAsked { powers: [powers::READ, leans_on::TASKS_CREATE, leans_on::TASKS_GET, leans_on::TASKS_FINISH, leans_on::DISPATCH_SPAWN, leans_on::AGENTDEF_GET, verbs::CUT, verbs::APPLY, verbs::LAUNCH, verbs::LAUNCH_OPEN].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }

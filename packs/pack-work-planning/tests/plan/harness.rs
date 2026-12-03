@@ -124,12 +124,19 @@ impl Plans {
         self.vault.owner::<_, Saved>(pack_agent_definitions::verbs::SAVE, &SaveArgs { definition: None, after: None, fields }, place).made.definition
     }
 
-    /// The Owner assigns a task to himself, accepts it and finishes it with a result: the real tasks pack's own moves.
+    /// The Owner assigns a task to himself (`None`) or a member, who accepts it and holds its try: the real tasks
+    /// pack's own moves.
+    pub fn held_by(&mut self, task: Id, who: Option<&Member>) {
+        use pack_tasks::forms::{AssignArgs, Moved, TaskRef};
+        let to = who.map_or_else(|| self.vault.owner_person().into(), |member| member.id);
+        let _: Moved = self.done(None, pack_tasks::verbs::ASSIGN, &AssignArgs { task, to });
+        let _: Moved = self.done(who, pack_tasks::verbs::ACCEPT, &TaskRef { task });
+    }
+
+    /// The Owner holds a task and finishes it with a result.
     pub fn finish(&mut self, task: Id) {
-        use pack_tasks::forms::{AssignArgs, FinishArgs, Moved, TaskRef};
-        let owner: Id = self.vault.owner_person().into();
-        let _: Moved = self.done(None, pack_tasks::verbs::ASSIGN, &AssignArgs { task, to: owner });
-        let _: Moved = self.done(None, pack_tasks::verbs::ACCEPT, &TaskRef { task });
+        use pack_tasks::forms::{FinishArgs, Moved};
+        self.held_by(task, None);
         let _: Moved = self.done(None, pack_tasks::verbs::FINISH, &FinishArgs { task, attempt: None, result: "done as asked".into(), behind: None, judged: None });
     }
 

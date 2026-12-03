@@ -233,8 +233,11 @@ fn a_vote_by_three_members_gives_three_ballots_one_count_and_one_pick_and_the_lo
     assert_eq!(plans.refused(Some(&outsider), verbs::TEAM_VOTE, &VoteArgs { task, team, choice: bo.id }).word, words::NOT_OF_THE_TEAM);
     let another_lead = plans.lead("Lee");
     assert_eq!(plans.refused(Some(&another_lead), verbs::TEAM_RECORD, &RecordArgs { task, team, pick: Some(ann.id), score: None, charged: None, digest: None, candidate: None, run: None }).word, words::NOT_OF_THE_TEAM, "only the team's own lead records the pick");
+    // The lead holds the task: the pick is written as the task's result by the tasks pack's own move.
+    plans.held_by(task, None);
     let recorded: Recorded = plans.done(None, verbs::TEAM_RECORD, &RecordArgs { task, team, pick: None, score: None, charged: None, digest: None, candidate: None, run: None });
     assert_eq!((recorded.pick, recorded.votes, recorded.archived), (Some(bo.id), 2, 2));
+    assert!(plans.task_seen(task).result.is_some(), "the pick is the task's result");
     let closed = team_seen(&mut plans, task, team);
     assert_eq!((closed.pick, closed.ballots.iter().filter(|ballot| ballot.sort == BallotSort::Pick).count()), (Some(bo.id), 1), "one pick");
     // Data with no copy: the losers' submissions are archived, and still read with their results.

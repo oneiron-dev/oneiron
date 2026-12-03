@@ -93,6 +93,7 @@ pub mod leans_on {
     // NAMES[tasks]
     pub const TASKS_CREATE: Name = Name::new("tasks.create");
     pub const TASKS_GET: Name = Name::new("tasks.get");
+    pub const TASKS_FINISH: Name = Name::new("tasks.finish");
     // NAMES[agent-dispatch]
     pub const DISPATCH_SPAWN: Name = Name::new("dispatch.spawn");
     // NAMES[agent-definitions]

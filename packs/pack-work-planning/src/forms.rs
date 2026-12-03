@@ -687,6 +687,28 @@ pub mod tasks {
         /// True when the create named a caller's key whose task stood already: nothing was made.
         pub already_stood: bool,
     }
+
+    /// The state "done" as `tasks.get` answers it: the task has its result.
+    pub const STATE_DONE: u32 = 5;
+
+    /// `tasks.finish`: the result of the caller's open try (`judged` stands for the published `Option<Judged>`;
+    /// this pack sends none).
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct FinishArgs {
+        pub task: Id,
+        pub attempt: Option<Id>,
+        pub result: String,
+        pub behind: Option<Id>,
+        pub judged: Option<(u32, Id)>,
+    }
+
+    /// What a move of the tasks pack answers.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Moved {
+        pub task: Id,
+        pub state: u32,
+        pub attempt: Option<Id>,
+    }
 }
 
 /// NAMES[agent-definitions]: the input of `agentdef.get`, copied from the names page of the pack `agent-definitions`
