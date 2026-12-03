@@ -561,3 +561,28 @@ fn the_first_retirement_of_a_cohort_stands_and_a_retirement_said_again_writes_no
     bed.vault.done_or_confirmed(again, &verbs::CASES_RETIRE);
     assert_eq!(cohort_row(&mut bed), retired, "the row of the first retirement is the row that stands");
 }
+
+/// A parent of a weave is unpruned in its whole lineage (old `autoreason_campaign/research.rs`, `pruned_lineage`):
+/// a measured child of a pruned candidate is a parent of a fork, and no parent of a weave.
+#[test]
+fn a_candidate_with_a_pruned_ancestor_is_no_parent_of_a_weave_and_is_still_a_parent_of_a_fork() {
+    let mut bed = bed();
+    few_families_suffice(&mut bed, 2);
+    let made = bed.ready_candidate("a change");
+    owner_confirming(&mut bed.vault, verbs::EXPOSE, &made.serving(), home());
+    let won: Confirmed = bed.vault.owner(verbs::CONFIRM, &made.serving(), home());
+    assert_eq!(won.word, VerdictWord::Better, "the campaign has its held-out win: a weave is earned");
+    // A candidate is pruned; its child is forked from it afterwards, measured and ready.
+    let pruned = bed.fork(made.campaign, INCUMBENT, "a change that lost");
+    let _: CandidateState = bed.vault.owner(verbs::PRUNE, &CandidateMark { candidate: pruned, reason: MarkReason::Lost }, home());
+    let child = bed.fork(made.campaign, pruned.hash, "a child of the pruned one");
+    bed.measured_and_ready(child, made.development);
+    let wren = bed.writer.key;
+    let weave = WeaveArgs { campaign: made.campaign, parents: [made.candidate.hash, child.hash], change: Some(change_row("both")) };
+    let refusal = refused(bed.vault.call_as(&wren, verbs::WEAVE, &weave, home()));
+    assert_eq!(refusal.word.as_str(), "experiment.weave_parents_invalid", "{refusal}");
+    // The mark taken back, the lineage is unpruned and the weave is made.
+    let _: CandidateState = bed.vault.owner(verbs::READY, &pruned, home());
+    let woven: CandidateState = bed.vault.done_by(Some(wren), verbs::WEAVE, &weave, home());
+    assert_eq!(woven.state, CandidateStateWord::Made);
+}

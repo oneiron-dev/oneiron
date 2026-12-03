@@ -146,9 +146,9 @@ pub(crate) fn close(call: &Call, of: CampaignRef) -> Result<Answer, Refusal> {
 }
 
 /// The rules of a weave (old `autoreason_campaign/research/recording.rs`, `record_weave`): two distinct parents,
-/// each the incumbent or a candidate that was measured and is neither pruned nor invalid; and merge crossover stays
-/// off until a held-out win in this campaign, here a standing verdict "better". (Every candidate of a campaign
-/// descends from its incumbent, so the parents always have a common ancestor.)
+/// each the incumbent or a candidate that was measured, is not invalid and is unpruned in its whole lineage; and
+/// merge crossover stays off until a held-out win in this campaign, here a standing verdict "better". (Every
+/// candidate of a campaign descends from its incumbent, so the parents always have a common ancestor.)
 fn check_weave(call: &Call, campaign: Id, parents: &[VersionHash], found: &[Option<CandidateRow>]) -> Result<(), Refusal> {
     let invalid = |why: &str| Err(Refusal::new(words::WEAVE_PARENTS_INVALID, why.to_string()));
     if parents[0] == parents[1] {
@@ -157,6 +157,17 @@ fn check_weave(call: &Call, campaign: Id, parents: &[VersionHash], found: &[Opti
     let unfit = |row: &CandidateRow| row.axes.is_empty() || matches!(row.state, CandidateStateWord::Made | CandidateStateWord::Pruned | CandidateStateWord::Invalid);
     if found.iter().flatten().any(unfit) {
         return invalid("a parent of a weave has a measure and is neither pruned nor invalid");
+    }
+    // Unpruned in its whole lineage (old `research.rs`, `pruned_lineage`): the walk goes up every parent of a
+    // parent, each candidate once; the campaign's tree is bounded in code.
+    let tree: std::collections::BTreeMap<VersionHash, CandidateRow> = candidates(call, campaign)?.into_iter().map(|row| (row.hash, row)).collect();
+    let (mut pending, mut seen) = (parents.to_vec(), std::collections::BTreeSet::new());
+    while let Some(hash) = pending.pop() {
+        let Some(node) = tree.get(&hash).filter(|_| seen.insert(hash)) else { continue };
+        if node.state == CandidateStateWord::Pruned {
+            return invalid("a parent of a weave is unpruned in its whole lineage: one of its ancestors is pruned");
+        }
+        pending.extend(node.parents.iter().copied());
     }
     let earned = super::scoring::has_a_held_out_win(call, campaign)?;
     if !earned {
