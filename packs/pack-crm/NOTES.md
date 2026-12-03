@@ -3,10 +3,12 @@
 - Lines of Rust: 4,398 of code (2,872 in `lib.rs`, `declaration.rs`, `forms.rs` and `body/`; 1,526 in the twelve
   modules of pure rules ported ahead of them, `PORTED.md`), 2,010 of tests (797 in the modules' own, 161 in
   `src/tests.rs`, 1,052 in `tests/crm/`). 6,408 lines in all. The mend after the second reading added 156 lines
-  of code and 254 of tests.
+  of code and 254 of tests; the mend after the reading of that mend (the hearings, below) 99 lines of code and 124
+  of tests, and took out 29 and 25.
 - `cargo check -p pack-crm` after a one-line edit: 0.49 to 0.50 s; `cargo test -p pack-crm`: 4.62 to 4.68 s
   (`tools/crate_seconds.sh pack-crm`, three runs on the builders' machine beside other builds). 66 tests: 49 pure
   (the ported rules' properties among them) and 17 in a rooted vault through the base host (the doors alone: 3.4 s).
+  Since the hearings: 68 tests, 49 pure and 19 doors (the doors alone: about 10 s beside other builds).
 - Files opened or searched outside the crate: about 53 of the tree (the guide; the packs notes, mail, calendar,
   compliance, saved-query and egress-policy as examples and for their forms; 15 files of the core for signatures and
   for two refusals; the set-up of `proofs-host`), and the shared pages of the core's news and of four packs' names.
@@ -65,8 +67,8 @@ Choices built and marked in the code or said here:
 | # | Sentence | State | Test or need |
 | --- | --- | --- | --- |
 | 1 | a member enrolled by hand; `crm.stage.advance` with an evidence row lands and names its evidence; with none it is refused `crm.no_evidence` | PASSED | `a_member_enrolled_by_hand_and_crm_stage_advance_with_an_evidence_row_the_stage_lands_and_names_its_evidence_and_with_no_evidence_row_it_is_refused_with_crm_no_evidence` (the evidence is a message mail's own job copied; also: a row that is not there, and a row that is no message, are no evidence of a reply; a stage does not go back; a class the ladder does not name earns nothing); beside it `the_owners_word_moves_a_stage_only_past_the_ladders_proposal_stage_and_a_class_of_evidence_names_its_source` |
-| 2 | "entered" delivered twice: one membership, one due send; "left" exits only a membership the query made | NOT PASSED | CRM-N2: what the pack's own job states is held for a person, so an "entered" gives one PROPOSED membership and no due send. CHID-N4 (this pack's CRM-N1): the change record is not heard; `crm.enrol` never fires. What stands, through the brief's backstop job (`crm.enrol.scan`, every 30 s, reading `savedquery.changes`): `what_the_backstop_reads_of_saved_query_waits_for_a_person_and_accepted_an_entered_is_one_membership_and_one_due_send_and_a_left_exits_only_a_membership_the_query_made` (read at every run, one head waits; accepted, one membership and one due send; a Left proposes the exit of the membership the query made and of no other; a second entry into the query is a new entry into the campaign) and `an_enrolment_proposed_from_an_entry_into_the_query_that_has_ended_since_is_not_accepted` |
-| 3 | a launched campaign's due step sends exactly one message through mail's send verb with the reviewed copy; after a close, a reopen and a tick still one | PART. PASSED for a due step sent by a PERSON's own `crm.step.send`: exactly one message, the reviewed copy, counted at the far side (mail's own service on loopback), still one after a close, a reopen and ticks; the entry is then settled by the pack's job from mail's row. NOT PASSED: the automatic send. The pack's own job sends nothing: it runs under the pack's own Grant alone, whoever launched (CRM-N6) | `a_launched_campaigns_due_step_waits_for_a_person_whose_own_send_leaves_exactly_one_message_through_mails_send_verb_with_the_reviewed_copy_and_after_a_close_a_reopen_and_a_tick_still_one`; beside it `a_persons_own_send_of_an_armed_entry_and_the_firing_at_its_moment_leave_one_message`, `an_entry_in_mails_hands_is_looked_at_again_until_mails_row_ends_then_a_follow_up_with_no_wait_is_armed_and_the_last_step_is_settled_and_a_paused_campaign_sends_nothing`, `an_edit_of_a_launched_steps_words_clears_its_review_and_nothing_is_sent_until_a_person_reviews_the_new_words` |
+| 2 | "entered" delivered twice: one membership, one due send; "left" exits only a membership the query made | NOT PASSED, with CRM-N2 alone: what the pack's own job states is held for a person (the ruling on CRM-N2: held at birth by the design), so an "entered" gives one PROPOSED membership and no due send until a person accepts it. CHID-N4 (this pack's CRM-N1) is answered: the change is HEARD, and `crm.enrol` takes it in the ticks after a sweep of the real saved-query pack, before the backstop's next run: `a_change_of_saved_query_heard_by_crm_enrol_entered_twice_is_one_membership_and_one_due_send_and_left_exits_only_the_querys_membership` (accepted: one membership and one due send; the Entered written again and heard again writes nothing; a Left proposes the exit of the query's membership and of none a person made). The backstop's own door stands: `what_the_backstop_reads_of_saved_query_waits_for_a_person_and_accepted_an_entered_is_one_membership_and_one_due_send_and_a_left_exits_only_a_membership_the_query_made`, `an_enrolment_proposed_from_an_entry_into_the_query_that_has_ended_since_is_not_accepted` |
+| 3 | a launched campaign's due step sends exactly one message through mail's send verb with the reviewed copy; after a close, a reopen and a tick still one | PART. PASSED for a due step sent by a PERSON's own `crm.step.send`: exactly one message, the reviewed copy, counted at the far side (mail's own service on loopback), still one after a close, a reopen and ticks; the entry is then settled by the pack's job from mail's row, as soon as the pack HEARS that row ended (CRM-N3, route A). NOT PASSED: the automatic send. The pack's own job sends nothing: it runs under the pack's own Grant alone, whoever launched (CRM-N6) | `a_launched_campaigns_due_step_waits_for_a_person_whose_own_send_leaves_exactly_one_message_through_mails_send_verb_with_the_reviewed_copy_and_after_a_close_a_reopen_and_a_tick_still_one`; beside it `a_persons_own_send_of_an_armed_entry_and_the_firing_at_its_moment_leave_one_message`, `an_entry_in_mails_hands_is_looked_at_again_until_mails_row_ends_then_a_follow_up_with_no_wait_is_armed_and_the_last_step_is_settled_and_a_paused_campaign_sends_nothing`, `an_entry_in_mails_hands_is_settled_sent_when_mails_outgoing_row_is_heard_ended_before_its_first_look`, `an_edit_of_a_launched_steps_words_clears_its_review_and_nothing_is_sent_until_a_person_reviews_the_new_words` |
 | 4 | the launcher's power taken back before a due step: refused, nothing sent, the receipt names the missing power | PART. PASSED: after the launcher is put out, the due step leaves nothing at mail's far side, no draft is written, nobody is asked, the entry says that it waits for a person's send (`AwaitsSender`; the firing's receipt ends in `crm.awaits_a_persons_send`), and the launcher's own send is refused by the Gate. NOT PASSED: "the step is refused and the receipt names the missing power" for the automatic send: no due step is sent for ANY launcher, with or without the power (CRM-N6; the brief's G12) | `after_the_launcher_is_put_out_a_due_step_leaves_nothing_at_mails_far_side_its_entry_waits_for_a_persons_send_and_the_launchers_own_send_is_refused` |
 | 5 | a reply "not interested" and a due step that cross: the member is exited and the step is refused as stale | PASSED, three ways round: the reply before the entry's moment (the firing is refused `crm.member_not_due`, nothing drafted, and a person's own send is refused too); the reply after a person's send was asked and before its yes (an Admin's send waits for the Owner; the yes sends nothing: the member has exited); and the reply after MAIL's own send was asked and before its yes (the send named the membership's head in `binds`, which changed: the yes sends nothing; a member who stays gets one message by the same two asks) | `a_reply_not_interested_and_a_due_step_that_cross_the_member_is_exited_and_the_step_is_refused_as_stale`, `a_yes_to_mails_held_send_after_the_member_exited_sends_nothing` |
 | 6 | two heads, one suppressed and one enrolled, read as suppressed; `crm.unsubscribe.redeem` with a good link suppresses every membership and writes the stop; a forged link writes nothing | NOT PASSED | G24 (no door for an outsider's press, no key of the vault that signs a link: the verb is not declared). Its first clause is proved on VALUES only (`the_heads_of_one_membership_fold_to_the_most_restrictive_state_whatever_their_order` and the ported fold's own properties): two live heads of one membership need two writers who do not see each other, which one machine does not stage. A stop by a person's own call is proved: `a_suppressed_member_gets_nothing_from_a_due_step_nor_from_a_persons_own_send_and_a_stop_forbids_every_later_enrolment` |
@@ -184,17 +186,28 @@ Expect findings there.
   body no way to arm a job under the Grant of the person who armed it (a body's arming records no armer) and no
   read of whether a named person still holds a power. So the pack's job sends nothing: at its moment an entry is
   written `AwaitsSender`, and a person who holds `crm.step.send` and mail's send sends it. CRM-N6 (the brief's G12).
-- The hearing of `savedquery.change`: declared (`crm.enrol`), never fires: CHID-N4 (filed here as CRM-N1). The
-  backstop job of the brief (`crm.enrol.every_secs`, here the trigger key `crm.enrol.every`) reads the changes; it is
-  the brief's own second trigger, not a way round the hearing.
-- A step's send is settled when the pack's job looks at its entry again: the pack is told no outcome of mail's send
-  (CRM-N3), so an entry in mail's hands is armed to be looked at after 30 seconds, then after waits that double up
-  to 15 minutes, 192 times at most (the numbers of the old held send, as constants of the declaration, not keys:
-  the brief carries no key for them). After the last look a person's `crm.step.send` of the entry looks.
-- `crm.last_contact.at` is the moment of the settle (the first look after mail's row ended: at most one wait
-  after the send), not the moment mail sent: mail's `DraftView` names no moment of the send. CRM-N7 (for `mail`).
-- A send mail's person declined, or one mail dropped, is not asked again by this pack: the entry stays `Sending` and
-  the draft is mail's to send or set aside.
+- The hearing of `savedquery.change` (`crm.enrol`) fires since the core built CHID-N4 (this pack's CRM-N1), and is
+  proved through the base host. The backstop job of the brief (`crm.enrol.every_secs`, here the trigger key
+  `crm.enrol.every`) still reads the changes; it is the brief's own second trigger, not a way round the hearing.
+- A step's send is settled when the pack HEARS mail's outgoing row ended (CRM-N3 by route A): the same entry,
+  `crm.enrol`, reads each heard `mail.outgoing` row as it stands through its own view (matching on the row's
+  state, never on how it was told) and settles every entry in mail's hands whose row is `Sent`, `Failed`,
+  `Discarded` or `NotConfirmed`. The looks stay as the fallback the old rule had: an entry in mail's hands is armed
+  to be looked at after 30 seconds, then after waits that double up to 15 minutes, 192 times at most (the numbers
+  of the old held send, as constants of the declaration, not keys: the brief carries no key for them). After the
+  last look a send whose row has not ended FAILS, with the receipt word `crm.send_not_ended_at_the_last_look`
+  (old `crates/oneiron-server/src/campaign_enrollment.rs` lines 44 to 49, FIX 11514); no entry stays `Sending`
+  for good. The hearing reads the entries by a scan of the pack's own table `crm.entry` once a stretch.
+- A send REFUSED at mail's call (`InnerCall::Refused`) refuses the person's `crm.step.send` at once with
+  `crm.sender_refused`, naming mail's word and why; the entry is not written (it stays due or waiting for a person,
+  and a person who holds mail's send may send it). "The entry says so" is NOT DONE: written `Failed`, the entry
+  would be spent for every other sender and mail's word would be lost from the answer (a line for the lead).
+- `crm.last_contact.at` is the moment of the settle (the stretch in which the pack heard mail's row ended), not the
+  moment mail sent: the pack reads only the first fields of mail's row, and `settled_at` is not among them yet.
+  CRM-N7 stays open until a next run reads it.
+- A send mail's person declined, or one mail dropped, is not asked again by this pack: a discarded row settles the
+  entry `Failed` at once; a row left `Drafted` fails the send at the last look. A row mail sends after that last
+  look leaves the entry `Failed` (the old held send failed the same way).
 - A firing that was refused (the campaign not launched, the member not due, the copy not reviewed) is not armed
   again by itself: a pause and a resume of the campaign arm every still-due entry again, and a person's
   `crm.step.send` sends one. The judge's verdict and the sender are checked at a person's send, not at the firing.
@@ -243,7 +256,8 @@ What this pack leans on, copied from the landed packs' pages and compared byte f
 - `saved-query`: the kind `savedquery.change` and its stored form `Change`; the read verb `savedquery.changes`.
 - `compliance`: `compliance.judge` with `JudgeArgs` and `Verdicts`; the JSON values of its claims `compliance.basis`
   and `compliance.place` on a person, which the judge's facts are read from.
-- `mail`: `mail.account.list`, `mail.draft.put`, `mail.draft.read` (the head of its view), `mail.message.send`. The
+- `mail`: the kind `mail.outgoing` (heard; the first fields of its stored `OutgoingRow`, read through the hearing's
+  own view), `mail.account.list`, `mail.draft.put`, `mail.draft.read` (the head of its view), `mail.message.send`. The
   pack's own Grant asks for all four: the Gate asks every pack on the way of a nested call for the called verb's
   power, so a person's `crm.step.send` reaches mail's draft and send only when the pack holds them too. No job of
   the pack calls the draft or the send.
@@ -264,7 +278,8 @@ Nine lines were read; each was checked in the code first.
   change them after a review. MENDED: a review names the lines it was given with (`StepStored::reviewed_with`, an
   id over the two lines; no word of them), and it counts only while they stand so. The way out line and the
   sender's address are not under the review: they follow the receiver and the member's bound account.
-- The way out always in English: MENDED (`opt_out_line::one_to_one_opt_out`, by the receiver's weightiest place).
+- The way out always in English: MENDED (`opt_out_line::one_to_one_opt_out`; since the next mend, by the receiver's
+  LATEST observed place, as the old code chose it).
 - `crm.member.enroll`'s undo: MENDED (not stated). The entry's id cut at a byte offset: MENDED.
 - The role presets: MENDED for the launch and the review; `crm.step.send` in a preset is NOT A FAULT to mend: the
   core gives no verb with a guarded effect by a role. CHOICE[CRM-7] says the rest.
@@ -277,3 +292,16 @@ Nine lines were read; each was checked in the code first.
 - What the core offers for "a send for the launcher", as read for this mend: a job's power is a power of its
   pack's own Grant; a body's arming of a job records no armer; `CoreCalls` holds no read of whether a named person
   holds a power at a place. So the job sends nothing, and CRM-N6 asks for one of the two.
+
+## The mend after the reading of that mend (a run on the landed pack)
+
+After the merge of the core's tree (the hearing of another pack's rows) and of mail's reader rule on
+`mail.outgoing`, every test of the pack passed (49 and 17) before any change. Then, in this order:
+- CHID-N4 = CRM-N1, built in the core: sentence 2's hearing is proved through the real saved-query pack (the door
+  above); it was seen red with `crm.enrol` taking nothing it hears. Sentence 2 stays NOT PASSED with CRM-N2 alone.
+- CRM-N3 by route A: the pack hears `mail.outgoing` and settles an entry when mail's row ends (above). Seen red
+  with `mail.outgoing` not heard. The refusal at the call: told at once, the entry not written (NOT DONE as asked).
+- The reading's three MED lines, each seen red before its mend: after the last look the send FAILS (`after_look`,
+  the old FIX 11514); the way out's language is the receiver's latest observation, the weight plays no part (old
+  `K/compliance/opt_out_language.rs` lines 82 to 95 and `select_jurisdiction`); `crm.program.review` names no undo
+  (`Undo::Unstated`: a put of the same words keeps a review).
