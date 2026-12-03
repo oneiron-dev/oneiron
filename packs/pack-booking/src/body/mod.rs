@@ -212,7 +212,9 @@ impl BookingBody {
             }
             None => Default::default(),
         };
-        let holds = self.live_holds(call, ask.page, plan.extent, now, ask.own_session);
+        // A confirm resumed after the yes to its held put holds the slot by its own event: no session's hold (one
+        // taken while the Owner decided, after this confirm's hold lapsed) refuses it after the put ran.
+        let holds = if ask.own_event.is_some() { Vec::new() } else { self.live_holds(call, ask.page, plan.extent, now, ask.own_session) };
         solve_slots(&plan, &request, now, &busy_by_host, &counts, &holds, &UtcWall).map_err(refused)
     }
 
