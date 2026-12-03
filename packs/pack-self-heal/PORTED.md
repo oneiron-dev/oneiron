@@ -145,6 +145,10 @@ Lines below are lines of Rust without blank and comment lines, code then tests, 
   a report's receipt is a live row (`L/blocked_reports.rs`) and the decode of a stored receipt (FIX 10812): all read or
   write rows; the report's store, inbox, restore, disclosure and grants (FIX 8747, FIX 9366, FIX 9368): rows and the
   sending, which stays with `maker-feedback`.
+- DROPPED, a repeat report's note: the old `oneiron/src/self_heal/issue_work.rs` (`append_fact_in_txn`) appended each
+  later finding to the open issue of its key. Here `heal.report` of the same fault while its issue is open writes
+  nothing and answers `already_stood`: the repeat's note and refs are not kept (the issue's document is the first
+  note; a later row under the issue is the way to keep them when a reader of them lands).
 - Proof by clean windows: the proof that a repair is in force (it reads the producer's records) and the composition of
   one pass (`reconcile_in_txn`): its parts are here (`is_open`, `resolution_waiting`, `counts_from`, `clean_windows`),
   the reads and the writes are the body's.

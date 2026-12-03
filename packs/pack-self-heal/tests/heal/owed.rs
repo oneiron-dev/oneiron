@@ -105,20 +105,25 @@ fn a_diagnostic_about_an_agent_is_listed_at_its_place_and_goes_with_the_erase_of
     let about = pack_self_heal::forms::ObserveArgs { actor: Some(finder.id), ..a_finding(2, None) };
     let filed: Observed = heal.done(None, verbs::OBSERVE, &about);
     let nobody: Observed = heal.done(None, verbs::OBSERVE, &a_finding(2, None));
-    let _: Labelled = heal.done(None, verbs::LABEL, &LabelArgs { finding: DiagnosticRef { diagnostic: filed.diagnostic, case: None }, real: true });
-    // A finding about the agent is a record at the place, listed for its readers; its label is written from it.
+    let about = DiagnosticRef { diagnostic: filed.diagnostic, case: None };
+    let _: Labelled = heal.done(None, verbs::LABEL, &LabelArgs { finding: about.clone(), real: true });
+    // Its close is a later row under the finding's own key (`<finding>/closed`, 122 bytes): a second close is refused.
+    let _: pack_self_heal::forms::DiagnosticClosed = heal.done(None, verbs::DIAGNOSTIC_CLOSE, &about);
+    assert_eq!(heal.refused(None, verbs::DIAGNOSTIC_CLOSE, &about).word, words::ALREADY_CLOSED, "the close under the agent's finding is read back");
+    // A finding about the agent is a row at the place, listed for its readers; its label and close are written from it.
     let about_finder = |heal: &mut Heal| {
         let under = heal.stored().into_iter().filter(|(key, _)| key.table == pack_self_heal::kinds::DIAGNOSTIC_OF_ACTOR && key.key.starts_with(&finder.id.to_stored())).map(|(key, _)| key.key.len()).collect::<Vec<_>>();
-        (under.iter().filter(|len| **len == 115).count(), under.iter().filter(|len| **len > 161).count())
+        (under.iter().filter(|len| **len == 115).count(), under.iter().filter(|len| **len == 122).count(), under.iter().filter(|len| **len > 161).count())
     };
-    assert_eq!(about_finder(&mut heal), (1, 1), "the finding under the agent's id, and its label");
+    assert_eq!(about_finder(&mut heal), (1, 1, 1), "the finding under the agent's id, its close and its label");
     let listed: Diagnostics = heal.done(None, verbs::DIAGNOSTICS_LIST, &DiagnosticsArgs::default());
     assert_eq!(listed.diagnostics.len(), 2, "a finding about an actor is listed at its place");
+    assert_eq!(listed.diagnostics.iter().find(|seen| seen.actor == Some(finder.id)).map(|seen| seen.state), Some(pack_self_heal::forms::DiagnosticState::Closed), "and reads as closed by the later row");
     let gwen = heal.person("Gwen", Some(roles::GUEST), project());
     let guests: Diagnostics = heal.done(Some(&gwen), verbs::DIAGNOSTICS_LIST, &DiagnosticsArgs::default());
     assert!(guests.diagnostics.iter().any(|seen| seen.actor == Some(finder.id)), "the place's: a guest at the place reads it");
     heal.vault.erase(&core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, finder.id), core_vault::log::log_place());
-    assert_eq!(about_finder(&mut heal), (0, 0), "gone with the agent");
+    assert_eq!(about_finder(&mut heal), (0, 0, 0), "gone with the agent, the close and the label with the finding");
     let left: Diagnostics = heal.done(None, verbs::DIAGNOSTICS_LIST, &DiagnosticsArgs::default());
     assert_eq!(left.diagnostics.iter().map(|seen| seen.diagnostic).collect::<Vec<_>>(), vec![nobody.diagnostic], "the finding about nobody stands");
 }

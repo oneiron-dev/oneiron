@@ -58,7 +58,7 @@ fn an_agent_files_a_diagnostic_saying_tier_1_and_the_stored_row_is_tier_2_with_n
 /// PASSED: "names the try" (HEAL-TRY-OF-FAIL), "and its checkpoint" (G15), the wake of the one `heal.case.route`
 /// names (agent-dispatch is not in the build); NOTES.md.
 #[test]
-fn a_try_that_ends_failed_opens_after_one_tick_one_case_that_names_the_try_and_the_task_is_unchanged() {
+fn a_try_that_ends_failed_opens_after_one_tick_one_case_that_names_the_failed_result_and_the_task_is_unchanged() {
     let mut heal = Heal::open();
     let bea = heal.person("Bea", None, project());
     let FailedTry { task, attempt, result } = heal.failed_try(&bea, "prick out the seedlings");
@@ -99,13 +99,14 @@ fn after_a_close_and_a_reopen_one_tick_opens_an_owed_case_once_and_the_same_find
     let bea = heal.person("Bea", None, project());
     let FailedTry { result: ended, .. } = heal.failed_try(&bea, "net the brassicas");
     let first: Observed = heal.done(None, verbs::OBSERVE, &a_finding(2, None));
-    heal.vault.close();
-    heal.vault.reopen();
-    heal.vault.ticks(3);
-    heal.vault.close();
-    heal.vault.reopen();
-    heal.vault.ticks(2);
     let case = case_of_try(ended);
+    heal.vault.close();
+    heal.vault.reopen();
+    heal.vault.ticks(1);
+    let _: CaseSeen = heal.done(None, verbs::CASE_GET, &CaseRef { case });
+    heal.vault.close();
+    heal.vault.reopen();
+    heal.vault.ticks(1);
     let seen: CaseSeen = heal.done(None, verbs::CASE_GET, &CaseRef { case });
     assert_eq!(seen.try_id, ended);
     let again: Observed = heal.done(None, verbs::OBSERVE, &a_finding(2, None));
