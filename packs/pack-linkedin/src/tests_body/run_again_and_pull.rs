@@ -259,7 +259,7 @@ fn a_cursor_off_the_page_hands_on_the_page_as_it_stands_and_the_next_pull_goes_o
     assert_eq!(pull(&mut bench, "urn:li:msg:2"), (ids(&["urn:li:msg:3"]), Some("urn:li:msg:3".to_string()), false), "the next pull hands on what came since");
 }
 
-/// THE FIFTH RUN, item 3 (HIGH conversation.rs:185, the Opus reader's MED on shifting ids): the pull hands on only
+/// THE FIFTH RUN, item 3 (HIGH conversation.rs:185, the second reader's MED on shifting ids): the pull hands on only
 /// messages that carry LinkedIn's own ids; no id is made from a time label, the words or a count. On a page of
 /// attributed messages and a turn in page text the cursor stops before the turn it cannot identify (`Pulled` has no
 /// word for "incomplete": NAMES-GAP[channels]); a lost cursor on such a page moves only onto LinkedIn's own id; a page

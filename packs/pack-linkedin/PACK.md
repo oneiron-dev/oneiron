@@ -1,12 +1,23 @@
 # linkedin
 
 How LinkedIn is spoken to: a member's own LinkedIn account, signed in in a seat of the box (the browser-automation
-pack). It fills the platform port of the channels pack. A send through `channels.send` first proves who sends: the
-address is your own live delegated LinkedIn address, the seat is the one you named, and the page shows your account
-signed in. It checks that the people the conversation shows are exactly the approved recipients, writes down what it
-is about to do, types the words, checks that they stand in the message box, and only then presses the seat's send
-control under the Gate's ask. It counts only when the conversation, read back, shows a new message from your profile
-with these words. Without that proof the delivery is unknown and nothing is pressed again.
+pack). It fills the platform port of the channels pack.
+
+WHAT IT DOES TODAY: it names the seat your LinkedIn address is signed in at, and it reads the conversation your seat
+shows: it hands on only the messages of other members that carry LinkedIn's own ids, read from the conversation's
+own part of the page (a sidebar, a header or a profile beside it is never a message or a member of the thread). A
+message LinkedIn's page shows without its own id is not handed on, and the reading stops before it. A page whose
+conversation the pack cannot find is not read at all (`linkedin.conversation_not_shown`).
+
+WHAT IT REFUSES TODAY: it SENDS NOTHING. A message and a request to connect are refused `linkedin.send_not_offered`
+before the seat is touched: nothing is typed, pressed or written down. Why: the box cannot yet tie a press to the exact
+words and people you approved, and the send is not yet built as steps that each wait for the box's outcome; the
+pack's design of the send (below) waits for those.
+
+The send as designed, when it is built: a send through `channels.send` first proves who sends (your own live
+delegated LinkedIn address, the seat you named, your account signed in on the page), checks that the people the
+conversation shows are exactly the approved recipients, writes down what it is about to do, types the words and
+presses the seat's send control under the Gate's ask. It counts only on proof that this press made the message.
 
 To use it:
 1. Bind the account as a delegated address of yours (`identity.bind`).
