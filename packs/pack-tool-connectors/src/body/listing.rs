@@ -301,3 +301,30 @@ mod tests {
         assert!(with_login(frame, server, None).login.is_none());
     }
 }
+
+#[cfg(test)]
+mod hash_tests {
+    use super::*;
+
+    /// A tool's hash binds everything the screen saw of it: the Owner's lift and a call's plan name exactly one
+    /// shape. Each field changed alone gives another hash, and so does the tool's name.
+    #[test]
+    fn a_tools_hash_changes_with_each_field_the_screen_saw_and_with_its_name() {
+        let base = ToolShape { description: "d".into(), input_schema: "{}".into(), output_schema: None, header_parameters: vec![], class: ToolClass::Read, data_ceiling: DataClass::Public, price_micros: None, http: None, hash: Id::of(purposes::TOOL_HASH, &[]) };
+        let changed = [
+            ToolShape { description: "e".into(), ..base.clone() },
+            ToolShape { input_schema: "{ }".into(), ..base.clone() },
+            ToolShape { output_schema: Some("{}".into()), ..base.clone() },
+            ToolShape { header_parameters: vec!["x-team".into()], ..base.clone() },
+            ToolShape { class: ToolClass::Write, ..base.clone() },
+            ToolShape { data_ceiling: DataClass::Personal, ..base.clone() },
+            ToolShape { price_micros: Some(0), ..base.clone() },
+            ToolShape { http: Some("{}".into()), ..base.clone() },
+        ];
+        let mut hashes: BTreeSet<Id> = changed.iter().map(|shape| shape_hash("t", shape)).collect();
+        hashes.extend([shape_hash("t", &base), shape_hash("u", &base)]);
+        assert_eq!(hashes.len(), changed.len() + 2);
+        // The hash a shape carries is not part of what is hashed.
+        assert_eq!(shape_hash("t", &ToolShape { hash: shape_hash("t", &base), ..base.clone() }), shape_hash("t", &base));
+    }
+}

@@ -143,12 +143,12 @@ fn declared_keys() -> Vec<KeyDecl> {
     ]
 }
 
-/// Who may do what by default: a member reads the catalog and calls; an admin also registers, refreshes and
-/// switches off. Attesting and admitting a flagged tool are the Owner's own acts (the body checks).
+/// Who may do what by default (the brief: "Owner registers and attests, Member holds read and call"): a member
+/// reads the catalog and calls. Registering, admitting, refreshing and switching off are in no role: the Owner
+/// does them, or a person he gives the power. Attesting and admitting a flagged tool are his own calls alone
+/// (the body checks).
 fn role_presets() -> Vec<RolePreset> {
-    use core_pack_api::decls::grant::roles::{ADMIN, MEMBER};
+    use core_pack_api::decls::grant::roles::MEMBER;
     use verbs::*;
-    let member = vec![CATALOG, DESCRIBE, CALL_READ, CALL_WRITE, CALL_DESTRUCTIVE];
-    let admin: Vec<Name> = member.iter().cloned().chain([REGISTER, ADMIT, REFRESH, DISABLE, REMOVE]).collect();
-    vec![RolePreset { role: ADMIN, powers: admin }, RolePreset { role: MEMBER, powers: member }]
+    vec![RolePreset { role: MEMBER, powers: vec![CATALOG, DESCRIBE, CALL_READ, CALL_WRITE, CALL_DESTRUCTIVE] }]
 }
