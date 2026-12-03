@@ -131,9 +131,8 @@ fn a_send_the_makers_host_refuses_stays_not_known_and_the_owners_own_retry_sends
 /// open; the answer holds an id and nothing else; a Member who reaches another place than the inbox's reads
 /// nothing of what arrived, by the pack's list or by the core's own search, and the pack's list is no Member's
 /// power at the inbox's own place; the pack holds no bound of bytes, and the flood keys refuse past their
-/// numbers. NOT proved here: a caller with no Grant (need G16; the caller is the Owner), and the core's search
-/// by a Member of the inbox's OWN place (Memory shows a record to every reader whose reach covers its place:
-/// need MAKER-N5).
+/// numbers. NOT proved here: a caller with no Grant (need G16; the caller is the Owner). A Member of the inbox's
+/// OWN place is the next test but one of this sentence (the arrived note is sealed).
 #[test]
 fn a_note_lands_through_take_its_answer_reads_nothing_a_member_does_not_read_what_arrived_and_the_flood_keys_refuse() {
     use core_gate::core_body::part_a::memory as memory_verbs;
@@ -158,7 +157,7 @@ fn a_note_lands_through_take_its_answer_reads_nothing_a_member_does_not_read_wha
     // (she holds no power at the inbox, and the list is no Member's power at home), not by the core's search.
     let query = memory_verbs::SearchQuery { words: Some("saffron".into()), vector: None, tables: vec![core_pack_api::rows::memory::TABLE_RECORD], limit: 0 };
     let found: Vec<memory_verbs::SearchHit> = vault.owner(memory_verbs::SEARCH, &query, inbox());
-    assert_eq!(found.len(), 1, "the core's search finds the note by its words at the inbox");
+    assert_eq!(found.len(), 1, "the Owner's search finds the note by its words at the inbox");
     let mia = vault.let_in("Mia", Some(home()));
     let hers: Vec<memory_verbs::SearchHit> = vault.done_by(Some(mia.key.clone()), memory_verbs::SEARCH, &query, home());
     assert!(hers.is_empty(), "a Member of another place finds nothing of what arrived");
@@ -565,4 +564,61 @@ fn a_note_changed_while_its_send_waits_is_not_sent_by_the_yes_and_its_new_previe
     assert_eq!(vault.sends_seen(), 1, "one yes to the changed note, one send");
     let left = vault.filed_bytes(0).1;
     assert!(left.windows(12).any(|window| window == b"At dawn too."), "what left carries the note as it stands");
+}
+
+/// Sentence 8, the clause "a Member who is no Admin does not read `feedback.arrived`": an arrived note is
+/// written at the sealed band, where only the Owner stands. A Member of the inbox's OWN place finds nothing of
+/// it by the core's search and nothing by the pack's verbs, even when she is given the list's power; the Owner
+/// reads it. AN ADMIN OF THE INBOX'S PLACE READS NOTHING OF A STRANGER'S NOTE EITHER until the core has a reader
+/// rule for a record kind (request MAKER-N5): her list answers only a note she handed in herself.
+#[test]
+fn an_arrived_note_is_sealed_a_member_of_the_inboxs_place_finds_nothing_of_it_and_the_owner_reads_it() {
+    use core_gate::core_body::part_a::memory as memory_verbs;
+    use core_pack_api::base::register::Name;
+    use core_pack_api::decls::grant::roles::ADMIN;
+    let inbox = elsewhere;
+    let mut vault = Vault::installed();
+    done(vault.set(None, keys::INBOX_OPEN, Value::Bool(true)), &Name::new("setting.set"));
+    vault.ticks(1);
+    let note = TakeArgs { note: Some("the saffron lantern flickers".into()), category: Some("papercut".into()), bundle: None, encoding: None };
+    let (output, _) = done(vault.owner_answer(verbs::TAKE, &note, inbox()), &verbs::TAKE);
+    let taken: Taken = decode(&output);
+    let query = memory_verbs::SearchQuery { words: Some("saffron".into()), vector: None, tables: vec![core_pack_api::rows::memory::TABLE_RECORD], limit: 0 };
+
+    // A Member of the inbox's own place: the core's search, the pack's list and the pack's read of a kept row.
+    let ines = vault.let_in("Ines", Some(inbox()));
+    let hers: Vec<memory_verbs::SearchHit> = vault.done_by(Some(ines.key.clone()), memory_verbs::SEARCH, &query, inbox());
+    assert!(hers.is_empty(), "a Member of the inbox's own place finds nothing of what arrived: {} hit(s)", hers.len());
+    let not_hers = refused(vault.call_as(&ines.key, verbs::ARRIVED_LIST, &ListArgs::default(), inbox()));
+    assert_eq!(not_hers.word.as_str(), "grant.missing_power", "the list is no Member's power: {}", not_hers.why);
+    let no_row = refused(vault.call_as(&ines.key, verbs::BUNDLE_READ, &BundleRef { bundle: taken.arrived }, inbox()));
+    assert_eq!(no_row.word, words::NO_SUCH_BUNDLE, "the read of a kept bundle shows her no arrived note: {}", no_row.why);
+    // Given the list's power by the Owner, she is still answered nothing she cannot read.
+    vault.give(Holder::person(ines.person), None, &[verbs::ARRIVED_LIST], Reach::At(inbox()));
+    let listed: Vec<ArrivedSeen> = vault.done_by(Some(ines.key.clone()), verbs::ARRIVED_LIST, &ListArgs::default(), inbox());
+    assert!(listed.is_empty(), "the pack's list answers a reader nothing the core does not show her: {listed:?}");
+
+    // An Admin of the inbox's place holds the list's power by the pack's preset, and reads nothing either.
+    let ada = vault.let_in("Ada", None);
+    vault.give(Holder::person(ada.person), Some(ADMIN), &[], Reach::At(inbox()));
+    let listed: Vec<ArrivedSeen> = vault.done_by(Some(ada.key.clone()), verbs::ARRIVED_LIST, &ListArgs::default(), inbox());
+    assert!(listed.is_empty(), "an Admin's list answers no row and no word until MAKER-N5: {listed:?}");
+    let found: Vec<memory_verbs::SearchHit> = vault.done_by(Some(ada.key.clone()), memory_verbs::SEARCH, &query, inbox());
+    assert!(found.is_empty(), "an Admin's search finds nothing of what arrived until MAKER-N5");
+    // A note an Admin hands in herself is sealed like every other. Memory shows a writer the row she wrote, so
+    // she reads back her own hand-in (words she held already) and still nothing of a stranger's.
+    let own = TakeArgs { note: Some("the cobalt weathervane sticks".into()), category: None, bundle: None, encoding: None };
+    let landed = vault.call_as(&ada.key, verbs::TAKE, &own, inbox());
+    assert!(matches!(landed, CallAnswer::Done { .. }), "an Admin's hand-in lands: {landed:?}");
+    let listed: Vec<ArrivedSeen> = vault.done_by(Some(ada.key.clone()), verbs::ARRIVED_LIST, &ListArgs::default(), inbox());
+    assert_eq!(listed.iter().map(|seen| seen.text.as_str()).collect::<Vec<_>>(), ["the cobalt weathervane sticks"], "her own hand-in and no stranger's note");
+    let still_nothing: Vec<ArrivedSeen> = vault.done_by(Some(ines.key.clone()), verbs::ARRIVED_LIST, &ListArgs::default(), inbox());
+    assert!(still_nothing.is_empty(), "the Member reads nothing of the Admin's hand-in either: {still_nothing:?}");
+
+    // The Owner reads both, by the pack's list and by the core's search.
+    let arrived: Vec<ArrivedSeen> = vault.owner(verbs::ARRIVED_LIST, &ListArgs::default(), inbox());
+    assert_eq!(arrived.len(), 2, "the Owner reads what arrived: {arrived:?}");
+    assert!(arrived.iter().any(|seen| seen.arrived == taken.arrived && seen.text == "the saffron lantern flickers"));
+    let found: Vec<memory_verbs::SearchHit> = vault.owner(memory_verbs::SEARCH, &query, inbox());
+    assert_eq!(found.len(), 1, "the Owner's search finds the note by its words");
 }

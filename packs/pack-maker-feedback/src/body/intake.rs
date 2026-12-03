@@ -90,7 +90,11 @@ pub(super) fn take(body: &FeedbackBody, cx: &ActContext, view: &dyn View, core: 
     // What arrives is the outside's: the record says so whoever handed it in, and it claims no person.
     let writer = WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Outside }, at: cx.at };
     let origin = Id::of(purposes::ARRIVED, &[&cx.act.to_stored()]).to_stored().to_vec();
-    let new = NewRecord { place: cx.place, text, fields, source: Source::ToolOutput, level: level::PRIVATE, written_from: Vec::new(), origin };
+    // A stranger's words are written where only their readers stand. Memory shows a record to every reader
+    // whose reach covers its place and whose floor reaches its band, so the band is the sealed one: the Owner
+    // reads what arrived, and nobody else does, by Memory's search or by this pack's list. AN ADMIN READS
+    // NOTHING OF IT until a record kind can name its readers (request MAKER-N5).
+    let new = NewRecord { place: cx.place, text, fields, source: Source::ToolOutput, level: level::SEALED, written_from: Vec::new(), origin };
     let (RecordId(arrived), put) = core.memory().put_record(view, body.kind(&kinds::ARRIVED), &writer, new)?;
     done(&Taken { arrived }, put.and(Batch::new().expect(key, expected).put(flood)))
 }
@@ -104,7 +108,8 @@ fn how_many(args: &ListArgs) -> Result<usize, Refusal> {
     if count > LIST_AT_MOST { Err(Refusal::new(words::OVER_BOUND, format!("one answer carries at most {LIST_AT_MOST} rows"))) } else { Ok(count) }
 }
 
-/// `feedback.arrived.list`: what came in at the call's place, newest first.
+/// `feedback.arrived.list`: what came in at the call's place, newest first. The rows are read through the
+/// caller's own view: a caller the sealed band is shut to (everyone but the Owner) is answered no row.
 pub(super) fn arrived_list(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ListArgs) -> Result<Answer, Refusal> {
     let count = how_many(&args)?;
     let mut seen = core.memory().read_rows(view, &TABLE_RECORD, &Filter { kinds: vec![kinds::ARRIVED], inside: Some(cx.place), ..Filter::default() }, 0);
