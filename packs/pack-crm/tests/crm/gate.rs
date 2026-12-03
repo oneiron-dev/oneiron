@@ -62,8 +62,11 @@ fn a_member_enrolled_by_hand_and_crm_stage_advance_with_an_evidence_row_the_stag
     assert_eq!(refused(crm.answer(verbs::STAGE_ADVANCE, &advance(Vec::new()))).word, words::NO_EVIDENCE);
     assert_eq!(refused(crm.answer(verbs::STAGE_ADVANCE, &advance(vec![entity_key(id("no such row"))]))).word, words::NO_EVIDENCE);
     assert_eq!(crm.stored_claims(&pack_crm::kinds::STAGE), 0, "a refused move wrote no stage");
-    // An evidence row the act is shown: the stage lands.
-    let evidence = entity_key(crm.contact("the reply 51c9").0);
+    // A row that is shown and is no message does not stand in for a reply: the class names its source.
+    let no_message = entity_key(crm.contact("some other row 51c9").0);
+    assert_eq!(refused(crm.answer(verbs::STAGE_ADVANCE, &advance(vec![no_message]))).word, words::NO_EVIDENCE);
+    // The reply itself, a message of mail's that the act is shown: the stage lands.
+    let evidence = crm.reply.clone();
     let landed: StageAnswer = crm.owner(verbs::STAGE_ADVANCE, &advance(vec![evidence.clone()]));
     assert!(landed.landed && landed.stage == "replied", "{landed:?}");
     assert_eq!(crm.members(campaign)[0].stage.as_deref(), Some("replied"));
@@ -89,7 +92,7 @@ fn a_member_enrolled_by_hand_and_crm_stage_advance_with_an_evidence_row_the_stag
 fn a_reply_not_interested_and_a_due_step_that_cross_the_member_is_exited_and_the_step_is_refused_as_stale() {
     use pack_crm::ladder::ReplyCode::NotInterested;
     let mut crm = Crm::opened();
-    let reply = entity_key(crm.contact("the reply 51c9").0);
+    let reply = crm.reply.clone();
     // The reply comes before the entry's moment.
     let early = crm.reachable_contact("lead 7f3a", CONTACT);
     let (campaign, _) = crm.campaign(None, 3_600, true);
@@ -137,7 +140,7 @@ fn a_second_reader_with_no_power_at_the_campaigns_place_sees_no_member_stage_or_
     let person = crm.reachable_contact("lead 7f3a", CONTACT);
     let (campaign, _) = crm.campaign(None, 0, true);
     crm.enroll(campaign, person);
-    let evidence = entity_key(crm.contact("the reply 51c9").0);
+    let evidence = crm.reply.clone();
     let _: StageAnswer = crm.owner(verbs::STAGE_ADVANCE, &AdvanceArgs { campaign, person, to: "replied".into(), evidence_class: pack_crm::ladder::StageEvidenceClass::MeaningfulReply, evidence: vec![evidence] });
     assert_eq!(crm.members(campaign).len(), 1, "the Owner reads the member");
     // A member of another world, with the pack's preset there: in her own place nothing of this place is there.
@@ -180,7 +183,7 @@ fn erase_a_person_memberships_stages_fit_cadence_last_contact_and_entries_go_wit
     let (campaign, _) = crm.campaign(None, 3_600, true);
     crm.launch(campaign);
     assert_eq!(crm.enroll(campaign, person).armed, 1);
-    let reply = entity_key(crm.contact("the reply 51c9").0);
+    let reply = crm.reply.clone();
     let _: StageAnswer = crm.owner(verbs::STAGE_ADVANCE, &AdvanceArgs { campaign, person, to: "replied".into(), evidence_class: pack_crm::ladder::StageEvidenceClass::MeaningfulReply, evidence: vec![reply.clone()] });
     let _: Claimed = crm.owner(verbs::FIT_SET, &FitArgs { person, profile: id("a profile"), fit: true });
     let _: Claimed = crm.owner(verbs::CADENCE_SET, &CadenceArgs { person, every_secs: 86_400 });
@@ -489,4 +492,38 @@ fn at_the_date_of_a_persons_pause_the_job_proposes_the_wake_and_a_person_accepts
     crm.answer_every_ask();
     assert_eq!(crm.sent(), 1, "the woken member's step left once; the member still paused got nothing");
     assert_eq!(crm.vault.sent(0).to, vec![CONTACT.to_string()]);
+}
+
+/// The owner's own word moves a stage only where the ladder's rule allows it and only past the ladder's proposal
+/// stage (the earliest stage a document and its send receipt earn): a rule cannot grant it to an early stage. And
+/// a held call is evidence only as a believed outcome that says "held", not as any row cited under that class.
+#[test]
+fn the_owners_word_moves_a_stage_only_past_the_ladders_proposal_stage_and_a_class_of_evidence_names_its_source() {
+    use pack_crm::ladder::StageEvidenceClass::{CalendarEventOutcome, CounterpartyLedger, DocumentArtifactAndSendReceipt, MeaningfulReply};
+    let mut crm = Crm::opened();
+    let person = crm.reachable_contact("lead 7f3a", CONTACT);
+    let (campaign, _) = crm.campaign(None, 0, true);
+    crm.enroll(campaign, person);
+    let reply = crm.reply.clone();
+    let named = |to: &str, class, evidence: &core_pack_api::rows::store::RowKey| AdvanceArgs { campaign, person, to: to.into(), evidence_class: class, evidence: vec![evidence.clone()] };
+    let _: StageAnswer = crm.owner(verbs::STAGE_ADVANCE, &named("replied", MeaningfulReply, &reply));
+    // "Met" is earned by a held outcome: a row cited under that class that carries none is no evidence, and the
+    // owner's word is not admissible for it though its rule says so: the stage lies before the proposal stage.
+    let other = entity_key(crm.contact("a document 4b2e").0);
+    assert_eq!(refused(crm.answer(verbs::STAGE_ADVANCE, &named("met", CalendarEventOutcome, &other))).word, words::NO_EVIDENCE);
+    assert_eq!(refused(crm.answer(verbs::STAGE_ATTEST, &named("met", CalendarEventOutcome, &other))).word, words::MOVE_NOT_ALLOWED);
+    // The proposal stage itself: not by the owner's word; by its evidence, a reference another owner records.
+    assert_eq!(refused(crm.answer(verbs::STAGE_ATTEST, &named("proposal", DocumentArtifactAndSendReceipt, &other))).word, words::MOVE_NOT_ALLOWED);
+    let proposed: StageAnswer = crm.owner(verbs::STAGE_ADVANCE, &named("proposal", DocumentArtifactAndSendReceipt, &other));
+    assert!(proposed.landed && proposed.stage == "proposal");
+    // Past the proposal stage the owner's word is admissible where the rule allows it; it still names a row.
+    let no_row = AdvanceArgs { evidence: Vec::new(), ..named("deposit", CounterpartyLedger, &other) };
+    assert_eq!(refused(crm.answer(verbs::STAGE_ATTEST, &no_row)).word, words::NO_EVIDENCE);
+    let attested: StageAnswer = crm.owner(verbs::STAGE_ATTEST, &named("deposit", CounterpartyLedger, &other));
+    assert!(attested.landed && attested.stage == "deposit");
+    assert_eq!(crm.members(campaign)[0].stage.as_deref(), Some("deposit"));
+    assert_eq!(crm.stored_claims(&pack_crm::kinds::STAGE), 3, "each stage is a claim; the two before are closed and kept as history");
+    let pipeline: Pipeline = crm.owner(verbs::PIPELINE, &CampaignId { campaign });
+    assert_eq!(pipeline.stages.iter().map(|count| (count.stage.as_str(), count.members)).collect::<Vec<_>>(), vec![("contacted", 0), ("replied", 0), ("met", 0), ("proposal", 0), ("deposit", 1)]);
+    assert_eq!((pipeline.enrolled, pipeline.no_stage), (1, 0));
 }

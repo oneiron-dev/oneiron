@@ -5,43 +5,80 @@
 //! (ported in `stage_moves`), `claims/store.rs` lines 18 to 35 (the fit). The rules kept:
 //! - a stage moves only on evidence rows the act itself is shown, read again in this act, never on a bare
 //!   intake; with no such row the move is refused `crm.no_evidence` (CRM-I2);
+//! - declaring a class and citing any row does not stand in for the evidence (`require_source_evidence`): a
+//!   meaningful reply is a message of mail's, a booking is an event of calendar's, a held call is a believed
+//!   outcome that says "held", cited by the claim itself or by its event; the other classes name sources another
+//!   owner records, and only a reference is asked of them;
 //! - the ladder says which move a class of evidence earns from the stage that stands; a stage does not go back;
-//! - a person attests only a move the ladder marks as allowed on a person's word;
+//! - the owner's own word moves a stage only where the ladder's rule allows it AND only past the ladder's
+//!   proposal stage, the earliest stage a document and its send receipt earn (`require_owner_attestable`): a
+//!   ladder may withhold the owner's word from a late stage and cannot grant it to an early one;
+//! - two stages standing for one person in one campaign are a torn pipeline: no move is made from them;
 //! - a coded reply does what the ladder's route for its code says: a stage, a pause with its wake (FIX 9667), a
 //!   referral, a record, an exit or a stop in every campaign.
 
 use super::rows::{self, Head};
 use super::{Call, campaign, done, hear, member, refuse, send};
-use crate::forms::{AdvanceArgs, AttestArgs, CadenceArgs, CadenceStored, CampaignState, Claimed, FitArgs, FitStored, LastContact, MemberStateSeen, MemberStored, ProposalRef, ReplyArgs, Routed, StageAnswer, StageStored};
-use crate::ladder::{Ladder, StageEvidenceClass, StageKey, stage_index, transition_rule};
+use crate::forms::{AdvanceArgs, CadenceArgs, CadenceStored, CampaignState, Claimed, FitArgs, FitStored, LastContact, MemberStateSeen, MemberStored, ProposalRef, ReplyArgs, Routed, StageAnswer, StageStored};
+use crate::declaration::leans;
+use crate::ladder::{Ladder, StageEvidenceClass, StageKey, proposal_boundary_index, stage_index, transition_rule};
 use crate::member_fold::MemberState;
 use crate::stage_moves::{ReplyMove, ReplySnooze, paused_state, reply_move, wake_due};
 use crate::{keys, kinds, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::memory::{ClaimId, EntityId, WriterClass, claim_key};
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::memory::{ClaimBody, ClaimId, EntityId, TABLE_CLAIM, WriterClass, claim_key};
 use core_pack_api::rows::store::{Batch, RowKey};
 
 /// The most evidence rows one stage move may name: a ceiling that keeps the process alive, no policy.
 pub const EVIDENCE_ROWS_CEILING: usize = 4_096;
 
-/// The campaign's ladder, the person's level, and the stage heads of that campaign that stand with the furthest
-/// stage among them (a stage does not go back, so of two heads the further one is where the person stands).
+/// The campaign's ladder, the person's level, and the one stage head of that campaign that stands with its stage
+/// (none: no stage yet).
 fn standing(call: &Call, campaign: Id, person: EntityId) -> Result<(Ladder, u8, Vec<Head<StageStored>>, Option<StageKey>), Refusal> {
     let (_, _, stored) = campaign::load(call, campaign)?;
     let ladder = rows::ladder(call, stored.ladder.ok_or_else(|| refuse(words::NO_SUCH_ROW, "the campaign names no ladder"))?)?;
     let (_, shown) = rows::person(call, person)?;
     member::of(call, person, campaign)?.ok_or_else(|| refuse(words::NO_SUCH_ROW, "that person is no member of that campaign here"))?;
     let heads: Vec<Head<StageStored>> = rows::claims::<StageStored>(call, &kinds::STAGE, person).into_iter().filter(|head| head.approved && head.value.campaign == campaign).collect();
-    let from = heads.iter().map(|head| StageKey(head.value.stage.clone())).max_by_key(|key| stage_index(&ladder, key));
+    // Two live heads can disagree about stage and evidence: a torn pipeline is refused, not merged.
+    if heads.len() > 1 {
+        return Err(refuse(words::MOVE_NOT_ALLOWED, "two stages stand for this person in this campaign: a torn pipeline is not moved"));
+    }
+    let from = heads.first().map(|head| StageKey(head.value.stage.clone()));
     Ok((ladder, shown.level, heads, from))
+}
+
+/// True for a row that carries a believed outcome of a meeting that says "held": the outcome's claim itself, or
+/// the event one of whose claims is that claim.
+// NAMES[meetings]: the claim `meetings.outcome` about a `calendar.event`, its value `<outcome>;<basis>;<recorded at>`.
+fn held_outcome(call: &Call, key: &RowKey) -> bool {
+    let says_held = |claim: &ClaimBody| claim.predicate == leans::MEETINGS_OUTCOME && claim.believed_at(call.cx.at) && claim.value.split(';').next() == Some("held");
+    match call.core.memory().read_row(call.view, key) {
+        Some(row) if key.table == TABLE_CLAIM => row.read::<ClaimBody>().is_some_and(|claim| says_held(&claim)),
+        Some(row) if row.kind == leans::CALENDAR_EVENT => Id::from_stored(&key.key).is_some_and(|event| rows::believed_about(call, EntityId(event)).iter().any(|(_, claim)| says_held(claim))),
+        _ => false,
+    }
+}
+
+/// The evidence rows read again as the source their class names.
+fn source_evidence(call: &Call, class: StageEvidenceClass, evidence: &[RowKey]) -> Result<(), Refusal> {
+    let of_kind = |kind: &Name| evidence.iter().any(|key| call.core.memory().read_row(call.view, key).is_some_and(|row| &row.kind == kind));
+    let reads = match class {
+        StageEvidenceClass::MeaningfulReply => of_kind(&leans::MAIL_MESSAGE),
+        StageEvidenceClass::CalendarEvent => of_kind(&leans::CALENDAR_EVENT),
+        StageEvidenceClass::CalendarEventOutcome => evidence.iter().any(|key| held_outcome(call, key)),
+        // Sources another owner records: only a reference is asked.
+        StageEvidenceClass::DocumentArtifactAndSendReceipt | StageEvidenceClass::CounterpartyLedger | StageEvidenceClass::TaskListProgress | StageEvidenceClass::RecurringCommitment => true,
+    };
+    if reads { Ok(()) } else { Err(refuse(words::NO_EVIDENCE, "the evidence rows do not read as the source their class names: a reply is a message, a booking an event, a held call a believed outcome that says held")) }
 }
 
 /// States the stage `to` from `evidence`, and withdraws the heads before where the new one is believed at once.
 #[allow(clippy::too_many_arguments)]
-fn write(call: &Call, campaign: Id, person: EntityId, level: u8, heads: &[Head<StageStored>], to: &StageKey, class: Option<StageEvidenceClass>, evidence: Vec<RowKey>) -> Result<(ClaimId, bool, Batch), Refusal> {
-    let stored = StageStored { campaign, stage: to.0.clone(), evidence_class: class };
+fn write(call: &Call, campaign: Id, person: EntityId, level: u8, heads: &[Head<StageStored>], to: &StageKey, class: StageEvidenceClass, attested: bool, evidence: Vec<RowKey>) -> Result<(ClaimId, bool, Batch), Refusal> {
+    let stored = StageStored { campaign, stage: to.0.clone(), evidence_class: class, attested };
     let origin = rows::origin(&[b"stage", &campaign.to_stored(), &person.0.to_stored(), &call.cx.act.to_stored()]);
     let (claim, stated, landed) = rows::state(call, &kinds::STAGE, person, call.cx.place, level, &stored, evidence, origin)?;
     let batch = if landed { rows::withdraw(call, heads)?.and(stated) } else { stated };
@@ -63,35 +100,44 @@ fn evidence_shown(call: &Call, evidence: &[RowKey]) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// `crm.stage.advance`.
-pub(crate) fn advance(call: &Call, named: AdvanceArgs) -> Result<Answer, Refusal> {
+/// A move on evidence: the ladder's rule from the stage that stands, forward, on the class named, and the
+/// evidence read again as the source that class names.
+fn moved(call: &Call, named: AdvanceArgs, attested: bool) -> Result<Answer, Refusal> {
     evidence_shown(call, &named.evidence)?;
     let (ladder, level, heads, from) = standing(call, named.campaign, named.person)?;
     let to = StageKey(named.to);
     let rule = transition_rule(&ladder, from.as_ref(), &to).filter(|rule| rule.evidence_class == named.evidence_class);
-    let forward = stage_index(&ladder, &to) > from.as_ref().and_then(|from| stage_index(&ladder, from)) || from.is_none();
-    if rule.is_none() || !forward {
+    let forward = from.as_ref().is_none_or(|from| stage_index(&ladder, &to) > stage_index(&ladder, from));
+    let Some(rule) = rule.filter(|_| forward) else {
         return Err(refuse(words::MOVE_NOT_ALLOWED, "the ladder allows no such move on that class of evidence from the stage that stands"));
+    };
+    if attested {
+        // The owner's word: a person's own act, where the rule allows it, and only past the proposal stage.
+        let past_the_proposal = proposal_boundary_index(&ladder).is_some_and(|boundary| stage_index(&ladder, &to).is_some_and(|target| target > boundary));
+        if call.writer().writer.class != WriterClass::Human || !rule.owner_attested_allowed || !past_the_proposal {
+            return Err(refuse(words::MOVE_NOT_ALLOWED, "the owner's word moves a stage only where the ladder's rule allows it, past the ladder's proposal stage, by a person's own act"));
+        }
     }
-    let (claim, landed, batch) = write(call, named.campaign, named.person, level, &heads, &to, Some(named.evidence_class), named.evidence)?;
+    source_evidence(call, named.evidence_class, &named.evidence)?;
+    let (claim, landed, batch) = write(call, named.campaign, named.person, level, &heads, &to, named.evidence_class, attested, named.evidence)?;
     stage_answer(claim, &to, landed, batch)
 }
 
-/// `crm.stage.attest`: a person's word, where the ladder allows it.
-pub(crate) fn attest(call: &Call, named: AttestArgs) -> Result<Answer, Refusal> {
-    let (ladder, level, heads, from) = standing(call, named.campaign, named.person)?;
-    let to = StageKey(named.to);
-    let allowed = transition_rule(&ladder, from.as_ref(), &to).is_some_and(|rule| rule.owner_attested_allowed) && call.writer().writer.class == WriterClass::Human;
-    if !allowed {
-        return Err(refuse(words::MOVE_NOT_ALLOWED, "the ladder allows no such move on a person's word, or the act is no person's own"));
-    }
-    let (claim, landed, batch) = write(call, named.campaign, named.person, level, &heads, &to, None, Vec::new())?;
-    stage_answer(claim, &to, landed, batch)
+/// `crm.stage.advance`.
+pub(crate) fn advance(call: &Call, named: AdvanceArgs) -> Result<Answer, Refusal> {
+    moved(call, named, false)
+}
+
+/// `crm.stage.attest`: the same move, resting on the owner's own word.
+pub(crate) fn attest(call: &Call, named: AdvanceArgs) -> Result<Answer, Refusal> {
+    moved(call, named, true)
 }
 
 /// `crm.reply.route`: a coded reply of a member, with the reply's row as its evidence.
 pub(crate) fn reply(call: &Call, named: ReplyArgs) -> Result<Answer, Refusal> {
     evidence_shown(call, std::slice::from_ref(&named.reply))?;
+    // A coded reply is a message: the row is read again as one.
+    source_evidence(call, StageEvidenceClass::MeaningfulReply, std::slice::from_ref(&named.reply))?;
     let (ladder, level, heads, from) = standing(call, named.campaign, named.person)?;
     let snooze = ReplySnooze { snooze_secs: call.count(&keys::REPLY_SNOOZE_SECS), wake_on_new_trigger: true };
     // The last contact: the reply itself, written from its row.
@@ -103,7 +149,7 @@ pub(crate) fn reply(call: &Call, named: ReplyArgs) -> Result<Answer, Refusal> {
     let moved = reply_move(&ladder, from.as_ref(), named.code, named.occurred_at, snooze).map_err(|why| refuse(words::LADDER_INVALID, why))?;
     let (routed, word, wake) = match moved {
         ReplyMove::Promote(rule) => {
-            let (_, landed, written) = write(call, named.campaign, named.person, level, &heads, &rule.to, Some(rule.evidence_class), vec![named.reply])?;
+            let (_, landed, written) = write(call, named.campaign, named.person, level, &heads, &rule.to, rule.evidence_class, false, vec![named.reply])?;
             batch = batch.and(written);
             (Routed::Advanced { stage: rule.to.0.clone(), landed }, Some(if landed { words::ADVANCED } else { words::PROPOSED }), None)
         }

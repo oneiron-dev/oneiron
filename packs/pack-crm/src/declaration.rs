@@ -42,6 +42,11 @@ pub mod leans {
     pub const MAIL_DRAFT_PUT: Name = Name::new("mail.draft.put");
     pub const MAIL_DRAFT_READ: Name = Name::new("mail.draft.read");
     pub const MAIL_MESSAGE_SEND: Name = Name::new("mail.message.send");
+    /// The kinds a class of evidence names as its source: a message of mail's, an event of calendar's, and the
+    /// outcome of a meeting (a claim about its event whose value begins with the outcome's word).
+    pub const MAIL_MESSAGE: Name = Name::new("mail.message");
+    pub const CALENDAR_EVENT: Name = Name::new("calendar.event");
+    pub const MEETINGS_OUTCOME: Name = Name::new("meetings.outcome");
     /// The core's predicate of the claim that an address reaches a contact: where a member's address is read.
     pub const CONTACT_ADDRESS: Name = Name::new("memory.contact.address");
 }
@@ -133,7 +138,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::MEMBER_SUPPRESS, form::PERSON_REF, form::SUPPRESSED, Undo::OneWay),
         // A stage does not go back.
         write(verbs::STAGE_ADVANCE, form::ADVANCE_ARGS, form::STAGE_ANSWER, Undo::OneWay),
-        write(verbs::STAGE_ATTEST, form::ATTEST_ARGS, form::STAGE_ANSWER, Undo::OneWay),
+        write(verbs::STAGE_ATTEST, form::ADVANCE_ARGS, form::STAGE_ANSWER, Undo::OneWay),
         // A coded reply may exit or suppress: what it did is not taken back by one verb.
         write(verbs::REPLY_ROUTE, form::REPLY_ARGS, form::ROUTED, Undo::Unstated),
         write(verbs::FIT_SET, form::FIT_ARGS, form::CLAIMED, Undo::ByVerb { verb: verbs::FIT_SET }),

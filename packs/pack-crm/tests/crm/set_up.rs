@@ -32,10 +32,15 @@ pub fn id(name: &str) -> Id {
     Id::of(TEST, &[name.as_bytes()])
 }
 
+/// A reply of the contact as it arrives in the mailbox.
+const REPLY: &str = "From: lead-7f3a@example.org\nTo: ann@example.com\nSubject: Re: The heron survey\nMessage-ID: <reply-51c9@example.org>\nDate: Tue, 01 Dec 2026 10:00:00 +0000\n\nThank you, tell me more about the survey.\n";
+
 pub struct Crm {
     pub vault: mail::Vault,
     pub account: Id,
     pub ladder: Id,
+    /// The row of the reply mail copied from the mailbox: a message of mail's, the evidence of a reply.
+    pub reply: RowKey,
 }
 
 pub fn done_as<T: DeserializeOwned>(answer: CallAnswer) -> T {
@@ -50,7 +55,7 @@ impl Crm {
     /// hand: no Grant given, no hold lifted.
     pub fn opened() -> Crm {
         let others = Build::default().with_pack(declaration(), pack_crm::body()).with_pack(pack_compliance::declaration(), pack_compliance::body()).with_pack(pack_saved_query::declaration(), pack_saved_query::body());
-        let mut vault = mail::Vault::open_beside(Mailbox::with(&[]), others);
+        let mut vault = mail::Vault::open_beside(Mailbox::with(&[("m1", "INBOX", REPLY)]), others);
         // The clock at a moment at which every shipped rule of compliance's is fresh (a rule verified after the
         // clock, or more than a year before it, makes the judge ask).
         let fresh_ms = (pack_compliance::seed::seed_rows().expect("the shipped seed reads").iter().map(|row| row.verified_at).max().expect("rows") + 1_000) * 1_000;
@@ -61,8 +66,12 @@ impl Crm {
             vault.vault_mut().install(&other);
         }
         let account = vault.connect(Placement::BearerHeader, KEPT).account;
+        // The reply in the mailbox is copied by mail's own job: its record is the evidence of a reply.
+        vault.fetch();
+        let reply = vault.stored_rows().into_iter().find(|(_, row)| row.kind == pack_mail::kinds::MESSAGE).map(|(key, _)| key).expect("mail copied the reply");
+        vault.reopen();
         let ladder: LadderAnswer = vault.owner(verbs::LADDER_PUT, &LadderPut { ladder: ladder() }, home());
-        Crm { vault, account, ladder: ladder.ladder }
+        Crm { vault, account, ladder: ladder.ladder, reply }
     }
 
     pub fn owner<T: Serialize, O: DeserializeOwned>(&mut self, verb: Name, args: &T) -> O {
@@ -181,8 +190,15 @@ pub fn ladder() -> Ladder {
     let rule = |from: Option<&str>, to: &str, class, attested| StageTransitionRule { from: from.map(|key| StageKey(key.into())), to: StageKey(to.into()), evidence_class: class, owner_attested_allowed: attested };
     Ladder {
         key: "door ladder".into(),
-        stages: vec![stage("contacted"), stage("replied"), stage("met")],
-        transitions: vec![rule(None, "replied", StageEvidenceClass::MeaningfulReply, false), rule(Some("replied"), "met", StageEvidenceClass::CalendarEventOutcome, true)],
+        stages: vec![stage("contacted"), stage("replied"), stage("met"), stage("proposal"), stage("deposit")],
+        // The stage a document and its send receipt earn is the ladder's proposal stage: the owner's word is
+        // admissible only past it, whatever a rule's own flag says.
+        transitions: vec![
+            rule(None, "replied", StageEvidenceClass::MeaningfulReply, false),
+            rule(Some("replied"), "met", StageEvidenceClass::CalendarEventOutcome, true),
+            rule(Some("replied"), "proposal", StageEvidenceClass::DocumentArtifactAndSendReceipt, true),
+            rule(Some("proposal"), "deposit", StageEvidenceClass::CounterpartyLedger, true),
+        ],
         reply_routes: vec![ReplyRouteRule { code: ReplyCode::NotInterested, disposition: ReplyDisposition::Exit }, ReplyRouteRule { code: ReplyCode::PositiveLater, disposition: ReplyDisposition::Snooze }, ReplyRouteRule { code: ReplyCode::Complaint, disposition: ReplyDisposition::Suppress }],
         no_show_recovery: NoShowRecoveryRule { same_day_reschedule: true, bump_after_secs: 259_200, snooze_after_failed_bump: true },
     }

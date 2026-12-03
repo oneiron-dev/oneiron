@@ -30,7 +30,6 @@ pub mod names {
     pub const PIPELINE: Name = Name::new("crm.form.pipeline");
     pub const DOSSIER: Name = Name::new("crm.form.dossier");
     pub const ADVANCE_ARGS: Name = Name::new("crm.form.advance_args");
-    pub const ATTEST_ARGS: Name = Name::new("crm.form.attest_args");
     pub const STAGE_ANSWER: Name = Name::new("crm.form.stage_answer");
     pub const REPLY_ARGS: Name = Name::new("crm.form.reply_args");
     pub const ROUTED: Name = Name::new("crm.form.routed");
@@ -298,7 +297,8 @@ pub struct Dossier {
 // Stages, replies, fit, cadence
 // ---------------------------------------------------------------------------------------------
 
-/// `crm.stage.advance`: the stage to move to, the class of the evidence and the rows that are the evidence.
+/// `crm.stage.advance` and `crm.stage.attest`: the stage to move to, the class of the evidence and the rows that
+/// are the evidence.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdvanceArgs {
     pub campaign: Id,
@@ -306,14 +306,6 @@ pub struct AdvanceArgs {
     pub to: String,
     pub evidence_class: StageEvidenceClass,
     pub evidence: Vec<RowKey>,
-}
-
-/// `crm.stage.attest`: a person attests a move the ladder allows on a person's word.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AttestArgs {
-    pub campaign: Id,
-    pub person: EntityId,
-    pub to: String,
 }
 
 /// What a stage move answers: the claim, the stage, and whether it landed (false: proposed, a person accepts it).
@@ -435,8 +427,10 @@ pub struct MemberStored {
 pub struct StageStored {
     pub campaign: Id,
     pub stage: String,
-    /// `None`: attested by a person.
-    pub evidence_class: Option<StageEvidenceClass>,
+    pub evidence_class: StageEvidenceClass,
+    /// True where the move rests on the owner's own word (`crm.stage.attest`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub attested: bool,
 }
 
 /// The value of a `crm.fit` claim (JSON).
