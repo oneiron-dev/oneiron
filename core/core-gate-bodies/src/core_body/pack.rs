@@ -394,11 +394,19 @@ fn hold_code(view: &dyn View, facts: &CoreFacts<'_>) -> Result<bool, Refusal> {
     Ok(value != core_decls::setting::Value::Bool(false))
 }
 
-/// The warning an install answers with: its code is in force and its own tests have not passed (the hold is off).
-fn install_warnings(decl: &Declaration, row: &CatalogueRow) -> Vec<Name> {
-    let passed = row.verdict.is_some_and(|v| v.passed && v.hash == decl.content_hash());
-    let untested = decl.body.carries_code() && row.state == PackState::Active && !passed;
-    untested.then_some(core_decls::pack::warnings::CODE_NOT_TESTED_YET).into_iter().collect()
+/// The warning an answer carries about `hash`, code in force on `row`: its own tests have not passed yet (the hold is
+/// off), or they ran and failed (a failed verdict switches nothing off). Nothing for a pack with no code, code that
+/// passed, or a hash not in force.
+fn code_warnings(row: &CatalogueRow, hash: core_pack_api::ContentHash, carries_code: bool) -> Vec<Name> {
+    use core_decls::pack::warnings::{CODE_NOT_TESTED_YET, CODE_TESTS_FAILED};
+    if !carries_code || row.state != PackState::Active || row.choice.pin.hash != hash {
+        return Vec::new();
+    }
+    match row.verdict.filter(|v| v.hash == hash) {
+        Some(v) if v.passed => Vec::new(),
+        Some(_) => vec![CODE_TESTS_FAILED],
+        None => vec![CODE_NOT_TESTED_YET],
+    }
 }
 
 /// Pack's check of a declaration about to come into force, with the check of the blocking hooks in force that
@@ -425,7 +433,7 @@ fn moved(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8], facts: &Co
         let decl = declaration(verb, cx, input)?;
         waits = check_install(view, facts, &decl)?;
         let (row, batch) = core_pack::install_given(view, &decl, hold_code(view, facts)?, cx.place)?;
-        warnings = install_warnings(&decl, &row);
+        warnings = code_warnings(&row, decl.content_hash(), decl.body.carries_code());
         (decl.name.clone(), Some(row), None, core_pack::carry_give(batch, &decl, cx.actor, facts.called_by.is_none()))
     } else if *verb == pv::REPLACE {
         let decl = declaration(verb, cx, input)?;
@@ -440,6 +448,8 @@ fn moved(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8], facts: &Co
     } else if *verb == RECORD_VERDICT {
         let a: VerdictArgs = args(&record_verdict_decl(), cx, input)?;
         let batch = core_pack::record_verdict(view, &a.pack, Verdict { hash: a.hash, passed: a.passed }, cx.place)?;
+        // Only a verdict on code is recorded (a pack with no code owes no test run): a failed one in force is told.
+        warnings = row_after(&batch, &a.pack).map(|row| code_warnings(&row, a.hash, true)).unwrap_or_default();
         (a.pack, None, None, batch)
     } else {
         let pack: Name = args(&pack_verb(verb), cx, input)?;
@@ -726,6 +736,25 @@ mod tests {
             assert!(lifted.batch.is_empty(), "nothing is written for {}", pack.name);
             assert_eq!(output::<CatalogueAnswer>(&lifted).warnings, vec![core_decls::pack::warnings::NOTHING_WAS_HELD]);
         }
+    }
+
+    /// A FAILED verdict on code in force is told: `pack.record_verdict` answers with the warning that its tests failed,
+    /// and so does a replayed install of that hash (no longer "not tested yet"); the code stays in force.
+    #[test]
+    fn a_failed_verdict_on_code_in_force_is_told_in_the_answers_of_the_verdict_and_the_install() {
+        let mut b = Bench::new();
+        let owner = b.person("owner", PersonKind::Human);
+        b.owner(owner);
+        let tasks = asking("tasks", "tasks.task", BodyForm::Compiled);
+        b.call_raw(&pv::INSTALL, owner, world(), tasks.encode()).unwrap();
+        let core = core_decls::grant::Holder::machine(b.machine);
+        let failed = VerdictArgs { pack: tasks.name.clone(), hash: tasks.content_hash(), passed: false };
+        let recorded: CatalogueAnswer = output(&b.call(&RECORD_VERDICT, core, world(), &failed).unwrap());
+        assert_eq!(recorded.warnings, vec![core_decls::pack::warnings::CODE_TESTS_FAILED]);
+        let replayed: CatalogueAnswer = output(&b.call_raw(&pv::INSTALL, owner, world(), tasks.encode()).unwrap());
+        assert_eq!((replayed.row.map(|r| r.state), replayed.warnings), (Some(PackState::Active), vec![core_decls::pack::warnings::CODE_TESTS_FAILED]));
+        let passed = VerdictArgs { passed: true, ..failed };
+        assert!(output::<CatalogueAnswer>(&b.call(&RECORD_VERDICT, core, world(), &passed).unwrap()).warnings.is_empty(), "a passing verdict warns of nothing");
     }
 
     /// Card T13 and the second reader's finding on the install's give: the pack's own Grant is given
