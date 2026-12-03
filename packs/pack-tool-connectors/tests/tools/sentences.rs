@@ -109,6 +109,12 @@ fn a_listing_with_one_tool_that_hides_an_instruction_admits_the_others_flags_tha
     let refreshed: ServerAnswer = vault.owner(verbs::REFRESH, &RefreshArgs { server, document: document(&[READ, changed]) }, home());
     assert_eq!((refreshed.admitted, refreshed.flagged), (1, 1), "a change of that tool keeps it out again");
     assert_eq!(tool(&mut vault, server, "list_notes").state, ToolState::Flagged);
+    // The server lists the tool no more: its row is dropped, and its text is still shown to nobody but the Owner.
+    let gone: ServerAnswer = vault.owner(verbs::REFRESH, &RefreshArgs { server, document: document(&[READ]) }, home());
+    assert_eq!((gone.flagged, gone.dropped), (0, 1));
+    let dropped = tool(&mut vault, server, "list_notes");
+    assert_eq!((dropped.state, dropped.description.as_str()), (ToolState::Dropped, ""), "a dropped tool that tripped keeps its text from the catalog");
+    assert_eq!(refused(vault.call_as(&mia.key, verbs::DESCRIBE, &asked, home())).word, words::NOT_ADMITTED);
 }
 
 /// Sentence 6: a member with no Grant for a server's place reads neither the server nor its tools in

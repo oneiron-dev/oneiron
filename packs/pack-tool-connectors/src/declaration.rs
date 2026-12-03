@@ -87,8 +87,10 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let mut register = write(verbs::REGISTER, form::REGISTER_ARGS, form::SERVER_ANSWER, by(verbs::REMOVE)).calling(ports::MODULE, ports::MODULE_DESCRIBE).calling(ports::EXIT, ports::EXIT_READ);
     register.losses = vec![Loss::SecretLeaving];
     let admit = write(verbs::ADMIT, form::ADMIT_ARGS, form::SERVER_ANSWER, by(verbs::DISABLE));
-    // Outside text reaches a reader that the screen would have kept it from.
-    let mut admit_flagged = write(verbs::ADMIT_FLAGGED, form::ADMIT_FLAGGED_ARGS, form::TOOL_ANSWER, by(verbs::DISABLE));
+    // Outside text reaches a reader that the screen would have kept it from. No verb takes that back: switching
+    // the server off stops its calls and leaves the lifted text shown, so the undo is not stated (the brief names
+    // `tools.disable`).
+    let mut admit_flagged = write(verbs::ADMIT_FLAGGED, form::ADMIT_FLAGGED_ARGS, form::TOOL_ANSWER, Undo::Unstated);
     admit_flagged.losses = vec![Loss::SecretLeaving];
     // An attestation is taken back by nothing here: a changed declaration ends it, a new one replaces it.
     let attest = write(verbs::ATTEST, form::ATTEST_ARGS, form::SERVER_ANSWER, Undo::Unstated);

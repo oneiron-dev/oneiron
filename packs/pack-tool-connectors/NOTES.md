@@ -82,8 +82,14 @@ Old paths are relative to the old repository. "Pure" is the module ported ahead 
   candidate runs under the carried receipt. A changed revision is refused: it is a new registration.
 - A destructive tool with `tools.destructive.preview` on and no `explicit`: the answer is `Previewed` and nothing is
   made. What the call would do is not put into words by the pack (G92).
-- `tools.admit` reads the slate through `slate.read` and takes only the slate this pack drafted last for the server.
-  A difference that the slate accepts as it stands (nothing reaches further than his yes) comes into force at once.
+- `tools.admit` reads the slate through `slate.read` and takes only the slate that WAITS for the server (the one this
+  pack drafted last, which names the shapes as they stand); the slate accepted before admits nothing again. A
+  difference that the slate accepts as it stands (nothing reaches further than his yes) comes into force at once.
+- The undo of `tools.admit_flagged` is not stated (the brief names `tools.disable`): switching the server off stops its
+  calls and leaves the lifted text shown. `tools.disable` and `tools.remove` state no undo either (the brief names
+  `tools.register`): a registration over a switched-off server starts again and restores nothing.
+- A tool's text is kept from every reader but the Owner while the screen's finding stands and is not lifted, whatever
+  the tool's state: a flagged tool the server lists no more is `Dropped` and still not shown.
 - The pack's own job (`tools.refresh.due`) stages what it finds and drafts no slate: `slate.diff` called from a pack's
   own job is held for an ask of its own. A person's `tools.refresh` drafts what waits.
 - The keys sit at the vault. The brief names "vault, server" for three of them: a value at a row is kept on the

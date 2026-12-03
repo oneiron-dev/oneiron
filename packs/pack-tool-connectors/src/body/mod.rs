@@ -144,6 +144,13 @@ pub(crate) fn owner_only(cx: &ActContext, core: &dyn CoreCalls, what: &str) -> R
     Err(refuse(words::OWNER_ONLY, format!("only the Owner, by his own call, {what}")))
 }
 
+/// True while the screen's finding stands and the Owner has not lifted it: the tool's text is shown to the Owner's
+/// own call alone, whatever the tool's state (a flagged tool that the server lists no more is `Dropped` and its
+/// text is still kept from every other reader).
+pub(crate) fn kept_from_readers(tool: &ToolRow) -> bool {
+    tool.finding.is_some() && tool.lifted_for.is_none()
+}
+
 /// The counts a write about a server answers.
 pub(crate) fn server_answer(server: Id, row: &ServerRow, tools: &[ToolRow]) -> ServerAnswer {
     let count = |state: ToolState| tools.iter().filter(|tool| tool.state == state).count() as u32;
@@ -184,8 +191,9 @@ impl ToolsBody {
                 slate_waiting: s.slate_waiting,
             });
             for (_, _, t) in tool_rows(cx, view, server) {
-                let description = if t.state == ToolState::Flagged { String::new() } else { t.description };
-                let name = if t.state == ToolState::Flagged && t.name_trips && !owner { String::new() } else { t.name };
+                let kept = kept_from_readers(&t);
+                let description = if kept { String::new() } else { t.description };
+                let name = if kept && t.name_trips && !owner { String::new() } else { t.name };
                 catalog.tools.push(ToolSeen { server, name, description, class: t.class, data_ceiling: t.data_ceiling, price_micros: t.price_micros, hash: t.hash, state: t.state, finding: t.finding });
             }
         }
@@ -197,7 +205,7 @@ impl ToolsBody {
     fn describe(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, asked: ToolRef) -> Result<ToolDescribed, Refusal> {
         server_row(cx, view, asked.server)?;
         let (_, _, tool) = tool_row(cx, view, asked.server, &asked.tool)?;
-        if tool.state == ToolState::Flagged && owner_only(cx, core, "").is_err() {
+        if kept_from_readers(&tool) && owner_only(cx, core, "").is_err() {
             return Err(refuse(words::NOT_ADMITTED, format!("the screen kept this tool out ({}); the Owner may admit it with {}", tool.finding.as_deref().unwrap_or("flagged"), verbs::ADMIT_FLAGGED)));
         }
         let bounds = self.bounds(cx);
