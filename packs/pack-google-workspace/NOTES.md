@@ -1,11 +1,14 @@
 # pack-google-workspace: notes of the first build
 
-- Lines of Rust: 2,602, of which code 1,504 and tests 1,098 (`src/tests.rs`, `tests/google_workspace/`), against
-  2,984 old lines carried (3,292 in scope, less the 308 the brief drops; the Microsoft workbook module of 418 lines is
-  not this pack's).
-- `cargo check -p pack-google-workspace` after a one-line edit: 0.25 to 0.30 s; `cargo test -p pack-google-workspace`:
-  1.7 to 1.9 s (`tools/crate_seconds.sh`, three runs on the builders' machine with other builders running).
+- Lines of Rust: 2,602, of which tests 1,106 and code 1,496 (`tools/check_budget.py`; `src/tests.rs`,
+  `tests/google_workspace/`), against 2,984 old lines carried (3,292 in scope, less the 308 the brief drops; the
+  Microsoft workbook module of 418 lines is not this pack's).
+- `cargo check -p pack-google-workspace` after a one-line edit: 0.24 s (workspace 0.36 s); `cargo test -p
+  pack-google-workspace`: 1.30 s (`tools/crate_seconds.sh` on the builders' machine with other builders running).
 - Tests: 30 (18 of the declaration and the pure parts, six of them properties; 12 through the Gate in one binary).
+  All 30 were run again after the merge of `rebuild` that brought the secret scan on every save and the cut of the
+  Gate's own tests: 30 passed, none ignored; no door went red on the scan, and no test of this pack uses an opened
+  step of the Gate. The two pins of G17 ("today") still hold: the core has not changed there.
 
 ## What it is
 The pack `google`: thirteen typed tools for Google Sheets, Docs, Slides and Drive behind the port `tools.module` of
@@ -35,8 +38,8 @@ sentence is the offerer's verb, which the stand-in does not have.
 | 4 | The answer to a batch is lost, the vault is closed, reopened and ticked: the read back settles the act and no second batch leaves | NOT PASSED: the offerer's outcome is not built. Pack's side proved: no reply makes `read_back` answer "not there" (a property), a read back that was not answered is "cannot tell", and the pack makes no request of its own | `tests::no_reply_makes_a_read_back_answer_not_there`; the door of sentence 2 |
 | 5 | The short login has ended: the broker renews it, and neither value is in a body, a receipt, a kept answer or a replayed answer | NOT PASSED: the login is named by the offerer's server row and placed by the broker; no door of this pack holds a login (the brief's G18). Pack's side proved: no plan carries a header or a login in its query, and the port's forms have no field for one | `tests::every_request_a_tool_plans_is_one_row_of_the_table_and_fits_a_shape_the_tool_described` |
 | 6 | A member with no Grant for a tool of this module cannot call it, and reads no receipt of another member's call | PART: a member calls a tool where the role reaches, and is refused `grant.missing_power` in another place and with no Grant; an entry of the module is called by nobody by hand. NOT PASSED: a Grant for ONE tool (the slate's row) and the receipts of another member's call are the offerer's and the core's: waits for the pack `tools` | `doors::a_member_calls_a_tool_where_their_role_reaches_and_nowhere_else`; `doors::nobody_calls_an_entry_of_the_module_by_hand` |
-| 7 | No call of any tool makes the request DELETE `/drive/v3/files/*` or POST `/drive/v3/files/*/permissions` | PASSED: each of the thirteen tools is called through the Gate (nine reads leave as nine GETs; four writes are planned as a call's plan is); neither request is among what left or was planned; both rows are declared, so they are judged | `doors::no_call_of_any_tool_makes_a_delete_of_a_file_or_a_share`; `tests::no_tool_plans_a_delete_of_a_file_or_a_share_and_the_table_lists_both` |
-| 8 | A whole Drive is attached at the test server: every file listed before any text is read, a shared drive's other files not listed, a failing file left out | NOT PASSED: the adapter `google.drive` behind `import.source` is not built (see "NOT done") | none |
+| 7 | No call of any tool makes the request DELETE `/drive/v3/files/*` or POST `/drive/v3/files/*/permissions` | PASSED behind the stand-in offerer (the pack's side is whole: no tool plans either request, a property of the pure part): each of the thirteen tools is called through the Gate (nine reads leave as nine GETs; four writes are planned as a call's plan is); neither request is among what left or was planned; both rows are declared, so they are judged | `doors::no_call_of_any_tool_makes_a_delete_of_a_file_or_a_share`; `tests::no_tool_plans_a_delete_of_a_file_or_a_share_and_the_table_lists_both` |
+| 8 | A whole Drive is attached at the test server: every file listed before any text is read, a shared drive's other files not listed, a failing file left out | NOT PASSED: the brief gives this pack no kind and no verb for the login's row of the adapter, and its table no request that lists the files that exist (the ruling: the adapter `google.drive` behind `import.source` is not built in this fan-out) | none |
 
 The lead's rules for this build, each with its proof:
 - THE CLASS OF A BATCH, FAIL CLOSED: `plan` reads every request and answers the strictest class; a kind that is not a
@@ -52,6 +55,26 @@ The lead's rules for this build, each with its proof:
 - THE DESCRIBED SHAPES ARE HELD: every planned request fits an exact shape its tool described; a module whose plan
   holds a DELETE under the listing of `files.get` is refused `tools.not_admitted` before anything leaves
   (`doors::a_plan_outside_the_shapes_its_tool_described_is_refused_before_anything_leaves`).
+
+The reading rules a second reader applies, each with its door (all behind the stand-in offerer, which holds the fit
+of a planned request to the described shapes on both its read verb and its plan verb):
+- Every request a plan makes fits a shape its tool described: for each of the thirteen tools in the pure part
+  (`tests::every_request_a_tool_plans_is_one_row_of_the_table_and_fits_a_shape_the_tool_described`); through the Gate,
+  all thirteen tools pass the stand-in's fit (`doors::no_call_of_any_tool_makes_a_delete_of_a_file_or_a_share`), and a
+  plan outside the shapes is refused `tools.not_admitted` before anything leaves
+  (`doors::a_plan_outside_the_shapes_its_tool_described_is_refused_before_anything_leaves`).
+- No plan holds `DELETE /drive/v3/files/*` or `POST /drive/v3/files/*/permissions`: sentence 7's door and
+  `tests::no_tool_plans_a_delete_of_a_file_or_a_share_and_the_table_lists_both`.
+- A batch above `google.batch.requests` is refused before it leaves, naming the key (the same for
+  `google.sheets.ranges` and `google.drive.page_size`):
+  `doors::a_call_above_a_key_of_the_pack_is_refused_before_it_is_sent_and_names_the_key`.
+- A read back that disproves a request answers `Differs` with the place and never the content:
+  `doors::a_write_is_planned_as_one_batch_and_one_read_back_and_the_read_back_says_taken_differs_or_cannot_tell` (the
+  exact text names range, row and column, and not the cell) and the property
+  `tests::a_read_back_as_written_matches_and_one_changed_cell_differs_at_its_place`.
+- No login, token or header of a credential in code, test or note: the words occur only in assertions that none is
+  there (`tests::every_request_...` for a query, the door of sentence 1 for the `authorization` and `cookie` headers
+  of what left); `header_parameters` is empty for every tool.
 
 The four every pack owes: installed and used with no step by hand (every door: `install`, then a call); close,
 reopen and tick with the same result (`doors::after_a_close_and_a_reopen_...`: the second call asks the service
@@ -139,15 +162,11 @@ preview and a read back's text hold ids, kinds and places; a destructive request
 (at most 512 bytes each), which is the offerer's to keep or not.
 
 ## NOT done
-- THE DRIVE ADAPTER `google.drive` behind `import.source` (sentence 8; intents #8023, #8027, #7803) is NOT STARTED,
-  and the key `google.drive.quota_share_per_mille` is NOT DECLARED (no code reads it without the adapter). The page
-  of `source-import` stands; three things stop a build that could be proved: (1) its `list` and `read` must ANSWER
-  the files' names and text, so the adapter itself must read Drive: it needs a port of this pack's own to leave by
-  and a row of its own with the handle of the login (the page: "in a row of its own") and a verb that binds it,
-  where the brief gives this pack no kind and no verb; (2) "every file is listed by name first" needs a listing of
-  the files that exist, and the brief's table has no such request (the change list starts at the present); (3) the
-  code of the attach is in pull requests this build could not read, only their intents. A next run needs the
-  lead's word on (1) and (2).
+- THE DRIVE ADAPTER `google.drive` behind `import.source` (sentence 8; intents #8023, #8027, #7803) is NOT BUILT IN
+  THIS FAN-OUT, by the ruling on this build's notes: the brief gives this pack no kind and no verb for the login's row
+  of the adapter (the page of `source-import` asks for the handle "in a row of its own"), and its table no request
+  that lists the files that exist (the change list starts at the present). The key
+  `google.drive.quota_share_per_mille` stays UNDECLARED: no code reads it without the adapter.
 - THE REPLY OF A READ IS NOT SHAPED: the old connector answered a file's content as `{mimeType, size, text |
   contentBase64}` (text when UTF-8, a leading byte-order mark stripped, else base64; old `wire.rs`,
   `WorkspaceContent`, about 60 lines) and a refused status as `{status, error}` (old `run.rs`). The port has no
@@ -159,6 +178,18 @@ preview and a read back's text hold ids, kinds and places; a destructive request
 - One run against the real pack `tools`; sentences 2, 4, 5 and the rest of 3 and 6 wait for it.
 - The bounds the brief does not make keys stay constants with the old numbers (`src/plan.rs`, `src/wire.rs`): 128,
   256, 512, 256 bytes, 16 KiB, 8 MiB. New, in code: 16 MiB on the arguments' text and on a read back's reply.
+
+## Gaps of the page of `tool-connectors` that stand (unanswered by its builder; nothing is built round them)
+- `NAMES-GAP[tool-connectors] | low |` block N says of `Differs`: "the write went and what stands differs". A filler
+  sees only the read back: it cannot tell a write that went and was changed since from one that never arrived. This
+  pack answers `Differs` whenever the read back disproves a request (also "the file is still at the revision the
+  batch was pinned to", where the batch is NOT in the file), and never `NotThere`; the hub should not read `Differs`
+  as proof that the batch went.
+- `NAMES-GAP[tool-connectors] | low |` `RegisterArgs.login` is ONE handle "for the server's host"; this module's
+  requests go to FOUR hosts under one Google login. The hub must name the planned request's host as the login's
+  destination, and the Owner's login must be usable at each of the four.
+- `NAMES-GAP[tool-connectors] | low |` the port has no operation that shapes a READ's reply: a file's content
+  (`files.download`, `files.export`) is bytes, and `CallReply.content` is "JSON text" (see "NOT done").
 
 ## Names other packs lean on
 None but the module's name `google` and the thirteen tools' names, classes and arguments: `NAMES.md` of the build's
