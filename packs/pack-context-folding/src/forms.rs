@@ -43,6 +43,9 @@ pub mod names {
     /// The board's forms of its port, spelt as the board publishes them.
     pub const SECTION_REQUEST: Name = Name::new("board.form.section_request");
     pub const SECTION_ANSWER: Name = Name::new("board.form.section_answer");
+    /// The input of `fold.land`, the act of the work `fold.write` (no other caller).
+    pub const LAND_ORDER: Name = Name::new("fold.form.land_order");
+    pub const LANDING: Name = Name::new("fold.form.landing");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -251,6 +254,25 @@ pub struct Written {
     pub word: core_pack_api::base::register::Name,
     pub epoch: Option<RowKey>,
     pub stubs: Vec<StubPut>,
+}
+
+/// What the work `fold.write` hands its own act `fold.land`: the order and, on a try after a summary failed its
+/// checks, that check and the try's number (`None` and 1 on a first attempt, so a try after a guarded one makes the
+/// same request and finds the same act).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LandOrder {
+    pub order: WriteOrder,
+    pub failed: Option<String>,
+    pub number: u32,
+}
+
+/// The answer of `fold.land`: the fold landed (its epoch and stub), its summary failed the named check and the work
+/// tries again, or the fold ended with the word (its asks answered in the act's own batch).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Landing {
+    Landed(Written),
+    Again(String),
+    GaveUp(core_pack_api::base::register::Name),
 }
 
 /// What a fork wrote down to be kept in the next fold of one log, with the rows it read.

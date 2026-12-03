@@ -1,9 +1,9 @@
 # Notes of the context board (`pack-context-board`, pack name `board`)
 
 THE THREE NUMBERS, on the builders' machine while other builds ran (`tools/crate_seconds.sh pack-context-board`,
-once at the end of the second mend run, load 30): `cargo check -p pack-context-board` after a one-line edit 0.51 s;
-`cargo test -p pack-context-board` 3.6 s (59 tests: 30 unit tests and properties, 29 through the base host); lines
-of Rust 4,097 (2,589 of code, 1,508 of tests).
+once at the end of the third mend run, load 14 to 22): `cargo check -p pack-context-board` after a one-line edit
+0.44 s; `cargo test -p pack-context-board` 2.12 s (59 tests: 30 unit tests and properties, 29 through the base
+host); lines of Rust 4,107 (2,589 of code, 1,518 of tests, as `tools/check_budget.py` counts them).
 
 First build, a mend run after a second reading (part 9), then a second, short mend run (part 10). What it is: the pack builds what an agent sees of the vault's present state before a model
 call (typed lines in sections, and their rendered text), and keeps a record of that frame. It names `core-pack-api` and
@@ -122,7 +122,9 @@ one-part `render` (see part 5, "cut until a caller exists").
   words and is still refused: with the row now going with its agent a next run can keep it (see part 5).
 - After a fold a frame row keeps the fingerprint of the rendered text, its turn and its token counts, and NOTHING
   ELSE (`// CHOICE[BOARD-7]`): no line, no text, no name of a section, no key of a served row. The ROW holds no served key; MEMORY'S LINEAGE
-  ROW OF IT STILL NAMES EVERY SERVED ROW, because a row's lineage only grows when the row is put again. So a folded
+  ROW OF IT STILL NAMES EVERY SERVED ROW, because the fold's put again NAMES them (and the turn) as its sources: a put
+  again of a row replaces its sources (the core's need CHID-N8), and the hash and token counts the folded row keeps
+  are made from their words. So a folded
   frame is still read only by a reader of every row its build was served, and the erase of any one of them still
   takes it, hash and all: the stricter side, and it stands. Proved in the fold's test: a scan of every stored row
   for a served line after the fold, then the erase of a served row that is not the turn takes the folded row.
@@ -273,10 +275,21 @@ of the pack's own rows apart).
 
 Short, and it brings nothing new. A kept frame goes with its reader's erase (part 4). The notes now say what a fold
 leaves on Memory's side: the folded row's lineage still names every served row, so their erase still takes it
-(part 4). Sentence 9's test reads the fold's own effect from the stored row, on the path where the fold runs; the
+(part 4; since the third mend run the fold's put names them, part 11). Sentence 9's test reads the fold's own effect from the stored row, on the path where the fold runs; the
 fold by a pack's own job stays NOT PASSED with G10 (part 1). A frame row's key ends with its turn and `FoldArgs`
 names the reader and the run: the fold reads one reader's run and decodes only the frames of the named turns
 (part 5). A drop of a folded frame is refused. Two things found on the way are the core's: BOARD-N3 and BOARD-N4
 (part 4). NOT DONE of the reading's LOW lines: the preview of a cell that is mostly quotes (`text_leaf`), the
 class named by the hold's ask, the ceiling of waiting edits after a take-back, and the four items reached by tests
 only (`with_hint_rows`, `with_held_rows`, `from_guest`, the one-part `render`).
+
+## 11. The third mend run (a put again replaces its sources, need CHID-N8 of the core)
+
+Short. Under the core's rule that a put again of a plain row REPLACES the sources it had, the fold's put of a frame
+row named only the turn, and the erase of a row the frame was served no longer took the folded row (the fold's test,
+left 1, right 0). The fold's put now names every row the build was served and the turn (`kept::sources`, taken from
+the frame as built), as the first put does: the folded row holds their summary (the hash and the token counts). No
+assert of the test changed. Every other row the pack writes more than once was checked: a repeat of a build writes
+nothing (one row stands for each part of a step); a pin put again at its key names its one row every time; a
+`board.layout` row is put plainly, names no source and holds no word of content (keys, shares, counts, state tokens),
+so no put again of it drops one.

@@ -64,7 +64,7 @@ pub fn declaration() -> Declaration {
     // The Grant it asks for itself: its work, its jobs, its filler's entry, the board's fold, and the core's read
     // (a filler's entry and a job are shown no row of Memory's without it).
     // The writer's call is the hub's: the call and the inner verbs its walk calls inside this pack's act.
-    d.grant_asked.powers = [verbs::WRITE, verbs::IDLE_CHECK, verbs::IDLE_REBUILD, verbs::SECTION_FILL, board::FRAME_FOLD, powers::READ, hub::GENERATE_UNKEPT, hub::BIND, hub::ATTEMPT_FREE_UNKEPT].into_iter().collect();
+    d.grant_asked.powers = [verbs::WRITE, verbs::LAND, verbs::IDLE_CHECK, verbs::IDLE_REBUILD, verbs::SECTION_FILL, board::FRAME_FOLD, powers::READ, hub::GENERATE_UNKEPT, hub::BIND, hub::ATTEMPT_FREE_UNKEPT].into_iter().collect();
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -115,6 +115,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::DESCRIBE, form::FOLD_REF, form::FOLD_DESCRIPTION),
         VerbDecl::read(verbs::OUTPUT_READ, form::OUTPUT_READ_ARGS, form::OUTPUT_BYTES),
         VerbDecl::read(verbs::SECTION_FILL, form::SECTION_REQUEST, form::SECTION_ANSWER).filling(board::SECTION, board::FILL),
+        // The work's act that makes the writer's paid call: an act may wait on a held call, a try may not.
+        VerbDecl::write(verbs::LAND, form::LAND_ORDER, form::LANDING, classes::REVERSIBLE_WORK, Undo::Unstated, &[effects::EPOCH_ROWS, effects::RUN_ROWS]),
     ]
 }
 

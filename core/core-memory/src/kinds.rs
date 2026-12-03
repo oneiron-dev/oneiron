@@ -75,6 +75,8 @@ pub fn kinds() -> Vec<KindDecl> {
         archive,
         swept,
         by_key,
+        // Need TASK-ABOUT-READ: an entity's erase-only bind to a row travels as the entity does.
+        KindDecl::new(crate::goes_with::KIND_GOES_WITH, crate::goes_with::TABLE_GOES_WITH, Shape::Table),
     ]
     .into_iter()
     .chain(crate::index::index_kinds())
