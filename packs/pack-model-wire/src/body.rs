@@ -73,6 +73,13 @@ pub fn kinds(wire: Wire) -> &'static [CallKind] {
     }
 }
 
+/// Whether the body builds the requests of a wire: System One's and ComfyUI's rows stand at the bound login's
+/// destination while their serve through the body is a later run's (MW-1); the sessions wait for need G25. The same
+/// wires end `build` with `not served yet`.
+pub fn builds_requests(wire: Wire) -> bool {
+    !matches!(wire, Wire::SystemOne | Wire::SpeechSoniox | Wire::SpeechVoxcpm2 | Wire::SpeechIrodori | Wire::ImageComfyui)
+}
+
 /// A failure as the port carries it: its detail cut to [`DETAIL_MAX_BYTES`] at a character's edge, at most
 /// [`RESETS_MAX`] reset moments (the earliest kept), a spent kind only on `QuotaSpent`.
 pub fn bounded(mut failure: Failure) -> Failure {
@@ -136,7 +143,7 @@ impl WireBody {
         Ok(host)
     }
 
-    /// The request of the call, shaped by this wire's codec.
+    /// The request of the call, shaped by this wire's codec ([`builds_requests`] says for which wires).
     fn build(&self, cx: &ActContext, request: &SlotRequest) -> WireResult<WireRequest> {
         // The limits of the offer's model, as the walk copied them from its row: the check before a request is built.
         let limits = &request.limits;
@@ -160,8 +167,9 @@ impl WireBody {
             Wire::SpeechHosted if request.route.codec == "openai.transcribe" => media::transcription_request(request),
             // A Speak call: text only, in one voice, checked whole by the codec before anything is built.
             Wire::SpeechHosted => speech_hosted::speech_request(hosted(&request.route.codec), request),
-            // Need G19 (a host of the owner's own) and G25 (a session held by the broker): no row, no request.
-            Wire::SystemOne | Wire::SpeechSoniox | Wire::SpeechVoxcpm2 | Wire::SpeechIrodori | Wire::ImageComfyui => Err(Failure { detail: "no row".into(), ..Failure::of(FailureClass::Unsupported) }),
+            // System One and ComfyUI: their rows stand at the bound login's destination, and the serve through the body
+            // is a later run's (MW-1); the sessions wait for need G25. No request is built.
+            Wire::SystemOne | Wire::SpeechSoniox | Wire::SpeechVoxcpm2 | Wire::SpeechIrodori | Wire::ImageComfyui => Err(Failure { detail: "not served yet".into(), ..Failure::of(FailureClass::Unsupported) }),
         }?;
         Ok(WireRequest { path: format!("{}{}", request.route.base_path.trim_end_matches('/'), built.path), ..built })
     }
