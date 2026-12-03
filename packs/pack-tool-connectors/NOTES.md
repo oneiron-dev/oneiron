@@ -28,6 +28,7 @@ that says what it waits for, and each is proved with a login bound, with no requ
 | the mode a slate's row gave the tool: "always ask", "ask when unsure", or none (the slate drafts none for an irreversible or header-bearing tool: it keeps the ask of its class). Only a row that says "always allow" is called | `tools.mode_not_honoured`, naming the mode, before anything is planned or previewed | the trial's CR-connectors-1 | `a_tool_accepted_under_an_asking_mode_is_refused_naming_the_mode_with_a_bound_login_and_nothing_leaves` |
 | the tool's data ceiling, where it binds (below `Header`) | `tools.ceiling_not_enforced`, naming G8 | G8 | `with_a_bound_login_a_read_under_a_ceiling_that_binds_is_refused_naming_g8_and_a_delete_naming_g19_and_no_request_reaches_the_server` |
 | the outcome of a write, a send or a destructive call | `tools.outcome_not_taken`, naming G19; nothing is journalled, so `tools.called` is never earned | G19 with an outcome entry | the same door; `an_explicit_destructive_call_is_refused_naming_g19_before_it_is_journalled_and_nothing_leaves` |
+| a call of a tool whose ADMITTED class is not Read, under ANY verb: keyed on the tool's described class, never the verb's, and for a module BEFORE its plan is asked (a plan that lowers its batch to Read does not make the tool a read) | `tools.outcome_not_taken`, naming G19; the caller's arguments reach no module | G19 with an outcome entry | `a_module_tool_admitted_as_more_than_a_read_whose_plan_says_read_is_refused_before_its_plan_with_a_bound_login` |
 
 What is still made: a preview (it sends nothing), the listing request of a tool server (`tools/list`, no argument of a
 caller), and a read of a tool whose ceiling is `Header` and whose row says "always allow". With the server's login
@@ -75,7 +76,8 @@ The reading's HIGH lines, one by one:
 - HIGH 2 (the mode), HIGH 3 (the ceiling), HIGH 5 (`tools.called` before delivery): REFUSED, the table above.
 - HIGH 4 (a module lowers a batch's class by its own word: a `Write` batch under a `Send` or `Destructive` tool): NOT
   PASSED with G27. The ruling on G27 stands: the batch says its class, and the pack cannot check a plan's effect from
-  its host, method and path. While every write is refused (G19) no lowered batch leaves.
+  its host, method and path. Since the sixth mend run the pack itself stops a lowered batch: a module's tool admitted
+  as anything but Read is refused (G19) before its plan is asked, so no plan of such a tool leaves.
 - HIGH 6 (only the first finding kept): MENDED. Every rule is checked on its own and every finding is kept in the
   tool's row (`finding`: the rule words joined by `; `, the ones never lifted first); one finding that is never lifted
   keeps the tool out whatever stands beside it: `a_tool_with_a_liftable_finding_beside_a_header_no_tool_carries_keeps_both_and_is_never_lifted`,
@@ -317,6 +319,26 @@ Old paths are relative to the old repository. "Pure" is the module ported ahead 
 - A slate row's mode for one tool (always ask, ask when unsure): the trial's CR-connectors-1. "Never allow" is applied.
 - The secret-shaped rule of the screen (TOOLS-N2).
 - Per-server values of the keys (above).
+
+## The sixth mend run (one MED of the second reading of the fifth)
+- MED call.rs:121, CLOSED (the ruling, FAIL CLOSED on the admitted class): the refusal `tools.outcome_not_taken` (G19)
+  was keyed on the VERB's class, and a module's class check waited for its plan, so a `tools.call.read` of a module's
+  Write, Send or Destructive tool whose plan said Read went to the read exit with the server's login placed; with the
+  read rows at the bound login's destination the Gate admitted it. Red before: the read of a Destructive module tool
+  was answered by the stand-in server. Now a module's tool admitted as anything but Read is refused before its plan is
+  asked, under every verb, and the last G19 refusal is keyed on the admitted class. A plan wider than its reading
+  tool's class is refused `tools.not_admitted` as before. Door:
+  `a_module_tool_admitted_as_more_than_a_read_whose_plan_says_read_is_refused_before_its_plan_with_a_bound_login`
+  (Destructive inside, Destructive that sends, Send; every verb; the plan never asked; nothing at the server). The
+  three doors of the module's batch class were rewritten to the ruling: a non-read module tool is refused under every
+  verb (`a_module_tool_that_deletes_or_sends_is_refused_for_its_outcome_under_every_verb_whatever_its_batch_says`,
+  `a_writing_tool_its_module_does_not_say_stays_inside_is_shown_as_a_send_and_refused_for_its_outcome_under_every_verb`),
+  and the batch rule is proved on a reading tool
+  (`a_batch_wider_than_its_reading_tool_was_admitted_for_is_refused_and_a_sending_tool_is_never_planned`).
+- Twins looked for: a described or requests tool's verb is bound to its row's class before the G19 refusal (so the
+  verb and the admitted class are one there); the listing does not depend on a tool's class. None other found.
+- Not done in this run: the reading's LOW lines (the preview of a described destructive tool still comes before its
+  G19 refusal; the listing comments; the dead journalling names).
 
 ## The names other packs lean on
 The port `tools.module` with its three operations and forms, the verbs and the row forms are in this run's `NAMES.md`
