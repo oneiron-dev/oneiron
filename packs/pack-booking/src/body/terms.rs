@@ -2,7 +2,8 @@
 
 use super::{BookingBody, Call, done, entity_key, page_event_types_ceiling, page_state_key, read_row, refused, row, token_digest, unreadable};
 use crate::forms::{EventTypePut, EventTypeStored, PagePut, PageRef, PageStateRow, PageStored, PageTerms, Published};
-use crate::{keys, kinds, words};
+use crate::{keys, kinds, purposes, words};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{EntityId, NewEntity, Source, WriteContext, WriterClass};
 use core_pack_api::rows::scope::level;
@@ -22,6 +23,13 @@ fn terms_source(written: &WriteContext) -> Source {
         WriterClass::Agent => Source::Observed,
         _ => Source::ToolOutput,
     }
+}
+
+/// The origin of an event type's or a page's Entity: a fingerprint of what it is and the key its owner named it
+/// by (as `calendar` makes an event's from its UID). Memory refuses an origin that holds the row's own words, so
+/// the key never stands in the origin as text, and the label is a fixed word.
+fn origin_of(what: &[u8], key: &str) -> Vec<u8> {
+    Id::of(purposes::ORIGIN, &[what, key.as_bytes()]).to_stored().to_vec()
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -47,9 +55,9 @@ impl BookingBody {
         let document = serde_json::to_string(&terms).map_err(|_| unreadable("the terms of an event type"))?;
         let written = call.writer()?;
         let new = NewEntity {
-            origin: format!("event_type/{}", terms.key).into_bytes(),
+            origin: origin_of(b"event_type", &terms.key),
             place: call.cx.place,
-            label: terms.key.clone(),
+            label: "booking event type".to_owned(),
             fields: Default::default(),
             level: level::PRIVATE,
             document: Some(document),
@@ -71,9 +79,9 @@ impl BookingBody {
         let document = serde_json::to_string(&terms).map_err(|_| unreadable("the terms of a page"))?;
         let written = call.writer()?;
         let new = NewEntity {
-            origin: format!("page/{}", terms.key).into_bytes(),
+            origin: origin_of(b"page", &terms.key),
             place: call.cx.place,
-            label: terms.key.clone(),
+            label: "booking page".to_owned(),
             fields: Default::default(),
             level: level::PRIVATE,
             document: Some(document),

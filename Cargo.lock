@@ -2957,9 +2957,13 @@ dependencies = [
 name = "pack-booking"
 version = "0.0.1"
 dependencies = [
+ "core-gate",
  "core-pack",
  "core-pack-api",
+ "core-vault",
+ "pack-calendar",
  "postcard",
+ "proofs-host",
  "proptest",
  "serde",
  "serde_json",

@@ -11,13 +11,13 @@ use crate::slot_occurrence::{confirm_solve_window, inclusive_occurrence, offers_
 use crate::solver::{SlotHostBinding, SolveResult, slot_duration_min};
 use crate::span::Span;
 use crate::event_type::EventType;
-use crate::{calendar, keys, kinds, purposes, receipts, words};
+use crate::{calendar, keys, kinds, purposes, receipts, words, work};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{ClaimBody, ClaimId, EntityId, Filter, NewClaim, Source, Stake, TABLE_CLAIM, WriteContext, WriterClass};
-use core_pack_api::rows::scope::{Window, level};
+use core_pack_api::rows::scope::{Place, Window, level};
 use core_pack_api::rows::store::Batch;
-use core_pack_api::{ActInput, Answer, InnerCall};
+use core_pack_api::{ActInput, Answer, InnerCall, WorkTry};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -131,7 +131,7 @@ impl BookingBody {
             zone: None,
             rrule: None,
             exception_of: None,
-            attendees: vec![AttendeeSaid { who: ask.booker.clone(), role: "REQ-PARTICIPANT".to_owned(), partstat: "NEEDS-ACTION".to_owned() }],
+            attendees: vec![AttendeeSaid { who: ask.booker.clone(), role: "req-participant".to_owned(), partstat: "needs-action".to_owned() }],
             meeting_link: None,
             evidence: Vec::new(),
         };
@@ -144,20 +144,58 @@ impl BookingBody {
             return Err(wall_is_not_the_slot());
         }
         let booking = BookingSeen { booking: event, page: ask.page, event_type: hold.event_type, start_utc: slot.start, end_utc: slot.end, state: BookingState::Confirmed, revision: written.revision, hosts, confirmed_at: call.now(), place: call.cx.place };
-        let writer = call.writer()?;
-        let mut batch = Batch::new();
-        let facts = [(kinds::STATUS, "confirmed".to_owned()), (kinds::EVENT_TYPE_REF, hold.event_type.to_hex()), (kinds::BOOKER, ask.booker.clone()), (kinds::SOURCE_PAGE, ask.page.to_hex())];
-        for (kind, value) in facts {
-            batch = batch.and(self.state_fact(call, &writer, event, kind, value)?);
-        }
-        batch = batch
+        let batch = Batch::new()
             .put(row(call, booking_key(event), kinds::BOOKING, &booking)?)
             .put(row(call, token_key(event, "cancel"), kinds::TOKEN, &TokenRow { digest: token_digest(&cancel_token) })?)
             .put(row(call, token_key(event, "move"), kinds::TOKEN, &TokenRow { digest: token_digest(&move_token) })?)
             // The hold holds no slot any more: its row names the booking, for a press again.
             .put(row(call, key, kinds::HOLD, &HoldRow { confirmed_as: Some(event), ..hold })?);
         let out = Confirmed { outcome: PressOutcome::Done, booking: Some(event), revision: written.revision, cancel_token: Some(cancel_token), move_token: Some(move_token), alternatives: Vec::new() };
-        Ok(done(&out, batch).ending_in(receipts::CONFIRMED))
+        // The booking's facts on the event are stated by the pack's own work at the next tick: this act is not
+        // shown the event its own inner call just put (`memory.source_not_shown`; the need BOOK-N2). The work is
+        // keyed by the event and carries no word.
+        Ok(done(&out, batch).ending_in(receipts::CONFIRMED).enqueuing(work::FACTS_STATE, &event.to_stored(), Vec::new()))
+    }
+
+    /// The work `booking.facts.state`: the booking's facts as claims on `calendar`'s event, written from the
+    /// event, at the booking's place. The booker is read from the event itself (its one attendee): no row of the
+    /// pack's own tables and no work row keeps an address. A booking cancelled before the try keeps the status
+    /// its cancel stated.
+    pub(super) fn facts_state(&self, call: &Call, input: &[u8]) -> Result<Answer, Refusal> {
+        own_firing(call.cx)?;
+        let tried = WorkTry::read(input)?;
+        let Some(event) = Id::from_stored(&tried.key) else { return Ok(done(&0u64, Batch::new())) };
+        // Gone since (the event was erased, and the booking's rows with it): nothing to state.
+        let Some(booking) = call.view.get(&booking_key(event)).and_then(|row| row.read_in_form::<BookingSeen>().ok()) else { return Ok(done(&0u64, Batch::new())) };
+        let seen: EventSeen = match call.core.call_verb(&calendar::READ, &ActInput { place: Some(booking.place), args: encode(&EventRef { event }), ..ActInput::default() }.encode()) {
+            InnerCall::Done(bytes) => postcard::from_bytes(&bytes).map_err(|_| calendar_no_answer("the answer of calendar.read does not read"))?,
+            InnerCall::Refused(refusal) if refusal.word.as_str().starts_with("calendar.") => return Ok(done(&0u64, Batch::new())),
+            _ => return Err(calendar_no_answer("calendar.read gave no answer about a booked event")),
+        };
+        let writer = call.writer()?;
+        let mut facts = vec![(kinds::EVENT_TYPE_REF, booking.event_type.to_hex()), (kinds::SOURCE_PAGE, booking.page.to_hex())];
+        if booking.state == BookingState::Confirmed {
+            facts.push((kinds::STATUS, "confirmed".to_owned()));
+        }
+        if let Some(booker) = seen.attendees.first() {
+            facts.push((kinds::BOOKER, booker.who.clone()));
+        }
+        let mut batch = Batch::new();
+        let mut stated: u64 = 0;
+        for (kind, value) in facts {
+            // One claim for each fact of a booking, whatever the try: its origin is the event and the fact.
+            let origin = [event.to_stored().as_slice(), b"/", kind.as_str().as_bytes()].concat();
+            match self.state_fact(call, &writer, booking.place, event, kind, value, origin) {
+                Ok(more) => {
+                    batch = batch.and(more);
+                    stated += 1;
+                }
+                // Stated by an earlier try, or closed by an erase: passed over.
+                Err(refusal) if ["memory.row_exists", "memory.not_shown", "memory.row_erased"].contains(&refusal.word.as_str()) => {}
+                Err(refusal) => return Err(refusal),
+            }
+        }
+        Ok(done(&stated, batch))
     }
 
     /// `booking.reschedule`: the same event at another slot, the revision up (old `execute_reschedule`).
@@ -216,7 +254,8 @@ impl BookingBody {
         let (state, said) = if by_owner { (BookingState::CancelledByHost, "cancelled;host") } else { (BookingState::CancelledByVisitor, "cancelled;visitor") };
         let writer = call.writer()?;
         // The status in force is the newest claim: the earlier ones are withdrawn in the same batch.
-        let mut batch = self.state_fact(call, &writer, ask.booking, kinds::STATUS, said.to_owned())?;
+        let origin = [call.cx.act.to_stored().as_slice(), b"/", kinds::STATUS.as_str().as_bytes()].concat();
+        let mut batch = self.state_fact(call, &writer, call.cx.place, ask.booking, kinds::STATUS, said.to_owned(), origin)?;
         let filter = Filter { kinds: vec![kinds::STATUS], ..Filter::default() };
         for earlier in call.core.memory().read_rows_after(call.view, &TABLE_CLAIM, &filter, &ask.booking.to_stored(), None, 0) {
             let stands = earlier.row.read::<ClaimBody>().is_some_and(|claim| claim.subject == EntityId(ask.booking) && claim.believed_at(call.cx.at));
@@ -283,7 +322,8 @@ impl BookingBody {
     }
 
     /// One fact of the booking as a claim of Memory's about `calendar`'s event, written from the event.
-    fn state_fact(&self, call: &Call, writer: &WriteContext, event: Id, kind: Name, value: String) -> Result<Batch, Refusal> {
+    #[allow(clippy::too_many_arguments)]
+    fn state_fact(&self, call: &Call, writer: &WriteContext, place: Place, event: Id, kind: Name, value: String, origin: Vec<u8>) -> Result<Batch, Refusal> {
         let source = match writer.writer.class {
             WriterClass::Human | WriterClass::Agent => Source::Observed,
             _ => Source::ToolOutput,
@@ -293,12 +333,12 @@ impl BookingBody {
             predicate: kind.clone(),
             value,
             holds: Window::ALWAYS,
-            place: call.cx.place,
+            place,
             source,
             stake: Stake::Ordinary,
             level: level::PRIVATE,
             written_from: vec![entity_key(event)],
-            origin: [call.cx.act.to_stored().as_slice(), b"/", kind.as_str().as_bytes()].concat(),
+            origin,
         };
         let (ClaimId(_), batch) = call.core.memory().state_claim(call.view, self.kind(&kind), writer, new)?;
         Ok(batch)

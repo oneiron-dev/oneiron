@@ -13,7 +13,7 @@ use crate::refusal::BookingRefusal;
 use crate::solver::{BookingCapKind, MeetingCaps, RankedSlot, SolveRequest, SolveResult, count_bookings, plan_solve, solve_slots};
 use crate::solver_stages::PREFERRED_RANK;
 use crate::span::{Span, normalize, overlaps};
-use crate::{PACK, calendar, declaration, jobs, keys, kinds, purposes, verbs, words};
+use crate::{PACK, calendar, declaration, jobs, keys, kinds, purposes, verbs, words, work};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{EntityId, TABLE_ENTITY, WriteContext};
@@ -243,6 +243,7 @@ impl CompiledBody for BookingBody {
             n if n == &verbs::PAGE_PUBLISH => self.page_publish(&call, self.args(n, cx, input)?),
             n if n == &verbs::PAGE_UNPUBLISH => self.page_unpublish(&call, self.args(n, cx, input)?),
             n if n == &jobs::HOLD_SWEEP => self.hold_sweep(&call),
+            n if n == &work::FACTS_STATE => self.facts_state(&call, input),
             other => Err(no_such_entry(other)),
         }
     }
