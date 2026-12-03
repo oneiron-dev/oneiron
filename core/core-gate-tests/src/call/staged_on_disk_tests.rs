@@ -50,6 +50,15 @@ impl CompiledBody for Looker {
                 }
                 Ok(Answer { output: self.look(&ask.bytes), batch: file(hash), ..Answer::default() })
             }
+            // Stages `from` parts of `len` bytes each, made here one at a time, and binds them all to one row.
+            "shelf.stage_only" => {
+                let mut batch = Batch::new().put(Draft::of(key.clone(), Name::new("shelf.file"), cx.place, &(BlobHash::of(b""), ask.len)));
+                for n in 0..ask.from {
+                    let part = vec![n as u8; usize::try_from(ask.len).map_err(|_| bad())?];
+                    batch = batch.use_blob(key.clone(), core.stage_blob(&part)?);
+                }
+                Ok(Answer { batch, ..Answer::default() })
+            }
             _ => Keeper("shelf").call(name, cx, view, input, core),
         }
     }
@@ -108,4 +117,19 @@ fn g3_a_part_with_the_allowed_pattern_and_another_is_refused_for_the_other_and_l
     let other = crate::g1::refused(call(&mut gate, "both patterns", "shelf.keep", &Ask { bytes: both.clone(), ..named("both") }, home(), at(2_000)));
     assert!(other.word == core_secret::words::CONTENT_HOLDS_A_SECRET && other.why.contains(AWS_ACCESS_KEY_ID.as_str()), "{other}");
     assert!(!super::bytes_tests::kept_on_disk(&dir, &both), "no file of the refused part is in the vault's folder");
+}
+
+/// What one act stages in all has no bound unless a Setting sets one; disk space is the only limit (the
+/// key's default is its absent value). One act stages five parts of 52 MiB, past the 256 MiB an act was held to
+/// before, and its commit binds them all; a Setting still bounds it (`g3_one_byte_over_the_bound_is_refused_and_the_refusal_names_the_setting`).
+#[test]
+fn g3_one_act_stages_parts_past_256_mib_with_no_setting_and_its_commit_binds_them_all() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed_with_looker(&dir);
+    let decl = gate.tables.keys.get(&crate::tables::keys::LARGE_BYTES_ACT_MAX).expect("the Gate declares the key");
+    assert_eq!(decl.default, core_decls::setting::Value::Absent, "no bound on an act's sum by default");
+    let part = 52 * 1024 * 1024;
+    done(call(&mut gate, "five parts", "shelf.stage_only", &Ask { from: 5, len: part, ..named("long") }, home(), at(2_000)));
+    let parts: Vec<BlobHash> = (0..5u8).map(|n| BlobHash::of(&vec![n; part as usize])).collect();
+    assert!(parts.iter().all(|hash| gate.store.blob_uses(hash) == 1), "the commit binds every part");
 }

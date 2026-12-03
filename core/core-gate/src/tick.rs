@@ -155,13 +155,25 @@ pub(crate) fn number_in_force(gate: &Gate, key: &Name, default: i64) -> Result<u
     if gate.tables.keys.get(key).is_none() {
         return u64::try_from(default).map_err(|_| Refusal::new(words::SETTING_UNREADABLE, format!("{key} has no default above zero")));
     }
+    bound_in_force(gate, key)?.ok_or_else(|| Refusal::new(words::SETTING_UNREADABLE, format!("{key} is not a whole number above zero")))
+}
+
+/// A bound of bytes in force at this machine whose key has an absent value (card T30): `None` while no Setting
+/// sets one, and when the tables in force declare no such key.
+pub(crate) fn bound_in_force(gate: &Gate, key: &Name) -> Result<Option<u64>, Refusal> {
+    if gate.tables.keys.get(key).is_none() {
+        return Ok(None);
+    }
     let at = core_setting::ReadAt { machine: Some(gate.machine), ..core_setting::ReadAt::vault() };
-    let in_force = core_setting::value_in_force(&gate.store.snapshot(), &gate.tables.keys, key, &at)?;
+    let in_force = core_setting::value_in_force(&gate.store.snapshot(), &gate.tables.keys, key, &at)?.value;
+    if in_force == core_decls::setting::Value::Absent {
+        return Ok(None);
+    }
     in_force
-        .value
         .as_int()
         .and_then(|n| u64::try_from(n).ok())
         .filter(|n| *n > 0)
+        .map(Some)
         .ok_or_else(|| Refusal::new(words::SETTING_UNREADABLE, format!("{key} is not a whole number above zero")))
 }
 
