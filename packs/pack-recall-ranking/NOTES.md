@@ -1,4 +1,4 @@
-# pack-recall-ranking (`recall`): notes of the first build and its two mend runs (3 Dec 2026)
+# pack-recall-ranking (`recall`): notes of the first build and its three mend runs (3 Dec 2026)
 
 Ranked search: `recall.ask` answers a question with the rows of the vault that bear on it, best first, and says what
 was left out and why; `recall.step` is one step of an agent's own loop over the same ranking. Both are READS: the
@@ -11,7 +11,10 @@ pack keeps no row, holds no state between acts, calls no model and sends nothing
   deadline keys out), 346 lines of tests added and 25 taken out. The second mend run of 3 Dec 2026 (the closing
   reading's four MED and four LOW lines): about 160 lines of code added and 80 taken out in `src/body` and `forms.rs`
   (the fail-closed status gate, an entity served by its label, a Continue that offers budget cuts again, the budget's
-  Why, the distinct-turn stop test, the bounded list depth, the core's hex), 120 lines of tests added.
+  Why, the distinct-turn stop test, the bounded list depth, the core's hex), 120 lines of tests added. The third mend
+  run of 3 Dec 2026 (the second reading of the second mend run: one HIGH, two MED, three LOW): the reply form back to
+  its frozen shape, the run kind on one machine, `recall.capture.runs` off by default, a row cut twice by the budget
+  passed over (63 lines of code added and 49 taken out, comments counted; 68 lines of tests added and 39 taken out).
 - `cargo check -p pack-recall-ranking` after a one-line edit: 0.38 s; `cargo check --workspace` after one: 0.48 s;
   `cargo test -p pack-recall-ranking` after one (build and run): 1.91 s, for 114 tests (92 unit tests, 22 doors
   through the base host); 6,728 lines of Rust in the crate (`tools/crate_seconds.sh`, on the builders' machine, 3
@@ -30,15 +33,15 @@ pack keeps no row, holds no state between acts, calls no model and sends nothing
 | 1 | light effort: rows in order with key, version, sources, place, mark `full`; nothing found is an empty list with its mark | NOT PASSED, G11 (the occurred clock of a claim): every part holds but the mark. With no window the light plan adds the anchor of now on either clock; neither half is read (the learned half needs a read nearest now first and would serve the rows it finds, as the old one did), so the reply is `degraded` naming G11. A window on the learned clock is read and that reply is `full` | `gate::s1_recall_ask_at_light_effort_returns_the_rows_that_bear_on_a_question_in_order_and_today_names_g11` (a derived record with its source among the rows), `gate::a_window_on_the_learned_clock_serves_the_rows_written_in_it_marked_full` |
 | 2 | a row a second reader may not read does not appear; their scores, counts, order equal a vault without it | PASSED (also for a named audience) | `gate::s2_a_row_a_second_reader_may_not_read_does_not_appear_and_her_scores_counts_and_order_equal_a_vault_without_it`, `gate::s2_a_row_a_named_audience_may_not_read_is_not_served_to_the_caller_who_named_her` |
 | 3 | a time search narrowed by kind widens until the eligible row is found; a claim that does not decode fails no read | NOT PASSED, G11 (the window on a claim's occurred clock; the widening by rounds is not built over the learned clock alone). The second half holds against a stand-in of the core (a real vault through the base host holds no claim whose body does not decode): such a claim is not served, raises no error and is named nowhere | `body::stand_in_tests::a_claim_whose_body_does_not_decode_is_not_served_named_or_refused` (a stand-in, not the base host) |
-| 4 | a deadline of 1 ms returns `partial` naming the deadline; `recall.reader_budget` = `none` returns `skipped`, no run row, no run id | NOT PASSED. First half: the plan is cut by the time the act has spent (`CoreCalls::act_spent_micros`, whole ms; the second mend run): past the deadline no read after the first is made, the reply is `partial` naming `Deadline`, the receipt ends in `recall.partial`; but the core gives an act no deadline in its frame (RANK-N2's other half), so a deadline of 1 ms is met only once a whole millisecond has passed, which the reads may not take: the door accepts either outcome and checks each. Second half PASSES (the second mend run): an ask that is not skipped has a run row and names its id, and a skipped one has neither | `gate::s4_second_half_recall_reader_budget_set_to_none_returns_skipped_with_no_run_row_and_no_run_id`, `gate::pin_of_s4_a_deadline_cuts_the_plan_by_the_time_the_act_spent_and_is_never_an_error` (a pin of the first half), `body::stand_in_tests::a_plan_past_its_deadline_makes_no_more_reads_and_is_partial` (a stand-in), `reads::reader_budget_none_wins_over_a_callers_number` |
-| 5 | after close, reopen, tick: one run row per ask, no word in it; prune drops only old run rows | NOT PASSED: the first half PASSES (the core lets a hook after a read enqueue its own work, RANK-N1): the hook `recall.keep_run` after `recall.ask` enqueues the ask's act id only, the work `recall.run.record` writes one run row keyed by the run id the reply named, holding no word; `recall.prune`, `recall.runs.keep_for` and `recall.prune.every` are not built | `gate::s5_first_half_after_close_reopen_and_tick_one_run_row_stands_for_each_ask_and_holds_no_word` |
+| 4 | a deadline of 1 ms returns `partial` naming the deadline; `recall.reader_budget` = `none` returns `skipped`, no run row, no run id | NOT PASSED. First half: the plan is cut by the time the act has spent (`CoreCalls::act_spent_micros`, whole ms; the second mend run): past the deadline no read after the first is made, the reply is `partial` naming `Deadline`, the receipt ends in `recall.partial`; but the core gives an act no deadline in its frame (RANK-N2's other half), so a deadline of 1 ms is met only once a whole millisecond has passed, which the reads may not take: the door accepts either outcome and checks each. Second half PASSES: with `recall.capture.runs` on, an ask that is not skipped has a run row and names its id, and a skipped one in the same vault has neither (exactly one run row stands, the earlier ask's) | `gate::s4_second_half_recall_reader_budget_set_to_none_returns_skipped_with_no_run_row_and_no_run_id`, `gate::pin_of_s4_a_deadline_cuts_the_plan_by_the_time_the_act_spent_and_is_never_an_error` (a pin of the first half), `body::stand_in_tests::a_plan_past_its_deadline_makes_no_more_reads_and_is_partial` (a stand-in), `reads::reader_budget_none_wins_over_a_callers_number` |
+| 5 | after close, reopen, tick: one run row per ask, no word in it; prune drops only old run rows | NOT PASSED: the first half PASSES (the core lets a hook after a read enqueue its own work, RANK-N1): the hook `recall.keep_run` after `recall.ask` enqueues the ask's act id only, the work `recall.run.record` writes one run row keyed by the run id the reply named, holding no word; `recall.prune`, `recall.runs.keep_for` and `recall.prune.every` are not built, so `recall.capture.runs` is OFF by default (the ruling of the third mend run: no run row is written that nothing prunes) and the door sets it on; the kind `recall.run` stays on one machine | `gate::s5_first_half_after_close_reopen_and_tick_one_run_row_stands_for_each_ask_and_holds_no_word`, `gate::run_rows_are_off_by_default_until_the_prune_exists_and_stay_on_one_machine` |
 | 6 | an erase of a served row seals that reply's run row; `recall.explain` shows it to nobody | NOT PASSED: a hook after a read is handed no result, so the run row cannot name the rows served (and must not, as a row that is not a source); a seal needs the served keys from the core in a form an erase follows (a NEED: RANK-N4), and `recall.explain` is not built | none |
 | 7 | at effort high a model stage that would ask or has no line is not started; no held act, no ask, nothing spent; reply `degraded` with the reason | NOT PASSED, G41 and G83: the body has no model stage at all, so no stage that would ask or has no line to pay on is ever put to the test. The test pins the safe side: no stage starts, no nested act, no ask, the reply `degraded` naming G41 | `gate::pin_of_s7_at_effort_high_no_model_stage_starts_at_all_and_the_reply_names_g41` (a pin, not a pass) |
 | 8 | a row the route does not admit goes to a model stage as empty text, or the stage is skipped and the reply says so | NOT PASSED, G41 and G109: the stage is skipped for every row, public or private, and the reply names G41, not a row the route does not admit. The test pins the safe side: no row reaches a model, the skipped stage is named, the row is served to its reader | `gate::pin_of_s8_at_effort_max_no_row_goes_to_a_model_stage_and_the_skipped_stage_is_named` (a pin, not a pass) |
 | 9 | after `recall.run.drop`, a retract and a prune, no row but `recall.run` and `recall.outcome` changed | NOT PASSED: `recall.run.drop`, `recall.outcome.*` and `recall.prune` are not built (the run row they act on is) | none |
 
 The four every pack owes (`owed.rs`): installed and used with no step by hand; close, reopen and tick give the same
-rows at the same versions (no run id is answered until run rows exist); a stranger without the power is refused and a member of
+rows at the same versions (with `recall.capture.runs` on, each ask names its own run); a stranger without the power is refused and a member of
 another place is served nothing of home and refused at home; an erase with the pack switched off leaves no word of
 the row in any table and the row is not served again. Steps and refusals (`step.rs`): Continue, Widen, Drill, Stop,
 Expand (degraded, NEW), each refusal's own word, and a malformed question that abstains. The read-side decay of a
@@ -63,8 +66,8 @@ kept first by the reader's budget.
    `MAX_SEARCH_LIMIT` (`scoped_word_read_limit`: 0 and a number past 1,000 serve at most 1,000, named
    `RowsCeiling`). The status gate (old `filters.rs`, `claim_surfaceable`) keeps out of every read a claim replaced,
    withdrawn or not approved, before it counts: it goes to `cut` with its reason. A claim whose body does not decode
-   is kept out too, fail-closed as the old gate: not served, no error, its key named nowhere, counted in
-   `withheld_unreadable` (also in a drill). A read stops asking again when it holds enough DISTINCT RESULTS once its
+   is kept out too, fail-closed as the old gate: not served, no error, its key named nowhere and NOT counted (also
+   in a drill): the frozen reply form has no field for the count (a line for a later form version, below). A read stops asking again when it holds enough DISTINCT RESULTS once its
    messages fold into their turns (`turn_fold::rows_holding_distinct_results`, each message's turn from its field
    `turn`, old `text.rs` 501 to 505), counting the rows a step passes over as wanted too. The list depth past 1,000
    leaves today's 80 (it would lift the ceiling of every read).
@@ -95,11 +98,15 @@ kept first by the reader's budget.
    Then the cut to the reader's budget in o200k_base tokens of the rows' words (`reader_tokens`, else
    `recall.reader_budget`, whose `none` wins; 0 is no cut): critical rows offered first
    (`budget_cut::select_critical_first`), a row past what is left goes to `cut` (`ReaderBudget`). No row is critical
-   until the core can say which (RANK-N3). A budget that cut every row: `Why::ReaderBudget`, so `degraded`, and the
-   ported hint for a budget cut on the empty reply. A `Continue` passes over the rows SERVED (the handle keeps their
-   keys) and offers the rows the budget cut again, first, in their place.
-   Text in `txt`, `md` or `json`; the other five forms are refused as not written by this build. `run` is None until
-   run rows exist (RANK-N1).
+   until the core can say which (RANK-N3). A budget that cut every row: `degraded`, the empty reply's reason
+   `filter_matched_none` with the ported hint for a budget cut, each row named in `cut` (`ReaderBudget`); no Why
+   value is added (the frozen form has none for it). A `Continue` passes over the rows SERVED (the handle keeps their
+   keys) and offers the rows the budget cut again, first, in their place, ONCE: a row the budget cut on two steps
+   running (a row longer than the budget) is passed over for good.
+   Text in `txt`, `md` or `json`; the other five forms are refused as not written by this build. `run` is None
+   unless `recall.capture.runs` is on (off by default until `recall.prune` exists). With it on, a run id may name
+   NO row: the Gate lands an act without its work when the hook fails, cannot start or its enqueue is not taken
+   (core-gate's `HookWork`); a caller treats a run with no row as never recorded.
 - The mark: `full` when every read of the plan was made; `degraded` when one was not (G11 time, NEW walk), a model
   stage was not started (G41) or a read met a ceiling; `abstained`; `skipped`; `stopped` (`Step::Stop`). A receipt
   ends in the mark's word (none for `full` and `stopped`).
@@ -130,9 +137,17 @@ holds the caller's question and the keys of the rows served to it); it is never 
   `recall.run.record` (core only, class standing_grant_work, may be taken again: it writes the same row), the hook
   `recall.keep_run` after `recall.ask` (enqueues the act id only, never the question; nothing when the reader's
   budget is `none`), the purpose `recall.run`, and `Reply::run` on every ask that is not skipped (`recall.step`
-  names none: the hook is on the ask only). NOT built: `recall.explain`, `recall.run.drop`, `recall.outcome.put` and
-  `.retract`, `recall.prune` and its keys (`recall.capture.runs`, `recall.runs.keep_for`, `recall.prune.every`), the
-  kind `recall.outcome`; the run row holds no served keys (RANK-N4, sentence 6).
+  names none: the hook is on the ask only). The third mend run: the kind stays on one machine
+  (`Travel::StaysOnOneMachine`, each machine prunes its own rows), and the brief's switch `recall.capture.runs` is
+  declared OFF by default (the brief says on) until the prune lands. NOT built: `recall.explain`,
+  `recall.run.drop`, `recall.outcome.put` and `.retract`, `recall.prune` and its keys (`recall.runs.keep_for`,
+  `recall.prune.every`), the kind `recall.outcome`; the run row holds no served keys (RANK-N4, sentence 6). The prune
+  did not fit the third run: the brief makes `recall.prune` OneWay, and a job runs with no ask only when it is not
+  OneWay (the guide's part on jobs): its undo needs a ruling first.
+- FOR A LATER VERSION OF THE REPLY FORM (`recall.form.reply` is FROZEN for its callers, the brief's section 8): the
+  count of claims withheld because their body does not decode, and a Why value of its own for a budget that cut
+  every row. The run: `Reply::run` was in the frozen form and stays; a caller finds the run row later through
+  `recall.explain` with that id (not built), as the row stays the pack's own.
 - The deadline cut is BUILT on the time the act has spent (second mend run): before each read after the first;
   `recall.partial` is declared. What waits: a deadline in the act's frame (RANK-N2's other half), and the keys
   `recall.deadline_ms.call` and `recall.deadline_ms.default`, still NOT DECLARED (today's 100 and 5,000 ms stand in
@@ -173,5 +188,7 @@ holds the caller's question and the keys of the rows served to it); it is never 
 
 ## Names other packs lean on
 `recall.ask` and `recall.step`, with their forms field by field: `src/forms.rs` (written out in the job's NAMES.md).
+The reply form `recall.form.reply` (`Reply`, `Why`) is FROZEN, as before the CHANGED (2) lines: eleven fields, seven
+Why values; a caller's exact copy reads every reply (`tests::an_older_callers_copy_of_the_reply`).
 No kind is published and no port is offered or filled. The pack READS two kinds by name: `talk.message` (its field
 `turn`) and `talk.turn` (NAMES[talk], as `tagging`'s published names read them).
