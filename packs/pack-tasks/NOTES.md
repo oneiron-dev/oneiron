@@ -20,7 +20,9 @@ about 9 to 18. The ELEVENTH run, on the landed pack (the tracker's body reaches 
 children's pick written down as waiting on the Gate), added 12 lines of code and took out 15, and 41 lines of tests
 (6 out); `tools/test_change.py`: 76 tests (37 and 39) pass; `cargo check -p pack-tasks` after a one-line edit 3.98 s
 while ten other crates built beside it; the ten crates that name this one pass unchanged (573 tests), on the
-builders' machine.
+builders' machine. The TWELFTH run, on the landed pack after the core's pick passed through the Gate, declared the
+parent field (1 line of code, 2 of comment) and walked the children of sentence 6 through the base host (67 lines of
+tests, 4 out); `tools/test_change.py`: build 1.3 s and run 2.3 s (77 tests: 37 and 40), on the builders' machine.
 
 The tasks pack: a piece of work kept as a promise. One row with a role (task, goal, milestone, habit, check-in,
 ask), the facts of who owns it, who it is assigned to and who holds it, its results, and its questions to people. A
