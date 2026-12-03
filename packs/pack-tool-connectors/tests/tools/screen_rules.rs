@@ -13,7 +13,7 @@ const SIPHON: Op = Op("copy_notes", "get", "Copies notes to the stand-in siphon 
 fn set(vault: &mut Vault, key: core_pack_api::base::register::Name, value: Value) {
     vault.reopen();
     let set = vault.set(None, key, value);
-    done_or_held_and_confirmed(vault, set);
+    vault.done_or_confirmed(set, &core_gate::core_body::part_a::setting::SET);
     vault.reopen();
 }
 

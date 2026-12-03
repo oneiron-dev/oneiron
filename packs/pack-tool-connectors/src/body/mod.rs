@@ -82,7 +82,7 @@ fn under(server: Id, part: &[u8]) -> Vec<u8> {
 }
 
 fn hex(id: &Id) -> String {
-    id.as_bytes().iter().map(|byte| format!("{byte:02x}")).collect()
+    core_pack_api::base::hex::encode(id.as_bytes())
 }
 
 /// The key of one tool's row: the server's stored id, `/tool/`, the hex of the name's fingerprint.

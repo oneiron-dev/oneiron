@@ -104,7 +104,7 @@ fn with_a_refresh_cadence_set_the_packs_own_job_lists_a_server_again_and_a_tool_
     let registered: ServerAnswer = vault.owner(verbs::REGISTER, &module_server(), home());
     let server = registered.server;
     let set = vault.set(None, pack_tool_connectors::keys::REFRESH_EVERY_S, Value::Int(60));
-    done_or_held_and_confirmed(&mut vault, set);
+    vault.done_or_confirmed(set, &core_gate::core_body::part_a::setting::SET);
     accept_and_admit(&mut vault, server, registered.slate_waiting.expect("a slate waits"));
     let firings = |report: core_gate::tick::TickReport| report.receipts.iter().filter(|receipt| receipt.verb == verbs::REFRESH_DUE && receipt.actor.kind == HolderKind::Pack).count();
     assert_eq!(firings(vault.tick_after(30_000)), 0, "not before its cadence");
@@ -138,10 +138,10 @@ fn a_module_pack_is_listed_and_screened_through_the_port_and_its_planned_call_st
     assert_eq!((registered.staged, registered.flagged), (3, 2), "the clean tools wait for the slate, the two steering ones are kept out");
     let server = registered.server;
     // A flagged tool is named in the catalog; one whose NAME trips the screen is named to the Owner alone.
-    let mia = vault.let_in("Mia", Some(home()));
+    let member = vault.let_in("member", Some(home()));
     let names = |catalog: Catalog| catalog.tools.into_iter().filter(|tool| tool.state == ToolState::Flagged).map(|tool| tool.name).collect::<Vec<_>>();
     let asked = CatalogArgs { server: Some(server) };
-    let members: Catalog = decode(&done(vault.call_as(&mia.key, verbs::CATALOG, &asked, home()), &verbs::CATALOG).0);
+    let members: Catalog = decode(&done(vault.call_as(&member.key, verbs::CATALOG, &asked, home()), &verbs::CATALOG).0);
     let mut shown = (names(members), names(catalog(&mut vault, server)));
     shown.0.sort();
     shown.1.sort();

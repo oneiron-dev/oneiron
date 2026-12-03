@@ -34,7 +34,7 @@ fn before_the_owner_attests_a_call_is_refused_not_admitted_and_an_owner_who_sets
     let before = changes(&mut vault);
     vault.reopen();
     let set = vault.set(None, keys::CALL_UNQUALIFIED, Value::Bool(true));
-    done_or_held_and_confirmed(&mut vault, set);
+    vault.done_or_confirmed(set, &core_gate::core_body::part_a::setting::SET);
     assert_eq!(changes(&mut vault), before + 1, "the Owner's change leaves one row in the list of changes");
     // The row is the change itself: its key, from false (or unset) to true, the Owner's own (under no Grant).
     let rows: Vec<core_setting::ChangeRow> = vault.stored_rows().into_iter().filter(|(key, _)| key.table == core_setting::TABLE_CHANGE).filter_map(|(_, row)| row.read_in_form().ok()).collect();
@@ -60,7 +60,7 @@ fn a_call_that_names_a_stale_hash_is_refused_with_the_current_hash_and_nothing_l
     let stale = CallArgs { hash: delete.hash, ..call_args(server, &read, false) };
     let refusal = refused(vault.owner_answer(verbs::CALL_READ, &stale, home()));
     assert_eq!(refusal.word, words::STALE_HASH, "{refusal:?}");
-    let current: String = read.hash.as_bytes().iter().map(|byte| format!("{byte:02x}")).collect();
+    let current = core_pack_api::base::hex::encode(read.hash.as_bytes());
     assert!(refusal.why.ends_with(&current), "the refusal names the current hash: {refusal:?}");
     // The verb of another class names the right one, and a destructive tool without `explicit` only previews.
     let wrong = refused(vault.owner_answer(verbs::CALL_WRITE, &call_args(server, &read, false), home()));
@@ -159,8 +159,8 @@ fn a_member_with_no_grant_for_a_servers_place_reads_neither_the_server_nor_its_t
     let service = server();
     let mut vault = open(&service);
     let server = in_force(&mut vault, "notes", &[READ, DELETE]);
-    let outsider = vault.let_in("Olga", Some(elsewhere()));
-    let insider = vault.let_in("Ines", Some(home()));
+    let outsider = vault.let_in("outsider", Some(elsewhere()));
+    let insider = vault.let_in("insider", Some(home()));
     let every = CatalogArgs { server: None };
     let seen: Catalog = decode(&done(vault.call_as(&insider.key, verbs::CATALOG, &every, home()), &verbs::CATALOG).0);
     assert_eq!((seen.servers.len(), seen.tools.len()), (1, 2), "a member of the place reads the server and its tools");
@@ -323,7 +323,7 @@ fn with_the_screen_switched_off_a_listing_is_not_screened_and_with_the_preview_o
     let before = changes(&mut vault);
     for key in [keys::SCREEN_ON, keys::DESTRUCTIVE_PREVIEW] {
         let set = vault.set(None, key, Value::Bool(false));
-        done_or_held_and_confirmed(&mut vault, set);
+        vault.done_or_confirmed(set, &core_gate::core_body::part_a::setting::SET);
     }
     assert_eq!(changes(&mut vault), before + 2, "each of the Owner's two changes leaves a row");
     let registered = register(&mut vault, "notes", &[DELETE, STEER]);
@@ -341,7 +341,7 @@ fn with_the_screen_switched_off_a_listing_is_not_screened_and_with_the_preview_o
     // The screen is switched on again: the same listing is screened by the verdict of now, and the tool that was
     // admitted unscreened is kept out (old pull request 8893: a refresh drops a tool in force that now trips).
     let set = vault.set(None, keys::SCREEN_ON, Value::Bool(true));
-    done_or_held_and_confirmed(&mut vault, set);
+    vault.done_or_confirmed(set, &core_gate::core_body::part_a::setting::SET);
     let screened: ServerAnswer = vault.owner(verbs::REFRESH, &RefreshArgs { server, document: document(&[DELETE, STEER]) }, home());
     assert_eq!((screened.admitted, screened.flagged), (1, 1), "the tool that hides an instruction is kept out again");
     assert_eq!(tool(&mut vault, server, "list_notes").state, ToolState::Flagged);
@@ -359,17 +359,17 @@ fn a_person_who_holds_the_powers_of_attest_and_admit_flagged_is_still_refused_ow
     let registered = register(&mut vault, "notes", &[READ, STEER]);
     let server = registered.server;
     let flagged = tool(&mut vault, server, "list_notes");
-    let ada = vault.let_in("Ada", Some(home()));
-    vault.give(Holder::person(ada.person), None, &[verbs::ATTEST, verbs::ADMIT_FLAGGED], core_grant::Reach::At(home()));
+    let member = vault.let_in("member", Some(home()));
+    vault.give(Holder::person(member.person), None, &[verbs::ATTEST, verbs::ADMIT_FLAGGED], core_grant::Reach::At(home()));
     // A member's act may be held for the Owner's yes first: his yes to HER act does not make it his own call.
     let word_of = |vault: &mut Vault, answer: CallAnswer| match answer {
         CallAnswer::Refused { refusal, .. } => refusal.word,
         CallAnswer::Held { .. } => vault.confirm_every_open_ask().1.first().expect("her act ends refused after the yes").word.clone(),
         other => panic!("her act is not done: {other:?}"),
     };
-    let attest = vault.call_as(&ada.key, verbs::ATTEST, &AttestArgs { server, declaration_hash: registered.declaration_hash }, home());
+    let attest = vault.call_as(&member.key, verbs::ATTEST, &AttestArgs { server, declaration_hash: registered.declaration_hash }, home());
     let attest = word_of(&mut vault, attest);
-    let lift = vault.call_as(&ada.key, verbs::ADMIT_FLAGGED, &AdmitFlaggedArgs { server, tool: "list_notes".into(), hash: flagged.hash }, home());
+    let lift = vault.call_as(&member.key, verbs::ADMIT_FLAGGED, &AdmitFlaggedArgs { server, tool: "list_notes".into(), hash: flagged.hash }, home());
     let lift = word_of(&mut vault, lift);
     assert_eq!((attest, lift), (words::OWNER_ONLY, words::OWNER_ONLY));
     assert_eq!(tool(&mut vault, server, "list_notes").state, ToolState::Flagged, "the tool is still kept out");

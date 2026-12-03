@@ -4,7 +4,6 @@
 
 #![allow(dead_code)]
 
-use core_gate::types::CallAnswer;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::scope::Place;
 use pack_grant_slate::forms as slate;
@@ -116,12 +115,4 @@ pub fn call_args(server: Id, tool: &ToolSeen, explicit: bool) -> CallArgs {
 /// A server registered, its slate accepted and admitted, and attested by the Owner: in force.
 pub fn in_force(vault: &mut Vault, name: &str, ops: &[Op]) -> Id {
     in_force_from(vault, name, document(ops))
-}
-
-pub fn done_or_held_and_confirmed(vault: &mut Vault, answer: CallAnswer) {
-    match answer {
-        CallAnswer::Done { .. } => {}
-        CallAnswer::Held { .. } => drop(vault.confirm_the_one_open_ask()),
-        other => panic!("the Owner's call is done: {other:?}"),
-    }
 }
