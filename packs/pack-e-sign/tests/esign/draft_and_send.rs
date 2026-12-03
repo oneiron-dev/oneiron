@@ -308,3 +308,18 @@ fn the_send_makes_an_outsiders_link_from_the_acts_random_bytes_and_keeps_its_has
     let made: Vec<LinkRow> = stored_links(&mut vault).into_iter().filter(|(key, _)| key.starts_with(&third.to_stored())).map(|(_, row)| row).collect();
     assert_eq!(made.iter().map(|row| row.recipient.clone()).collect::<Vec<_>>(), [reference("outsider")], "the link is made with the signature before the outsider's turn, once");
 }
+
+/// A link's row goes with its request: after the erase no row of the pack's tables stays, the link's among them.
+#[test]
+fn erase_a_request_sent_to_an_outsider_and_the_links_row_is_gone_with_it() {
+    let mut vault = vault();
+    let signer = vault.let_in("signer-a", Some(home()));
+    let mut document = document(&vault, false, &[("outsider", &signer)], 3_600);
+    document.recipients[0].principal_ref = None;
+    let request = send_document(&mut vault, document);
+    assert_eq!(stored_links(&mut vault).len(), 1, "the send made the outsider's link");
+    vault.erase(&RowKey::by_id(kinds::REQUEST, request), home());
+    vault.ticks_and_refusals(4);
+    let left: Vec<String> = vault.stored_rows().into_iter().filter(|(key, row)| key.table.as_str().starts_with("esign.") || row.kind.as_str().starts_with("esign.")).map(|(key, row)| format!("{} ({})", key.table, row.kind)).collect();
+    assert!(left.is_empty(), "no row of the pack's own tables stays, and no link: {left:?}");
+}
