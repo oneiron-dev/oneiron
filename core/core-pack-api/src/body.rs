@@ -444,13 +444,6 @@ pub trait CoreCalls {
     /// propose. The rules are Memory's; the body names only this trait.
     // CHOICE[T14]: Memory's own code makes the index, mark and lineage rows of a pack's record; the body gets the batch back.
     fn memory(&self) -> &dyn MemoryCalls;
-    /// Need TASK-DEL: the delete of an entity of the calling pack's own kind ([`MemoryCalls::delete_own_kind`],
-    /// with its checks) whose kind the pack declares with a parent field ([`crate::Declaration::parent_fields`]),
-    /// with the caller's pick for its children: [`ChildPick::Cascade`], the whole subtree goes in the same batch, each
-    /// row judged as its own delete; [`ChildPick::Promote`], each child is handed to the deleted one's parent (or
-    /// none). A leaf goes whatever the pick; a parent with no pick is refused (`memory.children_need_a_pick`). A core
-    /// that does not make this move refuses it (`memory.move_not_made`).
-    /// It can NOT reach a row of another pack's kind or of the core's, nor a child the act's reader is not shown.
     /// Need TASK-ABOUT-READ: an ERASE-ONLY bind. The entity at `entity`, of the calling pack's own kind and shown
     /// to the act's reader, goes with the erase of each row of `rows` (each shown to that reader too); else ONE word,
     /// `memory.not_shown`. The batch joins the body's answer. Binding again writes nothing. Unlike
@@ -461,8 +454,27 @@ pub trait CoreCalls {
     fn bind_goes_with(&self, _view: &dyn View, _entity: &RowKey, _rows: &[RowKey]) -> Result<Batch, Refusal> {
         Err(Refusal::new(core_rows::memory::MOVE_NOT_MADE, "this core does not make the move bind_goes_with"))
     }
+    /// Need TASK-DEL: the delete of an entity of the calling pack's own kind ([`MemoryCalls::delete_own_kind`],
+    /// with its checks) whose kind the pack declares with a parent field ([`crate::Declaration::parent_fields`]),
+    /// with the caller's pick for its children: [`ChildPick::Cascade`], the whole subtree goes in the same batch, each
+    /// row judged as its own delete; [`ChildPick::Promote`], each child is handed to the deleted one's parent (or
+    /// none). A leaf goes whatever the pick; a parent with no pick is refused (`memory.children_need_a_pick`). A core
+    /// that does not make this move refuses it (`memory.move_not_made`).
+    /// It can NOT reach a row of another pack's kind or of the core's, nor a child the act's reader is not shown.
     fn delete_own_kind_picked(&self, _view: &dyn View, _cx: &core_rows::memory::WriteContext, _key: &RowKey, _pick: Option<ChildPick>) -> Result<Batch, Refusal> {
         Err(Refusal::new(core_rows::memory::MOVE_NOT_MADE, "this core does not make the move delete_own_kind_picked"))
+    }
+    /// Need C-7: supersedes the claim at `old` ([`core_rows::memory::claim_key`]), a believed claim of the calling
+    /// pack's OWN claim kind `kind` that the act's reader is shown, with `new`, of that kind and the same subject and
+    /// predicate: the new claim names the old ([`core_rows::memory::ClaimBody::supersedes`]) and the old reads as
+    /// superseded (closed as replaced, `replaced_by` the new id) once the new one is believed. The answer is the new
+    /// claim's id and the batch, which joins the body's answer. Else ONE word, `memory.not_shown`, for an old claim
+    /// that is not there, not shown, of another kind or about another subject. A core that does not make this move
+    /// refuses it (`memory.move_not_made`).
+    /// It can NOT reach a claim of another pack's kind or of the core's, nor one the reader is not shown, nor change a
+    /// word of the old claim; a model's claim never replaces what a person stated.
+    fn supersede_own_claim(&self, _view: &dyn View, _kind: &core_rows::store::KindDecl, _cx: &core_rows::memory::WriteContext, _old: &RowKey, _new: core_rows::memory::NewClaim) -> Result<(core_rows::memory::ClaimId, Batch), Refusal> {
+        Err(Refusal::new(core_rows::memory::MOVE_NOT_MADE, "this core does not make the move supersede_own_claim"))
     }
     /// Need G80: the value in force of one of the calling pack's OWN keys at one row of a kind the pack declared
     /// (`person: None`), or one person's own value at that row. The key declares the kind (`KeyDecl::rows_of`); the
