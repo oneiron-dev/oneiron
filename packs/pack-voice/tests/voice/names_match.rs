@@ -69,8 +69,8 @@ fn a_call_of_the_hub_is_written_and_its_answer_read_byte_for_byte_as_the_hub_doe
 
     use pack_model_routing::verbs;
     assert_eq!(
-        [mine::names::MODEL_TRANSCRIBE, mine::names::MODEL_SPEAK, mine::names::MODEL_GENERATE_UNKEPT, mine::names::MODEL_BIND, mine::names::MODEL_ATTEMPT_FREE, mine::names::MODEL_ATTEMPT_FREE_UNKEPT, mine::names::MODEL_OFFERS],
-        [verbs::TRANSCRIBE, verbs::SPEAK, verbs::GENERATE_UNKEPT, verbs::BIND, verbs::ATTEMPT_FREE, verbs::ATTEMPT_FREE_UNKEPT, verbs::OFFERS]
+        [mine::names::MODEL_TRANSCRIBE_UNKEPT, mine::names::MODEL_SPEAK_UNKEPT, mine::names::MODEL_GENERATE_UNKEPT, mine::names::MODEL_BIND, mine::names::MODEL_ATTEMPT_FREE_UNKEPT, mine::names::MODEL_OFFERS],
+        [verbs::TRANSCRIBE_UNKEPT, verbs::SPEAK_UNKEPT, verbs::GENERATE_UNKEPT, verbs::BIND, verbs::ATTEMPT_FREE_UNKEPT, verbs::OFFERS]
     );
 
     assert_eq!(mine::names::MODEL_FILL, pack_model_routing::kinds::FILL, "the row a caller held first names");

@@ -57,7 +57,7 @@ pub fn declaration() -> Declaration {
         role_presets: vec![RolePreset { role: MEMBER, powers: vec![verbs::SAY, verbs::SESSIONS] }],
     };
     // A call this body makes runs with the pack in the chain of holders beside the caller, so the pack's own
-    // Grant names each verb of another pack the body calls, and the two verbs the hub's walk calls inside them.
+    // Grant names each verb of another pack the body calls, and the verb the hub's walk calls inside them (its unkept attempt).
     d.grant_asked = GrantAsked { powers: called::names::ALL_CALLED.iter().cloned().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     // The table of outside requests stays empty: this pack makes no request outside the vault.

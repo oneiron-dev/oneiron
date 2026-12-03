@@ -565,10 +565,11 @@ impl At<'_> {
         // over (the old record wrote both rows once the answer had stopped): a reply whose model call fails
         // leaves no turn behind, so the same part handed in again writes none twice.
         let persons_turn = self.keeps_turns().then(|| OwedTurn { text: heard.to_string(), complete: true, once: once_key(state.session, epoch, TurnOf::Person) });
-        // The voice is bound before the reply's model is asked, to an offer of its own provider: a voice that
-        // cannot be bound stops the reply before any word of it is made. It is bound again for each clause.
+        // The voice is bound before the reply's model is asked, and an offer of its own provider must be able to
+        // speak: a voice that cannot be bound stops the reply before any word of it is made. Each clause names it
+        // with its provider, so the hub's walk keeps it there.
         if let Some(voice) = self.voice_of(state.start.voice.as_ref())? {
-            self.offers_of_the_voices_provider(&voice)?;
+            self.voice_can_speak(&voice)?;
         }
         let found = self.recalled(heard, &state.roster)?;
         // The reply's model is told what the person heard of the reply before, then what recall found, then the
@@ -726,10 +727,11 @@ impl At<'_> {
 
     /// One hearing call: the clip in, its words out.
     fn hear(&self, wav: &[u8]) -> Result<HeardWords, Refusal> {
-        // NAMES[model-routing]: `model.transcribe`, bound by the role the old code bound hearing by.
+        // NAMES[model-routing]: `model.transcribe.unkept`, bound by the role the old code bound hearing by. Off the
+        // record: the Gate keeps no answer of it, so the words heard stand in no kept answer.
         let clip = Part::Audio { media_type: WAV.to_string(), data: base64::engine::general_purpose::STANDARD.encode(wav) };
         let asked = CallAsked::of(Bind::Role(names::ROLE_HEAR.to_string()), vec![Message { role: Role::User, parts: vec![clip] }]);
-        Ok(heard_words(self.call_or_refuse::<_, CallAnswered>(&names::MODEL_TRANSCRIBE, &asked)?.texts()))
+        Ok(heard_words(self.call_or_refuse::<_, CallAnswered>(&names::MODEL_TRANSCRIBE_UNKEPT, &asked)?.texts()))
     }
 
     /// Whether a sentence may be said, by the verdict of the pack `egress-policy`.
@@ -745,18 +747,17 @@ impl At<'_> {
     }
 
     /// ONE RULE FOR BOTH DOORS, a part of a call and `voice.say`. With keeping off NOTHING of what is heard or
-    /// said may be kept anywhere this pack can reach. A reply is asked off the record of the hub, but the hub's
-    /// hearing and speaking calls keep their answers (the words heard, the clip) until it has twins of them that
-    /// keep none. Until then nothing is heard and nothing is spoken with keeping off: the act is refused before
-    /// any nested call of it.
-    // NAMES-GAP[model-routing]: `model.transcribe.unkept`, `model.speak.unkept`.
+    /// said may be kept anywhere this pack can reach. The hub's calls are all asked off the record now, and keep
+    /// no answer; no door yet proves that every other inner call of a call (recall, the verdict) keeps nothing of
+    /// it either. Until one does, nothing is heard and nothing is spoken with keeping off: the act is refused
+    /// before any nested call of it.
     pub(super) fn served_only_while_kept(&self) -> Result<(), Refusal> {
         if self.keeps_turns() {
             return Ok(());
         }
         Err(Refusal::new(
             words::KEEPING_OFF_NOT_SERVED,
-            format!("{key} is off, so nothing heard or said may be kept; the hub's hearing and speaking calls keep their answers (it has no model.transcribe.unkept and no model.speak.unkept yet), so nothing is heard and nothing is spoken. Set {key} on to let it through", key = keys::TRANSCRIPTS_KEEP),
+            format!("{key} is off, so nothing heard or said may be kept, and this pack does not yet prove that no inner call of a call keeps it: nothing is heard and nothing is spoken. Set {key} on to let it through", key = keys::TRANSCRIPTS_KEEP),
         ))
     }
 

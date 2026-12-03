@@ -8,7 +8,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::{ActInput, Audience};
 use pack_model_routing::forms::CallKind;
-use pack_voice::forms::{CallRow, CallStart, PartIn, PartOut, Said, SayAsked, SessionPart, SessionParts, SessionsLive, SoundPart};
+use pack_voice::forms::{CallRow, CallStart, PartIn, PartOut, Said, SayAsked, SessionPart, SessionParts, SessionsLive, SoundPart, VoiceWanted};
 use pack_voice::{keys, kinds, receipt_words, verbs, words};
 use proofs_host::{Vault, refused};
 use std::collections::BTreeMap;
@@ -56,10 +56,9 @@ fn handed_out(text: &str) -> Vec<u8> {
     sound_of(text)
 }
 
-// Sentence 1, as far as it holds today: the sound comes in parts; no row holds it, and no kept answer of a
-// `voice.*` verb; each part is one receipt of `model.speak` under the act. NOT in it: "no kept answer of the Store
-// holds sound". The hub keeps the answers of `model.speak` and of its attempt (it has no twin off the record for
-// speech), and the last assertion pins that as today: it turns round when the hub offers one.
+// Sentence 1: the sound comes in parts; no row holds it, and no kept answer of the Store; each part is one
+// receipt of `model.speak.unkept` under the act. The speech call is asked off the record, so the Gate keeps no
+// answer of it or of its attempt. NOT in it: a number on the act's own receipt (VOICE-N1).
 #[test]
 fn voice_say_with_a_filler_of_the_speech_slot_returns_sound_in_parts_and_no_row_and_no_kept_answer_of_a_voice_verb_holds_sound_and_each_part_is_one_speech_receipt_under_the_act() {
     let mut vault = vault();
@@ -71,9 +70,9 @@ fn voice_say_with_a_filler_of_the_speech_slot_returns_sound_in_parts_and_no_row_
     for (clause, (part, piece)) in said.parts.iter().zip(PIECES).enumerate() {
         assert_eq!((part.clause, part.sample_rate, &part.pcm), (clause as u64, SAMPLE_RATE, &handed_out(piece)), "the parts come in the text's order");
     }
-    // The receipts: the act's own, and one of `model.speak` under it for each part.
+    // The receipts: the act's own, and one of `model.speak.unkept` under it for each part.
     let receipts: Vec<Receipt> = rows_in_form(&mut vault, &Name::new("gate.receipt"));
-    let speech: Vec<_> = receipts.iter().filter(|stored| stored.verb.as_str() == "model.speak" && stored.end == ReceiptEnd::Applied).collect();
+    let speech: Vec<_> = receipts.iter().filter(|stored| stored.verb.as_str() == "model.speak.unkept" && stored.end == ReceiptEnd::Applied).collect();
     assert_eq!(speech.len(), said.parts.len(), "the receipts count the parts: {receipts:?}");
     assert!(speech.iter().all(|stored| stored.outer == Some(receipt.call)), "each names the act as its outer act");
     assert_eq!(asked(&mut vault).iter().map(|asked| (asked.kind, asked.bytes)).collect::<Vec<_>>(), PIECES.map(|piece| (CallKind::Speak, piece.len() as u64)), "the filler was handed each piece once");
@@ -84,9 +83,29 @@ fn voice_say_with_a_filler_of_the_speech_slot_returns_sound_in_parts_and_no_row_
         assert_eq!(vault.tables_holding(&piece.as_bytes()[..19]), Vec::<String>::new());
     }
     assert!(vault.stored_rows().iter().all(|(key, row)| !key.table.as_str().starts_with("voice.") && !row.kind.as_str().starts_with("voice.")), "the pack keeps no row");
-    // TODAY: the clip, as the hub's forms carry it, stands in the Gate's kept answers of the hub's own verbs.
-    let kept = vault.tables_holding(&clip_of(PIECES[0]).as_bytes()[..64]);
-    assert!(!kept.is_empty() && kept.iter().all(|table| table.starts_with("gate.call")), "the hub's kept answers hold the clip, and nothing else does: {kept:?}");
+    // No kept answer of the Store holds the clip as the hub's forms carry it: the hub's speech call keeps none.
+    assert_eq!(vault.tables_holding(&clip_of(PIECES[0]).as_bytes()[..64]), Vec::<String>::new(), "no stored row holds the clip");
+}
+
+// The hub's rule for a named voice, and the failover of the second reading (`body/say.rs`): a voice is written
+// with its provider, so the hub's walk asks only that provider's offers, wherever they stand in the role, hands the
+// filler the voice's id alone, and never fails over to another provider. The pack's own check of the walk's offer
+// is gone: this door is what proves the rule.
+#[test]
+fn a_voice_named_with_its_provider_is_said_by_its_offer_behind_a_paid_offer_of_another_and_never_reaches_the_other_provider_when_its_own_offer_fails() {
+    let say = SayAsked { text: "hello there".to_string(), voice: Some(VoiceWanted { label: "narrator".to_string(), provider: Name::new(PROVIDER_P) }) };
+    // The role [q1 paid by use, p1, q2]: its first bound offer is Q's. P's p1 says the clause, and Q is never asked.
+    let mut vault = vault_of_two_providers(&["q1", "p1", "q2"]);
+    let answer = vault.owner_answer(verbs::SAY, &say, home());
+    let CallAnswer::Done { output, .. } = answer else { panic!("the clause is said in P's voice: {answer:?}") };
+    assert_eq!(proofs_host::decode::<Said>(&output).parts.len(), 1);
+    let handed: Vec<(String, Option<String>)> = asked(&mut vault).into_iter().map(|asked| (asked.model, asked.voice)).collect();
+    assert_eq!(handed, [(WIRE_P1.to_string(), Some(VOICE_OF_P.to_string()))], "P's offer alone was asked, and handed the voice's id alone");
+    // The role [p-fails, q2]: P's only offer fails, and the walk does not fail over to Q's able offer.
+    let mut vault = vault_of_two_providers(&["p-fails", "q2"]);
+    let refusal = refused(vault.owner_answer(verbs::SAY, &say, home()));
+    assert!(refusal.word == words::CALL_REFUSED && refusal.why.contains("model.voice_not_served"), "{refusal}");
+    assert_eq!(asked(&mut vault), Vec::new(), "no request reached Q's offer (and the failed one wrote no row)");
 }
 
 // Sentence 7.
@@ -145,18 +164,16 @@ fn one_spoken_question_is_heard_answered_and_spoken_a_cut_stops_the_player_and_t
     assert_eq!(kept.iter().map(|turn| (turn.text.as_str(), turn.complete)).collect::<Vec<_>>(), [(HEARD_WORDS, true)], "{kept:?}");
     assert_eq!(vault.tables_holding(b"answer-4c1d"), Vec::<String>::new());
     assert_eq!(vault.tables_holding(&handed_out(first)), Vec::<String>::new());
-    // TODAY: beside the turn, the words heard stand in the Gate's kept answers of `model.transcribe` and its
-    // attempt: the hub has no twin off the record for hearing (`NAMES-GAP[model-routing]`). This turns round when
-    // it has one.
+    // The words heard stand in the turn alone: the hub's hearing call is asked off the record and keeps no answer.
     let holding = vault.tables_holding(b"what-was-heard-3b7e");
-    assert!(holding.iter().any(|table| table.starts_with("gate.call")) && holding.iter().all(|table| table.starts_with("gate.call") || table.starts_with("talk.turn")), "{holding:?}");
+    assert!(!holding.is_empty() && holding.iter().all(|table| table.starts_with("talk.turn")), "{holding:?}");
     let stored = vault.stored_rows();
     assert!(stored.iter().all(|(key, row)| !key.table.as_str().starts_with("voice.") && !row.kind.as_str().starts_with("voice.")), "no row of the pack");
     vault.reopen();
 }
 
 // Reading lines 6 and 7, through the real Gate and the real Setting: with `voice.transcripts.keep` off nothing of a
-// call may be kept, and the hub's hearing and speaking calls keep their answers; so such a call does not start,
+// call may be kept, and the pack does not yet prove that no inner call of a call keeps it; so such a call does not start,
 // and a live call whose keeping the Owner switches off hears no more. No request of it reaches a filler.
 #[test]
 fn with_voice_transcripts_keep_off_a_call_does_not_start_or_hear_and_a_text_is_not_said_and_the_refusal_names_the_key_and_no_request_reaches_a_filler() {
@@ -166,7 +183,7 @@ fn with_voice_transcripts_keep_off_a_call_does_not_start_or_hear_and_a_text_is_n
     let first = SessionPart { state: None, at_ms: 0, part: PartIn::Start(start()) };
     let refusal = refused(vault.owner_answer(verbs::SESSION, &first, home()));
     assert_eq!(refusal.word, words::KEEPING_OFF_NOT_SERVED);
-    assert!(refusal.why.contains("voice.transcripts.keep") && refusal.why.contains("model.transcribe.unkept"), "the refusal names the key that lets the call through, and why: {refusal}");
+    assert!(refusal.why.contains("voice.transcripts.keep") && refusal.why.contains("no inner call"), "the refusal names the key that lets the call through, and why: {refusal}");
     let sound = SessionPart { state: Some(live.state.clone()), at_ms: 1_000, part: utterance() };
     assert_eq!(refused(vault.owner_answer(verbs::SESSION, &sound, home())).word, words::KEEPING_OFF_NOT_SERVED);
     // One rule for both doors: a text is not said aloud either (the kept answer of the speech call would hold it).
