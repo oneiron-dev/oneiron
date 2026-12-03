@@ -660,11 +660,11 @@ pub fn setting_at_row(
     }
     let place = *row_place.place();
     let chain = match place.project {
-        Axis::One(project) => core_project::parent_chain(view.whole(), ProjectId(project))?,
+        Axis::One(project) => core_project::parent_chain(&view.whole(), ProjectId(project))?,
         Axis::Whole => ParentChain::alone(place),
     };
     let at = ReadAt { chain, person, machine: Some(machine), item: None, row: Some(row_place) };
-    Ok(value_in_force(view.whole(), keys, key, &at)?.value)
+    Ok(value_in_force(&view.whole(), keys, key, &at)?.value)
 }
 
 // ---------------------------------------------------------------------------------------------
