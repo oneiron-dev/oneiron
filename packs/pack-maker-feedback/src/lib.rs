@@ -128,6 +128,8 @@ pub mod keys {
     pub const SEND_PLAIN_HTTP: Name = Name::new("feedback.send.plain_http");
     /// Whether this vault takes in feedback from outside.
     pub const INBOX_OPEN: Name = Name::new("feedback.inbox.open");
+    /// The most bytes one note or one bundle that comes in may have.
+    pub const INBOX_MAX_BYTES: Name = Name::new("feedback.inbox.max_bytes");
     /// Notes taken from one sender in one hour.
     pub const INBOX_FLOOD_PER_SENDER: Name = Name::new("feedback.inbox.flood.per_sender");
     /// Notes taken from everyone in one hour.
@@ -193,6 +195,8 @@ pub mod words {
     pub const INBOX_SHUT: Name = Name::new("feedback.inbox_shut");
     /// The inbox took its hour's notes: the Settings `feedback.inbox.flood.per_sender` and `.all` hold the numbers.
     pub const INBOX_FLOOD: Name = Name::new("feedback.inbox_flood");
+    /// A note or a bundle longer than the inbox takes: the Setting `feedback.inbox.max_bytes` holds the number.
+    pub const NOTE_TOO_LONG: Name = Name::new("feedback.note_too_long");
     /// A note that is empty, or names a category outside the closed list.
     pub const NOTE_REFUSED: Name = Name::new("feedback.note_refused");
     /// No interview of that id is shown at the call's place, or it is another person's.
@@ -204,7 +208,7 @@ pub mod words {
     pub const ERROR_WORDS: &[Name] = &[
         INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_ISSUE, LOCAL_REPORT, NO_SUCH_BUNDLE, DIGEST_MISMATCH, WRONG_STATE,
         MAKER_NOT_BOUND, BAD_ADDRESS, NOT_ENCRYPTED, BUNDLE_REFUSED, RETRY_NOT_PROVED, INBOX_SHUT, INBOX_FLOOD,
-        NOTE_REFUSED, NO_SUCH_INTERVIEW, DIGEST_REFUSED, OVER_BOUND,
+        NOTE_TOO_LONG, NOTE_REFUSED, NO_SUCH_INTERVIEW, DIGEST_REFUSED, OVER_BOUND,
     ];
 }
 

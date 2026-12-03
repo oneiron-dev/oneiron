@@ -62,6 +62,10 @@ pub(super) fn take(body: &FeedbackBody, cx: &ActContext, view: &dyn View, core: 
     let flood = Draft::in_form(key.clone(), kinds::FLOOD, cx.place, &FloodRow { started_at: window.started_at, all: window.all, by_sender }).map_err(|_| Refusal::new(words::INBOX_FLOOD, "the flood window does not write in its stored form"))?;
     let expected = stored.map_or(Expected::Absent, |row| Expected::Version(row.version()));
 
+    let longest = args.note.as_ref().map_or(0, String::len).max(args.bundle.as_ref().map_or(0, Vec::len));
+    if longest as u64 > body.number(cx, &keys::INBOX_MAX_BYTES) {
+        return Err(Refusal::new(words::NOTE_TOO_LONG, "the note is too long: the Setting feedback.inbox.max_bytes holds the number"));
+    }
     let (how, text, mut fields) = match (args.bundle, args.encoding) {
         (Some(bytes), Some(token)) => {
             let encoding = BundleEncoding::from_token(&token).map_err(bundle_refused)?;

@@ -120,35 +120,50 @@ fn a_send_the_makers_host_refuses_is_not_delivered_and_a_retry_sends_the_same_by
 }
 
 /// Sentence 8, as far as the core lets it be tried (a caller with no Grant is need G16): a note lands through
-/// `feedback.take` only while the inbox is open; the answer holds an id and nothing else; a Member who is no
-/// Admin does not read what arrived; the flood keys refuse past their number.
+/// `feedback.take` only while the inbox is open; the answer holds an id and nothing else; a Member who reaches
+/// another place than the inbox's reads nothing of what arrived, by the pack's list or by the core's own search;
+/// the flood keys and the byte bound of the old inbox refuse past their numbers.
 #[test]
 fn a_note_lands_through_take_its_answer_reads_nothing_a_member_does_not_read_what_arrived_and_the_flood_keys_refuse() {
+    use core_gate::core_body::part_a::memory as memory_verbs;
+    use core_pack_api::base::register::Name;
+    let inbox = elsewhere;
     let mut vault = Vault::installed();
     let note = |text: &str| TakeArgs { note: Some(text.into()), category: Some("papercut".into()), bundle: None, encoding: None, sender: Some([7; 16]) };
-    let shut = refused(vault.owner_answer(verbs::TAKE, &note("the saffron lantern flickers"), home()));
+    let shut = refused(vault.owner_answer(verbs::TAKE, &note("the saffron lantern flickers"), inbox()));
     assert_eq!(shut.word, words::INBOX_SHUT, "{}", shut.why);
-    done(vault.set(None, keys::INBOX_OPEN, Value::Bool(true)), &core_pack_api::base::register::Name::new("setting.set"));
-    done(vault.set(None, keys::INBOX_FLOOD_PER_SENDER, Value::Int(2)), &core_pack_api::base::register::Name::new("setting.set"));
+    for (key, value) in [(keys::INBOX_OPEN, Value::Bool(true)), (keys::INBOX_FLOOD_PER_SENDER, Value::Int(2)), (keys::INBOX_MAX_BYTES, Value::Int(64))] {
+        done(vault.set(None, key, value), &Name::new("setting.set"));
+    }
     vault.ticks(1);
-    let (output, _) = done(vault.owner_answer(verbs::TAKE, &note("the saffron lantern flickers"), home()), &verbs::TAKE);
+    let (output, _) = done(vault.owner_answer(verbs::TAKE, &note("the saffron lantern flickers"), inbox()), &verbs::TAKE);
     let taken: Taken = decode(&output);
     assert_eq!(output, postcard::to_allocvec(&taken).expect("plain data"), "the answer is one id and nothing of the vault");
-    let arrived: Vec<ArrivedSeen> = vault.owner(verbs::ARRIVED_LIST, &ListArgs::default(), home());
+    let arrived: Vec<ArrivedSeen> = vault.owner(verbs::ARRIVED_LIST, &ListArgs::default(), inbox());
     assert_eq!(arrived.len(), 1);
     assert_eq!((arrived[0].arrived, arrived[0].how, arrived[0].text.as_str(), arrived[0].category.as_deref()), (taken.arrived, ArrivedHow::Note, "the saffron lantern flickers", Some("papercut")));
 
+    // The inbox is a place of its own. A Member of the home world reads nothing of it: not by the pack's list
+    // (she holds no power at the inbox, and the list is no Member's power at home), not by the core's search.
+    let query = memory_verbs::SearchQuery { words: Some("saffron".into()), vector: None, tables: vec![core_pack_api::rows::memory::TABLE_RECORD], limit: 0 };
+    let found: Vec<memory_verbs::SearchHit> = vault.owner(memory_verbs::SEARCH, &query, inbox());
+    assert_eq!(found.len(), 1, "the core's search finds the note by its words at the inbox");
     let mia = vault.let_in("Mia", Some(home()));
+    let hers: Vec<memory_verbs::SearchHit> = vault.done_by(Some(mia.key.clone()), memory_verbs::SEARCH, &query, home());
+    assert!(hers.is_empty(), "a Member of another place finds nothing of what arrived");
+    assert!(matches!(vault.call_as(&mia.key, verbs::ARRIVED_LIST, &ListArgs::default(), inbox()), CallAnswer::Refused { .. }), "she holds no power at the inbox");
     let not_hers = refused(vault.call_as(&mia.key, verbs::ARRIVED_LIST, &ListArgs::default(), home()));
-    assert_eq!(not_hers.word.as_str(), "grant.missing_power", "a Member who is no Admin does not read what arrived: {}", not_hers.why);
+    assert_eq!(not_hers.word.as_str(), "grant.missing_power", "the list is no Member's power: {}", not_hers.why);
 
-    done(vault.owner_answer(verbs::TAKE, &note("a second note"), home()), &verbs::TAKE);
-    let flood = refused(vault.owner_answer(verbs::TAKE, &note("a third note"), home()));
+    done(vault.owner_answer(verbs::TAKE, &note("a second note"), inbox()), &verbs::TAKE);
+    let flood = refused(vault.owner_answer(verbs::TAKE, &note("a third note"), inbox()));
     assert_eq!(flood.word, words::INBOX_FLOOD, "{}", flood.why);
     let other_sender = TakeArgs { sender: Some([9; 16]), ..note("a note from another sender") };
-    done(vault.owner_answer(verbs::TAKE, &other_sender, home()), &verbs::TAKE);
-    let empty = refused(vault.owner_answer(verbs::TAKE, &TakeArgs { note: Some("  ".into()), ..other_sender }, home()));
+    done(vault.owner_answer(verbs::TAKE, &other_sender, inbox()), &verbs::TAKE);
+    let empty = refused(vault.owner_answer(verbs::TAKE, &TakeArgs { note: Some("  ".into()), ..other_sender.clone() }, inbox()));
     assert_eq!(empty.word, words::NOTE_REFUSED);
+    let long = refused(vault.owner_answer(verbs::TAKE, &TakeArgs { note: Some("x".repeat(65)), ..other_sender }, inbox()));
+    assert_eq!(long.word, words::NOTE_TOO_LONG, "{}", long.why);
 }
 
 /// Sentence 9, the secret leaving: a Member cannot set one of the five risky keys and the Owner can; with

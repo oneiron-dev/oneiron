@@ -5,12 +5,12 @@
 
 use super::{FeedbackBody, done, id_of_text, id_text, write_context};
 use crate::forms::{MakerBind, MakerMoved, MakerRef};
-use crate::{kinds, words};
+use crate::{kinds, purposes, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::memory::{EntityBody, EntityId, NewEntity, Source, TABLE_ENTITY, WriterClass};
-use core_pack_api::rows::scope::level;
-use core_pack_api::rows::store::{RowKey, View};
+use core_pack_api::rows::memory::{EntityBody, Filter, NewEntity, Source, TABLE_ENTITY, WriterClass};
+use core_pack_api::rows::scope::{Moment, level};
+use core_pack_api::rows::store::{Batch, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls};
 use std::collections::BTreeMap;
 
@@ -34,19 +34,35 @@ impl Binding {
     }
 }
 
-/// The key of a maker's binding: Memory's id of the entity whose origin is the maker's id.
-pub(super) fn maker_key(maker: Id) -> RowKey {
-    RowKey::by_id(TABLE_ENTITY, EntityId::of(&[kinds::MAKER.as_str().as_bytes(), &maker.to_stored()]).0)
+/// The bindings that stand for a maker in the act's view. A bind puts a new entity each time (a key a delete
+/// or an erase closed is never written again), so a maker's binding is found by the maker's id in its fields.
+fn standing(view: &dyn View, core: &dyn CoreCalls, maker: Id) -> Vec<(RowKey, Moment, EntityBody)> {
+    let named = id_text(maker);
+    let seen = core.memory().read_rows(view, &TABLE_ENTITY, &Filter { kinds: vec![kinds::MAKER], ..Filter::default() }, 0);
+    seen.into_iter().filter_map(|seen| Some((seen.key, seen.row.stamp.when, seen.row.read::<EntityBody>()?))).filter(|(_, _, entity)| entity.fields.get("maker") == Some(&named)).collect()
 }
 
-/// The binding the act's view gives for a maker; none: not bound, or bound where this act does not reach.
+/// The binding the act's view gives for a maker; none: not bound, or bound where this act does not reach. Where
+/// two stand (two machines bound the same maker apart), the later write is read, and of two at one moment the
+/// greater key: the same rows give the same address.
 pub(super) fn binding_of(view: &dyn View, core: &dyn CoreCalls, maker: Id) -> Option<Binding> {
-    let entity: EntityBody = core.memory().read_row(view, &maker_key(maker)).filter(|row| row.kind == kinds::MAKER)?.read()?;
+    let (_, _, entity) = standing(view, core, maker).into_iter().max_by(|a, b| (a.1, &a.0).cmp(&(b.1, &b.0)))?;
     let login = match entity.fields.get("login") {
         Some(text) => Some(id_of_text(text)?),
         None => None,
     };
     Some(Binding { host: entity.fields.get("host")?.clone(), path: entity.fields.get("path")?.clone(), login, encrypted: entity.fields.get("encrypted").map(String::as_str) == Some("true") })
+}
+
+/// The deletes of every binding that stands for a maker, as one batch.
+fn unbound(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, maker: Id) -> Result<(usize, Batch), Refusal> {
+    let writer = write_context(cx, core, WriterClass::Human);
+    let keys: Vec<RowKey> = standing(view, core, maker).into_iter().map(|(key, _, _)| key).collect();
+    let mut batch = Batch::new();
+    for key in &keys {
+        batch = batch.and(core.memory().delete_own_kind(view, &writer, key)?);
+    }
+    Ok((keys.len(), batch))
 }
 
 /// A bare host with an optional port: letters, digits, dots and hyphens, then `:` and digits. No scheme, no
@@ -64,28 +80,32 @@ fn plain_path(path: &str) -> bool {
     path.len() <= PATH_MAX_BYTES && path.strip_prefix('/').is_some_and(|rest| rest.split('/').all(segment))
 }
 
-/// `feedback.maker.bind`: the address and the token's handle for one maker. A second bind replaces the first.
+/// `feedback.maker.bind`: the address and the token's handle for one maker. A bind over a binding that stands
+/// replaces it: the earlier entity is deleted in the same batch.
 pub(super) fn bind(body: &FeedbackBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: MakerBind) -> Result<Answer, Refusal> {
     if !bare_host(&args.host) || !plain_path(&args.path) {
         return Err(Refusal::new(words::BAD_ADDRESS, "a maker's address is a bare host with an optional port, and a plain path that starts with a slash"));
     }
-    let mut fields = BTreeMap::from([("host".to_string(), args.host), ("path".to_string(), args.path), ("encrypted".to_string(), args.encrypted.to_string())]);
+    let mut fields = BTreeMap::from([("maker".to_string(), id_text(args.maker)), ("host".to_string(), args.host), ("path".to_string(), args.path), ("encrypted".to_string(), args.encrypted.to_string())]);
     if let Some(login) = args.login {
         fields.insert("login".to_string(), id_text(login));
     }
     let writer = write_context(cx, core, WriterClass::Human);
     let source = if writer.writer.class == WriterClass::Human { Source::UserStated } else { Source::Generated };
-    let new = NewEntity { origin: args.maker.to_stored().to_vec(), place: cx.place, label: "maker".to_string(), fields, level: level::PRIVATE, document: None, source, written_from: Vec::new() };
-    let (_, batch) = core.memory().put_entity(view, body.kind(&kinds::MAKER), &writer, new)?;
-    done(&MakerMoved { maker: args.maker, bound: true }, batch)
+    let (_, earlier) = unbound(cx, view, core, args.maker)?;
+    // The origin names the maker and the act that bound it: a new key for each bind.
+    let origin = Id::of(purposes::MAKER, &[&args.maker.to_stored(), &cx.act.to_stored()]).to_stored().to_vec();
+    let new = NewEntity { origin, place: cx.place, label: "maker".to_string(), fields, level: level::PRIVATE, document: None, source, written_from: Vec::new() };
+    let (_, put) = core.memory().put_entity(view, body.kind(&kinds::MAKER), &writer, new)?;
+    done(&MakerMoved { maker: args.maker, bound: true }, earlier.and(put))
 }
 
 /// `feedback.maker.unbind`: the binding is deleted; a send to that maker is refused until it is bound again.
 pub(super) fn unbind(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: MakerRef) -> Result<Answer, Refusal> {
-    if binding_of(view, core, args.maker).is_none() {
+    let (stood, batch) = unbound(cx, view, core, args.maker)?;
+    if stood == 0 {
         return Err(Refusal::new(words::MAKER_NOT_BOUND, "no address stands for that maker here"));
     }
-    let batch = core.memory().delete_own_kind(view, &write_context(cx, core, WriterClass::Human), &maker_key(args.maker))?;
     done(&MakerMoved { maker: args.maker, bound: false }, batch)
 }
 

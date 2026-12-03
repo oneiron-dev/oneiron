@@ -21,6 +21,9 @@ pub const TRIAGE_SKILL: &[u8] = include_bytes!("../skills/feedback-triage/SKILL.
 /// The code host of the request table: the one host whose shapes the pack knows before a maker is bound.
 pub const CODE_HOST: &str = "api.github.com";
 
+/// The most bytes of one note or bundle that comes in, today: the old inbox's limits row.
+pub const INBOX_MAX_BYTES: i64 = 128 * 1024;
+
 /// The pack's declaration.
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
@@ -100,10 +103,10 @@ fn declared_verbs() -> Vec<VerbDecl> {
         sending(verbs::SEND, form::SEND_ARGS, form::DELIVERY_MOVED),
         sending(verbs::RETRY, form::RETRY_ARGS, form::DELIVERY_MOVED),
         core_only(verbs::SEND_SETTLE, form::OUTCOME_TOLD, form::NOTHING),
-        // A close deletes an interview that was not settled: it takes back the open and every submit. Nothing
-        // restores a deleted digest, so the close states no undo.
+        // A close deletes an interview that was not settled: it takes back the open. A submit replaces the text
+        // and no verb puts the earlier text back; nothing restores a deleted digest: both state no undo.
         work(verbs::INTERVIEW_OPEN, form::INTERVIEW_OPEN, form::INTERVIEW_MOVED, by(verbs::INTERVIEW_CLOSE)),
-        work(verbs::INTERVIEW_SUBMIT, form::INTERVIEW_SUBMIT, form::INTERVIEW_MOVED, by(verbs::INTERVIEW_CLOSE)),
+        work(verbs::INTERVIEW_SUBMIT, form::INTERVIEW_SUBMIT, form::INTERVIEW_MOVED, Undo::Unstated),
         VerbDecl::read(verbs::INTERVIEW_READ, form::INTERVIEW_REF, form::INTERVIEW_SEEN),
         sending(verbs::INTERVIEW_SETTLE, form::INTERVIEW_SETTLE, form::DELIVERY_MOVED),
         work(verbs::INTERVIEW_CLOSE, form::INTERVIEW_REF, form::INTERVIEW_MOVED, Undo::Unstated),
@@ -125,6 +128,8 @@ fn declared_keys() -> Vec<KeyDecl> {
         // Intent 8613: the Owner may relax the encrypted connection; off and unreadable keep it required.
         off(keys::SEND_PLAIN_HTTP).risky(),
         off(keys::INBOX_OPEN),
+        // The old limits row of the inbox's body: 128 KiB (old `crates/oneiron-server/src/config/limits.rs`).
+        int(keys::INBOX_MAX_BYTES, INBOX_MAX_BYTES),
         int(keys::INBOX_FLOOD_PER_SENDER, i64::from(DEFAULT_FLOOD_PER_SENDER)),
         int(keys::INBOX_FLOOD_ALL, i64::from(DEFAULT_FLOOD_ALL)),
     ]

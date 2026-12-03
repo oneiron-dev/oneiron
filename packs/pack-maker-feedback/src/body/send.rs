@@ -146,8 +146,9 @@ pub(super) fn settle(cx: &ActContext, view: &dyn View, told: OutcomeTold) -> Res
     let word = match told.outcome {
         OutsideOutcome::Sent { answer } => match FarAnswer::read(&answer) {
             Some(answer) if proves_taken(row.to_the_code_host, &answer) => (row.state = DeliveryState::Sent, words::SENT).1,
-            // The maker's host answered and refused: a client's or a server's error is no delivery.
-            Some(answer) if answer.status >= 400 => (row.state = DeliveryState::NotDelivered, words::NOT_DELIVERED).1,
+            // The maker's host answered and did not take it: a redirect (none is followed), a client's or a
+            // server's error is no delivery.
+            Some(answer) if answer.status >= 300 => (row.state = DeliveryState::NotDelivered, words::NOT_DELIVERED).1,
             _ => (row.state = DeliveryState::Uncertain, words::UNCERTAIN).1,
         },
         OutsideOutcome::Failed { word } => {

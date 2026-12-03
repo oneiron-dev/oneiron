@@ -76,3 +76,23 @@ fn the_copied_forms_of_self_heal_and_hubs_are_those_packs_own_bytes() {
     let stays = refused(vault.owner_answer(verbs::PREVIEW, &PreviewArgs { issue: local, category: "bug".into() }, home()));
     assert_eq!(stays.word, words::LOCAL_REPORT, "{}", stays.why);
 }
+
+/// The undo the declaration names is true: after an unbind the same maker is bound again, and a send reads the
+/// address that stands.
+#[test]
+fn a_maker_unbound_is_bound_again_and_a_send_waits_while_no_address_stands() {
+    let mut vault = Vault::installed();
+    let kept = vault.with_a_preview(None);
+    let unbound: MakerMoved = vault.owner(verbs::MAKER_UNBIND, &MakerRef { maker: kept.maker }, home());
+    assert!(!unbound.bound);
+    let waits = refused(vault.send(None, kept.previewed.bundle, &kept.previewed.digest));
+    assert_eq!(waits.word, words::MAKER_NOT_BOUND, "{}", waits.why);
+    assert_eq!(refused(vault.owner_answer(verbs::MAKER_UNBIND, &MakerRef { maker: kept.maker }, home())).word, words::MAKER_NOT_BOUND);
+    vault.bind_maker(kept.maker);
+    vault.send(None, kept.previewed.bundle, &kept.previewed.digest);
+    vault.ticks(6);
+    assert_eq!(vault.sends_seen(), 1);
+    let sent: Vec<SentSeen> = vault.owner(verbs::SENT_LIST, &ListArgs::default(), home());
+    assert_eq!(sent.len(), 1);
+    assert_eq!((sent[0].row, sent[0].what, sent[0].state, sent[0].sends), (kept.previewed.bundle, SentWhat::Bundle, DeliveryState::Sent, 1));
+}
