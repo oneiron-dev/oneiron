@@ -137,14 +137,15 @@ impl Host {
         self.call(None, verb, &PACK, vault_place())
     }
 
-    /// What the host does between the install and the first call of the pack's verbs.
+    /// What the host does between the install and the first call of the pack's verbs: nothing. The Owner's hold of
+    /// code is off by default, so code an install brings is in force at once and its answer warns that its own tests
+    /// have not passed yet; a lift of the hold afterwards finds nothing held and writes nothing.
     fn install_and_make_active(&mut self) {
         let installed = self.install();
-        assert_eq!(installed.row.map(|r| r.state), Some(PackState::Candidate), "a pack that carries code lands as a candidate");
-        // The core's test run of a pack that carries code is no verb (TRIAL[gate-j2-12]): the
-        // Owner lifts the candidate's hold.
+        assert_eq!(installed.row.map(|r| r.state), Some(PackState::Active), "code an install brings runs at once");
+        assert_eq!(installed.warnings, vec![core_pack_api::decls::pack::warnings::CODE_NOT_TESTED_YET]);
         let lifted: CatalogueAnswer = done_as(self.by_name(&core_pack::verbs::LIFT_HOLD));
-        assert_eq!(lifted.row.map(|r| r.state), Some(PackState::Active));
+        assert_eq!(lifted.warnings, vec![core_pack_api::decls::pack::warnings::NOTHING_WAS_HELD]);
     }
 
     fn catalogue_state(&mut self) -> Option<CatalogueListing> {
@@ -237,6 +238,9 @@ fn the_packs_verbs_are_not_callable_before_it_is_installed() {
 #[test]
 fn it_is_installed_with_the_cores_install_verb_and_its_verbs_run_once_the_owner_lifts_the_hold() {
     let mut h = Host::open();
+    // The test is about the hold: the Owner turns Pack's Setting on first (it is off by default).
+    let on = SlotValue { key: core_pack_api::decls::pack::keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS, place: SettingPlace::Vault, value: Value::Bool(true) };
+    done(h.call(None, &setting_verbs::SET, &on, home()), &setting_verbs::SET);
     let installed = h.install();
     let row = installed.row.expect("the catalogue row after the install");
     assert_eq!(row.state, PackState::Candidate);
@@ -469,7 +473,7 @@ fn the_job_fires_at_tick_with_no_step_of_the_host_after_the_install() {
     // brings the content hash into force with the pack's Grant and its jobs, and fires the job that is due at once.
     let mut h = Host::open();
     let installed = h.install();
-    assert_eq!(installed.row.map(|r| r.state), Some(PackState::Candidate), "a pack that carries code lands as a candidate");
+    assert_eq!(installed.row.map(|r| r.state), Some(PackState::Active), "code an install brings runs at once (the hold is off)");
     let reports = h.tick_until_quiet(4);
     let refused: Vec<&Refusal> = reports.iter().flat_map(|r| &r.refused).collect();
     assert!(refused.is_empty(), "{refused:?}");
