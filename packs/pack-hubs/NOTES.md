@@ -10,6 +10,52 @@ tests, 19 doors). Files opened outside the crate in the first build: about 90; i
 calls and hex, the Gate's call and the catalogue's checks, the test set-up's vault, people, second machine and
 large bytes, the taker pack's forms and declaration, nine files of the old repository).
 
+## The second mend (after a second reading of the first mend: 11 lines not mended, 4 half, one new)
+
+One line was mended; the others are stopped by the core, by the port's forms or by a ruling, each named here.
+- THE COUNT OF FILES (old `skill_hub/package_work.rs`, `skill_hub/skill_archive.rs`, the fix 10100: "No source-file
+  count refuses a package"; the old test `hub_package_rejects_file_count_above_limit` keeps a package of 4097
+  files). The default of `hubs.package.max_files` was 4096 and refused that package; it is 5,242,880 now, the
+  count the expanded bound of 40 MiB already allows at 8 bytes a file. Test (red before: 4097 files refused):
+  `a_package_one_file_past_the_old_cap_of_4096_files_is_kept_under_the_default_bounds`.
+- THE JOB AND A HELD REF: NOT MENDED, need HUB-N3. The line is true and was run red through the base host: with
+  two followed refs and the second ref's transport held for an ask, the first ref's hub is asked once at the
+  firing and once more after the Owner's yes (3 requests seen where 2 are right), and while the act waits the
+  first ref's proposal is in no row. Three ways were built and each stops at a rule of the core: an answer that
+  waits applies nothing of its batch; a look as a call of `hubs.update.check` from the job is held for an ask of
+  its own each time (an inner verb is not the pack's own work; a fill is); a look as a job armed for each ref's
+  row is refused with `gate.arm_refused`, because the cadence's job fires at the vault's level and a ref's row
+  stands at a place below. The job is unchanged. The build of the third way and its test wait with the lead.
+- WHAT AN UPDATE NEEDS (old `skill_hub/doors/sync_query.rs`: `widens` is "the package's surface is not the same
+  as or narrower than the admitted one"): NOT MENDED. The surface of a package is read by its taker, and
+  `hubs.taker` has one operation, `take`. Until the port has an operation that answers "wider, or not" for
+  fetched bytes without taking them, every newer hash counts as needing more and is proposed; so `take_updates`
+  has nothing to switch yet (on or off: a proposal and no take). A new operation is a change of the port's forms.
+- WHAT THE HUB SAYS A PACKAGE IS (old `skill_hub/http_fetch.rs`, `fetch_package`: "package identity or index
+  metadata drift"): the comparison needs the package's own record, which the taker reads. This pack hands
+  `Fetched::expected` to the taker, and the form's text says the taker refuses a mismatch. The taker of the
+  tests (`agent-definitions`) does not read `expected` yet: its own mend.
+- AN ORIGIN AND A SIGNAL ARE STILL PLAIN TABLES: NOT MENDED, open for a ruling. Written from the hub's row they
+  would go with the hub's erase; sentence 7 of the gate says what was taken stays in use WITH its origin row
+  after that erase. Today the Owner's erase of an origin's or a signal's own row reaches it (the door
+  `an_origin_and_a_signal_the_owner_erased_are_written_again_at_new_keys`); the hub's erase does not.
+- A LINK INSIDE A PACKAGE: the old second check is the git fetcher's ("Git symlinks, submodules and non-file
+  entries refused"); it comes with the git transport, which waits for the core. A transport's answer is a list
+  of files (a path and bytes): it cannot name a link. The archive reader's link rule is the ported one.
+- THE ADVISORY BEFORE A TAKE (old `skill_hub/doors.rs`, `import_skill_from_adapter`: the dependency list and the
+  advisory query by the hub's kind, before the write): NOT MENDED, open for a ruling. The brief gives
+  `hubs.take` no loss of its own; a lookup from a take makes every take an act under a guarded effect.
+- A RETIRED HOLDER (old `skill_hub/source_custody.rs`: "source custody has been retired"): whether a taker's
+  version was retired is the taker's to know; this pack keeps the holder link and cannot see its end (G85).
+- THE STAND-IN MARKETPLACE: NOT MENDED. The old code did speak to a marketplace over HTTP, and that client is
+  not carried by this pack (the brief's DROP: a marketplace fills `hubs.transport` from a pack of its own). Its
+  routes, for the run that reshapes the stand-in: `GET /api/v1/search` with `q` (and `limit`), answered 2xx with
+  JSON `{"results": [...]}`; `GET /api/v1/download` with `slug` and `version` or `tag`, answered 2xx with a zip
+  of the package (or a JSON handoff); every other status is the provider's error, with its `Retry-After`. The
+  stand-in of the tests still answers on routes of its own making and stands for no provider.
+- THE FIRST HUB (sentence 8): NOT STARTED, as before: it is a git hub pinned to one commit, and the git
+  transport waits for the core.
+
 ## The first mend (after a second reader's static reading of the first build: 11 heavy, 25 middle, 12 light lines)
 
 Each mend has a test that was red before it, named here; the hand-in of the run lists all 48 lines one by one.
