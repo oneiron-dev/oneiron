@@ -1,9 +1,9 @@
 //! A pack of the test named `identity` that OFFERS `identity.provider` with exactly the forms of the names of the
 //! pack `identity`, and one verb that calls the filler `nativemail` through the real Gate. WHY A STAND-IN: these doors
 //! ask ONE operation alone (a describe with no server, a provision of a name that is not derived, an agent's held
-//! provision); the real offerer calls `provision` only from `identity.make` after its own reservation, and every
-//! request of this pack is stopped at the Gate's first read (G19), so no make, outcome or `make_told` of the real
-//! offerer is reached here. The forms are compared with the real offerer's in `src/tests.rs` and `src/tests_body.rs`.
+//! provision, a provision with the server's login bound); the real offerer calls `provision` only from `identity.make`
+//! after its own reservation, and no door of the real offerer binds and names the login yet, so no make, outcome or
+//! `make_told` of the real offerer is reached here. The forms are compared with the real offerer's in `src/tests.rs` and `src/tests_body.rs`.
 
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;

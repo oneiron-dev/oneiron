@@ -2,8 +2,8 @@
 
 `id | the signature or behaviour needed | why, in ten words | the sentence it blocks`
 
-Known by the brief's ids (not filed again): G19 (the host of a declared request read from a Setting key: blocks
-sentences 1, 2, 4, 5 and 7 over the wire), G27 (the class of a request read from a field of its body, the strictest
+Known by the brief's ids (not filed again): G19 (the host of a declared request read from a Setting key: met for
+this pack by the rows at the bound login's destination of c-gate-22, run 9), G27 (the class of a request read from a field of its body, the strictest
 winning: sentences 1 and 7), G105 (a hosted mailbox's monthly cost: can wait).
 
 NMAIL-LOOKUP-BODY | `LookUpFrame { method, path, query, headers, body: Vec<u8> }`, and `RequestFrame::look_up_request()` that keeps that body | JMAP asks every question, the read-back too, in a POST body | 2 (the Gate's own look-up of a make whose send ended unknown; this pack's `prove` does not need it)
