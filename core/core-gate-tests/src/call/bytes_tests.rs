@@ -50,10 +50,11 @@ pub(crate) fn keeper(pack: &'static str) -> Declaration {
     d.grant_asked.powers.insert(of(pack, "stage_and_refuse"));
     d.grant_asked.powers.insert(of(pack, "drop"));
     d.grant_asked.powers.insert(of(pack, "keep"));
+    d.grant_asked.powers.insert(of(pack, "draw_and_refuse"));
     d.effects = vec![EffectDecl { name: of(pack, "keep"), guarded: false }];
     let form = of(pack, "form");
     let work = |item: &str| VerbDecl::write(of(pack, item), form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of(pack, item) }, &[of(pack, "keep")]);
-    d.verbs = vec![work("keep"), work("stage_only"), work("stage_and_refuse"), work("claim"), work("use_elsewhere"), work("drop"), work("replace"), work("keep_scan"), work("keep_by_core"), work("echo"), work("draw_and_refuse"), work("copy_scan"), work("keep_parts"), work("move"), work("keep_through"), VerbDecl::read(of(pack, "read_scan"), form.clone(), form.clone()), VerbDecl::read(of(pack, "read"), form.clone(), form.clone())];
+    d.verbs = vec![work("keep"), work("stage_only"), work("stage_and_refuse"), work("claim"), work("use_elsewhere"), work("drop"), work("replace"), work("keep_scan"), work("keep_by_core"), work("echo"), work("draw_and_refuse"), work("draw_inside"), work("copy_scan"), work("keep_parts"), work("move"), work("keep_through"), VerbDecl::read(of(pack, "read_scan"), form.clone(), form.clone()), VerbDecl::read(of(pack, "read"), form.clone(), form.clone())];
     d
 }
 
@@ -134,6 +135,11 @@ impl CompiledBody for Keeper {
                     other => Err(Refusal::new(Name::new("shelf.inner_not_done"), format!("{other:?}"))),
                 }
             }
+            // Calls `draw_and_refuse` of its own pack and ends with its refusal (the door of the seed an inner act keeps).
+            "draw_inside" => match core.call_verb(&of(self.0, "draw_and_refuse"), input) {
+                core_pack_api::InnerCall::Refused(refusal) => Err(refusal),
+                other => Err(Refusal::new(Name::new("shelf.inner_not_refused"), format!("{other:?}"))),
+            },
             // Draws the act's random bytes and refuses, naming them (the door of the seed a refusal keeps).
             "draw_and_refuse" => Err(Refusal::new(Name::new("shelf.drawn"), format!("{:?}", core.act_random()?))),
             // A write that answers the name it was handed: the answer of a write verb is a kept one.

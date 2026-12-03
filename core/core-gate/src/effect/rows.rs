@@ -308,9 +308,18 @@ pub struct ReadLeft {
     pub port: Name,
     pub operation: Name,
     pub written: Moment,
+    /// The digest of the request as the body handed it ([`request_digest`]): with the port and the operation, what
+    /// the read is, whatever its number in a run. `None` in a row written before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<Id>,
 }
 
 impl ReadLeft {
+    /// Whether `self` records the same read as `other`: the same port, operation and request. A row with no
+    /// digest is taken as the same for any request of its port and operation, so it never lets a read leave twice.
+    pub fn is_the_same_read(&self, other: &ReadLeft) -> bool {
+        self.port == other.port && self.operation == other.operation && (self.request.is_none() || self.request == other.request)
+    }
     pub fn row_key(&self) -> RowKey {
         RowKey::new(TABLE_READ_LEFT, self.key.bytes())
     }

@@ -1755,7 +1755,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
     let handed = judged.verb.answer_not_kept.then(|| waiting::Handed::of(output.clone(), &f.origin, &read.snapshot, &out.served, &out.read_inside, &out.sources, out.read_bytes));
     let mut batch = body.and(grants_used).and(erased).and(armed).and(out.bound).and(spent).and(pins(&read, &allowed)).and(served).and(f.ends_the_wait(&read.snapshot, None, handed.clone())).and(measurement::row(f, place, &notes, allowed_pattern.as_ref(), &out.served, &out.read_inside, keeps));
     // c-gate-16b's MED 13: the seed an earlier refusal kept for this call is spent with the act that lands.
-    batch = if kept_seed(&read.snapshot, &f.call).is_some() { batch.delete(RowKey::by_id(crate::kinds::TABLE_ACT_SEED, f.call.0)) } else { batch };
+    batch = batch.and(seed_spent(&read.snapshot, &f.call));
     if let Some((held, version)) = &f.resumed {
         let key = held_key(&held.id);
         let here = here(gate, times);
@@ -1868,8 +1868,20 @@ fn stale(gate: &mut Gate, f: &Flight, plan: &CommitPlan, refusal: Refusal, times
 /// inner act that landed, a link's token) is made the same. Nothing when the body did not run or used no random
 /// byte and called nothing. The row is the
 /// Gate's own: no view of a body or a reader gives it.
+/// An act a body called keeps none: its seed is made from the calling act's and its own call id (`random_seed`),
+/// so the outer act's row stands for it.
 fn seed_kept(f: &Flight, place: Place) -> Batch {
+    if f.from_outer.random.is_some() {
+        return Batch::new();
+    }
     f.from_outer.drawn.get().map_or_else(Batch::new, |seed| Batch::new().put(core_rows::store::Draft::of(RowKey::by_id(crate::kinds::TABLE_ACT_SEED, f.call.0), crate::kinds::KIND_ACT_SEED, place, &seed)))
+}
+
+/// The delete of the seed a refusal kept for `call` ([`seed_kept`]), on every path that ends its use: the act lands,
+/// it is kept waiting (its waiting row keeps the seed from then on), or its held act is dropped.
+pub(super) fn seed_spent(view: &dyn View, call: &CallId) -> Batch {
+    let key = RowKey::by_id(crate::kinds::TABLE_ACT_SEED, call.0);
+    view.get(&key).map_or_else(Batch::new, |row| Batch::new().expect(key.clone(), Expected::Version(row.version())).delete(key))
 }
 
 /// The seed a refusal kept for this call ([`seed_kept`]).
@@ -2255,7 +2267,7 @@ pub(crate) fn drop_held_clearing(gate: &mut Gate, held: HeldId, word: Name, clea
         header,
         end: ReceiptEnd::Dropped,
         word: Some(word.clone()),
-        batch: waiting::inner_decided(&read.snapshot, &row.id, Some(&word), None, close.expect(key.clone(), Expected::Version(version)).delete(key)),
+        batch: waiting::inner_decided(&read.snapshot, &row.id, Some(&word), None, close.expect(key.clone(), Expected::Version(version)).delete(key)).and(seed_spent(&read.snapshot, &row.call)),
         arrived: Vec::new(),
         acts: Vec::new(),
         clear,
