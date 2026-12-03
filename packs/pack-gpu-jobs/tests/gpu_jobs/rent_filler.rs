@@ -81,7 +81,7 @@ pub const CORE_TELLS: Name = Name::new("rent-stand-in.core_tells");
 pub const SWEEP_SHOWS: Name = Name::new("rent-stand-in.sweep_shows");
 const REPORTS: Name = Name::new("rent-stand-in.report");
 
-fn entry(last: &str) -> Name {
+pub fn entry(last: &str) -> Name {
     Name::parse(&format!("{PROVIDER}.{last}")).expect("a name under the pack's own")
 }
 

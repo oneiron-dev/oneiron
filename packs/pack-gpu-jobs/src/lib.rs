@@ -74,7 +74,11 @@ pub mod kinds {
     /// A box a provider's sweep showed under the vault's label that no `gpu.box` row knows, keyed by an id made of
     /// its provider, its account and the provider's name of it. Ids, that name and a status: no content.
     pub const UNKNOWN_BOX: Name = Name::new("gpu.unknown_box");
-    pub const ALL: &[Name] = &[WORKLOAD, ORDER, OPEN, CANCEL, ORDER_STATE, PLACEMENT, ATTEMPT, OUTPUT, OFFER, BOX, DRAIN_CLEAR, UNKNOWN_BOX];
+    /// Beside a box (`<box id>/`): a request to take the box down is held for an ask. It goes with the box's erase.
+    pub const BOX_DOWN: Name = Name::new("gpu.box_down");
+    pub const ALL: &[Name] = &[WORKLOAD, ORDER, OPEN, CANCEL, ORDER_STATE, PLACEMENT, ATTEMPT, OUTPUT, OFFER, BOX, DRAIN_CLEAR, UNKNOWN_BOX, BOX_DOWN];
+    /// The rows that go with a box's erase.
+    pub const OF_A_BOX: &[Name] = &[BOX_DOWN];
     /// The rows that go with an order's erase.
     pub const OF_AN_ORDER: &[Name] = &[OPEN, CANCEL, ORDER_STATE, PLACEMENT, ATTEMPT, OUTPUT];
 }

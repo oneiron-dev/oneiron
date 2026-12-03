@@ -501,12 +501,19 @@ pub struct BoxRow {
     /// The moment of the last such request: the wait of `gpu.rent.down_again_after_ms` counts from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub down_at: Option<Moment>,
-    /// A request to take the box down is HELD for an ask and has not gone out. While it is marked the placing loop
-    /// sends no request after the wait: one ask stands for a box. The mark goes when a request was answered or the
-    /// box is gone. A held request is not counted in `downs`, also when it runs later on the Owner's yes: the loop
-    /// kept it without waiting on it and is not handed its answer.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub down_held: bool,
+}
+
+/// A `gpu.box_down` row, beside its box (`<box id>/`): a request of the placing loop to take the box down is HELD
+/// for an ask and has not gone out. The held request is bound to the box's row as the loop read it, so the act that
+/// is told "held" writes this row and never the box's: the Owner's yes sends the request only while the box's row
+/// still stands so. While this row stands the box is letting go and the loop sends no request after the wait: one
+/// ask stands for a box. It goes when the box's row is written (a request was answered, or the box is gone or lost)
+/// and with the box's erase. A held request is not counted in the box's `downs`, also when it runs later on the
+/// Owner's yes: the loop kept it without waiting on it and is not handed its answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoxDownRow {
+    /// The moment the request was held.
+    pub at: Moment,
 }
 
 fn is_zero(count: &u32) -> bool {

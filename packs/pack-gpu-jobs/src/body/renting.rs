@@ -3,14 +3,14 @@
 //! `gpu.rent.accounts` names for the paying line, and only when it ends a box by itself.
 
 use super::{Call, answer, encode, not_answered, numbered, part, refuse};
-use crate::forms::{RentReport, UnknownBoxRow, UnknownBoxSeen, UnknownBoxState, is_key_label, key_label, AttemptRow, OpenRow, BoxOutcome, BoxQuote, BoxRef, BoxRow, BoxState, OrderRow, OutputStored, RentArgs, RentDown, RentQuoteAsk, RentState, RentTerms, RentUp, UpTold, WorkloadRow};
+use crate::forms::{BoxDownRow, RentReport, UnknownBoxRow, UnknownBoxSeen, UnknownBoxState, is_key_label, key_label, AttemptRow, OpenRow, BoxOutcome, BoxQuote, BoxRef, BoxRow, BoxState, OrderRow, OutputStored, RentArgs, RentDown, RentQuoteAsk, RentState, RentTerms, RentUp, UpTold, WorkloadRow};
 use crate::{keys, kinds, ports, purposes, quote, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
-use core_pack_api::rows::store::{Batch, RowKey};
-use core_pack_api::{Amount, Answer, LineRead, PortAnswer, PortCall};
+use core_pack_api::rows::store::{Batch, Expected, RowKey};
+use core_pack_api::{Amount, Answer, BoundEnvelope, LineRead, PortAnswer, PortCall};
 
 /// The provider's terms for the order's request and the quote of a box under them, asked now; or the answer that
 /// waits on a held act of the provider's pack. A provider that cannot end a box by itself is not quoted.
@@ -104,7 +104,7 @@ pub(super) fn rent(call: &Call) -> Result<Answer, Refusal> {
         Err(other) => return not_answered(other),
     };
     // CHOICE[GQ-3]: a box goes with its job: it is for one attempt, and is let go after it.
-    let row = BoxRow { provider: args.provider, account: args.account, line: *line, order: args.order, n: args.n, state, resource, machine, ends_at: quoted.ends_at, keep_until: None, rate: terms.rate, quote: quoted.amount, hold: None, up_told: None, let_go_owed: false, rented_at: Some(call.cx.at), downs: 0, down_at: None, down_held: false };
+    let row = BoxRow { provider: args.provider, account: args.account, line: *line, order: args.order, n: args.n, state, resource, machine, ends_at: quoted.ends_at, keep_until: None, rate: terms.rate, quote: quoted.amount, hold: None, up_told: None, let_go_owed: false, rented_at: Some(call.cx.at), downs: 0, down_at: None };
     let batch = Batch::new().put(call.draft(RowKey::by_id(kinds::BOX, box_id), &row)?);
     Ok(Answer { batch, ..answer(&BoxOutcome { box_id, state, ends_at: quoted.ends_at }) })
 }
@@ -125,11 +125,15 @@ pub(super) fn may_be_let_go(call: &Call, row: &BoxRow) -> bool {
 }
 
 /// One request to the box's provider to take it down, through the port: the state the answer leaves the box in.
-/// The loop's request names the place where the box's row stands (`Call::port_beside`); a person's let-go is judged
-/// where it was called.
+/// Every field of the request is read from the box's row, so the call is BOUND to that row at the version this act
+/// read: a fill that is held for an ask leaves on the Owner's yes only while the box's row still stands so, and
+/// the box's erase takes what was kept of the fill. The loop's request names the place where the box's row stands
+/// (`Call::port_beside`); a person's let-go is judged where it was called.
 pub(super) fn taken_down(call: &Call, box_id: Id, row: &BoxRow) -> Result<BoxState, PortAnswer> {
-    let down = call.port_beside(ports::RENT, ports::RENT_DOWN, &row.provider, &RowKey::by_id(kinds::BOX, box_id));
-    match call.core.call_port(&down, &encode(&RentDown { key: box_id, account: row.account, resource: row.resource.clone(), up_told: row.up_told }), None) {
+    let key = RowKey::by_id(kinds::BOX, box_id);
+    let down = call.port_beside(ports::RENT, ports::RENT_DOWN, &row.provider, &key);
+    let bound = call.view.get(&key).map(|stands| BoundEnvelope::of_row(key, stands.version(), call.cx.actor.id));
+    match call.core.call_port(&down, &encode(&RentDown { key: box_id, account: row.account, resource: row.resource.clone(), up_told: row.up_told }), bound.as_ref()) {
         PortAnswer::Answered(bytes) if matches!(postcard::from_bytes::<RentState>(&bytes), Ok(RentState::Gone { .. } | RentState::NotThere)) => Ok(BoxState::Gone),
         // The request was made and its outcome is not known: the look-up of a later pass settles the box.
         PortAnswer::Answered(_) | PortAnswer::DoneNotAtHand(_) => Ok(BoxState::LettingGo),
@@ -138,17 +142,34 @@ pub(super) fn taken_down(call: &Call, box_id: Id, row: &BoxRow) -> Result<BoxSta
 }
 
 /// The row of a box after one request to take it down went out and was answered: the state the answer leaves it
-/// in, the request counted and its moment kept, and no held request stands for it any more. The loop's requests and
-/// a person's are counted alike; the count settles nothing.
+/// in, the request counted and its moment kept. The loop's requests and a person's are counted alike; the count
+/// settles nothing.
 pub(super) fn down_sent(row: &BoxRow, state: BoxState, now: Moment) -> BoxRow {
-    BoxRow { state, let_go_owed: false, downs: row.downs.saturating_add(1), down_at: Some(now), down_held: false, ..row.clone() }
+    BoxRow { state, let_go_owed: false, downs: row.downs.saturating_add(1), down_at: Some(now), ..row.clone() }
 }
 
-/// The row of a box whose request to take it down is HELD for an ask: the box is letting go, the request did not go
-/// out and is not counted, and the row is marked. ONE ask stands for a box: while the mark stands the placing loop
-/// sends no request after the wait (each would be held as well, and the ask would gain a twin at every wait).
-pub(super) fn down_held(row: &BoxRow, now: Moment) -> BoxRow {
-    BoxRow { state: BoxState::LettingGo, let_go_owed: false, down_at: Some(now), down_held: true, ..row.clone() }
+/// The key of the mark of a box's held request to take it down: beside the box, so the box's erase takes it.
+pub(super) fn down_key(box_id: Id) -> RowKey {
+    part(kinds::BOX_DOWN, box_id, &[])
+}
+
+/// `batch` with the mark of a box whose request to take it down is HELD for an ask (`gpu.box_down`), written where
+/// the box's row stands. The request did not go out and is not counted. The box's own row is NOT written: the held
+/// request is bound to it as this act read it, and the batch expects it so. ONE ask stands for a box: while the mark
+/// stands the placing loop reads the box as letting go and sends no request after the wait (each would be held as
+/// well, and the ask would gain a twin at every wait).
+pub(super) fn down_held(call: &Call, batch: Batch, box_id: Id, now: Moment) -> Result<Batch, Refusal> {
+    let key = RowKey::by_id(kinds::BOX, box_id);
+    let stands = call.view.get(&key).map_or(Expected::Absent, |row| Expected::Version(row.version()));
+    Ok(call.put_as_read(batch.expect(key.clone(), stands), call.draft_beside(&key, down_key(box_id), &BoxDownRow { at: now })?))
+}
+
+/// `batch` without the mark of a held request beside the box, when one stands. Every act that writes a box's row
+/// passes its batch through here: a held request is bound to the box's row as it stood, and leaves no more once
+/// that row is written, so its mark would stop the loop's next request for nothing.
+pub(super) fn down_mark_gone(call: &Call, batch: Batch, box_id: Id) -> Batch {
+    let mark = down_key(box_id);
+    if call.row::<BoxDownRow>(&mark).is_some() { batch.delete(mark) } else { batch }
 }
 
 /// `gpu.box.let_go`: a box is not let go before the outputs of its attempt are held in the vault or the kept
@@ -180,7 +201,7 @@ pub(super) fn let_go(call: &Call) -> Result<Answer, Refusal> {
         },
     };
     // The box's row is expected as this call read it: the placing loop writes the same row at its look-up.
-    let batch = call.put_as_read(Batch::new(), call.draft(key, &after)?);
+    let batch = down_mark_gone(call, call.put_as_read(Batch::new(), call.draft(key, &after)?), box_id);
     Ok(Answer { batch, ..answer(&BoxOutcome { box_id, state: after.state, ends_at: row.ends_at }) })
 }
 
@@ -297,7 +318,7 @@ pub(super) fn report(call: &Call) -> Result<Answer, Refusal> {
                 let landed = BoxRow { up_told: Some(true), resource: row.resource.clone().or(Some(shown.resource)), ..row.clone() };
                 if row.provider == provider && row.account == account && landed != row && shown_now.insert(box_id) {
                     let key = RowKey::by_id(kinds::BOX, box_id);
-                    batch = call.put_as_read(batch, call.draft_beside(&key, key.clone(), &landed)?);
+                    batch = down_mark_gone(call, call.put_as_read(batch, call.draft_beside(&key, key.clone(), &landed)?), box_id);
                 }
                 continue;
             }

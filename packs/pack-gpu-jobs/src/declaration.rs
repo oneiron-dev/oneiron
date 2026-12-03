@@ -73,13 +73,14 @@ pub fn declaration() -> Declaration {
     d
 }
 
-/// The kinds: each a plain table of its own name, none indexed. An order's erase reaches its six kinds.
+/// The kinds: each a plain table of its own name, none indexed. An order's erase reaches its six kinds, and a
+/// box's erase the row of its held request to take it down.
 fn declared_kinds() -> Vec<KindDecl> {
     kinds::ALL
         .iter()
         .cloned()
         .map(|name| {
-            let erased_with = if name == kinds::ORDER { kinds::OF_AN_ORDER.to_vec() } else { Vec::new() };
+            let erased_with = if name == kinds::ORDER { kinds::OF_AN_ORDER } else if name == kinds::BOX { kinds::OF_A_BOX } else { &[] }.to_vec();
             KindDecl { erased_with, ..KindDecl::new(name.clone(), name, Shape::Table) }
         })
         .collect()
