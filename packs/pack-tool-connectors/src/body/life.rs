@@ -283,9 +283,15 @@ impl ToolsBody {
                     changed |= was.staged.is_some();
                     ToolRow { staged: None, ..was }
                 }
+                // A provable narrowing comes into force in place and asks no new yes (the accepted slate covers
+                // it); only a wider shape it replaces, that waited for a yes, ends that wait.
+                Some(was) if was.state == ToolState::Admitted && next.state != ToolState::Flagged && narrows(&was, &next) => {
+                    changed |= was.staged.is_some();
+                    ToolRow { state: ToolState::Admitted, ..next }
+                }
                 Some(was) if was.state == ToolState::Admitted && next.state != ToolState::Flagged => {
                     changed |= was.staged.as_ref().is_none_or(|staged| staged.hash != next.hash);
-                    if narrows(&was, &next) { ToolRow { state: ToolState::Admitted, ..next } } else { ToolRow { staged: Some(shape_of(&next)), ..was } }
+                    ToolRow { staged: Some(shape_of(&next)), ..was }
                 }
                 _ => {
                     changed = true;

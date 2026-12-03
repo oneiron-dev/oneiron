@@ -292,6 +292,7 @@ fn a_refresh_changes_a_narrowed_tool_in_place_stages_a_widened_one_beside_the_on
     let narrowed: ServerAnswer = vault.owner(verbs::REFRESH, &RefreshArgs { server, document: document_with(&[READ, DELETE], ids(&["n1"])) }, home());
     let after = tool(&mut vault, server, "read_note");
     assert_eq!((narrowed.admitted, narrowed.staged, after.state), (2, 0, ToolState::Admitted), "the same or less asks nothing");
+    assert_eq!(narrowed.slate_waiting, None, "a narrowing drafts no slate: no new yes is asked");
     assert_ne!(after.hash, before.hash, "the narrowed shape has its own hash");
     assert_eq!(refused(vault.owner_answer(verbs::CALL_READ, &call_args(server, &before, false), home())).word, words::STALE_HASH, "a call planned against the older shape is told the current hash");
     // More: a third id the Owner never said yes to, and the deleting tool is gone.
