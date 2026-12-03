@@ -354,6 +354,20 @@ fn an_erase_of_one_message_of_a_turn_leaves_its_other_message_owed_and_nothing_o
     assert_eq!(listed.state, OwedState::Owed);
 }
 
+/// The closing reading's LOW line on owed.rs:221: when the only message of a turn is erased, the turn is scored again
+/// from no text. No owed row of it is written: a row of score 0 and no text would be owed at the default floor.
+#[test]
+fn an_erase_of_the_only_message_of_a_turn_leaves_no_owed_row_of_it() {
+    let mut vault = vault();
+    let turn: RowKey = vault.owner(talk::POST, &talk::Post { origin: "k1".into(), side: "A".into(), text: WORDS.into(), also: Vec::new() }, home());
+    vault.ticks(2);
+    assert!(owed(&mut vault).spans.iter().any(|s| s.source.key == turn), "listed before the erase");
+    let message = message_of(&mut vault, &turn);
+    vault.erase(&message, home());
+    vault.ticks(2);
+    assert!(owed(&mut vault).spans.iter().all(|s| s.source.key != turn), "no span of a turn with no text left");
+}
+
 /// Group A of the second mend (a turn's list is its writer's): a turn at home whose list names a message of a turn
 /// in a room gives nothing, and says so, before any text or tag is read; the sweep lists no span of it.
 #[test]

@@ -1,7 +1,8 @@
 # pack-claim-extraction (`extract`): notes of the first build and of the first, second, third and fourth mend runs
 
-The fourth mend run (the closing reading's two MED lines on the owed list's recheck): the pack's tests pass, 85
-(57 in the crate, 28 through the base host). Its numbers below the third run's still stand as measured then.
+The fourth mend run (the closing reading's two MED lines on the owed list's recheck): the pack's tests pass, 86
+(57 in the crate, 29 through the base host). A turn whose only message is erased leaves no owed row (the reading's
+LOW line on owed.rs:221): `saved_tags::an_erase_of_the_only_message_of_a_turn_leaves_no_owed_row_of_it`. Its numbers below the third run's still stand as measured then.
 
 Three numbers, on the builders' machine (shared with other builders; the median of three), at the third mend run's
 last code commit (1d448655): `cargo check -p pack-claim-extraction` after a one-line edit 0.57 s; the pack's tests
@@ -94,8 +95,7 @@ asks"; no kept answer and no row of the pack holds the passage's words after it.
 
 ## What is NOT done, each with its reason
 - THE FOURTH MEND RUN: the reading's LOW lines are not mended (no minutes left): owed.rs:278 (a page cursor that
-  names an owed key moved by a rescore ends the paging early), owed.rs:221 (a turn whose every message was erased is
-  scored again from no text), and the twin of the full-table read in `extract.owed.page` (it reads every owed row to
+  names an owed key moved by a rescore ends the paging early) and the twin of the full-table read in `extract.owed.page` (it reads every owed row to
   sort by score: a bounded page needs an index by score).
 - THE THIRD MEND RUN: an edit by `memory.edit_document` is heard by nobody (CE4-N1, NEED-NOW): a span is scored
   again only when a later stretch of the sweep looks at it; the sentence 7 owed half and the hidden message of a

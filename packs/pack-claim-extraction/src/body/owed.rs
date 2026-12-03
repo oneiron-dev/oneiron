@@ -240,6 +240,11 @@ impl ExtractBody {
     fn score_one(&self, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, wcx: &WriteContext, rules: &Rules, source: &RowKey, standing: Option<OwedRow>) -> Result<Option<core_pack_api::rows::store::Batch>, Refusal> {
         let Some(row) = view.get(source) else { return Ok(None) };
         let Ok(texts) = texts_of(view, memory, source, &row, memory.writer()) else { return Ok(None) };
+        // No text left (a turn whose every message was erased): no row is owed, and a standing one goes.
+        if texts.is_empty() {
+            let standing: Vec<RowKey> = owed_of(view, source).into_iter().map(|(key, _, _)| key).collect();
+            return Ok((!standing.is_empty()).then(|| standing.into_iter().fold(core_pack_api::rows::store::Batch::new(), |batch, key| batch.delete(key))));
+        }
         let version = row.version();
         let scored_from: Vec<TextRead> = texts.iter().map(|t| TextRead { key: t.text_row.clone(), version: t.version, said: Some(said_of(&t.text)) }).collect();
         if standing.is_some_and(|o| o.source.version == version && o.scored_from == scored_from) {
