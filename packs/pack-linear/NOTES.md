@@ -1,4 +1,4 @@
-# pack-linear: notes of the first build and of its four mend runs
+# pack-linear: notes of the first build and of its five mend runs
 
 - Lines of Rust (tests apart): 2,443 (`src/` without `tests.rs`), of which 279 are the forms of `tasks` spelled again
   (`tasks_forms.rs`). Tests: 1,063 lines (`src/tests.rs`, `tests/linear/`). The old code it stands for: 6,803 lines
@@ -9,6 +9,13 @@
   mark without an ask for a linked issue, the count of told changes as the work's key, the sweep's checkpoint and
   the query's `updatedAt` filter, the entry that hears the kinds of `tasks`) and 106 lines of tests; the owed push's
   entries moved to `src/body/owed.rs` (body.rs 744 lines).
+- The fifth mend run (after tasks' tracker moves landed: the tracker's body may only revise a task's LINE with
+  `ReviseArgs.expected` and read): the inbound title revises the line alone at the edit number `tasks` told last
+  (`TrackerChanged.edits`, kept as `LinkRow.told_edits`); the description, priority, assignee and status are MIRROR
+  fields of the link's row (Linear's hash in `remote`, a clash while the vault's value differs) and move no task: no
+  `tasks.assign`, `tasks.reassign` or `tasks.cancel` from an inbound change, and the Grant asks `tasks.get` and
+  `tasks.revise` alone. This pack's `TrackerChanged` gained `place` and `edits`, its `ReviseArgs` `expected`, each at
+  the end as `tasks` spells them (the form test compares the bytes both ways). Code: 21 lines added, 46 taken out.
 - `cargo check -p pack-linear` after a one-line edit: 1.9 s on the builders' machine (load 30); the pack's tests
   3.7 s warm with cargo's own start (load 30); `tools/test_change.py`: 43 tests, run 4.8 s (load 59).
 - One outside crate beside mail's: `chrono` `=0.4.45`, no default feature, `alloc` (the old wire read `updatedAt` with
@@ -20,7 +27,7 @@
 sentence | state | test, or the need
 ---|---|---
 1. A task bound to a new issue: one push creates the issue through one request of class `send`; the receipt names the host; the link holds both watermarks and the field hashes | PART | PASSED as far as `send::an_approved_push_leaves_once_with_the_kept_login_and_settles_the_link_with_its_default_state_unmapped` proves it: a login the Owner kept with the core's verb, bound to the pack's account id, and a stand-in of Linear's `POST /graphql` at Linear's own host (`Build::reaching`); ONE create counted at the stand-in, the kept login placed bare in `Authorization` by the broker, the link settled on the issue id the create asked for, the team's default state kept apart as unmapped; nothing leaves again at later ticks or after a close and a reopen. The stored link holds both watermarks (the task's revision 1, the issue's `updatedAt`), the hashes of the four fields Linear holds a mapped value of, and no pending act; the push's receipt ends in `linear.pushed`. NOT asserted: the host and class on the outside effect's receipt.
-2. The pull applies a change through the verbs of `tasks`; our own push coming back is a no-op; a clash overwrites neither | NOT PASSED | G27 (the pull's query cannot leave as a read), TASKS-CALLER-PACK (every title, description and status from the tracker for a task it neither owns nor holds stays a clash for a person). The merge's rules pass as pure tests (`merge_rules::*`).
+2. The pull applies a change through the verbs of `tasks`; our own push coming back is a no-op; a clash overwrites neither | NOT PASSED | G27 (the pull's query cannot leave as a read: through the base host the pull is refused `gate.read_outside_not_a_read`). Built: the title through `tasks.revise` of the line at the told edit number (`ReviseArgs.expected`); a refusal (`tasks.moved_since_read`) keeps Linear's title as a clash, tried no more; every other field is a mirror field of the link's row and moves no task. The forms: `with_tasks::the_forms_of_tasks_this_pack_spells_are_the_real_packs_byte_for_byte`; no move in the Grant: `tests::no_verb_spends_deletes_a_task_or_touches_a_grant`. The merge's rules pass as pure tests (`merge_rules::*`).
 3. After a close, a reopen and a tick the pull runs once from the stored cursor; a replay writes no second event and sends nothing twice | PART | The push half: nothing is sent twice after a close and a reopen (`send::an_approved_push_...`, `send::an_owed_push_is_the_packs_own_work_that_asks_and_leaves_once_after_the_yes`). The pull half NOT PASSED: G27; an unknown outcome is never looked up (LOOKUP-BODY). Pure: `a_replay_changes_nothing`, `a_create_already_journalled_is_not_sent_twice`.
 4. A delivery whose signature fails writes nothing; one for an unlinked issue is `ignored` and creates, deletes and relinks nothing | NOT PASSED | G5, G27. A change handed in by any caller is refused: `gate::a_change_handed_in_by_a_caller_is_refused_the_pull_alone_applies` (a typed caller's refusal only).
 5. A Member who cannot read the task reads neither its link, nor its events, nor its provenance | PASSED | `with_tasks::a_member_who_cannot_read_the_task_reads_neither_its_link_nor_its_provenance`: real events (a mapping edit by the task's owner) that the Owner reads; the Member is refused the hidden task's link and provenance (`linear.no_such_task`) and reads his own task's link and event as the control; out of his place each verb, with its own form (`TaskRef`, `ProvenanceArgs`), gets the core's `grant.missing_power`.
@@ -77,10 +84,13 @@ documentation as the builder knows it (not read from a page in this build: a sec
   changes no version of the task's row, and one kind and key is one work for ever). The work's try
   calls `linear.push`, which asks as a send; a try cannot wait, so it ends `gate.work_entry_guarded` (declared taken
   again) and the next try finds the same held push (the core's page 19, point 3); after the yes one create leaves.
-- A tracker's status never authors a completion or a result (old `task_verb/linear_store.rs` 219 to 222): an inbound
-  "done" calls no `tasks.finish` (the pack does not ask that power); it stays a clash for a person. "cancelled" calls
-  `tasks.cancel`; title and description `tasks.revise`; assignee `tasks.assign`/`tasks.reassign`. Each passes the
-  owner's or holder's check of `tasks` or stays a clash (TASKS-CALLER-PACK).
+- An inbound change moves no task: a status never authors an end (old `task_verb/linear_store.rs` 219 to 222: no
+  `tasks.finish`, `fail` or `cancel`) and an assignee never sets the holder (the same file, 137 and 220: "Preserve ...
+  every engine field"). The title alone revises the task's line (old `apply_issue_fields` set the label from it), by
+  `tasks.revise` with `ReviseArgs.expected` from the last `TrackerChanged.edits`; `tasks` refuses the tracker's body
+  every other verb (`tasks.not_owner`). The description, priority, assignee and status stand in the link's row as
+  Linear's (`remote`) and as a clash while the vault's value differs. The Owner sets `tasks.tracker.filler` to
+  `linear` only once this run has landed (an earlier body revised with no `expected` and was refused).
 - The pack holds the core's read power (`powers::READ`): a nested `tasks.get` has the pack in its chain of readers.
 - The presets are the brief's: Owner and Admin bind, unbind and edit the mapping; a Member reads. `linear.connect` is
   in no preset: the Owner, who holds every power, connects the vault's one account
@@ -159,6 +169,11 @@ issue's key then stays shut: the issue cannot be linked again, ISSUE-KEY-RELEASE
 Linear's page cursor) and `linear.account` (a login handle) hold no content of people and stay.
 
 ## NOT DONE
+- THE PROOF THROUGH THE BASE HOST of the inbound title, assignee and status with the real `tasks` and
+  `tasks.tracker.filler` naming this pack: written, and red only because the pull's `POST /graphql` is refused
+  `gate.read_outside_not_a_read` (G27; `linear.apply` is reached by the pull alone). It goes in when G27 lands: an
+  inbound title revises the line at the told number; after an owner's edit not yet told, an inbound title changes
+  nothing and stays in the link; an inbound assignee and a status of cancelled or done move no task.
 - THE MISSED FILL OF A TASK NEVER PUSHED (the last reading's MED, READY line 8): a bound task with no issue whose fill
   was missed does not leave by the hearing (need HEAR-WORK-AT-ROW-PLACE). Its mend, once the need lands: the
   hearing marks a bound link with no issue too, and the create's work takes ONE key whoever enqueues it (the link's
