@@ -5,6 +5,11 @@ The second mend run, measured on the builders' machine (JOBS=4, load 7 to 12): c
 warm and run 2.2 s; lines of Rust 12,624 (2,878 of them in test files); this run added 106 lines of code (20 taken
 out) and 188 of tests (45 taken out). The paragraph below is the first mend run's.
 
+After it, one more door (no code changed): a kept file that a second source runs is written from the documents of
+BOTH runs, so the erase of a document of the first run still takes it (a put again of a plain row replaces the
+sources it had; the test went red with the earlier documents left out of the put). 91 tests (52 in `src/`, 39
+through the Gate), run 2.0 s; the first build after the core's landings 98 s, once.
+
 ## The second mend run (after the reading of the first: 2 heavy lines and 4 middle ones)
 - A KEPT FILE AND THE ERASE (the first rule: an erase leaves nothing). A file a run keeps is a plain row
   `import.upload` with the whole archive as large bytes, the words of the landed entries too. Its row is now put

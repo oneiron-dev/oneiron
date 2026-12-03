@@ -162,3 +162,22 @@ fn a_history_whose_tool_calls_did_not_land_keeps_its_file_and_an_erase_of_its_do
     nothing_holds(&mut vault, &[b"plumber", b"The money is on its way", b"mail.message.send"]);
     assert_eq!(uploads(&mut vault), 0, "the kept file went with its document");
 }
+
+/// A put again of a plain row replaces the sources it had. A kept file that a second source runs is written from
+/// the documents of BOTH runs: the erase of a document of the first run still takes the file.
+#[test]
+fn a_kept_file_run_by_a_second_source_is_still_taken_by_the_erase_of_a_document_of_its_first_run() {
+    let mut vault = installed();
+    let (first, second) = (folder(&mut vault, false), folder(&mut vault, false));
+    let mixed = zip_of(&[("heron.md", b"A heron stands in the reeds.\n"), ("otter-weir.txt", &[0xff, 0xfe, 0x00, 0xc3])], &[]);
+    let handed = upload(&mut vault, &mixed);
+    let ran: Ran = vault.owner(verbs::RUN, &Run { source: first, upload: Some(handed), file_stem: None, lose_unlanded: false }, home());
+    assert_eq!((ran.counts.landed, ran.upload_kept, ran.upload_erased_with), (1, true, 1));
+    let again: Ran = vault.owner(verbs::RUN, &Run { source: second, upload: Some(handed), file_stem: None, lose_unlanded: false }, home());
+    assert_eq!((again.counts.landed, again.upload_kept, again.upload_erased_with), (1, true, 2), "the kept file is written from the documents of both runs");
+    let of_the_first_run = documents_of(&mut vault, ran.batch)[0];
+    switch(&mut vault, core_pack::verbs::SWITCH_OFF);
+    vault.erase(&RowKey::by_id(TABLE_ENTITY, of_the_first_run), home());
+    assert_eq!(uploads(&mut vault), 0, "the erase of the first run's document took the kept file");
+    assert!(bytes_holding(&mut vault, b"otter-weir.txt").is_empty(), "and its bytes");
+}
