@@ -45,7 +45,7 @@ tick with the same result once (the two tests of sentence 7), the second reader 
 | Piece | Old files | Old lines | New lines of code | State |
 |---|---|---|---|---|
 | The division: pools, draw order, sharing rules | `gpu_line/mint.rs`, `fold.rs`, `cohort.rs` | 2,079 | 1,430 (`policy`, `division`, `room`, `cohort`) and the mint in `body/mod.rs` | PORT, done |
-| The arm, its rungs, the forecast and its score | `experiment_arm/mod.rs`, `admit.rs`, `forecast.rs`, `score.rs`, `read.rs` | 1,514 | 619 (`arm`, `forecast_score`) and `body/arms.rs` 306 | PORT, done but the contract note's check |
+| The arm, its rungs, the forecast and its score | `experiment_arm/mod.rs`, `admit.rs`, `forecast.rs`, `score.rs`, `read.rs` | 1,514 | 619 (`arm`, `forecast_score`) and `body/arms.rs` 314 | PORT, done but the contract note's check |
 | The declaration: kinds, the policy as keys | `gpu_line/defaults.rs`, `wire.rs`, `mod.rs`, `tables.rs`, `claim/tables.rs`, `experiment_arm/wire.rs`, `tables.rs` | 421 | 663 (`declaration`, `forms`, `lib`) | REWRITE, done without the claim's names |
 | The verbs of a lane | `gpu_line/doors.rs` | 482 | `body/mod.rs` 513 (with the mint, the reads and the hook) | REWRITE, done |
 | The claim as a hold, the order as its nested act | `gpu_line/claim/mod.rs`, `claim/allocation.rs`, `store.rs` | 1,356 | 0 | NOT STARTED (G57) |
