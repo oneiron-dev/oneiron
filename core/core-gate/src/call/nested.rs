@@ -278,9 +278,17 @@ impl<'g> GateCalls<'g> {
                 InnerCall::Done(handed.answer.clone())
             }
             (_, None) => InnerCall::DoneNotAtHand(core_pack_api::AnswerNotAtHand::NotKept),
-            (_, Some(answer)) if super::read_measurement(&now, &call).is_none_or(|m| m.served.is_empty()) => InnerCall::Done(answer),
+            (_, Some(answer)) if self.reads_no_row_of_its_own(&gate, &now, &call) => InnerCall::Done(answer),
             (_, Some(_)) => InnerCall::DoneNotAtHand(core_pack_api::AnswerNotAtHand::Withheld),
         }))
+    }
+
+    /// True when the measurement row of the done inner act `call` names no row of its own: none, or only rows this
+    /// act (further out) was served and that stand (`held::read_stands`), which its request carried (need MR18-1
+    /// names them on the row for the erase's sweep). Its kept answer is then given as one made from its input.
+    fn reads_no_row_of_its_own(&self, gate: &Gate, now: &dyn core_rows::store::View, call: &CallId) -> bool {
+        let above = self.read_so_far(gate);
+        super::read_measurement(now, call).is_none_or(|m| m.served.iter().all(|key| above.iter().any(|(row, at)| row == key && super::held::read_stands(now, row, at))))
     }
 
     /// The stable slot of a fill: the outer act, the port operation, and the number of this body's call of that
@@ -338,7 +346,7 @@ impl<'g> GateCalls<'g> {
             (Some((handed_held, handed)), None) if *handed_held == held => (handed.answer.clone(), handed.inner_read()),
             (_, None) => return Ok(Some(PortAnswer::DoneNotAtHand(core_pack_api::AnswerNotAtHand::NotKept))),
             // A fill that was served no row is answered as `call_port` answers it.
-            (_, Some(answer)) if super::read_measurement(&now, &slot).is_none_or(|m| m.served.is_empty()) => (answer, super::InnerRead { served: Vec::new(), sources: core_scope::reader::Sources::Proved(Vec::new()), read_bytes: false }),
+            (_, Some(answer)) if self.reads_no_row_of_its_own(&gate, &now, &slot) => (answer, super::InnerRead { served: Vec::new(), sources: core_scope::reader::Sources::Proved(Vec::new()), read_bytes: false }),
             // Need MR-9: one made from served rows is judged as `call_port` judges it on a run again (the caller judged
             // again, every row given by today's view, every source proved), for the fill's OWN request: a request the
             // body would make otherwise now is not asked for.
