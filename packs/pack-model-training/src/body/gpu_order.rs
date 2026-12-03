@@ -1,19 +1,24 @@
 //! The gpu-jobs half of the body: THE run's order at gpu-jobs is the one under the run's key, placed at the run's
 //! place for its starter. It is placed, read, cancelled and given up by that key, or by its exact id.
 
-use super::{TrainBody, decode, nested, refuse};
+use super::{TrainBody, decode, nested, nested_bound, refuse, run_key};
 use crate::forms::{gpu, RunRow, RunState};
 use crate::{gpu as gpu_names, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::store::Row;
+use core_pack_api::rows::memory::{RecordId, record_key};
+use core_pack_api::rows::store::{Row, RowKey};
 use core_pack_api::{ActContext, Answer, CoreCalls, InnerCall};
 
 impl TrainBody {
-    /// Landing 61 asks a call that may be held (this place, the workload's pin, a cancel) to name in
-    /// `ActInput::binds` the run's row, whose content goes into its request; the Gate refuses it at the ask
-    /// (`gate.named_row_not_seen`: the needs BIND-CALLER-VIEW and FOLD-BINDS-ASK), so the bind is owed: a place held
-    /// across a give-up still goes at the yes.
+    /// The rows the workload's pin is made from, named in `ActInput::binds` (a pin may be held): the run's row (the
+    /// training part's hash and reference), the training part's record, and the kept base's manifest the pin was
+    /// checked against. A yes after one of them changed asks again or ends.
+    pub(super) fn workload_made_from(run: Id, body: &RunRow, base: &crate::forms::CheckpointPin) -> Vec<RowKey> {
+        let training = body.sets.first().map(|id| record_key(RecordId(*id)));
+        [run_key(run)].into_iter().chain(training).chain([super::base::manifest_key(&base.model)]).collect()
+    }
+
     /// Places (or finds) THE order of this run: `gpu.order.place` with the run's id as the caller's key, so a place
     /// whose order already stands answers that order as it is and places nothing (gpu-jobs' names page, "A caller's
     /// key"). A retry after a stop goes through here; a cancel never does (it reads by the key).
@@ -33,7 +38,9 @@ impl TrainBody {
             output_to: Some(run),
         };
         let key = run.to_stored().to_vec();
-        match nested(core, &gpu_names::ORDER_PLACE, &(place, key)) {
+        // The place (with its money) is made from the run's row and may be held: it names that row, so a yes after
+        // the run ended, or was discarded, asks again or ends and places nothing (Landing 70, BIND-CALLER-VIEW).
+        match nested_bound(core, &gpu_names::ORDER_PLACE, vec![run_key(run)], &(place, key)) {
             InnerCall::Done(bytes) => Ok(Ok(decode(&bytes, "gpu.order.place's answer")?)),
             InnerCall::Held(held) => Ok(Err(Answer::waiting_on(held))),
             other => refuse(words::ORDER_REFUSED, format!("gpu.order.place: {other:?}")),
@@ -74,7 +81,7 @@ impl TrainBody {
             Ok(Some((order, _))) => order,
             Err(wait) => return Ok(Err(wait)),
         };
-        match nested(core, &gpu_names::ORDER_CANCEL, &gpu::CancelArgs { order, why, key: Some(run.to_stored().to_vec()) }) {
+        match nested_bound(core, &gpu_names::ORDER_CANCEL, vec![run_key(run)], &gpu::CancelArgs { order, why, key: Some(run.to_stored().to_vec()) }) {
             // Placed by nobody since the read: none stands, and none is placed.
             InnerCall::Refused(refusal) if refusal.word == gpu_names::NO_ORDER_UNDER_KEY => Ok(Ok(Behind::Nothing)),
             InnerCall::Refused(refusal) => refuse(words::ORDER_REFUSED, format!("gpu.order.cancel by the run's key: {refusal:?}")),
@@ -103,7 +110,7 @@ impl TrainBody {
     /// (`keyed_order`) with `gpu.order.read`, and cancels it by that id when it stands open; a done one is answered.
     /// No list, and no trust in `output_to` or a workload, which any placer writes. A cancel refused because the
     /// order closed since the read is read again. A read that does not answer: `CannotTell`.
-    pub(super) fn owners_cancel(core: &dyn CoreCalls, order: Id) -> Result<Result<Behind, Answer>, Refusal> {
+    pub(super) fn owners_cancel(core: &dyn CoreCalls, run: Id, order: Id) -> Result<Result<Behind, Answer>, Refusal> {
         // What gpu-jobs says of the order: `Ok(None)` when it does not tell, `Ok(Some(Nothing))` when none stands.
         let read = || match nested(core, &gpu_names::ORDER_READ, &gpu::OrderRef { order }) {
             InnerCall::Done(bytes) => Ok(postcard::take_from_bytes::<gpu::OrderSeenHead>(&bytes).ok().map(|(seen, _)| match seen.state.state {
@@ -121,7 +128,7 @@ impl TrainBody {
             Ok(None) => return Ok(Ok(Behind::CannotTell)),
             Err(wait) => return Ok(Err(wait)),
         }
-        match nested(core, &gpu_names::ORDER_CANCEL, &gpu::CancelArgs { order, why: words::GIVEN_UP, key: None }) {
+        match nested_bound(core, &gpu_names::ORDER_CANCEL, vec![run_key(run)], &gpu::CancelArgs { order, why: words::GIVEN_UP, key: None }) {
             // Closed between the read and the cancel: what it closed as.
             InnerCall::Refused(_) => Ok(match read() {
                 Ok(Some(Some(closed))) => Ok(closed),

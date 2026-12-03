@@ -1,10 +1,11 @@
 //! The declaration of `nativemail`: everything the core carries it by. Data only.
 
 use crate::forms::{port, wire_forms};
-use crate::{PACK, effects, entries, keys, purposes, server_port};
+use crate::{PACK, effects, entries, keys, kinds, purposes, server_port};
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::checkin::classes::OUTBOUND_SEND;
+use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, STANDING_GRANT_WORK};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, Undo, VerbDecl, Version, Words};
 
 pub const VERSION: Version = Version::new(0, 1, 0);
@@ -19,12 +20,16 @@ pub const SETUP_SKILL: &[u8] = include_bytes!("../skills/setup/SKILL.md");
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
-    d.effects = vec![EffectDecl { name: effects::MAILBOX_MADE, guarded: false }];
+    d.effects = vec![EffectDecl { name: effects::MAILBOX_MADE, guarded: false }, EffectDecl { name: effects::MAKE_OUTCOME_KEPT, guarded: false }];
+    d.kinds = vec![KindDecl::new(kinds::MAKE, wire_forms::MAKE_ROW, Shape::Table)];
     d.verbs = declared_entries();
     d.keys = server_keys().to_vec();
     // The ONE port filled; the one port offered is the door the server's requests leave through (the base host fills it).
     d.ports_filled = vec![port::PROVIDER];
     d.ports_offered = vec![server_api()];
+    // The inherited no-blind-retry rule (FIX 4747 of the old send) for the make: a make nobody can tell of is not sent
+    // again by the core; its outcome entry hears a doubt and the offerer's `prove` reads the server back.
+    d.never_sent_again = vec![(server_port::PORT, server_port::MAKE)];
     d.grant_asked = GrantAsked { powers: [entries::DESCRIBE, entries::PROVISION, entries::PROVE, entries::RELEASE, entries::SIGNALS, entries::MAKE_OUTCOME].into_iter().collect() };
     d.words = Words { purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(), error_words: vec![crate::body::OTHER_MAILBOX, crate::body::NAME_NOT_DERIVED], ..Words::default() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT), FileDecl::of("skills/setup/SKILL.md", SETUP_SKILL)];
@@ -53,10 +58,12 @@ fn declared_entries() -> Vec<VerbDecl> {
     // core's for a request that leaves under a kept login and cannot be called back (the core's own `secret.use` is
     // `outbound_send`, one-way): never on the no-ask path of a standing Grant, and an agent's make waits for a person.
     let mut provision = VerbDecl::write(entries::PROVISION, port::PROVISION_REQUEST, port::PROVISIONED, OUTBOUND_SEND, Undo::OneWay, &[effects::MAILBOX_MADE]);
-    // MED 7 of the third reading: the far side's answer to the make is read at an entry only the core calls. It keeps
-    // no row and calls nothing (no guarded effect, never held): a read.
+    // MED 7 of the third reading: the far side's answer to the make is read at an entry only the core calls, as an
+    // act of the pack's own: it keeps the answer on the make's row and tells the offerer (`make_told`, a fill of the
+    // offerer's own operation, asked of nobody). No guarded effect, never held.
     provision.on_outcome = Some(entries::MAKE_OUTCOME);
-    let make_outcome = VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::read(entries::MAKE_OUTCOME, wire_forms::OUTCOME_TOLD, wire_forms::MAKE_READ) };
+    let told = VerbDecl::write(entries::MAKE_OUTCOME, wire_forms::OUTCOME_TOLD, wire_forms::MAKE_READ, STANDING_GRANT_WORK, Undo::Unstated, &[effects::MAKE_OUTCOME_KEPT]).calling(port::PROVIDER, port::MAKE_TOLD);
+    let make_outcome = VerbDecl { callers: Callers::CoreOnly, ..told };
     vec![
         VerbDecl::read(entries::DESCRIBE, port::NOTHING, port::DESCRIBED).filling(port::PROVIDER, port::DESCRIBE),
         reads(provision).calling(server_port::PORT, server_port::MAKE).filling(port::PROVIDER, port::PROVISION),

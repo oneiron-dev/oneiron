@@ -352,42 +352,43 @@ fn ask_for_every_gpu_row(vault: &mut Vault) {
     vault.done_or_confirmed(written, &checkin);
 }
 
-/// The yes of the held place, then the yes of the cancel the resumed start asks for (the same row asks for it): the
-/// order the yes placed under the run's key stands cancelled with `why`, the only order, and nothing runs behind it.
-fn the_yes_leaves_the_keyed_order_cancelled(vault: &mut Vault, why: Name) {
+/// The yes of the held place (Landing 70): the start's place names the run's row in `ActInput::binds`, and that row
+/// changed before the yes (the run ended, or its row was discarded), so the yes asks again or ends. NO ORDER IS PLACED,
+/// and an ask left open is a place of a run that has ended: yes to it too, and nothing stands open behind the run (the
+/// resumed start's cancel by the run's key, the second line of defence).
+fn the_yes_places_no_order(vault: &mut Vault) {
     let (_, refused) = vault.confirm_every_open_ask();
+    assert_eq!(orders(vault), 0, "the yes placed no order: {refused:?}");
     let (_, more) = vault.confirm_every_open_ask();
-    let stood = gpu_rows(vault, pack_gpu_jobs::kinds::ORDER);
-    let [key] = stood.as_slice() else { panic!("the yes placed the one order under the run's key: {stood:?}") };
-    let order = Id::from_stored(&key.key).expect("an order's key is its id");
-    let read: pack_gpu_jobs::forms::OrderSeen = vault.owner(gpu_names::ORDER_READ, &pack_gpu_jobs::forms::OrderRef { order }, home());
-    assert_eq!((read.state.state, read.cancelled.map(|c| c.why)), (pack_gpu_jobs::forms::OrderState::Cancelled, Some(why)), "no order stands behind the run: {refused:?} {more:?}");
+    for key in gpu_rows(vault, pack_gpu_jobs::kinds::ORDER) {
+        let order = Id::from_stored(&key.key).expect("an order's key is its id");
+        let read: pack_gpu_jobs::forms::OrderSeen = vault.owner(gpu_names::ORDER_READ, &pack_gpu_jobs::forms::OrderRef { order }, home());
+        assert_eq!(read.state.state, pack_gpu_jobs::forms::OrderState::Cancelled, "no order stands behind the run: {more:?}");
+    }
 }
 
-/// The reading's second HIGH (Landing 61): a start whose place waits on the Owner's yes, and the starter's give-up
-/// before the yes: the give-up finds no order under the run's key and ends the run. The yes then places the order
-/// under that key and resumes the start, which finds the run given up and cancels the order BY THE KEY before it
-/// refuses: no order stands behind the run given up.
+/// The reading's second HIGH, closed at its root (Landing 70, need BIND-CALLER-VIEW): a start whose place waits on
+/// the Owner's yes, and the starter's give-up before the yes. The place named the run's row; the give-up changed it,
+/// so the yes asks again or ends and places no order behind the run given up.
 #[test]
-fn a_held_place_whose_run_is_given_up_before_the_yes_leaves_no_order_standing_behind_the_run() {
+fn a_held_place_whose_run_is_given_up_before_the_yes_places_no_order() {
     let (mut vault, run) = a_held_place_ended_by(verbs::GIVE_UP);
-    the_yes_leaves_the_keyed_order_cancelled(&mut vault, words::GIVEN_UP);
+    the_yes_places_no_order(&mut vault);
     let seen: RunSeen = vault.owner(verbs::READ, &RunRef { run }, home());
     assert_eq!(seen.row.state, RunState::GivenUp { why: words::GIVEN_UP }, "the run stays given up");
 }
 
 /// The third reading's HIGH: money behind a DISCARDED run. The held place, the starter's give-up (or, the twin, their
-/// cancel) before the yes, then the Owner's discard, which deletes the run's row; the yes places the order under the
-/// run's key and resumes the start, which finds no row and still cancels that order by the key before it refuses:
-/// nothing is billed behind no run.
+/// cancel) before the yes, then the Owner's discard, which deletes the run's row the place named: the yes places no
+/// order behind no run.
 #[test]
-fn a_held_place_whose_run_is_given_up_or_cancelled_and_discarded_before_the_yes_leaves_no_order_behind_no_run() {
-    for (end, why) in [(verbs::GIVE_UP, words::NO_SUCH_RUN), (verbs::CANCEL, words::NO_SUCH_RUN)] {
+fn a_held_place_whose_run_is_given_up_or_cancelled_and_discarded_before_the_yes_places_no_order() {
+    for end in [verbs::GIVE_UP, verbs::CANCEL] {
         let (mut vault, run) = a_held_place_ended_by(end.clone());
         let answer = vault.owner_answer(verbs::DISCARD, &RunRef { run }, home());
         vault.done_or_confirmed(answer, &verbs::DISCARD);
         assert_eq!(proofs_host::refused(vault.owner_answer(verbs::READ, &RunRef { run }, home())).word, words::NO_SUCH_RUN, "discarded after the {end}");
-        the_yes_leaves_the_keyed_order_cancelled(&mut vault, why);
+        the_yes_places_no_order(&mut vault);
     }
 }
 
@@ -577,7 +578,8 @@ fn the_id_this_pack_spells_for_the_order_under_a_runs_key_is_the_one_gpu_jobs_gi
 /// The fourth reading's MED: a member's order of the run's OWN pinned workload that names the run, done, while the
 /// run's own place waits on the Owner's yes, and a member's open copy beside it. The run's order is the one under
 /// the starter's key alone, read by its exact id: the Owner's give-up neither takes the member's order as the run's
-/// result nor cancels either, and the yes then leaves the run's own order cancelled by its key: none stands open.
+/// result nor cancels either, and the yes then places no order of the run's (its place named the run's row, which the
+/// give-up changed): none stands open behind it.
 #[test]
 fn the_owners_give_up_of_a_held_run_takes_and_cancels_no_members_order_of_its_workload_and_the_yes_leaves_none_open() {
     use crate::trainer_scope::{FINISH, Finish};
@@ -618,8 +620,8 @@ fn the_owners_give_up_of_a_held_run_takes_and_cancels_no_members_order_of_its_wo
     let (_, refused) = vault.confirm_every_open_ask();
     let (_, more) = vault.confirm_every_open_ask();
     let keyed = ours::order_id_by_key(&home(), run.row.started_by, &start.run.to_stored());
-    let own = state(&mut vault, keyed);
-    assert_eq!((own.state.state, own.cancelled.map(|c| c.why)), (OrderState::Cancelled, Some(words::GIVEN_UP)), "the run's own order, placed by the yes, is cancelled by its key: {refused:?} {more:?}");
+    let own = vault.owner_answer(gpu_names::ORDER_READ, &OrderRef { order: keyed }, home());
+    assert_eq!(proofs_host::refused(own).word, gpu_names::NO_SUCH_ORDER, "the run's own place named the run's row, which the give-up changed: the yes placed no order under its key: {refused:?} {more:?}");
     assert_eq!(state(&mut vault, members).state.state, OrderState::Done, "the member's done order stays as it is");
     assert_ne!(state(&mut vault, copy).state.state, OrderState::Cancelled, "the member's open copy is not cancelled");
 }
