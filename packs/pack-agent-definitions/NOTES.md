@@ -1,33 +1,13 @@
 # pack-agent-definitions: notes (seventh run: on the landed pack, the admit in a person's own act, ADEF-NEW-6)
 
-- Lines of Rust, as `tools/check_budget.py` counts them: 1,236 of code, 667 of tests (1,903 in all). The pieces
-  marked DONE below stand for 2,939 old lines, the pieces marked PART for 3,202 more; 11,821 old
-  lines for the whole brief.
-- `cargo check -p pack-agent-definitions` after a one-line edit: 0.26, 0.26 s; `cargo test -p
-  pack-agent-definitions` after a one-line edit (build and run): 1.78, 1.71 s. On the builders' machine, shared with
-  other builders (load about 16 to 23).
-- Tests: 22 (5 of the pure rules, 3 of them properties; 17 through the base host in a rooted vault).
-
-## What the pack is
-A definition is a saved recipe for an agent (the pack brief, section 1). Each version is an entity of Memory's
-(`agentdef.definition`, in Memory's entity table, indexed by words): its name is the entity's label, its description,
-voice and persona hole are the entity's fields, its instructions are the entity's text document and stand nowhere else
-(`get` reads them back with `MemoryCalls::read_document`). A new save makes a new version that names the version
-before as its source, so an erase of earlier words reaches the later ones (the chief's rule 1); no version is changed
-in place (ADEF-I4). Beside each version, a row `agentdef.form` (keyed `<the version's stored id>/form`, in the version
-kind's `erased_with`) holds its references only: skills, connectors, models, seat, bound, dials. It is written from
-the version's entity, put in the same batch (`MemoryCalls::put_table_row_in_batch`, the core's page 14): its readers
-are the version's, and an erase of the version takes it by that lineage. One row per
-definition in `agentdef.state` holds ids, numbers and states only: the newest version's number, on or off, retired,
-the origin of a fork.
-
-A definition lives at its own place: the place of the call that first saved it. Save, fork, set_off, set_on and
-retire are called at that place; from any other place, a wider one too, they are refused `agentdef.not_at_its_place`
-with the place to call at, and no write moves a row (the chief's rule 4; the lead's ruling 1). `get` answers the
-definition's own place. A read from a wider place sees it.
-
-CHOICE[ADEF-Q1] A is built: the Gate reads no row of this pack; the bound is to become a Grant at an admit and a run's
-narrowing at a spawn. Neither is built yet (see the gate below).
+- Lines of Rust, as `tools/check_budget.py` counts them: 1,318 of code, 753 of tests (2,071 in all); this run added
+  82 lines of code (the admit, `src/body/admit.rs`, 74) and 86 of tests. The pieces marked DONE below stand for 2,939
+  old lines, the pieces marked PART for 3,526 more (the admit, `setup_plan.rs`, 324, now PART); 11,821 old lines for
+  the whole brief.
+- `cargo check -p pack-agent-definitions` after a one-line edit: 0.23, 0.23 s; `cargo test -p
+  pack-agent-definitions` after a one-line edit (build and run): 1.72 s. On the builders' machine, shared with other
+  builders.
+- Tests: 25 (5 of the pure rules, 3 of them properties; 20 through the base host in a rooted vault).
 
 ## The gate (the pack brief, section 6)
 | # | sentence | state | test or need |
