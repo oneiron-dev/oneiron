@@ -103,3 +103,22 @@ fn the_listing_bound_counts_the_header_names_and_the_request_shapes_of_a_tool() 
     let shapes = Listed { http: Some("0123456789".into()), ..bare.clone() };
     assert_eq!((listed_bytes(&headers), listed_bytes(&shapes)), (base + 7, base + 10));
 }
+
+/// Every page of a tool server's listing is read, in its order, and a cursor it gave before refuses the listing
+/// (old `connector_admission_host.rs`, FIX 8196; reading MED, listing.rs:59).
+#[test]
+fn every_page_of_a_tool_servers_listing_is_read_and_a_repeated_cursor_refuses_it() {
+    use crate::body::listing::{Listed, list_pages};
+    use crate::forms::{DataClass, ToolClass};
+    let tool = |name: &str| Listed { name: name.into(), description: String::new(), input_schema: serde_json::json!({}), output_schema: None, header_parameters: Vec::new(), class: ToolClass::Read, data_ceiling: DataClass::Public, price_micros: None, http: None, stays_inside: false };
+    let mut asked = Vec::new();
+    let pages = list_pages(|number, params| {
+        asked.push(params.clone());
+        Ok(match number { 1 => (vec![tool("a")], Some("c1".into())), 2 => (vec![tool("b")], Some("c2".into())), _ => (vec![tool("c")], None) })
+    });
+    let Ok(listed) = pages else { panic!("three pages read") };
+    assert_eq!(listed.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
+    assert_eq!(asked, [serde_json::json!({}), serde_json::json!({"cursor": "c1"}), serde_json::json!({"cursor": "c2"})]);
+    let repeating = list_pages(|_, _| Ok((vec![tool("a")], Some("same".into()))));
+    assert!(matches!(repeating, Err(crate::body::Stop::Refused(refusal)) if refusal.word == words::LISTING_REFUSED));
+}

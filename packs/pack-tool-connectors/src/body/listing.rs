@@ -1,6 +1,6 @@
 //! A server's listing, from each transport, as one list of tools; the screen of one tool; the hashes.
 
-use super::life::Stop;
+use super::Stop;
 use super::{ToolsBody, encode, refuse};
 use crate::bounds::ParseBounds;
 use crate::declaration::{HIDDEN_INSTRUCTIONS, PARAMETER_INJECTION};
@@ -38,6 +38,28 @@ pub(crate) fn listed_bytes(tool: &Listed) -> usize {
     tool.name.len() + tool.description.len() + schemas + tool.header_parameters.iter().map(String::len).sum::<usize>() + tool.http.as_ref().map_or(0, String::len)
 }
 
+/// The most pages of one tool server's `tools/list`. A ceiling in code: it keeps one act finite; the listing's
+/// size is bounded by `manifest_bytes`.
+const MOST_LISTING_PAGES: u64 = 4096;
+
+/// Every `tools/list` page, in the server's order (old `connector_admission_host.rs`, FIX 8196): `page` sends the
+/// request numbered by its first argument with its params and answers that page's tools and next cursor. A cursor
+/// the server already gave, which would page forever, refuses the listing; so does a page past the ceiling.
+pub(crate) fn list_pages(mut page: impl FnMut(u64, Value) -> Result<(Vec<Listed>, Option<String>), Stop>) -> Result<Vec<Listed>, Stop> {
+    let (mut tools, mut cursor, mut seen) = (Vec::new(), None::<String>, BTreeSet::new());
+    for number in 1..=MOST_LISTING_PAGES {
+        let params = cursor.take().map_or_else(|| json!({}), |cursor| json!({ "cursor": cursor }));
+        let (listed, next) = page(number, params)?;
+        tools.extend(listed);
+        match next {
+            Some(next) if !seen.insert(next.clone()) => return Err(refuse(words::LISTING_REFUSED, "the server's tools/list cursor repeats").into()),
+            Some(next) => cursor = Some(next),
+            None => return Ok(tools),
+        }
+    }
+    Err(refuse(words::LISTING_REFUSED, format!("the server's tools/list goes on past {MOST_LISTING_PAGES} pages")).into())
+}
+
 pub(crate) struct Listing {
     pub revision: String,
     pub tools: Vec<Listed>,
@@ -66,11 +88,12 @@ pub(crate) fn json_rpc_frame(endpoint: &str, revision: &str, message: &Value) ->
 /// The tools of a tool server's answer to `tools/list`: for each its name, description, `inputSchema`,
 /// `outputSchema` and the hints of its `annotations`. A tool that says it only reads is a read; one that says it
 /// does not destroy is a write; any other may destroy. What the server says of itself is believed only as far as
-/// the slate's yes admits it.
-pub(crate) fn read_tool_server_listing(content_type: Option<&str>, body: &[u8], bounds: &ParseBounds) -> Result<Vec<Listed>, String> {
-    let (message, _) = reply_wire::read_reply(content_type, body, 1, bounds).map_err(|_| "the listing does not read".to_owned())?.ok_or("no message answers the listing request")?;
+/// the slate's yes admits it. One page: its tools and the `nextCursor` it names, for the request numbered `id`.
+pub(crate) fn read_tool_server_listing(content_type: Option<&str>, body: &[u8], id: u64, bounds: &ParseBounds) -> Result<(Vec<Listed>, Option<String>), String> {
+    let (message, _) = reply_wire::read_reply(content_type, body, id, bounds).map_err(|_| "the listing does not read".to_owned())?.ok_or("no message answers the listing request")?;
     let tools = message.pointer("/result/tools").and_then(Value::as_array).ok_or("the listing holds no list of tools")?;
-    tools
+    let next = message.pointer("/result/nextCursor").and_then(Value::as_str).map(str::to_owned);
+    let tools: Result<Vec<Listed>, String> = tools
         .iter()
         .map(|tool| {
             let text = |name: &str| tool.get(name).and_then(Value::as_str).unwrap_or_default().to_owned();
@@ -90,7 +113,8 @@ pub(crate) fn read_tool_server_listing(content_type: Option<&str>, body: &[u8], 
                 stays_inside: hint("openWorldHint") == Some(false),
             })
         })
-        .collect()
+        .collect();
+    Ok((tools?, next))
 }
 
 /// The header names a tool's input schema declares, lower-cased and sorted; a declaration this pack does not read
@@ -203,13 +227,15 @@ impl ToolsBody {
             }
             Transport::Requests { endpoint } => {
                 let revision = pinned.unwrap_or(asked_revision);
-                let frame = with_login(json_rpc_frame(endpoint, revision, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))?, server, login);
-                let answer = core.call_port(&PortCall::new(ports::EXIT, ports::EXIT_READ), &frame.encode(), None).answered()?;
-                let far = FarAnswer::read(&answer).ok_or_else(|| refused("the server's answer does not read".into()))?;
-                if far.status != 200 {
-                    return Err(refused(format!("the server answered the listing request with status {}", far.status)).into());
-                }
-                let tools = read_tool_server_listing(far.header("content-type"), &far.body, &bounds).map_err(refused)?;
+                let tools = list_pages(|number, params| {
+                    let frame = with_login(json_rpc_frame(endpoint, revision, &json!({"jsonrpc": "2.0", "id": number, "method": "tools/list", "params": params}))?, server, login);
+                    let answer = core.call_port(&PortCall::new(ports::EXIT, ports::EXIT_READ), &frame.encode(), None).answered()?;
+                    let far = FarAnswer::read(&answer).ok_or_else(|| refused("the server's answer does not read".into()))?;
+                    if far.status != 200 {
+                        return Err(refused(format!("the server answered the listing request with status {}", far.status)).into());
+                    }
+                    Ok(read_tool_server_listing(far.header("content-type"), &far.body, number, &bounds).map_err(refused)?)
+                })?;
                 Ok(Listing { revision: revision.to_owned(), tools })
             }
             Transport::ChildProcess => Err(refuse(words::TRANSPORT_NOT_BUILT, "a server that is a child process waits for the runner of fenced programs").into()),
@@ -340,13 +366,13 @@ mod tests {
         let body = serde_json::to_vec(&message).unwrap();
         let stream = format!("event: message\ndata: {message}\n\n");
         for (content_type, bytes) in [("application/json", body.as_slice()), ("text/event-stream", stream.as_bytes())] {
-            let listed = read_tool_server_listing(Some(content_type), bytes, &ParseBounds::default()).expect(content_type);
+            let listed = read_tool_server_listing(Some(content_type), bytes, 1, &ParseBounds::default()).expect(content_type).0;
             let seen: Vec<(&str, ToolClass)> = listed.iter().map(|tool| (tool.name.as_str(), tool.class)).collect();
             assert_eq!(seen, [("search", ToolClass::Read), ("append", ToolClass::Write), ("wipe", ToolClass::Destructive)], "{content_type}");
             assert_eq!((listed[0].description.as_str(), &listed[0].input_schema), ("Finds notes.", &schema));
         }
-        assert!(read_tool_server_listing(Some("application/json"), br#"{"jsonrpc":"2.0","id":1,"result":{}}"#, &ParseBounds::default()).is_err(), "an answer with no list of tools is no listing");
-        assert!(read_tool_server_listing(Some("application/json"), br#"{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}"#, &ParseBounds::default()).is_err(), "an answer to another request is no listing");
+        assert!(read_tool_server_listing(Some("application/json"), br#"{"jsonrpc":"2.0","id":1,"result":{}}"#, 1, &ParseBounds::default()).is_err(), "an answer with no list of tools is no listing");
+        assert!(read_tool_server_listing(Some("application/json"), br#"{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}"#, 1, &ParseBounds::default()).is_err(), "an answer to another request is no listing");
     }
 
     /// A request to a tool server is one POST of JSON to its address, naming the pinned revision; an address with a

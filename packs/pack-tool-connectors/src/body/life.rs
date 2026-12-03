@@ -52,7 +52,7 @@ fn declared(tool: &ToolRow) -> ToolDeclaration {
 
 /// Why a move of a server's life does not end in its answer yet: an inner act of the slate waits for an ask (this
 /// act then waits on it), or it is refused.
-pub(super) enum Stop {
+pub(crate) enum Stop {
     Held(HeldAct),
     Refused(Refusal),
 }

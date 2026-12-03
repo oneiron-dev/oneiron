@@ -5,6 +5,8 @@ mod call;
 mod life;
 pub(crate) mod listing;
 
+pub(crate) use life::Stop;
+
 use crate::bounds::ParseBounds;
 use crate::forms::*;
 use crate::{PACK, declaration, keys, kinds, purposes, typescript, verbs, words};
