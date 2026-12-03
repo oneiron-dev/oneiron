@@ -27,6 +27,9 @@ pub mod forms;
 
 #[cfg(test)]
 mod tests;
+/// The body's pure conversions between a stored head and the fold's value, for the crate's own tests.
+#[cfg(test)]
+pub(crate) use body::for_tests as body_for_tests;
 
 pub use body::CrmBody;
 pub use declaration::{VERSION, declaration};

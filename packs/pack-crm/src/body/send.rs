@@ -67,6 +67,12 @@ fn put_entry(call: &Call, key: RowKey, place: Place, row: &EntryRow) -> Result<B
 #[allow(clippy::too_many_arguments)]
 fn arm(call: &Call, mut answer: Answer, place: Place, campaign: Id, person: EntityId, enrollment: Id, head: ClaimId, step: Id, due: u64) -> Result<(Answer, u32), Refusal> {
     let key = entry_key(person, entry_id(campaign, person, enrollment, step));
+    // An entry that stands is not made again. One that is still due is armed again for its own moment (a firing
+    // refused while the campaign was paused left it unarmed); one that was handed over is left alone.
+    if let Some((_, standing)) = read_entry(call, &key) {
+        let again = standing.state == EntryState::Due;
+        return Ok((if again { answer.arming(verbs::STEP_DUE, key, Moment(standing.due.max(call.now_secs()).saturating_mul(1000))) } else { answer }, 0));
+    }
     if call.view.get(&key).is_some() {
         return Ok((answer, 0));
     }

@@ -10,6 +10,11 @@ mod rows;
 mod send;
 mod stage;
 
+#[cfg(test)]
+pub(crate) mod for_tests {
+    pub(crate) use super::member::{seen, value_of};
+}
+
 use crate::declaration::declaration;
 use crate::{PACK, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
