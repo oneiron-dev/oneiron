@@ -118,6 +118,13 @@ MR-12, and nothing was built on it.
 Left for a next run: a held launch has no mark as a box's held request has, so while its ask stands a later pass
 may ask again (each a new ask; none sends anything unasked). Not counted by a door in this run.
 
+Found, seen and NOT mended (it wants a ruling): ONE standing ask for a box does not hold on the port's word
+`gpu.rent_delete_failed`. With a mark standing and the provider saying that word, every pass sends another request,
+each held as well and bound to the same unwritten row: in a throwaway run (not committed) one ask became two and
+three in two passes, and the Owner's yes to all sent three requests. The loop cannot tell "the marked request still
+waits" from "it left and failed", since it is not handed the answer of a held request (the open line above). A
+request to take a box down is safe to repeat, so what it costs is asks, not money.
+
 ## The ninth run (Thu 3 Dec 2026): the Down is bound to the box's row; the held mark is a row of its own
 
 A short mend run for one line the eighth run left open. Two rules met. The first: a call that may be held names
