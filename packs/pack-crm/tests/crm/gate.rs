@@ -671,3 +671,46 @@ fn the_owners_word_moves_a_stage_only_past_the_ladders_proposal_stage_and_a_clas
     assert_eq!(pipeline.stages.iter().map(|count| (count.stage.as_str(), count.members)).collect::<Vec<_>>(), vec![("contacted", 0), ("replied", 0), ("met", 0), ("proposal", 0), ("deposit", 1)]);
     assert_eq!((pipeline.enrolled, pipeline.no_stage), (1, 0));
 }
+
+/// A call that may be held names the rows its request is made from: mail's own send, asked inside an Admin's
+/// `crm.step.send`, names the membership's head. The member exits between that ask and its yes: the yes sends
+/// nothing.
+#[test]
+fn a_yes_to_mails_held_send_after_the_member_exited_sends_nothing() {
+    let mut crm = Crm::opened();
+    let reply = crm.reply.clone();
+    let person = crm.reachable_contact("lead 7f3a", CONTACT);
+    let (campaign, step) = crm.campaign(None, 0, true);
+    crm.launch(campaign);
+    assert_eq!(crm.enroll(campaign, person).armed, 1);
+    crm.vault.ticks(6);
+    let sender = crm.vault.vault_mut().let_in("a sender", Some(home()));
+    crm.vault.vault_mut().give(Holder::person(sender.person), Some(roles::ADMIN), &[verbs::STEP_SEND, pack_mail::verbs::MESSAGE_SEND], Reach::At(home()));
+    let asked = crm.vault.call(Some(sender.key.clone()), verbs::STEP_SEND, send_frame(campaign, person, step, CONTACT), home());
+    assert!(matches!(asked, core_gate::CallAnswer::Held { .. }), "{asked:?}");
+    // The Owner's yes to the Admin's send of the step: the entry is handed to mail, whose own send asks.
+    crm.vault.confirm_every_open_ask();
+    crm.vault.ticks(6);
+    let asks = crm.vault.open_asks();
+    assert!(asks.len() == 1 && asks[0].class == classes::OUTBOUND_SEND && crm.sent() == 0, "mail's send waits for its own yes: {asks:?}, sent {}", crm.sent());
+    assert_eq!(crm.entries().iter().map(|entry| entry.state).collect::<Vec<_>>(), vec![EntryState::Sending]);
+    let routed: Routed = crm.owner(verbs::REPLY_ROUTE, &ReplyArgs { campaign, person, code: pack_crm::ladder::ReplyCode::NotInterested, reply, occurred_at: 2 });
+    assert_eq!(routed, Routed::Exited);
+    crm.vault.confirm_every_open_ask();
+    crm.vault.ticks_and_refusals(8);
+    assert_eq!((crm.sent(), crm.vault.sends_seen()), (0, 0), "the head the send named has changed: the yes sends nothing");
+    // The same two asks for a member who stays: the second yes sends one message. So it was the exit that stopped
+    // the first.
+    let other = crm.reachable_contact("lead 9c1d", "lead-9c1d@example.org");
+    assert_eq!(crm.enroll(campaign, other).armed, 1);
+    crm.vault.ticks(6);
+    let asked = crm.vault.call(Some(sender.key.clone()), verbs::STEP_SEND, send_frame(campaign, other, step, "lead-9c1d@example.org"), home());
+    assert!(matches!(asked, core_gate::CallAnswer::Held { .. }), "{asked:?}");
+    crm.vault.confirm_every_open_ask();
+    crm.vault.ticks(6);
+    assert_eq!(crm.sent(), 0, "nothing leaves before mail's own yes");
+    crm.vault.confirm_every_open_ask();
+    crm.vault.ticks(6);
+    assert_eq!((crm.sent(), crm.vault.sends_seen()), (1, 1));
+    assert_eq!(crm.vault.sent(0).to, vec!["lead-9c1d@example.org".to_string()]);
+}

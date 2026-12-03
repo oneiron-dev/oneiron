@@ -7,6 +7,8 @@
 - CRM-N3 | the pack that asked for another pack's send is told that send's outcome (or the sending pack's row of an outgoing message is a kind a hearer is told) | an entry is settled only when looked at again | none of the gate; the last entry of a program stays `Sending` until a person asks
 - CRM-N4 | (for `mail`) a stop of a contact that mail's own send reads, written by a verb another pack calls | this pack's stop holds for this pack's sends alone | sentence 7, second clause; sentence 6, "writes the stop"
 - CRM-N5 | (for `saved-query`) `savedquery.change` says which half of the scope moved when its cause is Scope (the declared-and-granted half, or the reader's own reach) | the old fix 9661 held only the first for review | none: every Scope cause is held, the stricter side
+- CRM-N6 | a job a body arms for a row fires under the Grant of the PERSON whose act armed it, as that Grant stands at the firing (the due row keeps its armer, as the core's own armings can; a firing whose armer lost the power is refused and writes the reason); or a read a body may ask: does this person hold this power at this place now | a due step is sent for its launcher, never without | sentence 3 (the automatic send), sentence 4, sentence 9 "on the launcher's line"; the brief's G12
+- CRM-N7 | (for `mail`) `mail.draft.read` names the moment the service took the send | the last contact is dated by its settle | none of the gate; `crm.last_contact.at` is up to one look late
 
 Known by their ids, not filed again: G12 (a later send runs under the launcher's Grant as it stands at the send, on
 the launcher's line: sentence 4, and sentence 9's "on the launcher's line"); G24 (a door for an outsider's press with
