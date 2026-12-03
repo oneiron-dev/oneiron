@@ -546,9 +546,11 @@ pub(crate) fn write(found: Option<&Row>, row: &mut CatalogueRow, place: Place, r
     let is = found.map_or(Expected::Absent, |r| Expected::Version(r.version()));
     let mut batch = Batch::new().expect(key.clone(), is).put(Draft::of(key, KIND_CATALOGUE, place, row));
     // CF-13: a version and hash that first stand in this write are remembered in their own row (the doors refused any
-    // other hash under that version, so a row put again holds the same hash).
+    // other hash under that version, so a row put again holds the same hash). No door brings a hash in under the
+    // core's own name or a notion's, so nothing is remembered for them (the first commit stays as step 2 lists it).
     let before = found.and_then(|r| read_body(&r.body)).map(|r| stood(&r)).unwrap_or_default();
-    for (version, hash) in stood(row).difference(&before) {
+    let remembered = if is_reserved(row.name()) { BTreeSet::new() } else { stood(row) };
+    for (version, hash) in remembered.difference(&before) {
         batch = batch.put(Draft::of(version_hash_key(row.name(), *version), KIND_VERSION_HASH, place, hash));
     }
     if rebuild {
