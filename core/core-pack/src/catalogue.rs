@@ -683,13 +683,13 @@ fn stood_for_another_hash(row: &CatalogueRow, decl: &Declaration) -> bool {
 }
 
 /// The core's test run gives its verdict on a candidate, on the candidate beside the active pin, or on code that came
-/// into force with the hold off: there it is recorded and switches nothing off. The verdict belongs to the one hash it
-/// judged (PK-2).
+/// into force with the hold off (also while an upgrade waits beside it): there it is recorded and switches nothing
+/// off. The verdict belongs to the one hash it judged (PK-2).
 pub fn record_verdict(view: &dyn View, pack: &Name, verdict: Verdict, place: Place) -> Result<Batch, Refusal> {
     let (found, mut row) = need_row(view, pack)?;
     let other_hash = || Refusal::new(words::VERDICT_FOR_OTHER_HASH, format!("the verdict judged another hash than the candidate of {pack}"));
     match (row.state, &mut row.upgrade) {
-        (S::Active, Some(up)) => {
+        (S::Active, Some(up)) if verdict.hash != row.choice.pin.hash => {
             if verdict.hash != up.pin.hash {
                 return Err(other_hash());
             }

@@ -84,6 +84,20 @@ fn a_verdict_on_code_in_force_is_recorded_and_a_failed_one_switches_nothing_off(
     assert_eq!(read_row(&store.snapshot(), &m.name).unwrap().unwrap().1.verdict, Some(passed));
 }
 
+/// With an upgrade waiting beside it, the verdict of the hash IN FORCE is recorded on the row (the test run owed since
+/// the install with the hold off), and the upgrade's own verdict stays unjudged.
+#[test]
+fn the_verdict_of_code_in_force_is_recorded_while_an_upgrade_waits() {
+    let (store, mut w) = store_with_core();
+    let m1 = mail(Version::new(1, 0, 0));
+    apply(&mut w, install_given(&store.snapshot(), &m1, false, place()).unwrap().1);
+    apply(&mut w, upgrade(&store.snapshot(), &mail(Version::new(1, 1, 0)), place()).unwrap().1);
+    let passed = Verdict { hash: m1.content_hash(), passed: true };
+    apply(&mut w, record_verdict(&store.snapshot(), &m1.name, passed, place()).expect("the verdict of the code in force is recorded"));
+    let row = read_row(&store.snapshot(), &m1.name).unwrap().unwrap().1;
+    assert_eq!((row.state, row.verdict, row.upgrade.and_then(|u| u.verdict)), (PackState::Active, Some(passed), None));
+}
+
 /// `pack.lift_hold` on a pack nothing holds writes nothing and is not refused; a pack not installed is still refused.
 #[test]
 fn lifting_the_hold_of_a_pack_nothing_holds_writes_nothing() {
