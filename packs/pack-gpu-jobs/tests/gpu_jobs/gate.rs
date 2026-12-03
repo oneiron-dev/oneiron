@@ -783,3 +783,32 @@ fn the_named_read_answers_one_outputs_stretch_with_its_row_alone_and_refuses_a_s
     assert_eq!(refused(vault.owner_answer(verbs::OUTPUT_READ, &OutputAsk { name: Some("no-such.bin".into()), ..ask(0, 1) }, home())).word, words::NO_SUCH_ATTEMPT, "an output with no row is answered with its word");
     assert_eq!(refused(vault.owner_answer(verbs::OUTPUT_READ, &ask(0, 1), elsewhere())).word, words::NO_SUCH_ORDER, "an output the call is not shown is answered as not there");
 }
+
+/// An output above what one staging takes came home with ONE staging of its whole length, and above 256 MiB it was
+/// owed for ever. It comes home whole in stretches of 64 MiB, each staged by itself, and a read across two of them
+/// answers its bytes.
+#[test]
+fn an_output_above_256_mib_comes_home_whole_in_stretches_and_a_read_across_two_of_them_answers_its_bytes() {
+    const LEN: u64 = 257 * 1024 * 1024;
+    const STRETCH: u64 = 64 * 1024 * 1024;
+    let mut vault = vault();
+    serving(&mut vault);
+    let WorkloadRef { workload } = vault.owner(verbs::WORKLOAD_PIN, &pin(NETWORK_NONE), home());
+    let OrderOutcome { order, .. } = vault.owner(verbs::ORDER_PLACE, &order_of(workload), home());
+    passes(&mut vault, 3);
+    let key = seen(&mut vault, order).placements[0].1.key;
+    done(vault.owner_answer(FINISH, &Finish { key, exit: 0, occupied_ms: 1_000, outputs: vec![("model.bin".into(), scope_filler::generated(LEN))] }, vault_place()), &FINISH);
+    passes(&mut vault, 3);
+    let read = seen(&mut vault, order);
+    assert_eq!(read.outputs.iter().map(|(_, name, row)| (name.as_str(), row.bytes, row.refused.clone())).collect::<Vec<_>>(), vec![("model.bin", LEN, None)], "the output is home whole");
+    let stored = vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::OUTPUT).filter_map(|(_, row)| row.read_in_form::<pack_gpu_jobs::forms::OutputStored>().ok()).map(|row| row.stretches.len()).collect::<Vec<_>>();
+    vault.reopen();
+    assert_eq!(stored, vec![5], "in five stretches of at most 64 MiB, each staged by itself");
+    assert_eq!(read.state.state, OrderState::Done, "and its order is done");
+    let ask = |from: u64, len: u64| OutputAsk { order, n: 1, name: Some("model.bin".into()), from, len };
+    let across: OutputsSeen = vault.owner(verbs::OUTPUT_READ, &ask(STRETCH - 3, 7), home());
+    assert_eq!(across.bytes, scope_filler::pattern(STRETCH - 3, 7), "a stretch across the first two parts");
+    let last: OutputsSeen = vault.owner(verbs::OUTPUT_READ, &ask(LEN - 5, 5), home());
+    assert_eq!(last.bytes, scope_filler::pattern(LEN - 5, 5), "the output's last bytes");
+    assert_eq!(refused(vault.owner_answer(verbs::OUTPUT_READ, &ask(LEN - 5, 6), home())).word.as_str(), "gate.range_past_the_end", "a stretch past the output's end is refused with the core's word");
+}

@@ -6,7 +6,7 @@
 use super::orders::{output_key, workload_id_at};
 use crate::pin::{PinBounds, check_pin_shape};
 use super::{Call, answer, encode, not_answered, numbered, parted, refuse};
-use crate::forms::{AttemptPhase, AttemptRef, AttemptRow, CancelRow, DrainClearRow, End, OpenRow, KeepFree, OfferRow, OrderOutcome, OrderRow, OrderState, OrderStateRow, OutputRow, PassReport, PlacementRow, ScopeFacts, ScopeKey, ScopeLaunch, ScopeOutput, ScopeOutputAsk, ScopeSignal, ScopeState, Signal, WorkloadRow};
+use crate::forms::{AttemptPhase, AttemptRef, AttemptRow, CancelRow, DrainClearRow, End, OpenRow, KeepFree, OfferRow, OrderOutcome, OrderRow, OrderState, OrderStateRow, OutputStored, PassReport, PlacementRow, ScopeFacts, ScopeKey, ScopeLaunch, ScopeOutput, ScopeOutputAsk, ScopeSignal, ScopeState, Signal, WorkloadRow};
 use crate::{blocker, fit, keys, kinds, ports, scope_bounds, step, words, write_off};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -16,8 +16,10 @@ use core_pack_api::rows::store::{Batch, BlobHash, Expected, RowKey};
 use core_pack_api::{Answer, PortAnswer, PortCall};
 use std::collections::BTreeSet;
 
-/// The most bytes of one output brought home in one act. It keeps the process alive; it is no policy.
-const OUTPUT_BYTES_CEILING: u64 = 256 * 1024 * 1024;
+/// The most bytes of one stretch of an output: the core's bound on one staging. An output of any length comes home
+/// in stretches of this length, each asked of the scope and staged by itself, so one stretch at a time is in
+/// working memory. It is no policy, and the pack bounds no output's whole length.
+pub(super) const OUTPUT_STRETCH_BYTES: u64 = 64 * 1024 * 1024;
 
 /// This machine's offer as it stands now: what its scope measures, with its own Settings as read here.
 fn offer_now(call: &Call, facts: ScopeFacts) -> OfferRow {
@@ -296,14 +298,19 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
             for output in outputs.iter().filter(|output| declared.contains(&output.name)) {
                 let row_key = output_key(id, n, &output.name);
                 // An output an earlier pass wrote is settled: it is home, or its bytes were proved wrong.
-                if call.row::<OutputRow>(&row_key).is_some() {
+                if call.row::<OutputStored>(&row_key).is_some() {
                     continue;
                 }
                 // Only bytes of another length or hash than the scope stated are refused for good. A fetch that did
                 // not answer writes nothing: the output is owed, and the next pass asks again.
-                let refused = match brought_home(call, &filler, attempt.key, output)? {
-                    Fetched::Home(hash) => {
-                        batch = batch.use_blob(row_key.clone(), hash);
+                let mut stretches = Vec::new();
+                let refused = match brought_home(call.core, &filler, attempt.key, output, OUTPUT_STRETCH_BYTES)? {
+                    Fetched::Home(parts) => {
+                        // The row uses every part once (two parts of the same bytes are one staged file).
+                        for hash in parts.iter().collect::<BTreeSet<_>>() {
+                            batch = batch.use_blob(row_key.clone(), *hash);
+                        }
+                        stretches = if parts.len() > 1 { parts } else { Vec::new() };
                         None
                     }
                     Fetched::Mismatch => Some(words::OUTPUT_MISMATCH),
@@ -313,7 +320,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                         continue;
                     }
                 };
-                batch = batch.put(call.draft_beside(&order_key, row_key, &OutputRow { hash: output.hash, bytes: output.bytes, declared: true, refused })?);
+                batch = batch.put(call.draft_beside(&order_key, row_key, &OutputStored { hash: output.hash, bytes: output.bytes, declared: true, refused, stretches })?);
             }
             // While an output is owed the attempt has no end: its key stays out of the settled ones, so the scope is
             // not told to forget the payload, and the order does not close on bytes that are not home. The row keeps
@@ -352,32 +359,42 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
 
 /// What one fetch of an output gave.
 enum Fetched {
-    /// The bytes are staged: their length and their hash are what the scope stated.
-    Home(BlobHash),
+    /// The bytes are staged, in one part or more: their length and their hash are what the scope stated.
+    Home(Vec<BlobHash>),
     /// The scope answered bytes of another length or hash: proved wrong, and final.
     Mismatch,
     /// The scope refused the fetch with `gpu.output_gone`: its payload is gone for good, and final.
     Gone,
-    /// The fetch did not answer (held, refused, done with no answer at hand, failed in passing), or the output is
-    /// above what one act brings home: nothing is proved, and nothing is written.
+    /// The fetch did not answer (held, refused, done with no answer at hand, failed in passing): nothing is proved,
+    /// and nothing is written.
     Owed,
 }
 
-/// One output's bytes, staged, when their length and their hash are what the scope stated.
-fn brought_home(call: &Call, filler: &Name, key: Id, output: &ScopeOutput) -> Result<Fetched, Refusal> {
-    if output.bytes > OUTPUT_BYTES_CEILING {
-        return Ok(Fetched::Owed);
+/// One output's bytes, staged in stretches of at most `stretch_bytes`, when their length and the hash of the whole
+/// are what the scope stated. A staging the core refuses (a full disk: `store.staging_not_written`) is handed on as
+/// it is: the pass ends refused, what earlier passes brought home stands, and nothing of this output is kept.
+fn brought_home(core: &dyn core_pack_api::CoreCalls, filler: &Name, key: Id, output: &ScopeOutput, stretch_bytes: u64) -> Result<Fetched, Refusal> {
+    let port = PortCall::new(ports::SCOPE, ports::SCOPE_OUTPUT).filled_by(filler.clone());
+    let (mut whole, mut parts, mut from) = (core_pack_api::base::fingerprint::FileHasher::new(), Vec::new(), 0u64);
+    // An output of no bytes is one stretch of none.
+    loop {
+        let len = (output.bytes - from).min(stretch_bytes);
+        let bytes = match core.call_port(&port, &encode(&ScopeOutputAsk { key, name: output.name.clone(), from, len }), None) {
+            PortAnswer::Answered(bytes) => bytes,
+            PortAnswer::Refused(refusal) if refusal.word == words::OUTPUT_GONE => return Ok(Fetched::Gone),
+            _ => return Ok(Fetched::Owed),
+        };
+        if bytes.len() as u64 != len {
+            return Ok(Fetched::Mismatch);
+        }
+        whole.update(&bytes);
+        parts.push(core.stage_blob(&bytes)?);
+        from += len;
+        if from >= output.bytes {
+            break;
+        }
     }
-    let ask = ScopeOutputAsk { key, name: output.name.clone(), from: 0, len: output.bytes };
-    let bytes = match call.core.call_port(&PortCall::new(ports::SCOPE, ports::SCOPE_OUTPUT).filled_by(filler.clone()), &encode(&ask), None) {
-        PortAnswer::Answered(bytes) => bytes,
-        PortAnswer::Refused(refusal) if refusal.word == words::OUTPUT_GONE => return Ok(Fetched::Gone),
-        _ => return Ok(Fetched::Owed),
-    };
-    if bytes.len() as u64 != output.bytes || BlobHash::of(&bytes) != output.hash {
-        return Ok(Fetched::Mismatch);
-    }
-    call.core.stage_blob(&bytes).map(Fetched::Home)
+    Ok(if BlobHash(whole.finish()) == output.hash { Fetched::Home(parts) } else { Fetched::Mismatch })
 }
 
 #[cfg(test)]

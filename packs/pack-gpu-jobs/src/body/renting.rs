@@ -3,7 +3,7 @@
 //! `gpu.rent.accounts` names for the paying line, and only when it ends a box by itself.
 
 use super::{Call, answer, encode, not_answered, numbered, part, refuse};
-use crate::forms::{RentReport, UnknownBoxRow, UnknownBoxSeen, UnknownBoxState, is_key_label, key_label, AttemptRow, OpenRow, BoxOutcome, BoxQuote, BoxRef, BoxRow, BoxState, OrderRow, OutputRow, RentArgs, RentDown, RentQuoteAsk, RentState, RentTerms, RentUp, UpTold, WorkloadRow};
+use crate::forms::{RentReport, UnknownBoxRow, UnknownBoxSeen, UnknownBoxState, is_key_label, key_label, AttemptRow, OpenRow, BoxOutcome, BoxQuote, BoxRef, BoxRow, BoxState, OrderRow, OutputStored, RentArgs, RentDown, RentQuoteAsk, RentState, RentTerms, RentUp, UpTold, WorkloadRow};
 use crate::{keys, kinds, ports, purposes, quote, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
@@ -119,7 +119,7 @@ pub(super) fn may_be_let_go(call: &Call, row: &BoxRow) -> bool {
     let ended_at = attempt.as_ref().filter(|attempt| attempt.end.is_some()).map(|attempt| attempt.started_at.0.saturating_add(attempt.end.as_ref().map_or(0, |end| end.occupied_ms)));
     let kept_enough = ended_at.is_some_and(|at| call.cx.at >= Moment(at.saturating_add(call.setting_int(&keys::RENT_KEEP_OUTPUT_MS, 43_200_000))));
     let declared = call.row::<OrderRow>(&RowKey::by_id(kinds::ORDER, row.order)).and_then(|order| call.row::<WorkloadRow>(&RowKey::by_id(kinds::WORKLOAD, order.workload))).map(|pinned| pinned.pin.outputs).unwrap_or_default();
-    let held = ended_at.is_some() && declared.iter().all(|name| call.row::<OutputRow>(&super::orders::output_key(row.order, row.n, name)).is_some_and(|output| output.refused.is_none()));
+    let held = ended_at.is_some() && declared.iter().all(|name| call.row::<OutputStored>(&super::orders::output_key(row.order, row.n, name)).is_some_and(|output| output.refused.is_none()));
     let never_ran = attempt.is_none() && call.row::<OpenRow>(&part(kinds::OPEN, row.order, &[])).is_none();
     held || kept_enough || never_ran || call.cx.at >= row.ends_at
 }

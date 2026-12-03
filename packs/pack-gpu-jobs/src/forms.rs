@@ -344,6 +344,28 @@ pub struct OutputRow {
     pub refused: Option<Name>,
 }
 
+/// A `gpu.output` row as it is STORED: the fields every verb answers (`OutputRow`, whose form the answers keep), and
+/// at its end the parts of an output that came home in several staged parts. A part's hash opens nothing and is in
+/// no answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputStored {
+    pub hash: BlobHash,
+    pub bytes: u64,
+    pub declared: bool,
+    pub refused: Option<Name>,
+    /// The hash of each staged part, in order; every part but the last holds 64 MiB (the bound on one staging).
+    /// Empty, and left out of the stored form, for an output in one part, whose bytes are staged under `hash`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stretches: Vec<BlobHash>,
+}
+
+impl OutputStored {
+    /// The row as the verbs answer it.
+    pub fn seen(self) -> OutputRow {
+        OutputRow { hash: self.hash, bytes: self.bytes, declared: self.declared, refused: self.refused }
+    }
+}
+
 /// One device a machine offers.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceFacts {
