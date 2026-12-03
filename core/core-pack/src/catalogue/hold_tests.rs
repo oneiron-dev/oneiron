@@ -123,6 +123,24 @@ fn cf_13_a_second_install_of_the_same_name_and_version_with_another_hash_is_refu
     assert_eq!(install_given(&store.snapshot(), &notes_v1, false, place()).unwrap().0.state, PackState::Active);
 }
 
+/// CF-13 through two removals: the check reads every hash the name and version ever stood for in the row (the pins it
+/// saw, the upgrade beside it, the declarations it holds), not the pin alone. 1.0.0 A, removed, 1.0.1 C, removed: 1.0.0
+/// B is refused, and A comes back.
+#[test]
+fn cf_13_a_name_and_version_keep_their_hash_through_two_removals() {
+    let (store, mut w) = store_with_core();
+    let a = mail(Version::new(1, 0, 0));
+    let c = mail(Version::new(1, 0, 1));
+    for d in [&a, &c] {
+        apply(&mut w, install_given(&store.snapshot(), d, false, place()).unwrap().1);
+        apply(&mut w, super::remove(&store.snapshot(), &d.name, place()).unwrap());
+    }
+    let mut b = a.clone();
+    b.words.receipt_words.push(Name::new("mail.changed"));
+    refused_with(install_given(&store.snapshot(), &b, false, place()), words::ALREADY_INSTALLED);
+    assert_eq!(install_given(&store.snapshot(), &a, false, place()).unwrap().0.state, PackState::Active, "the same hash comes back");
+}
+
 /// An upgrade that brings code follows the same Setting: with the hold off it needs no verdict to be accepted; with
 /// it on it waits beside the pin for a passing one, as before (PK-2, PK-6).
 #[test]

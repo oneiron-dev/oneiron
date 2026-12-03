@@ -642,7 +642,7 @@ pub fn install_given(view: &dyn View, decl: &Declaration, hold_code: bool, place
     validate(decl)?;
     let to = if decl.body.carries_code() && hold_code { S::Candidate } else { S::Active };
     let found = read_row(view, &decl.name)?;
-    if let Some((_, row)) = found.as_ref().filter(|(_, row)| row.choice.pin.version == decl.version && row.choice.pin.hash != decl.content_hash()) {
+    if let Some((_, row)) = found.as_ref().filter(|(_, row)| row.choice.pin != decl.pin() && stood_for_another_hash(row, decl)) {
         return Err(Refusal::new(
             words::ALREADY_INSTALLED,
             format!("{} {} stands for another hash in this vault ({:?}); a changed pack installs under a new version", decl.name, decl.version, row.state),
@@ -671,6 +671,15 @@ pub fn install_given(view: &dyn View, decl: &Declaration, hold_code: bool, place
             format!("the pack {} is installed already; another version of it goes by pack.upgrade", decl.name),
         )),
     }
+}
+
+/// CF-13: whether the name and version of `decl` ever stood for another hash in `row`: its pin, the pins it saw, the
+/// upgrade beside it, or a declaration it still holds (a removal keeps them all).
+fn stood_for_another_hash(row: &CatalogueRow, decl: &Declaration) -> bool {
+    let hash = decl.content_hash();
+    let pins = row.choice.saw.iter().chain([&row.choice.pin]).chain(row.upgrade.as_ref().map(|u| &u.pin)).map(|p| (p.version, p.hash));
+    let held = row.held.keys().filter_map(|h| row.declaration(h).ok().map(|d| (d.version, *h)));
+    pins.chain(held).any(|(version, h)| version == decl.version && h != hash)
 }
 
 /// The core's test run gives its verdict on a candidate, on the candidate beside the active pin, or on code that came
