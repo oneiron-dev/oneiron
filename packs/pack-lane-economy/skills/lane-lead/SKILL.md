@@ -23,5 +23,6 @@ each period, and you decide which families sit and what each arm has shown.
   means a promote has waited longer than `lane.review.overdue_after`: find a reviewer.
 - `lane.forecast.score` shows each runner model's Brier score and calibration bins: read it before you trust a
   runner's next forecast.
-- An order placed directly on a machine that `lane.offers` names is skipped (`lane.offer_managed`). That is the
-  lane's rule, not a fault. Only the Owner takes a machine back from the lane, by changing `lane.offers`.
+- An order with no claim that could land on an offer `lane.managed_offers` at the vault holds is skipped
+  (`lane.offer_managed`, or `lane.managed_offers_not_read` where the core cannot read that list). That is the lane's
+  rule, not a fault. The take-back: the Owner removes the offer from `lane.managed_offers` at the vault, then from the lane's `lane.offers`.
