@@ -1,5 +1,11 @@
 # The lane economy (`lane`): notes of the first build, the three mend runs and the run after landing 88
 
+THE RUN AFTER LANDING 94 (need LANE-N4): the pin of the lane unknown on a paired machine is turned round into the
+door `a_lane_started_on_the_first_machine_is_known_on_a_paired_machine_with_a_full_copy_and_its_verbs_are_done_there`
+(the second machine folds `project.in_force`, the same count of `grant.grant` rows on both, a member's read done on
+both). LANE-N4 is MET; a write on the second machine is NOT DONE (see "Two machines"). Numbers on the builders'
+machine: no line of Rust added to the code, 4 net in tests; the pack's tests 3.3 s warm (19 doors, 50 properties).
+
 THE RUN AFTER LANDING 88 (need LANE-N2 and the brief's shapes): the Owner's erase of a seated FAMILY's project now
 takes its seat on every lane (a seat is keyed `<family>/<lane>` and its kind goes with `project.project`) and, by
 their lineage from the seat, the family's arms with their reviews, notices and claims, the pack's body switched off.
@@ -66,7 +72,7 @@ of seconds of this pack stands in for that line.
 | 1 | one claim: the hold on the period's line, the order a nested act, no second hold on a replay; a forecast after the claim refused | NOT PASSED | G57. The late rule itself (`lane.forecast_late` when a claim was ever made at the rung) is wired: `lane.arm.forecast` reads the rows of `lane.claim`; no verb writes one yet. The rule's cases are the properties of `arm::tests`. |
 | 2 | fewer seconds billed than held: settled once, the smaller charged | NOT PASSED | G57 |
 | 3 | a claim that does not fit is refused with the short pool and the largest amount; an order with no claim on a managed offer is skipped, an Owner's too; the same order on an offer no lane names runs | NOT PASSED as a whole | First half: G57 (the same refusal is proved for an ADMIT whose first allowance does not fit: `an_arm_holds_its_first_allowance_from_its_admit_and_an_admit_that_does_not_fit_is_refused_with_the_short_pool_and_the_largest_amount_that_fits`). Second half NOT PASSED: NAMES-GAP[gpu-jobs] (no read of the offers an order may land on, no placement that leaves out another pack's offers, the chosen machine not told before the send). What is proved, failing closed (`an_order_with_no_claim_that_could_land_on_a_managed_offer_of_the_vault_is_skipped_at_any_place_and_one_bound_to_offers_no_lane_names_runs_whatever_it_wishes`): an order bound to the managed offer and one that names nothing are skipped with `lane.offer_managed`, naming the offer, an Owner's too, at the lane and at a project with no lane; a wish alone neither blocks nor frees; an order whose limits bind it to an offer no lane names runs. Its limits are below ("The hook's reach"); the claim's own order passing the hook is need LANE-N1. |
-| 4 | two machines claim the last seconds: one stands | NOT PASSED | G57 (the line's issuer) |
+| 4 | two machines claim the last seconds: one stands | NOT PASSED | G57 (the line's issuer). The lane itself on the second machine (LANE-N4) is MET by landing 94: the lane is known there and a member's read is done there: `a_lane_started_on_the_first_machine_is_known_on_a_paired_machine_with_a_full_copy_and_its_verbs_are_done_there`. No claim exists to try there (G57). |
 | 5 | an unknown end: the hold stays; a late receipt charges it; the Owner's write-off | NOT PASSED | G57 |
 | 6 | the admitter, the verdict's author, the reserver, the declared runner (also under a second credential) and a lead cannot confirm a promote; a reviewer who is none of them can; the confirm opens the next rung and publishes nothing | NOT PASSED as a whole | G76, LANE-N5, G57. Proved with three distinct proved actors, each refused with what it is (`the arm's admitter`, `the verdict's author`, `the declared runner`), an independent reviewer confirms, the next rung opens, the pack declares no port and no request: `the_arms_admitter_the_verdicts_author_and_the_declared_runner_cannot_confirm_a_promote_and_a_reviewer_who_is_none_of_them_can_and_the_confirm_opens_the_next_rung`. The lane's LEAD is refused by the body (read through `project.read_seats`), but no door can seat a lead (LANE-N5). The runner under a second credential is G76; the one who reserved a claim is added where claims exist (G57). |
 | 7 | after a close and a reopen one tick releases a claim whose order did not start, once; `lane.preview` and `lane.get` make no period | NOT PASSED as a whole | First half: G57. Second half PASSED: `lane_preview_and_lane_get_make_no_period_and_a_period_is_made_once_at_the_first_write_inside_it`. The same promise of a job (close, reopen, one tick, once) is proved for the job this build has: `after_a_close_and_a_reopen_one_tick_writes_the_notice_of_an_overdue_review_once`. |
@@ -252,20 +258,27 @@ NOT kept, each with its reason:
 - The notices of an ended order, an unknown end and a returned machine (they hear `gpu`), and "no lead stands" (a
   Grant a body cannot read): only the overdue review's notice is written.
 - `lane.unknown.write_off_after` and the Owner's write-off: Line's (G57).
-- Two machines: no door of this build runs on a second machine, and none can today (need LANE-N4). A project the
-  Owner starts on the first machine is unknown on a paired machine with a full copy: its revisions and its card
-  arrive, its state in force (`project.in_force`) does not, and a verb called there at the lane's place ends
-  `project.unknown_project`. That end is pinned by a door named for today,
-  `today_a_lane_is_unknown_on_a_paired_machine_because_the_projects_state_in_force_is_not_there`: it is a pin of the
-  core as it stands and no sentence of the gate; when the core mends it the test fails and is turned round. That two
-  machines mint the same period from the same rows is proved for the pure division only (the property of the seats
-  in any order); the period's key is the lane and the index, and its division reads rows and Settings alone.
+- Two machines (need LANE-N4, MET by the core's landing 94): a lane the Owner starts on the first machine is known on
+  a paired machine with a full copy. Its revisions and its card arrive, the second machine folds the state in force
+  (`project.in_force`) for itself, and a lane verb at the lane's place is done there as on the first machine (a
+  member's read). Door:
+  `a_lane_started_on_the_first_machine_is_known_on_a_paired_machine_with_a_full_copy_and_its_verbs_are_done_there`
+  (it was the pin `today_a_lane_is_unknown_on_a_paired_machine_because_the_projects_state_in_force_is_not_there`).
+  The door walks no move by one seated through a parent's board (the history left after landing 94, c-gate-24), so
+  nothing of it is pinned. The second thing seen with LANE-N4, `grant.grant` holding 5 rows on the first machine and 4
+  on the second, no longer stands after landing 94: the door finds the same count on both machines. NOT DONE: a write on the
+  second machine. The Owner's seat there (`Vault::owner` on the paired machine) ends `grant.missing_power`: the
+  call's actor is that machine, which holds no Grant there; whose that is (the set-up's or the core's) is not proved,
+  and nothing is filed. That two machines
+  mint the same period from the same rows is proved for the pure division only (the property of the seats in any
+  order); the period's key is the lane and the index, and its division reads rows and Settings alone. Sentence 4
+  stays NOT PASSED on G57 (the claim).
 - A scarce thing counted by this pack's rows on one machine: the last reserved floor (a seat's late floor) and the
   room of a first allowance are read from the rows the act sees. Two machines may each give the last one before
   they meet; the fold then counts both. The one count across machines is the Line's issuer (G57, sentence 4).
 
 ## Needs of the core
-In `CORE-CHANGE-REQUESTS.md`: LANE-N1, LANE-N2 (served for the plain tables), LANE-N3 (narrowed), LANE-N4 (filed by the first build); LANE-N5, LANE-N6 (filed by the mend run); LANE-N9 (filed by the run after landing 88); NAMES-GAP[gpu-jobs] (a read of where an order may land); G57, G56, G76, G193 (the brief's,
+In `CORE-CHANGE-REQUESTS.md`: LANE-N1, LANE-N2 (served for the plain tables), LANE-N3 (narrowed), LANE-N4 (filed by the first build, MET by landing 94); LANE-N5, LANE-N6 (filed by the mend run); LANE-N9 (filed by the run after landing 88); NAMES-GAP[gpu-jobs] (a read of where an order may land); G57, G56, G76, G193 (the brief's,
 not filed again). Built since the brief and used here: a job armed for one row (`When::PerArming`), a hook that
 reads its own pack's Settings and asks `run_before`, the receipt's word, an erase that reaches a row of a pack's
 own table, the Owners told to a body.
