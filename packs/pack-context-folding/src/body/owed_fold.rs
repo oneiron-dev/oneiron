@@ -229,8 +229,10 @@ fn tries_of(call: &Call<'_>) -> u32 {
     match call.cx.settings.get(&keys::TRIES) { Some(Value::Int(tries)) => u32::try_from(*tries).unwrap_or(0), _ => crate::declaration::TRIES as u32 }
 }
 
-/// `fold.land`, the act of the pack's own work `fold.write` (no other caller: its power is in no role, and the body
-/// refuses an act that is not the pack's own). Every source is read again at its version: a turn gone or changed
+/// `fold.land`, the act of the pack's own work `fold.write`. Its power is in no role, and the body answers
+/// `fold.no_such_entry` to every caller but one: the pack's own act (`is_own_act_of`) whose CALLING BODY is this
+/// pack's (`calling_pack`: a verb of another pack called inside an act of this pack, the board's or the hub's, is
+/// refused), inside a try of `fold.write` (`run_of_act`, where the core names one). Every source is read again at its version: a turn gone or changed
 /// ends the fold with nothing landed and the log whole. Then the writer's nested call (`model.generate.unkept`,
 /// bound by the role `compaction`), the ported checks of its reply, and the epoch with the stub of its span in ONE
 /// batch, this act's, that expects every turn at the version read. A writer's call held for an ask: this act waits
@@ -239,8 +241,11 @@ fn tries_of(call: &Call<'_>) -> u32 {
 /// answered `Again` up to `fold.tries`, then the fold ends `fold.kept_raw` and the raw window stays. A fold that ends
 /// unlanded answers its asks and owes the one that waited in this act's batch.
 pub(crate) fn land_fold(call: &Call<'_>, args: LandOrder) -> Result<Answer, Refusal> {
-    if !call.cx.is_own_act_of(&crate::PACK) {
-        return Err(Refusal::new(words::NO_SUCH_ENTRY, "fold.land is the act of the pack's own work fold.write"));
+    // The core tells `run_of_act` None to an act that was held or waited and runs later (shared core page 24, item
+    // 4): the land act after the Owner's yes. A run named is the work's; NEED[FOLD-LAND-RUN-AFTER-HOLD].
+    let in_the_work = call.core.run_of_act().is_none_or(|run| run.kind == verbs::WRITE);
+    if !call.cx.is_own_act_of(&crate::PACK) || call.core.calling_pack().as_ref() != Some(&crate::PACK) || !in_the_work {
+        return Err(Refusal::new(words::NO_SUCH_ENTRY, "fold.land is the act of the pack's own work fold.write, called by its body"));
     }
     let LandOrder { order, failed, number } = args;
     let failed = failed.as_deref().and_then(|name| SummaryCheck::ALL.iter().copied().find(|check| check.as_str() == name));
