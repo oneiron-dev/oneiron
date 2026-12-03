@@ -7,5 +7,6 @@ mod fetch_callers;
 mod fetch_rules;
 mod gate_g2;
 mod harness;
+mod outgoing_heard;
 mod parts;
 mod real_vault;

@@ -219,6 +219,18 @@ A pack that leans on mail names these and nothing else of it.
   (the RFC Message-ID the send carries, drawn from the act's id and the revision), `provider_id` and `provider_thread` (what the mail
   service named the sent message; "sent" is written only with a `provider_id`), `failed_with` (the word a failed or
   unconfirmed send ended in), `settled_at`, and `login` (the handle of the kept login the revision was drafted under).
+- WHO READS AN OUTGOING ROW, AND WHAT A HEARER OF `mail.outgoing` IS TOLD: the kind declares
+  `ReaderRule::ReadersOfSources`, and every outgoing row is written (by `mail.draft.put`, through Memory's
+  `put_table_row_in_batch`) FROM ITS ACCOUNT'S ROW (`mail.account`, `RowKey::by_id("mail.account", account)`). Whoever may
+  read the row's place and that account row may read it. A pack that lists `mail.outgoing` in `hears` is handed a
+  `HeardChange { key, kind: "mail.outgoing", how }` (`how`: `Changed` at each write: drafted, sending, sent, failed, not
+  confirmed, discarded; `Erased` when it goes) at each change, only where EVERY reader of its own entry may read the
+  row by that rule; it reads the row through its own act's view (`view.get(&key)`, `row.read::<OutgoingRow>()`): all
+  of the fields above, and nothing of the draft's words, subject or recipients (they are in the revision's record, read
+  by the record's own rules). The end of a send is `state` `Sent` (with `provider_id`), `Failed` (with `failed_with`) or
+  `NotConfirmed`. Proved through the base host in `tests/mail/outgoing_heard.rs`. Who ASKED the send decides nothing:
+  the hearer is judged by its own Grant (its entry runs under it), as every heard row is. A row written before this rule
+  names no source and is read by the Owner alone.
 - The kinds others hear: `mail.message` (a message landed: a record of Memory's, fields `thread`, `subject`,
   `message_id`, `references`, `from`, `reply_to`, `to`, `cc` (the address headers as the message names them, one
   mailbox a line), `date`, `attachments` (one a line: part, name, type, length)), `mail.message_state` (the labelled state of one
@@ -312,7 +324,9 @@ rows of `mail.message_state` stay after the erase of a message, on purpose: the 
 the message by, and the one keyed by a fingerprint of its RFC Message-ID and words. They hold the erased record's id, a
 label and a moment: no word of the message. They are the fence that keeps an erased message erased when the account is
 copied again or an archive is imported again (proved in `the_whole_path_in_one_vault_in_order`). The outgoing row stays
-after the erase of its draft's record and holds no content; with "keep what was sent" on, the send's intent keeps the
+after the erase of its draft's record and holds no content (it is written from its account's row, not from the
+record, so that it stays and keeps the end of its send; the erase of the account's row takes its outgoing rows and
+their parts); with "keep what was sent" on, the send's intent keeps the
 message's bytes until the Owner erases the draft's record, which the envelope is bound to (proved in the erase test). A draft's
 parts are the one exception to "content sits in its record": they stand in the current revision's row of
 `mail.draft_parts`, written in the batch of that revision's record and FROM it, which goes with the erase of the draft's
