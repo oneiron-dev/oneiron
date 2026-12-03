@@ -69,5 +69,6 @@ fn a_grant_at_a_projects_place_has_its_row_on_a_paired_machine_with_a_full_copy(
     assert!(is_done(&there), "her put at the project's place on the second machine, with no open between: {there:?}");
     let first = rows_of(&mut vault, "grant.grant");
     assert_eq!(rows_of(&mut second, "grant.grant"), first, "at the joining, one row for each Grant the first machine holds");
+    second.reopen();
     assert_eq!(rows_of(&mut second, "grant.grant"), first, "and after an open");
 }
