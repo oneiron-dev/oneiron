@@ -1,6 +1,8 @@
-//! One test per sentence of the pack's gate that can pass on the core as it is, named as the sentence. Sentences
-//! 3 and 4 (one hold for a root of work) and the first half of 5 (a check-in class of the pack's own) are NOT
-//! PASSED and have no test: the notes name the needs.
+//! One test per sentence of the pack's gate that can pass on the core as it is, named as the sentence. Sentence 3
+//! in BOTH its halves and sentence 4 are NOT PASSED (need G55, one hold for a root of work that its children draw
+//! from: a launch takes no hold, because a hold of its own would be settled as spent beside every child's own
+//! charge), and so is the first half of 5 (G90, a check-in class of the pack's own). They have no test here; what
+//! the pack does instead of sentence 3 (its own cap, no hold) is proved in `reading.rs`.
 
 use super::dispatch_fixture::{self, Switch};
 use super::harness::{Member, Plans, cut_of, definition, need, project, spec, task_row};
