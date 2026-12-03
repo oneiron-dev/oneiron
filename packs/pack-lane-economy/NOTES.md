@@ -4,7 +4,7 @@ The three numbers, on the builders' machine (shared with other builders):
 - `cargo check -p pack-lane-economy` after a one-line edit: 2.2 s, 1.1 s, 0.5 s in three runs (median 1.1 s).
 - `cargo test -p pack-lane-economy`: 3.5 s built and run after a one-line edit; 1.6 s run again (48 unit tests in
   0.1 s, five of them properties; 12 doors through the base host in about 1 s).
-- Lines of Rust: 3,539 of code and 1,498 of tests. Of the code, 2,049 lines are the pure modules ported ahead of
+- Lines of Rust: 3,539 of code and 1,502 of tests. Of the code, 2,049 lines are the pure modules ported ahead of
   this build (`PORTED.md`) and 1,490 are this build's (the declaration 164, the forms 309, the names 190, the body 827).
 
 What this build is: the declaration, the period and its mint (with the seed of a two-rule period), the seats, the
@@ -134,6 +134,10 @@ NOT kept, each with its reason:
   rules leave one arm for each, so the same admit on two machines is one row. An arm's key is that id alone, so its
   reviews and notices go with its erase; the price is that a read of a lane's arms scans the arms' table and keeps
   the rows at the call's place (no prefix names the lane).
+- AFTER AN ERASE OF AN ARM its key stays closed (the core's rule): the same admit again (the same family, contract
+  and superseded arm) is refused `memory.row_erased` and writes nothing; proved in the erase's door. That contract
+  cannot be an arm of that family again. If it should be, the arm's id must name something more than its logical
+  key: one line for the lead.
 - One review for each rung and reviewer (key `<arm>/r<rung><reviewer>`): a reviewer's later review replaces their own.
 - The moment a promote's review counts as overdue is written on the rung at the promote (`RungRow::review_due`,
   from `lane.review.overdue_after` in force at the lane then); the job reads the row, so a later change of the key

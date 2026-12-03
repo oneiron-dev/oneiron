@@ -289,6 +289,10 @@ fn an_erase_of_an_arm_takes_its_row_its_review_and_its_notice_with_the_packs_bod
     for kind in [kinds::ARM, kinds::REVIEW, kinds::NOTICE] {
         assert!(stored(&mut vault, &kind).is_empty(), "no row of {kind} stays");
     }
+    // A key an erase closed stays closed: the same admit again (the arm's id is its logical key) writes nothing.
+    switch(&mut vault, core_pack::verbs::SWITCH_ON);
+    assert_eq!(refused(vault.owner_answer(verbs::ADMIT, &admit_args(None), lane)).word, Name::new("memory.row_erased"));
+    assert!(stored(&mut vault, &kinds::ARM).is_empty(), "the erased arm does not come back");
 }
 
 /// The seat's rule of section 2: the lead seats a family inside the seat keys, the refusal names the key that
