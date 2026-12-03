@@ -1,0 +1,295 @@
+//! The pack's forms: the arguments inside the core's frame, the outputs, and the stored rows. Postcard, fields in
+//! the order written. A stored row is written by name (`Draft::in_form`), so a later field joins with a default.
+
+use crate::arm::{ArmState, InvalidReason, LedgerRowRef, ReviewVerdict, RungState};
+use crate::division::{PeriodDivision, SeatTerms};
+use crate::forecast_score::ForecastScoreRow;
+use crate::policy::{RuleRef, Track};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::rows::scope::Moment;
+use serde::{Deserialize, Serialize};
+
+/// The names of the forms, as the verbs' declarations give them.
+pub mod names {
+    use core_pack_api::base::register::Name;
+    pub const NOTHING: Name = Name::new("lane.form.nothing");
+    pub const LANE_SEEN: Name = Name::new("lane.form.lane_seen");
+    pub const PERIOD_SEEN: Name = Name::new("lane.form.period_seen");
+    pub const ARM_LIST_ARGS: Name = Name::new("lane.form.arm_list_args");
+    pub const ARMS: Name = Name::new("lane.form.arms");
+    pub const SCORES: Name = Name::new("lane.form.scores");
+    pub const SEAT_ARGS: Name = Name::new("lane.form.seat_args");
+    pub const FAMILY_REF: Name = Name::new("lane.form.family_ref");
+    pub const SEAT_OUTCOME: Name = Name::new("lane.form.seat_outcome");
+    pub const PROPOSE_ARGS: Name = Name::new("lane.form.propose_args");
+    pub const PROPOSED: Name = Name::new("lane.form.proposed");
+    pub const ADMIT_ARGS: Name = Name::new("lane.form.admit_args");
+    pub const FORECAST_ARGS: Name = Name::new("lane.form.forecast_args");
+    pub const VERDICT_ARGS: Name = Name::new("lane.form.verdict_args");
+    pub const INVALID_ARGS: Name = Name::new("lane.form.invalid_args");
+    pub const REVIEW_ARGS: Name = Name::new("lane.form.review_args");
+    pub const ARM_OUTCOME: Name = Name::new("lane.form.arm_outcome");
+    /// The job's verb takes the core's frame (the armed row's key) and answers how many notices it wrote (`u32`).
+    pub const CORE_FRAME: Name = Name::new("lane.form.core_frame");
+    pub const COUNT: Name = Name::new("lane.form.count");
+}
+
+/// No arguments: the lane is the call's place.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Nothing {}
+
+// ---- stored rows ----
+
+/// `lane.period`: one period, made once at the first write inside it. It keeps the policy it ran under.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeriodRow {
+    pub start: Moment,
+    pub end: Moment,
+    /// The policy as it stood at the mint, the seats, the pools and each rule's table.
+    pub division: PeriodDivision,
+    /// The fingerprint of `division`: a replay of the same rows gives the same digest.
+    pub digest: Id,
+}
+
+/// `lane.seat`: a family's seat. One row for each lane and family; an unseat sets `terms.lapsed_from_period`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatRow {
+    pub terms: SeatTerms,
+    /// Who seated the family, by the act's proved actor.
+    pub seated_by: Id,
+}
+
+/// `lane.proposal`: the proposed ceilings for one period (#10524).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProposalRow {
+    pub period: u32,
+    pub ceilings: Vec<(Id, u64)>,
+    pub by: Id,
+}
+
+/// One rung of an arm.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RungRow {
+    pub state: RungState,
+    /// Holds used at this rung (`lane.arm.hold` keeps it open once).
+    pub holds: u8,
+    /// The rung's one forecast: the chance per mille that it passes, and when it was written.
+    pub forecast: Option<(u16, Moment)>,
+    /// The scored outcome, once the rung closed scored.
+    pub scored: Option<bool>,
+    /// The verdict's author and moment (the lead's last verdict on this rung).
+    pub verdict_by: Option<Id>,
+    pub verdict_at: Option<Moment>,
+    /// How many verdicts this rung has taken: a review names the revision it read.
+    pub verdict_revision: u32,
+}
+
+/// `lane.arm`: one experiment. The contract and the runner are fixed at the admit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArmRow {
+    pub family: Id,
+    pub title: String,
+    pub contract_path: String,
+    pub contract_sha256: String,
+    pub runner_model: String,
+    pub ledger_rows: Vec<LedgerRowRef>,
+    pub card_digest: Option<String>,
+    pub supersedes: Option<Id>,
+    /// The rule the arm was drawn into when the period has two.
+    pub cohort: Option<RuleRef>,
+    /// Whether the arm holds a first allowance from its admit (a re-run holds none).
+    pub first_allowance: bool,
+    pub admitted_by: Id,
+    pub admitted_at: Moment,
+    /// The period the arm was admitted in.
+    pub period: u32,
+    /// The declared runner: the one actor who may write the arm's forecasts.
+    pub runner: Id,
+    pub state: ArmState,
+    /// `rungs[0]` is rung 1; the last is the current rung.
+    pub rungs: Vec<RungRow>,
+}
+
+/// `lane.claim`: one claim. No verb of this build writes it (need G57); the forecast's late rule and the tallies
+/// read it. `binding` is the result binding a claim may name (#10653).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimRow {
+    pub arm: Id,
+    pub family: Id,
+    pub rung: u8,
+    pub period: u32,
+    /// The order the claim placed (`gpu.order.place`).
+    pub order: Option<Id>,
+    /// The seconds charged, once the hold settled, and the moment of the end.
+    pub charged: Option<(u64, Moment)>,
+    // CHOICE[lane-10653]: the artifact the outputs of the claim's order come back to as its next version; landing it is the artifact's pack's call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding: Option<Id>,
+}
+
+/// `lane.review`: an independent check of one rung.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewRow {
+    pub arm: Id,
+    pub rung: u8,
+    pub verdict: ReviewVerdict,
+    /// The verdict revision of the rung the reviewer read.
+    pub verdict_revision: u32,
+    /// The SHA-256 of the reviewer's evidence, in hex: the evidence itself is kept where the reviewer wrote it.
+    pub evidence_sha256: String,
+    pub by: Id,
+    pub at: Moment,
+}
+
+/// What a notice is about (#10468).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NoticeAbout {
+    OrderEnded,
+    EndUnknown,
+    ReviewOverdue,
+    MachineReturned,
+    NoLead,
+}
+
+/// `lane.notice`: one thing a lead or an Owner should learn. Ids and a moment, no word.
+// CHOICE[lane-notice]: how a notice reaches a lead's inbox is not designed; a board or an inbox shows the row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoticeRow {
+    pub about: NoticeAbout,
+    pub arm: Option<Id>,
+    pub rung: Option<u8>,
+    pub at: Moment,
+}
+
+// ---- reads ----
+
+/// One period as a read gives it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeriodSeen {
+    pub index: u32,
+    pub row: PeriodRow,
+    /// `false`: `lane.preview` computed it and nothing was written.
+    pub minted: bool,
+}
+
+/// `lane.get`: the lane at the call's place.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaneSeen {
+    pub lane: Id,
+    /// The newest minted period, if any. A read mints none.
+    pub period: Option<PeriodSeen>,
+    pub seats: Vec<SeatRow>,
+    pub proposals: Vec<ProposalRow>,
+    pub notices: Vec<NoticeRow>,
+}
+
+/// `lane.arm.list`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArmListArgs {
+    pub family: Option<Id>,
+    pub open_only: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArmSeen {
+    pub arm: Id,
+    pub row: ArmRow,
+    pub reviews: Vec<ReviewRow>,
+}
+
+/// What `lane.forecast.score` answers: one row for each runner model.
+pub type Scores = Vec<ForecastScoreRow>;
+
+// ---- writes ----
+
+/// `lane.family.seat`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatArgs {
+    pub family: Id,
+    pub track: Track,
+}
+
+/// `lane.family.unseat`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FamilyRef {
+    pub family: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatOutcome {
+    pub seat: Id,
+    /// The first period whose division lists the seat (seat), or the first that no longer does (unseat).
+    pub from_period: u32,
+}
+
+/// `lane.plan.propose`: the ceilings of the families for the NEXT period.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProposeArgs {
+    pub ceilings: Vec<(Id, u64)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Proposed {
+    pub period: u32,
+}
+
+/// `lane.arm.admit`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdmitArgs {
+    pub family: Id,
+    pub title: String,
+    pub contract_path: String,
+    pub contract_sha256: String,
+    pub runner_model: String,
+    pub ledger_rows: Vec<LedgerRowRef>,
+    pub card_digest: Option<String>,
+    pub supersedes: Option<Id>,
+    /// The declared runner; `None`: the caller.
+    pub runner: Option<Id>,
+}
+
+/// `lane.arm.forecast`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForecastArgs {
+    pub arm: Id,
+    pub rung: u8,
+    pub pass_per_mille: u16,
+    pub contract_sha256: String,
+}
+
+/// `lane.arm.kill`, `lane.arm.hold`, `lane.arm.promote`: the lead's verdict on the arm's current rung. `numbers`
+/// counts the measured numbers the verdict cites and `text_sha256` names its text: neither is kept as words.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerdictArgs {
+    pub arm: Id,
+    pub rung: u8,
+    pub numbers: u32,
+    pub text: String,
+    pub names_result: bool,
+}
+
+/// `lane.arm.invalid`: a verdict with its reason.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvalidArgs {
+    pub verdict: VerdictArgs,
+    pub reason: InvalidReason,
+}
+
+/// `lane.review.settle`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewArgs {
+    pub arm: Id,
+    pub rung: u8,
+    pub verdict: ReviewVerdict,
+    pub verdict_revision: u32,
+    pub evidence_sha256: String,
+}
+
+/// What a write on an arm answers: ids and states.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArmOutcome {
+    pub arm: Id,
+    pub rung: u8,
+    pub rung_state: RungState,
+    pub arm_state: ArmState,
+}

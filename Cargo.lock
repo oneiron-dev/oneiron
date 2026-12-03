@@ -3385,8 +3385,14 @@ dependencies = [
 name = "pack-lane-economy"
 version = "0.0.1"
 dependencies = [
+ "core-gate",
+ "core-pack",
  "core-pack-api",
+ "core-vault",
+ "pack-gpu-jobs",
  "postcard",
+ "proofs-host",
+ "proptest",
  "serde",
 ]
 
