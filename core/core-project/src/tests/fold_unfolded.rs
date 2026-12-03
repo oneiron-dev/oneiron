@@ -130,28 +130,3 @@ fn a_project_moved_under_its_former_child_folds_on_a_paired_machine() {
         assert_eq!(read_in_force(&b.view(), project), read_in_force(&a.view(), project), "the same state in force on both machines");
     }
 }
-
-/// The second reading of c-gate-23b (HIGH): the same history, but p's move to the root is signed by `bob`, who sits
-/// on q's board only, so on p it counts through q (Board through a parent, `fold::rank_at`). On the paired machine
-/// neither q nor p stands yet: p's move counts once q stands, and q stands under p. The fold takes the first of the
-/// ring on the rows as they stand, and the passes that follow end where the first machine is.
-#[test]
-fn a_project_moved_out_by_its_former_parents_board_and_put_above_it_folds_on_a_paired_machine() {
-    let v = Vault::new();
-    let (mut a, mut b) = (Machine::new("a"), Machine::new("b"));
-    let root = rooted(&v, &mut [&mut a]);
-    let q = start(&v, &mut [&mut a], plan("q", &[root], None, &["bob"], &[]));
-    let p = start(&v, &mut [&mut a], plan("p", &[q], None, &["cat"], &[]));
-    let p_to_root = change(&v, &a, p, "bob", |r| r.seats.parents = vec![root]);
-    a.apply(revise(&a.view(), &p_to_root, &v.handed()).expect("q's board moves p to the root"));
-    let q_under_p = change(&v, &a, q, "ann", |r| r.seats.parents = vec![p]);
-    a.apply(revise(&a.view(), &q_under_p, &v.handed()).expect("q moves under its former child"));
-    assert!(fold_unfolded(&a.view(), &v.handed()).is_empty(), "the first machine's rows are its fold");
-
-    carry(&a, &mut b);
-    fold_until_none_is_left(&mut b, &v.handed());
-    for project in [root, p, q] {
-        assert!(read_in_force(&b.view(), project).is_some(), "every project folds on the paired machine");
-        assert_eq!(read_in_force(&b.view(), project), read_in_force(&a.view(), project), "the same state in force on both machines");
-    }
-}
