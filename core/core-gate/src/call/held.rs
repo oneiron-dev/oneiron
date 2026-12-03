@@ -343,6 +343,9 @@ pub(crate) fn stands_at(view: &dyn View, row: &RowKey, revision: &Id) -> bool {
 /// however it changed, so an act ends for the two moves that take words back and for no other change.
 /// The limit: the mark does not say which version it was written beside, so a row that was redacted BEFORE it was
 /// served, and changed since for another reason, ends the act too (the safe side: the act is asked for again).
+/// The window is closed for Memory's erase and redaction ONLY: a pack's own act of the class erase that deletes rows
+/// of its own tables writes no Memory mark (its activity entry names one row), so such a row counts as only deleted
+/// and stands; a held act or an open intent made from it goes on.
 pub(crate) fn read_stands(view: &dyn View, row: &RowKey, revision: &Id) -> bool {
     match core_memory::mark_of(view, row) {
         Some(core_memory::Mark::Erased { .. }) => false,
