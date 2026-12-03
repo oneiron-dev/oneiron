@@ -1591,10 +1591,18 @@ fn pattern_scan_allows(read: &ReadState) -> Option<Name> {
     core_secret::scan::allowed_pattern_in_force(crate::tables::value_at_vault(&read.snapshot, &read.tables.keys, &core_secret::scan::KEY_SCAN_ALLOWS_PATTERN).as_ref())
 }
 
+/// Need SKILL-N4: an act's input that a pack wrote (a pack's body called its verb, or a hook rewrote it) is scanned
+/// as a put is before a held or a waiting row keeps it; a caller's own input is no pack's put.
+pub(super) fn refused_for_a_packs_input(read: &ReadState, f: &Flight) -> Option<Refusal> {
+    let by_pack = f.from_outer.by_pack.as_ref().is_some_and(|p| *p != core_pack::CORE) || f.rewritten_by_a_hook();
+    let pattern = by_pack.then(|| core_secret::scan::first_pattern_in(&f.input, pattern_scan_allows(read).as_ref())).flatten()?;
+    Some(core_secret::scan::refused_for_pattern(&pattern, "the input a pack wrote for the act"))
+}
+
 /// Need SKILL-N4: the first pattern of Secret's scan, other than `allowed`, in what a pack's act puts: each row's key,
 /// and its body read field by field as stored (`first_pattern_in_stored`: the framing hides nothing), the staged
 /// bytes a row of the batch uses, the key and bytes of each piece of work it enqueues and what a try leaves for the
-/// next (Run keeps them in rows), and the answer the act keeps for a repeat of its call. The last four are a pack's
+/// next (Run keeps them in rows), and the answer the act keeps or hands to the act that waits. The last four are a pack's
 /// own bytes in its own form and are read whole. It answers a pattern's name and which put held it (a row's table
 /// and place in the batch, a blob's hash), never a byte of it.
 fn first_secret_pattern_of_put(allowed: Option<&Name>, batch: &Batch, used: &[(core_rows::store::BlobHash, Vec<u8>)], work: &[core_pack_api::EnqueueWork], left: Option<&[u8]>, kept_answer: Option<&[u8]>) -> Option<(Name, String)> {
@@ -1607,7 +1615,7 @@ fn first_secret_pattern_of_put(allowed: Option<&Name>, batch: &Batch, used: &[(c
     let blobs = used.iter().filter_map(|(hash, bytes)| first(bytes, &|| format!("the staged bytes {}", hash.to_hex())));
     let work = work.iter().enumerate().filter_map(|(n, w)| first(&w.key, &|| format!("the key of work {n}, of {}", w.kind)).or_else(|| first(&w.bytes, &|| format!("the bytes of work {n}, of {}", w.kind))));
     let left = left.and_then(|left| first(left, &|| "what the try leaves for its next try".into()));
-    let kept = kept_answer.and_then(|answer| first(answer, &|| "the answer the act keeps for a repeat of its call".into()));
+    let kept = kept_answer.and_then(|answer| first(answer, &|| "the answer the act keeps for a repeat of its call or hands on".into()));
     rows.chain(blobs).chain(work).chain(left).chain(kept).next()
 }
 
@@ -1709,7 +1717,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
     // the core's own acts are not scanned.
     let by_pack = judged.owner != core_pack::CORE || f.from_outer.by_pack.as_ref().is_some_and(|p| *p != core_pack::CORE) || f.rewritten_by_a_hook();
     let left = if let core_pack_api::NextMove::TryAgainAfter { left, .. } = &out.next { Some(left.as_slice()) } else { None };
-    if by_pack && let Some((pattern, put)) = first_secret_pattern_of_put(allowed_pattern.as_ref(), &out.batch, &used, &out.work, left, keeps.then_some(output.as_slice())) {
+    if by_pack && let Some((pattern, put)) = first_secret_pattern_of_put(allowed_pattern.as_ref(), &out.batch, &used, &out.work, left, (keeps || (judged.verb.answer_not_kept && (f.resumed.is_some() || f.waited.is_some()))).then_some(output.as_slice())) {
         return refuse(gate, f, Some(judged), core_secret::scan::refused_for_pattern(&pattern, &put), Stage::Body, times);
     }
     // Need G2: what the entry that hears writes itself to the kinds its pack hears, marked below once the commit's basis is known.

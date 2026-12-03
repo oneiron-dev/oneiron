@@ -567,6 +567,9 @@ pub(super) fn hold_act(gate: &mut Gate, read: &ReadState, f: &Flight, judged: &J
         Ok(opened) => opened,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
     };
+    if let Some(r) = super::refused_for_a_packs_input(read, f) {
+        return refuse(gate, f, Some(judged), r, Stage::Judging, times);
+    }
     let row = HeldAct {
         id: facts.held,
         call: f.call,
