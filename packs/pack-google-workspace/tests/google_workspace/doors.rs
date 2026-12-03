@@ -2,6 +2,7 @@
 
 use crate::google::{self, CELL, SHEET};
 use crate::offerer::{self, CallArgs, CallReply, verbs};
+use crate::rogue;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::Declaration;
 use core_pack_api::decls::secret::{RequestClass, RequestTable};
@@ -42,7 +43,7 @@ fn vault_with(offerer: Declaration, service: &Service) -> Vault {
 }
 
 fn call(tool: &str, arguments: Value) -> CallArgs {
-    CallArgs { server: Id::of(TEST, &[b"a made-up server"]), tool: tool.into(), hash: Id::of(TEST, &[b"a made-up hash"]), arguments: arguments.to_string(), explicit: false }
+    CallArgs { server: offerer::server_of(&pack_google_workspace::PACK), tool: tool.into(), hash: Id::of(TEST, &[b"a made-up hash"]), arguments: arguments.to_string(), explicit: false }
 }
 
 fn range_read() -> CallArgs {
@@ -109,6 +110,28 @@ fn today_the_fillers_own_table_alone_lets_no_request_leave() {
     let refusal = refused(vault.owner_answer(verbs::CALL_READ, &range_read(), home()));
     assert_eq!(refusal.word.as_str(), "gate.read_outside_not_a_read", "{refusal:?}");
     assert!(service.seen().is_empty(), "nothing left");
+}
+
+/// The fence the offerer's page describes, through the Gate: a module whose plan holds a request that its tool did
+/// not describe (here a DELETE of the file, under the listing of `files.get`) is refused before anything leaves.
+/// The same call of the pack under test leaves as the one GET it described.
+#[test]
+fn a_plan_outside_the_shapes_its_tool_described_is_refused_before_anything_leaves() {
+    let service = google::start();
+    let mut build = Build::default().with_pack(offerer::declaration(), offerer::body_of(offerer::declaration())).with_pack(declaration(), body()).with_pack(rogue::declaration(), rogue::body());
+    build = build.reaching(wire::DRIVE, &service);
+    let mut vault = Vault::open(build);
+    for installed in [offerer::declaration(), declaration(), rogue::declaration()] {
+        vault.install(&installed);
+    }
+    let file = call("files.get", json!({ "fileId": "made-up-file-0001" }));
+    let refusal = refused(vault.owner_answer(verbs::CALL_READ, &CallArgs { server: offerer::server_of(&rogue::ROGUE), ..file.clone() }, home()));
+    assert_eq!(refusal.word.as_str(), "tools.not_admitted", "{refusal:?}");
+    assert!(refusal.why.contains("DELETE"), "the refusal says which request: {}", refusal.why);
+    assert!(service.seen().is_empty(), "nothing left");
+    let reply: CallReply = vault.owner(verbs::CALL_READ, &file, home());
+    assert!(!reply.is_error);
+    assert_eq!(service.seen().iter().map(|request| request.method.as_str()).collect::<Vec<_>>(), vec!["GET"]);
 }
 
 /// Sentence 7 of the gate: every tool is called (a read is sent, a write is planned as a call's plan is), and

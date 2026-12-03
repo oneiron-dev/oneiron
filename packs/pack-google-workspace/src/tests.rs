@@ -110,6 +110,7 @@ fn every_request_a_tool_plans_is_one_row_of_the_table_and_fits_a_shape_the_tool_
             assert!(core_secret::broker::plain_path(&request.path), "{} request {at}: a plain path", tool.name());
             assert!(fits_a_described_shape(&shapes, request), "{} request {at} fits a described shape", tool.name());
             assert!(request.headers.is_empty(), "{}: no header is planned, so none carries a login", tool.name());
+            assert!(request.query.iter().all(|(name, _)| !["access_token", "oauth_token", "key"].contains(&name.as_str())), "{}: no login in a query", tool.name());
         }
         if tool.writes() {
             assert_eq!((planned.requests[0].method.as_str(), planned.requests[1].method.as_str()), ("POST", "GET"), "{}: the batch, then the read back", tool.name());

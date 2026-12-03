@@ -11,7 +11,7 @@
 //! Its table of outside requests is the filler's own table, copied: the core reads the table of the pack whose
 //! verb sends (its need G17), so the filler's table alone would let nothing leave.
 
-use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::secret::RequestTable;
@@ -91,6 +91,12 @@ pub fn declaration_with(requests: RequestTable) -> Declaration {
     d
 }
 
+/// The id a test names a module's server by. The real offerer makes a server's id at `tools.register` and reads the
+/// filler from the server's row; the stand-in keeps no row, so the id is made from the filler's name.
+pub fn server_of(filler: &Name) -> Id {
+    Id::of(Purpose::new("tools.standin_server"), &[filler.as_str().as_bytes()])
+}
+
 pub struct Offerer(Declaration);
 
 pub fn body_of(declaration: Declaration) -> Offerer {
@@ -125,15 +131,18 @@ impl CompiledBody for Offerer {
     fn call(&self, name: &Name, cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let verb = self.0.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| Refusal::new(INPUT_UNREADABLE, "no such verb"))?;
         let args = read_input(verb, &cx.place, input)?.args;
-        let fill = |operation: Name, request: &[u8]| core.call_port(&PortCall::new(ports::MODULE, operation).filled_by(FILLER), request, None).answered();
         let done = |output: Vec<u8>| Ok(Answer { output, ..Answer::default() });
+        let fill_by = |filler: Name, operation: Name, request: &[u8]| core.call_port(&PortCall::new(ports::MODULE, operation).filled_by(filler), request, None).answered();
         if name == &verbs::DESCRIBE {
-            return done(fill(ports::DESCRIBE, &args)?);
+            return done(fill_by(FILLER, ports::DESCRIBE, &args)?);
         }
         if name == &verbs::READ_BACK {
-            return done(fill(ports::READ_BACK, &args)?);
+            return done(fill_by(FILLER, ports::READ_BACK, &args)?);
         }
         let asked: CallArgs = read(&args, "the call")?;
+        // The server names the module that fills: the pack under test, or the other module of a test.
+        let filler = if asked.server == server_of(&crate::rogue::ROGUE) { crate::rogue::ROGUE } else { FILLER };
+        let fill = |operation: Name, request: &[u8]| fill_by(filler.clone(), operation, request);
         let described: ModuleDescribed = read(&fill(ports::DESCRIBE, &encode(&ModuleDescribe { pinned_revision: None }))?, "the listing")?;
         let Some(tool) = described.tools.iter().find(|tool| tool.name == asked.tool) else { return Err(Refusal::new(NO_SUCH_TOOL, "the module lists no tool of that name")) };
         if name == &verbs::CALL_READ && tool.class != ToolClass::Read {
