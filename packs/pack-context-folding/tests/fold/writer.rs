@@ -424,8 +424,12 @@ fn a_reader_at_home_who_may_not_read_one_turn_of_the_span_is_shown_no_epoch_and_
         let hit = hits.iter().any(|hit| hit.key == epoch.key);
         if turn_one_at == home() {
             assert!(seen.epoch.as_ref() == Some(&epoch) && hit, "the control: a reader of every turn is shown the epoch and finds it: {seen:?}");
+            assert_eq!(seen.raw, vec![3, 4], "the control reads the hot tail raw");
         } else {
             assert!(seen.epoch.is_none() && seen.stubs.is_empty() && seen.raw_from == 0, "no epoch and no stub at home: {seen:?}");
+            // (run 8, the outside reading's HIGH 8) The raw turns this reader reads: every turn it is shown, the
+            // turns of the span it may read too, and not t1.
+            assert_eq!(seen.raw, vec![0, 2, 3, 4], "the mixed span's readable turns, raw: {seen:?}");
             assert!(!hit, "and no hit on its words at home: {:?}", hits.iter().map(|hit| &hit.key).collect::<Vec<_>>());
         }
     }
