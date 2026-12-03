@@ -79,6 +79,13 @@ pub fn rows_in(vault: &mut Vault, table: &Name) -> usize {
     rows
 }
 
+/// Memory's lineage rows that stand (each names the rows a row was written from; keys only).
+pub fn lineage_rows(vault: &mut Vault) -> usize {
+    let rows = vault.stored_rows().into_iter().filter(|(_, row)| row.kind == core_pack_api::rows::memory::KIND_LINEAGE && !row.body.is_empty()).count();
+    vault.reopen();
+    rows
+}
+
 /// The run's asks to fold left: each ask's flight row of `fold.run_state` (the run's count of epochs is apart).
 pub fn asks_left(vault: &mut Vault) -> usize {
     let rows = vault.stored_rows().into_iter().filter(|(key, _)| key.table == pack_context_folding::kinds::RUN_STATE && !key.key.starts_with(b"epochs/")).count();

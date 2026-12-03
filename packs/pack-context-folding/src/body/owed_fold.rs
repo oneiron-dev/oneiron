@@ -56,11 +56,11 @@ fn note_of(call: &Call<'_>, ask: &RowKey) -> Option<String> {
 }
 
 /// The ask at `key` deleted, with its note where this act is shown it: a sealed note stays sealed, for the Owner to
-/// open. A plain delete: Memory's delete of the pack's own row (`MemoryCalls::delete_own_kind`) drafts a delete mark
-/// the Gate lets no pack write (NEED[FOLD-OWN-ROW-DELETE]), so the row's lineage stays.
-fn delete_ask(call: &Call<'_>, key: &RowKey) -> Batch {
-    let batch = Batch::new().delete(key.clone());
-    if call.view.get(&note_key(key)).is_some() { batch.delete(note_key(key)) } else { batch }
+/// open. Memory's delete of the pack's own row (`MemoryCalls::delete_own_kind`), so each row's lineage goes with it.
+fn delete_ask(call: &Call<'_>, key: &RowKey) -> Result<Batch, Refusal> {
+    let memory = call.core.memory();
+    let batch = memory.delete_own_kind(call.view, &call.writer(), key)?;
+    if call.view.get(&note_key(key)).is_some() { Ok(batch.and(memory.delete_own_kind(call.view, &call.writer(), &note_key(key))?)) } else { Ok(batch) }
 }
 
 /// The run's asks to fold at the call's place.
@@ -131,7 +131,7 @@ pub(crate) fn compact(call: &Call<'_>, args: CompactArgs) -> Result<Answer, Refu
     }
     let mut batch = Batch::new();
     for (key, _) in &waiting {
-        batch = batch.and(delete_ask(call, key));
+        batch = batch.and(delete_ask(call, key)?);
     }
     // Until talk and loop.steps read the log (G82), the caller's list is held to what each standing epoch was
     // written from: the span of an epoch names the same turns in this list (as `fold.stub.put` holds a mark's).
@@ -174,7 +174,7 @@ pub(crate) fn compact(call: &Call<'_>, args: CompactArgs) -> Result<Answer, Refu
 fn answered_and_next(call: &Call<'_>, order: &WriteOrder, from: u64, landed: Option<&[RowKey]>, mut answer: Answer) -> Result<Answer, Refusal> {
     let asks = asks_of(call, order.run);
     for (key, _) in asks.iter().filter(|(key, _)| order.asks.contains(key)) {
-        answer.batch = std::mem::take(&mut answer.batch).and(delete_ask(call, key));
+        answer.batch = std::mem::take(&mut answer.batch).and(delete_ask(call, key)?);
     }
     let Some((key, ask)) = asks.iter().find(|(key, ask)| !ask.in_flight && !order.asks.contains(key)).cloned() else {
         // At a landing cut before the end of its ask's span, the rest is owed next under the same ask, at a new row

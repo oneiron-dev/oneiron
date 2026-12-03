@@ -1,6 +1,6 @@
 //! What every pack owes (the guide, part 6), proved on the run's ledger rows.
 
-use crate::set_up::{elsewhere, holding, home, list, log, mark, marked, rows_in, run, switch_the_pack_off, vault};
+use crate::set_up::{elsewhere, holding, home, lineage_rows, list, log, mark, marked, rows_in, run, switch_the_pack_off, vault};
 use pack_context_folding::forms::{FoldRef, Unmarked};
 use pack_context_folding::{kinds, verbs};
 use core_gate::types::CallAnswer;
@@ -20,6 +20,20 @@ fn the_pack_is_installed_and_a_mark_is_put_listed_and_taken_back_with_no_step_by
     assert_eq!((unmarked.from, unmarked.through), (0, 1));
     assert_eq!(rows_in(&mut vault, &kinds::PENDING), 0, "the unmark took the row");
     assert!(holding(&mut vault, NOTE.as_bytes()).is_empty(), "and the note with it");
+}
+
+/// The unmark takes the mark's row through Memory's delete of the pack's own row (`MemoryCalls::delete_own_kind`):
+/// the Gate lets the delete through, and the mark's lineage row (the turns it was made on, keys only) goes with it.
+#[test]
+fn an_unmark_takes_the_marks_row_and_its_lineage_row_through_memorys_delete() {
+    let mut vault = vault();
+    let turns = log(&mut vault, &["one", "two", "three"], home());
+    let before = lineage_rows(&mut vault);
+    let m = marked(&mut vault, &mark(&turns, 0, 1, None, NOTE, 2), home());
+    assert!(lineage_rows(&mut vault) > before, "the mark is written from its turns");
+    let _: Unmarked = vault.owner(verbs::UNMARK, &FoldRef { run: run(), fold: m.fold }, home());
+    assert_eq!(rows_in(&mut vault, &kinds::PENDING), 0, "the unmark took the row");
+    assert_eq!(lineage_rows(&mut vault), before, "the mark's lineage row went with it");
 }
 
 #[test]

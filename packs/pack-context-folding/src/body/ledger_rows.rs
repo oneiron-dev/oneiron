@@ -153,11 +153,13 @@ pub(crate) fn mark(call: &Call<'_>, args: MarkArgs) -> Result<Answer, Refusal> {
     answer(&Marked { fold: marked.fold, from: marked.from, through: marked.through }, batch)
 }
 
-/// `fold.unmark`: a pending mark taken back; once its fold has landed it answers `fold.already_started`.
+/// `fold.unmark`: a pending mark taken back by Memory's delete of the pack's own row, so its lineage row goes with
+/// it; once its fold has landed it answers `fold.already_started`.
 pub(crate) fn unmark(call: &Call<'_>, args: FoldRef) -> Result<Answer, Refusal> {
     let rows = run_rows(call, args.run);
     if let Some((key, row)) = rows.mark(args.fold) {
-        return answer(&Unmarked { fold: args.fold, from: row.mark.from, through: row.mark.through }, Batch::new().delete(key.clone()));
+        let batch = call.core.memory().delete_own_kind(call.view, &call.writer(), key)?;
+        return answer(&Unmarked { fold: args.fold, from: row.mark.from, through: row.mark.through }, batch);
     }
     if rows.stub(args.fold).is_some() {
         return Err(Refusal::new(words::ALREADY_STARTED, format!("{} has folded; it cannot be taken back", fold_handle(args.fold))));
@@ -166,7 +168,7 @@ pub(crate) fn unmark(call: &Call<'_>, args: FoldRef) -> Result<Answer, Refusal> 
 }
 
 /// `fold.stub.put`: a pending mark by kind folded into a stub that names each folded turn's handles and ids. Typed
-/// code, no model. The mark's row goes and the stub's row comes in one batch.
+/// code, no model. The mark's row goes (Memory's delete, its lineage row with it) and the stub's row comes in one batch.
 pub(crate) fn stub_put(call: &Call<'_>, args: StubArgs) -> Result<Answer, Refusal> {
     let rows = run_rows(call, args.run);
     let Some((mark_key, pending)) = rows.mark(args.fold) else {
@@ -189,7 +191,7 @@ pub(crate) fn stub_put(call: &Call<'_>, args: StubArgs) -> Result<Answer, Refusa
     let record = FoldRecord::of_kind(&pending.mark, kind, outputs);
     let key = new_key(kinds::STUB, args.run, call.cx.act);
     let stub = StubRow { run: args.run, record, unfolds: Vec::new(), sources: pending.sources.clone(), epoch: None, ask: None };
-    let batch = Batch::new().delete(mark_key.clone()).and(put_row(call, call.cx.place, key.clone(), &kinds::STUB, &stub, &pending.sources)?);
+    let batch = call.core.memory().delete_own_kind(call.view, &call.writer(), mark_key)?.and(put_row(call, call.cx.place, key.clone(), &kinds::STUB, &stub, &pending.sources)?);
     answer(&StubPut { fold: args.fold, key }, batch)
 }
 
