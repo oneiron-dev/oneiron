@@ -58,8 +58,18 @@ fn kind_of(request: &Map<String, Value>) -> &str {
 /// strictest class found. An empty batch holds nothing known: destructive.
 pub fn class_of_batch(api: Api, requests: &[Map<String, Value>]) -> (ToolClass, Vec<usize>) {
     let classes: Vec<ToolClass> = requests.iter().map(|request| class_of_kind(api, kind_of(request))).collect();
-    let strictest = classes.iter().copied().max().unwrap_or(ToolClass::Destructive);
+    let strictest = classes.iter().copied().max_by_key(|class| class.rank()).unwrap_or(ToolClass::Destructive);
     (strictest, classes.iter().enumerate().filter(|(_, class)| **class == strictest).map(|(at, _)| at).collect())
+}
+
+/// The class `plan` answers for a batch whose requests hold `held`. The ruling: a Google file may be shared, so a
+/// write into it may be shown to people outside the vault whom this pack cannot see: a batch that only writes is a
+/// SEND. A destructive batch stays destructive, the stricter of the two.
+pub const fn planned_class(held: ToolClass) -> ToolClass {
+    match held {
+        ToolClass::Write => ToolClass::Send,
+        other => other,
+    }
 }
 
 /// The class as a preview spells it.
@@ -67,6 +77,7 @@ pub const fn word(class: ToolClass) -> &'static str {
     match class {
         ToolClass::Read => "read",
         ToolClass::Write => "write",
+        ToolClass::Send => "send",
         ToolClass::Destructive => "destructive",
     }
 }
@@ -74,11 +85,12 @@ pub const fn word(class: ToolClass) -> &'static str {
 /// The longest text of one destructive request a preview shows as written.
 const PREVIEW_REQUEST_BYTES: usize = 512;
 
-/// What a batch's preview shows: the tool, the file, the class the batch holds, each request's kind in order and,
-/// for a destructive batch, each request that made it so, as written (what it names: a sheet's id, an object's id,
-/// a range), cut at [`PREVIEW_REQUEST_BYTES`].
-pub fn preview(tool: Tool, api: Api, field: &str, file: &str, requests: &[Map<String, Value>]) -> Value {
-    let (class, because) = class_of_batch(api, requests);
+/// The class `plan` answers for a batch, and what its preview shows: the tool, the file, that class, each request's
+/// kind in order and, for a destructive batch, each request that made it so, as written (what it names: a sheet's
+/// id, an object's id, a range), cut at [`PREVIEW_REQUEST_BYTES`].
+pub fn preview(tool: Tool, api: Api, field: &str, file: &str, requests: &[Map<String, Value>]) -> (ToolClass, Value) {
+    let (held, because) = class_of_batch(api, requests);
+    let class = planned_class(held);
     let kinds: Vec<&str> = requests.iter().map(kind_of).collect();
     let mut preview = json!({ "tool": tool.name(), "class": word(class), "kinds": kinds });
     preview[field] = Value::from(file);
@@ -97,5 +109,5 @@ pub fn preview(tool: Tool, api: Api, field: &str, file: &str, requests: &[Map<St
             .collect();
         preview["destructive_because"] = Value::from(made_it_so);
     }
-    preview
+    (class, preview)
 }

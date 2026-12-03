@@ -20,33 +20,41 @@ pub const MAX_PATH_BYTES: usize = 16 << 10;
 pub const MAX_BODY_BYTES: usize = 8 << 20;
 
 /// One row of the table: a host, a method, a path pattern (`*` is one segment) and the class the request is
-/// judged as.
+/// judged as; and the same request's path as `describe` gives it to the offerer of `tools.module`, whose fit rule
+/// also knows the end of a segment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Row {
     pub host: &'static str,
     pub method: &'static str,
     pub path: &'static str,
     pub class: RequestClass,
+    pub described_path: &'static str,
 }
 
 const fn row(host: &'static str, method: &'static str, path: &'static str, class: RequestClass) -> Row {
-    Row { host, method, path, class }
+    Row { host, method, path, class, described_path: path }
 }
 
-/// The rows, by name. A batch update's path ends in `<id>:batchUpdate`, one segment; a pattern cannot name the end of
-/// a segment (the core's need G17), so the row is every POST of one segment under the collection, at the strictest
-/// class a batch can hold.
+/// A batch update: the declared row is every POST of one segment under the collection; the described shape is the
+/// exact one.
+const fn batch_update(host: &'static str, path: &'static str, described_path: &'static str) -> Row {
+    Row { host, method: "POST", path, class: RequestClass::Destructive, described_path }
+}
+
+/// The rows, by name. A batch update's path ends in `<id>:batchUpdate`, one segment; a pattern of the core's table
+/// cannot name the end of a segment (the core's need G17), so the declared row is every POST of one segment under
+/// the collection, at the strictest class a batch can hold.
 pub mod rows {
-    use super::{DOCS, DRIVE, Row, SHEETS, SLIDES, row};
+    use super::{DOCS, DRIVE, Row, SHEETS, SLIDES, batch_update, row};
     use core_pack_api::decls::secret::RequestClass::{Destructive, Read, Send, Write};
     pub const SPREADSHEET_GET: Row = row(SHEETS, "GET", "/v4/spreadsheets/*", Read);
     pub const VALUES_BATCH_GET: Row = row(SHEETS, "GET", "/v4/spreadsheets/*/values:batchGet", Read);
     pub const VALUES_BATCH_UPDATE: Row = row(SHEETS, "POST", "/v4/spreadsheets/*/values:batchUpdate", Write);
-    pub const SPREADSHEET_BATCH_UPDATE: Row = row(SHEETS, "POST", "/v4/spreadsheets/*", Destructive);
+    pub const SPREADSHEET_BATCH_UPDATE: Row = batch_update(SHEETS, "/v4/spreadsheets/*", "/v4/spreadsheets/*:batchUpdate");
     pub const DOCUMENT_GET: Row = row(DOCS, "GET", "/v1/documents/*", Read);
-    pub const DOCUMENT_BATCH_UPDATE: Row = row(DOCS, "POST", "/v1/documents/*", Destructive);
+    pub const DOCUMENT_BATCH_UPDATE: Row = batch_update(DOCS, "/v1/documents/*", "/v1/documents/*:batchUpdate");
     pub const PRESENTATION_GET: Row = row(SLIDES, "GET", "/v1/presentations/*", Read);
-    pub const PRESENTATION_BATCH_UPDATE: Row = row(SLIDES, "POST", "/v1/presentations/*", Destructive);
+    pub const PRESENTATION_BATCH_UPDATE: Row = batch_update(SLIDES, "/v1/presentations/*", "/v1/presentations/*:batchUpdate");
     pub const CHANGES_START_PAGE_TOKEN: Row = row(DRIVE, "GET", "/drive/v3/changes/startPageToken", Read);
     pub const CHANGES_LIST: Row = row(DRIVE, "GET", "/drive/v3/changes", Read);
     /// One file's metadata, and its content with `alt=media`.
@@ -81,12 +89,10 @@ pub fn requests() -> RequestTable {
 }
 
 impl Row {
-    /// The row as `describe` gives it to the offerer of `tools.module`, whose published fit rule knows a path
-    /// itself or a path under a shape that ends in `*`: the pattern is cut after its first `*`.
+    /// The row as `describe` gives it to the offerer of `tools.module`: the exact shape of the request.
     // NAMES[tool-connectors]: the fit rule of `ModuleRequestShape`.
     pub fn described(&self) -> ModuleRequestShape {
-        let path = self.path.find('*').map_or(self.path, |star| &self.path[..=star]);
-        ModuleRequestShape { host: self.host.into(), method: self.method.into(), path: path.into() }
+        ModuleRequestShape { host: self.host.into(), method: self.method.into(), path: self.described_path.into() }
     }
 }
 

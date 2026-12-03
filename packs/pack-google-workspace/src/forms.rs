@@ -41,8 +41,9 @@ pub struct ModuleTool {
     pub sends_outward: Option<bool>,
 }
 
-/// Where a call of a tool goes. A request fits a shape of the same host and method whose path is the request's own,
-/// or whose path ends in `*` and stands above the request's.
+/// Where a call of a tool goes. A request fits a shape of the same host and method whose path takes the request's
+/// segment by segment: a segment `*` is one segment, a last segment `**` one or more, a segment `*<end>` one segment
+/// that ends in `<end>`, every other segment itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModuleRequestShape {
     pub host: String,
@@ -50,11 +51,26 @@ pub struct ModuleRequestShape {
     pub path: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+/// The class of a tool, of a planned batch and of a call. A tool's listing never holds `Send`: it is the class of
+/// a batch and of a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToolClass {
     Read,
     Write,
     Destructive,
+    Send,
+}
+
+impl ToolClass {
+    /// How strict the class is: read, write, send, destructive. NOT the order of the variants.
+    pub const fn rank(self) -> u8 {
+        match self {
+            ToolClass::Read => 0,
+            ToolClass::Write => 1,
+            ToolClass::Send => 2,
+            ToolClass::Destructive => 3,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -81,6 +97,11 @@ pub struct ModulePlanned {
     pub requests: Vec<PlannedRequest>,
     /// What the call would do.
     pub preview: Option<String>,
+    /// The class THIS batch holds, the strictest of its requests. The offerer refuses a call that came under
+    /// another verb than this class's, before anything leaves. This pack always says it.
+    pub class: Option<ToolClass>,
+    /// Where `class` is above a read: the place in `requests` of the request that made it so.
+    pub class_set_by: Option<u32>,
 }
 
 /// One request as the module shapes it. No authorization header: the broker places the login.
@@ -103,10 +124,15 @@ pub struct ModuleReadBack {
     pub reply: Vec<u8>,
 }
 
+/// The longest text of [`ModuleReadBackAnswer::Differs`]; a longer one is cut.
+pub const READ_BACK_DIFFERS_BYTES: usize = 512;
+
 /// The answer of `tools.module.read_back`. `NotThere` only where the provider documents the answer as proof.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// `Differs`: what stands differs from what the batch asked; the text names the places, never their content.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ModuleReadBackAnswer {
     Taken,
     NotThere,
     CannotTell,
+    Differs(String),
 }

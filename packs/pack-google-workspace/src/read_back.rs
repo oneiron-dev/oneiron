@@ -4,11 +4,11 @@
 //!
 //! Three outcomes. MATCHES: every request of the batch is one the read back can prove, and it proves each.
 //! DIFFERS: the read back disproves a request, and the text says which. NOT KNOWN: the read back cannot be read, or
-//! holds no proof either way. Only MATCHES is answered to the port as `Taken`; the two others are `CannotTell`.
-//! `NotThere` is never answered: it makes the batch leave again, and no read of a file that other people edit
-//! proves that a batch never arrived.
+//! holds no proof either way. To the port MATCHES is `Taken`, DIFFERS is `Differs` with the text, NOT KNOWN is
+//! `CannotTell`. `NotThere` is never answered: it makes the batch leave again, and no read of a file that other
+//! people edit proves that a batch never arrived.
 
-use crate::forms::ModuleReadBackAnswer;
+use crate::forms::{ModuleReadBackAnswer, READ_BACK_DIFFERS_BYTES};
 use crate::plan::{Call, ValuesBatchUpdate};
 use core_pack_api::base::register::Name;
 use serde_json::{Map, Value};
@@ -31,12 +31,13 @@ impl ReadBack {
         }
     }
 
-    /// The outcome as the port's answer.
-    // NAMES[tool-connectors]: `ModuleReadBackAnswer` has no variant for "differs" and carries no text.
+    /// The outcome as the port's answer. A text that differs is cut at the port's bound; the texts are ASCII.
+    // NAMES[tool-connectors]: `ModuleReadBackAnswer` and `READ_BACK_DIFFERS_BYTES`.
     pub fn answer(&self) -> ModuleReadBackAnswer {
         match self {
             ReadBack::Matches => ModuleReadBackAnswer::Taken,
-            ReadBack::Differs(_) | ReadBack::NotKnown(_) => ModuleReadBackAnswer::CannotTell,
+            ReadBack::Differs(places) => ModuleReadBackAnswer::Differs(places.chars().take(READ_BACK_DIFFERS_BYTES).filter(char::is_ascii).collect()),
+            ReadBack::NotKnown(_) => ModuleReadBackAnswer::CannotTell,
         }
     }
 }

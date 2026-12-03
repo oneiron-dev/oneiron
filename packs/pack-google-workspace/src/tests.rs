@@ -33,15 +33,18 @@ fn sample(tool: Tool) -> Value {
     }
 }
 
-/// The offerer's published fit rule: the same host and method (ASCII case ignored); the path itself, or a path
-/// under a shape whose path ends in `*`.
+/// The offerer's published fit rule: the same host and method (ASCII case ignored), and the path segment by segment: a segment
+/// `*` is one segment, a LAST segment `**` one or more, a segment `*<end>` one segment that ends in `<end>`, every
+/// other segment itself. No `*` crosses a `/`; the query is no part of the path.
 fn fits_a_described_shape(shapes: &[ModuleRequestShape], request: &PlannedRequest) -> bool {
+    let segments = |path: &str| path.split('/').filter(|segment| !segment.is_empty()).map(str::to_owned).collect::<Vec<_>>();
+    let one = |pattern: &str, segment: &str| pattern == "*" || pattern == segment || pattern.strip_prefix('*').is_some_and(|end| !end.is_empty() && segment.len() > end.len() && segment.ends_with(end));
     shapes.iter().any(|shape| {
-        let path = match shape.path.strip_suffix('*') {
-            Some(above) => request.path.starts_with(above),
-            None => request.path == shape.path,
-        };
-        shape.host.eq_ignore_ascii_case(&request.host) && shape.method.eq_ignore_ascii_case(&request.method) && path
+        let (pattern, path) = (segments(&shape.path), segments(&request.path));
+        let rest = pattern.last().is_some_and(|last| last == "**");
+        let head = if rest { &pattern[..pattern.len() - 1] } else { &pattern[..] };
+        let lengths = if rest { path.len() > head.len() } else { path.len() == head.len() };
+        shape.host.eq_ignore_ascii_case(&request.host) && shape.method.eq_ignore_ascii_case(&request.method) && lengths && head.iter().zip(&path).all(|(p, s)| one(p, s))
     })
 }
 
@@ -103,6 +106,10 @@ fn every_request_a_tool_plans_is_one_row_of_the_table_and_fits_a_shape_the_tool_
         let planned = plan(tool, &sample(tool), &BOUNDS).unwrap_or_else(|no| panic!("{}: {no:?}", tool.name()));
         assert_eq!(planned.requests.len(), if tool.writes() { 2 } else { 1 }, "{}: a read is one request, a write the batch and the read back", tool.name());
         assert_eq!(planned.preview.is_some(), tool.writes(), "{}: a write has a preview", tool.name());
+        // The class this call holds: a read is a read; a batch that only writes is a send, and the batch is the
+        // request that sets it.
+        let class = if tool.writes() { (Some(ToolClass::Send), Some(0)) } else { (Some(ToolClass::Read), None) };
+        assert_eq!((planned.class, planned.class_set_by), class, "{}", tool.name());
         let shapes = tool.described().requests;
         for (at, request) in planned.requests.iter().enumerate() {
             assert_eq!(sorted_as(request), Some(tool.rows()[at].class), "{} request {at}: {} {} is sorted by the row the tool names", tool.name(), request.method, request.path);
@@ -139,6 +146,17 @@ fn a_pattern_cannot_name_the_end_of_a_segment_so_a_batch_update_is_sorted_by_a_r
 
 #[test]
 fn a_request_outside_the_described_shapes_does_not_fit() {
+    // The shapes are exact: a values read is no path under a spreadsheet's own shape, and a batch update's shape
+    // names the end of its segment.
+    let described = |tool: Tool| tool.described().requests.into_iter().map(|shape| format!("{} {}", shape.method, shape.path)).collect::<Vec<_>>();
+    assert_eq!(described(Tool::ValuesBatchUpdate), vec!["POST /v4/spreadsheets/*/values:batchUpdate", "GET /v4/spreadsheets/*/values:batchGet"]);
+    assert_eq!(described(Tool::SpreadsheetBatchUpdate), vec!["POST /v4/spreadsheets/*:batchUpdate", "GET /v4/spreadsheets/*"]);
+    assert_eq!(described(Tool::DocumentBatchUpdate), vec!["POST /v1/documents/*:batchUpdate", "GET /v1/documents/*"]);
+    assert_eq!(described(Tool::FileExport), vec!["GET /drive/v3/files/*/export"]);
+    let values = plan(Tool::ValuesBatchGet, &sample(Tool::ValuesBatchGet), &BOUNDS).expect("a plan").requests.remove(0);
+    assert!(!fits_a_described_shape(&Tool::SpreadsheetGet.described().requests, &values), "a `*` is one segment, not everything under");
+    let values_write = plan(Tool::ValuesBatchUpdate, &sample(Tool::ValuesBatchUpdate), &BOUNDS).expect("a plan").requests.remove(0);
+    assert!(!fits_a_described_shape(&Tool::SpreadsheetBatchUpdate.described().requests, &values_write), "a values write is not what the structural tool described");
     let shapes = Tool::FileGet.described().requests;
     let mut request = plan(Tool::FileGet, &sample(Tool::FileGet), &BOUNDS).expect("a plan").requests.remove(0);
     assert!(fits_a_described_shape(&shapes, &request));
@@ -267,12 +285,19 @@ fn a_batch_is_as_strict_as_its_strictest_request_and_says_which_made_it_so() {
     // The preview of a batch that deletes a sheet names the sheet; the preview of a batch that writes one cell
     // says write and names no request.
     let deletes = json!({ "spreadsheetId": "made-up-sheet-0001", "requests": [{ "updateCells": { "range": { "sheetId": 0 } } }, { "deleteSheet": { "sheetId": 7001 } }] });
-    let preview: Value = serde_json::from_str(&plan(Tool::SpreadsheetBatchUpdate, &deletes, &BOUNDS).expect("a plan").preview.expect("a preview")).expect("JSON");
+    let planned = plan(Tool::SpreadsheetBatchUpdate, &deletes, &BOUNDS).expect("a plan");
+    assert_eq!((planned.class, planned.class_set_by), (Some(ToolClass::Destructive), Some(0)), "the plan answers the class this batch holds, set by the batch");
+    let preview: Value = serde_json::from_str(&planned.preview.expect("a preview")).expect("JSON");
     assert_eq!((preview["class"].as_str(), preview["kinds"].clone()), (Some("destructive"), json!(["updateCells", "deleteSheet"])));
     assert_eq!(preview["destructive_because"], json!([{ "request": 1, "kind": "deleteSheet", "as_written": "{\"deleteSheet\":{\"sheetId\":7001}}" }]));
     let one_cell = json!({ "spreadsheetId": "made-up-sheet-0001", "requests": [{ "updateCells": { "range": { "sheetId": 0 } } }] });
-    let preview: Value = serde_json::from_str(&plan(Tool::SpreadsheetBatchUpdate, &one_cell, &BOUNDS).expect("a plan").preview.expect("a preview")).expect("JSON");
-    assert_eq!((preview["class"].as_str(), preview.get("destructive_because")), (Some("write"), None));
+    let planned = plan(Tool::SpreadsheetBatchUpdate, &one_cell, &BOUNDS).expect("a plan");
+    assert_eq!(planned.class, Some(ToolClass::Send), "a write into a file that may be shared is a send, and no more");
+    let preview: Value = serde_json::from_str(&planned.preview.expect("a preview")).expect("JSON");
+    assert_eq!((preview["class"].as_str(), preview.get("destructive_because")), (Some("send"), None));
+    // Strictness is the rank, not the order of the variants: a send is under a destructive batch.
+    assert!(ToolClass::Read.rank() < ToolClass::Write.rank() && ToolClass::Write.rank() < ToolClass::Send.rank() && ToolClass::Send.rank() < ToolClass::Destructive.rank());
+    assert_eq!((crate::batch::planned_class(ToolClass::Write), crate::batch::planned_class(ToolClass::Destructive)), (ToolClass::Send, ToolClass::Destructive));
 }
 
 #[test]
@@ -285,7 +310,7 @@ fn a_read_back_that_matches_is_taken_and_one_that_differs_is_said_and_never_not_
     assert_eq!(read_back(&raw, 200, &read(json!([["a", 2.0], [true]]))), ReadBack::Matches);
     let differs = read_back(&raw, 200, &read(json!([["a", 3], [true]])));
     assert_eq!(differs, ReadBack::Differs("range 0, row 0, column 1 does not read as written".into()), "the place, never the cell's content");
-    assert_eq!(differs.answer(), ModuleReadBackAnswer::CannotTell, "a read back that differs proves no absence: the batch is not sent again on it");
+    assert_eq!(differs.answer(), ModuleReadBackAnswer::Differs("range 0, row 0, column 1 does not read as written".into()), "said to the port with its place; never not there, so the batch is not sent again on it");
     assert!(matches!(read_back(&raw, 200, &read(json!([]))), ReadBack::Differs(_)), "an empty range does not hold what was written");
     // Entered as a person types it, or shown formatted: a cell that reads otherwise proves nothing.
     let entered = call(Tool::ValuesBatchUpdate, json!({ "spreadsheetId": "made-up-sheet-0001", "valueInputOption": "USER_ENTERED", "data": [{ "range": "A1", "values": [["=1+1"]] }] }));
@@ -346,7 +371,8 @@ proptest! {
             let (class, because) = class_of_batch(api, &batch_of(&names));
             let all_known = !names.is_empty() && names.iter().all(|kind| class_of_kind(api, kind) == ToolClass::Write);
             prop_assert_eq!(class == ToolClass::Write, all_known);
-            prop_assert!(class != ToolClass::Read);
+            prop_assert!(class == ToolClass::Write || class == ToolClass::Destructive);
+            prop_assert_eq!(crate::batch::planned_class(class) == ToolClass::Send, all_known, "a batch is a send only when every kind is a known write, else destructive");
             prop_assert!(names.is_empty() || !because.is_empty(), "the requests that made it so are named");
             prop_assert!(because.iter().all(|at| class_of_kind(api, names[*at]) == class));
         }
@@ -357,7 +383,9 @@ proptest! {
     fn no_reply_makes_a_read_back_answer_not_there(status in 100u16..600, reply in proptest::collection::vec(any::<u8>(), 0..200)) {
         for tool in [Tool::ValuesBatchUpdate, Tool::SpreadsheetBatchUpdate, Tool::DocumentBatchUpdate, Tool::PresentationBatchUpdate] {
             let call = Call::parse(tool, &sample(tool), &BOUNDS).expect("a call");
-            prop_assert!(read_back(&call, status, &reply).answer() != ModuleReadBackAnswer::NotThere);
+            let answer = read_back(&call, status, &reply).answer();
+            prop_assert!(answer != ModuleReadBackAnswer::NotThere);
+            prop_assert!(!matches!(&answer, ModuleReadBackAnswer::Differs(places) if places.len() > crate::forms::READ_BACK_DIFFERS_BYTES));
         }
     }
 

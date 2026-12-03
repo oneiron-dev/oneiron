@@ -1,7 +1,7 @@
 //! The doors: the pack installed in a rooted vault beside the stand-in offerer, called only through the Gate.
 
 use crate::google::{self, CELL, SHEET};
-use crate::offerer::{self, CallArgs, CallReply, verbs};
+use crate::offerer::{self, CallArgs, CallReply, PlanUnder, verbs};
 use crate::rogue;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::Declaration;
@@ -44,6 +44,15 @@ fn vault_with(offerer: Declaration, service: &Service) -> Vault {
 
 fn call(tool: &str, arguments: Value) -> CallArgs {
     CallArgs { server: offerer::server_of(&pack_google_workspace::PACK), tool: tool.into(), hash: Id::of(TEST, &[b"a made-up hash"]), arguments: arguments.to_string(), explicit: false }
+}
+
+/// A call as it comes under the verb of `class`.
+fn under(class: ToolClass, call: CallArgs) -> PlanUnder {
+    PlanUnder { call, under: class }
+}
+
+fn one_cell() -> CallArgs {
+    call("spreadsheets.batchUpdate", json!({ "spreadsheetId": SHEET, "requests": [{ "updateCells": { "range": { "sheetId": 0 }, "fields": "userEnteredValue" } }] }))
 }
 
 fn range_read() -> CallArgs {
@@ -144,7 +153,9 @@ fn no_call_of_any_tool_makes_a_delete_of_a_file_or_a_share() {
         let reply: CallReply = vault.owner(verbs::CALL_READ, &read, home());
         assert!(!reply.is_error, "{}: {}", read.tool, reply.content);
     }
-    let planned: Vec<_> = writes().iter().flat_map(|write| vault.owner::<_, ModulePlanned>(verbs::PLAN, write, home()).requests).collect();
+    // The first write holds values alone (a send); each of the three others holds a request that removes.
+    let classes = [ToolClass::Send, ToolClass::Destructive, ToolClass::Destructive, ToolClass::Destructive];
+    let planned: Vec<_> = writes().into_iter().zip(classes).flat_map(|(write, class)| vault.owner::<_, ModulePlanned>(verbs::PLAN_UNDER, &under(class, write), home()).requests).collect();
     assert_eq!(planned.len(), 8, "four batches, each with its read back");
     let seen = service.seen();
     assert_eq!(seen.len(), 9, "each read left once");
@@ -168,10 +179,10 @@ fn no_call_of_any_tool_makes_a_delete_of_a_file_or_a_share() {
 fn a_call_above_a_key_of_the_pack_is_refused_before_it_is_sent_and_names_the_key() {
     let service = google::start();
     let mut vault = vault_reaching(&service);
-    let planned: ModulePlanned = vault.owner(verbs::PLAN, &three_sheets(), home());
+    let planned: ModulePlanned = vault.owner(verbs::PLAN_UNDER, &under(ToolClass::Send, three_sheets()), home());
     assert_eq!(planned.requests.len(), 2, "under the default of 500 a batch of three has its plan");
     done(vault.set(None, keys::BATCH_REQUESTS, SettingValue::Int(2)), &keys::BATCH_REQUESTS);
-    let refusal = refused(vault.owner_answer(verbs::PLAN, &three_sheets(), home()));
+    let refusal = refused(vault.owner_answer(verbs::PLAN_UNDER, &under(ToolClass::Send, three_sheets()), home()));
     assert_eq!(refusal.word, words::ABOVE_SETTING, "{refusal:?}");
     assert!(refusal.why.contains("google.batch.requests") && refusal.why.contains("nothing was sent"), "{}", refusal.why);
     done(vault.set(None, keys::SHEETS_RANGES, SettingValue::Int(1)), &keys::SHEETS_RANGES);
@@ -188,24 +199,57 @@ fn a_call_above_a_key_of_the_pack_is_refused_before_it_is_sent_and_names_the_key
     assert_eq!(service.seen().len(), 1);
 }
 
-/// Sentence 3 of the gate, the pack's side: the batch's class and its preview, through the port. That the call then
-/// asks is the offerer's verb (`tools.call.destructive`), which this stand-in does not have.
+/// The class of a batch, fail closed, through the Gate: `plan` reads every request of the batch and answers the
+/// strictest class it holds; a call under a lighter verb than that class is refused before anything is sent, and
+/// the refusal names the right verb and the request that made it so. A request kind the pack does not know is
+/// destructive. A batch that only writes is a send (a Google file may be shared): it is refused under the plain
+/// write verb too. The class read by the core itself from the body is its need G27.
 #[test]
-fn a_batch_that_deletes_a_sheet_is_destructive_with_a_preview_that_names_the_sheet_and_one_cell_is_a_write() {
+fn a_batch_under_a_lighter_verb_than_its_class_is_refused_before_anything_is_sent_and_says_which_request() {
+    let service = google::start();
+    let mut vault = vault_reaching(&service);
+    let deletes = writes()[1].clone();
+    for lighter in [ToolClass::Read, ToolClass::Write, ToolClass::Send] {
+        let refusal = refused(vault.owner_answer(verbs::PLAN_UNDER, &under(lighter, deletes.clone()), home()));
+        assert_eq!(refusal.word.as_str(), "tools.wrong_class", "{lighter:?}: {refusal:?}");
+        assert!(refusal.why.contains("tools.call.destructive") && refusal.why.contains("request 0"), "{}", refusal.why);
+    }
+    let unknown = call("documents.batchUpdate", json!({ "documentId": "made-up-doc-0001", "requests": [{ "insertText": { "text": "a" } }, { "aKindNobodyKnows": {} }] }));
+    let refusal = refused(vault.owner_answer(verbs::PLAN_UNDER, &under(ToolClass::Send, unknown.clone()), home()));
+    assert!(refusal.word.as_str() == "tools.wrong_class" && refusal.why.contains("tools.call.destructive"), "a kind the pack does not know is destructive: {refusal:?}");
+    let planned: ModulePlanned = vault.owner(verbs::PLAN_UNDER, &under(ToolClass::Destructive, unknown), home());
+    let preview: Value = serde_json::from_str(&planned.preview.expect("a preview")).expect("JSON");
+    assert_eq!(preview["destructive_because"][0]["request"], 1, "the preview names the request of the batch that made it so");
+    // A batch that only writes: a send, under the send verb alone.
+    for other in [ToolClass::Read, ToolClass::Write, ToolClass::Destructive] {
+        let refusal = refused(vault.owner_answer(verbs::PLAN_UNDER, &under(other, one_cell()), home()));
+        assert!(refusal.word.as_str() == "tools.wrong_class" && refusal.why.contains("tools.call.send"), "{other:?}: {refusal:?}");
+    }
+    let planned: ModulePlanned = vault.owner(verbs::PLAN_UNDER, &under(ToolClass::Send, one_cell()), home());
+    assert_eq!(planned.class, Some(ToolClass::Send));
+    assert!(service.seen().is_empty(), "nothing left the vault");
+}
+
+/// Sentence 3 of the gate, the pack's side: the batch's class and its preview, through the port. That the call then
+/// asks is the offerer's verb (`tools.call.destructive` for this batch, `tools.call.send` for one cell), which this
+/// stand-in judges and does not send.
+#[test]
+fn a_batch_that_deletes_a_sheet_is_destructive_with_a_preview_that_names_the_sheet_and_one_cell_is_not() {
     let service = google::start();
     let mut vault = vault_reaching(&service);
     let described: ModuleDescribed = vault.owner(verbs::DESCRIBE, &ModuleDescribe { pinned_revision: None }, home());
     let tool = described.tools.iter().find(|tool| tool.name == "spreadsheets.batchUpdate").expect("the tool is listed");
     assert_eq!((tool.class, tool.sends_outward), (ToolClass::Destructive, Some(true)), "listed at the strictest class a batch can hold, and as a send");
-    let deletes: ModulePlanned = vault.owner(verbs::PLAN, &writes()[1], home());
+    let deletes: ModulePlanned = vault.owner(verbs::PLAN_UNDER, &under(ToolClass::Destructive, writes()[1].clone()), home());
+    assert_eq!((deletes.class, deletes.class_set_by), (Some(ToolClass::Destructive), Some(0)), "the plan answers the class this batch holds");
     let preview: Value = serde_json::from_str(&deletes.preview.expect("a preview")).expect("JSON");
     assert_eq!(preview["class"], "destructive");
     assert_eq!(preview["destructive_because"][0]["kind"], "deleteSheet");
     assert!(preview["destructive_because"][0]["as_written"].as_str().is_some_and(|written| written.contains("\"sheetId\":7001")), "the preview names the sheet: {preview}");
-    let one_cell = call("spreadsheets.batchUpdate", json!({ "spreadsheetId": SHEET, "requests": [{ "updateCells": { "range": { "sheetId": 0 }, "fields": "userEnteredValue" } }] }));
-    let writes_a_cell: ModulePlanned = vault.owner(verbs::PLAN, &one_cell, home());
+    let writes_a_cell: ModulePlanned = vault.owner(verbs::PLAN_UNDER, &under(ToolClass::Send, one_cell()), home());
+    assert_eq!(writes_a_cell.class, Some(ToolClass::Send), "the same tool, and this batch is no destructive one");
     let preview: Value = serde_json::from_str(&writes_a_cell.preview.expect("a preview")).expect("JSON");
-    assert_eq!((preview["class"].as_str(), preview.get("destructive_because")), (Some("write"), None), "a batch that writes one cell is not destructive");
+    assert_eq!((preview["class"].as_str(), preview.get("destructive_because")), (Some("send"), None), "a batch that writes one cell is not destructive");
     assert!(service.seen().is_empty(), "a plan sends nothing");
 }
 
@@ -213,11 +257,11 @@ fn a_batch_that_deletes_a_sheet_is_destructive_with_a_preview_that_names_the_she
 /// back's answer settles it. The offerer's side (the batch sent once, the receipt, the reopened vault) waits for
 /// the offerer's outcome, which its page says is not built.
 #[test]
-fn a_write_is_planned_as_one_batch_and_one_read_back_and_the_read_back_says_matches_differs_or_not_known() {
+fn a_write_is_planned_as_one_batch_and_one_read_back_and_the_read_back_says_taken_differs_or_cannot_tell() {
     let service = google::start();
     let mut vault = vault_reaching(&service);
     let wrote = |cell: &str| json!({ "spreadsheetId": SHEET, "valueInputOption": "RAW", "responseValueRenderOption": "UNFORMATTED_VALUE", "data": [{ "range": "Sheet1!A1:B2", "values": [[cell, "b"], ["c", "d"]] }] });
-    let planned: ModulePlanned = vault.owner(verbs::PLAN, &call("values.batchUpdate", wrote(CELL)), home());
+    let planned: ModulePlanned = vault.owner(verbs::PLAN_UNDER, &under(ToolClass::Send, call("values.batchUpdate", wrote(CELL))), home());
     assert_eq!(planned.requests.iter().map(|request| request.method.as_str()).collect::<Vec<_>>(), vec!["POST", "GET"], "one batch, then one read back");
     assert!(planned.requests[1].path.ends_with("/values:batchGet") && planned.requests[0].path.ends_with("/values:batchUpdate"));
     // The read back as the service answers it: the ranges read through the read tool.
@@ -226,7 +270,7 @@ fn a_write_is_planned_as_one_batch_and_one_read_back_and_the_read_back_says_matc
     let matches: ModuleReadBackAnswer = vault.owner(verbs::READ_BACK, &read_back(CELL), home());
     assert_eq!(matches, ModuleReadBackAnswer::Taken, "the read back holds what the batch asked");
     let differs: ModuleReadBackAnswer = vault.owner(verbs::READ_BACK, &read_back("another cell"), home());
-    assert_eq!(differs, ModuleReadBackAnswer::CannotTell, "a read back that differs is not taken, and is no proof that the batch never arrived");
+    assert_eq!(differs, ModuleReadBackAnswer::Differs("range 0, row 0, column 0 does not read as written".into()), "a read back that differs is said, with the place and no cell's content; it is never 'not there'");
     let lost: ModuleReadBackAnswer = vault.owner(verbs::READ_BACK, &ModuleReadBack { status: 503, reply: Vec::new(), ..read_back(CELL) }, home());
     assert_eq!(lost, ModuleReadBackAnswer::CannotTell, "a read back that was not answered is not known, never failed");
     assert_eq!(service.seen().len(), 1, "the one read; no batch left, and the pack made no request of its own");

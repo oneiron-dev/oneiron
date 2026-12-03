@@ -409,13 +409,16 @@ fn presentation_get(presentation_id: &str) -> Result<PlannedRequest, NoPlan> {
 }
 
 /// The requests of a checked call, in the order they leave: a read is one request; a write is the batch, then the
-/// read back. With them, what a write's preview shows.
+/// read back. With them, the class this call holds and what a write's preview shows.
 pub fn requests_of(call: &Call) -> Result<ModulePlanned, NoPlan> {
-    let (requests, preview) = match call {
-        Call::SpreadsheetGet { spreadsheet_id } => (vec![spreadsheet_get(spreadsheet_id)?], None),
+    // A read is one request of the class read. A write names its class with its preview.
+    let read = |request: PlannedRequest| (vec![request], None);
+    let write = |batch: PlannedRequest, read_back: PlannedRequest, (class, preview): (ToolClass, Value)| (vec![batch, read_back], Some((class, preview)));
+    let (requests, written) = match call {
+        Call::SpreadsheetGet { spreadsheet_id } => read(spreadsheet_get(spreadsheet_id)?),
         Call::ValuesBatchGet(input) => {
             let ranges: Vec<&str> = input.ranges.iter().map(String::as_str).collect();
-            (vec![values_batch_get(&input.spreadsheet_id, &ranges, input.value_render_option.as_ref(), input.major_dimension.as_ref())?], None)
+            read(values_batch_get(&input.spreadsheet_id, &ranges, input.value_render_option.as_ref(), input.major_dimension.as_ref())?)
         }
         Call::ValuesBatchUpdate(input) => {
             let ranges: Vec<&str> = input.data.iter().map(|range| range.range.as_str()).collect();
@@ -434,35 +437,37 @@ pub fn requests_of(call: &Call) -> Result<ModulePlanned, NoPlan> {
             let body = json!({ "valueInputOption": input.value_input_option, "data": data, "includeValuesInResponse": false });
             let batch = post(SHEETS, format!("/v4/spreadsheets/{}/values:batchUpdate", input.spreadsheet_id), &body)?;
             let read_back = values_batch_get(&input.spreadsheet_id, &ranges, input.response_value_render_option.as_ref(), None)?;
-            (vec![batch, read_back], Some(json!({ "tool": Tool::ValuesBatchUpdate.name(), "class": batch::word(ToolClass::Write), "spreadsheetId": input.spreadsheet_id, "ranges": ranges })))
+            // Values into cells: a write, and by the ruling on a file that may be shared a send.
+            let class = batch::planned_class(ToolClass::Write);
+            write(batch, read_back, (class, json!({ "tool": Tool::ValuesBatchUpdate.name(), "class": batch::word(class), "spreadsheetId": input.spreadsheet_id, "ranges": ranges })))
         }
         Call::SpreadsheetBatchUpdate { spreadsheet_id, requests } => {
             let body = json!({ "requests": requests, "includeSpreadsheetInResponse": false });
             let batch = post(SHEETS, format!("/v4/spreadsheets/{spreadsheet_id}:batchUpdate"), &body)?;
-            (vec![batch, spreadsheet_get(spreadsheet_id)?], Some(batch::preview(Tool::SpreadsheetBatchUpdate, Api::Sheets, "spreadsheetId", spreadsheet_id, requests)))
+            write(batch, spreadsheet_get(spreadsheet_id)?, batch::preview(Tool::SpreadsheetBatchUpdate, Api::Sheets, "spreadsheetId", spreadsheet_id, requests))
         }
-        Call::DocumentGet { document_id, suggestions_view_mode, include_tabs_content } => (vec![document_get(document_id, suggestions_view_mode.as_ref(), *include_tabs_content)?], None),
+        Call::DocumentGet { document_id, suggestions_view_mode, include_tabs_content } => read(document_get(document_id, suggestions_view_mode.as_ref(), *include_tabs_content)?),
         Call::DocumentBatchUpdate { document_id, requests, write_control, .. } => {
             let mut body = json!({ "requests": requests });
             if let Some(control) = write_control {
                 body["writeControl"] = control.clone();
             }
             let batch = post(DOCS, format!("/v1/documents/{document_id}:batchUpdate"), &body)?;
-            (vec![batch, document_get(document_id, None, None)?], Some(batch::preview(Tool::DocumentBatchUpdate, Api::Docs, "documentId", document_id, requests)))
+            write(batch, document_get(document_id, None, None)?, batch::preview(Tool::DocumentBatchUpdate, Api::Docs, "documentId", document_id, requests))
         }
-        Call::PresentationGet { presentation_id } => (vec![presentation_get(presentation_id)?], None),
+        Call::PresentationGet { presentation_id } => read(presentation_get(presentation_id)?),
         Call::PresentationBatchUpdate { presentation_id, requests, pinned } => {
             let mut body = json!({ "requests": requests });
             if let Some(pinned) = pinned {
                 body["writeControl"] = json!({ "requiredRevisionId": pinned });
             }
             let batch = post(SLIDES, format!("/v1/presentations/{presentation_id}:batchUpdate"), &body)?;
-            (vec![batch, presentation_get(presentation_id)?], Some(batch::preview(Tool::PresentationBatchUpdate, Api::Slides, "presentationId", presentation_id, requests)))
+            write(batch, presentation_get(presentation_id)?, batch::preview(Tool::PresentationBatchUpdate, Api::Slides, "presentationId", presentation_id, requests))
         }
         Call::ChangesStartPageToken { drive_id } => {
             let mut query = vec![pair("supportsAllDrives", "true")];
             query.extend(drive_id.as_ref().map(|drive| pair("driveId", drive)));
-            (vec![get(DRIVE, "/drive/v3/changes/startPageToken".into(), query)?], None)
+            read(get(DRIVE, "/drive/v3/changes/startPageToken".into(), query)?)
         }
         Call::ChangesList(input) => {
             let mut query = vec![pair("pageToken", &input.page_token)];
@@ -473,13 +478,18 @@ pub fn requests_of(call: &Call) -> Result<ModulePlanned, NoPlan> {
             query.push(pair("supportsAllDrives", "true"));
             query.push(pair("includeItemsFromAllDrives", "true"));
             query.push(pair("fields", format!("nextPageToken,newStartPageToken,changes(changeType,time,removed,fileId,driveId,file({DRIVE_FILE_FIELDS}),drive(id,name))")));
-            (vec![get(DRIVE, "/drive/v3/changes".into(), query)?], None)
+            read(get(DRIVE, "/drive/v3/changes".into(), query)?)
         }
-        Call::FileGet { file_id } => (vec![get(DRIVE, format!("/drive/v3/files/{file_id}"), vec![pair("supportsAllDrives", "true"), pair("fields", DRIVE_FILE_FIELDS)])?], None),
-        Call::FileDownload { file_id } => (vec![get(DRIVE, format!("/drive/v3/files/{file_id}"), vec![pair("alt", "media"), pair("supportsAllDrives", "true")])?], None),
-        Call::FileExport { file_id, mime_type } => (vec![get(DRIVE, format!("/drive/v3/files/{file_id}/export"), vec![pair("mimeType", mime_type)])?], None),
+        Call::FileGet { file_id } => read(get(DRIVE, format!("/drive/v3/files/{file_id}"), vec![pair("supportsAllDrives", "true"), pair("fields", DRIVE_FILE_FIELDS)])?),
+        Call::FileDownload { file_id } => read(get(DRIVE, format!("/drive/v3/files/{file_id}"), vec![pair("alt", "media"), pair("supportsAllDrives", "true")])?),
+        Call::FileExport { file_id, mime_type } => read(get(DRIVE, format!("/drive/v3/files/{file_id}/export"), vec![pair("mimeType", mime_type)])?),
     };
-    Ok(ModulePlanned { requests, preview: preview.map(|preview| preview.to_string()) })
+    // The batch is the first request of a write: it is the request that sets the class.
+    let (class, class_set_by, preview) = match written {
+        Some((class, preview)) => (class, Some(0), Some(preview.to_string())),
+        None => (ToolClass::Read, None, None),
+    };
+    Ok(ModulePlanned { requests, preview, class: Some(class), class_set_by })
 }
 
 /// The plan of one call of `tool` with `arguments` under `bounds`.
