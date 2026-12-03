@@ -20,7 +20,7 @@ pub mod room;
 #[cfg(test)]
 mod tests;
 
-pub use body::LaneBody;
+pub use body::{LaneBody, offer_of_machine};
 pub use declaration::{VERSION, declaration};
 
 use core_pack_api::base::register::Name;

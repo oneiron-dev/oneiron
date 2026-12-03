@@ -279,11 +279,10 @@ impl LaneBody {
         }
         // An order this hook cannot read on a place where a lane manages offers does not go on unread.
         let frame: ActInput = postcard::from_bytes(&point.args).map_err(|_| unreadable("the frame of the order"))?;
-        let (order, _) = postcard::take_from_bytes::<OrderMachines>(&frame.args).map_err(|_| unreadable("the order"))?;
-        let named = order.limits.machines.iter().chain(order.wishes.machine.iter());
+        let named = machines_of_order(&frame.args).ok_or_else(|| unreadable("the order"))?;
         // NEED LANE-N1: a hook is not told the outer act of a nested call, so an order placed by a claim of this lane
         // cannot be told from any other; no claim is built (need G57), so every order on a managed offer is skipped.
-        if named.into_iter().any(|machine| managed.contains(&hex(machine).as_str())) {
+        if named.iter().any(|machine| managed.contains(&offer_of_machine(machine).as_str())) {
             return Ok(vec![HookOutcome::Skip { reason: words::OFFER_MANAGED.to_string() }]);
         }
         Ok(vec![HookOutcome::Continue])
@@ -364,8 +363,15 @@ struct OrderWishes {
     machine: Option<Id>,
 }
 
-/// A machine's id as `lane.offers` and `lane.machines` spell it: its 32 bytes in lower-case hex.
-pub fn hex(id: &Id) -> String {
+/// The machines an order names: those it limits itself to and the one it wishes for. `None`: the bytes are not
+/// the input of `gpu.order.place` (a caller's key may follow it; it is not read).
+pub(crate) fn machines_of_order(args: &[u8]) -> Option<Vec<Id>> {
+    let (order, _) = postcard::take_from_bytes::<OrderMachines>(args).ok()?;
+    Some(order.limits.machines.into_iter().chain(order.wishes.machine).collect())
+}
+
+/// An offer as `lane.offers` names it: its machine's id, 32 bytes in lower-case hex (`gpu.offer` is keyed by the machine's id).
+pub fn offer_of_machine(id: &Id) -> String {
     id.as_bytes().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 

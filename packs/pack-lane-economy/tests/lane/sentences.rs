@@ -10,10 +10,11 @@ use core_pack_api::decls::grant::{Holder, roles};
 use core_pack_api::decls::setting::{SettingPlace, Value};
 use core_pack_api::rows::scope::{Axis, Place};
 use core_pack_api::rows::store::RowKey;
-use pack_lane_economy::arm::{ArmState, ReviewVerdict, RungEnd, RungState};
-use pack_lane_economy::forms::{AdmitArgs, ArmListArgs, ArmOutcome, ArmSeen, FamilyRef, ForecastArgs, LaneSeen, Nothing, NoticeAbout, PeriodSeen, ReviewArgs, SeatArgs, SeatOutcome, VerdictArgs};
-use pack_lane_economy::policy::Track;
-use pack_lane_economy::{body, declaration, keys, kinds, verbs, words};
+use pack_lane_economy::arm::{ArmState, InvalidReason, ReviewVerdict, RungEnd, RungState};
+use pack_lane_economy::forms::{InvalidArgs, ProposeArgs, Proposed, AdmitArgs, ArmListArgs, ArmOutcome, ArmSeen, FamilyRef, ForecastArgs, LaneSeen, Nothing, NoticeAbout, PeriodSeen, ReviewArgs, SeatArgs, SeatOutcome, VerdictArgs};
+use pack_lane_economy::policy::{RuleRef, ShareRule, Track};
+use pack_lane_economy::forecast_score::ForecastScoreRow;
+use pack_lane_economy::{body, declaration, keys, kinds, offer_of_machine, verbs, words};
 use proofs_host::{Build, LetIn, Vault, done, refused};
 
 const SET: Name = Name::new("setting.set");
@@ -150,6 +151,7 @@ fn the_arms_admitter_the_verdicts_author_and_the_declared_runner_cannot_confirm_
     let (mut vault, lane) = a_lane();
     let runner = with_powers(&mut vault, "runner", &[verbs::FORECAST, verbs::REVIEW_SETTLE], lane);
     let reviewer = with_powers(&mut vault, "reviewer", &[verbs::FORECAST, verbs::REVIEW_SETTLE], lane);
+    set_at(&mut vault, lane, keys::FORECAST_SCORE_AFTER, Value::Int(1));
     let arm = an_arm(&mut vault, lane, Some(Holder::person(runner.person).id));
 
     // The forecast: not by another than the runner; by the runner once; the same again answers; another is refused.
@@ -177,6 +179,13 @@ fn the_arms_admitter_the_verdicts_author_and_the_declared_runner_cannot_confirm_
     assert_eq!(arms[0].row.rungs[0].state, RungState::Closed(RungEnd::Promoted));
     assert_eq!(arms[0].row.rungs[0].scored.map(|(won, _)| won), Some(true), "the scored outcome lands with the confirm");
     assert_eq!(arms[0].reviews.len(), 1);
+    // #10437: the runner model's score over its one resolved forecast: (0.7 - 1)^2, in millionths.
+    let scores: Vec<ForecastScoreRow> = vault.owner(verbs::FORECAST_SCORE, &Nothing {}, lane);
+    assert_eq!((scores[0].model.as_str(), scores[0].resolved), ("runner-model-a", 1));
+    assert_eq!(scores[0].score.as_ref().map(|score| score.brier_per_million), Some(90_000));
+    // #10457: the next period's division reads the family's confirmed promote of this window.
+    let next: PeriodSeen = vault.owner(verbs::PREVIEW, &Nothing {}, lane);
+    assert!(next.row.division.inputs.iter().any(|input| input.family == family(1) && input.tally.wins == 1), "{:?}", next.row.division.inputs);
     // A confirm publishes nothing: the pack declares no port and no request that leaves the vault.
     let d = declaration();
     assert!(d.ports_offered.is_empty() && d.ports_filled.is_empty() && d.requests == Default::default());
@@ -257,4 +266,142 @@ fn an_erase_of_an_arm_takes_its_row_its_review_and_its_notice_with_the_packs_bod
     for kind in [kinds::ARM, kinds::REVIEW, kinds::NOTICE] {
         assert!(stored(&mut vault, &kind).is_empty(), "no row of {kind} stays");
     }
+}
+
+/// The seat's rule of section 2: the lead seats a family inside the seat keys, the refusal names the key that
+/// would let the seat through, and a seat beyond a cap (a pinned seat with `lane.pinned_seat_cap` at 0) is the Owner's.
+#[test]
+fn the_lead_seats_a_family_inside_the_seat_keys_and_a_seat_beyond_them_is_the_owners() {
+    let (mut vault, lane) = a_lane();
+    let lead = with_powers(&mut vault, "lead", &[verbs::SEAT, verbs::UNSEAT], lane);
+    let seat = |n: u8, track: Track| SeatArgs { family: family(n), track };
+    done(vault.call_as(&lead.key, verbs::SEAT, &seat(1, Track::Demand), lane), &verbs::SEAT);
+    done(vault.call_as(&lead.key, verbs::SEAT, &seat(2, Track::Demand), lane), &verbs::SEAT);
+    let third = refused(vault.call_as(&lead.key, verbs::SEAT, &seat(3, Track::Demand), lane));
+    assert_eq!(third.word, words::NO_SEAT_FREE);
+    assert!(third.why.contains("lane.seat_cap"), "the refusal names the key: {}", third.why);
+    let pinned = refused(vault.call_as(&lead.key, verbs::SEAT, &seat(4, Track::Interest), lane));
+    assert_eq!(pinned.word, words::PINNED_SEAT_IS_OWNERS);
+    assert!(pinned.why.contains("lane.pinned_seat_cap"), "{}", pinned.why);
+    // A family that holds a seat is not seated on another track.
+    assert_eq!(refused(vault.call_as(&lead.key, verbs::SEAT, &seat(1, Track::Interest), lane)).word, words::SEAT_STANDS);
+    // The Owner seats the pinned family; nothing of the refused asks was written.
+    let _: SeatOutcome = vault.owner(verbs::SEAT, &seat(4, Track::Interest), lane);
+    let seen: LaneSeen = vault.owner(verbs::GET, &Nothing {}, lane);
+    let seated: Vec<Id> = seen.seats.iter().map(|row| row.terms.family).collect();
+    assert_eq!(seated.len(), 3);
+    assert!(seated.contains(&family(4)) && !seated.contains(&family(3)));
+    // An unseat by the lead and its undo: the seat's terms stand as they were.
+    let before = seen.seats.iter().find(|row| row.terms.family == family(2)).expect("the seat").terms.clone();
+    done(vault.call_as(&lead.key, verbs::UNSEAT, &FamilyRef { family: family(2) }, lane), &verbs::UNSEAT);
+    done(vault.call_as(&lead.key, verbs::SEAT, &seat(2, Track::Demand), lane), &verbs::SEAT);
+    let after: LaneSeen = vault.owner(verbs::GET, &Nothing {}, lane);
+    assert_eq!(after.seats.iter().find(|row| row.terms.family == family(2)).expect("the seat").terms, before);
+}
+
+/// #10524 through the door: one standing proposal for a lane and period, a later one replaces it, and the mint of
+/// that period divides the market pool by it under the rule `proposed`.
+#[test]
+fn the_planners_proposal_for_the_next_period_is_checked_at_its_mint_and_a_later_one_replaces_it() {
+    let (mut vault, lane) = a_lane();
+    set_at(&mut vault, lane, keys::RULE, Value::List(vec![Value::Name(Name::new("proposed"))]));
+    let planner = with_powers(&mut vault, "planner", &[verbs::PROPOSE], lane);
+    let _: SeatOutcome = vault.owner(verbs::SEAT, &SeatArgs { family: family(1), track: Track::Demand }, lane);
+    let _: SeatOutcome = vault.owner(verbs::SEAT, &SeatArgs { family: family(2), track: Track::Demand }, lane);
+    let first = ProposeArgs { ceilings: vec![(family(1), 10_000), (family(2), 5_000)] };
+    let (bytes, _) = done(vault.call_as(&planner.key, verbs::PROPOSE, &first, lane), &verbs::PROPOSE);
+    let Proposed { period } = proofs_host::decode(&bytes);
+    let later = ProposeArgs { ceilings: vec![(family(1), 7_000), (family(2), 3_000)] };
+    done(vault.call_as(&planner.key, verbs::PROPOSE, &later, lane), &verbs::PROPOSE);
+    assert_eq!(stored(&mut vault, &kinds::PROPOSAL).len(), 1, "one standing proposal for the lane and period");
+    // The next period is made at the first write inside it.
+    vault.tick_after(DAY_MS);
+    let _: SeatOutcome = vault.owner(verbs::SEAT, &SeatArgs { family: family(1), track: Track::Demand }, lane);
+    let seen: LaneSeen = vault.owner(verbs::GET, &Nothing {}, lane);
+    let minted = seen.period.expect("the next period");
+    assert_eq!(minted.index, period);
+    let table = &minted.row.division.tables[0];
+    assert_eq!((table.rule, table.proposal_refused), (RuleRef::current(ShareRule::Proposed), None));
+    let ceiling = |n: u8| table.ceilings.iter().find(|(f, _)| *f == family(n)).map(|(_, secs)| *secs);
+    assert_eq!((ceiling(1), ceiling(2)), (Some(7_000), Some(3_000)), "the later proposal's ceilings");
+    assert!(minted.row.division.balances());
+    assert_eq!(stored(&mut vault, &kinds::PERIOD).len(), 2);
+}
+
+/// #10446 through the door: the lead's verdict on a rung is one write. A hold keeps the rung open once; a kill
+/// scores at once and closes the arm; an invalid closes it unscored; a closed arm takes no verdict.
+#[test]
+fn the_leads_verdict_is_one_write_a_hold_keeps_the_rung_open_once_a_kill_scores_at_once_and_an_invalid_closes_it_unscored() {
+    let (mut vault, lane) = a_lane();
+    let first = an_arm(&mut vault, lane, None);
+    let held: ArmOutcome = vault.owner(verbs::HOLD, &verdict(first, 1), lane);
+    assert_eq!((held.rung_state, held.arm_state), (RungState::Open, ArmState::Open));
+    assert_eq!(refused(vault.owner_answer(verbs::HOLD, &verdict(first, 1), lane)).word, words::RUNG_STATE, "one hold for a rung");
+    let killed: ArmOutcome = vault.owner(verbs::KILL, &verdict(first, 1), lane);
+    assert_eq!((killed.rung_state, killed.arm_state), (RungState::Closed(RungEnd::Killed), ArmState::Killed));
+    assert_eq!(refused(vault.owner_answer(verbs::PROMOTE, &verdict(first, 1), lane)).word, words::RUNG_STATE);
+    // The same contract again for the family is refused while no arm supersedes the closed one; a second contract is admitted.
+    assert_eq!(refused(vault.owner_answer(verbs::ADMIT, &admit_args(None), lane)).word, words::ADMIT_REFUSED);
+    let second_contract = AdmitArgs { contract_sha256: EVIDENCE.into(), ..admit_args(None) };
+    let second: ArmOutcome = vault.owner(verbs::ADMIT, &second_contract, lane);
+    let invalid: ArmOutcome = vault.owner(verbs::INVALID, &InvalidArgs { verdict: verdict(second.arm, 1), reason: InvalidReason::CouldNotMeasure }, lane);
+    assert_eq!((invalid.rung_state, invalid.arm_state), (RungState::Closed(RungEnd::Invalid(InvalidReason::CouldNotMeasure)), ArmState::Invalid));
+    let arms: Vec<ArmSeen> = vault.owner(verbs::ARM_LIST, &ArmListArgs::default(), lane);
+    let scored = |arm: Id| arms.iter().find(|seen| seen.arm == arm).expect("the arm").row.rungs[0].scored.map(|(won, _)| won);
+    assert_eq!((scored(first), scored(second.arm)), (Some(false), None), "a kill scores a loss at once; an invalid rung is unscored");
+    let open: Vec<ArmSeen> = vault.owner(verbs::ARM_LIST, &ArmListArgs { family: None, open_only: true }, lane);
+    assert!(open.is_empty());
+}
+
+/// Sentence 3, its second half, and sentence 9's "the owner locked out": an order with no claim that names a
+/// machine whose offer `lane.offers` names is skipped with `lane.offer_managed`, the Owner's own too; the same
+/// order on an offer no lane names runs; the Owner takes the offer back from the lane by one Setting, and his next
+/// order with no claim on it runs.
+#[test]
+fn an_order_with_no_claim_on_an_offer_lane_offers_names_is_skipped_with_lane_offer_managed_an_owners_too_and_the_same_order_on_an_offer_no_lane_names_runs() {
+    use pack_gpu_jobs::forms::{DeviceClaim, Limits, NETWORK_NONE, OrderClass, OrderOutcome, PlaceArgs, Request, Sharing, Wait, Wishes, WorkloadPin, WorkloadRef};
+    use pack_gpu_jobs::verbs as gpu;
+    let mut vault = Vault::open(Build::default().with_pack(pack_gpu_jobs::declaration(), pack_gpu_jobs::body()).with_pack(declaration(), body()));
+    vault.install(&pack_gpu_jobs::declaration());
+    vault.install(&declaration());
+    let lane = vault.start_project("the lane", world());
+    make_it_a_lane(&mut vault, lane);
+    let machine = |n: u8| Id::of(Purpose::new("lane.test_machine"), &[&[n]]);
+    let (managed, plain) = (machine(1), machine(2));
+    set_at(&mut vault, lane, keys::OFFERS, Value::List(vec![Value::Text(offer_of_machine(&managed))]));
+
+    let device = DeviceClaim { kind: Name::new("gpu"), count: 1, memory_mib: 16_000, features: Vec::new(), sharing: Sharing::Exclusive };
+    let request = Request { threads: 4, memory_mib: 8_000, disk_mib: 1_000, devices: vec![device], tools: Vec::new(), whole_machine: false };
+    let pin = WorkloadPin { spec: b"the workload's own text".to_vec(), scope_form: Name::new("lane.test_scope"), args: Vec::new(), request, network: NETWORK_NONE, require: Vec::new(), outputs: Vec::new(), retry_safe: true, resumable: false };
+    let WorkloadRef { workload } = vault.owner(gpu::WORKLOAD_PIN, &pin, lane);
+    let order = |limit: Option<Id>, wish: Option<Id>| PlaceArgs {
+        workload,
+        request: None,
+        cutoff_ms: None,
+        limits: Limits { machines: limit.into_iter().collect(), ..Limits::default() },
+        wishes: Wishes { machine: wish, ..Wishes::default() },
+        class: OrderClass::Normal,
+        wait: Wait::Open,
+        retry_on: Vec::new(),
+        rent_from: None,
+        after: None,
+        output_to: None,
+    };
+    let orders = |vault: &mut Vault| stored(vault, &Name::new("gpu.order")).len();
+
+    // The Owner's own order on the managed offer: skipped, by a limit and by a wish; no order is stored.
+    for asked in [order(Some(managed), None), order(None, Some(managed))] {
+        let skipped = refused(vault.owner_answer(gpu::ORDER_PLACE, &asked, lane));
+        assert_eq!(skipped.word, Name::new("gate.skipped_by_hook"));
+        assert_eq!(skipped.why, words::OFFER_MANAGED.to_string(), "the hook's word");
+    }
+    assert_eq!(orders(&mut vault), 0, "nothing was placed on the managed offer");
+    // The same order on an offer no lane names runs.
+    let placed: OrderOutcome = vault.owner(gpu::ORDER_PLACE, &order(Some(plain), None), lane);
+    assert_eq!(orders(&mut vault), 1);
+    // The Owner takes the offer back by one Setting; his next order with no claim on it runs.
+    set_at(&mut vault, lane, keys::OFFERS, Value::List(Vec::new()));
+    let back: OrderOutcome = vault.owner(gpu::ORDER_PLACE, &order(Some(managed), None), lane);
+    assert_ne!(back.order, placed.order);
+    assert_eq!(orders(&mut vault), 2);
 }
