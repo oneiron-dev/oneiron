@@ -557,6 +557,38 @@ fn the_body_of_the_pack_the_filler_key_names_revises_at_the_number_it_read_and_c
     assert_ne!(tasks.get(None, task).state, TaskState::Cancelled);
 }
 
+/// THE TRACKER'S REVISE IS ITS OWN BODY'S ONLY: while the key names the tracker, the body of ANOTHER pack (the
+/// proofs host's calling pack) is refused, and so is a THIRD pack called inside the tracker's act: the core gives
+/// `calling_pack` as the pack whose body made the call (the third pack's), never the chain's first pack. (The
+/// calling pack asks no read power over the task, so the word it hears is `tasks.no_such_task` or `tasks.not_owner`.)
+#[test]
+fn while_the_key_names_the_tracker_another_packs_body_and_a_third_pack_inside_the_trackers_act_revise_nothing() {
+    use core_gate::types::CallAnswer;
+    use core_pack_api::decls::setting::Value;
+    use pack_tasks::forms::ReviseArgs;
+    use proofs_host::calling_pack::{CALL, Called};
+    use super::tracker_filler::{PACK as TRACKER, REVISE_THROUGH_A_THIRD};
+    let mut tasks = Tasks::open_with_a_tracker_and_a_caller();
+    let bea = tasks.member("Bea", Some(project()));
+    let task = tasks.create(Some(&bea), &CreateArgs::line("mirror the roadmap"));
+    match tasks.vault.set(None, pack_tasks::keys::TRACKER_FILLER, Value::Text(TRACKER.as_str().into())) {
+        CallAnswer::Done { .. } => {}
+        CallAnswer::Held { .. } => drop(tasks.vault.confirm_the_one_open_ask()),
+        other => panic!("the Owner names the tracker's filler: {other:?}"),
+    }
+    let revise = ReviseArgs { line: Some("a line from elsewhere".into()), expected: Some(0), ..ReviseArgs::of(task) };
+    let other: Called = tasks.done(None, CALL, &revise);
+    // The calling pack asks no power to read the tasks pack's rows: its act does not see the task, and is refused
+    // before the owner's check (`tasks.no_such_task`); either way nothing of the task is revised.
+    let refused = ["tasks.not_owner", "tasks.no_such_task"];
+    assert!(other.refused.as_deref().is_some_and(|word| refused.contains(&word)), "another pack's body: {other:?}");
+    let third = tasks.answer(None, REVISE_THROUGH_A_THIRD, &revise, project());
+    let CallAnswer::Done { output, .. } = third else { panic!("the tracker's act ends: {third:?}") };
+    let called: Called = postcard::from_bytes(&output).expect("the third pack's answer reads");
+    assert!(called.refused.as_deref().is_some_and(|word| refused.contains(&word)), "a third pack inside the tracker's act: {called:?}");
+    assert_eq!(tasks.get(None, task).line, "mirror the roadmap", "nothing was revised");
+}
+
 /// THE KEYED ASK'S ID names the calling pack: the Owner through the door and the tracker's body acting for the Owner
 /// with one key put two asks and do not meet each other's; each one said again is answered with its own.
 #[test]

@@ -64,6 +64,18 @@ impl Tasks {
         Tasks { vault }
     }
 
+    /// The same vault with the tracker fixture and the proofs host's calling pack, which calls `tasks.revise`.
+    pub fn open_with_a_tracker_and_a_caller() -> Tasks {
+        use super::tracker_filler;
+        use proofs_host::calling_pack::calling;
+        let (caller, caller_body) = calling(pack_tasks::verbs::REVISE);
+        let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(tracker_filler::declaration(), tracker_filler::body()).with_pack(caller.clone(), caller_body));
+        vault.install(&declaration());
+        vault.install(&tracker_filler::declaration());
+        vault.install(&caller);
+        Tasks { vault }
+    }
+
     /// The same vault with the fixture that hears `tasks.report` and reads the live try with `tasks.get`.
     pub fn open_with_a_report_hearer() -> Tasks {
         use super::report_hearer;
