@@ -63,12 +63,13 @@ pub mod kinds {
     /// One booking's state for the pack's own reads: the slot, the host, the event type's and the page's ids, the
     /// state. Ids, states and moments, no word. Keyed `<event stored id>/booking`; it goes with the event.
     pub const BOOKING: Name = Name::new("booking.booking");
-    /// A hold of one slot: the slot, the page, the session's digest, when it lapses.
+    /// A hold of one slot for one session: the slot, the digest of its token, when it lapses. Keyed
+    /// `<page stored id>/hold/<session stored id>`; it goes with the page.
     pub const HOLD: Name = Name::new("booking.hold");
     /// A token's digest and what it opens (cancel, move). Keyed `<event stored id>/token/<what>`.
     pub const TOKEN: Name = Name::new("booking.token");
-    /// One deposit: the payment's reference, the terms frozen at checkout, the state. Keyed
-    /// `<event stored id>/deposit` once confirmed.
+    /// NOT DECLARED in this version (the deposit's moves are not built). One deposit: the payment's reference, the
+    /// terms frozen at checkout, the state. Keyed `<event stored id>/deposit` once confirmed.
     pub const DEPOSIT: Name = Name::new("booking.deposit");
 }
 
@@ -95,7 +96,8 @@ pub mod verbs {
     pub const PAGE_PUBLISH: Name = Name::new("booking.page.publish");
     /// Take a page back: its token opens nothing any more.
     pub const PAGE_UNPUBLISH: Name = Name::new("booking.page.unpublish");
-    /// The Owner names the pack that fills `booking.payment` for this vault.
+    /// NOT DECLARED in this version, with the two below (the deposit's moves are not built): the Owner names the
+    /// pack that fills `booking.payment` for this vault.
     pub const PAYMENT_FILLER_SET: Name = Name::new("booking.payment.filler.set");
     /// Open a checkout for a held slot of an event type with a deposit.
     pub const CHECKOUT_OPEN: Name = Name::new("booking.checkout.open");
@@ -108,7 +110,8 @@ pub mod jobs {
     use core_pack_api::base::register::Name;
     /// Deletes lapsed holds, at `booking.hold.sweep_every_secs`.
     pub const HOLD_SWEEP: Name = Name::new("booking.hold.sweep");
-    /// Armed for one checkout at its lease's end: voids an authorisation that was not confirmed.
+    /// NOT DECLARED in this version, with the two below. Armed for one checkout at its lease's end: voids an
+    /// authorisation that was not confirmed.
     pub const CHECKOUT_EXPIRE: Name = Name::new("booking.checkout.expire");
     /// Does what is owed on a deposit (capture, void, refund) and looks up what is unknown.
     pub const DEPOSIT_SETTLE: Name = Name::new("booking.deposit.settle");
@@ -146,26 +149,26 @@ pub mod calendar {
     pub const EVENT_PUT: Name = Name::new("calendar.event.put");
     /// `calendar.event.cancel`: in `EventRef`, out `EventPutOutput`.
     pub const EVENT_CANCEL: Name = Name::new("calendar.event.cancel");
-    /// `calendar.invite.send`: in `InviteArgs`, the recipients in the frame; out `InviteOutput`.
+    /// NOT CALLED in this version (the invitation is not built): `calendar.invite.send`: in `InviteArgs`, the
+    /// recipients in the frame; out `InviteOutput`.
     pub const INVITE_SEND: Name = Name::new("calendar.invite.send");
     /// `calendar.read`: in `EventRef`, out `EventSeen`.
     pub const READ: Name = Name::new("calendar.read");
-    /// `<confirmed|cancelled>;<basis>;<UNIX seconds>`.
-    pub const STATUS: Name = Name::new("calendar.status");
 }
 
 /// Its Setting keys, each with today's number from the old code.
 pub mod keys {
     use core_pack_api::base::register::Name;
-    /// Seconds a hold lasts (old `HOLD_TTL_SECS`, 300; today's maximum of 300 is not carried).
-    pub const HOLD_TTL_SECS: Name = Name::new("booking.hold.ttl_secs");
-    /// The sweep's cadence.
-    pub const HOLD_SWEEP_EVERY_SECS: Name = Name::new("booking.hold.sweep_every_secs");
-    /// Seconds a checkout's lease lasts, and the longest lease.
-    pub const CHECKOUT_TTL_SECS: Name = Name::new("booking.checkout.ttl_secs");
-    pub const CHECKOUT_MAX_SECS: Name = Name::new("booking.checkout.max_secs");
     /// On, a booking may be moved after its start.
     pub const RESCHEDULE_AFTER_START: Name = Name::new("booking.reschedule.after_start");
+    /// Seconds a hold lasts (old `HOLD_TTL_SECS`, 300; today's maximum of 300 is not carried).
+    pub const HOLD_TTL_SECS: Name = Name::new("booking.hold.ttl_secs");
+    /// The sweep's cadence: a trigger, once an hour by default.
+    pub const HOLD_SWEEP_EVERY: Name = Name::new("booking.hold.sweep_every");
+    /// NOT DECLARED in this version (the deposit's moves are not built), with the next four: seconds a checkout's
+    /// lease lasts, and the longest lease.
+    pub const CHECKOUT_TTL_SECS: Name = Name::new("booking.checkout.ttl_secs");
+    pub const CHECKOUT_MAX_SECS: Name = Name::new("booking.checkout.max_secs");
     /// RISKY. Off: an event type with a deposit is published only against a test key. `// CHOICE[BOOK-Q1]`
     pub const DEPOSIT_LIVE_MONEY: Name = Name::new("booking.deposit.live_money");
     /// The settle job's cadence.
@@ -176,7 +179,7 @@ pub mod keys {
     pub const EVENT_TYPE_MAX_LENGTHS: Name = Name::new("booking.event_type.max_lengths");
     /// How far around a taken slot other slots are looked for (86,400 seconds).
     pub const CONFIRM_ALTERNATIVES_PAD_SECS: Name = Name::new("booking.confirm.alternatives_pad_secs");
-    /// The longest name of a booker, in characters (old 120).
+    /// NOT DECLARED in this version, with the next: the longest name of a booker, in characters (old 120).
     pub const LINK_NAME_MAX_CHARS: Name = Name::new("booking.link.name_max_chars");
     /// The conversion policy of the public page, today's values: visible slots 5.
     pub const PUBLIC_VISIBLE_SLOTS: Name = Name::new("booking.public.visible_slots");
@@ -186,9 +189,9 @@ pub mod keys {
 pub mod effects {
     use core_pack_api::base::register::Name;
     pub const ROWS: Name = Name::new("booking.rows");
-    /// Guarded: an invitation, a cancel notice.
+    /// NOT DECLARED in this version, with the next: an invitation, a cancel notice.
     pub const SENT_OUTSIDE: Name = Name::new("booking.sent_outside");
-    /// Guarded: money moved through the port.
+    /// Money moved through the port.
     pub const PAYMENT: Name = Name::new("booking.payment_moved");
     /// Guarded: derived offers shown to anyone who holds the page's token.
     pub const SHOWN_TO_PUBLIC: Name = Name::new("booking.shown_to_public");
@@ -234,7 +237,8 @@ pub mod words {
     /// The event type asks a deposit and no pack fills `booking.payment` in this vault, or the payment is not
     /// authorised: `booking.payment.filler.set`, then `booking.checkout.open`.
     pub const DEPOSIT_NOT_PAID: Name = Name::new("booking.deposit_not_paid");
-    /// The payment's outcome is unknown: it is looked up, never asked again blindly.
+    /// NOT DECLARED in this version, with the next: the payment's outcome is unknown: it is looked up, never asked
+    /// again blindly.
     pub const PAYMENT_UNKNOWN: Name = Name::new("booking.payment_unknown");
     /// More would go back than came in.
     pub const REFUND_OVER_PAID: Name = Name::new("booking.refund_over_paid");
@@ -253,8 +257,6 @@ pub mod words {
         CALENDAR_NO_ANSWER,
         NOT_MOVABLE,
         DEPOSIT_NOT_PAID,
-        PAYMENT_UNKNOWN,
-        REFUND_OVER_PAID,
         JOB_ONLY,
     ];
 }

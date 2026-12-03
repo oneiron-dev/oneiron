@@ -127,3 +127,58 @@ pub struct InviteOutput {
     pub sequence: u32,
     pub outgoing: Id,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StatusSaid {
+    Confirmed,
+    Cancelled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StatusBasis {
+    ImportedCancel,
+    ImportedAbsence,
+    Owner,
+    Booking,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PassportSeen {
+    pub system: String,
+    pub uid: String,
+    pub revision: u32,
+    pub content_hash: [u8; 32],
+    pub outbound: bool,
+    pub seen_at: u64,
+    pub present: bool,
+    pub admitted: bool,
+}
+
+/// The output of `calendar.read`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventSeen {
+    pub event: Id,
+    pub version: Id,
+    pub uid: String,
+    pub revision: u32,
+    pub origin: OriginSaid,
+    pub summary: String,
+    pub description: String,
+    pub time_kind: TimeKindSaid,
+    pub free: bool,
+    pub start: WallClock,
+    pub end: Option<WallClock>,
+    /// The first and the last second of the event on the UTC clock.
+    pub span_utc: Option<(u64, u64)>,
+    pub zone: Option<String>,
+    pub rrule: Option<String>,
+    pub exception_of: Option<ExceptionOf>,
+    pub attendees: Vec<AttendeeSaid>,
+    pub meeting_link: Option<String>,
+    pub status: StatusSaid,
+    pub status_basis: Option<StatusBasis>,
+    pub proposed: bool,
+    pub passports: Vec<PassportSeen>,
+    pub attendee_outside: Vec<bool>,
+    pub status_said_at: Option<u64>,
+}

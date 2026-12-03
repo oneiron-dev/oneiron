@@ -1,14 +1,16 @@
 //! The declaration of the booking pack: everything the core carries it by. Data only.
 
 use crate::forms::names as form;
-use crate::{PACK, calendar, effects, keys, kinds, payment, purposes, receipts, verbs, words};
+use crate::{PACK, calendar, effects, jobs, keys, kinds, payment, purposes, receipts, verbs, words};
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK};
+use core_pack_api::decls::grant::powers;
 use core_pack_api::decls::grant::roles::{ADMIN, DELEGATE};
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
+use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, Shape};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
+use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 1, 0);
@@ -17,6 +19,8 @@ pub const VERSION: Version = Version::new(0, 1, 0);
 pub mod defaults {
     /// `HOLD_TTL_SECS` (old `booking/lifecycle/transition.rs`): 300 seconds.
     pub const HOLD_TTL_SECS: i64 = 300;
+    /// The sweep of lapsed holds: once an hour (the brief's default), in milliseconds.
+    pub const HOLD_SWEEP_EVERY_MS: u64 = 3_600_000;
     /// The old public view's fixed prefix (`booking/public_lens.rs`): 128 slots.
     pub const PUBLIC_SLOTS_PAGE_SIZE: i64 = 128;
     /// `MAX_ALLOWED_DURATIONS` (old `booking/config.rs`): 8.
@@ -37,10 +41,17 @@ pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
     d.kinds = declared_kinds();
-    d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }];
+    d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }, EffectDecl { name: effects::SHOWN_TO_PUBLIC, guarded: true }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
+    d.jobs = vec![JobDecl::new(jobs::HOLD_SWEEP, When::Setting(keys::HOLD_SWEEP_EVERY)).on_the_home_machine().may_be_taken_again().under_power(jobs::HOLD_SWEEP)];
     d.ports_offered = vec![payment_port()];
+    // The Grant it asks for itself: its sweep with the read and the work that show it its rows, and the four
+    // verbs of `calendar` its body calls inside a caller's act (every holder on the way of a nested call holds
+    // the called verb's power). Nothing that sends.
+    d.grant_asked = GrantAsked {
+        powers: [jobs::HOLD_SWEEP, powers::READ, powers::WORK, calendar::BUSY, calendar::READ, calendar::EVENT_PUT, calendar::EVENT_CANCEL].into_iter().collect(),
+    };
     d.words = Words {
         purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(),
         receipt_words: receipts::ALL.to_vec(),
@@ -80,7 +91,8 @@ fn declared_kinds() -> Vec<KindDecl> {
     };
     vec![
         entity(kinds::EVENT_TYPE, &[]),
-        entity(kinds::PAGE, &[kinds::PAGE_STATE]),
+        // The page's published state and its holds are keyed under the page's stored id: they go with it.
+        entity(kinds::PAGE, &[kinds::PAGE_STATE, kinds::HOLD]),
         KindDecl::new(kinds::PAGE_STATE, kinds::PAGE_STATE, Shape::Table),
         claim(kinds::STATUS),
         claim(kinds::EVENT_TYPE_REF),
@@ -99,21 +111,30 @@ fn declared_verbs() -> Vec<VerbDecl> {
     vec![
         VerbDecl::read(verbs::SLOTS, form::SLOTS_QUERY, form::SLOTS_SHOWN),
         VerbDecl::read(verbs::BOOKING_READ, form::BOOKING_REF, form::BOOKING_SEEN),
-        write(verbs::HOLD, form::HOLD_ASK, form::HELD, Undo::Unstated),
+        // A hold lapses by itself, and a new hold of the session replaces it: the verb undoes its own earlier call.
+        write(verbs::HOLD, form::HOLD_ASK, form::HELD, Undo::ByVerb { verb: verbs::HOLD }),
         write(verbs::CONFIRM, form::CONFIRM_ASK, form::CONFIRMED, Undo::ByVerb { verb: verbs::CANCEL }),
         write(verbs::RESCHEDULE, form::MOVE_ASK, form::MOVED, Undo::ByVerb { verb: verbs::RESCHEDULE }),
         write(verbs::CANCEL, form::CANCEL_ASK, form::CANCELLED, Undo::OneWay),
         write(verbs::EVENT_TYPE_PUT, form::EVENT_TYPE_PUT, form::EVENT_TYPE_STORED, Undo::ByVerb { verb: verbs::EVENT_TYPE_PUT }),
         write(verbs::PAGE_PUT, form::PAGE_PUT, form::PAGE_STORED, Undo::ByVerb { verb: verbs::PAGE_PUT }),
-        write(verbs::PAGE_PUBLISH, form::PAGE_REF, form::PUBLISHED, Undo::ByVerb { verb: verbs::PAGE_UNPUBLISH }),
+        // Publishing shows derived offers to anyone who holds the page's token: a send, and a guarded effect
+        // (`checkin.class.outbound_send` until a class for "open to the public" stands, G90).
+        VerbDecl::write(verbs::PAGE_PUBLISH, form::PAGE_REF, form::PUBLISHED, OUTBOUND_SEND, Undo::ByVerb { verb: verbs::PAGE_UNPUBLISH }, &[effects::ROWS, effects::SHOWN_TO_PUBLIC]),
         write(verbs::PAGE_UNPUBLISH, form::PAGE_REF, form::PAGE_STORED, Undo::ByVerb { verb: verbs::PAGE_PUBLISH }),
+        // The sweep's verb: the body refuses any call but the pack's own firing.
+        write(jobs::HOLD_SWEEP, form::CORE_FRAME, form::COUNT, Undo::Unstated),
     ]
 }
 
 /// The Setting keys, each with today's number.
 fn declared_keys() -> Vec<KeyDecl> {
     let int = |name, n: i64| KeyDecl::new(name, Value::Int(n), Value::Int(n), CompareRule::NotComparable).at(&[PlaceKind::Vault]);
+    let every = Trigger::Every { period_ms: defaults::HOLD_SWEEP_EVERY_MS, first: None }.to_value();
     vec![
+        KeyDecl::new(keys::HOLD_SWEEP_EVERY, every.clone(), every, CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![jobs::HOLD_SWEEP], waits_cleared: Vec::new() }),
+        // Off: a booking that has started is not moved (it keeps a no-show's deposit rule whole).
+        KeyDecl::new(keys::RESCHEDULE_AFTER_START, Value::Bool(false), Value::Bool(false), CompareRule::NotComparable).at(&[PlaceKind::Vault]),
         int(keys::HOLD_TTL_SECS, defaults::HOLD_TTL_SECS),
         int(keys::PUBLIC_SLOTS_PAGE_SIZE, defaults::PUBLIC_SLOTS_PAGE_SIZE),
         int(keys::EVENT_TYPE_MAX_LENGTHS, defaults::EVENT_TYPE_MAX_LENGTHS),

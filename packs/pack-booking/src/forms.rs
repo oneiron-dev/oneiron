@@ -4,6 +4,7 @@
 //!
 //! A visitor's read has no field of an event (old `booking/public_lens.rs`, BOOK-I7): a slot is two instants.
 
+use crate::calendar_forms::WallClock;
 use crate::deposit_terms::DepositTerms;
 use crate::event_type::EventType;
 use core_pack_api::base::fingerprint::Id;
@@ -118,28 +119,32 @@ pub struct HoldAsk {
     /// The first second after the slot.
     pub end_utc: u64,
     pub visitor_zone: String,
-    /// The session's digest: the caller makes it; a second hold of the same session and event type replaces the
+    /// The session's digest: the caller makes it; a second hold of the same session on the page replaces the
     /// first.
     pub session: Id,
 }
 
-/// The answer of `booking.hold`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// The answer of `booking.hold`. The hold's token is answered once; the row keeps its digest.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Held {
-    pub hold: Id,
+    pub hold_token: String,
     pub expires_at: u64,
 }
 
-/// `booking.confirm` (write): confirm a held slot. The booker's address is the ONE recipient in the frame
-/// (`ActInput::recipients`); the form holds no address and no name.
+/// `booking.confirm` (write): confirm the session's held slot.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfirmAsk {
     pub page: Id,
     pub page_token: String,
-    pub hold: Id,
+    pub hold_token: String,
     pub session: Id,
-    /// The mail account of `mail` the invitation leaves from (`calendar.invite.send`); `None`: no invitation.
-    pub mail_account: Option<Id>,
+    /// The booker's address as said: it becomes the event's attendee and the claim `booking.booker`.
+    pub booker: String,
+    /// The held slot's first second and the first second after it ON THE UTC WALL, as the caller's page says
+    /// them. `calendar` takes an event's time as a wall time and this pack does no civil-date arithmetic
+    /// (BOOK-N1): the pack reads the event back and takes it only when calendar says its span is the held slot.
+    pub start_wall: WallClock,
+    pub end_wall: WallClock,
 }
 
 /// How a confirm or a move ended.
@@ -162,11 +167,9 @@ pub struct Confirmed {
     pub cancel_token: Option<String>,
     pub move_token: Option<String>,
     pub alternatives: Vec<SlotShown>,
-    /// Whether the invitation was asked of `calendar.invite.send` (it leaves when that act is done).
-    pub invitation_asked: bool,
 }
 
-/// `booking.cancel` (write): by the booking's cancel token, or by a host with no token.
+/// `booking.cancel` (write): by the booking's cancel token, or by an Owner in person with no token.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CancelAsk {
     pub booking: Id,
@@ -182,7 +185,7 @@ pub struct Cancelled {
     pub refund_owed_minor: u64,
 }
 
-/// `booking.reschedule` (write): by the booking's move token, or by a host with no token.
+/// `booking.reschedule` (write): by the booking's move token, or by an Owner in person with no token.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MoveAsk {
     pub booking: Id,
@@ -190,6 +193,9 @@ pub struct MoveAsk {
     pub start_utc: u64,
     pub end_utc: u64,
     pub visitor_zone: String,
+    /// The new slot on the UTC wall, as in [`ConfirmAsk`].
+    pub start_wall: WallClock,
+    pub end_wall: WallClock,
 }
 
 /// The answer of `booking.reschedule`.
@@ -226,8 +232,8 @@ pub struct BookingSeen {
     pub state: BookingState,
     /// `calendar`'s revision of the event when the pack last wrote it.
     pub revision: u32,
-    /// The hosts bound to the slot, as the event type names them.
-    pub host_refs: Vec<String>,
+    /// The hosts bound to the slot: the digest of each host's key in the event type (no name in the row).
+    pub hosts: Vec<Id>,
     pub confirmed_at: u64,
     /// The place the booking stands at: the page's.
     pub place: Place,
@@ -432,4 +438,35 @@ pub struct RefundSeen {
 pub struct RefundsFound {
     pub reference: Id,
     pub refunds: Vec<RefundSeen>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// The rows of the pack's own tables (the stored form by name): ids, states and moments, no word
+// ---------------------------------------------------------------------------------------------
+
+/// `booking.page_state`, keyed `<page stored id>/published`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageStateRow {
+    pub published: bool,
+    /// The digest of the page's token; `None` once taken back.
+    pub token_digest: Option<Id>,
+    pub changed_at: u64,
+}
+
+/// `booking.hold`, keyed `<page stored id>/hold/<session stored id>`: one hold for each session on a page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HoldRow {
+    pub event_type: Id,
+    pub token_digest: Id,
+    pub start_utc: u64,
+    pub end_utc: u64,
+    pub expires_at: u64,
+    /// Once confirmed: the booking it became. It holds no slot any more; a press again answers that booking.
+    pub confirmed_as: Option<Id>,
+}
+
+/// `booking.token`, keyed `<event stored id>/token/<cancel|move>`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenRow {
+    pub digest: Id,
 }
