@@ -42,9 +42,12 @@ fn nested<A: serde::Serialize>(call: &Call, verb: &Name, place: Place, args: &A,
     }
 }
 
-/// The rows a scoring call's request is made from: the campaign, the candidate, the cohort.
+/// The rows an exposure's request is made from: the campaign and the candidate. The cohort's row is NOT among
+/// them: every serving of the cohort to a sibling writes it (its count of servings), and a yes for one candidate
+/// would end with each sibling's serving. The body judges the cohort as it stands when the yes runs it (sealed,
+/// not retired, servings left).
 fn rows_of(args: &ScoreArgs) -> Vec<RowKey> {
-    vec![rows::campaign_key(args.candidate.campaign), rows::candidate_key(args.candidate.campaign, &args.candidate.hash), rows::cohort_key(args.cohort)]
+    vec![rows::campaign_key(args.candidate.campaign), rows::candidate_key(args.candidate.campaign, &args.candidate.hash)]
 }
 
 fn walked<T>(found: Vec<T>, what: &str) -> Result<Vec<T>, Refusal> {
@@ -66,8 +69,10 @@ enum Standing {
 }
 
 /// One step of the job: a nested call of `verb` with `args`, the rows it binds, and where its mark sits. The mark
-/// holds the fingerprint of EVERY bound row's version: a change of any of them (the cohort served to another, the
-/// campaign, the candidate measured again) ends what a yes covered, and the step is tried, and asked, again.
+/// holds the fingerprint of EVERY bound row's version: a change of any of them (the campaign, the candidate
+/// measured again; for a confirm the cohort and its cases too) ends what a yes covered, and the step is tried, and
+/// asked, again. A body is not told whether an act it left held still waits (the need EXP-N2), so the mark can
+/// only compare the rows: an exposure therefore binds no row that a sibling's serving writes.
 struct StepOf<'a, A> {
     verb: Name,
     of: WaitingStep,
@@ -111,6 +116,7 @@ fn serving_step<'a>(call: &Call, campaign: Id, place: Place, of: WaitingStep, ar
     let verb = if of == WaitingStep::Expose { verbs::EXPOSE } else { verbs::CONFIRM };
     let mut binds = rows_of(args);
     if of == WaitingStep::Confirm {
+        binds.push(rows::cohort_key(args.cohort));
         binds.extend(call.own_rows(&kinds::CASE, &rows::prefix_under(args.cohort, &[rows::CASES])).into_iter().map(|(key, _)| RowKey::new(kinds::CASE, key)));
     }
     StepOf { verb, of, mark: rows::waiting_serving_key(args.cohort, campaign, &args.candidate.hash, of), mark_place: cohort_place, place, args, binds }

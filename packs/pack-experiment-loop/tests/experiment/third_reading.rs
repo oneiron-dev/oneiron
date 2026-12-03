@@ -4,6 +4,7 @@
 use crate::second_reading::a_tradeoff;
 use crate::set_up::*;
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::rows::store::RowKey;
 use pack_experiment_loop::forms::*;
 use pack_experiment_loop::{keys, kinds, verbs};
 use proofs_host::refused;
@@ -88,4 +89,46 @@ fn a_cohort_that_had_its_servings_retires_once_the_candidate_of_its_open_exposur
     assert_eq!(late.word.as_str(), "experiment.cohort_not_in_state", "{late}");
     bed.vault.tick_after(HOUR_MS);
     assert_eq!((bed.rows_in(&kinds::VERDICT), bed.source_reads(&[INCUMBENT, made.candidate.hash], &made.sealed_cases)), (0, 0), "no verdict on the retired cohort, by a call or by the job, and no case of it run for one");
+}
+
+// ---------------------------------------------------------------------------------------------
+// F. N candidates waiting on one cohort are asked for N times
+// ---------------------------------------------------------------------------------------------
+
+/// Three ready candidates of one campaign under the asking policy a new vault starts with, one sealed held-out
+/// cohort, and the job fired once: the candidates, the cohort and its cases.
+fn three_ready_candidates_the_job_was_fired_for(bed: &mut Bed) -> (Vec<CandidateRef>, Id, Vec<RowKey>) {
+    few_families_suffice(bed, 2);
+    owner_sets(&mut bed.vault, keys::COHORT_RETIRE_AFTER, 8);
+    let campaign = bed.open();
+    let mut candidates = Vec::new();
+    for change in ["a first change", "a second change", "a third change"] {
+        let fork = ForkArgs { campaign, parent: INCUMBENT, change: Some(change_row(change)) };
+        let held = held_fork_naming_the_campaign(bed, &fork);
+        assert!(matches!(held, core_gate::types::CallAnswer::Held { .. }), "{held:?}");
+        bed.vault.confirm_the_one_open_ask();
+        candidates.push(CandidateRef { campaign, hash: made_hash(&[INCUMBENT], &fork.change) });
+    }
+    let (development, shown_cases) = bed.cohort(CasePurpose::Development, "dev", 2);
+    let (held_out, sealed_cases) = bed.cohort(CasePurpose::HeldOut, "held", 2);
+    for candidate in &candidates {
+        bed.passes(candidate.hash, &shown_cases);
+        bed.passes(candidate.hash, &sealed_cases);
+        bed.measured_and_ready(*candidate, development);
+    }
+    bed.vault.tick_after(HOUR_MS);
+    (candidates, held_out, sealed_cases)
+}
+
+/// Each exposure asks once. The serving of one candidate writes the cohort's row (its count of servings), and the
+/// exposures of its siblings, which wait on the same cohort, stand under their own yes all the same: three
+/// candidates, three asks, three exposures, and no ask is opened a second time.
+#[test]
+fn three_candidates_waiting_on_one_cohort_are_exposed_under_three_asks_and_no_ask_is_opened_again() {
+    let mut bed = bed_asking(true);
+    let (_, held_out, _) = three_ready_candidates_the_job_was_fired_for(&mut bed);
+    assert_eq!(bed.vault.open_asks().len(), 3, "one ask for each candidate's exposure");
+    let (_, refusals) = bed.vault.confirm_every_open_ask();
+    assert!(refusals.is_empty(), "{refusals:?}");
+    assert_eq!((bed.rows_in(&kinds::EXPOSURE), bed.cohort_shown(held_out).state.servings), (3, 3), "each yes exposed its candidate, whatever its siblings' servings wrote");
 }

@@ -422,9 +422,9 @@ fn a_campaign_pins_the_goals_row_as_it_stands_and_no_verdict_is_written_once_the
 // F. The job's walk
 // ---------------------------------------------------------------------------------------------
 
-/// The mark of a step that waits holds every row the held step bound. The COHORT changes between the job's ask and
-/// the Owner's yes: the yes runs nothing, the candidate itself is unchanged and still ready, and the next firing
-/// asks again instead of passing it over for ever.
+/// An exposure binds the campaign and the candidate, and not the cohort, whose row every sibling's serving writes.
+/// The COHORT's row changes between the job's ask and the Owner's yes: the yes still exposes the candidate, on the
+/// cohort as it stands (the body judges it then), and no ready candidate is passed over or asked for twice.
 #[test]
 fn a_cohort_that_changed_between_the_jobs_ask_and_the_owners_yes_leaves_no_ready_candidate_passed_over() {
     let mut bed = bed_asking(true);
@@ -435,11 +435,7 @@ fn a_cohort_that_changed_between_the_jobs_ask_and_the_owners_yes_leaves_no_ready
     bed.vault.done_or_confirmed(sealed, &verbs::CASES_SEAL);
     let (_, refusals) = bed.vault.confirm_every_open_ask();
     assert!(refusals.is_empty(), "{refusals:?}");
-    assert_eq!((bed.rows_in(&kinds::EXPOSURE), bed.vault.open_asks().len()), (0, 0), "the yes covered the cohort as it stood at the ask: nothing was exposed under it");
-    bed.vault.tick_after(HOUR_MS);
-    assert_eq!((bed.vault.open_asks().len(), bed.rows_in(&kinds::EXPOSURE)), (1, 0), "the job asks again for the rows as they stand now");
-    bed.vault.confirm_the_one_open_ask();
-    assert_eq!(bed.rows_in(&kinds::EXPOSURE), 1, "and this yes exposes the candidate");
+    assert_eq!((bed.rows_in(&kinds::EXPOSURE), bed.vault.open_asks().len(), bed.cohort_shown(held_out).state.servings), (1, 0, 1), "the one yes exposed the candidate on the cohort as it stands");
 }
 
 /// A step that already waits spends none of the pass's steps: with one step a pass, the second ready candidate is
