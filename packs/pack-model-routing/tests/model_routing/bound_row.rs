@@ -6,7 +6,7 @@
 use super::fillers::*;
 use core_gate::types::CallAnswer;
 use core_pack_api::decls::grant::{Holder, Reach};
-use pack_model_routing::forms::{CallAnswered, CallKind, FailureClass, OfferRow, PaidBy, PassedOver, Provider, RowsChanged, Unable};
+use pack_model_routing::forms::{CallAnswered, CallKind, FailureClass, Model, OfferRow, PaidBy, PassedOver, Provider, RowsChanged, Unable};
 use pack_model_routing::{kinds, verbs, words};
 
 fn asks_first(pack: &'static str) -> Offered {
@@ -62,19 +62,22 @@ fn today_a_rungs_fill_is_not_ended_by_a_mark_put_on_another_machine_and_the_yes_
 }
 
 // One machine, a member whose call names no row. A row the fill's request is made from is changed while the fill is
-// held: the offer's own row, or its PROVIDER's. Either puts the place's turn again: the yes sends nothing.
+// held: the offer's own row, its PROVIDER's, or its MODEL's. Each puts the place's turn again: the yes sends nothing.
 #[test]
-fn a_call_that_named_no_row_is_ended_by_a_change_of_its_offers_row_or_of_its_providers_row_while_its_fill_is_held_and_the_yes_sends_no_request() {
-    for change in ["offer", "provider"] {
+fn a_call_that_named_no_row_is_ended_by_a_change_of_its_offers_its_providers_or_its_models_row_while_its_fill_is_held_and_the_yes_sends_no_request() {
+    for change in ["offer", "provider", "model"] {
         let mut vault = vault_with(&[asks_first("filler-a")]);
         let member = vault.let_in("member-a", Some(home()));
         let held = vault.call_as(&member.key, verbs::GENERATE, &chat(), home());
         assert!(matches!(held, CallAnswer::Held { .. }), "{change}: the call waits on its rung's held fill: {held:?}");
         let changed: RowsChanged = if change == "offer" {
             vault.owner(verbs::OFFER_PUT, &offer_row("filler-a", "another-wire-model", false), home())
-        } else {
+        } else if change == "provider" {
             let row: Provider = rows_in_form::<Provider>(&mut vault, &kinds::PROVIDER).into_iter().find(|row| row.name == "filler-a").expect("the provider's row");
             vault.owner(verbs::PROVIDER_PUT, &Provider { base_path: "/v2".to_string(), ..row }, home())
+        } else {
+            let row: Model = rows_in_form::<Model>(&mut vault, &kinds::MODEL).into_iter().find(|row| row.id == "family/filler-a").expect("the model's row");
+            vault.owner(verbs::MODEL_PUT, &Model { takes_images: !row.takes_images, ..row }, home())
         };
         assert_eq!(changed.put, 1, "{change}: the row is changed while the fill is held");
         let (_, mut refusals) = vault.ticks_and_refusals(8);
