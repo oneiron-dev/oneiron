@@ -343,11 +343,11 @@ impl AsrBody {
                     voice: None,
                 };
                 // The attempt is bound to the offer's own row (a change of the offer during a hold ends it, nothing
-                // sent); the job waits on it when it is held. It does not name the clip in `binds`: the hub's view does
-                // not give a row of this pack's table, and the Gate refuses such a call (`gate.named_row_not_seen`;
-                // need ASR-N4).
+                // sent); the job waits on it when it is held. It names in `binds` the clip whose bytes it carries (the
+                // rule of landing 61): the ask freezes the clip as this job's own view gives it, and a yes runs the
+                // attempt only while the clip still stands so (ASR-N4, met by landing 70).
                 let asked = AttemptAsked { offer: teacher.offer.clone(), kind: CallKind::Transcribe, call, ends_when_held: false };
-                let attempt = args_of(&asked);
+                let attempt = ActInput { binds: vec![key.clone()], ..args_of(&asked) };
                 let served = match inner(core, &other::ATTEMPT_FREE_UNKEPT, attempt) {
                     Inner::Done(bytes) => postcard::take_from_bytes::<AttemptAnsweredHead>(&bytes).map(|(head, _)| head).ok(),
                     Inner::Held(held) => return Ok(Answer { batch, ..Answer::waiting_on(held) }),
