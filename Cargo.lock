@@ -3443,6 +3443,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-linkedin"
+version = "0.0.1"
+dependencies = [
+ "core-checkin",
+ "core-gate",
+ "core-memory",
+ "core-pack",
+ "core-pack-api",
+ "core-store",
+ "core-vault",
+ "pack-browser-automation",
+ "pack-channel-identity",
+ "pack-channels",
+ "pack-delivery-policy",
+ "pack-notes",
+ "pack-vault-views",
+ "pack-web-access",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "pack-mail"
 version = "0.0.1"
 dependencies = [
