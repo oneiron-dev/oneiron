@@ -24,7 +24,7 @@ belongs below; the lines that could not be mended here are under "NOT done".
 | 6 | a skill made from talk names its messages; the delete of one makes it stale and the next load is refused; an erase reaches its load rows and its lineage | the erase PASSED; the first half NOT PASSED, waits for the pack `talk` | an_erase_of_the_skill_reaches_its_load_rows_its_state_and_its_lineage_with_the_body_switched_off (the load's Record, the row it is looked up by, the state, the file's row and its large bytes). The first half: the stale rule is written, reached by no birth, proved by no test through the Gate, and waits for the pack `talk` (not published); `skills.from_talk` is not built |
 | 7 | money leaving: `skills.from_talk` takes its hold through `model.generate` on the caller's line | NOT PASSED | `skills.from_talk` is not built: it waits for the pack `talk` (its message kinds are not published). `model-routing` is in the base and held acts in depth have landed, so the model call no longer waits for the core alone; a paid model call stays MW-1 |
 | 8 | a callable's program that calls a verb its caller may not call is refused at that verb; the receipt names the caller | NOT PASSED | G34, and waits for the packs `code-mode` and `sandbox-runner` (the runner). What this pack owes it is built and proved: a_callable_in_use_is_resolved_by_exact_hash_to_its_program_with_the_calls_arguments_and_unfit_arguments_are_refused (the answer holds a program, a tier and a shape: no secret, no file) |
-| 9 | bytes taken from a hub with a rule hit land as a candidate with `skills.candidate_on_hit`; what the sender says changes nothing | NOT PASSED | waits for the pack `hubs` (`hubs.taker` and the scan's forms), and the hit "a string shaped like a secret" needs SKILL-N4. The fit step's own hit is proved with no hub: a_save_that_carries_code_lands_as_a_candidate_with_the_word_of_a_hit_whatever_the_sender_says_of_it |
+| 9 | bytes taken from a hub with a rule hit land as a candidate with `skills.candidate_on_hit`; what the sender says changes nothing | NOT PASSED | waits for the pack `hubs` (`hubs.taker` and the scan's forms), and the hit "a string shaped like a secret" needs SKILL-N4. The fit step's own hit (code, with the Owner's hold on) is proved with no hub: a_persons_save_that_carries_code_is_in_use_at_once_with_the_warning_and_a_candidate_on_a_hit_while_the_hold_is_on |
 
 The four every pack owes. Installed and used with no step by hand: every test installs with the core's verb and one
 tick. Close, reopen and tick: after_a_close_a_reopen_and_a_tick_the_same_versions_stand_once_and_a_repeated_save_writes_nothing.
@@ -133,7 +133,7 @@ an_erase_of_one_loads_record_takes_the_row_it_is_looked_up_by_and_that_runs_next
   parent, and the person archives the parent; the confidence cache (ONE-1738: `outcome-attribution`'s); the resident
   of a fork (an agent's own skills, below).
 - `skill_hub/install_transition.rs`. Kept as the order of a birth: a version already held keeps its state (an exact
-  duplicate writes nothing); a rule hit, then code that waits while `skills.fit.code_lands_in_use` is off, then the
+  duplicate writes nothing); a rule hit, then code that waits while `skills.hold_code_until_its_tests_pass` is on, then the
   fit: ready lands it, an ask and a no-fit leave a candidate. The old four hold reasons are one count (`hits`) and the
   analysis text kept in the version.
 - The fit step (`fit_rule.rs`, called by a birth). The static scan of taken bytes is the hub's (`// NAMES[hubs]`): a
@@ -196,12 +196,38 @@ board's frame).
 `skills.board_section` (the entry's own power) and the core's read power: the board's rules for a filler ask a filler
 to hold `memory.read` itself, since the entry reads under the filler's own Grant. No job, no hearing entry yet.
 
+## The owner's S44: code runs at once with a warning unless the Owner holds it
+- A person's save (or a save another pack's body hands in inside a person's act) that brings code, a `scripts/` file
+  or a callable's program, comes into use at once after the fit step, and its receipt ends in
+  `skills.code_not_tested_yet`: the pack's word for the core's warning `pack.code_not_tested_yet` (a pack's words
+  stand under its own name). The analysis kept with the version names the core's word and the key.
+- The hold: the risky key `skills.hold_code_until_its_tests_pass` (boolean, off by default, true is stricter), the
+  pack's own copy of the core's Setting `pack.hold_code_until_its_tests_pass` with its default and its risk. A body
+  reads only its own pack's keys (`setting.unknown_key` for another's), so it cannot read the core's: need
+  SKILLS-READ-CORE-HOLD. On, code waits as a candidate on a hit as before. It takes the place of
+  `skills.fit.code_lands_in_use`, the same switch with the other sign. The declaration's version is 0.2.0: a
+  changed key changes the declaration, and one name and version keep their first hash.
+- Turned (red against the old body, green now): a_persons_save_that_carries_code_is_in_use_at_once_with_the_warning_and_a_candidate_on_a_hit_while_the_hold_is_on
+  (was a_save_that_carries_code_lands_as_a_candidate_with_the_word_of_a_hit_whatever_the_sender_says_of_it);
+  a_callable_in_use_is_resolved_by_exact_hash_to_its_program_with_the_calls_arguments_and_unfit_arguments_are_refused
+  (its program is in use at once); code_alone_asks_only_while_the_hold_is_on (the fit rule).
+- Stand, not S44: an agent's save is a candidate (a_persons_save_is_in_use_after_the_fit_step_the_same_save_by_an_agent_is_a_candidate_and_each_receipt_names_the_writer_the_core_stamped,
+  the_writing_agents_own_run_is_refused_at_admit_of_its_candidate_a_person_admits_it_and_revert_brings_the_earlier_version_back_and_the_later_one_is_a_candidate);
+  a need no version in use names is a candidate (a_save_another_packs_body_hands_in_inside_a_persons_act_that_names_a_need_no_version_in_use_names_is_a_candidate_on_a_hit,
+  the hook the_hook_before_an_admit_asks_only_for_a_candidate_that_names_more_needs_and_only_while_the_setting_is_on,
+  and a_skill_file_a_pack_ships_in_its_own_job_is_a_candidate_of_that_pack_until_a_person_admits_it, whose file names
+  two needs); two machines (when_two_machines_each_admitted_another_candidate_the_version_both_saw_stays_in_use_and_both_newcomers_are_candidates).
+- Eight tests made a person's candidate by saving code; they now switch the hold on first, and their assertions are
+  unchanged (`crate::gate::hold_code`).
+
 ## Choices, each marked in the code
 - `CHOICE[skills-2]`: a person's direct save or fork is in use after the fit step.
-- A skill a pack's own job ships takes TWO words of a person: Check-in's yes to the job's held save, and the admit
-  of the candidate it lands as (the lead's ruling stands).
+- A skill a pack's own job ships, when it names a need no version in use names (the shipped file of the tests does),
+  takes TWO words of a person: Check-in's yes to the job's held save, and the admit of the candidate it lands as
+  (a new need is not the owner's S44: it stands). One that needs nothing new comes into use at that yes with
+  `skills.code_not_tested_yet` unless the Owner's hold is on (S44); no test proves that case yet (NOT done, below).
 - `CHOICE[skills-risky-keys]`: four keys are risky. Declared and read: `skills.fit.kind`,
-  `skills.fit.code_lands_in_use`, `skills.fit.advisory_ask`, `skills.protected.agent_or_verdict_admit`.
+  `skills.hold_code_until_its_tests_pass`, `skills.fit.advisory_ask`, `skills.protected.agent_or_verdict_admit`.
 - `CHOICE[skills-line]`: a token of the index line is counted as four bytes (the old code names no measure).
 - `CHOICE[skills-9]`: a name has one version in use at a place. When the rows hold more (two machines each brought
   another version into use before they met), every newcomer READS as a candidate and the version they all replaced
@@ -226,6 +252,9 @@ to hold `memory.read` itself, since the entry reads under the filler's own Grant
   ask in a pack's own job (the lead's ruling 1), so the pair is stricter than either alone.
 
 ## NOT done, each with its reason
+- The owner's S44 for a skill file a pack ships in its own job that needs nothing new (in use at Check-in's yes with
+  `skills.code_not_tested_yet`, a candidate with the hold on) is built and proved by no test: the stand-in shipper's
+  file names two needs. A next run adds a second shipped file with no needs.
 - `skills.from_talk` (the REWRITE row) and with it sentences 6 (first half) and 7: it waits for the pack `talk`,
   whose message kinds are not published (`model-routing` is in the base now). THE STALE RULE IS WRITTEN, REACHED BY
   NO BIRTH, PROVED BY NO TEST THROUGH THE GATE, AND WAITS FOR THE PACK `talk`: every birth writes no source, so
@@ -240,7 +269,7 @@ to hold `memory.read` itself, since the entry reads under the filler's own Grant
   is no person meets. A SAVE so nested comes into use after the fit step when the fit finds nothing, as a take from a
   hub does, and the core stamps the person who started the act as its writer; but the fit's rules run on it as on a
   save by anyone who is no person: a need that the version in use of the name does not name makes it a candidate
-  (`skills.candidate_on_hit`), and a save that carries code is a candidate as every save is.
+  (`skills.candidate_on_hit`); code alone makes it a candidate only while the Owner's hold is on (S44).
   Proved through the base host: a_clean_save_another_packs_body_hands_in_inside_a_persons_act_lands_in_use_after_the_fit_step,
   a_save_another_packs_body_hands_in_inside_a_persons_act_that_names_a_need_no_version_in_use_names_is_a_candidate_on_a_hit,
   a_protected_mark_another_packs_body_hands_in_inside_the_owners_act_marks_nothing_and_the_owners_own_mark_does,
@@ -265,8 +294,7 @@ to hold `memory.read` itself, since the entry reads under the filler's own Grant
   verb of this pack runs a program; `skills.call` resolves one for its runner); a clean skill with no code is in
   use after its fit with no test wait (a person's save; an agent's is a candidate, as the design has it); the same
   name and version with other bytes is refused (mended in this run, above); a matching one-line description
-  refuses nothing. Code waits while `skills.fit.code_lands_in_use` is off, as the design has it; whether code is
-  held by default is not ruled.
+  refuses nothing. Code is in use at once with a warning unless the Owner holds it (the owner's S44, below).
 - Nothing in the pack, its tests or its notes pins a wait of an erase, a final put-out or an end of a Delegate.
 - `skills.admit_on_verdict` and the heard delete of a message: one hearing entry will do both (the guide allows one);
   no kind of `experiment-loop` or `talk` is published, so nothing is declared. `skills.admit.on_verdict` is not declared.
