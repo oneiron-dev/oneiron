@@ -2,7 +2,7 @@
 //! core has no "propose" move yet, G64). The pack holds no power to archive and archives nothing; a high estimate
 //! widens nothing.
 
-use super::read::{Seen, judgments, outcome_charging, prior};
+use super::read::{Seen, judgments, outcome_charging, prior, uses_selecting};
 use super::{AttributionBody, counts, done, setting_int, writer};
 use crate::declaration::{RETIRE_AFTER, RETIRE_UNDER};
 use crate::forms::{RetireArgs, RetireAsked, RetireRow, TaskRef, TaskSeenHead};
@@ -15,6 +15,7 @@ use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 /// `tasks`' `AskArgs` with the first form of `AskSpec` (shared/names/tasks.md: an ask with no `about`).
 #[derive(Serialize)]
@@ -130,11 +131,13 @@ impl AttributionBody {
         let args: RetireArgs = self.args(&verbs::RETIRE_PROPOSE, cx, input)?;
         let mut estimate = prior(cx);
         let mut evidence = Vec::new();
+        let mut tries = BTreeSet::new();
         for Seen { key, judgment, skills } in judgments(view, cx) {
             let of_type = args.work_type.is_none_or(|work| judgment.type_id == Some(work));
             if judgment.doer == args.executor && skills.contains(&args.skill) && of_type && counts(&judgment) {
                 estimate.apply_attributed(outcome_charging(&judgment, Charged::Skill));
                 evidence.push(key);
+                tries.extend([judgment.run, judgment.task]);
             }
         }
         let runs = u32::try_from(evidence.len()).unwrap_or(u32::MAX);
@@ -166,11 +169,13 @@ impl AttributionBody {
             },
         };
         // Landing 61: the ask may be held. Its call names the question's row, absent at every ask (its key follows
-        // the answered ask), so a second held propose runs nothing once the first one's question stands. The
-        // judgments in `evidence` and the uses that select them are not named: on this tree the Gate reads a named
-        // row through the held verb's view (`tasks.ask`'s), which gives no row of this pack, and refuses it
-        // `gate.named_row_not_seen` (need BIND-CALLER-VIEW, NOTES.md).
-        let binds = vec![standing.clone()];
+        // the answered ask), so a second held propose runs nothing once the first one's question stands. Landing 70
+        // (need BIND-CALLER-VIEW): it names the rows its request is made from as well, read through this body's view
+        // and shown on the ask: the judgments in `evidence` and the uses that select them. One of them changed or
+        // gone between the ask and the yes, and the yes runs no question on evidence that moved.
+        let mut binds = vec![standing.clone()];
+        binds.extend(evidence);
+        binds.extend(uses_selecting(view, args.skill, &tries));
         let frame = ActInput { args: super::output(&ask), binds, ..ActInput::default() };
         let ask = match core.call_verb(&others::TASKS_ASK, &frame.encode()) {
             InnerCall::Done(bytes) => Some(
