@@ -11,6 +11,7 @@ mod cut;
 mod declaration;
 pub mod forms;
 
+pub mod compose;
 pub mod estimate_rank;
 pub mod forecast;
 pub mod learned_rates;
