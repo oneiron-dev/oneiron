@@ -4,7 +4,7 @@ THE RUN AFTER LANDING 94 (need LANE-N4): the pin of the lane unknown on a paired
 door `a_lane_started_on_the_first_machine_is_known_on_a_paired_machine_with_a_full_copy_and_its_verbs_are_done_there`
 (the second machine folds `project.in_force`, the same count of `grant.grant` rows on both, a member's read done on
 both). LANE-N4 is MET; a write on the second machine is NOT DONE (see "Two machines"). Numbers on the builders'
-machine: no line of Rust added to the code, 4 net in tests; the pack's tests 3.3 s warm (19 doors, 50 properties).
+machine: no line of Rust added to the code, 3 net in tests; the pack's tests 3.3 s warm (19 doors, 50 properties).
 
 THE RUN AFTER LANDING 88 (need LANE-N2 and the brief's shapes): the Owner's erase of a seated FAMILY's project now
 takes its seat on every lane (a seat is keyed `<family>/<lane>` and its kind goes with `project.project`) and, by
