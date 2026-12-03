@@ -276,7 +276,11 @@ impl BookingBody {
         }
         let after = BookingSeen { start_utc: target.start, end_utc: target.end, revision: written.revision, ..booking };
         let batch = batch.put(row(call, booking_key(ask.booking), kinds::BOOKING, &after)?);
-        Ok(done(&Moved { outcome: PressOutcome::Done, booking: ask.booking, revision: written.revision, alternatives: Vec::new() }, batch).ending_in(receipts::MOVED))
+        let moved = done(&Moved { outcome: PressOutcome::Done, booking: ask.booking, revision: written.revision, alternatives: Vec::new() }, batch).ending_in(receipts::MOVED);
+        // The booker's invitation follows the new time: the invitation's job is armed again (calendar sends the same
+        // UID at the next SEQUENCE and retires the older draft that has not left).
+        let invites = self.page_terms(call, booking.page).is_some_and(|terms| terms.invite_from.is_some());
+        Ok(if invites { moved.arming(jobs::INVITE_SEND, booking_key(ask.booking), call.cx.at) } else { moved })
     }
 
     /// `booking.cancel`: one logical cancel, one increment, however many presses (old `execute_cancel`).
