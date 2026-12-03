@@ -41,7 +41,7 @@ fn declaration() -> Declaration {
     // Before `secret.use`: a request to "/rewrite-me" is rewritten to an undeclared path of the bound host.
     d.hooks = vec![HookDecl { name: BEFORE_USE, at: HookAt::Before(VerbSelector { verbs: vec![VerbPattern::Exact(USE)], keys: Vec::new() }), actors: Vec::new(), priority: 0, outcomes: vec![OutcomeKind::Continue, OutcomeKind::Rewrite] }];
     let shape = |path: &str| RequestShape { host: MAIL.into(), method: "POST".into(), path: path.into(), class: RequestClass::Send };
-    d.requests.shapes = vec![shape("/messages/send"), shape("/hooks/*"), RequestShape::at_the_bound_logins_destination("POST", "/in", RequestClass::Send)];
+    d.requests.shapes = vec![shape("/messages/send"), shape("/hooks/*"), RequestShape::at_the_bound_logins_destination("POST", "/in", RequestClass::Send), RequestShape { class: RequestClass::Pay, ..shape("/pay") }];
     d
 }
 
@@ -278,6 +278,20 @@ fn a_packs_nested_use_of_a_kept_login_leaves_only_under_a_row_of_that_pack() {
     let seen = mail.seen();
     assert_eq!((seen.len(), other.seen().len()), (1, 0), "the declared use alone left");
     assert_eq!((seen[0].path.as_str(), seen[0].header("authorization").map(str::as_bytes)), ("/messages/send", Some([b"Bearer ".as_slice(), ACCESS].concat().as_slice())), "the login placed");
+}
+
+/// A pack's nested use is paid as that pack's own request would be: the request its table sorts as `Pay` needs a
+/// hold on a line, and the core's unpaid `secret.use` holds none, so the use is refused at the call with Secret's
+/// word and nothing reaches the service.
+#[test]
+fn a_packs_nested_use_of_a_request_its_table_sorts_as_pay_is_held_to_that_class() {
+    let (m, mail, other, mut host) = installed();
+    let args = UseArgs { secret: keep(&mut host), binding: binding(), request: OutsideRequest { host: MAIL.into(), method: "POST".into(), path: "/pay".into() } };
+    let home = Place::whole_world(Id::of(Purpose::new("test.host.declared"), &[b"home world"]));
+    let answer = host.call_with_this_machines_key(CallId::of(&[b"a nested use the pack sorts as paid"]), USE_LOGIN, frame(postcard::to_allocvec(&args).expect("plain data")), home).expect("this machine keeps the Owner's key");
+    assert_eq!(refused(answer).word, core_secret::words::PAID_WITHOUT_HOLD);
+    ticks(&m, &mut host, 2_100);
+    assert!(mail.seen().is_empty() && other.seen().is_empty(), "nothing left");
 }
 
 /// The core audit's H6 through a hook: a pack's hook before the core's `secret.use` may stop a person's use of a

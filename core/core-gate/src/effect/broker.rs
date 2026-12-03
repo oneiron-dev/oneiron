@@ -88,7 +88,8 @@ fn admission(gate: &Gate, view: &dyn View, leaving: &Leaving, frame: &RequestFra
         .get(&RowKey::by_id(TABLE_CUSTODY, login.login))
         .and_then(|r| r.read::<CustodyRecord>())
         .ok_or_else(|| Refusal::new(words::SECRET_RECORD_MISSING, "the request names a secret this machine keeps no record of"))?;
-    let table = table_of(&gate.tables, leaving.verb);
+    // A nested use is admitted, its class (and so its pay) included, under the calling pack's table.
+    let table = table_of_pack(&gate.tables, leaving.called_by.or_else(|| gate.tables.verbs.owner_of(leaving.verb)));
     let ask = UseAsk { granted: Some(binding), request: asked_of(frame), hold: leaving.hold.map(|h| h.0) };
     let admitted = admit_use(&record, ask, &table)?;
     Ok(Some((record, admitted)))
