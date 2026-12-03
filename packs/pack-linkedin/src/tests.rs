@@ -186,7 +186,7 @@ fn a_request_to_connect_reads_only_the_targets_own_control() {
 fn a_look_past_the_row_ceiling_is_read_up_to_the_ceiling_and_no_further() {
     let ceiling = conversation::MAX_ROWS_READ;
     let rows: Vec<ObservedRow> = (0..ceiling + 3).map(|n| row("text", if n < ceiling { "a" } else { "past the ceiling" })).collect();
-    let page = conversation::read_page(&page_at("https://www.linkedin.com/messaging/thread/2-abc/", rows), "mo-member");
+    let page = conversation::read_page("https://www.linkedin.com/messaging/thread/2-abc/", &rows, "mo-member");
     assert_eq!(page.text.lines().count(), ceiling);
     assert!(!page.text.contains("past the ceiling"));
     let text = [vec!["a"; ceiling], vec!["past the ceiling"; 3]].concat().join("\n");

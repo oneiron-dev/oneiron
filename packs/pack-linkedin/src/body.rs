@@ -322,7 +322,6 @@ fn encode(cx: &ActContext, view: &dyn View, request: EncodeRequest, recipients: 
     let binds = vec![request.source.clone(), seat_row];
     let observed = look(core, seat)?;
     signed_in_as(&observed, &member)?;
-    let page = conversation::read_page(&observed, &member);
     let mut row = SendRow {
         act: cx.act,
         word,
@@ -337,6 +336,10 @@ fn encode(cx: &ActContext, view: &dyn View, request: EncodeRequest, recipients: 
     };
     let destination = match word {
         SendWord::Message => {
+            let Some(part) = conversation::conversation_part(&observed) else {
+                return answer(&Encoded::Failed { reason: "conversation_not_shown".into() }, Batch::new());
+            };
+            let page = conversation::read_page(&observed.address, part, &member);
             if page.thread.as_deref() != Some(request.thread.as_str()) {
                 return answer(&Encoded::Failed { reason: "seat_not_at_conversation".into() }, Batch::new());
             }
@@ -631,56 +634,35 @@ fn pull_plan(request: PullRequest, view: &dyn View, cx: &ActContext, core: &dyn 
     }
     let observed = look(core, seat)?;
     signed_in_as(&observed, &member)?;
-    let page = conversation::read_page(&observed, &member);
+    // ONLY THE OPEN CONVERSATION'S OWN PART: a sidebar, a header or trailing text is never a participant or a message.
+    let Some(part) = conversation::conversation_part(&observed) else {
+        return Err(Refusal::new(words::CONVERSATION_NOT_SHOWN, "the look does not show which part of the page is the open conversation: nothing is handed on"));
+    };
+    let page = conversation::read_page(&observed.address, part, &member);
     let Some(thread) = page.thread.clone() else {
         return answer(&Pulled { bytes: encode_form(&PulledPage { thread: String::new(), messages: Vec::new() }), cursor: request.cursor, more: false }, Batch::new());
     };
-    // LinkedIn's own ids and senders where the box attributes the rows (BA-1); the page's text and its fallback ids
-    // only where it attributes none.
-    let attributed = conversation::attributed_messages(&observed);
-    let seen: Vec<PulledMessage> = if attributed.is_empty() {
-        let senders = member_index(&page.members);
-        conversation::page_messages(&thread, &page.text)
-            .into_iter()
-            .filter_map(|message| {
-                let from = senders.get(&message.sender?.to_ascii_lowercase())?.clone()?;
-                Some(PulledMessage { id: conversation::normalize_message_id(&message.id)?, from, text: message.text })
-            })
-            .collect()
-    } else {
-        // Only a sender that is the profile key of another member the conversation shows: the seat's own turns, and
-        // a sender the box read as a display name, are no one's message to hand on.
-        let other_member = |from: &str| page.members.iter().any(|(_, other)| other.eq_ignore_ascii_case(from));
-        attributed.into_iter().filter(|(_, from)| other_member(from)).map(|(message, from)| PulledMessage { id: message.id, from, text: message.text }).collect()
-    };
+    // ONLY LINKEDIN'S OWN IDS (BA-1), and only a sender that is the profile key of another member the conversation
+    // shows: the seat's own turns, and a sender the box read as a display name, are no one's message to hand on. A
+    // message with no id of the site's own (`None`) is never handed on and no id is made for it.
+    let other_member = |from: &str| page.members.iter().any(|(_, other)| other.eq_ignore_ascii_case(from));
+    let seen: Vec<Option<PulledMessage>> = conversation::conversation_items(part)
+        .into_iter()
+        .filter(|item| item.as_ref().is_none_or(|(_, from)| other_member(from)))
+        .map(|item| item.map(|(message, from)| PulledMessage { id: message.id, from, text: message.text }))
+        .collect();
     // THE CURSOR is the last message handed on (old LC/inbox_sync.rs: a message is handed on once BY ITS ID, not by
-    // its place on the page): what stands up to it is skipped. A pull never stalls in silence: a cursor the page
-    // does not show (its message deleted, more new messages than one look shows) hands on the page as it stands and
-    // moves the cursor to its last id; `channels.land` drops by its id what was handed on before (until it stands, a
-    // lost cursor hands a page again: NOTES.md). `Pulled` has no word for a lost cursor (NAMES-GAP[channels]). The
-    // cursor moves only over what is handed on; a page cut at the ceiling says so (`more`).
-    let start = request.cursor.as_ref().and_then(|cursor| seen.iter().rposition(|message| &message.id == cursor)).map_or(0, |at| at + 1);
-    let more = seen.len().saturating_sub(start) > MAX_PULLED_MESSAGES;
-    let messages: Vec<PulledMessage> = seen.into_iter().skip(start).take(MAX_PULLED_MESSAGES).collect();
+    // its place on the page), and it is always one of LinkedIn's own ids: what stands up to it is skipped. A cursor
+    // the page does not show (its message deleted, more new messages than one look shows) hands on the page as it
+    // stands; `channels.land` drops by its id what was handed on before. THE CURSOR IS NOT MOVED PAST A MESSAGE THAT
+    // CANNOT BE IDENTIFIED: the pull hands on up to it and stops (`Pulled` has no word for a pull that is incomplete,
+    // nor for a lost cursor: NAMES-GAP[channels]). A page cut at the ceiling says so (`more`).
+    let start = request.cursor.as_ref().and_then(|cursor| seen.iter().rposition(|message| message.as_ref().is_some_and(|message| &message.id == cursor))).map_or(0, |at| at + 1);
+    let run: Vec<PulledMessage> = seen.into_iter().skip(start).map_while(|message| message).take(MAX_PULLED_MESSAGES + 1).collect();
+    let more = run.len() > MAX_PULLED_MESSAGES;
+    let messages: Vec<PulledMessage> = run.into_iter().take(MAX_PULLED_MESSAGES).collect();
     let cursor = messages.last().map(|message| message.id.clone()).or(request.cursor);
     answer(&Pulled { bytes: encode_form(&PulledPage { thread, messages }), cursor, more }, Batch::new())
-}
-
-/// Each other member's link name (folded) with their profile key, read once; a name that two members share names
-/// nobody (its message is not handed on: it cannot be bound to its author).
-pub fn member_index(members: &[(String, String)]) -> std::collections::BTreeMap<String, Option<String>> {
-    let mut index = std::collections::BTreeMap::new();
-    for (name, member) in members {
-        index
-            .entry(name.to_ascii_lowercase())
-            .and_modify(|seen: &mut Option<String>| {
-                if seen.as_deref().is_some_and(|seen| !seen.eq_ignore_ascii_case(member)) {
-                    *seen = None
-                }
-            })
-            .or_insert_with(|| Some(member.clone()));
-    }
-    index
 }
 
 /// The events of a pulled conversation (`channels.platform.decode`), keyed by LinkedIn's own ids: each message of

@@ -230,17 +230,14 @@ fn a_pull_hands_on_only_the_messages_of_other_members_and_they_decode_the_same_t
     assert_eq!(decoded.events.iter().map(|e| &e.id).collect::<Vec<_>>(), again.events.iter().map(|e| &e.id).collect::<Vec<_>>());
 }
 
-/// The reading's MED body.rs:292 and :296: the pull takes LinkedIn's own ids where the box attributes the rows; where
-/// it reads the page's text, a display name that two members of the conversation share binds no message to either.
+/// The reading's MED body.rs:292: the pull takes LinkedIn's own ids and each sender's profile key where the box
+/// attributes the rows (the page's text, whose display names two members can share, is no longer read: the fifth run).
 #[test]
-fn a_pull_takes_linkedins_own_ids_and_a_display_name_two_members_share_names_nobody() {
+fn a_pull_takes_linkedins_own_ids_and_each_senders_profile_key() {
     let mut bench = Bench::new(Site::Shows);
     let pulled: Pulled = bench.run(&verbs::PULL_PLAN, &PullRequest { identity: id("identity"), from: ME.1.into(), cursor: None }, Vec::new()).unwrap();
     let page: PulledPage = postcard::from_bytes(&pulled.bytes).unwrap();
     assert_eq!(page.messages.iter().map(|m| (m.id.as_str(), m.from.as_str())).collect::<Vec<_>>(), vec![("urn:li:msg:1", ADA.1)]);
-    let members = vec![("Ada Example".to_string(), "ada-example".to_string()), ("Ada Example".to_string(), "ada-example-2".to_string()), ("Bo Sample".to_string(), "bo-sample".to_string())];
-    let index = body::member_index(&members);
-    assert_eq!((index.get("ada example"), index.get("bo sample")), (Some(&None), Some(&Some("bo-sample".to_string()))));
 }
 
 /// HIGH body.rs:590 (the fourth reading): a pull never stalls in silence. A cursor the page does not show (its
@@ -262,25 +259,26 @@ fn a_cursor_off_the_page_hands_on_the_page_as_it_stands_and_the_next_pull_goes_o
     assert_eq!(pull(&mut bench, "urn:li:msg:2"), (ids(&["urn:li:msg:3"]), Some("urn:li:msg:3".to_string()), false), "the next pull hands on what came since");
 }
 
-/// MED body.rs:588 with conversation.rs:193 (the fourth reading): a page-text id holds the sender and the count of
-/// equal earlier lines of the page (old FIX 12329: the recipient can write the same words), so two equal lines of one
-/// minute from two members, pulled across two pulls, are each handed on once, and so is a second equal line.
+/// THE FIFTH RUN, item 3 (HIGH conversation.rs:185, the Opus reader's MED on shifting ids): the pull hands on only
+/// messages that carry LinkedIn's own ids; no id is made from a time label, the words or a count. On a page of
+/// attributed messages and a turn in page text the cursor stops before the turn it cannot identify (`Pulled` has no
+/// word for "incomplete": NAMES-GAP[channels]); a lost cursor on such a page moves only onto LinkedIn's own id; a page
+/// the box shows as text only hands on nothing and leaves the cursor where it was.
 #[test]
-fn two_equal_lines_of_one_minute_from_two_members_are_each_handed_on_once_across_two_pulls() {
+fn a_pull_hands_on_only_messages_with_linkedins_own_ids_and_its_cursor_stops_before_one_it_cannot_identify() {
     let mut bench = Bench::new(Site::Shows);
-    bench.core.page_text_only.set(true);
-    let pull = |bench: &mut Bench, cursor: Option<String>| -> (Vec<(String, String)>, Option<String>) {
-        let pulled: Pulled = bench.run(&verbs::PULL_PLAN, &PullRequest { identity: id("identity"), from: ME.1.into(), cursor }, Vec::new()).unwrap();
+    let pull = |bench: &mut Bench, cursor: Option<&str>| -> (Vec<String>, Option<String>) {
+        let pulled: Pulled = bench.run(&verbs::PULL_PLAN, &PullRequest { identity: id("identity"), from: ME.1.into(), cursor: cursor.map(str::to_owned) }, Vec::new()).unwrap();
         let page: PulledPage = postcard::from_bytes(&pulled.bytes).unwrap();
-        (page.messages.into_iter().map(|m| (m.from, m.text)).collect(), pulled.cursor)
+        (page.messages.into_iter().map(|m| m.id).collect(), pulled.cursor)
     };
-    let said = |from: &str, text: &str| (from.to_string(), text.to_string());
-    bench.core.messages.borrow_mut().push((ADA.0, ADA.1, "ok".into(), "urn:li:msg:2".into()));
-    let (handed, cursor) = pull(&mut bench, None);
-    assert_eq!(handed, vec![said(ADA.1, "Are you free on Thursday?"), said(ADA.1, "ok")]);
-    bench.core.messages.borrow_mut().push(("Bo Sample", "bo-sample", "ok".into(), "urn:li:msg:3".into()));
-    let (handed, cursor) = pull(&mut bench, cursor);
-    assert_eq!(handed, vec![said("bo-sample", "ok")], "Bo's equal line of the same minute is handed on once");
-    bench.core.messages.borrow_mut().push((ADA.0, ADA.1, "ok".into(), "urn:li:msg:4".into()));
-    assert_eq!(pull(&mut bench, cursor).0, vec![said(ADA.1, "ok")], "Ada's second equal line is handed on once");
+    let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+    bench.core.messages.borrow_mut().push((ADA.0, ADA.1, "ok".into(), String::new()));
+    bench.core.messages.borrow_mut().push((ADA.0, ADA.1, "And Friday?".into(), "urn:li:msg:3".into()));
+    assert_eq!(pull(&mut bench, None), (ids(&["urn:li:msg:1"]), Some("urn:li:msg:1".into())), "up to the turn it cannot identify");
+    assert_eq!(pull(&mut bench, Some("urn:li:msg:1")), (Vec::new(), Some("urn:li:msg:1".into())), "the cursor is not moved past it");
+    assert_eq!(pull(&mut bench, Some("urn:li:msg:gone")), (ids(&["urn:li:msg:1"]), Some("urn:li:msg:1".into())), "a lost cursor moves only onto LinkedIn's own id");
+    bench.core.page_text_only.set(true);
+    assert_eq!(pull(&mut bench, None), (Vec::new(), None), "a page of text only hands on nothing");
+    assert_eq!(pull(&mut bench, Some("urn:li:msg:1")), (Vec::new(), Some("urn:li:msg:1".into())));
 }

@@ -119,7 +119,10 @@ pub mod words {
     /// They wait for a press the box binds to the draft's words and recipients (NAMES-GAP[browser-automation]), for
     /// the send built as work over the box's outcomes, one step a try, and for G74.
     pub const SEND_NOT_OFFERED: Name = Name::new("linkedin.send_not_offered");
-    pub const ERROR_WORDS: &[Name] = &[SESSION_ENDED, NO_SWEEPS, NO_SEAT, UNREADABLE, NO_SUCH_ENTRY, NOT_THE_MEMBERS_ADDRESS, OTHER_ACCOUNT, RECIPIENTS_NOT_MATCHED, TEXT_NOT_SENDABLE, NOT_OWN_JOURNAL, SEND_NOT_OFFERED];
+    /// The look does not show which part of the page is the open conversation (its one `log` row): a pull hands on
+    /// nothing, and no row of the page is a participant.
+    pub const CONVERSATION_NOT_SHOWN: Name = Name::new("linkedin.conversation_not_shown");
+    pub const ERROR_WORDS: &[Name] = &[SESSION_ENDED, NO_SWEEPS, NO_SEAT, UNREADABLE, NO_SUCH_ENTRY, NOT_THE_MEMBERS_ADDRESS, OTHER_ACCOUNT, RECIPIENTS_NOT_MATCHED, TEXT_NOT_SENDABLE, NOT_OWN_JOURNAL, SEND_NOT_OFFERED, CONVERSATION_NOT_SHOWN];
 }
 
 /// The purposes of the pack's fingerprints.

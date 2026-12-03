@@ -68,6 +68,10 @@ enum Site {
     ProfileConnectable,
     PersonHoldsTheSeat,
     PressIsHeld,
+    /// The list of conversations beside the open one and a profile after it, each with a row the page gives an id.
+    Sidebar,
+    /// A look that shows no part of the page as the open conversation.
+    NoConversationPart,
 }
 
 /// An inner call as the Gate names it: (outer act, number in the run, verb).
@@ -226,6 +230,12 @@ impl TheBox {
             _ => {
                 observed.address = format!("https://www.linkedin.com/messaging/thread/{THREAD}/");
                 observed.rows.push(me);
+                let sidebar = self.site.get() == Site::Sidebar;
+                let item = |_name: &str, member: &str, words: &str, item: &str| ObservedRow { item_id: Some(item.into()), item_from: Some(format!("https://www.linkedin.com/in/{member}/")), ..text(words) };
+                if sidebar {
+                    observed.rows.push(TheBox::link("Cy Other", "cy-other"));
+                    observed.rows.push(item("Cy Other", "cy-other", "Are we still on for lunch?", "urn:li:msg:99"));
+                }
                 observed.rows.push(ObservedRow { role: "textbox".into(), name: "Search messages".into(), target: "search".into(), ..ObservedRow::default() });
                 observed.rows.push(ObservedRow { role: "textbox".into(), name: "Verification code".into(), value: Some("[secret]".into()), secret: Some(Name::new("browser.otp")), target: "otp".into(), ..ObservedRow::default() });
                 observed.rows.push(ObservedRow { role: "text".into(), name: A_SECRET.into(), secret: Some(Name::new("browser.otp")), ..ObservedRow::default() });
@@ -233,16 +243,24 @@ impl TheBox {
                 if self.site.get() == Site::AnotherContact {
                     messages.push(("Bo Sample", "bo-sample", "Count me in too".into(), "urn:li:msg:2".into()));
                 }
+                // The open conversation: the subtree of its one `log` row (an item with no id is a turn in page text).
+                if self.site.get() != Site::NoConversationPart {
+                    observed.rows.push(ObservedRow { role: "log".into(), name: "Conversation".into(), ..ObservedRow::default() });
+                }
                 for (sender, member, words, item) in messages.iter() {
-                    observed.rows.push(TheBox::link(sender, member));
-                    observed.rows.push(text("10:40 AM"));
+                    observed.rows.push(ObservedRow { depth: 1, ..TheBox::link(sender, member) });
+                    observed.rows.push(ObservedRow { depth: 1, ..text("10:40 AM") });
                     let from = if self.own_by_name.get() && *member == ME.1 { ME.0.to_string() } else { format!("https://www.linkedin.com/in/{member}/") };
-                    let attributed = (!self.page_text_only.get()).then(|| (item.clone(), from));
-                    observed.rows.push(ObservedRow { item_id: attributed.as_ref().map(|(item, _)| item.clone()), item_from: attributed.map(|(_, from)| from), ..text(words) });
+                    let attributed = (!self.page_text_only.get() && !item.is_empty()).then(|| (item.clone(), from));
+                    observed.rows.push(ObservedRow { depth: 1, item_id: attributed.as_ref().map(|(item, _)| item.clone()), item_from: attributed.map(|(_, from)| from), ..text(words) });
                 }
                 let value = self.composer.borrow().clone().map(|held| if self.site.get() == Site::ComposerDiffers { format!("{held} (edited)") } else { held });
                 observed.rows.push(ObservedRow { role: "textbox".into(), name: "Write a message…".into(), target: "composer".into(), value, ..ObservedRow::default() });
                 observed.rows.push(ObservedRow { role: "button".into(), name: "Send".into(), target: "send".into(), press: Some(browser::PRESS_SEND), ..ObservedRow::default() });
+                if sidebar {
+                    observed.rows.push(TheBox::link("Dee Visitor", "dee-visitor"));
+                    observed.rows.push(item("Dee Visitor", "dee-visitor", "People also viewed", "urn:li:msg:98"));
+                }
             }
         }
         observed
@@ -559,8 +577,8 @@ fn a_send_journals_what_it_saw_types_and_presses_once_and_a_repeat_under_its_key
     assert_eq!(journal.len(), 1);
     assert_eq!(
         (journal[0].seat, journal[0].before.len(), &journal[0].state, journal[0].word, journal[0].identity),
-        (id("seat"), 3, &SendState::Pressed, SendWord::Message, id("identity")),
-        "the ids it saw before the press: two by the page's text, one by the box's attribution"
+        (id("seat"), 2, &SendState::Pressed, SendWord::Message, id("identity")),
+        "the ids it saw before the press: one by the conversation's page text, one by the box's attribution (the header's `Me` is no message: the fifth run, item 4)"
     );
     let stored = bench.core.store.snapshot().scan(&kinds::SEND, &[]);
     assert!(!stored[0].1.body.windows(WORDS.len()).any(|w| w == WORDS.as_bytes()), "the journal holds no word of the send");
@@ -860,4 +878,20 @@ fn as_shipped_the_look_up_never_answers_taken_on_a_message_that_merely_stands_at
         assert_eq!(bench.run::<_, LookedUp>(&verbs::LOOKUP, &ask, Vec::new()).unwrap(), LookedUp::CannotTell, "{word}");
         assert!(bench.core.calls.borrow().is_empty(), "{word}: the page is not looked at");
     }
+}
+
+/// THE FIFTH RUN, item 4 (HIGH conversation.rs:66): participants and messages come from the conversation's own part
+/// of the look (the subtree of its one `log` row; old `page_text.rs` and `normalize_keys.rs` read the tool's section
+/// `conversation`). A sidebar's preview and a profile after the conversation, each with an id the page gives it, are
+/// neither a message nor a participant; a look that shows no conversation part refuses the pull and hands on nothing.
+#[test]
+fn a_sidebar_row_and_a_foreign_profile_are_never_handed_on_and_a_look_without_the_conversation_refuses_the_pull() {
+    let mut bench = Bench::new(Site::Sidebar);
+    let ask = PullRequest { identity: id("identity"), from: ME.1.into(), cursor: None };
+    let pulled: Pulled = bench.run(&verbs::PULL_PLAN, &ask, Vec::new()).unwrap();
+    let page: PulledPage = postcard::from_bytes(&pulled.bytes).unwrap();
+    assert_eq!(page.messages.iter().map(|m| (m.id.as_str(), m.from.as_str())).collect::<Vec<_>>(), vec![("urn:li:msg:1", ADA.1)], "only the open conversation's message");
+    bench.core.site.set(Site::NoConversationPart);
+    let refusal = bench.run::<_, Pulled>(&verbs::PULL_PLAN, &ask, Vec::new()).unwrap_err();
+    assert_eq!(refusal.word, words::CONVERSATION_NOT_SHOWN, "{refusal:?}");
 }

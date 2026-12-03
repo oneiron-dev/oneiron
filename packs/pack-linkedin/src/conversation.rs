@@ -4,8 +4,9 @@
 //! PORT of old `linkedin_connector/conversation_parse.rs` (the page-text reader, the time and date labels),
 //! `normalize_keys.rs` (the thread id from an address, the bounds of a thread's and a message's id) and the profile
 //! reader of `connector_call_transport.rs` (`profile_member`). The old explicit message objects came from the
-//! installed tool's JSON; the box's look carries no attribute of a row (NAMES-GAP[browser-automation]), so a message
-//! read here is the page's text with its old fallback id, made by the core's fingerprint.
+//! installed tool's JSON; the box's look now carries a message row's id and sender (BA-1). Only those are handed on by
+//! a pull (the fifth run): the page's text with its old fallback id is kept only for the ids a send saw before its
+//! press, behind the send's refusal.
 
 use crate::forms::{Observed, ObservedRow};
 use crate::page_text::normalize_whitespace;
@@ -57,13 +58,34 @@ pub fn signed_in(observed: &Observed) -> bool {
     at_linkedin && !["/login", "/uas/login", "/checkpoint", "/authwall", "/signup"].iter().any(|wall| path.starts_with(wall))
 }
 
-/// The page as text, links and the conversation it shows. `own_member` is the seat's own profile key (its address
-/// at the platform, with or without the old prefix `linkedin:member:`).
-pub fn read_page(observed: &Observed, own_member: &str) -> Page {
+/// The role of the row whose subtree is the open conversation: ARIA's `log`, the role of a live record of messages.
+/// The box's look names no section of a page (NAMES-GAP[browser-automation]); a live page whose conversation is not
+/// one such row refuses the pull (fail closed).
+pub const CONVERSATION_ROLE: &str = "log";
+
+/// The open conversation's own part of the look (PORT of old `page_text.rs` and `normalize_keys.rs`, which read the
+/// tool's section `conversation` and its references): the rows under the ONE row of role [`CONVERSATION_ROLE`],
+/// deeper than it, up to the next row that is not. None when the look shows none or two: then no row of the page is a
+/// participant or a message of the thread (a sidebar, a header and trailing text are never one).
+pub fn conversation_part(observed: &Observed) -> Option<&[ObservedRow]> {
+    let rows = &observed.rows[..observed.rows.len().min(MAX_ROWS_READ)];
+    let mut heads = rows.iter().enumerate().filter(|(_, row)| row.role == CONVERSATION_ROLE && row.secret.is_none());
+    let (at, head) = heads.next()?;
+    if heads.next().is_some() {
+        return None;
+    }
+    let end = rows[at + 1..].iter().position(|row| row.depth <= head.depth).map_or(rows.len(), |n| at + 1 + n);
+    Some(&rows[at + 1..end])
+}
+
+/// The conversation's part (`rows`, [`conversation_part`]) as text and links, with the conversation the address names.
+/// `own_member` is the seat's own profile key (its address at the platform, with or without the old prefix
+/// `linkedin:member:`).
+pub fn read_page(address: &str, rows: &[ObservedRow], own_member: &str) -> Page {
     let own_member = own_member.strip_prefix("linkedin:member:").unwrap_or(own_member);
-    let mut page = Page { thread: thread_id_from_url(&observed.address), ..Page::default() };
+    let mut page = Page { thread: thread_id_from_url(address), ..Page::default() };
     let mut lines = Vec::new();
-    for row in observed.rows.iter().take(MAX_ROWS_READ) {
+    for row in rows.iter().take(MAX_ROWS_READ) {
         let name = normalize_whitespace(&row.name);
         if name.is_empty() || row.press.is_some() || row.secret.is_some() || row.role == "textbox" || row.role == "button" {
             continue;
@@ -136,25 +158,34 @@ pub fn composer(observed: &Observed) -> Option<&ObservedRow> {
     boxes.next().is_none().then_some(first)
 }
 
-/// The messages the box ATTRIBUTES (BA-1: a row with the id the page gives its item and whom it is from), with the
-/// sender's profile key (or the sender as the driver read it). A row the box masked or marked secret is none.
+/// The messages of the conversation's part the box ATTRIBUTES (BA-1: a row with the id the page gives its item and
+/// whom it is from), with the sender's profile key (or the sender as the driver read it). None outside that part.
 pub fn attributed_messages(observed: &Observed) -> Vec<(PageMessage, String)> {
-    let masked = |value: &str| value.trim().is_empty() || value.contains("[secret]");
-    observed
-        .rows
-        .iter()
-        .take(MAX_ROWS_READ)
-        .filter(|row| row.secret.is_none())
-        .filter_map(|row| {
-            let (id, from) = (row.item_id.as_deref()?, row.item_from.as_deref()?);
-            if masked(id) || masked(from) {
-                return None;
-            }
-            let id = normalize_message_id(id)?;
-            let from = profile_member(from).unwrap_or_else(|| from.trim().to_owned());
-            Some((PageMessage { sender: Some(from.clone()), id, text: normalize_whitespace(&row.name) }, from))
-        })
-        .collect()
+    conversation_part(observed).map(conversation_items).unwrap_or_default().into_iter().flatten().collect()
+}
+
+/// The messages of the conversation's part (`rows`), in page order: `Some` with LinkedIn's own id and its sender;
+/// `None` for a message the page shows with no id of the site's own (a row the box marks as an item with a blank,
+/// masked or overlong id or sender, or a turn's words in page text after a time label): history that cannot be
+/// identified. No id is ever made from a time label, the words or a count. A row marked secret is no message.
+pub fn conversation_items(rows: &[ObservedRow]) -> Vec<Option<(PageMessage, String)>> {
+    fn usable(value: Option<&str>) -> Option<&str> {
+        value.filter(|value| !value.trim().is_empty() && !value.contains("[secret]")).map(str::trim)
+    }
+    let mut after_time_label = false;
+    let mut items = Vec::new();
+    for row in rows.iter().take(MAX_ROWS_READ).filter(|row| row.secret.is_none()) {
+        let name = normalize_whitespace(&row.name);
+        if row.item_id.is_some() || row.item_from.is_some() {
+            let id = usable(row.item_id.as_deref()).and_then(normalize_message_id);
+            let from = usable(row.item_from.as_deref()).map(|from| profile_member(from).unwrap_or_else(|| from.to_owned()));
+            items.push(id.zip(from).map(|(id, from)| (PageMessage { sender: Some(from.clone()), id, text: name.clone() }, from)));
+        } else if after_time_label && row.role == "text" && !name.is_empty() && !looks_like_linkedin_time(&name) {
+            items.push(None);
+        }
+        after_time_label = row.role == "text" && looks_like_linkedin_time(&name);
+    }
+    items
 }
 
 /// A thread id trimmed; none when blank, longer than [`MAX_THREAD_ID_BYTES`] or holding whitespace or a delimiter
