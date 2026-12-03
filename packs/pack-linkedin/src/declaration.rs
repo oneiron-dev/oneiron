@@ -58,9 +58,13 @@ pub fn declaration() -> Declaration {
     };
     // Its entries and its journal, the read of who speaks (the member's own addresses), and the box's verbs its
     // entries call on the member's seat: the read of a seat, the look, the act that types the words, the step list
-    // that proves them typed, the press prepared and the press of a send.
+    // that proves them typed, the press prepared and the press of a send. AND THE CORE'S READ: an inner act's view is
+    // narrowed to the reader of every holder on the way, this pack included, and the member's seat row takes the
+    // readers of its run's private record; without the read the box answers the member's own seat `no_such_seat`.
+    // A pack that drives a member's seat is shown the member's pages anyway.
     d.grant_asked = GrantAsked {
         powers: [
+            core_pack_api::decls::grant::powers::READ,
             verbs::DESCRIBE,
             verbs::ENCODE,
             verbs::LOOKUP,

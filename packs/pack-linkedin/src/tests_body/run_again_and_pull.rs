@@ -1,7 +1,7 @@
 //! The doors of a send's run again after the Owner's yes or no on its held press, of the journal's guard, and of the
 //! pull, on the bench of `tests_body` (which names an inner call as the Gate does: the outer act, the call's number in
-//! the run, the verb). THROUGH THE BASE HOST WITH THE REAL GATE THE PRESS IS NOT REACHED TODAY (G74, and LI-RB1 with
-//! the real box): what these doors prove of a held press is proved on the bench only.
+//! the run, the verb). THROUGH THE BASE HOST WITH THE REAL GATE THE PRESS IS NOT REACHED TODAY (G74, with the stand-in
+//! and with the real box): what these doors prove of a held press is proved on the bench only.
 
 use super::*;
 
