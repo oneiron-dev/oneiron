@@ -228,6 +228,8 @@ fn a_member_with_no_role_on_the_lane_reads_no_period_and_no_arm_of_it() {
     let out_of_reach = refused(vault.call_as(&reader.key, verbs::ARM_LIST, &ArmListArgs::default(), lane));
     assert!(out_of_reach.word.as_str().starts_with("grant."), "the Gate refuses a Grant that does not reach the lane: {out_of_reach:?}");
     assert_eq!(refused(vault.call_as(&reader.key, verbs::ARM_LIST, &ArmListArgs::default(), elsewhere)).word, words::NO_LANE, "no lane where no allowance is set");
+    // The Owner himself, at the vault's level, reads no lane: a lane's verbs are called at its project.
+    assert_eq!(refused(vault.owner_answer(verbs::ARM_LIST, &ArmListArgs::default(), Place::whole_world(world()))).word, words::NO_LANE);
     // Even with a lane of their own there, they read none of the first lane's arms.
     make_it_a_lane(&mut vault, elsewhere);
     let (bytes, _) = done(vault.call_as(&reader.key, verbs::ARM_LIST, &ArmListArgs::default(), elsewhere), &verbs::ARM_LIST);

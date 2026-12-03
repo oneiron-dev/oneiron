@@ -102,6 +102,8 @@ NOT kept, each with its reason:
 - `// CHOICE[lane-family-place]`: every verb acts at the LANE's project and a family is an id in the input. The
   design acts on an arm "at the family" (a child project); a place does not nest projects, and the lane's keys are
   read at the lane.
+- A lane's verbs are called at the project's OWN place (the whole project): a call at the vault's level or at a part
+  of the project is refused `lane.no_lane`, so one project is one lane with one set of rows.
 - `// CHOICE[lane-admit-undo]`: the undo of `lane.arm.admit` is declared as `lane.arm.invalid` (reason: withdrawn),
   not `lane.arm.kill` as the brief has it: a kill scores a loss in the family's next division.
 - `// CHOICE[lane-overdue-machine]`: the job `lane.review.overdue` fires on the machine of the promote, not "on the

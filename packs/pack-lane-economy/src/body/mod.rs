@@ -15,7 +15,7 @@ use crate::{arm::RungEnd, arm::RungState, declaration, gpu, hooks, jobs, keys, k
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::scope::{Axis, Moment};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Phase, Pin, read_input};
 use serde::de::DeserializeOwned;
@@ -74,8 +74,11 @@ impl LaneBody {
     /// `lane.period` is not set (0).
     pub(crate) fn lane(&self, cx: &ActContext) -> Result<Lane, Refusal> {
         let (allowance_secs, period_secs) = (self.number(cx, &keys::ALLOWANCE)?, self.number(cx, &keys::PERIOD)?);
-        if allowance_secs == 0 || period_secs == 0 {
-            return Err(Refusal::new(words::NO_LANE, "no lane at this place: the Owner sets lane.allowance and lane.period at the lane's project"));
+        // A lane is a project: its verbs are called at the project's own place, where its rows lie. A call at the
+        // vault's level, or at a part of the project, would read and write another set of rows.
+        let at_a_project = matches!(cx.place.project, Axis::One(_)) && cx.place.facet == Axis::Whole && cx.place.relationship == Axis::Whole;
+        if allowance_secs == 0 || period_secs == 0 || !at_a_project {
+            return Err(Refusal::new(words::NO_LANE, "no lane at this place: a lane is a project where the Owner set lane.allowance and lane.period, and its verbs are called at that project"));
         }
         let list = |key: &Name| self.value(cx, key).as_list().map(<[Value]>::to_vec).ok_or_else(|| policy_refused(key.as_str()));
         // The offers a lane manages are named once each, none blank (the old line's check).
