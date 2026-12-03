@@ -466,8 +466,6 @@ pub struct EntryRow {
     pub campaign: Id,
     pub person: EntityId,
     pub step: Id,
-    /// The head of the membership the entry was armed for.
-    pub head: ClaimId,
     pub state: EntryState,
     pub due: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]

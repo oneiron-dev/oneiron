@@ -177,7 +177,7 @@ pub(crate) fn accept(call: &Call, named: ProposalRef) -> Result<Answer, Refusal>
     let accepted = rows::claims::<MemberStored>(call, &kinds::MEMBER, named.person).into_iter().find(|head| head.id == named.claim).ok_or_else(gone)?;
     let launched = campaign::load(call, accepted.value.campaign).ok().filter(|(_, _, stored)| stored.state == CampaignState::Launched);
     match launched {
-        Some((row, _, _)) if accepted.value.state == MemberStateSeen::Enrolled => Ok(send::arm_first(call, answer, row.place, accepted.value.campaign, named.person, accepted.value.enrollment, named.claim)?.0),
+        Some((row, _, _)) if accepted.value.state == MemberStateSeen::Enrolled => Ok(send::arm_first(call, answer, row.place, accepted.value.campaign, named.person, accepted.value.enrollment)?.0),
         _ => Ok(answer),
     }
 }

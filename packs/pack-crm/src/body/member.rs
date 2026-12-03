@@ -149,7 +149,7 @@ pub(crate) fn enroll(call: &Call, named: EnrollArgs) -> Result<Answer, Refusal> 
     let answer = answered(head, reconciled.value.state, 0, batch, receipt_word(reconciled.value.state))?;
     // A new member of a launched campaign is due its first step, once the membership is believed.
     if landed && before.is_none() && reconciled.outcome == Reconciled::Applied && campaign.state == CampaignState::Launched {
-        let (answer, armed) = send::arm_first(call, answer, campaign_row.place, named.campaign, named.person, enrollment, head)?;
+        let (answer, armed) = send::arm_first(call, answer, campaign_row.place, named.campaign, named.person, enrollment)?;
         return Ok(Answer { output: postcard::to_allocvec(&MemberAnswer { head, state: seen(reconciled.value.state), armed }).expect("plain data"), ..answer });
     }
     Ok(answer)
@@ -224,7 +224,7 @@ pub(crate) fn suppress(call: &Call, named: PersonRef) -> Result<Answer, Refusal>
 pub(crate) fn arm_first_steps(call: &Call, campaign: Id, place: Place, mut answer: Answer) -> Result<Answer, Refusal> {
     for (person, member) in members_of(call, campaign)? {
         if member.state() == MemberState::Enrolled {
-            answer = send::arm_first(call, answer, place, campaign, person, member.enrollment, member.head().id)?.0;
+            answer = send::arm_first(call, answer, place, campaign, person, member.enrollment)?.0;
         }
     }
     Ok(answer)

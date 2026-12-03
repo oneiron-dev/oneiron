@@ -32,7 +32,7 @@ use crate::sticky_sender::{SenderBinding, bind_sticky_sender};
 use crate::{keys, kinds, purposes, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{ClaimId, EntityId, RecordId, record_key};
+use core_pack_api::rows::memory::{EntityId, RecordId, record_key};
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, RowKey};
 use core_pack_api::{ActInput, Answer, InnerCall, Recipient, RecipientRole, armed_about};
@@ -65,7 +65,7 @@ fn put_entry(call: &Call, key: RowKey, place: Place, row: &EntryRow) -> Result<B
 
 /// Arms one entry for its due moment, where none stands for it yet: one entry is one send.
 #[allow(clippy::too_many_arguments)]
-fn arm(call: &Call, mut answer: Answer, place: Place, campaign: Id, person: EntityId, enrollment: Id, head: ClaimId, step: Id, due: u64) -> Result<(Answer, u32), Refusal> {
+fn arm(call: &Call, mut answer: Answer, place: Place, campaign: Id, person: EntityId, enrollment: Id, step: Id, due: u64) -> Result<(Answer, u32), Refusal> {
     let key = entry_key(person, entry_id(campaign, person, enrollment, step));
     // An entry that stands is not made again. One that is still due is armed again for its own moment (a firing
     // refused while the campaign was paused left it unarmed); one that was handed over is left alone.
@@ -76,16 +76,16 @@ fn arm(call: &Call, mut answer: Answer, place: Place, campaign: Id, person: Enti
     if call.view.get(&key).is_some() {
         return Ok((answer, 0));
     }
-    let written = put_entry(call, key.clone(), place, &EntryRow { campaign, person, step, head, state: EntryState::Due, due, outgoing: None })?;
+    let written = put_entry(call, key.clone(), place, &EntryRow { campaign, person, step, state: EntryState::Due, due, outgoing: None })?;
     answer.batch = answer.batch.and(written);
     Ok((answer.arming(verbs::STEP_DUE, key, Moment(due.saturating_mul(1000))), 1))
 }
 
 /// Arms the first step of the campaign's program for one member, due after that step's own wait.
-pub(crate) fn arm_first(call: &Call, answer: Answer, place: Place, campaign: Id, person: EntityId, enrollment: Id, head: ClaimId) -> Result<(Answer, u32), Refusal> {
+pub(crate) fn arm_first(call: &Call, answer: Answer, place: Place, campaign: Id, person: EntityId, enrollment: Id) -> Result<(Answer, u32), Refusal> {
     let first = campaign::program(call, campaign).and_then(|program| program.steps.first().copied()).and_then(|id| Some((id, campaign::step(call, id)?.1)));
     match first {
-        Some((id, step)) => arm(call, answer, place, campaign, person, enrollment, head, id, call.now_secs().saturating_add(step.after_secs)),
+        Some((id, step)) => arm(call, answer, place, campaign, person, enrollment, id, call.now_secs().saturating_add(step.after_secs)),
         None => Ok((answer, 0)),
     }
 }
@@ -123,7 +123,7 @@ pub(crate) fn due(call: &Call, input: &[u8]) -> Result<Answer, Refusal> {
 pub(crate) fn by_hand(call: &Call, named: StepSendArgs, recipients: &[Recipient]) -> Result<Answer, Refusal> {
     let member = member::of(call, named.person, named.campaign)?.ok_or_else(|| refuse(words::NO_SUCH_ROW, "that person is no member of that campaign here"))?;
     let key = entry_key(named.person, entry_id(named.campaign, named.person, member.enrollment, named.step));
-    let (place, entry) = read_entry(call, &key).unwrap_or((call.cx.place, EntryRow { campaign: named.campaign, person: named.person, step: named.step, head: member.head().id, state: EntryState::Due, due: call.now_secs(), outgoing: None }));
+    let (place, entry) = read_entry(call, &key).unwrap_or((call.cx.place, EntryRow { campaign: named.campaign, person: named.person, step: named.step, state: EntryState::Due, due: call.now_secs(), outgoing: None }));
     hand_over(call, key, place, entry, Some(recipients))
 }
 
@@ -203,7 +203,7 @@ fn hand_over(call: &Call, key: RowKey, place: Place, entry: EntryRow, named: Opt
     let drafted: DraftOutput = answered!(nested(call, &leans::MAIL_DRAFT_PUT, &draft, made_from.clone()));
     let head: DraftViewHead = answered!(nested(call, &leans::MAIL_DRAFT_READ, &OutgoingRef { outgoing: drafted.outgoing }, Vec::new()));
     // This pack's own row, made BEFORE the send is asked: nothing that can refuse stands after the send.
-    let after = EntryRow { state: EntryState::Sending, outgoing: Some(drafted.outgoing), head: member.head().id, ..entry };
+    let after = EntryRow { state: EntryState::Sending, outgoing: Some(drafted.outgoing), ..entry };
     let batch = put_entry(call, key.clone(), place, &after)?;
     // The sending pack's own send of exactly that revision: judged, and asked, by itself.
     made_from.push(record_key(RecordId(head.draft)));
@@ -248,7 +248,7 @@ fn settle(call: &Call, key: RowKey, place: Place, entry: EntryRow) -> Result<Ans
         let next = campaign::program(call, after.campaign).and_then(|program| program.steps.iter().skip_while(|id| **id != after.step).nth(1).copied());
         let member = member::of(call, after.person, after.campaign)?.filter(|member| member.state() == MemberState::Enrolled);
         if let (Some(next), Some(member)) = (next, member) {
-            answer = arm(call, answer, place, after.campaign, after.person, member.enrollment, member.head().id, next, call.now_secs())?.0;
+            answer = arm(call, answer, place, after.campaign, after.person, member.enrollment, next, call.now_secs())?.0;
         }
         answer = answer.ending_in(words::SENT);
     }
