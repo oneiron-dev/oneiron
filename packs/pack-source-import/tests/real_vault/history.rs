@@ -98,3 +98,20 @@ fn a_source_that_returns_to_earlier_words_brings_the_stored_version_back_and_lan
     assert!(standing(&mut vault, april_again.batch).iter().any(|text| text.contains("forty-two")), "the return undone: April's version stands again");
     assert_eq!(stored_documents(&mut vault).len(), 2);
 }
+
+/// Of two items one export gives under one id, the first stands (`LeftOutWhy::Twice` says so): a later one that
+/// has no words does not push the earlier, readable one out.
+#[test]
+fn of_two_items_an_export_gives_under_one_id_the_first_stands_and_a_later_one_with_no_words_does_not_push_it_out() {
+    use pack_source_import::forms::{Adapter, Format, LeftOutWhy};
+    let export = r#"[{"conversation_id":"c-1","title":"A trip","create_time":1757840000.0,"mapping":{
+        "root":{"id":"root","parent":null,"children":["u1"],"message":null},
+        "u1":{"id":"u1","parent":"root","children":["a1"],"message":{"id":"u1","author":{"role":"user"},"create_time":1757840010.0,"content":{"content_type":"text","parts":["Is the coast a good day trip?"]},"recipient":"all"}},
+        "a1":{"id":"a1","parent":"u1","children":[],"message":{"id":"a1","author":{"role":"assistant"},"create_time":1757840015.0,"content":{"content_type":"text","parts":["Yes, fifteen minutes by train."]},"recipient":"all"}}}},
+      {"conversation_id":"c-1","title":"A trip","create_time":1757850000.0,"mapping":{"root":{"id":"root","parent":null,"children":[],"message":null}}}]"#;
+    let mut vault = installed();
+    let source = crate::fixtures::attach(&mut vault, Adapter::Shipped(Format::ChatgptExport), false);
+    let ran = run(&mut vault, source, export.as_bytes(), None);
+    assert_eq!(ran.counts, Counts { seen: 1, landed: 1, left_out: 1, ..Counts::default() }, "the first, readable one lands");
+    assert_eq!(ran.left_out.iter().map(|left| left.why).collect::<Vec<_>>(), [LeftOutWhy::Twice]);
+}

@@ -95,6 +95,12 @@ fn from_filler(act: &Act, pack: &core_pack_api::base::register::Name, source: Id
                 Ok(read) => read,
                 Err(held) => return Ok(FromFiller::Held(held)),
             };
+            // The read is accepted only for the item that was asked for: an answer under another id has not given
+            // this item, and its words are not stored under this item's key.
+            if read.id != item.id {
+                gathered.left_out.push((item.id, this, LeftOutWhy::Unreadable));
+                continue;
+            }
             if !read.readers.is_empty() {
                 gathered.names_readers.insert(item.id.clone());
             }
@@ -197,6 +203,18 @@ fn missing<'a>(act: &'a Act, source: &SourceRow, complete: bool, ledger: &'a BTr
     ledger.iter().filter(move |(item, row)| retracts && row.state == ItemState::Landed && !seen.contains(item) && act.stands(row.document))
 }
 
+/// Where in the source's order each item's id is FIRST given, over what was gathered and what was left out: of two
+/// entries under one id the first stands, whatever the second is (`LeftOutWhy::Twice`).
+fn first_given(source: Id, gathered: &Gathered) -> BTreeMap<Id, u32> {
+    let mut first = BTreeMap::new();
+    let landed = gathered.items.iter().map(|given| (&given.own_id, given.ordinal));
+    for (own_id, ordinal) in landed.chain(gathered.left_out.iter().map(|(own_id, ordinal, _)| (own_id, *ordinal))) {
+        let at = first.entry(item_id(source, own_id)).or_insert(ordinal);
+        *at = (*at).min(ordinal);
+    }
+    first
+}
+
 /// `import.plan`: the dry run. It gathers as a run does and writes nothing; a filler's items are listed, not read.
 pub(crate) fn plan(act: &Act, args: Run) -> Result<Answer, Refusal> {
     let (place, source) = attached(act, args.source)?;
@@ -208,15 +226,23 @@ pub(crate) fn plan(act: &Act, args: Run) -> Result<Answer, Refusal> {
     };
     let mut counts = Counts { known: unchanged.len() as u32, ..Counts::default() };
     let mut seen: BTreeSet<Id> = unchanged.into_iter().collect();
-    let mut left_out: Vec<LeftOut> = gathered.left_out.iter().map(|(own_id, ordinal, why)| LeftOut { item: item_id(args.source, own_id), ordinal: *ordinal, why: *why }).collect();
+    let (first, unchanged) = (first_given(args.source, &gathered), seen.clone());
+    let stands = |item: &Id, ordinal: u32| first.get(item) == Some(&ordinal) && !unchanged.contains(item);
+    let left = |(own_id, ordinal, why): &(String, u32, LeftOutWhy)| {
+        let item = item_id(args.source, own_id);
+        LeftOut { item, ordinal: *ordinal, why: if stands(&item, *ordinal) { *why } else { LeftOutWhy::Twice } }
+    };
+    let mut left_out: Vec<LeftOut> = gathered.left_out.iter().map(left).collect();
     seen.extend(left_out.iter().map(|left| left.item));
     let hashed = gathered.items.iter().map(|given| (item_id(args.source, &given.own_id), given.ordinal, Some(ContentHash::of(given.text.as_bytes()))));
     let listed = gathered.unread.iter().map(|own_id| (item_id(args.source, own_id), 0, None));
     for (item, ordinal, hash) in hashed.chain(listed) {
-        if !seen.insert(item) {
+        // A read item stands when it is the first given under its id; a listed one, when no entry came before it.
+        if if hash.is_some() { !stands(&item, ordinal) } else { seen.contains(&item) } {
             left_out.push(LeftOut { item, ordinal, why: LeftOutWhy::Twice });
             continue;
         }
+        seen.insert(item);
         match ledger.get(&item).map(|row| (row, act.landed(row.document))) {
             None => counts.landed += 1,
             // Its document was erased here: it does not land again.
@@ -273,18 +299,22 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
     let mut counts = Counts { known: unchanged.len() as u32, ..Counts::default() };
     let mut seen: BTreeSet<Id> = unchanged.into_iter().collect();
     let mut left_out: Vec<LeftOut> = Vec::new();
+    // Of two entries under one id the first given stands, whatever the second is.
+    let (first, unchanged) = (first_given(args.source, &gathered), seen.clone());
+    let stands = |item: &Id, ordinal: u32| first.get(item) == Some(&ordinal) && !unchanged.contains(item);
     // An item left out was still given by the source: it is seen, so a rescan leaves what it became alone.
     for (own_id, ordinal, why) in &gathered.left_out {
         let item = item_id(args.source, own_id);
         seen.insert(item);
-        left_out.push(LeftOut { item, ordinal: *ordinal, why: *why });
+        left_out.push(LeftOut { item, ordinal: *ordinal, why: if stands(&item, *ordinal) { *why } else { LeftOutWhy::Twice } });
     }
     for given in &gathered.items {
         let item = item_id(args.source, &given.own_id);
-        if !seen.insert(item) {
+        if !stands(&item, given.ordinal) {
             left_out.push(LeftOut { item, ordinal: given.ordinal, why: LeftOutWhy::Twice });
             continue;
         }
+        seen.insert(item);
         let hash = ContentHash::of(given.text.as_bytes());
         let read = ledger.get(&item);
         let earlier = read.map(|row| (row, act.landed(row.document)));

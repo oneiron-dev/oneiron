@@ -111,6 +111,16 @@ fn a_slack_export_is_one_document_of_turns_for_each_conversation_with_each_speak
     assert_eq!(gathered.names_readers.iter().collect::<Vec<_>>(), [&gathered.items[0].own_id], "the channel's own members come with it: the run decides by them");
     let turns: Vec<Turn> = postcard::from_bytes(&gathered.items[0].original).expect("turns");
     assert_eq!(turns.iter().map(|turn| (turn.speaker.as_str(), turn.at_ms, turn.text.as_str())).collect::<Vec<_>>(), [("owen", Some(1_761_955_300_000), "is the venue booked?"), ("Yuki", Some(1_761_955_400_000), "the venue is booked")]);
+    // A day's file that does not read: its conversation still comes, the snapshot is said not complete (a standing
+    // source retracts nothing on it) and the file is counted. A LIST that does not read is no export at all: the
+    // conversations it would have named must not look removed.
+    let mut torn = files.clone();
+    torn.push(("general/2026-11-02.json".to_owned(), vec![0xff, 0xfe, 0x00, 0xc3]));
+    let gathered = gather(Format::SlackExport, &zip_of(&torn), Some("Example"), &BOUNDS).expect("gathered");
+    assert!(!gathered.complete && gathered.items.len() == 1 && gathered.not_landed.other >= 1, "a day that does not read leaves the read incomplete and is counted: {:?}", gathered.not_landed);
+    let mut no_list = files.clone();
+    no_list[1].1 = vec![0xff, 0xfe, 0x00, 0xc3];
+    assert_eq!(gather(Format::SlackExport, &zip_of(&no_list), Some("Example"), &BOUNDS).expect_err("a list that does not read").word, words::EXPORT_UNREADABLE);
     // An archive with no list of members is no Slack export.
     assert_eq!(gather(Format::SlackExport, &zip_of(&files[1..]), None, &BOUNDS).expect_err("no users.json").word, words::EXPORT_UNREADABLE);
 }

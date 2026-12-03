@@ -259,22 +259,36 @@ fn slack_export(bytes: &[u8], stem: Option<&str>, bounds: &Bounds) -> Result<Gat
     let unreadable = || Refusal::new(words::EXPORT_UNREADABLE, "the upload does not read as a Slack export");
     let mut archive = checked(bytes, bounds.archive_entries)?;
     let entries: Vec<_> = archive.entries().iter().map(|entry| (entry.path.clone(), entry.directory)).collect();
-    let (mut files, mut decoded) = (Vec::new(), 0u64);
+    let (mut files, mut decoded, mut unread) = (Vec::new(), 0u64, 0u32);
     for (at, (path, directory)) in entries.into_iter().enumerate() {
         if directory || path.extension().and_then(|e| e.to_str()) != Some("json") {
             continue;
         }
-        let Ok(read) = archive.read_entry(at, EntryReader::Json, bounds.record_bytes as u64) else { continue };
-        decoded = decoded.saturating_add(read.len() as u64);
+        let name = path.to_string_lossy().replace('\\', "/");
+        let read = archive.read_entry(at, EntryReader::Json, bounds.record_bytes as u64).ok();
+        decoded = decoded.saturating_add(read.as_ref().map_or(0, |read| read.len() as u64));
         if decoded > DECODED_BYTES_CEILING {
             return refuse(words::OVER_CEILING, format!("the files read from one archive have at most {DECODED_BYTES_CEILING} bytes in all"));
         }
-        let Ok(text) = String::from_utf8(read) else { continue };
-        files.push(SlackExportFile { path: path.to_string_lossy().replace('\\', "/"), text });
+        let Some(text) = read.and_then(|read| String::from_utf8(read).ok()) else {
+            // A list of the export (a file at its top) names its members or its conversations: read without it,
+            // they would look removed, and a standing source would retract them. A day's file that does not read
+            // is counted and the read is said not complete (old `ingest/history/slack.rs`: a malformed file is
+            // counted on its conversation, never dropped in silence).
+            if !name.contains('/') {
+                return Err(unreadable());
+            }
+            unread += 1;
+            continue;
+        };
+        files.push(SlackExportFile { path: name, text });
     }
     let workspace = slack::decode(&SlackExport { workspace: stem.unwrap_or("workspace").to_owned(), files }, bounds.record_bytes).map_err(|_| unreadable())?;
     let named = workspace.members.iter().map(|member| (slack::said_by(&member.id), member.name.clone())).collect();
-    Ok(threads(workspace.conversations, bounds, &named))
+    let mut gathered = threads(workspace.conversations, bounds, &named);
+    gathered.complete &= unread == 0;
+    gathered.not_landed.other += unread;
+    Ok(gathered)
 }
 
 /// A dropped transcript: one document of turns, or a plain document when no line holds a turn.
@@ -300,14 +314,17 @@ fn transcript(text: &str, own_id: &str, bounds: &Bounds) -> Result<Gathered, Ref
 fn normalized(source: &dyn IngestSource, bytes: &[u8], stem: Option<&str>, bounds: &Bounds) -> Result<Gathered, Refusal> {
     let batch = source.normalize(text_of(bytes, bounds.record_bytes)?).or_else(|_| refuse(words::EXPORT_UNREADABLE, "the upload does not read as its format"))?;
     let whole = stem.unwrap_or("conversation");
+    // The threads in the order the records first name them; each thread's place is looked up, not searched for.
     let mut threads: Vec<(String, Vec<Turn>)> = Vec::new();
+    let mut place_of: BTreeMap<String, usize> = BTreeMap::new();
     for record in batch.records {
         let thread = record.thread_id.unwrap_or_else(|| whole.to_owned());
         let turn = Turn { speaker: record.speaker.unwrap_or_else(|| history::UNKNOWN_SPEAKER.to_owned()), at_ms: record.occurred_at.and_then(|at| i64::try_from(at).ok()), text: record.text };
-        match threads.iter_mut().find(|(id, _)| *id == thread) {
-            Some((_, turns)) => turns.push(turn),
-            None => threads.push((thread, vec![turn])),
-        }
+        let at = *place_of.entry(thread.clone()).or_insert_with(|| {
+            threads.push((thread, Vec::new()));
+            threads.len() - 1
+        });
+        threads[at].1.push(turn);
     }
     let mut gathered = Gathered { complete: true, ..Gathered::default() };
     for (ordinal, (thread, turns)) in threads.into_iter().enumerate() {

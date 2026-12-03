@@ -94,7 +94,9 @@ impl CompiledBody for Drive {
             let (_, text) = files().into_iter().find(|(id, _)| id == &asked.id).ok_or_else(unreadable)?;
             // A file whose name starts with `shared-` is one the drive shares with a reader it names.
             let readers = if asked.id.starts_with("shared-") { vec!["a-reader-of-the-drive@example.com".to_owned()] } else { Vec::new() };
-            let read = ItemRead { id: asked.id.clone(), title: asked.id, content: ItemContent::Document { original: text.clone().into_bytes(), text }, readers };
+            // A file whose name starts with `misfiled-` is answered under another item's id.
+            let id = if asked.id.starts_with("misfiled-") { "another-file.txt".to_owned() } else { asked.id.clone() };
+            let read = ItemRead { id, title: asked.id, content: ItemContent::Document { original: text.clone().into_bytes(), text }, readers };
             return answer(encode(&read), Batch::new().put(Draft::of(reads, READS, cx.place, &(count + 1))));
         }
         Err(unreadable())
@@ -261,4 +263,19 @@ fn an_item_whose_source_names_its_readers_is_left_out_with_its_reason_and_is_nev
     // It stays left out on a later run: the reason is said each time, and nothing lands.
     let again: Ran = vault.owner(verbs::RUN, &Run { source, upload: None, file_stem: None }, home());
     assert_eq!(again.counts, Counts { seen: 2, known: 1, left_out: 1, ..Counts::default() });
+}
+
+/// A read is accepted only for the item that was asked for: a filler that answers under another id has not given
+/// that item, so it is left out as unreadable and its neighbour lands.
+#[test]
+fn a_read_that_answers_under_another_items_id_is_left_out_as_unreadable_and_its_neighbour_lands() {
+    let (declaration, body) = drive();
+    let mut vault = installed_with(declaration, body);
+    put(&mut vault, "ledger.txt", Some("The curlew ledger for March."));
+    put(&mut vault, "misfiled-minutes.txt", Some("Minutes filed under another name."));
+    let source = attach(&mut vault, Adapter::Filler(PACK), false);
+    let ran: Ran = vault.owner(verbs::RUN, &Run { source, upload: None, file_stem: None }, home());
+    assert_eq!(ran.counts, Counts { seen: 2, landed: 1, left_out: 1, ..Counts::default() });
+    assert_eq!(ran.left_out.iter().map(|left| left.why).collect::<Vec<_>>(), [pack_source_import::forms::LeftOutWhy::Unreadable]);
+    assert_eq!(crate::fixtures::stored_documents(&mut vault), ["ledger.txt"]);
 }

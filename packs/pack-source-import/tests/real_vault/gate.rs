@@ -128,7 +128,9 @@ fn chatgpt_export() -> String {
 fn a_history_with_two_speakers_and_old_dates_lands_as_a_document_whose_turns_carry_the_stated_speaker_and_time_while_the_stamp_names_the_importer() {
     let mut vault = installed();
     let source = attach(&mut vault, Adapter::Shipped(Format::ChatgptExport), false);
-    let ran = run(&mut vault, source, chatgpt_export().as_bytes(), None);
+    let handed = upload(&mut vault, chatgpt_export().as_bytes());
+    let (bytes, receipt) = done(vault.owner_answer(verbs::RUN, &Run { source, upload: Some(handed), file_stem: None }, home()), &verbs::RUN);
+    let ran: Ran = decode(&bytes);
     assert_eq!(ran.counts, Counts { seen: 1, landed: 1, ..Counts::default() });
     let thread = documents_of(&mut vault, ran.batch)[0];
     let seen = turns(&mut vault, thread);
@@ -143,7 +145,7 @@ fn a_history_with_two_speakers_and_old_dates_lands_as_a_document_whose_turns_car
     // The stamp is the import's: the importer, at the moment of the run on the vault's own clock (which this
     // test's machine starts near zero), not a time the source stated.
     assert_eq!(seen.imported_by, vault.owner_person().0);
-    assert!(seen.imported_at.0 <= vault.now() && seen.imported_at.0 != 1_757_840_010_000 && seen.imported_at.0 != 1_757_840_015_000, "the stamp's moment is the import's, not the source's: {:?}", seen.imported_at);
+    assert_eq!(seen.imported_at, receipt.at, "the stamp's moment is the moment of the run's own receipt, not a time the source stated");
     let whole = document(&mut vault, thread);
     assert!(whole.of_turns && whole.title == "A trip" && whole.text.contains("assistant [1757840015000]: Yes, fifteen minutes by train."));
     // The same export again lands nothing.
