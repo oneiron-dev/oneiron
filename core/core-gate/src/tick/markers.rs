@@ -273,9 +273,6 @@ fn is_go(ask: &AskRow) -> bool {
     }
 }
 
-/// `checkin.settled`: the held act of that ask goes on (`call::resume_held`) on a go, and is
-/// dropped (`call::drop_held`) otherwise (step 3, 1.17 rows "resume" and "drop").
-///
 /// True when the held act of a settled ask takes words back: an act of the class erase (a pack's as well as the
 /// core's) or Memory's redaction (`memory.redact`, whose class is the one that deletes items). The fan-out's ruling
 /// REDACTION-SWEEP: a redaction owes what an erase owes.
@@ -283,6 +280,9 @@ fn takes_words_back(view: &dyn core_rows::store::View, ask: &AskRow) -> bool {
     ask.act.class == core_checkin::classes::ERASE || crate::call::read_held(view, &HeldId(ask.act.held_act)).is_some_and(|(held, _)| held.verb == crate::core_body::part_a::memory::REDACT)
 }
 
+/// `checkin.settled`: the held act of that ask goes on (`call::resume_held`) on a go, and is
+/// dropped (`call::drop_held`) otherwise (step 3, 1.17 rows "resume" and "drop").
+///
 /// The packs' need MR18-1 (the design's rule "an erase leaves nothing", step 3, 1.5): an erase whose ask settled is
 /// taken on FIRST, and so is a held redaction ([`takes_words_back`]), so a yes given between the Owner's confirm of
 /// one and this tick is read after its mark is in the store, and a held act whose chain read the row ends dropped
