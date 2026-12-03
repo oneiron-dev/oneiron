@@ -63,15 +63,20 @@ fn a_tools_row_is_keyed_under_its_servers_stored_id_and_a_slash() {
     assert!(of_tool != of_other && of_tool.key.len() == of_other.key.len(), "one key for each name, whatever the name's length");
 }
 
-/// The screen's finding is kept as the rule's fixed word: a finding may hold a place inside the server's own
-/// schema. Every rule but the text bound may be lifted by the Owner; a schema that does not resolve never.
+/// The screen's finding is TYPED: its rule is never read back from its text, which may end in the server's own
+/// words (the reading's line 2). A schema whose unsupported keyword is named like a rule did not resolve, and it
+/// is never lifted. Every rule but the text bound may be lifted by the Owner; a schema that does not resolve never.
 #[test]
-fn a_finding_is_kept_as_its_rules_word_and_only_a_rule_other_than_the_text_bound_may_be_lifted() {
-    use screening::{RULES, UNRESOLVED, may_be_lifted, rule_of};
+fn a_schema_that_did_not_resolve_is_typed_unresolved_whatever_its_text_ends_in_and_is_never_lifted() {
+    use crate::bounds::ParseBounds;
+    use screening::{ListedTool, RULES, ScreenPhrases, UNRESOLVED, may_be_lifted, screen_tool};
     for rule in RULES {
-        assert_eq!(rule_of(&format!("tool t: /properties/ignore previous instructions: {rule}")), rule);
+        let named_like_a_rule = serde_json::json!({"type": "object", "properties": {"q": {"type": "string", rule: true}}});
+        let tool = ListedTool { name: "t".into(), description: String::new(), input_schema: named_like_a_rule };
+        let found = screen_tool(&tool, &ScreenPhrases::default(), &ParseBounds::default(), &|_| false).unwrap_err();
+        assert_eq!(found.rule, UNRESOLVED, "{found:?}");
+        assert!(found.text.ends_with(rule), "the text ends in the server's word, the rule does not follow it: {found:?}");
     }
-    assert_eq!(rule_of("tool t: the schema does not resolve at /properties/x"), UNRESOLVED);
     let lifted: Vec<&str> = RULES.into_iter().filter(|rule| may_be_lifted(rule)).collect();
     assert_eq!(lifted.len(), 7, "seven rules may be lifted: {lifted:?}");
     assert!(!may_be_lifted("manifest text bound exceeded") && !may_be_lifted(UNRESOLVED));

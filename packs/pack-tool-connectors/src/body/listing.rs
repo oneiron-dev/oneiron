@@ -4,7 +4,7 @@ use super::{ToolsBody, encode, refuse};
 use crate::bounds::ParseBounds;
 use crate::declaration::{HIDDEN_INSTRUCTIONS, PARAMETER_INJECTION};
 use crate::forms::*;
-use crate::screening::{ListedTool, ScreenPhrases, may_be_lifted, rule_of, screen_tool};
+use crate::screening::{Finding, ListedTool, ScreenPhrases, UNRESOLVED, may_be_lifted, screen_tool};
 use crate::tool_schema::ResolvedToolSchema;
 use crate::{keys, ports, purposes, reply_wire, translate, words};
 use core_pack_api::base::fingerprint::Id;
@@ -230,7 +230,8 @@ impl ToolsBody {
         // The secret-shaped scan is the core's and a body cannot call it yet (the pack's need TOOLS-N2).
         let no_secret_scan = |_: &str| false;
         let canonical = |schema: &ResolvedToolSchema| serde_json::to_string(schema.canonical()).expect("a JSON value encodes");
-        let screened = |tool: &ListedTool| if screen_on { screen_tool(tool, &phrases, &bounds, &no_secret_scan) } else { ResolvedToolSchema::parse(&tool.input_schema, &bounds) };
+        // With the screen off a schema must still resolve: one that does not is kept out, typed, never stored empty.
+        let screened = |tool: &ListedTool| if screen_on { screen_tool(tool, &phrases, &bounds, &no_secret_scan) } else { ResolvedToolSchema::parse(&tool.input_schema, &bounds).map_err(|text| Finding { rule: UNRESOLVED, text }) };
         Ok(listing
             .tools
             .into_iter()
@@ -240,7 +241,9 @@ impl ToolsBody {
                 let (input_schema, finding) = match screened(&tool) {
                     Ok(resolved) => (canonical(&resolved), None),
                     // A tool that trips keeps its resolved schema, when it has one, for the Owner's look.
-                    Err(finding) => (ResolvedToolSchema::parse(&tool.input_schema, &bounds).map(|resolved| canonical(&resolved)).unwrap_or_default(), Some(rule_of(&finding).to_owned())),
+                    // A tool whose schema did not resolve is kept with the schema's text as listed, never as an empty
+                    // schema: it waits flagged with the reason and is never lifted.
+                    Err(finding) => (ResolvedToolSchema::parse(&tool.input_schema, &bounds).map(|resolved| canonical(&resolved)).unwrap_or_else(|_| tool.input_schema.to_string()), Some(finding.rule.to_owned())),
                 };
                 // The output schema only types the reply: one that does not pass the same screen is dropped.
                 let output_schema = listed.output_schema.and_then(|schema| screened(&ListedTool { name: tool.name.clone(), description: String::new(), input_schema: schema }).ok()).map(|resolved| canonical(&resolved));
