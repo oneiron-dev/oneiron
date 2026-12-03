@@ -25,7 +25,9 @@ pub fn declaration(wire: Wire) -> Declaration {
     let mut d = Declaration::new(wire.pack(), VERSION);
     d.body = BodyForm::Compiled;
     let requests = requests(wire);
-    let leaves = !requests.shapes.is_empty();
+    // A wire leaves when its table has a row and the body builds its requests: System One's and ComfyUI's rows stand
+    // at the bound login's destination while their serve through the body is a later run's (MW-1).
+    let leaves = !requests.shapes.is_empty() && crate::body::builds_requests(wire);
     let mut effects = Vec::new();
     if leaves {
         effects.push(wire.request_effect());
@@ -37,7 +39,8 @@ pub fn declaration(wire: Wire) -> Declaration {
     // leaves (the act ends refused for MW-1).
     // The entry for `serve` sends the user's request to the provider: a write. Its answer is the model's words,
     // so it is not kept (the Gate would keep them past an erase). A request that left cannot be taken back.
-    // A wire with no row of its table yet (G19, G25) sends nothing: its entry is a read that answers `unsupported`.
+    // A wire whose body builds no request yet (System One, ComfyUI: MW-1; the sessions: G25) sends nothing: its entry
+    // is a read that answers `unsupported`.
     let mut serve = if leaves {
         VerbDecl::write(wire.serve(), form::SLOT_REQUEST, form::SLOT_ANSWER, REVERSIBLE_WORK, Undo::OneWay, &effects)
     } else {
@@ -45,10 +48,10 @@ pub fn declaration(wire: Wire) -> Declaration {
     }
     .filling(ports::SLOT, ports::SERVE);
     serve.answer_not_kept = true;
-    if has_class(wire, RequestClass::Send) {
+    if leaves && has_class(wire, RequestClass::Send) {
         serve = serve.calling(wire.provider_port(), operation(wire, ports::OP_SEND));
     }
-    if has_class(wire, RequestClass::Read) {
+    if leaves && has_class(wire, RequestClass::Read) {
         serve = serve.calling(wire.provider_port(), operation(wire, ports::OP_READ));
     }
     // `describe` answers what this wire serves from its own declaration: it reads nothing outside.
@@ -75,10 +78,11 @@ pub fn declaration(wire: Wire) -> Declaration {
         }
     }
     d.effects = effects.into_iter().map(|name| EffectDecl { name, guarded: false }).collect();
-    if leaves {
+    // The port of a wire's table, an operation for each class of its rows; only an entry that leaves calls it.
+    if !requests.shapes.is_empty() {
         d.ports_offered = vec![provider_port(wire)];
-        d.requests = requests;
     }
+    d.requests = requests;
     d.keys = declared_keys(wire);
     d.words.error_words = words::ALL.iter().map(|last| wire.name(last)).collect();
     d.grant_asked.powers = d.verbs.iter().map(|verb| verb.name.clone()).collect();

@@ -49,7 +49,7 @@ fn a_drill_serves_no_withdrawn_source_claim() {
     let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&derived).expect("plain data"), ..ActInput::default() };
     let summary: RowKey = proofs_host::decode(&proofs_host::done(vault.call(None, PUT_RECORD, frame, home()), &PUT_RECORD).0);
     withdraw(&mut vault, &gone);
-    let drill = StepArgs { handle: Some(postcard::to_allocvec(&(AskArgs::default(), 0_u32)).expect("plain data")), step: Step::Drill { row: summary } };
+    let drill = StepArgs { handle: Some(postcard::to_allocvec(&(AskArgs::default(), 0_u32, 0_u32)).expect("plain data")), step: Step::Drill { row: summary } };
     let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&drill).expect("plain data"), ..ActInput::default() };
     let drilled: Reply = proofs_host::decode(&proofs_host::done(vault.call(None, pack_recall_ranking::verbs::STEP, frame, home()), &pack_recall_ranking::verbs::STEP).0);
     assert!(drilled.rows.is_empty(), "the withdrawn source is not served: {:?}", drilled.rows);

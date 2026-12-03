@@ -25,7 +25,7 @@ pub fn rows_in_form(form: ReplyForm, rows: &[Served]) -> Result<String, Refusal>
         ReplyForm::Json => {
             let mut by_kind = serde_json::Map::new();
             for row in rows {
-                let id: String = row.key.key.iter().map(|byte| format!("{byte:02x}")).collect();
+                let id = core_pack_api::base::hex::encode(&row.key.key);
                 let mut item = serde_json::Map::new();
                 item.insert("id".into(), format!("{}/{id}", row.key.table).into());
                 if let Some(score) = serde_json::Number::from_f64(f64::from(row.score)) {
