@@ -198,7 +198,7 @@ pub fn words() -> Vec<Name> {
 /// The invariants of step 3, 1.16.
 pub const INVARIANTS: &[Invariant] = &[
     Invariant { id: "PK-1", says: "A pack's rows outlive the pack: off, removed, or absent on this machine, they are still carried, exported and erased" },
-    Invariant { id: "PK-2", says: "A verdict belongs to one content hash. For a pack that carries code, a new hash starts again as a candidate" },
+    Invariant { id: "PK-2", says: "A verdict belongs to one content hash. For a pack that carries code, a new hash starts again with no verdict, as a candidate while the Owner's hold of code is on" },
     Invariant { id: "PK-3", says: "Installing asks nothing; the powers a pack wants go through the Check-in" },
     Invariant { id: "PK-4", says: "A pack's verbs and jobs run on a machine only when the pack is installed, on, and the body there matches the pinned hash" },
     Invariant { id: "PK-5", says: "Two names that clash are refused, and the vault still opens" },
