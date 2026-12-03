@@ -520,6 +520,10 @@ fn the_body_of_the_pack_the_filler_key_names_revises_at_the_number_it_read_and_c
     // The key names no pack: the tracker's body is taken for no one.
     not_owner(&mut tasks, CANCEL_TASK, true);
     not_owner(&mut tasks, REVISE_TASK, false);
+    // A Member cannot name the tracker: the key is risky, and the tracker's body is still taken for no one.
+    let by_member = proofs_host::refused(tasks.vault.set(Some(bea.key), pack_tasks::keys::TRACKER_FILLER, Value::Text(TRACKER.as_str().into())));
+    assert!(!by_member.word.as_str().is_empty(), "a member's naming of the tracker is refused: {}", by_member.why);
+    not_owner(&mut tasks, REVISE_TASK, false);
     // The key names another pack: the tracker's body is that of a pack the key does not name.
     name_the_filler(&mut tasks, "linear");
     not_owner(&mut tasks, CANCEL_TASK, true);
