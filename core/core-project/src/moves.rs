@@ -495,14 +495,18 @@ pub fn fold_unfolded(view: &dyn View, handed: &Handed) -> Batch {
 /// reads them) is still pending, never on a parent only a superseded revision names; a project that
 /// folds to nothing (no revision of it counts, or it is torn down) names none and never holds a
 /// child back. A child whose parent this batch writes is folded again (read::descendants); each
-/// project is written at most once, so the batch ends, and a ring of parents is left as it stands.
+/// project is written at most once, so the batch ends. When every project left waits (a ring: a
+/// project moved out by its former parent's board and then put above it, whose move counts only
+/// once that parent stands), the first of them in id order is folded on the rows as they stand; the
+/// caller's next pass folds it again on what this one wrote, until a pass writes nothing.
 fn fold_again(view: &dyn View, mut pending: BTreeSet<ProjectId>, mut fresh: Fresh, handed: &Handed) -> Batch {
     let mut batch = Batch::new();
     loop {
         let waits = |p: &ProjectId| refresh_as(view, *p, &[], handed, &fresh).0.is_some_and(|f| f.seats.parents.iter().any(|q| q != p && pending.contains(q)));
-        let ready: Vec<ProjectId> = pending.iter().filter(|p| !waits(p)).copied().collect();
+        let mut ready: Vec<ProjectId> = pending.iter().filter(|p| !waits(p)).copied().collect();
         if ready.is_empty() {
-            return batch;
+            let Some(first) = pending.first() else { return batch };
+            ready.push(*first);
         }
         for p in ready {
             pending.remove(&p);

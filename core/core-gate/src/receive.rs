@@ -777,13 +777,21 @@ fn fold_arrived_projects(gate: &mut Gate, cx: &Receiving, units: &[Unit], report
     if !units.iter().any(project_row) {
         return;
     }
-    let batch = core_project::moves::fold_unfolded(&gate.store.snapshot(), &fold::project_handed(&gate.folded));
-    if batch.is_empty() {
-        return;
+    // A pass that folded the first of a ring on the rows as they stood is followed by another, until one writes nothing.
+    let mut folded = false;
+    loop {
+        let batch = core_project::moves::fold_unfolded(&gate.store.snapshot(), &fold::project_handed(&gate.folded));
+        if batch.is_empty() {
+            break;
+        }
+        match crate::commit::commit_at(gate, plan(header(cx), ReceiptEnd::Received, batch, Vec::new(), Vec::new()), cx.times) {
+            Ok(done) => report.receipts.push(done.receipt),
+            Err(refusal) => return report.refused.push(refusal),
+        }
+        folded = true;
     }
-    match crate::commit::commit_at(gate, plan(header(cx), ReceiptEnd::Received, batch, Vec::new(), Vec::new()), cx.times) {
-        Ok(done) => report.receipts.push(done.receipt),
-        Err(refusal) => return report.refused.push(refusal),
+    if !folded {
+        return;
     }
     // GRANT-ROW: an act judged before its project stood here (a Grant at a project's place, given before this
     // machine held the place) is judged again on the projects now in force: the log is folded again, its verdicts
