@@ -5,6 +5,7 @@
 //! the slate pack's own; `fail_closed` holds the doors of what the pack refuses because it cannot honour it yet (an
 //! asking mode, a data ceiling, a write's outcome), with a bound login, and the doors of the class rule and the screen.
 
+mod bound_login_rows;
 mod data_ceiling;
 mod fail_closed;
 mod harness;
