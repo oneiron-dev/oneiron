@@ -204,12 +204,10 @@ pub mod words {
     pub const NOT_AT_THE_PLANS_PLACE: Name = Name::new("plan.not_at_the_plans_place");
     /// A task of the plan was made before and its answer is withheld today.
     pub const TASK_NOT_AT_HAND: Name = Name::new("plan.task_not_at_hand");
-    /// The verb is declared and waits for a pack or a move of the core; the refusal says which.
-    pub const WAITS_FOR: Name = Name::new("plan.waits_for");
 
     pub const ALL: &[Name] = &[
         CYCLE, UNKNOWN_KEY, MARKET_SHARE_SPENT, NO_SUCH_PLAN, NO_SUCH_TEAM, NO_SUCH_WORKFLOW, PLAN_WITHDRAWN, PLAN_APPLIED, PLAN_NOT_APPLIED, TEAM_MALFORMED, NOT_OF_THE_TEAM, TEAM_FINISHED,
-        NOTHING_TO_PICK, INPUT_TOO_LARGE, INPUT_UNREADABLE, ROW_UNREADABLE, NO_SUCH_ENTRY, WORKFLOW_REVISION_CHANGED, NOT_THE_PLANNER, NOT_AT_THE_PLANS_PLACE, TASK_NOT_AT_HAND, WAITS_FOR,
+        NOTHING_TO_PICK, INPUT_TOO_LARGE, INPUT_UNREADABLE, ROW_UNREADABLE, NO_SUCH_ENTRY, WORKFLOW_REVISION_CHANGED, NOT_THE_PLANNER, NOT_AT_THE_PLANS_PLACE, TASK_NOT_AT_HAND,
     ];
 }
 
