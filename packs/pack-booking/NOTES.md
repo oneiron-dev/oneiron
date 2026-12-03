@@ -114,9 +114,29 @@ reader (sentence 8's test); an erase with the body switched off (the same test).
   (`readers::a_move_by_a_caller_for_whom_calendars_put_asks_waits_on_it_and_after_the_yes_moves_the_same_event_once`,
   `readers::a_cancel_by_a_caller_for_whom_calendars_cancel_asks_waits_on_it_and_after_the_yes_cancels_once_as_the_visitors`;
   both run red before: `booking.calendar_no_answer`). A confirm's put of a new event is handed its answer; were it
-  held back, the confirm would end refused (it cannot name the event otherwise). Left: a resumed
-  confirm whose slot binds no host any more (an event put at the place while it waited) is refused
-  `booking.slot_taken` and the event its put wrote stands.
+  held back, the confirm would end refused (it cannot name the event otherwise).
+- A RESUMED ACT IS NOT REFUSED AFTER ITS WRITE RAN, where the pack can see to it (the second reading of the held
+  path, its lines A and B). The move judges "the booking has started" ONCE, at the press, before any put, and not
+  again at the yes's moment; its put names the booking's row and its event type's, so a change of the rows its host
+  checks read drops the put at the yes
+  (`readers::a_move_pressed_before_the_start_and_said_yes_to_after_the_start_stands_and_the_booking_and_its_event_agree`;
+  run red before: `booking.not_movable`, the event at the new hour, the booking at the old). The confirm's put names
+  the page's entity and state rows: a page unpublished, re-tokened or edited while the Owner decides drops the put,
+  and no event is written, however often the Owner says yes
+  (`readers::a_held_confirm_whose_page_is_unpublished_while_the_owner_decides_leaves_no_event_without_a_booking`;
+  run red before: one event, no booking). The resumed confirm's solve sets every session's hold aside (its put took
+  the slot), so a hold another visitor took after this confirm's 300 s hold lapsed while the Owner decided does not
+  refuse it (`readers::a_held_confirm_said_yes_to_after_its_hold_lapsed_and_another_visitor_held_the_slot_books_once_on_its_one_event`;
+  run red before: `booking.slot_taken`, one event, no booking). The cancel's resume refuses nothing after its
+  cancel ran: no change there.
+  WHICH OF THE TWO the order offered: NEITHER is built. The hold's lease still runs from the press, and the slot is
+  not kept from other presses while the ask is open: the Gate applies nothing of a waiting answer (no lease can be
+  written by the press that waits), and no body is told that an ask on a row is open (the need BOOK-N6). LEFT until
+  BOOK-N6: a second visitor who holds the slot after the lapse, and whose own held confirm the Owner says yes to
+  FIRST, books it; the first confirm's resume then finds the slot bound by that booking and is refused
+  `booking.slot_taken`, and the event its put wrote stands with no booking: no state of a booking names it yet (NOT
+  DONE). Also left, on the closed money path (not touched): a visitor's move sets its refund ceiling at the
+  resume's moment.
 - MEMORY REFUSES AN ORIGIN THAT HOLDS THE ROW'S OWN WORDS. The entities' origins are fingerprints of what they are
   and their key; the label is a fixed word.
 - THE PACK'S ROW IS A COPY OF THE SLOT. Without the hearing a cancel made in calendar left the hour held for good.
