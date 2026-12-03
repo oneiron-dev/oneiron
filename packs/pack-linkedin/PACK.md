@@ -15,6 +15,10 @@ To use it:
 3. Name the seat for the address with `linkedin.seat.set { identity, seat }` at the place you send from. The seat is
    pressed only in sends made for you. `linkedin.seat.unset { identity }` takes it back on every machine of the vault.
 
+What you grant: the pack asks the core's whole read of your notes (`memory.read`), only so that the box will name your
+own seat to it (the box shows a seat row to a reader of its run's record); its body reads no other row. Every look
+of the seat already shows the pack your LinkedIn pages; a narrower grant for one seat waits for the box.
+
 Before a send, the seat shows the conversation (the pack does not open it yet). The pack never reads, keeps or logs
 your password or session; when the session ends, a send is refused `linkedin.session_ended`: sign in again. A request
 to connect carries no note yet.
