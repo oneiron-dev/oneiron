@@ -7,7 +7,7 @@
 //! history (rows of `browser.step`), the host's sink for pictures (staged bytes).
 
 use super::seat::{control_words, listed_at, origin_mark};
-use super::{BrowserBody, agent_has, done, seat_key, seat_row, step_state_key, step_state_prefix, write_context};
+use super::{BrowserBody, agent_has, done, seat_key, seat_row, source_of, step_state_key, step_state_prefix, write_context};
 use crate::effect_class::ControlTextTooLong;
 use crate::forms::driver::{CLASS_NONE, OPERAND_BYTES_CEILING, RECORDED_STEPS_AT_MOST, DriverAct, DriverFailure, EffectReceipt, Frozen, HOST, Observation, PATH_ACT, PATH_IMAGE, PATH_OBSERVE, PATH_PRESS, PATH_RECEIPT, PATH_RECORDED, PATH_RENDER, PATH_SCREENSHOT, RecordedTrail, RenderedPage, Screenshot};
 use crate::forms::web::{RenderAnswer, RenderFailure, RenderRequest, Rendered};
@@ -21,7 +21,7 @@ use crate::typed_secret::typed_secret_kind;
 use crate::{keys, kinds, ports, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{NewRecord, RecordBody, RecordId, Source, record_key};
+use core_pack_api::rows::memory::{NewRecord, RecordBody, RecordId, record_key};
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{Batch, Draft, Expected, View};
 use core_pack_api::{ActContext, Answer, BoundEnvelope, CoreCalls, FarAnswer, LookUpFrame, OutcomeTold, OutsideOutcome, PortCall, RequestFrame};
@@ -262,8 +262,9 @@ fn journal(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, seat: Id, ope
 fn step_rows(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, seat: Id, place: core_pack_api::rows::scope::Place, about: &str, mut fields: BTreeMap<String, String>, state: impl FnOnce(Id) -> StepStateRow) -> Result<(Id, u64, Batch), Refusal> {
     let sequence = next_sequence(view, seat);
     fields.insert("sequence".to_string(), sequence.to_string());
-    let record = NewRecord { place, text: format!("{about} on a browser page"), fields, source: Source::Observed, level: level::PRIVATE, written_from: vec![record_key(RecordId(seat))], origin: cx.act.to_stored().to_vec() };
-    let (RecordId(id), batch) = core.memory().put_record(view, body.kind(&kinds::STEP), &write_context(cx, core), record)?;
+    let writer = write_context(cx, core);
+    let record = NewRecord { place, text: format!("{about} on a browser page"), fields, source: source_of(&writer, false), level: level::PRIVATE, written_from: vec![record_key(RecordId(seat))], origin: cx.act.to_stored().to_vec() };
+    let (RecordId(id), batch) = core.memory().put_record(view, body.kind(&kinds::STEP), &writer, record)?;
     let key = step_state_key(seat, sequence);
     let draft = Draft::in_form(key.clone(), kinds::STEP_STATE, place, &state(id)).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the step's state does not encode"))?;
     // The state is written from its step's record: its readers are the step's readers, the run's.
@@ -508,14 +509,16 @@ fn staged_picture(core: &dyn CoreCalls, seat: Id, image: String) -> Result<(core
 /// kept stops nothing (`StepStateRow::picture_not_kept` says why). An answer that carries the receipt of ANOTHER
 /// act (or of none) closes nothing: the step stays unknown under the request it left with, so that an answer for
 /// its own act can still settle it, and it is flagged for the Owner (`browser.receipt_of_another_act`): the Owners
-/// are shown it in the activity, and an Owner's release of the guest closes it (`seat::release`).
+/// are shown it in the activity, and an Owner's release of the guest closes it (`seat::release`). A send that nobody
+/// could confirm is sent by nobody again (the declaration's `never_sent_again`): its step stays unknown and is
+/// flagged the same way (`browser.not_confirmed`).
 pub(super) fn settle(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, told: OutcomeTold) -> Result<Answer, Refusal> {
     let waiting = view.scan(&kinds::TABLE_STEP_STATE, b"").into_iter().find_map(|(key, stored)| {
         let state = stored.read_in_form::<StepStateRow>().ok().filter(|state| state.sent_under == Some((told.act, told.request)))?;
         Some((key, stored, state))
     });
     let Some((key, stored, mut state)) = waiting else { return Ok(Answer::default()) };
-    let (told_before, mut of_another_act) = (state.clone(), false);
+    let (told_before, mut flag) = (state.clone(), None);
     let seat = key.get(..33).and_then(Id::from_stored);
     let mut batch = Batch::new();
     let key = core_pack_api::rows::store::RowKey::new(kinds::TABLE_STEP_STATE, key);
@@ -545,21 +548,27 @@ pub(super) fn settle(body: &BrowserBody, cx: &ActContext, view: &dyn View, core:
                 // The receipt of this act that says its input was sent and its end is not known: unknown, for good.
                 Some(receipt) if receipt.act.as_deref() == Some(told.act.to_hex().as_str()) => {}
                 // A receipt of another act, or of none: no word of this step.
-                Some(_) => of_another_act = true,
+                Some(_) => flag = Some(words::RECEIPT_OF_ANOTHER_ACT),
                 None if !(200..300).contains(&answer.status) && answer.status != 0 && !MAY_HAVE_BEEN_SENT.contains(&failure_code(&answer).as_str()) => state.state = words::NOT_MADE,
                 None => {}
             }
         }
-        // Only the driver's own answer proves that no input was sent. A request that failed on its way, and one
-        // nobody could confirm, may have reached the page: the step stays unknown.
-        OutsideOutcome::Failed { .. } | OutsideOutcome::NotConfirmed => {}
+        // Only the driver's own answer proves that no input was sent. A request that failed on its way may have
+        // reached the page: the step stays unknown.
+        OutsideOutcome::Failed { .. } => {}
+        // One nobody could confirm may have reached the page too, and the core sends it to nobody again: the step
+        // stays unknown and waits flagged for the Owner.
+        OutsideOutcome::NotConfirmed => flag = Some(words::NOT_CONFIRMED),
     }
-    let word = if of_another_act {
-        state.flagged = Some(words::RECEIPT_OF_ANOTHER_ACT);
-        words::RECEIPT_OF_ANOTHER_ACT
-    } else {
-        (state.sent_under, state.settled_at) = (None, Some(cx.at));
-        state.state.clone()
+    let word = match flag.clone() {
+        Some(word) => {
+            state.flagged = Some(word.clone());
+            word
+        }
+        None => {
+            (state.sent_under, state.settled_at) = (None, Some(cx.at));
+            state.state.clone()
+        }
     };
     // The same answer told again changes no row.
     if state == told_before {
@@ -570,7 +579,7 @@ pub(super) fn settle(body: &BrowserBody, cx: &ActContext, view: &dyn View, core:
     let answer = Answer { batch: batch.and(state_put.expect(key, Expected::Version(stored.version()))), ..Answer::default() }.ending_in(word);
     // A step newly flagged is shown to the Owners where a takeover's ask is, by the same piece of work: one piece
     // for the seat and the step.
-    match seat.filter(|_| of_another_act) {
+    match seat.filter(|_| flag.is_some()) {
         Some(seat) => {
             let show = AskToShow { seat, reason: state.step, asked_at: cx.at, concerns: core.owners().unwrap_or_default() };
             Ok(answer.enqueuing(verbs::TAKEOVER_ASK, &[seat.to_stored(), state.step.to_stored()].concat(), super::encode(&show)))
