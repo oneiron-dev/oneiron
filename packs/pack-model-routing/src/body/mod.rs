@@ -111,7 +111,7 @@ struct Act<'a> {
     view: &'a dyn View,
     input: InputRead,
     /// Whether the call of this verb NAMED the fill turn of its place (`ActInput::binds`): a caller that is held
-    /// first does, so that the one yes carries the fills below it. Only then is a fill bound to the turn.
+    /// first does, so that the one yes carries the fills below it. A walk hands the name on to its rungs.
     names_turn: bool,
     core: &'a dyn CoreCalls,
 }

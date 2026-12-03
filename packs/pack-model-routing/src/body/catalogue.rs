@@ -153,8 +153,8 @@ impl Act<'_> {
     }
 
     /// The row of an offer that is in force for this act (the nearest place's), by its key and the version read: what
-    /// the fill of an attempt that is no rung of a walk is bound to, so that a change, a remove or an erase of the
-    /// offer ends a held fill refused.
+    /// a fill is bound to where no fill turn stands at the act's place, so that a change, a remove or an erase of
+    /// that very row ends a held fill refused.
     pub(super) fn offer_row(&self, name: &str) -> Option<(RowKey, Id)> {
         let mut nearest: Option<(RowKey, Row)> = None;
         for (key, row) in self.view.scan(&kinds::OFFER, &[]) {

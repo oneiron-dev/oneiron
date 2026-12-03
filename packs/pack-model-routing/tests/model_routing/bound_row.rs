@@ -1,9 +1,10 @@
-//! The row the fill of a walk's rung is bound to. The place's fill turn ONLY where the call named that row
-//! (`ActInput::binds`: a caller that is held first, so that one yes carries the walk's fills); the offer's own row
-//! everywhere else. The offer's row travels: a change of it on another machine ends a fill held here at the yes.
+//! The row the fill of an attempt is bound to: the place's fill turn wherever one stands (a walk's bind puts it), so
+//! that ANY change of the catalogue on this machine, at the place or at one it is inside, ends a held fill with
+//! nothing sent; the offer's own row only where no turn stands. The turn is one machine's: a change that arrives
+//! from another machine does not end a fill bound to it (the need MR-10, pinned here as today's).
 
 use super::fillers::*;
-use core_gate::types::{CallAnswer, ReceiptEnd};
+use core_gate::types::CallAnswer;
 use core_pack_api::decls::grant::{Holder, Reach};
 use pack_model_routing::forms::{CallAnswered, CallKind, FailureClass, OfferRow, PaidBy, PassedOver, Provider, RowsChanged, Unable};
 use pack_model_routing::{kinds, verbs, words};
@@ -34,56 +35,37 @@ fn put_on_the_second(vault: &mut proofs_host::Vault, second: &mut proofs_host::V
     vault.exchange_with(second);
 }
 
-// Two machines of one vault, under the default asking policy, for a member whose call names no row. The rung's fill
-// is held on the first machine; on the SECOND the Owner marks the offer as an outside agent, or changes it; the two
-// exchange. The fill is bound to the offer's row, which travelled: the Owner's yes on the first machine sends NO
-// request, and after a change the call ends `model.offer_changed`, never with the word of a request that may have left.
+// TODAY'S GAP of a fill bound to the place's turn (the need MR-10: rows that only end a held fill), for a call that
+// names no row and for one that NAMED the turn. The turn is a row of the first machine alone; a mark put on the second
+// machine puts no turn of the first. After the exchange the Owner's yes sends the request under the offer as it was,
+// and it is answered. The rule of the mark stands: a walk takes no answer of an offer marked since. The outcome is
+// known, so the rung ends with the word of the mark and never `model.not_confirmed`; the walk records the offer with
+// the reason of the mark, which here means "a request left and its answer was not taken" (the variant's doc says
+// so), and the next offer serves.
 #[test]
-fn an_offer_marked_or_changed_on_another_machine_while_a_rungs_fill_is_held_here_ends_the_fill_at_the_yes_with_no_request() {
-    for change in ["marked", "changed"] {
-        let mut vault = vault_with(&[asks_first("filler-a")]);
+fn today_a_rungs_fill_is_not_ended_by_a_mark_put_on_another_machine_and_the_yes_sends_its_request_whose_answer_the_walk_does_not_take() {
+    for names_the_turn in [false, true] {
+        let mut vault = vault_with(&[asks_first("filler-a"), offered("filler-b", serves)]);
         let (mut second, keeper) = second_machine_and_keeper(&mut vault);
         let member = vault.let_in("member-a", Some(home()));
-        let held = vault.call_as(&member.key, verbs::GENERATE, &chat(), home());
-        let CallAnswer::Held { receipt: waiting, .. } = held else { panic!("{change}: the call waits on its rung's held fill: {held:?}") };
-        let row = if change == "marked" { offer_row("filler-a", &model_of("filler-a"), true) } else { offer_row("filler-a", "another-wire-model", false) };
-        put_on_the_second(&mut vault, &mut second, &keeper, &row);
-        let (mut receipts, mut refusals) = vault.ticks_and_refusals(8);
-        let (more_receipts, more_refusals) = vault.confirm_every_open_ask();
-        receipts.extend(more_receipts);
-        refusals.extend(more_refusals);
-        assert_eq!(requests_at(&mut vault, "filler-a"), 0, "{change}: NO request under the offer as it was: {refusals:?}");
-        assert!(receipts.iter().all(|receipt| !(receipt.call == waiting.call && receipt.end == ReceiptEnd::Applied)), "{change}: the call that waited is not served: {receipts:?}");
-        assert!(refusals.iter().any(|refusal| refusal.word == words::OFFER_CHANGED) && refusals.iter().all(|refusal| refusal.word != words::NOT_CONFIRMED), "{change}: nothing left, and the word says so: {refusals:?}");
-        assert!(vault.open_asks().is_empty(), "{change}: no ask stands");
+        let held = if names_the_turn { vault.call(Some(member.key), verbs::GENERATE, naming_the_turn(&chat(), home()), home()) } else { vault.call_as(&member.key, verbs::GENERATE, &chat(), home()) };
+        let CallAnswer::Held { receipt: waiting, .. } = held else { panic!("{names_the_turn}: the call waits on its rung's held fill: {held:?}") };
+        put_on_the_second(&mut vault, &mut second, &keeper, &offer_row("filler-a", &model_of("filler-a"), true));
+        let (_, mut refusals) = vault.ticks_and_refusals(8);
+        refusals.extend(vault.confirm_every_open_ask().1);
+        refusals.extend(vault.ticks_and_refusals(8).1);
+        assert!(!refusals.is_empty() && refusals.iter().all(|refusal| refusal.word == words::OFFER_OUTSIDE_AGENT), "{names_the_turn}: the rung ends with the word of the mark, never as not confirmed: {refusals:?}");
+        let answer: CallAnswered = kept_answer_of(&mut vault, waiting.call).expect("the call that waited is served");
+        assert_eq!((answer.served.offer.clone(), answer.served.passed_over), (offer_of("filler-b"), vec![PassedOver { offer: offer_of("filler-a"), why: Unable::OutsideAgent }]), "{names_the_turn}");
+        assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (1, 1), "{names_the_turn}: today the request leaves under the offer as it was; its answer is not taken, and the next offer's one");
     }
 }
 
-// TODAY'S GAP of a call that NAMED the fill turn (the need MR-10: rows that only end a held fill). The rung's fill
-// is bound to the turn, a row of the first machine alone; the mark put on the second machine puts no turn of the
-// first. After the exchange the Owner's yes sends the request under the offer as it was. The answer of an offer
-// marked since is not taken: the call is not served by it.
+// One machine, a member whose call names no row. A row the fill's request is made from is changed while the fill is
+// held: the offer's own row, or its PROVIDER's. Either puts the place's turn again: the yes sends nothing.
 #[test]
-fn today_a_rung_whose_call_named_the_fill_turn_is_not_ended_by_a_mark_put_on_another_machine_and_the_yes_sends_its_request() {
-    let mut vault = vault_with(&[asks_first("filler-a")]);
-    let (mut second, keeper) = second_machine_and_keeper(&mut vault);
-    let member = vault.let_in("member-a", Some(home()));
-    let held = vault.call(Some(member.key), verbs::GENERATE, naming_the_turn(&chat(), home()), home());
-    let CallAnswer::Held { receipt: waiting, .. } = held else { panic!("the call waits on its rung's held fill: {held:?}") };
-    put_on_the_second(&mut vault, &mut second, &keeper, &offer_row("filler-a", &model_of("filler-a"), true));
-    let (mut receipts, _) = vault.ticks_and_refusals(8);
-    receipts.extend(vault.confirm_every_open_ask().0);
-    assert_eq!(requests_at(&mut vault, "filler-a"), 1, "today the request leaves under the offer as it was");
-    assert!(receipts.iter().all(|receipt| !(receipt.call == waiting.call && receipt.end == ReceiptEnd::Applied)), "the answer of an offer marked since is not taken: {receipts:?}");
-}
-
-// One machine, a member whose call names no row. The offer's own row changed while the fill is held: the yes sends
-// nothing. TODAY'S COST of the binding to the offer's row (the need MR-10): a PROVIDER's row changed while the fill
-// is held does not end it, and the yes sends the request made from the provider's row as it was. (A call that names
-// the turn is ended by both: `held_fill`.)
-#[test]
-fn a_call_that_named_no_row_is_ended_by_a_change_of_its_offers_row_while_its_fill_is_held_and_today_not_by_a_change_of_the_providers_row() {
-    for (change, requests) in [("offer", 0), ("provider", 1)] {
+fn a_call_that_named_no_row_is_ended_by_a_change_of_its_offers_row_or_of_its_providers_row_while_its_fill_is_held_and_the_yes_sends_no_request() {
+    for change in ["offer", "provider"] {
         let mut vault = vault_with(&[asks_first("filler-a")]);
         let member = vault.let_in("member-a", Some(home()));
         let held = vault.call_as(&member.key, verbs::GENERATE, &chat(), home());
@@ -97,8 +79,9 @@ fn a_call_that_named_no_row_is_ended_by_a_change_of_its_offers_row_while_its_fil
         assert_eq!(changed.put, 1, "{change}: the row is changed while the fill is held");
         let (_, mut refusals) = vault.ticks_and_refusals(8);
         refusals.extend(vault.confirm_every_open_ask().1);
-        assert_eq!(requests_at(&mut vault, "filler-a"), requests, "{change}: {refusals:?}");
-        assert_eq!(refusals.iter().any(|refusal| refusal.word == words::OFFER_CHANGED), requests == 0, "{change}: {refusals:?}");
+        assert_eq!(requests_at(&mut vault, "filler-a"), 0, "{change}: NO request under the rows as they were: {refusals:?}");
+        assert!(refusals.iter().any(|refusal| refusal.word == words::OFFER_CHANGED), "{change}: {refusals:?}");
+        assert!(vault.open_asks().is_empty(), "{change}: no ask stands");
     }
 }
 
@@ -122,14 +105,13 @@ fn a_walk_whose_rung_ended_offer_changed_hands_on_and_the_next_offer_serves_with
     assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (0, 1), "nothing under the old offer, one request at the next");
 }
 
-// THE MARKED RUNG whose fill's outcome is known. Under the default asking policy, for a member who calls inside a
-// facet of the world. While rung one waits on its held fill, its offer is marked as an outside agent by a row of the
-// facet's own (the fill is bound to the world's row, which stands): the yes sends the request, and it is answered.
-// The rule of the mark stands: a walk takes no answer of an offer marked since. The outcome is known, so the rung
-// does not end `model.not_confirmed`: it ends with the word of the mark, the walk passes the offer over as a marked
-// one (the eleventh variant) and the next offer serves.
+// A MARK PUT AT AN INNER PLACE while a rung's fill is held, on one machine. Under the default asking policy, for a
+// member who calls inside a facet of the world; the offer's row in force is the world's. While rung one waits on its
+// held fill, its offer is marked as an outside agent by a row of the FACET's own: another key than the row the
+// request was made from. The put puts the facet's turn again, the fill is bound to that turn: the yes sends NO
+// request to the offer just marked. The walk hands on, and the next offer serves.
 #[test]
-fn a_rung_whose_offer_was_marked_while_it_waited_and_whose_fill_was_answered_ends_with_the_word_of_the_mark_and_the_walk_passes_it_over_and_the_next_offer_serves() {
+fn a_mark_of_the_same_offer_put_at_an_inner_place_while_a_rungs_fill_is_held_ends_the_fill_at_the_yes_with_no_request_and_the_next_offer_serves() {
     use core_pack_api::base::fingerprint::{Id, Purpose};
     let facet = core_pack_api::rows::scope::Place { facet: core_pack_api::rows::scope::Axis::One(Id::of(Purpose::new("model-routing.tests"), &[b"a-facet"])), ..home() };
     let mut vault = vault_with(&[asks_first("filler-a"), offered("filler-b", serves)]);
@@ -141,8 +123,9 @@ fn a_rung_whose_offer_was_marked_while_it_waited_and_whose_fill_was_answered_end
     let (_, mut refusals) = vault.ticks_and_refusals(8);
     refusals.extend(vault.confirm_every_open_ask().1);
     refusals.extend(vault.ticks_and_refusals(8).1);
-    assert!(!refusals.is_empty() && refusals.iter().all(|refusal| refusal.word == words::OFFER_OUTSIDE_AGENT), "the rung ends with the word of the mark, never as not confirmed: {refusals:?}");
+    assert_eq!(requests_at(&mut vault, "filler-a"), 0, "NO request reaches the offer just marked: {refusals:?}");
+    assert!(!refusals.is_empty() && refusals.iter().all(|refusal| refusal.word == words::OFFER_CHANGED), "the rung ends with the word of a fill that was not done: {refusals:?}");
     let answer: CallAnswered = kept_answer_of(&mut vault, waiting.call).expect("the call that waited is served");
-    assert_eq!((answer.served.offer.clone(), answer.served.passed_over), (offer_of("filler-b"), vec![PassedOver { offer: offer_of("filler-a"), why: Unable::OutsideAgent }]));
-    assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (1, 1), "the request the yes sent, whose answer is not taken, and the next offer's one");
+    assert_eq!((answer.served.offer.clone(), answer.served.passed_over), (offer_of("filler-b"), vec![PassedOver { offer: offer_of("filler-a"), why: Unable::Failed(FailureClass::NotSent) }]));
+    assert_eq!(requests_at(&mut vault, "filler-b"), 1, "one request, at the next offer");
 }
