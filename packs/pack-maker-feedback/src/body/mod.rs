@@ -1,14 +1,21 @@
 //! The compiled body of the maker-feedback pack: one module per group of verbs. A body does not write (it answers
 //! a batch), judges no permission and starts nothing; every row it reads is cut to the call's place.
 
+mod bundle;
+mod intake;
+mod maker;
+mod neighbours;
+mod send;
+
 use crate::declaration::declaration;
-use crate::{kinds, purposes, words};
+use crate::{kinds, purposes, verbs, words};
+use core_pack_api::base::hex;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{RecordId, Writer, WriterClass, WriteContext, record_key};
 use core_pack_api::rows::store::{Batch, KindDecl, RowKey, View};
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InputRead, Pin, read_input};
+use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InputRead, OutcomeTold, Pin, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -75,8 +82,36 @@ impl CompiledBody for FeedbackBody {
         self.pin.clone()
     }
 
-    fn call(&self, name: &Name, _cx: &ActContext, _view: &dyn View, _input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        Err(no_such_entry(name))
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        if name == &verbs::ROUTE {
+            bundle::route(view, core, self.args(name, cx, input)?)
+        } else if name == &verbs::PREVIEW {
+            bundle::preview(self, cx, view, core, self.args(name, cx, input)?)
+        } else if name == &verbs::BUNDLE_READ {
+            bundle::read(cx, view, core, self.args(name, cx, input)?)
+        } else if name == &verbs::BUNDLE_DROP {
+            bundle::drop_bundle(cx, view, core, self.args(name, cx, input)?)
+        } else if name == &verbs::SEND {
+            let frame = self.frame(name, cx, input)?;
+            send::send(self, cx, view, core, &frame.recipients, decode(name, &frame.args)?)
+        } else if name == &verbs::RETRY {
+            let frame = self.frame(name, cx, input)?;
+            send::retry(self, cx, view, core, &frame.recipients, decode(name, &frame.args)?)
+        } else if name == &verbs::SEND_SETTLE {
+            send::settle(cx, view, core, self.args::<OutcomeTold>(name, cx, input)?)
+        } else if name == &verbs::MAKER_BIND {
+            maker::bind(self, cx, view, core, self.args(name, cx, input)?)
+        } else if name == &verbs::MAKER_UNBIND {
+            maker::unbind(cx, view, core, self.args(name, cx, input)?)
+        } else if name == &verbs::TAKE {
+            intake::take(self, cx, view, core, self.args(name, cx, input)?)
+        } else if name == &verbs::ARRIVED_LIST {
+            intake::arrived_list(cx, view, core, self.args(name, cx, input)?)
+        } else if name == &verbs::SENT_LIST {
+            intake::sent_list(cx, view, self.args(name, cx, input)?)
+        } else {
+            Err(no_such_entry(name))
+        }
     }
 
     fn hook(&self, hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
@@ -99,6 +134,15 @@ pub fn bundle_record_key(bundle: Id) -> RowKey {
 /// delete take it (the kind's `erased_with`).
 pub fn delivery_key(record: &RowKey) -> RowKey {
     RowKey::new(kinds::TABLE_DELIVERY, [record.key.as_slice(), b"/delivery"].concat())
+}
+
+/// An id as a record's field holds it: the hex of its stored form.
+fn id_text(id: Id) -> String {
+    hex::encode(&id.to_stored())
+}
+
+fn id_of_text(text: &str) -> Option<Id> {
+    hex::decode::<33>(text).and_then(|stored| Id::from_stored(&stored))
 }
 
 /// What Memory's write is told of the writer: the proved writer where the core tells one, else the proved actor.

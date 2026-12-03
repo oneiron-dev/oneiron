@@ -20,6 +20,8 @@ serde = { workspace = true }
 postcard = { workspace = true }
 serde_json = { workspace = true }
 rmp-serde = { workspace = true }
+# The code host takes a bundle as text: the old wire carried its MessagePack as base64 in the issue body.
+base64 = "=0.22.1"
 unicode-normalization = "0.1"
 unicode-script = "0.5"
 icu_segmenter = { version = "2.2", default-features = false, features = ["compiled_data", "auto"] }

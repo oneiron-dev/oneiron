@@ -78,10 +78,15 @@ impl FloodWindow {
     /// Counts one note from `sender` (its [`sender_bucket`]) at `now` (seconds), or sheds it. A window an hour old
     /// or more starts again at `now`.
     pub fn admit(&mut self, sender: Option<SenderAddress>, now: u64, per_sender: u32, all: u32) -> Result<(), Shed> {
+        self.admit_bucket(sender_bucket(sender), now, per_sender, all)
+    }
+
+    /// The same count for a bucket its keeper already made (the body keeps a fingerprint of the sender's bucket,
+    /// never the address).
+    pub fn admit_bucket(&mut self, key: Option<SenderAddress>, now: u64, per_sender: u32, all: u32) -> Result<(), Shed> {
         if now.saturating_sub(self.started_at) >= FLOOD_WINDOW_SECONDS {
             *self = Self { started_at: now, ..Self::default() };
         }
-        let key = sender_bucket(sender);
         let sent = self.by_sender.get(&key).copied().unwrap_or(0);
         if self.all >= all || sent >= per_sender {
             let left = FLOOD_WINDOW_SECONDS.saturating_sub(now.saturating_sub(self.started_at));
