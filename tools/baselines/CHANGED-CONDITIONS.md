@@ -450,3 +450,10 @@ another hash under them is refused at install, for a removed pack too.
   asserts it). The walk's tests through `install_walknote` (item 10 and
   `walk::item_09_export_import::item_9_the_whole_vault_is_taken_out_with_the_rows_of_packs_not_installed_and_what_is_missing`):
   active at the install with the warning; the lift after it answers `pack.nothing_was_held`.
+- core-memory `third_pass::the_third_pass_adds_its_kind_words_and_work_to_the_one_lists`: Memory's one list of words
+  holds 25, not 24: `memory.children_need_a_pick` (need TASK-DEL) refuses the delete or erase of a parent asked with
+  no pick for its children.
+- core-memory `unknown_reading::a_row_one_write_made_from_a_source_in_two_states_opens_when_written_again_from_one_at_the_higher_band`:
+  a put again of a plain row REPLACES its sources (need CHID-N8): the summary the write at 40 named is no source of
+  the card written again from the note alone; before, "no source is shed". A source named again still keeps the
+  highest band any write read it at.
