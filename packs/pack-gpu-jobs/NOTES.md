@@ -1,6 +1,12 @@
-# pack-gpu-jobs: notes (the fan-out, Wed 2 and Thu 3 Dec 2026; the first build, three mend runs and five short runs)
+# pack-gpu-jobs: notes (the fan-out, Wed 2 and Thu 3 Dec 2026; the first build, three mend runs and six short runs)
 
-Three numbers, measured at the end of the eighth run on the builders' machine (load about 40): `cargo check -p
+Three numbers, measured at the end of the ninth run on the builders' machine (load about 27): `cargo check -p
+pack-gpu-jobs` after a warm one-line edit **0.8 s** (one measurement) | the pack's tests **34.6 s** by
+`tools/test_change.py` (one run: build 3.5 s, run 31.1 s; 62 unit tests and ONE binary of 62 doors through the base
+host, the door with the 257 MiB output most of it) | **7,613** lines of Rust, 3,145 of them tests (the budget
+tool's count).
+
+The numbers before it: three numbers, measured at the end of the eighth run on the builders' machine (load about 40): `cargo check -p
 pack-gpu-jobs` after a warm one-line edit **7.5 s** (one measurement under that load; 0.5 s at load 12 to 17 in the
 run before) | `cargo test -p pack-gpu-jobs` **18.9 s** by `tools/test_change.py` under that load (one run; 62 unit
 tests and ONE binary of 59 doors through the base host; the doors alone 6.7 to 8.4 s in four runs of `cargo test`;
