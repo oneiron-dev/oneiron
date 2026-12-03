@@ -7,6 +7,7 @@ mod step;
 #[cfg(test)]
 mod stand_in_tests;
 
+use crate::time_score::MAX_SEARCH_LIMIT;
 use crate::declaration::{DEFAULT_ENTRY, FLOOR_STRONG, FLOOR_WEAK, FUSION_LIST_DEPTH, NO_SEARCH, ROWS_DEFAULT};
 use crate::effort_plan::{DEFAULT_HALF_LIFE_DAYS, Effort};
 use crate::evidence_floors::{EvidenceFloors, NoMatchFloors};
@@ -107,7 +108,8 @@ impl Keys {
             effort_default: effort_default.unwrap_or_default(),
             rows_default: u32::try_from(int(&keys::ROWS_DEFAULT, ROWS_DEFAULT)).unwrap_or(u32::MAX),
             reader_budget: map(&keys::READER_BUDGET),
-            list_depth: usize::try_from(int(&keys::FUSION_LIST_DEPTH, FUSION_LIST_DEPTH)).unwrap_or(usize::MAX),
+            // A depth past the ceiling of the code would lift the ceiling of every read with it: today's value.
+            list_depth: usize::try_from(int(&keys::FUSION_LIST_DEPTH, FUSION_LIST_DEPTH)).ok().filter(|depth| *depth <= MAX_SEARCH_LIMIT).unwrap_or(FUSION_LIST_DEPTH as usize),
             floors: floors_of(&map(&keys::FLOOR)),
             half_lives: map(&keys::DECAY_HALF_LIFE),
             blend_weights: weights_of(&map(&keys::BLEND_WEIGHTS)),

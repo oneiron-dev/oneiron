@@ -44,6 +44,14 @@ mod keys_in_force {
         assert_eq!(k.blend_weights, crate::linear_blend::BlendWeights::seed(), "the five seed weights read back from thousandths");
     }
 
+    /// `recall.fusion.list_depth` past the ceiling of the code (`MAX_SEARCH_LIMIT`) leaves today's value: a deeper
+    /// list would lift the ceiling of every read and of the rows served with it.
+    #[test]
+    fn a_list_depth_past_the_ceiling_leaves_todays_value() {
+        let at = |depth: i64| Keys::read(&[(keys::FUSION_LIST_DEPTH, Value::Int(depth))].into_iter().collect()).list_depth;
+        assert_eq!((at(1_000), at(1_001), at(1_000_000_000)), (1_000, 80, 80));
+    }
+
     /// A key is declared only where the body honours it: the numbers of the effort profiles and the deadlines
     /// change no read today, so they are not declared (`NOTES.md` names the need each waits for).
     #[test]
