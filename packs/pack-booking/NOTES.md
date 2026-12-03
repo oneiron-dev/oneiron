@@ -3,7 +3,7 @@
 The three numbers (on the builders' machine, `tools/crate_seconds.sh pack-booking`, three runs, 4 jobs): `cargo check`
 after a one-line edit 0.62 s; the tests 3.27 s (114 tests: 85 in the crate, 29 doors through the base host in one
 binary); 9,023 lines of Rust in the crate (7,449 under `src/`, of which about 1,370 are the pure modules' own tests;
-1,574 under `tests/`). The second run added 162 lines under `src/` and 199 under `tests/`.
+1,574 under `tests/`). The second run added 162 lines under `src/` and 198 under `tests/` (net).
 
 Built in the first run: the declaration, the forms, the body (`src/body/`: `mod.rs` the shared parts and the solve,
 `terms.rs` the owner's terms, `moves.rs` the moves of a booking, the hearing and the work, `deposit.rs` the deposit),
