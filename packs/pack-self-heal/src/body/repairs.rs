@@ -2,7 +2,6 @@
 //! the pack's two jobs (`heal.detect`, `heal.prove`). This pack has no apply verb: the act that mends is a verb of the
 //! pack that owns the mended thing (design choice 1, `// CHOICE[heal-1]`).
 
-use super::diagnostics::finding_sources;
 use super::{Act, done, field_of, read_fields, refuse};
 use crate::forms::{JobDone, Mended, MendedBy, RepairLinkArgs, RepairMoved, RepairRow, RepairSettleArgs, RepairState, RevertArgs, Settle, SettleRow};
 use crate::{kinds, purposes, words};
@@ -45,10 +44,9 @@ fn repair_origin(mended: &RowKey, repair: Id) -> Vec<u8> {
 
 impl Act<'_> {
     /// The place, the row and the sources of what a repair mends, when it is shown to this act and within reach. A
-    /// repair is written from what it mends. An entity names no plain row as its source, so a repair of a finding
-    /// about an actor is written from the case that finding is kept under (a reader not shown the case is shown no
-    /// repair of it; the case's erase takes it), and from nothing only when the finding is under no case (NEED
-    /// HEAL-RECORD-OF-ACTOR: that one outlives the actor's erase, ids and states only).
+    /// repair is written from what it mends: a case, an issue, a finding's record, or the row of a finding about an
+    /// actor (an entity from the pack's own plain row). A reader not shown that row is shown no repair of it, and
+    /// whatever erase takes it (its case's, its actor's) takes the repair.
     fn mended(&self, mends: &Mended) -> Result<(Place, RowKey, Vec<RowKey>), Refusal> {
         let entity = |place: Place, id: Id| (place, RowKey::by_id(TABLE_ENTITY, id), vec![RowKey::by_id(TABLE_ENTITY, id)]);
         match mends {
@@ -56,8 +54,7 @@ impl Act<'_> {
             Mended::Issue(id) => self.issue(*id).map(|(place, _)| entity(place, *id)).ok_or_else(|| refuse(words::NO_SUCH_ISSUE, "no issue with that id at this place")),
             Mended::Diagnostic { diagnostic, case } => {
                 let finding = self.find_diagnostic(*diagnostic, *case).ok_or_else(|| refuse(words::NO_SUCH_DIAGNOSTIC, "no diagnostic with that id at this place"))?;
-                let sources = if finding.key.table == kinds::DIAGNOSTIC_OF_ACTOR { finding_sources(finding.stored.case) } else { vec![finding.key.clone()] };
-                Ok((finding.row.place, finding.key, sources))
+                Ok((finding.row.place, finding.key.clone(), vec![finding.key]))
             }
         }
     }

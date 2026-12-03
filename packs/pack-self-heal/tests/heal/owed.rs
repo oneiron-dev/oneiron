@@ -223,13 +223,12 @@ fn the_ids_the_pack_spells_for_a_case_and_a_finding_are_the_ids_memory_answers_f
     assert_eq!(findings, vec![pack_self_heal::diagnostic_record_of(filed.diagnostic, None, None, &project())], "the finding's record id, as Memory put it");
 }
 
-/// A repair of a finding about an actor that is kept under a case is written from that case (an entity names no plain
-/// row as its source): Memory's lineage of the repair names the case, so Memory shows it only to a reader of the case,
-/// and the erase of the case takes it. The same of a finding about an actor under no case names no source and stands
-/// (NEED HEAL-RECORD-OF-ACTOR). Every other row kept under the case leads to it too: the finding from the case, its
-/// label and its close from the finding.
+/// A repair of a finding about an actor is written from that finding's own row (an entity from the pack's own plain
+/// row), which is itself written from the case it is kept under: Memory's lineage of the repair names the finding, so
+/// Memory shows it only to a reader of the finding and of its case; the erase of the case takes the finding, its
+/// label, its close and the repair, and the erase of the actor takes a finding under no case and its repair.
 #[test]
-fn a_repair_of_an_actors_finding_kept_under_a_case_is_written_from_the_case_and_goes_with_the_cases_erase() {
+fn a_repair_of_a_finding_about_an_actor_is_written_from_that_finding_and_goes_with_the_erase_of_its_case_or_its_actor() {
     use core_pack_api::base::fingerprint::{Id, Purpose};
     use core_pack_api::rows::memory::TABLE_ENTITY;
     use core_pack_api::rows::store::RowKey;
@@ -253,7 +252,7 @@ fn a_repair_of_an_actors_finding_kept_under_a_case_is_written_from_the_case_and_
     let case_key = RowKey::by_id(TABLE_ENTITY, case);
     let rows = heal.stored();
     let lineage_names_the_case = |of: &RowKey| rows.iter().any(|(key, row)| key.table.as_str() == "memory.lineage" && proofs_host::holds(&key.key, &of.key) && proofs_host::holds(&row.body, &case_key.key));
-    assert_eq!(repairs.iter().filter(|(key, _)| lineage_names_the_case(key)).count(), 1, "the repair of the finding kept under the case is written from the case; the other names no source");
+    assert_eq!(repairs.iter().filter(|(key, _)| lineage_names_the_case(key)).count(), 1, "the lineage of the repair of the finding kept under the case names that finding, and so the case; the other names its own finding");
     let under_finder = |rows: &[(RowKey, core_pack_api::rows::store::Row)]| rows.iter().filter(|(key, _)| key.table == kinds::DIAGNOSTIC_OF_ACTOR && key.key.starts_with(&finder.id.to_stored())).map(|(key, _)| key.clone()).collect::<Vec<_>>();
     let kept: Vec<RowKey> = under_finder(&rows).into_iter().filter(|key| proofs_host::holds(&key.key, &case.to_stored())).collect();
     assert_eq!(kept.len(), 3, "the finding under the case, its label and its close");
@@ -264,4 +263,6 @@ fn a_repair_of_an_actors_finding_kept_under_a_case_is_written_from_the_case_and_
     assert!(!rows.iter().any(|(key, _)| key == &case_key), "the erase of the task took the case");
     assert_eq!(under_finder(&rows).len(), 1, "and every row about the agent kept under the case; the finding under no case stands");
     assert_eq!(heal.memory_rows_of(&kinds::REPAIR).len(), 1, "and the repair of the finding kept under it; the repair of the finding under no case stands");
+    heal.vault.erase(&RowKey::by_id(TABLE_ENTITY, finder.id), core_vault::log::log_place());
+    assert_eq!((under_finder(&heal.stored()).len(), heal.memory_rows_of(&kinds::REPAIR).len()), (0, 0), "the agent's erase takes the finding under no case and its repair");
 }
