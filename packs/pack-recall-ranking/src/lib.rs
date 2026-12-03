@@ -98,6 +98,9 @@ pub mod keys {
     pub const DECAY_ACCESS: Name = Name::new("recall.decay.access");
     /// The five weights of the blend in thousandths: relevance, recency, salience, confidence, gravity.
     pub const BLEND_WEIGHTS: Name = Name::new("recall.blend.w");
+    /// Whether an ask that is not skipped keeps a run row and names its run id. Off by default until `recall.prune`
+    /// and `recall.runs.keep_for` exist: no run row is written that nothing would ever prune.
+    pub const CAPTURE_RUNS: Name = Name::new("recall.capture.runs");
 }
 
 /// The words a receipt or a refusal of this pack ends in.

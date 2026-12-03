@@ -19,6 +19,7 @@ fn close_reopen_and_tick_give_the_same_result_once() {
     let mut vault = opened();
     record(&mut vault, "r2", "a heron by the river");
     record(&mut vault, "r3", "the river in flood");
+    capture_runs(&mut vault);
     let before = ask(&mut vault, &light("heron river"));
     vault.close();
     vault.reopen();

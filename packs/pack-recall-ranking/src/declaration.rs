@@ -25,11 +25,18 @@ pub const FLOOR_WEAK: i64 = 30;
 pub const FLOOR_STRONG: i64 = 50;
 /// The entry of a map key that holds the value for anything the map does not name.
 pub const DEFAULT_ENTRY: &str = "default";
+/// `recall.capture.runs` by default: OFF (the brief's section 2 says on) until `recall.prune` and
+/// `recall.runs.keep_for` are built, so that no run row is written that nothing prunes or drops.
+pub const CAPTURE_RUNS: bool = false;
 /// The value of `recall.reader_budget` that skips ranked search.
 pub const NO_SEARCH: &str = "none";
 
 /// The text for models that says what the pack is for. The core stores and hashes it and does not read it.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
+
+/// Why a run row stays on the machine that ranked (the brief's section 2): it measures that machine's ask, and each
+/// machine prunes its own rows.
+pub const RUN_ROWS_STAY: &str = "a run row measures one machine's ask; each machine prunes its own rows";
 
 /// The pack's declaration.
 pub fn declaration() -> Declaration {
@@ -42,7 +49,7 @@ pub fn declaration() -> Declaration {
     // of the work `recall.run.record`, holding the ask's act id only; the core runs it once as the pack's own act,
     // at the ask's place, under the pack's own Grant. The work writes one row and sends nothing: it reaches no
     // guarded effect, and a second try writes the same row again.
-    d.kinds = vec![KindDecl::new(kinds::RUN, kinds::TABLE_RUN, Shape::Table)];
+    d.kinds = vec![KindDecl::new(kinds::RUN, kinds::TABLE_RUN, Shape::Table).stays_on_one_machine(RUN_ROWS_STAY)];
     d.effects = vec![EffectDecl { name: EFFECT_RUN_ROWS, guarded: false }];
     d.work = vec![WorkDecl { may_be_taken_again: true, ..WorkDecl::new(verbs::RUN_RECORD) }];
     d.hooks = vec![HookDecl {
@@ -93,6 +100,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         key(keys::DECAY_HALF_LIFE, half_lives_today()),
         key(keys::BLEND_WEIGHTS, seed_weights()),
         key(keys::DECAY_ACCESS, access_today()),
+        key(keys::CAPTURE_RUNS, Value::Bool(CAPTURE_RUNS)),
     ]
 }
 

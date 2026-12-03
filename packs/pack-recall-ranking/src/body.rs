@@ -8,7 +8,7 @@ mod step;
 mod stand_in_tests;
 
 use crate::time_score::MAX_SEARCH_LIMIT;
-use crate::declaration::{DEFAULT_ENTRY, FLOOR_STRONG, FLOOR_WEAK, FUSION_LIST_DEPTH, NO_SEARCH, ROWS_DEFAULT};
+use crate::declaration::{CAPTURE_RUNS, DEFAULT_ENTRY, FLOOR_STRONG, FLOOR_WEAK, FUSION_LIST_DEPTH, NO_SEARCH, ROWS_DEFAULT};
 use crate::effort_plan::{DEFAULT_HALF_LIFE_DAYS, Effort};
 use crate::evidence_floors::{EvidenceFloors, NoMatchFloors};
 use crate::claim_decay::{AccessPolicy, AgingPolicies};
@@ -39,8 +39,9 @@ impl CompiledBody for RecallBody {
         let frame = read_input(verb, &cx.place, input)?;
         let reply = if *name == verbs::ASK {
             let mut reply = ask::ask(cx, view, core, &decode(&frame.args)?, None)?;
-            // Every ask that was not skipped has a run, whose row the work enqueued after it writes.
-            reply.run = (reply.mark != Mark::Skipped).then(|| crate::run_of(cx.act));
+            // With `recall.capture.runs` on, an ask that was not skipped has a run, whose row the work enqueued after
+            // it writes; the id may still name no row when the core lands the act without its work (NOTES.md).
+            reply.run = (reply.mark != Mark::Skipped && Keys::read(&cx.settings).capture_runs).then(|| crate::run_of(cx.act));
             reply
         } else if *name == verbs::STEP {
             step::step(cx, view, core, &decode(&frame.args)?)?
@@ -51,7 +52,8 @@ impl CompiledBody for RecallBody {
     }
 
     /// `recall.keep_run`, after `recall.ask`: one piece of the work `recall.run.record` holding the ask's act id,
-    /// unless `recall.reader_budget` is `none` for the ask's reader (skipped: no run row, no run id).
+    /// unless `recall.capture.runs` is off or `recall.reader_budget` is `none` for the ask's reader (skipped: no run
+    /// row, no run id).
     fn hook(&self, hook: &Name, cx: &ActContext, _view: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         if *hook != crate::HOOK_KEEP_RUN || point.verb != verbs::ASK {
             return Err(refused(words::INPUT_REFUSED, format!("{PACK} declares no hook {hook} on {}", point.verb)));
@@ -59,7 +61,8 @@ impl CompiledBody for RecallBody {
         let d = declaration();
         let verb = d.verbs.iter().find(|verb| verb.name == verbs::ASK).ok_or_else(|| refused(words::INPUT_REFUSED, "no verb recall.ask"))?;
         let args: crate::forms::AskArgs = decode(&read_input(verb, &cx.place, &point.args)?.args)?;
-        if Keys::read(&cx.settings).reader_tokens(args.reader.as_deref()).is_none() {
+        let keys = Keys::read(&cx.settings);
+        if !keys.capture_runs || keys.reader_tokens(args.reader.as_deref()).is_none() {
             return Ok(Vec::new());
         }
         let work = postcard::to_allocvec(&crate::forms::RunWork { act: cx.act }).map_err(|e| refused(words::INPUT_REFUSED, format!("the run's work does not encode: {e}")))?;
@@ -116,6 +119,7 @@ pub(crate) struct Keys {
     pub half_lives: BTreeMap<String, Value>,
     pub blend_weights: BlendWeights,
     pub aging: AgingPolicies,
+    pub capture_runs: bool,
 }
 
 impl Keys {
@@ -143,6 +147,7 @@ impl Keys {
             half_lives: map(&keys::DECAY_HALF_LIFE),
             blend_weights: weights_of(&map(&keys::BLEND_WEIGHTS)),
             aging: aging_of(&map(&keys::DECAY_ACCESS)),
+            capture_runs: settings.get(&keys::CAPTURE_RUNS).and_then(Value::as_bool).unwrap_or(CAPTURE_RUNS),
         }
     }
 
