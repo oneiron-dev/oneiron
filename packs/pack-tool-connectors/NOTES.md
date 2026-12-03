@@ -6,8 +6,8 @@
   the body) and about 790 lines of tests. Budget 40,000.
 - `cargo check -p pack-tool-connectors` after a one-line edit: 0.58, 0.58, 0.70 s (three runs on the builders' machine,
   while other builds ran). Budget 10 s.
-- `cargo test -p pack-tool-connectors`: 3.8, 4.3, 8.5 s for 79 tests (66 in the crate, 13 through the base host in one
-  binary). The 13 doors alone run in 0.7 to 0.9 s once built.
+- `cargo test -p pack-tool-connectors`: 3.8, 4.3, 8.5 s (measured with 79 tests; the crate now has 80: 66 in the crate,
+  14 through the base host in one binary). The doors alone run in 0.4 to 0.9 s once built.
 
 ## What it is
 A server is a row with a life: `Pending` (registered and screened, no slate accepted), `Stamped` (its slate accepted,
@@ -38,6 +38,7 @@ Other doors: `a_refresh_changes_a_narrowed_tool_in_place_stages_a_widened_one_be
 (the two risky switches are read), `a_person_who_holds_the_powers_of_attest_and_admit_flagged_is_still_refused_owner_only`,
 `a_module_pack_is_listed_and_screened_through_the_port_and_its_planned_call_stops_at_the_undeclared_host`,
 `with_a_refresh_cadence_set_the_packs_own_job_lists_a_server_again_and_a_tool_it_gained_waits_for_a_yes`,
+`a_name_is_one_server_at_a_place_a_removed_one_starts_again_and_an_erased_ones_name_is_registered_as_a_new_server`,
 `the_slates_forms_spelled_in_this_pack_are_the_slate_packs_own_byte_for_byte`.
 
 The four every pack owes: installed and used with no step by hand (every door: install, call, tick; every yes is the
@@ -97,6 +98,10 @@ Old paths are relative to the old repository. "Pure" is the module ported ahead 
   one line for the lead.
 - The refusal of a listing that does not translate carries the translator's reason, which may name an operation of
   the file the caller handed in.
+
+- A server's id is made from the act that registers it, not from its name: the core keeps a key shut that an erase
+  closed, so an id made from the name would keep an erased server's name from being registered again. A name is one
+  server at one place; over a removed or switched-off server a registration starts again under the same id.
 
 ## What stays after an erase of a server's row, and why
 - Nothing of this pack: the server's row, its tools' rows and its receipt go (their keys sit under the server's stored

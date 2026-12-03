@@ -9,7 +9,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::scope::Place;
 use pack_grant_slate::forms as slate;
 use pack_tool_connectors::forms::*;
-use pack_tool_connectors::{body, declaration, server_id, verbs};
+use pack_tool_connectors::{body, declaration, verbs};
 pub use proofs_host::{Build, Vault, decode, done, refused};
 use proofs_host::{Answer, Route, Service};
 use serde_json::{Value, json};
@@ -80,10 +80,6 @@ pub fn in_force_from(vault: &mut Vault, name: &str, document: Vec<u8>) -> Id {
     let attested: ServerAnswer = vault.owner(verbs::ATTEST, &AttestArgs { server: registered.server, declaration_hash: registered.declaration_hash }, home());
     assert_eq!(attested.state, ServerState::Active);
     registered.server
-}
-
-pub fn id_of(name: &str) -> Id {
-    server_id(&home(), name)
 }
 
 /// The slate as grant-slate's own read verb shows it to the Owner.

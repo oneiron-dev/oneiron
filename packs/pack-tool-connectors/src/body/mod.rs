@@ -11,7 +11,6 @@ use crate::{PACK, declaration, keys, kinds, purposes, typescript, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Draft, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
 use serde::Serialize;
@@ -63,11 +62,19 @@ impl Default for ToolsBody {
     }
 }
 
-/// A server's id: the place it was registered at and its name there. The same name at another place is another
-/// server; a caller works the id out with no read.
-pub fn server_id(place: &Place, name: &str) -> Id {
-    let place = postcard::to_allocvec(place).expect("a place encodes");
-    Id::of(purposes::SERVER, &[&place, name.as_bytes()])
+/// A new server's id: made from the act that registers it, never from its name. A key that an erase closed stays
+/// shut, so an id made from the name would keep an erased server's name from ever being registered again.
+pub(crate) fn new_server_id(cx: &ActContext) -> Id {
+    Id::of(purposes::SERVER, &[&cx.act.to_stored()])
+}
+
+/// The server of this name at exactly the act's place, when one stands there: its id and its row. A name is one
+/// server at one place.
+pub(crate) fn server_named(cx: &ActContext, view: &dyn View, name: &str) -> Option<(Id, ServerRow)> {
+    view.scan(&kinds::SERVER, &[]).into_iter().filter(|(_, row)| row.kind == kinds::SERVER && row.place == cx.place).find_map(|(key, row)| {
+        let server = row.read_in_form::<ServerRow>().ok().filter(|server| server.name == name)?;
+        Some((Id::from_stored(&key)?, server))
+    })
 }
 
 /// The key of a server's row.
@@ -173,8 +180,7 @@ impl ToolsBody {
         let owner = owner_only(cx, core, "").is_ok();
         let mut catalog = Catalog { servers: Vec::new(), tools: Vec::new() };
         for (key, row) in view.scan(&kinds::SERVER, &[]) {
-            let Ok(stored) = <[u8; 33]>::try_from(key.as_slice()) else { continue };
-            let Some(server) = Id::from_stored(&stored) else { continue };
+            let Some(server) = Id::from_stored(&key) else { continue };
             if !row.place.is_inside(&cx.place) || asked.server.is_some_and(|asked| asked != server) {
                 continue;
             }

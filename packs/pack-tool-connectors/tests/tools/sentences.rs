@@ -338,3 +338,25 @@ fn a_person_who_holds_the_powers_of_attest_and_admit_flagged_is_still_refused_ow
     assert_eq!(tool(&mut vault, server, "list_notes").state, ToolState::Flagged, "the tool is still kept out");
     assert!(!catalog(&mut vault, server).servers[0].qualified, "and nobody vouched for the server");
 }
+
+/// A name is one server at one place, and an erased server's name is free again: a second registration of a name
+/// that stands is refused; over a removed server it starts again under the same id, with no receipt and no tool
+/// of before; after an erase (the core keeps the erased key shut) the same name is registered as a new server
+/// with a new id.
+#[test]
+fn a_name_is_one_server_at_a_place_a_removed_one_starts_again_and_an_erased_ones_name_is_registered_as_a_new_server() {
+    let service = server();
+    let mut vault = open(&service);
+    let server = in_force(&mut vault, "notes", &[READ, DELETE]);
+    let twice = refused(vault.owner_answer(verbs::REGISTER, &register_args("notes", &[READ]), home()));
+    assert_eq!(twice.word, words::ALREADY_REGISTERED, "{twice:?}");
+    let _: ServerAnswer = vault.owner(verbs::REMOVE, &ServerRef { server }, home());
+    let again = register(&mut vault, "notes", &[READ]);
+    assert_eq!((again.server, again.state, again.staged, again.admitted), (server, ServerState::Pending, 1, 0), "the same id, from the start");
+    let seen = catalog(&mut vault, server);
+    assert!(!seen.servers[0].qualified && seen.servers[0].slate.is_none() && seen.tools.len() == 1, "no receipt, no accepted slate and no tool of before: {seen:?}");
+    vault.erase(&server_key(server), home());
+    assert_eq!(catalog(&mut vault, server), Catalog { servers: Vec::new(), tools: Vec::new() }, "the erase took the server and its tools");
+    let anew = register(&mut vault, "notes", &[READ]);
+    assert!(anew.server != server && anew.state == ServerState::Pending, "the erased key stays shut; the name is a new server");
+}

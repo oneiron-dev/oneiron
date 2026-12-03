@@ -32,7 +32,7 @@ pub mod typescript;
 #[cfg(test)]
 mod tests;
 
-pub use body::{ToolsBody, server_id, server_key, tool_key};
+pub use body::{ToolsBody, server_key, tool_key};
 pub use declaration::{PACK_TEXT, VERSION, declaration};
 
 use core_pack_api::base::register::Name;
@@ -49,7 +49,7 @@ pub fn body() -> ToolsBody {
 pub mod kinds {
     use core_pack_api::base::register::Name;
     /// One server: its transport, the pinned revision of its protocol, its state, the hash of its declaration as
-    /// screened. Key: the server's id ([`crate::server_key`]).
+    /// screened. Key: the server's id ([`crate::server_key`]), which `tools.register` answers.
     pub const SERVER: Name = Name::new("tools.server");
     /// One tool as resolved and screened. Key: the server's stored id, then `/tool/`, then the hex of the name's
     /// fingerprint ([`crate::tool_key`]). It goes with its server.
@@ -156,7 +156,7 @@ pub mod effects {
 /// The purposes of its fingerprints.
 pub mod purposes {
     use core_pack_api::base::fingerprint::Purpose;
-    /// A server's id: the place it was registered at and its name.
+    /// A server's id: the act that registered it.
     pub const SERVER: Purpose = Purpose::new("tools.server_id");
     /// The part of a tool's key that stands for its name.
     pub const TOOL_NAME: Purpose = Purpose::new("tools.tool_name");

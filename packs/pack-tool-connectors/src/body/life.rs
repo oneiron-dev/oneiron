@@ -12,7 +12,7 @@ use crate::declaration_drift::{DeclarationDrift, ResolvedDeclaration, ToolDeclar
 use crate::forms::*;
 use crate::qualification_receipt::{OWNER_ATTESTED_QUALIFICATION_SUITE, QualificationReceipt};
 use crate::slate_forms as slate;
-use crate::{kinds, server_id, verbs, words};
+use crate::{kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::scope::Moment;
@@ -149,11 +149,15 @@ impl ToolsBody {
         if args.name.is_empty() || args.name.len() > 128 {
             return Err(refuse(words::INPUT_UNREADABLE, "a server's name is 1 to 128 bytes").into());
         }
-        let server = server_id(&cx.place, &args.name);
-        let earlier = server_row(cx, view, server).ok();
-        if earlier.as_ref().is_some_and(|(_, row)| !matches!(row.state, ServerState::Removed | ServerState::Disabled)) || (earlier.is_none() && view.get(&server_key(server)).is_some()) {
-            return Err(refuse(words::ALREADY_REGISTERED, format!("a server of that name is registered here: {} it first, or {} it", verbs::REMOVE, verbs::REFRESH)).into());
-        }
+        // A name is one server at one place. Over a server that is switched off or removed the registration
+        // starts again under the same id; a new name gets a new id.
+        let server = match super::server_named(cx, view, &args.name) {
+            Some((_, row)) if !matches!(row.state, ServerState::Removed | ServerState::Disabled) => {
+                return Err(refuse(words::ALREADY_REGISTERED, format!("a server of that name is registered here: {} it first, or {} it", verbs::REMOVE, verbs::REFRESH)).into());
+            }
+            Some((server, _)) => server,
+            None => super::new_server_id(cx),
+        };
         let listing = self.list(cx, core, server, args.login, &args.transport, None, &args.revision, &args.document)?;
         let revision = listing.revision.clone();
         let tools = self.screen(cx, listing, &BTreeMap::new())?;
