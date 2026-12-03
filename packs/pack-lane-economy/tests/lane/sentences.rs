@@ -378,14 +378,21 @@ fn an_erase_of_a_seated_familys_project_takes_its_seat_with_the_packs_body_switc
 }
 
 /// Sentence 8, its second half, for a FAMILY's arms: the Owner's erase of a seated family's project, with the pack's
-/// body switched off, takes the family's arm (written from its seat) and the arm's words: a scan of every stored row
-/// finds no arm and not the arm's title.
+/// body switched off, takes the family's arm (written from its seat), its review and its notice, and the arm's words:
+/// a scan of every stored row finds no arm, review or notice and not the arm's title.
 #[test]
 fn an_erase_of_a_seated_familys_project_takes_its_arms_and_their_words_with_the_packs_body_switched_off() {
     let (mut vault, lane) = a_lane();
-    let _arm = an_arm(&mut vault, lane, None);
+    let reviewer = with_powers(&mut vault, "reviewer", &[verbs::REVIEW_SETTLE], lane);
+    let arm = an_arm(&mut vault, lane, None);
+    let _: ArmOutcome = vault.owner(verbs::PROMOTE, &verdict(arm, 1), lane);
+    vault.tick_after(8 * DAY_MS);
+    vault.ticks(2);
+    let unresolved = ReviewArgs { arm, rung: 1, verdict: ReviewVerdict::Unresolved, verdict_revision: 1, evidence_sha256: EVIDENCE.into() };
+    done(vault.call_as(&reviewer.key, verbs::REVIEW_SETTLE, &unresolved, lane), &verbs::REVIEW_SETTLE);
     assert!(vault.tables_holding(TITLE.as_bytes()).iter().any(|table| table.starts_with("lane.arm")), "the title stands in the arm's row before the erase");
     vault.reopen();
+    assert_eq!((stored(&mut vault, &kinds::REVIEW).len(), stored(&mut vault, &kinds::NOTICE).len()), (1, 1), "one review and one notice stand before the erase");
 
     done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_lane_economy::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
     let place = FAMILY_PLACES.with(|places| places.borrow()[&1]);
@@ -393,7 +400,9 @@ fn an_erase_of_a_seated_familys_project_takes_its_arms_and_their_words_with_the_
     let holding = vault.tables_holding(TITLE.as_bytes());
     vault.reopen();
     assert!(holding.is_empty(), "no stored row holds the arm's title after the family's erase: {holding:?}");
-    assert!(stored(&mut vault, &kinds::ARM).is_empty(), "no arm of the erased family stays");
+    for kind in [kinds::ARM, kinds::REVIEW, kinds::NOTICE] {
+        assert!(stored(&mut vault, &kind).is_empty(), "no row of {kind} of the erased family stays");
+    }
 }
 
 /// Sentence 8, its second half, for the lane's project: the Owner's erase of the lane's project, with the pack's
