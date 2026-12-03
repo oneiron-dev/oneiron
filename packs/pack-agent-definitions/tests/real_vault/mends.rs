@@ -161,9 +161,9 @@ fn a_second_machine_without_the_set_on_power_is_refused_and_nothing_is_on_after_
     }
 }
 
-/// `agentdef.seat_of`, asked by `agent-dispatch`: declared and answered through the base host. No verb writes a `made`
-/// row yet (ADEF-NEW-6), so for an agent of the vault it answers `agentdef.no_such_agent` rather than a guessed mapping.
-/// (The door for an agent made from a definition, on, then off, then retired, waits for that writer.)
+/// `agentdef.seat_of`, asked by `agent-dispatch`: declared and answered through the base host. An agent of the vault
+/// that no `made` row names answers `agentdef.no_such_agent` rather than a guessed mapping (an admitted resident's
+/// seat is read in the admit's test).
 #[test]
 fn seat_of_an_agent_no_definition_names_answers_no_such_agent() {
     let mut vault = Vault::installed();

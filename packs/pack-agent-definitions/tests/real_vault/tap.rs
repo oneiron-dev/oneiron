@@ -11,7 +11,7 @@ use core_pack_api::decls::people::{PersonId, PersonKind};
 use core_pack_api::rows::store::RowKey;
 use core_pack_api::{AdmitOfActArgs, ContentHash, GrantAsked};
 use core_vault::log::log_place;
-use pack_agent_definitions::forms::{AdmitArgs, Admitted, Definition, MadeAs, MadeFromArgs, MadeSeen, SaveArgs, Saved, SwitchArgs, Switched};
+use pack_agent_definitions::forms::{AdmitArgs, Admitted, Definition, MadeAs, MadeFromArgs, MadeSeen, SaveArgs, Saved, SeatOf, SeatOfArgs, SwitchArgs, Switched};
 use pack_agent_definitions::{agent_name, form_key, state_key, verbs, version_key, words};
 use std::collections::BTreeSet;
 
@@ -56,6 +56,8 @@ fn an_owners_own_admit_makes_one_agent_from_a_saved_version_with_its_bound_once(
     let owner = vault.owner_person().0;
     let made: Vec<MadeSeen> = vault.owner(verbs::MADE_FROM, &MadeFromArgs { definition: saved.made.definition }, log_place());
     assert_eq!(made, vec![MadeSeen { from: saved.made, made: admitted.agent, made_as: MadeAs::Resident, by: owner, at: made[0].at }], "one made row names the version and the giver");
+    let seat: SeatOf = vault.owner(verbs::SEAT_OF, &SeatOfArgs { agent: admitted.agent }, log_place());
+    assert_eq!((seat.definition, seat.version), (saved.made.definition, saved.made.version), "seat_of finds the agent's version");
     let again = refusal_of(vault.owner_answer(verbs::ADMIT, &args, log_place()));
     assert_eq!(again.word, Name::new("pack.agent_admitted_already"), "{again:?}");
     let made_after: Vec<MadeSeen> = vault.owner(verbs::MADE_FROM, &MadeFromArgs { definition: saved.made.definition }, log_place());

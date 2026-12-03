@@ -1,4 +1,4 @@
-# pack-agent-definitions: notes (sixth run: a follow-up run on the landed pack, the core's pack tap)
+# pack-agent-definitions: notes (seventh run: on the landed pack, the admit in a person's own act, ADEF-NEW-6)
 
 - Lines of Rust, as `tools/check_budget.py` counts them: 1,236 of code, 667 of tests (1,903 in all). The pieces
   marked DONE below stand for 2,939 old lines, the pieces marked PART for 3,202 more; 11,821 old
@@ -32,15 +32,15 @@ narrowing at a spawn. Neither is built yet (see the gate below).
 ## The gate (the pack brief, section 6)
 | # | sentence | state | test or need |
 |---|----------|-------|--------------|
-| 1 | save and admit a resident; its Grant is the bound cut to the giver's; one `made` row | NOT PASSED | ADEF-NEW-6 (the core's tap, landing 70, admits only agents a declaration brings; a resident of this pack is made from a definition a person saves after the install: see "The pack tap" below); G140 |
-| 2 | with the hold not lifted, the Gate judges the resident as before | NOT PASSED | ADEF-NEW-6 (no resident can be admitted) |
+| 1 | save and admit a resident; its Grant is the bound cut to the giver's; one `made` row | PART | PROVED: `an_owners_own_admit_makes_one_agent_from_a_saved_version_with_its_bound_once` (the Owner's own act at the vault's place: one agent in, its Grant exactly the version's bound, one `made` row naming the version and the giver; a second admit of the same version is the core's `pack.agent_admitted_already` and writes nothing; run red: refused `grant.missing_power` for `people.invite` until the pack asked it). The bound is not CUT to the giver's: a power past the caller's is REFUSED before any ask, by the core (sentence 8). NOT PASSED: the accept on a named machine (the core admits keyless, no machine; G6-15), a bound that names places (ADEF-NEW-7) or keeps writes as proposals (G31): refused `agentdef.not_built`, never widened (`an_admit_from_a_bound_the_core_would_widen_is_refused_and_names_its_need`); dial values at the new person (G140) |
+| 2 | with the hold not lifted, the Gate judges the resident as before | NOT PASSED | the admitted agent is keyless: its next act comes through a run (`agent-dispatch`'s spawn, G6-15, G31); nothing of this pack can act as it through the base host yet |
 | 3 | a child spawned from a definition is refused a verb its bound leaves out | NOT PASSED | G31 |
 | 4 | a tightening save narrows the resident's Grant in the same act, once | NOT PASSED | ADEF-NEW-1 (a Grant's narrow), G31 |
 | 5 | spawn from an off definition refused `agentdef.off`; Member cannot switch on, Owner can; an arriving copy leaves it off | PART | PROVED: a Member cannot switch on and the Owner can (`a_member_cannot_switch_a_definition_on_and_an_owner_can`); the arriving copy as far as the set-up carries it: a second machine given save and not set_on is refused set_on for that power, and after the exchange the definition is off on the first machine and not on at the second (`a_second_machine_without_the_set_on_power_is_refused_and_nothing_is_on_after_the_exchange`, kept out of the proved part: the second machine is not shown the row after the exchange, so it proves no arriving copy). NOT PASSED: a forged arriving row that says on (no test door writes one), the spawn's `agentdef.off` (G31, `agent-dispatch`'s) |
 | 6 | a second reader with no Grant at the place gets nothing from get, list, made_from | PART | PROVED for get and list (`a_second_reader_with_no_grant_at_the_definitions_place_gets_nothing_from_get_list_or_made_from`). NOT PASSED for `made_from`: no verb writes a `made` row (ADEF-NEW-6), so the test has none in the vault and its refusals come from the Gate and the state row; not counted as proved |
-| 7 | erasing a version erases its document; agents made from it keep their rows; removing a resident erases its `made` row | PART | PROVED, the first half: `erasing_a_version_erases_its_instructions_document_with_the_pack_switched_off` (a scan of every stored row for the instructions, the name and the persona hole, and before the erase: no copy in a table of the pack's own). NOT PASSED, the second half: ADEF-NEW-6 (no resident, so no `made` row) |
-| 8 | an admit over the caller's reach is cut or asked once; the last Owner stays | NOT PASSED | ADEF-NEW-6 |
-| 9 | no verb leaves the Store, no money, no secret, no Grant asked for itself | PASSED | `the_installed_declaration_asks_nothing_but_the_entry_power_of_the_port_it_fills`, on the declaration the vault holds installed (its pin is the shipped one). RULING (the chief, 04:29, LEAD-RULING-FILLER-GRANT): a filler's entry power, which the port mechanism makes every filler declare, is not "a Grant for itself"; the test asserts the pack asks nothing but the entry power of the port it fills |
+| 7 | erasing a version erases its document; agents made from it keep their rows; removing a resident erases its `made` row | PART | PROVED, the first half: `erasing_a_version_erases_its_instructions_document_with_the_pack_switched_off` (a scan of every stored row for the instructions, the name and the persona hole, and before the erase: no copy in a table of the pack's own). NOT PASSED, the second half: ADEF-NEW-8 (a heard `people.person` change says only Written, Changed, Archived or Erased; no form of the person's row is reachable through `core-pack-api`, so the pack cannot tell a removal from a rename or a let-back-in) |
+| 8 | an admit over the caller's reach is cut or asked once; the last Owner stays | PART | PROVED, as the core's half reaches: `an_admit_naming_more_than_its_caller_holds_is_refused_before_any_ask_and_admits_nobody` (a member without `people.invite` admits none; with it, a Grant naming a power the caller lacks at the vault is refused `gate.outside_the_place` before any ask; nobody in; the Owner stays) and `the_ask_of_a_persons_admit_shows_the_versions_digest_label_and_grant` (a caller within reach is asked ONCE, by the core's ask, which shows the agent, the version's digest, label and Grant; run red: under the class `member_add` the outer act asked first and its ask showed no admission). NOT PASSED: refused with the PACK's word before the core is called (ADEF-NEW-5: a body cannot read its caller's Grant); CUT instead of refused (the core refuses; ADEF-NEW-1) |
+| 9 | no verb leaves the Store, no money, no secret, no Grant asked for itself | PASSED, PENDING A RULING | `the_installed_declaration_asks_only_the_fillers_entry_power_and_the_invite_its_admit_is_judged_under`, on the declaration the vault holds installed (its pin is the shipped one). The pack now asks `people.invite` beside the filler's entry power (LEAD-RULING-FILLER-GRANT): the core judges the admit's nested `pack.admit_agent_of_act` with the pack as a holder on the way, so without it no admit passes. The pack has no job, and the core refuses the admission in an act the pack started, so no act of its own can use it. A ruling is asked (LEAD.md, ADMIT-INVITE-CEILING) |
 
 ## The pack tap (the core's landing 70) and this pack
 What the tap covers, in the core's words (its page 24, point 10, and the part on the tap): "declare `d.agents = vec![AgentBrought { .. }]`; after
@@ -50,27 +50,35 @@ this pack by name: "a definition a person saves at run time is NOT brought by th
 cover it: bring the residents you admit as `agents` (one tap), or the Owner admits each himself (`people.invite` and
 `grant.give` by hand)."
 
-What it does not cover here: every resident of this pack is made from a definition a person (or an agent) saves after
-the install. The pack brings no agent of its own (the old seeded roster of `manifest.rs` becomes files OTHER packs
-declare, G14). A declaration is fixed in the build, so no save adds an `AgentBrought` to it; an agent declared to stand
-for any later definition would bend the tap, and is not built. So `d.agents` stays empty and `agentdef.admit` stays
-refused `agentdef.not_built`, its message naming the tap's word and ADEF-NEW-6
-(`an_admit_from_a_definition_a_person_saved_lets_nobody_in_and_names_the_need_the_tap_leaves_open`: the core's screen
-`pack.agents_brought` of the declaration shows no agent; the admit lets nobody in and opens no ask; run red: the
-refusal named G6-15). The Owner's admission by hand (`people.invite` and `grant.give` at the door) ties no Grant to a
-definition's bound and writes no `made` row, so it passes none of sentences 1, 2, 7 (second half) and 8, and no verb
-of this pack stands in for it. What is missing is ADEF-NEW-6 (`CORE-CHANGE-REQUESTS.md`). G6-15 (a body's nested
-`people.invite`, `people.accept`, `grant.give`) stays refused `gate.no_key_here` by the core's choice: the tap is its
-answer, and ADEF-NEW-6 asks the same answer for one agent named by a person's own act.
+Since ADEF-NEW-6 landed (the core's landing 90), the pack's residents are made by `pack.admit_agent_of_act` in a
+person's own act, not by the tap: `d.agents` stays empty (the old tap test is turned round into the admit's tests).
 
-For the ruling ADEF-NEW-6 will need: the tap's verb runs under `people.invite`, which a pack must ask in `grant_asked`;
-sentence 9 says the pack asks no Grant for itself, and the chief's ruling LEAD-RULING-FILLER-GRANT covers a filler's
-entry power only. An admit built on the tap, or on ADEF-NEW-6 in the tap's shape, needs that ruling for
-`people.invite`.
+## The admit (ADEF-NEW-6, landed) and the Grant of power it gives
+- WHO MAY ADMIT: a person whose own act, at the door, calls `agentdef.admit` at the definition's own place, holding
+  `agentdef.admit` (the Owner by his own proof; an Admin by the preset; anyone else by a Grant that names it) AND
+  `people.invite` at that place (the core's invite path: never stronger than it; at a world place the Owner is refused
+  `grant.missing_power`, so a definition to admit from is saved at the vault's place). Never a job (the pack has none),
+  an entry that hears, a hook or another pack's body: the core refuses the admission in any act that is not a
+  person's own (`pack.agent_not_tapped`).
+- WHAT THE ASK SHOWS: one ask, the core's, for anyone but the Owner: the agent (`agentdef.def_<definition id, hex>`),
+  the DIGEST of the version (the hash of the whole saved version in the pack's encoding: name, description,
+  instructions, skills, connectors, models, voice, persona hole, seat, bound, dials), its LABEL (the version's name)
+  and its GRANT (the bound's verbs, at the whole vault). The outer act is declared the pack's own reversible work (it
+  writes only the `made` row) so the person is not asked twice. The call names the state row, the version's entity and
+  its form row in `ActInput::binds`: a change to any of them between the ask and the yes asks again.
+- THE AGENT'S GRANT NEVER EXCEEDS THE ADMITTING PERSON'S: every power of it must be one the caller holds at the whole
+  vault, or the core refuses before any ask (`gate.outside_the_place`). It never exceeds the version's bound either: a
+  bound that names places or keeps writes as proposals, which the core's vault-wide Grant would widen, is refused
+  `agentdef.not_built` (ADEF-NEW-7, G31). A definition that is off (`agentdef.off`) or retired admits nobody.
+- ONCE: the agent's id is fixed by (pack, agent, digest): a second admit of the same version is the core's
+  `pack.agent_admitted_already` and writes no second `made` row; a newer version is another agent. Nothing admits by
+  itself: the pack has no job, and its removal is not yet heard (ADEF-NEW-8).
+- The pack's own Grant asks `people.invite`, as a ceiling of the caller's act (sentence 9, a ruling asked).
 
 ## Rows a held call names (the core's landings 61 and 70)
-The body makes no nested call: it calls `core.memory()`, `core.owners()` and `core.called_by_a_body()` only. So no call
-of this pack may be held, none has rows to name in `ActInput::binds`, and there is none to prove through the base host.
+The admit's nested `pack.admit_agent_of_act` is the pack's one call that may be held: it names in `ActInput::binds`
+the state row, the version's entity and its form row, every row its request is made from; proved through the base host
+by `the_ask_of_a_persons_admit_shows_the_versions_digest_label_and_grant` (a held admission, one ask).
 The keys of a definition's rows are published at the crate root for a caller that names them: `state_key(&Id)`,
 `version_key(&VersionRef)`, `form_key(&VersionRef)` (`the_published_keys_name_the_rows_a_save_writes_and_a_switch_changes_the_state_row`:
 each names the row a save writes, and a switch writes the state row at its key; run red: the keys were private). The
@@ -100,7 +108,7 @@ beside its version (ADEF-NEW-4): `a_versions_form_row_is_written_from_the_versio
 | whether its writes land or wait (`plan_mode.rs`) | PORT | 292 | `Bound::propose_only` | PART: read line by line; see "Rules kept" and the line for the lead |
 | the portable form (`portable.rs`, `portable_knowledge.rs`, `agent_facets.rs`) | PORT | 557 | `portable.rs`, `take_fetched` | PART: a pure module with a ceiling on the bytes it takes in; it reads this pack's own encoding, NOT yet the old facets (see "What is NOT done") |
 | the declaration and the fields (`store/agent_definition.rs`, `types.rs`, `tables.rs`, `mod.rs`) | REWRITE | 615 | `lib.rs`, `forms.rs`, `declaration.rs` | DONE |
-| admit a resident (`setup_plan.rs`) | REWRITE | 324 | `agentdef.admit` refuses `agentdef.not_built` | NOT STARTED: ADEF-NEW-6 (the tap does not cover it) |
+| admit a resident (`setup_plan.rs`) | REWRITE | 324 | `body/admit.rs`, `agentdef.admit` by `pack.admit_agent_of_act` | PART: the admit, its ask and its `made` row are built; the removal heard is ADEF-NEW-8, a place-bound or proposal-only bound ADEF-NEW-7 and G31 |
 | who was made from what, a fork's origin (`made_by.rs`, `creating_*.rs`, `portable_binding.rs`, `portable_source.rs`) | REWRITE | 1,274 | `MadeSeen`, `made_from`, `forked_from` | PART: the fork's origin and the read are built, `made` keyed by the definition first; no verb writes a `made` row yet (admit: ADEF-NEW-6; spawn: `agent-dispatch`'s) |
 | off, a tightening and the living (`tree_pause.rs`) | REWRITE | 686 | `set_off`, `Saved::still_to_narrow` | PART: the answer names those made from it as still to narrow; the narrowing is ADEF-NEW-1 and G31 |
 | shipped definitions as files (`manifest.rs`) | REWRITE | 385 | none | NOT STARTED: G14 |
@@ -194,8 +202,10 @@ of a pack's plain table apart from the pack's own reads, which take the version 
 of a plain table of a pack's; an entity is not redactable, `memory.not_redactable`), so no test calls it as a reader.
 
 ## What is NOT done
-- The admit (ADEF-NEW-6), the narrowing of the living at `set_off` and a tightening save (ADEF-NEW-1, G31), the spawn's
-  narrowing (G31), shipped definitions as files (G14), dial values at the new person (G140, G80).
+- The admit's removal heard and its `made` row marked removed (ADEF-NEW-8); an admit from a bound that names places
+  (ADEF-NEW-7) or keeps writes as proposals (G31); the narrowing of the living at `set_off` and a tightening save
+  (ADEF-NEW-1, G31), the spawn's narrowing (G31), shipped definitions as files (G14), dial values at the new person
+  (G140, G80).
 - The old shared form is not ported: the folder of facets (`identity.md`, `policy.md`, `skills.json`,
   `knowledge/*.json`) with its rules (the closed facet paths; the policy schema `oneiron.agent-policy.v1` and a
   canonical entity id; identity, name, description and version agreeing with the policy and the manifest; one pinned
@@ -205,14 +215,14 @@ of a plain table of a pack's; an entity is not redactable, `memory.not_redactabl
   this pack's own encoding behind the ceiling until then.
 - The old record ASKED past a byte bound and kept any length; that ask is not carried: a body asks nobody, so the
   bounds are ceilings in code, set high, and no Setting refuses a length.
-- The brief's error words `agentdef.off` (a spawn from an off definition, `agent-dispatch`'s) and
-  `agentdef.unknown_skill` (a check against the skills pack's names), and its receipt words `admitted` and `narrowed`,
-  are not declared: no code says them yet. They come with the spawn, the skills check, the admit and the narrowing.
+- The brief's error word `agentdef.unknown_skill` (a check against the skills pack's names) and its receipt word
+  `narrowed` are not declared: no code says them yet. `agentdef.off` (an admit from an off definition; a spawn's is
+  `agent-dispatch`'s) and `agentdef.receipt.admitted` are declared with the admit.
 - No count of definitions or of versions is carried (the design's choice 4; the lead's ruling).
 - Two machines that each save the same definition before an exchange make two versions of one number with one entity
   key (the origin `<definition>/v<n>`); the version number is a count. To be settled with the second machine's tests.
-- `agentdef.made` is written by no verb yet: the admit (ADEF-NEW-6) and the spawn (`agent-dispatch`). The admit's forms
-  `AdmitArgs` (read, then refused `agentdef.not_built`) and `Admitted` (its answer) wait for ADEF-NEW-6.
+- `agentdef.made` is written by the admit for a resident; a child run's row is the spawn's (`agent-dispatch`).
+  `seat_of` still reads the whole table at the place to find an agent (rows are keyed by the definition first).
 
 ## Names other packs lean on
 `agentdef.get` answers `DefinitionSeen` (in `src/forms.rs`, field order fixed; `place` is the definition's own place,
@@ -225,11 +235,18 @@ The keys of a definition's rows, published at the crate root for a caller that n
 `state_key(&Id) -> RowKey` (the state row: on or off, retired, the newest version), `version_key(&VersionRef)` (the
 version's entity), `form_key(&VersionRef)` (the version's form row). The pack brings no agent (`d.agents` is empty).
 
+`agentdef.admit` (a person's own act at the definition's own place): in `AdmitArgs { definition: Id, version: u32 }`,
+out `Admitted { agent: Id, from: VersionRef, digest: ContentHash }`, receipt `agentdef.receipt.admitted`. The caller
+needs `agentdef.admit` and `people.invite` at the place and, at the whole vault, every verb of the version's bound. The
+agent's name is `agent_name(&definition)` (`agentdef.def_<hex>`). Refusals: the core's `grant.missing_power`,
+`gate.outside_the_place`, `pack.agent_admitted_already`; the pack's `agentdef.off`, `agentdef.retired`,
+`agentdef.not_at_its_place`, `agentdef.no_such_definition`, `agentdef.not_built` (a bound the core would widen).
+
 `agentdef.seat_of` (asked by `agent-dispatch`): a read by the agent's id, under its own name as its power, in
 `SeatOfArgs { agent }`, out `SeatOf { definition, version, on, retired, seat }`, the seat resolved (the version's, or
-the default seat in force). It reads the `made` row that names the agent at the call's place; NO verb writes a `made`
-row yet (the admit waits for ADEF-NEW-6; a spawn is `agent-dispatch`'s act, and this pack offers it no verb to note one),
-so today it answers `agentdef.no_such_agent` (test `seat_of_an_agent_no_definition_names_answers_no_such_agent`); the
-door for an agent made from a definition (on, then off, then retired) waits for that writer. A look-up by the agent
-reads the `made` table at the place (it is keyed by the definition first; a linear scan, kept) until that writer adds a key by the agent. It fills `hubs.taker` (operation `hubs.taker.take`) with `agentdef.take_fetched`.
+the default seat in force). It reads the `made` row that names the agent at the call's place: an admitted resident
+has one (proved in `an_owners_own_admit_makes_one_agent_from_a_saved_version_with_its_bound_once`); an agent no
+definition names answers `agentdef.no_such_agent` (`seat_of_an_agent_no_definition_names_answers_no_such_agent`). A
+look-up by the agent reads the `made` table at the place (keyed by the definition first, then the agent; a linear
+scan, kept). It fills `hubs.taker` (operation `hubs.taker.take`) with `agentdef.take_fetched`.
 The whole list: `NAMES.md` of the run.
