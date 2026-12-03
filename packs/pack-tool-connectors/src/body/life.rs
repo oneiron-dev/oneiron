@@ -31,7 +31,7 @@ fn thing(tool: &ToolRow) -> slate::Thing {
         read_only: shape.class == ToolClass::Read,
         destroys: shape.class == ToolClass::Destructive,
         spends: shape.price_micros.is_some(),
-        sends_outward: false,
+        sends_outward: sends_outward(shape.class, shape.stays_inside),
         admitted_by_hand: tool.lifted_for == Some(shape.hash),
         shape: shape.hash,
     }
@@ -45,6 +45,7 @@ fn declared(tool: &ToolRow) -> ToolDeclaration {
     permissions.extend([ToolClass::Write, ToolClass::Destructive].into_iter().filter(|class| tool.class >= *class).map(|class| format!("class:{class:?}")));
     permissions.extend([DataClass::Personal, DataClass::Secret, DataClass::Header].into_iter().filter(|ceiling| tool.data_ceiling >= *ceiling).map(|ceiling| format!("shown:{ceiling:?}")));
     permissions.extend(tool.price_micros.map(|_| "spends".to_owned()));
+    permissions.extend(sends_outward(tool.class, tool.stays_inside).then(|| "sends_outward".to_owned()));
     permissions.extend(tool.http.as_ref().map(|http| format!("at:{}", super::hex(&Id::of(crate::purposes::TOOL_NAME, &[http.as_bytes()])))));
     ToolDeclaration { name: tool.name.clone(), permissions, triggers: BTreeSet::new(), input_schema: serde_json::from_str(&tool.input_schema).unwrap_or(serde_json::Value::Null), output_schema: tool.output_schema.as_deref().and_then(|text| serde_json::from_str(text).ok()) }
 }

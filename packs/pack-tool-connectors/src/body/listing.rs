@@ -25,6 +25,8 @@ pub(crate) struct Listed {
     pub data_ceiling: DataClass,
     pub price_micros: Option<u64>,
     pub http: Option<String>,
+    /// The lister stated that a call reaches no person and no public outside the vault.
+    pub stays_inside: bool,
 }
 
 pub(crate) struct Listing {
@@ -75,6 +77,8 @@ pub(crate) fn read_tool_server_listing(content_type: Option<&str>, body: &[u8], 
                 data_ceiling: DataClass::Public,
                 price_micros: None,
                 http: None,
+                // Old `connector_admission_host.rs`: a tool is open-world unless it says `openWorldHint: false`.
+                stays_inside: hint("openWorldHint") == Some(false),
             })
         })
         .collect()
@@ -101,7 +105,7 @@ pub(crate) fn planned_within(shapes: &[ModuleRequestShape], host: &str, method: 
 
 /// A tool's hash: everything the screen saw of it, framed.
 pub(crate) fn shape_hash(name: &str, shape: &ToolShape) -> Id {
-    let seen = (name, &shape.description, &shape.input_schema, &shape.output_schema, &shape.header_parameters, shape.class, shape.data_ceiling, shape.price_micros, &shape.http);
+    let seen = (name, &shape.description, &shape.input_schema, &shape.output_schema, &shape.header_parameters, shape.class, shape.data_ceiling, shape.price_micros, &shape.http, shape.stays_inside);
     Id::of(purposes::TOOL_HASH, &[&encode(&seen)])
 }
 
@@ -143,6 +147,7 @@ impl ToolsBody {
                         // Where a call of the tool may go is a part of what is admitted (and of the tool's hash):
                         // a planned request is held to these shapes.
                         http: Some(serde_json::to_string(&t.requests).expect("plain data")),
+                        stays_inside: t.sends_outward == Some(false),
                     })
                     .collect();
                 Ok(Listing { revision: described.revision, tools })
@@ -163,6 +168,8 @@ impl ToolsBody {
                         data_ceiling: DataClass::Public,
                         price_micros: None,
                         http: Some(serde_json::to_string(&t.http).expect("an operation encodes")),
+                        // A description file says nothing of who a call reaches: each writing operation is a send.
+                        stays_inside: false,
                     })
                     .collect();
                 Ok(Listing { revision: translation.revision, tools })
@@ -223,7 +230,7 @@ impl ToolsBody {
                 };
                 // The output schema only types the reply: one that does not pass the same screen is dropped.
                 let output_schema = listed.output_schema.and_then(|schema| screened(&ListedTool { name: tool.name.clone(), description: String::new(), input_schema: schema }).ok()).map(|resolved| canonical(&resolved));
-                let shape = ToolShape { description: listed.description, input_schema, output_schema, header_parameters: listed.header_parameters, class: listed.class, data_ceiling: listed.data_ceiling, price_micros: listed.price_micros, http: listed.http, hash: Id::of(purposes::TOOL_HASH, &[]) };
+                let shape = ToolShape { description: listed.description, input_schema, output_schema, header_parameters: listed.header_parameters, class: listed.class, data_ceiling: listed.data_ceiling, price_micros: listed.price_micros, http: listed.http, hash: Id::of(purposes::TOOL_HASH, &[]), stays_inside: listed.stays_inside };
                 let hash = shape_hash(&listed.name, &shape);
                 let lifted_for = lifted.get(&listed.name).copied().filter(|lifted| *lifted == hash && finding.as_deref().is_some_and(may_be_lifted));
                 let state = if finding.is_some() && lifted_for.is_none() { ToolState::Flagged } else { ToolState::Staged };
@@ -243,6 +250,7 @@ impl ToolsBody {
                     lifted_for,
                     staged: None,
                     name_trips,
+                    stays_inside: shape.stays_inside,
                 }
             })
             .collect())
@@ -261,12 +269,13 @@ pub(crate) fn shape_of(tool: &ToolRow) -> ToolShape {
         price_micros: tool.price_micros,
         http: tool.http.clone(),
         hash: tool.hash,
+        stays_inside: tool.stays_inside,
     }
 }
 
 /// A tool's row with this shape in force.
 pub(crate) fn with_shape(tool: ToolRow, shape: ToolShape) -> ToolRow {
-    ToolRow { description: shape.description, input_schema: shape.input_schema, output_schema: shape.output_schema, header_parameters: shape.header_parameters, class: shape.class, data_ceiling: shape.data_ceiling, price_micros: shape.price_micros, http: shape.http, hash: shape.hash, staged: None, ..tool }
+    ToolRow { description: shape.description, input_schema: shape.input_schema, output_schema: shape.output_schema, header_parameters: shape.header_parameters, class: shape.class, data_ceiling: shape.data_ceiling, price_micros: shape.price_micros, http: shape.http, hash: shape.hash, stays_inside: shape.stays_inside, staged: None, ..tool }
 }
 
 #[cfg(test)]
@@ -324,7 +333,7 @@ mod hash_tests {
     /// shape. Each field changed alone gives another hash, and so does the tool's name.
     #[test]
     fn a_tools_hash_changes_with_each_field_the_screen_saw_and_with_its_name() {
-        let base = ToolShape { description: "d".into(), input_schema: "{}".into(), output_schema: None, header_parameters: vec![], class: ToolClass::Read, data_ceiling: DataClass::Public, price_micros: None, http: None, hash: Id::of(purposes::TOOL_HASH, &[]) };
+        let base = ToolShape { description: "d".into(), input_schema: "{}".into(), output_schema: None, header_parameters: vec![], class: ToolClass::Read, data_ceiling: DataClass::Public, price_micros: None, http: None, hash: Id::of(purposes::TOOL_HASH, &[]), stays_inside: false };
         let changed = [
             ToolShape { description: "e".into(), ..base.clone() },
             ToolShape { input_schema: "{ }".into(), ..base.clone() },

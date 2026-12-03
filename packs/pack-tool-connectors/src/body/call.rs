@@ -42,8 +42,10 @@ impl ToolsBody {
         if tool.hash != args.hash {
             return Err(stale(&tool.hash));
         }
-        if tool.class != class {
-            let verb = [verbs::CALL_READ, verbs::CALL_WRITE, verbs::CALL_DESTRUCTIVE][tool.class as usize].clone();
+        // A tool that sends is a send: called under the one-way verb alone (old open-world guard).
+        let called_as = called_as(tool.class, tool.stays_inside);
+        if called_as != class {
+            let verb = [verbs::CALL_READ, verbs::CALL_WRITE, verbs::CALL_DESTRUCTIVE][called_as as usize].clone();
             return Err(refuse(words::WRONG_CLASS, format!("this tool is called with {verb}")));
         }
         // A destructive tool runs on an explicit call. What it would do is shown by the ask of the explicit call,

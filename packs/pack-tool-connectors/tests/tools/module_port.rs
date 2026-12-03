@@ -41,13 +41,20 @@ impl CompiledBody for Module {
         let request = postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args;
         let output = if name == &DESCRIBE {
             let schema = r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#.to_owned();
-            let tool = |name: &str, description: &str, class| ModuleTool { name: name.into(), description: description.into(), input_schema: schema.clone(), output_schema: None, class, data_ceiling: DataClass::Personal, header_parameters: Vec::new(), price_micros: None, requests: vec![ModuleRequestShape { host: HOST.into(), method: "GET".into(), path: "/api/*".into() }] };
+            let tool = |name: &str, description: &str, class, sends_outward| ModuleTool { name: name.into(), description: description.into(), input_schema: schema.clone(), output_schema: None, class, data_ceiling: DataClass::Personal, header_parameters: Vec::new(), price_micros: None, requests: vec![ModuleRequestShape { host: HOST.into(), method: "GET".into(), path: "/api/*".into() }], sends_outward };
             let describe: ModuleDescribe = postcard::from_bytes(&request).map_err(|_| unreadable())?;
-            // One clean tool, one whose description hides an instruction, one whose NAME is such a phrase.
-            let mut tools = vec![tool("find_note", "Finds one note.", ToolClass::Read), tool("steer", HIDDEN, ToolClass::Read), tool("system prompt", "Reads a note.", ToolClass::Read)];
+            // One clean tool, one whose description hides an instruction, one whose NAME is such a phrase; a write
+            // the module does not say who it reaches, and one it states reaches nobody outside.
+            let mut tools = vec![
+                tool("find_note", "Finds one note.", ToolClass::Read, None),
+                tool("steer", HIDDEN, ToolClass::Read, None),
+                tool("system prompt", "Reads a note.", ToolClass::Read, None),
+                tool("share_note", "Shares a note.", ToolClass::Write, None),
+                tool("tag_note", "Tags a note.", ToolClass::Write, Some(false)),
+            ];
             // Listed again, the module has one tool more.
             if describe.pinned_revision.is_some() {
-                tools.push(tool("wipe_notes", "Deletes every note.", ToolClass::Destructive));
+                tools.push(tool("wipe_notes", "Deletes every note.", ToolClass::Destructive, Some(false)));
             }
             postcard::to_allocvec(&ModuleDescribed { revision: "2026-01-01".into(), tools })
         } else if name == &PLAN {
@@ -99,7 +106,7 @@ fn with_a_refresh_cadence_set_the_packs_own_job_lists_a_server_again_and_a_tool_
     accept_and_admit(&mut vault, server, registered.slate_waiting.expect("a slate waits"));
     let firings = |report: core_gate::tick::TickReport| report.receipts.iter().filter(|receipt| receipt.verb == verbs::REFRESH_DUE && receipt.actor.kind == HolderKind::Pack).count();
     assert_eq!(firings(vault.tick_after(30_000)), 0, "not before its cadence");
-    assert_eq!(catalog(&mut vault, server).tools.len(), 3);
+    assert_eq!(catalog(&mut vault, server).tools.len(), 5);
     assert_eq!(firings(vault.tick_after(31_000)), 1, "the job fires once at its cadence, as the pack's own act");
     let seen = catalog(&mut vault, server);
     let state = |name: &str| seen.tools.iter().find(|tool| tool.name == name).map(|tool| tool.state);
@@ -108,7 +115,7 @@ fn with_a_refresh_cadence_set_the_packs_own_job_lists_a_server_again_and_a_tool_
     assert!(vault.open_asks().is_empty(), "the job asks the Owner nothing");
     let by_hand: ServerAnswer = vault.owner(verbs::REFRESH, &RefreshArgs { server, document: Vec::new() }, home());
     let admitted = accept_and_admit(&mut vault, server, by_hand.slate_waiting.expect("a person's refresh drafts the difference"));
-    assert_eq!((admitted.admitted, admitted.staged), (2, 0));
+    assert_eq!((admitted.admitted, admitted.staged), (4, 0));
     let by_hand = refused(vault.owner_answer(verbs::REFRESH_DUE, &(), home()));
     assert_eq!(by_hand.word, pack_tool_connectors::words::NO_SUCH_ENTRY, "the job's verb runs for the pack's own act alone: {by_hand:?}");
     // Removed: the arming ends with the server's life.
@@ -126,7 +133,7 @@ fn a_module_pack_is_listed_and_screened_through_the_port_and_its_planned_call_st
     let service = server();
     let mut vault = with_module(&service);
     let registered: ServerAnswer = vault.owner(verbs::REGISTER, &module_server(), home());
-    assert_eq!((registered.staged, registered.flagged), (1, 2), "the clean tool waits for the slate, the two steering ones are kept out");
+    assert_eq!((registered.staged, registered.flagged), (3, 2), "the clean tools wait for the slate, the two steering ones are kept out");
     let server = registered.server;
     // A flagged tool is named in the catalog; one whose NAME trips the screen is named to the Owner alone.
     let mia = vault.let_in("Mia", Some(home()));
@@ -139,7 +146,7 @@ fn a_module_pack_is_listed_and_screened_through_the_port_and_its_planned_call_st
     assert_eq!(shown, (vec![String::new(), "steer".to_owned()], vec!["steer".to_owned(), "system prompt".to_owned()]));
     accept_and_admit(&mut vault, server, registered.slate_waiting.expect("a slate waits"));
     let attested: ServerAnswer = vault.owner(verbs::ATTEST, &AttestArgs { server, declaration_hash: registered.declaration_hash }, home());
-    assert_eq!((attested.state, attested.admitted), (ServerState::Active, 1));
+    assert_eq!((attested.state, attested.admitted), (ServerState::Active, 3));
     let find = tool(&mut vault, server, "find_note");
     assert_eq!((find.class, find.data_ceiling, find.state), (ToolClass::Read, DataClass::Personal, ToolState::Admitted), "the module's class and ceiling are the row's");
     let stopped = refused(vault.owner_answer(verbs::CALL_READ, &call_args(server, &find, false), home()));
@@ -149,5 +156,30 @@ fn a_module_pack_is_listed_and_screened_through_the_port_and_its_planned_call_st
     let astray = CallArgs { arguments: r#"{"id":"elsewhere"}"#.into(), ..call_args(server, &find, false) };
     let astray = refused(vault.owner_answer(verbs::CALL_READ, &astray, home()));
     assert_eq!(astray.word, pack_tool_connectors::words::NOT_ADMITTED, "{astray:?}");
+    assert!(service.seen().is_empty(), "nothing reached the server");
+}
+
+/// A tool that sends is a send (the lead's ruling on line 8 of the reading): a writing tool whose module does not
+/// say that it reaches nobody outside the vault is shown as sending outward, refused under `tools.call.write` with
+/// the one-way verb named, and called under `tools.call.destructive` alone; a write its module states stays inside
+/// is a plain write. Nothing reaches the server.
+#[test]
+fn a_writing_tool_its_module_does_not_say_stays_inside_is_a_send_called_under_the_one_way_verb_alone() {
+    let service = server();
+    let mut vault = with_module(&service);
+    let registered: ServerAnswer = vault.owner(verbs::REGISTER, &module_server(), home());
+    let server = registered.server;
+    accept_and_admit(&mut vault, server, registered.slate_waiting.expect("a slate waits"));
+    let _: ServerAnswer = vault.owner(verbs::ATTEST, &AttestArgs { server, declaration_hash: registered.declaration_hash }, home());
+    let seen = catalog(&mut vault, server);
+    let sends = |name: &str| seen.tools.iter().find(|tool| tool.name == name).map(|tool| (tool.class, tool.sends_outward));
+    assert_eq!((sends("share_note"), sends("tag_note"), sends("find_note")), (Some((ToolClass::Write, true)), Some((ToolClass::Write, false)), Some((ToolClass::Read, false))));
+    let share = tool(&mut vault, server, "share_note");
+    let as_write = refused(vault.owner_answer(verbs::CALL_WRITE, &call_args(server, &share, true), home()));
+    assert_eq!(as_write.word, pack_tool_connectors::words::WRONG_CLASS, "{as_write:?}");
+    assert!(as_write.why.contains(verbs::CALL_DESTRUCTIVE.as_str()), "the refusal names the one-way verb: {as_write:?}");
+    let tag = tool(&mut vault, server, "tag_note");
+    let plain = refused(vault.owner_answer(verbs::CALL_WRITE, &call_args(server, &tag, true), home()));
+    assert_eq!(plain.word.as_str(), "gate.request_not_declared", "a write that stays inside is a plain write; its request stops at the undeclared host (G19): {plain:?}");
     assert!(service.seen().is_empty(), "nothing reached the server");
 }

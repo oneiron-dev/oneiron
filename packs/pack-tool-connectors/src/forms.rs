@@ -121,6 +121,21 @@ pub struct ToolRow {
     /// The tool's NAME trips the screen by itself: the catalog shows it to the Owner's own call only.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub name_trips: bool,
+    /// The lister STATED that the tool reaches no person and no public outside the vault (a module's
+    /// `sends_outward: Some(false)`, a tool server's `openWorldHint: false`). Unset, a writing tool is a send.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stays_inside: bool,
+}
+
+/// The verb class a tool is called under: a writing tool that reaches a person or the public outside the vault, or
+/// whose lister did not say, is a send and is called only as `Destructive` (it asks every time).
+pub fn called_as(class: ToolClass, stays_inside: bool) -> ToolClass {
+    if class == ToolClass::Write && !stays_inside { ToolClass::Destructive } else { class }
+}
+
+/// True when a call of a tool of this class reaches, or may reach, a person or the public outside the vault.
+pub fn sends_outward(class: ToolClass, stays_inside: bool) -> bool {
+    class != ToolClass::Read && !stays_inside
 }
 
 /// One shape of a tool: everything the screen saw of it, and the hash of that.
@@ -135,6 +150,10 @@ pub struct ToolShape {
     pub price_micros: Option<u64>,
     pub http: Option<String>,
     pub hash: Id,
+    /// The lister STATED that the tool reaches no person and no public outside the vault (a module's
+    /// `sends_outward: Some(false)`, a tool server's `openWorldHint: false`). Unset, a writing tool is a send.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stays_inside: bool,
 }
 
 /// The row of one qualification: the Owner's attestation, or a run of the probes.
@@ -300,6 +319,9 @@ pub struct ToolSeen {
     pub hash: Id,
     pub state: ToolState,
     pub finding: Option<String>,
+    /// The tool reaches a person or the public outside the vault, or its lister did not say: it is called under
+    /// `tools.call.destructive` alone.
+    pub sends_outward: bool,
 }
 
 /// What `tools.catalog` answers.
@@ -327,6 +349,8 @@ pub struct ToolDescribed {
     /// The arguments, as a TypeScript type.
     pub input_typescript: String,
     pub output_typescript: Option<String>,
+    /// As `ToolSeen::sends_outward`.
+    pub sends_outward: bool,
 }
 
 // The forms of the port `tools.module`. A module pack spells them again from the published names.
@@ -360,6 +384,9 @@ pub struct ModuleTool {
     pub header_parameters: Vec<String>,
     pub price_micros: Option<u64>,
     pub requests: Vec<ModuleRequestShape>,
+    /// Whether a call of the tool reaches a person or the public outside the vault (a message, a post, a share,
+    /// an invitation): `Some(false)` only when it does not. `None` is read as `Some(true)`.
+    pub sends_outward: Option<bool>,
 }
 
 /// The answer of `tools.module.describe`.

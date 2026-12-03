@@ -200,7 +200,7 @@ impl ToolsBody {
                 let kept = kept_from_readers(&t);
                 let description = if kept { String::new() } else { t.description };
                 let name = if kept && t.name_trips && !owner { String::new() } else { t.name };
-                catalog.tools.push(ToolSeen { server, name, description, class: t.class, data_ceiling: t.data_ceiling, price_micros: t.price_micros, hash: t.hash, state: t.state, finding: t.finding });
+                catalog.tools.push(ToolSeen { server, name, description, class: t.class, data_ceiling: t.data_ceiling, price_micros: t.price_micros, hash: t.hash, state: t.state, finding: t.finding, sends_outward: sends_outward(t.class, t.stays_inside) });
             }
         }
         catalog
@@ -223,6 +223,7 @@ impl ToolsBody {
             description: tool.description,
             input_typescript: schema(&tool.input_schema).map(|s| typescript::input_typescript(&s, &bounds)).unwrap_or_default(),
             output_typescript: tool.output_schema.as_deref().and_then(schema).map(|s| typescript::output_typescript(&s, &bounds)),
+            sends_outward: sends_outward(tool.class, tool.stays_inside),
         })
     }
 }
