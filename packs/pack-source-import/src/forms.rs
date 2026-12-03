@@ -193,12 +193,14 @@ pub struct Ran {
     /// False when the source could not be read to its end: such a run retracts nothing.
     pub complete: bool,
     /// True when the run read an upload and did NOT take it: an item of it was left out, so the file handed in,
-    /// the last copy of those bytes, stays until its importer discards it (`import.upload.discard`).
+    /// the last copy of those bytes, stays until its importer discards it (`import.upload.discard`). A folder of
+    /// text files is cut by entry (way 1): what stays is an archive of the left-out entries alone.
     pub upload_kept: bool,
     /// What the decoder of a history saw and did not land, by kind: counted here, never dropped unseen.
     pub not_landed: NotLanded,
-    /// The documents the kept upload is written from: an erase of ANY of them takes the kept file in the same
-    /// commit, with the bytes of it that never landed. That is a loss with no copy, said here before it happens.
+    /// The documents the kept upload is written from (way 2, a format whose landed and left-out parts are woven
+    /// together): an erase of ANY of them takes the kept file in the same commit, with the bytes of it that never
+    /// landed. That is a loss with no copy, said here before it happens. Zero for a file cut by entry (way 1).
     pub upload_erased_with: u32,
     /// True when the run took an upload that held bytes it did not land, on the caller's word (`Run::lose_unlanded`):
     /// the file also held an item erased here (or one whose document cannot be named as its source), and no kept
@@ -209,7 +211,8 @@ pub struct Ran {
 /// What a history's decoder saw and did not land (`CHOICE[tools-not-landed]`): the arguments of tool calls (a
 /// send, a run of a command), their results, and everything else it counts (prompts of the system, attachments,
 /// bookkeeping lines, lines that do not read). Counts alone. THAT a tool was called, in which turn, is a row of
-/// its own (`Read::Found`): inert, with the tool's name and no argument.
+/// its own (`Read::Found`) when `import.tools.land` is on: inert, with the tool's name and no argument. Off (the
+/// default), it is counted here and no row of it is written.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotLanded {
     pub tool_calls: u32,

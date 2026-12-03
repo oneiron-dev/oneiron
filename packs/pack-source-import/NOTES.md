@@ -1,4 +1,34 @@
-# pack-source-import: notes after the second mend run
+# pack-source-import: notes after the third mend run
+
+## The third mend run (after the reading of the second: 1 heavy line, 2 light ones)
+- WHICH WAY EACH FORMAT KEEPS A FILE. Way (1), a format whose entries stand apart: the text-folder zip. A run that
+  keeps it REPLACES it with a zip of the entries no item came from, copied as stored (`adapters::left_out_archive`;
+  nothing is inflated): no landed document's words are in it, its row is written from no document, and an erase of
+  a landed document reaches none of it (`Ran::upload_erased_with` is 0). An item erased here is not in it either,
+  so such a file is kept, not refused. The upload row is deleted and put again in the same batch: a put again of a
+  row keeps the large bytes it used. Way (2), every other format: the kept file is written from every document
+  landed from it, with the declared loss, `lose_unlanded` and `import.upload_cannot_be_kept` as before. The
+  session logs, the conversation exports, the transcripts and the documents export are one file each, woven. THE
+  SLACK EXPORT STAYS ON WAY (2), A HEAVY LINE NOT ENDED: a channel's day file holds several threads and the
+  messages the decoder counts and does not land (attachments, system lines, duplicates) beside the landed ones,
+  so the file is woven; a wholly left-out conversation (a DM left out `ReadersNotKept`) has a folder of its own,
+  but cutting it out needs the files each item came from, which the ported decoder does not return, and the
+  export's lists (`users.json`, `channels.json`) hold names that also stand in landed documents. Until a next run
+  builds that (a map of item to files from `history/slack.rs`, then way (1) for the folders no landed item came
+  from and way (2) for the rest), an erase of one document landed from a kept Slack export takes the whole file.
+- THE OWNER'S EXCEPTION IS A CALL THE OWNER MADE: `theirs()` lets an Owner through only when no body called the
+  verb (`!core.called_by_a_body()`); another pack's body calling `import.run` inside an Owner's act is refused
+  `import.not_the_importers` for a person's source. The same fault stood in the pack's own-job exception (a filler
+  calling back inside the job's act passes `is_own_act_of`): run and rescan now use `Act::own_job`, which asks the
+  same. An importer's own call through another pack's body still reaches the importer's own things alone.
+- THE CORE'S IMPORT ADMISSION (`<pack>.import.settles`, landing 58 item 4, needs CAL-N1 and MEET-N1) DOES NOT
+  APPLY TO THIS PACK TODAY: it lets a connected account's imported CLAIMS land settled, and this pack lands
+  documents and draws no claim (sentence 4 waits on extraction). Its documents have no settled or proposed state
+  to admit, so nothing is declared. When sentence 4 is built, the admission is declared per source row and an
+  undo still withdraws what was learnt, settled or not (sentence 7, G6).
+- Memory's half of SI-ENTITY-FROM-OWN-ROW landed (81); the Gate's half waits. Nothing is built round it.
+- Checked and left as written: one item's refused put still refuses the whole run (no refusal of one item's put
+  could be produced through the base host).
 
 The second mend run, measured on the builders' machine (JOBS=4, load 7 to 12): check after a one-line edit 0.89 s,
 0.46 s, 0.47 s; the tests this change reaches 90 (52 in `src/`, 38 through the Gate in ONE binary), build 0.2 s
@@ -111,7 +141,7 @@ and an inner act commits by itself.
 | 4 | extraction proposes from the batch: one answer accepts all, one receipt names them, a declined claim does not come back | NOT PASSED: G6 (one answer for a named list); `import.review.settle` is not declared; and `claim-extraction`'s sweep does not hear `import.document` yet | none |
 | 5 | a source that names its readers: a mapped person reads, an unmapped one is a contact and reads nothing, a member who is neither reads no row | NOT PASSED: G120 (a place with a roster made from a mapping the owner confirmed). What holds today: an item whose source names its readers is left out with its reason and is never landed for everyone (an_item_whose_source_names_its_readers_is_left_out_with_its_reason_and_is_never_landed_for_everyone_at_the_place) Since the second mend run a filler that says it names its readers and hands an item with none has that item left out too (an_item_with_no_readers_from_a_filler_that_says_it_names_its_readers_is_left_out_and_none_lands_for_the_place); an erase of the source reaches nothing it brought (SI-ENTITY-FROM-OWN-ROW), and an item of the port names no place and no rows it came from (SI-PORT-PROVENANCE). | none |
 | 6 | `import.audience.apply` by an agent asks the owner of the rows before any row is shown to more people | NOT PASSED: SI-CLASS (a class of the pack's own for Check-in) and G120; the verb is not declared | none |
-| 7 | the batch is undone: its rows are archived, what was learnt is withdrawn, nothing is erased; an erase of one landed row removes its `import.item` but keeps the hash, so that it does not land again | PART. The undo, the archive and "nothing is erased" proved, over several batches too (an undo after an erase keeps the fence; batches undone in order walk back; an undone retraction: `tests/real_vault/history.rs`); "what was learnt is withdrawn" NOT PASSED (no claim is drawn from an import in this build: it waits with sentence 4); the erase is BUILT THE OTHER WAY ROUND and proved: the hash goes with the document and the item's row stays (see "What stays after an erase") The erase now also takes a kept file written from the erased document (an_erase_of_a_document_landed_from_a_kept_file_takes_the_file_with_the_body_switched_off_and_a_later_run_neither_lands_nor_keeps_its_words). | the_batch_is_undone_its_rows_are_archived_and_nothing_is_erased_and_after_an_erase_of_one_landed_row_its_item_does_not_land_again |
+| 7 | the batch is undone: its rows are archived, what was learnt is withdrawn, nothing is erased; an erase of one landed row removes its `import.item` but keeps the hash, so that it does not land again | PART. The undo, the archive and "nothing is erased" proved, over several batches too (an undo after an erase keeps the fence; batches undone in order walk back; an undone retraction: `tests/real_vault/history.rs`); "what was learnt is withdrawn" NOT PASSED (no claim is drawn from an import in this build: it waits with sentence 4); the erase is BUILT THE OTHER WAY ROUND and proved: the hash goes with the document and the item's row stays (see "What stays after an erase") The erase now also takes a kept file written from the erased document (way 2, a history: a_history_whose_tool_calls_did_not_land_keeps_its_file_and_an_erase_of_its_document_takes_the_file_and_every_byte_of_it); a folder's kept file is cut to its left-out entries and outlives the erase (a_kept_folder_holds_its_left_out_entries_alone_and_an_erase_of_a_landed_document_with_the_body_switched_off_leaves_every_byte_of_them). | the_batch_is_undone_its_rows_are_archived_and_nothing_is_erased_and_after_an_erase_of_one_landed_row_its_item_does_not_land_again |
 | 8 | an archive with a link entry is refused with `import.unsafe_archive` and nothing is written outside the import's own folder | PASSED, for an enclosed link and for a link whose name leaves the archive (the pack writes no file at all: an archive is read in memory, entry by entry, after the check) | an_archive_with_a_link_entry_is_refused_with_import_unsafe_archive_and_nothing_is_written |
 | 9 | a task and a send found in an imported history are rows and nothing else: no job is armed and nothing leaves | PASSED. The task is words of a turn in the document's row; the send (a tool call) is ONE inert row of the import's own (`import.found_call`: the turn and the tool's name, no argument), counted in the run's answer, gone with its document's erase. With the task pack and the mail pack installed beside the import: no task is made, no job of the task pack is armed, no act of the mail pack but its own fetch follows, and no row of a kind of theirs holds a word of the history. The pack declares no work, no request, nothing it hears and no operation that leaves. Limit: no mail service stands behind the mail pack in that test; a send would show as an act of the mail pack, and none follows THE SENTENCE'S WORDS MEAN THE DEFAULT, `import.tools.land` OFF: the send is counted and is no row at all, no job is armed and nothing leaves (with_import_tools_land_off_a_send_found_in_an_imported_history_is_counted_and_is_no_row_no_job_is_armed_and_nothing_leaves). With the key ON the send is one inert row: the two tests named here set it on. | a_task_and_a_send_found_in_an_imported_history_are_rows_and_nothing_else_no_job_is_armed_and_nothing_leaves; with_a_task_pack_and_a_mail_pack_installed_a_task_and_a_send_found_in_a_history_make_no_task_arm_no_job_and_send_nothing |
 
@@ -181,10 +211,12 @@ so a resumed session's log lands the copied lines again inside its own document.
   which a kept hash would not.
 - An upload nobody runs or discards keeps its bytes: `import.upload.discard` (declared: a delete of items, one
   way, data with no copy) or the Owner's erase of the row removes them. A run takes its upload in the same commit
-  only when everything in it landed. A file a run KEEPS is written from every document landed from it: the erase
-  of any of them takes the file and every byte of it (proved with the body switched off, for a folder and for a
-  history, by a search of every stored row and of the large bytes). A file handed in AGAIN after an erase holds
-  the erased words until its run or its discard: a run never keeps such a file.
+  only when everything in it landed. A folder's kept file is cut to its left-out entries (way 1): an erase of a
+  landed document leaves it, and no word of that document is in it (proved with the body switched off). Any other
+  file a run KEEPS is written from every document landed from it: the erase of any of them takes the file and
+  every byte of it (proved with the body switched off for a history, by a search of every stored row and of the
+  large bytes). A file handed in AGAIN after an erase holds the erased words until its run or its discard: a run
+  cuts it (way 1) or never keeps it (way 2).
 - An erase of a SOURCE's row takes that row alone: nothing it brought (see the second mend run).
 - ON TWO MACHINES: the kind `import.upload` stays on the machine the file was handed to (a run's taking of it and
   a discard are plain deletes, which do not travel), so no other machine holds its bytes or gives them back after
@@ -243,8 +275,8 @@ sorted, so such an id is not the old engine's. Neither is reached by a format th
   the WRITE side a put that Memory refuses for a reason other than an erased or hidden key still refuses the whole
   run: no refusal of ONE item's put could be produced through the base host to prove a mend (Memory took an
   untitled document), so that side was not changed. Not reached in the second mend run either, for the same reason.
-- A kept archive cut to its left-out entries (see the second mend run): not built. Until it is, an erase of one
-  landed document takes the whole kept file, the left-out entries with it.
+- A kept Slack export cut to its left-out entries (see the third mend run): not built. Until it is, an erase of
+  one document landed from it takes the whole kept file, the left-out entries with it.
 - A kept file and a document its owner archived himself: the core takes no row the act is not shown as a source,
   so such a file cannot be kept under the first rule; its run is refused unless the caller gives up the bytes.
 - The speech steps (`I/meeting_audio/`): they are calls of `model-routing` (a paid call: MW-1) and of
