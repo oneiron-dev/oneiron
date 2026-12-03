@@ -224,3 +224,110 @@ mod old_mint_cases {
         assert_eq!(sharing(PinnedMode::Exclusive), [10, 11, 12].map(id).into_iter().collect());
     }
 }
+
+/// Cases of the old tree's own tests of the draw order, held against the ported room; and the room's promise as a
+/// property: no sequence of asks overdraws a pool.
+mod old_draw_order_cases {
+    use crate::division::tests::{id, seat};
+    use crate::division::{PeriodDivision, SeatTerms, divide_period};
+    use crate::policy::tests::policy;
+    use crate::policy::{LanePolicy, PinnedMode, RuleRef, ShareRule, Track};
+    use crate::room::{ClaimCharge, Draw, DrawAsk, DrawPurpose, DrawSource, PeriodRoom, Pool, SpendRow, plan_draws};
+    use proptest::prelude::*;
+
+    const RULE: RuleRef = RuleRef { rule: ShareRule::Payoff, version: 1 };
+
+    fn seats() -> Vec<SeatTerms> {
+        vec![seat(10, Track::Demand), seat(11, Track::Demand), seat(20, Track::Interest), seat(30, Track::NewIdea)]
+    }
+
+    fn period(mode: PinnedMode) -> PeriodDivision {
+        let policy = LanePolicy { pinned_mode: mode, ..policy() };
+        divide_period(id(1), 0, &policy, &seats(), &Default::default(), None).expect("the mint")
+    }
+
+    fn claim(arm: u8, family: u8, track: Track, rung: u8, secs: u64) -> DrawAsk {
+        DrawAsk { arm: id(arm), family: id(family), track, purpose: DrawPurpose::Claim { rung }, secs }
+    }
+
+    /// "An interest arm draws the market only after the pinned pool."
+    #[test]
+    fn an_interest_arm_draws_the_market_only_after_the_pinned_pool() {
+        let period = period(PinnedMode::FloorPlusMarket);
+        let room = PeriodRoom::fold(&period, &seats(), &[]);
+        let pinned = room.left(Pool::Pinned);
+        assert!(pinned > 0 && room.left(Pool::Market { family: id(20), rule: RULE }) > 0);
+        let draws = plan_draws(&room, &claim(70, 20, Track::Interest, 2, pinned + 5)).expect("it fits");
+        assert_eq!(draws, vec![Draw { source: DrawSource::Pinned, secs: pinned }, Draw { source: DrawSource::Market { rule: RULE }, secs: 5 }]);
+        // "The pinned share is never drawn by a demand arm."
+        let demand = plan_draws(&room, &claim(71, 10, Track::Demand, 2, 100)).expect("it fits");
+        assert!(demand.iter().all(|draw| draw.source != DrawSource::Pinned));
+    }
+
+    /// "Exclusive mode keeps an interest arm out of the market": past the pinned pool nothing fits.
+    #[test]
+    fn exclusive_mode_keeps_an_interest_arm_out_of_the_market() {
+        let period = period(PinnedMode::Exclusive);
+        let room = PeriodRoom::fold(&period, &seats(), &[]);
+        let pinned = room.left(Pool::Pinned);
+        assert!(plan_draws(&room, &claim(70, 20, Track::Interest, 2, pinned)).is_ok());
+        let over = plan_draws(&room, &claim(70, 20, Track::Interest, 2, pinned + 1)).expect_err("one second past the pinned pool");
+        assert_eq!(over.fits, pinned);
+    }
+
+    /// "A new idea arm never draws the pinned or the market pool": its slot at rung 1, nothing at a later rung.
+    #[test]
+    fn a_new_idea_arm_never_draws_the_pinned_or_the_market_pool() {
+        let period = period(PinnedMode::FloorPlusMarket);
+        let room = PeriodRoom::fold(&period, &seats(), &[]);
+        let slot = room.left(Pool::Floor { family: id(30) });
+        assert!(slot > 0);
+        let draws = plan_draws(&room, &claim(72, 30, Track::NewIdea, 1, slot)).expect("its slot");
+        assert_eq!(draws, vec![Draw { source: DrawSource::Floor, secs: slot }]);
+        assert_eq!(plan_draws(&room, &claim(72, 30, Track::NewIdea, 1, slot + 1)).expect_err("past its slot").fits, slot);
+        let later = plan_draws(&room, &claim(72, 30, Track::NewIdea, 2, 1)).expect_err("a new idea draws at rung 1 only");
+        assert_eq!((later.short, later.fits), (None, 0));
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(48))]
+
+        /// "Every pool conserves its seconds": whatever asks arrive, in whatever order, what was planned never takes
+        /// more from a pool than the pool holds, a refused ask was larger than what fitted, and all that was taken
+        /// is at most the allowance.
+        #[test]
+        fn no_sequence_of_asks_overdraws_a_pool(asks in proptest::collection::vec((0usize..4, 1u8..3, 1u64..60_000), 1..40), exclusive in any::<bool>()) {
+            let period = period(if exclusive { PinnedMode::Exclusive } else { PinnedMode::FloorPlusMarket });
+            let seats = seats();
+            let mut rows: Vec<SpendRow> = Vec::new();
+            let mut taken = 0u64;
+            for (n, (who, rung, secs)) in asks.iter().enumerate() {
+                let seat = &seats[*who];
+                let ask = DrawAsk { arm: id(100 + n as u8), family: seat.family, track: seat.track, purpose: DrawPurpose::Claim { rung: *rung }, secs: *secs };
+                let room = PeriodRoom::fold(&period, &seats, &rows);
+                match plan_draws(&room, &ask) {
+                    Ok(draws) => {
+                        prop_assert_eq!(draws.iter().map(|draw| draw.secs).sum::<u64>(), *secs);
+                        taken += secs;
+                        rows.push(SpendRow::Claim { arm: ask.arm, family: ask.family, period: 0, draws, charge: ClaimCharge::Held });
+                    }
+                    Err(no_room) => prop_assert!(no_room.fits < *secs),
+                }
+            }
+            let room = PeriodRoom::fold(&period, &seats, &rows);
+            let mut pools = vec![Pool::Pinned];
+            for seat in &seats {
+                pools.push(Pool::Floor { family: seat.family });
+                pools.push(Pool::Market { family: seat.family, rule: RULE });
+            }
+            let mut used = 0u64;
+            for pool in pools {
+                prop_assert!(room.used(pool) <= room.capacity(pool), "{:?} holds {} and {} were taken", pool, room.capacity(pool), room.used(pool));
+                prop_assert_eq!(room.left(pool), room.capacity(pool) - room.used(pool));
+                used += room.used(pool);
+            }
+            prop_assert_eq!(used, taken);
+            prop_assert!(taken <= period.policy.allowance_secs);
+        }
+    }
+}

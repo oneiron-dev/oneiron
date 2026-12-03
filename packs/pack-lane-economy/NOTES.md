@@ -2,9 +2,9 @@
 
 The three numbers, on the builders' machine (shared with other builders):
 - `cargo check -p pack-lane-economy` after a one-line edit: 2.2 s, 1.1 s, 0.5 s in three runs (median 1.1 s).
-- `cargo test -p pack-lane-economy`: 3.5 s built and run after a one-line edit; 1.6 s run again (44 unit tests in
-  0.1 s, four of them properties; 11 doors through the base host in about 1 s).
-- Lines of Rust: 3,528 of code and 1,362 of tests. Of the code, 2,049 lines are the pure modules ported ahead of
+- `cargo test -p pack-lane-economy`: 3.5 s built and run after a one-line edit; 1.6 s run again (48 unit tests in
+  0.1 s, five of them properties; 11 doors through the base host in about 1 s).
+- Lines of Rust: 3,528 of code and 1,469 of tests. Of the code, 2,049 lines are the pure modules ported ahead of
   this build (`PORTED.md`) and 1,476 are this build's (the declaration 164, the forms 306, the names 190, the body 819).
 
 What this build is: the declaration, the period and its mint (with the seed of a two-rule period), the seats, the
@@ -27,8 +27,8 @@ of seconds of this pack stands in for that line.
 | 8 | a member with no role on the lane reads no period, arm or claim of it; an erase of a family reaches its seats, arms, claims and reviews | NOT PASSED as a whole | First half PASSED: `a_member_with_no_role_on_the_lane_reads_no_period_and_no_arm_of_it` (in the lane without the power; in another place with it). Second half: need LANE-N2 (a family is a child project and a place does not nest projects; no declaration makes a pack's rows go with the erase of a project). What an erase does reach is below. |
 | 9 | the losses: no hold on a line of money on the owner's machines; the Owner takes an offer back by one Setting and his next order runs | NOT PASSED as a whole | Money: G57 (nothing of this build takes any hold; the pack declares no money effect). The owner locked out: PASSED in the test of sentence 3 (he empties `lane.offers` and his order on that machine is placed). |
 
-The pure parts, as properties (`src/tests.rs`): the same seats and tallies in any order give the same period and it
-balances; a moment lies inside the bounds of the period that holds it; a window's tallies do not depend on the order
+The pure parts, as properties (`src/tests.rs`): no sequence of asks for room overdraws a pool; the same seats and
+tallies in any order give the same period and it balances; a moment lies inside the bounds of the period that holds it; a window's tallies do not depend on the order
 of its rows; bytes that are no order never stop the reader of an order's machines.
 
 Beside the gate: `a_period_of_two_rules_stores_the_commit_of_its_seed_and_a_read_shows_the_seed_only_once_the_period_has_ended`,
@@ -46,7 +46,7 @@ tick with the same result once (the two tests of sentence 7), the second reader 
 | The division: pools, draw order, sharing rules | `gpu_line/mint.rs`, `fold.rs`, `cohort.rs` | 2,079 | 1,430 (`policy`, `division`, `room`, `cohort`) and the mint in `body/mod.rs` | PORT, done |
 | The arm, its rungs, the forecast and its score | `experiment_arm/mod.rs`, `admit.rs`, `forecast.rs`, `score.rs`, `read.rs` | 1,514 | 619 (`arm`, `forecast_score`) and `body/arms.rs` 306 | PORT, done but the contract note's check |
 | The declaration: kinds, the policy as keys | `gpu_line/defaults.rs`, `wire.rs`, `mod.rs`, `tables.rs`, `claim/tables.rs`, `experiment_arm/wire.rs`, `tables.rs` | 421 | 660 (`declaration`, `forms`, `lib`) | REWRITE, done without the claim's names |
-| The verbs of a lane | `gpu_line/doors.rs` | 482 | `body/mod.rs` 510 (with the mint, the reads and the hook) | REWRITE, done |
+| The verbs of a lane | `gpu_line/doors.rs` | 482 | `body/mod.rs` 513 (with the mint, the reads and the hook) | REWRITE, done |
 | The claim as a hold, the order as its nested act | `gpu_line/claim/mod.rs`, `claim/allocation.rs`, `store.rs` | 1,356 | 0 | NOT STARTED (G57) |
 | A repeat-safe key and a role check of its own | `gpu_line/intent.rs`, `doors_caller.rs` | 318 | 0 | DROP: a replay is the Gate's by the act's id; the same ask under another act answers the seat or the arm already made; who may call is the Grant |
 
@@ -69,7 +69,11 @@ changes the second), the cases of who may call (Grants: the Gate's), and every c
 the mint and of the draw order are unit tests of the ported modules; they were compared by their names, and two of the
 old mint's cases were added with the old numbers (`old_mint_cases` in `src/tests.rs`): the first lane's designed
 pools, which the ported division gives to the second but for the pinned third (below), and the pinned mode that
-decides who shares the market pool, which had no test. The others were not held number by number in this run.
+decides who shares the market pool, which had no test. Three cases of the old draw order that the ported room had no
+test for were added too (`old_draw_order_cases`: an interest arm draws the market only after the pinned pool,
+exclusive mode keeps it out of the market, a new idea draws its slot at rung 1 and nothing later), and "every pool
+conserves its seconds" as a property: no sequence of asks overdraws a pool. The other old cases were matched by
+name only, not number by number.
 - THE PINNED THIRD: the old lane pinned 1 part of 3 (115,200 of 345,600 seconds). The key `lane.pinned` is per mille
   (the brief, section 2), so 333 pins 115,084 seconds: 116 seconds of a fortnight stand on the unpinned side. If the
   third must be exact the key needs parts (1 of 3). One line for the lead.
