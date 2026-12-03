@@ -92,9 +92,12 @@ fn two_visitors_press_one_slot_the_first_confirm_writes_the_event_the_claims_and
         assert!(claims.contains(&(predicate.as_str().to_owned(), value.clone())), "the claim {predicate} = {value} is on the event: {claims:?}");
     }
     assert_eq!(rows.iter().filter(|(_, row)| row.kind == kinds::BOOKING).count(), 1);
-    assert_eq!(rows.iter().filter(|(_, row)| row.kind == kinds::TOKEN).count(), 2);
+    assert_eq!(rows.iter().filter(|(_, row)| row.kind == kinds::TOKEN).count(), 3, "the digests of the cancel, the move and the hold token");
+    // The scan can see a token where one is kept: the Gate keeps the confirm's answer for a press again.
+    let kept = tables_holding(&mut vault, cancel_token.as_bytes());
+    assert!(!kept.is_empty() && kept.iter().all(|table| table.starts_with("gate.")), "the cancel token is in the Gate's kept answer and nowhere else: {kept:?}");
     for token in [&cancel_token, &move_token, &ada.hold_token, &first_page.token] {
-        let holding: Vec<String> = tables_holding(&mut vault, token.as_bytes()).into_iter().filter(|table| table.contains("booking.") && !table.starts_with("gate.")).collect();
+        let holding: Vec<String> = tables_holding(&mut vault, token.as_bytes()).into_iter().filter(|table| table.contains("booking.")).collect();
         assert!(holding.is_empty(), "no row of the pack keeps a token: {holding:?}");
     }
 

@@ -461,11 +461,12 @@ pub struct HoldRow {
     pub start_utc: u64,
     pub end_utc: u64,
     pub expires_at: u64,
-    /// Once confirmed: the booking it became. It holds no slot any more; a press again answers that booking.
-    pub confirmed_as: Option<Id>,
+    /// Once confirmed it holds no slot any more. The row names no event (it does not go with the event's erase):
+    /// a press again finds its booking by the hold token's digest among the booking's own token rows.
+    pub confirmed: bool,
 }
 
-/// `booking.token`, keyed `<event stored id>/token/<cancel|move>`.
+/// `booking.token`, keyed `<event stored id>/token/<cancel|move|hold>`: it goes with the event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TokenRow {
     pub digest: Id,

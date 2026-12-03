@@ -14,7 +14,7 @@ use crate::event_type::EventType;
 use crate::{calendar, keys, kinds, purposes, receipts, words, work};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{ClaimBody, ClaimId, EntityId, Filter, NewClaim, Source, Stake, TABLE_CLAIM, WriteContext, WriterClass};
+use core_pack_api::rows::memory::{BeliefState, ClaimBody, ClaimId, EntityId, Filter, NewClaim, Source, Stake, TABLE_CLAIM, WriteContext, WriterClass};
 use core_pack_api::rows::scope::{Place, Window, level};
 use core_pack_api::rows::store::Batch;
 use core_pack_api::{ActInput, Answer, InnerCall, WorkTry};
@@ -61,7 +61,7 @@ impl BookingBody {
         }
         let hold_token = fresh_token(call, "bkh_")?;
         let expires_at = ordinary_hold_expires_at(call.now(), self.int(call.cx, &keys::HOLD_TTL_SECS));
-        let held = HoldRow { event_type: ask.event_type, token_digest: token_digest(&hold_token), start_utc: slot.start, end_utc: slot.end, expires_at, confirmed_as: None };
+        let held = HoldRow { event_type: ask.event_type, token_digest: token_digest(&hold_token), start_utc: slot.start, end_utc: slot.end, expires_at, confirmed: false };
         let batch = Batch::new().put(row(call, hold_key(ask.page, ask.session), kinds::HOLD, &held)?);
         Ok(done(&Held { hold_token, expires_at }, batch).ending_in(receipts::HELD))
     }
@@ -82,7 +82,8 @@ impl BookingBody {
         let cancel_token = revision_token(&ask.hold_token, "cancel");
         let move_token = revision_token(&ask.hold_token, "move");
         // (1) A press again re-presents the same hold token and lands on the recorded booking; nothing is written.
-        if let Some(event) = hold.confirmed_as {
+        if hold.confirmed {
+            let event = self.booking_of_hold(call, hold.token_digest).ok_or_else(gone)?;
             let (_, booking) = read_row::<BookingSeen>(call, &booking_key(event)).ok_or_else(gone)?;
             let again = Confirmed { outcome: PressOutcome::Done, booking: Some(event), revision: booking.revision, cancel_token: Some(cancel_token), move_token: Some(move_token), alternatives: Vec::new() };
             return Ok(done(&again, Batch::new()).ending_in(receipts::CONFIRMED));
@@ -139,17 +140,22 @@ impl BookingBody {
         let event = written.event;
         // `calendar` says what instants the wall times are: the event is the booking only when its span is the
         // held slot. A wall that says another time is taken back, and nothing of the pack's is written.
-        if self.event_span(call, event)? != Some((slot.start, slot.end - 1)) {
-            let _: EventPutOutput = calendar_call(call, &calendar::EVENT_CANCEL, &EventRef { event })?;
-            return Err(wall_is_not_the_slot());
+        // The same when calendar gives no answer about the event it just took: the event is not left standing
+        // with no booking.
+        let span = self.event_span(call, event);
+        if !matches!(span, Ok(Some(said)) if said == (slot.start, slot.end - 1)) {
+            let _ = calendar_call::<_, EventPutOutput>(call, &calendar::EVENT_CANCEL, &EventRef { event });
+            return Err(span.err().unwrap_or_else(wall_is_not_the_slot));
         }
         let booking = BookingSeen { booking: event, page: ask.page, event_type: hold.event_type, start_utc: slot.start, end_utc: slot.end, state: BookingState::Confirmed, revision: written.revision, hosts, confirmed_at: call.now(), place: call.cx.place };
         let batch = Batch::new()
             .put(row(call, booking_key(event), kinds::BOOKING, &booking)?)
             .put(row(call, token_key(event, "cancel"), kinds::TOKEN, &TokenRow { digest: token_digest(&cancel_token) })?)
             .put(row(call, token_key(event, "move"), kinds::TOKEN, &TokenRow { digest: token_digest(&move_token) })?)
-            // The hold holds no slot any more: its row names the booking, for a press again.
-            .put(row(call, key, kinds::HOLD, &HoldRow { confirmed_as: Some(event), ..hold })?);
+            // The hold holds no slot any more. A press again finds the booking by the hold token's digest, kept in
+            // a row that goes with the event.
+            .put(row(call, token_key(event, "hold"), kinds::TOKEN, &TokenRow { digest: hold.token_digest })?)
+            .put(row(call, key, kinds::HOLD, &HoldRow { confirmed: true, ..hold })?);
         let out = Confirmed { outcome: PressOutcome::Done, booking: Some(event), revision: written.revision, cancel_token: Some(cancel_token), move_token: Some(move_token), alternatives: Vec::new() };
         // The booking's facts on the event are stated by the pack's own work at the next tick: this act is not
         // shown the event its own inner call just put (`memory.source_not_shown`; the need BOOK-N2). The work is
@@ -234,10 +240,12 @@ impl BookingBody {
         let before = put_of(&seen);
         let moved = EventPut { start: ask.start_wall, end: Some(ask.end_wall), ..before.clone() };
         let written: EventPutOutput = calendar_call(call, &calendar::EVENT_PUT, &moved)?;
-        if written.event != ask.booking || self.event_span(call, ask.booking)? != Some((target.start, target.end - 1)) {
-            // The wall said another time: the event is put back where it stood, and nothing of the pack's moves.
-            let _: EventPutOutput = calendar_call(call, &calendar::EVENT_PUT, &before)?;
-            return Err(wall_is_not_the_slot());
+        let span = self.event_span(call, ask.booking);
+        if written.event != ask.booking || !matches!(span, Ok(Some(said)) if said == (target.start, target.end - 1)) {
+            // The wall said another time (or calendar gave no answer): the event is put back where it stood, and
+            // nothing of the pack's moves.
+            let _ = calendar_call::<_, EventPutOutput>(call, &calendar::EVENT_PUT, &before);
+            return Err(span.err().unwrap_or_else(wall_is_not_the_slot));
         }
         let after = BookingSeen { start_utc: target.start, end_utc: target.end, revision: written.revision, ..booking };
         let batch = Batch::new().put(row(call, booking_key(ask.booking), kinds::BOOKING, &after)?);
@@ -258,7 +266,9 @@ impl BookingBody {
         let mut batch = self.state_fact(call, &writer, call.cx.place, ask.booking, kinds::STATUS, said.to_owned(), origin)?;
         let filter = Filter { kinds: vec![kinds::STATUS], ..Filter::default() };
         for earlier in call.core.memory().read_rows_after(call.view, &TABLE_CLAIM, &filter, &ask.booking.to_stored(), None, 0) {
-            let stands = earlier.row.read::<ClaimBody>().is_some_and(|claim| claim.subject == EntityId(ask.booking) && claim.believed_at(call.cx.at));
+            // Every earlier status that still stands, approved or waiting for approval (the pack's own work
+            // states a machine's claim, which lands proposed): none is left to be accepted after the cancel.
+            let stands = earlier.row.read::<ClaimBody>().is_some_and(|claim| claim.subject == EntityId(ask.booking) && claim.belief == BeliefState::Believed);
             if stands {
                 batch = batch.and(call.core.memory().withdraw_claim(call.view, &writer, &earlier.key)?);
             }
@@ -282,6 +292,15 @@ impl BookingBody {
             }
         }
         Ok(done(&swept, batch))
+    }
+
+    /// The booking a confirmed hold became: the event whose `hold` token row keeps the hold token's digest.
+    fn booking_of_hold(&self, call: &Call, digest: Id) -> Option<Id> {
+        call.view
+            .scan(&kinds::TOKEN, b"")
+            .into_iter()
+            .filter(|(key, row)| row.place == call.cx.place && key.ends_with(b"/token/hold") && row.read_in_form::<TokenRow>().is_ok_and(|kept| kept.digest == digest))
+            .find_map(|(key, _)| Id::from_stored(key.get(..33)?))
     }
 
     /// The terms of an event type the page offers.

@@ -211,7 +211,7 @@ impl BookingBody {
             .into_iter()
             .filter(|(key, row)| row.place == call.cx.place && own.as_ref().is_none_or(|own| &own.key != key))
             .filter_map(|(_, row)| row.read_in_form::<HoldRow>().ok())
-            .filter(|hold| hold.confirmed_as.is_none() && !crate::hold_expiry::is_expired(now, hold.expires_at))
+            .filter(|hold| !hold.confirmed && !crate::hold_expiry::is_expired(now, hold.expires_at))
             .map(|hold| Span { start: hold.start_utc, end: hold.end_utc })
             .filter(|span| overlaps(*span, extent))
             .collect()
