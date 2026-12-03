@@ -8,7 +8,7 @@ use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK, STA
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
-use core_pack_api::rows::store::{Indexed, KindDecl, Shape};
+use core_pack_api::rows::store::{Indexed, KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 use std::collections::BTreeMap;
 
@@ -60,7 +60,10 @@ fn declared_kinds() -> Vec<KindDecl> {
         // The parts of a draft stand once, in a row of the current revision keyed under the outgoing row's id: the
         // erase and the delete of the outgoing row take them, and so does the erase of the revision's record or of a
         // row a part was written from (their lineage).
-        KindDecl { erased_with: vec![kinds::DRAFT_PARTS], ..table(kinds::OUTGOING, kinds::TABLE_OUTGOING) },
+        // An outgoing row is read by the readers of its sources: it is written from its account's row, so whoever
+        // may read the account at the row's place may read the row, and a pack that hears the kind is told of its
+        // changes (its send's end too) only where its own act may read it.
+        KindDecl { erased_with: vec![kinds::DRAFT_PARTS], readers: ReaderRule::ReadersOfSources, ..table(kinds::OUTGOING, kinds::TABLE_OUTGOING) },
         table(kinds::DRAFT_PARTS, kinds::TABLE_DRAFT_PARTS),
         table(kinds::IMPORT, kinds::TABLE_IMPORT),
         table(kinds::SEARCH_LOG, kinds::TABLE_SEARCH_LOG),
