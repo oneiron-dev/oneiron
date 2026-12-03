@@ -7,10 +7,11 @@
 //! The whole run is ONE batch: a failure writes nothing, so nothing landed before is touched by it.
 
 use super::adapters::{self, Bounds, Gathered, Given};
-use super::{Act, BatchRow, Earlier, ItemRow, Kept, LandedRow, SourceRow, document_key, encode, hex, item_id, landed_key, refuse};
+use super::{Act, BatchRow, Earlier, ItemRow, Kept, LandedRow, SourceRow, document_key, encode, item_id, landed_key, refuse};
 use crate::forms::{Adapter, BatchNamed, BatchState, Counts, ItemContent, ItemRead, ItemState, LeftOut, LeftOutWhy, ListAsked, Listed, Planned, ReadAsked, Ran, Rescanned, Run, SourceState, Undone};
 use crate::{kinds, port, purposes, receipts, words};
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::hex;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{EntityId, NewEntity, Source};
 use core_pack_api::rows::scope::{Place, level};
@@ -24,6 +25,21 @@ pub(crate) const FORM_TURNS: &str = "turns";
 pub(crate) const FORM_DOCUMENT: &str = "document";
 pub(crate) const FIELD_ORIGINAL: &str = "import.original";
 pub(crate) const FIELD_ORIGINAL_LEN: &str = "import.original_len";
+/// The item the document is a version of (the source and the source's own id of it, as the item's fingerprint):
+/// the stable part of its segments' ids across its versions.
+pub(crate) const FIELD_ITEM: &str = "import.item";
+
+/// The digest of everything the source gave for an item: its title, its text and its original bytes.
+fn whole_of(given: &Given) -> ContentHash {
+    let part = |bytes: &[u8]| [(bytes.len() as u64).to_be_bytes().as_slice(), bytes].concat();
+    ContentHash::of(&[part(given.title.as_bytes()), part(given.text.as_bytes()), given.original.clone()].concat())
+}
+
+/// True when what stands landed is what the source gives now. A row landed before the whole digest was kept is
+/// compared by its text alone.
+fn same(landed: &LandedRow, text: ContentHash, whole: ContentHash) -> bool {
+    landed.whole.map_or(landed.hash == text, |landed| landed == whole)
+}
 
 /// A ceiling in code on the pages of one filler's list (it keeps a run from never ending on a cursor that loops).
 pub const LIST_PAGES_CEILING: usize = 4096;
@@ -136,7 +152,13 @@ fn put_document(act: &Act, item: Id, batch: Id, given: &Given) -> Result<(Id, Ba
         origin: [b"import/".as_slice(), &item.to_stored(), &batch.to_stored()].concat(),
         place: act.place,
         label: given.title.clone(),
-        fields: [(FIELD_FORM.to_owned(), form.to_owned()), (FIELD_ORIGINAL.to_owned(), hex(&original.0)), (FIELD_ORIGINAL_LEN.to_owned(), given.original.len().to_string())].into(),
+        fields: [
+            (FIELD_FORM.to_owned(), form.to_owned()),
+            (FIELD_ORIGINAL.to_owned(), hex::encode(&original.0)),
+            (FIELD_ORIGINAL_LEN.to_owned(), given.original.len().to_string()),
+            (FIELD_ITEM.to_owned(), hex::encode(&item.to_stored())),
+        ]
+        .into(),
         level: level::PRIVATE,
         document: Some(given.text.clone()),
         source: Source::Imported,
@@ -146,7 +168,7 @@ fn put_document(act: &Act, item: Id, batch: Id, given: &Given) -> Result<(Id, Ba
         written_from: Vec::new(),
     };
     let (EntityId(id), put) = act.memory().put_entity(act.view, act.kind(&kinds::DOCUMENT), &act.writer(), new)?;
-    let landed = LandedRow { hash: ContentHash::of(given.text.as_bytes()), listed: given.listed };
+    let landed = LandedRow { hash: ContentHash::of(given.text.as_bytes()), listed: given.listed, whole: Some(whole_of(given)) };
     Ok((id, put.use_blob(document_key(id), original).put(act.row(landed_key(id), kinds::LANDED, &landed)?)))
 }
 
@@ -234,7 +256,7 @@ pub(crate) fn plan(act: &Act, args: Run) -> Result<Answer, Refusal> {
     };
     let mut left_out: Vec<LeftOut> = gathered.left_out.iter().map(left).collect();
     seen.extend(left_out.iter().map(|left| left.item));
-    let hashed = gathered.items.iter().map(|given| (item_id(args.source, &given.own_id), given.ordinal, Some(ContentHash::of(given.text.as_bytes()))));
+    let hashed = gathered.items.iter().map(|given| (item_id(args.source, &given.own_id), given.ordinal, Some((ContentHash::of(given.text.as_bytes()), whole_of(given)))));
     let listed = gathered.unread.iter().map(|own_id| (item_id(args.source, own_id), 0, None));
     for (item, ordinal, hash) in hashed.chain(listed) {
         // A read item stands when it is the first given under its id; a listed one, when no entry came before it.
@@ -247,7 +269,7 @@ pub(crate) fn plan(act: &Act, args: Run) -> Result<Answer, Refusal> {
             None => counts.landed += 1,
             // Its document was erased here: it does not land again.
             Some((_, None)) => counts.known += 1,
-            Some((_, Some(landed))) if hash != Some(landed.hash) => counts.superseded += 1,
+            Some((_, Some(landed))) if !hash.is_some_and(|(text, whole)| same(&landed, text, whole)) => counts.superseded += 1,
             Some((row, _)) if row.state == ItemState::Landed => counts.known += 1,
             // Archived by a retraction or an undo: it would come back.
             Some((row, _)) => match act.memory().read_archived_row(act.view, &document_key(row.document)) {
@@ -315,7 +337,7 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
             continue;
         }
         seen.insert(item);
-        let hash = ContentHash::of(given.text.as_bytes());
+        let (hash, whole) = (ContentHash::of(given.text.as_bytes()), whole_of(given));
         let read = ledger.get(&item);
         let earlier = read.map(|row| (row, act.landed(row.document)));
         let row = match earlier {
@@ -326,15 +348,15 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
                 continue;
             }
             // Known: the same words stand. A filler's new listed hash for them is kept, so the next list knows it.
-            Some((row, Some(landed))) if landed.hash == hash && row.state == ItemState::Landed => {
+            Some((row, Some(landed))) if same(&landed, hash, whole) && row.state == ItemState::Landed => {
                 counts.known += 1;
                 if given.listed.is_some() && given.listed != landed.listed {
-                    batch = batch.put(act.row(landed_key(row.document), kinds::LANDED, &LandedRow { hash, listed: given.listed })?);
+                    batch = batch.put(act.row(landed_key(row.document), kinds::LANDED, &LandedRow { hash, listed: given.listed, whole: landed.whole })?);
                 }
                 continue;
             }
             // The same words, archived by a retraction or an undo: back from the archive, never a second row.
-            Some((row, Some(landed))) if landed.hash == hash => match act.memory().restore(act.view, &writer, &document_key(row.document)) {
+            Some((row, Some(landed))) if same(&landed, hash, whole) => match act.memory().restore(act.view, &writer, &document_key(row.document)) {
                 Ok(restored) => {
                     batch = batch.and(restored);
                     counts.landed += 1;
@@ -351,7 +373,7 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
                 // stored (old `ingest/history/ledger.rs`: every still-stored revision's hash is checked, not the
                 // current one alone): it comes back from the archive, and no further document lands. A version an
                 // erase took left no hash, so it is never found here.
-                let same_words = |earlier: &Earlier| act.landed(earlier.document).is_some_and(|landed| landed.hash == hash);
+                let same_words = |earlier: &Earlier| act.landed(earlier.document).is_some_and(|landed| same(&landed, hash, whole));
                 let again = read.and_then(|row| row.chain().into_iter().rev().find(|earlier| earlier.document != row.document && same_words(earlier)));
                 let back = again.and_then(|earlier| Some((earlier.document, act.memory().restore(act.view, &writer, &document_key(earlier.document)).ok()?)));
                 let (document, put) = match back {

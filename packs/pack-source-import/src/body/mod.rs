@@ -101,6 +101,10 @@ impl std::ops::Deref for Kept {
 pub(crate) struct LandedRow {
     pub hash: ContentHash,
     pub listed: Option<ContentHash>,
+    /// The digest of everything the source gave for the item (its title, its text, its original bytes): what a
+    /// run compares to call an item known. `hash`, of the text alone, stays the baseline of a person's edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whole: Option<ContentHash>,
 }
 
 pub(crate) fn landed_key(document: Id) -> RowKey {
@@ -131,10 +135,6 @@ pub(crate) fn encode<T: Serialize>(output: &T) -> Vec<u8> {
 
 pub(crate) fn done<T: Serialize>(output: &T, batch: Batch) -> Result<Answer, Refusal> {
     Ok(Answer { output: encode(output), batch, ..Answer::default() })
-}
-
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// What the body reads through: the act's context, its narrowed view and the core's calls.

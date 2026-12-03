@@ -751,20 +751,10 @@ impl SlackWorkspace {
 /// `EntityId::from_hex` read it. The reserved ids the core's id type refuses are the spine's to refuse when it makes
 /// the id a row's.
 pub(crate) fn entity_id_from_hex(text: &str) -> Option<[u8; 16]> {
-    let digits = text.as_bytes();
-    if digits.len() != 32 {
-        return None;
-    }
-    let mut bytes = [0_u8; 16];
-    for (byte, pair) in bytes.iter_mut().zip(digits.chunks_exact(2)) {
-        let high = char::from(pair[0]).to_digit(16)?;
-        let low = char::from(pair[1]).to_digit(16)?;
-        *byte = u8::try_from(high * 16 + low).ok()?;
-    }
-    Some(bytes)
+    core_pack_api::base::hex::decode_any_case::<16>(text)
 }
 
 /// A PERSON's id as the 32 lowercase hex characters the member map document writes.
 fn person_to_hex(person: &[u8; 16]) -> String {
-    person.iter().map(|byte| format!("{byte:02x}")).collect()
+    core_pack_api::base::hex::encode(person)
 }

@@ -1,8 +1,9 @@
 //! The reads: sources, batches, items, a document with the stable ids of its segments, the turns of a history, and
 //! the check of an archive. Every read is cut to the call's place; the view decides what the reader is given.
 
-use super::run::{FIELD_FORM, FIELD_ORIGINAL, FIELD_ORIGINAL_LEN, FORM_TURNS};
-use super::{Act, BatchRow, SourceRow, adapters, document_key, done, hex, refuse};
+use super::run::{FIELD_FORM, FIELD_ITEM, FIELD_ORIGINAL, FIELD_ORIGINAL_LEN, FORM_TURNS};
+use super::{Act, BatchRow, SourceRow, adapters, document_key, done, refuse};
+use core_pack_api::base::hex;
 use crate::forms::{ArchiveChecked, BatchSeen, DocumentSeen, ItemSeen, OkfWritten, Read, ReadAnswer, SegmentSeen, SourceSeen, Turn, TurnsSeen, UploadNamed};
 use crate::okf_form::{OkfRow, bundle_zip};
 use crate::normalized::{docs_extraction_id, docs_semantic_segments};
@@ -21,11 +22,6 @@ fn document(act: &Act, id: Id) -> Result<(Row, EntityBody), Refusal> {
         Some((body, row)) => Ok((row, body)),
         None => refuse(words::NO_SUCH_DOCUMENT, "no document with that id at this place"),
     }
-}
-
-fn unhex32(text: &str) -> Option<[u8; 32]> {
-    let bytes: Vec<u8> = (0..text.len() / 2).filter_map(|at| u8::from_str_radix(text.get(at * 2..at * 2 + 2)?, 16).ok()).collect();
-    bytes.try_into().ok()
 }
 
 /// `import.read`.
@@ -54,13 +50,15 @@ pub(crate) fn read(act: &Act, args: Read) -> Result<Answer, Refusal> {
         Read::Document { document: id } => {
             let (row, body) = document(act, id)?;
             let text = act.memory().read_document(act.view, EntityId(id)).unwrap_or_default();
-            let page = hex(&id.to_stored());
+            // The stable part of a segment's id is the ITEM, not this version's document: an unchanged segment keeps
+            // its id when another part of the page changes (old `ingest/docs_import.rs`: corpus, page, block).
+            let page = body.fields.get(FIELD_ITEM).cloned().unwrap_or_else(|| hex::encode(&id.to_stored()));
             let segments = docs_semantic_segments(&text).into_iter().map(|segment| SegmentSeen { id: docs_extraction_id("import", &page, &format!("{}/{}", segment.section, segment.block)), heading: segment.section, text: segment.text }).collect();
             ReadAnswer::Document(DocumentSeen { document: id, title: body.label, text, segments, of_turns: body.fields.get(FIELD_FORM).is_some_and(|form| form == FORM_TURNS), imported_by: row.stamp.who, imported_at: row.stamp.when })
         }
         Read::Turns { document: id } => {
             let (row, body) = document(act, id)?;
-            let original = (body.fields.get(FIELD_FORM).is_some_and(|form| form == FORM_TURNS)).then(|| Some((unhex32(body.fields.get(FIELD_ORIGINAL)?)?, body.fields.get(FIELD_ORIGINAL_LEN)?.parse::<u64>().ok()?))).flatten();
+            let original = (body.fields.get(FIELD_FORM).is_some_and(|form| form == FORM_TURNS)).then(|| Some((hex::decode::<32>(body.fields.get(FIELD_ORIGINAL)?)?, body.fields.get(FIELD_ORIGINAL_LEN)?.parse::<u64>().ok()?))).flatten();
             let Some((hash, len)) = original else { return refuse(words::NO_SUCH_DOCUMENT, "that document was not landed from turns") };
             let bytes = act.core.read_blob(act.view, &document_key(id), &BlobHash(hash), ByteRange { from: 0, len })?;
             let turns: Vec<Turn> = postcard::from_bytes(&bytes).or_else(|_| refuse(words::NO_SUCH_DOCUMENT, "the document's turns do not read"))?;

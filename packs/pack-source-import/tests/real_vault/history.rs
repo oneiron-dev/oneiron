@@ -115,3 +115,43 @@ fn of_two_items_an_export_gives_under_one_id_the_first_stands_and_a_later_one_wi
     assert_eq!(ran.counts, Counts { seen: 1, landed: 1, left_out: 1, ..Counts::default() }, "the first, readable one lands");
     assert_eq!(ran.left_out.iter().map(|left| left.why).collect::<Vec<_>>(), [LeftOutWhy::Twice]);
 }
+
+fn handbook(path: &str, text: &str) -> Vec<u8> {
+    serde_json::json!({"corpus_id": "handbook", "project_id": "0123456789abcdef0123456789abcdef", "registry": {}, "pages": [{"page_id": "p-1", "path": path, "text": text}]}).to_string().into_bytes()
+}
+
+const TIDES: &str = "# Tides\n\nThe tide table hangs by the door.\n\n# Boats\n\nThe skiff is moored at the quay.\n";
+
+/// What the source gave is its title too: a page that moves with the same text is a new version under its new
+/// title, not called known; the same page again is known.
+#[test]
+fn a_page_that_moves_with_the_same_text_is_a_new_version_under_its_new_title_and_the_same_page_again_is_known() {
+    use pack_source_import::forms::{Adapter, Format};
+    let mut vault = installed();
+    let source = crate::fixtures::attach(&mut vault, Adapter::Shipped(Format::DocsExport), true);
+    assert_eq!(run(&mut vault, source, &handbook("guides/tides.md", TIDES), None).counts.landed, 1);
+    let moved = run(&mut vault, source, &handbook("handbook/tides.md", TIDES), None);
+    assert_eq!(moved.counts, Counts { seen: 1, superseded: 1, ..Counts::default() }, "the moved page is not called known");
+    let now = documents_of(&mut vault, moved.batch)[0];
+    assert_eq!(document(&mut vault, now).title, "handbook/tides.md");
+    assert_eq!(run(&mut vault, source, &handbook("handbook/tides.md", TIDES), None).counts, Counts { seen: 1, known: 1, ..Counts::default() });
+}
+
+/// A segment's id is made from the item (the source and the source's own id of the page), not from the version:
+/// a segment that did not change keeps its id when another part of its page changes.
+#[test]
+fn a_segment_that_did_not_change_keeps_its_id_when_another_part_of_its_page_changes() {
+    use pack_source_import::forms::{Adapter, Format};
+    let mut vault = installed();
+    let source = crate::fixtures::attach(&mut vault, Adapter::Shipped(Format::DocsExport), true);
+    let first = run(&mut vault, source, &handbook("guides/tides.md", TIDES), None);
+    let old = documents_of(&mut vault, first.batch)[0];
+    let before = document(&mut vault, old).segments;
+    let second = run(&mut vault, source, &handbook("guides/tides.md", &TIDES.replace("moored at the quay", "hauled up on the slip")), None);
+    assert_eq!(second.counts.superseded, 1);
+    let new = documents_of(&mut vault, second.batch)[0];
+    let after = document(&mut vault, new).segments;
+    let tides = |segments: &[pack_source_import::forms::SegmentSeen]| segments.iter().find(|segment| segment.text.contains("tide table")).map(|segment| segment.id.clone()).expect("the segment about the tides");
+    assert!(before.len() >= 2 && new != old, "two segments, two versions: {before:?}");
+    assert_eq!(tides(&before), tides(&after), "the unchanged segment keeps its id across the versions");
+}

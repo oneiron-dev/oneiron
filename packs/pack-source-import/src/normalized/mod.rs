@@ -40,7 +40,7 @@ pub const MEETING_TRANSCRIPT_SCHEMA_V1: &str = "oneiron.meeting_transcript.v1";
 
 /// The plain BLAKE3 of bytes as 64 lowercase hex characters, through the core's one hash of a file's content.
 pub(crate) fn content_hash_hex(bytes: &[u8]) -> String {
-    core_pack_api::base::fingerprint::file_hash(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+    core_pack_api::base::hex::encode(&core_pack_api::base::fingerprint::file_hash(bytes))
 }
 
 /// A source that reads one text into one batch (the old registry's entry; the list of sources is the spine's).
