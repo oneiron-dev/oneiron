@@ -105,7 +105,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
     vec![
         window,
         VerbDecl::write(verbs::MARK, form::MARK_ARGS, form::MARKED, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::UNMARK }, &run_rows),
-        VerbDecl::write(verbs::UNMARK, form::FOLD_REF, form::UNMARKED, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::MARK }, &run_rows),
+        // An unmark deletes the mark's row: a new `fold.mark` makes a NEW fold, with a new number and handle, and its
+        // note is given again by the caller. No verb puts the taken-back mark again: no undo can be named.
+        VerbDecl::write(verbs::UNMARK, form::FOLD_REF, form::UNMARKED, classes::REVERSIBLE_WORK, Undo::Unstated, &run_rows),
         // The core's archive is no declared verb: no undo can be named.
         VerbDecl::write(verbs::PACKET_PUT, form::PACKET_ARGS, form::PACKET_PUT, classes::REVERSIBLE_WORK, Undo::Unstated, &epoch_rows),
         // An ask to fold: no verb takes the ask itself back (`fold.unmark` takes back a mark, not the ask).
