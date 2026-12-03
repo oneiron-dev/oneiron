@@ -266,6 +266,29 @@ fn a_person_edits_an_interview_digest_and_her_yes_to_one_text_sends_that_text_on
     assert_eq!((seen.text.as_str(), seen.digest.as_str(), seen.delivery), (DIGEST_TEXT, edited.digest.as_str(), None));
     let not_hers = refused(vault.call_as(&noor.key, verbs::INTERVIEW_READ, &InterviewRef { interview: opened.interview }, home()));
     assert_eq!(not_hers.word, words::NO_SUCH_INTERVIEW, "another member of the same world does not read her digest: {}", not_hers.why);
+    // Nor by the core's own reads: her digest is written at the sealed band. She reads it by the pack's verb
+    // (above), the Owner opens it, and another member of the same world is answered as for an entity that is
+    // not there.
+    {
+        use core_gate::core_body::part_a::memory as memory_verbs;
+        use core_pack_api::rows::memory::EntityId;
+        // What a reader is answered by the core's read of the document and of the entity's row: the output of
+        // each, none where the call is refused.
+        let output = |answer: CallAnswer| if let CallAnswer::Done { output, .. } = answer { Some(output) } else { None };
+        let said = |vault: &mut Vault, who: Option<&core_secret::KeyHandle>, entity: core_pack_api::base::fingerprint::Id| {
+            let (document, row) = (EntityId(entity), RowKey::by_id(TABLE_ENTITY, entity));
+            match who {
+                Some(key) => (output(vault.call_as(key, memory_verbs::READ_DOCUMENT, &document, home())), output(vault.call_as(key, memory_verbs::READ_ROW, &row, home()))),
+                None => (output(vault.owner_answer(memory_verbs::READ_DOCUMENT, &document, home())), output(vault.owner_answer(memory_verbs::READ_ROW, &row, home()))),
+            }
+        };
+        let nowhere = pack_maker_feedback::maker_of_hub(opened.interview);
+        let (theirs, absent) = (said(&mut vault, Some(&noor.key), opened.interview), said(&mut vault, Some(&noor.key), nowhere));
+        assert_eq!(theirs, absent, "another member's reads of her digest answer as for an entity that is not there");
+        let holds = |bytes: &Option<Vec<u8>>| bytes.as_ref().is_some_and(|bytes| bytes.windows(DIGEST_TEXT.len()).any(|window| window == DIGEST_TEXT.as_bytes()));
+        assert!(!holds(&theirs.0), "the core's read of the document shows another member no word of her digest");
+        assert!(holds(&said(&mut vault, None, opened.interview).0), "the Owner opens it");
+    }
 
     // Her yes to the earlier wording is not a yes to this text.
     let key = RowKey::by_id(TABLE_ENTITY, opened.interview);

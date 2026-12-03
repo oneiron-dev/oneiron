@@ -61,7 +61,9 @@ fn put(body: &FeedbackBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCal
     let writer = write_context(cx, core, WriterClass::Human);
     let source = if writer.writer.class == WriterClass::Human { Source::UserStated } else { Source::Generated };
     let digest = digest_of(&text);
-    let new = NewEntity { origin, place: cx.place, label: "interview digest".to_string(), fields, level: level::PRIVATE, document: Some(text), source, written_from: Vec::new() };
+    // A digest is its person's own until her yes: it is written at the sealed band, where its writer and the
+    // Owner stand, so no other reader of the place finds it by Memory's own reads either.
+    let new = NewEntity { origin, place: cx.place, label: "interview digest".to_string(), fields, level: level::SEALED, document: Some(text), source, written_from: Vec::new() };
     let (EntityId(interview), batch) = core.memory().put_entity(view, body.kind(&kinds::INTERVIEW), &writer, new)?;
     done(&InterviewMoved { interview, state, digest }, batch)
 }
