@@ -795,7 +795,7 @@ impl GateCalls<'_> {
         let number = self.reads.get();
         self.reads.set(number.saturating_add(1));
         let mut gate = self.gate.try_borrow_mut().map_err(|_| lent())?;
-        let carried = self.header.route.clone().map(|route| Carried::of(route, &(self.header.shown)()));
-        crate::effect::read_outside(&mut gate, &self.header.act, carried.as_ref(), call, number, request, self.times).map(PortAnswer::Answered)
+        let (carried, marked) = (self.header.route.clone().map(|route| Carried::of(route, &(self.header.shown)())), never_sent_again(&gate, &self.pack, call));
+        crate::effect::read_outside(&mut gate, &self.header.act, carried.as_ref(), call, number, request, marked, self.times).map(PortAnswer::Answered)
     }
 }

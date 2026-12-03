@@ -15,8 +15,8 @@ use core_rows::store::{Batch, Expected, View};
 
 /// Sends one read outside of the act `header` names and answers with what the far side said, stripped of every
 /// secret value. `number` is the read's own within its act. A read the route or the login refuses did not leave
-/// and leaves no record.
-pub(crate) fn read_outside(gate: &mut Gate, header: &ActHeader, carried: Option<&Carried>, call: &PortCall, number: u16, request: &[u8], times: Times) -> Result<Vec<u8>, Refusal> {
+/// and leaves no record. A `marked` operation (`Declaration::never_sent_again`) leaves once: no renewal resends it.
+pub(crate) fn read_outside(gate: &mut Gate, header: &ActHeader, carried: Option<&Carried>, call: &PortCall, number: u16, request: &[u8], marked: bool, times: Times) -> Result<Vec<u8>, Refusal> {
     let Some(port) = gate.ports.outside.get(&call.port).cloned() else {
         return Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, format!("no port {} through which a read leaves is filled on this machine", call.port)));
     };
@@ -25,8 +25,9 @@ pub(crate) fn read_outside(gate: &mut Gate, header: &ActHeader, carried: Option<
     commit::power_still_stands(&gate.folded, &header.under)?;
     broker::sorted_as_a_read(gate, &header.verb, request)?;
     let left = ReadLeft { key: IntentKey { call: header.call, number }, verb: header.verb.clone(), port: call.port.clone(), operation: call.operation.clone(), written: times.recording };
-    let leaving = Leaving { verb: &header.verb, hold: None, carried, request, sent_under: left.sent_under(), number, may_repeat: Some(true), is_look_up: false };
+    let leaving = Leaving { verb: &header.verb, hold: None, carried, request, sent_under: left.sent_under(), number, may_repeat: Some(!marked), is_look_up: false };
     let view = gate.store.snapshot();
+    view.get(&left.row_key()).filter(|_| marked).map_or(Ok(()), |_| Err(Refusal::new(words::SEND_NOT_CONFIRMED, "the read is declared never sent again (need BROWSER-N6) and left once for this act: run again, it is not sent again")))?;
     broker::preflight(gate, &view, &leaving)?;
     // Recorded before it leaves. An act that is run again (after a stale refusal) finds its record and reads again:
     // a read is safe to repeat, and one record says that it left.
