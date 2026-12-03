@@ -116,6 +116,22 @@ Old paths are relative to the old repository. "Pure" is the module ported ahead 
 - The core's own rows that hold ids: receipts, the kept answers of this pack's writes (ids, counts and states; never
   a word of a tool), the list of Setting changes.
 
+## The first mend run (the outside reading of the first build: 10 HIGH, 25 MED, 7 LOW)
+- Mended: a tool that sends is a send (a writing tool whose lister does not say it stays inside is called under
+  `tools.call.destructive` alone; `ModuleTool::sends_outward`, MCP `openWorldHint`); a writing or destructive call is
+  never sent again (`never_sent_again` names the exit's effect operation); approved header names are kept with the
+  tool and its hash, header arguments leave the JSON and travel as headers, `accept: application/json` is back for
+  described APIs, a module's planned header must be one it declared, a credential's or a host's header keeps the
+  tool flagged; the screen's findings are typed (`screening::Finding`), a schema that did not resolve is
+  `UNRESOLVED` with the screen on or off, is never lifted and is never stored as an empty schema.
+- Not mended in that run (time): the reading's HIGH lines 3 to 7 and 10 and every MED and LOW line. In particular a
+  disabled or removed server still leaves a journalled write's fence (the tool rows' version) unchanged, a
+  qualification is not bound to the candidate's hash, the screen has no policy patterns and says nothing of the
+  secret rule that did not run, the slate's ceiling is not enforced, and a write from a containing place does not
+  keep the row's own place.
+- Header declarations in a branch, a `patternProperties` or an `additionalProperties` (old FIX 9284) are not sent:
+  such a tool is kept out (flagged, never lifted) rather than sent with a header lost.
+
 ## Not done, each with its reason
 - The probes (`tools.qualify`): about 2,580 old lines; every probe is a request to the server (G19). The pure graders
   of the old runner are listed for another builder in this run's `PORTS.md`.

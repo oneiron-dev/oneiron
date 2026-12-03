@@ -154,7 +154,7 @@ pub fn request_headers(
 /// Header names no tool carries: a credential's (the broker places the login) and those the host sets itself.
 pub const HEADERS_NO_TOOL_CARRIES: [&str; 8] = ["authorization", "proxy-authorization", "cookie", "host", "content-type", "content-length", "transfer-encoding", "connection"];
 
-/// The `x-mcp-header` declarations of a schema's root properties (old `outbound_consent/tool_call/headers.rs`, FIX
+/// The `x-mcp-header` declarations of a schema's root properties (the old tool call's `headers.rs`, FIX
 /// 8810): each parameter with the header name it goes under, lower-cased: its own for `true`, the given one for a
 /// string. `Err` names a declaration this pack does not read (any other value, or one in a branch, a
 /// `patternProperties` or an `additionalProperties`): such a tool is kept out, not sent with a header lost.
