@@ -269,6 +269,15 @@ fn an_item_longer_than_the_old_ceiling_of_256_mib_is_frozen_whole_and_read_acros
     let key = [request.to_stored().as_slice(), b"/item/", &0u32.to_be_bytes()].concat();
     let rows: Vec<ItemRow> = vault.stored_rows().into_iter().filter(|(row, _)| row.table == kinds::ITEM && row.key == key).filter_map(|(_, row)| row.read_in_form().ok()).collect();
     assert_eq!((rows[0].hash, rows[0].len, rows[0].parts.len()), (whole, len, 5), "the item's row names the whole and its five parts");
+    vault.reopen();
+    // An erase of the request takes every part: no row of the pack's stays, and no stored large bytes hold the
+    // zeros every full part of the item is made of.
+    assert_eq!(vault.large_bytes_holding(&[0; 8]).len(), 4, "the four full parts are stored, each by itself");
+    vault.reopen();
+    vault.erase(&RowKey::by_id(kinds::REQUEST, request), home());
+    vault.ticks_and_refusals(4);
+    assert!(vault.large_bytes_holding(&[0; 8]).is_empty(), "no stored large bytes hold a part of the erased item");
+    assert_eq!(vault.stored_rows().iter().filter(|(key, _)| key.table.as_str().starts_with("esign.")).count(), 0, "no row of the pack's tables stays");
 }
 
 /// The stored rows of the outsiders' links, by request.
