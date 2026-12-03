@@ -4,21 +4,22 @@
 
 use super::ask::{Skip, ask, cut_of_the_gate, status_gate};
 use super::{Keys, refused};
-use crate::forms::{AskArgs, CutWhy, Mark, Read, Reply, Served, Step, StepArgs, Why};
+use crate::forms::{AskArgs, Mark, Read, Reply, Served, Step, StepArgs, Why};
 use crate::words;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::store::View;
+use core_pack_api::rows::store::{RowKey, View};
+use std::collections::BTreeSet;
 use core_pack_api::{ActContext, CoreCalls};
 use serde::{Deserialize, Serialize};
 
 /// Ceiling of the code on a handle's bytes (rule 5).
 pub const HANDLE_BYTES_AT_MOST: usize = 1 << 21;
 
-/// What a handle holds.
+/// What a handle holds: the ask, and the rows served to it so far (a row the reader's budget cut is not among them).
 #[derive(Serialize, Deserialize)]
 struct Handle {
     ask: AskArgs,
-    served: u32,
+    served: BTreeSet<RowKey>,
 }
 
 pub fn step(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &StepArgs) -> Result<Reply, Refusal> {
@@ -31,7 +32,7 @@ pub fn step(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &StepA
     };
     let (asked, skip) = match &args.step {
         Step::Stop => return Ok(Reply { mark: Mark::Stopped, ..Reply::default() }),
-        Step::Search(asked) => (asked.clone(), 0),
+        Step::Search(asked) => (asked.clone(), BTreeSet::new()),
         Step::Continue => {
             let h = handle()?;
             (h.ask, h.served)
@@ -41,7 +42,7 @@ pub fn step(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &StepA
             // From the rows the ask was served under (`recall.rows.default` when it named none); 0 is no cut, and
             // twice no cut stays no cut.
             let rows = h.ask.rows.unwrap_or(Keys::read(&cx.settings).rows_default).saturating_mul(2);
-            (AskArgs { rows: Some(rows), ..h.ask }, 0)
+            (AskArgs { rows: Some(rows), ..h.ask }, BTreeSet::new())
         }
         Step::Drill { row } => return drill(view, core, row, handle()?),
         Step::Expand { .. } => {
@@ -51,10 +52,11 @@ pub fn step(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &StepA
             return Ok(reply);
         }
     };
-    let mut reply = ask(cx, view, core, &asked, Some(Skip(skip as usize)))?;
-    // The places passed over: the rows served and those the reader's budget cut, so a later step serves neither.
-    let budget_cut = reply.cut.iter().filter(|cut| cut.why == CutWhy::ReaderBudget).count();
-    let served = skip.saturating_add((reply.rows.len() + budget_cut) as u32);
+    let mut served = skip.clone();
+    let mut reply = ask(cx, view, core, &asked, Some(Skip(skip)))?;
+    // Passed over for good: only a row served. A row the reader's budget cut was not served, and a later step offers
+    // it again first.
+    served.extend(reply.rows.iter().map(|row| row.key.clone()));
     reply.handle = Some(encode(&Handle { ask: asked, served })?);
     Ok(reply)
 }

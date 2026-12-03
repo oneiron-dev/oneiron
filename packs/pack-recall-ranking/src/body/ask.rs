@@ -16,14 +16,13 @@ use crate::turn_fold::{AskedKinds, FoldMode, Folded, MESSAGE, TURN, fold_message
 use crate::words;
 use crate::blend_signals::recency;
 use crate::linear_blend::{candidates_from_ranked_lists, linear_log_blend};
-use core_pack_api::base::Id;
 use core_pack_api::base::register::Refusal;
 use crate::claim_decay::access_factor;
-use core_pack_api::rows::memory::{ApprovalState, BeliefState, ClaimBody, EntityBody, EntityId, Filter, Query, RecordBody, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD};
+use core_pack_api::rows::memory::{ApprovalState, BeliefState, ClaimBody, EntityBody, Filter, Query, RecordBody, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::scope::{Moment, Window};
 use core_pack_api::rows::store::{Row, RowKey, View};
 use core_pack_api::{ActContext, CoreCalls};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Ceilings of the code on what a caller hands in (rule 5: they keep the process alive; they are no policy).
 pub const QUESTION_BYTES_AT_MOST: usize = 1 << 20;
@@ -38,8 +37,9 @@ pub const PER_SCAN_CAP_FACTOR: usize = 4;
 /// window that holds more is read this far, in key order, and the reply says so.
 pub const TIME_READ_ROWS_AT_MOST: usize = 8_192;
 
-/// What a step hands down: the rows already served, to be passed over.
-pub struct Skip(pub usize);
+/// What a step hands down: the rows already served, passed over by key. A row the reader's budget cut was not served:
+/// it is offered again, in its place, before the rows not yet ranked so high.
+pub struct Skip(pub BTreeSet<RowKey>);
 
 /// One candidate as the blend sees it.
 struct Candidate {
@@ -95,7 +95,8 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
         filter_kinds.push(core_pack_api::base::register::Name::new(MESSAGE));
     }
     // A step's rows already served are read again to be passed over: the read stays under the same ceiling.
-    let limit = fusion_fetch_limit(scoped_word_read_limit(rows_wanted.saturating_add(skip.as_ref().map_or(0, |s| s.0)), keys.list_depth), keys.list_depth);
+    let passed_over = skip.map(|s| s.0).unwrap_or_default();
+    let limit = fusion_fetch_limit(scoped_word_read_limit(rows_wanted.saturating_add(passed_over.len()), keys.list_depth), keys.list_depth);
 
     // (2) The first reads: words, then the vector, each asked again doubled while the kinds asked for left too few.
     let question = args.question.trim();
@@ -210,14 +211,16 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     let keys_in_order: Vec<&RowKey> = order.iter().map(|m| &ranked[m.row].0).collect();
     check_rows_distinct(keys_in_order.iter()).map_err(|_| refused(words::INPUT_REFUSED, "a row was ranked twice"))?;
 
-    // (7) The cut to the rows asked (after those a step already served), and the reply.
+    // (7) The cut to the rows asked (passing over those a step already served), and the reply.
     let considered = order.len();
-    let pass_over = skip.map_or(0, |s| s.0);
     let mut served = Vec::new();
     let (mut cut, withheld_unreadable) = cut_of_the_gate(gated);
-    for (place, m) in order.iter().enumerate().skip(pass_over) {
+    for m in order.iter() {
         let (key, c, signals, _) = &ranked[m.row];
-        if place - pass_over >= rows_wanted && rows_wanted != 0 {
+        if passed_over.contains(key) {
+            continue;
+        }
+        if served.len() >= rows_wanted && rows_wanted != 0 {
             cut.push(Cut { key: key.clone(), why: CutWhy::Rows });
             continue;
         }
@@ -227,7 +230,7 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     if tokens != 0 {
         cut.extend(cut_to_reader_budget(&mut served, tokens, &is_critical));
     }
-    if rows_lowered && considered >= pass_over.saturating_add(rows_wanted) {
+    if rows_lowered && considered >= passed_over.len().saturating_add(rows_wanted) {
         why.push(Why::RowsCeiling { at_most: rows_wanted as u32 });
     }
     let empty = empty_reason(!served.is_empty(), None, considered).map(empty_of);
@@ -476,12 +479,14 @@ fn served_row(core: &dyn CoreCalls, view: &dyn View, key: &RowKey, c: &Candidate
         sources_not_shown: sources.not_shown as u32,
         score: m.score,
         parts,
-        text: words_of(core, view, key, &c.row),
+        text: words_of(key, &c.row),
     }
 }
 
-/// The words of a row of Memory's content tables, as the view gives them.
-fn words_of(core: &dyn CoreCalls, view: &dyn View, key: &RowKey, row: &Row) -> String {
+/// The words of a row of Memory's content tables, as the view gives them. An entity is served and counted by its
+/// label, its summary rung: a search over documents shows summaries, never expanded source text (the PORT rule of
+/// `document_ladder`); its document is left to a read of its own.
+fn words_of(key: &RowKey, row: &Row) -> String {
     if key.table == TABLE_RECORD {
         return row.read::<RecordBody>().map(|r| r.text).unwrap_or_default();
     }
@@ -489,9 +494,7 @@ fn words_of(core: &dyn CoreCalls, view: &dyn View, key: &RowKey, row: &Row) -> S
         return row.read::<ClaimBody>().map(|c| format!("{} {}", c.predicate, c.value)).unwrap_or_default();
     }
     if key.table == TABLE_ENTITY {
-        let label = row.read::<EntityBody>().map(|e| e.label).unwrap_or_default();
-        let document = Id::from_stored(&key.key).and_then(|id| core.memory().read_document(view, EntityId(id))).unwrap_or_default();
-        return if document.is_empty() { label } else { format!("{label}\n{document}") };
+        return row.read::<EntityBody>().map(|e| e.label).unwrap_or_default();
     }
     String::new()
 }
