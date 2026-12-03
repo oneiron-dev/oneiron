@@ -64,36 +64,30 @@ impl At<'_> {
         }
     }
 
-    /// The offers of the voice's own provider that can speak now, where the offer that WOULD speak (the first the
-    /// hub's walk tries) is one of them. The hub's walk chooses the offer, and a call cannot name one: so the
-    /// choice is asked of the hub before the clause is sent, and a walk that would start at another provider's
-    /// offer stops the clause (old `voice_cascade/media/tts.rs`: only a target bound now was sent to, and the
-    /// render was revoked when none remained).
-    pub(super) fn offers_of_the_voices_provider(&self, voice: &BoundVoice) -> Result<Vec<String>, Refusal> {
+    /// Whether an offer of the voice's own provider can speak now: asked of the hub before a reply is made, so that
+    /// a voice that cannot speak stops the reply before any word of it is made (old `voice_cascade/media/tts.rs`:
+    /// only a target bound now was sent to). Where that offer stands in the role is the hub's walk's to say.
+    pub(super) fn voice_can_speak(&self, voice: &BoundVoice) -> Result<(), Refusal> {
         let asked = OffersAsked { bind: Bind::Role(names::ROLE_SPEAK.to_string()), kind: CallKind::Speak };
         let shown: OffersShown = self.call_or_refuse(&names::MODEL_OFFERS, &asked)?;
         let provider = voice.provider.as_str();
-        match shown.able.first() {
-            Some(first) if first.provider == provider => Ok(shown.able.into_iter().filter(|offer| offer.provider == provider).map(|offer| offer.offer).collect()),
-            Some(first) => Err(voice_not_bound(format!("the offer that would speak, {}, is of the provider {}, and the voice belongs to {provider}", first.offer, first.provider))),
-            None => Err(voice_not_bound(format!("no offer can speak now, so none of the voice's provider {provider} can"))),
+        if shown.able.iter().any(|offer| offer.provider == provider) {
+            return Ok(());
         }
+        Err(voice_not_bound(format!("no offer of the voice's provider {provider} can speak now")))
     }
 
-    /// One speech call: `text` in, its sound out. In a bound voice the clause is sent only while the offer that
-    /// would speak is of the voice's provider (asked again before EACH clause), and its sound is handed on only
-    /// when an offer of that provider served it: a sound another provider's offer made after a failover of the
-    /// walk is dropped, and the clause is refused.
+    /// One speech call: `text` in, its sound out. A bound voice is written `<provider>/<voice>`: the hub's walk
+    /// asks only the offers of that provider, wherever they stand in the role, hands its filler the voice's id
+    /// alone, and never fails over to another provider; where none of them can speak, the call ends
+    /// `model.voice_not_served` with nothing sent (the hub's names page, its blocks [5c1af07a] and [38ad12ef]).
     pub(super) fn speak(&self, text: &str, voice: Option<&BoundVoice>) -> Result<SpokenSound, Refusal> {
-        let of_the_provider = voice.map(|voice| self.offers_of_the_voices_provider(voice)).transpose()?;
-        // NAMES[model-routing]: `model.speak`, bound by the role the old code bound speech by.
+        // NAMES[model-routing]: `model.speak.unkept`, bound by the role the old code bound speech by. Off the
+        // record: the Gate keeps no answer of it, so the clip stands in no kept answer.
         let mut asked = CallAsked::of(Bind::Role(names::ROLE_SPEAK.to_string()), vec![Message::text(Role::User, text)]);
-        asked.voice = voice.map(|voice| voice.id.clone());
-        let answered: CallAnswered = self.call_or_refuse(&names::MODEL_SPEAK, &asked)?;
-        if of_the_provider.is_some_and(|offers| !offers.contains(&answered.served.offer)) {
-            return Err(voice_not_bound(format!("the clause was served by the offer {}, which is not of the voice's provider: its sound is dropped", answered.served.offer)));
-        }
-        let no_sound = |why: String| Refusal::new(words::SOUND_REFUSED, format!("the answer of {} holds no sound to hand out: {why}", names::MODEL_SPEAK));
+        asked.voice = voice.map(|voice| format!("{}/{}", voice.provider, voice.id));
+        let answered: CallAnswered = self.call_or_refuse(&names::MODEL_SPEAK_UNKEPT, &asked)?;
+        let no_sound = |why: String| Refusal::new(words::SOUND_REFUSED, format!("the answer of {} holds no sound to hand out: {why}", names::MODEL_SPEAK_UNKEPT));
         let audio = match answered.first_audio() {
             Some(data) => Some(base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| no_sound("its audio part is not standard base64".into()))?),
             None => None,

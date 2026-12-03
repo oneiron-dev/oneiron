@@ -16,9 +16,9 @@ use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, RowKey, Shape, View};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
 use pack_model_routing::forms::names as form;
-use pack_model_routing::forms::{CacheWindows, CallKind, Finish, Locality, Model, ModelHere, Offer, PaidBy, Part, Prices, Provider, RowsChanged, Season, SlotAnswer, SlotDescribed, SlotRequest, Terminal};
+use pack_model_routing::forms::{CacheWindows, CallKind, Failure, FailureClass, Finish, Locality, Model, ModelHere, Offer, PaidBy, Part, Prices, Provider, RowsChanged, Season, SlotAnswer, SlotDescribed, SlotRequest, Terminal};
 use pack_model_routing::{port, verbs as hub};
-use pack_voice::called::{TurnEnd, TurnPost, TurnPosted};
+use pack_voice::called::{TurnEnd, TurnPost, TurnPosted, VoiceGiven};
 use proofs_host::{Build, Vault};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -46,6 +46,8 @@ pub fn table_asked() -> Name {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Asked {
     pub kind: CallKind,
+    /// The filler's own name for the model of the offer asked: it tells the offer.
+    pub model: String,
     pub voice: Option<String>,
     /// The bytes of text (a speech call, a reply) or of sound (a hearing call) the request carried.
     pub bytes: u64,
@@ -161,12 +163,18 @@ impl CompiledBody for Filler {
         let unreadable = || Refusal::new(name("unreadable"), format!("the request of {called} does not read as the port's form"));
         let request = postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args;
         if called == &name("describe") {
-            let here = SlotDescribed { models: vec![ModelHere { model: WIRE_MODEL.to_string(), ready: true, kinds: vec![CallKind::Speak, CallKind::Transcribe, CallKind::Generate] }], serve_keeps_no_answer: true };
+            let models = [WIRE_MODEL, WIRE_Q1, WIRE_P1, WIRE_Q2, WIRE_P_FAILS].map(|model| ModelHere { model: model.to_string(), ready: true, kinds: vec![CallKind::Speak, CallKind::Transcribe, CallKind::Generate] });
+            let here = SlotDescribed { models: models.to_vec(), serve_keeps_no_answer: true };
             return Ok(Answer { output: postcard::to_allocvec(&here).expect("plain data"), ..Answer::default() });
         }
         let request: SlotRequest = postcard::from_bytes(&request).map_err(|_| unreadable())?;
         let texts: Vec<&str> = request.messages.iter().flat_map(|m| &m.parts).filter_map(|p| if let Part::Text { text, .. } = p { Some(text.as_str()) } else { None }).collect();
         let sound: usize = request.messages.iter().flat_map(|m| &m.parts).filter_map(|p| if let Part::Audio { data, .. } = p { Some(data.len()) } else { None }).sum();
+        // The model of P that fails answers as a provider's server does when it errs: the walk fails over.
+        if request.model == WIRE_P_FAILS {
+            let failed = SlotAnswer::Failed(Failure { class: FailureClass::ServerError, retry_after_secs: None, resets_at: Vec::new(), spent: None, detail: "server error".to_string() });
+            return Ok(Answer { output: postcard::to_allocvec(&failed).expect("plain data"), ..Answer::default() });
+        }
         let (parts, bytes) = match request.kind {
             CallKind::Speak => (vec![Part::Audio { media_type: "audio/wav".to_string(), data: clip_of(&texts.concat()) }], texts.concat().len()),
             CallKind::Transcribe => (vec![Part::Text { text: HEARD_WORDS.to_string(), signature: None }], sound),
@@ -178,7 +186,7 @@ impl CompiledBody for Filler {
         let place = postcard::to_allocvec(&cx.place).expect("plain data");
         let count = (0_u64..).find(|n| view.get(&RowKey::new(table.clone(), [place.clone(), n.to_be_bytes().to_vec()].concat())).is_none()).expect("a free key");
         let key = RowKey::new(table.clone(), [place, count.to_be_bytes().to_vec()].concat());
-        let asked = Asked { kind: request.kind, voice: request.voice.clone(), bytes: bytes as u64 };
+        let asked = Asked { kind: request.kind, model: request.model.clone(), voice: request.voice.clone(), bytes: bytes as u64 };
         let batch = Batch::new().expect(key.clone(), Expected::Absent).put(Draft::of(key, table, cx.place, &asked));
         let served = SlotAnswer::Served { parts, terminal: Terminal { finish: Finish::Stop, usage: None, model_answered: None, partial: None } };
         Ok(Answer { output: postcard::to_allocvec(&served).expect("plain data"), batch, ..Answer::default() })
@@ -212,6 +220,10 @@ pub fn vault_with(egress: bool) -> Vault {
 }
 
 fn vault_of(egress: bool, filler_asks_first: bool) -> Vault {
+    vault_built(egress, filler_asks_first, false)
+}
+
+fn vault_built(egress: bool, filler_asks_first: bool, voices: bool) -> Vault {
     let (filler_declaration, filler_body) = filler(filler_asks_first);
     let (talk_declaration, talk_body) = talk_stand_in();
     let mut build = Build::default()
@@ -223,6 +235,11 @@ fn vault_of(egress: bool, filler_asks_first: bool) -> Vault {
     if egress {
         build = build.with_pack(pack_egress_policy::declaration(), pack_egress_policy::body());
         declarations.push(pack_egress_policy::declaration());
+    }
+    if voices {
+        let (voices_declaration, voices_body) = voices_stand_in();
+        build = build.with_pack(voices_declaration.clone(), voices_body);
+        declarations.push(voices_declaration);
     }
     let mut vault = Vault::open(build);
     for declaration in &declarations {
@@ -272,6 +289,67 @@ fn vault_of(egress: bool, filler_asks_first: bool) -> Vault {
     let reported: RowsChanged = vault.owner(hub::HERE_REPORT, &(), home());
     assert!(reported.put >= 1, "the filler's report is kept: {reported:?}");
     vault
+}
+
+/// The two providers of the door of a voice named with its provider, both served by the one filler, and the
+/// filler's names for the models of their offers.
+pub const PROVIDER_P: &str = "provider-p";
+pub const PROVIDER_Q: &str = "provider-q";
+pub const WIRE_Q1: &str = "wire-q1";
+pub const WIRE_P1: &str = "wire-p1";
+pub const WIRE_Q2: &str = "wire-q2";
+/// A model of P whose every request fails as a server error.
+pub const WIRE_P_FAILS: &str = "wire-p-fails";
+/// The provider's own id of the agent's voice at P, as the stand-in for `agent-voices` hands it out.
+pub const VOICE_OF_P: &str = "voice-p-0001";
+
+/// The vault of `vault()`, with the stand-in for `agent-voices`, the providers P and Q, and their offers `q1` (paid
+/// by use), `p1`, `q2` and `p-fails`; the role for speaking lists the offers named in `speak`, in that order.
+pub fn vault_of_two_providers(speak: &[&str]) -> Vault {
+    let mut vault = vault_built(false, false, true);
+    let mut changed = Vec::new();
+    for provider in [PROVIDER_P, PROVIDER_Q] {
+        let row = Provider { name: provider.to_string(), filler: Name::new(FILLER), locality: Locality::ThirdParty, host: Some(format!("{provider}.example.com")), base_path: "/v1".to_string(), login: None, codecs: [(CallKind::Speak, "local".to_string())].into_iter().collect(), requests_a_minute: 0, cache: CacheWindows::default(), prepaid: false, sends_output_cap: false, max_output_tokens: 0 };
+        changed.push(vault.owner::<_, RowsChanged>(hub::PROVIDER_PUT, &row, home()));
+    }
+    for (offer, provider, wire, paid) in [("q1", PROVIDER_Q, WIRE_Q1, PaidBy::Use), ("p1", PROVIDER_P, WIRE_P1, PaidBy::Free), ("q2", PROVIDER_Q, WIRE_Q2, PaidBy::Free), ("p-fails", PROVIDER_P, WIRE_P_FAILS, PaidBy::Free)] {
+        let row = Offer { name: offer.to_string(), model: "family/speech-filler".to_string(), provider: provider.to_string(), wire_model: wire.to_string(), kinds: vec![CallKind::Speak], paid };
+        changed.push(vault.owner(hub::OFFER_PUT, &row, home()));
+    }
+    let mut roles = ["asr", "voice"].into_iter().map(|role| (role.to_string(), vec![OFFER.to_string()])).collect::<BTreeMap<_, _>>();
+    roles.insert("tts_deferred".to_string(), speak.iter().map(|offer| offer.to_string()).collect());
+    changed.push(vault.owner(hub::SEASON_PUT, &Season { name: "latest".to_string(), roles, replaced: None }, home()));
+    assert!(changed.iter().all(|changed| changed.put == 1), "{changed:?}");
+    let _: RowsChanged = vault.owner(hub::HERE_REPORT, &(), home());
+    vault
+}
+
+/// A stand-in for the pack `agent-voices` (named as one): its `agentvoice.voice_for` binds every voice asked for
+/// to `VOICE_OF_P`, a voice made at the provider.
+pub struct VoicesStandIn {
+    declaration: Declaration,
+}
+
+pub fn voices_stand_in() -> (Declaration, VoicesStandIn) {
+    let mut d = Declaration::new(Name::new("agentvoice"), Version::new(0, 1, 0));
+    d.body = BodyForm::Compiled;
+    d.verbs = vec![VerbDecl::read(Name::new("agentvoice.voice_for"), Name::new("agentvoice.form.voice_for"), Name::new("agentvoice.form.voice_given"))];
+    (d.clone(), VoicesStandIn { declaration: d })
+}
+
+impl CompiledBody for VoicesStandIn {
+    fn pin(&self) -> Pin {
+        self.declaration.pin()
+    }
+
+    fn call(&self, _called: &Name, _cx: &ActContext, _view: &dyn View, _input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let given = VoiceGiven::Target { provider_voice_id: VOICE_OF_P.to_string() };
+        Ok(Answer { output: postcard::to_allocvec(&given).expect("plain data"), ..Answer::default() })
+    }
+
+    fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
 }
 
 /// What the filler was asked, request by request, read from its stored rows after a close; the vault is opened again.

@@ -130,7 +130,7 @@ fn every_call_of_the_hub_names_the_fill_turn_of_the_acts_place_and_no_other_nest
     call.part(2_000, PartIn::Drained { epoch: 1 });
     let fill_turn = RowKey::new(Name::new("model.fill"), postcard::to_allocvec(&Place::whole_world(id("home"))).unwrap());
     let named = call.script.named.borrow().clone();
-    for hub in [names::MODEL_TRANSCRIBE, names::MODEL_GENERATE_UNKEPT, names::MODEL_SPEAK] {
+    for hub in [names::MODEL_TRANSCRIBE_UNKEPT, names::MODEL_GENERATE_UNKEPT, names::MODEL_SPEAK_UNKEPT] {
         let binds: Vec<_> = named.iter().filter(|(verb, _)| verb == &hub).map(|(_, binds)| binds.clone()).collect();
         assert!(!binds.is_empty() && binds.iter().all(|binds| binds == &[fill_turn.clone()]), "{hub}: {binds:?}");
     }
@@ -160,7 +160,7 @@ fn a_clause_whose_speech_is_refused_stays_next_and_a_final_that_meets_a_live_rep
     call.part(0, start());
     let (parts, _) = call.part(1_000, utterance(500));
     assert!(matches!(parts.last(), Some(PartOut::Sound { sound, .. }) if sound.clause == 0), "{parts:?}");
-    call.script.refuses = Some(names::MODEL_SPEAK);
+    call.script.refuses = Some(names::MODEL_SPEAK_UNKEPT);
     assert_eq!(call.part_heard_by(1_100, PartIn::More { epoch: 1 }, &[]).unwrap_err().word, words::CALL_REFUSED);
     call.script.refuses = None;
     let (parts, _) = call.part(1_200, PartIn::More { epoch: 1 });

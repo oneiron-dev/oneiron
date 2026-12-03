@@ -60,7 +60,7 @@ fn with_keeping_off_a_call_does_not_start_hear_or_speak_and_the_refusal_names_th
     call.settings.insert(keys::TRANSCRIPTS_KEEP, Value::Bool(false));
     let refusal = call.part_heard_by(0, start(), &[]).unwrap_err();
     assert_eq!(refusal.word, words::KEEPING_OFF_NOT_SERVED);
-    assert!(["voice.transcripts.keep", "model.transcribe.unkept", "model.speak.unkept", "on to let it through"].iter().all(|said| refusal.why.contains(said)), "{refusal}");
+    assert!(["voice.transcripts.keep", "no inner call", "on to let it through"].iter().all(|said| refusal.why.contains(said)), "{refusal}");
     assert!(call.rows.borrow().0.is_empty() && call.made().is_empty(), "no call started");
     // A live call whose keeping is switched off in the middle of a reply: no further clause, no hearing.
     let mut call = Call::new(Script::default());

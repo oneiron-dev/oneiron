@@ -13,21 +13,20 @@ use std::collections::BTreeMap;
 pub mod names {
     use core_pack_api::base::register::Name;
     // NAMES[model-routing]: the three kinds of call, and the verbs its walk calls inside them (its part 2).
-    pub const MODEL_TRANSCRIBE: Name = Name::new("model.transcribe");
-    pub const MODEL_SPEAK: Name = Name::new("model.speak");
-    /// The reply of a call is asked off the record: the Gate keeps no answer of this verb, so the reply's words
-    /// stand in no kept answer. (The hub has no such twin for hearing and for speech yet.)
+    /// Every call of the hub is asked off the record: the Gate keeps no answer of these verbs, so the words heard,
+    /// the sound said and the reply's words stand in no kept answer.
+    pub const MODEL_TRANSCRIBE_UNKEPT: Name = Name::new("model.transcribe.unkept");
+    pub const MODEL_SPEAK_UNKEPT: Name = Name::new("model.speak.unkept");
     pub const MODEL_GENERATE_UNKEPT: Name = Name::new("model.generate.unkept");
-    /// The offers a call bound this way would be tried at, in the walk's order (a read): asked before each
-    /// clause that is to be spoken in a voice of one provider.
+    /// The offers a call bound this way would be tried at, in the walk's order (a read): asked before a reply
+    /// that is to be spoken in a voice of one provider.
     pub const MODEL_OFFERS: Name = Name::new("model.offers");
     pub const MODEL_BIND: Name = Name::new("model.bind");
     /// The hub's kind of row for the fill turn of a place: a caller of a kind of call that can be held first names
     /// that row (the hub's names page, part 0a). The key's bytes are the postcard encoding of the place.
     pub const MODEL_FILL: Name = Name::new("model.fill");
     /// The kinds of call of the hub this body makes: each names the fill turn of the act's place.
-    pub const HUB_CALLS: &[Name] = &[MODEL_TRANSCRIBE, MODEL_SPEAK, MODEL_GENERATE_UNKEPT];
-    pub const MODEL_ATTEMPT_FREE: Name = Name::new("model.attempt.free");
+    pub const HUB_CALLS: &[Name] = &[MODEL_TRANSCRIBE_UNKEPT, MODEL_SPEAK_UNKEPT, MODEL_GENERATE_UNKEPT];
     pub const MODEL_ATTEMPT_FREE_UNKEPT: Name = Name::new("model.attempt.free.unkept");
     // NAMES[agent-voices]
     pub const VOICE_FOR: Name = Name::new("agentvoice.voice_for");
@@ -43,7 +42,7 @@ pub mod names {
     pub const TALK_TURN_POST: Name = Name::new("talk.turn.post");
 
     /// Every verb of another pack this body calls: the pack's own Grant names them.
-    pub const ALL_CALLED: &[Name] = &[MODEL_TRANSCRIBE, MODEL_SPEAK, MODEL_GENERATE_UNKEPT, MODEL_OFFERS, MODEL_BIND, MODEL_ATTEMPT_FREE, MODEL_ATTEMPT_FREE_UNKEPT, VOICE_FOR, EGRESS_JUDGE, RECALL_ASK, TALK_TURN_POST];
+    pub const ALL_CALLED: &[Name] = &[MODEL_TRANSCRIBE_UNKEPT, MODEL_SPEAK_UNKEPT, MODEL_GENERATE_UNKEPT, MODEL_OFFERS, MODEL_BIND, MODEL_ATTEMPT_FREE_UNKEPT, VOICE_FOR, EGRESS_JUDGE, RECALL_ASK, TALK_TURN_POST];
 
     /// The role each kind of call binds by (the hub's part 6: what the old code bound them by).
     pub const ROLE_HEAR: &str = "asr";

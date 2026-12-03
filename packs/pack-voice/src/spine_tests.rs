@@ -117,7 +117,7 @@ impl CoreCalls for Script {
         if self.refuses.as_ref() == Some(verb) {
             return InnerCall::Refused(Refusal::new(Name::new("model.no_offer"), "no offer can serve this call"));
         }
-        if verb == &names::MODEL_TRANSCRIBE {
+        if verb == &names::MODEL_TRANSCRIBE_UNKEPT {
             let asked: CallAsked = postcard::from_bytes(&args).unwrap();
             let Part::Audio { data, .. } = &asked.messages[0].parts[0] else { panic!("a hearing call carries sound") };
             let nth = self.hears.replace(self.hears.get() + 1);
@@ -126,7 +126,7 @@ impl CoreCalls for Script {
         } else if verb == &names::MODEL_GENERATE_UNKEPT {
             made.push(Made::Reply { messages: text_of(&postcard::from_bytes(&args).unwrap()) });
             answered(vec![Part::Text { text: self.reply.to_string(), signature: None }], self.finish.clone())
-        } else if verb == &names::MODEL_SPEAK {
+        } else if verb == &names::MODEL_SPEAK_UNKEPT {
             let asked: CallAsked = postcard::from_bytes(&args).unwrap();
             let text = text_of(&asked).remove(0).1;
             made.push(Made::Speak { text: text.clone(), voice: asked.voice });

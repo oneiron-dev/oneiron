@@ -45,7 +45,7 @@ fn with_keeping_off_voice_say_is_refused_with_the_word_and_the_reason_of_a_call_
     let say = |call: &Call| call.body_call(&verbs::SAY, postcard::to_allocvec(&SayAsked { text: "hello there".into(), voice: Some(VoiceWanted { label: "narrator".into(), provider: Name::new("provider") }) }).unwrap(), &[]);
     let refusal = say(&call).unwrap_err();
     assert_eq!(refusal.word, words::KEEPING_OFF_NOT_SERVED);
-    assert!(["voice.transcripts.keep", "model.speak.unkept", "on to let it through"].iter().all(|said| refusal.why.contains(said)), "{refusal}");
+    assert!(["voice.transcripts.keep", "no inner call", "on to let it through"].iter().all(|said| refusal.why.contains(said)), "{refusal}");
     assert_eq!(call.made(), [], "no voice was asked for and no speech call was made");
     let of_a_call = call.part_heard_by(0, start(), &[]).unwrap_err();
     assert_eq!((&of_a_call.word, &of_a_call.why), (&refusal.word, &refusal.why), "one rule for both doors");
@@ -120,7 +120,7 @@ fn a_part_that_told_a_stop_asks_no_nested_call_that_can_be_held_after_it_and_a_h
 // is a new act, and its nested calls are made a second time.
 #[test]
 fn an_answer_not_at_hand_ends_the_act_and_its_refusal_says_that_sending_again_makes_the_calls_a_second_time() {
-    let call = Call::new(Script { not_at_hand: Some(names::MODEL_SPEAK), ..Script::default() });
+    let call = Call::new(Script { not_at_hand: Some(names::MODEL_SPEAK_UNKEPT), ..Script::default() });
     let refusal = call.body_call(&verbs::SAY, postcard::to_allocvec(&SayAsked { text: "hello there".into(), voice: None }).unwrap(), &[]).unwrap_err();
     assert_eq!(refusal.word, words::ANSWER_NOT_AT_HAND);
     assert!(!refusal.why.contains("ask again") && refusal.why.contains("model.speak") && refusal.why.contains("a second time"), "{refusal}");
