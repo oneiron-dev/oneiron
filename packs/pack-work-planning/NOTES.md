@@ -1,13 +1,14 @@
 # The work-planning pack (`plan`): notes of its first build and its first mend
 
-## The three numbers (on the builders' machine, while other builds ran: load 22 to 29)
+## The three numbers (on the builders' machine, while other builds ran: load 22 to 42)
 After the first mend:
 - `cargo check -p pack-work-planning` after a one-line edit, three runs: 6.76 s (the first after the tests'
   build), 0.81, 0.86 s.
 - `cargo test -p pack-work-planning` after a one-line edit (build and run), three runs: 7.79, 6.23, 6.60 s; the
-  28 doors through the base host run in 2.4 to 4 s, the 72 tests of the pure parts in under 0.05 s
-  (`tools/test_change.py`: 100 passed, 0 failed, 0 ignored in 3.2 s).
-- Lines of Rust: 8,150 in the crate. The mend added 554 and took out 198 lines of code (the body, the forms, the
+  29 doors through the base host run in 2.4 to 7.5 s as the load moves, the 72 tests of the pure parts in under
+  0.05 s (`tools/test_change.py`: 101 passed, 0 failed, 0 ignored; in 3.2 s at a load of 29 with one test fewer,
+  in 14.0 s at a load of 42).
+- Lines of Rust: 8,187 in the crate. The mend added 554 and took out 198 lines of code (the body, the forms, the
   declaration, the names) and added 584 and took out 115 lines of tests; the second ports run brought 657
   (`src/market_islands.rs`, `src/planner_question.rs`, `src/solo_receipt.rs`).
 
