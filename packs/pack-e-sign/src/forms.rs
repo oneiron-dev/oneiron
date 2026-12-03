@@ -290,8 +290,27 @@ pub struct EventRef {
 /// The stored row of one frozen item (kind `esign.item`); the row uses the item's bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemRow {
+    /// The hash of the whole bytes.
     pub hash: [u8; 32],
     pub len: u64,
+    /// The hash of each staged part, in order, where the bytes are kept in more than one (every part but the last
+    /// is one full part long); empty where the whole is one part, whose hash is `hash`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<[u8; 32]>,
+}
+
+/// The stored row of one link of an outsider (kind `esign.link`): the hash of the link, never the link.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkRow {
+    pub recipient: String,
+    /// The hash of the link under the purpose `esign.link_hash`.
+    pub hash: [u8; 32],
+    /// The moment the link was made, in seconds.
+    pub made_at: u64,
+    /// When the link stops signing, and its cap end where the request's rules set one (`link_lifetime`).
+    pub hard_expires_at: u64,
+    pub cap_expires_at: Option<u64>,
+    pub revoked: bool,
 }
 
 /// The stored row of one sealed copy (kind `esign.sealed`); the row uses the sealed bytes.
@@ -303,4 +322,7 @@ pub struct SealedRow {
     pub len: u64,
     pub achieved: SealProfile,
     pub rejected: bool,
+    /// The sealed bytes' staged parts, as an item's row names its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<[u8; 32]>,
 }

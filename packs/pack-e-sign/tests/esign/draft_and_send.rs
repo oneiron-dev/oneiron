@@ -240,3 +240,95 @@ fn a_request_sent_on_one_copy_and_edited_as_a_draft_on_another_is_not_discarded_
     let voided: RequestState = vault.owner(verbs::VOID, &VoidArgs { request, reason: "sent on one copy, edited on another".to_string() }, home());
     assert_eq!(voided.status, Status::Voided, "the sender ends it by a void");
 }
+
+/// The owner's ruling on staged bytes: an act's staged sum has no bound, so the pack keeps none of its own. An
+/// item longer than the old ceiling of 256 MiB is drafted, frozen whole and read across the parts it is kept in.
+#[test]
+fn an_item_longer_than_the_old_ceiling_of_256_mib_is_frozen_whole_and_read_across_its_parts() {
+    const PART: usize = 64 << 20;
+    let mut vault = vault();
+    let signer = vault.let_in("signer-a", Some(home()));
+    let document = document(&vault, false, &[("signer-a", &signer)], 3_600);
+    // One byte past the old ceiling, and no two parts alike: each part begins with its own number.
+    let mut bytes = vec![0u8; (256 << 20) + 1];
+    for (number, part) in bytes.chunks_mut(PART).enumerate() {
+        part[0] = b'0' + number as u8;
+    }
+    bytes[..5].copy_from_slice(b"%PDF-");
+    let (len, whole) = (bytes.len() as u64, BlobHash::of(&bytes).0);
+    let drafted: RequestState = vault.owner(verbs::DRAFT, &DraftArgs { document, originals: vec![Original::Pdf(bytes)] }, home());
+    let request = drafted.request;
+    let (answer, _) = done(vault.owner_answer(verbs::SEND, &RequestRef { request }, home()), &verbs::SEND);
+    assert_eq!(proofs_host::decode::<RequestState>(&answer).status, Status::Pending, "the request is sent with its item frozen");
+    let seen = shown(&mut vault, request);
+    assert_eq!(seen.document.items, [EsignItem { sha256: whole, len }], "the item is named whole: its own hash and its whole length");
+    let mut read = |from: u64, len: u64| -> Vec<u8> { done(vault.call_as(&signer.key, verbs::ITEM_READ, &ItemRange { request, item: 0, from, len }, home()), &verbs::ITEM_READ).0 };
+    // A stretch over the end of the first part, and the last two bytes: the fifth part holds one byte.
+    assert_eq!(read(PART as u64 - 2, 4), [0, 0, b'1', 0], "a stretch is read across two parts");
+    assert_eq!(read(len - 2, 2), [0, b'4'], "the last part is the one byte past the old ceiling");
+    let key = [request.to_stored().as_slice(), b"/item/", &0u32.to_be_bytes()].concat();
+    let rows: Vec<ItemRow> = vault.stored_rows().into_iter().filter(|(row, _)| row.table == kinds::ITEM && row.key == key).filter_map(|(_, row)| row.read_in_form().ok()).collect();
+    assert_eq!((rows[0].hash, rows[0].len, rows[0].parts.len()), (whole, len, 5), "the item's row names the whole and its five parts");
+    vault.reopen();
+    // An erase of the request takes every part: no row of the pack's stays, and no stored large bytes hold the
+    // zeros every full part of the item is made of.
+    assert_eq!(vault.large_bytes_holding(&[0; 8]).len(), 4, "the four full parts are stored, each by itself");
+    vault.reopen();
+    vault.erase(&RowKey::by_id(kinds::REQUEST, request), home());
+    vault.ticks_and_refusals(4);
+    assert!(vault.large_bytes_holding(&[0; 8]).is_empty(), "no stored large bytes hold a part of the erased item");
+    assert_eq!(vault.stored_rows().iter().filter(|(key, _)| key.table.as_str().starts_with("esign.")).count(), 0, "no row of the pack's tables stays");
+}
+
+/// The stored rows of the outsiders' links, by request.
+fn stored_links(vault: &mut Vault) -> Vec<(Vec<u8>, LinkRow)> {
+    let rows: Vec<(Vec<u8>, LinkRow)> = vault.stored_rows().into_iter().filter(|(row, _)| row.table == kinds::LINK).filter_map(|(row, kept)| Some((row.key, kept.read_in_form().ok()?))).collect();
+    vault.reopen();
+    rows
+}
+
+/// An outsider's link is made from the act's random bytes: two sends alike in every word a caller chooses make two
+/// links, each kept as its hash under its request. A person of the vault has none, and an outsider whose turn has
+/// not come has none until the commit of the signature before theirs.
+#[test]
+fn the_send_makes_an_outsiders_link_from_the_acts_random_bytes_and_keeps_its_hash_under_the_request() {
+    let mut vault = vault();
+    let signer = vault.let_in("signer-a", Some(home()));
+    // In order: an outsider (a recipient who names no person of the vault) first, then a person of the vault.
+    let mut alike = document(&vault, true, &[("outsider", &signer), ("signer-a", &signer)], 3_600);
+    alike.recipients[0].principal_ref = None;
+    let first = send_document(&mut vault, alike.clone());
+    let second = send_document(&mut vault, alike);
+    let kept = stored_links(&mut vault);
+    assert_eq!(kept.iter().map(|(_, row)| row.recipient.clone()).collect::<Vec<_>>(), [reference("outsider"), reference("outsider")], "one link a request: for the outsider whose turn it is");
+    assert_ne!(kept[0].1.hash, kept[1].1.hash, "two sends alike in every word draw two links: nothing a caller chooses makes one");
+    for request in [first, second] {
+        let under = [request.to_stored().as_slice(), format!("/link/{}/", reference("outsider")).as_bytes()].concat();
+        let (key, row) = kept.iter().find(|(key, _)| key.starts_with(&under)).expect("a link's row is keyed under its request and its recipient");
+        assert!(key.ends_with(&row.hash) && !row.revoked && row.hard_expires_at > row.made_at, "the key ends in the link's hash, and the link lives to the request's deadline: {row:?}");
+    }
+    // In order the other way: the person of the vault first. The send makes no link; the signature that opens
+    // the outsider's turn makes it, in its own commit.
+    let mut later = document(&vault, true, &[("signer-a", &signer), ("outsider", &signer)], 3_600);
+    later.recipients[1].principal_ref = None;
+    let third = send_document(&mut vault, later);
+    assert_eq!(stored_links(&mut vault).len(), 2, "no link while the outsider's turn has not come");
+    assert_eq!(signs(&mut vault, &signer, third, "signer-a").state.status, Status::Pending);
+    let made: Vec<LinkRow> = stored_links(&mut vault).into_iter().filter(|(key, _)| key.starts_with(&third.to_stored())).map(|(_, row)| row).collect();
+    assert_eq!(made.iter().map(|row| row.recipient.clone()).collect::<Vec<_>>(), [reference("outsider")], "the link is made with the signature before the outsider's turn, once");
+}
+
+/// A link's row goes with its request: after the erase no row of the pack's tables stays, the link's among them.
+#[test]
+fn erase_a_request_sent_to_an_outsider_and_the_links_row_is_gone_with_it() {
+    let mut vault = vault();
+    let signer = vault.let_in("signer-a", Some(home()));
+    let mut document = document(&vault, false, &[("outsider", &signer)], 3_600);
+    document.recipients[0].principal_ref = None;
+    let request = send_document(&mut vault, document);
+    assert_eq!(stored_links(&mut vault).len(), 1, "the send made the outsider's link");
+    vault.erase(&RowKey::by_id(kinds::REQUEST, request), home());
+    vault.ticks_and_refusals(4);
+    let left: Vec<String> = vault.stored_rows().into_iter().filter(|(key, row)| key.table.as_str().starts_with("esign.") || row.kind.as_str().starts_with("esign.")).map(|(key, row)| format!("{} ({})", key.table, row.kind)).collect();
+    assert!(left.is_empty(), "no row of the pack's own tables stays, and no link: {left:?}");
+}

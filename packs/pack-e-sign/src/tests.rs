@@ -18,7 +18,7 @@ fn the_declaration_validates_and_every_name_it_uses_resolves() {
     put_together(&core, &[d.clone()]).expect("it joins the core's own declaration");
     // The pin, written down: a change of the declaration (a verb, a kind, a word, a shipped file) moves it, and
     // whoever makes that change writes the new value here and says the change in the notes.
-    assert_eq!(d.pin().hash.short(), "31b4e5b6de9d", "the declaration changed: its pin is no longer the one written down");
+    assert_eq!(d.pin().hash.short(), "0749762a1dc3", "the declaration changed: its pin is no longer the one written down");
 }
 
 #[test]

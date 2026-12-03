@@ -163,3 +163,38 @@ fn a_step_that_writes_no_event_writes_no_row_and_arms_nothing() {
     assert!(!armed(&rows_before).is_empty(), "the expiry stands armed in a row of the schedule");
     assert_eq!(armed(&rows_before), armed(&rows_after), "the expiry was not armed again");
 }
+
+/// The old fix 9608, over a fork: a completed request is not voided. One machine seals the request while the other
+/// appends at the same place; when they meet, the sender's void is refused with the pack's word and writes nothing.
+#[test]
+fn the_senders_void_over_a_fork_one_of_whose_branches_was_sealed_is_refused_esign_request_ended() {
+    let mut vault = vault();
+    name_the_sealer(&mut vault, GOOD);
+    let signer = vault.let_in("signer-a", Some(home()));
+    let request = sent(&mut vault, false, &[("signer-a", &signer)], 3_600);
+    let mut second = vault.pair_a_second_machine();
+    vault.give_a_full_copy(&mut second);
+    second.reopen();
+    // Apart: on the first machine the signer signs and the seal is made; on the second the signer saves another value.
+    assert_eq!(signs(&mut vault, &signer, request, "signer-a").state.status, Status::AwaitingSeal);
+    vault.ticks_and_refusals(4);
+    assert_eq!(shown(&mut vault, request).state.status, Status::Completed, "the first machine sealed the request");
+    let other = SignAction::SaveField { field: reference("signer-a/place"), value: FieldValue::Text("Mill Road".to_string()) };
+    assert_eq!(step(&mut second, &signer, request, "signer-a", other).step, Step::Page);
+    vault.exchange_with(&mut second);
+    for machine in [&mut vault, &mut second] {
+        let met: RequestShown = machine.done_by(Some(signer.key), verbs::READ, &RequestRef { request }, home());
+        let branches = met.fork.expect("the two machines' events fork the chain").events;
+        assert!(branches.iter().any(|row| matches!(row.event, EsignEvent::Sealed { .. })), "one branch holds the seal");
+        assert_eq!(met.state.status, Status::Pending, "the part the branches share is a request that still waits");
+    }
+    // The sender voids on the sender's own machine: refused, and after the next exchange no machine holds a void.
+    let refusal = refused(vault.owner_answer(verbs::VOID, &VoidArgs { request, reason: "after the seal".to_string() }, home()));
+    assert_eq!(refusal.word, words::REQUEST_ENDED, "a request sealed on a branch is not voided: {refusal:?}");
+    vault.exchange_with(&mut second);
+    for machine in [&mut vault, &mut second] {
+        let seen: RequestShown = machine.done_by(Some(signer.key), verbs::READ, &RequestRef { request }, home());
+        let words: Vec<&str> = seen.fork.expect("the fork stands and is shown").events.iter().map(|row| row.event.receipt_word()).collect();
+        assert!(words.contains(&"completed") && !words.contains(&"voided"), "the seal stands and no void is written: {words:?}");
+    }
+}

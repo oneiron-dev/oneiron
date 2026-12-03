@@ -73,16 +73,16 @@ fn declared_kinds() -> Vec<KindDecl> {
     let mut request = KindDecl::new(kinds::REQUEST, kinds::REQUEST, Shape::Table);
     // What goes with a request: its first event's record, which stands at the request's own id (and with that
     // record every event written from it), and the rows keyed under the request's stored id.
-    request.erased_with = vec![kinds::EVENT, kinds::EVENT_REF, kinds::ITEM, kinds::SEALED, kinds::SIGNATURE_IMAGE];
+    request.erased_with = vec![kinds::EVENT, kinds::EVENT_REF, kinds::ITEM, kinds::SEALED, kinds::SIGNATURE_IMAGE, kinds::LINK];
     // An event is content: a record of Memory's, in no index, erased with its lineage and archive mark. With the
     // first event's record go the later ones, which are written from it, and the rows keyed under the request's
     // id (the record stands at that id): by an erase, and by the delete a discard of a draft asks, which Memory
     // marks so that no copy another machine holds comes back. The request's own row is not named here: after a
     // discard it stays, as the fence.
     let mut event = KindDecl::new(kinds::EVENT, TABLE_RECORD, Shape::Record);
-    event.erased_with = vec![kinds::EVENT, kinds::EVENT_REF, kinds::ITEM, kinds::SEALED, kinds::SIGNATURE_IMAGE, KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    event.erased_with = vec![kinds::EVENT, kinds::EVENT_REF, kinds::ITEM, kinds::SEALED, kinds::SIGNATURE_IMAGE, kinds::LINK, KIND_LINEAGE, KIND_ARCHIVE_MARK];
     let table = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table);
-    vec![request, event, table(kinds::EVENT_REF), table(kinds::ITEM), table(kinds::SEALED), table(kinds::SIGNATURE_IMAGE)]
+    vec![request, event, table(kinds::EVENT_REF), table(kinds::ITEM), table(kinds::SEALED), table(kinds::SIGNATURE_IMAGE), table(kinds::LINK)]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
