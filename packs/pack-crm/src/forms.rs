@@ -17,6 +17,7 @@ pub mod names {
     pub const CAMPAIGN_VIEW: Name = Name::new("crm.form.campaign_view");
     pub const PROGRAM_PUT: Name = Name::new("crm.form.program_put");
     pub const PROGRAM_ANSWER: Name = Name::new("crm.form.program_answer");
+    pub const PROGRAM_REVIEW: Name = Name::new("crm.form.program_review");
     pub const LADDER_PUT: Name = Name::new("crm.form.ladder_put");
     pub const LADDER_ANSWER: Name = Name::new("crm.form.ladder_answer");
     pub const ENROLL_ARGS: Name = Name::new("crm.form.enroll_args");
@@ -131,7 +132,7 @@ pub struct CampaignView {
 /// One step of `crm.program.put`. `step_ref` is the caller's own id of the step (stable across versions);
 /// `sender` the sending account (mail's account id) that stays with the person; `basis_evidence` the row that is
 /// the basis for contact on this channel; `after_secs` the wait after the step before (or after the enrolment);
-/// `words` what the step sends; `reviewed`: a person read the copy (`crm.copy_review`).
+/// `words` what the step sends. A put never says that a copy is reviewed: `crm.program.review` does, apart.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StepPut {
     pub step_ref: Id,
@@ -142,7 +143,15 @@ pub struct StepPut {
     pub after_secs: u64,
     pub arm: Option<String>,
     pub words: String,
-    pub reviewed: bool,
+}
+
+/// `crm.program.review`: a person read the copy of `steps` in the program's version `seen_version` and lets it
+/// send. A program put since (another version) refuses the review: it names the words that person read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgramReview {
+    pub campaign: Id,
+    pub seen_version: u64,
+    pub steps: Vec<Id>,
 }
 
 /// `crm.program.put`: the one program of a campaign, whole (its steps in order), at the version the caller read
@@ -391,6 +400,9 @@ pub enum EntryState {
     Failed,
     /// Nobody could confirm the send; it is not sent again.
     NotConfirmed,
+    /// Its moment came and the pack's own job sent nothing (no send leaves on the pack's own Grant alone): it
+    /// waits for a person's `crm.step.send`, under that person's own power.
+    AwaitsSender,
 }
 
 /// What `crm.step.send` answers.
@@ -464,6 +476,13 @@ pub struct EntryRow {
     pub due: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outgoing: Option<Id>,
+    /// How often the job looked at the sending pack's row and found the send not ended.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub looks: u32,
+}
+
+fn is_zero(count: &u32) -> bool {
+    *count == 0
 }
 
 /// A campaign as the body reads it: the entity's own fields (JSON text in its field `crm`: `origin`, `ladder`,

@@ -13,6 +13,7 @@ mod stage;
 #[cfg(test)]
 pub(crate) mod for_tests {
     pub(crate) use super::member::{seen, value_of};
+    pub(crate) use super::send::look_again_after;
 }
 
 use crate::declaration::declaration;
@@ -138,6 +139,8 @@ impl CompiledBody for CrmBody {
             campaign::set_state(&call, name, args(a)?)
         } else if name == &verbs::PROGRAM_PUT {
             campaign::program_put(&call, args(a)?)
+        } else if name == &verbs::PROGRAM_REVIEW {
+            campaign::program_review(&call, args(a)?)
         } else if name == &verbs::LADDER_PUT {
             campaign::ladder_put(&call, args(a)?)
         } else if name == &verbs::MEMBERS {

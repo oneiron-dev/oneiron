@@ -99,24 +99,44 @@ impl Crm {
 
     /// A contact the mail can reach and `compliance.judge` passes: an address, a place and a recorded basis.
     pub fn reachable_contact(&mut self, origin: &str, address: &str) -> EntityId {
+        self.reachable_contact_at(origin, address, "UK")
+    }
+
+    /// [`Crm::reachable_contact`], observed at `place` (a jurisdiction token of compliance's).
+    pub fn reachable_contact_at(&mut self, origin: &str, address: &str, place: &str) -> EntityId {
         let person = self.contact(origin);
         self.core_claim(person, "memory.contact.address", address, &format!("address of {origin}"));
         let facts = pack_compliance::forms::BasisFacts { recorded: true, explicit_opt_in: true, ..Default::default() };
         let basis = pack_compliance::forms::BasisValue { channel: "email".into(), facts, legal_form: Some("corporate".into()), list_source: Some("double_opt_in".into()), publication: Some(pack_compliance::forms::PublicationFacts { published_by_receiver: true, in_course_of_business: true, no_marketing_statement_attached: true }) };
         let _: pack_compliance::forms::Claimed = self.owner(pack_compliance::verbs::BASIS_PUT, &pack_compliance::forms::BasisArgs { subject: person, basis, evidence: Vec::new() });
-        let _: pack_compliance::forms::Claimed = self.owner(pack_compliance::verbs::PLACE_OBSERVE, &pack_compliance::forms::PlaceArgs { subject: person, observed: pack_compliance::forms::PlaceValue { place: "UK".into(), per_mille: 1000 } });
+        let _: pack_compliance::forms::Claimed = self.owner(pack_compliance::verbs::PLACE_OBSERVE, &pack_compliance::forms::PlaceArgs { subject: person, observed: pack_compliance::forms::PlaceValue { place: place.into(), per_mille: 1000 } });
         person
     }
 
     /// A draft campaign with the ladder and a program of one step, `after_secs` after the enrolment.
     pub fn campaign(&mut self, query: Option<Id>, after_secs: u64, reviewed: bool) -> (Id, Id) {
         let made: CampaignAnswer = self.owner(verbs::CAMPAIGN_PUT, &CampaignPut { campaign: None, seen_version: 0, name: "herons 2026".into(), ladder: Some(self.ladder), guide: None, brief: None, postal_address: Some(POSTAL.into()), marking: Some(MARKING.into()) });
-        let program: ProgramAnswer = self.owner(verbs::PROGRAM_PUT, &ProgramPut { campaign: made.campaign, seen_version: 0, name: "first notes".into(), query, steps: vec![self.step("step one", after_secs, reviewed)] });
+        let program: ProgramAnswer = self.owner(verbs::PROGRAM_PUT, &ProgramPut { campaign: made.campaign, seen_version: 0, name: "first notes".into(), query, steps: vec![self.step("step one", after_secs)] });
+        if reviewed {
+            self.review(made.campaign);
+        }
         (made.campaign, program.steps[0])
     }
 
-    pub fn step(&self, name: &str, after_secs: u64, reviewed: bool) -> StepPut {
-        StepPut { step_ref: id(name), channel: "email".into(), sender: self.account, basis_evidence: id("basis"), subject: Some(SUBJECT.into()), after_secs, arm: None, words: STEP_WORDS.into(), reviewed }
+    pub fn step(&self, name: &str, after_secs: u64) -> StepPut {
+        StepPut { step_ref: id(name), channel: "email".into(), sender: self.account, basis_evidence: id("basis"), subject: Some(SUBJECT.into()), after_secs, arm: None, words: STEP_WORDS.into() }
+    }
+
+    /// The Owner reads the campaign and reviews the copy of every step of the program's version he read: an act
+    /// of its own, after the put.
+    pub fn review(&mut self, campaign: Id) -> ProgramAnswer {
+        let read: CampaignView = self.owner(verbs::CAMPAIGN_READ, &CampaignId { campaign });
+        self.owner(verbs::PROGRAM_REVIEW, &ProgramReview { campaign, seen_version: read.program_version, steps: read.steps.iter().map(|step| step.step).collect() })
+    }
+
+    /// The Owner's own `crm.step.send` of one step to one member, naming `address`: the Gate's answer as it is.
+    pub fn send(&mut self, campaign: Id, person: EntityId, step: Id, address: &str) -> CallAnswer {
+        self.vault.owner_frame(verbs::STEP_SEND, send_frame(campaign, person, step, address), home())
     }
 
     pub fn launch(&mut self, campaign: Id) -> CampaignAnswer {
@@ -206,6 +226,10 @@ pub fn ladder() -> Ladder {
 
 pub fn entity_key(id: Id) -> RowKey {
     RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, id)
+}
+
+pub fn send_frame(campaign: Id, person: EntityId, step: Id, address: &str) -> ActInput {
+    ActInput { args: postcard::to_allocvec(&StepSendArgs { campaign, person, step }).expect("plain data"), recipients: to(address), ..ActInput::default() }
 }
 
 pub fn to(address: &str) -> Vec<Recipient> {

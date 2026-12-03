@@ -209,6 +209,13 @@ pub fn check_outbound_subject(channel: &str, subject: Option<&str>, bounds: Step
     }
 }
 
+/// Whether a step's review stands on over a put: only when what leaves is what was read, the same words under the
+/// same subject, byte for byte. (The kept rule of the dropped held asks: a reviewed step sends exactly the copy
+/// that was approved.)
+pub fn copy_unchanged(words_before: &str, subject_before: &Option<String>, words: &str, subject: &Option<String>) -> bool {
+    words_before == words && subject_before == subject
+}
+
 /// Whether a campaign in `lifecycle` takes edits of its programs: Draft, Active and Paused do; Archived does not.
 pub fn program_edits_open(lifecycle: Lifecycle) -> Result<(), StepRefusal> {
     match lifecycle {

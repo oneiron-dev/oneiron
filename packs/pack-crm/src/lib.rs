@@ -87,6 +87,8 @@ pub mod verbs {
     pub const CAMPAIGN_ARCHIVE: Name = Name::new("crm.campaign.archive");
     pub const CAMPAIGN_LAUNCH: Name = Name::new("crm.campaign.launch");
     pub const PROGRAM_PUT: Name = Name::new("crm.program.put");
+    /// A person's review of steps' copy: an act apart from the writing, for the program's version that person read.
+    pub const PROGRAM_REVIEW: Name = Name::new("crm.program.review");
     pub const LADDER_PUT: Name = Name::new("crm.ladder.put");
     pub const MEMBER_ENROLL: Name = Name::new("crm.member.enroll");
     pub const MEMBER_PAUSE: Name = Name::new("crm.member.pause");
@@ -101,8 +103,9 @@ pub mod verbs {
     pub const PROPOSAL_ACCEPT: Name = Name::new("crm.proposal.accept");
     /// The send of one step to one member, by a person who holds this power.
     pub const STEP_SEND: Name = Name::new("crm.step.send");
-    /// The job armed for one entry at its due moment: only the core calls it. It hands the step to the sending
-    /// pack, whose own send verb is judged (and asked) by itself.
+    /// The job armed for one entry: only the core calls it. It sends nothing (a job runs under the pack's own
+    /// Grant, and no send leaves on that alone): at the due moment it marks the entry as waiting for a person's
+    /// `crm.step.send`, and it reads what became of an entry a person's send handed to the sending pack.
     pub const STEP_DUE: Name = Name::new("crm.step.due");
     /// The entry that hears `savedquery.change`: only the core calls it.
     pub const ENROL: Name = Name::new("crm.enrol");
@@ -131,9 +134,6 @@ pub mod effects {
     use core_pack_api::base::register::Name;
     pub const ROWS: Name = Name::new("crm.rows");
     pub const SENT_OUTSIDE: Name = Name::new("crm.sent_outside");
-    /// A due step handed to the sending pack by the pack's own job: unguarded here, since the sending pack's own
-    /// verb is judged by itself when the job calls it.
-    pub const HANDED_TO_SENDER: Name = Name::new("crm.handed_to_sender");
 }
 
 /// The purposes of the pack's ids.
@@ -156,7 +156,9 @@ pub mod words {
     pub const ADVANCED: Name = Name::new("crm.advanced");
     pub const PROPOSED: Name = Name::new("crm.proposed");
     pub const SENT: Name = Name::new("crm.sent");
-    pub const RECEIPT_WORDS: &[Name] = &[ENROLLED, PAUSED, EXITED, SUPPRESSED, ADVANCED, PROPOSED, SENT];
+    /// The firing of a due entry sent nothing: the entry waits for a person who holds the send's power.
+    pub const AWAITS_SENDER: Name = Name::new("crm.awaits_a_persons_send");
+    pub const RECEIPT_WORDS: &[Name] = &[ENROLLED, PAUSED, EXITED, SUPPRESSED, ADVANCED, PROPOSED, SENT, AWAITS_SENDER];
 
     /// The arguments do not decode as the verb's input form.
     pub const INPUT_UNREADABLE: Name = Name::new("crm.input_unreadable");

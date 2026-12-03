@@ -112,6 +112,14 @@ pub fn email_opt_out(send_mode: Option<&str>, link: Option<&str>, language_tag: 
     }
 }
 
+/// The way out of a one-to-one mail to a receiver observed at these places (each a jurisdiction token of
+/// `compliance`, its weight in parts of a thousand and the moment it was observed): the line in the language of
+/// the weightiest place, the latest among equals; English where none is known or none has a language of its own.
+pub fn one_to_one_opt_out<'a>(places: impl IntoIterator<Item = (&'a str, u16, u64)>) -> EmailOptOut {
+    let place = places.into_iter().max_by_key(|(_, per_mille, observed_at)| (*per_mille, *observed_at)).map(|(place, _, _)| place);
+    EmailOptOut::BodyLine(OptOutLanguage::for_jurisdiction(place))
+}
+
 /// The body a campaign email carries. One-to-one: the step's body with its trailing white space dropped, one blank
 /// line, then the line naming `sender_address`. Bulk: the step's body as filed. The same inputs give the same bytes.
 pub fn email_body_with_opt_out(step_body: &str, sender_address: &str, opt_out: &EmailOptOut) -> String {

@@ -27,6 +27,12 @@ pub mod defaults {
     pub const MEMBERS_PAGE_SIZE: i64 = 256;
     /// The brief's `crm.enrol.every_secs`: the backstop cadence of the enrolment job, 30 seconds.
     pub const ENROL_EVERY_MS: u64 = 30_000;
+    /// How the job looks again at an entry whose send has not ended at the sending pack: the waits and the count
+    /// of the old held send (`crates/oneiron-server/src/campaign_enrollment.rs` lines 40 to 49): 30 seconds,
+    /// doubling to 15 minutes, 192 looks. After the last look a person's `crm.step.send` of the entry looks.
+    pub const LOOK_AGAIN_FIRST_SECS: u64 = 30;
+    pub const LOOK_AGAIN_CAP_SECS: u64 = 900;
+    pub const LOOK_AGAIN_MOST: u32 = 192;
 }
 
 /// The names of the packs' verbs and kinds this pack calls or hears, as their own pages publish them.
@@ -60,10 +66,9 @@ pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
     d.kinds = declared_kinds();
-    // The rows of the pack: not guarded. A step's words leaving the vault (by the sending pack's verb): guarded.
-    // A due step handed to the sending pack by the pack's own job is not guarded a second time here: the sending
-    // pack's own verb is judged by itself when the job calls it.
-    d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }, EffectDecl { name: effects::SENT_OUTSIDE, guarded: true }, EffectDecl { name: effects::HANDED_TO_SENDER, guarded: false }];
+    // The rows of the pack: not guarded. A step's words leaving the vault (by the sending pack's verb, inside a
+    // person's `crm.step.send`): guarded. No job of the pack reaches the second.
+    d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }, EffectDecl { name: effects::SENT_OUTSIDE, guarded: true }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     // The entry that hears saved-query's changes; one firing for each entry (a member and a step) at its due
@@ -82,8 +87,11 @@ pub fn declaration() -> Declaration {
         role_presets: role_presets(),
     };
     // The work no person starts: the hearing, the wake of a pause, the firing of a due entry. And the verbs of
-    // other packs a step's send calls from inside its act: the Gate asks every holder on the way of a nested call
-    // for the verb's power, the pack among them.
+    // other packs its body calls: the Gate asks every pack on the way of a nested call for the called verb's
+    // power, so a PERSON's own `crm.step.send` reaches `mail.draft.put` and `mail.message.send` only when the
+    // pack holds them too, under the stricter of that person's Grant and this one. NO JOB OF THE PACK USES THE
+    // TWO: `crm.step.due` calls no verb that drafts or sends (the need CRM-N6: a job that acts under the power
+    // of the person who armed it), so no message leaves on the pack's own Grant alone.
     let of_others = [leans::SAVEDQUERY_CHANGES, leans::COMPLIANCE_JUDGE, leans::MAIL_ACCOUNT_LIST, leans::MAIL_DRAFT_PUT, leans::MAIL_DRAFT_READ, leans::MAIL_MESSAGE_SEND];
     d.grant_asked = GrantAsked { powers: [verbs::ENROL, verbs::ENROL_SCAN, verbs::MEMBER_WAKE, verbs::STEP_DUE, core_pack_api::decls::grant::powers::READ].into_iter().chain(of_others).collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
@@ -131,11 +139,14 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // From the launch on the campaign's steps send: an outbound send, taken back by a pause.
         VerbDecl::write(verbs::CAMPAIGN_LAUNCH, form::CAMPAIGN_REF, form::CAMPAIGN_ANSWER, OUTBOUND_SEND, Undo::ByVerb { verb: verbs::CAMPAIGN_PAUSE }, &[effects::ROWS]),
         write(verbs::PROGRAM_PUT, form::PROGRAM_PUT, form::PROGRAM_ANSWER, Undo::ByVerb { verb: verbs::PROGRAM_PUT }),
+        // A review is taken back by the next put that changes the step's words: that put clears it.
+        write(verbs::PROGRAM_REVIEW, form::PROGRAM_REVIEW, form::PROGRAM_ANSWER, Undo::ByVerb { verb: verbs::PROGRAM_PUT }),
         // A record's content is not replaced: a changed ladder is a new record, and no verb takes one back.
         write(verbs::LADDER_PUT, form::LADDER_PUT, form::LADDER_ANSWER, Undo::Unstated),
-        write(verbs::MEMBER_ENROLL, form::ENROLL_ARGS, form::MEMBER_ANSWER, Undo::ByVerb { verb: verbs::MEMBER_EXIT }),
         // An intake by hand changes nothing of a paused or exited membership but its channels (the old rule of
-        // `reconcile_intake`), so no verb of this pack takes a pause or an exit back: the undo is not stated.
+        // `reconcile_intake`): an exit would take back more than such an enrol did, and no verb of this pack
+        // takes a pause or an exit back. The undo of the three is not stated.
+        write(verbs::MEMBER_ENROLL, form::ENROLL_ARGS, form::MEMBER_ANSWER, Undo::Unstated),
         write(verbs::MEMBER_PAUSE, form::MEMBER_PAUSE, form::MEMBER_ANSWER, Undo::Unstated),
         write(verbs::MEMBER_EXIT, form::MEMBER_REF, form::MEMBER_ANSWER, Undo::Unstated),
         // A stop holds: no verb of this pack lifts it.
@@ -152,11 +163,12 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // One step to one member: a send to a person outside, never taken back. What leaves, leaves by the
         // sending pack's own verb, a nested call. The recipient is in the frame.
         VerbDecl { reads_recipients: true, ..VerbDecl::write(verbs::STEP_SEND, form::STEP_SEND_ARGS, form::STEP_SENT, OUTBOUND_SEND, Undo::OneWay, &[effects::ROWS, effects::SENT_OUTSIDE]) },
-        // The firing of a due entry: it writes rows and hands the step to the sending pack, whose own send verb is
-        // judged by itself (and asks its person) when this entry calls it. Nothing leaves by this verb alone.
+        // The firing of an armed entry writes rows of the pack and sends NOTHING: at the due moment it marks the
+        // entry as waiting for a person's `crm.step.send`; for an entry a person's send handed over it reads the
+        // sending pack's row. Its body calls no verb that drafts or sends.
         // An armed job's verb is not declared core-only (the Gate fires it as a verb): the body itself answers
         // only the pack's own firing (`cx.is_own_act_of`), and no role's preset holds the power.
-        VerbDecl::write(verbs::STEP_DUE, form::CORE_FRAME, form::STEP_SENT, REVERSIBLE_WORK, Undo::Unstated, &[effects::ROWS, effects::HANDED_TO_SENDER]),
+        VerbDecl::write(verbs::STEP_DUE, form::CORE_FRAME, form::STEP_SENT, REVERSIBLE_WORK, Undo::Unstated, &[effects::ROWS]),
         core_only(verbs::ENROL),
         // The backstop's job: it reads saved-query's changes and writes memberships and entries. Nothing leaves.
         VerbDecl::write(verbs::ENROL_SCAN, form::CORE_FRAME, form::NOTHING, REVERSIBLE_WORK, Undo::Unstated, &[effects::ROWS]),
@@ -185,8 +197,12 @@ fn declared_keys() -> Vec<KeyDecl> {
     ]
 }
 
-/// Who may do what by default: a member reads and works campaigns and people; a launch and a send are in no
-/// preset (a send is held by a Grant that names it).
+/// Who may do what by default. An Admin holds every verb a person calls that a role can give (the brief: "Owner
+/// and Admin all"), the launch and the review of copy among them. `crm.step.send` is in no preset: it reaches a
+/// guarded effect, and the core gives no such verb by a role (a send is held by a Grant that names it).
+// CHOICE[CRM-7]: the brief names no preset for a Member. Built: a Member reads and works campaigns and people,
+// a stop and a stage with them (to honour a "stop" and to move a stage on evidence is a salesperson's daily
+// work), and holds no launch, no review of copy, no send and no archive: what makes words leave is an Admin's.
 fn role_presets() -> Vec<RolePreset> {
     use core_pack_api::decls::grant::roles::{ADMIN, MEMBER};
     use verbs::*;
@@ -194,6 +210,6 @@ fn role_presets() -> Vec<RolePreset> {
         CAMPAIGN_READ, MEMBERS, PIPELINE, DOSSIER, CAMPAIGN_PUT, CAMPAIGN_PAUSE, CAMPAIGN_RESUME, PROGRAM_PUT, LADDER_PUT, MEMBER_ENROLL, MEMBER_PAUSE,
         MEMBER_EXIT, MEMBER_SUPPRESS, STAGE_ADVANCE, STAGE_ATTEST, REPLY_ROUTE, FIT_SET, CADENCE_SET, PROPOSAL_ACCEPT,
     ];
-    let admin: Vec<Name> = member.iter().cloned().chain([CAMPAIGN_ARCHIVE]).collect();
+    let admin: Vec<Name> = member.iter().cloned().chain([CAMPAIGN_ARCHIVE, CAMPAIGN_LAUNCH, PROGRAM_REVIEW]).collect();
     vec![RolePreset { role: ADMIN, powers: admin }, RolePreset { role: MEMBER, powers: member }]
 }

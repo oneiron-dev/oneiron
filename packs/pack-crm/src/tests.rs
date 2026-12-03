@@ -52,8 +52,10 @@ fn a_send_is_an_outbound_send_that_is_never_taken_back_the_jobs_ask_nobody_and_n
     assert_eq!(write(&verbs::STEP_SEND), (classes::OUTBOUND_SEND, Undo::OneWay));
     assert!(guarded(&verbs::STEP_SEND) && of(&verbs::STEP_SEND).reads_recipients && of(&verbs::STEP_SEND).effects.contains(&effects::SENT_OUTSIDE));
     assert_eq!(write(&verbs::CAMPAIGN_LAUNCH).0, classes::OUTBOUND_SEND, "from the launch on the campaign's steps send");
-    // The pack's own jobs: reversible work, no guarded effect, not one-way, so they fire with no ask; what leaves
-    // is asked by the sending pack's own verb.
+    // The pack's own jobs: reversible work, no guarded effect, not one-way, so they fire with no ask. The firing
+    // of an entry reaches the pack's own rows and no other effect: it hands nothing to a sender.
+    assert_eq!(of(&verbs::STEP_DUE).effects, vec![effects::ROWS]);
+    assert!(decl.effects.iter().all(|effect| effect.name == effects::ROWS || effect.name == effects::SENT_OUTSIDE), "{:?}", decl.effects);
     for job in [verbs::STEP_DUE, verbs::ENROL_SCAN, verbs::MEMBER_WAKE] {
         let (class, undo) = write(&job);
         assert!(class == classes::REVERSIBLE_WORK && undo != Undo::OneWay && !guarded(&job), "{job}");
@@ -63,9 +65,25 @@ fn a_send_is_an_outbound_send_that_is_never_taken_back_the_jobs_ask_nobody_and_n
     for verb in [verbs::MEMBER_SUPPRESS, verbs::STAGE_ADVANCE, verbs::STAGE_ATTEST, verbs::CAMPAIGN_ARCHIVE] {
         assert_eq!(write(&verb).1, Undo::OneWay, "{verb}");
     }
-    let preset: Vec<&Name> = decl.words.role_presets.iter().flat_map(|preset| preset.powers.iter()).collect();
-    for verb in [verbs::STEP_SEND, verbs::CAMPAIGN_LAUNCH, verbs::STEP_DUE, verbs::ENROL_SCAN, verbs::MEMBER_WAKE, verbs::ENROL] {
-        assert!(!preset.contains(&&verb), "{verb} is in no role's preset");
+    // An enrol by hand names no undo: an exit would take back more than an enrol of a paused member did.
+    assert_eq!(write(&verbs::MEMBER_ENROLL).1, Undo::Unstated);
+    // A review of copy is a verb of its own, and a put of a program carries no word about a review.
+    assert_eq!(write(&verbs::PROGRAM_REVIEW).0, classes::REVERSIBLE_WORK);
+    // An Admin holds every verb a person calls but the send (the core gives no verb that reaches a guarded effect
+    // by a role: a Grant names it); a Member holds no launch, no review and no send; no role's preset holds a
+    // job's power.
+    use core_pack_api::decls::grant::roles::{ADMIN, MEMBER};
+    let preset_of = |role: &Name| decl.words.role_presets.iter().find(|preset| &preset.role == role).expect("the role has a preset").powers.clone();
+    let (admin, member) = (preset_of(&ADMIN), preset_of(&MEMBER));
+    assert!(!admin.contains(&verbs::STEP_SEND) && guarded(&verbs::STEP_SEND));
+    for verb in decl.verbs.iter().filter(|verb| ![verbs::STEP_SEND, verbs::STEP_DUE, verbs::ENROL_SCAN, verbs::MEMBER_WAKE, verbs::ENROL].contains(&verb.name)) {
+        assert!(admin.contains(&verb.name), "an Admin holds {}", verb.name);
+    }
+    for verb in [verbs::STEP_SEND, verbs::CAMPAIGN_LAUNCH, verbs::PROGRAM_REVIEW, verbs::CAMPAIGN_ARCHIVE] {
+        assert!(!member.contains(&verb), "a Member holds no {verb}");
+    }
+    for verb in [verbs::STEP_DUE, verbs::ENROL_SCAN, verbs::MEMBER_WAKE, verbs::ENROL] {
+        assert!(!admin.contains(&verb) && !member.contains(&verb), "{verb} is in no role's preset");
     }
     // Sentence 9: no request leaves by this pack, no port, no sealed format.
     assert!(decl.requests.shapes.is_empty() && decl.ports_offered.is_empty() && decl.ports_filled.is_empty() && decl.sealed_formats.is_empty());
@@ -106,4 +124,38 @@ proptest! {
         prop_assert_eq!(folded.value.state.fold_rank(), strictest);
         prop_assert_eq!(folded.value.state == MemberState::Suppressed, states.contains(&MemberStateSeen::Suppressed));
     }
+}
+
+/// A step's review stands on over a put only for the same words under the same subject, byte for byte.
+#[test]
+fn a_review_stands_on_only_while_the_words_and_the_subject_are_what_was_read() {
+    use crate::step_rules::copy_unchanged;
+    let subject = Some("The heron survey".to_string());
+    assert!(copy_unchanged("A first note.", &subject, "A first note.", &subject));
+    assert!(!copy_unchanged("A first note.", &subject, "A first note. ", &subject), "one more space is another copy");
+    assert!(!copy_unchanged("A first note.", &subject, "A first note.", &Some("Another subject".to_string())));
+    assert!(!copy_unchanged("A first note.", &subject, "A first note.", &None));
+}
+
+/// The looks at a send that has not ended: the old held send's waits (30 seconds, doubling, 15 minutes at most)
+/// and its count (192), then none.
+#[test]
+fn the_looks_at_a_send_that_has_not_ended_wait_longer_each_time_up_to_a_cap_and_end_after_a_bound() {
+    use crate::body::for_tests::look_again_after;
+    use crate::declaration::defaults::{LOOK_AGAIN_CAP_SECS, LOOK_AGAIN_FIRST_SECS, LOOK_AGAIN_MOST};
+    assert_eq!([0, 1, 2, 3, 4, 5, 6].map(look_again_after), [Some(30), Some(60), Some(120), Some(240), Some(480), Some(900), Some(900)]);
+    assert_eq!((look_again_after(0), look_again_after(LOOK_AGAIN_MOST - 1), look_again_after(LOOK_AGAIN_MOST), look_again_after(u32::MAX)), (Some(LOOK_AGAIN_FIRST_SECS), Some(LOOK_AGAIN_CAP_SECS), None, None));
+}
+
+/// The way out of a one-to-one mail is written in the language of the receiver's weightiest observed place, the
+/// latest among equals, and in English where no place is known or the place has no language of its own.
+#[test]
+fn the_way_out_line_is_in_the_language_of_the_receivers_weightiest_observed_place() {
+    use crate::opt_out_line::{EmailOptOut, OptOutLanguage, one_to_one_opt_out};
+    let line = |places: &[(&'static str, u16, u64)]| one_to_one_opt_out(places.iter().copied());
+    assert_eq!(line(&[]), EmailOptOut::BodyLine(OptOutLanguage::English));
+    assert_eq!(line(&[("UK", 1000, 5)]), EmailOptOut::BodyLine(OptOutLanguage::English));
+    assert_eq!(line(&[("EU/DE", 1000, 5)]), EmailOptOut::BodyLine(OptOutLanguage::German));
+    assert_eq!(line(&[("EU/DE", 300, 9), ("JP", 700, 1)]), EmailOptOut::BodyLine(OptOutLanguage::Japanese), "the weightier place");
+    assert_eq!(line(&[("EU/DE", 500, 1), ("EU/FR", 500, 2)]), EmailOptOut::BodyLine(OptOutLanguage::French), "the latest among equals");
 }

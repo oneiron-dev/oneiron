@@ -10,8 +10,8 @@
 use super::member;
 use super::rows::{self, entity_key};
 use super::{Call, done, refuse};
-use crate::forms::{CampaignAnswer, CampaignFields, CampaignId, CampaignLife, CampaignPut, CampaignRef, CampaignState, CampaignStored, CampaignView, LadderAnswer, LadderPut, ProgramAnswer, ProgramPut, ProgramStored, StepStored, StepView};
-use crate::step_rules::{EMAIL_CHANNEL, Lifecycle, ProgramDraft, StepBounds, StepDraft, StepOutbound, StepRefusal, check_name, check_program_draft, next_version, program_edits_open, require_current_version};
+use crate::forms::{CampaignAnswer, CampaignFields, CampaignId, CampaignLife, CampaignPut, CampaignRef, CampaignState, CampaignStored, CampaignView, LadderAnswer, LadderPut, ProgramAnswer, ProgramPut, ProgramReview, ProgramStored, StepStored, StepView};
+use crate::step_rules::{EMAIL_CHANNEL, Lifecycle, ProgramDraft, StepBounds, StepDraft, StepOutbound, StepRefusal, check_name, check_program_draft, copy_unchanged, next_version, program_edits_open, require_current_version};
 use crate::declaration::leans;
 use crate::{keys, kinds, verbs, words};
 use core_pack_api::Answer;
@@ -178,13 +178,14 @@ pub(crate) fn program_put(call: &Call, new: ProgramPut) -> Result<Answer, Refusa
             return Err(refuse(words::STEP_INVALID, "a step's words are not empty and stay under STEP_WORDS_CEILING_BYTES (1,048,576 bytes)"));
         }
     }
-    // A step's copy counts as reviewed only where a human's own act says so.
-    let by_a_human = call.writer().writer.class == WriterClass::Human;
     let campaign_key = entity_key(new.campaign);
     let (mut batch, mut ids) = (Batch::new(), Vec::new());
     for (n, step) in new.steps.iter().enumerate() {
-        let stored = StepStored { campaign: new.campaign, step_ref: step.step_ref, channel: step.channel.clone(), sender: step.sender, basis_evidence: step.basis_evidence, subject: step.subject.clone(), after_secs: step.after_secs, arm: step.arm.clone(), reviewed: step.reviewed && by_a_human };
-        let origin = rows::origin(&[b"step", &new.campaign.to_stored(), &step.step_ref.to_stored()]);
+        let origin = step_origin(new.campaign, step.step_ref);
+        // A put never says that a copy is reviewed. A review stands on only while what leaves stands as it was
+        // read: the same words under the same subject. Any edit of them clears it.
+        let reviewed = self::step(call, rows::entity_id(&kinds::STEP, &origin)).is_some_and(|(_, before, words)| before.reviewed && copy_unchanged(&words, &before.subject, &step.words, &step.subject));
+        let stored = StepStored { campaign: new.campaign, step_ref: step.step_ref, channel: step.channel.clone(), sender: step.sender, basis_evidence: step.basis_evidence, subject: step.subject.clone(), after_secs: step.after_secs, arm: step.arm.clone(), reviewed };
         let (id, put) = rows::put_entity(call, &kinds::STEP, origin, campaign_row.place, &format!("{} step {}", new.name, n + 1), &stored, Some(step.words.clone()), vec![campaign_key.clone()])?;
         batch = batch.and(put);
         ids.push(id);
@@ -193,6 +194,32 @@ pub(crate) fn program_put(call: &Call, new: ProgramPut) -> Result<Answer, Refusa
     let stored = ProgramStored { campaign: new.campaign, query: new.query, version, steps: ids.clone() };
     let (program, put) = rows::put_entity(call, &kinds::PROGRAM, program_origin(new.campaign), campaign_row.place, &new.name, &stored, None, vec![campaign_key])?;
     done(&ProgramAnswer { program, version, steps: ids }, batch.and(put))
+}
+
+fn step_origin(campaign: Id, step_ref: Id) -> Vec<u8> {
+    rows::origin(&[b"step", &campaign.to_stored(), &step_ref.to_stored()])
+}
+
+/// `crm.program.review`: a person's own act, apart from the writing, says that the copy of the named steps was
+/// read and may send. It names the program's version that person read: a put since refuses it. The kept rule of
+/// the dropped held asks: a reviewed step sends exactly the copy that was approved.
+pub(crate) fn program_review(call: &Call, named: ProgramReview) -> Result<Answer, Refusal> {
+    let (_, _, campaign) = load(call, named.campaign)?;
+    program_edits_open(lifecycle(campaign.state)).map_err(step_invalid)?;
+    if call.writer().writer.class != WriterClass::Human {
+        return Err(refuse(words::COPY_NOT_REVIEWED, "a step's copy is reviewed by a person's own act"));
+    }
+    let program = program(call, named.campaign).ok_or_else(|| refuse(words::NO_SUCH_ROW, "the campaign has no program shown here"))?;
+    require_current_version(program.version, named.seen_version).map_err(step_invalid)?;
+    let mut batch = Batch::new();
+    for id in &named.steps {
+        let (row, label, stored) = rows::entity::<StepStored>(call, &kinds::STEP, *id).filter(|_| program.steps.contains(id)).ok_or_else(|| refuse(words::STEP_INVALID, "a reviewed step is a step of the campaign's program"))?;
+        let words = call.core.memory().read_document(call.view, EntityId(*id)).ok_or_else(|| refuse(words::NO_SUCH_ROW, "the step's words are not shown here"))?;
+        let reviewed = StepStored { reviewed: true, ..stored };
+        let (_, put) = rows::put_entity(call, &kinds::STEP, step_origin(named.campaign, reviewed.step_ref), row.place, &label, &reviewed, Some(words), vec![entity_key(named.campaign)])?;
+        batch = batch.and(put);
+    }
+    done(&ProgramAnswer { program: rows::entity_id(&kinds::PROGRAM, &program_origin(named.campaign)), version: program.version, steps: named.steps }, batch)
 }
 
 /// `crm.ladder.put`: a ladder as a record; a changed ladder is a new record.

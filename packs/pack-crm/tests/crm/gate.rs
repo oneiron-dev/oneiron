@@ -1,30 +1,37 @@
-//! One test per sentence of the gate (the brief's section 6) that passes on the core as it stands, named as the
-//! sentence. Sentences 4 (the launcher's power taken back: need G12) and the second half of 6 (the outsider's
-//! signed link: need G24) are NOT PASSED and have no test.
+//! One test per sentence of the gate (the brief's section 6) as far as it passes on the core as it stands, named
+//! as what it proves. The pack's own job sends nothing: a due step waits for a person's own `crm.step.send` (the
+//! automatic send for the launcher: need CRM-N6). The second half of sentence 6 (the outsider's signed link:
+//! need G24) is NOT PASSED and has no test.
 
 use crate::mail::{home, refused};
 use crate::set_up::*;
 use core_pack_api::decls::checkin::classes;
+use core_pack_api::decls::grant::{Holder, Reach, roles};
 use pack_crm::forms::*;
 use pack_crm::{verbs, words};
 
-/// Sentence 3. A launched campaign's due step sends exactly one message through the send verb of `mail`, with the
-/// copy that was reviewed; after a close, a reopen and a tick still one.
+/// Sentence 3, as far as it stands. A launched campaign's due step sends NOTHING by the pack's own job: the entry
+/// waits for a person. That person's own `crm.step.send` leaves exactly one message through the send verb of
+/// `mail`, with the copy that was reviewed; after a close, a reopen and a tick still one. The entry is then
+/// settled from mail's own row by the pack's job, with no person's call: the last step of a program too.
 #[test]
-fn a_launched_campaigns_due_step_sends_exactly_one_message_through_mails_send_verb_with_the_reviewed_copy_and_after_a_close_a_reopen_and_a_tick_still_one() {
+fn a_launched_campaigns_due_step_waits_for_a_person_whose_own_send_leaves_exactly_one_message_through_mails_send_verb_with_the_reviewed_copy_and_after_a_close_a_reopen_and_a_tick_still_one() {
     let mut crm = Crm::opened();
     let person = crm.reachable_contact("lead 7f3a", CONTACT);
     let (campaign, step) = crm.campaign(None, 0, true);
     assert_eq!(crm.launch(campaign).state, CampaignState::Launched);
     let enrolled = crm.enroll(campaign, person);
     assert_eq!((enrolled.state, enrolled.armed), (MemberStateSeen::Enrolled, 1), "a new member of a launched campaign is due its first step");
-    // The entry's firing hands the step to mail. Under the default asking policy the pack's own job is asked of
-    // the Owner twice, by mail's own verbs: once for the draft (reversible work of a pack with no person), once
-    // for the send. Nothing leaves before the send's yes.
+    // The entry's firing: nothing is drafted, asked or sent; the entry waits for a person's send.
     let receipts = crm.vault.ticks(6);
-    assert!(receipts.iter().any(|receipt| receipt.verb == verbs::STEP_DUE), "the due entry fired: {receipts:?}");
-    let asked = crm.answer_every_ask();
-    assert_eq!(asked, vec![classes::REVERSIBLE_WORK, classes::OUTBOUND_SEND], "mail's draft, then mail's send, each asked once");
+    assert!(receipts.iter().any(|receipt| receipt.verb == verbs::STEP_DUE && receipt.word == Some(words::AWAITS_SENDER)), "the due entry fired and its receipt says that it waits: {receipts:?}");
+    assert!(crm.vault.open_asks().is_empty() && crm.sent() == 0, "the pack's own job asked for nothing and sent nothing");
+    assert_eq!(crm.entries().iter().map(|entry| entry.state).collect::<Vec<_>>(), vec![EntryState::AwaitsSender]);
+    // The Owner's own send of that entry: his acts ask nobody, and mail's send under it leaves at the next ticks.
+    let handed: StepSent = done_as(crm.send(campaign, person, step, CONTACT));
+    assert_eq!(handed.state, EntryState::Sending, "handed to mail; not yet proved sent");
+    crm.vault.ticks(6);
+    crm.answer_every_ask();
     assert_eq!(crm.sent(), 1, "exactly one message left, counted at the far side");
     let message = crm.vault.sent(0);
     // The message is read as mail (its body left encoded): the reviewed copy between the marking and the way out.
@@ -36,15 +43,62 @@ fn a_launched_campaigns_due_step_sends_exactly_one_message_through_mails_send_ve
     crm.vault.reopen();
     crm.vault.ticks(6);
     assert_eq!((crm.sent(), crm.vault.sends_seen()), (1, 1), "after a close, a reopen and a tick still one");
-    // The entry is settled from mail's own row, by the person's own call for the same entry: it sends nothing.
-    let frame = core_pack_api::ActInput { args: postcard::to_allocvec(&StepSendArgs { campaign, person, step }).expect("plain data"), recipients: to(CONTACT), ..Default::default() };
-    let settled: StepSent = done_as(crm.vault.owner_frame(verbs::STEP_SEND, frame, home()));
-    assert_eq!(settled.state, EntryState::Sent, "sent, as mail's own row proves it");
-    crm.vault.ticks(4);
-    assert_eq!(crm.sent(), 1, "a spent entry sends nothing");
+    // The pack's job looks at the entry again and settles it from mail's own row: nobody asked for it, and the
+    // step is the program's last.
+    crm.vault.machine.later(1_000_000);
+    let receipts = crm.vault.ticks(8);
+    assert!(receipts.iter().any(|receipt| receipt.verb == verbs::STEP_DUE && receipt.word == Some(words::SENT)), "the settle's receipt ends in crm.sent: {:?}", receipts.iter().map(|receipt| (&receipt.verb, &receipt.word)).collect::<Vec<_>>());
     let entries = crm.entries();
     assert!(entries.len() == 1 && entries[0].state == EntryState::Sent, "{entries:?}");
-    let _ = words::SENT;
+    // The same call again by the person: a spent entry sends nothing.
+    let again: StepSent = done_as(crm.send(campaign, person, step, CONTACT));
+    crm.vault.ticks(4);
+    assert_eq!((again.state, crm.sent(), crm.vault.sends_seen()), (EntryState::Sent, 1, 1), "a spent entry sends nothing");
+}
+
+/// Sentence 4, as far as it stands, and the mend of the send on a power nobody gave. The launcher is put out
+/// after the launch: the next due step leaves nothing at mail's far side, no draft is written and nobody is asked;
+/// the entry says that it waits for a person's send; and the launcher's own send of it is refused by the Gate.
+/// With every ask of reversible work switched off by the Owner, so that nothing but the job's own body stands
+/// between a due step and mail.
+#[test]
+fn after_the_launcher_is_put_out_a_due_step_leaves_nothing_at_mails_far_side_its_entry_waits_for_a_persons_send_and_the_launchers_own_send_is_refused() {
+    use core_gate::core_body::part_b::people as people_verbs;
+    let mut crm = Crm::opened();
+    let person = crm.reachable_contact("lead 7f3a", CONTACT);
+    let (campaign, step) = crm.campaign(None, 600, true);
+    // The launcher: an Admin at the campaign's place (the launch is in the pack's preset), to whom the Owner
+    // gives the two sends by name with the core's own verb: a step's send of this pack and mail's send.
+    let launcher = crm.vault.vault_mut().let_in("a launcher", Some(home()));
+    crm.vault.vault_mut().give(Holder::person(launcher.person), Some(roles::ADMIN), &[verbs::STEP_SEND, pack_mail::verbs::MESSAGE_SEND], Reach::At(home()));
+    crm.vault.never_ask_for_reversible_work();
+    let read: CampaignView = crm.owner(verbs::CAMPAIGN_READ, &CampaignId { campaign });
+    let launch = core_pack_api::ActInput { args: postcard::to_allocvec(&CampaignRef { campaign, seen_version: read.version }).expect("plain data"), ..Default::default() };
+    let launched = crm.vault.call(Some(launcher.key.clone()), verbs::CAMPAIGN_LAUNCH, launch, home());
+    crm.vault.vault_mut().done_or_confirmed(launched, &verbs::CAMPAIGN_LAUNCH);
+    let read: CampaignView = crm.owner(verbs::CAMPAIGN_READ, &CampaignId { campaign });
+    assert_eq!((read.state, read.launcher), (CampaignState::Launched, Some(launcher.person.0)), "the campaign names who launched it");
+    assert_eq!(crm.enroll(campaign, person).armed, 1);
+    // The launcher's power is taken back: the Owner puts the launcher out.
+    let put_out = crm.vault.owner_answer(people_verbs::PUT_OUT, &people_verbs::PutOutArgs { person: launcher.person, how: core_people::acts::PutOutHow::Remove }, core_vault::log::log_place());
+    crm.vault.vault_mut().done_or_confirmed(put_out, &people_verbs::PUT_OUT);
+    // The step's moment: the firing writes the entry as waiting and its receipt says so. Every ask that is open
+    // is answered with a yes: still nothing leaves, and mail holds no draft.
+    crm.vault.machine.later(600_000);
+    let receipts = crm.vault.ticks(6);
+    assert!(receipts.iter().any(|receipt| receipt.verb == verbs::STEP_DUE && receipt.word == Some(words::AWAITS_SENDER)), "{:?}", receipts.iter().map(|receipt| (&receipt.verb, &receipt.word)).collect::<Vec<_>>());
+    crm.answer_every_ask();
+    crm.vault.ticks(6);
+    assert_eq!((crm.sent(), crm.vault.sends_seen()), (0, 0), "nothing left for a launcher whose power is gone");
+    assert_eq!(crm.entries().iter().map(|entry| entry.state).collect::<Vec<_>>(), vec![EntryState::AwaitsSender], "the entry says why nothing left: it waits for a person's send");
+    let outgoing = crm.stored().into_iter().filter(|(key, _)| key.table.as_str().starts_with("mail.outgoing")).count();
+    assert_eq!(outgoing, 0, "no draft of mail's was written");
+    // The launcher's own send of the entry: refused, nothing leaves.
+    let by_the_launcher = crm.vault.call(Some(launcher.key.clone()), verbs::STEP_SEND, send_frame(campaign, person, step, CONTACT), home());
+    let refusal = refused(by_the_launcher);
+    assert!(!refusal.word.as_str().starts_with("crm."), "the Gate refuses a person who was put out, before the pack's body: {refusal:?}");
+    crm.vault.ticks(6);
+    assert_eq!((crm.sent(), crm.vault.sends_seen()), (0, 0));
 }
 
 /// Sentence 1. A campaign, a member enrolled by hand, `crm.stage.advance` with an evidence row: the stage lands and
@@ -91,10 +145,10 @@ fn a_member_enrolled_by_hand_and_crm_stage_advance_with_an_evidence_row_the_stag
     assert_eq!(crm.members(campaign)[0].stage, None);
 }
 
-/// Sentence 5. A reply "not interested" and a due step that cross: the member is exited and the step's batch is
-/// refused as stale. Twice: the reply before the entry's moment (the firing is refused, nothing is drafted), and
-/// the reply after the send was asked and before its yes (the yes runs nothing: the membership's head the send
-/// named has changed).
+/// Sentence 5. A reply "not interested" and a due step that cross: the member is exited and the step is refused
+/// as stale. Twice: the reply before the entry's moment (the firing is refused, nothing is drafted, and a
+/// person's own send is refused too), and the reply after a person's send was asked and before its yes (the yes
+/// runs nothing).
 #[test]
 fn a_reply_not_interested_and_a_due_step_that_cross_the_member_is_exited_and_the_step_is_refused_as_stale() {
     use pack_crm::ladder::ReplyCode::NotInterested;
@@ -102,7 +156,7 @@ fn a_reply_not_interested_and_a_due_step_that_cross_the_member_is_exited_and_the
     let reply = crm.reply.clone();
     // The reply comes before the entry's moment.
     let early = crm.reachable_contact("lead 7f3a", CONTACT);
-    let (campaign, _) = crm.campaign(None, 3_600, true);
+    let (campaign, step_of_first) = crm.campaign(None, 3_600, true);
     crm.launch(campaign);
     assert_eq!(crm.enroll(campaign, early).armed, 1);
     let routed: Routed = crm.owner(verbs::REPLY_ROUTE, &ReplyArgs { campaign, person: early, code: NotInterested, reply: reply.clone(), occurred_at: 1 });
@@ -113,29 +167,28 @@ fn a_reply_not_interested_and_a_due_step_that_cross_the_member_is_exited_and_the
     assert!(refusals.iter().any(|refusal| refusal.word == words::MEMBER_NOT_DUE), "the due step is refused as stale: {refusals:?}");
     assert!(crm.vault.open_asks().is_empty() && crm.sent() == 0, "nothing was drafted, asked or sent");
 
-    // The reply comes after the send was asked, before its yes.
+    assert_eq!(refused(crm.send(campaign, early, step_of_first, CONTACT)).word, words::MEMBER_NOT_DUE, "nor does a person's own send reach a member who exited");
+
+    // The reply comes after a person's send was asked, before its yes: an Admin's own send waits for the Owner.
     let late = crm.reachable_contact("lead 9c1d", "lead-9c1d@example.org");
-    let (second, _) = crm.campaign(None, 0, true);
+    let (second, step) = crm.campaign(None, 0, true);
     crm.launch(second);
     assert_eq!(crm.enroll(second, late).armed, 1);
     crm.vault.ticks(6);
-    // The draft's ask is answered; the send's ask is open.
-    for _ in 0..4 {
-        let asks = crm.vault.open_asks();
-        if asks.iter().any(|ask| ask.class == classes::OUTBOUND_SEND) {
-            break;
-        }
-        crm.vault.confirm_every_open_ask();
-        crm.vault.ticks(6);
-    }
+    let sender = crm.vault.vault_mut().let_in("a sender", Some(home()));
+    crm.vault.vault_mut().give(Holder::person(sender.person), Some(roles::ADMIN), &[verbs::STEP_SEND, pack_mail::verbs::MESSAGE_SEND], Reach::At(home()));
+    let asked = crm.vault.call(Some(sender.key.clone()), verbs::STEP_SEND, send_frame(second, late, step, "lead-9c1d@example.org"), home());
+    assert!(matches!(asked, core_gate::CallAnswer::Held { .. }), "an Admin's send to a person outside waits for its yes: {asked:?}");
     let asks = crm.vault.open_asks();
-    assert!(asks.len() == 1 && asks[0].class == classes::OUTBOUND_SEND, "mail's send waits for its yes: {asks:?}");
+    assert!(asks.len() == 1 && asks[0].class == classes::OUTBOUND_SEND, "{asks:?}");
     let routed: Routed = crm.owner(verbs::REPLY_ROUTE, &ReplyArgs { campaign: second, person: late, code: NotInterested, reply, occurred_at: 2 });
     assert_eq!(routed, Routed::Exited);
-    // The yes, where an ask is still open, runs nothing: the head the send named is no longer the one that stood.
+    // The yes runs nothing: the member the send was asked for has exited.
     crm.vault.confirm_every_open_ask();
     crm.vault.ticks_and_refusals(8);
-    assert_eq!((crm.sent(), crm.vault.sends_seen()), (0, 0), "a member who exited gets nothing, also from a step that was handed over before");
+    crm.vault.confirm_every_open_ask();
+    crm.vault.ticks_and_refusals(8);
+    assert_eq!((crm.sent(), crm.vault.sends_seen()), (0, 0), "a member who exited gets nothing, also from a send that was asked before");
 }
 
 /// Sentence 7, its first clause. A second reader with no power at the campaign's place sees no member, stage or
@@ -362,8 +415,8 @@ fn a_persons_own_send_of_an_armed_entry_and_the_firing_at_its_moment_leave_one_m
     assert_eq!((again.state, crm.sent()), (EntryState::Sent, 1));
 }
 
-/// A step whose copy no person marked as reviewed, and a receiver `compliance.judge` asks about, are refused at
-/// the hand-over: nothing is drafted at mail, nothing is asked, nothing leaves.
+/// A step whose copy no person reviewed is refused at the entry's firing, and a receiver `compliance.judge` asks
+/// about at a person's send: nothing is drafted at mail, nothing is asked, nothing leaves.
 #[test]
 fn a_copy_that_is_not_reviewed_and_a_receiver_compliance_asks_about_are_refused_before_anything_is_drafted() {
     let mut crm = Crm::opened();
@@ -377,11 +430,11 @@ fn a_copy_that_is_not_reviewed_and_a_receiver_compliance_asks_about_are_refused_
     // A contact with an address and no recorded basis for contact: the judge asks.
     let bare = crm.contact("lead 9c1d");
     crm.core_claim(bare, "memory.contact.address", "lead-9c1d@example.org", "address of lead 9c1d");
-    let (reviewed, _) = crm.campaign(None, 0, true);
+    let (reviewed, step) = crm.campaign(None, 0, true);
     crm.launch(reviewed);
     assert_eq!(crm.enroll(reviewed, bare).armed, 1);
-    let (_, refusals) = crm.vault.ticks_and_refusals(6);
-    assert!(refusals.iter().any(|refusal| refusal.word == words::COMPLIANCE_ASKS), "{refusals:?}");
+    crm.vault.ticks(6);
+    assert_eq!(refused(crm.send(reviewed, bare, step, "lead-9c1d@example.org")).word, words::COMPLIANCE_ASKS);
     assert!(crm.vault.open_asks().is_empty() && crm.sent() == 0, "nothing was asked and nothing left");
     let outgoing = crm.stored().into_iter().filter(|(key, _)| key.table.as_str().starts_with("mail.outgoing")).count();
     assert_eq!(outgoing, 0, "no draft of mail's was written");
@@ -417,18 +470,23 @@ fn a_suppressed_member_gets_nothing_from_a_due_step_nor_from_a_persons_own_send_
     assert!(crm.vault.open_asks().is_empty() && crm.sent() == 0 && crm.vault.sends_seen() == 0, "a suppressed member gets nothing");
 }
 
-/// A sequence of two steps: the second is armed only when mail's own row proves the first sent, and each leaves
-/// once. A campaign that is paused sends nothing; resumed, its due entry is armed again. The last contact the
-/// pack's own job states waits for a person.
+/// A sequence of two steps with NO WAIT between them: an entry a person sent is looked at again by the pack's job
+/// while mail's row has not ended, the second step is armed only when mail's own row proves the first sent (also
+/// with a wait of 0), each leaves once, and the last step is settled with no person's call. A campaign that is
+/// paused sends nothing; resumed, its due entry is armed again. The last contact the pack's own job states waits
+/// for a person.
 #[test]
-fn the_second_step_of_a_program_is_armed_when_mails_row_proves_the_first_sent_and_a_paused_campaign_sends_nothing() {
+fn an_entry_in_mails_hands_is_looked_at_again_until_mails_row_ends_then_a_follow_up_with_no_wait_is_armed_and_the_last_step_is_settled_and_a_paused_campaign_sends_nothing() {
     let mut crm = Crm::opened();
     let person = crm.reachable_contact("lead 7f3a", CONTACT);
     let made: CampaignAnswer = crm.owner(verbs::CAMPAIGN_PUT, &CampaignPut { campaign: None, seen_version: 0, name: "herons, two notes".into(), ladder: Some(crm.ladder), guide: None, brief: None, postal_address: Some(POSTAL.into()), marking: Some(MARKING.into()) });
-    let steps = vec![crm.step("step one", 0, true), StepPut { words: "A second note about the heron survey 9d0c.".into(), ..crm.step("step two", 60, true) }];
+    let steps = vec![crm.step("step one", 0), StepPut { words: "A second note about the heron survey 9d0c.".into(), ..crm.step("step two", 0) }];
     let program: ProgramAnswer = crm.owner(verbs::PROGRAM_PUT, &ProgramPut { campaign: made.campaign, seen_version: 0, name: "two notes".into(), query: None, steps });
     assert_eq!(program.steps.len(), 2);
     let campaign = made.campaign;
+    let unread: CampaignView = crm.owner(verbs::CAMPAIGN_READ, &CampaignId { campaign });
+    assert!(unread.steps.iter().all(|step| !step.reviewed), "a put says nothing about a review");
+    crm.review(campaign);
     // The campaign is edited after its program was written: its steps, written from it, still read and send.
     let edited: CampaignAnswer = crm.owner(verbs::CAMPAIGN_PUT, &CampaignPut { campaign: Some(campaign), seen_version: made.version, name: "herons, two notes, renamed".into(), ladder: Some(crm.ladder), guide: None, brief: Some(id("the offer's brief")), postal_address: Some(POSTAL.into()), marking: Some(MARKING.into()) });
     assert_eq!((edited.version, edited.state), (made.version + 1, CampaignState::Draft));
@@ -452,28 +510,88 @@ fn the_second_step_of_a_program_is_armed_when_mails_row_proves_the_first_sent_an
     assert_eq!(refused(crm.answer(verbs::MEMBER_ENROLL, &EnrollArgs { campaign, person: other, channels })).word, words::NOT_LAUNCHED);
     let resumed: CampaignAnswer = crm.owner(verbs::CAMPAIGN_RESUME, &CampaignRef { campaign, seen_version: paused.version });
     assert_eq!(resumed.state, CampaignState::Launched);
-    // Resumed: the member's first step is armed and leaves once.
+    // Resumed: the member's first step is armed again and waits for a person; the Owner sends it.
+    crm.vault.ticks(6);
+    assert!(crm.vault.open_asks().is_empty() && crm.sent() == 0, "the job sent nothing");
+    let handed: StepSent = done_as(crm.send(campaign, person, program.steps[0], CONTACT));
+    assert_eq!(handed.state, EntryState::Sending);
+    // The first look comes while mail's row has not ended (nothing has ticked the send out yet): the entry stays
+    // in mail's hands, the look is counted, and the job is armed to look again.
+    crm.vault.machine.later(30_000);
+    crm.vault.ticks(1);
+    let looked = crm.entries();
+    assert!(looked.len() == 1 && looked[0].state == EntryState::Sending && looked[0].looks == 1, "looked at once, not ended, not settled: {looked:?}");
     crm.vault.ticks(6);
     crm.answer_every_ask();
     assert_eq!(crm.sent(), 1, "the first step left");
     assert_eq!(crm.entries().len(), 1, "the second step is not armed before the first is proved sent");
-    // The moment the second step is due: the first entry is settled from mail's row, the second armed and sent.
+    // The next look: the first entry is settled from mail's row; the second, which has no wait, is armed and
+    // fires, and waits for a person.
     crm.vault.machine.later(60_000);
     let receipts = crm.vault.ticks(8);
     assert!(receipts.iter().any(|receipt| receipt.verb == verbs::STEP_DUE && receipt.word == Some(words::SENT)), "the settle's receipt ends in crm.sent: {:?}", receipts.iter().map(|receipt| (&receipt.verb, &receipt.word)).collect::<Vec<_>>());
-    crm.answer_every_ask();
-    crm.vault.ticks(6);
-    assert_eq!((crm.sent(), crm.vault.sends_seen()), (2, 2), "each step left once");
-    assert!(crm.vault.sent(1).text.contains("heron survey 9d0c"), "the second message carries the second step's words");
     let mut states: Vec<EntryState> = crm.entries().into_iter().map(|entry| entry.state).collect();
     states.sort_by_key(|state| *state as u8);
-    assert_eq!(states, vec![EntryState::Sending, EntryState::Sent], "the first is proved sent; the second is in mail's hands");
+    assert_eq!(states, vec![EntryState::Sent, EntryState::AwaitsSender], "the first is proved sent; the follow-up with no wait is due and waits for a person");
+    assert_eq!(crm.sent(), 1, "the job sent nothing of the second step");
     // The last contact of the proved send is the job's own word: it waits, and a person accepts it.
     let dossier: Dossier = crm.owner(verbs::DOSSIER, &PersonRef { person });
     assert!(dossier.last_contact.is_none(), "nothing is shown of a claim that waits");
     crm.accept_the_one_waiting(&pack_crm::kinds::LAST_CONTACT, person);
     let dossier: Dossier = crm.owner(verbs::DOSSIER, &PersonRef { person });
     assert!(dossier.last_contact.is_some_and(|contact| contact.medium == "email"), "the last contact is the proved send");
+    // The Owner sends the second step; the job settles it, the program's last, with no person's call.
+    let _: StepSent = done_as(crm.send(campaign, person, program.steps[1], CONTACT));
+    crm.vault.ticks(6);
+    crm.answer_every_ask();
+    assert_eq!((crm.sent(), crm.vault.sends_seen()), (2, 2), "each step left once");
+    assert!(crm.vault.sent(1).text.contains("heron survey 9d0c"), "the second message carries the second step's words");
+    crm.vault.machine.later(1_000_000);
+    crm.vault.ticks(8);
+    assert!(crm.entries().iter().all(|entry| entry.state == EntryState::Sent), "the last step is settled: {:?}", crm.entries());
+    assert_eq!((crm.sent(), crm.vault.sends_seen()), (2, 2));
+}
+
+/// A review is an act apart from the writing, and it names the words it read. An edit of a launched step's words
+/// clears the step's review: its due step sends nothing, by the job or by a person, until a person reviews the
+/// new words; a review that names the version before the edit is refused. Then exactly the reviewed words leave,
+/// and the way out is written in the language of the receiver's place.
+#[test]
+fn an_edit_of_a_launched_steps_words_clears_its_review_and_nothing_is_sent_until_a_person_reviews_the_new_words() {
+    let mut crm = Crm::opened();
+    let person = crm.reachable_contact_at("lead 7f3a", CONTACT, "EU/DE");
+    let (campaign, step) = crm.campaign(None, 600, true);
+    crm.launch(campaign);
+    assert_eq!(crm.enroll(campaign, person).armed, 1);
+    let before: CampaignView = crm.owner(verbs::CAMPAIGN_READ, &CampaignId { campaign });
+    assert!(before.steps[0].reviewed && before.state == CampaignState::Launched);
+    // A put of the same words keeps the review; a put of other words, in the launched campaign, clears it.
+    let same: ProgramAnswer = crm.owner(verbs::PROGRAM_PUT, &ProgramPut { campaign, seen_version: before.program_version, name: "first notes".into(), query: None, steps: vec![crm.step("step one", 600)] });
+    let kept: CampaignView = crm.owner(verbs::CAMPAIGN_READ, &CampaignId { campaign });
+    assert!(kept.steps[0].reviewed, "the same words are the reviewed words");
+    const NEW_WORDS: &str = "A rewritten note about the heron survey c41d.";
+    let edited: ProgramAnswer = crm.owner(verbs::PROGRAM_PUT, &ProgramPut { campaign, seen_version: same.version, name: "first notes".into(), query: None, steps: vec![StepPut { words: NEW_WORDS.into(), ..crm.step("step one", 600) }] });
+    assert_eq!(edited.steps, vec![step], "the same step, with other words");
+    let read: CampaignView = crm.owner(verbs::CAMPAIGN_READ, &CampaignId { campaign });
+    assert!(read.steps[0].words == NEW_WORDS && !read.steps[0].reviewed, "an edit of the words clears the review: {read:?}");
+    // The step's moment: the firing is refused, and so is a person's own send. Nothing is drafted or asked.
+    crm.vault.machine.later(600_000);
+    let (_, refusals) = crm.vault.ticks_and_refusals(6);
+    assert!(refusals.iter().any(|refusal| refusal.word == words::COPY_NOT_REVIEWED), "{refusals:?}");
+    assert_eq!(refused(crm.send(campaign, person, step, CONTACT)).word, words::COPY_NOT_REVIEWED);
+    assert!(crm.vault.open_asks().is_empty() && crm.sent() == 0, "nothing was asked and nothing left");
+    // A review that names the version before the edit is refused; one that names the words as they stand lands.
+    let stale = crm.answer(verbs::PROGRAM_REVIEW, &ProgramReview { campaign, seen_version: same.version, steps: vec![step] });
+    assert_eq!(refused(stale).word, words::STALE_VERSION, "a review names the version its reviewer read");
+    let reviewed: ProgramAnswer = crm.owner(verbs::PROGRAM_REVIEW, &ProgramReview { campaign, seen_version: edited.version, steps: vec![step] });
+    assert_eq!(reviewed.version, edited.version, "a review writes no new version of the program");
+    let _: StepSent = done_as(crm.send(campaign, person, step, CONTACT));
+    crm.vault.ticks(6);
+    crm.answer_every_ask();
+    assert_eq!((crm.sent(), crm.vault.sends_seen()), (1, 1));
+    let text = crm.vault.sent(0).text.replace("\r\n", "\n");
+    assert!(text.contains(NEW_WORDS) && !text.contains(STEP_WORDS), "the reviewed words left, and no others: {text}");
+    assert!(text.contains(&format!("antworten Sie mit STOP an {OWN_ADDRESS}")) && !text.contains("reply STOP"), "the way out in the language of the receiver's place: {text}");
 }
 
 /// A pause with a date, set by a person: at that date the pack's own job states "enrolled" again, and Memory holds
@@ -485,7 +603,7 @@ fn at_the_date_of_a_persons_pause_the_job_proposes_the_wake_and_a_person_accepts
     let mut crm = Crm::opened();
     let dated = crm.reachable_contact("lead 7f3a", CONTACT);
     let open_ended = crm.reachable_contact("lead 9c1d", "lead-9c1d@example.org");
-    let (campaign, _) = crm.campaign(None, 600, true);
+    let (campaign, step) = crm.campaign(None, 600, true);
     crm.launch(campaign);
     assert_eq!((crm.enroll(campaign, dated).armed, crm.enroll(campaign, open_ended).armed), (1, 1));
     let until = crm.vault.now() / 1_000 + 3_600;
@@ -505,10 +623,14 @@ fn at_the_date_of_a_persons_pause_the_job_proposes_the_wake_and_a_person_accepts
     let proposed = waiting(&mut crm);
     assert!(proposed.len() == 1 && proposed[0].0 == dated, "one wake is proposed, the dated one: {proposed:?}");
     assert!(matches!(state_of(&mut crm, dated), Some(MemberStateSeen::Paused { .. })), "a job's word does not replace a person's");
-    // A person accepts: enrolled again, and the step that was refused while paused is armed again and handed over.
+    // A person accepts: enrolled again, and the step that was refused while paused is armed again; a person sends it.
     let _: Claimed = crm.owner(verbs::PROPOSAL_ACCEPT, &ProposalRef { person: dated, claim: proposed[0].1 });
     assert_eq!(state_of(&mut crm, dated), Some(MemberStateSeen::Enrolled));
     assert!(matches!(state_of(&mut crm, open_ended), Some(MemberStateSeen::Paused { until: None, new_trigger: true })));
+    crm.vault.ticks(6);
+    assert_eq!(crm.sent(), 0, "the job sends nothing: the woken member's entry waits for a person");
+    let _: StepSent = done_as(crm.send(campaign, dated, step, CONTACT));
+    assert_eq!(refused(crm.send(campaign, open_ended, step, "lead-9c1d@example.org")).word, words::MEMBER_NOT_DUE);
     crm.vault.ticks(6);
     crm.answer_every_ask();
     assert_eq!(crm.sent(), 1, "the woken member's step left once; the member still paused got nothing");
