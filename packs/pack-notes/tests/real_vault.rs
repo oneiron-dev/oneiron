@@ -255,12 +255,12 @@ fn it_is_installed_with_the_cores_install_verb_and_its_verbs_run_once_the_owner_
 
 /// WHAT: DESIGN.md 4.3 item 17: "Code that is installed lands as a candidate and becomes active
 /// when its test passes".
-/// WHAT HAPPENED: it lands a candidate and stays one through every tick: no verb runs the core's
-/// test of a pack's code or records its verdict, so only the Owner's `pack.lift_hold` makes it
-/// active (the step every other sentence here takes).
-/// WHERE: `crates/gate/src/core_body/pack.rs` (`verbs`: seven install verbs and two reads, no test
-/// run); `core_pack::record_verdict` has no verb (TRIAL[gate-j2-12]).
-/// KIND: GAP.
+/// WHAT HAPPENS NOW: the Owner's Setting `pack.hold_code_until_its_tests_pass` is off by default, so
+/// the code is active at the install and its answer warns that its tests have not passed yet; the
+/// tick runs the owed test run and records its verdict with `pack.record_verdict`. With the hold on,
+/// the code waits as a candidate until a passing verdict (the test above turns it on).
+/// WHERE: `core/core-gate/src/tick/test_runs.rs`, `core/core-gate-bodies/src/core_body/pack.rs`.
+/// KIND: GAP, closed.
 #[test]
 fn installed_code_becomes_active_when_its_test_passes() {
     let mut h = Host::open();
@@ -469,14 +469,20 @@ fn the_job_fires_at_tick_when_due_and_writes_the_digest_row() {
 /// the count is the pack's reversible work under that Grant, so nobody is asked.
 #[test]
 fn the_job_fires_at_tick_with_no_step_of_the_host_after_the_install() {
-    // The plain path (card T13): the install, then a tick. The tick runs the pack's own test, records the verdict,
-    // brings the content hash into force with the pack's Grant and its jobs, and fires the job that is due at once.
+    // The plain path (card T13): the install, then a tick. With the hold off the install brings the content hash into
+    // force with the pack's Grant and its jobs; the tick runs the pack's own test, records the verdict, and fires the
+    // job that is due at once.
     let mut h = Host::open();
     let installed = h.install();
     assert_eq!(installed.row.map(|r| r.state), Some(PackState::Active), "code an install brings runs at once (the hold is off)");
     let reports = h.tick_until_quiet(4);
     let refused: Vec<&Refusal> = reports.iter().flat_map(|r| &r.refused).collect();
     assert!(refused.is_empty(), "{refused:?}");
+    // GATE-LINES (c-pack-1): this holds once the tick's arm for code in force with no verdict for its hash
+    // (`core/core-gate/src/tick/test_runs.rs`) is in; it lands in the same merge as this branch.
+    let listing = h.catalogue_state().expect("the catalogue is listed");
+    let verdict = listing.packs.iter().find(|p| p.name == PACK).and_then(|p| p.verdict);
+    assert_eq!(verdict.map(|v| (v.hash, v.passed)), Some((declaration().content_hash(), true)), "the tick ran the pack's test and recorded its verdict");
     assert!(
         reports.iter().flat_map(|r| &r.receipts).any(|r| r.verb == JOB_DIGEST_COUNT && r.actor == pack_holder() && r.end == ReceiptEnd::Applied),
         "the job fired as the pack and its act was applied: {:?}",
