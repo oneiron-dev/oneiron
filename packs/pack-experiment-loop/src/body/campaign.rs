@@ -182,7 +182,8 @@ pub(crate) fn make(call: &Call, campaign: Id, parents: Vec<VersionHash>, change:
     }
     let (filler, thing) = (&stored_campaign.target.filler, &stored_campaign.target.thing);
     let request = MakeRequest { campaign, thing: thing.clone(), parents: parents.clone(), change };
-    let made: Made = match call.fill(target::PORT, target::MAKE, filler, row.place, &request)? {
+    // The make is bound to the campaign's row: a campaign closed or changed while the make was held makes nothing.
+    let made: Made = match call.fill(target::PORT, target::MAKE, filler, row.place, &request, Some(&rows::campaign_key(campaign)))? {
         Step::Got(made) => made,
         Step::Wait(waiting) => return Ok(waiting),
     };
@@ -202,7 +203,7 @@ pub(crate) fn make(call: &Call, campaign: Id, parents: Vec<VersionHash>, change:
     // The bytes by which the target compares two versions: a candidate equal to the incumbent is no candidate.
     let mut compared = Vec::new();
     for version in [stored_campaign.incumbent, made.hash] {
-        match call.fill::<_, CompareBytes>(target::PORT, target::COMPARE, filler, row.place, &CompareRequest { thing: thing.clone(), version })? {
+        match call.fill::<_, CompareBytes>(target::PORT, target::COMPARE, filler, row.place, &CompareRequest { thing: thing.clone(), version }, None)? {
             Step::Got(bytes) => compared.push(bytes.bytes),
             Step::Wait(waiting) => return Ok(waiting),
         }

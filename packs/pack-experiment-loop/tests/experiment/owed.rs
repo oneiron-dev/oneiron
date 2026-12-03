@@ -91,9 +91,10 @@ pub(crate) fn a_ready_candidate_the_job_was_fired_for(bed: &mut Bed) -> (Candida
     few_families_suffice(bed, 2);
     let campaign = bed.open();
     let fork = ForkArgs { campaign, parent: INCUMBENT, change: Some(change_row("a change")) };
-    let held = bed.vault.call_as(&bed.writer.key.clone(), verbs::FORK, &fork, home());
+    let held = held_fork_naming_the_campaign(bed, &fork);
     assert!(matches!(held, core_gate::types::CallAnswer::Held { .. }), "a member's fork under a Grant by name asks: {held:?}");
     bed.vault.confirm_the_one_open_ask();
+    assert_eq!((bed.vault.open_asks().len(), bed.rows_in(&kinds::CANDIDATE)), (0, 1), "one yes covered the fork and the make it is bound with: the call named the campaign's row");
     let candidate = CandidateRef { campaign, hash: made_hash(&[INCUMBENT], &fork.change) };
     let (development, shown_cases) = bed.cohort(CasePurpose::Development, "dev", 2);
     let (held_out, sealed_cases) = bed.cohort(CasePurpose::HeldOut, "held", 2);

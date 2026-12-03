@@ -84,7 +84,8 @@ fn score(call: &Call, id: Id, place: Place, campaign: &CampaignRow, candidate: &
         let mut of_the_case: [BTreeMap<String, PartsPerMillion>; 2] = [BTreeMap::new(), BTreeMap::new()];
         for (arm, version) in arms.iter().enumerate() {
             let request = RunRequest { campaign: id, thing: thing.clone(), version: *version, case: case.source.clone() };
-            let ran: Ran = match call.fill(target::PORT, target::RUN, filler, place, &request)? {
+            // The run is bound to the case's row: a case that went with its source while the run was held is not run.
+            let ran: Ran = match call.fill(target::PORT, target::RUN, filler, place, &request, Some(&rows::case_key(cohort, &case.source)))? {
                 Step::Got(ran) => ran,
                 Step::Wait(waiting) => return Ok(Step::Wait(waiting)),
             };
@@ -127,7 +128,7 @@ fn score(call: &Call, id: Id, place: Place, campaign: &CampaignRow, candidate: &
                 let mut values = [None, None];
                 for (arm, version) in arms.iter().enumerate() {
                     let request = AxisRequest { axis: goal_axis.name.clone(), subject: AxisSubject::Version { thing: thing.clone(), version: *version }, from: campaign.opened_at, until: call.cx.at };
-                    match call.fill::<_, AxisValue>(axis::PORT, axis::VALUE, axis_filler, place, &request)? {
+                    match call.fill::<_, AxisValue>(axis::PORT, axis::VALUE, axis_filler, place, &request, None)? {
                         Step::Got(answer) => {
                             answer.value.map_or(Ok(()), |value| in_range(value, axis_filler))?;
                             values[arm] = answer.value;

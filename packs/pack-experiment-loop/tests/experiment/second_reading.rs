@@ -454,7 +454,7 @@ fn a_step_that_already_waits_spends_none_of_the_passes_steps_so_later_work_is_re
     let mut candidates = Vec::new();
     for change in ["a change", "another change"] {
         let fork = ForkArgs { campaign, parent: INCUMBENT, change: Some(change_row(change)) };
-        let held = bed.vault.call_as(&bed.writer.key.clone(), verbs::FORK, &fork, home());
+        let held = held_fork_naming_the_campaign(&mut bed, &fork);
         assert!(matches!(held, core_gate::types::CallAnswer::Held { .. }), "{held:?}");
         bed.vault.confirm_the_one_open_ask();
         candidates.push(CandidateRef { campaign, hash: made_hash(&[INCUMBENT], &fork.change) });
@@ -506,4 +506,31 @@ fn a_candidate_whose_verdict_was_unknown_is_not_served_on_an_older_cohort_and_is
     bed.vault.tick_after(HOUR_MS);
     let verdicts: Vec<_> = bed.verdicts(candidate).iter().map(|verdict| (verdict.cohort, verdict.word)).collect();
     assert_eq!((verdicts, bed.cohort_shown(older).state.servings), (vec![(middle, VerdictWord::Unknown), (newer, VerdictWord::Better)], 0));
+}
+
+// ---------------------------------------------------------------------------------------------
+// G. A call that may be held names the rows its request is made from
+// ---------------------------------------------------------------------------------------------
+
+/// A fork's make is bound to the campaign's row, and a held fork that names that row is asked once: the Owner's
+/// one yes covers the fork and its make. The campaign changes between another fork's ask and its yes (it is
+/// closed): that yes makes nothing.
+#[test]
+fn a_held_fork_that_names_the_campaigns_row_is_asked_once_and_makes_nothing_under_a_yes_once_the_campaign_changed() {
+    let mut bed = bed_asking(true);
+    let campaign = bed.open();
+    let fork = |change: &str| ForkArgs { campaign, parent: INCUMBENT, change: Some(change_row(change)) };
+    let held = held_fork_naming_the_campaign(&mut bed, &fork("a change"));
+    assert!(matches!(held, core_gate::types::CallAnswer::Held { .. }), "{held:?}");
+    assert_eq!(bed.vault.open_asks().len(), 1);
+    bed.vault.confirm_the_one_open_ask();
+    assert_eq!((bed.vault.open_asks().len(), bed.rows_in(&kinds::CANDIDATE)), (0, 1), "one yes: the fork and its make");
+    // A second fork is asked for; before the yes the Owner closes the campaign, so its row is another row.
+    let held = held_fork_naming_the_campaign(&mut bed, &fork("another change"));
+    let core_gate::types::CallAnswer::Held { held, .. } = held else { panic!("the second fork waits: {held:?}") };
+    let closed = bed.vault.owner_answer(verbs::CLOSE, &CampaignRef { campaign }, home());
+    bed.vault.done_or_confirmed(closed, &verbs::CLOSE);
+    bed.vault.answer_the_ask_of(held);
+    let _ = bed.vault.ticks_and_refusals(8);
+    assert_eq!((bed.rows_in(&kinds::CANDIDATE), bed.rows_in(&BENCH_VERSION)), (1, 1), "the yes covered the campaign as it stood at the ask: the filler made nothing after it changed");
 }

@@ -79,12 +79,16 @@ impl Call<'_> {
         let writer = self.core.memory().writer().unwrap_or(Writer { id: self.cx.actor.id, class: WriterClass::Agent });
         WriteContext { writer, at: self.cx.at }
     }
-    /// One call of a filler's entry. The pack's own act names the place of the row it works on.
-    pub fn fill<Q: Serialize, T: DeserializeOwned>(&self, port: Name, operation: Name, filler: &Name, place: Place, request: &Q) -> Result<Step<T>, Refusal> {
+    /// One call of a filler's entry. The pack's own act names the place of the row it works on. An entry that may be
+    /// held (a write of the filler's: make, run) is BOUND to the row of the pack's own that its request is made
+    /// from, at the version this act reads: when that row changed or went while the fill was held, the yes sends
+    /// nothing. The caller of the verb names the same row in `ActInput::binds`.
+    pub fn fill<Q: Serialize, T: DeserializeOwned>(&self, port: Name, operation: Name, filler: &Name, place: Place, request: &Q, made_from: Option<&RowKey>) -> Result<Step<T>, Refusal> {
         let to = PortCall::new(port, operation.clone()).filled_by(filler.clone());
         let to = if self.is_own() { to.at(place) } else { to };
         let unreadable = || Refusal::new(words::FILLER_ANSWER_UNREADABLE, format!("the answer of {filler} to {operation} does not read as the operation's answer form"));
-        match self.core.call_port(&to, &encode(request), None) {
+        let bound = made_from.and_then(|key| self.own_row(key).map(|row| core_pack_api::BoundEnvelope::of_row(key.clone(), row.version(), self.cx.actor.id)));
+        match self.core.call_port(&to, &encode(request), bound.as_ref()) {
             PortAnswer::Answered(bytes) => postcard::from_bytes(&bytes).map(Step::Got).map_err(|_| unreadable()),
             PortAnswer::Held(held) => Ok(Step::Wait(Answer::waiting_on(held))),
             other => Err(other.answered().err().unwrap_or_else(unreadable)),

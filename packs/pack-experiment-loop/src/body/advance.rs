@@ -105,10 +105,15 @@ impl<A: serde::Serialize> StepOf<'_, A> {
     }
 }
 
-/// The exposure or the confirm of one serving, with its mark under the cohort it serves.
-fn serving_step(campaign: Id, place: Place, of: WaitingStep, args: &ScoreArgs, cohort_place: Place) -> StepOf<'_, ScoreArgs> {
+/// The exposure or the confirm of one serving, with its mark under the cohort it serves. A confirm also names the
+/// cohort's cases this act is shown: each run it starts is bound to its case's row.
+fn serving_step<'a>(call: &Call, campaign: Id, place: Place, of: WaitingStep, args: &'a ScoreArgs, cohort_place: Place) -> StepOf<'a, ScoreArgs> {
     let verb = if of == WaitingStep::Expose { verbs::EXPOSE } else { verbs::CONFIRM };
-    StepOf { verb, of, mark: rows::waiting_serving_key(args.cohort, campaign, &args.candidate.hash, of), mark_place: cohort_place, place, args, binds: rows_of(args) }
+    let mut binds = rows_of(args);
+    if of == WaitingStep::Confirm {
+        binds.extend(call.own_rows(&kinds::CASE, &rows::prefix_under(args.cohort, &[rows::CASES])).into_iter().map(|(key, _)| RowKey::new(kinds::CASE, key)));
+    }
+    StepOf { verb, of, mark: rows::waiting_serving_key(args.cohort, campaign, &args.candidate.hash, of), mark_place: cohort_place, place, args, binds }
 }
 
 /// The trade-off of one verdict, with its mark under the campaign.
@@ -185,7 +190,7 @@ fn pass(call: &Call, only: Option<&BTreeSet<Id>>) -> Result<Answer, Refusal> {
     for round in [Standing::Fresh, Standing::Refused] {
         for (id, place, piece) in &work {
             let standing = match piece {
-                Work::Serve { args, cohort_place, exposed } => serving_step(*id, *place, if *exposed { WaitingStep::Confirm } else { WaitingStep::Expose }, args, *cohort_place).standing(call)?,
+                Work::Serve { args, cohort_place, exposed } => serving_step(call, *id, *place, if *exposed { WaitingStep::Confirm } else { WaitingStep::Expose }, args, *cohort_place).standing(call)?,
                 Work::Tradeoff { of, verdict } => tradeoff_step(*id, *place, of, verdict).standing(call)?,
             };
             if standing != round {
@@ -202,9 +207,9 @@ fn pass(call: &Call, only: Option<&BTreeSet<Id>>) -> Result<Answer, Refusal> {
             last = Some(*id);
             match piece {
                 Work::Serve { args, cohort_place, exposed } => {
-                    let served = *exposed || serving_step(*id, *place, WaitingStep::Expose, args, *cohort_place).tried(call, &mut batch)?;
+                    let served = *exposed || serving_step(call, *id, *place, WaitingStep::Expose, args, *cohort_place).tried(call, &mut batch)?;
                     // The confirm follows its exposure in the same step, unless it already waits.
-                    let confirm = serving_step(*id, *place, WaitingStep::Confirm, args, *cohort_place);
+                    let confirm = serving_step(call, *id, *place, WaitingStep::Confirm, args, *cohort_place);
                     if served && (*exposed || confirm.standing(call)? != Standing::Waits) && confirm.tried(call, &mut batch)? {
                         advanced.confirmed += 1;
                     } else {

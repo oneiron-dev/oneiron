@@ -298,6 +298,13 @@ pub fn owner_confirming<T: Serialize>(vault: &mut Vault, verb: Name, args: &T, p
     }
 }
 
+/// Wren's fork under the asking policy a new vault starts with: her call NAMES the campaign's row, the row the
+/// fork's make is bound to (`ActInput::binds`), so the Owner's one yes covers the fork and its make.
+pub fn held_fork_naming_the_campaign(bed: &mut Bed, fork: &ForkArgs) -> CallAnswer {
+    let frame = ActInput { args: bytes(fork), binds: vec![RowKey::by_id(pack_experiment_loop::kinds::CAMPAIGN, fork.campaign)], ..ActInput::default() };
+    bed.vault.call(Some(bed.writer.key), verbs::FORK, frame, home())
+}
+
 pub fn quality() -> Vec<GoalAxis> {
     vec![GoalAxis { name: QUALITY.into(), kind: AxisKind::Primary, from: AxisFrom::Cases }]
 }
