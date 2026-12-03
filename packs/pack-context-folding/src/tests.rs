@@ -18,6 +18,15 @@ fn the_declaration_is_pinned_and_reads_back_as_written_and_every_refusal_ends_in
     }
 }
 
+/// (the outside reading's MED 29) `fold.unmark` deletes the mark's row; `fold.mark` makes a new fold with a new number
+/// and handle, so it is no undo of the unmark: the unmark declares no undo. Run red: it declared `ByVerb fold.mark`.
+#[test]
+fn fold_unmark_declares_no_undo_since_a_new_mark_is_a_new_fold() {
+    let decl = declaration();
+    let unmark = decl.verbs.iter().find(|verb| verb.name == crate::verbs::UNMARK).expect("declared");
+    assert!(matches!(&unmark.access, core_pack_api::Access::Write { undo: Undo::Unstated, .. }), "{:?}", unmark.access);
+}
+
 mod body_rules {
     use crate::body::ledger_rows::span_sources;
     use crate::body::window::percent_of;
