@@ -361,6 +361,9 @@ impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
     fn state_claim(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewClaim) -> Result<(crate::ClaimId, core_rows::store::Batch), core_base::register::Refusal> {
         crate::body_moves::state_claim_from_shown(view, &|key| self.shows(view, key), kind, cx, new)
     }
+    fn state_claim_about_record(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, record: &RowKey, new: crate::NewClaim) -> Result<(crate::ClaimId, core_rows::store::Batch), core_base::register::Refusal> {
+        crate::body_moves::state_claim_about_record(view, SideRows(view), &|key| self.shows(view, key), &|_, _| true, &crate::moves::admits_none, kind, cx, record, new)
+    }
     fn put_table_row(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, row: core_rows::store::Draft, written_from: &[RowKey]) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
         self.table_row(view, kind, cx, row, written_from, None)
     }
