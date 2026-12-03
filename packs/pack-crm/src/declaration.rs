@@ -47,6 +47,8 @@ pub mod leans {
     pub const MAIL_MESSAGE: Name = Name::new("mail.message");
     pub const CALENDAR_EVENT: Name = Name::new("calendar.event");
     pub const MEETINGS_OUTCOME: Name = Name::new("meetings.outcome");
+    /// The kind of a note of the notes pack: what a campaign's house guide names.
+    pub const NOTES_NOTE: Name = Name::new("notes.note");
     /// The core's kind of a party outside the vault: what a membership is about.
     pub const CONTACT: Name = Name::new("memory.contact");
     /// The core's predicate of the claim that an address reaches a contact: where a member's address is read.

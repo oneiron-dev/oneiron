@@ -12,11 +12,12 @@ use super::rows::{self, entity_key};
 use super::{Call, done, refuse};
 use crate::forms::{CampaignAnswer, CampaignFields, CampaignId, CampaignLife, CampaignPut, CampaignRef, CampaignState, CampaignStored, CampaignView, LadderAnswer, LadderPut, ProgramAnswer, ProgramPut, ProgramStored, StepStored, StepView};
 use crate::step_rules::{EMAIL_CHANNEL, Lifecycle, ProgramDraft, StepBounds, StepDraft, StepOutbound, StepRefusal, check_name, check_program_draft, next_version, program_edits_open, require_current_version};
+use crate::declaration::leans;
 use crate::{keys, kinds, verbs, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{EntityId, NewRecord, RecordId, WriterClass};
+use core_pack_api::rows::memory::{EntityId, NewRecord, RecordId, WriterClass, record_key};
 use core_pack_api::rows::scope::{Place, level};
 use core_pack_api::rows::store::{Batch, Draft, Row, RowKey};
 
@@ -95,6 +96,10 @@ pub(crate) fn put(call: &Call, new: CampaignPut) -> Result<Answer, Refusal> {
     if let Some(ladder) = stored.ladder {
         rows::ladder(call, ladder)?;
     }
+    // The old "voice_guide_ref must name a NOTE": a guide is a note the act is shown.
+    if stored.guide.is_some_and(|guide| call.core.memory().read_row(call.view, &record_key(RecordId(guide))).is_none_or(|row| row.kind != leans::NOTES_NOTE)) {
+        return Err(refuse(words::STEP_INVALID, "a campaign's guide names a note that is shown here"));
+    }
     // The entity with its own fields, and its life beside it, written FROM the entity this batch puts.
     let fields = CampaignFields { origin: stored.origin.clone(), ladder: stored.ladder, guide: stored.guide, brief: stored.brief, postal_address: stored.postal_address.clone(), marking: stored.marking.clone() };
     let (campaign, batch) = rows::put_entity(call, &kinds::CAMPAIGN, stored.origin.clone(), place, &new.name, &fields, None, Vec::new())?;
@@ -122,12 +127,9 @@ pub(crate) fn set_state(call: &Call, verb: &Name, named: CampaignRef) -> Result<
     } else if verb == &verbs::CAMPAIGN_ARCHIVE {
         after.state = CampaignState::Archived;
     } else {
-        // The launch: from here its steps send. It needs a program with a first step, and names who launched.
+        // The launch: from here its steps send. It names who launched.
         if before.state != CampaignState::Draft {
             return Err(refuse(words::NOT_LAUNCHED, "only a draft campaign is launched; a paused one is resumed"));
-        }
-        if program(call, named.campaign).is_none_or(|program| program.steps.is_empty()) {
-            return Err(refuse(words::STEP_INVALID, "a campaign launches with a program of at least one step"));
         }
         after.state = CampaignState::Launched;
         after.launcher = Some(call.cx.actor.id);

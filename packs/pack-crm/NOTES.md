@@ -1,8 +1,8 @@
 # crm: notes of the first build
 
-- Lines of Rust: 4,238 of code (2,712 written in this build: `lib.rs`, `declaration.rs`, `forms.rs`, `body/`; 1,526
-  in the twelve modules of pure rules ported ahead of it, `PORTED.md`), 1,754 of tests (797 in the modules' own,
-  109 in `src/tests.rs`, 848 in `tests/crm/`). 5,992 lines in all.
+- Lines of Rust: 4,242 of code (2,716 written in this build: `lib.rs`, `declaration.rs`, `forms.rs`, `body/`; 1,526
+  in the twelve modules of pure rules ported ahead of it, `PORTED.md`), 1,756 of tests (797 in the modules' own,
+  109 in `src/tests.rs`, 850 in `tests/crm/`). 5,998 lines in all.
 - `cargo check -p pack-crm` after a one-line edit: 0.87 to 0.94 s; `cargo test -p pack-crm`: 4.9 to 8.9 s
   (`tools/crate_seconds.sh pack-crm`, three runs on the builders' machine under the load of other builds; the doors
   alone ran in 2.2 s on a quiet minute and in 22 s on a loaded one). 60 tests: 46 pure (the ported rules' properties
@@ -106,17 +106,18 @@ for each of four packs); a close, a reopen and more ticks with the same result o
 | Membership as claims, and its fold: `K/claims/*`, `K/enrollment/reconcile.rs` | 990 | `member_fold` (ported), `body/member.rs`, `body/rows.rs` | 247 + 333 + 135 |
 | Stages on named evidence: `K/stage/*` | 1,366 | `ladder`, `stage_moves` (ported), `body/stage.rs` | 222 + 198 + 236 |
 | The rules of enrolment: `K/enrollment/detection.rs`, `manual.rs`, `audience.rs` | 980 | `body/hear.rs`; the intake rule is `reconcile_intake`; the detection pass is `saved-query`'s | 203 |
-| Programs, steps and the step's send: `K/enrollment/program.rs`, `step_connector.rs`, `target.rs`, `K/step_body.rs`, `K/sender.rs` | 2,262 | `step_rules`, `opt_out_line`, `sticky_sender` (ported), `body/campaign.rs`, `body/send.rs` | 252 + 126 + 62 + 204 + 260 |
+| Programs, steps and the step's send: `K/enrollment/program.rs`, `step_connector.rs`, `target.rs`, `K/step_body.rs`, `K/sender.rs` | 2,262 | `step_rules`, `opt_out_line`, `sticky_sender` (ported), `body/campaign.rs`, `body/send.rs` | 252 + 126 + 62 + 206 + 260 |
 | The review of copy and its arms: `K/enrollment/copy_review.rs`, `copy_arms.rs`, `K/house_voice_guide.rs` | 1,009 | `copy_review_rule`, `arm_outcomes` (ported); a person's mark on the step | 98 + 51 |
 | Suppression, the one-click link, the sender that stays: `K/send_hygiene.rs`, `K/one_click_unsubscribe.rs`, `K/compliance/opt_out_language.rs` | 926 | `unsubscribe_link` (ported, not called: G24); the stop in `body/member.rs` | 42 |
 | The ladder as data, and its validator: `K/presets/*` | 853 | `ladder`, `consultancy_ladder` (ported); a ladder is a Record put by a verb (G93) | 169 |
 | The reads: `K/judgments.rs`, `K/surface/campaign.rs`, `membership.rs` | 1,306 | `fit_fold`, `judgment_rows` (ported); `crm.campaign.read`, `crm.members`, `crm.pipeline`, `crm.dossier` | 28 + 31 |
-| REWRITE: the declaration, the keys and the verbs (ten old files) | 1,462 | `lib.rs`, `declaration.rs`, `forms.rs`, `body/mod.rs` | 205 + 197 + 760 + 179 |
+| REWRITE: the declaration, the keys and the verbs (ten old files) | 1,462 | `lib.rs`, `declaration.rs`, `forms.rs`, `body/mod.rs` | 205 + 199 + 760 + 179 |
 | DROP: the queue and the frozen envelope, held asks, the ranking of homes, the private index | 4,340 | none; the invariants are doors: one entry is one send (sentences 3 and 5); a reviewed step sends the copy that was approved (sentence 3); `crm.members` is a read over claims | 0 |
 
-About 11,150 old lines ported or rewritten stand behind 4,238 new ones.
+About 11,150 old lines ported or rewritten stand behind 4,242 new ones.
 
-A second reading, as far as this build came. Three pieces of the old code were read again line by line:
+A second reading, as far as this build came. Three pieces of the old code were read again line by line, and a
+fourth by its refusals:
 - `K/enrollment/reconcile.rs` against `member_fold` and `body/member.rs`: the fold, its order of states, the merge
   of channels and the intake rule are the old file's. One rule the body had dropped is mended: a replacement head is
   written at the place of the oldest head it replaces (`keep_isolation_stamps`). One is not carried: the second
@@ -140,6 +141,11 @@ A second reading, as far as this build came. Three pieces of the old code were r
   check of a channel's sender when the enrolment is written (here the sender is read when a step is handed over: a
   sender that is no connected account sends nothing); the live counterparty contact of the (channel, sender) pair
   (no such row exists here: the address is the contact's own address claim); the stop's twins by a shared party key.
+- `K/surface/campaign.rs`, by its refusals only: a launch asked for no program in the old code, so the body's own
+  refusal of a launch with no step is taken out again (no new rule); a campaign's guide must name a note the act is
+  shown (`notes.note`; only its refusal is proved here, the notes pack is not in the doors' build). Kept as built: a
+  launch is of a draft (the old code also launched a paused campaign: here `crm.campaign.resume` does that, as the
+  brief declares it).
 The other pieces were NOT read against their old files in this build: the eleven other ported modules (none was
 changed), and the old files behind `body/campaign.rs`, the rest of `body/send.rs` (`K/sender.rs`, `K/step_body.rs`,
 `K/send_hygiene.rs` past its header) and the reads, which were built from the brief's rows and the ported rules' own
@@ -165,6 +171,9 @@ Expect findings there.
 - A STOP OF A PERSON WHO IS A MEMBER OF NO CAMPAIGN WRITES NOTHING: `crm.member.suppress` answers 0. The stop is
   kept on the memberships (one head for each campaign the person is in; read for every campaign from then on); a
   person-level stop with no membership is the sending pack's to keep (CRM-N4).
+- THE PAUSE AT THE COMPLAINT THRESHOLD is not built: the old `K/surface/campaign.rs` paused a campaign whose
+  complaints passed a rate and asked the owner whether to resume it. No complaint is told to this pack, and
+  `compliance.complaint_pause_ppm` is not read.
 - A HARD BOUNCE DOES NOT SUPPRESS. The old `K/send_hygiene.rs` (its first leg) wrote, in one turn, the bounce's
   fact, the stop on the channel and the member's head as suppressed; a soft bounce moved statistics only. Here mail
   tells this pack nothing of a bounce, hard or soft (its row of an outgoing message says sent, failed or not

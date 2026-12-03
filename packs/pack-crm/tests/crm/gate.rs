@@ -436,6 +436,8 @@ fn the_second_step_of_a_program_is_armed_when_mails_row_proves_the_first_sent_an
     assert!(read.name == "herons, two notes, renamed" && read.brief == Some(id("the offer's brief")) && read.steps.len() == 2 && read.steps[0].words == STEP_WORDS && read.steps[0].reviewed, "{read:?}");
     let stale = crm.answer(verbs::CAMPAIGN_PUT, &CampaignPut { campaign: Some(campaign), seen_version: made.version, name: "a stale edit".into(), ladder: None, guide: None, brief: None, postal_address: None, marking: None });
     assert_eq!(refused(stale).word, words::STALE_VERSION, "a put names the version its caller read");
+    let no_note = crm.answer(verbs::CAMPAIGN_PUT, &CampaignPut { campaign: Some(campaign), seen_version: edited.version, name: "a guide that is no note".into(), ladder: Some(crm.ladder), guide: Some(crm.ladder), brief: None, postal_address: None, marking: None });
+    assert_eq!(refused(no_note).word, words::STEP_INVALID, "a campaign's guide names a note, not any row");
     let launched = crm.launch(campaign);
     // Paused before the member's step fires: the firing is refused and nothing is drafted; a paused campaign
     // enrols nobody.
