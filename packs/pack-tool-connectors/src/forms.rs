@@ -38,8 +38,9 @@ pub enum ServerState {
 
 /// The class a tool's admission gave it, and the class of one planned batch: which call verb runs it. A tool's row
 /// holds `Read`, `Write` or `Destructive`; `Send` (added last, so stored forms keep their places) is the class of a
-/// write that reaches a person or the public outside the vault. Strictness is `rank`, not the order of the variants.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+/// write that reaches a person or the public outside the vault. The enum has no order: no code ranks classes by the
+/// place of a variant; `within` and `listed_under` say how two classes stand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToolClass {
     Read,
     Write,
@@ -48,9 +49,19 @@ pub enum ToolClass {
 }
 
 impl ToolClass {
-    /// Read < Write < Send < Destructive: a destructive call that also sends is called as `Destructive`.
-    pub fn rank(self) -> u8 {
-        match self { ToolClass::Read => 0, ToolClass::Write => 1, ToolClass::Send => 2, ToolClass::Destructive => 3 }
+    /// A batch of this class stays within a tool described as `described`: Read < Write < Destructive and
+    /// Read < Write < Send. Send and Destructive are each their own class: neither is within the other.
+    pub fn within(self, described: ToolClass) -> bool {
+        use ToolClass::*;
+        self == described || matches!((self, described), (Read, _) | (Write, Destructive | Send))
+    }
+
+    /// The classes a tool of this class is listed under in the compare of two declarations: each step of
+    /// Read < Write < Destructive up to its own, and a Send tool under Send alone, so that a move between Send and
+    /// any other class is never a narrowing and waits for the Owner's yes.
+    pub fn listed_under(self) -> &'static [ToolClass] {
+        use ToolClass::*;
+        match self { Read => &[Read], Write => &[Read, Write], Destructive => &[Read, Write, Destructive], Send => &[Send] }
     }
 }
 
@@ -480,8 +491,10 @@ pub struct ModulePlanned {
     pub requests: Vec<PlannedRequest>,
     /// What the call would do, in the module's words, for a destructive tool's preview.
     pub preview: Option<String>,
-    /// The class THIS batch holds, the strictest of its requests (`Read`, `Write`, `Send`, `Destructive`). Unset,
-    /// it is the strictest the tool describes. A class stricter than the tool describes is refused; the call runs
+    /// The class THIS batch holds, the strictest of its requests (`Read` < `Write` < `Send` or `Destructive`; a
+    /// batch that both sends and destroys is `Destructive`). Unset, it is the strictest the tool describes. A class
+    /// not within the one the tool describes (`ToolClass::within`: Send and Destructive are each their own class,
+    /// neither within the other) is refused; the call runs
     /// only under the verb of this class, any other is refused `tools.wrong_class` naming it. The form is
     /// positional (postcard): a module spells both fields.
     pub class: Option<ToolClass>,

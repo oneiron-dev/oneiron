@@ -101,10 +101,11 @@ impl ToolsBody {
                 };
                 let planned: ModulePlanned = postcard::from_bytes(&planned).map_err(|_| unreadable("the module's plan does not read as its form".into()))?;
                 // The class of a batch is read from the batch, the strictest winning; unsaid, it is the strictest the
-                // tool describes. Wider than described is not admitted; any verb but its own is refused, before
+                // tool describes. A class not within the one described (Send and Destructive are each their own
+                // class, neither within the other) is not admitted; any verb but its own is refused, before
                 // anything leaves (the ruling on the brief's G27).
                 let batch = planned.class.unwrap_or(described);
-                if batch.rank() > described.rank() {
+                if !batch.within(described) {
                     return Err(not_admitted(format!("the module planned a {batch:?} batch for a tool admitted as at most {described:?}")));
                 }
                 if batch != class {

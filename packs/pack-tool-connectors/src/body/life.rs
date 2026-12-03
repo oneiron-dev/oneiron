@@ -42,7 +42,7 @@ fn thing(tool: &ToolRow) -> slate::Thing {
 /// permission the new listing adds is a widening, and so is a schema that does not narrow.
 fn declared(tool: &ToolRow) -> ToolDeclaration {
     let mut permissions: BTreeSet<String> = tool.header_parameters.iter().map(|header| format!("header:{header}")).collect();
-    permissions.extend([ToolClass::Write, ToolClass::Destructive].into_iter().filter(|class| tool.class >= *class).map(|class| format!("class:{class:?}")));
+    permissions.extend(tool.class.listed_under().iter().map(|class| format!("class:{class:?}")));
     permissions.extend([DataClass::Personal, DataClass::Secret, DataClass::Header].into_iter().filter(|ceiling| tool.data_ceiling >= *ceiling).map(|ceiling| format!("shown:{ceiling:?}")));
     permissions.extend(tool.price_micros.map(|_| "spends".to_owned()));
     permissions.extend(sends_outward(tool.class, tool.stays_inside).then(|| "sends_outward".to_owned()));
@@ -435,4 +435,45 @@ fn switched_on(row: &ServerRow) -> Result<(), Refusal> {
 /// The refusal of a hash that is not the current one: its text ends in the current hash.
 pub(super) fn stale(current: &Id) -> Refusal {
     refuse(words::STALE_HASH, format!("the hash named is not the current one; current: {}", super::hex(current)))
+}
+
+#[cfg(test)]
+mod class_tests {
+    use super::*;
+    use crate::bounds::ParseBounds;
+
+    fn tool(class: ToolClass) -> ToolRow {
+        ToolRow { name: "t".into(), description: "d".into(), input_schema: "{}".into(), output_schema: None, header_parameters: Vec::new(), class, data_ceiling: DataClass::Public, price_micros: None, http: None, hash: Id::of(crate::purposes::TOOL_HASH, &[]), state: ToolState::Admitted, finding: None, lifted_for: None, staged: None, name_trips: false, stays_inside: false, rules_not_run: Vec::new() }
+    }
+
+    fn classes_listed(class: ToolClass) -> Vec<String> {
+        declared(&tool(class)).permissions.into_iter().filter(|permission| permission.starts_with("class:")).collect()
+    }
+
+    /// A tool a module describes as Send is listed under class:Send and under no other class; a destructive tool
+    /// is not listed under class:Send. No class is ranked by the place of its variant.
+    #[test]
+    fn a_tool_described_as_send_is_listed_under_class_send_and_no_other_class() {
+        assert_eq!(classes_listed(ToolClass::Send), ["class:Send"]);
+        assert_eq!(classes_listed(ToolClass::Destructive), ["class:Destructive", "class:Read", "class:Write"]);
+        assert_eq!(classes_listed(ToolClass::Write), ["class:Read", "class:Write"]);
+        assert!(!ToolClass::Send.within(ToolClass::Destructive) && !ToolClass::Destructive.within(ToolClass::Send));
+        assert!(ToolClass::Write.within(ToolClass::Send) && ToolClass::Write.within(ToolClass::Destructive));
+    }
+
+    /// A tool re-described between Send and any other class, Destructive to Send and back among them, waits for the
+    /// Owner's yes in the compare of two declarations; a destructive tool re-described as a write still narrows.
+    #[test]
+    fn a_tool_re_described_between_send_and_another_class_waits_for_the_yes() {
+        let asks_again = |was: ToolClass, next: ToolClass| {
+            let resolve = |class| ResolvedDeclaration::resolve(vec![declared(&tool(class))], &ParseBounds::default()).expect("one tool resolves");
+            DeclarationDrift::between(&resolve(was), &resolve(next), "r", "r").ask_again_tools.contains("t")
+        };
+        for other in [ToolClass::Destructive, ToolClass::Write, ToolClass::Read] {
+            assert!(asks_again(other, ToolClass::Send), "{other:?} to Send");
+            assert!(asks_again(ToolClass::Send, other), "Send to {other:?}");
+        }
+        assert!(!asks_again(ToolClass::Destructive, ToolClass::Write), "a narrowing carries its yes");
+        assert!(asks_again(ToolClass::Write, ToolClass::Destructive));
+    }
 }
