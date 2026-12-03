@@ -529,7 +529,8 @@ pub enum SendState {
     /// connected).
     AlreadyStands,
     /// The press was asked, and the box tells nothing of its step on the run again (no answer at hand, or the step is
-    /// unknown to it): the outcome is not known, nothing is pressed again, and a person looks.
+    /// unknown to it): the outcome is not known and nothing is pressed again; the look-up reads it back as a press
+    /// (taken only on proof).
     NotKnown { reason: String },
 }
 

@@ -538,8 +538,10 @@ fn lookup(cx: &ActContext, view: &dyn View, request: LookupRequest, core: &dyn C
         SendState::NotPressed { reason } => {
             return answer(&LookedUp::Refused { reason: reason.clone() }, Batch::new());
         }
-        SendState::Asked | SendState::NotKnown { .. } => return answer(&LookedUp::CannotTell, Batch::new()),
-        SendState::Pressed => {}
+        SendState::Asked => return answer(&LookedUp::CannotTell, Batch::new()),
+        // Not known (the box would not tell the step's end, e.g. while a person was awaited) is read back as a press:
+        // taken only on proof.
+        SendState::Pressed | SendState::NotKnown { .. } => {}
     }
     // The whole look, every page; a person who holds the seat: wait for them; anything else: cannot tell.
     let observed = match look(core, row.seat) {

@@ -78,10 +78,11 @@ fn after_the_no_a_refused_clear_says_the_words_may_still_stand_in_the_box() {
 }
 
 /// HIGH body.rs:279: when the box gives no answer at hand on the run again, or does not know the step, the outcome is
-/// NOT KNOWN: the send answers Unknown (never Failed, never a second press), the journal says so, and the look-up
-/// cannot tell.
+/// NOT KNOWN: the send answers Unknown (never Failed, never a second press) and the journal says so. MED body.rs:518
+/// (the fourth reading): the look-up reads a not-known row back as a pressed one: taken on proof, waits while a
+/// person holds the seat, else cannot tell.
 #[test]
-fn when_the_box_tells_nothing_of_the_step_the_run_again_answers_not_known_and_presses_nothing_again() {
+fn when_the_box_tells_nothing_of_the_step_the_run_again_answers_not_known_and_the_look_up_reads_it_back() {
     for forgets in [false, true] {
         let mut bench = Bench::new(Site::PressIsHeld);
         let request = bench.request("send", "send 1", THREAD, WORDS);
@@ -93,9 +94,15 @@ fn when_the_box_tells_nothing_of_the_step_the_run_again_answers_not_known_and_pr
         }
         assert_eq!((bench.again(&verbs::ENCODE, &request, one(ADA.1)).unwrap(), bench.core.asks.get(), bench.pressed()), (Encoded::Unknown, 1, 1), "not known; no second ask or press");
         assert_eq!(bench.journal()[0].state, SendState::NotKnown { reason: "step_not_told".into() });
-        let ask = LookupRequest { identity: id("identity"), key: id("send 1") };
-        assert_eq!(bench.run::<_, LookedUp>(&verbs::LOOKUP, &ask, Vec::new()).unwrap(), LookedUp::CannotTell);
         assert_eq!((bench.send("send 1").unwrap(), bench.pressed()), (Encoded::Unknown, 1));
+        let ask = LookupRequest { identity: id("identity"), key: id("send 1") };
+        let look_up = |bench: &mut Bench| bench.run::<_, LookedUp>(&verbs::LOOKUP, &ask, Vec::new()).unwrap();
+        assert_eq!(look_up(&mut bench), LookedUp::Taken { service_id: "urn:li:msg:2".into() }, "the message that went is proved");
+        bench.core.site.set(Site::PersonHoldsTheSeat);
+        assert_eq!(look_up(&mut bench), LookedUp::WaitsForAPerson, "a person holds the seat: the look-up waits");
+        bench.core.site.set(Site::Shows);
+        bench.core.messages.borrow_mut().pop();
+        assert_eq!(look_up(&mut bench), LookedUp::CannotTell, "no proof on the page: cannot tell");
     }
 }
 
