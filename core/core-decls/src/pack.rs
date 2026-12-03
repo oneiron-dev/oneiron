@@ -16,6 +16,10 @@ pub mod warnings {
     /// The pack's code is in force and its own tests have not passed yet: they run at the next tick and their verdict
     /// is recorded on the catalogue row (`keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS` is off).
     pub const CODE_NOT_TESTED_YET: Name = Name::new("pack.code_not_tested_yet");
+    /// The pack's code is in force and its own tests ran and FAILED for this hash: a failed verdict switches nothing
+    /// off, so the code keeps running; the catalogue listing carries the verdict. Answered by an install of that hash
+    /// and by `pack.record_verdict` when it records the failure.
+    pub const CODE_TESTS_FAILED: Name = Name::new("pack.code_tests_failed");
     /// `pack.lift_hold` found no hold on the pack (it is in force, off, or nothing of it waits): nothing was written.
     pub const NOTHING_WAS_HELD: Name = Name::new("pack.nothing_was_held");
 }
