@@ -8,8 +8,8 @@ After the first mend:
   29 doors through the base host run in 2.4 to 7.5 s as the load moves, the 72 tests of the pure parts in under
   0.05 s (`tools/test_change.py`: 101 passed, 0 failed, 0 ignored; in 3.2 s at a load of 29 with one test fewer,
   in 14.0 s at a load of 42).
-- Lines of Rust: 8,187 in the crate. The mend added 554 and took out 198 lines of code (the body, the forms, the
-  declaration, the names) and added 584 and took out 115 lines of tests; the second ports run brought 657
+- Lines of Rust: 8,187 in the crate. The mend added 553 and took out 198 lines of code (the body, the forms, the
+  declaration, the names) and added 622 and took out 115 lines of tests; the second ports run brought 657
   (`src/market_islands.rs`, `src/planner_question.rs`, `src/solo_receipt.rs`).
 
 At the first build (load 6 to 28): check 0.43 to 0.55 s; tests 2.73 to 3.23 s; 6,668 lines, 1,856 of them tests.
