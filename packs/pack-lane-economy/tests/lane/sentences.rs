@@ -112,6 +112,13 @@ fn verdict(arm: Id, rung: u8) -> VerdictArgs {
     VerdictArgs { arm, rung, contract_sha256: CONTRACT.into(), units: Vec::new(), result: Some(result), numbers: vec![("pass_rate_per_mille".into(), 812)], text: "the rung met its bar".into(), evidence: Vec::new() }
 }
 
+/// The rows of one table as they are stored (key and row, its stamp included), after a close.
+fn stored_rows_of(vault: &mut Vault, table: &Name) -> Vec<(RowKey, core_pack_api::rows::store::Row)> {
+    let rows = vault.stored_rows().into_iter().filter(|(key, _)| &key.table == table).collect();
+    vault.reopen();
+    rows
+}
+
 fn stored(vault: &mut Vault, table: &Name) -> Vec<RowKey> {
     let keys = vault.stored_rows().into_iter().filter(|(key, _)| &key.table == table).map(|(key, _)| key).collect();
     vault.reopen();
@@ -282,8 +289,18 @@ fn after_a_close_and_a_reopen_one_tick_writes_the_notice_of_an_overdue_review_on
     vault.reopen();
     let report = vault.tick_after(DAY_MS + 1_000);
     assert!(report.refused.is_empty(), "the job's firing is not refused: {:?}", report.refused);
-    vault.ticks(3);
-    vault.tick_after(8 * DAY_MS);
+    // The due tick itself ran the job, with its receipt, and wrote the notice.
+    let fired = |receipts: &[core_gate::types::Receipt]| receipts.iter().filter(|r| r.verb == pack_lane_economy::jobs::REVIEW_OVERDUE).count();
+    let wrote = report.receipts.iter().filter(|r| r.verb == pack_lane_economy::jobs::REVIEW_OVERDUE && r.word == Some(Name::new("lane.review_overdue"))).count();
+    assert_eq!(wrote, 1, "one firing at the due tick wrote the notice, with its receipt");
+    let at_due: LaneSeen = vault.owner(verbs::GET, &Nothing {}, lane);
+    assert_eq!(at_due.notices.len(), 1, "the notice is there right after the due tick");
+    let notice_row = stored_rows_of(&mut vault, &kinds::NOTICE);
+    // Later ticks fire nothing again and write no new revision of the notice.
+    let mut later = vault.ticks(3);
+    later.extend(vault.tick_after(8 * DAY_MS).receipts);
+    assert_eq!(fired(&later), 0, "the job does not fire again");
+    assert_eq!(stored_rows_of(&mut vault, &kinds::NOTICE), notice_row, "the notice is the same row, not written again");
     let late: LaneSeen = vault.owner(verbs::GET, &Nothing {}, lane);
     assert_eq!(late.notices.len(), 1, "one notice, after more ticks too");
     assert_eq!((late.notices[0].about, late.notices[0].arm, late.notices[0].rung), (NoticeAbout::ReviewOverdue, Some(arm), Some(1)));
