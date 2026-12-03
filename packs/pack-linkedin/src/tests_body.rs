@@ -113,6 +113,8 @@ struct TheBox {
     page_text_only: Cell<bool>,
     /// The box refuses the act that clears the message box.
     refuses_clear: Cell<bool>,
+    /// The box refuses to prepare the press (the page changed after the words were typed).
+    refuses_prepare: Cell<bool>,
     /// From this look on (1: the first), a profile that showed its control to connect shows it pending.
     pending_from_look: Cell<Option<u32>>,
     looks: Cell<u32>,
@@ -151,6 +153,7 @@ impl TheBox {
             own_by_name: Cell::new(false),
             page_text_only: Cell::new(false),
             refuses_clear: Cell::new(false),
+            refuses_prepare: Cell::new(false),
             pending_from_look: Cell::new(None),
             looks: Cell::new(0),
         }
@@ -373,6 +376,9 @@ impl CoreCalls for TheBox {
             return done(&Steps { steps: steps.collect() });
         }
         if verb == &browser::PRESS_PREPARE {
+            if self.refuses_prepare.get() {
+                return InnerCall::Refused(Refusal::new(Name::new("browser.page_changed"), "the page changed under the act"));
+            }
             let PressArgs { seat, target } = postcard::from_bytes(&frame.args).unwrap();
             self.prepared.borrow_mut().push(target);
             let step = id(&format!("prepared {}", self.prepared.borrow().len()));

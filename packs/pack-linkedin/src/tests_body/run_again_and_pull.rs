@@ -77,6 +77,17 @@ fn after_the_no_a_refused_clear_says_the_words_may_still_stand_in_the_box() {
     assert_eq!(bench.run::<_, LookedUp>(&verbs::LOOKUP, &ask, Vec::new()).unwrap(), LookedUp::Refused { reason });
 }
 
+/// The twin of MED body.rs:437 (the fourth reading) in the first run: a box that refuses to prepare the press after
+/// the words are typed leaves nothing typed; the journal and the answer say why.
+#[test]
+fn a_press_the_box_will_not_prepare_after_the_words_are_typed_leaves_nothing_typed() {
+    let mut bench = Bench::new(Site::Shows);
+    bench.core.refuses_prepare.set(true);
+    assert_eq!(bench.send("send 1").unwrap(), Encoded::Failed { reason: "browser.page_changed".into() });
+    assert_eq!((bench.pressed(), bench.core.composer.borrow().clone()), (0, None), "nothing pressed, the words cleared");
+    assert_eq!(bench.journal()[0].state, SendState::NotPressed { reason: "browser.page_changed".into() });
+}
+
 /// HIGH body.rs:279: when the box gives no answer at hand on the run again, or does not know the step, the outcome is
 /// NOT KNOWN: the send answers Unknown (never Failed, never a second press) and the journal says so. MED body.rs:518
 /// (the fourth reading): the look-up reads a not-known row back as a pressed one: taken on proof, waits while a

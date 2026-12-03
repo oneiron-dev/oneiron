@@ -356,7 +356,11 @@ fn encode(cx: &ActContext, view: &dyn View, request: EncodeRequest, recipients: 
                 return not_pressed(core, &request, row, &binds, seat, Some(&composer), "not_typed");
             }
             // A FRESH LOOK: the same conversation, signed in as the member, and exactly the words in the message box.
-            let fresh = look(core, seat)?;
+            // A look refused after the words are typed leaves nothing typed either.
+            let fresh = match look(core, seat) {
+                Ok(fresh) => fresh,
+                Err(refusal) => return not_pressed(core, &request, row, &binds, seat, Some(&composer), refusal.word.as_str()),
+            };
             let same = signed_in_as(&fresh, &member).is_ok()
                 && conversation::thread_id_from_url(&fresh.address).as_deref() == Some(request.thread.as_str())
                 && conversation::composer(&fresh).is_some_and(|row| row.target == composer && row.value.as_deref() == Some(text.as_str()));
@@ -384,10 +388,11 @@ fn encode(cx: &ActContext, view: &dyn View, request: EncodeRequest, recipients: 
         }
     };
     // A PRESS IS TWO CALLS: the step is prepared (frozen), then that step is pressed, named in the frame.
-    let prepared = match step(core, &browser::PRESS_PREPARE, &PressArgs { seat, target }, &binds)? {
-        Step::Held(held) => return Ok(Answer::waiting_on(held)),
-        Step::Started(Some(prepared)) => prepared,
-        Step::Started(None) => {
+    let prepared = match step(core, &browser::PRESS_PREPARE, &PressArgs { seat, target }, &binds) {
+        Err(refusal) => return not_pressed(core, &request, row, &binds, seat, typed_into.as_ref(), refusal.word.as_str()),
+        Ok(Step::Held(held)) => return Ok(Answer::waiting_on(held)),
+        Ok(Step::Started(Some(prepared))) => prepared,
+        Ok(Step::Started(None)) => {
             return not_pressed(core, &request, row, &binds, seat, typed_into.as_ref(), "press_not_prepared");
         }
     };
