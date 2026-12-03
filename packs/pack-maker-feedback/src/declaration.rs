@@ -21,9 +21,6 @@ pub const TRIAGE_SKILL: &[u8] = include_bytes!("../skills/feedback-triage/SKILL.
 /// The code host of the request table: the one host whose shapes the pack knows before a maker is bound.
 pub const CODE_HOST: &str = "api.github.com";
 
-/// The most bytes of one note or bundle that comes in, today: the old inbox's limits row.
-pub const INBOX_MAX_BYTES: i64 = 128 * 1024;
-
 /// The pack's declaration.
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
@@ -55,12 +52,19 @@ pub fn declaration() -> Declaration {
     d
 }
 
-/// The table of outside requests. A maker's own address is read from the row an Owner bound (a host known only
-/// at run time): with the maker's token it leaves to the destination the token's binding names, and no row here
-/// can name it. The code host's shape for filing an issue is known and declared (ruling (b): its terms are not
-/// policed). The read of a maker's issues is not built, so its shape is not declared.
+/// The table of outside requests: one row for every shape the pack sends. The code host's shape for filing an
+/// issue is known and declared (ruling (b): its terms are not policed). A maker's own address is read from the
+/// row an Owner bound, a host known only at run time: its row is the destination of the maker's kept login, a
+/// POST to the bound path, and it covers only a request that carries that login to its binding's destination.
+/// A send with no login to such a host has no row and does not leave (need G19). The read of a maker's issues
+/// is not built, so its shape is not declared.
 fn declared_requests() -> RequestTable {
-    RequestTable { shapes: vec![RequestShape { host: CODE_HOST.into(), method: "POST".into(), path: "/repos/*/*/issues".into(), class: RequestClass::Send }] }
+    RequestTable {
+        shapes: vec![
+            RequestShape { host: CODE_HOST.into(), method: "POST".into(), path: "/repos/*/*/issues".into(), class: RequestClass::Send },
+            RequestShape::at_the_bound_logins_destination("POST", "/**", RequestClass::Send),
+        ],
+    }
 }
 
 /// The kinds, each with what it is erased with.
@@ -122,7 +126,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
 }
 
 /// The Setting keys, each with its default and its mark. The plain connection stands before a secret leaving
-/// and is RISKY (the brief's ruling (a)); the inbox's three are normal.
+/// and is RISKY (the brief's ruling (a)); the inbox's three are normal. The flood keys are the only limit of the
+/// pack's on what comes in: it holds no bound of bytes of its own (a frame's bounds are the core's).
 fn declared_keys() -> Vec<KeyDecl> {
     let off = |name: Name| KeyDecl::new(name, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter);
     let int = |name: Name, value: i64| KeyDecl::new(name, Value::Int(value), Value::Int(0), CompareRule::SmallerIsStricter);
@@ -130,8 +135,6 @@ fn declared_keys() -> Vec<KeyDecl> {
         // Intent 8613: the Owner may relax the encrypted connection; off and unreadable keep it required.
         off(keys::SEND_PLAIN_HTTP).risky(),
         off(keys::INBOX_OPEN),
-        // The old limits row of the inbox's body: 128 KiB (old `crates/oneiron-server/src/config/limits.rs`).
-        int(keys::INBOX_MAX_BYTES, INBOX_MAX_BYTES),
         int(keys::INBOX_FLOOD_PER_SENDER, i64::from(DEFAULT_FLOOD_PER_SENDER)),
         int(keys::INBOX_FLOOD_ALL, i64::from(DEFAULT_FLOOD_ALL)),
     ]

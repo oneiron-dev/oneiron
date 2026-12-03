@@ -110,7 +110,7 @@ fn the_bytes_a_send_carries_are_what_a_makers_inbox_takes() {
     // The same vault stands in for the maker's: its inbox is another place.
     done(vault.set(None, pack_maker_feedback::keys::INBOX_OPEN, Value::Bool(true)), &core_pack_api::base::register::Name::new("setting.set"));
     vault.ticks(1);
-    let arrives = |bytes: Vec<u8>| TakeArgs { note: None, category: None, bundle: Some(bytes), encoding: Some(encoding.clone()), sender: None };
+    let arrives = |bytes: Vec<u8>| TakeArgs { note: None, category: None, bundle: Some(bytes), encoding: Some(encoding.clone()) };
     let taken: Taken = vault.owner(verbs::TAKE, &arrives(left.clone()), elsewhere());
     let arrived: Vec<ArrivedSeen> = vault.owner(verbs::ARRIVED_LIST, &ListArgs::default(), elsewhere());
     assert_eq!(arrived.len(), 1);

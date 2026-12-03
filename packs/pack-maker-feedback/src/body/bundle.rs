@@ -46,6 +46,17 @@ pub(super) struct DeliveryRow {
     pub at: Moment,
 }
 
+/// The field of a bundle's record that holds the mark of the report's words it was made from.
+pub(super) const ISSUE_WORDS: &str = "issue_words";
+
+/// The mark of a report's words as they stand: its note and its proposed fix. A bundle keeps the mark of the
+/// words it was made from (the filter may have changed the bytes, so the bytes do not say); a send reads the
+/// report again and compares.
+pub(super) fn words_mark(issue: &IssueSeen) -> String {
+    let (problem, fix) = issue.fix.as_ref().map_or(("", ""), |fix| (fix.problem.as_str(), fix.fix.as_str()));
+    Id::of(purposes::ISSUE_WORDS, &[issue.note.as_bytes(), problem.as_bytes(), fix.as_bytes()]).to_hex()
+}
+
 pub(super) fn bundle_refused(why: BundleRefused) -> Refusal {
     Refusal::new(words::BUNDLE_REFUSED, format!("the bundle is refused by its own rules: {why:?}"))
 }
@@ -104,6 +115,7 @@ pub(super) fn preview(body: &FeedbackBody, cx: &ActContext, view: &dyn View, cor
     let (RouteSeen::Maker { maker, hub, .. }, ReportDisclosure::NeedsApproval) = (seen, report_disclosure(&route, true)) else {
         return Err(Refusal::new(words::LOCAL_REPORT, "the issue's subject came from no one maker: its report stays in the vault"));
     };
+    let made_from = words_mark(&issue);
     let category: FeedbackCategory = serde_json::from_value(serde_json::Value::String(args.category)).map_err(|_| bundle_refused(BundleRefused::InvalidField("category")))?;
     let bundle = FeedbackBundle {
         category,
@@ -131,6 +143,7 @@ pub(super) fn preview(body: &FeedbackBody, cx: &ActContext, view: &dyn View, cor
         ("encoding".to_string(), encoding.as_str().to_string()),
         ("digest".to_string(), digest.clone()),
         ("filter".to_string(), if filter == FilterState::Filtered { "filtered" } else { "not_filtered" }.to_string()),
+        (ISSUE_WORDS.to_string(), made_from),
     ]);
     let origin = Id::of(purposes::BUNDLE, &[&args.issue.to_stored(), &maker.to_stored(), &cx.act.to_stored()]).to_stored().to_vec();
     // Written from the issue: the issue's erase takes the bundle, and the bundle is read by the issue's readers.

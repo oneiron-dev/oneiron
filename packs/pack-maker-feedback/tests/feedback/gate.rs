@@ -123,20 +123,23 @@ fn a_send_the_makers_host_refuses_is_not_delivered_and_a_retry_sends_the_same_by
     assert_eq!(vault.filed_bytes(0).1, shown.bytes, "the retry carried the kept bytes");
 }
 
-/// Sentence 8, as far as the core lets it be tried (a caller with no Grant is need G16): a note lands through
-/// `feedback.take` only while the inbox is open; the answer holds an id and nothing else; a Member who reaches
-/// another place than the inbox's reads nothing of what arrived, by the pack's list or by the core's own search;
-/// the flood keys and the byte bound of the old inbox refuse past their numbers.
+/// Sentence 8, as far as the core lets it be tried: a note lands through `feedback.take` only while the inbox is
+/// open; the answer holds an id and nothing else; a Member who reaches another place than the inbox's reads
+/// nothing of what arrived, by the pack's list or by the core's own search, and the pack's list is no Member's
+/// power at the inbox's own place; the pack holds no bound of bytes, and the flood keys refuse past their
+/// numbers. NOT proved here: a caller with no Grant (need G16; the caller is the Owner), and the core's search
+/// by a Member of the inbox's OWN place (Memory shows a record to every reader whose reach covers its place:
+/// need MAKER-N5).
 #[test]
 fn a_note_lands_through_take_its_answer_reads_nothing_a_member_does_not_read_what_arrived_and_the_flood_keys_refuse() {
     use core_gate::core_body::part_a::memory as memory_verbs;
     use core_pack_api::base::register::Name;
     let inbox = elsewhere;
     let mut vault = Vault::installed();
-    let note = |text: &str| TakeArgs { note: Some(text.into()), category: Some("papercut".into()), bundle: None, encoding: None, sender: Some([7; 16]) };
+    let note = |text: &str| TakeArgs { note: Some(text.into()), category: Some("papercut".into()), bundle: None, encoding: None };
     let shut = refused(vault.owner_answer(verbs::TAKE, &note("the saffron lantern flickers"), inbox()));
     assert_eq!(shut.word, words::INBOX_SHUT, "{}", shut.why);
-    for (key, value) in [(keys::INBOX_OPEN, Value::Bool(true)), (keys::INBOX_FLOOD_PER_SENDER, Value::Int(2)), (keys::INBOX_MAX_BYTES, Value::Int(64))] {
+    for (key, value) in [(keys::INBOX_OPEN, Value::Bool(true)), (keys::INBOX_FLOOD_ALL, Value::Int(2))] {
         done(vault.set(None, key, value), &Name::new("setting.set"));
     }
     vault.ticks(1);
@@ -158,16 +161,53 @@ fn a_note_lands_through_take_its_answer_reads_nothing_a_member_does_not_read_wha
     assert!(matches!(vault.call_as(&mia.key, verbs::ARRIVED_LIST, &ListArgs::default(), inbox()), CallAnswer::Refused { .. }), "she holds no power at the inbox");
     let not_hers = refused(vault.call_as(&mia.key, verbs::ARRIVED_LIST, &ListArgs::default(), home()));
     assert_eq!(not_hers.word.as_str(), "grant.missing_power", "the list is no Member's power: {}", not_hers.why);
+    // A Member of the inbox's OWN place, who is no Admin: the pack's list is not hers.
+    let ines = vault.let_in("Ines", Some(inbox()));
+    let not_hers = refused(vault.call_as(&ines.key, verbs::ARRIVED_LIST, &ListArgs::default(), inbox()));
+    assert_eq!(not_hers.word.as_str(), "grant.missing_power", "the list is no Member's power at the inbox either: {}", not_hers.why);
 
+    // The pack holds no bound of bytes: a note longer than the old inbox took (128 KiB) lands. Then the hour's
+    // number for everyone is met, and the flood key refuses.
+    done(vault.owner_answer(verbs::TAKE, &note(&"x".repeat(128 * 1024 + 1)), inbox()), &verbs::TAKE);
+    let flood = refused(vault.owner_answer(verbs::TAKE, &note("a third note"), inbox()));
+    assert_eq!(flood.word, words::INBOX_FLOOD, "{}", flood.why);
+}
+
+/// The sender of the flood count is the act's proved caller, never a word of the input: one caller meets
+/// `feedback.inbox.flood.per_sender` whatever its notes say, an input that names a sender (the form before this
+/// rule) is not read and lands nothing, and another caller is counted for herself.
+#[test]
+fn one_caller_meets_the_flood_number_per_sender_and_an_input_that_names_a_sender_lands_nothing() {
+    use core_pack_api::base::register::Name;
+    #[derive(serde::Serialize)]
+    struct NamingASender {
+        note: Option<String>,
+        category: Option<String>,
+        bundle: Option<Vec<u8>>,
+        encoding: Option<String>,
+        sender: Option<[u8; 16]>,
+    }
+    let inbox = elsewhere;
+    let mut vault = Vault::installed();
+    for (key, value) in [(keys::INBOX_OPEN, Value::Bool(true)), (keys::INBOX_FLOOD_PER_SENDER, Value::Int(2))] {
+        done(vault.set(None, key, value), &Name::new("setting.set"));
+    }
+    vault.ticks(1);
+    let note = |text: &str| TakeArgs { note: Some(text.into()), category: None, bundle: None, encoding: None };
+    done(vault.owner_answer(verbs::TAKE, &note("a first note"), inbox()), &verbs::TAKE);
     done(vault.owner_answer(verbs::TAKE, &note("a second note"), inbox()), &verbs::TAKE);
     let flood = refused(vault.owner_answer(verbs::TAKE, &note("a third note"), inbox()));
     assert_eq!(flood.word, words::INBOX_FLOOD, "{}", flood.why);
-    let other_sender = TakeArgs { sender: Some([9; 16]), ..note("a note from another sender") };
-    done(vault.owner_answer(verbs::TAKE, &other_sender, inbox()), &verbs::TAKE);
-    let empty = refused(vault.owner_answer(verbs::TAKE, &TakeArgs { note: Some("  ".into()), ..other_sender.clone() }, inbox()));
-    assert_eq!(empty.word, words::NOTE_REFUSED);
-    let long = refused(vault.owner_answer(verbs::TAKE, &TakeArgs { note: Some("x".repeat(65)), ..other_sender }, inbox()));
-    assert_eq!(long.word, words::NOTE_TOO_LONG, "{}", long.why);
+    let named = NamingASender { note: Some("a note that names its sender".into()), category: None, bundle: None, encoding: None, sender: Some([9; 16]) };
+    let unread = refused(vault.owner_answer(verbs::TAKE, &named, inbox()));
+    assert_eq!(unread.word, words::INPUT_UNREADABLE, "{}", unread.why);
+    // Another caller, an Admin of the inbox's place, is another sender: her note lands.
+    let ada = vault.let_in("Ada", None);
+    vault.give(Holder::person(ada.person), Some(core_pack_api::decls::grant::roles::ADMIN), &[], Reach::At(inbox()));
+    let hers = vault.call_as(&ada.key, verbs::TAKE, &note("a note of another caller"), inbox());
+    assert!(matches!(hers, CallAnswer::Done { .. }), "another caller is counted for herself: {hers:?}");
+    let arrived: Vec<ArrivedSeen> = vault.owner(verbs::ARRIVED_LIST, &ListArgs::default(), inbox());
+    assert_eq!(arrived.len(), 3, "the refused notes landed nothing");
 }
 
 /// Sentence 9, the secret leaving: a Member cannot set one of the five risky keys and the Owner can; with
@@ -283,9 +323,9 @@ fn an_issue_erased_while_its_bundles_send_waits_for_the_yes_is_not_sent_by_a_lat
     assert!(left.is_empty(), "no stored row keeps the note's words: {left:?}");
 }
 
-/// A maker's own inbox is a host no row of the request table names (a host read from a row). With the maker's
-/// token the request leaves to the destination the token's binding names: the kept bytes arrive as they are,
-/// and the inbox's answer proves the taking.
+/// A maker's own inbox is a host read from a row, known only at run time: its row of the request table is the
+/// destination of the maker's kept login. With the maker's token the request leaves to the destination the
+/// token's binding names: the kept bytes arrive as they are, and the inbox's answer proves the taking.
 #[test]
 fn a_send_to_a_makers_own_inbox_with_its_token_carries_the_kept_bytes_as_they_are() {
     let mut vault = Vault::installed();
@@ -427,4 +467,90 @@ fn an_agents_preview_is_held_first_waits_on_the_filters_calls_and_is_filtered_af
     assert_eq!(kept.len(), 1, "the preview kept one bundle after {yeses} yes(es)");
     assert_eq!(vault.read_bundle(None, kept[0].row).filter, FilterState::Filtered, "the waiting preview ended filtered");
     assert_eq!(vault.rows_of::<u64>(&crate::tagger::CALLS).len(), 3, "one request for each free text, each once");
+}
+
+/// The old rule of the send's outcome (old `crates/oneiron-server/src/feedback_delivery.rs`, `outcome`): a
+/// server's failure can follow an accepted send. The code host files the issue and its gateway answers 502: the
+/// send is "uncertain", nobody is asked to send it again, and an Admin's retry sends nothing (a second issue at
+/// the maker would be a second send of the same words).
+#[test]
+fn a_bad_gateway_answer_leaves_the_send_uncertain_and_an_admins_retry_sends_nothing() {
+    let mut vault = Vault::installed();
+    let ada = vault.let_in_an_admin("Ada");
+    let kept = vault.with_a_preview(None);
+    vault.far.lock().expect("the code host").bad_gateway_after_filing = true;
+    vault.send(None, kept.previewed.bundle, &kept.previewed.digest);
+    let (receipts, refusals) = vault.ticks_and_refusals(8);
+    assert_eq!(vault.far.lock().expect("the code host").filed.len(), 1, "the code host filed the issue before its gateway failed");
+    assert!(receipts.iter().any(|r| r.verb == verbs::SEND_SETTLE && r.word == Some(words::UNCERTAIN)), "a server's failure proves no non-delivery: {receipts:?} {refusals:?}");
+    assert_eq!(vault.state_of(kept.previewed.bundle), DeliveryState::Uncertain);
+    assert!(vault.open_asks().is_empty(), "nobody is asked to send it again");
+    vault.far.lock().expect("the code host").bad_gateway_after_filing = false;
+
+    // An Admin's retry, with or without the word that the outcome is unknown: her send is held first, and after
+    // the Owner's yes the body refuses it. Nothing leaves a second time.
+    for (outcome_unknown, word) in [(false, words::WRONG_STATE), (true, words::RETRY_NOT_PROVED)] {
+        let answer = vault.retry(Some(ada.key.clone()), kept.previewed.bundle, &kept.previewed.digest, outcome_unknown);
+        let mut refusals: Vec<_> = match answer {
+            CallAnswer::Held { .. } => vault.confirm_every_open_ask().1,
+            CallAnswer::Refused { refusal, .. } => vec![refusal],
+            other => panic!("an Admin's retry of an unknown outcome is not done: {other:?}"),
+        };
+        refusals.extend(vault.ticks_and_refusals(6).1);
+        assert!(refusals.iter().any(|refusal| refusal.word == word), "the retry is refused with the pack's word {word}: {refusals:?}");
+        assert_eq!((vault.sends_seen(), vault.state_of(kept.previewed.bundle)), (1, DeliveryState::Uncertain), "nothing is sent twice");
+    }
+}
+
+/// The other side of the old rule: a client's refusal proves non-delivery. The code host answers 404 (the
+/// repository is not there): the send is "not delivered", and an Admin's retry, a new act that asks, sends it.
+#[test]
+fn a_not_found_answer_is_not_delivered_and_an_admins_retry_sends_it_after_the_yes() {
+    let mut vault = Vault::installed();
+    let ada = vault.let_in_an_admin("Ada");
+    let kept = vault.with_a_preview(None);
+    vault.far.lock().expect("the code host").repository_not_found = true;
+    vault.send(None, kept.previewed.bundle, &kept.previewed.digest);
+    let receipts = vault.ticks(6);
+    assert!(receipts.iter().any(|r| r.verb == verbs::SEND_SETTLE && r.word == Some(words::NOT_DELIVERED)), "{receipts:?}");
+    assert_eq!(vault.state_of(kept.previewed.bundle), DeliveryState::NotDelivered);
+    vault.far.lock().expect("the code host").repository_not_found = false;
+    let answer = vault.retry(Some(ada.key.clone()), kept.previewed.bundle, &kept.previewed.digest, false);
+    assert!(matches!(answer, CallAnswer::Held { .. }), "an Admin's retry of a send proved not delivered asks: {answer:?}");
+    vault.confirm_the_one_open_ask();
+    vault.ticks(6);
+    assert_eq!(vault.far.lock().expect("the code host").filed.len(), 1, "the retry filed the one issue");
+    assert_eq!(vault.state_of(kept.previewed.bundle), DeliveryState::Sent);
+}
+
+/// Sentence 1, "a changed note asks again": a member's send waits for the yes and the note of its issue is
+/// changed meanwhile. The yes sends nothing; the kept bytes of the earlier note are not sent by anyone; a new
+/// preview keeps other bytes, and its send asks again.
+#[test]
+fn a_note_changed_while_its_send_waits_is_not_sent_by_the_yes_and_its_new_preview_asks_again() {
+    let mut vault = Vault::installed();
+    let mia = vault.let_in("Mia", Some(home()));
+    let kept = vault.with_a_preview(Some(mia.key.clone()));
+    vault.give(Holder::person(mia.person), None, &[verbs::SEND], Reach::At(home()));
+    let answer = vault.send(Some(mia.key.clone()), kept.previewed.bundle, &kept.previewed.digest);
+    assert!(matches!(answer, CallAnswer::Held { .. }), "{answer:?}");
+    vault.change_the_note(kept.issue, "At dawn too. ");
+    let (_, mut refusals) = vault.confirm_every_open_ask();
+    refusals.extend(vault.ticks_and_refusals(6).1);
+    assert_eq!(vault.sends_seen(), 0, "the yes given to the earlier note sends nothing: {refusals:?}");
+    // The kept bytes are the earlier note's: nobody sends them, the Owner neither.
+    let stale = refused(vault.send(None, kept.previewed.bundle, &kept.previewed.digest));
+    assert_eq!(stale.word, words::NOTE_CHANGED, "{}", stale.why);
+    // The changed note is previewed again: other bytes, another digest, and its send asks again.
+    let again: Previewed = vault.done_by(Some(mia.key.clone()), verbs::PREVIEW, &PreviewArgs { issue: kept.issue, category: "bug".into() }, home());
+    assert_ne!((again.bundle, &again.digest), (kept.previewed.bundle, &kept.previewed.digest), "a changed note is other bytes");
+    let answer = vault.send(Some(mia.key.clone()), again.bundle, &again.digest);
+    assert!(matches!(answer, CallAnswer::Held { .. }), "the send of the changed note asks again: {answer:?}");
+    vault.ticks(3);
+    assert_eq!(vault.sends_seen(), 0, "the earlier yes covers nothing of it");
+    vault.confirm_the_one_open_ask();
+    vault.ticks(6);
+    assert_eq!(vault.sends_seen(), 1, "one yes to the changed note, one send");
+    let left = vault.filed_bytes(0).1;
+    assert!(left.windows(12).any(|window| window == b"At dawn too."), "what left carries the note as it stands");
 }

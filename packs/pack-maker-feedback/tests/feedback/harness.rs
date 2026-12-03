@@ -53,16 +53,25 @@ pub struct Far {
     pub filed: Vec<Vec<u8>>,
     /// Whether the repository's issues are switched off: it answers 410, as the code host does.
     pub issues_disabled: bool,
+    /// Whether the repository is not there (or not shown to the token): it answers 404, as the code host does.
+    pub repository_not_found: bool,
+    /// Whether the code host's front fails AFTER the issue was filed: the issue stands and the answer is 502,
+    /// as the code host answers a failure behind its gateway.
+    pub bad_gateway_after_filing: bool,
 }
 
-/// The code host's one route as its issue API answers: 401 without the token, 410 for a repository whose issues
-/// are disabled, 422 for a body with no title, 201 with the new issue's id and number.
+/// The code host's one route as its issue API answers: 401 without the token, 404 for a repository that is not
+/// there, 410 for a repository whose issues are disabled, 422 for a body with no title, 201 with the new issue's
+/// id and number; and 502 with `{"message": "Server Error"}` when its gateway fails, here after the filing.
 fn routes(far: &Arc<Mutex<Far>>) -> Vec<Route> {
     let far = far.clone();
     vec![Route::new("POST", ISSUES_PATH, move |seen: &Seen| {
         let mut far = far.lock().expect("the code host");
         if seen.header("authorization") != Some("Bearer stand-in-token-0001") {
             return Answer::new(401, json!({ "message": "Requires authentication", "documentation_url": "https://docs.github.com/rest/issues/issues#create-an-issue", "status": "401" }).to_string());
+        }
+        if far.repository_not_found {
+            return Answer::new(404, json!({ "message": "Not Found", "documentation_url": "https://docs.github.com/rest/issues/issues#create-an-issue", "status": "404" }).to_string());
         }
         if far.issues_disabled {
             return Answer::new(410, json!({ "message": "Issues are disabled for this repo", "documentation_url": "https://docs.github.com/v3/issues/", "status": "410" }).to_string());
@@ -71,6 +80,9 @@ fn routes(far: &Arc<Mutex<Far>>) -> Vec<Route> {
             return Answer::new(422, json!({ "message": "Validation Failed", "errors": [{ "resource": "Issue", "code": "missing_field", "field": "title" }], "status": "422" }).to_string());
         };
         far.filed.push(seen.body.clone());
+        if far.bad_gateway_after_filing {
+            return Answer::new(502, json!({ "message": "Server Error" }).to_string());
+        }
         let number = far.filed.len();
         Answer::new(201, json!({ "id": 4_000_000 + number, "number": number, "title": title, "state": "open", "html_url": format!("https://github.com/acme/skills/issues/{number}") }).to_string())
     })]
@@ -211,6 +223,23 @@ impl Vault {
         Kept { issue, maker, previewed }
     }
 
+    /// A second person let in by the Owner and given the role of an Admin at the home world: what she may do
+    /// with the pack is the pack's own preset for that role.
+    pub fn let_in_an_admin(&mut self, label: &str) -> proofs_host::LetIn {
+        let admin = self.let_in(label, None);
+        self.give(core_pack_api::decls::grant::Holder::person(admin.person), Some(core_pack_api::decls::grant::roles::ADMIN), &[], core_grant::Reach::At(home()));
+        admin
+    }
+
+    /// The Owner puts words at the front of an issue's note with the core's own verb `memory.edit_document`.
+    pub fn change_the_note(&mut self, issue: Id, insert: &str) {
+        use core_gate::core_body::part_a::memory::{EDIT_DOCUMENT, EditDocumentInput};
+        use core_pack_api::rows::memory::{EntityId, Source};
+        let edit = EditDocumentInput { entity: EntityId(issue), offset: 0, remove: 0, insert: insert.into(), source: Source::UserStated, written_from: Vec::new() };
+        let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&edit).expect("plain data"), ..ActInput::default() };
+        done(self.owner_frame(EDIT_DOCUMENT, frame, home()), &EDIT_DOCUMENT);
+    }
+
     pub fn read_bundle(&mut self, who: Option<KeyHandle>, bundle: Id) -> BundleSeen {
         self.done_by(who, verbs::BUNDLE_READ, &BundleRef { bundle }, home())
     }
@@ -222,12 +251,25 @@ impl Vault {
         ActInput { args: postcard::to_allocvec(args).expect("plain data"), recipients: vec![to], binds: vec![bundle_record_key(bundle)], ..ActInput::default() }
     }
 
+    /// The frame of a send as a careful caller makes it: it names every row the request is made from, the
+    /// bundle's record and the issue `feedback.bundle.read` answers for it (a bundle that is not shown: its
+    /// record alone).
+    fn frame_of_a_send<T: serde::Serialize>(&mut self, args: &T, bundle: Id) -> ActInput {
+        let mut frame = Vault::send_frame(args, bundle);
+        if let CallAnswer::Done { output, .. } = self.owner_answer(verbs::BUNDLE_READ, &BundleRef { bundle }, home()) {
+            frame.binds = pack_maker_feedback::rows_of_a_send(bundle, decode::<BundleSeen>(&output).issue);
+        }
+        frame
+    }
+
     pub fn send(&mut self, who: Option<KeyHandle>, bundle: Id, digest: &str) -> CallAnswer {
-        self.call(who, verbs::SEND, Vault::send_frame(&SendArgs { bundle, digest: digest.into() }, bundle), home())
+        let frame = self.frame_of_a_send(&SendArgs { bundle, digest: digest.into() }, bundle);
+        self.call(who, verbs::SEND, frame, home())
     }
 
     pub fn retry(&mut self, who: Option<KeyHandle>, bundle: Id, digest: &str, outcome_unknown: bool) -> CallAnswer {
-        self.call(who, verbs::RETRY, Vault::send_frame(&RetryArgs { bundle, digest: digest.into(), outcome_unknown }, bundle), home())
+        let frame = self.frame_of_a_send(&RetryArgs { bundle, digest: digest.into(), outcome_unknown }, bundle);
+        self.call(who, verbs::RETRY, frame, home())
     }
 
     /// The frame of a call that sends the row at `key`: the one recipient, and the row named.

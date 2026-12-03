@@ -143,6 +143,13 @@ pub fn bundle_record_key(bundle: Id) -> RowKey {
     record_key(RecordId(bundle))
 }
 
+/// The rows a send of a bundle is made from, as its caller names them in `ActInput::binds`: the bundle's record
+/// (the kept bytes) and the issue whose words they were made from (`feedback.bundle.read` answers the issue).
+/// One yes covers the send only while both stand as the ask froze them.
+pub fn rows_of_a_send(bundle: Id, issue: Id) -> Vec<RowKey> {
+    vec![bundle_record_key(bundle), RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, issue)]
+}
+
 /// The key of the state of a record's send: the record's own key, then `/delivery`, so the record's erase and
 /// delete take it (the kind's `erased_with`).
 pub fn delivery_key(record: &RowKey) -> RowKey {

@@ -6,7 +6,7 @@ use super::bundle::{DeliveryRow, bundle_refused};
 use super::{FeedbackBody, done, encode};
 use crate::bundle_codec::{BundleEncoding, bundle_digest, decode_bundle};
 use crate::forms::{ArrivedHow, ArrivedSeen, ListArgs, SentSeen, TakeArgs, Taken};
-use crate::inbox_intake::{FloodWindow, SenderAddress, plain_note, sender_bucket};
+use crate::inbox_intake::{FloodWindow, SenderAddress, plain_note};
 use crate::{keys, kinds, purposes, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
@@ -34,17 +34,18 @@ fn flood_key(cx: &ActContext) -> RowKey {
     RowKey::new(kinds::TABLE_FLOOD, postcard::to_allocvec(&cx.place).expect("a place encodes"))
 }
 
-/// The bucket a sender is counted under: the old bucket of its address (an IPv6 sender by its /64), fingerprinted.
-fn bucket_of(sender: Option<SenderAddress>) -> Option<SenderAddress> {
-    sender_bucket(sender).map(|bucket| {
-        let mut key = [0u8; 16];
-        key.copy_from_slice(&Id::of(purposes::SENDER, &[&bucket]).to_stored()[1..17]);
-        key
-    })
+/// The bucket a sender is counted under: the act's proved caller, fingerprinted. The Gate fills the caller from
+/// what it proved; nothing of the input says who sends, so a caller cannot name itself a new sender. (The old
+/// bucket of a network address, an IPv6 sender by its /64, is `inbox_intake::sender_bucket`: the body is told
+/// no address, and a caller from outside with no Grant is need G16.)
+fn bucket_of(cx: &ActContext) -> Option<SenderAddress> {
+    let mut key = [0u8; 16];
+    key.copy_from_slice(&Id::of(purposes::SENDER, &[&cx.actor.id.to_stored()]).to_stored()[1..17]);
+    Some(key)
 }
 
 /// `feedback.take`: the flood count is asked before anything of the note is read; besides it only a shut inbox
-/// and an empty or unreadable note are refused.
+/// and what is no note (no words, or bytes that are no bundle) are refused. The pack holds no bound of bytes.
 pub(super) fn take(body: &FeedbackBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: TakeArgs) -> Result<Answer, Refusal> {
     if !body.switch(cx, &keys::INBOX_OPEN) {
         return Err(Refusal::new(words::INBOX_SHUT, "this vault takes in no feedback from outside: the Setting feedback.inbox.open lets a note in"));
@@ -54,7 +55,7 @@ pub(super) fn take(body: &FeedbackBody, cx: &ActContext, view: &dyn View, core: 
     let kept: FloodRow = stored.as_ref().and_then(|row| row.read_in_form().ok()).unwrap_or_default();
     let mut window = FloodWindow { started_at: kept.started_at, all: kept.all, by_sender: kept.by_sender.into_iter().collect() };
     let count = |key: &core_pack_api::base::register::Name| u32::try_from(body.number(cx, key)).unwrap_or(u32::MAX);
-    if let Err(shed) = window.admit_bucket(bucket_of(args.sender), cx.at.0 / 1000, count(&keys::INBOX_FLOOD_PER_SENDER), count(&keys::INBOX_FLOOD_ALL)) {
+    if let Err(shed) = window.admit_bucket(bucket_of(cx), cx.at.0 / 1000, count(&keys::INBOX_FLOOD_PER_SENDER), count(&keys::INBOX_FLOOD_ALL)) {
         return Err(Refusal::new(words::INBOX_FLOOD, format!("the inbox took its hour's notes: try again in {} seconds (the Settings feedback.inbox.flood.per_sender and feedback.inbox.flood.all hold the numbers)", shed.retry_after_seconds)));
     }
     let mut by_sender: Vec<_> = window.by_sender.into_iter().collect();
@@ -62,10 +63,6 @@ pub(super) fn take(body: &FeedbackBody, cx: &ActContext, view: &dyn View, core: 
     let flood = Draft::in_form(key.clone(), kinds::FLOOD, cx.place, &FloodRow { started_at: window.started_at, all: window.all, by_sender }).map_err(|_| Refusal::new(words::INBOX_FLOOD, "the flood window does not write in its stored form"))?;
     let expected = stored.map_or(Expected::Absent, |row| Expected::Version(row.version()));
 
-    let longest = args.note.as_ref().map_or(0, String::len).max(args.bundle.as_ref().map_or(0, Vec::len));
-    if longest as u64 > body.number(cx, &keys::INBOX_MAX_BYTES) {
-        return Err(Refusal::new(words::NOTE_TOO_LONG, "the note is too long: the Setting feedback.inbox.max_bytes holds the number"));
-    }
     let (how, text, mut fields) = match (args.bundle, args.encoding) {
         (Some(bytes), Some(token)) if args.note.is_none() && args.category.is_none() => {
             let encoding = BundleEncoding::from_token(&token).map_err(bundle_refused)?;

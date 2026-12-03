@@ -60,6 +60,20 @@ pub(super) fn proves_taken(binding_host_is_code_host: bool, answer: &FarAnswer) 
     if binding_host_is_code_host { answer.status == 201 && body.get("id").is_some_and(serde_json::Value::is_u64) } else { answer.status == 202 && body.get("received") == Some(&serde_json::Value::Bool(true)) }
 }
 
+/// How a send ended, read from a whole answer of the maker's host: the old rule (old
+/// `crates/oneiron-server/src/feedback_delivery.rs`, `outcome`). Only an answer that names the taking proves a
+/// send. Only a client's refusal proves non-delivery, and not 408 or 409: a timeout and a conflict can follow an
+/// accepted send. A redirect (none is followed), a server's failure and a success that proves nothing stay
+/// "uncertain": the maker's host may hold the words, and nothing opens a retry by a status alone.
+pub(super) fn end_of_answer(to_the_code_host: bool, answer: &FarAnswer) -> DeliveryState {
+    match answer.status {
+        _ if proves_taken(to_the_code_host, answer) => DeliveryState::Sent,
+        408 | 409 => DeliveryState::Uncertain,
+        400..=499 => DeliveryState::NotDelivered,
+        _ => DeliveryState::Uncertain,
+    }
+}
+
 /// What every send shares: the kept bytes leave once, to the maker's bound address, under this act. `bound` is
 /// the row that holds the bytes (the envelope binds it: its erase or any change stops a send that has not left);
 /// `stored` the state row as it stands, none for a first send of a digest.
@@ -102,7 +116,12 @@ fn kept_of(view: &dyn View, core: &dyn CoreCalls, row: &DeliveryRow) -> Result<(
             let (bound, record, bytes) = bundle_of(view, core, row.record)?;
             // The report is read again at every send: one withdrawn since its preview does not leave.
             let issue = record.fields.get("issue").and_then(|text| super::id_of_text(text)).ok_or_else(|| Refusal::new(words::NO_SUCH_BUNDLE, "the bundle names no issue"))?;
-            super::bundle::open_issue(core, issue)?;
+            let seen = super::bundle::open_issue(core, issue)?;
+            // The kept bytes were made from the report's words as they stood at the preview. Words changed
+            // since are other bytes: they are previewed again, and the send of that preview asks again.
+            if record.fields.get(super::bundle::ISSUE_WORDS) != Some(&super::bundle::words_mark(&seen)) {
+                return Err(Refusal::new(words::NOTE_CHANGED, "the report's words changed since this preview: a new preview keeps the words as they stand, and its send asks again"));
+            }
             let encoding = BundleEncoding::from_token(record.fields.get("encoding").map(String::as_str).unwrap_or_default()).map_err(super::bundle::bundle_refused)?;
             Ok((super::bundle_record_key(row.record), bound, Kept::Bundle { encoding, bytes }))
         }
@@ -146,19 +165,22 @@ pub(super) fn settle(cx: &ActContext, view: &dyn View, told: OutcomeTold) -> Res
     if row.state != DeliveryState::Going {
         return Ok(Answer::default());
     }
-    let word = match told.outcome {
-        OutsideOutcome::Sent { answer } => match FarAnswer::read(&answer) {
-            Some(answer) if proves_taken(row.to_the_code_host, &answer) => (row.state = DeliveryState::Sent, words::SENT).1,
-            // The maker's host answered and did not take it: a redirect (none is followed), a client's or a
-            // server's error is no delivery.
-            Some(answer) if answer.status >= 300 => (row.state = DeliveryState::NotDelivered, words::NOT_DELIVERED).1,
-            _ => (row.state = DeliveryState::Uncertain, words::UNCERTAIN).1,
-        },
+    row.state = match told.outcome {
+        // A whole answer: the body reads its status by the old rule itself, whatever the host made of it. An
+        // answer that does not read proves nothing.
+        OutsideOutcome::Sent { answer } => FarAnswer::read(&answer).map_or(DeliveryState::Uncertain, |answer| end_of_answer(row.to_the_code_host, &answer)),
+        // The core's word that it did not happen: no byte left, or the maker's host refused it (the core tells
+        // a client's refusal by this word and hands no status: a 408 or a 409 is not told apart, need MAKER-N4).
         OutsideOutcome::Failed { word } => {
             row.failed_with = Some(word);
-            (row.state = DeliveryState::NotDelivered, words::NOT_DELIVERED).1
+            DeliveryState::NotDelivered
         }
-        OutsideOutcome::NotConfirmed => (row.state = DeliveryState::Uncertain, words::UNCERTAIN).1,
+        OutsideOutcome::NotConfirmed => DeliveryState::Uncertain,
+    };
+    let word = match row.state {
+        DeliveryState::Sent => words::SENT,
+        DeliveryState::NotDelivered => words::NOT_DELIVERED,
+        _ => words::UNCERTAIN,
     };
     row.sent_under = None;
     row.at = cx.at;
@@ -199,6 +221,21 @@ mod tests {
         assert_eq!((note.headers[0].1.as_str(), note.body.as_slice()), ("text/plain; charset=utf-8", "The ledger helped on Monday.".as_bytes()));
         let body: serde_json::Value = serde_json::from_slice(&request_of(&code_host, id("maker"), &digest, "d2").body).expect("json");
         assert_eq!((body["title"].as_str(), body["body"].as_str()), (Some("Interview digest d2"), Some("The ledger helped on Monday.")));
+    }
+
+    /// The old rule of an answer's end: only a client's refusal proves non-delivery; a timeout, a conflict, a
+    /// redirect and a server's failure can follow an accepted send and stay uncertain.
+    #[test]
+    fn only_a_clients_refusal_proves_non_delivery_and_a_timeout_a_conflict_a_redirect_and_a_servers_failure_stay_uncertain() {
+        let answer = |status: u16| FarAnswer { status, body: br#"{"message": "an answer"}"#.to_vec(), ..FarAnswer::default() };
+        for status in [400, 401, 403, 404, 410, 422, 429, 499] {
+            assert_eq!(end_of_answer(true, &answer(status)), DeliveryState::NotDelivered, "{status}");
+        }
+        for status in [408, 409, 301, 302, 307, 500, 502, 503, 504, 599, 200, 204, 100] {
+            assert_eq!((end_of_answer(true, &answer(status)), end_of_answer(false, &answer(status))), (DeliveryState::Uncertain, DeliveryState::Uncertain), "{status}");
+        }
+        let taken = FarAnswer { status: 201, body: br#"{"id": 7, "number": 3}"#.to_vec(), ..FarAnswer::default() };
+        assert_eq!(end_of_answer(true, &taken), DeliveryState::Sent);
     }
 
     /// "Sent" only on proof: the status alone, or a body that names nothing, proves nothing.
