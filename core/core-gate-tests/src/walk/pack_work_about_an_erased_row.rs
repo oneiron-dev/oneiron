@@ -1,14 +1,15 @@
 //! Need MQ-N2 through the entries of a rooted vault: a pack's open work about a row is ENDED by that row's erase,
 //! in the erase's own commit, and its entry is never handed the work's key or bytes. The pack `kiln` shapes a pot
 //! (a row of its own plain table) and enqueues the pot's firing about it; the firing's entry writes a line of ash.
-//! Nothing here writes a row or ends work by hand: the Owner erases through `memory.erase` and his own confirm.
+//! Nothing here writes a row or ends work by hand: the Owner erases through `memory.erase` and his own confirm, and
+//! an erase made on another machine arrives as the Gate lands what a peer sends (`plan.arrived`).
 
 use super::bench::*;
 use crate::open::Start;
 use core_base::register::{Name, Refusal};
 use core_decls::grant::powers;
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, Callers, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version, WorkDecl, WorkTry};
-use core_rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
+use core_rows::store::{Batch, Draft, KindDecl, Op, RowKey, Shape, View, Want};
 use std::sync::Arc;
 
 const KILN: Name = Name::new("kiln");
@@ -106,4 +107,33 @@ fn mq_n2_work_about_a_row_that_stands_runs_once() {
     let mut gate = a_pot_whose_firing_is_queued(&f);
     tick_quiet(&mut gate, 4_300, 8);
     assert_eq!((ash(&gate), queued(&gate)), (vec!["vase fired with glaze".to_string()], 0));
+}
+
+/// The erase made on ANOTHER machine of the vault (c-memory-13b's HIGH): Memory's erase of the pot, as that machine
+/// made it, arrives at the machine that runs the work and lands through the commit door as a peer's rows land
+/// (`gate.receive`, `ReceiptEnd::Received`). That landing ends the open work about the pot; its entry never runs.
+#[test]
+fn mq_n2_an_erase_that_arrives_from_another_machine_ends_open_work_about_the_row() {
+    let f = Folders::new();
+    let mut gate = a_pot_whose_firing_is_queued(&f);
+    let peer = id("another machine of the vault");
+    let stamp = core_rows::store::Stamp { who: peer, when: core_rows::scope::Moment(4_100), basis: peer, machine: peer };
+    let cx = core_rows::memory::WriteContext { writer: core_rows::memory::Writer { id: peer, class: core_rows::memory::WriterClass::Human }, at: stamp.when };
+    let (_, erase) = core_memory::erase_taken_with(&gate.store.snapshot(), &gate.tables.kinds, &cx, &pot("vase")).expect("Memory's erase of the pot");
+    let arrived: Vec<Op> = erase.wants.into_iter().filter_map(|want| match want {
+        Want::Put(draft) => {
+            let (key, row) = draft.stamped(&stamp);
+            Some(Op::Put { key, row })
+        },
+        Want::Delete(key) => Some(Op::Delete { key }),
+        Want::Owe { .. } => None,
+    }).collect();
+    let sender = core_decls::grant::Holder::machine(peer);
+    let header = crate::types::ActHeader { call: crate::types::CallId(id("the erase arrives")), verb: crate::receive::VERB_RECEIVE, actor: sender, for_whom: sender, place: core_vault::log::log_place(), under: Vec::new(), origin: crate::types::Origin::Host, proved: None };
+    let plan = crate::types::CommitPlan { header, end: crate::types::ReceiptEnd::Received, word: None, batch: Batch::new(), arrived, acts: Vec::new(), clear: Vec::new(), keep_answer: None };
+    crate::commit::commit_at(&mut gate, plan, at(4_200)).unwrap_or_else(|r| panic!("the arrival lands: {r}"));
+    assert!(gate.store.snapshot().get(&pot("vase")).is_none(), "the pot is erased here too");
+    assert_eq!(queued(&gate), 0, "the landing of the arriving erase took the queued row with the work's key and bytes");
+    tick_quiet(&mut gate, 4_300, 8);
+    assert!(ash(&gate).is_empty(), "the entry of work about a row erased elsewhere ran: {:?}", ash(&gate));
 }
