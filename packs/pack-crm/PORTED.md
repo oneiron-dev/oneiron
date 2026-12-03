@@ -1,5 +1,8 @@
 # pack-crm: the pure rules ported ahead of the spine
 
+The spine (the declaration, the forms and the body) is built on these modules; `NOTES.md` says which of them the
+body calls and which wait, and what became of the list at the end of this page.
+
 Old paths are relative to the old repository at commit fc850abbb26; `K/` is `crates/oneiron/src/campaign/`. Every
 module takes values and gives values: no row, no core call, no clock, no random number, no thread, no file. A moment
 the old code took is an argument (`now`, `occurred_at`); a bound the old code had is an argument that the spine fills
