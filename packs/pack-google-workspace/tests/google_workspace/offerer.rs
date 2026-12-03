@@ -196,7 +196,10 @@ impl CompiledBody for Offerer {
         // The batch's class: what the plan says, else the strictest the tool's listing holds.
         let listed = called_as(tool.class, tool.sends_outward);
         let class = planned.class.unwrap_or(listed);
-        if class.rank() > listed.rank() {
+        // The page's `within`, and the ruling on the hub's next mend: a Send batch is within a Destructive tool that
+        // sends outward.
+        let sends_outward = listed == ToolClass::Destructive && tool.sends_outward != Some(false);
+        if !(class.within(listed) || (class == ToolClass::Send && sends_outward)) {
             return Err(Refusal::new(NOT_ADMITTED, format!("the plan holds a batch of the class of {}, stricter than the tool's listing", verb_of(class))));
         }
         if class != under {

@@ -317,6 +317,8 @@ fn a_batch_is_as_strict_as_its_strictest_request_and_says_which_made_it_so() {
     let preview: Value = serde_json::from_str(&planned.preview.expect("a preview")).expect("JSON");
     assert_eq!((preview["class"].as_str(), preview.get("destructive_because")), (Some("send"), None));
     assert_eq!((crate::batch::planned_class(ToolClass::Write), crate::batch::planned_class(ToolClass::Destructive)), (ToolClass::Send, ToolClass::Destructive));
+    // The page's `within`: Send and Destructive are each their own class.
+    assert!(ToolClass::Write.within(ToolClass::Destructive) && ToolClass::Write.within(ToolClass::Send) && !ToolClass::Send.within(ToolClass::Destructive) && !ToolClass::Destructive.within(ToolClass::Send));
 }
 
 /// Every request kind whose documented effect erases or overwrites more than the cells or objects it names is

@@ -62,14 +62,12 @@ pub enum ToolClass {
 }
 
 impl ToolClass {
-    /// How strict the class is: read, write, send, destructive. NOT the order of the variants.
-    pub const fn rank(self) -> u8 {
-        match self {
-            ToolClass::Read => 0,
-            ToolClass::Write => 1,
-            ToolClass::Send => 2,
-            ToolClass::Destructive => 3,
-        }
+    /// Whether a batch of this class stays within a tool described as `described`: Read < Write < Destructive and
+    /// Read < Write < Send; Send and Destructive are each their own class, neither within the other. The classes
+    /// have no order.
+    pub const fn within(self, described: ToolClass) -> bool {
+        use ToolClass::{Destructive, Read, Send, Write};
+        matches!((self, described), (Read, _) | (Write, Write | Destructive | Send) | (Destructive, Destructive) | (Send, Send))
     }
 }
 
