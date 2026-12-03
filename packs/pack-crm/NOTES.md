@@ -1,8 +1,8 @@
 # crm: notes of the first build
 
-- Lines of Rust: 4,161 of code (2,635 written in this build: `lib.rs`, `declaration.rs`, `forms.rs`, `body/`; 1,526
-  in the twelve modules of pure rules ported ahead of it, `PORTED.md`), 1,667 of tests (797 in the modules' own,
-  109 in `src/tests.rs`, 761 in `tests/crm/`). 5,828 lines in all.
+- Lines of Rust: 4,168 of code (2,642 written in this build: `lib.rs`, `declaration.rs`, `forms.rs`, `body/`; 1,526
+  in the twelve modules of pure rules ported ahead of it, `PORTED.md`), 1,681 of tests (797 in the modules' own,
+  109 in `src/tests.rs`, 775 in `tests/crm/`). 5,849 lines in all.
 - `cargo check -p pack-crm` after a one-line edit: 0.87 to 0.94 s; `cargo test -p pack-crm`: 4.9 to 8.9 s
   (`tools/crate_seconds.sh pack-crm`, three runs on the builders' machine under the load of other builds; the doors
   alone ran in 2.2 s on a quiet minute and in 22 s on a loaded one). 59 tests: 46 pure (the ported rules' properties
@@ -33,13 +33,20 @@ Choices built and marked in the code or said here:
 - A WRITE CONVERGES: every write of a membership reads the heads the act is shown, folds them, withdraws them and
   states one head (the old `EffectiveMember::heads`). Several live heads arise only where two writers did not see
   each other; the fold reads them.
-- WHAT THE PACK'S OWN JOB STATES IS NOT A PERSON'S WORD. Memory holds a claim of a writer outside the vault's people
-  for approval. So a membership the saved query's intake makes, a wake and the last contact of a proved send land
-  settled only under the Owner's standing admission at the campaign's row (`crm.import.settles`, the core's import
-  Setting declared with the core's helper, risky, off, set by the Owner's own act, per machine today). Without it such
-  a claim waits; nothing is built on it (no member, no due send) until a person accepts it with `crm.proposal.accept`.
-  Such a claim names the campaign as its one source (the admission reads exactly that), so the campaign's erase takes
-  the memberships its own intake made; a membership a person made names no source and stays.
+- WHICH CLAIM TAKES WHICH SOURCE, AND WHY. The label follows the writer Memory proved for the act, never a habit:
+  - a PERSON's own act (enrol, pause, exit, stop, a stage advanced or attested, a fit, a cadence, the last contact of
+    a reply the person coded): `UserStated`. The person states it; Memory approves it at birth.
+  - an AGENT's act through the same verbs: `Inferred` (reasoned from rows of the vault). Memory approves an agent's
+    ordinary claim at birth and holds nothing here as critical.
+  - the PACK'S OWN JOB (a membership the backstop derives from `saved-query`'s changes, a wake, the last contact of
+    a send that mail's row proves): Memory takes only "a tool's output" or "an import" from a writer outside the
+    vault's people, and holds both at birth. These claims are labelled `ToolOutput`, which no admission approves.
+    NOTHING IS LABELLED AN IMPORT, and the pack declares no import Setting: a claim the pack derives itself is not
+    passed through the Owner's import admission. So what the job states ALWAYS WAITS: nothing is built on it (no
+    member, no due send, no last contact shown) until a person accepts it with `crm.proposal.accept`. No label says
+    "derived by a pack's own job"; the nearer of the two Memory takes is used: need CRM-N2.
+  - an accept of an enrolment asks `saved-query` again: where the entry into the query has ended since, the accept
+    is refused. An accepted head stands in the place of the heads it was worked out from, and lifts no stop.
 - A CAMPAIGN'S LIFE (state, version, launcher) is a row of the pack's own table written from the campaign
   (`crm.campaign_life`), not a field of the entity: a pause or a launch that wrote the entity again in the batch that
   arms entries was refused by Memory's lineage rule.
@@ -58,14 +65,14 @@ Choices built and marked in the code or said here:
 | # | Sentence | State | Test or need |
 | --- | --- | --- | --- |
 | 1 | a member enrolled by hand; `crm.stage.advance` with an evidence row lands and names its evidence; with none it is refused `crm.no_evidence` | PASSED | `a_member_enrolled_by_hand_and_crm_stage_advance_with_an_evidence_row_the_stage_lands_and_names_its_evidence_and_with_no_evidence_row_it_is_refused_with_crm_no_evidence` (also: a row that is not there is no evidence; a stage does not go back; a class the ladder does not name earns nothing) |
-| 2 | "entered" delivered twice: one membership, one due send; "left" exits only a membership the query made | PASSED through the backstop job (`crm.enrol.scan`, every 30 s, reading `savedquery.changes`), under the Owner's admission at the campaign. NOT PASSED: the hearing of the change record itself (CRM-N1: the Gate tells no hearer a row of another pack's table read by the readers of its sources; `crm.enrol` never fires) | `a_change_entered_from_saved_query_delivered_twice_gives_one_membership_and_one_due_send_and_left_exits_only_a_membership_the_query_made` (it also enters the query a second time: a new epoch is a new entry into the campaign with one first step of its own); with no admission: `with_no_admission_at_the_campaign_an_enrolment_by_the_query_waits_for_a_person_and_accepted_it_is_due_its_first_step` |
+| 2 | "entered" delivered twice: one membership, one due send; "left" exits only a membership the query made | NOT PASSED | CRM-N2: what the pack's own job states is held for a person, so an "entered" gives one PROPOSED membership and no due send. CHID-N4 (this pack's CRM-N1): the change record is not heard; `crm.enrol` never fires. What stands, through the brief's backstop job (`crm.enrol.scan`, every 30 s, reading `savedquery.changes`): `what_the_backstop_reads_of_saved_query_waits_for_a_person_and_accepted_an_entered_is_one_membership_and_one_due_send_and_a_left_exits_only_a_membership_the_query_made` (read at every run, one head waits; accepted, one membership and one due send; a Left proposes the exit of the membership the query made and of no other; a second entry into the query is a new entry into the campaign) and `an_enrolment_proposed_from_an_entry_into_the_query_that_has_ended_since_is_not_accepted` |
 | 3 | a launched campaign's due step sends exactly one message through mail's send verb with the reviewed copy; after a close, a reopen and a tick still one | PASSED, under the DEFAULT asking policy (two asks of the Owner, mail's draft and mail's send, each answered once); counted at the far side (mail's own service on loopback) | `a_launched_campaigns_due_step_sends_exactly_one_message_through_mails_send_verb_with_the_reviewed_copy_and_after_a_close_a_reopen_and_a_tick_still_one`; beside it `a_persons_own_send_of_an_armed_entry_and_the_firing_at_its_moment_leave_one_message`, `the_second_step_of_a_program_is_armed_when_mails_row_proves_the_first_sent_and_a_paused_campaign_sends_nothing` |
 | 4 | the launcher's power taken back before a due step: refused, nothing sent, the receipt names the missing power | NOT PASSED | G12: a due step is handed over by the pack's own job under the pack's own Grant; no act runs for the launcher |
 | 5 | a reply "not interested" and a due step that cross: the member is exited and the step is refused as stale | PASSED, both ways round: the reply before the entry's moment (the firing is refused `crm.member_not_due`, nothing drafted), and the reply after mail's send was asked and before its yes (the yes sends nothing: the send named the membership's head, which changed) | `a_reply_not_interested_and_a_due_step_that_cross_the_member_is_exited_and_the_step_is_refused_as_stale` |
 | 6 | two heads, one suppressed and one enrolled, read as suppressed; `crm.unsubscribe.redeem` with a good link suppresses every membership and writes the stop; a forged link writes nothing | NOT PASSED | G24 (no door for an outsider's press, no key of the vault that signs a link: the verb is not declared). Its first clause is proved on VALUES only (`the_heads_of_one_membership_fold_to_the_most_restrictive_state_whatever_their_order` and the ported fold's own properties): two live heads of one membership need two writers who do not see each other, which one machine does not stage. A stop by a person's own call is proved: `a_suppressed_member_gets_nothing_from_a_due_step_nor_from_a_persons_own_send_and_an_intake_by_hand_lifts_no_stop` |
 | 7 | a second reader with no power at the campaign's place sees no member, stage or step; a contact's own stop is read by a one-off send of mail | PART. First clause PASSED: `a_second_reader_with_no_power_at_the_campaigns_place_sees_no_member_stage_or_step`. Second clause NOT PASSED: CRM-N4 (mail publishes no stop that its send reads; this pack's stop holds for this pack's sends) | |
 | 8 | erase a person: memberships, stages, fit, cadence and last contact go; erase an evidence row: the stage that names it goes | PASSED | `erase_a_person_memberships_stages_fit_cadence_last_contact_and_entries_go_with_the_packs_body_switched_off` (the body switched off; a scan of every stored row for the person's id, asserted present before); the evidence's erase in the test of sentence 1 |
-| 9 | the losses | PART. PROVED by the declaration: `a_send_is_an_outbound_send_that_is_never_taken_back_the_jobs_ask_nobody_and_only_the_admission_is_risky` (no request of the pack's own leaves, no port, no sealed format, no verb with an amount; a send leaves only by mail's verb). NOT PASSED: "on the launcher's line" (G12); "the link's key is in no row" has nothing to prove (no link is built: G24) | |
+| 9 | the losses | PART. PROVED by the declaration: `a_send_is_an_outbound_send_that_is_never_taken_back_the_jobs_ask_nobody_and_no_key_admits_the_jobs_own_word` (no request of the pack's own leaves, no port, no sealed format, no verb with an amount; a send leaves only by mail's verb). NOT PASSED: "on the launcher's line" (G12); "the link's key is in no row" has nothing to prove (no link is built: G24) | |
 
 What every pack owes: installed and used with no step by hand (every door's set-up: the core's install and one tick
 for each of four packs); a close, a reopen and more ticks with the same result once (sentence 3); the second reader
@@ -97,17 +104,17 @@ for each of four packs); a close, a reopen and more ticks with the same result o
 | Piece (brief section 3) | Old lines | Here | New lines |
 | --- | --- | --- | --- |
 | Membership as claims, and its fold: `K/claims/*`, `K/enrollment/reconcile.rs` | 990 | `member_fold` (ported), `body/member.rs`, `body/rows.rs` | 247 + 318 + 134 |
-| Stages on named evidence: `K/stage/*` | 1,366 | `ladder`, `stage_moves` (ported), `body/stage.rs` | 222 + 198 + 183 |
-| The rules of enrolment: `K/enrollment/detection.rs`, `manual.rs`, `audience.rs` | 980 | `body/hear.rs`; the intake rule is `reconcile_intake`; the detection pass is `saved-query`'s | 188 |
+| Stages on named evidence: `K/stage/*` | 1,366 | `ladder`, `stage_moves` (ported), `body/stage.rs` | 222 + 198 + 190 |
+| The rules of enrolment: `K/enrollment/detection.rs`, `manual.rs`, `audience.rs` | 980 | `body/hear.rs`; the intake rule is `reconcile_intake`; the detection pass is `saved-query`'s | 199 |
 | Programs, steps and the step's send: `K/enrollment/program.rs`, `step_connector.rs`, `target.rs`, `K/step_body.rs`, `K/sender.rs` | 2,262 | `step_rules`, `opt_out_line`, `sticky_sender` (ported), `body/campaign.rs`, `body/send.rs` | 252 + 126 + 62 + 204 + 257 |
 | The review of copy and its arms: `K/enrollment/copy_review.rs`, `copy_arms.rs`, `K/house_voice_guide.rs` | 1,009 | `copy_review_rule`, `arm_outcomes` (ported); a person's mark on the step | 98 + 51 |
 | Suppression, the one-click link, the sender that stays: `K/send_hygiene.rs`, `K/one_click_unsubscribe.rs`, `K/compliance/opt_out_language.rs` | 926 | `unsubscribe_link` (ported, not called: G24); the stop in `body/member.rs` | 42 |
 | The ladder as data, and its validator: `K/presets/*` | 853 | `ladder`, `consultancy_ladder` (ported); a ladder is a Record put by a verb (G93) | 169 |
 | The reads: `K/judgments.rs`, `K/surface/campaign.rs`, `membership.rs` | 1,306 | `fit_fold`, `judgment_rows` (ported); `crm.campaign.read`, `crm.members`, `crm.pipeline`, `crm.dossier` | 28 + 31 |
-| REWRITE: the declaration, the keys and the verbs (ten old files) | 1,462 | `lib.rs`, `declaration.rs`, `forms.rs`, `body/mod.rs` | 208 + 194 + 766 + 183 |
+| REWRITE: the declaration, the keys and the verbs (ten old files) | 1,462 | `lib.rs`, `declaration.rs`, `forms.rs`, `body/mod.rs` | 205 + 190 + 766 + 179 |
 | DROP: the queue and the frozen envelope, held asks, the ranking of homes, the private index | 4,340 | none; the invariants are doors: one entry is one send (sentences 3 and 5); a reviewed step sends the copy that was approved (sentence 3); `crm.members` is a read over claims | 0 |
 
-About 11,150 old lines ported or rewritten stand behind 4,161 new ones.
+About 11,150 old lines ported or rewritten stand behind 4,168 new ones.
 
 A second reading of the port: `member_fold` was read again in this build against `K/enrollment/reconcile.rs`, line
 by line: the fold, its order of states, the merge of channels and the intake rule are the old file's. One rule of
@@ -129,9 +136,8 @@ of them was changed (their signatures fitted; the stored forms and the conversio
   the words sent). The person's erase does not reach them: mail's draft takes no source for its words. A send that
   still waits for its yes is ended by the erase of a row it named (the Gate's rule for named rows); no door here
   proves that for an erase (it is proved for an exit).
-- Of a CAMPAIGN: its program, its steps with their words and its life row go with it (they are written from it), and
-  the memberships its own intake stated under the admission. A membership a person made stays as history, and an
-  entry stays until its person goes; both hold ids and no word.
+- Of a CAMPAIGN: its program, its steps with their words and its life row go with it (they are written from it). A
+  membership stays as history, and an entry stays until its person goes; both hold ids and no word.
 - A write of this pack answers ids, counts and states. A refusal's words name a rule or a reason, never a person's
   place or address.
 
@@ -140,7 +146,9 @@ of them was changed (their signatures fitted; the stored forms and the conversio
 - `crm.unsubscribe.redeem` and the one-click link: G24. `unsubscribe_link` is ported and not called. Bulk mode with a
   List-Unsubscribe header: not built (the header is the sending pack's).
 - A send for the launcher under the launcher's Grant as it stands at the send: G12.
-- The hearing of `savedquery.change`: declared (`crm.enrol`), never fires: CRM-N1. The backstop does its work.
+- The hearing of `savedquery.change`: declared (`crm.enrol`), never fires: CHID-N4 (filed here as CRM-N1). The
+  backstop job of the brief (`crm.enrol.every_secs`, here the trigger key `crm.enrol.every`) reads the changes; it is
+  the brief's own second trigger, not a way round the hearing.
 - A step's send is settled only when its entry is looked at again (its next firing when a later step is due, or a
   person's call): the pack is told no outcome of mail's send (CRM-N3). The last entry of a program stays `Sending`
   until a person's `crm.step.send` reads mail's row.
@@ -165,16 +173,14 @@ of them was changed (their signatures fitted; the stored forms and the conversio
   sender that stays is the member's own channel row.
 - `crm.copy_review` at one campaign (G80): the key is read at the vault alone.
 - A PAUSE A PERSON SET IS NOT ENDED BY THE PACK'S OWN JOB. At the date of the pause `crm.member.wake` states
-  "enrolled" again, and Memory holds a job's word beside a person's own whatever the admission says: the member
+  "enrolled" again, and Memory holds the job's word for a person: the member
   stays paused until a person accepts the wake (`crm.proposal.accept`), and then the step refused meanwhile is armed
   again (`at_the_date_of_a_persons_pause_the_job_proposes_the_wake_and_a_person_accepts_it`). The same holds for a
   saved query's change over a membership whose head a person stated last (a Left over a member a person paused, a
-  re-entry over a member a person exited): it waits beside the person's word. The wake asks `saved-query` for no
-  fresh judgment.
+  re-entry over a member a person exited). The wake asks `saved-query` for no fresh judgment.
 - A marking a law asks for inside the subject line: the campaign's `marking` is a first line of the body.
 - An agent's own role preset ("all but the launch"): not declared; the member's and the admin's presets stand.
-- Two machines: nothing is proved on a second machine. The admission (`crm.import.settles`) is kept on the machine
-  it was set on.
+- Two machines: nothing is proved on a second machine.
 
 ## The names other packs lean on
 
