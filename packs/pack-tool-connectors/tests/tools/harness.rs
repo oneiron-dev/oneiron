@@ -37,9 +37,14 @@ pub const DELETE: Op = Op("delete_note", "delete", "Deletes one note.");
 
 /// An OpenAPI 3.1 file of the server: every operation takes the note's id in its path.
 pub fn document(ops: &[Op]) -> Vec<u8> {
+    document_with(ops, json!({"type": "string"}))
+}
+
+/// The same file with another schema for the note's id.
+pub fn document_with(ops: &[Op], id_schema: Value) -> Vec<u8> {
     let mut paths = serde_json::Map::new();
     for Op(id, method, description) in ops {
-        let operation = json!({"operationId": id, "description": description, "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}], "responses": {"200": {"description": "ok"}}});
+        let operation = json!({"operationId": id, "description": description, "parameters": [{"name": "id", "in": "path", "required": true, "schema": id_schema.clone()}], "responses": {"200": {"description": "ok"}}});
         let path = paths.entry(format!("/{id}/{{id}}")).or_insert_with(|| json!({}));
         path[*method] = operation;
     }
@@ -61,11 +66,20 @@ pub fn open(service: &Service) -> Vault {
 }
 
 pub fn register_args(name: &str, ops: &[Op]) -> RegisterArgs {
-    RegisterArgs { name: name.into(), transport: Transport::Described { endpoint: ENDPOINT.into() }, revision: String::new(), document: document(ops) }
+    RegisterArgs { name: name.into(), transport: Transport::Described { endpoint: ENDPOINT.into() }, revision: String::new(), document: document(ops), login: None }
 }
 
 pub fn register(vault: &mut Vault, name: &str, ops: &[Op]) -> ServerAnswer {
     vault.owner(verbs::REGISTER, &register_args(name, ops), home())
+}
+
+/// A server registered from this description file, its slate accepted and admitted, and attested: in force.
+pub fn in_force_from(vault: &mut Vault, name: &str, document: Vec<u8>) -> Id {
+    let registered: ServerAnswer = vault.owner(verbs::REGISTER, &RegisterArgs { document, ..register_args(name, &[]) }, home());
+    accept_and_admit(vault, registered.server, registered.slate_waiting.expect("a slate waits"));
+    let attested: ServerAnswer = vault.owner(verbs::ATTEST, &AttestArgs { server: registered.server, declaration_hash: registered.declaration_hash }, home());
+    assert_eq!(attested.state, ServerState::Active);
+    registered.server
 }
 
 pub fn id_of(name: &str) -> Id {
@@ -102,11 +116,7 @@ pub fn call_args(server: Id, tool: &ToolSeen, explicit: bool) -> CallArgs {
 
 /// A server registered, its slate accepted and admitted, and attested by the Owner: in force.
 pub fn in_force(vault: &mut Vault, name: &str, ops: &[Op]) -> Id {
-    let registered = register(vault, name, ops);
-    accept_and_admit(vault, registered.server, registered.slate_waiting.expect("a slate waits"));
-    let attested: ServerAnswer = vault.owner(verbs::ATTEST, &AttestArgs { server: registered.server, declaration_hash: registered.declaration_hash }, home());
-    assert_eq!(attested.state, ServerState::Active);
-    registered.server
+    in_force_from(vault, name, document(ops))
 }
 
 pub fn done_or_held_and_confirmed(vault: &mut Vault, answer: CallAnswer) {

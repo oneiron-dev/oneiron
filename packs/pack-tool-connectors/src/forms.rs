@@ -85,6 +85,9 @@ pub struct ServerRow {
     pub slate: Option<Id>,
     /// The slate drafted for it that waits for the Owner's yes, when one does.
     pub slate_waiting: Option<Id>,
+    /// The handle of the login kept with Secret that its requests name; never a value. `None`: no login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<Id>,
 }
 
 /// The row of one tool, as resolved and screened.
@@ -114,6 +117,9 @@ pub struct ToolRow {
     /// A wider shape the server lists now, kept beside the shape in force until a slate's yes admits it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub staged: Option<ToolShape>,
+    /// The tool's NAME trips the screen by itself: the catalog shows it to the Owner's own call only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub name_trips: bool,
 }
 
 /// One shape of a tool: everything the screen saw of it, and the hash of that.
@@ -153,6 +159,9 @@ pub struct RegisterArgs {
     pub revision: String,
     /// The description file's bytes, for `Transport::Described`; empty otherwise.
     pub document: Vec<u8>,
+    /// The handle of a login kept with Secret for the server's host, when its requests need one. The broker
+    /// places the value; this pack holds the handle alone.
+    pub login: Option<Id>,
 }
 
 /// A server, by its id.
@@ -278,7 +287,7 @@ pub struct ServerSeen {
 }
 
 /// One tool, as `tools.catalog` shows it. A flagged tool shows its name, its hash and the rule that tripped; its
-/// description is empty.
+/// description is empty, and so is a name that trips the screen by itself, for every reader but the Owner.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolSeen {
     pub server: Id,

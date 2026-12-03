@@ -162,7 +162,8 @@ pub(crate) fn server_answer(server: Id, row: &ServerRow, tools: &[ToolRow]) -> S
 impl ToolsBody {
     /// The servers and tools shown at the call's place. A flagged tool shows its name, its hash and the rule
     /// that tripped: its description stays in its row.
-    fn catalog(&self, cx: &ActContext, view: &dyn View, asked: CatalogArgs) -> Catalog {
+    fn catalog(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, asked: CatalogArgs) -> Catalog {
+        let owner = owner_only(cx, core, "").is_ok();
         let mut catalog = Catalog { servers: Vec::new(), tools: Vec::new() };
         for (key, row) in view.scan(&kinds::SERVER, &[]) {
             let Ok(stored) = <[u8; 33]>::try_from(key.as_slice()) else { continue };
@@ -184,7 +185,8 @@ impl ToolsBody {
             });
             for (_, _, t) in tool_rows(cx, view, server) {
                 let description = if t.state == ToolState::Flagged { String::new() } else { t.description };
-                catalog.tools.push(ToolSeen { server, name: t.name, description, class: t.class, data_ceiling: t.data_ceiling, price_micros: t.price_micros, hash: t.hash, state: t.state, finding: t.finding });
+                let name = if t.state == ToolState::Flagged && t.name_trips && !owner { String::new() } else { t.name };
+                catalog.tools.push(ToolSeen { server, name, description, class: t.class, data_ceiling: t.data_ceiling, price_micros: t.price_micros, hash: t.hash, state: t.state, finding: t.finding });
             }
         }
         catalog
@@ -221,22 +223,22 @@ impl CompiledBody for ToolsBody {
         let args = read_input(verb, &cx.place, input)?.args;
         let output = |bytes: Vec<u8>| Ok(Answer { output: bytes, ..Answer::default() });
         if name == &verbs::CATALOG {
-            return output(encode(&self.catalog(cx, view, read(&args, "the catalog's question")?)));
+            return output(encode(&self.catalog(cx, view, core, read(&args, "the catalog's question")?)));
         }
         if name == &verbs::DESCRIBE {
             return output(encode(&self.describe(cx, view, core, read(&args, "the tool asked for")?)?));
         }
         if name == &verbs::REGISTER {
-            return self.register(cx, view, core, read(&args, "the registration")?);
+            return life::settled(self.register(cx, view, core, read(&args, "the registration")?));
         }
         if name == &verbs::REFRESH {
-            return self.refresh(cx, view, core, read(&args, "the refresh")?);
+            return life::settled(self.refresh(cx, view, core, read(&args, "the refresh")?));
         }
         if name == &verbs::ADMIT {
-            return self.admit(cx, view, core, read(&args, "the admission")?);
+            return life::settled(self.admit(cx, view, core, read(&args, "the admission")?));
         }
         if name == &verbs::ADMIT_FLAGGED {
-            return self.admit_flagged(cx, view, core, read(&args, "the admission of a flagged tool")?);
+            return life::settled(self.admit_flagged(cx, view, core, read(&args, "the admission of a flagged tool")?));
         }
         if name == &verbs::ATTEST {
             return self.attest(cx, view, core, read(&args, "the attestation")?);

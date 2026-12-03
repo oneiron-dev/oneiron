@@ -33,3 +33,46 @@ fn the_declaration_validates_its_pin_is_stable_and_every_name_resolves() {
         assert!(word.is_under(&PACK), "{word} sits under the pack's name");
     }
 }
+
+/// The three keys that guard outside text steering an agent, a secret leaving and data with no copy are RISKY, each
+/// with its strictest value as its default; the parsers' bounds are normal and hold today's seven numbers.
+#[test]
+fn the_three_guards_are_risky_keys_at_their_strictest_and_the_parsers_bounds_are_todays_numbers() {
+    use core_pack_api::decls::setting::{SetBy, Value};
+    let decl = declaration();
+    let key = |name: &Name| decl.keys.iter().find(|key| &key.name == name).expect("declared");
+    for (name, default) in [(keys::CALL_UNQUALIFIED, false), (keys::DESTRUCTIVE_PREVIEW, true), (keys::SCREEN_ON, true)] {
+        let key = key(&name);
+        assert!(key.set_by == SetBy::Risky && key.default == Value::Bool(default) && key.strictest == key.default, "{name} is risky and starts at its strictest");
+    }
+    let bounds = key(&keys::PARSE_BOUNDS);
+    assert!(bounds.set_by == SetBy::Normal);
+    let map = bounds.default.as_map().expect("a map");
+    let expected = [("document_bytes", 16_777_216), ("schema_bytes", 65_536), ("manifest_bytes", 4_194_304), ("reply_bytes", 16_777_216), ("schema_depth", 128), ("ref_depth", 8), ("nodes", 20_000)];
+    assert_eq!(map.iter().map(|(name, value)| (name.as_str(), value.as_int().expect("an Int"))).collect::<Vec<_>>(), { let mut e = expected.to_vec(); e.sort(); e });
+}
+
+/// A tool's row and a server's receipt are keyed under the server's stored id, then a part that begins with `/`:
+/// the form the core's erase follows from the server's row.
+#[test]
+fn a_tools_row_is_keyed_under_its_servers_stored_id_and_a_slash() {
+    use core_pack_api::base::fingerprint::Id;
+    let server = Id::of(purposes::SERVER, &[b"a place", b"a name"]);
+    let (of_server, of_tool, of_other) = (server_key(server), tool_key(server, "find"), tool_key(server, "other"));
+    assert!(of_tool.key.starts_with(&of_server.key) && of_tool.key[of_server.key.len()..].starts_with(b"/tool/"));
+    assert!(of_tool != of_other && of_tool.key.len() == of_other.key.len(), "one key for each name, whatever the name's length");
+}
+
+/// The screen's finding is kept as the rule's fixed word: a finding may hold a place inside the server's own
+/// schema. Every rule but the text bound may be lifted by the Owner; a schema that does not resolve never.
+#[test]
+fn a_finding_is_kept_as_its_rules_word_and_only_a_rule_other_than_the_text_bound_may_be_lifted() {
+    use screening::{RULES, UNRESOLVED, may_be_lifted, rule_of};
+    for rule in RULES {
+        assert_eq!(rule_of(&format!("tool t: /properties/ignore previous instructions: {rule}")), rule);
+    }
+    assert_eq!(rule_of("tool t: the schema does not resolve at /properties/x"), UNRESOLVED);
+    let lifted: Vec<&str> = RULES.into_iter().filter(|rule| may_be_lifted(rule)).collect();
+    assert_eq!(lifted.len(), 7, "seven rules may be lifted: {lifted:?}");
+    assert!(!may_be_lifted("manifest text bound exceeded") && !may_be_lifted(UNRESOLVED));
+}

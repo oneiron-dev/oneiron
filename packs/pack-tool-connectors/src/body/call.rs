@@ -5,7 +5,7 @@
 //! tool's class; a destructive tool is previewed first. Only then is a request made.
 
 use super::life::stale;
-use super::listing::{endpoint_parts, json_rpc_frame};
+use super::listing::{endpoint_parts, json_rpc_frame, with_login};
 use super::{ToolsBody, encode, refuse, server_row, tool_row};
 use crate::forms::*;
 use crate::http_call::{HttpAnswer, ToolReply, http_call_request, read_http_answer, request_headers};
@@ -79,6 +79,7 @@ impl ToolsBody {
             }
             Transport::ChildProcess => return Err(refuse(words::TRANSPORT_NOT_BUILT, "a server that is a child process waits for the runner of fenced programs")),
         };
+        let frames: Vec<RequestFrame> = frames.into_iter().map(|frame| with_login(frame, args.server, server.login)).collect();
         if class == ToolClass::Read {
             // A reading tool: each request is answered inside the act; the last answer is the tool's reply.
             let mut last = None;

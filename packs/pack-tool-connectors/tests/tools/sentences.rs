@@ -225,3 +225,32 @@ fn a_server_with_a_reading_and_a_deleting_tool_is_registered_accepted_and_attest
     assert_eq!(stopped, "gate.request_not_declared", "the delete's request is stopped at the Gate");
     assert!(service.seen().is_empty(), "nothing reached the server");
 }
+
+/// The compare of two declarations (design invariant TOOLS-I3): only a widening asks again. A listing in which a
+/// tool in force asks for provably less (the old rule: a smaller `enum` of a property) changes that tool in place,
+/// with a new hash and no slate; one in which it asks for more keeps the shape in force as it was and stages the
+/// wider one beside it for a yes; a tool listed no more is dropped.
+#[test]
+fn a_refresh_changes_a_narrowed_tool_in_place_stages_a_widened_one_beside_the_one_in_force_and_drops_a_tool_listed_no_more() {
+    let service = server();
+    let mut vault = open(&service);
+    let ids = |ids: &[&str]| serde_json::json!({"type": "string", "enum": ids});
+    let server = in_force_from(&mut vault, "notes", document_with(&[READ, DELETE], ids(&["n1", "n2"])));
+    let before = tool(&mut vault, server, "read_note");
+    // Less: one of the two ids is gone.
+    let narrowed: ServerAnswer = vault.owner(verbs::REFRESH, &RefreshArgs { server, document: document_with(&[READ, DELETE], ids(&["n1"])) }, home());
+    let after = tool(&mut vault, server, "read_note");
+    assert_eq!((narrowed.admitted, narrowed.staged, after.state), (2, 0, ToolState::Admitted), "the same or less asks nothing");
+    assert_ne!(after.hash, before.hash, "the narrowed shape has its own hash");
+    assert_eq!(refused(vault.owner_answer(verbs::CALL_READ, &call_args(server, &before, false), home())).word, words::STALE_HASH, "a call planned against the older shape is told the current hash");
+    // More: a third id the Owner never said yes to, and the deleting tool is gone.
+    let widened: ServerAnswer = vault.owner(verbs::REFRESH, &RefreshArgs { server, document: document_with(&[READ], ids(&["n1", "n2", "n3"])) }, home());
+    assert_eq!((widened.admitted, widened.staged, widened.dropped), (1, 1, 1), "the wider shape waits beside the one in force; the tool listed no more is dropped");
+    assert_eq!(tool(&mut vault, server, "read_note").hash, after.hash, "the shape in force is the narrowed one until the yes");
+    assert_eq!(tool(&mut vault, server, "delete_note").state, ToolState::Dropped);
+    let waiting = catalog(&mut vault, server).servers[0].slate_waiting.expect("the widening asks again");
+    let admitted = accept_and_admit(&mut vault, server, waiting);
+    assert_eq!((admitted.admitted, admitted.staged), (1, 0));
+    let wider = tool(&mut vault, server, "read_note");
+    assert!(wider.hash != before.hash && wider.hash != after.hash && wider.state == ToolState::Admitted, "after the yes the wider shape is in force");
+}

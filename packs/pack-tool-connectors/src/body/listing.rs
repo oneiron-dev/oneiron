@@ -9,7 +9,8 @@ use crate::tool_schema::ResolvedToolSchema;
 use crate::{keys, ports, purposes, reply_wire, translate, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::{ActContext, CoreCalls, FarAnswer, PortCall, RequestFrame};
+use core_pack_api::decls::secret::Destination;
+use core_pack_api::{ActContext, CoreCalls, FarAnswer, LoginUse, PortCall, RequestFrame};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -45,6 +46,7 @@ pub(crate) fn endpoint_parts(endpoint: &str) -> Result<(String, String), Refusal
 /// is accepted, and the pinned revision of the protocol.
 pub(crate) fn json_rpc_frame(endpoint: &str, revision: &str, message: &Value) -> Result<RequestFrame, Refusal> {
     let (host, path) = endpoint_parts(endpoint)?;
+    crate::qualification_receipt::validate_protocol_revision(revision).map_err(|why| refuse(words::INPUT_UNREADABLE, why))?;
     let mut headers: Vec<(String, String)> = reply_wire::json_post_headers(None).into_iter().map(|(name, value)| (name.to_owned(), value)).collect();
     headers.push(("mcp-protocol-version".to_owned(), revision.to_owned()));
     Ok(RequestFrame { host, method: "POST".into(), path, headers, body: serde_json::to_vec(message).expect("a JSON value encodes"), ..RequestFrame::default() })
@@ -78,6 +80,13 @@ pub(crate) fn read_tool_server_listing(content_type: Option<&str>, body: &[u8], 
         .collect()
 }
 
+/// The same request, naming the server's kept login when it has one: the broker places the value at the request's
+/// own host and nowhere else. The account is the server's id.
+pub(crate) fn with_login(frame: RequestFrame, server: Id, login: Option<Id>) -> RequestFrame {
+    let login = login.map(|login| LoginUse { login, account: server, destination: Destination { host: frame.host.clone(), subdomains: false } });
+    RequestFrame { login, ..frame }
+}
+
 /// A tool's hash: everything the screen saw of it, framed.
 pub(crate) fn shape_hash(name: &str, shape: &ToolShape) -> Id {
     let seen = (name, &shape.description, &shape.input_schema, &shape.output_schema, &shape.header_parameters, shape.class, shape.data_ceiling, shape.price_micros, &shape.http);
@@ -98,7 +107,7 @@ fn lines(text: &str) -> Vec<String> {
 impl ToolsBody {
     /// Lists a server's tools. A module answers inside the vault; a description file is handed in and translated;
     /// a tool server is asked by a request, which leaves only when a row of the pack's requests names its host.
-    pub(crate) fn list(&self, cx: &ActContext, core: &dyn CoreCalls, transport: &Transport, pinned: Option<&str>, asked_revision: &str, document: &[u8]) -> Result<Listing, Refusal> {
+    pub(crate) fn list(&self, cx: &ActContext, core: &dyn CoreCalls, server: Id, login: Option<Id>, transport: &Transport, pinned: Option<&str>, asked_revision: &str, document: &[u8]) -> Result<Listing, Refusal> {
         let bounds = self.bounds(cx);
         let refused = |why: String| refuse(words::LISTING_REFUSED, why);
         match transport {
@@ -146,7 +155,7 @@ impl ToolsBody {
             }
             Transport::Requests { endpoint } => {
                 let revision = pinned.unwrap_or(asked_revision);
-                let frame = json_rpc_frame(endpoint, revision, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))?;
+                let frame = with_login(json_rpc_frame(endpoint, revision, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))?, server, login);
                 let answer = core.call_port(&PortCall::new(ports::EXIT, ports::EXIT_READ), &frame.encode(), None).answered()?;
                 let far = FarAnswer::read(&answer).ok_or_else(|| refused("the server's answer does not read".into()))?;
                 if far.status != 200 {
@@ -176,6 +185,11 @@ impl ToolsBody {
             }
         }
         let bounds = self.bounds(cx);
+        // The whole listing is bounded like the old declaration of one server (`manifest_bytes`).
+        let size: usize = listing.tools.iter().map(|tool| tool.name.len() + tool.description.len() + tool.input_schema.to_string().len() + tool.output_schema.as_ref().map_or(0, |schema| schema.to_string().len())).sum();
+        if size > bounds.manifest_bytes {
+            return Err(refused(format!("the listing is past manifest_bytes ({}) of the Setting {}", bounds.manifest_bytes, keys::PARSE_BOUNDS)));
+        }
         let phrases = ScreenPhrases { hidden_instructions: lines(HIDDEN_INSTRUCTIONS), parameter_injection: lines(PARAMETER_INJECTION), known_bad_patterns: Vec::new() };
         let screen_on = self.switch(cx, &keys::SCREEN_ON);
         // The secret-shaped scan is the core's and a body cannot call it yet (the pack's need TOOLS-N2).
@@ -187,6 +201,7 @@ impl ToolsBody {
             .into_iter()
             .map(|listed| {
                 let tool = ListedTool { name: listed.name.clone(), description: listed.description.clone(), input_schema: listed.input_schema };
+                let name_trips = screen_on && screened(&ListedTool { name: listed.name.clone(), description: String::new(), input_schema: json!({"type": "object"}) }).is_err();
                 let (input_schema, finding) = match screened(&tool) {
                     Ok(resolved) => (canonical(&resolved), None),
                     // A tool that trips keeps its resolved schema, when it has one, for the Owner's look.
@@ -213,6 +228,7 @@ impl ToolsBody {
                     finding,
                     lifted_for,
                     staged: None,
+                    name_trips,
                 }
             })
             .collect())

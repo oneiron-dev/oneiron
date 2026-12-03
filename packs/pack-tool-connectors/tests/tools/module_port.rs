@@ -73,7 +73,7 @@ fn a_module_pack_is_listed_and_screened_through_the_port_and_its_planned_call_st
     for d in [pack_grant_slate::declaration(), pack_tool_connectors::declaration(), declaration] {
         vault.install(&d);
     }
-    let args = RegisterArgs { name: "notes".into(), transport: Transport::Module { pack: MODULE }, revision: String::new(), document: Vec::new() };
+    let args = RegisterArgs { name: "notes".into(), transport: Transport::Module { pack: MODULE }, revision: String::new(), document: Vec::new(), login: None };
     let registered: ServerAnswer = vault.owner(verbs::REGISTER, &args, home());
     assert_eq!((registered.staged, registered.flagged), (1, 1), "the clean tool waits for the slate, the steering one is kept out");
     let server = registered.server;

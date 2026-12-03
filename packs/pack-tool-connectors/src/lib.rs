@@ -86,8 +86,6 @@ pub mod keys {
     pub const DESTRUCTIVE_PREVIEW: Name = Name::new("tools.destructive.preview");
     /// RISKY. True: a server's text reaches no reader before the screen.
     pub const SCREEN_ON: Name = Name::new("tools.screen.on");
-    /// NORMAL. Seconds between two listings of a server; 0: only when asked.
-    pub const REFRESH_EVERY_S: Name = Name::new("tools.refresh.every_s");
     /// NORMAL. The bounds of the parsers, by name ([`crate::bounds::ParseBounds`]).
     pub const PARSE_BOUNDS: Name = Name::new("tools.parse.bounds");
 }
