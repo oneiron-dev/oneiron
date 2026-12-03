@@ -3,8 +3,8 @@
 The three numbers, on the builders' machine (shared with other builders):
 - `cargo check -p pack-lane-economy` after a one-line edit: 2.2 s, 1.1 s, 0.5 s in three runs (median 1.1 s).
 - `cargo test -p pack-lane-economy`: 3.5 s built and run after a one-line edit; 1.6 s run again (48 unit tests in
-  0.1 s, five of them properties; 12 doors through the base host in about 1 s).
-- Lines of Rust: 3,539 of code and 1,502 of tests. Of the code, 2,049 lines are the pure modules ported ahead of
+  0.1 s, five of them properties; 13 doors through the base host in about 1 s, one of them a pin named for today).
+- Lines of Rust: 3,539 of code and 1,526 of tests. Of the code, 2,049 lines are the pure modules ported ahead of
   this build (`PORTED.md`) and 1,490 are this build's (the declaration 164, the forms 309, the names 190, the body 827).
 
 What this build is: the declaration, the period and its mint (with the seed of a two-rule period), the seats, the
@@ -184,11 +184,14 @@ NOT kept, each with its reason:
 - The notices of an ended order, an unknown end and a returned machine (they hear `gpu`), and "no lead stands" (a
   Grant a body cannot read): only the overdue review's notice is written.
 - `lane.unknown.write_off_after` and the Owner's write-off: Line's (G57).
-- Two machines: no door of this build runs on a second machine. A project the Owner starts on the first machine is
-  refused on a paired machine with a full copy (`project.unknown_project`, tried at 10:48 and taken out again: need
-  LANE-N4), and a lane is a project. That two machines mint the same period from the same rows is proved for the
-  pure division only (the property of the seats in any order); the period's key is the lane and the index, and its
-  division reads rows and Settings alone.
+- Two machines: no door of this build runs on a second machine, and none can today (need LANE-N4). A project the
+  Owner starts on the first machine is unknown on a paired machine with a full copy: its revisions and its card
+  arrive, its state in force (`project.in_force`) does not, and a verb called there at the lane's place ends
+  `project.unknown_project`. That end is pinned by a door named for today,
+  `today_a_lane_is_unknown_on_a_paired_machine_because_the_projects_state_in_force_is_not_there`: it is a pin of the
+  core as it stands and no sentence of the gate; when the core mends it the test fails and is turned round. That two
+  machines mint the same period from the same rows is proved for the pure division only (the property of the seats
+  in any order); the period's key is the lane and the index, and its division reads rows and Settings alone.
 - A scarce thing counted by this pack's rows on one machine: the last reserved floor (a seat's late floor) and the
   room of a first allowance are read from the rows the act sees. Two machines may each give the last one before
   they meet; the fold then counts both. The one count across machines is the Line's issuer (G57, sentence 4).
