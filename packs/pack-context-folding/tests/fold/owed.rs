@@ -119,3 +119,36 @@ fn a_member_with_the_verbs_who_names_the_owners_run_is_refused_and_nothing_is_wr
     assert_eq!(rows_in(&mut vault, &kinds::PENDING), 1, "the Owner's mark stands");
     assert_eq!(crate::set_up::asks_left(&mut vault), 0, "no ask was written");
 }
+
+/// (the second reading's MED, the half of the outside reading's HIGH 2) `fold.idle.note` and `fold.packet.put` take a
+/// run id from the caller and are in the member's preset: a member at a shared place names the Owner's parked run. Its
+/// note that the run came back (which would disarm the Owner's idle check) and its second park (which would move the
+/// deadline) are refused `fold.not_your_run`, and the Owner's wait row is the same, byte for byte; its packet for the
+/// Owner's run is refused and no packet is written. Run red: both notes were taken and the packet stored.
+#[test]
+fn a_member_who_names_the_owners_run_in_an_idle_note_or_a_packet_is_refused_and_the_owners_wait_row_is_unchanged() {
+    use pack_context_folding::forms::{IdleNoteArgs, IdleNoted, PacketArgs};
+    let mut vault = vault();
+    let turns = log(&mut vault, &["read the seed catalogue", "console of the soil test"], elsewhere());
+    let expires = vault.now() + 300_000;
+    let idle = |parked: bool, cache_expires_ms: u64| IdleNoteArgs { run: run(), parked, class: "user".into(), session: "connected".into(), cache_expires_ms };
+    let parked: IdleNoted = vault.owner(verbs::IDLE_NOTE, &idle(true, expires), elsewhere());
+    assert!(parked.armed_for_ms.is_some(), "the Owner's run parked with a deadline");
+    let wait_rows = |vault: &mut proofs_host::Vault| {
+        let rows: Vec<_> = vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::WAIT && key.key != b"estimates").map(|(key, row)| (key, row.to_stored())).collect();
+        vault.reopen();
+        rows
+    };
+    let before = wait_rows(&mut vault);
+    assert_eq!(before.len(), 1, "the Owner's one wait row");
+    let member = vault.let_in("member-one", Some(elsewhere()));
+    let came_back = refused(vault.call_as(&member.key, verbs::IDLE_NOTE, &idle(false, expires), elsewhere()));
+    assert_eq!(came_back.word, pack_context_folding::words::NOT_YOUR_RUN, "{came_back}");
+    let moved = refused(vault.call_as(&member.key, verbs::IDLE_NOTE, &idle(true, expires + 600_000), elsewhere()));
+    assert_eq!(moved.word, pack_context_folding::words::NOT_YOUR_RUN, "{moved}");
+    assert_eq!(wait_rows(&mut vault), before, "the Owner's wait row is unchanged: not returned, its deadline not moved");
+    let text = "keep the order of the heirloom seed trays";
+    let packet = refused(vault.call_as(&member.key, verbs::PACKET_PUT, &PacketArgs { run: run(), text: text.into(), read: turns }, elsewhere()));
+    assert_eq!(packet.word, pack_context_folding::words::NOT_YOUR_RUN, "{packet}");
+    assert!(holding(&mut vault, text.as_bytes()).is_empty(), "no packet was written");
+}

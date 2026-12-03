@@ -63,8 +63,9 @@ pub(crate) fn output<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("plain data encodes")
 }
 
-/// The verbs that write a run's rows by a run id and a list of turns the caller hands in.
-const RUN_WRITES: [&str; 5] = ["fold.mark", "fold.unmark", "fold.stub.put", "fold.unfold", "fold.compact"];
+/// The verbs that write a run's rows, or a row for a run, by a run id the caller hands in: the idle note (it marks the
+/// run's wait returned and disarms its check, or moves its deadline) and the packet (stored for the run it names) too.
+const RUN_WRITES: [&str; 7] = ["fold.mark", "fold.unmark", "fold.stub.put", "fold.unfold", "fold.compact", "fold.idle.note", "fold.packet.put"];
 
 /// A write over a run's rows is taken only from a caller proved to hold that run. The core proves no binding of a
 /// caller to a run and no list of a run's turns yet (G82, a power bound to one's own runs; talk and loop.steps read
