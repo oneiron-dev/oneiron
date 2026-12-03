@@ -1,4 +1,4 @@
-# The model routing pack: notes of the first build and of its mend runs (the latest: the twelfth run, a short run after landing 62)
+# The model routing pack: notes of the first build and of its mend runs (the latest: the seventeenth run, at the end of this page)
 
 ## The three numbers at the twelfth run's tip (measured on the builders' machine, after the merge of landing 62)
 - Lines of Rust: 6,860 (3,129 of them tests, by `tools/check_budget.py`). The twelfth run added 123 lines of code and
@@ -828,3 +828,58 @@ tree `dispatch_byoa/validate.rs` and `connector.rs`, `llm/manifest.rs` and `llm/
   run; the door that pins the walk's `model.not_confirmed` after a removed row stands as it was.
 - Files opened outside this folder in this run: 5 (`core/core-pack-api/src/body.rs`, `core/core-gate/src/call.rs`,
   `core/core-gate/src/call/held.rs`, `packs/GUIDE.md`, `tools/test_change.py`).
+
+## The seventeenth run (a mend run of the second reading of the sixteenth run, after landing 96): what changed and why
+The numbers, measured on the builders' machine: 47 lines of code added and 29 taken out (`src/body/walk.rs`,
+`src/body/catalogue.rs`, `src/role_binding.rs`, `src/forms.rs`), 117 lines of tests added and 3 taken out (five doors);
+no old line is newly ported. `cargo test -p pack-model-routing`: 160 tests (88 of the crate, 72 through the base host
+in one binary), all pass.
+- THE CORE'S ERASE WHERE THE PLACE'S TURN STANDS (the reading's HIGH): NOT A FAULT at this tip, and nothing is mended.
+  The reading (a static one) said that an erase of an offer's, a provider's or a model's row no longer ends a held
+  fill once the fill is bound to the place's turn. The door says otherwise:
+  `bound_row::the_cores_erase_of_an_offers_a_providers_or_a_models_row_ends_a_fill_held_on_the_places_turn_at_the_erases_own_tick_and_no_request_leaves`
+  erases each of the three rows under a walk's rung and under an attempt of a caller's own made after a bind put the
+  turn (so the fill IS bound to the turn in all six cases), and finds at the FIRST tick after the Owner's confirm the
+  row gone and the fill's ask withdrawn; no request leaves. The Gate ends a held act whose chain READ a row that is
+  erased, whatever row its envelope names, and the attempt reads the three rows before it asks for its fill. The door
+  was green before any change of the body. NOT BUILT, for that reason: a hearing of the pack's own kinds that puts
+  the turns again. It would add a job, a verb and a power, and it would end fills started AFTER the erase from the
+  rows as they stand, to close a gap the Gate already closes. The sentence in `src/body/attempt.rs` on what a fill is
+  bound to stands as it is: it speaks of the verbs of this machine, and the erase is the Gate's own rule.
+  SEEN ONCE, NOT PINNED: with the erase confirmed and the fill's yes given with NO tick between the two, the ticks
+  that follow send the request (one request) and the call ends `model.not_confirmed`. Whether the erase was already
+  taken on when the yes was read was not looked at: it is the core's order of one tick, not a rule of this pack.
+  ALSO SEEN: under a walk the call that waited ends `model.not_confirmed` ("its binding is not at hand") though
+  nothing left; under an attempt of a caller's own it ends `model.offer_changed`. The walk's word is the open line
+  of MR-12 below.
+- `CoreCalls::inner_outcome` (MR-12) IS NOT TAKEN UP, and why: a walk whose kept binding is withheld (a row the bind
+  read was erased or removed) does not know the offers of the rungs it called, because each rung's input is made
+  from that binding. It has no input to ask the outcome of a rung with. A binding made again from the rows as they
+  stand can name other offers, and a miss would then read as "no rung was started": untrue. The walk goes on ending
+  `model.not_confirmed` there, and the door that pins it stands.
+- A VOICE THAT NAMES NO PROVIDER (the reading's two MED, mended together by the ruling). It is a voice of the provider
+  of the role's FIRST bound offer, able or passed over for whatever this machine says of it (paid by use, resting,
+  not ready here, retired, marked as an outside agent). `Bound`, the kept answer of `model.bind`, keeps that provider
+  as a field at its END (`first_provider`, left out of the bytes when it is not known; an answer kept from before
+  the field reads as before, and such a voice is then refused). The role's first bound offer is the first one the
+  rows can bind for this kind of call and this caller, or an offer with no row that the role lists before it (then
+  nothing says whose it is, and such a voice is refused). The walk hands the call to the able offers of that one
+  provider. Where it has none the call ends with nothing sent to any provider; another provider's offer that rests
+  refuses nothing. This replaces the sixteenth run's "refused where ANY offer of the role rests" above. No other
+  pack reads `Bound` (looked for in every pack's sources). Doors in `tests/model_routing/voice.rs`, both red before:
+  the first bound offer paid by use and the next provider able (the voice and the words were sent there); the first
+  bound offer able and another provider's fallback resting (the call was refused).
+- THE WORD OF A VOICE'S CALL (the reading's LOW). `model.voice_not_served` says one thing only: the voice kept the
+  call from an offer of ANOTHER provider that could have been asked. Where it kept the call from none, the call ends
+  as any call no offer served, judged by the passed offers of the voice's own provider alone (`model.all_cooling`
+  with the moment the first is back, or the class's own word). Door, red before: one provider, rate limited, for a
+  bare voice and for one written with its provider. LIMIT: the offers of the voice's provider are told from the
+  rows as they stand when the call ends (a passed offer whose row went since is left out of that judgement).
+- THE ATTEMPT OF A CALLER HELD FIRST (the reading's last LOW): the door
+  `held_first_caller::an_attempt_of_a_caller_held_first_made_after_a_bind_names_the_places_turn_and_its_one_yes_carries_the_fill`
+  proves the state where a bind put the turn: one ask, one request. Where NO turn stands, such an attempt's fill is
+  bound to the offer's own row, which the call did not name: not changed, and not proved by a door.
+- Files opened outside this folder in this run: 8 (`packs/GUIDE.md`, `core/core-pack-api/src/body.rs`,
+  `proofs/proofs-host/src/vault.rs`, `proofs/proofs-host/src/lib.rs`,
+  `proofs/proofs-host/tests/example_packs/labels.rs`, two files of `packs/pack-call-volume/src/` and
+  `packs/pack-typed-judgments/src/model_forms.rs`).
