@@ -1,13 +1,12 @@
-# pack-linkedin: notes of the first build and the two mend runs
+# pack-linkedin: notes of the first build and the three mend runs
 
 ## The three numbers
-- Lines of Rust: 1,909 of code (`src/`, tests apart; the first build had 1,291, the first mend run 1,846: the second
-  added 63), 1,689 of tests (1,469 before: 220 added); the old rows it stands for: 4,344 lines (the table below), of
+- Lines of Rust: 1,950 of code (`src/`, tests apart; the first build had 1,291, the first mend run 1,846, the second
+  1,909: the third added 41), 1,820 of tests (1,689 before: 131 added); the old rows it stands for: 4,344 lines (the table below), of
   which 855 more are dropped.
-- Seconds, on the builders' machine shared with other builders (CHANGED, the second mend run): see the hand-in's
-  measurement of the check after a one-line edit of `src/lib.rs` and of the tests (`tools/test_change.py`: build 0.2 s,
-  run 1.3 s).
-- Tests: 47 (39 in `src/`, 8 doors in `tests/linkedin/`), all passing; 0 ignored.
+- Seconds, on the builders' machine shared with other builders (CHANGED, the third mend run): the check after a
+  touch of `src/lib.rs` 0.4 s; the tests (`tools/test_change.py`) build 0.3 s, run 1.0 s.
+- Tests: 50 (42 in `src/`, 8 doors in `tests/linkedin/`), all passing; 0 ignored.
 
 ## What the pack is, as built
 It fills `channels.platform` (entries `linkedin.describe`, `.encode`, `.lookup`, `.pull_plan`, `.decode`) and runs
