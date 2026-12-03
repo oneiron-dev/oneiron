@@ -4,8 +4,8 @@ Three numbers (by hand as `tools/crate_seconds.sh` measures them, JOBS=4, on the
 builders, load 8 to 22; measured twice, an hour of work apart): check after a one-line edit 0.54 to 0.59 s (six
 runs); tests, build and run, 3.01 and 4.45 s; lines of Rust 11,075 (2,164 of them tests, by `tools/check_budget.py`).
 Of these the pure modules ported ahead of this build are 7,777 lines (1,083 of them tests; `PORTED.md` says which old
-file each stands for); this build added 1,830 lines of code and 929 of tests. 62 tests: 47 in `src/` (38 of the
-ported modules; 9 of this build: the declaration, five cases of the adapters, three properties) and 15 through the
+file each stands for); this build added 1,830 lines of code and 954 of tests. 63 tests: 47 in `src/` (38 of the
+ported modules; 9 of this build: the declaration, five cases of the adapters, three properties) and 16 through the
 Gate in ONE binary (`tests/real_vault/`).
 
 The pack is `import`. A file handed in (`import.upload.put`) or a source another pack fills (the port
@@ -41,8 +41,11 @@ and read, an item with a known listed hash not read again
 the job (the_rescan_job_follows_a_standing_source_another_pack_fills_with_no_call_by_hand_and_passes_over_a_detached_one);
 the dry run (a_dry_run_says_what_a_run_would_land_supersede_and_retract_and_writes_nothing); a person's edit
 (a_persons_edit_of_a_landed_document_stands_and_the_sources_change_becomes_a_version_beside_it); a person's own archive
-(a_document_its_owner_archived_himself_stays_as_he_left_it_when_its_file_goes_and_comes_back); a transcript and the
-refusal of a PDF; a discarded upload and a detached source.
+(a_document_its_owner_archived_himself_stays_as_he_left_it_when_its_file_goes_and_comes_back); another member's run
+of the same source (a_member_of_the_place_who_runs_the_owners_source_again_supersedes_his_version_and_does_not_double_it);
+a transcript and the refusal of a PDF; a discarded upload, a source attached for one run and a detached source. Inside
+the port's two tests: only a complete read retracts, an item past the bound in force is left out, a source that cannot
+stay attached is refused as standing, and the job's verb called by hand reaches the sources of the call's place alone.
 
 ## Old lines (paths in the old repository; `I/` is `crates/oneiron/src/ingest/`, `S/` is `crates/oneiron-server/src/files_intake/`, `N/` is `crates/oneiron/src/note/`)
 | piece | old files (lines) | new lines | what is kept, what is not |

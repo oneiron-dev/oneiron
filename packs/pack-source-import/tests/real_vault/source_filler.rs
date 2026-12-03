@@ -226,6 +226,12 @@ fn the_rescan_job_follows_a_standing_source_another_pack_fills_with_no_call_by_h
     assert_eq!(reads(&mut vault), 3, "three reads in all: two at first, the changed ledger once");
     assert_eq!(crate::fixtures::stored_documents(&mut vault).len(), 3, "two first versions and the April ledger: nothing twice");
 
+    // The job's verb called by hand is no act of the pack's own: it reaches the sources of the call's place alone.
+    let by_hand = |vault: &mut proofs_host::Vault, place| -> pack_source_import::forms::Rescanned { vault.owner(pack_source_import::JOB_RESCAN, &(), place) };
+    assert_eq!(by_hand(&mut vault, crate::fixtures::elsewhere()).sources, 0, "from another place it finds no source");
+    let here = by_hand(&mut vault, home());
+    assert_eq!((here.sources, here.ran), (1, 1), "at the source's place it runs it");
+
     // Detached: the job passes over it.
     let _: pack_source_import::forms::SourceStated = vault.owner(verbs::SOURCE_DETACH, &pack_source_import::forms::SourceNamed { source }, home());
     let before = batches(&mut vault).len();

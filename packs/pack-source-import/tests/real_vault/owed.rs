@@ -137,6 +137,26 @@ fn a_document_its_owner_archived_himself_stays_as_he_left_it_when_its_file_goes_
     assert_eq!(stored_documents(&mut vault), ["Godwit ledger", "dunlin"], "and no second row stands for it");
 }
 
+/// Another member of the place runs the same standing source with a changed file: the version the first importer
+/// landed is superseded, not doubled, and the new version's stamp names the member.
+#[test]
+fn a_member_of_the_place_who_runs_the_owners_source_again_supersedes_his_version_and_does_not_double_it() {
+    let mut vault = installed();
+    let source = folder(&mut vault, true);
+    let first = run(&mut vault, source, &zip_of(&LEDGER, &[]), None);
+    let old = documents_of(&mut vault, first.batch)[0];
+    let bea = vault.let_in("Bea", Some(home()));
+    vault.never_ask_for_reversible_work();
+    let changed = zip_of(&[("ledgers/curlew.md", b"---\ntitle: Godwit ledger\n---\nThe sandpiper count was forty-two.\n")], &[]);
+    let handed: Uploaded = decode(&done(vault.call_signed(&bea.key, verbs::UPLOAD_PUT, &pack_source_import::forms::UploadPut { bytes: changed }, home()), &verbs::UPLOAD_PUT).0);
+    let ran: pack_source_import::forms::Ran = decode(&done(vault.call_signed(&bea.key, verbs::RUN, &Run { source, upload: Some(handed.upload), file_stem: None }, home()), &verbs::RUN).0);
+    assert_eq!(ran.counts, Counts { seen: 1, superseded: 1, ..Counts::default() });
+    assert_eq!(refused(vault.owner_answer(verbs::READ, &Read::Document { document: old }, home())).word, words::NO_SUCH_DOCUMENT, "his version is archived");
+    let new = documents_of(&mut vault, ran.batch)[0];
+    let seen = document(&mut vault, new);
+    assert!(seen.text.contains("forty-two") && seen.imported_by == bea.person.0, "the new version is hers by the stamp");
+}
+
 /// The pack's other doors: a discarded upload is gone, a detached source runs no more and keeps what it brought.
 #[test]
 fn a_discarded_upload_is_gone_and_a_detached_source_runs_no_more_and_keeps_what_it_brought() {
