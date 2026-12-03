@@ -33,7 +33,7 @@ fn a_reader_with_no_grant_is_refused_a_member_of_another_place_is_given_nothing_
     assert_eq!(refused(from_their_place(&mut vault, &Read::Document { document: ledger })).word, words::NO_SUCH_DOCUMENT);
     // A run of that member's own, from the other place, cannot name the source, and the undo is not a member's.
     vault.never_ask_for_reversible_work();
-    assert_eq!(refused(vault.call_signed(&neighbour, verbs::RUN, &Run { source, upload: None, file_stem: None }, elsewhere())).word, words::NO_SUCH_SOURCE);
+    assert_eq!(refused(vault.call_signed(&neighbour, verbs::RUN, &Run { source, upload: None, file_stem: None, lose_unlanded: false }, elsewhere())).word, words::NO_SUCH_SOURCE);
     assert_eq!(refused(vault.call_signed(&neighbour, verbs::BATCH_UNDO, &pack_source_import::forms::BatchNamed { batch: ran.batch }, elsewhere())).word, core_grant::words::MISSING_POWER, "a member holds no undo");
     assert_eq!(stored_documents(&mut vault), ["Godwit ledger"], "nothing of the import changed");
 
@@ -137,26 +137,37 @@ fn a_document_its_owner_archived_himself_stays_as_he_left_it_when_its_file_goes_
     assert_eq!(stored_documents(&mut vault), ["Godwit ledger", "dunlin"], "and no second row stands for it");
 }
 
-/// Another member of the place runs the same standing source with a changed file: the version the first importer
-/// landed is superseded, not doubled, and the new version's stamp names the member.
+/// A source is run by the person who attached it or by an Owner, whoever else holds the run and the handing in of a
+/// file. A second member with both cannot run the Owner's standing source with a one-file archive: a complete read
+/// of that archive would retract every other document of the source, and a Member holds no undo. The run is
+/// refused, nothing is archived, and the member's run of a source of their own lands under the member's stamp.
 #[test]
-fn a_member_of_the_place_who_runs_the_owners_source_again_supersedes_his_version_and_does_not_double_it() {
+fn a_second_member_who_holds_the_run_and_the_handing_in_cannot_run_another_importers_standing_source_and_nothing_is_archived() {
     let mut vault = installed();
     let source = folder(&mut vault, true);
     let first = run(&mut vault, source, &zip_of(&LEDGER, &[]), None);
     let old = documents_of(&mut vault, first.batch)[0];
     let member = vault.let_in("a member of the place", Some(home()));
     // A member holds the run and the read; the Owner gives that member the handing in of a file by a Grant that names it.
-    vault.give(core_pack_api::decls::grant::Holder::person(member.person), None, &[verbs::UPLOAD_PUT], core_grant::Reach::At(home()));
+    vault.give(core_pack_api::decls::grant::Holder::person(member.person), None, &[verbs::UPLOAD_PUT, verbs::SOURCE_ATTACH], core_grant::Reach::At(home()));
     vault.never_ask_for_reversible_work();
-    let changed = zip_of(&[("ledgers/curlew.md", b"---\ntitle: Godwit ledger\n---\nThe sandpiper count was forty-two.\n")], &[]);
-    let handed: Uploaded = decode(&done(vault.call_signed(&member.key, verbs::UPLOAD_PUT, &pack_source_import::forms::UploadPut { bytes: changed }, home()), &verbs::UPLOAD_PUT).0);
-    let ran: pack_source_import::forms::Ran = decode(&done(vault.call_signed(&member.key, verbs::RUN, &Run { source, upload: Some(handed.upload), file_stem: None }, home()), &verbs::RUN).0);
-    assert_eq!(ran.counts, Counts { seen: 1, superseded: 1, ..Counts::default() });
-    assert_eq!(refused(vault.owner_answer(verbs::READ, &Read::Document { document: old }, home())).word, words::NO_SUCH_DOCUMENT, "his version is archived");
+    let other = zip_of(&[("dunlin.txt", b"a dunlin on the mud")], &[]);
+    let handed: Uploaded = decode(&done(vault.call_signed(&member.key, verbs::UPLOAD_PUT, &pack_source_import::forms::UploadPut { bytes: other }, home()), &verbs::UPLOAD_PUT).0);
+    let run_of_the_member = |vault: &mut proofs_host::Vault, source| vault.call_signed(&member.key, verbs::RUN, &Run { source, upload: Some(handed.upload), file_stem: None, lose_unlanded: false }, home());
+    assert_eq!(refused(run_of_the_member(&mut vault, source)).word, words::NOT_THE_IMPORTERS, "the Owner's source is not the member's to run");
+    assert!(document(&mut vault, old).text.contains("sandpiper"), "the Owner's document still stands: nothing was retracted");
+    assert_eq!(stored_documents(&mut vault), ["Godwit ledger"], "and nothing of the member's file landed");
+    let ReadAnswer::Batches(batches) = read(&mut vault, Read::Batches { source: None }) else { panic!("batches") };
+    assert_eq!(batches.len(), 1, "no batch stands for the refused run");
+    // A source the member attached is the member's to run: what lands names the member by its stamp.
+    let own: SourceStated = decode(&done(vault.call_signed(&member.key, verbs::SOURCE_ATTACH, &pack_source_import::forms::Attach { adapter: pack_source_import::forms::Adapter::Shipped(pack_source_import::forms::Format::TextFolder), standing: false }, home()), &verbs::SOURCE_ATTACH).0);
+    let ran: pack_source_import::forms::Ran = decode(&done(run_of_the_member(&mut vault, own.source), &verbs::RUN).0);
+    assert_eq!(ran.counts, Counts { seen: 1, landed: 1, ..Counts::default() });
     let new = documents_of(&mut vault, ran.batch)[0];
-    let seen = document(&mut vault, new);
-    assert!(seen.text.contains("forty-two") && seen.imported_by == member.person.0, "the new version is the member's by the stamp");
+    assert_eq!(document(&mut vault, new).imported_by, member.person.0, "the document is the member's by the stamp");
+    // The Owner runs the member's source: an Owner runs any.
+    let again = run(&mut vault, own.source, &zip_of(&[("dunlin.txt", b"a dunlin on the mud")], &[]), None);
+    assert_eq!(again.counts, Counts { seen: 1, known: 1, ..Counts::default() });
 }
 
 /// The OKF file: what the caller's view gives at the call's place is one zip of concepts with the form's indexes;
@@ -214,8 +225,8 @@ fn a_discarded_upload_is_gone_and_a_detached_source_runs_no_more_and_keeps_what_
     let found = vault.large_bytes_holding(b"a dunlin on the mud");
     vault.reopen();
     assert!(found.is_empty(), "a discarded upload leaves no byte: {found:?}");
-    assert_eq!(refused(vault.owner_answer(verbs::RUN, &Run { source, upload: Some(handed), file_stem: None }, home())).word, words::NO_SUCH_UPLOAD);
-    assert_eq!(refused(vault.owner_answer(verbs::RUN, &Run { source, upload: None, file_stem: None }, home())).word, words::NO_ADAPTER, "a shipped adapter reads an upload");
+    assert_eq!(refused(vault.owner_answer(verbs::RUN, &Run { source, upload: Some(handed), file_stem: None, lose_unlanded: false }, home())).word, words::NO_SUCH_UPLOAD);
+    assert_eq!(refused(vault.owner_answer(verbs::RUN, &Run { source, upload: None, file_stem: None, lose_unlanded: false }, home())).word, words::NO_ADAPTER, "a shipped adapter reads an upload");
 
     // A source attached for one run is not a standing one: a later archive without the ledger's file retracts
     // nothing of what the first brought.
@@ -225,7 +236,7 @@ fn a_discarded_upload_is_gone_and_a_detached_source_runs_no_more_and_keeps_what_
     let stated: SourceStated = vault.owner(verbs::SOURCE_DETACH, &SourceNamed { source }, home());
     assert_eq!(stated.state, SourceState::Detached);
     let again = upload(&mut vault, &zip_of(&LEDGER, &[]));
-    assert_eq!(refused(vault.owner_answer(verbs::RUN, &Run { source, upload: Some(again), file_stem: None }, home())).word, words::SOURCE_DETACHED);
+    assert_eq!(refused(vault.owner_answer(verbs::RUN, &Run { source, upload: Some(again), file_stem: None, lose_unlanded: false }, home())).word, words::SOURCE_DETACHED);
     assert_eq!(documents_of(&mut vault, ran.batch).len(), 1, "a detach keeps what the source brought");
     let ReadAnswer::Sources(sources) = read(&mut vault, Read::Sources) else { panic!("sources") };
     assert_eq!(sources.iter().map(|seen| seen.state).collect::<Vec<_>>(), [SourceState::Detached]);

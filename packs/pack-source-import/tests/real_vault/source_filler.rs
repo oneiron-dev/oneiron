@@ -26,6 +26,8 @@ const FOLDER: Name = Name::new("drive-stand-in.folder");
 const SELECT: Name = Name::new("drive-stand-in.select");
 const UNREACHABLE: &str = "~unreachable";
 const ONE_SHOT: &str = "~one-shot";
+/// A drive that holds a file of this name says of itself that it names the readers of its items.
+const NAMES_READERS: &str = "~names-its-readers";
 /// A page of the list holds this many items, so that two files are two pages.
 const PAGE: usize = 1;
 
@@ -79,12 +81,12 @@ impl CompiledBody for Drive {
         // The files an attached source reads: every file, or the files of the folder selected for that source.
         let files_of = |source: core_pack_api::base::fingerprint::Id| -> Vec<(String, String)> {
             let folder = view.get(&RowKey::by_id(FOLDER, source)).and_then(|row| row.read::<String>());
-            files().into_iter().filter(|(id, _)| folder.as_ref().is_none_or(|folder| id.starts_with(&format!("{folder}/")))).collect()
+            files().into_iter().filter(|(id, _)| id != NAMES_READERS && folder.as_ref().is_none_or(|folder| id.starts_with(&format!("{folder}/")))).collect()
         };
         if name == &DESCRIBE {
             // A drive that holds a file named `~one-shot` says it cannot stay attached.
             let can_stay_attached = files().iter().all(|(id, _)| id != ONE_SHOT);
-            return answer(encode(&Described { formats: vec!["a drive's text files".into()], names_its_readers: false, can_stay_attached, terms: "the drive's terms allow an export of one's own files".into() }), Batch::new());
+            return answer(encode(&Described { formats: vec!["a drive's text files".into()], names_its_readers: files().iter().any(|(id, _)| id == NAMES_READERS), can_stay_attached, terms: "the drive's terms allow an export of one's own files".into() }), Batch::new());
         }
         if name == &LIST {
             let asked: ListAsked = postcard::from_bytes(&args).map_err(|_| unreadable())?;
@@ -151,7 +153,7 @@ fn a_source_another_pack_fills_is_described_listed_and_read_through_the_port_and
     put(&mut vault, "ledger.txt", Some("The curlew ledger for March."));
     put(&mut vault, "minutes.txt", Some("Minutes of the dunlin committee."));
     let source = attach(&mut vault, Adapter::Filler(PACK), true);
-    let run = |vault: &mut proofs_host::Vault| -> Ran { vault.owner(verbs::RUN, &Run { source, upload: None, file_stem: None }, home()) };
+    let run = |vault: &mut proofs_host::Vault| -> Ran { vault.owner(verbs::RUN, &Run { source, upload: None, file_stem: None, lose_unlanded: false }, home()) };
     let first = run(&mut vault);
     assert_eq!(first.counts, Counts { seen: 2, landed: 2, ..Counts::default() }, "two pages of one item each are both listed");
     assert_eq!(reads(&mut vault), 2);
@@ -166,7 +168,7 @@ fn a_source_another_pack_fills_is_described_listed_and_read_through_the_port_and
     // One changed, one removed: one read, one new version, one retraction. The dry run says so and reads no item.
     put(&mut vault, "ledger.txt", Some("The curlew ledger for April."));
     put(&mut vault, "minutes.txt", None);
-    let planned: pack_source_import::forms::Planned = vault.owner(verbs::PLAN, &Run { source, upload: None, file_stem: None }, home());
+    let planned: pack_source_import::forms::Planned = vault.owner(verbs::PLAN, &Run { source, upload: None, file_stem: None, lose_unlanded: false }, home());
     assert_eq!(planned.counts, Counts { seen: 1, superseded: 1, retracted: 1, ..Counts::default() });
     assert_eq!(reads(&mut vault), 2, "a dry run lists and reads no item");
     let third = run(&mut vault);
@@ -267,7 +269,7 @@ fn an_item_whose_source_names_its_readers_is_left_out_with_its_reason_and_is_nev
     put(&mut vault, "ledger.txt", Some("The curlew ledger for March."));
     put(&mut vault, "shared-minutes.txt", Some("Minutes that two people of the drive may read."));
     let source = attach(&mut vault, Adapter::Filler(PACK), true);
-    let ran: Ran = vault.owner(verbs::RUN, &Run { source, upload: None, file_stem: None }, home());
+    let ran: Ran = vault.owner(verbs::RUN, &Run { source, upload: None, file_stem: None, lose_unlanded: false }, home());
     assert_eq!(ran.counts, Counts { seen: 2, landed: 1, left_out: 1, ..Counts::default() });
     assert_eq!(ran.left_out.iter().map(|left| left.why).collect::<Vec<_>>(), [pack_source_import::forms::LeftOutWhy::ReadersNotKept]);
     assert_eq!(crate::fixtures::stored_documents(&mut vault), ["ledger.txt"], "the shared file is no document of the place");
@@ -275,8 +277,31 @@ fn an_item_whose_source_names_its_readers_is_left_out_with_its_reason_and_is_nev
     vault.reopen();
     assert!(held.iter().all(|table| table.starts_with(FILE.as_str())), "no row but the drive's own file holds a word of it: {held:?}");
     // It stays left out on a later run: the reason is said each time, and nothing lands.
-    let again: Ran = vault.owner(verbs::RUN, &Run { source, upload: None, file_stem: None }, home());
+    let again: Ran = vault.owner(verbs::RUN, &Run { source, upload: None, file_stem: None, lose_unlanded: false }, home());
     assert_eq!(again.counts, Counts { seen: 2, known: 1, left_out: 1, ..Counts::default() });
+}
+
+/// A filler is not trusted on its silence. One that says at the attach that it names the readers of its items and
+/// then hands an item with no reader would land that item for the whole place: such an item is left out with the
+/// same reason as the item that came with readers, and nothing of the source lands for the place.
+#[test]
+fn an_item_with_no_readers_from_a_filler_that_says_it_names_its_readers_is_left_out_and_none_lands_for_the_place() {
+    let (declaration, body) = drive();
+    let mut vault = installed_with(declaration, body);
+    put(&mut vault, NAMES_READERS, Some("this drive names the readers of its files"));
+    put(&mut vault, "ledger.txt", Some("The curlew ledger for March."));
+    put(&mut vault, "shared-minutes.txt", Some("Minutes that two people of the drive may read."));
+    let source = attach(&mut vault, Adapter::Filler(PACK), true);
+    let ran: Ran = vault.owner(verbs::RUN, &Run { source, upload: None, file_stem: None, lose_unlanded: false }, home());
+    assert_eq!(ran.counts, Counts { seen: 2, left_out: 2, ..Counts::default() });
+    let why = pack_source_import::forms::LeftOutWhy::ReadersNotKept;
+    assert_eq!(ran.left_out.iter().map(|left| left.why).collect::<Vec<_>>(), [why, why], "the item with a reader and the item the filler handed with none");
+    assert!(crate::fixtures::stored_documents(&mut vault).is_empty(), "no file of the drive is a document of the place");
+    for words in [b"curlew ledger".as_slice(), b"two people of the drive"] {
+        let held = vault.tables_holding(words);
+        vault.reopen();
+        assert!(held.iter().all(|table| table.starts_with(FILE.as_str())), "no row but the drive's own file holds a word of it: {held:?}");
+    }
 }
 
 /// A read is accepted only for the item that was asked for: a filler that answers under another id has not given
@@ -288,7 +313,7 @@ fn a_read_that_answers_under_another_items_id_is_left_out_as_unreadable_and_its_
     put(&mut vault, "ledger.txt", Some("The curlew ledger for March."));
     put(&mut vault, "misfiled-minutes.txt", Some("Minutes filed under another name."));
     let source = attach(&mut vault, Adapter::Filler(PACK), false);
-    let ran: Ran = vault.owner(verbs::RUN, &Run { source, upload: None, file_stem: None }, home());
+    let ran: Ran = vault.owner(verbs::RUN, &Run { source, upload: None, file_stem: None, lose_unlanded: false }, home());
     assert_eq!(ran.counts, Counts { seen: 2, landed: 1, left_out: 1, ..Counts::default() });
     assert_eq!(ran.left_out.iter().map(|left| left.why).collect::<Vec<_>>(), [pack_source_import::forms::LeftOutWhy::Unreadable]);
     assert_eq!(crate::fixtures::stored_documents(&mut vault), ["ledger.txt"]);
@@ -306,7 +331,7 @@ fn two_attached_sources_of_one_filler_are_told_apart_by_the_source_each_request_
     let (north, south) = (attach(&mut vault, Adapter::Filler(PACK), true), attach(&mut vault, Adapter::Filler(PACK), true));
     let _: () = vault.owner(SELECT, &(north, "north".to_owned()), home());
     let _: () = vault.owner(SELECT, &(south, "south".to_owned()), home());
-    let run = |vault: &mut proofs_host::Vault, source| -> Ran { vault.owner(verbs::RUN, &Run { source, upload: None, file_stem: None }, home()) };
+    let run = |vault: &mut proofs_host::Vault, source| -> Ran { vault.owner(verbs::RUN, &Run { source, upload: None, file_stem: None, lose_unlanded: false }, home()) };
     let (of_north, of_south) = (run(&mut vault, north), run(&mut vault, south));
     assert_eq!((of_north.counts, of_south.counts), (Counts { seen: 1, landed: 1, ..Counts::default() }, Counts { seen: 1, landed: 1, ..Counts::default() }), "each source lands its own folder's one file");
     let title = |vault: &mut proofs_host::Vault, batch| documents_of(vault, batch).into_iter().map(|id| document(vault, id).title).collect::<Vec<_>>();
@@ -322,7 +347,7 @@ fn an_erase_of_a_document_a_filler_brought_leaves_its_words_in_no_row_but_the_fi
     let mut vault = installed_with(declaration, body);
     put(&mut vault, "ledger.txt", Some("The curlew ledger for March."));
     let source = attach(&mut vault, Adapter::Filler(PACK), true);
-    let ran: Ran = vault.owner(verbs::RUN, &Run { source, upload: None, file_stem: None }, home());
+    let ran: Ran = vault.owner(verbs::RUN, &Run { source, upload: None, file_stem: None, lose_unlanded: false }, home());
     let ledger = documents_of(&mut vault, ran.batch)[0];
     let holding = |vault: &mut proofs_host::Vault| -> Vec<String> {
         let tables = vault.tables_holding(b"curlew ledger for March");
@@ -334,7 +359,7 @@ fn an_erase_of_a_document_a_filler_brought_leaves_its_words_in_no_row_but_the_fi
     let left = holding(&mut vault);
     assert!(left.is_empty(), "rows that still hold a word of the erased document: {left:?}");
     // And the erased item does not land again from this source.
-    let again: Ran = vault.owner(verbs::RUN, &Run { source, upload: None, file_stem: None }, home());
+    let again: Ran = vault.owner(verbs::RUN, &Run { source, upload: None, file_stem: None, lose_unlanded: false }, home());
     assert_eq!(again.counts, Counts { seen: 1, known: 1, ..Counts::default() });
 }
 

@@ -7,7 +7,7 @@
 //! The whole run is ONE batch: a failure writes nothing, so nothing landed before is touched by it.
 
 use super::adapters::{self, Bounds, Gathered, Given};
-use super::{Act, BatchRow, Earlier, ItemRow, Kept, LandedRow, SourceRow, document_key, encode, item_id, landed_key, refuse};
+use super::{Act, BatchRow, Earlier, ItemRow, Kept, LandedRow, SourceRow, UploadRow, document_key, encode, item_id, landed_key, refuse};
 use crate::forms::{Adapter, BatchNamed, BatchState, Counts, ItemContent, ItemRead, ItemState, LeftOut, LeftOutWhy, ListAsked, Listed, Planned, ReadAsked, Ran, Rescanned, Run, SourceState, Undone};
 use crate::{kinds, port, purposes, receipts, words};
 use core_pack_api::base::fingerprint::Id;
@@ -74,7 +74,7 @@ pub(crate) fn ask<T: serde::de::DeserializeOwned>(act: &Act, pack: &core_pack_ap
 }
 
 /// A filler's source: its list, page by page, then a read of each item whose listed hash the ledger does not hold.
-fn from_filler(act: &Act, pack: &core_pack_api::base::register::Name, source: Id, ledger: &BTreeMap<Id, Kept>, bounds: &Bounds, reads: bool) -> Result<FromFiller, Refusal> {
+fn from_filler(act: &Act, pack: &core_pack_api::base::register::Name, source: Id, names_its_readers: bool, ledger: &BTreeMap<Id, Kept>, bounds: &Bounds, reads: bool) -> Result<FromFiller, Refusal> {
     let mut gathered = Gathered { complete: true, ..Gathered::default() };
     let mut unchanged = Vec::new();
     let mut cursor = None;
@@ -126,7 +126,9 @@ fn from_filler(act: &Act, pack: &core_pack_api::base::register::Name, source: Id
                 gathered.left_out.push((item.id, this, LeftOutWhy::Unreadable));
                 continue;
             }
-            if !read.readers.is_empty() {
+            // A filler that said at the attach that it names its readers is not trusted on its silence: an item
+            // it hands with no reader is left out as one with readers is, never landed for the whole place.
+            if names_its_readers || !read.readers.is_empty() {
                 gathered.names_readers.insert(item.id.clone());
             }
             let title = adapters::cut(&read.title, bounds.title_bytes);
@@ -217,7 +219,7 @@ fn gathered_from(act: &Act, source: &SourceRow, args: &Run, ledger: &BTreeMap<Id
             let (key, bytes) = act.upload_bytes(upload)?;
             Ok(Ok((adapters::gather(*format, &bytes, args.file_stem.as_deref(), &bounds)?, Vec::new(), Some(key))))
         }
-        Adapter::Filler(pack) => Ok(match from_filler(act, pack, args.source, ledger, &bounds, reads)? {
+        Adapter::Filler(pack) => Ok(match from_filler(act, pack, args.source, source.names_its_readers, ledger, &bounds, reads)? {
             FromFiller::Gathered(gathered, unchanged) => Ok((gathered, unchanged, None)),
             FromFiller::Held(held) => Err(held),
         }),
@@ -315,6 +317,11 @@ pub(crate) fn run(act: &Act, args: Run) -> Result<Answer, Refusal> {
 fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal> {
     let cx = act.cx;
     let (place, source) = attached(act, args.source)?;
+    // A source is run by the person who attached it or by an Owner, whoever else holds the verb: a run of a
+    // standing source retracts what its read no longer gives. The pack's own job runs every standing source.
+    if !cx.is_own_act_of(&crate::PACK) {
+        act.theirs(source.by, "the source")?;
+    }
     let act = &act.at(place);
     // One batch for each act and source: the job's one act runs many sources.
     let batch_id = Id::of(purposes::BATCH, &[&cx.act.to_stored(), &args.source.to_stored()]);
@@ -325,12 +332,14 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
         Err(held) => return Ok(Err(held)),
     };
     // The run takes the upload only when everything in it landed: its bytes then stay as the originals of the
-    // documents. When an item was left out, the file handed in is the last copy of those bytes: it is kept, the
-    // answer says so, and its importer's discard (which declares the loss) is what destroys it.
-    let upload_kept = upload.is_some() && (!gathered.left_out.is_empty() || !gathered.complete);
-    if let Some(upload) = upload.filter(|_| !upload_kept) {
-        batch = batch.delete(upload);
-    }
+    // documents. When an item was left out, the read was not complete or the decoder counted bytes it did not
+    // land (a tool call's arguments, a result, an attachment), the file handed in is the last copy of those
+    // bytes: it is kept, the answer says so, and its importer's discard (which declares the loss) destroys it.
+    let not_landed = gathered.not_landed;
+    let holds_unlanded = !gathered.left_out.is_empty() || !gathered.complete || not_landed.tool_calls + not_landed.tool_results + not_landed.other > 0;
+    // The documents whose words the upload holds, and whether it holds an item whose document an erase took.
+    let (mut held, mut holds_erased) = (BTreeSet::new(), false);
+    let tools_land = act.tools_land();
 
     let writer = act.writer();
     let mut counts = Counts { known: unchanged.len() as u32, ..Counts::default() };
@@ -360,11 +369,13 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
             // again from this source, with the same words or with new ones.
             Some((_, None)) => {
                 counts.known += 1;
+                holds_erased = true;
                 continue;
             }
             // Known: the same words stand. A filler's new listed hash for them is kept, so the next list knows it.
             Some((row, Some(landed))) if same(&landed, hash, whole) && row.state == ItemState::Landed => {
                 counts.known += 1;
+                held.insert(row.document);
                 if given.listed.is_some() && given.listed != landed.listed {
                     batch = batch.put(act.row(landed_key(row.document), kinds::LANDED, &LandedRow { hash, listed: given.listed, whole: landed.whole })?);
                 }
@@ -375,10 +386,12 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
                 Ok(restored) => {
                     batch = batch.and(restored);
                     counts.landed += 1;
+                    held.insert(row.document);
                     ItemRow { document: row.document, state: ItemState::Landed, batch: batch_id, before: None, older: row.chain() }
                 }
                 Err(_) => {
                     counts.known += 1;
+                    holds_erased = true;
                     continue;
                 }
             },
@@ -393,16 +406,19 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
                 let back = again.and_then(|earlier| Some((earlier.document, act.memory().restore(act.view, &writer, &document_key(earlier.document)).ok()?)));
                 let (document, put) = match back {
                     Some(back) => back,
-                    None => match put_document(act, item, batch_id, given, gathered.found_calls.get(&given.own_id).map_or(&[][..], Vec::as_slice)) {
+                    // A found tool call lands as a row only under `import.tools.land`; off, it is counted alone.
+                    None => match put_document(act, item, batch_id, given, gathered.found_calls.get(&given.own_id).filter(|_| tools_land).map_or(&[][..], Vec::as_slice)) {
                         Ok(put) => put,
                         Err(refusal) if PASSED_OVER.contains(&refusal.word.as_str()) => {
                             counts.known += 1;
+                            holds_erased = true;
                             continue;
                         }
                         Err(refusal) => return Err(refusal),
                     },
                 };
                 batch = batch.and(put);
+                held.insert(document);
                 let older = read.map(|row| row.chain()).unwrap_or_default();
                 let mut before = None;
                 match earlier {
@@ -441,9 +457,42 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
     }
     counts.left_out = left_out.len() as u32;
     counts.seen = seen.len() as u32;
+    // The upload, last: taken, or kept under the first rule (an erase leaves nothing). A kept file holds the words
+    // of the documents landed from it, so its row is WRITTEN FROM each of them (and from those an earlier run
+    // landed from it): the erase of any takes the file in that commit. Where it holds an item erased here, or the
+    // core does not take one of the documents as its source, no kept row may hold those words: the run is refused
+    // and writes nothing, unless its caller said that the file may be taken with the bytes that did not land
+    // (`Run::lose_unlanded`); the answer then says that loss.
+    let (mut upload_kept, mut upload_erased_with, mut upload_lost) = (false, 0u32, false);
+    if let Some(key) = upload {
+        let kept = act.own::<UploadRow>(&key).filter(|_| holds_unlanded && !holds_erased);
+        if let Some(mut row) = kept {
+            held.extend(row.written_from.iter().copied());
+            let from: Vec<Id> = held.iter().copied().collect();
+            upload_kept = true;
+            if from != row.written_from {
+                let sources: Vec<RowKey> = from.iter().map(|document| document_key(*document)).collect();
+                row.written_from = from;
+                // The row is put again with the same large bytes: they stay bound to it (the act stages none).
+                match act.memory().put_table_row_in_batch(act.view, act.kind(&kinds::UPLOAD), &writer, act.row(key.clone(), kinds::UPLOAD, &row)?, &sources, &batch) {
+                    Ok(put) => batch = batch.and(put),
+                    Err(refusal) if refusal.word.as_str() == "memory.source_not_shown" => upload_kept = false,
+                    Err(refusal) => return Err(refusal),
+                }
+            }
+            upload_erased_with = if upload_kept { row.written_from.len() as u32 } else { 0 };
+        }
+        if !upload_kept {
+            if holds_unlanded && !args.lose_unlanded {
+                return refuse(words::UPLOAD_CANNOT_BE_KEPT, "the file holds bytes this run does not land and cannot be kept: it also holds an item erased here, or a document that cannot be named as its source. Run again with `lose_unlanded` to take the file with those bytes, or discard it");
+            }
+            upload_lost = holds_unlanded;
+            batch = batch.delete(key);
+        }
+    }
     let stated = BatchRow { source: args.source, by: cx.actor.id, at: cx.at, counts, complete: gathered.complete, state: BatchState::Landed };
     batch = batch.put(act.row(RowKey::by_id(kinds::BATCH, batch_id), kinds::BATCH, &stated)?);
-    Ok(Ok((Ran { batch: batch_id, source: args.source, counts, left_out, complete: gathered.complete, upload_kept, not_landed: gathered.not_landed }, batch)))
+    Ok(Ok((Ran { batch: batch_id, source: args.source, counts, left_out, complete: gathered.complete, upload_kept, not_landed, upload_erased_with, upload_lost }, batch)))
 }
 
 /// The job `import.rescan`: one run of every standing source another pack fills, at the source's place, all in the
@@ -462,7 +511,7 @@ pub(crate) fn rescan(act: &Act) -> Result<Answer, Refusal> {
         }
         out.sources += 1;
         let at = Act { decl: act.decl, cx: act.cx, view: act.view, core: act.core, place: row.place };
-        match run_at(&at, Run { source, upload: None, file_stem: None }) {
+        match run_at(&at, Run { source, upload: None, file_stem: None, lose_unlanded: false }) {
             Ok(Ok((_, landed))) => {
                 batch = batch.and(landed);
                 out.ran += 1;

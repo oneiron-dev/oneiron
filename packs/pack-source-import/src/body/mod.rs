@@ -29,6 +29,10 @@ pub(crate) struct UploadRow {
     pub len: u64,
     pub hash: BlobHash,
     pub by: Id,
+    /// The documents landed from the file while a run kept it: the row is written from each of them, so an erase
+    /// of any takes the file. Ids alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub written_from: Vec<Id>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +41,10 @@ pub(crate) struct SourceRow {
     pub standing: bool,
     pub state: SourceState,
     pub by: Id,
+    /// What a filler said of itself at the attach: it names the readers of its items. An item of such a source
+    /// that comes with no reader is left out: it is never landed for the whole place on the filler's silence.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub names_its_readers: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -258,6 +266,11 @@ impl Act<'_> {
         u64::try_from(set.or_else(default).unwrap_or(0).max(0)).unwrap_or(0)
     }
 
+    /// `import.tools.land`: whether a tool call found in a history lands as a row. Off unless it is set.
+    pub fn tools_land(&self) -> bool {
+        self.cx.settings.get(&keys::TOOLS_LAND).and_then(|value| value.as_bool()).unwrap_or(false)
+    }
+
     /// The bytes of an upload this act's view gives, when the upload stands AT the act's place (a run's place is
     /// its source's: a file handed in at a narrower place is no upload of a wider source) and is the caller's own
     /// or the caller is an Owner.
@@ -277,7 +290,7 @@ impl Act<'_> {
         let key = RowKey::by_id(kinds::UPLOAD, upload);
         let len = args.bytes.len() as u64;
         let hash = self.core.stage_blob(&args.bytes)?;
-        let row = self.row(key.clone(), kinds::UPLOAD, &UploadRow { len, hash, by: self.cx.actor.id })?;
+        let row = self.row(key.clone(), kinds::UPLOAD, &UploadRow { len, hash, by: self.cx.actor.id, written_from: Vec::new() })?;
         done(&Uploaded { upload, len }, Batch::new().put(row).use_blob(key, hash))
     }
 
@@ -292,16 +305,17 @@ impl Act<'_> {
     /// not fill the port is no adapter, and a source that cannot stay attached is not attached as standing.
     fn source_attach(&self, args: Attach) -> Result<Answer, Refusal> {
         let source = Id::of(purposes::SOURCE, &[&self.cx.act.to_stored()]);
+        let mut names_its_readers = false;
         match &args.adapter {
             Adapter::Shipped(Format::Pdf) => return refuse(words::PDF_NOT_CARRIED, "this build carries no reader of a PDF (it waits for a PDF leaf with a bound on each decoded stream)"),
             Adapter::Shipped(_) => {}
             Adapter::Filler(pack) => match run::ask::<Described>(self, pack, port::DESCRIBE, encode(&DescribeAsked { source }))? {
                 Err(held) => return Ok(Answer::waiting_on(held)),
                 Ok(described) if args.standing && !described.can_stay_attached => return refuse(words::CANNOT_STAY_ATTACHED, format!("the source of the pack {pack} says it cannot stay attached: attach it for one run")),
-                Ok(_) => {}
+                Ok(described) => names_its_readers = described.names_its_readers,
             },
         }
-        let row = SourceRow { adapter: args.adapter, standing: args.standing, state: SourceState::Attached, by: self.cx.actor.id };
+        let row = SourceRow { adapter: args.adapter, standing: args.standing, state: SourceState::Attached, by: self.cx.actor.id, names_its_readers };
         done(&SourceStated { source, state: row.state }, Batch::new().put(self.row(RowKey::by_id(kinds::SOURCE, source), kinds::SOURCE, &row)?))
     }
 

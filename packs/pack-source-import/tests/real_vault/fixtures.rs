@@ -60,7 +60,7 @@ pub fn upload(vault: &mut Vault, bytes: &[u8]) -> Id {
 /// One run of `source` over `bytes`, handed in first.
 pub fn run(vault: &mut Vault, source: Id, bytes: &[u8], file_stem: Option<&str>) -> Ran {
     let upload = upload(vault, bytes);
-    vault.owner(verbs::RUN, &Run { source, upload: Some(upload), file_stem: file_stem.map(str::to_owned) }, home())
+    vault.owner(verbs::RUN, &Run { source, upload: Some(upload), file_stem: file_stem.map(str::to_owned), lose_unlanded: false }, home())
 }
 
 pub fn read(vault: &mut Vault, what: Read) -> ReadAnswer {

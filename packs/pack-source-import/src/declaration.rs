@@ -69,7 +69,8 @@ fn declared_kinds() -> Vec<KindDecl> {
     let plain = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table);
     // A file handed in is read by a run on the machine it was handed to. Its taking by a run and its discard are
     // plain deletes, which no other machine would hear of: the kind stays on one machine, so that after an erase
-    // of the document it became no other machine holds its bytes or gives them back.
+    // of the document it became no other machine holds its bytes or gives them back. A file a run KEEPS (it holds
+    // bytes the run did not land) is written from every document landed from it: an erase of any of them takes it.
     let upload = plain(kinds::UPLOAD).stays_on_one_machine("a file handed in is read by a run on the machine it was handed to, and its removal is not carried");
     vec![document, plain(kinds::LANDED), plain(kinds::FOUND_CALL), upload, plain(kinds::SOURCE), plain(kinds::BATCH), plain(kinds::ITEM)]
 }
@@ -84,9 +85,12 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::SOURCE_ATTACH, form::ATTACH, form::SOURCE_STATED, Undo::ByVerb { verb: verbs::SOURCE_DETACH }).calling(port::SOURCE, port::DESCRIBE),
         // A detach keeps what the source brought; attaching again is `import.source.attach` of a new source.
         write(verbs::SOURCE_DETACH, form::SOURCE_NAMED, form::SOURCE_STATED, Undo::Unstated),
-        write(verbs::RUN, form::RUN, form::RAN, Undo::ByVerb { verb: verbs::BATCH_UNDO })
-            .calling(port::SOURCE, port::LIST)
-            .calling(port::SOURCE, port::READ),
+        // A run takes the file handed in when everything in it landed. It takes it WITH bytes it did not land only
+        // on its caller's word (`Run::lose_unlanded`), where the file cannot be kept: data with no copy.
+        VerbDecl {
+            losses: vec![Loss::DataWithNoCopy],
+            ..write(verbs::RUN, form::RUN, form::RAN, Undo::ByVerb { verb: verbs::BATCH_UNDO }).calling(port::SOURCE, port::LIST).calling(port::SOURCE, port::READ)
+        },
         // The way back of an archive is Memory's restore, which an undo cannot name; a later run lands the items again
         // as new versions, which is no exact undo: said Unstated.
         write(verbs::BATCH_UNDO, form::BATCH_NAMED, form::UNDONE, Undo::Unstated),
@@ -107,6 +111,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         KeyDecl::new(keys::RESCAN_EVERY, every.clone(), every, CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![JOB_RESCAN], waits_cleared: Vec::new() }),
         KeyDecl::new(keys::PARSE_BOUNDS, bounds.clone(), bounds, CompareRule::NotComparable),
         KeyDecl::new(keys::ARCHIVE_ENTRIES_ASK, Value::Int(ARCHIVE_ENTRIES_DEFAULT), Value::Int(ARCHIVE_ENTRIES_DEFAULT), CompareRule::NotComparable),
+        KeyDecl::new(keys::TOOLS_LAND, Value::Bool(false), Value::Bool(false), CompareRule::NotComparable),
     ]
 }
 

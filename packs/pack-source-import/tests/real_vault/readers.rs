@@ -25,12 +25,12 @@ fn a_document_lands_at_the_place_of_its_source_and_a_file_handed_in_at_a_narrowe
     let wide = folder(&mut vault, false);
     let at_the_desk: Uploaded = vault.owner(verbs::UPLOAD_PUT, &UploadPut { bytes: zip_of(&LEDGER, &[]) }, desk());
     // The source of the whole study does not take the desk's file.
-    assert_eq!(refused(vault.owner_answer(verbs::RUN, &Run { source: wide, upload: Some(at_the_desk.upload), file_stem: None }, home())).word, words::NO_SUCH_UPLOAD);
+    assert_eq!(refused(vault.owner_answer(verbs::RUN, &Run { source: wide, upload: Some(at_the_desk.upload), file_stem: None, lose_unlanded: false }, home())).word, words::NO_SUCH_UPLOAD);
     assert!(stored_documents(&mut vault).is_empty(), "nothing of the desk's file stands at the study");
 
     // A source attached at the desk, run by a call at the whole study: every row of the run stands at the desk.
     let narrow: SourceStated = vault.owner(verbs::SOURCE_ATTACH, &Attach { adapter: Adapter::Shipped(Format::TextFolder), standing: false }, desk());
-    let ran: Ran = vault.owner(verbs::RUN, &Run { source: narrow.source, upload: Some(at_the_desk.upload), file_stem: None }, home());
+    let ran: Ran = vault.owner(verbs::RUN, &Run { source: narrow.source, upload: Some(at_the_desk.upload), file_stem: None, lose_unlanded: false }, home());
     assert_eq!(ran.counts.landed, 1);
     let rows = vault.stored_rows();
     vault.reopen();
@@ -58,7 +58,7 @@ fn a_member_holds_the_run_and_the_read_alone_and_a_detach_a_discard_and_an_undo_
     assert_eq!(refused(vault.call_signed(&member.key, verbs::SOURCE_DETACH, &SourceNamed { source }, home())).word, missing);
     assert_eq!(refused(vault.call_signed(&member.key, verbs::BATCH_UNDO, &BatchNamed { batch: ran.batch }, home())).word, missing);
     // The member holds the run: it does not take a file another person handed in.
-    assert_eq!(refused(vault.call_signed(&member.key, verbs::RUN, &Run { source, upload: Some(handed), file_stem: None }, home())).word, words::NOT_THE_IMPORTERS);
+    assert_eq!(refused(vault.call_signed(&member.key, verbs::RUN, &Run { source, upload: Some(handed), file_stem: None, lose_unlanded: false }, home())).word, words::NOT_THE_IMPORTERS);
 
     // A third person holds the three verbs by a Grant of the Owner's that names them: what another person imported
     // is still not that holder's to detach, discard or undo.

@@ -84,6 +84,9 @@ pub mod keys {
     pub const RESCAN_EVERY: Name = Name::new("import.rescan.every");
     /// The most entries an archive may declare before the import refuses and names this key.
     pub const ARCHIVE_ENTRIES_ASK: Name = Name::new("import.archive.entries_ask");
+    /// Whether a tool call found in an imported history lands as an inert row (`import.found_call`). Off, the
+    /// default, the calls are counted in the run's answer and no row of them is written.
+    pub const TOOLS_LAND: Name = Name::new("import.tools.land");
 }
 
 /// The job that rescans every standing source another pack fills: new lands, changed supersedes, gone retracts.
@@ -158,6 +161,9 @@ pub mod words {
     /// A file, a source or a batch of another person: its importer or an Owner takes, detaches, discards or undoes
     /// it.
     pub const NOT_THE_IMPORTERS: Name = Name::new("import.not_the_importers");
+    /// A file holds bytes its run does not land and cannot be kept (it also holds an item erased here, or a document
+    /// that cannot be named as its source): the run takes it only on the caller's word (`Run::lose_unlanded`).
+    pub const UPLOAD_CANNOT_BE_KEPT: Name = Name::new("import.upload_cannot_be_kept");
 
     pub const ALL: &[Name] = &[
         INPUT_UNREADABLE,
@@ -177,6 +183,7 @@ pub mod words {
         PDF_NOT_CARRIED,
         BATCH_UNDONE_BEFORE,
         NOT_THE_IMPORTERS,
+        UPLOAD_CANNOT_BE_KEPT,
     ];
 }
 

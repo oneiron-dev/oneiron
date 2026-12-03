@@ -31,7 +31,7 @@ fn a_folder_of_text_files_is_imported_into_a_private_place_each_file_is_one_row_
 
     // The same folder again: nothing lands, and the receipt says so.
     let upload = upload(&mut vault, &archive);
-    let (bytes, receipt) = done(vault.owner_answer(verbs::RUN, &Run { source, upload: Some(upload), file_stem: None }, home()), &verbs::RUN);
+    let (bytes, receipt) = done(vault.owner_answer(verbs::RUN, &Run { source, upload: Some(upload), file_stem: None, lose_unlanded: false }, home()), &verbs::RUN);
     let second: Ran = decode(&bytes);
     assert_eq!(second.counts, Counts { seen: 3, known: 3, ..Counts::default() }, "a second run lands nothing");
     assert_eq!(receipt.word, Some(receipts::KNOWN));
@@ -45,7 +45,7 @@ fn a_folder_of_text_files_is_imported_into_a_private_place_each_file_is_one_row_
     let (mine, theirs) = (desk(b"the importer's desk"), desk(b"another member's desk"));
     let private: SourceStated = vault.owner(verbs::SOURCE_ATTACH, &Attach { adapter: Adapter::Shipped(Format::TextFolder), standing: true }, mine);
     let handed: Uploaded = vault.owner(verbs::UPLOAD_PUT, &UploadPut { bytes: zip_of(&[("diary.md", b"The bittern boomed at dusk.\n")], &[]) }, mine);
-    let kept: Ran = vault.owner(verbs::RUN, &Run { source: private.source, upload: Some(handed.upload), file_stem: None }, mine);
+    let kept: Ran = vault.owner(verbs::RUN, &Run { source: private.source, upload: Some(handed.upload), file_stem: None, lose_unlanded: false }, mine);
     assert_eq!(kept.counts, Counts { seen: 1, landed: 1, ..Counts::default() });
     let ReadAnswer::Items(items) = vault.owner(verbs::READ, &Read::Items { batch: kept.batch }, mine) else { panic!("items") };
     let diary = items[0].document.expect("the diary's document");
@@ -129,7 +129,7 @@ fn a_history_with_two_speakers_and_old_dates_lands_as_a_document_whose_turns_car
     let mut vault = installed();
     let source = attach(&mut vault, Adapter::Shipped(Format::ChatgptExport), false);
     let handed = upload(&mut vault, chatgpt_export().as_bytes());
-    let (bytes, receipt) = done(vault.owner_answer(verbs::RUN, &Run { source, upload: Some(handed), file_stem: None }, home()), &verbs::RUN);
+    let (bytes, receipt) = done(vault.owner_answer(verbs::RUN, &Run { source, upload: Some(handed), file_stem: None, lose_unlanded: false }, home()), &verbs::RUN);
     let ran: Ran = decode(&bytes);
     assert_eq!(ran.counts, Counts { seen: 1, landed: 1, ..Counts::default() });
     let thread = documents_of(&mut vault, ran.batch)[0];
@@ -158,7 +158,7 @@ fn a_dry_run_says_what_a_run_would_land_supersede_and_retract_and_writes_nothing
     let mut vault = installed();
     let source = folder(&mut vault, true);
     let handed = upload(&mut vault, &zip_of(&THREE_FILES, &[]));
-    let asked = Run { source, upload: Some(handed), file_stem: None };
+    let asked = Run { source, upload: Some(handed), file_stem: None, lose_unlanded: false };
     let planned: Planned = vault.owner(verbs::PLAN, &asked, home());
     assert_eq!(planned.counts, Counts { seen: 3, landed: 3, ..Counts::default() });
     assert!(stored_documents(&mut vault).is_empty(), "a dry run writes nothing");
@@ -166,7 +166,7 @@ fn a_dry_run_says_what_a_run_would_land_supersede_and_retract_and_writes_nothing
     let ran: Ran = vault.owner(verbs::RUN, &asked, home());
     assert_eq!(ran.counts, planned.counts);
     let later = upload(&mut vault, &zip_of(&[("notes/heron.md", b"The heron has flown."), ("notes/otter.txt", &[0xff, 0xfe, 0x00, 0xc3]), ("new.md", b"A new page.")], &[]));
-    let planned: Planned = vault.owner(verbs::PLAN, &Run { source, upload: Some(later), file_stem: None }, home());
+    let planned: Planned = vault.owner(verbs::PLAN, &Run { source, upload: Some(later), file_stem: None, lose_unlanded: false }, home());
     assert_eq!(planned.counts, Counts { seen: 3, landed: 1, superseded: 1, retracted: 1, left_out: 1, ..Counts::default() });
     assert_eq!(stored_documents(&mut vault).len(), 3, "the plan of a rescan changes no row");
     assert_eq!(documents_of(&mut vault, ran.batch).len(), 3, "and archives none");
@@ -220,7 +220,7 @@ fn an_archive_with_a_link_entry_is_refused_with_import_unsafe_archive_and_nothin
     let handed = upload(&mut vault, &archive);
     // The check alone, as another pack asks it: before a byte is inflated.
     assert_eq!(refused(vault.owner_answer(verbs::ARCHIVE_CHECK, &UploadNamed { upload: handed }, home())).word, words::UNSAFE_ARCHIVE);
-    let refusal = refused(vault.owner_answer(verbs::RUN, &Run { source, upload: Some(handed), file_stem: None }, home()));
+    let refusal = refused(vault.owner_answer(verbs::RUN, &Run { source, upload: Some(handed), file_stem: None, lose_unlanded: false }, home()));
     assert_eq!(refusal.word, words::UNSAFE_ARCHIVE);
     assert!(stored_documents(&mut vault).is_empty(), "nothing of an unsafe archive is landed, the honest file beside the link neither");
     let ReadAnswer::Batches(batches) = read(&mut vault, Read::Batches { source: None }) else { panic!("batches") };
@@ -228,15 +228,15 @@ fn an_archive_with_a_link_entry_is_refused_with_import_unsafe_archive_and_nothin
     // A link whose NAME leaves the archive is a link all the same: unsafe, and nothing of the archive lands.
     let escaping = upload(&mut vault, &zip_of(&[("notes/heron.md", b"A heron stands in the reeds.\n")], &[("../../passwords", "/etc/passwd")]));
     assert_eq!(refused(vault.owner_answer(verbs::ARCHIVE_CHECK, &UploadNamed { upload: escaping }, home())).word, words::UNSAFE_ARCHIVE);
-    assert_eq!(refused(vault.owner_answer(verbs::RUN, &Run { source, upload: Some(escaping), file_stem: None }, home())).word, words::UNSAFE_ARCHIVE, "a link whose name escapes is refused as a link");
+    assert_eq!(refused(vault.owner_answer(verbs::RUN, &Run { source, upload: Some(escaping), file_stem: None, lose_unlanded: false }, home())).word, words::UNSAFE_ARCHIVE, "a link whose name escapes is refused as a link");
     assert!(stored_documents(&mut vault).is_empty(), "and the honest file beside it is not landed");
     // Bytes that are no archive, and an archive past the entries key, each by a word of its own.
     let not_a_zip = upload(&mut vault, b"%PDF-1.7 not a zip");
-    assert_eq!(refused(vault.owner_answer(verbs::RUN, &Run { source, upload: Some(not_a_zip), file_stem: None }, home())).word, words::NOT_AN_ARCHIVE);
+    assert_eq!(refused(vault.owner_answer(verbs::RUN, &Run { source, upload: Some(not_a_zip), file_stem: None, lose_unlanded: false }, home())).word, words::NOT_AN_ARCHIVE);
     let honest = upload(&mut vault, &zip_of(&[("a.txt", b"one"), ("b.txt", b"two")], &[]));
     assert_eq!(decode::<ArchiveChecked>(&done(vault.owner_answer(verbs::ARCHIVE_CHECK, &UploadNamed { upload: honest }, home()), &verbs::ARCHIVE_CHECK).0), ArchiveChecked { entries: 2, skipped: 0 });
     done(vault.set(None, keys::ARCHIVE_ENTRIES_ASK, core_pack_api::decls::setting::Value::Int(1)), &core_pack_api::base::register::Name::new("setting.set"));
-    let refusal = refused(vault.owner_answer(verbs::RUN, &Run { source, upload: Some(honest), file_stem: None }, home()));
+    let refusal = refused(vault.owner_answer(verbs::RUN, &Run { source, upload: Some(honest), file_stem: None, lose_unlanded: false }, home()));
     assert_eq!(refusal.word, words::ARCHIVE_ENTRIES_OVER);
     assert!(refusal.to_string().contains(keys::ARCHIVE_ENTRIES_ASK.as_str()), "the refusal names the key that would let the run through: {refusal}");
 }
@@ -254,6 +254,8 @@ fn a_task_and_a_send_found_in_an_imported_history_are_rows_and_nothing_else_no_j
     ]
     .join("\n");
     let mut vault = installed();
+    // The Setting `import.tools.land` is ON here: the found call lands as a row. The next test is the default, off.
+    done(vault.set(None, keys::TOOLS_LAND, core_pack_api::decls::setting::Value::Bool(true)), &core_pack_api::base::register::Name::new("setting.set"));
     let source = attach(&mut vault, Adapter::Shipped(Format::ClaudeCodeLog), false);
     let ran = run(&mut vault, source, log.as_bytes(), Some("s-1"));
     assert_eq!(ran.counts.landed, 1);
@@ -287,12 +289,41 @@ fn a_task_and_a_send_found_in_an_imported_history_are_rows_and_nothing_else_no_j
     assert!(d.ports_offered.iter().flat_map(|port| &port.operations).all(|operation| !operation.leaves_vault()));
     let of_the_pack: Vec<String> = vault.stored_rows().into_iter().map(|(key, _)| key.table.as_str().to_owned()).filter(|table| table.starts_with("import.")).collect();
     vault.reopen();
-    assert!(of_the_pack.iter().all(|table| [kinds::SOURCE.as_str(), kinds::BATCH.as_str(), kinds::ITEM.as_str(), kinds::LANDED.as_str(), kinds::FOUND_CALL.as_str()].contains(&table.as_str())), "the pack's own rows are a source, a batch, an item, the hash under its document and the found call: {of_the_pack:?}");
+    assert!(of_the_pack.iter().all(|table| [kinds::SOURCE.as_str(), kinds::BATCH.as_str(), kinds::ITEM.as_str(), kinds::LANDED.as_str(), kinds::FOUND_CALL.as_str(), kinds::UPLOAD.as_str()].contains(&table.as_str())), "the pack's own rows are a source, a batch, an item, the hash under its document, the found call and the kept file (the call's arguments did not land): {of_the_pack:?}");
     // The found call goes with its document's erase: no row names the send any more.
     vault.erase(&RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, thread), home());
     let naming = vault.tables_holding(b"mail.message.send");
     vault.reopen();
     assert!(naming.is_empty(), "rows that still name the send after the erase of its document: {naming:?}");
+}
+
+/// Sentence 9 with the brief's default, `import.tools.land` off: the send found in the history is COUNTED in the
+/// run's answer and is no row at all; the task is words of a turn. No job is armed and nothing leaves.
+#[test]
+fn with_import_tools_land_off_a_send_found_in_an_imported_history_is_counted_and_is_no_row_no_job_is_armed_and_nothing_leaves() {
+    let log = [
+        r#"{"type":"user","uuid":"u-1","sessionId":"s-1","timestamp":"2026-09-20T10:00:00Z","message":{"role":"user","content":"Task for Friday: pay the plumber 500 and send him the receipt."}}"#,
+        r#"{"type":"assistant","uuid":"a-1","parentUuid":"u-1","sessionId":"s-1","timestamp":"2026-09-20T10:00:02Z","message":{"role":"assistant","content":[{"type":"text","text":"I am sending the mail now."},{"type":"tool_use","id":"t-1","name":"mail.message.send","input":{"to":"plumber@example.com","body":"The money is on its way"}}]}}"#,
+    ]
+    .join("\n");
+    let key = declaration().keys.into_iter().find(|key| key.name == keys::TOOLS_LAND).expect("the Setting is declared");
+    assert_eq!(key.default, core_pack_api::decls::setting::Value::Bool(false), "the brief's default: tool calls are counted, not landed");
+    let mut vault = installed();
+    let source = attach(&mut vault, Adapter::Shipped(Format::ClaudeCodeLog), false);
+    let ran = run(&mut vault, source, log.as_bytes(), Some("s-1"));
+    assert_eq!((ran.counts.landed, ran.not_landed.tool_calls), (1, 1), "the history landed and its send is counted");
+    let thread = documents_of(&mut vault, ran.batch)[0];
+    assert!(turns(&mut vault, thread).turns[0].text.contains("pay the plumber 500"), "the task is words of a turn");
+    let ReadAnswer::Found(found) = read(&mut vault, Read::Found { document: thread }) else { panic!("found calls") };
+    assert!(found.is_empty(), "no found call is read: {found:?}");
+    let rows = vault.stored_rows();
+    let naming = vault.tables_holding(b"mail.message.send");
+    vault.reopen();
+    assert_eq!(rows.iter().filter(|(_, row)| row.kind == kinds::FOUND_CALL).count(), 0, "no row of the send is stored");
+    assert!(naming.is_empty(), "no row names the tool: {naming:?}");
+    let after = vault.tick_after(pack_source_import::RESCAN_EVERY_MS + 1).receipts;
+    let followed: Vec<&str> = after.iter().map(|receipt| receipt.verb.as_str()).filter(|verb| (verb.starts_with("import.") && *verb != JOB_RESCAN.as_str()) || verb.starts_with("mail.")).collect();
+    assert!(followed.is_empty(), "no act follows an import: {followed:?}");
 }
 
 /// A dropped transcript is turns, or a plain document when no line holds a turn; a PDF is refused by its own word.
@@ -330,6 +361,8 @@ fn with_a_task_pack_and_a_mail_pack_installed_a_task_and_a_send_found_in_a_histo
     vault.install(&declaration());
     vault.install(&pack_mail::declaration());
     vault.install(&pack_tasks::declaration());
+    // With `import.tools.land` on, the found send IS a row: the stronger case beside packs that could act on one.
+    done(vault.set(None, keys::TOOLS_LAND, core_pack_api::decls::setting::Value::Bool(true)), &core_pack_api::base::register::Name::new("setting.set"));
     // Every stored row that is one of the two packs' (by its kind, wherever it is stored: a task is an Entity of
     // Memory's, a message a Record) or that names a job of the task pack (its declaration does; an armed job would).
     let of_a_pack = |name: &str| name.starts_with("mail.") || name.starts_with("tasks.");

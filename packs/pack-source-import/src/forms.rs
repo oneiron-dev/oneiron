@@ -132,6 +132,10 @@ pub struct Run {
     /// The file's name without its extension, for a format whose ids are told apart by it (a session log, a rollout,
     /// a hook transcript, a dropped transcript): the same file handed in again names the same stem.
     pub file_stem: Option<String>,
+    /// The caller's word that the file may be taken WITH the bytes this run does not land, where the run cannot
+    /// keep it (it also holds an item erased here, or a document that cannot be named as its source). Without it
+    /// such a run is refused `import.upload_cannot_be_kept` and writes nothing: no byte goes unasked.
+    pub lose_unlanded: bool,
 }
 
 /// The counts of a run.
@@ -193,6 +197,13 @@ pub struct Ran {
     pub upload_kept: bool,
     /// What the decoder of a history saw and did not land, by kind: counted here, never dropped unseen.
     pub not_landed: NotLanded,
+    /// The documents the kept upload is written from: an erase of ANY of them takes the kept file in the same
+    /// commit, with the bytes of it that never landed. That is a loss with no copy, said here before it happens.
+    pub upload_erased_with: u32,
+    /// True when the run took an upload that held bytes it did not land, on the caller's word (`Run::lose_unlanded`):
+    /// the file also held an item erased here (or one whose document cannot be named as its source), and no kept
+    /// row may hold such an item's words.
+    pub upload_lost: bool,
 }
 
 /// What a history's decoder saw and did not land (`CHOICE[tools-not-landed]`): the arguments of tool calls (a
