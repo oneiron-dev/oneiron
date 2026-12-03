@@ -185,7 +185,7 @@ fn entity(kind: &'static str, label: &str, fields: &[(&str, String)]) -> Row {
 fn a_message_hit_folds_into_its_turn() {
     let turn_key = RowKey::new(TABLE_ENTITY, id(b"a turn").to_stored().to_vec());
     let message_key = RowKey::new(TABLE_ENTITY, id(b"a message").to_stored().to_vec());
-    let hex: String = turn_key.key.iter().map(|byte| format!("{byte:02x}")).collect();
+    let hex = core_pack_api::base::hex::encode(&turn_key.key);
     let message = (message_key.clone(), entity(MESSAGE, "a heron by the river", &[("turn", hex)]));
     let given = BTreeMap::from([(turn_key.clone(), entity(TURN, "the turn of the heron", &[]))]);
     let served = |reply: &crate::forms::Reply| reply.rows.iter().map(|row| row.key.clone()).collect::<Vec<_>>();
@@ -277,7 +277,7 @@ fn a_reply_whose_every_row_the_budget_cut_says_so() {
 #[test]
 fn messages_of_one_turn_do_not_fill_the_word_read() {
     let turn_key = RowKey::new(TABLE_ENTITY, id(b"a turn").to_stored().to_vec());
-    let hex: String = turn_key.key.iter().map(|byte| format!("{byte:02x}")).collect();
+    let hex = core_pack_api::base::hex::encode(&turn_key.key);
     let mut hits: Vec<(RowKey, Row)> = (0..100_u32).map(|n| (RowKey::new(TABLE_ENTITY, id(&n.to_be_bytes()).to_stored().to_vec()), entity(MESSAGE, "a heron", &[("turn", hex.clone())]))).collect();
     let record = Records::of(1).hits[0].clone();
     hits.push(record.clone());
@@ -299,4 +299,16 @@ fn a_continue_with_kinds_asked_reads_past_the_rows_it_passes_over() {
     assert_eq!(first.rows.len(), 10);
     let next = super::step::step(&cx(), &NoRows, &core, &StepArgs { handle: first.handle, step: Step::Continue }).expect("a continue");
     assert_eq!(next.rows.len(), 10, "ten rows more, though the first read held 16 of the kind");
+}
+
+/// A message's field `turn` is its turn's key in LOWERCASE hex (NAMES[talk]): text in another case names no turn,
+/// and the message stands as itself.
+#[test]
+fn a_turn_named_in_upper_case_hex_is_no_turn() {
+    let turn_key = RowKey::new(TABLE_ENTITY, id(b"a turn").to_stored().to_vec());
+    let message_key = RowKey::new(TABLE_ENTITY, id(b"a message").to_stored().to_vec());
+    let upper = core_pack_api::base::hex::encode(&turn_key.key).to_uppercase();
+    let core = Records::handing(BTreeMap::from([(turn_key, entity(TURN, "the turn", &[]))]), vec![(message_key.clone(), entity(MESSAGE, "a heron", &[("turn", upper)]))]);
+    let reply = ask(&cx(), &NoRows, &core, &light("heron"), None).expect("answered");
+    assert_eq!(reply.rows.iter().map(|row| row.key.clone()).collect::<Vec<_>>(), vec![message_key]);
 }

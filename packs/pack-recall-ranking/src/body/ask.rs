@@ -459,12 +459,7 @@ fn fold_into_turns(core: &dyn CoreCalls, view: &dyn View, found: &mut BTreeMap<R
 /// The turn of a message: its field `turn`, the turn's key bytes in lowercase hex (NAMES[talk]).
 fn turn_of(key: &RowKey, row: &Row) -> Option<RowKey> {
     let fields = if key.table == TABLE_ENTITY { row.read::<EntityBody>()?.fields } else { row.read::<RecordBody>()?.fields };
-    let hex = fields.get("turn")?;
-    if hex.len() % 2 != 0 {
-        return None;
-    }
-    let bytes = (0..hex.len()).step_by(2).map(|at| hex.get(at..at + 2).and_then(|pair| u8::from_str_radix(pair, 16).ok())).collect::<Option<Vec<u8>>>()?;
-    Some(RowKey::new(TABLE_ENTITY, bytes))
+    Some(RowKey::new(TABLE_ENTITY, core_pack_api::base::hex::decode_vec(fields.get("turn")?)?))
 }
 
 /// Whether a served row is critical, offered first to the reader's budget (old `pipeline/criticality.rs`, FIX 9760:
