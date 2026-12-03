@@ -1,5 +1,6 @@
 //! The declaration of the booking pack: everything the core carries it by. Data only.
 
+use crate::body::INVITATION_OPEN;
 use crate::forms::names as form;
 use crate::{PACK, calendar, effects, jobs, keys, kinds, mail, payment, purposes, receipts, verbs, words, work};
 use core_pack_api::base::register::Name;
@@ -49,24 +50,24 @@ pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
     d.kinds = declared_kinds();
-    // The rows; a page shown to whoever holds its token (guarded); the invitation's job armed by a press (not
-    // guarded: the armed job is the send and asks at its own firing); the invitation handed to calendar's send
-    // (guarded).
-    d.effects = vec![
-        EffectDecl { name: effects::ROWS, guarded: false },
-        EffectDecl { name: effects::SHOWN_TO_PUBLIC, guarded: true },
-        EffectDecl { name: effects::INVITATION_ARMED, guarded: false },
-        EffectDecl { name: effects::SENT_OUTSIDE, guarded: true },
-    ];
+    // The rows; a page shown to whoever holds its token (guarded). ONLY WHILE THE INVITATION IS OPEN (closed in
+    // this version): the invitation's job armed by a press (not guarded: the armed job is the send and asks at its
+    // own firing); the invitation handed to calendar's send (guarded).
+    d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }, EffectDecl { name: effects::SHOWN_TO_PUBLIC, guarded: true }];
+    if INVITATION_OPEN {
+        d.effects.extend([EffectDecl { name: effects::INVITATION_ARMED, guarded: false }, EffectDecl { name: effects::SENT_OUTSIDE, guarded: true }]);
+    }
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     d.jobs = vec![
         JobDecl::new(jobs::HOLD_SWEEP, When::Setting(keys::HOLD_SWEEP_EVERY)).on_the_home_machine().may_be_taken_again().under_power(jobs::HOLD_SWEEP),
         JobDecl::hearing(jobs::HEARD).under_power(jobs::HEARD),
         JobDecl::new(jobs::DEPOSIT_SETTLE, When::Setting(keys::DEPOSIT_SETTLE_EVERY)).on_the_home_machine().may_be_taken_again().under_power(jobs::DEPOSIT_SETTLE),
-        JobDecl::new(jobs::INVITE_SEND, When::PerArming).at_its_subject().under_power(jobs::INVITE_SEND).on_the_home_machine().may_be_taken_again(),
         JobDecl::new(jobs::CHECKOUT_EXPIRE, When::PerArming).at_its_subject().under_power(jobs::CHECKOUT_EXPIRE).on_the_home_machine().may_be_taken_again(),
     ];
+    if INVITATION_OPEN {
+        d.jobs.push(JobDecl::new(jobs::INVITE_SEND, When::PerArming).at_its_subject().under_power(jobs::INVITE_SEND).on_the_home_machine().may_be_taken_again());
+    }
     // What `calendar` says of an event that carries a booking: the event itself, a status (a cancel said in
     // calendar, with its basis), a new wall time. Only changes after the install are told.
     d.hears = vec![calendar::EVENT, calendar::STATUS, calendar::WALL_TIME];
@@ -74,11 +75,12 @@ pub fn declaration() -> Declaration {
     d.ports_offered = vec![payment_port()];
     // The Grant it asks for itself: its sweep and its work, with the read and the work that show them their
     // rows, and the four verbs of `calendar` its body calls inside a caller's act (every holder on the way of a
-    // nested call holds the called verb's power). One send: the invitation's job and the verb of calendar's it
-    // calls, with the six verbs of mail's that calendar calls inside it; the job is an outbound send, so it asks
-    // unless a row of the Owner's says otherwise.
+    // nested call holds the called verb's power). ONLY WHILE THE INVITATION IS OPEN (closed in this version), one
+    // send: the invitation's job and the verb of calendar's it calls, with the six verbs of mail's that calendar
+    // calls inside it; the job is an outbound send, so it asks unless a row of the Owner's says otherwise.
+    let invitation = [jobs::INVITE_SEND, calendar::INVITE_SEND].into_iter().chain(mail::CALLED_BY_THE_INVITATION).filter(|_| INVITATION_OPEN);
     d.grant_asked = GrantAsked {
-        powers: [jobs::HOLD_SWEEP, jobs::HEARD, jobs::DEPOSIT_SETTLE, jobs::CHECKOUT_EXPIRE, jobs::INVITE_SEND, work::FACTS_STATE, powers::READ, powers::WORK, calendar::BUSY, calendar::READ, calendar::EVENT_PUT, calendar::EVENT_CANCEL, calendar::INVITE_SEND].into_iter().chain(mail::CALLED_BY_THE_INVITATION).collect(),
+        powers: [jobs::HOLD_SWEEP, jobs::HEARD, jobs::DEPOSIT_SETTLE, jobs::CHECKOUT_EXPIRE, work::FACTS_STATE, powers::READ, powers::WORK, calendar::BUSY, calendar::READ, calendar::EVENT_PUT, calendar::EVENT_CANCEL].into_iter().chain(invitation).collect(),
     };
     d.words = Words {
         purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(),
@@ -138,14 +140,15 @@ fn declared_kinds() -> Vec<KindDecl> {
 /// The verbs.
 fn declared_verbs() -> Vec<VerbDecl> {
     let fx = [effects::ROWS];
-    // A press that arms the invitation's job says so: the rows, and the send it arms.
-    let arming = [effects::ROWS, effects::INVITATION_ARMED];
+    // A press that arms the invitation's job says so: the rows, and the send it arms; while the invitation is
+    // closed it arms nothing and says its rows alone.
+    let arming: &[Name] = if INVITATION_OPEN { &[effects::ROWS, effects::INVITATION_ARMED] } else { &fx };
     let write = |name: Name, input, output, undo| VerbDecl::write(name, input, output, REVERSIBLE_WORK, undo, &fx);
-    let press = |name: Name, input, output, undo| VerbDecl::write(name, input, output, REVERSIBLE_WORK, undo, &arming);
+    let press = |name: Name, input, output, undo| VerbDecl::write(name, input, output, REVERSIBLE_WORK, undo, arming);
     // An answer that carries a bearer link (the page's token, a hold's, a booking's cancel and move tokens) is
     // kept nowhere: a press again is answered by the body, from digests.
     let unkept = |verb: VerbDecl| VerbDecl { answer_not_kept: true, ..verb };
-    vec![
+    let mut declared = vec![
         VerbDecl::read(verbs::SLOTS, form::SLOTS_QUERY, form::SLOTS_SHOWN),
         VerbDecl::read(verbs::BOOKING_READ, form::BOOKING_REF, form::BOOKING_SEEN),
         // A hold lapses by itself and a new hold of the session replaces it; no verb releases one: no undo is said.
@@ -179,16 +182,19 @@ fn declared_verbs() -> Vec<VerbDecl> {
             .calling(payment::PORT, payment::REFUND)
             .calling(payment::PORT, payment::FIND_REFUNDS),
         write(jobs::CHECKOUT_EXPIRE, form::CORE_FRAME, form::COUNT, Undo::Unstated).calling(payment::PORT, payment::READ).calling(payment::PORT, payment::VOID),
-        // The invitation's job: an outbound send, one-way; the body refuses any call but the pack's own firing. It
-        // writes no row itself: what it does is hand the booking's invitation to calendar's send.
-        VerbDecl::write(jobs::INVITE_SEND, form::CORE_FRAME, form::COUNT, OUTBOUND_SEND, Undo::OneWay, &[effects::ROWS, effects::SENT_OUTSIDE]),
         // The sweep's verb: the body refuses any call but the pack's own firing.
         write(jobs::HOLD_SWEEP, form::CORE_FRAME, form::COUNT, Undo::Unstated),
         // The entry that hears, and the entry of the pack's work: only the core calls them.
         // A move or a cancel heard from calendar arms the invitation's job as a press does.
-        VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(jobs::HEARD, form::CORE_FRAME, form::COUNT, STANDING_GRANT_WORK, Undo::Unstated, &arming) },
+        VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(jobs::HEARD, form::CORE_FRAME, form::COUNT, STANDING_GRANT_WORK, Undo::Unstated, arming) },
         VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(work::FACTS_STATE, form::CORE_FRAME, form::COUNT, STANDING_GRANT_WORK, Undo::Unstated, &fx) },
-    ]
+    ];
+    if INVITATION_OPEN {
+        // The invitation's job: an outbound send, one-way; the body refuses any call but the pack's own firing. It
+        // writes no row itself: what it does is hand the booking's invitation to calendar's send.
+        declared.push(VerbDecl::write(jobs::INVITE_SEND, form::CORE_FRAME, form::COUNT, OUTBOUND_SEND, Undo::OneWay, &[effects::ROWS, effects::SENT_OUTSIDE]));
+    }
+    declared
 }
 
 /// The Setting keys, each with today's number.

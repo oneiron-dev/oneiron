@@ -128,7 +128,7 @@ pub mod jobs {
     pub const DEPOSIT_SETTLE: Name = Name::new("booking.deposit.settle");
     /// Armed for one booking at its confirm, its move and its cancel, also when either is heard from `calendar`,
     /// where the booking's row pins a mail account: the invitation to the booker the row pins, through
-    /// `calendar.invite.send`.
+    /// `calendar.invite.send`. Declared only while the invitation is open: not in this version.
     pub const INVITE_SEND: Name = Name::new("booking.invite.send");
 
 }
@@ -171,7 +171,7 @@ pub mod mail {
     pub const DRAFT_READ: Name = Name::new("mail.draft.read");
     pub const DRAFT_DISCARD: Name = Name::new("mail.draft.discard");
     pub const MESSAGE_SEND: Name = Name::new("mail.message.send");
-    /// The six, as the pack's Grant names them.
+    /// The six, as the pack's Grant names them while the invitation is open (it asks none of them in this version).
     pub const CALLED_BY_THE_INVITATION: [Name; 6] = [ACCOUNT_LIST, DRAFT_PUT, DRAFT_PUT_PARTS, DRAFT_READ, DRAFT_DISCARD, MESSAGE_SEND];
 }
 
@@ -235,7 +235,8 @@ pub mod effects {
     /// Guarded: the invitation's job hands a booking's invitation (a REQUEST or a CANCEL) to `calendar.invite.send`.
     pub const SENT_OUTSIDE: Name = Name::new("booking.sent_outside");
     /// A confirm, a move, a cancel or a heard change of calendar's ARMS the invitation's job for a booking. Not
-    /// guarded: the armed job is the send, and it asks at its own firing.
+    /// guarded: the armed job is the send, and it asks at its own firing. This effect and the send outside are
+    /// declared only while the invitation is open: not in this version.
     pub const INVITATION_ARMED: Name = Name::new("booking.invitation_armed");
     /// Guarded: money moved through the port (an authorisation opened or let go, a capture, a refund).
     pub const PAYMENT: Name = Name::new("booking.payment_moved");

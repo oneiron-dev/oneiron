@@ -9,25 +9,26 @@ fn the_declaration_validates_and_its_pin_is_stable() {
     assert_eq!(d.pin(), declaration().pin());
 }
 
-/// What the declaration says of the invitation, of a link and of an undo. THE INVITATION IS CLOSED: no entry arms
-/// its job today, and the declaration keeps, for the code kept in the tree, the armed send on the four entries
-/// that would arm it and the guarded send on the job, an outbound send that is one-way. What the body does today:
-/// the three answers that carry a bearer link are kept nowhere, and a verb that nothing undoes says no undo.
+/// What the declaration says of the invitation, of a link and of an undo. THE INVITATION IS CLOSED: the Grant asks
+/// none of its powers (the pack's job, calendar's send, mail's six verbs), no job of it is declared, and no verb
+/// declares the armed send or the send outside, which nothing does today; the four entries that would arm it say
+/// their rows alone. What the body does today: the three answers that carry a bearer link are kept nowhere, and a
+/// verb that nothing undoes says no undo.
 #[test]
-fn the_declaration_keeps_the_armed_send_on_the_four_entries_of_the_closed_invitation_and_the_guarded_send_on_its_job_an_answer_with_a_link_is_kept_nowhere_and_a_verb_nothing_undoes_says_no_undo() {
-    use crate::{effects, jobs, verbs};
-    use core_pack_api::decls::checkin::classes::OUTBOUND_SEND;
+fn while_the_invitation_is_closed_the_grant_asks_none_of_its_powers_and_no_verb_declares_its_send_an_answer_with_a_link_is_kept_nowhere_and_a_verb_nothing_undoes_says_no_undo() {
+    use crate::{calendar, effects, jobs, mail, verbs};
     use core_pack_api::{Access, Undo};
     let d = declaration();
     let verb = |name: &core_pack_api::base::register::Name| d.verbs.iter().find(|verb| &verb.name == name).expect("a verb the pack declares");
+    let invitation: Vec<_> = [jobs::INVITE_SEND, calendar::INVITE_SEND].into_iter().chain(mail::CALLED_BY_THE_INVITATION).collect();
+    assert!(invitation.iter().all(|power| !d.grant_asked.powers.contains(power)), "the Grant asks none of the invitation's powers: {:?}", d.grant_asked.powers);
+    assert!(d.jobs.iter().all(|job| job.name != jobs::INVITE_SEND) && d.verbs.iter().all(|verb| verb.name != jobs::INVITE_SEND), "no job of the invitation");
+    let unsaid = [effects::INVITATION_ARMED, effects::SENT_OUTSIDE];
+    assert!(d.effects.iter().all(|effect| !unsaid.contains(&effect.name)), "the pack declares neither effect");
+    assert!(d.verbs.iter().all(|verb| verb.effects.iter().all(|effect| !unsaid.contains(effect))), "no verb declares the armed send or the send outside");
     for arming in [verbs::CONFIRM, verbs::RESCHEDULE, verbs::CANCEL, jobs::HEARD] {
-        assert!(verb(&arming).effects.contains(&effects::INVITATION_ARMED), "{arming} declares the armed send of the kept code");
+        assert_eq!(verb(&arming).effects, vec![effects::ROWS], "{arming} says its rows alone");
     }
-    let job = verb(&jobs::INVITE_SEND);
-    assert!(job.effects.contains(&effects::SENT_OUTSIDE));
-    assert_eq!(job.access, Access::Write { class: OUTBOUND_SEND, undo: Undo::OneWay });
-    assert!(d.effects.iter().any(|effect| effect.name == effects::SENT_OUTSIDE && effect.guarded), "the send is guarded");
-    assert!(d.effects.iter().any(|effect| effect.name == effects::INVITATION_ARMED && !effect.guarded), "the arming is not: the armed job asks");
     for with_a_link in [verbs::PAGE_PUBLISH, verbs::HOLD, verbs::CONFIRM] {
         assert!(verb(&with_a_link).answer_not_kept, "the answer of {with_a_link} carries a link");
     }
