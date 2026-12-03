@@ -267,10 +267,11 @@ fn a_batch_that_deletes_a_sheet_is_destructive_with_a_preview_that_names_the_she
 }
 
 /// Sentences 2 and 4 of the gate, the pack's side: the plan of a write is one batch and one read back, and the read
-/// back's answer settles it. The offerer's side (the batch sent once, the receipt, the reopened vault) waits for
+/// back's answer settles it, each answer only on proof: taken on a mark, not there at the pinned revision, differs
+/// after a mark, else cannot tell. The offerer's side (the batch sent once, the receipt, the reopened vault) waits for
 /// the offerer's outcome, which its page says is not built.
 #[test]
-fn a_write_is_planned_as_one_batch_and_one_read_back_and_the_read_back_says_taken_differs_or_cannot_tell() {
+fn a_write_is_planned_as_one_batch_and_one_read_back_whose_answer_comes_only_on_proof() {
     let service = google::start();
     let mut vault = vault_reaching(&service);
     let wrote = |cell: &str| json!({ "spreadsheetId": SHEET, "valueInputOption": "RAW", "responseValueRenderOption": "UNFORMATTED_VALUE", "data": [{ "range": "Sheet1!A1:B2", "values": [[cell, "b"], ["c", "d"]] }] });
@@ -282,15 +283,29 @@ fn a_write_is_planned_as_one_batch_and_one_read_back_and_the_read_back_says_take
     let read_back = |cell: &str| ModuleReadBack { tool: "values.batchUpdate".into(), arguments: wrote(cell).to_string(), status: 200, reply: read.content.clone().into_bytes() };
     let matches: ModuleReadBackAnswer = vault.owner(verbs::READ_BACK, &read_back(CELL), home());
     assert_eq!(matches, ModuleReadBackAnswer::Taken, "the read back holds what the batch asked");
-    let differs: ModuleReadBackAnswer = vault.owner(verbs::READ_BACK, &read_back("another cell"), home());
-    assert_eq!(differs, ModuleReadBackAnswer::Differs("range 0, row 0, column 0 does not read as written".into()), "a read back that differs is said, with the place and no cell's content; it is never 'not there'");
+    let otherwise: ModuleReadBackAnswer = vault.owner(verbs::READ_BACK, &read_back("another cell"), home());
+    assert_eq!(otherwise, ModuleReadBackAnswer::CannotTell, "a cell that reads otherwise proves neither that the batch went nor that it did not");
     let lost: ModuleReadBackAnswer = vault.owner(verbs::READ_BACK, &ModuleReadBack { status: 503, reply: Vec::new(), ..read_back(CELL) }, home());
     assert_eq!(lost, ModuleReadBackAnswer::CannotTell, "a read back that was not answered is not known, never failed");
     assert_eq!(service.seen().len(), 1, "the one read; no batch left, and the pack made no request of its own");
-    // The port's answer has no "differs": the entry's own receipt says which of the three it was, once each here.
-    for word in [words::READ_BACK_MATCHES, words::READ_BACK_DIFFERS, words::READ_BACK_NOT_KNOWN] {
+    // A deck batch pinned to a revision, which makes a mark of its own (a slide under the caller's id) and deletes
+    // a shape: still at the pinned revision, it is not there; the mark and the shape still standing, it went and
+    // differs at the request's place.
+    let deck = json!({ "presentationId": "made-up-deck-0001", "requests": [{ "createSlide": { "objectId": "slide_made_up_1" } }, { "deleteObject": { "objectId": "shape_made_up_2" } }], "writeControl": { "requiredRevisionId": "made-up-revision-3" } });
+    let deck_read = |revision: &str| ModuleReadBack {
+        tool: "presentations.batchUpdate".into(),
+        arguments: deck.to_string(),
+        status: 200,
+        reply: json!({ "revisionId": revision, "slides": [{ "objectId": "slide_made_up_1", "pageElements": [{ "objectId": "shape_made_up_2" }] }] }).to_string().into_bytes(),
+    };
+    let not_there: ModuleReadBackAnswer = vault.owner(verbs::READ_BACK, &deck_read("made-up-revision-3"), home());
+    assert_eq!(not_there, ModuleReadBackAnswer::NotThere, "still at the pinned revision: the batch was not applied");
+    let differs: ModuleReadBackAnswer = vault.owner(verbs::READ_BACK, &deck_read("made-up-revision-4"), home());
+    assert_eq!(differs, ModuleReadBackAnswer::Differs("the batch went; request 1 not as it left them".into()), "the place, never the content");
+    // The entry's own receipt says which of the four it was.
+    for (word, count) in [(words::READ_BACK_MATCHES, 1), (words::READ_BACK_NOT_THERE, 1), (words::READ_BACK_DIFFERS, 1), (words::READ_BACK_NOT_KNOWN, 2)] {
         let receipts = vault.tables_holding(word.as_str().as_bytes()).into_iter().filter(|table| table.starts_with("gate.receipt ")).count();
-        assert_eq!(receipts, 1, "one receipt ends in {word}");
+        assert_eq!(receipts, count, "receipts ending in {word}");
     }
 }
 

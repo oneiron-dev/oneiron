@@ -341,46 +341,69 @@ fn every_request_that_erases_or_overwrites_more_than_it_names_is_destructive_and
 }
 
 #[test]
-fn a_read_back_that_matches_is_taken_and_one_that_differs_is_said_and_never_not_there() {
+fn a_read_back_is_taken_only_on_a_mark_not_there_only_at_the_pinned_revision_and_differs_only_after_a_mark() {
     let call = |tool: Tool, arguments: Value| Call::parse(tool, &arguments, &BOUNDS).expect("a call");
+    let not_known = |answer: ReadBack| matches!(answer, ReadBack::NotKnown(_));
     let raw = call(Tool::ValuesBatchUpdate, sample(Tool::ValuesBatchUpdate));
     let read = |values: Value| serde_json::to_vec(&json!({ "spreadsheetId": "made-up-sheet-0001", "valueRanges": [{ "range": "Sheet1!A1:B2", "majorDimension": "ROWS", "values": values }] })).expect("JSON");
     // Written [["a", 2], [true, null]]: the null leaves its cell; Sheets leaves trailing empty cells out.
     assert_eq!(read_back(&raw, 200, &read(json!([["a", 2], [true, "kept as it was"]]))), ReadBack::Matches);
     assert_eq!(read_back(&raw, 200, &read(json!([["a", 2.0], [true]]))), ReadBack::Matches);
-    let differs = read_back(&raw, 200, &read(json!([["a", 3], [true]])));
-    assert_eq!(differs, ReadBack::Differs("range 0, row 0, column 1 does not read as written".into()), "the place, never the cell's content");
-    assert_eq!(differs.answer(), ModuleReadBackAnswer::Differs("range 0, row 0, column 1 does not read as written".into()), "said to the port with its place; never not there, so the batch is not sent again on it");
-    assert!(matches!(read_back(&raw, 200, &read(json!([]))), ReadBack::Differs(_)), "an empty range does not hold what was written");
-    // Entered as a person types it, or shown formatted: a cell that reads otherwise proves nothing.
+    // A cell that reads otherwise proves neither that the batch went nor that it did not.
+    let otherwise = read_back(&raw, 200, &read(json!([["a", 3], [true]])));
+    assert_eq!(otherwise, ReadBack::NotKnown("range 0, row 0, column 1 reads otherwise, or the values went through Sheets' own formatting".into()), "the place, never the cell's content");
+    assert_eq!(otherwise.answer(), ModuleReadBackAnswer::CannotTell);
+    assert!(not_known(read_back(&raw, 200, &read(json!([])))));
+    // Entered as a person types it, or shown formatted: nothing is proved.
     let entered = call(Tool::ValuesBatchUpdate, json!({ "spreadsheetId": "made-up-sheet-0001", "valueInputOption": "USER_ENTERED", "data": [{ "range": "A1", "values": [["=1+1"]] }] }));
-    assert!(matches!(read_back(&entered, 200, &read(json!([["2"]]))), ReadBack::NotKnown(_)));
-    assert_eq!(read_back(&entered, 200, &read(json!([["=1+1"]]))), ReadBack::Matches);
+    assert!(not_known(read_back(&entered, 200, &read(json!([["2"]])))));
+    assert!(not_known(read_back(&entered, 200, &read(json!([["=1+1"]])))));
     // A range written by columns is read back by rows.
     let columns = call(Tool::ValuesBatchUpdate, json!({ "spreadsheetId": "made-up-sheet-0001", "valueInputOption": "RAW", "responseValueRenderOption": "UNFORMATTED_VALUE", "data": [{ "range": "A1:B2", "majorDimension": "COLUMNS", "values": [["a", "b"], ["c", "d"]] }] }));
     assert_eq!(read_back(&columns, 200, &read(json!([["a", "c"], ["b", "d"]]))), ReadBack::Matches);
     // A status that is no success, a reply that is no JSON: not known, never failed.
-    assert!(matches!(read_back(&raw, 503, b"{}"), ReadBack::NotKnown(_)));
-    assert!(matches!(read_back(&raw, 200, b"<html>"), ReadBack::NotKnown(_)));
-    // Sheets: a deleted sheet is gone, an added sheet is there; another kind is not shown by this read.
+    assert!(not_known(read_back(&raw, 503, b"{}")));
+    assert!(not_known(read_back(&raw, 200, b"<html>")));
+    // Sheets: a sheetId the caller chose is the batch's own mark; a title or an absence proves nothing.
     let sheets = serde_json::to_vec(&json!({ "sheets": [{ "properties": { "sheetId": 0, "title": "Sheet1" } }, { "properties": { "sheetId": 9, "title": "Plan" } }] })).expect("JSON");
     let structural = |requests: Value| call(Tool::SpreadsheetBatchUpdate, json!({ "spreadsheetId": "made-up-sheet-0001", "requests": requests }));
-    assert_eq!(read_back(&structural(json!([{ "deleteSheet": { "sheetId": 7001 } }, { "addSheet": { "properties": { "title": "Plan" } } }])), 200, &sheets), ReadBack::Matches);
-    assert_eq!(read_back(&structural(json!([{ "deleteSheet": { "sheetId": 9 } }])), 200, &sheets), ReadBack::Differs("request 0 is not in the read back".into()));
-    assert!(matches!(read_back(&structural(json!([{ "addSheet": { "properties": { "title": "Plan" } } }, { "updateCells": {} }])), 200, &sheets), ReadBack::NotKnown(_)));
-    // Slides: an object created under the caller's id is there, a deleted one is gone.
+    assert_eq!(read_back(&structural(json!([{ "deleteSheet": { "sheetId": 7001 } }, { "addSheet": { "properties": { "sheetId": 9 } } }])), 200, &sheets), ReadBack::Matches);
+    assert!(not_known(read_back(&structural(json!([{ "addSheet": { "properties": { "title": "Plan" } } }])), 200, &sheets)), "a title may have stood before");
+    assert!(not_known(read_back(&structural(json!([{ "deleteSheet": { "sheetId": 7001 } }])), 200, &sheets)), "an absence may have stood before");
+    assert!(not_known(read_back(&structural(json!([{ "deleteSheet": { "sheetId": 9 } }])), 200, &sheets)), "a sheet that stands, and no mark: the batch may not have gone");
+    assert_eq!(read_back(&structural(json!([{ "addSheet": { "properties": { "sheetId": 0 } } }, { "deleteSheet": { "sheetId": 9 } }])), 200, &sheets), ReadBack::Differs("the batch went; request 1 not as it left them".into()));
+    assert!(not_known(read_back(&structural(json!([{ "addSheet": { "properties": { "sheetId": 77 } } }])), 200, &sheets)));
+    // Slides: an object created under the caller's id is the mark.
     let deck = serde_json::to_vec(&json!({ "revisionId": "made-up-revision-4", "slides": [{ "objectId": "slide_made_up_1", "pageElements": [{ "objectId": "shape_made_up_2" }] }] })).expect("JSON");
     assert_eq!(read_back(&call(Tool::PresentationBatchUpdate, sample(Tool::PresentationBatchUpdate)), 200, &deck), ReadBack::Matches);
     let deletes = call(Tool::PresentationBatchUpdate, json!({ "presentationId": "made-up-deck-0001", "requests": [{ "deleteObject": { "objectId": "shape_made_up_2" } }] }));
-    assert!(matches!(read_back(&deletes, 200, &deck), ReadBack::Differs(_)));
-    // A batch pinned to a revision: a file still at that revision does not hold it.
+    assert!(not_known(read_back(&deletes, 200, &deck)), "a deleted object that stands, and no mark: not known");
+    let went = call(Tool::PresentationBatchUpdate, json!({ "presentationId": "made-up-deck-0001", "requests": [{ "createSlide": { "objectId": "slide_made_up_1" } }, { "deleteObject": { "objectId": "shape_made_up_2" } }] }));
+    assert_eq!(read_back(&went, 200, &deck).answer(), ModuleReadBackAnswer::Differs("the batch went; request 1 not as it left them".into()));
+    // A batch pinned to a revision: a file still at that revision does not hold it; one that moved proves nothing.
     let still = serde_json::to_vec(&json!({ "revisionId": "made-up-revision-7", "body": {} })).expect("JSON");
     let moved = serde_json::to_vec(&json!({ "revisionId": "made-up-revision-8", "body": {} })).expect("JSON");
     let document = call(Tool::DocumentBatchUpdate, sample(Tool::DocumentBatchUpdate));
-    assert!(matches!(read_back(&document, 200, &still), ReadBack::Differs(_)));
-    assert!(matches!(read_back(&document, 200, &moved), ReadBack::NotKnown(_)), "a revision that moved does not say whose change moved it");
+    assert_eq!(read_back(&document, 200, &still).answer(), ModuleReadBackAnswer::NotThere);
+    assert!(not_known(read_back(&document, 200, &moved)), "a revision that moved does not say whose change moved it");
+    let pinned_deck = serde_json::to_vec(&json!({ "revisionId": "made-up-revision-3", "slides": [{ "objectId": "slide_made_up_1" }] })).expect("JSON");
+    assert_eq!(read_back(&call(Tool::PresentationBatchUpdate, sample(Tool::PresentationBatchUpdate)), 200, &pinned_deck).answer(), ModuleReadBackAnswer::NotThere, "the pinned revision wins over an id that may have stood before");
     // A read has no read back.
-    assert!(matches!(read_back(&call(Tool::FileGet, sample(Tool::FileGet)), 200, b"{}"), ReadBack::NotKnown(_)));
+    assert!(not_known(read_back(&call(Tool::FileGet, sample(Tool::FileGet)), 200, b"{}")));
+}
+
+/// A batch of `google.batch.requests` requests against a deck of many objects is read back in one walk of the
+/// deck and one lookup per request, within a bound.
+#[test]
+fn a_full_batch_over_a_large_deck_is_read_back_within_a_bound() {
+    let objects: Vec<Value> = (0..60_000).map(|at| json!({ "objectId": format!("shape_made_up_{at}"), "shape": { "text": {} } })).collect();
+    let deck = serde_json::to_vec(&json!({ "revisionId": "made-up-revision-9", "slides": [{ "objectId": "slide_made_up_0", "pageElements": objects }] })).expect("JSON");
+    let mut requests = vec![json!({ "createSlide": { "objectId": "slide_made_up_0" } })];
+    requests.extend((1..BOUNDS.batch_requests).map(|at| json!({ "deleteObject": { "objectId": format!("shape_gone_{at}") } })));
+    let call = Call::parse(Tool::PresentationBatchUpdate, &json!({ "presentationId": "made-up-deck-0001", "requests": requests }), &BOUNDS).expect("a call");
+    let started = std::time::Instant::now();
+    assert_eq!(read_back(&call, 200, &deck), ReadBack::Matches);
+    assert!(started.elapsed() < std::time::Duration::from_secs(2), "one walk, not one per request: {:?}", started.elapsed());
 }
 
 /// A cell a RAW write holds and Sheets answers back unformatted as it is: text that is not empty, a whole number,
@@ -426,21 +449,23 @@ proptest! {
         }
     }
 
-    /// Whatever a read back holds, the answer to the port is taken or cannot tell: nothing makes a batch leave twice.
+    /// A pin of the type: whatever bytes a read back holds, `NotThere` comes only of a reply still at the pinned
+    /// revision, and a `Differs` text keeps the port's bound.
     #[test]
-    fn no_reply_makes_a_read_back_answer_not_there(status in 100u16..600, reply in proptest::collection::vec(any::<u8>(), 0..200)) {
+    fn only_a_read_back_still_at_the_pinned_revision_answers_not_there(status in 100u16..600, reply in proptest::collection::vec(any::<u8>(), 0..200)) {
         for tool in [Tool::ValuesBatchUpdate, Tool::SpreadsheetBatchUpdate, Tool::DocumentBatchUpdate, Tool::PresentationBatchUpdate] {
             let call = Call::parse(tool, &sample(tool), &BOUNDS).expect("a call");
             let answer = read_back(&call, status, &reply).answer();
-            prop_assert!(answer != ModuleReadBackAnswer::NotThere);
+            let pinned = serde_json::from_slice::<Value>(&reply).ok().and_then(|reply| reply.get("revisionId").cloned()).is_some_and(|id| id == "made-up-revision-7" || id == "made-up-revision-3");
+            prop_assert!(answer != ModuleReadBackAnswer::NotThere || ((200..300).contains(&status) && pinned));
             prop_assert!(!matches!(&answer, ModuleReadBackAnswer::Differs(places) if places.len() > crate::forms::READ_BACK_DIFFERS_BYTES));
         }
     }
 
-    /// A RAW batch read back unformatted as it was written matches; with one cell changed it differs, at that cell,
-    /// and the text holds no cell's content.
+    /// A RAW batch read back unformatted as it was written is taken; with one cell changed nothing is proved, the
+    /// text names that cell's place and holds no cell's content.
     #[test]
-    fn a_read_back_as_written_matches_and_one_changed_cell_differs_at_its_place(grid in proptest::collection::vec(proptest::collection::vec(written_cell(), 1..5), 1..5), row in 0usize..5, column in 0usize..5) {
+    fn a_read_back_as_written_is_taken_and_one_changed_cell_proves_nothing_at_its_place(grid in proptest::collection::vec(proptest::collection::vec(written_cell(), 1..5), 1..5), row in 0usize..5, column in 0usize..5) {
         let arguments = json!({ "spreadsheetId": "made-up-sheet-0001", "valueInputOption": "RAW", "responseValueRenderOption": "UNFORMATTED_VALUE", "data": [{ "range": "Sheet1!A1:E5", "values": grid }] });
         let call = Call::parse(Tool::ValuesBatchUpdate, &arguments, &BOUNDS).expect("a call");
         let reply = |values: &Vec<Vec<Value>>| serde_json::to_vec(&json!({ "valueRanges": [{ "range": "Sheet1!A1:E5", "majorDimension": "ROWS", "values": values }] })).expect("JSON");
@@ -449,8 +474,8 @@ proptest! {
         let mut changed = grid.clone();
         changed[row][column] = Value::from("CHANGED-BY-ANOTHER-HAND");
         let differs = read_back(&call, 200, &reply(&changed));
-        prop_assert_eq!(&differs, &ReadBack::Differs(format!("range 0, row {row}, column {column} does not read as written")));
-        prop_assert_eq!(differs.word(), crate::words::READ_BACK_DIFFERS);
+        prop_assert_eq!(&differs, &ReadBack::NotKnown(format!("range 0, row {row}, column {column} reads otherwise, or the values went through Sheets' own formatting")));
+        prop_assert_eq!(differs.answer(), ModuleReadBackAnswer::CannotTell);
     }
 
     /// A batch above the Setting has no plan, at every bound; a batch within it has one.
