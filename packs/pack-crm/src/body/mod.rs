@@ -13,7 +13,7 @@ mod stage;
 #[cfg(test)]
 pub(crate) mod for_tests {
     pub(crate) use super::member::{seen, value_of};
-    pub(crate) use super::send::look_again_after;
+    pub(crate) use super::send::{Look, after_look, look_again_after};
 }
 
 use crate::declaration::declaration;

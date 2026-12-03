@@ -25,8 +25,9 @@
 //! - "sent" is written only when the sending pack's own row says so (`mail.draft.read`); an outcome nobody could
 //!   confirm is written as such and never sent again. An entry that was handed over is always armed to be looked
 //!   at again, and again (a bounded number of times, with growing waits) while the sending pack's row has not
-//!   ended: so the last step of a program is settled, a step with a wait of 0 is armed, and a send that waits
-//!   for its person stops no program for good.
+//!   ended: so the last step of a program is settled and a step with a wait of 0 is armed. After the last look a
+//!   send whose row has not ended FAILS (the old rule: a held send fails after its last re-drive), so no entry
+//!   stays `Sending` for good.
 
 use super::rows::{self, entity_key};
 use super::{Call, campaign, done, member, refuse};
@@ -67,9 +68,31 @@ fn entry_of_key(person: EntityId, key: &RowKey) -> Option<Id> {
 }
 
 /// The wait before the look after `looks` looks that found the send not ended: `LOOK_AGAIN_FIRST_SECS`,
-/// doubling, at most `LOOK_AGAIN_CAP_SECS`; `None` after `LOOK_AGAIN_MOST` looks (a person's send looks then).
+/// doubling, at most `LOOK_AGAIN_CAP_SECS`; `None` after `LOOK_AGAIN_MOST` looks (the send has failed then).
 pub(crate) fn look_again_after(looks: u32) -> Option<u64> {
     (looks < LOOK_AGAIN_MOST).then(|| LOOK_AGAIN_FIRST_SECS.saturating_mul(1u64 << looks.min(16)).min(LOOK_AGAIN_CAP_SECS))
+}
+
+/// What one look at the sending pack's row makes of an entry after `looks` earlier looks: where it ends, or the
+/// wait before the next look.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Look {
+    Ends(EntryState),
+    Again(u64),
+}
+
+/// The entry's end from the sending pack's row; a row that has not ended is looked at again, and after the last
+/// look the send FAILS (old `crates/oneiron-server/src/campaign_enrollment.rs` lines 44 to 49, FIX 11514: "Re-arms
+/// after which a Gate-held send fails instead"): never `Sending` for good.
+pub(crate) fn after_look(state: OutgoingState, looks: u32) -> Look {
+    match state {
+        OutgoingState::Sent => Look::Ends(EntryState::Sent),
+        OutgoingState::Failed | OutgoingState::Discarded => Look::Ends(EntryState::Failed),
+        // Nobody could confirm it: it may have left. It is never sent again.
+        OutgoingState::NotConfirmed => Look::Ends(EntryState::NotConfirmed),
+        // The send waits for its person, or its outcome is not heard yet: nothing is known yet.
+        OutgoingState::Drafted | OutgoingState::Sending => look_again_after(looks).map_or(Look::Ends(EntryState::Failed), Look::Again),
+    }
 }
 
 fn read_entry(call: &Call, key: &RowKey) -> Option<(Place, EntryRow)> {
@@ -242,7 +265,7 @@ fn hand_to_sender(call: &Call, key: RowKey, place: Place, entry: EntryRow, named
     }
     // The words: the marking where given, the step's, the way out in one line that names the sender, in the
     // language of the receiver's place as `compliance` observed it, and the postal address where given.
-    let way_out = one_to_one_opt_out(receiver.places.iter().map(|seen| (seen.place.as_str(), seen.per_mille, seen.observed_at)));
+    let way_out = one_to_one_opt_out(receiver.places.iter().map(|seen| (seen.place.as_str(), seen.observed_at)));
     let mut text = email_body_with_opt_out(&step_words, &sender.address, &way_out);
     if let Some(line) = &campaign.marking {
         text = format!("{line}\n\n{text}");
@@ -275,20 +298,15 @@ fn hand_to_sender(call: &Call, key: RowKey, place: Place, entry: EntryRow, named
 fn settle(call: &Call, key: RowKey, place: Place, entry: EntryRow) -> Result<Answer, Refusal> {
     let outgoing = entry.outgoing.ok_or_else(|| refuse(words::NO_SUCH_ROW, "the entry names no message of the sending pack"))?;
     let head: DraftViewHead = answered!(nested(call, &leans::MAIL_DRAFT_READ, &OutgoingRef { outgoing }, Vec::new()));
-    let state = match head.state {
-        OutgoingState::Sent => EntryState::Sent,
-        OutgoingState::Failed | OutgoingState::Discarded => EntryState::Failed,
-        // Nobody could confirm it: it may have left. It is never sent again.
-        OutgoingState::NotConfirmed => EntryState::NotConfirmed,
-        // The send waits for its person, or its outcome is not heard yet: nothing is known. The entry is looked
-        // at again, a bounded number of times with growing waits; after the last a person's send looks.
-        OutgoingState::Drafted | OutgoingState::Sending => {
-            let Some(wait) = look_again_after(entry.looks) else { return sent(&key, &entry, Batch::new()) };
+    let state = match after_look(head.state, entry.looks) {
+        Look::Ends(state) => state,
+        Look::Again(wait) => {
             let waiting = EntryRow { looks: entry.looks.saturating_add(1), ..entry };
             let batch = put_entry(call, key.clone(), place, &waiting)?;
             return Ok(sent(&key, &waiting, batch)?.arming(verbs::STEP_DUE, key, Moment(call.now_secs().saturating_add(wait).saturating_mul(1000))));
         }
     };
+    let looks_spent = state == EntryState::Failed && matches!(head.state, OutgoingState::Drafted | OutgoingState::Sending);
     let after = EntryRow { state, ..entry };
     let mut batch = put_entry(call, key.clone(), place, &after)?;
     let mut answer = Answer::default();
@@ -308,6 +326,8 @@ fn settle(call: &Call, key: RowKey, place: Place, entry: EntryRow) -> Result<Ans
             answer = arm(call, answer, place, after.campaign, after.person, member.enrollment, next, call.now_secs().saturating_add(wait))?.0;
         }
         answer = answer.ending_in(words::SENT);
+    } else if looks_spent {
+        answer = answer.ending_in(words::NOT_ENDED_AFTER_LAST_LOOK);
     }
     let told = sent(&key, &after, Batch::new())?;
     Ok(Answer { output: told.output, batch: batch.and(std::mem::take(&mut answer.batch)), ..answer })

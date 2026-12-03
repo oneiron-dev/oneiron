@@ -67,6 +67,8 @@ fn a_send_is_an_outbound_send_that_is_never_taken_back_the_jobs_ask_nobody_and_n
     }
     // An enrol by hand names no undo: an exit would take back more than an enrol of a paused member did.
     assert_eq!(write(&verbs::MEMBER_ENROLL).1, Undo::Unstated);
+    // A review names no undo: a put of the same words keeps it, so no put takes a review back.
+    assert_eq!(write(&verbs::PROGRAM_REVIEW).1, Undo::Unstated);
     // A review of copy is a verb of its own, and a put of a program carries no word about a review.
     assert_eq!(write(&verbs::PROGRAM_REVIEW).0, classes::REVERSIBLE_WORK);
     // An Admin holds every verb a person calls but the send (the core gives no verb that reaches a guarded effect
@@ -145,17 +147,28 @@ fn the_looks_at_a_send_that_has_not_ended_wait_longer_each_time_up_to_a_cap_and_
     use crate::declaration::defaults::{LOOK_AGAIN_CAP_SECS, LOOK_AGAIN_FIRST_SECS, LOOK_AGAIN_MOST};
     assert_eq!([0, 1, 2, 3, 4, 5, 6].map(look_again_after), [Some(30), Some(60), Some(120), Some(240), Some(480), Some(900), Some(900)]);
     assert_eq!((look_again_after(0), look_again_after(LOOK_AGAIN_MOST - 1), look_again_after(LOOK_AGAIN_MOST), look_again_after(u32::MAX)), (Some(LOOK_AGAIN_FIRST_SECS), Some(LOOK_AGAIN_CAP_SECS), None, None));
+    // After the last look a send whose row has not ended FAILS; it never stays `Sending` for good.
+    use crate::body::for_tests::{Look, after_look};
+    use crate::forms::EntryState;
+    use crate::forms::leans::OutgoingState;
+    assert_eq!(after_look(OutgoingState::Drafted, LOOK_AGAIN_MOST - 1), Look::Again(LOOK_AGAIN_CAP_SECS));
+    assert_eq!(after_look(OutgoingState::Drafted, LOOK_AGAIN_MOST), Look::Ends(EntryState::Failed));
+    assert_eq!(after_look(OutgoingState::Sending, LOOK_AGAIN_MOST), Look::Ends(EntryState::Failed));
+    assert_eq!(after_look(OutgoingState::Sent, LOOK_AGAIN_MOST), Look::Ends(EntryState::Sent));
+    assert_eq!(after_look(OutgoingState::NotConfirmed, 0), Look::Ends(EntryState::NotConfirmed));
 }
 
-/// The way out of a one-to-one mail is written in the language of the receiver's weightiest observed place, the
-/// latest among equals, and in English where no place is known or the place has no language of its own.
+/// The way out of a one-to-one mail is written in the language of the receiver's LATEST observed place (the first
+/// token among equal moments; the weight plays no part, as in the old `select_jurisdiction`), and in English where
+/// no place is known or the place has no language of its own.
 #[test]
-fn the_way_out_line_is_in_the_language_of_the_receivers_weightiest_observed_place() {
+fn the_way_out_line_is_in_the_language_of_the_receivers_latest_observed_place_whatever_its_weight() {
     use crate::opt_out_line::{EmailOptOut, OptOutLanguage, one_to_one_opt_out};
-    let line = |places: &[(&'static str, u16, u64)]| one_to_one_opt_out(places.iter().copied());
+    let line = |places: &[(&'static str, u64)]| one_to_one_opt_out(places.iter().copied());
     assert_eq!(line(&[]), EmailOptOut::BodyLine(OptOutLanguage::English));
-    assert_eq!(line(&[("UK", 1000, 5)]), EmailOptOut::BodyLine(OptOutLanguage::English));
-    assert_eq!(line(&[("EU/DE", 1000, 5)]), EmailOptOut::BodyLine(OptOutLanguage::German));
-    assert_eq!(line(&[("EU/DE", 300, 9), ("JP", 700, 1)]), EmailOptOut::BodyLine(OptOutLanguage::Japanese), "the weightier place");
-    assert_eq!(line(&[("EU/DE", 500, 1), ("EU/FR", 500, 2)]), EmailOptOut::BodyLine(OptOutLanguage::French), "the latest among equals");
+    assert_eq!(line(&[("UK", 5)]), EmailOptOut::BodyLine(OptOutLanguage::English));
+    assert_eq!(line(&[("EU/DE", 5)]), EmailOptOut::BodyLine(OptOutLanguage::German));
+    // Seen in JP at weight 700, later in EU/DE at weight 300: the later observation, German.
+    assert_eq!(line(&[("JP", 1), ("EU/DE", 9)]), EmailOptOut::BodyLine(OptOutLanguage::German), "the latest observation");
+    assert_eq!(line(&[("EU/FR", 2), ("EU/DE", 2)]), EmailOptOut::BodyLine(OptOutLanguage::German), "the first token among equal moments");
 }
