@@ -1,9 +1,10 @@
 //! The declaration of `nativemail`: everything the core carries it by. Data only.
 
 use crate::forms::{port, wire_forms};
-use crate::{PACK, effects, entries, keys, kinds, purposes, server_port};
+use crate::{PACK, effects, entries, keys, kinds, purposes, server_port, wire};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, STANDING_GRANT_WORK};
+use core_pack_api::decls::secret::{RequestClass, RequestShape};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, Undo, VerbDecl, Version, Words};
@@ -33,13 +34,20 @@ pub fn declaration() -> Declaration {
     d.grant_asked = GrantAsked { powers: [entries::DESCRIBE, entries::PROVISION, entries::PROVE, entries::RELEASE, entries::SIGNALS, entries::MAKE_OUTCOME].into_iter().collect() };
     d.words = Words { purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(), error_words: vec![crate::body::OTHER_MAILBOX, crate::body::NAME_NOT_DERIVED], ..Words::default() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT), FileDecl::of("skills/setup/SKILL.md", SETUP_SKILL)];
-    // G19: the table of outside requests names a host, and this pack's host is the value of `nativemail.server`,
-    // known only while the vault runs. No row is written for a host the declaration cannot know (the brief, section
-    // 5; the lead's line for this run): a request leaves only once the core takes a host from a declared key.
-    // G27: every request, the reads included, is a POST to one path (the JMAP interface's `apiUrl`) whose method is a
-    // field of its JSON body; a row of requests sorts by host, method and path, so no row can class the gets and
-    // queries as reads and the make as a write: G27 stops the reads of this wire too, not only its make.
+    d.requests.shapes = server_requests();
     d
+}
+
+/// Every request this pack sends carries the server's kept login and goes to the host `nativemail.server` names,
+/// known only while the vault runs: its rows stand at the bound login's destination (they need the Gate of c-gate-22;
+/// a shape with no row is refused `gate.request_not_declared` and nothing of it leaves). Two shapes, as `wire` builds
+/// them: the session resource (old `stalwart.rs` 141-155) and the interface's one path, `apiUrl` without its final
+/// slash, as the server's release 0.16.0 answers it (`/jmap/`); a server whose `apiUrl` lies elsewhere is refused.
+/// Both are Read: the reads go through the read door, which takes only a row sorted Read, and the make is a POST to
+/// the same path with the method in its JSON body, so no row can sort it apart (G27). The make's own class is its
+/// verb's (`outbound_send`, one-way) and its effect door; the row sorts it, it does not admit it.
+fn server_requests() -> Vec<RequestShape> {
+    vec![RequestShape::at_the_bound_logins_destination("GET", wire::SESSION_PATH, RequestClass::Read), RequestShape::at_the_bound_logins_destination("POST", wire::API_PATH, RequestClass::Read)]
 }
 
 /// Two keys, risky (ruling (a)), at the same places: the broker places the server's key into requests to the host

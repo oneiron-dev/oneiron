@@ -16,6 +16,9 @@ use serde_json::{Value, json};
 /// path (server release 0.16.0, `crates/http/src/request.rs`), so it is asked directly and no redirect is followed
 /// with the kept login. The host is the Setting.
 pub const SESSION_PATH: &str = "/jmap/session";
+/// The interface's path as the server's release 0.16.0 names it in the session (`apiUrl`: `/jmap/`), without its
+/// final slash (`interface`): the one path of the pack's declared POST row.
+pub const API_PATH: &str = "/jmap";
 const CORE: &str = "urn:ietf:params:jmap:core";
 const MAIL: &str = "urn:ietf:params:jmap:mail";
 const SUBMISSION: &str = "urn:ietf:params:jmap:submission";
