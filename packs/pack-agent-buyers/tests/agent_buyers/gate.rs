@@ -9,7 +9,7 @@ use core_gate::tick::TickReport;
 use core_gate::types::Receipt;
 use core_gate::{CallAnswer, ReceiptEnd};
 use core_grant::Reach;
-use core_pack::catalogue::{CatalogueRow, row_key};
+use core_pack::catalogue::{CatalogueRow, TABLE_VERSION_HASH, row_key};
 use core_pack::{PackState, verbs as pv};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
@@ -111,9 +111,10 @@ fn changed_between(before: &[(RowKey, Row)], after: &[(RowKey, Row)]) -> Vec<Row
 }
 
 /// The keys an Owner's act on this pack's catalogue row wrote, by the difference of every stored row and by its
-/// receipt, that are neither that row nor a table of `BOOKKEEPING_OF_AN_ACT`; and whether that row is among them.
+/// receipt, that are neither that row, nor the core's row that keeps the first hash of a name and version
+/// (`TABLE_VERSION_HASH`, written by every install), nor a table of `BOOKKEEPING_OF_AN_ACT`; and whether that row is among them.
 fn written_beside_the_catalogue_row(before: &[(RowKey, Row)], after: &[(RowKey, Row)], receipt: &Receipt) -> (bool, Vec<RowKey>) {
-    let allowed = |key: &RowKey| *key == row_key(&PACK) || BOOKKEEPING_OF_AN_ACT.iter().any(|(table, _)| key.table == *table);
+    let allowed = |key: &RowKey| *key == row_key(&PACK) || key.table == TABLE_VERSION_HASH || BOOKKEEPING_OF_AN_ACT.iter().any(|(table, _)| key.table == *table);
     let written = changed_between(before, after);
     let catalogue_row = written.contains(&row_key(&PACK)) && receipt.changed.contains(&row_key(&PACK));
     (catalogue_row, written.iter().chain(&receipt.changed).filter(|k| !allowed(k)).cloned().collect())
