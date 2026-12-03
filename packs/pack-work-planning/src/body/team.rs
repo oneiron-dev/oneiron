@@ -5,7 +5,7 @@
 use super::plan::task_key;
 use super::{Act, done, encode, refuse};
 use crate::forms::{BallotPut, BallotRow, BallotSeen, BallotSort, RecordArgs, Recorded, RefereeTerms, SubmitArgs, TeamRef, TeamRow, TeamSeen, TeamStartArgs, TeamStarted, VoteArgs};
-use crate::market::{Shares, charge_share, shares_of};
+use crate::market::{MarketMode, MarketRefusal, Member, Shares, Submission, close_market, shares_of, spend_share};
 use crate::team_observations::tally_choices;
 use crate::team_shape::CoordinationPattern;
 use crate::{ceilings, keys, kinds, purposes, receipts, words};
@@ -266,7 +266,7 @@ impl Act<'_> {
             let by = me.to_stored();
             let ballot = ballot_id(team.row.team, BallotSort::Override, &[&by]);
             let batch = self.put_ballot(team, &[b"override/".as_slice(), &by].concat(), &BallotRow { ballot, ..blank })?;
-            return Ok(done(&Recorded { team: team.row.team, pick: award_of(terms, ballots), votes: 0, archived: 0 }, batch)?.ending_in(receipts::FINISHED));
+            return Ok(done(&Recorded { team: team.row.team, pick: award_of(terms, team, ballots, None), votes: 0, archived: 0 }, batch)?.ending_in(receipts::FINISHED));
         }
         // Only the referee fixed before the work scores a market: its own identity, and the digest pinned at the start.
         if args.digest.as_deref() != Some(terms.digest.as_str()) {
@@ -276,18 +276,19 @@ impl Act<'_> {
         let charged = args.charged.unwrap_or(0);
         // The member's share is the one cut at the team's start; every verdict so far is charged to it.
         let spent = ballots.iter().filter(|ballot| is_verdict(terms, ballot) && ballot.row.member == member).fold(0u64, |sum, ballot| sum.saturating_add(ballot.row.charged.unwrap_or(0)));
-        if let Err(short) = charge_share(team.row.share, 0, spent, charged) {
-            return Err(refuse(words::MARKET_SHARE_SPENT, format!("the member's share has {} left and the verdict charges {}", short.left, short.asked)));
+        let standing = Member { member: member.to_hex(), active: true, protected: false, share: team.row.share, earned: 0, spent };
+        match spend_share(false, Some(&standing), charged) {
+            Ok(_) => {}
+            Err(MarketRefusal::ShareSpent(short)) => return Err(refuse(words::MARKET_SHARE_SPENT, format!("the member's share has {} left and the verdict charges {}", short.left, short.asked))),
+            Err(_) => return Err(refuse(words::NOT_OF_THE_TEAM, "the member is not in the market")),
         }
         let (by, act) = (member.to_stored(), self.cx.act.to_stored());
         let ballot = ballot_id(team.row.team, BallotSort::Pick, &[&by, &act]);
         let verdict = BallotRow { ballot, sort: BallotSort::Pick, record: submission.row.record, harness: submission.row.harness.clone(), model: submission.row.model.clone(), score: Some(args.score.unwrap_or(0)), charged: Some(charged), ..blank };
         let batch = self.put_ballot(team, &[b"pick/".as_slice(), &by, b"/", &act].concat(), &verdict)?;
-        let award = match (award_of(terms, ballots), args.score.unwrap_or(0)) {
-            (Some(best), score) if best_score(terms, ballots, best) >= Some(score) => best,
-            _ => member,
-        };
-        Ok(done(&Recorded { team: team.row.team, pick: Some(award), votes: 0, archived: 0 }, batch)?.ending_in(receipts::FINISHED))
+        // The award after this verdict: the market's close over every verdict of the referee, this one included.
+        let award = award_of(terms, team, ballots, Some((member, args.score.unwrap_or(0))));
+        Ok(done(&Recorded { team: team.row.team, pick: award, votes: 0, archived: 0 }, batch)?.ending_in(receipts::FINISHED))
     }
 
     /// `plan.team.get`: the team, its ballots, the count and the pick.
@@ -295,7 +296,7 @@ impl Act<'_> {
         let team = self.load_team(args.task, args.team)?;
         let ballots = self.ballots(&team);
         let pick = match &team.row.referee {
-            Some(terms) => award_of(terms, &ballots),
+            Some(terms) => award_of(terms, &team, &ballots, None),
             None => ballots.iter().find(|ballot| ballot.row.sort == BallotSort::Pick).map(|ballot| ballot.row.member),
         };
         let count = count_of(&team, &ballots).map(|count| count.into_iter().collect());
@@ -335,17 +336,14 @@ fn is_verdict(terms: &RefereeTerms, ballot: &Ballot) -> bool {
     ballot.row.sort == BallotSort::Pick && ballot.by == terms.referee
 }
 
-fn best_score(terms: &RefereeTerms, ballots: &[Ballot], member: Id) -> Option<u32> {
-    ballots.iter().filter(|ballot| is_verdict(terms, ballot) && ballot.row.member == member).filter_map(|ballot| ballot.row.score).max()
-}
-
-/// The member the award follows: the best score the referee gave; of equal scores the member who submitted
-/// earlier (the old market's rule), then the member whose id sorts first. An override moves nothing.
-fn award_of(terms: &RefereeTerms, ballots: &[Ballot]) -> Option<Id> {
-    let submitted_at = |member: Id| ballots.iter().find(|ballot| ballot.row.sort == BallotSort::Submission && ballot.row.member == member).map(|ballot| ballot.at);
-    ballots
-        .iter()
-        .filter(|ballot| is_verdict(terms, ballot))
-        .max_by(|a, b| a.row.score.cmp(&b.row.score).then_with(|| submitted_at(b.row.member).cmp(&submitted_at(a.row.member))).then_with(|| b.row.member.cmp(&a.row.member)))
-        .map(|ballot| ballot.row.member)
+/// The member the award follows: the old market's close in the mode "the best refereed submission wins", over
+/// every verdict of the referee (and one more, `also`, that the act is about to write). Of equal scores the member
+/// who submitted earlier wins. An override is no verdict and moves nothing.
+fn award_of(terms: &RefereeTerms, team: &Team, ballots: &[Ballot], also: Option<(Id, u32)>) -> Option<Id> {
+    let submitted_at = |member: Id| ballots.iter().find(|ballot| ballot.row.sort == BallotSort::Submission && ballot.row.member == member).map_or(0, |ballot| ballot.at.0);
+    let scored = |member: Id, verdict: String, score: Option<u32>| Submission { member: member.to_hex(), submission: verdict, at: submitted_at(member), score: score.map(f64::from), passed: None };
+    let mut verdicts: Vec<Submission> = ballots.iter().filter(|ballot| is_verdict(terms, ballot)).map(|ballot| scored(ballot.row.member, ballot.row.ballot.to_hex(), ballot.row.score)).collect();
+    verdicts.extend(also.map(|(member, score)| scored(member, String::new(), Some(score))));
+    let winner = close_market(MarketMode::Best, false, &verdicts, team.row.bounty).ok()?.winner?;
+    team.row.members.iter().copied().find(|member| member.to_hex() == winner)
 }
