@@ -415,6 +415,10 @@ pub struct TeamSeen {
     pub lead_run: Option<Id>,
     pub members: Vec<Id>,
     pub referee: Option<RefereeTerms>,
+    /// A market's shares, fixed at its start from the pool and the bounty share then in force: what each member
+    /// may be charged, and the bounty no share was granted. 0 and 0 for a team that is no market.
+    pub share: u64,
+    pub bounty: u64,
     /// Who fixed the referee and when: the proved caller and the moment of the start.
     pub started_by: Id,
     pub started_at: Moment,
@@ -528,6 +532,9 @@ pub struct TeamRow {
     pub lead_run: Option<Id>,
     pub members: Vec<Id>,
     pub referee: Option<RefereeTerms>,
+    /// A market's shares as they were cut at its start: a later change of the bounty key moves nothing.
+    pub share: u64,
+    pub bounty: u64,
 }
 
 /// A `plan.ballot` row.

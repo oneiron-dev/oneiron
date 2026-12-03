@@ -200,6 +200,13 @@ fn a_markets_referee_is_fixed_at_the_start_a_score_from_anyone_else_does_not_cou
     let team = started.team;
     let fixed = team_seen(&mut plans, task, team);
     assert_eq!((fixed.referee.clone(), fixed.started_by, fixed.ballots.len()), (Some(terms.clone()), owner, 0), "the referee stands, set by the proved caller, before any ballot");
+    assert_eq!((fixed.share, fixed.bounty), (400, 200), "the shares are cut at the start");
+    // A later change of the bounty key moves no share of a market that stands.
+    match plans.vault.set(None, keys::MARKET_BOUNTY_SHARE, Value::Int(900)) {
+        CallAnswer::Done { .. } => {}
+        CallAnswer::Held { .. } => drop(plans.vault.confirm_the_one_open_ask()),
+        other => panic!("the Owner changes the key: {other:?}"),
+    }
     // The same terms keep the first record; other terms name another team and leave this one as it is.
     let same = team_of(&mut plans, task, "market", &[&ann, &bo], Some(terms.clone()));
     assert_eq!((same.team, same.already_stood), (team, true));

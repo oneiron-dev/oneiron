@@ -5,7 +5,7 @@
 use super::plan::task_key;
 use super::{Act, done, encode, refuse};
 use crate::forms::{BallotPut, BallotRow, BallotSeen, BallotSort, RecordArgs, Recorded, RefereeTerms, SubmitArgs, TeamRef, TeamRow, TeamSeen, TeamStartArgs, TeamStarted, VoteArgs};
-use crate::market::{charge_share, shares_of};
+use crate::market::{Shares, charge_share, shares_of};
 use crate::team_observations::tally_choices;
 use crate::team_shape::CoordinationPattern;
 use crate::{ceilings, keys, kinds, purposes, receipts, words};
@@ -119,12 +119,14 @@ impl Act<'_> {
                 if [&terms.rule, &terms.digest].iter().any(|text| text.trim().is_empty() || text.contains('\0')) {
                     return Err(malformed("a referee has a rule and the digest of its contract, each without NUL".into()));
                 }
-                if shares_of(terms.pool, self.setting(&keys::MARKET_BOUNTY_SHARE), args.members.len()).is_none() {
-                    return Err(malformed(format!("the key {} lies in 0..=999 per mille", keys::MARKET_BOUNTY_SHARE)));
-                }
             }
             (None, false) => {}
         }
+        // A market's shares are cut now, from the pool and the bounty share in force now, and kept in the team's row.
+        let shares = match &args.referee {
+            Some(terms) => shares_of(terms.pool, self.setting(&keys::MARKET_BOUNTY_SHARE), args.members.len()).ok_or_else(|| malformed(format!("the key {} lies in 0..=999 per mille", keys::MARKET_BOUNTY_SHARE)))?,
+            None => Shares { each: 0, bounty: 0 },
+        };
         if let Some(held) = self.task_stands(args.task)? {
             return Ok(Answer::waiting_on(held));
         }
@@ -132,13 +134,13 @@ impl Act<'_> {
         let (task, place) = (task_key(args.task), self.cx.place);
         let lead = self.me();
         // The team's id is made from its terms: the same terms name the same team, other terms another one.
-        let terms = encode(&(&args.pattern, &args.lead_run, &args.members, &args.referee));
+        let terms = encode(&(pattern.as_str(), &args.lead_run, &args.members, &args.referee));
         let team = Id::of(purposes::TEAM, &[&args.task.to_stored(), &lead.to_stored(), &terms]);
         let key = team_key(args.task, team);
         if self.view.get(&key).is_some() {
             return Ok(done(&TeamStarted { team, already_stood: true }, Batch::new())?.ending_in(receipts::TEAM_STARTED));
         }
-        let row = TeamRow { task: args.task, team, pattern: pattern.as_str().to_owned(), lead, lead_run: args.lead_run, members: args.members, referee: args.referee };
+        let row = TeamRow { task: args.task, team, pattern: pattern.as_str().to_owned(), lead, lead_run: args.lead_run, members: args.members, referee: args.referee, share: shares.each, bounty: shares.bounty };
         let batch = self.core.memory().put_table_row(self.view, self.kind(&kinds::TEAM), &self.writer(), self.draft(key, &kinds::TEAM, place, &row)?, &[task])?;
         Ok(done(&TeamStarted { team, already_stood: false }, batch)?.ending_in(receipts::TEAM_STARTED))
     }
@@ -272,10 +274,9 @@ impl Act<'_> {
         }
         let submission = ballots.iter().find(|ballot| ballot.row.sort == BallotSort::Submission && ballot.row.member == member).ok_or_else(|| refuse(words::NOTHING_TO_PICK, "the member has no submission the referee could score"))?;
         let charged = args.charged.unwrap_or(0);
-        // The member's share is its equal part of what the pool grants beside the bounty; every verdict so far is charged to it.
-        let shares = shares_of(terms.pool, self.setting(&keys::MARKET_BOUNTY_SHARE), team.row.members.len()).ok_or_else(|| refuse(words::TEAM_MALFORMED, format!("the key {} lies in 0..=999 per mille", keys::MARKET_BOUNTY_SHARE)))?;
+        // The member's share is the one cut at the team's start; every verdict so far is charged to it.
         let spent = ballots.iter().filter(|ballot| is_verdict(terms, ballot) && ballot.row.member == member).fold(0u64, |sum, ballot| sum.saturating_add(ballot.row.charged.unwrap_or(0)));
-        if let Err(short) = charge_share(shares.each, 0, spent, charged) {
+        if let Err(short) = charge_share(team.row.share, 0, spent, charged) {
             return Err(refuse(words::MARKET_SHARE_SPENT, format!("the member's share has {} left and the verdict charges {}", short.left, short.asked)));
         }
         let (by, act) = (member.to_stored(), self.cx.act.to_stored());
@@ -305,8 +306,8 @@ impl Act<'_> {
                 BallotSeen { ballot: row.ballot, sort: row.sort, by, at, member: row.member, result, harness: row.harness, model: row.model, bid: row.bid, score: row.score, charged: row.charged, archived }
             })
             .collect();
-        let TeamRow { task, team: id, pattern, lead, lead_run, members, referee } = team.row;
-        done(&TeamSeen { team: id, task, pattern, lead, lead_run, members, referee, started_by: team.started_by, started_at: team.started_at, ballots: seen, count, pick }, Batch::new())
+        let TeamRow { task, team: id, pattern, lead, lead_run, members, referee, share, bounty } = team.row;
+        done(&TeamSeen { team: id, task, pattern, lead, lead_run, members, referee, share, bounty, started_by: team.started_by, started_at: team.started_at, ballots: seen, count, pick }, Batch::new())
     }
 }
 
