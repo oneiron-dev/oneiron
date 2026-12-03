@@ -1,6 +1,9 @@
 //! A pack of the test named `identity` that OFFERS `identity.provider` with exactly the forms of the names of the
-//! pack `identity` (not landed on `rebuild`), and one verb that calls the filler `nativemail` through the real Gate.
-// NAMES[channel-identity]
+//! pack `identity`, and one verb that calls the filler `nativemail` through the real Gate. WHY A STAND-IN: these doors
+//! ask ONE operation alone (a describe with no server, a provision of a name that is not derived, an agent's held
+//! provision); the real offerer calls `provision` only from `identity.make` after its own reservation, and every
+//! request of this pack is stopped at the Gate's first read (G19), so no make, outcome or `make_told` of the real
+//! offerer is reached here. The forms are compared with the real offerer's in `src/tests.rs` and `src/tests_body.rs`.
 
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
@@ -26,7 +29,8 @@ pub fn declaration() -> Declaration {
             .with(op(port::PROVISION, port::PROVISION_REQUEST, port::PROVISIONED))
             .with(op(port::PROVE, port::PROVE_REQUEST, port::PROVED))
             .with(op(port::RELEASE, port::RELEASE_REQUEST, port::RELEASED))
-            .with(op(port::SIGNALS, port::SIGNALS_REQUEST, port::SIGNALS_SEEN)),
+            .with(op(port::SIGNALS, port::SIGNALS_REQUEST, port::SIGNALS_SEEN))
+            .with(op(port::MAKE_TOLD, port::MAKE_TOLD_FORM, port::NOTHING)),
     ];
     d.effects = vec![EffectDecl { name: ASKED, guarded: false }];
     let ask = VerbDecl::write(ASK, ASK_FORM, ASK_OUT, REVERSIBLE_WORK, Undo::Unstated, &[ASKED]);

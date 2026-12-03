@@ -48,6 +48,9 @@ pub mod kinds {
     /// (no word of the message), holding the turn's key, written naming the TURN only (read by its readers, erased
     /// with it). When the message is erased, its turn is scored again from the messages left.
     pub const TURN_OF: Name = Name::new("extract.turn_of");
+    /// Where the sweep's recheck goes on: one row of the pack's own table holding the last owed key looked at,
+    /// written naming that owed row's source (read by its readers, erased with it).
+    pub const RECHECK_AT: Name = Name::new("extract.recheck_at");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.
@@ -111,6 +114,7 @@ pub mod keys {
 /// The effects its writes reach. Unguarded.
 pub mod effects {
     use core_pack_api::base::register::Name;
+    /// The owed list's rows: the owed rows, the ties of messages to their turns and the recheck's cursor.
     pub const OWED_ROWS: Name = Name::new("extract.owed_rows");
     pub const HINT_ROWS: Name = Name::new("extract.hint_rows");
 }

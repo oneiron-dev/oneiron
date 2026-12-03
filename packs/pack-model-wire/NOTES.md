@@ -158,6 +158,27 @@ The stand-in service answers a chat completion in the shape of the old
 `crates/oneiron-llm/src/openai_compat/tests.rs`; no test reaches a request that leaves yet (MW-1). The stand-in caller
 (`tests/model_wire/caller.rs`) offers `model.slot` with the names file's forms: the model pack has not landed.
 
+## Every request frame fits a row of its own wire's table: what the ninth run did (a short run after the core's landing 85)
+
+A request with a kept login the Owner bound leaves to the binding's destination whatever its shape; the Gate's next
+rule holds it to the pack's own rows of `d.requests` (host, method, path). The body refuses a host its table does not
+name (`admit`), by host only, so each wire now has ONE DOOR (in `src/tests_entries.rs`, `every_*_frame_*` and
+`the_*_wire_has_no_row_and_sends_no_frame`) that builds every frame the wire's codecs can build, through the body with
+a scripted core where the body builds it, at the base path of the provider row whose protocol it is, and asserts a
+row of THAT wire's table fits each frame by the core's own matcher (`*` one segment): the chat at both hosts; the
+messages; the generation and its streamed twin (`:streamGenerateContent`); the responses; the four embedding codecs;
+the rerank; the transcription, the three speech protocols and the clone's make, look (the listing GET) and delete
+at both vendors that clone; the image generation and edit; the two other image wires. Each door also sends the same
+call to a host off the table: no route (`host not declared`), nothing sent. The five wires with no row (need G19, a
+host known only at run time; need G25, a session) are refused at every codec before a frame is built.
+
+Rows added (red before, in the doors of the embedding and the rerank): a provider row has ONE base path for all its
+codecs, so a row that serves the embedding and the rerank at the same provider builds both under `/v1` or both under
+`/v2`. The table had `/v2/embed` and `/v1/rerank` only.
+- `Wire::Embed`: `api.cohere.com POST /v1/embed`, class Send (as the old embedding call, a generate).
+- `Wire::Rerank`: `api.cohere.com POST /v2/rerank`, class Send (as the old rerank call).
+No other row changed; no published name changed.
+
 ## The second reading of run 7: what the eighth run did (a short mend run after the core's landing 58)
 
 - The core's `CoreCalls::fill_outcome` (no default body): the scripted stand-in of the entry tests answers `None`

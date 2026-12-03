@@ -3,6 +3,7 @@
 //! 1 over the stamped rate of a random audit, and 1 in a check asked by the seal's own doubt.
 
 use crate::forms::ObjectiveSaid;
+use core_pack_api::base::fingerprint::{Id, Purpose};
 
 /// Ceilings in code on what a caller hands in (the core's rule 5: a count a caller chooses has a ceiling).
 pub const OBJECTIVES_AT_MOST: usize = 64;
@@ -55,16 +56,28 @@ pub fn rate_in_range(value: i64) -> Option<u32> {
     (RATE_LEAST..=RATE_GREATEST).contains(&value).then_some(value as u32)
 }
 
-/// A random audit picks a seal when its sample (0 to 999, handed in with the act) falls under the rate.
+/// A random audit picks a seal when its sample (0 to 999, [`sample_of`]) falls under the rate.
 pub fn picked(sample_per_mille: u32, rate_per_mille: u32) -> bool {
     sample_per_mille < rate_per_mille
 }
 
+/// The purpose of a seal's sample in one draw (declared in the pack's words).
+pub const SAMPLE: Purpose = Purpose::new("health.audit_sample");
+
+/// The sample (0 to 999) of one seal in one draw, where the old `draw_audit` drew `rand::random::<f64>()` per seal:
+/// made from the draw act's random bytes (`CoreCalls::act_random`: no caller chooses or foresees them, and a run
+/// again of the same act is handed the same) and the seal's id, so each seal has its own sample and the order of
+/// the seals in a view changes none. Nothing the caller sends enters it.
+pub fn sample_of(act_random: &[u8; 32], seal: Id) -> u32 {
+    let mixed = Id::of(SAMPLE, &[act_random, seal.as_bytes()]);
+    let head: [u8; 8] = mixed.as_bytes()[..8].try_into().expect("an id holds 32 bytes");
+    (u64::from_le_bytes(head) % 1_000) as u32
+}
+
 /// The draw of one seal (old `draw_audit` and the recheck of `record_attempt_confession_in_txn`): asked for its own
 /// doubt when it names a flaw or a doubt, and picked at random when its sample falls under the rate; the doubt does
-/// not take it out of the random audit (FIX 2957). `sample`: a random value 0 to 999 handed with the act, none while
-/// no such value reaches a body (need HEALTH-RANDOM): then nothing is picked at random, and nothing is made up.
-/// Answers `(for_doubt, at_random)`.
+/// not take it out of the random audit (FIX 2957). `sample`: the seal's [`sample_of`] in the draw's act; `None`
+/// (the act that seals) picks nothing at random. Answers `(for_doubt, at_random)`.
 pub fn draw(needs_recheck: &[bool], rate_per_mille: u32, sample: Option<u32>) -> (bool, bool) {
     (needs_recheck.iter().any(|&n| n), sample.is_some_and(|s| picked(s % 1_000, rate_per_mille)))
 }

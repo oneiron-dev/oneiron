@@ -112,11 +112,13 @@ pub struct Meta {
     pub ask: Option<AskSpec>,
     /// What the one asked in a consult should read.
     pub context: Vec<Id>,
+    /// How many revises wrote this task (the brief's, the line's, the priority's): `ReviseArgs::expected`.
+    pub edits: u32,
 }
 
 impl Meta {
     pub fn of_role(role: Role) -> Meta {
-        Meta { role, revision: 0, priority: None, made_as: Vec::new(), parent: None, waits_on: Vec::new(), due: None, type_ref: None, open_to_take: false, watch: false, partner: None, origin: None, ask: None, context: Vec::new() }
+        Meta { role, revision: 0, priority: None, made_as: Vec::new(), parent: None, waits_on: Vec::new(), due: None, type_ref: None, open_to_take: false, watch: false, partner: None, origin: None, ask: None, context: Vec::new(), edits: 0 }
     }
 
     /// The entity's small facts. A value that is "none" is left out.
@@ -141,6 +143,7 @@ impl Meta {
         set("context", ids(&self.context));
         set("revision", (self.revision > 0).then(|| self.revision.to_string()));
         set("priority", self.priority.map(|priority| priority.to_string()));
+        set("edits", (self.edits > 0).then(|| self.edits.to_string()));
         set("made_as", Some(hex::encode(&self.made_as)));
         fields
     }
@@ -164,6 +167,7 @@ impl Meta {
             origin: id("origin"),
             ask: fields.get("ask").and_then(|text| hex::decode_vec(text)).and_then(|bytes| AskSpec::from_stored(&bytes)),
             context: ids("context"),
+            edits: fields.get("edits").and_then(|number| number.parse().ok()).unwrap_or(0),
         })
     }
 }

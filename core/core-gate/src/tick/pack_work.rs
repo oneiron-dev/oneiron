@@ -54,13 +54,15 @@ fn one(gate: &mut Gate, pass: &mut Pass<'_>, work: WorkId, place: Place, row: &P
         return Ok(true);
     }
     let removed = core_pack::catalogue::read_row(&view, &row.pack)?.is_none_or(|(_, r)| r.state == core_pack::catalogue::PackState::Removed);
-    if removed {
+    // Need MQ-N2: work an erase of a row it was about marked (`PackWorkRow::erased`) is ended before its entry runs.
+    if removed || row.erased() {
         if !pass.take() {
             return Ok(false);
         }
         let batch = core_run::pack_work_ended(&view, &here, work)?;
         drop(view);
-        pass.landed(land(gate, CoreCommit::new(gate, PACK_WORK, &subject(b"pack removed")).batch(batch), pass.times)?);
+        let step: &[u8] = if removed { b"pack removed" } else { b"about an erased row" };
+        pass.landed(land(gate, CoreCommit::new(gate, PACK_WORK, &subject(step)).batch(batch), pass.times)?);
         return Ok(true);
     }
     // Off, no body here, or a version that no longer declares the kind: the work waits.

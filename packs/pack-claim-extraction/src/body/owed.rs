@@ -3,8 +3,8 @@
 //! is not final (CHOICE[EXTR-3]): the state is read against the floor in force, so a lower floor makes a skipped
 //! span owed again at once, and a raised one skips it while it stays listed.
 
-use super::{ExtractBody, done, encode, owed_kind, turn_of_kind, write_context};
-use crate::forms::{OwedPage, OwedPageAsked, OwedRow, OwedSeen, OwedState, SourceAt, SpansChanged, SpansNamed, Swept, TextRead, TurnOf};
+use super::{ExtractBody, done, encode, owed_kind, recheck_at_kind, turn_of_kind, write_context};
+use crate::forms::{OwedPage, OwedPageAsked, OwedRow, OwedSeen, OwedState, RecheckAt, SourceAt, SpansChanged, SpansNamed, Swept, TextRead, TurnOf};
 use crate::talk::{key_of_hex, said_now, said_of, texts_of};
 use crate::sieve_rules::{Carry, Rules, SieveBounds};
 use crate::{keys, kinds, theirs, words};
@@ -51,8 +51,26 @@ fn owed_of(view: &dyn View, source: &RowKey) -> Vec<(RowKey, Row, OwedRow)> {
     rows
 }
 
-/// The most read rows one stretch of the sweep looks at again (a ceiling in code; the oldest looked at first).
+/// The most owed rows one stretch of the sweep looks at again (a ceiling in code), read or not yet read.
 pub const RECHECK_AT_MOST: usize = 16;
+
+/// The owed rows one stretch looks at again: the next [`RECHECK_AT_MOST`] by key after `after` (the last key the
+/// stretch before looked at), wrapping round to the table's start; no row twice. `read` is a range read of the owed
+/// table (`from` included, `to` left out, at most `limit` rows), so a stretch reads a bounded number of rows.
+pub fn recheck_window<T>(after: Option<&[u8]>, read: impl Fn(&[u8], Option<&[u8]>, usize) -> Vec<(Vec<u8>, T)>) -> Vec<(Vec<u8>, T)> {
+    let from = after.map(|key| [key, &[0]].concat()).unwrap_or_default();
+    let mut rows = read(&from, None, RECHECK_AT_MOST);
+    if rows.len() < RECHECK_AT_MOST && !from.is_empty() {
+        rows.extend(read(b"", Some(&from), RECHECK_AT_MOST - rows.len()));
+    }
+    rows
+}
+
+/// The key of the recheck's cursor row: a fingerprint of the owed key it holds. An erase of the row's source closes
+/// that key alone; the next stretch then finds no cursor and starts at the table's start.
+fn recheck_at_key(owed: &[u8]) -> RowKey {
+    RowKey::by_id(kinds::RECHECK_AT, core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("extract.recheck_at"), &[owed]))
+}
 
 /// The owed row's source still stands at the version scored, and every text row scored still SAYS what was read.
 fn says_as_read(view: &dyn View, memory: &dyn MemoryCalls, owed: &OwedRow) -> bool {
@@ -125,9 +143,10 @@ impl ExtractBody {
 
     /// The entry that hears source content: each written or changed row is scored and its owed row written (one
     /// row per source; a version read before is owed again). An archived source's row is deleted; an erased
-    /// source's row went with the erase (it names the source). Then it looks again at the [`RECHECK_AT_MOST`] read
-    /// rows looked at longest ago: one whose texts no longer say what was read (an edit by `memory.edit_document`
-    /// moves no version and is heard by nobody) is owed again. No model, no text kept.
+    /// source's row went with the erase (it names the source). Then it looks again at the next [`RECHECK_AT_MOST`]
+    /// owed rows after the last one looked at, read or not: one whose texts no longer say what was scored (an edit by
+    /// `memory.edit_document` moves no version and is heard by nobody) is scored again, and owed again. No model, no
+    /// text kept.
     pub(super) fn sweep(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, input: &[u8]) -> Result<Answer, Refusal> {
         let heard = HeardChanges::read(input)?;
         let memory = core.memory();
@@ -178,34 +197,41 @@ impl ExtractBody {
                 None => unchanged += 1,
             }
         }
-        // The read rows looked at longest ago, a bounded number a stretch.
-        let mut read: Vec<(RowKey, Row, OwedRow)> = view
-            .scan(&kinds::OWED, b"")
-            .into_iter()
-            .filter_map(|(key, row)| Some((RowKey::new(kinds::OWED, key), owed_row(&row)?, row)))
-            .filter(|(_, owed, _)| owed.read.is_some() && !scored_now.contains(&owed.source.key))
-            .map(|(key, owed, row)| (key, row, owed))
-            .collect();
-        read.sort_by(|a, b| a.2.checked_at.unwrap_or(a.2.scored_at).cmp(&b.2.checked_at.unwrap_or(b.2.scored_at)).then_with(|| a.0.key.cmp(&b.0.key)));
-        for (key, row, mut owed) in read.into_iter().take(RECHECK_AT_MOST) {
-            let put = if says_as_read(view, memory, &owed) {
-                owed.checked_at = Some(cx.at);
-                self.put_owed(view, memory, &wcx, key, row.place, &owed)
-            } else {
-                // No longer says what was read: scored again, and owed again (the new row carries no read mark).
-                self.score_one(cx, view, memory, &wcx, &rules, &owed.source.key.clone(), None).map(|put| {
-                    scored += u32::from(put.is_some());
-                    put.unwrap_or_default()
-                })
-            };
-            match put {
-                Ok(put) => batch = batch.and(put),
-                Err(r) if passed_over(&r) => {}
+        // The next owed rows after the last one looked at, a bounded number a stretch, read or not yet read.
+        let cursors = view.scan(&kinds::RECHECK_AT, b"");
+        let after = cursors.first().and_then(|(_, row)| row.read_in_form::<RecheckAt>().ok()).map(|at| at.after);
+        let looked = recheck_window(after.as_deref(), |from, to, limit| view.scan_range(&kinds::OWED, from, to, limit));
+        for (_, row) in &looked {
+            let Some(owed) = owed_row(row).filter(|owed| !scored_now.contains(&owed.source.key)) else { continue };
+            // No longer says what was scored: scored again (the new row carries no read mark).
+            if !says_as_read(view, memory, &owed) && let Some(put) = self.score_one(cx, view, memory, &wcx, &rules, &owed.source.key, None)? {
+                batch = batch.and(put);
+                scored += 1;
+            }
+        }
+        batch = self.move_cursor(view, memory, &wcx, &cursors, &looked, batch)?;
+        let answer = Answer { output: encode(&Swept { scored, unchanged }), batch, ..Answer::default() };
+        Ok(if scored > 0 { answer.ending_in(words::SCORED) } else { answer })
+    }
+
+    /// The cursor row moves to the last row looked at whose source it may name (it names that source: it goes with
+    /// its erase); the cursor standing goes. Nothing looked at: the cursor stays.
+    fn move_cursor(&self, view: &dyn View, memory: &dyn MemoryCalls, wcx: &WriteContext, cursors: &[(Vec<u8>, Row)], looked: &[(Vec<u8>, Row)], batch: core_pack_api::rows::store::Batch) -> Result<core_pack_api::rows::store::Batch, Refusal> {
+        for (key, row) in looked.iter().rev() {
+            let Some(owed) = owed_row(row) else { continue };
+            let at = recheck_at_key(key);
+            let draft = Draft::in_form(at.clone(), kinds::RECHECK_AT, row.place, &RecheckAt { after: key.clone() }).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the cursor row encodes"))?;
+            match memory.put_table_row(view, recheck_at_kind(self), wcx, draft, std::slice::from_ref(&owed.source.key)) {
+                Ok(put) => {
+                    let standing = cursors.iter().map(|(key, _)| RowKey::new(kinds::RECHECK_AT, key.clone())).filter(|key| key != &at);
+                    return Ok(standing.fold(batch.and(put), |batch, key| batch.delete(key)));
+                }
+                // A source the pack's own Grant may not name: an earlier row looked at holds the cursor.
+                Err(r) if passed_over(&r) || r.word.as_str() == "memory.source_not_shown" => continue,
                 Err(r) => return Err(r),
             }
         }
-        let answer = Answer { output: encode(&Swept { scored, unchanged }), batch, ..Answer::default() };
-        Ok(if scored > 0 { answer.ending_in(words::SCORED) } else { answer })
+        Ok(batch)
     }
 
     /// Scores one source and gives its owed row's write; `None`: the row standing already holds this very reading
@@ -214,6 +240,11 @@ impl ExtractBody {
     fn score_one(&self, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, wcx: &WriteContext, rules: &Rules, source: &RowKey, standing: Option<OwedRow>) -> Result<Option<core_pack_api::rows::store::Batch>, Refusal> {
         let Some(row) = view.get(source) else { return Ok(None) };
         let Ok(texts) = texts_of(view, memory, source, &row, memory.writer()) else { return Ok(None) };
+        // No text left (a turn whose every message was erased): no row is owed, and a standing one goes.
+        if texts.is_empty() {
+            let standing: Vec<RowKey> = owed_of(view, source).into_iter().map(|(key, _, _)| key).collect();
+            return Ok((!standing.is_empty()).then(|| standing.into_iter().fold(core_pack_api::rows::store::Batch::new(), |batch, key| batch.delete(key))));
+        }
         let version = row.version();
         let scored_from: Vec<TextRead> = texts.iter().map(|t| TextRead { key: t.text_row.clone(), version: t.version, said: Some(said_of(&t.text)) }).collect();
         if standing.is_some_and(|o| o.source.version == version && o.scored_from == scored_from) {

@@ -413,6 +413,7 @@ pub(crate) mod testing {
                 times: Times { recording: Moment(self.n), authority: Moment(self.n) },
                 signer: self.signer,
                 large_bytes_of: &*self.large_bytes_of,
+                parent_fields: &[],
                 called_by: None,
             }
         }

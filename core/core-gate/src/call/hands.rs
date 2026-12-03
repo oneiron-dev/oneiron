@@ -227,7 +227,7 @@ fn not_built(route: &HandRoute, why: &str) -> Refusal {
 /// A routed step's answer with what its view served: the rows shown and, for the audience's bind, what the view PROVED
 /// of their sources (SC26: a served row or a source that cannot be found is shown to nobody), as a body's answer has.
 fn plain(output: Vec<u8>, batch: Batch, view: &crate::view::NarrowedView) -> BodyOut {
-    BodyOut { output, batch, acts: Vec::new(), outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: Vec::new(), read_inside: Vec::new(), asked: Vec::new(), after: After::Nothing, staged: Default::default(), read_bytes: false, arms: Vec::new(), work: Vec::new(), next: Default::default(), made: Default::default(), ends_in: None }
+    BodyOut { output, batch, acts: Vec::new(), outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: Vec::new(), read_inside: Vec::new(), asked: Vec::new(), after: After::Nothing, staged: Default::default(), read_bytes: false, arms: Vec::new(), work: Vec::new(), work_about: Vec::new(), next: Default::default(), made: Default::default(), ends_in: None }
 }
 
 /// Every kind this machine knows, as Replica's whole-vault moves take them.
@@ -253,7 +253,7 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
     let view = judged.view(read);
     let cx = judged.context();
     let signer = super::sign::acting_key(gate, read, &judged.actor);
-    let facts = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key), called_by: f.from_outer.by_pack.as_ref() };
+    let facts = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key), called_by: f.from_outer.by_pack.as_ref(), parent_fields: &crate::tables::parent_fields(gate, &read.tables) };
     let input = &f.input;
     // Every row the step read through the view is recorded with the act, as a body's are.
     let out = (|| match route.step {

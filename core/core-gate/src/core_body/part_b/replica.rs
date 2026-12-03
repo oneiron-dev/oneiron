@@ -24,6 +24,7 @@ use core_replica::copies::{Fullness, HandOverFacts, HandedOver, SignedFullCopyMa
 use core_secret::{KeyHandle, Keystore};
 use core_rows::store::KindDecl;
 
+opened! {
 /// The hand-over's step on the home machine, for `call`'s route of `replica.hand_over_home`
 /// (`call/hands.rs`, step `HandOverHome`, which refuses `gate.hands_not_built` until it calls this):
 /// the input form decoded; the kinds of the tables; Machine's part as the fold has it; this
@@ -33,7 +34,7 @@ use core_rows::store::KindDecl;
 /// not yet adopted": this machine freezes from that commit on); the image goes to the host after
 /// the commit, as an archive does (`After::ForHost(handed.image.to_bytes())`).
 // TRIAL[gate-jb-3]: no notion says which key seals the hand-over's image nor how the new home gets it: Secret's `FileKey` never leaves its keystore and Secret has no door that wraps a file key for another machine's public key, so the image is sealed under this copy's file key and the new home cannot open it to adopt.
-pub(crate) fn hand_over_step(gate: &mut Gate, read: &ReadState, cx: &ActContext, input: &[u8]) -> Result<(CoreAnswer, HandedOver), Refusal> {
+pub fn hand_over_step(gate: &mut Gate, read: &ReadState, cx: &ActContext, input: &[u8]) -> Result<(CoreAnswer, HandedOver), Refusal> {
     let a: HandOverArgs = args(&HAND_OVER_HOME, input)?;
     let kinds: Vec<KindDecl> = read.tables.kinds.iter().map(|d| d.what.clone()).collect();
     let me = MachineId(read.machine);
@@ -41,6 +42,7 @@ pub(crate) fn hand_over_step(gate: &mut Gate, read: &ReadState, cx: &ActContext,
     let image_key = gate.keystore.file_key(read.copy.storage)?;
     let facts = HandOverFacts { kinds: &kinds, machines: &read.folded.machine, me, to: a.to, mark: &a.mark };
     hand_over_outside_body(&read.snapshot, &facts, &image_key, &gate.keystore, &key, cx)
+}
 }
 
 /// This machine's own key, by Machine's record of it in the fold, when the keystore here holds it.

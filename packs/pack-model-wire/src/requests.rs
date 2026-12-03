@@ -32,8 +32,10 @@ pub fn requests(wire: Wire) -> RequestTable {
         // every POST under `/v1beta/models/` is a send until a row can say more.
         Wire::Gemini => &[(GEMINI, "POST", "/v1beta/models/*", Send), (GEMINI, "GET", "/v1beta/models", Read)],
         Wire::Responses => &[(OPENAI, "POST", "/v1/responses", Send)],
-        Wire::Embed => &[(OPENAI, "POST", "/v1/embeddings", Send), (COHERE, "POST", "/v2/embed", Send)],
-        Wire::Rerank => &[(COHERE, "POST", "/v1/rerank", Send)],
+        // A provider row has ONE base path for all its codecs: a Cohere row serving the embedding and the rerank
+        // builds both under `/v1` or both under `/v2`, so each path has its row at both.
+        Wire::Embed => &[(OPENAI, "POST", "/v1/embeddings", Send), (COHERE, "POST", "/v2/embed", Send), (COHERE, "POST", "/v1/embed", Send)],
+        Wire::Rerank => &[(COHERE, "POST", "/v1/rerank", Send), (COHERE, "POST", "/v2/rerank", Send)],
         Wire::SpeechHosted => &[
             (OPENAI, "POST", "/v1/audio/transcriptions", Send),
             (OPENAI, "POST", "/v1/audio/speech", Send),

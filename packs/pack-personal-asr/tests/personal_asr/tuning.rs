@@ -346,10 +346,15 @@ fn s9_a_teacher_label_is_made_at_a_route_on_this_machine_or_not_at_all_unless_th
     assert_eq!(listed.unlabelled, 1, "the clip waits unlabelled, and the list says so");
     assert!(vault.open_asks().is_empty(), "nobody is asked to send it anywhere");
     // A teacher on this machine, bound AFTER the outside one: it is the one asked. The pack's own job reaches the
-    // hub's one-way attempt, so the Owner is asked once, and his yes lets it go.
+    // hub's one-way attempt, so the Owner is asked, and his yes lets it go. The ask names the clip whose bytes go out,
+    // as the job's own view gave it (ASR-N4, met by landing 70).
     let here = a_teacher(&mut vault, true);
     bind_teachers(&mut vault, &[&outside, &here]);
     vault.tick_after(3_600_000);
+    let asks = vault.open_asks();
+    assert_eq!(asks.len(), 1, "{asks:?}");
+    let named = &asks[0].named;
+    assert!(named.len() == 1 && named[0].key.table == pack_personal_asr::kinds::CLIP && named[0].shown.is_some() && named[0].through.is_none(), "the clip, as the job saw it: {named:?}");
     assert_eq!(yes_to_every_ask(&mut vault), 2, "the attempt, then its fill: asked twice in one firing (LEAD line ASR-ASKS)");
     assert_eq!((asked_of(&mut vault, other_offer::TEACHER_HERE), asked_of(&mut vault, other_offer::MODEL)), (1, 0));
     assert_eq!(labels_by(&mut vault), vec![LabelBy::TeacherOnDevice]);
@@ -368,6 +373,24 @@ fn s9_a_teacher_label_is_made_at_a_route_on_this_machine_or_not_at_all_unless_th
     let holding = vault.tables_holding(other_offer::WORDS.as_bytes());
     assert!(!holding.is_empty() && holding.iter().all(|table| table.starts_with("asr.label ")), "{holding:?}");
     vault.reopen();
+}
+
+/// The teacher's attempt names the clip it carries (ASR-N4): a clip dropped while the attempt waits for the Owner's
+/// yes is sent nowhere after it, and no label is made of it.
+#[test]
+fn s9_a_clip_dropped_while_the_teachers_attempt_is_held_is_sent_to_no_teacher() {
+    let mut vault = serving();
+    let clip = super::kept(super::keep(&mut vault, None, "teach-dropped")).clip;
+    let here = a_teacher(&mut vault, true);
+    bind_teachers(&mut vault, &[&here]);
+    vault.tick_after(3_600_000);
+    assert_eq!(vault.open_asks().len(), 1, "the attempt waits for the Owner's yes");
+    let _: pack_personal_asr::forms::ClipDropped = vault.owner(verbs::CLIP_DROP, &pack_personal_asr::forms::ClipRef { clip }, place());
+    yes_to_every_ask(&mut vault);
+    vault.ticks(2);
+    assert_eq!(asked_of(&mut vault, other_offer::TEACHER_HERE), 0, "the dropped clip went to no teacher");
+    assert!(labels_by(&mut vault).is_empty());
+    assert!(vault.tables_holding(b"teach-dropped").is_empty(), "nothing of the clip is kept anywhere");
 }
 
 #[test]

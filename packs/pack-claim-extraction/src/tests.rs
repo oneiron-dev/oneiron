@@ -1,6 +1,6 @@
 //! The declaration and the pure rules the body adds (the ported modules carry their own cases).
 
-use crate::body::owed::{owed_key, state_of};
+use crate::body::owed::{RECHECK_AT_MOST, owed_key, recheck_window, state_of};
 use crate::body::reads::per_mille;
 use crate::forms::{OwedRow, OwedState, SourceAt, Speaker};
 use crate::{body, declaration, keys, kinds, verbs};
@@ -112,4 +112,34 @@ fn a_frame_whose_arguments_do_not_read_exactly_as_the_verbs_form_is_not_read_bef
     let trailing = postcard::to_allocvec(&(named, "and the caller's own words")).unwrap();
     assert!(!body.reads_input(&verbs::HINT_DROP, &frame(trailing)));
     assert!(!body.reads_input(&verbs::OWED_DONE, &frame(vec![0xff, 0xff])));
+}
+
+proptest! {
+    /// The closing reading's second MED line: a stretch of the sweep reads the owed table from the last key the
+    /// stretch before looked at, never the whole table. Over as many stretches as the table has windows, every row is
+    /// looked at; no stretch reads more than RECHECK_AT_MOST rows, and none looks at a row twice.
+    #[test]
+    fn the_recheck_looks_at_every_owed_row_in_turn_and_reads_a_bounded_number_a_stretch(
+        keys in prop::collection::btree_set(prop::collection::vec(any::<u8>(), 1..6), 0..80),
+        start in prop::option::of(prop::collection::vec(any::<u8>(), 1..6)),
+    ) {
+        let read = std::cell::Cell::new(0usize);
+        let range = |from: &[u8], to: Option<&[u8]>, limit: usize| {
+            let rows: Vec<(Vec<u8>, ())> = keys.iter().filter(|k| k.as_slice() >= from && to.is_none_or(|to| k.as_slice() < to)).take(limit).map(|k| (k.clone(), ())).collect();
+            read.set(read.get() + rows.len());
+            rows
+        };
+        let (mut after, mut seen) = (start, std::collections::BTreeSet::new());
+        for _ in 0..keys.len().div_ceil(RECHECK_AT_MOST) {
+            read.set(0);
+            let window = recheck_window(after.as_deref(), range);
+            prop_assert!(read.get() <= RECHECK_AT_MOST, "a stretch read {} rows", read.get());
+            prop_assert_eq!(window.len(), keys.len().min(RECHECK_AT_MOST));
+            let distinct: std::collections::BTreeSet<_> = window.iter().map(|(k, _)| k.clone()).collect();
+            prop_assert_eq!(distinct.len(), window.len(), "no row twice in a stretch");
+            seen.extend(distinct);
+            after = window.last().map(|(k, _)| k.clone()).or(after);
+        }
+        prop_assert_eq!(seen, keys);
+    }
 }

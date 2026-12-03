@@ -6,11 +6,17 @@
 //! declared list lifted from today's engine (NOTES.md, "Lifted"). [`lift`] puts each found value
 //! into custody (or finds it already kept, by the index of known values) and gives back the text
 //! with each span replaced by its handle. The scan never refuses a write: [`lift`] fails only when
-//! the keystore cannot be written.
+//! the keystore cannot be written. On a pack's put the Gate refuses instead (need SKILL-N4):
+//! [`first_pattern_in`] names the first pattern of the content, and [`refused_for_pattern`] refuses it.
 
 mod assignment;
+mod on_put;
 mod recovery_phrase;
 mod wordlist;
+#[cfg(test)]
+mod phrase_layouts;
+
+pub use on_put::{KEY_SCAN_ALLOWS_PATTERN, SCAN_ALLOWS_NO_PATTERN, SCAN_WINDOW_BYTES, SCAN_WINDOW_OVERLAP_BYTES, allowed_pattern_in_force, first_pattern_in, first_pattern_in_stored, refused_for_pattern, scan_allows_pattern_key};
 
 use crate::broker::Placement;
 use crate::custody::{Handle, Kept, PutAsk, PutBy, SecretValue, put};
@@ -46,7 +52,7 @@ pub const PATTERNS: &[Pattern] = &[
     Pattern { name: STRIPE_LIVE_KEY, says: "sk_live_ or rk_live_ and 24 or more letters or digits" },
     Pattern { name: PRIVATE_KEY_BLOCK, says: "a PEM block whose label holds PRIVATE KEY, from its BEGIN line through its END line" },
     Pattern { name: SENSITIVE_ASSIGNMENT, says: "a value of eight or more letters and digits assigned to a credential's name (password, token, api_key, ..._secret, ...), not a stand-in, a variable or a template" },
-    Pattern { name: RECOVERY_PHRASE, says: "12, 15, 18, 21 or 24 words of the BIP39 English list with a valid checksum, standing as their own segment or as a run of one-word segments" },
+    Pattern { name: RECOVERY_PHRASE, says: "12, 15, 18, 21 or 24 words of the BIP39 English list with a valid checksum, any case, in a run of list words whose gaps (at most 6 bytes) are all of one kind: the whole run, or its first or last words with at most 2 more; letters glued to the run's edges are read past. Not promised: a phrase cut across rows, encoded, or spelled with gaps of more than one kind. A 12-word list is refused as often as its checksum holds (1 in 16)" },
 ];
 
 /// One span of a text that holds a secret, by byte offsets.
@@ -134,7 +140,9 @@ fn armored_body(body: &str) -> bool {
     any
 }
 
-fn private_key_blocks(text: &str) -> Vec<Found> {
+/// `cut`: the text is a window the content goes on past, so a block whose END line is not in it yet and whose
+/// rest is armored runs to the window's end (MED 6 of need SKILL-N4's second reading).
+fn private_key_blocks(text: &str, cut: bool) -> Vec<Found> {
     const BEGIN: &str = "-----BEGIN ";
     const DASHES: &str = "-----";
     let mut out = Vec::new();
@@ -150,11 +158,16 @@ fn private_key_blocks(text: &str) -> Vec<Found> {
         }
         let body_at = label_at + label_len + DASHES.len();
         let end_line = format!("-----END {label}-----");
-        if let Some(body_len) = text[body_at..].find(&end_line)
-            && armored_body(&text[body_at..body_at + body_len])
-        {
-            from = body_at + body_len + end_line.len();
-            out.push(Found { start, end: from, pattern: PRIVATE_KEY_BLOCK });
+        match text[body_at..].find(&end_line) {
+            Some(body_len) if armored_body(&text[body_at..body_at + body_len]) => {
+                from = body_at + body_len + end_line.len();
+                out.push(Found { start, end: from, pattern: PRIVATE_KEY_BLOCK });
+            }
+            None if cut && armored_body(&text[body_at..]) => {
+                out.push(Found { start, end: text.len(), pattern: PRIVATE_KEY_BLOCK });
+                break;
+            }
+            _ => {}
         }
     }
     out
@@ -162,8 +175,25 @@ fn private_key_blocks(text: &str) -> Vec<Found> {
 
 /// Every span of `text` that holds a secret by [`PATTERNS`], in order, none overlapping.
 pub fn find(text: &str) -> Vec<Found> {
-    let mut found = private_key_blocks(text);
-    found.extend(recovery_phrase::recovery_phrases(text).into_iter().map(|(start, end)| Found { start, end, pattern: RECOVERY_PHRASE }));
+    // A provider key inside a private key block is part of the block.
+    let mut out: Vec<Found> = Vec::new();
+    let mut all = spans(text, false);
+    all.extend(recovery_phrase::recovery_phrases(text).into_iter().map(|(start, end)| Found { start, end, pattern: RECOVERY_PHRASE }));
+    all.sort_by_key(|f| f.start);
+    for f in all {
+        if out.last().is_some_and(|last| f.start < last.end) {
+            continue;
+        }
+        out.push(f);
+    }
+    out
+}
+
+/// Every span of `text` that matches a pattern other than a recovery phrase (read once over the whole content, not
+/// by window), sorted by start, a span inside or across another kept (the scan of a put lets one pattern through and
+/// must still see another inside it). `cut`: see [`private_key_blocks`].
+fn spans(text: &str, cut: bool) -> Vec<Found> {
+    let mut found = private_key_blocks(text, cut);
     let bytes = text.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -181,27 +211,18 @@ pub fn find(text: &str) -> Vec<Found> {
             let rest = &bytes[at..token_end];
             let hit = RULES.iter().find_map(|r| key_len(r, rest, at == token_start).map(|len| (r.pattern.clone(), len)));
             match hit {
-                Some((pattern, len)) => {
-                    found.push(Found { start: at, end: at + len, pattern });
-                    at += len;
-                }
-                None => at += 1,
+                // A key inside a key's run is read too (a `github_pat_` token runs to its token's end).
+                Some((pattern, len)) => found.push(Found { start: at, end: at + len, pattern }),
+                None => {}
             }
+            at += 1;
         }
         i = token_end;
     }
     // After the providers: at one start the provider's precise name wins (the sort is stable).
     found.extend(assignment::assignment_spans(text).into_iter().map(|(start, end)| Found { start, end, pattern: SENSITIVE_ASSIGNMENT }));
     found.sort_by_key(|f| f.start);
-    // A provider key inside a private key block is part of the block.
-    let mut out: Vec<Found> = Vec::with_capacity(found.len());
-    for f in found {
-        if out.last().is_some_and(|last| f.start < last.end) {
-            continue;
-        }
-        out.push(f);
-    }
-    out
+    found
 }
 
 /// What a lift asks: where the write sits, and when.

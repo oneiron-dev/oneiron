@@ -1,4 +1,4 @@
-# pack-model-training: notes of the first build, its three mend runs and four follow-up runs on the landed pack
+# pack-model-training: notes of the first build, its three mend runs and five follow-up runs on the landed pack
 
 The three numbers (on the builders' machine, `tools/crate_seconds.sh pack-model-training`, after the second mend run,
 while other builders compiled): SEE `HAND-IN.md` of the run for the seconds; about 3,800 lines of Rust in the crate.
@@ -19,8 +19,8 @@ the cancel and the discard, and the reads. `train.test`, `train.bind` and `train
 | 1 | twenty rows, twenty sources, no shared item or source, others left out while off | PASSED | `gate::a_set_cut_from_twenty_rows_names_twenty_sources_its_parts_share_no_item_and_no_source_and_a_source_of_others_is_left_out_while_off` (reads the stored large bytes: EVERY one of the twenty lines is in the one stored part whose hash the run pins for its source's side; the member's words in none while off; one switched-on family lets in that source alone; two rows derived from ONE real source through the core's `memory.put_record` sit with it in the one part their family's side names). It does not read the parts' `written_from` lists: the source keys are proved by the side each line lands on |
 | 2 | a run through an order of `gpu-jobs`: only the training hash handed; a wrong file hash or a flipped probe ends in `train.custody_failed` | NOT PASSED | on ANY real model it waits for GPU-N2 as well: `train.base.keep_file`, and with it `train.start` on a real base, is refused above 256 MiB a file (see the second follow-up run); waits for the pack's own replay of the pinned probes (needs a serve of a checkpoint by its pin with token and logit reads: `local-inference`) and for the entry that hears the order's end (not declared; TRAIN-N2 is withdrawn). Against the real `gpu-jobs` (landed): one order under the run's key, the same arguments answered that order, a stopped start placed later from the stored workload, every form byte for byte with the crate (`gpu::*`); the workload names the recipe's files as its outputs, and they come home kept through a full serve on a stand-in of the trainer's scope (`gpu::a_local_order_of_an_adapter_recipe_names_the_adapters_files_as_its_outputs_not_the_bases`, `gpu::an_adapter_recipes_order_served_to_its_end_comes_home_with_the_adapters_files_kept`); the base is kept by the pack and checked before a dispatch (`base::*`); the report covers exactly the pack's pinned probes (`take::a_probe_report_with_a_probe_the_pack_did_not_pin_fails_the_custody_and_keeps_nothing`); only the recipe's load files are admitted (`take::a_returned_file_the_recipe_does_not_write_fails_the_custody_and_keeps_nothing`). Proved in part, on the outside path: a wrong file hash, a flipped probe and an end for another spec end in `train.custody_failed` (`take::a_returned_file_with_one_wrong_hash_ends_the_run_in_train_custody_failed_and_keeps_nothing`, `take::a_flipped_probe_or_an_end_for_another_spec_fails_the_custody_and_keeps_nothing`); the trainer's workload names its outputs and the base and never the held-out part (`tests::the_trainers_workload_names_its_outputs_and_the_base_and_never_the_held_out_part`). A custody that holds ends `KeptUnproved`, never `Returned` |
 | 3 | `train.test` writes `train.score`; an overlap is `train.overlap` and cannot be bound | NOT PASSED | `train.test` is not built (the scorer's order waits for `gpu-jobs`); the overlap rule is a property, `tests::an_overlap_is_never_bound` |
-| 4 | an Owner's `train.bind` sets `model.roles` with no ask; a member is refused | NOT PASSED | TRAIN-N1 with PACK-TAP (nested signed acts: the pack tap, not landed) |
-| 5 | closed between "binding" and the nested set; settled at the next read; unbind only while the seat names this result | NOT PASSED | TRAIN-N1 with PACK-TAP; the rules are pure and proved: `tests::a_bind_settles_from_the_seat_and_an_unbind_puts_back_only_while_the_seat_names_it` |
+| 4 | an Owner's `train.bind` sets `model.roles` with no ask; a member is refused | NOT PASSED | TRAIN-N1: the forms landed (LANDING 31) and the pack tap landed (LANDING 70), but the tap admits agents only; a body's nested `setting.set` of `model.roles` (a key that travels) is still `gate.no_key_here` (the fifth follow-up run) |
+| 5 | closed between "binding" and the nested set; settled at the next read; unbind only while the seat names this result | NOT PASSED | TRAIN-N1, as sentence 4; the rules are pure and proved: `tests::a_bind_settles_from_the_seat_and_an_unbind_puts_back_only_while_the_seat_names_it` |
 | 6 | a member who did not start a run reads no row of it | PASSED IN PART | `owed::a_member_with_the_read_power_who_did_not_start_the_run_does_not_see_it_and_its_starter_does`: the body shows a run to its starter and an Owner (`body::sees`; G95); the parts of a set are written SEALED from the person's own act; a member who did not start the Owner's run, and a SECOND member who did not start a member's run, are told there is no such run and are given neither of its two parts by the core's `memory.read_row`. No score exists yet to protect (`train.test` is not built). The starter's OWN read of her sealed parts is NOT PASSED with OWN-SEALED: probed in this run, the core's `memory.read_row` gives her no row of them today |
 | 7 | (as the owner's ruling of 30 Nov replaced it) an erase of a row: its words leave the set; the result, score and seat stay | NOT PASSED | the set half and the result half are proved by `owed::an_erase_of_a_cut_row_takes_its_words_and_its_part_of_the_set_and_leaves_the_run` and `take::a_returned_result_stays_after_an_erase_of_a_row_its_set_was_cut_from`; the score and the seat are not built |
 | 8 | `train.start.outside` asks as a send and the nested paying verb holds; `train.start` reaches no verb that declares money | NOT PASSED | no connector pack of a service is designed, so no paying verb exists. MW-1 is NOT a blanket lack of holds (see "What the core gives today"). Proved halves: a member's `train.start.outside` asks as a send while the Owner's row lets reversible work go (`take::a_members_start_outside_asks_as_a_send_and_the_run_stays_prepared_until_the_owners_word`); `train.start` declares no money, no loss and no port (`tests::the_declaration_is_stable_and_marks_its_keys_and_classes_truly`) |
@@ -249,8 +249,8 @@ erase with the body switched off is not tried yet).
   give-up finds none and ends the run; the yes places the order under the run's key and resumes the start. The
   start's resume now finds the run given up (or cancelled), reads `gpu.order.by_key` and cancels an open order BY THE
   KEY before it refuses `train.wrong_state`: no order stands behind the ended run
-  (`gpu::a_held_place_whose_run_is_given_up_before_the_yes_leaves_no_order_standing_behind_the_run`). The bind that
-  would stop the yes itself stays owed (BIND-CALLER-VIEW, FOLD-BINDS-ASK).
+  (since the fifth follow-up run the place names the run's row and its yes places nothing:
+  `gpu::a_held_place_whose_run_is_given_up_before_the_yes_places_no_order`; this cancel stays as the second line).
 - NO RUN IS LEFT WITH NO WAY OUT. The Owner's own `train.give_up` of a run another started (the starter has left, or
   holds no `train.give_up`) finds the run's order by gpu-jobs' published reads: `gpu.order.list`, then
   `gpu.order.read` of each order not closed, the one whose `output_to` is the run; it cancels it BY ITS ID
@@ -277,7 +277,7 @@ erase with the body switched off is not tried yet).
   from the place, the caller and the key: only an order this caller placed here under this run's id is touched); a
   run left `Discarding` is treated as one that has ended. The resume's refusal says what stands behind: "cancelled"
   only when no order stands, and a cancel gpu-jobs refused is named in the text with "an order may stand"
-  (`gpu::a_held_place_whose_run_is_given_up_or_cancelled_and_discarded_before_the_yes_leaves_no_order_behind_no_run`,
+  (now `gpu::a_held_place_whose_run_is_given_up_or_cancelled_and_discarded_before_the_yes_places_no_order`, the fifth follow-up run;
   red before).
 - THE OWNER'S PATH (superseded by the fourth follow-up run below): it read gpu-jobs' list and trusted `output_to`
   and the workload; it now reads the run's keyed order by its exact id.
@@ -294,8 +294,8 @@ erase with the body switched off is not tried yet).
   stands") and cancels it by that id: no list, no trust in `output_to` or in a workload, which any member writes.
   Door: `gpu::the_owners_give_up_of_a_held_run_takes_and_cancels_no_members_order_of_its_workload_and_the_yes_leaves_none_open`
   (a member's DONE order of the run's own workload naming the run, and a member's open copy, with the run's place
-  held: the give-up takes and cancels neither; after the yes the run's own order stands cancelled by its key; red
-  before).
+  held: the give-up takes and cancels neither; since the fifth follow-up run the yes places no order of the run's at
+  all: `gpu.order.read` of its keyed id answers `gpu.no_such_order`; red before).
 - A resumed start that meets a run `Ordered` by an order that is not the keyed one (a row an earlier Owner's give-up
   wrote from the list) cancels the order under the run's key before it refuses `train.wrong_state`; `train.take`
   refuses such a row. By reading: no path of this code writes such a row any more, so neither has a door.
@@ -308,6 +308,27 @@ erase with the body switched off is not tried yet).
 - The reading's LOW on a start of an id with no run: the door
   `gpu::a_start_of_an_id_with_no_run_cancels_no_order_under_its_bytes_that_names_no_run` passed before any change (the
   refused start's nested cancel does not land, also after the Owner's yes): not mended.
+
+## The fifth follow-up run on the landed pack (LANDING 70: a held call's named rows, the pack tap)
+- THE HELD CALLS NAME THE RUN'S ROW (need BIND-CALLER-VIEW, answered: a held call's named rows are read through the
+  CALLER's view). `body::nested_bound` names rows in `ActInput::binds`. `gpu.workload.pin` names the run's row, the
+  training part's record and the kept base's manifest (`TrainBody::workload_made_from`): the request is made from these.
+  `gpu.order.place` (with its money) names the run's row, and so does every `gpu.order.cancel` (the starter's by the
+  key, the Owner's by the id, `train.cancel`'s). A start held at its place, then the run given up, cancelled or
+  discarded before the yes: the named row changed, so the yes asks again or ends and NO ORDER IS PLACED
+  (`gpu::a_held_place_whose_run_is_given_up_before_the_yes_places_no_order`,
+  `gpu::a_held_place_whose_run_is_given_up_or_cancelled_and_discarded_before_the_yes_places_no_order`; red before: one
+  order placed behind the ended run). The resumed start's cancel by the run's key stays as the second line of
+  defence; on the base host no door reaches it now (the yes never places).
+- THE PACK TAP AND TRAIN-N1. The forms of `setting.set` and `setting.read` are in `core_pack_api::decls` (LANDING 31).
+  The tap (LANDING 70) lets a body admit the AGENTS its declaration brings (`d.agents`, `pack.admit_agent`); it signs no
+  other nested act. A body's nested `setting.set` is signed with no key (core-gate `call/sign.rs`: a pack's or a
+  carried actor's act gets no acting key), so a set of `model.roles`, which model-routing declares with the default
+  sync (the vault: it travels), ends `gate.no_key_here`. `train.bind` and `train.unbind` stay NOT BUILT with TRAIN-N1.
+  No part of the tap serves this pack: it brings no agent. What of LANDING 70 serves it is the binds above.
+- `core.act_random()` and `core.calling_pack()`: the notes name no lack either answers; neither is used. (A line for
+  the lead: `train.pin_dispatch` and `train.mark_discarding` are reached "from train.start / train.discard alone" and
+  check `called_by_a_body()`, which any pack's body answers true; `calling_pack() == Some(PACK)` would narrow them.)
 
 ## Names other packs lean on
 `NAMES.md` in the builder's folder: the verbs with their forms, the port `train.compute` with its three operations, the

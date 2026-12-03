@@ -128,6 +128,15 @@ impl Lineage {
     /// the later write could not read in one known state is unknown, and one it did not read stays as it was.
     /// Public for Replica, which meets two writes of one row made on two machines: it says which write is the later
     /// one (`self`) by its own merge rule, and of a source both read the LATER write's place and moment stand.
+    /// Need CHID-N8, for a put again of a plain row: [`Lineage::join`] of the older lineage CUT to the sources this
+    /// write still names (directly or through a source). Their bands only grow, as a join keeps them; a source only
+    /// the older write named is no source of the row any more, and the row's direct sources are this write's.
+    pub(crate) fn join_named(&mut self, mut older: Lineage) {
+        older.sources.retain(|key, _| self.sources.contains_key(key));
+        older.kept_levels.retain(|key, _| self.sources.contains_key(key));
+        older.written_from.clear();
+        self.join(older);
+    }
     pub fn join(&mut self, older: Lineage) {
         for (key, was) in &older.sources {
             let floor = older.level_read(key).max(self.level_read(key));
@@ -505,6 +514,8 @@ pub enum Reach {
     PartOf(RowKey),
     /// Derived from this row: its lineage names it.
     DerivedFrom(RowKey),
+    /// An entity bound to go with the erase of this row (need TASK-ABOUT-READ; `crate::bind_goes_with`).
+    GoesWith(RowKey),
 }
 
 /// One row an erase will reach on this machine.
@@ -623,7 +634,10 @@ pub(crate) fn erase_statement_said(
             Walk::Erase(DerivedOnErase::KeepsWhatItHad) | Walk::Delete => Vec::new(),
         };
         let derived = derived.into_iter().map(|d| (d, Reach::DerivedFrom(k.clone())));
-        for (key, why) in parts.chain(derived).collect::<Vec<_>>() {
+        // An erase-only bind is followed by an erase, under either reading, and never by a delete.
+        let bound = if matches!(walk, Walk::Erase(_)) { crate::goes_with_erase_of(view, &k) } else { Vec::new() };
+        let bound = bound.into_iter().map(|b| (b, Reach::GoesWith(k.clone())));
+        for (key, why) in parts.chain(derived).chain(bound).collect::<Vec<_>>() {
             // THE fence of a reach: a key enters it only where Memory takes a row out by that key when asked. The
             // parts a held delete mark names and the key a lineage row sits under are bytes a sender may have
             // written (Replica lands a mark and a lineage row as sent), so neither walks another notion's row, or

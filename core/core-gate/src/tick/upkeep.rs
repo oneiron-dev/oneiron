@@ -12,15 +12,9 @@ use core_rows::store::View;
 
 /// The Setting `store.feed_retention_ms` in force: how long an idle cursor holds the feed (ST-8).
 pub(super) fn feed_retention_ms(gate: &Gate) -> Result<u64, Refusal> {
-    let view = gate.store.snapshot();
     let key = crate::tables::keys::FEED_RETENTION_MS;
-    core_setting::value_in_force(&view, &gate.tables.keys, &key, &core_setting::ReadAt::vault()).and_then(|in_force| {
-        in_force
-            .value
-            .as_int()
-            .and_then(|ms| u64::try_from(ms).ok())
-            .ok_or_else(|| Refusal::new(words::SETTING_UNREADABLE, format!("{key} is not a whole number of milliseconds")))
-    })
+    let ms = crate::tables::value_at_vault(&gate.store.snapshot(), &gate.tables.keys, &key).and_then(|v| v.as_int());
+    ms.and_then(|ms| u64::try_from(ms).ok()).ok_or_else(|| Refusal::new(words::SETTING_UNREADABLE, format!("{key} is not read as a whole number of milliseconds")))
 }
 
 /// Need C-3: the reader's cursor was moved longer ago than the feed is kept, so this tick's upkeep prunes past it

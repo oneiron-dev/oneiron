@@ -13,7 +13,7 @@ use crate::belief::{source_fits_writer, writes_content};
 use crate::index::Upkeep;
 use crate::lineage::{Held, Lineage, hangs_on, lineage_draft, lineage_for, lineage_held, lineage_key};
 use crate::marks::{Mark, erase_marks_all_by_key, erase_marks_at, mark_of};
-use crate::moves::{AdmitsImport, admits_none, claim_batch_for_new_subject, document_edits, document_text, put_entity_in};
+use crate::moves::{AdmitsImport, admits_none, claim_batch_for_new_subject, document_edits, document_text, put_entity_read};
 use crate::source_in_batch::claim_sources;
 use crate::life::PresenceState;
 use crate::shapes::{ClaimId, DocumentEdit, MEMORY, TABLE_DOCUMENT, TABLE_MARK, WriteContext, WriterClass, check_origin, claim_id, claim_key, entity_id, entity_key, key_from_bytes};
@@ -105,7 +105,7 @@ pub fn put_entity_with_claims(
 /// `memory.row_deleted`. It reads nothing else through `side` and answers nothing of the mark but its word.
 #[allow(clippy::too_many_arguments)]
 pub fn put_entity_with_claims_over(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, kind: &KindDecl, cx: &WriteContext, new: NewEntity, claims: Vec<(&KindDecl, NewClaim)>) -> Result<(EntityId, Vec<ClaimId>, Batch), Refusal> {
-    entity_with_claims(view, side, None, shown, &|_, _| true, &admits_none, kind, cx, new, claims)
+    entity_with_claims(view, side, None, shown, &|_, _| true, &admits_none, kind, cx, new, claims, &|from| lineage_for(view, from))
 }
 
 /// [`put_entity_with_claims_over`] under the import Setting (`core_decls::setting::import_settles_key`): each claim
@@ -119,15 +119,16 @@ pub fn put_entity_with_claims_over(view: &dyn View, side: SideRows<'_>, shown: I
 /// (`crate::source_in_batch::claim_sources` says which rows it takes).
 #[allow(clippy::too_many_arguments)]
 pub fn put_entity_with_claims_admitted(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, could_see: &dyn Fn(Option<&Name>, &Place) -> bool, admits: AdmitsImport<'_>, kind: &KindDecl, cx: &WriteContext, new: NewEntity, claims: Vec<(&KindDecl, NewClaim)>) -> Result<(EntityId, Vec<ClaimId>, Batch), Refusal> {
-    entity_with_claims(view, side, Some(side), shown, could_see, admits, kind, cx, new, claims)
+    entity_with_claims(view, side, Some(side), shown, could_see, admits, kind, cx, new, claims, &|from| lineage_for(view, from))
 }
 
-/// The two entity doors above; `accounts` holds the side rows an account row of the pack is read in (`None` for
-/// the door without the import Setting, which takes no source outside Memory's tables, as before).
+/// The entity doors above and `crate::put_entity_with_claims_from_own_rows`; `accounts` holds the side rows an account
+/// row of the pack is read in (`None` for the door without the import Setting, which takes no source outside Memory's
+/// tables, as before); `read` makes the entity's lineage from its sources.
 #[allow(clippy::too_many_arguments)]
-fn entity_with_claims(view: &dyn View, side: SideRows<'_>, accounts: Option<SideRows<'_>>, shown: IsShown<'_>, could_see: &dyn Fn(Option<&Name>, &Place) -> bool, admits: AdmitsImport<'_>, kind: &KindDecl, cx: &WriteContext, new: NewEntity, claims: Vec<(&KindDecl, NewClaim)>) -> Result<(EntityId, Vec<ClaimId>, Batch), Refusal> {
+pub(crate) fn entity_with_claims(view: &dyn View, side: SideRows<'_>, accounts: Option<SideRows<'_>>, shown: IsShown<'_>, could_see: &dyn Fn(Option<&Name>, &Place) -> bool, admits: AdmitsImport<'_>, kind: &KindDecl, cx: &WriteContext, new: NewEntity, claims: Vec<(&KindDecl, NewClaim)>, read: &dyn Fn(&[RowKey]) -> Result<Lineage, Refusal>) -> Result<(EntityId, Vec<ClaimId>, Batch), Refusal> {
     let mut ix = Upkeep::new(view);
-    let (id, mut batch) = entity_in(view, side, &mut ix, shown, could_see, kind, cx, new)?;
+    let (id, mut batch) = entity_in(view, side, &mut ix, shown, could_see, kind, cx, new, read)?;
     let mut stated = Vec::new();
     for (claim_kind, mut claim) in claims {
         sources_shown(&claim.written_from, shown)?;
@@ -148,7 +149,7 @@ fn entity_with_claims(view: &dyn View, side: SideRows<'_>, accounts: Option<Side
 /// [`closed_by_a_mark_for`] answers it to `could_see`; a delete mark, `memory.row_deleted` where `could_see` holds for
 /// the kind and place the mark keeps, else the one word (a reader who could not see the row learns nothing of it).
 #[allow(clippy::too_many_arguments)]
-fn entity_in(view: &dyn View, side: SideRows<'_>, ix: &mut Upkeep<'_>, shown: IsShown<'_>, could_see: &dyn Fn(Option<&Name>, &Place) -> bool, kind: &KindDecl, cx: &WriteContext, new: NewEntity) -> Result<(EntityId, Batch), Refusal> {
+fn entity_in(view: &dyn View, side: SideRows<'_>, ix: &mut Upkeep<'_>, shown: IsShown<'_>, could_see: &dyn Fn(Option<&Name>, &Place) -> bool, kind: &KindDecl, cx: &WriteContext, new: NewEntity, read: &dyn Fn(&[RowKey]) -> Result<Lineage, Refusal>) -> Result<(EntityId, Batch), Refusal> {
     sources_shown(&new.written_from, shown)?;
     let content: Vec<&str> = std::iter::once(new.label.as_str()).chain(new.fields.values().map(String::as_str)).chain(new.document.as_deref()).collect();
     check_origin(kind, &new.origin, &content)?;
@@ -176,7 +177,7 @@ fn entity_in(view: &dyn View, side: SideRows<'_>, ix: &mut Upkeep<'_>, shown: Is
     };
     let mut body = EntityBody::new(kind.name.clone(), new.label);
     (body.fields, body.level) = (new.fields, new.level);
-    let batch = put_entity_in(view, ix, kind, cx, id, new.place, &body, &new.written_from, edit.as_ref())?;
+    let batch = put_entity_read(view, ix, kind, cx, id, new.place, &body, &new.written_from, edit.as_ref(), read)?;
     Ok((id, batch))
 }
 
@@ -243,6 +244,23 @@ pub fn accept_claim_shown(view: &dyn View, shown: IsShown<'_>, kind: &KindDecl, 
 pub fn withdraw_claim_shown(view: &dyn View, shown: IsShown<'_>, cx: &WriteContext, key: &RowKey) -> Result<Batch, Refusal> {
     let (subject, id) = claim_of_key(key).filter(|_| shown(key)).ok_or_else(claim_not_shown)?;
     crate::moves::withdraw_claim(view, cx, subject, id)
+}
+
+/// Need C-7: supersedes the believed claim at `old` ([`crate::supersede_claim`]) with `new`, for a body: the old claim
+/// must be one the reader is SHOWN, of `kind`, about `new.subject`; else the one answer `memory.not_shown`. The new
+/// claim is checked as [`state_claim_from_shown`] checks one (its subject and sources shown, its key not taken), names
+/// the old (`ClaimBody::supersedes`), and closes the old as replaced (`replaced_by`) once it is believed. It can NOT
+/// reach a claim of another kind or one the reader is not shown, nor change a word of the old claim; a model's claim
+/// never replaces what a person stated (ME-2). Whether `kind` is the pack's own is the door's to refuse.
+pub fn supersede_claim_shown(view: &dyn View, shown: IsShown<'_>, kind: &KindDecl, cx: &WriteContext, old: &RowKey, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
+    let of_kind = view.get(old).is_some_and(|row| row.kind == kind.name);
+    let (subject, id) = claim_of_key(old).filter(|(subject, _)| of_kind && shown(old) && *subject == new.subject).ok_or_else(claim_not_shown)?;
+    sources_shown(&new.written_from, shown)?;
+    if !shown(&entity_key(subject)) {
+        return Err(not_shown());
+    }
+    taken_unless_given(view, SideRows(view), shown, &|_, _| true, &claim_key(subject, claim_id(subject, &new.predicate, &new.origin)))?;
+    crate::moves::supersede_claim(view, kind, cx, id, new)
 }
 
 /// How the readers stand to the rows that the row at `row` names as its sources (`Lineage::written_from`, the keys
@@ -406,19 +424,40 @@ pub fn delete_of_table_row(side: SideRows<'_>, given: IsShown<'_>, kinds: &Regis
 /// for a row that is not there, not shown, or of a kind that is not the pack's. It can NOT reach: a row of another
 /// pack's kind or of the core's, a row its reader is not shown, or one an erase or a delete already took.
 pub fn delete_of_own_kind(side: SideRows<'_>, shown: IsShown<'_>, own_kind: &dyn Fn(&Name) -> bool, kinds: &Register<KindDecl>, cx: &WriteContext, key: &RowKey) -> Result<Batch, Refusal> {
+    delete_of_own_kind_by(side, shown, own_kind, kinds, cx, key, None)
+}
+
+/// [`delete_of_own_kind`] of an entity whose kind names its parent in `field` (need TASK-DEL), with the caller's
+/// pick for its children ([`crate::delete_with_children`]): every row a cascade takes, every child a promote
+/// writes again and the parent it hands them to must be of the pack's own kinds and shown, as the deleted row must. It can NOT reach more than
+/// [`delete_of_own_kind`] can.
+#[allow(clippy::too_many_arguments)]
+pub fn delete_of_own_kind_with_children(side: SideRows<'_>, shown: IsShown<'_>, own_kind: &dyn Fn(&Name) -> bool, kinds: &Register<KindDecl>, cx: &WriteContext, key: &RowKey, field: &str, pick: Option<crate::ChildPick>) -> Result<Batch, Refusal> {
+    delete_of_own_kind_by(side, shown, own_kind, kinds, cx, key, Some((field, pick)))
+}
+
+fn delete_of_own_kind_by(side: SideRows<'_>, shown: IsShown<'_>, own_kind: &dyn Fn(&Name) -> bool, kinds: &Register<KindDecl>, cx: &WriteContext, key: &RowKey, children: Option<(&str, Option<crate::ChildPick>)>) -> Result<Batch, Refusal> {
     let not_given = || Refusal::new(words::NOT_SHOWN, "no row of this pack's kinds that this reader is shown stands at this key");
     let given = |key: &RowKey| shown(key) && side.0.get(key).is_some_and(|row| own_kind(&row.kind) || key.table == TABLE_DOCUMENT);
     let standing = crate::presence(side.0, key).is_some_and(|state| state != PresenceState::Deleted && !state.is_erase());
     if !standing || key.table == TABLE_DOCUMENT || !given(key) {
         return Err(not_given());
     }
-    let (statement, batch) = crate::moves::delete_with(side.0, kinds, cx, key, crate::moves::DeleteCause::Asked)?;
+    let (statement, batch) = match children {
+        None => crate::moves::delete_with(side.0, kinds, cx, key, crate::moves::DeleteCause::Asked)?,
+        Some((field, pick)) => {
+            if pick == Some(crate::ChildPick::Promote) && !crate::children_of(side.0, key, field).iter().all(|child| given(child)) {
+                return Err(not_given());
+            }
+            crate::delete_with_children(side.0, &given, kinds, cx, key, crate::moves::DeleteCause::Asked, field, pick)?
+        }
+    };
     let a_statement = |key: &RowKey| crate::keys::row_of_side_key(key).is_none() && !key.table.is_under(&crate::index::INDEX_PREFIX);
     if statement.reach.iter().all(|reached| !a_statement(&reached.key) || given(&reached.key)) { Ok(batch) } else { Err(not_given()) }
 }
 
 /// Puts one row of a pack's plain table that names its sources, or rewrites it in place: the row
-/// as the body drafted it and its lineage (which only grows), so that the reader rule of its kind
+/// as the body drafted it and its lineage (which a put again replaces: need CHID-N8), so that the reader rule of its kind
 /// and an erase, a redaction or a retention drop of a source reach it. The row's own mark and lineage
 /// are read through `side`, since the body's `view` does not give them, and what is read there is
 /// answered with one word ([`cannot_be_made`], `memory.not_shown`): a row over a delete mark is not made
@@ -484,14 +523,22 @@ pub(crate) fn put_table_row_read(view: &dyn View, side: SideRows<'_>, shown: IsS
     if stands_unseen {
         return Err(cannot_be_made());
     }
+    // Need CHID-N8: a put again REPLACES the sources the row had (every one of them shown, none sealing it), and a
+    // lineage left behind by a bare delete is no source of the row made again at its key. A source named again keeps
+    // the highest band any write read it at (`Lineage::join_named`).
     let mut lineage = read()?;
-    let as_read = |view: &dyn View, key: &RowKey| view.get(key).map_or(Expected::Absent, |old| Expected::Version(old.version()));
     if let Some(old) = old {
-        lineage.join(old);
+        lineage.join_named(old);
     }
+    let as_read = |view: &dyn View, key: &RowKey| view.get(key).map_or(Expected::Absent, |old| Expected::Version(old.version()));
     let place = row.place;
     // The lineage row is expected as it was read: a seal written after this view (a source redacted or dropped
     // meanwhile) refuses this batch as stale, and is never written over.
-    let batch = Batch::new().expect(key.clone(), as_read(view, &key)).expect(lineage_key(&key), as_read(side.0, &lineage_key(&key))).put(row);
-    Ok(if lineage.written_from.is_empty() { batch } else { batch.put(lineage_draft(&key, place, &lineage)) })
+    let lineage_as_read = as_read(side.0, &lineage_key(&key));
+    let batch = Batch::new().expect(key.clone(), as_read(view, &key)).expect(lineage_key(&key), lineage_as_read.clone()).put(row);
+    Ok(match (lineage.written_from.is_empty(), lineage_as_read) {
+        (false, _) => batch.put(lineage_draft(&key, place, &lineage)),
+        (true, Expected::Absent) => batch,
+        (true, _) => batch.delete(lineage_key(&key)),
+    })
 }

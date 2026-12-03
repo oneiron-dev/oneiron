@@ -47,13 +47,23 @@ pub(crate) fn decode<T: DeserializeOwned>(bytes: &[u8], what: &str) -> Result<T,
 
 /// A nested call of a verb: its arguments inside the core's frame, at the call's place.
 pub(crate) fn nested<T: Serialize>(core: &dyn CoreCalls, verb: &Name, args: &T) -> InnerCall {
-    nested_at(core, verb, None, args)
+    framed(core, verb, None, Vec::new(), args)
 }
 
 /// A nested call of a verb that reads its place from the input: named here, the place this act was judged at.
 pub(crate) fn nested_at<T: Serialize>(core: &dyn CoreCalls, verb: &Name, place: Option<core_pack_api::rows::scope::Place>, args: &T) -> InnerCall {
+    framed(core, verb, place, Vec::new(), args)
+}
+
+/// A nested call that may be held, naming in `ActInput::binds` the rows its request is made from: the ask shows
+/// them, and the yes runs the call only while each still stands as this body's view gave it at the ask.
+pub(crate) fn nested_bound<T: Serialize>(core: &dyn CoreCalls, verb: &Name, binds: Vec<RowKey>, args: &T) -> InnerCall {
+    framed(core, verb, None, binds, args)
+}
+
+fn framed<T: Serialize>(core: &dyn CoreCalls, verb: &Name, place: Option<core_pack_api::rows::scope::Place>, binds: Vec<RowKey>, args: &T) -> InnerCall {
     let args = postcard::to_allocvec(args).expect("a nested call's arguments encode");
-    core.call_verb(verb, &core_pack_api::ActInput { place, args, ..core_pack_api::ActInput::default() }.encode())
+    core.call_verb(verb, &core_pack_api::ActInput { place, args, binds, ..core_pack_api::ActInput::default() }.encode())
 }
 
 /// The key of a run's row: its id in the pack's table.
@@ -400,7 +410,8 @@ impl TrainBody {
                 self.startable(view, core, &body, &args.base, &args.recipe)?;
                 pure::writes_well_formed(&args.writes).or_else(|why| refuse(words::INPUT_UNREADABLE, why))?;
                 let spec = Self::spec_of(&body, &args.base, &args.recipe, None);
-                let workload: gpu::WorkloadRef = match nested(core, &gpu_names::WORKLOAD_PIN, &Self::workload_of(&body, spec, &args.base, &args.recipe, args.request, &args.writes)) {
+                let made_from = Self::workload_made_from(args.run, &body, &args.base);
+                let workload: gpu::WorkloadRef = match nested_bound(core, &gpu_names::WORKLOAD_PIN, made_from, &Self::workload_of(&body, spec, &args.base, &args.recipe, args.request, &args.writes)) {
                     InnerCall::Done(bytes) => decode(&bytes, "gpu.workload.pin's answer")?,
                     InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
                     other => return refuse(words::ORDER_REFUSED, format!("gpu.workload.pin: {other:?}")),
@@ -411,9 +422,10 @@ impl TrainBody {
                 }
             }
             RunState::Dispatching { .. } if body.runs_on == RunsOn::Here => {}
-            // Landing 61: a place held across a give-up or a cancel goes at the yes, and the yes resumes this start
-            // (the bind that would stop the yes is owed: BIND-CALLER-VIEW). The order it placed under the run's key is
-            // cancelled by that key before the refusal, so no order stands behind a run that has ended.
+            // A place held across a give-up or a cancel names the run's row, which the end changed: its yes asks
+            // again or ends (Landing 70). Should a later yes place it all the same, it resumes this start, and the
+            // order under the run's key is cancelled by that key before the refusal: no order stands behind a run
+            // that has ended.
             RunState::GivenUp { .. } | RunState::Cancelled | RunState::Discarding if body.runs_on == RunsOn::Here => {
                 let why = if body.state == RunState::Cancelled { Name::new("train.cancelled") } else { words::GIVEN_UP };
                 return Self::ended_start(core, args.run, why, "only a prepared run starts: this run has ended");
@@ -519,7 +531,7 @@ impl TrainBody {
                 let args = gpu::CancelArgs { order, why: Name::new("train.cancelled"), key: None };
                 // `gpu-jobs` may only record a stop and answer the order still open: the run stays ordered until
                 // its answer (or a later take's read of the order) says it is cancelled.
-                let state = match nested(core, &gpu_names::ORDER_CANCEL, &args) {
+                let state = match nested_bound(core, &gpu_names::ORDER_CANCEL, vec![run_key(run)], &args) {
                     InnerCall::Done(bytes) => postcard::from_bytes::<gpu::OrderOutcome>(&bytes).ok().map(|o| o.state),
                     InnerCall::DoneNotAtHand(_) => None,
                     InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
@@ -556,13 +568,13 @@ impl TrainBody {
             let owner = core.owners().is_ok_and(|owners| cx.actor_is_owner(&owners));
             let keyed = Self::keyed_order(&row, &body, run);
             let behind = if owner && cx.for_whom.id != body.started_by {
-                Self::owners_cancel(core, keyed)?
+                Self::owners_cancel(core, run, keyed)?
             } else {
                 Self::for_the_starter(cx, &row, &body)?;
                 match Self::cancel_under_key(core, run, words::GIVEN_UP) {
                     // gpu-jobs does not answer the read or the cancel by the key: the Owner, also the run's starter,
                     // has the same exit by the order's exact id.
-                    Err(_) if owner => Self::owners_cancel(core, keyed)?,
+                    Err(_) if owner => Self::owners_cancel(core, run, keyed)?,
                     other => other?,
                 }
             };

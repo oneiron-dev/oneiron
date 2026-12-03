@@ -144,6 +144,16 @@ pub(super) fn uses_by_run(view: &dyn View) -> BTreeMap<Id, BTreeSet<Id>> {
     uses
 }
 
+/// The witnessed uses of `skill` whose run is one of `tries` (a try's id, or its task's): the rows that select the
+/// judgments of those tries for `skill`, as [`skills_of_run`] reads them.
+pub(super) fn uses_selecting(view: &dyn View, skill: Id, tries: &BTreeSet<Id>) -> Vec<RowKey> {
+    view.scan(&kinds::USE, &[])
+        .into_iter()
+        .filter(|(_, row)| row.read_in_form::<UseRow>().is_ok_and(|used| used.skill == skill && tries.contains(&used.run)))
+        .map(|(key, _)| RowKey::new(kinds::USE, key))
+        .collect()
+}
+
 /// The versions a judged try used: a load names the run by the try's id, or by its task's.
 fn skills_of(uses: &BTreeMap<Id, BTreeSet<Id>>, judgment: &JudgmentRow) -> BTreeSet<Id> {
     skills_of_run(uses, judgment.run, judgment.task)

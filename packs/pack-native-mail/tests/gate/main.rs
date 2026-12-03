@@ -112,11 +112,13 @@ fn the_gate_refuses_the_first_read_to_the_host_a_setting_names_and_nothing_leave
     assert!(accounts.lock().unwrap().0.is_empty());
 }
 
-/// The pack declares no kind, and no stored row is of a table of its own after a provision and a describe. No
-/// mailbox is reached (G19): the erase of sentence 6 is NOT PASSED.
+/// The pack declares one kind, the row per make key (no account, no address, no name), and no stored row is of a
+/// table of its own after a provision that G19 stops before any make, and a describe. It reaches no make, so it says
+/// nothing of the make's row (whose life is proved at the body: `tests_body.rs`). No mailbox is reached (G19): the
+/// erase of sentence 6 is NOT PASSED.
 #[test]
-fn the_pack_declares_no_kind_and_stores_no_row_of_its_own() {
-    assert!(pack_native_mail::declaration().kinds.is_empty());
+fn the_pack_declares_one_kind_and_keeps_no_row_while_g19_stops_the_make() {
+    assert!(pack_native_mail::declaration().kinds.iter().map(|k| k.name.clone()).eq([pack_native_mail::kinds::MAKE]));
     let mut vault = vault_reaching(None);
     done(vault.set_signed(None, SERVER, Value::Text(server_stand_in::HOST.into())), &Name::new("setting.set"));
     let _ = ask(&mut vault, port::PROVISION, &provision_request(&derived_address()));
@@ -208,4 +210,30 @@ fn an_agents_provision_under_the_defaults_is_held_and_nothing_leaves() {
     // LOW of the third reading: the ask is the filler's make (one-way, `outbound_send`), not the caller's own.
     assert_eq!(asks[0].class, core_pack_api::decls::checkin::classes::OUTBOUND_SEND, "the ask is the provision's: {asks:?}");
     assert!(service.seen().is_empty() && accounts.lock().unwrap().0.is_empty());
+}
+
+/// The REAL offerer (`pack-channel-identity`) drives this filler: the Owner's request of a mailbox for an agent, at
+/// the domain alone, reaches `describe` and `provision` here; the provision's first read is stopped at the Gate (G19),
+/// nothing leaves, no make is journalled, and no row of this pack stands. The made, not made and doubt doors of
+/// `make_told` through the offerer need a make that left: NOT PASSED (G19); they are proved at the body.
+#[test]
+fn the_real_offerers_request_reaches_this_filler_and_g19_stops_its_first_read() {
+    use pack_channel_identity::forms::{AddressShape as Shape, Face, RequestArgs};
+    let accounts = Arc::new(Mutex::new(server_stand_in::Accounts::default()));
+    let service = server_stand_in::start(accounts.clone());
+    let build = Build::default().with_pack(pack_channel_identity::declaration(), pack_channel_identity::body()).with_pack(pack_native_mail::declaration(), pack_native_mail::body()).reaching(server_stand_in::HOST, &service);
+    let mut vault = Vault::open(build);
+    vault.install(&pack_channel_identity::declaration());
+    vault.install(&pack_native_mail::declaration());
+    done(vault.set_signed(None, SERVER, Value::Text(server_stand_in::HOST.into())), &Name::new("setting.set"));
+    let scout = vault.let_in_agent("Scout", Some(home()));
+    let speaks_for = core_pack_api::decls::grant::Holder::person(scout.person).id;
+    let args = RequestArgs { provider: pack_native_mail::PACK, platform: Name::new("email"), address: server_stand_in::DOMAIN.into(), shape: Shape::OwnAddress, face: Face::AgentNamedAddress, speaks_for, facet: None };
+    let refusal = refused(vault.owner_answer(pack_channel_identity::verbs::REQUEST, &args, home()));
+    assert_eq!(refusal.word, Name::new("gate.read_outside_not_a_read"), "the session read of this filler is the first to be stopped: {refusal:?}");
+    vault.ticks_and_refusals(4);
+    assert!(service.seen().is_empty(), "a request left: {:?}", service.seen().len());
+    assert!(accounts.lock().unwrap().0.is_empty());
+    let own = vault.stored_rows().into_iter().filter(|(key, _)| key.table.as_str().starts_with("nativemail.")).count();
+    assert_eq!(own, 0, "no make was journalled, so no row of the make stands");
 }

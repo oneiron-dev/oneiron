@@ -64,6 +64,8 @@ pub mod verbs {
     pub const OUTPUT_READ: Name = Name::new("fold.output.read");
     /// The entry that fills the board's section FOLDS (port `board.section`, operation `board.section.fill`).
     pub const SECTION_FILL: Name = Name::new("fold.section.fill");
+    /// The act of the work `fold.write` that makes the writer's call, waits on it and lands the epoch.
+    pub const LAND: Name = Name::new("fold.land");
 }
 
 /// The port it fills and the verb it calls, as the board publishes them.

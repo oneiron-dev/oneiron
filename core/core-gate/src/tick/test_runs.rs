@@ -13,7 +13,6 @@ use crate::Gate;
 use core_base::fingerprint::Id;
 use core_base::register::Refusal;
 use core_decls::grant::Holder;
-use core_pack::PackState;
 use core_pack_api::{ActContext, ActInput};
 use core_rows::scope::ScopeValue;
 use core_rows::store::Marker;
@@ -33,19 +32,22 @@ pub(super) fn test_runs_owed(gate: &mut Gate, pass: &mut Pass<'_>) {
 fn one(gate: &mut Gate, marker: &Marker, pass: &mut Pass<'_>) -> Result<bool, Refusal> {
     let read = gate.read_state(pass.times);
     let row = core_pack::read_catalogue(&read.snapshot).0.into_iter().find(|r| r.name().as_str().as_bytes() == marker.key.as_slice());
-    // The pin a verdict is owed for: the candidate, or the upgrade beside the active pin.
-    let pin = row.and_then(|r| match (r.state, r.upgrade) {
-        (PackState::Candidate, _) => Some(r.choice.pin),
-        (PackState::Active, Some(up)) if up.verdict.is_none() => Some(up.pin),
-        _ => None,
-    });
-    let commit = CoreCommit::new(gate, core_pack::WORK_TEST_RUN, &marker.key).clear(marker.clone());
-    let Some(pin) = pin else {
-        // Nothing waits for a verdict (a holder lifted the hold; the candidate was removed): the mark goes alone.
-        pass.landed(land(gate, commit, pass.times)?);
+    // The pins a verdict is owed for, the hash in force first (`core_pack::pins_owed_a_test_run`): this run is the
+    // first's, and the pack's one mark stays while another is owed, so an upgrade never takes the run of the code in force.
+    let owed = row.map(|r| core_pack::pins_owed_a_test_run(&r)).unwrap_or_default();
+    let commit = CoreCommit::new(gate, core_pack::WORK_TEST_RUN, &marker.key);
+    // The first owed pin whose body this build carries: a pin whose body is elsewhere starves none behind it.
+    let Some(body) = owed.iter().find_map(|p| gate.bodies.iter().find(|b| b.pin() == *p)).cloned() else {
+        if !owed.is_empty() {
+            return Ok(false);
+        }
+        // Nothing waits for a verdict (the candidate was removed, or what waits carries no code): the mark goes alone.
+        pass.landed(land(gate, commit.clear(marker.clone()), pass.times)?);
         return Ok(true);
     };
-    let Some(body) = gate.bodies.iter().find(|b| b.pin() == pin).cloned() else { return Ok(false) };
+    // The mark goes only when this run leaves no owed pin behind it.
+    let commit = if owed.len() > 1 { commit } else { commit.clear(marker.clone()) };
+    let pin = body.pin();
     let Some(VerbBody::Core(record)) = read.verbs.get(&RECORD_VERDICT).map(|v| v.body.clone()) else {
         return Err(Refusal::new(crate::words::NO_SUCH_VERB, format!("{RECORD_VERDICT} is not in the table of verbs")));
     };
@@ -63,7 +65,7 @@ fn one(gate: &mut Gate, marker: &Marker, pass: &mut Pass<'_>) -> Result<bool, Re
         act: Id::of(PURPOSE_TICK, &[b"test run", &marker.key]),
         scope: ScopeValue::nothing(gate.machine, pass.times.authority),
     };
-    let facts = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times: pass.times, signer: None, large_bytes_of: &|key| read.snapshot.blobs_of_row(key), called_by: None };
+    let facts = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times: pass.times, signer: None, large_bytes_of: &|key| read.snapshot.blobs_of_row(key), called_by: None, parent_fields: &[] };
     let verdict = VerdictArgs { pack: pin.name.clone(), hash: pin.hash, passed: run.passed() };
     let input = ActInput { args: postcard::to_allocvec(&verdict).expect("a verdict encodes: plain data"), ..Default::default() }.encode();
     let answer = record(&cx, &read.snapshot, &input, &facts)?;

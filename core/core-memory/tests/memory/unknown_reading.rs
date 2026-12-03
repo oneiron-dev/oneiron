@@ -92,7 +92,7 @@ fn a_row_one_write_made_from_a_source_in_two_states_opens_when_written_again_fro
     }
     let open = lineage_of(&v.view(), &c).expect("the lineage");
     assert_eq!(open.sources[&n], SourceMark::Seen { place: whole(), written: Moment(30), level: level::RESTRICTED });
-    assert!(open.kept_levels.is_empty() && open.sources.contains_key(&d), "nothing is kept beside a known reading, and no source is shed");
+    assert!(open.kept_levels.is_empty() && !open.sources.contains_key(&d), "nothing is kept beside a known reading, and a source not named again is shed (need CHID-N8)");
 
     // A row made anew from two states is closed the same way and opens the same way: the band is kept from its first write.
     let anew = card(b"card-of-both/2");

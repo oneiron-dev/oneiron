@@ -421,3 +421,43 @@ its entry in the vault's activity log.
 - core-gate `call::fill_tests::a_fill_outcome_made_from_a_row_the_fill_was_served_is_told_as_withheld`: `fill_outcome`
   now hands the kept answer of a fill made from served rows, judged as `call_port` judges it on a run again, for the
   fill's own request (need MR-9); before, it was told withheld and the body's `call_port` handed it.
+- core-secret `scan::on_put::tests::a_stored_rows_fields_are_read_each_by_itself_so_framing_hides_no_phrase`: a read of
+  the raw stored bytes by `first_pattern_in` now NAMES the phrase (its framing-blind finder of recovery phrases reads no
+  framing); before, the test asserted that the framing hid it there. The phrases of this test and of
+  `a_positional_phrase_is_named_after_a_printable_field_an_id_or_a_number` are now made from their entropy.
+
+## Code an install brings runs at once unless the Owner turns the hold on (design rows PK-2, PK-3, CF-13; run c-pack-1, Dec 2026)
+
+Pack's Setting `pack.hold_code_until_its_tests_pass` (risky, off by default): off, code an install brings is active at
+once, its answer carries the warning `pack.code_not_tested_yet`, its test run is still owed and its verdict is recorded
+on the active row (a failed one switches nothing off). On, the code waits as a candidate as before. `pack.lift_hold` on
+a pack nothing holds writes nothing and answers `pack.nothing_was_held`. One name and version stand for one hash (CF-13):
+another hash under them is refused at install, for a removed pack too.
+- core-pack `tests::pk2_pk9_a_reinstall_honours_a_passed_verdict_only_for_the_hash_it_judged`: other bytes under the
+  removed pack's name AND version are now refused (CF-13); "tested again as a candidate" is asserted for other bytes
+  under a new version.
+- core-gate-bodies `core_body::part_a::pack::tests::the_commit_that_brings_a_pack_into_force_gives_what_the_mover_may_give_and_answers_the_rest`,
+  `..::the_give_is_the_installers_whoever_brings_the_pack_into_force`,
+  `..::in_a_rooted_vault_the_installer_signs_the_give_in_the_installs_own_commit`: the Owner turns the hold on in the setup
+  (they are about code held until its verdict).
+- pack-notes `real_vault` (every test through `Host::install_and_make_active`): the install lands the pack active with
+  `pack.code_not_tested_yet`, and the lift after it writes nothing and answers `pack.nothing_was_held`;
+  `it_is_installed_with_the_cores_install_verb_and_its_verbs_run_once_the_owner_lifts_the_hold`: the Owner turns the
+  hold on first; `the_job_fires_at_tick_with_no_step_of_the_host_after_the_install`: the install lands active, and after
+  the ticks the catalogue lists a passing verdict for its hash (the tick ran its test; run c-pack-1b, with the Gate's lines).
+- core-gate (with the Gate's lines of this run): `g1::t13_a_packs_grant_is_bound_to_the_hash_it_came_with_and_another_hash_does_not_act_under_it`
+  and `g1::t13_a_replace_signs_the_replacements_grant_and_it_is_bound_to_the_replacements_hash` (through `candidate`),
+  `tables::joins_bodies::role_presets::a_member_calls_the_verb_a_packs_preset_names_while_the_pack_is_in_force_and_only_then`,
+  `walk::item_10_packs::item_10_a_candidate_is_made_active_by_the_verdict_of_its_test_run`: the Owner turns the hold on
+  first. The tests through `g1::installed_with`: the code is active at the install, and the tick runs its owed test run
+  and records the verdict on the active row (`g1::g1_1_an_installed_pack_runs_its_job_at_the_first_tick_under_its_own_power`
+  asserts it). The walk's tests through `install_walknote` (item 10 and
+  `walk::item_09_export_import::item_9_the_whole_vault_is_taken_out_with_the_rows_of_packs_not_installed_and_what_is_missing`):
+  active at the install with the warning; the lift after it answers `pack.nothing_was_held`.
+- core-memory `third_pass::the_third_pass_adds_its_kind_words_and_work_to_the_one_lists`: Memory's one list of words
+  holds 25, not 24: `memory.children_need_a_pick` (need TASK-DEL) refuses the delete or erase of a parent asked with
+  no pick for its children.
+- core-memory `unknown_reading::a_row_one_write_made_from_a_source_in_two_states_opens_when_written_again_from_one_at_the_higher_band`:
+  a put again of a plain row REPLACES its sources (need CHID-N8): the summary the write at 40 named is no source of
+  the card written again from the note alone; before, "no source is shed". A source named again still keeps the
+  highest band any write read it at.

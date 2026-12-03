@@ -28,6 +28,9 @@ pub mod words {
     pub const FORMAT_MISMATCH: Name = Name::new("store.format_mismatch");
     /// The files could not be read or written.
     pub const IO: Name = Name::new("store.io");
+    /// A staging write of large bytes failed (a full disk, a folder that cannot be written) and nothing of the part
+    /// is left on the disk: the act that staged it is refused and the store stays open.
+    pub const STAGING_NOT_WRITTEN: Name = Name::new("store.staging_not_written");
     /// A reader's cursor is older than the feed that is kept (ST-8).
     pub const FEED_GAP: Name = Name::new("store.feed_gap");
     /// The key handed in does not open this store's files.

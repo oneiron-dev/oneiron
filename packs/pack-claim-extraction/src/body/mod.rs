@@ -193,6 +193,10 @@ fn turn_of_kind(body: &ExtractBody) -> &KindDecl {
     body.kind(&kinds::TURN_OF)
 }
 
+fn recheck_at_kind(body: &ExtractBody) -> &KindDecl {
+    body.kind(&kinds::RECHECK_AT)
+}
+
 fn hint_kind(body: &ExtractBody) -> &KindDecl {
     body.kind(&kinds::HINT)
 }
