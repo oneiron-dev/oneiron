@@ -326,14 +326,14 @@ fn t12_a_grant_taken_back_between_the_judgement_and_the_read_stops_the_read() {
     let header = crate::types::ActHeader { call: call_id("judged, not yet read"), verb: FETCH, actor: judged.actor, for_whom: judged.for_whom, place: judged.place, under: judged.under.clone(), origin: crate::types::Origin::Host, proved: None };
     let request = core_pack_api::RequestFrame { host: FAR_HOST.into(), method: "GET".into(), path: "/messages".into(), ..Default::default() }.encode();
     let operation = core_pack_api::PortCall::new(WIRE, WIRE_FETCH);
-    crate::effect::read_outside(&mut gate, &header, None, &operation, 0, &request, at(2_100)).expect("while the Grant stands the read leaves");
+    crate::effect::read_outside(&mut gate, &header, None, &operation, 0, &request, false, at(2_100)).expect("while the Grant stands the read leaves");
     assert_eq!(wire.sends(), 1);
 
     for (n, grant) in judged.under.iter().enumerate() {
         let _ = call(&mut gate, &format!("take back {n}"), "grant.take_back", &core_grant::fold::TakeBack { grant: core_grant::GrantId(*grant) }, vault, at(2_200 + n as u64));
     }
     for (what, number) in [("the next read", 1), ("the repeated read", 0)] {
-        let refusal = crate::effect::read_outside(&mut gate, &header, None, &operation, number, &request, at(2_300)).expect_err(what);
+        let refusal = crate::effect::read_outside(&mut gate, &header, None, &operation, number, &request, false, at(2_300)).expect_err(what);
         assert_eq!(refusal.word, crate::words::POWER_ENDED, "{what}: {refusal:?}");
     }
     assert_eq!(wire.sends(), 1, "nothing left after the take-back");

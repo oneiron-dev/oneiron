@@ -49,7 +49,7 @@ pub fn declaration() -> Declaration {
         JobDecl::new(verbs::SEAL_DRAW, every).on_the_home_machine().may_be_taken_again(),
     ];
     d.words = Words {
-        purposes: Vec::new(),
+        purposes: vec![Name::parse(crate::audit::SAMPLE.as_str()).expect("a purpose under the pack's name")],
         receipt_words: receipts::ALL.to_vec(),
         error_words: words::ALL.to_vec(),
         role_presets: role_presets(),
