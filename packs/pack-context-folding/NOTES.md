@@ -32,6 +32,11 @@ policy each door holds. What it changed is marked "(run 6)" below.
 Built on Opus by the chief's leave of Thu 3 Dec 02:25: the pack has no wire to a provider, no send of its own, no login,
 no money guard of its own and offers no port that other packs fill.
 
+## The three numbers after the seventh run (on the builders' machine, Thu 3 Dec)
+- Rust lines this run: src +44 -25 (owed_fold.rs); tests +379 -236 (the default-policy doors moved to
+  `tests/fold/default_policy.rs`, 318 lines; `writer.rs` 630). `tools/test_change.py`: 128 tests, 0 failed, 3.0 s
+  (the fold binary 2.8 s). A warm one-line check was not measured cleanly in this run.
+
 ## The three numbers after the sixth run (on the builders' machine, Thu 3 Dec, load about 35)
 - Lines of Rust: 6,937 in the crate (5,646 under `src/`; 1,291 under `tests/`). The run added 88 lines of code and
   took out 24 (the land act, its two forms, its declaration), and 99 lines of tests for 25 taken out. No old line is
@@ -233,6 +238,12 @@ The spine is 1,721 lines (of them 100 are the board's forms and 100 the hub's ca
   id. No content. The writer's call is `model.generate.unkept`: its answer is kept in no row.
 
 ## Not done, each with its reason
+- (run 7) The doors for a NO to each of the two asks (the land act's, the paid call's): a no is
+  `core_checkin::Reply::Deny` through `AnswerArgs`, which no dev-dependency of this pack re-exports; the next run adds
+  `core-checkin` as a dev-dependency. Also the door "a yes to the land act, THEN an erase of a span turn before the
+  paid call's yes".
+- (run 7) After a redaction of a span turn while the paid call waits, the run's ask stays in flight: NOT PASSED,
+  FOLD-SEALED-ASK-DELETE (traced under "How the writer is called").
 - (mend, piece G) A turn past the writer's input room read in pieces: `turn_pieces` and `flight_window` stand
   unused; the room is the hub's (`context_tokens` of the model row; no name gives it to a caller) and each piece
   needs a writer's pass of its own. The five modules no verb reaches are named in `PORTED.md` as the next run's work
