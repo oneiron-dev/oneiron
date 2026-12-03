@@ -697,6 +697,25 @@ fn a_step_whose_failure_line_overflows_the_summarys_budget_ends_the_span_before_
     assert_eq!(epoch_spans(&mut vault).get(1), Some(&(2, 5, 5)), "the step whose pin passes its span's budget lands alone, never a cut of zero steps");
 }
 
+/// (the reading's LOW, owed_fold.rs 225 to 266) The writer's held call names every turn of the span READ, the turns
+/// past the cut too: the budget its request carries is the share of all of them. The ask shows turns t0 to t7 (the
+/// span before the hot tail), though the request folds t0 to t4 only; no turn of the hot tail is named.
+#[test]
+fn a_held_writers_call_names_the_turns_past_the_cut_its_budget_was_read_from() {
+    let (mut vault, _heard) = vault_with_a_writer_that_asks(Replies::Summary);
+    let silent: Vec<String> = (1..=60).map(|probe| format!("probe{probe}")).collect();
+    let failed = format!("{}\nHost bridge call failed: no answer from {}\nretried the reading by hand and wrote the moisture down", TEXTS[2], silent.join(" "));
+    let texts: Vec<&str> = [TEXTS[0], TEXTS[1], TEXTS[2], MORE[0], MORE[1], failed.as_str(), MORE[2], MORE[3], MORE[4], TEXTS[4]].into_iter().collect();
+    let turns = log(&mut vault, &texts, home());
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
+    let _ = vault.ticks_and_refusals(4);
+    yes_to_the_land_act(&mut vault);
+    let named: Vec<_> = named_by_the_open_ask(&mut vault).into_iter().map(|(key, _, _)| key).filter(|key| turns.contains(key)).collect();
+    let mut expected = turns[..8].to_vec();
+    expected.sort();
+    assert_eq!(named, expected, "every turn of the span read is named, the turns past the cut too, and none of the hot tail");
+}
+
 /// The rest of a cut span (third reading, LOW owed_fold.rs 139 and 306): after a cut lands and no ask waits, the part
 /// of the asked span past the cut is owed as the next fold under the same ask, as old `compaction_host/pending.rs`
 /// left it for the next pass; it does not wait for another `fold.compact`.
