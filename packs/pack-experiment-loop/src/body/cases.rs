@@ -207,13 +207,26 @@ pub(crate) fn served_out(call: &Call, cohort: &CohortRow) -> bool {
     cohort.purpose == CasePurpose::HeldOut && u64::from(cohort.servings) >= call.int(&keys::COHORT_RETIRE_AFTER)
 }
 
-/// The servings of a cohort whose scoring is outstanding: an exposure with no verdict this act is shown. While
-/// one stands the cohort's cases are sealed, whatever its count of servings says.
+/// True when an exposure with no verdict can still get one: its campaign's pin stands and its candidate is neither
+/// pruned nor marked invalid (`experiment.confirm` refuses both). A row this act is not shown says nothing, and
+/// its scoring counts as outstanding. (Old `skill_optimize/eval_set/cohort.rs` retires on a named author's
+/// decision with the exposure counts that author read; it has no rule for an exposure without a verdict.)
+fn can_still_get_a_verdict(call: &Call, exposure: &ExposureRow) -> bool {
+    use crate::forms::CandidateStateWord::{Invalid, Pruned};
+    let campaign = call.own_row(&rows::campaign_key(exposure.campaign)).and_then(|row| stored::<rows::CampaignRow>(&row, "a campaign's row").ok());
+    let candidate = call.own_row(&rows::candidate_key(exposure.campaign, &exposure.candidate)).and_then(|row| stored::<rows::CandidateRow>(&row, "a candidate's row").ok());
+    campaign.is_none_or(|campaign| super::campaign::pin_stands(call, &campaign).is_ok()) && candidate.is_none_or(|candidate| !matches!(candidate.state, Pruned | Invalid))
+}
+
+/// The servings of a cohort whose scoring is outstanding: an exposure with no verdict this act is shown, that can
+/// still get one. While one stands the cohort's cases are sealed, whatever its count of servings says. An
+/// exposure whose candidate was pruned or marked invalid, or whose campaign's goal moved, is stranded and holds no
+/// cohort sealed: once the cohort has retired, `experiment.confirm` says no verdict on it.
 pub(crate) fn outstanding(call: &Call, cohort: Id) -> Result<usize, Refusal> {
     let mut open = 0;
     for (_, row) in call.own_rows(&kinds::EXPOSURE, &rows::prefix_under(cohort, &[rows::EXPOSURES])) {
         let exposure: ExposureRow = stored(&row, "an exposure's row")?;
-        open += usize::from(call.own_row(&rows::verdict_key(exposure.campaign, &exposure.candidate, cohort)).is_none());
+        open += usize::from(call.own_row(&rows::verdict_key(exposure.campaign, &exposure.candidate, cohort)).is_none() && can_still_get_a_verdict(call, &exposure));
     }
     Ok(open)
 }

@@ -274,6 +274,11 @@ pub(crate) fn confirm(call: &Call, args: ScoreArgs) -> Result<Answer, Refusal> {
         return Err(Refusal::new(words::CANDIDATE_NOT_IN_STATE, "only a ready candidate is confirmed: this one was pruned, marked invalid or measured again since its exposure; experiment.ready takes it back"));
     }
     let (cohort_row, mut cohort) = cohort_for(call, args.cohort, &stored_campaign)?;
+    // A verdict is said on sealed cases. A cohort that retired while this exposure could get no verdict (its
+    // candidate was pruned or marked invalid then) shows its cases now: the candidate is served on a fresh cohort.
+    if cohort.retired {
+        return Err(Refusal::new(words::COHORT_NOT_IN_STATE, "the cohort retired since this exposure and its cases are shown: no verdict is said on it; the candidate is served on a fresh cohort"));
+    }
     // No sealed case is read before the exposure's row is there: it was committed by an act before this one.
     let exposure = call.own_row(&rows::exposure_key(args.cohort, args.candidate.campaign, &args.candidate.hash)).ok_or_else(|| Refusal::new(words::NO_EXPOSURE, "no exposure of this cohort to this candidate: experiment.expose first"))?;
     let exposure: ExposureRow = stored(&exposure, "the exposure's row")?;

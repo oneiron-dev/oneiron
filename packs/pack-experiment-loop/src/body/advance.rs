@@ -247,7 +247,8 @@ fn next_serving(call: &Call, of: &CandidateRef, candidate: &CandidateRow, campai
     for (id, cohort, at) in mine() {
         let verdict = call.own_row(&rows::verdict_key(of.campaign, &of.hash, *id));
         match verdict {
-            None if has(rows::exposure_key(*id, of.campaign, &of.hash)) => return Ok(Some((*id, at, true))),
+            // An exposure on a cohort that retired since gets no verdict (`experiment.confirm` refuses it).
+            None if !cohort.retired && has(rows::exposure_key(*id, of.campaign, &of.hash)) => return Ok(Some((*id, at, true))),
             None => {}
             Some(row) => {
                 let verdict: VerdictRow = stored(&row, "the verdict's row")?;

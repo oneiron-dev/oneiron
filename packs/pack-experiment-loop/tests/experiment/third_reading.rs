@@ -5,7 +5,8 @@ use crate::second_reading::a_tradeoff;
 use crate::set_up::*;
 use core_pack_api::base::fingerprint::Id;
 use pack_experiment_loop::forms::*;
-use pack_experiment_loop::{kinds, verbs};
+use pack_experiment_loop::{keys, kinds, verbs};
+use proofs_host::refused;
 
 // ---------------------------------------------------------------------------------------------
 // A. One ask for one verdict, found again in every state
@@ -62,4 +63,29 @@ fn one_tick_after_the_ask_of_a_tradeoff_was_settled_the_pick_stands_with_no_call
     assert_eq!(bed.rows_in(&kinds::PICK), 1, "one tick after the settlement the pick stands");
     bed.vault.tick_after(HOUR_MS);
     assert_eq!((asks(&mut bed), bed.rows_in(&kinds::PICK)), (1, 1), "and a later firing writes no second pick and asks nothing");
+}
+
+// ---------------------------------------------------------------------------------------------
+// D. A stranded exposure holds no cohort sealed
+// ---------------------------------------------------------------------------------------------
+
+/// An exposure whose candidate was pruned can get no verdict (`experiment.confirm` refuses it): it does not count
+/// as an outstanding scoring, so the cohort that had its servings retires. Taken back by `experiment.ready`
+/// afterwards, the candidate gets no verdict on that cohort, whose cases are shown now.
+#[test]
+fn a_cohort_that_had_its_servings_retires_once_the_candidate_of_its_open_exposure_was_pruned_and_no_verdict_is_said_on_it_afterwards() {
+    let mut bed = bed();
+    few_families_suffice(&mut bed, 2);
+    owner_sets(&mut bed.vault, keys::COHORT_RETIRE_AFTER, 1);
+    let made = bed.ready_candidate("a change");
+    owner_confirming(&mut bed.vault, verbs::EXPOSE, &made.serving(), home());
+    let _: CandidateState = bed.vault.owner(verbs::PRUNE, &CandidateMark { candidate: made.candidate, reason: MarkReason::Withdrawn }, home());
+    let retired = bed.vault.owner_answer(verbs::CASES_RETIRE, &CohortRef { cohort: made.held_out }, home());
+    bed.vault.done_or_confirmed(retired, &verbs::CASES_RETIRE);
+    assert!(bed.cohort_shown(made.held_out).state.retired, "the stranded exposure does not keep the cohort sealed for good");
+    let _: CandidateState = bed.vault.owner(verbs::READY, &made.candidate, home());
+    let late = refused(bed.vault.owner_answer(verbs::CONFIRM, &made.serving(), home()));
+    assert_eq!(late.word.as_str(), "experiment.cohort_not_in_state", "{late}");
+    bed.vault.tick_after(HOUR_MS);
+    assert_eq!((bed.rows_in(&kinds::VERDICT), bed.source_reads(&[INCUMBENT, made.candidate.hash], &made.sealed_cases)), (0, 0), "no verdict on the retired cohort, by a call or by the job, and no case of it run for one");
 }
