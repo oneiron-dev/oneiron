@@ -537,6 +537,9 @@ fn the_body_of_the_pack_the_filler_key_names_revises_at_the_number_it_read_and_c
     assert_eq!(stale.word, words::MOVED_SINCE_READ, "{}", stale.why);
     assert!(stale.why.contains("edit 0") && stale.why.contains("edit 1"), "the refusal names the number read and the number found: {}", stale.why);
     assert_eq!(tasks.get(None, task).line, "mirror the roadmap, Bea's words", "the owner's edit stands");
+    // The tracker changes the line, the objective and the priority only, as the old inbound edit did.
+    let beyond = tasks.refused(None, REVISE_TASK, &ReviseArgs { limits: Some(vec!["no boat".into()]), ..revise(Some(1)) });
+    assert_eq!(beyond.word, words::NOT_OWNER, "{}", beyond.why);
     // With the number it read, the tracker's revise lands and bumps it.
     let revised: Revised = tasks.done(None, REVISE_TASK, &revise(Some(1)));
     assert_eq!((revised.task, revised.edits), (task, 2));

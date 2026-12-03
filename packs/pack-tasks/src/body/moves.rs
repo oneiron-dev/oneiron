@@ -88,6 +88,11 @@ impl Act<'_> {
             let expected = args.expected.map_or_else(|| "no number".to_string(), |number| format!("edit {number}"));
             return Err(refuse(words::MOVED_SINCE_READ, format!("the revise read {expected}; the task stands at edit {}: read it again", task.meta.edits)));
         }
+        // The old inbound edit set the label (the tracker's title) and kept the tracker's description and priority:
+        // the tracker's body changes the line, the objective and the priority, no other part of the brief.
+        if by_the_tracker && [args.intent.is_some(), args.limits.is_some(), args.read_first.is_some(), args.done_means.is_some(), args.ask_when.is_some()].contains(&true) {
+            return Err(refuse(words::NOT_OWNER, "a tracker revises a task's line, its objective (the tracker's description) and its priority: only the task's owner revises the rest of its brief"));
+        }
         if matches!(task.meta.role, Role::Ask | Role::Checkin) {
             return Err(refuse(words::NOT_IN_THAT_STATE, "an ask's words are its form and a check-in has no brief: neither is revised"));
         }
