@@ -22,7 +22,7 @@ fn a_marked_read_leaves_once_for_its_act_whatever_its_number_in_a_run_again() {
     let script = Script::new();
     let mut g = gate(&script);
     let operation = PortCall::new(SMTP, Name::new("mail.smtp.status"));
-    let mut read_marked = |g: &mut Gate, number: u16, body: &[u8]| {
+    let read_marked = |g: &mut Gate, number: u16, body: &[u8]| {
         read_outside(g, &header("act", MAIL_SEND, Origin::Host), None, &operation, number, &frame_of("GET", "/status", Vec::new(), body), true, times(100))
     };
     read_marked(&mut g, 0, b"").expect("the marked read leaves once");
