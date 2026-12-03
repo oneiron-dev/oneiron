@@ -250,6 +250,24 @@ pub(crate) fn put_entity_in(
     written_from: &[RowKey],
     edit: Option<&DocumentEdit>,
 ) -> Result<Batch, Refusal> {
+    put_entity_read(view, ix, kind, cx, id, place, body, written_from, edit, &|from| lineage_for(view, from))
+}
+
+/// [`put_entity_in`] with the lineage of the sources made by `read` (`crate::source_in_batch` reads a row of the
+/// calling pack's own plain table there).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn put_entity_read(
+    view: &dyn View,
+    ix: &mut Upkeep<'_>,
+    kind: &KindDecl,
+    cx: &WriteContext,
+    id: EntityId,
+    place: Place,
+    body: &EntityBody,
+    written_from: &[RowKey],
+    edit: Option<&DocumentEdit>,
+    read: &dyn Fn(&[RowKey]) -> Result<Lineage, Refusal>,
+) -> Result<Batch, Refusal> {
     check_shape(kind, &TABLE_ENTITY, matches!(kind.shape, Shape::Entity { .. }) && body.kind == kind.name)?;
     writes_content(cx.writer.class)?;
     check_entity_id(kind, id, body)?;
@@ -257,7 +275,7 @@ pub(crate) fn put_entity_in(
     if let Some(m) = mark_of(view, &key).filter(Mark::keeps_out) {
         return Err(gone(&m));
     }
-    let mut lineage = lineage_for(view, written_from)?;
+    let mut lineage = read(written_from)?;
     let edit_lineage = lineage.clone();
     let mut batch = Batch::new();
     let indexed = match view.get(&key) {

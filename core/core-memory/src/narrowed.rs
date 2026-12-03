@@ -350,8 +350,13 @@ impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
     fn put_entity_with_claims(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewEntity, claims: Vec<(&KindDecl, crate::NewClaim)>) -> Result<(crate::EntityId, Vec<crate::ClaimId>, core_rows::store::Batch), core_base::register::Refusal> {
         // The entity's mark is read through the side rows where this door holds them: the body's view gives no mark
         // of a row that does not stand (ENTRES-N6).
-        let side = self.side.as_ref().map_or(SideRows(view), |(side, _)| *side);
-        crate::body_moves::put_entity_with_claims_over(view, side, &|key| self.shows(view, key), kind, cx, new, claims)
+        // A door made for one pack also takes a row of that pack's own plain table as a source, read as
+        // `put_table_row_in_batch` reads one that stands (need SI-ENTITY-FROM-OWN-ROW).
+        let Some((side, pack)) = self.side.as_ref() else {
+            return crate::body_moves::put_entity_with_claims_over(view, SideRows(view), &|key| self.shows(view, key), kind, cx, new, claims);
+        };
+        let sees_reading = |place: &Place, at: Moment, band: u8| opened(&self.reader).is_some_and(|scope| core_scope::ScopeValueRules::admits(scope, place, at, band));
+        crate::source_in_batch::put_entity_with_claims_from_own_rows(view, *side, &|key| self.gives(view, side.0, key), &|_, _| true, &sees_reading, &|kind| kind.is_under(pack), &crate::moves::admits_none, kind, cx, new, claims)
     }
     fn state_claim(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewClaim) -> Result<(crate::ClaimId, core_rows::store::Batch), core_base::register::Refusal> {
         crate::body_moves::state_claim_from_shown(view, &|key| self.shows(view, key), kind, cx, new)
