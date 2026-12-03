@@ -18,6 +18,10 @@ const PACK: Name = Name::new("makers");
 const ADMIT: Name = Name::new("makers.admit");
 const MADE: Name = Name::new("makers.made");
 const UNREADABLE: Name = Name::new("makers.unreadable");
+/// The entry that hears a change of a person's row (the job, and the verb only the core calls).
+const HEARD: Name = Name::new("makers.heard");
+/// The pack's own table: one row for each person whose row it heard change, with the last change.
+const SEEN: Name = Name::new("makers.seen");
 
 type Asked = (String, String, String, Vec<Name>);
 
@@ -27,7 +31,11 @@ fn declaration() -> Declaration {
     d.effects = vec![EffectDecl { name: MADE, guarded: false }];
     d.verbs = vec![VerbDecl::write(ADMIT, Name::new("makers.asked"), Name::new("makers.person"), Name::new("checkin.class.reversible_work"), Undo::Unstated, &[MADE])];
     d.words.error_words = vec![UNREADABLE];
-    d.grant_asked = GrantAsked { powers: [ADMIT, powers::INVITE].into_iter().collect() };
+    d.grant_asked = GrantAsked { powers: [ADMIT, powers::INVITE, powers::WORK, powers::READ].into_iter().collect() };
+    d.kinds = vec![core_pack_api::rows::store::KindDecl::new(SEEN, SEEN, core_pack_api::rows::store::Shape::Table)];
+    d.hears = vec![Name::new("people.person")];
+    d.jobs = vec![core_pack_api::decls::schedule::JobDecl::hearing(HEARD).under_power(powers::WORK)];
+    d.verbs.push(VerbDecl { callers: core_pack_api::Callers::CoreOnly, ..VerbDecl::write(HEARD, Name::new("makers.heard_changes"), Name::new("makers.count"), Name::new("checkin.class.standing_grant_work"), Undo::Unstated, &[MADE]) });
     d.words.role_presets = vec![RolePreset { role: roles::MEMBER, powers: vec![ADMIT] }];
     d
 }
@@ -38,8 +46,16 @@ impl CompiledBody for Makers {
     fn pin(&self) -> Pin {
         self.0.pin()
     }
-    fn call(&self, _: &Name, _: &ActContext, _: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    fn call(&self, name: &Name, cx: &ActContext, _: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let unreadable = || Refusal::new(UNREADABLE, "the bytes do not read as their form");
+        if name == &HEARD {
+            let heard = core_pack_api::HeardChanges::read(input)?;
+            let mut batch = core_pack_api::rows::store::Batch::new();
+            for change in &heard.changes {
+                batch = batch.put(core_pack_api::rows::store::Draft::of(core_pack_api::rows::store::RowKey::new(SEEN, change.key.key.clone()), SEEN, cx.place, &format!("{:?}", change.how)));
+            }
+            return Ok(Answer { batch, ..Answer::default() });
+        }
         let frame: ActInput = postcard::from_bytes(input).map_err(|_| unreadable())?;
         let (name, definition, label, powers): Asked = postcard::from_bytes(&frame.args).map_err(|_| unreadable())?;
         let agent = Name::parse(&format!("makers.{name}")).map_err(|_| unreadable())?;
@@ -108,4 +124,26 @@ fn an_admission_inside_an_act_is_never_stronger_than_the_callers_invite() {
     let (_, refusals) = vault.confirm_every_open_ask();
     assert!(refusals.iter().any(|r| r.word == Name::new("gate.outside_the_place") && r.why.contains("memory.erase")), "no power past the caller's: {refusals:?}");
     assert!(agents(&mut vault).is_empty(), "nothing was admitted");
+}
+
+/// What the pack heard of a person's row: the last change, by the person's key.
+fn heard_of(vault: &mut Vault, person: PersonId) -> Vec<String> {
+    let rows = vault.stored_rows();
+    vault.reopen();
+    rows.into_iter().filter(|(key, _)| key.table == SEEN && key.key.ends_with(&person.0.to_stored())).filter_map(|(_, row)| row.read::<String>()).collect()
+}
+
+/// The pack hears its agent's removal with what the core already has (need ADEF-NEW-6, last part): it names
+/// `people.person` in `hears` with a job that hears; it is told the agent's row was written at the admission, and
+/// changed when the Owner puts the agent out.
+#[test]
+fn the_pack_hears_the_removal_of_the_agent_it_admitted() {
+    let mut vault = vault();
+    let agent: PersonId = decode(&done(vault.owner_answer(ADMIT, &asked("drafter", "Drafts.", &[powers::READ]), vault_place()), &ADMIT).0);
+    let _ = vault.ticks_and_refusals(3);
+    let before = heard_of(&mut vault, agent);
+    let out = vault.owner_answer(core_gate::core_body::part_b::people::PUT_OUT, &core_gate::core_body::part_b::people::PutOutArgs { person: agent, how: core_people::acts::PutOutHow::Remove }, vault_place());
+    vault.done_or_confirmed(out, &core_gate::core_body::part_b::people::PUT_OUT);
+    vault.ticks(4);
+    assert_eq!((before, heard_of(&mut vault, agent)), (vec!["Written".to_string()], vec!["Changed".to_string()]), "told of the admission, then of the removal");
 }
