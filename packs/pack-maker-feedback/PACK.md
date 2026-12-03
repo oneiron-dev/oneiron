@@ -11,7 +11,8 @@ sends back. Nothing else of the vault leaves through it.
   `feedback.bundle.read` shows them; `feedback.bundle.drop` closes a bundle that was not sent.
 - `feedback.send` sends one kept bundle. It names the digest of the bytes that were shown: other bytes are refused.
   A send waits for a person's yes unless the Owner said otherwise. `feedback.retry` is a new act after a send
-  that was proved not delivered.
+  that was proved not delivered. A send whose end is not known (no answer, a failure, a refusal the pack is told
+  no status of) is sent again only by the Owner's own retry that says so.
 - `feedback.maker.bind` names where a maker is reached and the handle of the maker's token (never its value).
 - `feedback.take` lands a note or a bundle that came in from outside as `feedback.arrived`; it answers nothing of
   the vault. `feedback.arrived.list` reads what came in.

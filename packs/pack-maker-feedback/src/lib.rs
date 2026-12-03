@@ -162,9 +162,9 @@ pub mod words {
     use core_pack_api::base::register::Name;
     /// The maker's host answered and took it.
     pub const SENT: Name = Name::new("feedback.sent");
-    /// No answer, or an answer that proves nothing: it is never sent again by itself.
+    /// No answer, an answer that proves nothing, or a send the core words "failed": never sent again by itself.
     pub const UNCERTAIN: Name = Name::new("feedback.uncertain");
-    /// Proved not delivered: no byte left, or the maker's host refused it as a client's fault.
+    /// Proved not delivered: the body read the maker's host's own refusal of it as a client's fault.
     pub const NOT_DELIVERED: Name = Name::new("feedback.not_delivered");
     pub const RECEIPT_WORDS: &[Name] = &[SENT, UNCERTAIN, NOT_DELIVERED];
 

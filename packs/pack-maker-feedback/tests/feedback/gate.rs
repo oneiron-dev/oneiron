@@ -104,19 +104,23 @@ fn the_makers_host_answers_nothing_the_send_is_uncertain_and_is_not_sent_again_b
     assert_eq!(vault.state_of(kept.previewed.bundle), DeliveryState::Sent);
 }
 
-/// The maker's host refuses: the send is "not delivered", and a retry is a new act that carries the same bytes.
+/// The maker's host refuses with a client's status (410, its issues are switched off). The core tells the pack
+/// "failed" and no status, and a client's status can be one that follows an accepted send (408, 409): the send
+/// stays not known, no retry opens by itself, and the Owner's own retry that says so carries the same bytes.
 #[test]
-fn a_send_the_makers_host_refuses_is_not_delivered_and_a_retry_sends_the_same_bytes() {
+fn a_send_the_makers_host_refuses_stays_not_known_and_the_owners_own_retry_sends_the_same_bytes() {
     let mut vault = Vault::installed();
     let kept = vault.with_a_preview(None);
     vault.far.lock().expect("the code host").issues_disabled = true;
     vault.send(None, kept.previewed.bundle, &kept.previewed.digest);
     let receipts = vault.ticks(6);
-    assert!(receipts.iter().any(|r| r.verb == verbs::SEND_SETTLE && r.word == Some(words::NOT_DELIVERED)), "{receipts:?}");
-    assert_eq!(vault.state_of(kept.previewed.bundle), DeliveryState::NotDelivered);
-    assert_eq!(refused(vault.send(None, kept.previewed.bundle, &kept.previewed.digest)).word, words::WRONG_STATE, "a failed send is sent again by a retry, not by a send");
+    assert!(receipts.iter().any(|r| r.verb == verbs::SEND_SETTLE && r.word == Some(words::UNCERTAIN)), "{receipts:?}");
+    assert_eq!(vault.state_of(kept.previewed.bundle), DeliveryState::Uncertain);
+    assert!(vault.open_asks().is_empty(), "nobody is asked to send it again");
+    assert_eq!(refused(vault.send(None, kept.previewed.bundle, &kept.previewed.digest)).word, words::WRONG_STATE, "a send that ended is not sent again by a send");
+    assert_eq!(refused(vault.retry(None, kept.previewed.bundle, &kept.previewed.digest, false)).word, words::WRONG_STATE, "no retry opens on a refusal whose status the pack is not told");
     vault.far.lock().expect("the code host").issues_disabled = false;
-    vault.retry(None, kept.previewed.bundle, &kept.previewed.digest, false);
+    vault.retry(None, kept.previewed.bundle, &kept.previewed.digest, true);
     vault.ticks(6);
     assert_eq!(vault.state_of(kept.previewed.bundle), DeliveryState::Sent);
     let shown = vault.read_bundle(None, kept.previewed.bundle);
@@ -502,24 +506,32 @@ fn a_bad_gateway_answer_leaves_the_send_uncertain_and_an_admins_retry_sends_noth
     }
 }
 
-/// The other side of the old rule: a client's refusal proves non-delivery. The code host answers 404 (the
-/// repository is not there): the send is "not delivered", and an Admin's retry, a new act that asks, sends it.
+/// A 404 from the code host (the repository is not there): the pack is told "failed" and no status, so it
+/// cannot prove a non-delivery. The send stays not known; an Admin's retry sends nothing; the Owner's own
+/// retry that says so is the person's word that sends it.
 #[test]
-fn a_not_found_answer_is_not_delivered_and_an_admins_retry_sends_it_after_the_yes() {
+fn a_not_found_answer_stays_not_known_an_admins_retry_sends_nothing_and_the_owners_own_retry_sends_it() {
     let mut vault = Vault::installed();
     let ada = vault.let_in_an_admin("Ada");
     let kept = vault.with_a_preview(None);
     vault.far.lock().expect("the code host").repository_not_found = true;
     vault.send(None, kept.previewed.bundle, &kept.previewed.digest);
     let receipts = vault.ticks(6);
-    assert!(receipts.iter().any(|r| r.verb == verbs::SEND_SETTLE && r.word == Some(words::NOT_DELIVERED)), "{receipts:?}");
-    assert_eq!(vault.state_of(kept.previewed.bundle), DeliveryState::NotDelivered);
+    assert!(receipts.iter().any(|r| r.verb == verbs::SEND_SETTLE && r.word == Some(words::UNCERTAIN)), "{receipts:?}");
+    assert_eq!(vault.state_of(kept.previewed.bundle), DeliveryState::Uncertain);
     vault.far.lock().expect("the code host").repository_not_found = false;
     let answer = vault.retry(Some(ada.key.clone()), kept.previewed.bundle, &kept.previewed.digest, false);
-    assert!(matches!(answer, CallAnswer::Held { .. }), "an Admin's retry of a send proved not delivered asks: {answer:?}");
-    vault.confirm_the_one_open_ask();
+    let mut refusals: Vec<_> = match answer {
+        CallAnswer::Held { .. } => vault.confirm_every_open_ask().1,
+        CallAnswer::Refused { refusal, .. } => vec![refusal],
+        other => panic!("an Admin's retry of a send that is not known is not done: {other:?}"),
+    };
+    refusals.extend(vault.ticks_and_refusals(6).1);
+    assert!(refusals.iter().any(|refusal| refusal.word == words::WRONG_STATE), "{refusals:?}");
+    assert!(vault.far.lock().expect("the code host").filed.is_empty(), "the Admin's retry filed nothing");
+    vault.retry(None, kept.previewed.bundle, &kept.previewed.digest, true);
     vault.ticks(6);
-    assert_eq!(vault.far.lock().expect("the code host").filed.len(), 1, "the retry filed the one issue");
+    assert_eq!(vault.far.lock().expect("the code host").filed.len(), 1, "the Owner's own retry filed the one issue");
     assert_eq!(vault.state_of(kept.previewed.bundle), DeliveryState::Sent);
 }
 

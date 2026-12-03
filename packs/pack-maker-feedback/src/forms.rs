@@ -113,12 +113,13 @@ pub enum DeliveryState {
     Going,
     /// The maker's host answered and took it.
     Sent,
-    /// Nobody can say whether the maker's host holds it: no answer, an answer that proves nothing, a timeout or
-    /// a conflict (408, 409), a redirect, a server's failure. It is never sent again by itself, and only an
-    /// Owner's own `feedback.retry` that says so sends it again.
+    /// The pack cannot say whether the maker's host holds it: no answer, an answer that proves nothing, a
+    /// timeout or a conflict (408, 409), a redirect, a server's failure, and every send the core words "failed"
+    /// (it hands no status). It is never sent again by itself, and only an Owner's own `feedback.retry` that
+    /// says so sends it again.
     Uncertain,
-    /// Proved not delivered: no byte left, or the maker's host refused it as a client's fault (a 4xx that is
-    /// not 408 or 409). `feedback.retry` is a new act.
+    /// Proved not delivered by a whole answer the body read itself: a client's refusal (a 4xx that is not 408
+    /// or 409). `feedback.retry` is a new act.
     NotDelivered,
 }
 

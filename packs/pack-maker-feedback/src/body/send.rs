@@ -144,7 +144,8 @@ pub(super) fn send(body: &FeedbackBody, cx: &ActContext, view: &dyn View, core: 
 }
 
 /// `feedback.retry`: a new act that sends again a send proved not delivered (a bundle's, or a settled digest's);
-/// a send whose outcome stayed unknown only by an Owner's own call that says so.
+/// a send whose outcome stayed unknown only by an Owner's own call that says so. "Proved" is the body's own
+/// reading of a whole answer ([`end_of_answer`]); a send the core words "failed" is not proved (see `settle`).
 pub(super) fn retry(body: &FeedbackBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, recipients: &[Recipient], args: RetryArgs) -> Result<Answer, Refusal> {
     let by_the_owner = core.owners().is_ok_and(|owners| cx.actor_is_owner(&owners)) && !core.called_by_a_body();
     if args.outcome_unknown && !by_the_owner {
@@ -169,11 +170,13 @@ pub(super) fn settle(cx: &ActContext, view: &dyn View, told: OutcomeTold) -> Res
         // A whole answer: the body reads its status by the old rule itself, whatever the host made of it. An
         // answer that does not read proves nothing.
         OutsideOutcome::Sent { answer } => FarAnswer::read(&answer).map_or(DeliveryState::Uncertain, |answer| end_of_answer(row.to_the_code_host, &answer)),
-        // The core's word that it did not happen: no byte left, or the maker's host refused it (the core tells
-        // a client's refusal by this word and hands no status: a 408 or a 409 is not told apart, need MAKER-N4).
+        // The core's word that the request failed. It tells every client's refusal by this word and hands no
+        // status, so a 408 or a 409, which can follow an accepted send, is not told apart from a 404 (request
+        // MAKER-N4). Held closed for a second send: the end stays not known, the word is kept, and only the
+        // Owner's own retry that says so sends again.
         OutsideOutcome::Failed { word } => {
             row.failed_with = Some(word);
-            DeliveryState::NotDelivered
+            DeliveryState::Uncertain
         }
         OutsideOutcome::NotConfirmed => DeliveryState::Uncertain,
     };
