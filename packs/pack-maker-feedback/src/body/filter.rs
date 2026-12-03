@@ -164,3 +164,43 @@ pub(super) fn filtered(cx: &ActContext, core: &dyn CoreCalls, bundle: &FeedbackB
         None => Ok(whole.ok()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The hub's call form spelt again in this file is the hub's own: a call that holds every kind of part, a
+    /// tool and every optional field, encoded by the copy, is read by the hub's own crate, says the same by
+    /// every name of a field and a variant, and encodes back to the same bytes.
+    #[test]
+    fn the_copied_form_of_the_hubs_call_is_the_hubs_own_bytes_and_names() {
+        let parts = vec![
+            Part::Text { text: "t".into(), signature: Some("s".into()) },
+            Part::Reasoning { text: "r".into(), signature: None, kind: ReasoningKind::Summary, data: Some("d".into()) },
+            Part::ToolCall { call_id: "c".into(), name: "n".into(), input: "{}".into(), signature: None },
+            Part::ToolResult { call_id: "c".into(), output: "o".into(), is_error: true },
+            Part::Image { media_type: "image/png".into(), image: ImageContent::Url { url: "https://images.example/a.png".into() } },
+            Part::Audio { media_type: "audio/wav".into(), data: "AA==".into() },
+            Part::Vector { values: vec![0.5, -1.0] },
+            Part::Score { index: 2, score: 0.25 },
+            Part::ImageMask { media_type: "image/png".into(), image: ImageContent::Base64 { data: "AA==".into() } },
+        ];
+        let roles = [Role::System, Role::User, Role::Assistant, Role::Tool];
+        let asked = CallAsked {
+            bind: Bind::Purpose(TAG_PURPOSE.into()),
+            messages: roles.into_iter().map(|role| Message { role, parts: parts.clone() }).collect(),
+            tools: vec![ToolSpec { name: "n".into(), description: "d".into(), input_schema: "{}".into() }],
+            params: BTreeMap::from([("k".to_string(), "v".to_string())]),
+            schema: Some("{}".into()),
+            deadline: Some(Moment(7)),
+            nobody_waits: true,
+            voice: Some("v".into()),
+        };
+        let bytes = postcard::to_allocvec(&asked).expect("plain data");
+        let theirs: pack_model_routing::forms::CallAsked = postcard::from_bytes(&bytes).expect("the hub's own form reads the copy's bytes");
+        assert_eq!(format!("{theirs:?}"), format!("{asked:?}"), "every field and variant by its name");
+        assert_eq!(postcard::to_allocvec(&theirs).expect("plain data"), bytes);
+        let by_role: pack_model_routing::forms::CallAsked = postcard::from_bytes(&postcard::to_allocvec(&CallAsked { bind: Bind::Role("tagger".into()), ..asked }).expect("plain data")).expect("read");
+        assert!(format!("{by_role:?}").contains("Role(\"tagger\")"));
+    }
+}
