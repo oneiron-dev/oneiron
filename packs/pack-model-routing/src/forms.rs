@@ -722,8 +722,12 @@ pub enum Unable {
     /// The call is off the record and this offer's filler has not said that its entry keeps no answer
     /// (`model.answer_kept`): it is not asked.
     AnswerKept,
-    /// Its row is marked as an outside agent ([`OfferRow::outside_agent`]): no walk hands a call to it. An attempt that
-    /// names it is served.
+    /// Its row is marked as an outside agent ([`OfferRow::outside_agent`]): a walk hands it no call and takes no answer
+    /// of it; an attempt that names it is served. IN A WALK'S RECORD OF THE OFFERS IT PASSED OVER this reason does not
+    /// always mean that the offer was handed nothing. It also stands for an offer a request LEFT for, whose answer
+    /// was not taken: the offer was marked while the rung's fill was held, by a change that did not end the held fill
+    /// (one that arrived from another machine of the vault: the need MR-10), and the yes sent the request made before
+    /// the mark. The form has no reason of its own for a request that left; its next version gets one.
     OutsideAgent,
 }
 

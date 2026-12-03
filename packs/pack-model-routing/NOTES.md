@@ -776,3 +776,50 @@ the Gate's `call/nested.rs`, `call/held.rs` and `tick.rs` (for the ids of a nest
 ask's reply in `core-checkin`; the stored form's reader and the row store in `core-rows`; one test of `pack-tagging`
 (how an ask is answered with a no) and one form of `pack-commitments` (a field added to a stored form); and of the old
 tree `dispatch_byoa/validate.rs` and `connector.rs`, `llm/manifest.rs` and `llm/registry.rs`.
+
+## The sixteenth run (a mend run of the second reading of the fourteenth run, after landing 93): what changed and why
+- THE NUMBERS (measured on the builders' machine): 7,305 lines of Rust, 3,482 of them tests (`tools/check_budget.py`).
+  The run added 48 lines of code and took out 39, added 74 lines of tests and took out 72. No old line is newly
+  ported. `cargo check -p pack-model-routing` after a one-line edit: 4.2 s (load about 13 on 30 threads).
+  `cargo test -p pack-model-routing`: 155 tests (88 of the crate, 67 through the base host in one binary), all pass,
+  4.4 s to 16.8 s by the load.
+- WHAT A FILL IS BOUND TO (the reading's new HIGH, and the first reading's H3). An envelope holds ONE row. The
+  fourteenth run bound the fill of a call that named no turn to the offer's own row; on one machine that lost a mark
+  of the same offer put at an inner place (another key) and every change of the provider's or the model's row. Now a
+  fill is bound to the place's FILL TURN wherever one stands, whether the call named it or not: every catalogue verb
+  of the machine puts the turn again at its place and inside it. Only where no turn stands (an attempt of a caller's
+  own where no walk bound before) is it bound to the offer's row. WHAT THIS COSTS: the turn is one machine's, so a
+  change that arrives from another machine no longer ends the held fill of a call that named no turn (the
+  fourteenth run's door of two machines is today's pin again, for both kinds of call). The turn AND the rows that
+  travel cannot both be bound while an envelope holds one row: the need MR-10 (rows that only end a held fill), or
+  an envelope of more than one row.
+- NOT BUILT, AND WHY: the pack hearing its own kinds (`model.offer`, `model.provider`, `model.model`) and putting the
+  turns again when a row arrives from another machine. It would close the gap on the home machine with no change of
+  the core. Its costs are not measured: the entry that hears runs at a tick, after the change (a yes given before
+  that tick still sends), it runs on the home machine alone, and a change this machine's own verb made is heard too,
+  so a fill held between that change and the tick would be ended though its request is made from the rows as they
+  stand (told apart only by the rows' moments). A next run measures it or leaves it to MR-10.
+- A VOICE (two MED). The walk chooses its rungs from the binding it kept and from nothing else. A voice written
+  `<provider>/<voice>` goes to the able offers of that provider or ends `model.voice_not_served`; a first part that
+  is the provider of no able offer of the binding is no longer read as a voice with no provider. A voice with no `/`
+  is of the provider of the role's first bound offer; the kept binding does not hold the order across able and
+  resting offers, so where ANY offer of the role rests at the bind such a call ends `model.voice_not_served` with
+  nothing sent. This refuses more than the rule asks (a resting offer that came AFTER the first able one refuses
+  too): exact once `Bound` carries the first bound offer's provider, a change of a published form that this run did
+  not make. When every offer of the voice's provider failed, the call ends with the same word and names the last
+  failure in its text. `Catalogue::voice_of` is gone: no row is read for a voice.
+- THE RECORD OF A MARKED OFFER (MED). `Unable::OutsideAgent` in a walk's record can stand for an offer a request left
+  for, whose answer was not taken (reached only through the two-machine gap now). No variant was added; the
+  variant's doc says what it can mean. `FailureClass::CutAfterSend` was read for this case and not used: it says
+  that whether the request was served is not known, which is untrue of an answered fill, and the walk ends a call on
+  it instead of handing on.
+- NOT DONE IN THIS RUN: the one ask of a pack's job whose DIRECT attempt names a turn that does not stand, and the
+  held call that names an absent turn and is ended by the walk's first put of it. The cause of the first, read in
+  the code: where no turn stands the attempt binds its fill to the offer's row, which the held call did not name.
+  A row that is absent cannot be bound (an envelope names a version). The way that needs no core: the caller calls
+  `model.bind` once, outside its held call, so that the turn stands at its ask. Not proven by a door.
+- PUTS AGAIN (landing 79): no row of this pack is put with a source; the turn, the cooldown rows and the here rows
+  are put again with none. `CoreCalls::inner_outcome` (the need MR-12, built by the core): not taken up in this
+  run; the door that pins the walk's `model.not_confirmed` after a removed row stands as it was.
+- Files opened outside this folder in this run: 5 (`core/core-pack-api/src/body.rs`, `core/core-gate/src/call.rs`,
+  `core/core-gate/src/call/held.rs`, `packs/GUIDE.md`, `tools/test_change.py`).
