@@ -123,6 +123,38 @@ fn a_recovery_phrase_is_named_in_every_named_layout_of_a_stored_body() {
     assert_eq!(first_pattern_in(&pc(&("a title", words.join(", "), "a plain line")), None), Some(RECOVERY_PHRASE));
 }
 
+/// The reading of c-gate-18e, HIGH: at a run's edge the glued letters (a length byte, a field before or after) may
+/// end or start a longer list word than the phrase's own first or last word (`title` + `G` + `host` reads `ghost`).
+/// Each layout the table names with letters glued at an edge, drawn over 3,000 phrases made from a counter (no
+/// random source): every phrase is named.
+#[test]
+fn a_phrase_with_letters_glued_at_its_edges_is_named_for_every_drawn_phrase() {
+    let id = (1u8, [b'k'; 32]);
+    let y100 = "y".repeat(100);
+    let layouts: [(&str, fn(&str, &[&str], &(u8, [u8; 32]), &str) -> Vec<u8>); 11] = [
+        ("after a text field", |p, _, _, _| pc(&("a title", p))),
+        ("after an id whose last byte is printable", |p, _, id, _| pc(&(id, p, b'z'))),
+        ("after a number", |p, _, _, _| pc(&(65u32, p, "x"))),
+        ("a capital first letter", |p, w, _, _| pc(&("a title", format!("{}{}", capital(w[0]), &p[w[0].len()..]), "a plain line"))),
+        ("Title Case", |_, w, _, _| pc(&("a title", w.iter().map(|w| capital(w)).collect::<Vec<_>>().join(" "), "a plain line"))),
+        ("words joined by ' - '", |_, w, _, _| pc(&("a title", w.join(" - "), "a plain line"))),
+        ("words joined by ' / '", |_, w, _, _| pc(&("a title", w.join(" / "), "a plain line"))),
+        ("a hook's work bytes, a list joined by ', '", |_, w, _, _| pc(&("a title", w.join(", "), "a plain line"))),
+        ("w1, .. w12 (ledger)", |_, w, _, _| pc(&("a title", format!("{} (ledger)", w.join(", ")), "a plain line"))),
+        ("recovery phrase: P, a 100-byte text after", |p, _, _, y| pc(&("a title", format!("recovery phrase: {p}"), y))),
+        ("backup of 3 May: P, a 100-byte text after", |p, _, _, y| pc(&("a title", format!("backup of 3 May: {p}"), y))),
+    ];
+    let phrases: Vec<String> = (0..3_000u32).map(|n| phrase_of(&Sha256::digest(n.to_be_bytes())[..16])).collect();
+    let missed: Vec<String> = layouts
+        .iter()
+        .filter_map(|(name, body)| {
+            let missed: Vec<&String> = phrases.iter().filter(|p| first_pattern_in_stored(&body(p, &p.split(' ').collect::<Vec<_>>(), &id, &y100), None) != Some(RECOVERY_PHRASE)).collect();
+            (!missed.is_empty()).then(|| format!("{name}: {} of 3000, the first: {}", missed.len(), missed[0]))
+        })
+        .collect();
+    assert!(missed.is_empty(), "phrases not named: {missed:#?}");
+}
+
 /// The draw of a list word for row `row` of a rate: from a digest, so the rows are the same on every run.
 fn drawn(seed: [u16; 4]) -> &'static str {
     let digest = Sha256::digest(seed.iter().flat_map(|n| n.to_be_bytes()).collect::<Vec<u8>>());
@@ -131,7 +163,9 @@ fn drawn(seed: [u16; 4]) -> &'static str {
 
 /// The false refusals of ordinary lists, counted: a row `("tags", N list words, "a plain line")`, the words drawn at
 /// random and joined by `", "`, `" "` or `"\n- "`, 400 rows each. A 12-word list is a phrase when its checksum holds
-/// (1 in 16 by BIP39): exactly those rows are refused. A longer list is refused at the rate of the contract's windows
+/// (1 in 16 by BIP39): every such row is refused. A row whose length letter, glued to its first word, makes another
+/// list word is read both ways (the reading of c-gate-18e, HIGH), so it is also refused when the other reading's
+/// checksum holds; those rows count against the bound. A longer list is refused at the rate of the contract's windows
 /// at its ends: N = 13 or 14, two windows of 12 words (2 in 16); N = 20, two of 18 (2 in 64, 3.1 in 100); N = 24, the
 /// whole run (1 in 256); N = 30 or 60, none. The bound is that rate and three standard deviations of 400 draws.
 #[test]
@@ -144,7 +178,7 @@ fn a_row_of_list_words_as_tags_is_refused_no_more_often_than_the_checksum_allows
                 let tags: Vec<&str> = (0..n).map(|i| drawn([kind, n, row, i])).collect();
                 let named = first_pattern_in_stored(&pc(&("tags", tags.join(joint), "a plain line")), None) == Some(RECOVERY_PHRASE);
                 let is_a_phrase = n == 12 && first_pattern_in(tags.join(" ").as_bytes(), None) == Some(RECOVERY_PHRASE);
-                assert!(n != 12 || named == is_a_phrase, "tags joined by {joint:?}, N = 12, row {row}: refused {named}, a phrase {is_a_phrase}");
+                assert!(named || !is_a_phrase, "tags joined by {joint:?}, N = 12, row {row}: a phrase that is not refused");
                 refused += usize::from(named);
             }
             let (windows, checksum_bits) = match n {

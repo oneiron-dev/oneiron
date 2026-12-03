@@ -7,8 +7,9 @@
 // each run of ASCII digits read as one 0 and each byte that is neither printable ASCII nor a blank read as one
 // framing byte; a gap of more than 6 bytes, or one that holds a non-ASCII letter, breaks. A UNIFORM RUN is a maximal
 // sequence of list words whose gaps have one class. Its first word may carry letters before it (a length byte that
-// is a letter, a field's last letters: the longest list word that ends them; a list word that starts with a capital
-// or follows a byte of framing is also read without its first letter), its last word letters after it (the longest list word that starts them). A PHRASE is the whole
+// is a letter, a field's last letters: each list word that ends them; a list word that starts with a capital
+// or follows a byte of framing is also read without its first letter), its last word letters after it (each list
+// word that starts them); the checksum chooses among those readings. A PHRASE is the whole
 // run when its length is 12, 15, 18, 21 or 24 and the checksum holds, or a window of such a length at either end of
 // the run that leaves at most 2 of its words outside. Not promised: a phrase cut in pieces across rows, encoded, or
 // spelled with gaps of more than one class.
@@ -70,10 +71,21 @@ struct Word {
     /// Its letters are a list word.
     whole: Option<u16>,
     /// As a run's first word: the whole word (and the list word after its first letter when that may be a length
-    /// byte), or else the longest list word that ends its letters.
-    first: [Option<(u16, usize)>; 2],
-    /// As a run's last word: the whole word, or else the longest list word that starts its letters.
-    last: Option<(u16, usize)>,
+    /// byte), or else each list word that ends its letters, the longest first. Filled from the front.
+    first: Readings,
+    /// As a run's last word: the whole word, or else each list word that starts its letters, the longest first.
+    last: Readings,
+}
+
+/// The readings of a word at a run's edge, each a list word with the span it covers: one for each length of list
+/// word, 3 to [`MAX_LIST_WORD_LEN`] letters.
+type Readings = [Option<(u16, usize)>; MAX_LIST_WORD_LEN - 2];
+
+/// The readings in `found`, packed from the front.
+fn readings(found: impl Iterator<Item = (u16, usize)>) -> Readings {
+    let mut out = [None; MAX_LIST_WORD_LEN - 2];
+    out.iter_mut().zip(found).for_each(|(slot, reading)| *slot = Some(reading));
+    out
 }
 
 /// The letters of the word being read: the first and the last [`MAX_LIST_WORD_LEN`], case folded.
@@ -107,10 +119,14 @@ impl Letters {
         let whole = (self.len <= MAX_LIST_WORD_LEN).then(|| list_word_of(head)).flatten();
         let ending = |k: usize| list_word_of(&tail[kept - k..]).map(|i| (i, end - k));
         let first = match whole {
-            Some(i) => [Some((i, self.start)), (self.may_lead && kept > 3).then(|| ending(kept - 1)).flatten()],
-            None => [(3..=kept).rev().find_map(ending), None],
+            Some(i) => readings([Some((i, self.start)), (self.may_lead && kept > 3).then(|| ending(kept - 1)).flatten()].into_iter().flatten()),
+            None => readings((3..=kept).rev().filter_map(ending)),
         };
-        let last = whole.map(|i| (i, end)).or_else(|| (3..=kept).rev().find_map(|k| list_word_of(&head[..k]).map(|i| (i, self.start + k))));
+        let starting = |k: usize| list_word_of(&head[..k]).map(|i| (i, self.start + k));
+        let last = match whole {
+            Some(i) => readings(std::iter::once((i, end))),
+            None => readings((3..=kept).rev().filter_map(starting)),
+        };
         Word { whole, first, last }
     }
 }
@@ -173,11 +189,12 @@ impl Run {
             for at in [0, n - p] {
                 let (from, to) = (&words[at], &words[at + p - 1]);
                 // A word inside the run reads as its whole word only.
-                let firsts = if at == 0 { from.first } else { [from.first[0].filter(|_| from.whole.is_some()), None] };
-                let last = if at + p == n { to.last } else { to.last.filter(|_| to.whole.is_some()) };
+                let whole_only = |word: &Word, edge: Readings| if word.whole.is_some() { readings(edge[0].into_iter()) } else { [None; MAX_LIST_WORD_LEN - 2] };
+                let firsts = if at == 0 { from.first } else { whole_only(from, from.first) };
+                let lasts = if at + p == n { to.last } else { whole_only(to, to.last) };
                 let middle: Option<Vec<u16>> = words[at + 1..at + p - 1].iter().map(|w| w.whole).collect();
-                let (Some((last, end)), Some(middle)) = (last, middle) else { continue };
-                for (first, start) in firsts.into_iter().flatten() {
+                let Some(middle) = middle else { continue };
+                for ((first, start), (last, end)) in firsts.into_iter().flatten().flat_map(|f| lasts.into_iter().flatten().map(move |l| (f, l))) {
                     let indices: Vec<u16> = std::iter::once(first).chain(middle.iter().copied()).chain(std::iter::once(last)).collect();
                     if phrase(&indices) {
                         out.push((start, end));
@@ -204,7 +221,7 @@ pub(super) fn phrase_spans(bytes: impl IntoIterator<Item = u8>) -> Vec<(usize, u
             if letters.len > 0 {
                 let word = letters.word(at);
                 let class = class_of(&gap, gap_len);
-                let joins = word.last.is_some() && class.is_some();
+                let joins = word.last[0].is_some() && class.is_some();
                 if joins && !run.words.is_empty() && run.class.is_none_or(|k| Some(k) == class) {
                     run.push(word);
                     run.class = class;
