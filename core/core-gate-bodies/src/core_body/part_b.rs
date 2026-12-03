@@ -48,6 +48,8 @@ pub mod grant;
 pub mod line;
 #[path = "machine.rs"]
 pub mod machine;
+#[path = "pack_tap.rs"]
+pub mod pack_tap;
 #[path = "people.rs"]
 pub mod people;
 #[path = "replica.rs"]
@@ -68,6 +70,7 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
     all.extend(checkin::verbs());
     all.extend(replica::verbs());
     all.extend(vault::verbs());
+    all.extend(pack_tap::verbs());
     all
 }
 
@@ -350,6 +353,8 @@ pub(crate) mod testing {
                 times: Times { recording: Moment(self.at), authority: Moment(self.at) },
                 signer: None,
                 large_bytes_of: &|_| Vec::new(),
+                called_by: None,
+                parent_fields: &[],
             }
         }
         pub fn cx(&self, actor: PersonId, act: &str) -> ActContext {

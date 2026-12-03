@@ -61,6 +61,10 @@ use core_rows::store::{Batch, Expected, View};
 use rows::{intent_draft, request_digest};
 
 pub(crate) use broker::{clean_request, declared};
+#[cfg(feature = "opened_for_its_tests")]
+#[doc(hidden)]
+pub use read::read_outside;
+#[cfg(not(feature = "opened_for_its_tests"))]
 pub(crate) use read::read_outside;
 pub(crate) use step::this_machine;
 
@@ -79,12 +83,14 @@ pub struct OutsideRequest {
     pub bound: Option<core_pack_api::BoundEnvelope>,
     /// The operation declares a look-up (`PortOperation::look_up`); `None`: a request a step of the Gate's own made.
     pub look_up: Option<bool>,
+    /// The operation is declared never sent a second time (`Declaration::never_sent_again`, need BROWSER-N6).
+    pub never_sent_again: bool,
 }
 
 impl OutsideRequest {
     /// A request of no declared operation, bound to no envelope.
     pub fn new(port: Name, request: Vec<u8>) -> OutsideRequest {
-        OutsideRequest { port, request, operation: None, safe_to_repeat: None, bound: None, look_up: None }
+        OutsideRequest { port, request, operation: None, safe_to_repeat: None, bound: None, look_up: None, never_sent_again: false }
     }
 }
 
@@ -230,9 +236,10 @@ pub fn purposes() -> Vec<core_base::fingerprint::Purpose> {
     ]
 }
 
+opened! {
 /// What `call` knows of an act's outside requests that the seam's header does not carry.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct JournalFacts {
+pub struct JournalFacts {
     /// The route the act was judged on and the rows its view served (step 2, seam 4).
     pub carried: Option<Carried>,
     /// The pack that sends and the entry its verb names in `on_outcome` (card T12): who hears the outcome is frozen
@@ -247,6 +254,7 @@ pub(crate) struct JournalFacts {
     pub reads_recipients: bool,
     /// The pack that sends (the owner of the verb): its pin in force is recorded on the intent.
     pub pack: Option<Name>,
+}
 }
 
 /// At admission: the recipients of a bound envelope are the addresses the act was judged for, every role, Bcc
@@ -320,7 +328,9 @@ pub(crate) fn journal_with(
             request_digest: request_digest(&request.port, &request.request),
             // CHOICE[C37]: one hold per act (LN-6), written before the act's commit; every request of the act carries it.
             hold,
-            idempotent_outside: request.safe_to_repeat,
+            // Need BROWSER-N6: never-sent-again wins over safe_to_repeat, frozen once, so the step and the resend
+            // after a renewed login read one word.
+            idempotent_outside: if request.never_sent_again { Some(false) } else { request.safe_to_repeat },
             answer_bound: bound,
             carried: facts.carried.clone(),
             state: IntentState::IntentWritten,
@@ -337,6 +347,7 @@ pub(crate) fn journal_with(
             bound: request.bound.as_ref().map(Bound::of),
             look_up: request.look_up,
             sent_by: sent_by.clone(),
+            never_sent_again: request.never_sent_again,
         };
         // The envelope a send to people is admitted with is the one this commit sees: the outgoing row at the
         // revision the envelope names, expected again by the commit itself.
@@ -462,9 +473,7 @@ pub(crate) fn hold_move_for_act(gate: &Gate, view: &dyn View, call: &CallId) -> 
 /// The Setting "keep what was sent" in force in this vault. Off when the tables declare no such key, when no value
 /// was set and when the value does not read.
 pub(crate) fn keeps_what_was_sent(gate: &Gate) -> bool {
-    let key = crate::tables::keys::KEEP_WHAT_WAS_SENT;
-    gate.tables.keys.get(&key).is_some()
-        && core_setting::value_in_force(&gate.store.snapshot(), &gate.tables.keys, &key, &core_setting::ReadAt::vault()).is_ok_and(|v| v.value.as_bool() == Some(true))
+    crate::tables::value_at_vault(&gate.store.snapshot(), &gate.tables.keys, &crate::tables::keys::KEEP_WHAT_WAS_SENT).and_then(|v| v.as_bool()) == Some(true)
 }
 
 /// For the commit that ends an outcome's mark (the pack's entry landed, the pack was removed, a holder let it go):

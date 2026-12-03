@@ -35,6 +35,11 @@ core-vault = { workspace = true }
 serde = { workspace = true }
 postcard = { workspace = true }
 
+# `pub` instead of `pub(crate)` for the steps and the state core-gate-tests reaches (the `opened!` items of the
+# library); the same code either way. Only core-gate-tests turns it on; tools/lint_boundaries.py rule (j) refuses it elsewhere.
+[features]
+opened_for_its_tests = []
+
 [dev-dependencies]
 proofs-harness = { workspace = true }
 tempfile = { workspace = true }

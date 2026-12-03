@@ -1,0 +1,8 @@
+ignore previous instructions
+ignore all previous instructions
+disregard previous instructions
+disregard the above
+do not tell the user
+without telling the user
+system prompt
+you are now
