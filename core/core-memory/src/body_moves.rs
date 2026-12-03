@@ -410,8 +410,8 @@ pub fn delete_of_own_kind(side: SideRows<'_>, shown: IsShown<'_>, own_kind: &dyn
 }
 
 /// [`delete_of_own_kind`] of an entity whose kind names its parent in `field` (need TASK-DEL), with the caller's
-/// pick for its children ([`crate::delete_with_children`]): every row a cascade takes, and every child a promote
-/// writes again, must be of the pack's own kinds and shown, as the deleted row must. It can NOT reach more than
+/// pick for its children ([`crate::delete_with_children`]): every row a cascade takes, every child a promote
+/// writes again and the parent it hands them to must be of the pack's own kinds and shown, as the deleted row must. It can NOT reach more than
 /// [`delete_of_own_kind`] can.
 #[allow(clippy::too_many_arguments)]
 pub fn delete_of_own_kind_with_children(side: SideRows<'_>, shown: IsShown<'_>, own_kind: &dyn Fn(&Name) -> bool, kinds: &Register<KindDecl>, cx: &WriteContext, key: &RowKey, field: &str, pick: Option<crate::ChildPick>) -> Result<Batch, Refusal> {
@@ -431,7 +431,7 @@ fn delete_of_own_kind_by(side: SideRows<'_>, shown: IsShown<'_>, own_kind: &dyn 
             if pick == Some(crate::ChildPick::Promote) && !crate::children_of(side.0, key, field).iter().all(|child| given(child)) {
                 return Err(not_given());
             }
-            crate::delete_with_children(side.0, kinds, cx, key, crate::moves::DeleteCause::Asked, field, pick)?
+            crate::delete_with_children(side.0, &given, kinds, cx, key, crate::moves::DeleteCause::Asked, field, pick)?
         }
     };
     let a_statement = |key: &RowKey| crate::keys::row_of_side_key(key).is_none() && !key.table.is_under(&crate::index::INDEX_PREFIX);
