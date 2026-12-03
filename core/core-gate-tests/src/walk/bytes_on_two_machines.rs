@@ -231,3 +231,28 @@ fn g3_a_row_deleted_and_made_again_later_reaches_the_second_machine() {
     assert!(a.store.snapshot().get(&page_key()).is_some(), "the first machine holds the row written again");
     assert!(b.gate.store.blobs_of_row(&page_key()).contains(&BlobHash::of(&again)), "the second machine holds it with its bytes");
 }
+
+/// The door of a received row's parts: the second machine stages each part on its disk the moment it is whole, so
+/// the bytes it holds in working memory (every byte served to it, less the parts on its disk) are never more than one
+/// part, here for a row of five parts past 256 MiB (the old bound of an act's sum) with no Setting; the row lands
+/// with all five.
+#[test]
+fn g3_a_received_row_past_256_mib_holds_at_most_one_part_in_memory() {
+    let f = Folders::new();
+    let (mut a, mut b) = two_with_shelf(&f);
+    let (parts, len) = (5u64, 52 * 1024 * 1024);
+    let me = owner(&a);
+    done(call(&mut a, me, "keep parts", "shelf.keep_parts", &Ask { name: "page".into(), from: parts, len, ..Ask::default() }, home(), at(4_000)));
+    let (ma, mb) = (MachineId(a.machine), MachineId(b.gate.machine));
+    let (to_b, store) = (a.units_for(mb, at(4_100)), b.folders.store());
+    let (mut served, mut most_held) = (0u64, 0u64);
+    let report = b.gate.receive_asking(ma, to_b, at(4_110), &mut |ask| {
+        most_held = most_held.max(served - files_of_bytes(store.clone()) as u64 * len);
+        let piece = a.piece_for(mb, ask, at(4_110))?;
+        served += decode_piece(&piece)?.bytes.len() as u64;
+        Ok(piece)
+    });
+    assert!(report.refused.is_empty(), "nothing refused: {:?}", report.refused);
+    assert_eq!((served, b.gate.store.blobs_of_row(&page_key()).len()), (parts * len, parts as usize), "the row lands with every part");
+    assert!(most_held <= len, "at most one part in working memory at once, held {most_held} bytes");
+}

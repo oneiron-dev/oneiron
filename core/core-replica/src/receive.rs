@@ -304,10 +304,10 @@ pub fn receive(view: &dyn View, unit: &Unit, h: &Handed<'_>) -> Result<Taken, Re
 pub fn receive_with_bytes(view: &dyn View, unit: &Unit, h: &Handed<'_>, bytes: &BytesHere<'_>, unit_bound: BytesBound<'_>) -> Result<Received, Refusal> {
     let mut lacking = Vec::new();
     let taken = take(view, unit, h, Cuts::Moments(h.removed_through), Some(bytes), &mut lacking)?;
-    // The bytes of ONE unit that would be held in working memory at once: what is lacking and what
-    // is gathered. Past the bound the unit is refused before a byte is asked; the sum is of the
-    // lengths the far side stated, and nothing is sized by them or by their count.
-    let in_all = lacking.iter().map(|u| u.len).chain(bytes.gathered.iter().map(|g| g.bytes().len() as u64)).fold(0u64, u64::saturating_add);
+    // The bytes of ONE unit: what is lacking and what is gathered (each part staged as it is whole).
+    // Past the bound the unit is refused before a byte is asked; the sum is of the lengths the far
+    // side stated, and nothing is sized by them or by their count.
+    let in_all = lacking.iter().map(|u| u.len).chain(bytes.gathered.iter().map(|g| g.len())).fold(0u64, u64::saturating_add);
     if in_all > unit_bound.max_bytes {
         return Err(over_the_bound(in_all, unit_bound));
     }

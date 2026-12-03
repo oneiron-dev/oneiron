@@ -58,7 +58,7 @@ use core_rows::memory::{WriteContext, Writer, WriterClass};
 use core_memory::index;
 use core_base::register::{Name, Refusal};
 use core_replica::{BytesBound, BytesHere, Gathered, Gathering, MemoryPort, Outcome, Port, Step, Taken, Then, Unit};
-use core_rows::store::{Batch, Draft, Expected, Marker, Op, View, Want};
+use core_rows::store::{Batch, BlobHash, Draft, Expected, Marker, Op, View, Want};
 use crate::tables::{LARGE_BYTES_ONE_DEFAULT, keys};
 use crate::tick::number_in_force;
 use core_vault::SignedAct;
@@ -444,7 +444,7 @@ fn take_unit(gate: &mut Gate, cx: &Receiving, run: &mut Option<RowRun>, unit: &U
     // commits the run first and is judged again on the store as it then is.
     for _ in 0..2 {
         let r = run.get_or_insert_with(|| RowRun::start(gate, cx));
-        let (taken, gathered) = match judge(gate, r, unit, cx, ask) {
+        let (taken, staged) = match judge(gate, r, unit, cx, ask) {
             Ok(Some(judged)) => judged,
             // The row waits for its bytes: nothing of it is written, and it is never counted as known.
             Ok(None) => {
@@ -457,24 +457,21 @@ fn take_unit(gate: &mut Gate, cx: &Receiving, run: &mut Option<RowRun>, unit: &U
             }
         };
         if changes_nothing(r, &taken) {
+            unstage_unheld(gate, r, &staged);
             report.known += 1;
             return;
         }
         if r.conflicts(&taken) {
+            unstage_unheld(gate, r, &staged);
             flush(gate, run, cx, report, ask);
             continue;
         }
-        // The gathered bytes a step binds are staged right before the row is laid; the run takes them back when
-        // its commit does not land (`flush`).
-        for whole in gathered.iter().filter(|g| taken.carried.iter().any(|op| matches!(op, Op::UseBlobFor { hash, .. } if *hash == g.hash()))) {
-            match crate::commit::stage_blob(gate, whole.bytes()) {
-                Ok(hash) => r.staged.push(hash),
-                Err(refusal) => {
-                    report.refused.push(refusal);
-                    return;
-                }
-            }
-        }
+        // The parts were staged as each was whole (`judge`); the run holds those a step binds and takes them back
+        // when its commit does not land (`flush`). A part no step binds is taken back now.
+        let (bound, unbound): (Vec<BlobHash>, Vec<BlobHash>) =
+            staged.into_iter().partition(|g| taken.carried.iter().any(|op| matches!(op, Op::UseBlobFor { hash, .. } if hash == g)));
+        unstage_unheld(gate, r, &unbound);
+        r.staged.extend(bound);
         let rebuild = taken.then.contains(&Then::RebuildTables);
         lay_with_index(r, unit, taken);
         // CK23 where the erase of a person ARRIVES: Check-in's rows of that person here (asks, mode rows, the sudo
@@ -513,7 +510,27 @@ fn erased_person(gate: &Gate, unit: &Unit) -> Option<core_people::PersonId> {
 /// large bytes this machine lacks takes them from the sending machine first (`core_replica::bytes`,
 /// the exchange in order), so that it lands with them or not at all. Gives the answer and the bytes
 /// gathered for it; none when the row waits for its bytes (this receive has no way to ask).
-fn judge(gate: &Gate, r: &RowRun, unit: &Unit, cx: &Receiving, ask: &mut Option<AskSender<'_>>) -> Result<Option<(Taken, Vec<Gathered>)>, Refusal> {
+/// Each part is staged in the Store (sealed on the disk) the moment it is whole and dropped from working memory,
+/// so a row holds at most one part in memory, never all; the hashes of the parts staged are given with the answer,
+/// and when there is no answer they are taken back here.
+fn judge(gate: &mut Gate, r: &RowRun, unit: &Unit, cx: &Receiving, ask: &mut Option<AskSender<'_>>) -> Result<Option<(Taken, Vec<BlobHash>)>, Refusal> {
+    let mut staged = Vec::new();
+    let judged = judge_staging(gate, r, unit, cx, ask, &mut staged);
+    match judged {
+        Ok(Some(taken)) => Ok(Some((taken, staged))),
+        other => {
+            unstage_unheld(gate, r, &staged);
+            other.map(|_| None)
+        }
+    }
+}
+
+/// Takes back parts staged for a row that is not laid, but none the run already holds for a row it lays.
+fn unstage_unheld(gate: &mut Gate, r: &RowRun, staged: &[BlobHash]) {
+    staged.iter().filter(|hash| !r.staged.contains(hash)).for_each(|hash| crate::commit::unstage_blob(gate, hash));
+}
+
+fn judge_staging(gate: &mut Gate, r: &RowRun, unit: &Unit, cx: &Receiving, ask: &mut Option<AskSender<'_>>, staged: &mut Vec<BlobHash>) -> Result<Option<Taken>, Refusal> {
     let h = r.handed.handed();
     let (key, names) = match unit {
         Unit::Row(c) => (Some(&c.key), !c.uses.is_empty()),
@@ -535,15 +552,16 @@ fn judge(gate: &Gate, r: &RowRun, unit: &Unit, cx: &Receiving, ask: &mut Option<
         let (Some(ask), Some(key)) = (ask.as_mut(), key) else { return Ok(None) };
         for lacks in std::mem::take(&mut received.lacking) {
             let mut step = Gathering::begin(key, lacks, one)?;
-            let whole = loop {
+            let (whole, bytes) = loop {
                 match step {
-                    Step::Whole(whole) => break whole,
+                    Step::Whole(whole, bytes) => break (whole, bytes),
                     Step::More(more) => {
                         let piece = ask(&core_replica::encode_ask(&more.next_ask(one)))?;
                         step = more.take(core_replica::decode_piece(&piece)?, one)?;
                     }
                 }
             };
+            staged.push(crate::commit::stage_blob(gate, &bytes)?);
             gathered.push(whole);
         }
         received = here(&gathered)?;
@@ -551,7 +569,7 @@ fn judge(gate: &Gate, r: &RowRun, unit: &Unit, cx: &Receiving, ask: &mut Option<
             return Ok(None);
         }
     }
-    settle_work(r, unit, received.taken, cx).map(|taken| Some((taken, gathered)))
+    settle_work(r, unit, received.taken, cx).map(Some)
 }
 
 /// RN-12: "the higher fence number, then the row's own merge". Run's `settle` gives the row both

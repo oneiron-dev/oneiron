@@ -51,7 +51,7 @@ pub(crate) fn keeper(pack: &'static str) -> Declaration {
     d.effects = vec![EffectDecl { name: of(pack, "keep"), guarded: false }];
     let form = of(pack, "form");
     let work = |item: &str| VerbDecl::write(of(pack, item), form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of(pack, item) }, &[of(pack, "keep")]);
-    d.verbs = vec![work("keep"), work("stage_only"), work("stage_and_refuse"), work("claim"), work("use_elsewhere"), work("drop"), work("replace"), work("keep_scan"), work("keep_by_core"), work("echo"), work("draw_and_refuse"), work("copy_scan"), VerbDecl::read(of(pack, "read_scan"), form.clone(), form.clone()), VerbDecl::read(of(pack, "read"), form.clone(), form.clone())];
+    d.verbs = vec![work("keep"), work("stage_only"), work("stage_and_refuse"), work("claim"), work("use_elsewhere"), work("drop"), work("replace"), work("keep_scan"), work("keep_by_core"), work("echo"), work("draw_and_refuse"), work("copy_scan"), work("keep_parts"), VerbDecl::read(of(pack, "read_scan"), form.clone(), form.clone()), VerbDecl::read(of(pack, "read"), form.clone(), form.clone())];
     d
 }
 
@@ -83,6 +83,14 @@ impl CompiledBody for Keeper {
             "keep" => {
                 let hash = core.stage_blob(&ask.bytes)?;
                 Ok(Answer { output: hash.0.to_vec(), batch: Batch::new().put(file(hash)).use_blob(key, hash), ..Answer::default() })
+            }
+            // `from` parts of `len` bytes each, made here one at a time, staged, and all bound to the file's row.
+            "keep_parts" => {
+                let mut batch = Batch::new().put(file(BlobHash::of(b"")));
+                for n in 0..ask.from {
+                    batch = batch.use_blob(key.clone(), core.stage_blob(&vec![n as u8; usize::try_from(ask.len).map_err(|_| bad())?])?);
+                }
+                Ok(Answer { batch, ..Answer::default() })
             }
             // Staged, and no row of the batch uses them.
             "stage_only" => {
