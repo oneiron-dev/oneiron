@@ -383,14 +383,16 @@ impl NarrowedView {
                     // that declares no rule is given to its pack's body unnarrowed, as before the rule.
                     key.table.is_under(pack) && self.tables.kinds.get(&row.kind).is_some_and(|kind| kind.readers.is_undeclared() || self.plain_row_admits(kind, key, row))
                 } else {
-                    // A row of ANOTHER pack's plain table (the packs' need C-2): given only of a kind this pack
-                    // lists in `hears`, whose own pack declared "anyone in the place" as its readers, in a table of
-                    // that pack's, and where EVERY reader of this act may read the row by that rule: for the entry
-                    // that hears, the pack's own Grant must reach the row's place. A kind with any other rule, or
-                    // with none, is another pack's alone.
+                    // A row of ANOTHER pack's plain table (the packs' needs C-2, CHID-N4): given only of a kind this
+                    // pack lists in `hears`, whose own pack declared "anyone in the place" or "the readers of its
+                    // sources" as its readers, in a table of that pack's, and where EVERY reader of this act may read
+                    // the row by that rule: for the entry that hears, the pack's own Grant must reach the row's place
+                    // (and, by the second rule, every source of it). A kind with any other rule, or with none, is
+                    // another pack's alone.
                     let heard = self.tables.hears.get(pack).is_some_and(|kinds| kinds.contains(&row.kind));
                     let in_its_packs_table = self.tables.kinds.owner_of(&row.kind).is_some_and(|owner| key.table.is_under(owner));
-                    heard && in_its_packs_table && self.tables.kinds.get(&row.kind).is_some_and(|kind| kind.readers == ReaderRule::AnyoneInThePlace && self.plain_row_admits(kind, key, row))
+                    let shared = |rule: &ReaderRule| matches!(rule, ReaderRule::AnyoneInThePlace | ReaderRule::ReadersOfSources);
+                    heard && in_its_packs_table && self.tables.kinds.get(&row.kind).is_some_and(|kind| shared(&kind.readers) && self.plain_row_admits(kind, key, row))
                 }
             }
         }

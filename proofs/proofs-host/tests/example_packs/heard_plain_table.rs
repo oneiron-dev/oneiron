@@ -39,7 +39,7 @@ fn shelf(vault: &mut Vault, key: &[u8], note: &str, place: Place) {
 /// The promise "a pack that hears a kind is told its rows, once": a shelf the Owner puts through the library's
 /// verb is told to the hearing pack at the next tick, which READS it through its own act's view; a second tick
 /// tells nothing again; the shelf dropped is told as gone. A card, a plain row read by the readers of its sources,
-/// is heard by name and never told.
+/// is told too where the pack may read it by that rule (need CHID-N4; `heard_table_read_by_sources`).
 #[test]
 fn a_row_of_another_packs_plain_table_read_by_anyone_in_the_place_is_told_once_to_the_pack_that_hears_it() {
     let mut vault = vault();
@@ -47,14 +47,17 @@ fn a_row_of_another_packs_plain_table_read_by_anyone_in_the_place_is_told_once_t
     shelf(&mut vault, b"poetry", "three books", home());
     let () = vault.owner(verbs::MAKE_CARD, &card(page, "a card of the page"), home());
     let receipts = vault.ticks(8);
-    assert_eq!(own_acts(&receipts).len(), 1, "the entry that hears ran once for the shelf: {receipts:?}");
+    assert_eq!(own_acts(&receipts).len(), 1, "the entry that hears ran once for the shelf and the card: {receipts:?}");
     let first = seen(&mut vault);
-    assert!(matches!(first.as_slice(), [(key, kind, bytes)] if key == b"poetry" && *kind == HEARD_SHELF && *bytes > 0), "the shelf was told and read, the card was not: {first:?}");
+    assert!(first.iter().any(|(key, kind, bytes)| key == b"poetry" && *kind == HEARD_SHELF && *bytes > 0), "the shelf was told and read: {first:?}");
+    assert!(first.iter().any(|(key, kind, bytes)| *key == library::card_key(page).key && *kind == shelf_watch::HEARD_CARD && *bytes > 0), "the card, whose page the pack may read, was told and read: {first:?}");
+    assert_eq!(first.len(), 2, "nothing else: {first:?}");
     assert!(own_acts(&vault.ticks(8)).is_empty(), "told once: further ticks tell nothing again");
 
     let () = vault.owner(verbs::DROP_SHELF, &BareArgs { key: b"poetry".to_vec(), note: String::new() }, home());
     assert_eq!(own_acts(&vault.ticks(8)).len(), 1, "the shelf that went is told as gone");
-    assert!(seen(&mut vault).is_empty(), "and the row kept for it goes");
+    let left: Vec<Name> = seen(&mut vault).into_iter().map(|(_, kind, _)| kind).collect();
+    assert_eq!(left, vec![shelf_watch::HEARD_CARD], "and the row kept for it goes; the card's stays");
 }
 
 /// The limit: the hearing pack's OWN Grant must reach the row's place. The Owner narrows the pack's read to one

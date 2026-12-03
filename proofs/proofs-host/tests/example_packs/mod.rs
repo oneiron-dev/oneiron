@@ -54,6 +54,7 @@ mod job_armed_again_by_its_own_firing;
 mod both_together;
 mod heard_change;
 mod heard_plain_table;
+mod heard_table_read_by_sources;
 mod memory_from_a_body;
 mod memory_read_back;
 mod memory_only_by_its_moves;
