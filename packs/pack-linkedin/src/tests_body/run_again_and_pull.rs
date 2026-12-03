@@ -42,7 +42,8 @@ fn after_the_yes_on_a_held_press_the_run_again_asks_no_press_reads_the_step_and_
 
 /// HIGH body.rs:279: after the Owner's NO the run again asks no press: the box's record shows the step still prepared,
 /// so the journal says NotPressed and the send answers Failed. One ask, no press; a later yes to nothing sends
-/// nothing, the look-up answers refused, and another call under the key presses nothing.
+/// nothing, the look-up answers refused, and another call under the key presses nothing. MED body.rs:437 (the fourth
+/// reading): a refused send leaves nothing typed: the message box is cleared.
 #[test]
 fn after_the_no_on_a_held_press_the_run_again_asks_no_press_fails_and_a_later_yes_sends_nothing() {
     let mut bench = Bench::new(Site::PressIsHeld);
@@ -52,11 +53,28 @@ fn after_the_no_on_a_held_press_the_run_again_asks_no_press_fails_and_a_later_ye
     let refused = Encoded::Failed { reason: "press_not_approved".into() };
     assert_eq!((bench.again(&verbs::ENCODE, &request, one(ADA.1)).unwrap(), bench.core.asks.get(), bench.pressed()), (refused.clone(), 1, 0), "one ask, no press");
     assert_eq!(bench.journal()[0].state, SendState::NotPressed { reason: "press_not_approved".into() });
+    assert_eq!(bench.core.composer.borrow().clone(), None, "the refused words are cleared from the message box");
     bench.core.yes();
     assert_eq!((bench.pressed(), bench.core.messages.borrow().len()), (0, 1), "a later yes to nothing sends nothing");
     let ask = LookupRequest { identity: id("identity"), key: id("send 1") };
     assert_eq!(bench.run::<_, LookedUp>(&verbs::LOOKUP, &ask, Vec::new()).unwrap(), LookedUp::Refused { reason: "press_not_approved".into() });
     assert_eq!((bench.send("send 1").unwrap(), bench.pressed(), bench.core.asks.get()), (refused, 0, 1));
+}
+
+/// MED body.rs:437 (the fourth reading): after the no, a box that refuses the clearing act leaves the words standing:
+/// the answer, the journal and the look-up say so, never "nothing was typed".
+#[test]
+fn after_the_no_a_refused_clear_says_the_words_may_still_stand_in_the_box() {
+    let mut bench = Bench::new(Site::PressIsHeld);
+    let request = bench.request("send", "send 1", THREAD, WORDS);
+    assert!(bench.act(&verbs::ENCODE, &request, one(ADA.1)).unwrap().waits_on.is_some());
+    bench.core.no();
+    bench.core.refuses_clear.set(true);
+    let reason = format!("press_not_approved+{}", body::WORDS_MAY_STAND);
+    assert_eq!(bench.again(&verbs::ENCODE, &request, one(ADA.1)).unwrap(), Encoded::Failed { reason: reason.clone() });
+    assert_eq!((bench.journal()[0].state.clone(), bench.core.composer.borrow().is_some()), (SendState::NotPressed { reason: reason.clone() }, true));
+    let ask = LookupRequest { identity: id("identity"), key: id("send 1") };
+    assert_eq!(bench.run::<_, LookedUp>(&verbs::LOOKUP, &ask, Vec::new()).unwrap(), LookedUp::Refused { reason });
 }
 
 /// HIGH body.rs:279: when the box gives no answer at hand on the run again, or does not know the step, the outcome is

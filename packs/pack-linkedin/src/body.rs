@@ -434,8 +434,14 @@ fn settle(core: &dyn CoreCalls, request: &EncodeRequest, mut row: SendRow, prepa
         _ => None,
     };
     let (state, encoded) = match state.as_ref().map(Name::as_str) {
-        Some(browser::PREPARED) => return not_pressed(core, request, row, binds, seat, None, "press_not_approved"),
-        Some(browser::NOT_MADE) => return not_pressed(core, request, row, binds, seat, None, "press_not_made"),
+        // A REFUSED SEND LEAVES NOTHING TYPED: the message box is cleared, as at every first-run refusal.
+        Some(step @ (browser::PREPARED | browser::NOT_MADE)) => {
+            let reason = if step == browser::PREPARED { "press_not_approved" } else { "press_not_made" };
+            return match typed_box(core, &row) {
+                Some(composer) => not_pressed(core, request, row, binds, seat, composer.as_ref(), reason),
+                None => not_pressed(core, request, row, binds, seat, None, &format!("{reason}+{WORDS_MAY_STAND}")),
+            };
+        }
         Some(_) => (SendState::Pressed, Encoded::Leaving),
         None => (SendState::NotKnown { reason: "step_not_told".into() }, Encoded::Unknown),
     };
@@ -444,15 +450,32 @@ fn settle(core: &dyn CoreCalls, request: &EncodeRequest, mut row: SendRow, prepa
     answer(&encoded, Batch::new())
 }
 
+/// The message box a run again clears after a send that went nowhere: found again by its exact name on a fresh look
+/// of the same conversation. `Some(None)`: the box holds none of the send's words (a connect types none). `None`: the
+/// box is not found again (another page, a person holds the seat, two boxes): the words may still stand.
+fn typed_box(core: &dyn CoreCalls, row: &SendRow) -> Option<Option<String>> {
+    if row.word == SendWord::Connect {
+        return Some(None);
+    }
+    let fresh = look(core, row.seat).ok()?;
+    let at_thread = conversation::thread_id_from_url(&fresh.address).is_some_and(|thread| proof::fingerprint(&thread) == row.thread);
+    let composer = conversation::composer(&fresh).filter(|_| at_thread)?;
+    Some(composer.value.as_deref().is_some_and(|value| proof::fingerprint(value) == row.words).then(|| composer.target.clone()))
+}
+
+/// The word a refusal carries after its reason when the box would not clear the message box: the words may still
+/// stand there, and one Enter by a person at the seat would send them.
+pub const WORDS_MAY_STAND: &str = "words_may_stand_in_the_box";
+
 /// Nothing is pressed: the journal says why (an end it knows), the words are cleared from the message box where the
 /// page allows, and the send fails with the reason.
 fn not_pressed(core: &dyn CoreCalls, request: &EncodeRequest, mut row: SendRow, binds: &[RowKey], seat: Id, composer: Option<&String>, reason: &str) -> Result<Answer, Refusal> {
-    if let Some(composer) = composer {
-        let _ = step(core, &browser::ACT, &ActArgs { seat, act: Act::Type { target: composer.clone(), text: String::new(), clear: true } }, binds);
-    }
-    row.state = SendState::NotPressed { reason: reason.into() };
+    // A clearing act the box refused or holds leaves the words standing: the refusal says so, never "nothing typed".
+    let clear = |composer: &String| step(core, &browser::ACT, &ActArgs { seat, act: Act::Type { target: composer.clone(), text: String::new(), clear: true } }, binds);
+    let reason = if composer.is_none_or(|composer| matches!(clear(composer), Ok(Step::Started(_)))) { reason.to_owned() } else { format!("{reason}+{WORDS_MAY_STAND}") };
+    row.state = SendState::NotPressed { reason: reason.clone() };
     let _ = put_journal(core, request, &row, binds);
-    answer(&Encoded::Failed { reason: reason.into() }, Batch::new())
+    answer(&Encoded::Failed { reason }, Batch::new())
 }
 
 /// The journal row, written by the pack's own inner act: committed when this answers `None`; held, the act waits.

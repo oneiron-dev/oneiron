@@ -111,6 +111,8 @@ struct TheBox {
     own_by_name: Cell<bool>,
     /// The box attributes no message row (no LinkedIn id, no sender): the pull reads the page's text.
     page_text_only: Cell<bool>,
+    /// The box refuses the act that clears the message box.
+    refuses_clear: Cell<bool>,
     /// From this look on (1: the first), a profile that showed its control to connect shows it pending.
     pending_from_look: Cell<Option<u32>>,
     looks: Cell<u32>,
@@ -148,6 +150,7 @@ impl TheBox {
             in_inner: Cell::new(false),
             own_by_name: Cell::new(false),
             page_text_only: Cell::new(false),
+            refuses_clear: Cell::new(false),
             pending_from_look: Cell::new(None),
             looks: Cell::new(0),
         }
@@ -334,6 +337,9 @@ impl CoreCalls for TheBox {
         if verb == &browser::ACT {
             let ActArgs { seat, act } = postcard::from_bytes(&frame.args).unwrap();
             let Act::Type { target, text, .. } = act else { panic!("the pack types and does nothing else") };
+            if text.is_empty() && self.refuses_clear.get() {
+                return InnerCall::Refused(Refusal::new(Name::new("browser.page_changed"), "the page changed under the act"));
+            }
             // The box applies it only when its step settles made.
             // The page drops the whitespace at the ends of what is typed into its message box.
             if target == "composer" && self.type_state.get() == Some(browser::ACTED) || text.is_empty() {
