@@ -92,16 +92,22 @@ pub fn provider(ends_box: bool) -> (Declaration, Provider) {
 
 /// A provider whose create is told `word` (`None`: the core has told nothing yet; a test says it with `core_tells`).
 pub fn provider_told(ends_box: bool, word: Option<bool>) -> (Declaration, Provider) {
-    provider_of(ends_box, word, false)
+    provider_of(ends_box, word, false, false)
 }
 
 /// A provider whose entry that takes a box down ASKS (it deletes, one way): a call of it from a job is held for
 /// the Owner's yes.
 pub fn provider_whose_down_asks() -> (Declaration, Provider) {
-    provider_of(true, Some(true), true)
+    provider_of(true, Some(true), true, false)
 }
 
-fn provider_of(ends_box: bool, word: Option<bool>, down_asks: bool) -> (Declaration, Provider) {
+/// A provider whose entry that makes a box ASKS (declared one way, in a class that asks): a rent's call of it is
+/// held for the Owner's yes.
+pub fn provider_whose_up_asks() -> (Declaration, Provider) {
+    provider_of(true, Some(true), false, true)
+}
+
+fn provider_of(ends_box: bool, word: Option<bool>, down_asks: bool, up_asks: bool) -> (Declaration, Provider) {
     let mut d = Declaration::new(Name::new(PROVIDER), Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
     d.kinds = vec![KindDecl::new(BOXES, BOXES, Shape::Table), KindDecl::new(REPORTS, REPORTS, Shape::Table)];
@@ -110,13 +116,14 @@ fn provider_of(ends_box: bool, word: Option<bool>, down_asks: bool) -> (Declarat
     let read = |last: &str, operation: Name, request: Name, answer: Name| VerbDecl::read(entry(last), request, answer).filling(ports::RENT, operation);
     let write = |last: &str, operation: Name, request: Name| VerbDecl::write(entry(last), request, form::RENT_STATE, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]).filling(ports::RENT, operation);
     let down = if down_asks { VerbDecl::write(entry("down"), form::RENT_DOWN, form::RENT_STATE, classes::DELETE_ITEMS, Undo::OneWay, &[ROWS]).filling(ports::RENT, ports::RENT_DOWN) } else { write("down", ports::RENT_DOWN, form::RENT_DOWN) };
+    let up = if up_asks { VerbDecl::write(entry("up"), form::RENT_UP, form::RENT_STATE, classes::DELETE_ITEMS, Undo::OneWay, &[ROWS]).filling(ports::RENT, ports::RENT_UP) } else { write("up", ports::RENT_UP, form::RENT_UP) };
     let becomes = VerbDecl::write(BECOMES, form::RENT_STATE, form::RENT_STATE, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]);
     let core_tells = VerbDecl::write(CORE_TELLS, form::UP_TOLD, form::NOTHING, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]);
     let tell = VerbDecl::write(TELL, form::NOTHING, form::NOTHING, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]).calling(ports::RENT, ports::RENT_UP_TOLD).calling(ports::RENT, ports::RENT_REPORT);
     let cadence = Trigger::Every { period_ms: 30_000, first: None }.to_value();
     d.keys = vec![KeyDecl::new(TELL_EVERY, cadence.clone(), cadence, CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![TELL], waits_cleared: Vec::new() })];
     d.jobs = vec![JobDecl::new(TELL, When::Setting(TELL_EVERY)).may_be_taken_again().under_power(TELL)];
-    d.verbs = vec![sweep_shows, core_tells, tell, becomes, read("quote", ports::RENT_QUOTE, form::RENT_QUOTE_ASK, form::RENT_TERMS), write("up", ports::RENT_UP, form::RENT_UP), down, read("look_up", ports::RENT_LOOK_UP, form::RENT_LOOK_UP, form::RENT_STATE)];
+    d.verbs = vec![sweep_shows, core_tells, tell, becomes, read("quote", ports::RENT_QUOTE, form::RENT_QUOTE_ASK, form::RENT_TERMS), up, down, read("look_up", ports::RENT_LOOK_UP, form::RENT_LOOK_UP, form::RENT_STATE)];
     d.ports_filled = vec![ports::RENT];
     d.grant_asked.powers = ["quote", "up", "down", "look_up", "tell"].into_iter().map(entry).collect();
     d.words.error_words = vec![UNREADABLE, DELETE_REFUSED, NO_ACCOUNT_HERE];

@@ -231,7 +231,7 @@ fn boxes_looked_up(call: &Call, batch: &mut Batch, now: Moment) -> Result<(), Re
             // with the word left out, so that it answers on what it shows and never "gone" by silence. A box it shows
             // is up and its create was sent: the next pass sends an owed let-go. Any other answer tells nothing, and
             // the box stays for the Owner's write-off after the wait.
-            None if row.state == BoxState::CreateNotKnown => match call.ask::<_, RentState>(&look_up, &RentLookUp { key: box_id, account: row.account, up_told: None }) {
+            None if row.state == BoxState::CreateNotKnown => match call.ask::<_, RentState>(&look_up, &RentLookUp { key: box_id, account: row.account, up_told: None }, Some(&row_key)) {
                 Ok(RentState::Up { resource, machine, .. }) => BoxRow { state: BoxState::Up, resource: Some(resource), machine, up_told: Some(true), let_go_owed: owed, ..row.clone() },
                 _ => BoxRow { let_go_owed: owed, ..row.clone() },
             },
@@ -263,7 +263,7 @@ fn boxes_looked_up(call: &Call, batch: &mut Batch, now: Moment) -> Result<(), Re
                     let Some(sent) = down(batch, &row)? else { continue };
                     sent
                 } else {
-                    let Ok(told) = call.ask::<_, RentState>(&look_up, &RentLookUp { key: box_id, account: row.account, up_told: row.up_told }) else { continue };
+                    let Ok(told) = call.ask::<_, RentState>(&look_up, &RentLookUp { key: box_id, account: row.account, up_told: row.up_told }, Some(&row_key)) else { continue };
                     // A box that is letting go and that its provider still has is asked to go AGAIN: at once on the
                     // provider's word that its last delete failed; after the wait of the Setting, counted from the
                     // last request, when it shows the box up or stopped with its disk kept (a delete may still run
@@ -317,7 +317,7 @@ fn waits_unconfirmed(state: &OrderState) -> bool {
 fn decide(call: &Call, slot: Name, rule: Decision) -> Decision {
     let policy = SlotPolicy::of_settings(&call.cx.settings);
     let (Some(filler), Some(ask)) = (policy.filled_by.clone(), ask_for(slot, &rule, &[], &policy)) else { return rule };
-    let reply: Option<SlotAnswer> = call.ask_port(ports::DECIDE, ports::DECIDE_CHOOSE, &filler, &ask).ok();
+    let reply: Option<SlotAnswer> = call.ask_port(ports::DECIDE, ports::DECIDE_CHOOSE, &filler, &ask, None).ok();
     decided(&ask, rule, reply.as_ref(), &filler)
 }
 

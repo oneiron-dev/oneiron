@@ -10,14 +10,16 @@ use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, Expected, RowKey};
-use core_pack_api::{Amount, Answer, BoundEnvelope, LineRead, PortAnswer, PortCall};
+use core_pack_api::{Amount, Answer, LineRead, PortAnswer, PortCall};
 
 /// The provider's terms for the order's request and the quote of a box under them, asked now; or the answer that
 /// waits on a held act of the provider's pack. A provider that cannot end a box by itself is not quoted.
 fn quoted(call: &Call, args: &RentArgs, order: &OrderRow) -> Result<Result<(RentTerms, quote::Quote), Answer>, Refusal> {
     let now = call.cx.at;
+    // The order's `request` goes into the ask: the call is bound to the order's row as this act read it.
+    let order_key = RowKey::by_id(kinds::ORDER, args.order);
     let cutoff_ms = order.cutoff_ms.ok_or_else(|| refuse(words::CUTOFF_NEEDED, "a rented attempt names its cutoff"))?;
-    let terms: RentTerms = match call.ask_port(ports::RENT, ports::RENT_QUOTE, &args.provider, &RentQuoteAsk { account: args.account, request: order.request.clone(), class: args.class.clone(), region: args.region.clone() }) {
+    let terms: RentTerms = match call.ask_port(ports::RENT, ports::RENT_QUOTE, &args.provider, &RentQuoteAsk { account: args.account, request: order.request.clone(), class: args.class.clone(), region: args.region.clone() }, Some(&order_key)) {
         Ok(terms) => terms,
         Err(other) => return not_answered(other).map(Err),
     };
@@ -96,7 +98,8 @@ pub(super) fn rent(call: &Call) -> Result<Answer, Refusal> {
     let up = RentUp { key: box_id, account: args.account, class: terms.class.clone(), region: terms.region.clone(), ends_at: quoted.ends_at, link: Vec::new(), terms: Some(terms.clone()) };
     // The provider is handed the terms the frame's amount was quoted by: it rents by them, or refuses with the
     // port's word `gpu.rent_terms_changed` when it no longer gives them; the hold is then given back.
-    let (state, resource, machine) = match call.ask_port::<_, RentState>(ports::RENT, ports::RENT_UP, &args.provider, &up) {
+    // The box is asked by the terms of the order's request and to the end its cutoff gives: bound to the order's row.
+    let (state, resource, machine) = match call.ask_port::<_, RentState>(ports::RENT, ports::RENT_UP, &args.provider, &up, Some(&RowKey::by_id(kinds::ORDER, args.order))) {
         Ok(RentState::Up { resource, machine, .. }) => (BoxState::Up, Some(resource), machine),
         Ok(RentState::Refused { word }) => return Err(refuse(word, "the provider refused the box")),
         // What became of the request is not known: the hold stays, and the look-up settles the box.
@@ -132,8 +135,7 @@ pub(super) fn may_be_let_go(call: &Call, row: &BoxRow) -> bool {
 pub(super) fn taken_down(call: &Call, box_id: Id, row: &BoxRow) -> Result<BoxState, PortAnswer> {
     let key = RowKey::by_id(kinds::BOX, box_id);
     let down = call.port_beside(ports::RENT, ports::RENT_DOWN, &row.provider, &key);
-    let bound = call.view.get(&key).map(|stands| BoundEnvelope::of_row(key, stands.version(), call.cx.actor.id));
-    match call.core.call_port(&down, &encode(&RentDown { key: box_id, account: row.account, resource: row.resource.clone(), up_told: row.up_told }), bound.as_ref()) {
+    match call.call_of(&down, &encode(&RentDown { key: box_id, account: row.account, resource: row.resource.clone(), up_told: row.up_told }), Some(&key)) {
         PortAnswer::Answered(bytes) if matches!(postcard::from_bytes::<RentState>(&bytes), Ok(RentState::Gone { .. } | RentState::NotThere)) => Ok(BoxState::Gone),
         // The request was made and its outcome is not known: the look-up of a later pass settles the box.
         PortAnswer::Answered(_) | PortAnswer::DoneNotAtHand(_) => Ok(BoxState::LettingGo),
@@ -377,7 +379,10 @@ pub(super) fn let_go_unknown(call: &Call) -> Result<Answer, Refusal> {
         return Err(refuse(words::BOX_STANDS, format!("a row of the vault looks after this box: it is let go with {}", verbs::BOX_LET_GO)));
     }
     let down = RentDown { key: box_id, account: row.account, resource: Some(row.resource.clone()), up_told: Some(true) };
-    let state = match call.core.call_port(&PortCall::new(ports::RENT, ports::RENT_DOWN).filled_by(row.provider.clone()), &encode(&down), None) {
+    // The account and the provider's name of the box are read from the unknown box's row: the request is bound to
+    // that row as this act read it. A report that changes the row before a held request is answered (the box is
+    // gone, or shown otherwise) ends the request, and the Owner's verb asks again for the row as it then stands.
+    let state = match call.call_of(&PortCall::new(ports::RENT, ports::RENT_DOWN).filled_by(row.provider.clone()), &encode(&down), Some(&key)) {
         PortAnswer::Answered(bytes) => match postcard::from_bytes::<RentState>(&bytes) {
             Ok(RentState::Gone { .. } | RentState::NotThere) => UnknownBoxState::Gone,
             // The provider took no request: the box stays as it was, and the Owner may ask again.

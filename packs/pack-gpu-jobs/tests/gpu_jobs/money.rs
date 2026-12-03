@@ -807,3 +807,73 @@ fn an_erase_of_a_box_takes_the_mark_of_its_held_down_with_it() {
     vault.erase(&core_pack_api::rows::store::RowKey::by_id(kinds::BOX, box_id), home());
     assert_eq!(of_the_box(&mut vault), Vec::<String>::new(), "no row of the pack is left of the erased box");
 }
+
+/// The request to take an unknown box down is made from the row `gpu.unknown_box` (the account, the provider's name
+/// of the box), and it may be held: its call names that row at the version the verb read. A row that changes
+/// between the ask and the Owner's yes (here a whole report no longer shows the box, and it is written gone) ends
+/// the held request refused: nothing is sent for a row he was not shown.
+#[test]
+fn a_held_down_of_an_unknown_box_whose_row_changed_between_the_ask_and_the_owners_yes_ends_envelope_changed_and_nothing_is_sent() {
+    use pack_gpu_jobs::forms::UnknownBoxState;
+    let (mut vault, line, _) = vault_of(rent_filler::provider_whose_down_asks());
+    name_the_account(&mut vault, line);
+    let listed = the_sweep_shows(&mut vault, true, vec![running("box-stray", pack_gpu_jobs::forms::key_label(account()))]);
+    let unknown = listed[0].unknown;
+    let asks_before = vault.open_asks().len();
+    // The Owner's own call is never held. A member's let-go asks the Owner first (a loss of data with no copy);
+    // after his yes it runs, and the provider's own entry asks for the request itself.
+    let bea = vault.let_in("Bea", Some(home()));
+    vault.give(core_pack_api::decls::grant::Holder::person(bea.person), None, &[verbs::UNKNOWN_BOX_LET_GO], core_grant::Reach::At(home()));
+    let first = vault.call_as(&bea.key, verbs::UNKNOWN_BOX_LET_GO, &BoxRef { box_id: unknown }, home());
+    let CallAnswer::Held { held, .. } = first else { panic!("a member's let-go asks the Owner first") };
+    vault.answer_the_ask_of(held);
+    let (_, refused) = vault.ticks_and_refusals(8);
+    assert!(refused.is_empty(), "{refused:?}");
+    assert_eq!((vault.open_asks().len() - asks_before, downs(&mut vault)), (1, 0), "the request is held for an ask and nothing went out");
+    // A whole report no longer shows the box: its row is written gone.
+    let listed = the_sweep_shows(&mut vault, true, Vec::new());
+    assert_eq!(listed[0].row.state, UnknownBoxState::Gone);
+    let (receipts, refused) = vault.confirm_every_open_ask();
+    let ended: Vec<String> = receipts.iter().filter_map(|receipt| Some(format!("{} {}", receipt.verb, receipt.word.as_ref()?))).collect();
+    assert!(refused.is_empty(), "{refused:?}");
+    assert_eq!((vault.open_asks().len() - asks_before, downs(&mut vault)), (0, 0), "no request reached the provider, and no ask is left");
+    assert!(ended.contains(&format!("{} gate.envelope_changed", rent_filler::entry("down"))), "the yes to a row that changed drops the held request: {ended:?}");
+}
+
+/// The create of a box is asked by the terms of the order's request and to the end its cutoff gives, and it may be
+/// held: the rent's calls of the port name the order's row at the version the rent read. An order erased between
+/// the ask and the Owner's yes makes no box, and the rent that waited ends refused. An order's row is written once,
+/// so its erase is the one change that reaches it; the core ends a held fill of an erased order with the call
+/// unbound as well, so this door pins the sentence and does not tell the bound call from the unbound one.
+#[test]
+fn a_held_create_of_a_box_whose_order_was_erased_between_the_ask_and_the_owners_yes_is_not_sent() {
+    let (provider, provider_body) = rent_filler::provider_whose_up_asks();
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(provider.clone(), provider_body));
+    vault.install(&declaration());
+    vault.install(&provider);
+    // The Owner's own call is never held. A member rents from a line she pays herself, for an order that names it.
+    let bea = vault.let_in("Bea", Some(home()));
+    vault.give(core_pack_api::decls::grant::Holder::person(bea.person), None, &[verbs::BOX_RENT], core_grant::Reach::At(home()));
+    let spec = LineSpec { payer: bea.person.0, unit: Unit::new(UnitClass::Cash, UNIT_OF_PAYER), place: home(), issuer: None };
+    let line: LineId = vault.owner(Name::new("line.open"), &spec, vault_place());
+    let WorkloadRef { workload } = vault.owner(verbs::WORKLOAD_PIN, &pin(NETWORK_NONE), home());
+    let placed: OrderOutcome = vault.owner(verbs::ORDER_PLACE, &PlaceArgs { rent_from: Some(line.0), cutoff_ms: Some(CUTOFF_MS), ..order_of(workload) }, home());
+    let order = placed.order;
+    name_the_account(&mut vault, line);
+    let asks_before = vault.open_asks().len();
+    let frame = ActInput { payer: Some(line.0), amount: Some(AMOUNT), args: postcard::to_allocvec(&rent_args(order, 1)).expect("plain data"), ..ActInput::default() };
+    // Her rent asks the Owner first. After his yes it runs, and the provider's own entry asks for the create itself.
+    let CallAnswer::Held { held, .. } = vault.call(Some(bea.key), verbs::BOX_RENT, frame, home()) else { panic!("a member's rent asks the Owner first") };
+    vault.answer_the_ask_of(held);
+    let (_, refused) = vault.ticks_and_refusals(8);
+    assert!(refused.is_empty(), "{refused:?}");
+    assert_eq!((vault.open_asks().len() - asks_before, asked(&mut vault).len()), (1, 0), "the create is held for an ask of its own, and nothing reached the provider");
+    // The erase takes what was kept of the held create; the rent that waited on it runs again and finds no order.
+    vault.erase_confirmed(&core_pack_api::rows::store::RowKey::by_id(kinds::ORDER, order), home());
+    let (_, after_the_erase) = vault.ticks_and_refusals(8);
+    let (_, after_the_yes) = vault.confirm_every_open_ask();
+    let words_told: Vec<Name> = after_the_erase.into_iter().chain(after_the_yes).map(|refusal| refusal.word).collect();
+    assert_eq!(words_told, vec![words::NO_SUCH_ORDER], "the rent ends refused: its order is gone");
+    assert_eq!(asked(&mut vault).iter().map(|one| one.ups).sum::<u32>(), 0, "no box was asked of the provider for the erased order");
+    assert_eq!(vault.open_asks().len() - asks_before, 0, "no ask is left");
+}

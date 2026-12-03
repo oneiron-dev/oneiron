@@ -16,7 +16,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InputRead, Pin, PortAnswer, PortCall, read_input};
+use core_pack_api::{ActContext, Answer, BoundEnvelope, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InputRead, Pin, PortAnswer, PortCall, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -145,17 +145,28 @@ impl Call<'_> {
         self.setting(key).and_then(Value::as_text).filter(|text| !text.is_empty()).and_then(|text| Name::parse(text).ok())
     }
 
-    /// One call of a port's operation that a pack fills, read as the operation's answer form.
-    pub fn ask_port<Q: Serialize, A: DeserializeOwned>(&self, port: Name, operation: Name, filler: &Name, request: &Q) -> Result<A, PortAnswer> {
-        self.ask(&PortCall::new(port, operation).filled_by(filler.clone()), request)
+    /// One call of a port's operation that a pack fills, read as the operation's answer form. `from`: the row whose
+    /// content goes into `request`, when one does (`Call::call_of`).
+    pub fn ask_port<Q: Serialize, A: DeserializeOwned>(&self, port: Name, operation: Name, filler: &Name, request: &Q, from: Option<&RowKey>) -> Result<A, PortAnswer> {
+        self.ask(&PortCall::new(port, operation).filled_by(filler.clone()), request, from)
     }
 
     /// The same for a call already built (one that names a place).
-    pub fn ask<Q: Serialize, A: DeserializeOwned>(&self, port: &PortCall, request: &Q) -> Result<A, PortAnswer> {
-        match self.core.call_port(port, &encode(request), None) {
+    pub fn ask<Q: Serialize, A: DeserializeOwned>(&self, port: &PortCall, request: &Q, from: Option<&RowKey>) -> Result<A, PortAnswer> {
+        match self.call_of(port, &encode(request), from) {
             PortAnswer::Answered(bytes) => postcard::from_bytes(&bytes).map_err(|_| PortAnswer::Refused(refuse(words::PORT_ANSWER_UNREADABLE, "the filler's answer does not read as the port's form"))),
             other => Err(other),
         }
+    }
+
+    /// One call of a port's operation whose request is made from the row at `from`: the call is BOUND to that row
+    /// at the version this act read. A fill that is held for an ask leaves on the Owner's yes only while the row
+    /// still stands so; changed or gone, the held fill ends `gate.envelope_changed` and nothing is sent; the row's
+    /// erase takes what was kept of the fill. The contract's envelope names ONE row: a request made from several
+    /// names the row that names the others. `None`: no row's content goes into the request.
+    pub fn call_of(&self, port: &PortCall, request: &[u8], from: Option<&RowKey>) -> PortAnswer {
+        let bound = from.and_then(|key| Some(BoundEnvelope::of_row(key.clone(), self.view.get(key)?.version(), self.cx.actor.id)));
+        self.core.call_port(port, request, bound.as_ref())
     }
 
     /// A call of a port's operation about the thing whose row stands at `beside`. Only the pack's own act names a

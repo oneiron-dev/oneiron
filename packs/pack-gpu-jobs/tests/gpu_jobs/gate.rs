@@ -812,3 +812,26 @@ fn an_output_above_256_mib_comes_home_whole_in_stretches_and_a_read_across_two_o
     assert_eq!(last.bytes, scope_filler::pattern(LEN - 5, 5), "the output's last bytes");
     assert_eq!(refused(vault.owner_answer(verbs::OUTPUT_READ, &ask(LEN - 5, 6), home())).word.as_str(), "gate.range_past_the_end", "a stretch past the output's end is refused with the core's word");
 }
+
+/// Most of a launch is the pin, read from the workload's row, and a launch may be held: the serving loop's call
+/// names that row at the version the pass read. A workload the Owner withdrew between the ask and his yes is not
+/// started by that yes: it was a yes to the row as it stood, and nothing reaches the scope for a row he was not shown.
+#[test]
+fn a_held_launch_whose_workloads_row_changed_between_the_ask_and_the_owners_yes_ends_envelope_changed_and_starts_nothing() {
+    let (filler, filler_body) = scope_filler::filler_whose_launch_asks();
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(filler.clone(), filler_body));
+    vault.install(&declaration());
+    vault.install(&filler);
+    serving(&mut vault);
+    let asks_before = vault.open_asks().len();
+    let WorkloadRef { workload } = vault.owner(verbs::WORKLOAD_PIN, &pin(NETWORK_NONE), home());
+    let _: OrderOutcome = vault.owner(verbs::ORDER_PLACE, &order_of(workload), home());
+    passes(&mut vault, 2);
+    assert!(vault.open_asks().len() > asks_before && runs(&mut vault).is_empty(), "the scope's entry asks: the launch is held and nothing started");
+    let _: WorkloadRef = vault.owner(verbs::WORKLOAD_WITHDRAW, &WorkloadRef { workload }, home());
+    let (receipts, refused) = vault.confirm_every_open_ask();
+    let ended: Vec<String> = receipts.iter().filter_map(|receipt| Some(format!("{} {}", receipt.verb, receipt.word.as_ref()?))).collect();
+    assert!(refused.is_empty(), "{refused:?}");
+    assert!(ended.contains(&format!("{FILLER}.launch gate.envelope_changed")), "the yes to a row that changed drops the held launch: {ended:?}");
+    assert!(runs(&mut vault).is_empty(), "no launch reached the scope");
+}

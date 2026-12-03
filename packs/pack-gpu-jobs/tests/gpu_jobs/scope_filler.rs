@@ -93,6 +93,16 @@ fn entry(last: &str) -> Name {
 }
 
 pub fn filler() -> (Declaration, ScopeFiller) {
+    filler_of(false)
+}
+
+/// A scope whose entry that launches ASKS (declared one way, in a class that asks): the serving loop's call of it
+/// is held for the Owner's yes.
+pub fn filler_whose_launch_asks() -> (Declaration, ScopeFiller) {
+    filler_of(true)
+}
+
+fn filler_of(launch_asks: bool) -> (Declaration, ScopeFiller) {
     let mut d = Declaration::new(Name::new(FILLER), Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
     d.kinds = vec![KindDecl::new(RUN, RUN, Shape::Table), KindDecl::new(DRAINED, DRAINED, Shape::Table)];
@@ -101,7 +111,7 @@ pub fn filler() -> (Declaration, ScopeFiller) {
     let write = |name: Name, input: Name| VerbDecl::write(name, input, form::SCOPE_STATE, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]);
     d.verbs = vec![
         read("describe", ports::SCOPE_DESCRIBE, form::NOTHING, form::SCOPE_FACTS),
-        write(entry("launch"), form::SCOPE_LAUNCH).filling(ports::SCOPE, ports::SCOPE_LAUNCH),
+        if launch_asks { VerbDecl::write(entry("launch"), form::SCOPE_LAUNCH, form::SCOPE_STATE, classes::DELETE_ITEMS, Undo::OneWay, &[ROWS]) } else { write(entry("launch"), form::SCOPE_LAUNCH) }.filling(ports::SCOPE, ports::SCOPE_LAUNCH),
         write(entry("stop"), form::SCOPE_KEY).filling(ports::SCOPE, ports::SCOPE_STOP),
         write(entry("forget"), form::SCOPE_KEY).filling(ports::SCOPE, ports::SCOPE_FORGET),
         write(entry("signal"), form::SCOPE_SIGNAL).filling(ports::SCOPE, ports::SCOPE_SIGNAL),
