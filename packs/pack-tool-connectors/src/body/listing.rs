@@ -44,12 +44,17 @@ const MOST_LISTING_PAGES: u64 = 4096;
 
 /// Every `tools/list` page, in the server's order (old `connector_admission_host.rs`, FIX 8196): `page` sends the
 /// request numbered by its first argument with its params and answers that page's tools and next cursor. A cursor
-/// the server already gave, which would page forever, refuses the listing; so does a page past the ceiling.
-pub(crate) fn list_pages(mut page: impl FnMut(u64, Value) -> Result<(Vec<Listed>, Option<String>), Stop>) -> Result<Vec<Listed>, Stop> {
-    let (mut tools, mut cursor, mut seen) = (Vec::new(), None::<String>, BTreeSet::new());
+/// the server already gave, which would page forever, refuses the listing; so does a page past the ceiling, and the
+/// first page whose tools bring the listing past `most_bytes` (`manifest_bytes`): no page more is asked.
+pub(crate) fn list_pages(most_bytes: usize, mut page: impl FnMut(u64, Value) -> Result<(Vec<Listed>, Option<String>), Stop>) -> Result<Vec<Listed>, Stop> {
+    let (mut tools, mut cursor, mut seen, mut bytes) = (Vec::new(), None::<String>, BTreeSet::new(), 0usize);
     for number in 1..=MOST_LISTING_PAGES {
         let params = cursor.take().map_or_else(|| json!({}), |cursor| json!({ "cursor": cursor }));
         let (listed, next) = page(number, params)?;
+        bytes = listed.iter().map(listed_bytes).fold(bytes, usize::saturating_add);
+        if bytes > most_bytes {
+            return Err(refuse(words::LISTING_REFUSED, format!("the listing is past manifest_bytes ({most_bytes}) of the Setting {} at page {number}", keys::PARSE_BOUNDS)).into());
+        }
         tools.extend(listed);
         match next {
             Some(next) if !seen.insert(next.clone()) => return Err(refuse(words::LISTING_REFUSED, "the server's tools/list cursor repeats").into()),
@@ -254,7 +259,7 @@ impl ToolsBody {
             }
             Transport::Requests { endpoint } => {
                 let revision = pinned.unwrap_or(asked_revision);
-                let tools = list_pages(|number, params| {
+                let tools = list_pages(bounds.manifest_bytes, |number, params| {
                     let frame = with_login(json_rpc_frame(endpoint, revision, &json!({"jsonrpc": "2.0", "id": number, "method": "tools/list", "params": params}))?, server, login);
                     let answer = core.call_port(&PortCall::new(ports::EXIT, ports::EXIT_READ), &frame.encode(), None).answered()?;
                     let far = FarAnswer::read(&answer).ok_or_else(|| refused("the server's answer does not read".into()))?;

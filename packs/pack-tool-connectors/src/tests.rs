@@ -130,15 +130,31 @@ fn every_page_of_a_tool_servers_listing_is_read_and_a_repeated_cursor_refuses_it
     use crate::forms::{DataClass, ToolClass};
     let tool = |name: &str| Listed { name: name.into(), description: String::new(), input_schema: serde_json::json!({}), output_schema: None, header_parameters: Vec::new(), class: ToolClass::Read, data_ceiling: DataClass::Public, price_micros: None, http: None, stays_inside: false };
     let mut asked = Vec::new();
-    let pages = list_pages(|number, params| {
+    let pages = list_pages(usize::MAX, |number, params| {
         asked.push(params.clone());
         Ok(match number { 1 => (vec![tool("a")], Some("c1".into())), 2 => (vec![tool("b")], Some("c2".into())), _ => (vec![tool("c")], None) })
     });
     let Ok(listed) = pages else { panic!("three pages read") };
     assert_eq!(listed.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
     assert_eq!(asked, [serde_json::json!({}), serde_json::json!({"cursor": "c1"}), serde_json::json!({"cursor": "c2"})]);
-    let repeating = list_pages(|_, _| Ok((vec![tool("a")], Some("same".into()))));
+    let repeating = list_pages(usize::MAX, |_, _| Ok((vec![tool("a")], Some("same".into()))));
     assert!(matches!(repeating, Err(crate::body::Stop::Refused(refusal)) if refusal.word == words::LISTING_REFUSED));
+}
+
+/// A server that pages for ever is refused at the first page whose tools bring the listing past `manifest_bytes`,
+/// and no page more is asked (the second reading, MED listing.rs:240).
+#[test]
+fn a_server_that_pages_for_ever_is_refused_at_the_first_page_past_the_listing_bound() {
+    use crate::body::listing::{Listed, list_pages};
+    use crate::forms::{DataClass, ToolClass};
+    let mut asked = 0u64;
+    let endless = list_pages(250, |number, _| {
+        asked = number;
+        let tool = Listed { name: format!("t{number}"), description: "d".repeat(100), input_schema: serde_json::json!({}), output_schema: None, header_parameters: Vec::new(), class: ToolClass::Read, data_ceiling: DataClass::Public, price_micros: None, http: None, stays_inside: false };
+        Ok((vec![tool], Some(format!("c{number}"))))
+    });
+    assert!(matches!(&endless, Err(crate::body::Stop::Refused(refusal)) if refusal.word == words::LISTING_REFUSED && refusal.why.contains("page 3")), "refused at page 3");
+    assert_eq!(asked, 3, "the page past the bound is the last asked");
 }
 
 /// A held shape is no wider than the request it stands for (the ruling on the port's first filler): a `*` is one
