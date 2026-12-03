@@ -161,7 +161,8 @@ pub(crate) fn planned_within(shapes: &[ModuleRequestShape], host: &str, method: 
 }
 
 /// A request's path fits a shape segment by segment: the rule of the core's table of outside requests
-/// (`core-secret` broker `path_matches`: `*` is one segment, a last `**` the rest), and a segment `*<end>`
+/// (`core-secret` broker `path_matches`: `*` is one segment, the last one too; a last `**` is one or more here,
+/// where the Gate's takes zero or more, so this fit is the stricter), and a segment `*<end>`
 /// (`*:batchUpdate`) for one non-empty segment ending in `<end>`. No `*` crosses a `/`; the query is not the path.
 // NEED[TOOLS-N7]: the rule is spelled again here until `core_pack_api` names the Gate's, with the `*<end>` segment.
 pub(crate) fn path_fits(shape: &str, path: &str) -> bool {

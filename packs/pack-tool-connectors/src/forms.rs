@@ -430,8 +430,8 @@ pub struct ModuleDescribe {
 
 /// One request shape of a module's tool: where a call of it goes. The module pack declares the same row in its own
 /// table of outside requests. A path fits segment by segment, the Gate's rule for a declared request: a segment `*`
-/// stands for one segment, a segment `*<end>` (`*:batchUpdate`) for one segment ending in `<end>`, a last segment
-/// `*` for one or more; no `*` crosses a `/`, and the query is not part of the path.
+/// stands for one segment anywhere, the last one too; a segment `*<end>` (`*:batchUpdate`) for one segment ending in
+/// `<end>`; a last segment `**` for one or more; no `*` crosses a `/`, and the query is not part of the path.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModuleRequestShape {
     pub host: String,
