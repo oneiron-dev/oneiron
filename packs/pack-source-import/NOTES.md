@@ -1,11 +1,12 @@
 # pack-source-import: notes after the first mend run
 
-Three numbers (by hand, JOBS=4, on the builders' machine shared with other builders; measured twice in the mend
-run, three checks each time): check after a one-line edit 0.48 to 0.50 s at load 7 and 0.81 to 1.13 s at load 83;
-tests, build and run, 3.3 s at load 7 (run again 2.7 s) and 10.6 s at load 83 (run again 8.0 s); lines of Rust
-12,286 (2,678 of them in test files). Of these the pure modules ported ahead of the first build are about 7,800
+Three numbers (by hand, JOBS=4, on the builders' machine shared with other builders; measured three times in the
+mend run, three checks each time, the last on the last code commit): check after a one-line edit 0.48 to 0.54 s at
+load 7 to 19 and 0.81 to 1.13 s at load 83 (the first check after a longer pause 1.1 to 1.7 s); tests, build and
+run, 3.3 to 3.9 s at load 7 to 19 (run again 2.3 to 2.7 s) and 10.6 s at load 83 (run again 8.0 s); lines of Rust
+12,351 (2,691 of them in test files). Of these the pure modules ported ahead of the first build are about 7,800
 lines (`PORTED.md` says which old file each stands for); the first build added 2,094 lines of code and 1,087 of
-tests; the mend run added 338 lines of code (110 taken out) and 617 of tests (56 taken out). 85 tests: 52 in `src/`
+tests; the mend run added 393 lines of code (113 taken out) and 631 of tests (57 taken out). 85 tests: 52 in `src/`
 and 33 through the Gate in ONE binary (`tests/real_vault/`).
 
 ## The first mend run (after a second reader's 43 lines)
