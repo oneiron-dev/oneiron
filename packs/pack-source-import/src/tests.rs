@@ -114,6 +114,41 @@ fn a_slack_export_is_one_document_of_turns_for_each_conversation_with_each_speak
     assert_eq!(gather(Format::SlackExport, &zip_of(&files[1..]), None, &BOUNDS).expect_err("no users.json").word, words::EXPORT_UNREADABLE);
 }
 
+/// Every format the form names and the body wires reads its smallest export into one document of turns: no arm of
+/// the adapters' match is wired to another reader.
+#[test]
+fn every_wired_format_of_a_history_or_a_transcript_reads_its_smallest_export_into_one_document_of_turns() {
+    let meeting = format!(
+        r#"{{"schema": "{}", "recording": {{"recording_id": "sha256:rec", "source_name": "m.mp4", "source_sha256": "aa", "canonical_pcm_sha256": "bb", "capture_started_at": 1000, "duration_ms": 60000, "language_hint": null}},
+          "producer": {{"asr_model": "m", "aligner_model": "a", "vad_model": "v", "glossary_sha256": "cc"}}, "packs": [],
+          "words": [{{"word_id": "word-000001", "pack_id": "pack-0001", "start_ms": 0, "end_ms": 500, "text": "hi", "confidence": null, "speaker_cluster": null, "speaker_ref": null}}],
+          "turns": [{{"turn_id": "turn-0001", "start_ms": 2000, "end_ms": 5000, "text": "Hello there.", "source_word_ids": ["word-000001"], "speaker_cluster": "spk-1", "speaker_ref": null}}],
+          "cleanup": {{"status": "skipped"}}, "note_fallback": {{"title": "Meeting transcript", "body": "Hello there."}}, "diarization": null, "identity": null}}"#,
+        crate::normalized::MEETING_TRANSCRIPT_SCHEMA_V1
+    );
+    let codex = [
+        r#"{"timestamp":"2026-09-20T10:00:00.000Z","type":"session_meta","payload":{"id":"s-1","timestamp":"2026-09-20T10:00:00.000Z"}}"#,
+        r#"{"timestamp":"2026-09-20T10:00:01.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Hello there, check the parser"}]}}"#,
+        r#"{"timestamp":"2026-09-20T10:00:05.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"The parser is fine."}]}}"#,
+    ]
+    .join("\n");
+    let cases: [(Format, &str, &str); 7] = [
+        (Format::ClaudeExport, r#"[{"uuid": "c-1", "name": "A chat", "created_at": "2026-09-20T10:00:00Z", "chat_messages": [{"uuid": "m-1", "sender": "human", "text": "Hello there", "created_at": "2026-09-20T10:00:01Z"}, {"uuid": "m-2", "sender": "assistant", "text": "Hi", "created_at": "2026-09-20T10:00:02Z"}]}]"#, "Hello there"),
+        (Format::CodexRollout, &codex, "Hello there"),
+        (Format::HookTranscript, "{\"role\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"<user_query>Hello there</user_query>\"}]}}\n{\"role\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Here is a plan.\"}]}}", "Hello there"),
+        (Format::OpenaiConversation, r#"{"messages": [{"role": "user", "content": "Hello there"}, {"role": "assistant", "content": "Hi"}]}"#, "Hello there"),
+        (Format::GeminiConversation, r#"{"contents": [{"role": "user", "parts": [{"text": "Hello there"}]}, {"role": "model", "parts": [{"text": "Hi"}]}]}"#, "Hello there"),
+        (Format::JsonlTranscript, "{\"id\":\"t-1\",\"speaker\":\"Ada\",\"text\":\"Hello there\",\"ts\":1000}\n{\"id\":\"t-2\",\"speaker\":\"Ben\",\"text\":\"Hi\"}", "Hello there"),
+        (Format::MeetingTranscript, &meeting, "Hello there"),
+    ];
+    for (format, export, words) in cases {
+        let gathered = gather(format, export.as_bytes(), Some("s-1"), &BOUNDS).unwrap_or_else(|refusal| panic!("{format:?} reads its export: {refusal}"));
+        assert_eq!((gathered.items.len(), gathered.left_out.len()), (1, 0), "{format:?} gives one item");
+        let turns: Vec<Turn> = postcard::from_bytes(&gathered.items[0].original).unwrap_or_else(|_| panic!("{format:?} keeps turns"));
+        assert!(gathered.items[0].of_turns && turns.iter().any(|turn| turn.text.contains(words)), "{format:?} keeps the words of a turn: {turns:?}");
+    }
+}
+
 fn name() -> impl Strategy<Value = String> {
     "[a-z]{1,8}".prop_map(|stem| format!("{stem}.md"))
 }

@@ -2,11 +2,12 @@
 
 Three numbers (by hand as `tools/crate_seconds.sh` measures them, JOBS=4, on the builders' machine shared with other
 builders, load 8 to 22; measured twice, an hour of work apart): check after a one-line edit 0.54 to 0.59 s (six
-runs); tests, build and run, 3.01 and 4.45 s; lines of Rust 11,101 (2,190 of them tests, by `tools/check_budget.py`).
+runs); tests, build and run, 3.01 and 4.45 s; lines of Rust 11,136 (2,225 of them tests, by `tools/check_budget.py`).
 Of these the pure modules ported ahead of this build are 7,777 lines (1,083 of them tests; `PORTED.md` says which old
-file each stands for); this build added 1,830 lines of code and 955 of tests. 63 tests: 47 in `src/` (38 of the
-ported modules; 9 of this build: the declaration, five cases of the adapters, three properties) and 16 through the
-Gate in ONE binary (`tests/real_vault/`).
+file each stands for); this build added 1,830 lines of code and 990 of tests. 64 tests: 48 in `src/` (38 of the
+ported modules; 10 of this build: the declaration, six cases of the adapters, among them one door for every wired
+format of a history or a transcript, and three properties) and 16 through the Gate in ONE binary
+(`tests/real_vault/`).
 
 The pack is `import`. A file handed in (`import.upload.put`) or a source another pack fills (the port
 `import.source`) is read by one run (`import.run`) into documents of the pack's own kind, once for each id the
@@ -86,6 +87,11 @@ so a resumed session's log lands the copied lines again inside its own document.
   land again only from a NEW source. One line for the lead (L7).
 - An upload nobody runs or discards keeps its bytes: `import.upload.discard` (or the Owner's erase of the row)
   removes them. A run takes its upload in the same commit.
+- ON TWO MACHINES, a limit of the core this build does not build around and did not test: a row a body deletes
+  comes back from the other machine (an erase travels, a plain delete does not yet), and a run takes its upload by a
+  delete. An upload that reached a second machine before its run can come back with its bytes at the next exchange;
+  it then stands until `import.upload.discard` or the Owner's erase of that row, and the erase of a document made
+  from it does not reach it.
 - A write answers ids, counts and states: a left-out item is named by its fingerprint and its place in the source's
   order, never by its path. A refusal never quotes the material.
 
