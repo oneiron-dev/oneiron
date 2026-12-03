@@ -239,8 +239,10 @@ fn an_archive_with_a_link_entry_is_refused_with_import_unsafe_archive_and_nothin
     assert!(refusal.to_string().contains(keys::ARCHIVE_ENTRIES_ASK.as_str()), "the refusal names the key that would let the run through: {refusal}");
 }
 
-/// Sentence 9. What a history says is words in a document: the pack declares no job, no work and no request, and
-/// a run starts nothing.
+/// Sentence 9, in part. What a history says is words in a document: the task is a turn of a row. The send is a tool
+/// call: by the brief's `import.tools.land` (default false; the key is not built) it is counted, not landed, and
+/// the run's answer says so, so that nothing is dropped unseen. The pack declares no work and no request, and a
+/// run starts nothing. NOT proved: the send as a row, and "nothing is armed" with a task or a mail pack installed.
 #[test]
 fn a_task_and_a_send_found_in_an_imported_history_are_rows_and_nothing_else_no_job_is_armed_and_nothing_leaves() {
     let log = [
@@ -252,6 +254,7 @@ fn a_task_and_a_send_found_in_an_imported_history_are_rows_and_nothing_else_no_j
     let source = attach(&mut vault, Adapter::Shipped(Format::ClaudeCodeLog), false);
     let ran = run(&mut vault, source, log.as_bytes(), Some("s-1"));
     assert_eq!(ran.counts.landed, 1);
+    assert_eq!(ran.not_landed.tool_calls, 1, "the send found in the history is counted in the run's answer: not landed, and not dropped unseen");
     let thread = documents_of(&mut vault, ran.batch)[0];
     let seen = turns(&mut vault, thread);
     assert_eq!(seen.turns.iter().map(|turn| turn.speaker.as_str()).collect::<Vec<_>>(), ["user", "assistant"]);

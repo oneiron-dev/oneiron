@@ -5,7 +5,7 @@
 
 use super::refuse;
 use crate::archive_precheck::{ArchiveBounds, ArchiveRefusal, CheckedArchive, EntryReader, SkipReason, check_archive};
-use crate::forms::{Format, LeftOutWhy, Turn};
+use crate::forms::{Format, LeftOutWhy, NotLanded, Turn};
 use crate::history::slack::{self, SlackExport, SlackExportFile};
 use crate::history::{self, HistoryConversation, HistoryFile, HistoryRole};
 use crate::normalized::{DocsExport, IngestSource, JsonlTranscriptSource, MeetingTranscriptSource, ParsedTranscriptTurn, ProviderSource, ProviderWire, TranscriptParse, parse_file_drop_transcript};
@@ -59,6 +59,8 @@ pub(crate) struct Gathered {
     /// The own ids of the items whose SOURCE names their readers (a conversation's own sharing, the `readers` a
     /// filler hands with an item): carried with the items, and decided by the run.
     pub names_readers: BTreeSet<String>,
+    /// What a history's decoder saw and did not keep, summed over its conversations: the run's answer says it.
+    pub not_landed: NotLanded,
 }
 
 /// The text of a document made from turns: one paragraph for each turn, the speaker and the stated time first.
@@ -229,6 +231,10 @@ fn threads(mut conversations: Vec<HistoryConversation>, bounds: &Bounds, named: 
     let mut gathered = Gathered { complete: true, ..Gathered::default() };
     for (ordinal, conversation) in conversations.into_iter().enumerate() {
         let ordinal = ordinal as u32;
+        let skips = &conversation.skipped;
+        gathered.not_landed.tool_calls += skips.tool_calls;
+        gathered.not_landed.tool_results += skips.tool_results;
+        gathered.not_landed.other += skips.thinking + skips.system + skips.injected + skips.attachments + skips.empty + skips.duplicates + skips.other + skips.unreadable;
         let turns: Vec<Turn> = conversation.messages.iter().map(turn_of).collect();
         if turns.is_empty() {
             gathered.left_out.push((conversation.native_id, ordinal, LeftOutWhy::Empty));

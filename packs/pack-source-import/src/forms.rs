@@ -191,6 +191,18 @@ pub struct Ran {
     /// True when the run read an upload and did NOT take it: an item of it was left out, so the file handed in,
     /// the last copy of those bytes, stays until its importer discards it (`import.upload.discard`).
     pub upload_kept: bool,
+    /// What the decoder of a history saw and did not land, by kind: counted here, never dropped unseen.
+    pub not_landed: NotLanded,
+}
+
+/// What a history's decoder saw and did not land (`CHOICE[tools-not-landed]`): tool calls (a send, a run of a
+/// command), their results, and everything else it counts (prompts of the system, attachments, bookkeeping lines,
+/// lines that do not read). Counts alone: no name and no argument of a call.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotLanded {
+    pub tool_calls: u32,
+    pub tool_results: u32,
+    pub other: u32,
 }
 
 /// What `import.plan` answers: what a run of the same input would do, with nothing written. A filler's item whose
