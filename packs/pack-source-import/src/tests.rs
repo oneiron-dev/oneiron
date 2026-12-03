@@ -1,6 +1,6 @@
 //! The declaration, and the adapters on their own values: bytes in, items out.
 
-use crate::body::adapters::{Bounds, Gathered, PATH_DEPTH_CEILING, cut, gather, given_turns, turns_text};
+use crate::body::adapters::{Bounds, Gathered, PATH_DEPTH_CEILING, cut, entries_read, gather, given_turns, left_out_archive, turns_text};
 use crate::body::item_id;
 use crate::forms::{Format, LeftOutWhy, Turn};
 use crate::{declaration, purposes, receipts, words};
@@ -123,6 +123,48 @@ fn a_slack_export_is_one_document_of_turns_for_each_conversation_with_each_speak
     assert_eq!(gather(Format::SlackExport, &zip_of(&no_list), Some("Example"), &BOUNDS).expect_err("a list that does not read").word, words::EXPORT_UNREADABLE);
     // An archive with no list of members is no Slack export.
     assert_eq!(gather(Format::SlackExport, &zip_of(&files[1..]), None, &BOUNDS).expect_err("no users.json").word, words::EXPORT_UNREADABLE);
+}
+
+/// A kept Slack export is cut by entry (way 1): the entries a given conversation was read from (its day files,
+/// `users.json` with the names its words stand under, the list that names it) leave the kept file; a left-out
+/// direct message keeps its folder and its list whole, with no word of the given channel. A day file of the given
+/// channel that also holds a message the decoder counted and did not keep is woven: the whole file stays on way (2).
+#[test]
+fn a_kept_slack_export_is_cut_to_the_entries_no_given_conversation_was_read_from_unless_one_of_them_is_woven() {
+    let channel_day = r#"[{"type": "message", "user": "U0", "text": "eleven grey herons on the weir", "ts": "1761955300.000100"}]"#;
+    let files = [
+        ("users.json", r#"[{"id": "U0", "team_id": "T1", "name": "warden", "profile": {"display_name": "warden"}}, {"id": "U1", "team_id": "T1", "name": "ringer", "profile": {"display_name": "ringer"}}]"#),
+        ("channels.json", r#"[{"id": "C1", "name": "general", "members": ["U0", "U1"]}]"#),
+        ("dms.json", r#"[{"id": "D1", "members": ["U0", "U1"]}]"#),
+        ("general/2026-11-01.json", channel_day),
+        ("D1/2026-11-01.json", r#"[{"type": "message", "user": "U1", "text": "the kittiwake tally stays between us", "ts": "1761955400.000200"}]"#),
+    ];
+    let export = |files: &[(&str, &str)]| zip_of(&files.iter().map(|(name, text)| ((*name).to_owned(), text.as_bytes().to_vec())).collect::<Vec<_>>());
+    let given_channel = |zip: &[u8]| {
+        let mut gathered = gather(Format::SlackExport, zip, Some("Example"), &BOUNDS).expect("gathered");
+        gathered.items.retain(|given| given.own_id == "T1:C1");
+        assert_eq!(gathered.items.len(), 1, "the channel is given; the direct message is not");
+        gathered
+    };
+    let zip = export(&files);
+    let gathered = given_channel(&zip);
+    let read = entries_read(&gathered).expect("no entry the channel was read from is woven");
+    assert_eq!(read, ["channels.json", "general/2026-11-01.json", "users.json"].into_iter().collect(), "the channel's day file and the lists its words need");
+    let mut kept = zip::ZipArchive::new(Cursor::new(left_out_archive(&zip, &read).expect("cut"))).expect("the cut archive reads");
+    let mut entries = Vec::new();
+    for at in 0..kept.len() {
+        let mut entry = kept.by_index(at).expect("entry");
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut entry, &mut text).expect("text");
+        entries.push((entry.name().to_owned(), text));
+    }
+    assert_eq!(entries.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["dms.json", "D1/2026-11-01.json"], "the left-out direct message alone");
+    assert!(entries.iter().any(|(_, text)| text.contains("kittiwake tally")) && !entries.iter().any(|(_, text)| text.contains("herons") || text.contains("warden")), "no word of the channel stays: {entries:?}");
+    // A join line beside the landed message: the decoder counts it and keeps nothing of it, so the day is woven.
+    let joined = r#"[{"type": "message", "user": "U0", "text": "eleven grey herons on the weir", "ts": "1761955300.000100"}, {"type": "message", "subtype": "channel_join", "user": "U1", "text": "ringer joined", "ts": "1761955350.000100"}]"#;
+    let mut woven = files;
+    woven[3].1 = joined;
+    assert_eq!(entries_read(&given_channel(&export(&woven))), None, "a woven day keeps the whole file on way (2)");
 }
 
 /// Every format the form names and the body wires reads its smallest export into one document of turns: no arm of

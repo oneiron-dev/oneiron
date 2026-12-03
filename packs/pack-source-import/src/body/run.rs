@@ -468,14 +468,15 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
     // Way (1), for a format whose entries stand apart: the kept file is REPLACED by an archive of the entries no
     // item came from. The bytes of what landed are not kept a second time, so it is written from no document and
     // no erase of one reaches it; an item erased here is not in it either.
+    // A Slack export's items are read from several entries each (`Gathered::read_from`): the entries any given
+    // item was read from leave the file, `users.json` and a conversation's list among them.
     let cut = match (&source.adapter, args.upload) {
-        (Adapter::Shipped(format), Some(handed)) if holds_unlanded && adapters::cut_by_entry(*format) => Some(handed),
+        (Adapter::Shipped(format), Some(handed)) if holds_unlanded && adapters::cut_by_entry(*format) => adapters::entries_read(&gathered).map(|read| (handed, read)),
         _ => None,
     };
-    if let (Some(handed), Some(key)) = (cut, upload.as_ref()) {
-        let given: BTreeSet<&str> = gathered.items.iter().map(|given| given.own_id.as_str()).collect();
-        let (_, bytes) = act.upload_bytes(handed)?;
-        let left = adapters::left_out_archive(&bytes, &given)?;
+    if let (Some((handed, given)), Some(key)) = (cut.as_ref(), upload.as_ref()) {
+        let (_, bytes) = act.upload_bytes(*handed)?;
+        let left = adapters::left_out_archive(&bytes, given)?;
         let Some(mut row) = act.own::<UploadRow>(key) else { return refuse(words::NO_SUCH_UPLOAD, "no upload with that id at this place") };
         if left != bytes || !row.written_from.is_empty() {
             (row.len, row.hash, row.written_from) = (left.len() as u64, act.core.stage_blob(&left)?, Vec::new());

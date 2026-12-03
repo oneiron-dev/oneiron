@@ -131,6 +131,14 @@ pub struct SlackWorkspace {
     /// Files of the export that are neither a list nor a day file of a
     /// folder, passed over.
     pub passed: Vec<String>,
+    /// For each conversation (by its id), the files of the export its words
+    /// were read from: `users.json` (its members' and speakers' names), the
+    /// list that names it, and each day file that gave it a kept message.
+    pub read_from: BTreeMap<String, BTreeSet<String>>,
+    /// The day files that gave a conversation a kept message AND hold a
+    /// message the decoder counted and did not keep: their landed and
+    /// unlanded bytes are woven together.
+    pub woven: BTreeSet<String>,
 }
 
 /// What the owner says one member is.
@@ -334,6 +342,8 @@ pub fn decode(export: &SlackExport, record_bytes: usize) -> IngestResult<SlackWo
         .collect();
 
     let mut conversations: Vec<HistoryConversation> = Vec::new();
+    // The list each conversation was named in, by its index.
+    let mut lists_of: Vec<Option<&str>> = Vec::new();
     let mut listed_ids: BTreeSet<String> = BTreeSet::new();
     let mut folders: HashMap<String, usize> = HashMap::new();
     for (list, sharing) in LISTS {
@@ -393,10 +403,12 @@ pub fn decode(export: &SlackExport, record_bytes: usize) -> IngestResult<SlackWo
                 }
             }
             conversations.push(conversation);
+            lists_of.push(Some(list));
         }
     }
 
     let mut passed = Vec::new();
+    let (mut read_from, mut woven) = (BTreeMap::<String, BTreeSet<String>>::new(), BTreeSet::new());
     let mut days: Vec<&SlackExportFile> = export
         .files
         .iter()
@@ -428,11 +440,24 @@ pub fn decode(export: &SlackExport, record_bytes: usize) -> IngestResult<SlackWo
                 let mut unlisted = shared_conversation(&key, folder, &[], &names);
                 unlisted.title = Some(folder.to_owned());
                 conversations.push(unlisted);
+                lists_of.push(None);
                 folders.insert(folder.to_owned(), index);
                 index
             }
         };
-        day(&file.path, &file.text, &mut conversations[index], record_bytes);
+        let conversation = &mut conversations[index];
+        let (kept, skipped) = (conversation.messages.len(), conversation.skipped);
+        day(&file.path, &file.text, conversation, record_bytes);
+        if conversation.messages.len() > kept {
+            read_from.entry(conversation.native_id.clone()).or_default().insert(file.path.clone());
+            if conversation.skipped != skipped {
+                woven.insert(file.path.clone());
+            }
+        }
+    }
+    for (conversation, list) in conversations.iter().zip(&lists_of) {
+        let from = read_from.entry(conversation.native_id.clone()).or_default();
+        from.extend(std::iter::once(USERS_FILE).chain(*list).map(str::to_owned));
     }
 
     for conversation in &mut conversations {
@@ -449,6 +474,8 @@ pub fn decode(export: &SlackExport, record_bytes: usize) -> IngestResult<SlackWo
         members,
         conversations,
         passed,
+        read_from,
+        woven,
     })
 }
 

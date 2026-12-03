@@ -7,7 +7,7 @@ use core_pack_api::decls::setting::Loss;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::RowKey;
 use core_pack_api::{Access, Undo};
-use pack_source_import::forms::{Adapter, ArchiveChecked, Counts, Format, Ran, Run, UploadNamed};
+use pack_source_import::forms::{Adapter, ArchiveChecked, Counts, Format, LeftOutWhy, Ran, Run, UploadNamed};
 use pack_source_import::{PACK, declaration, kinds, verbs, words};
 use proofs_host::{Vault, decode, done, refused};
 
@@ -135,6 +135,37 @@ fn a_kept_folder_holds_its_left_out_entries_alone_and_an_erase_of_a_landed_docum
     assert_eq!(after.counts, Counts { seen: 3, known: 2, left_out: 1, ..Counts::default() }, "the erased item does not land again");
     assert_eq!((after.upload_kept, after.upload_erased_with, after.upload_lost), (true, 0, false), "the file is cut again, with nothing lost");
     nothing_holds(&mut vault, &[b"reeds", b"heron.md"]);
+}
+
+/// A Slack export kept by a run: its conversations name their readers, so in this build each is left out
+/// `ReadersNotKept` (no door keeps a source's readers yet: G120) and the kept file is written from no document. The
+/// cut by entry gives no landed item, so every entry stays whole; with the body switched off, the erase of a
+/// document landed at the same place reaches none of the direct message's bytes. (The order's door, a landed
+/// channel whose erase leaves the direct message, needs that channel to land: it waits on G120, and the cut it
+/// needs is proved on the adapters' values in `a_kept_slack_export_is_cut_to_the_entries_no_given_conversation_...`.)
+#[test]
+fn a_kept_slack_export_whose_conversations_name_their_readers_is_written_from_no_document_and_an_erase_at_its_place_leaves_every_byte_of_it() {
+    let files: [(&str, &[u8]); 5] = [
+        ("users.json", br#"[{"id": "U0", "team_id": "T1", "name": "warden", "profile": {"display_name": "warden"}}, {"id": "U1", "team_id": "T1", "name": "ringer", "profile": {"display_name": "ringer"}}]"#),
+        ("channels.json", br#"[{"id": "C1", "name": "general", "members": ["U0", "U1"]}]"#),
+        ("dms.json", br#"[{"id": "D1", "members": ["U0", "U1"]}]"#),
+        ("general/2026-11-01.json", br#"[{"type": "message", "user": "U0", "text": "eleven grey herons on the weir", "ts": "1761955300.000100"}]"#),
+        ("D1/2026-11-01.json", br#"[{"type": "message", "user": "U1", "text": "the kittiwake tally stays between us", "ts": "1761955400.000200"}]"#),
+    ];
+    let mut vault = installed();
+    let source = attach(&mut vault, Adapter::Shipped(Format::SlackExport), false);
+    let ran = run(&mut vault, source, &zip_of(&files, &[]), Some("Example"));
+    assert_eq!((ran.counts.landed, ran.counts.left_out), (0, 2), "no conversation lands: {:?}", ran.left_out);
+    assert!(ran.left_out.iter().all(|left| left.why == LeftOutWhy::ReadersNotKept), "each is left out for its readers");
+    assert_eq!((ran.upload_kept, ran.upload_erased_with, ran.upload_lost), (true, 0, false), "the file is kept, written from no document");
+    let notes = folder(&mut vault, false);
+    let landed = run(&mut vault, notes, &zip_of(&[("heron.md", b"A heron stands in the reeds.\n")], &[]), None);
+    let heron = documents_of(&mut vault, landed.batch)[0];
+    switch(&mut vault, core_pack::verbs::SWITCH_OFF);
+    vault.erase(&RowKey::by_id(TABLE_ENTITY, heron), home());
+    nothing_holds(&mut vault, &[b"reeds"]);
+    assert!(!bytes_holding(&mut vault, b"kittiwake tally").is_empty(), "the direct message's bytes are still there");
+    assert_eq!(uploads(&mut vault), 1, "the kept export stands");
 }
 
 /// A run never deletes unseen the last copy of bytes it did not land. A history whose conversations all land still

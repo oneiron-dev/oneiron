@@ -64,6 +64,11 @@ pub(crate) struct Gathered {
     /// The tool calls found in a history, by the own id of the item whose turns made them: the turn's place among
     /// the item's turns and the tool's name as the source states it. The run lands each as an inert row.
     pub found_calls: BTreeMap<String, Vec<(u32, String)>>,
+    /// An archive whose items are read from several of its entries (a Slack export): by an item's own id, the
+    /// entries its words were read from. Empty where an item is the entry of its own name (a text folder).
+    pub read_from: BTreeMap<String, BTreeSet<String>>,
+    /// The entries that gave an item words AND hold bytes the decoder counted and did not land.
+    pub woven: BTreeSet<String>,
 }
 
 /// A ceiling in code on the found calls kept for one document (the rest stay counted in the run's answer).
@@ -195,7 +200,21 @@ fn text_folder(bytes: &[u8], bounds: &Bounds) -> Result<Gathered, Refusal> {
 /// entries that did not land (way 1). Every other format's landed and left-out parts are woven together in its
 /// bytes, and a kept file is written from every document landed from it (way 2).
 pub(crate) fn cut_by_entry(format: Format) -> bool {
-    matches!(format, Format::TextFolder)
+    matches!(format, Format::TextFolder | Format::SlackExport)
+}
+
+/// The entries of a format cut by entry that the given items were read from: they leave the kept file. `None` when
+/// one of them is woven (it holds bytes the decoder counted and did not land beside an item's words): then the
+/// whole file stays on way (2), since one kept row cannot hold its unlanded bytes apart from the landed ones.
+pub(crate) fn entries_read(gathered: &Gathered) -> Option<BTreeSet<&str>> {
+    let mut read = BTreeSet::new();
+    for given in &gathered.items {
+        match gathered.read_from.get(&given.own_id) {
+            Some(entries) => read.extend(entries.iter().map(String::as_str)),
+            None => _ = read.insert(given.own_id.as_str()),
+        }
+    }
+    read.iter().all(|entry| !gathered.woven.contains(*entry)).then_some(read)
 }
 
 /// Way (1): a zip of the upload's entries that no given item came from, copied as they are stored (nothing is
@@ -320,6 +339,8 @@ fn slack_export(bytes: &[u8], stem: Option<&str>, bounds: &Bounds) -> Result<Gat
     let workspace = slack::decode(&SlackExport { workspace: stem.unwrap_or("workspace").to_owned(), files }, bounds.record_bytes).map_err(|_| unreadable())?;
     let named = workspace.members.iter().map(|member| (slack::said_by(&member.id), member.name.clone())).collect();
     let mut gathered = threads(workspace.conversations, bounds, &named);
+    // An item's own id is its conversation's id.
+    (gathered.read_from, gathered.woven) = (workspace.read_from, workspace.woven);
     gathered.complete &= unread == 0;
     gathered.not_landed.other += unread;
     Ok(gathered)
