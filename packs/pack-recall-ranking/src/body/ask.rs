@@ -60,11 +60,11 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
         None => None,
         Some(word) => Some(reply_form_from_name(word).ok_or_else(|| refused(words::UNKNOWN_FORM, format!("no form is named {word:?}: {}", crate::reply_presentation::REPLY_FORM_NAMES.join(", "))))?),
     };
-    // The deadline is resolved and a zero refused, but it cannot cut the plan: a body has no read of the time its
-    // act has spent and may read no clock (RANK-N2). The plan is short enough today that it runs whole.
-    // The deadline keys are not declared until a body can read the time its act spent (RANK-N2): today's values
-    // stand.
-    let (effort, _deadline) = resolve_effort_and_deadline(asked, args.deadline_ms, keys.effort_default, CALL_DEADLINE_MS, DEFAULT_DEADLINE_MS)
+    // The deadline is resolved and a zero refused; it cuts the plan by the time the act has spent
+    // (`CoreCalls::act_spent_micros`, whole milliseconds): past it, no read after the first is made and the reply is
+    // `partial`. The core gives an act no deadline of its own, so a deadline shorter than the first read is met only
+    // after it (RANK-N2's other half). The deadline keys are not declared yet: today's values stand in code.
+    let (effort, deadline) = resolve_effort_and_deadline(asked, args.deadline_ms, keys.effort_default, CALL_DEADLINE_MS, DEFAULT_DEADLINE_MS)
         .map_err(|_| refused(words::INPUT_REFUSED, "a deadline of 0 ms: no read could answer by it; name 1 ms or more, or none for the default"))?;
     // `recall.reader_budget` is `none`: no ranked search, no run, whatever number the caller names (the Owner's
     // Setting says skip). Else the caller's number wins over the Setting's.
@@ -108,7 +108,9 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
             found.entry(row.0).or_insert(Candidate { row: row.1, words: 0.0, vector: 0.0, time: 0.0 }).words = score;
         }
     }
-    if let Some(vector) = &args.vector {
+    if let Some(vector) = &args.vector
+        && (reads.is_empty() || !past_deadline(core, deadline, &mut why))
+    {
         let query = Query { vector: Some(vector.clone()), vector_space: args.vector_space, limit, ..Query::default() };
         let hits = read_until_enough(core, view, query, read_wanted, (&asked_kinds, &wants), &mut gated, (Read::Vector, &mut why));
         reads.push(ReadMade { read: Read::Vector, hits: hits.len() as u32 });
@@ -119,7 +121,9 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     // (3) The read by time. The learned clock is the core's `Filter::written`; a claim's occurred clock is not a
     // read of the core yet (G11), nor is the effort's anchor of now on either clock.
     let mut time_is_question = false;
+    let cut_by_deadline = !reads.is_empty() && past_deadline(core, deadline, &mut why);
     match (&args.window, plan.now_anchor) {
+        (Some(window), _) if window.clock == Clock::Learned && cut_by_deadline => {}
         (Some(window), _) if window.clock == Clock::Learned => {
             time_is_question = true;
             let hits = read_by_learned_time(core, view, window.from_ms, window.until_ms, cx.at.0, &filter_kinds, &wants, limit, &mut gated, &mut why);
@@ -242,9 +246,25 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
         why.push(Why::RowsCeiling { at_most: rows_wanted as u32 });
     }
     let empty = empty_reason(!served.is_empty(), None, considered).map(|reason| empty_of(reason, dropped));
-    let mark = if why.is_empty() { Mark::Full } else { Mark::Degraded };
+    let mark = match () {
+        _ if why.iter().any(|why| matches!(why, Why::Deadline { .. })) => Mark::Partial,
+        _ if why.is_empty() => Mark::Full,
+        _ => Mark::Degraded,
+    };
     let text = form.map(|form| render::rows_in_form(form, &served)).transpose()?;
     Ok(Reply { mark, why, effort: effort.name().into(), rows: served, cut, withheld_by_floor: withheld, withheld_unreadable, empty, reads, run: None, text, handle: None })
+}
+
+/// Whether the act has spent its deadline, in the whole milliseconds the core measures; the first time, the reply
+/// names it. A core that measures no time of an act cuts nothing.
+fn past_deadline(core: &dyn CoreCalls, deadline: Option<u64>, why: &mut Vec<Why>) -> bool {
+    let Some(deadline_ms) = deadline else { return false };
+    let past = core.act_spent_micros().is_ok_and(|spent| spent / 1_000 >= deadline_ms);
+    let named = Why::Deadline { deadline_ms };
+    if past && !why.contains(&named) {
+        why.push(named);
+    }
+    past
 }
 
 fn check_ceilings(args: &AskArgs) -> Result<(), Refusal> {

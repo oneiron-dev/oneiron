@@ -48,6 +48,8 @@ struct Records {
     given: BTreeMap<RowKey, Row>,
     sources: Vec<RowKey>,
     document: Option<String>,
+    /// The time the act has spent, in microseconds; `None`: this core measures none.
+    spent: Option<u64>,
     searches: RefCell<Vec<usize>>,
     reads: RefCell<Vec<usize>>,
 }
@@ -66,7 +68,7 @@ impl Records {
         Records::handing(BTreeMap::new(), (0..records).map(record).collect())
     }
     fn handing(given: BTreeMap<RowKey, Row>, hits: Vec<(RowKey, Row)>) -> Records {
-        Records { hits, given, sources: Vec::new(), document: None, searches: RefCell::new(Vec::new()), reads: RefCell::new(Vec::new()) }
+        Records { hits, given, sources: Vec::new(), document: None, spent: None, searches: RefCell::new(Vec::new()), reads: RefCell::new(Vec::new()) }
     }
     fn first(&self, limit: usize) -> impl Iterator<Item = (usize, &(RowKey, Row))> {
         self.hits.iter().enumerate().take(if limit == 0 { usize::MAX } else { limit })
@@ -121,6 +123,9 @@ impl CoreCalls for Records {
     }
     fn memory(&self) -> &dyn MemoryCalls {
         self
+    }
+    fn act_spent_micros(&self) -> Result<u64, Refusal> {
+        self.spent.ok_or_else(not_made)
     }
 }
 
@@ -311,4 +316,21 @@ fn a_turn_named_in_upper_case_hex_is_no_turn() {
     let core = Records::handing(BTreeMap::from([(turn_key, entity(TURN, "the turn", &[]))]), vec![(message_key.clone(), entity(MESSAGE, "a heron", &[("turn", upper)]))]);
     let reply = ask(&cx(), &NoRows, &core, &light("heron"), None).expect("answered");
     assert_eq!(reply.rows.iter().map(|row| row.key.clone()).collect::<Vec<_>>(), vec![message_key]);
+}
+
+/// The plan is cut by the time the act has spent (`CoreCalls::act_spent_micros`): past the deadline, no read after
+/// the first is made, and the reply is `partial`, naming the deadline, not an error; before it, every read is made.
+#[test]
+fn a_plan_past_its_deadline_makes_no_more_reads_and_is_partial() {
+    let asked = AskArgs { vector: Some(vec![1.0, 0.0]), window: Some(TimeWindow { from_ms: None, until_ms: None, clock: Clock::Learned }), deadline_ms: Some(1), ..light("heron") };
+    let core = Records { spent: Some(5_000), ..Records::of(3) };
+    let reply = ask(&cx(), &NoRows, &core, &asked, None).expect("not an error");
+    assert_eq!(reply.mark, Mark::Partial);
+    assert!(reply.why.contains(&Why::Deadline { deadline_ms: 1 }), "{:?}", reply.why);
+    assert_eq!(reply.reads.iter().map(|made| made.read).collect::<Vec<_>>(), vec![Read::Words], "the first read only");
+    assert_eq!(reply.rows.len(), 3, "the rows ranked by then are served");
+    let core = Records { spent: Some(0), ..Records::of(3) };
+    let reply = ask(&cx(), &NoRows, &core, &asked, None).expect("answered");
+    assert_eq!(reply.reads.iter().map(|made| made.read).collect::<Vec<_>>(), vec![Read::Words, Read::Vector, Read::Time], "before the deadline, every read");
+    assert!(!reply.why.iter().any(|why| matches!(why, Why::Deadline { .. })), "{:?}", reply.why);
 }

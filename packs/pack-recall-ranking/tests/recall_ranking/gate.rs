@@ -182,3 +182,30 @@ fn a_claim_of_an_ephemeral_class_ranks_below_a_durable_one_after_thirty_days() {
     let ratio = reply.rows[1].score / reply.rows[0].score;
     assert!((ratio - expected).abs() < 0.01, "the scores fell by the two classes' factors: {ratio} against {expected}");
 }
+
+/// Sentence 4's first half is NOT PASSED (RANK-N2, its deadline half): the plan is cut by the time the act has spent
+/// (`CoreCalls::act_spent_micros`, whole milliseconds), but the core gives an act no deadline in its frame, so a
+/// deadline of 1 ms is met only once a millisecond has passed, which the reads may not take. This door proves what
+/// passes through the base host: a deadline of 1 ms is never an error; the reply is `partial` exactly when it names
+/// the deadline, then with the first read only and the receipt word `recall.partial`; and a deadline not met cuts no
+/// read.
+#[test]
+fn pin_of_s4_a_deadline_cuts_the_plan_by_the_time_the_act_spent_and_is_never_an_error() {
+    let mut vault = opened();
+    record(&mut vault, "r10", "a heron by the river");
+    let window = pack_recall_ranking::forms::TimeWindow { from_ms: None, until_ms: None, clock: pack_recall_ranking::forms::Clock::Learned };
+    let asked = |deadline_ms| AskArgs { vector: Some(vec![1.0, 0.0]), window: Some(window), deadline_ms: Some(deadline_ms), ..light("heron") };
+    let CallAnswer::Done { output, receipt, .. } = ask_answer(&mut vault, None, &asked(1), home()) else { panic!("a deadline of 1 ms is answered, not refused") };
+    let reply: pack_recall_ranking::forms::Reply = proofs_host::decode(&output);
+    let reads = |reply: &pack_recall_ranking::forms::Reply| reply.reads.iter().map(|made| made.read).collect::<Vec<_>>();
+    if reply.mark == Mark::Partial {
+        assert!(reply.why.contains(&Why::Deadline { deadline_ms: 1 }), "{:?}", reply.why);
+        assert_eq!(reads(&reply), vec![pack_recall_ranking::forms::Read::Words]);
+        assert_eq!(receipt.word, Some(pack_recall_ranking::words::PARTIAL));
+    } else {
+        assert!(!reply.why.iter().any(|why| matches!(why, Why::Deadline { .. })), "{:?}", reply.why);
+    }
+    let reply = ask(&mut vault, &asked(3_600_000));
+    assert_eq!(reads(&reply), vec![pack_recall_ranking::forms::Read::Words, pack_recall_ranking::forms::Read::Vector, pack_recall_ranking::forms::Read::Time], "a deadline not met cuts no read");
+    assert_eq!(reply.mark, Mark::Full, "{:?}", reply.why);
+}

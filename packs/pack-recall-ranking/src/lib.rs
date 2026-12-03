@@ -83,9 +83,9 @@ pub mod words {
     pub const ABSTAINED: Name = Name::new("recall.abstained");
     pub const DEGRADED: Name = Name::new("recall.degraded");
     pub const SKIPPED: Name = Name::new("recall.skipped");
-    /// `recall.partial` (a reply cut at its deadline) is declared once a body can read its act's deadline (RANK-N2):
-    /// until then no reply is partial and the word would be one no code ends in.
-    pub const RECEIPT: [Name; 3] = [ABSTAINED, DEGRADED, SKIPPED];
+    /// A reply cut by the time its act spent against its deadline.
+    pub const PARTIAL: Name = Name::new("recall.partial");
+    pub const RECEIPT: [Name; 4] = [ABSTAINED, DEGRADED, SKIPPED, PARTIAL];
 
     /// An effort no level and not `call`.
     pub const UNKNOWN_EFFORT: Name = Name::new("recall.unknown_effort");
