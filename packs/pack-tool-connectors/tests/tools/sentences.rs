@@ -183,17 +183,23 @@ fn an_erase_of_a_removed_servers_row_reaches_its_tools_and_its_qualification_rec
     let server = in_force(&mut vault, "notes", &[READ, DELETE]);
     let removed: ServerAnswer = vault.owner(verbs::REMOVE, &ServerRef { server }, home());
     assert_eq!(removed.state, ServerState::Removed);
+    // Each row by its key and kind: the server's, each tool's and the qualification receipt's.
+    let expected = [server_key(server), pack_tool_connectors::tool_key(server, "read_note"), pack_tool_connectors::tool_key(server, "delete_note"), core_pack_api::rows::store::RowKey::new(kinds::QUALIFICATION, [server.to_stored().as_slice(), b"/qualification"].concat())];
     let own = |vault: &mut Vault| {
-        let rows = vault.stored_rows().into_iter().filter(|(key, _)| [kinds::SERVER, kinds::TOOL, kinds::QUALIFICATION].contains(&key.table)).count();
+        let rows: Vec<_> = vault.stored_rows().into_iter().filter(|(key, _)| [kinds::SERVER, kinds::TOOL, kinds::QUALIFICATION].contains(&key.table)).map(|(key, row)| (key, row.kind)).collect();
         vault.reopen();
         rows
     };
-    assert_eq!(own(&mut vault), 4, "the server, its two tools and its receipt stand before the erase");
+    let before = own(&mut vault);
+    for key in &expected {
+        assert!(before.iter().any(|(k, kind)| k == key && kind == &key.table), "{key:?} stands before the erase");
+    }
+    assert_eq!(before.len(), 4, "the server, its two tools and its receipt stand before the erase");
     assert!(!vault.tables_holding(b"Deletes one note.").is_empty(), "the tool's text is stored before the erase");
     vault.reopen();
     done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_tool_connectors::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
     vault.erase(&server_key(server), home());
-    assert_eq!(own(&mut vault), 0, "no row of the server, its tools or its receipt is left");
+    assert_eq!(own(&mut vault), Vec::new(), "no row of the server, its tools or its receipt is left");
     for words in [&b"Deletes one note."[..], b"Reads one note.", HOST.as_bytes()] {
         assert_eq!(vault.tables_holding(words), Vec::<String>::new(), "no stored row holds the tool's text or the server's address");
     }

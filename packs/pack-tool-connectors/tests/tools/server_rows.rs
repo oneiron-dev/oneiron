@@ -120,3 +120,22 @@ fn a_refresh_whose_every_tool_trips_is_refused_whole() {
     assert_eq!(refusal.word, words::LISTING_REFUSED, "{refusal:?}");
     assert_eq!(tool(&mut vault, server, "read_note"), before, "the tool in force is unchanged");
 }
+
+/// Sentence 6 at two sibling places of ONE world: a member of the second project reads nothing of a server
+/// registered in the first, at her own place, and holds no power at the first.
+#[test]
+fn a_member_of_a_sibling_project_reads_nothing_of_a_server_registered_in_the_other() {
+    let service = server();
+    let mut vault = open(&service);
+    let first = vault.start_project("first", home().world);
+    let second = vault.start_project("second", home().world);
+    let registered: ServerAnswer = vault.owner(verbs::REGISTER, &register_args("notes", &[READ]), first);
+    let member = vault.let_in("member", Some(second));
+    let every = CatalogArgs { server: None };
+    let own: Catalog = decode(&done(vault.call_as(&member.key, verbs::CATALOG, &every, second), &verbs::CATALOG).0);
+    assert_eq!(own, Catalog { servers: Vec::new(), tools: Vec::new() }, "at the sibling place the catalog shows nothing of the server");
+    let by_id = refused(vault.call_as(&member.key, verbs::DESCRIBE, &ToolRef { server: registered.server, tool: "read_note".into() }, second));
+    assert_eq!(by_id.word, words::NO_SUCH_SERVER, "{by_id:?}");
+    let there = refused(vault.call_as(&member.key, verbs::CATALOG, &every, first));
+    assert_eq!(there.word, core_grant::words::MISSING_POWER, "{there:?}");
+}
