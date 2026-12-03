@@ -16,7 +16,11 @@ forms byte for byte as landed, the tracker's edit number in the port's request, 
 by the tracker, also by force), added 110 lines of code and took out 103, and 185 lines of tests (66 out);
 `tools/test_change.py`: build 4.0 s and run 2.6 s (76 tests: 37 and 39); `cargo check -p pack-tasks` after a one-line
 edit 0.95 s; the ten crates that name this one pass unchanged (573 tests), on the builders' machine at a load of
-about 9 to 18.
+about 9 to 18. The ELEVENTH run, on the landed pack (the tracker's body reaches revise and the reads only; the
+children's pick written down as waiting on the Gate), added 12 lines of code and took out 15, and 41 lines of tests
+(6 out); `tools/test_change.py`: 76 tests (37 and 39) pass; `cargo check -p pack-tasks` after a one-line edit 3.98 s
+while ten other crates built beside it; the ten crates that name this one pass unchanged (573 tests), on the
+builders' machine.
 
 The tasks pack: a piece of work kept as a promise. One row with a role (task, goal, milestone, habit, check-in,
 ask), the facts of who owns it, who it is assigned to and who holds it, its results, and its questions to people. A
