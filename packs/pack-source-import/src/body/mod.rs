@@ -107,6 +107,20 @@ pub(crate) struct LandedRow {
     pub whole: Option<ContentHash>,
 }
 
+/// A tool call found in the history a document was landed from: the turn that made it and the tool's name. Keyed
+/// under the document (`<id>/call/<n>`), so that the document's erase takes it. Nothing reads it but `import.read`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct FoundRow {
+    pub turn: u32,
+    pub tool: String,
+}
+
+pub(crate) const FOUND_UNDER: &[u8] = b"/call/";
+
+pub(crate) fn found_key(document: Id, n: u32) -> RowKey {
+    RowKey::new(kinds::FOUND_CALL, [document.to_stored().as_slice(), FOUND_UNDER, &n.to_be_bytes()].concat())
+}
+
 pub(crate) fn landed_key(document: Id) -> RowKey {
     RowKey::new(kinds::LANDED, [document.to_stored().as_slice(), b"/landed"].concat())
 }

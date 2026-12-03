@@ -241,10 +241,11 @@ fn an_archive_with_a_link_entry_is_refused_with_import_unsafe_archive_and_nothin
     assert!(refusal.to_string().contains(keys::ARCHIVE_ENTRIES_ASK.as_str()), "the refusal names the key that would let the run through: {refusal}");
 }
 
-/// Sentence 9, in part. What a history says is words in a document: the task is a turn of a row. The send is a tool
-/// call: by the brief's `import.tools.land` (default false; the key is not built) it is counted, not landed, and
-/// the run's answer says so, so that nothing is dropped unseen. The pack declares no work and no request, and a
-/// run starts nothing. NOT proved: the send as a row, and "nothing is armed" with a task or a mail pack installed.
+/// Sentence 9. What a history says is rows and nothing else: the task is words of a turn in the document's row;
+/// the send is a tool call, which lands as one inert row of the import's own (the turn and the tool's name, no
+/// argument), is counted in the run's answer and goes with its document's erase. The pack declares no work and no
+/// request, hears nothing, and a run starts nothing. NOT proved here: "nothing is armed and nothing leaves" with a
+/// task pack or a mail pack installed beside the import (none is installed in this test).
 #[test]
 fn a_task_and_a_send_found_in_an_imported_history_are_rows_and_nothing_else_no_job_is_armed_and_nothing_leaves() {
     let log = [
@@ -261,6 +262,13 @@ fn a_task_and_a_send_found_in_an_imported_history_are_rows_and_nothing_else_no_j
     let seen = turns(&mut vault, thread);
     assert_eq!(seen.turns.iter().map(|turn| turn.speaker.as_str()).collect::<Vec<_>>(), ["user", "assistant"]);
     assert!(seen.turns[0].text.contains("pay the plumber 500"), "the task is words of a turn");
+    // The send is a row of the import's own under the thread's document: which turn called which tool, and
+    // nothing of the call's arguments. It is inert: nothing hears it and no job is armed for it.
+    let ReadAnswer::Found(found) = read(&mut vault, Read::Found { document: thread }) else { panic!("found calls") };
+    assert_eq!(found, [pack_source_import::forms::FoundCall { turn: 1, tool: "mail.message.send".into() }]);
+    let rows = vault.stored_rows();
+    vault.reopen();
+    assert_eq!(rows.iter().filter(|(_, row)| row.kind == kinds::FOUND_CALL && proofs_host::holds(&row.body, b"mail.message.send")).count(), 1, "the send found in the history is one stored row");
     // The tool call is counted by the decoder and not landed: its arguments are in no row.
     let held = vault.tables_holding(b"The money is on its way");
     vault.reopen();
@@ -279,7 +287,12 @@ fn a_task_and_a_send_found_in_an_imported_history_are_rows_and_nothing_else_no_j
     assert!(d.ports_offered.iter().flat_map(|port| &port.operations).all(|operation| !operation.leaves_vault()));
     let of_the_pack: Vec<String> = vault.stored_rows().into_iter().map(|(key, _)| key.table.as_str().to_owned()).filter(|table| table.starts_with("import.")).collect();
     vault.reopen();
-    assert!(of_the_pack.iter().all(|table| [kinds::SOURCE.as_str(), kinds::BATCH.as_str(), kinds::ITEM.as_str(), kinds::LANDED.as_str()].contains(&table.as_str())), "the pack's own rows are a source, a batch, an item and the hash under its document: {of_the_pack:?}");
+    assert!(of_the_pack.iter().all(|table| [kinds::SOURCE.as_str(), kinds::BATCH.as_str(), kinds::ITEM.as_str(), kinds::LANDED.as_str(), kinds::FOUND_CALL.as_str()].contains(&table.as_str())), "the pack's own rows are a source, a batch, an item, the hash under its document and the found call: {of_the_pack:?}");
+    // The found call goes with its document's erase: no row names the send any more.
+    vault.erase(&RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, thread), home());
+    let naming = vault.tables_holding(b"mail.message.send");
+    vault.reopen();
+    assert!(naming.is_empty(), "rows that still name the send after the erase of its document: {naming:?}");
 }
 
 /// A dropped transcript is turns, or a plain document when no line holds a turn; a PDF is refused by its own word.

@@ -33,7 +33,11 @@ What changed, by the rule each mend carries:
 - Of two entries under one id the first given stands; a read answered under another id is left out as unreadable.
 - A Slack list that does not read refuses the export; a day's file that does not read leaves the read incomplete
   (nothing is retracted) and is counted. What a history's decoder counts and does not land is in the run's answer
-  (`Ran::not_landed`).
+  (`Ran::not_landed`), and each tool call found in a history (a send, a run of a command) is one inert row under
+  its document (`import.found_call`: the turn, the tool's name as the source states it, no argument; read with
+  `Read::Found`). It goes with the document's erase; nothing hears it and no job is armed for it. The arguments
+  and results of tool calls are still not landed (`CHOICE[tools-not-landed]`; the brief's key `import.tools.land`
+  is not built).
 - A link whose NAME leaves the archive is a link: the archive is unsafe.
 - Every request of the port names the attached source (`source` at the end of the three request forms).
 - A FILLER'S `read` IS A READ ENTRY. The Gate keeps a write's answer: a filler whose `read` is a write leaves the
@@ -59,7 +63,7 @@ and an inner act commits by itself.
 | 6 | `import.audience.apply` by an agent asks the owner of the rows before any row is shown to more people | NOT PASSED: SI-CLASS (a class of the pack's own for Check-in) and G120; the verb is not declared | none |
 | 7 | the batch is undone: its rows are archived, what was learnt is withdrawn, nothing is erased; an erase of one landed row removes its `import.item` but keeps the hash, so that it does not land again | PART. The undo, the archive and "nothing is erased" proved, over several batches too (an undo after an erase keeps the fence; batches undone in order walk back; an undone retraction: `tests/real_vault/history.rs`); "what was learnt is withdrawn" NOT PASSED (no claim is drawn from an import in this build: it waits with sentence 4); the erase is BUILT THE OTHER WAY ROUND and proved: the hash goes with the document and the item's row stays (see "What stays after an erase") | the_batch_is_undone_its_rows_are_archived_and_nothing_is_erased_and_after_an_erase_of_one_landed_row_its_item_does_not_land_again |
 | 8 | an archive with a link entry is refused with `import.unsafe_archive` and nothing is written outside the import's own folder | PASSED, for an enclosed link and for a link whose name leaves the archive (the pack writes no file at all: an archive is read in memory, entry by entry, after the check) | an_archive_with_a_link_entry_is_refused_with_import_unsafe_archive_and_nothing_is_written |
-| 9 | a task and a send found in an imported history are rows and nothing else: no job is armed and nothing leaves | PART. Proved: the task is words of a turn in a document's row; the send (a tool call) is counted in the run's answer and its arguments are in no row; no act of the pack and no mail follows the import; the pack declares no work, no request and no operation that leaves. NOT proved: the send as a ROW (the brief's key `import.tools.land`, default false, is not built: a tool call is counted, not landed), and "nothing is armed" with a task pack or a mail pack installed beside the import | a_task_and_a_send_found_in_an_imported_history_are_rows_and_nothing_else_no_job_is_armed_and_nothing_leaves |
+| 9 | a task and a send found in an imported history are rows and nothing else: no job is armed and nothing leaves | PART. Proved: the task is words of a turn in the document's row; the send (a tool call) is ONE inert row of the import's own (`import.found_call`: the turn and the tool's name, no argument), counted in the run's answer, gone with its document's erase; no act of the pack and no mail follows the import; the pack declares no work, no request, nothing it hears and no operation that leaves. NOT proved: "nothing is armed and nothing leaves" with a task pack or a mail pack installed beside the import | a_task_and_a_send_found_in_an_imported_history_are_rows_and_nothing_else_no_job_is_armed_and_nothing_leaves |
 
 The four every pack owes. Installed and used with no step by hand: every test installs with the core's verb and one
 tick. Close, reopen and tick with the same result once: sentence 2's test. A second reader who must not see:
@@ -127,6 +131,9 @@ so a resumed session's log lands the copied lines again inside its own document.
   an erase of the document it became. Proved on two machines
   (a_file_handed_in_stays_on_the_machine_it_was_handed_to_and_after_an_erase_of_the_document_it_became_no_machine_gives_it_back).
   The price: a run of an upload is made on the machine the file was handed to.
+- A found call's row (`import.found_call`, keyed `<document id>/call/<n>`) holds a tool's name, which is the
+  source's word: the document's kind names it in `erased_with`, and the erase takes it (proved in sentence 9's
+  test by a scan of every stored row).
 - The row under a document (`import.landed`) now also holds the digest of everything the source gave (title, text,
   original); it goes with the document's erase as before. The item's row keeps the chain of its earlier versions:
   ids of documents and batches alone.
@@ -229,7 +236,8 @@ sorted, so such an id is not the old engine's. Neither is reached by a format th
   and is named at the attach as `Adapter::Filler(<its pack's name>)`.
 - The kind another pack hears: `import.document` (an Entity with a text document; its field `import.form` says
   `turns` or `document`, its field `import.item` is the fingerprint of the item it is a version of).
-- Changed in the mend run (each at the END of its form): `Ran` gains `upload_kept` and `not_landed`;
+- Changed in the mend run (each at the END of its form): `Read` gains `Found { document }` and `ReadAnswer`
+  gains `Found(Vec<FoundCall>)`; a new kind `import.found_call`; `Ran` gains `upload_kept` and `not_landed`;
   `LeftOutWhy` gains `ReadersNotKept`; `ItemState` gains `Superseded`; the port's requests `DescribeAsked`,
   `ListAsked` and `ReadAsked` gain `source`; a new refusal `import.not_the_importers`; the role presets are a
   Member's `import.run` and `import.read` alone; `import.upload.discard` is a delete of items.

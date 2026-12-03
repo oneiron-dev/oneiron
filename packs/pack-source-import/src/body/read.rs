@@ -4,7 +4,7 @@
 use super::run::{FIELD_FORM, FIELD_ITEM, FIELD_ORIGINAL, FIELD_ORIGINAL_LEN, FORM_TURNS};
 use super::{Act, BatchRow, SourceRow, adapters, document_key, done, refuse};
 use core_pack_api::base::hex;
-use crate::forms::{ArchiveChecked, BatchSeen, DocumentSeen, ItemSeen, ItemState, OkfWritten, Read, ReadAnswer, SegmentSeen, SourceSeen, Turn, TurnsSeen, UploadNamed};
+use crate::forms::{ArchiveChecked, BatchSeen, DocumentSeen, FoundCall, ItemSeen, ItemState, OkfWritten, Read, ReadAnswer, SegmentSeen, SourceSeen, Turn, TurnsSeen, UploadNamed};
 use crate::okf_form::{OkfRow, bundle_zip};
 use crate::normalized::{docs_extraction_id, docs_semantic_segments};
 use crate::{kinds, words};
@@ -67,6 +67,12 @@ pub(crate) fn read(act: &Act, args: Read) -> Result<Answer, Refusal> {
             let page = body.fields.get(FIELD_ITEM).cloned().unwrap_or_else(|| hex::encode(&id.to_stored()));
             let segments = docs_semantic_segments(&text).into_iter().map(|segment| SegmentSeen { id: docs_extraction_id("import", &page, &format!("{}/{}", segment.section, segment.block)), heading: segment.section, text: segment.text }).collect();
             ReadAnswer::Document(DocumentSeen { document: id, title: body.label, text, segments, of_turns: body.fields.get(FIELD_FORM).is_some_and(|form| form == FORM_TURNS), imported_by: row.stamp.who, imported_at: row.stamp.when })
+        }
+        Read::Found { document: id } => {
+            document(act, id)?;
+            let under = [id.to_stored().as_slice(), super::FOUND_UNDER].concat();
+            let found = act.own_under::<super::FoundRow>(&kinds::FOUND_CALL, &under);
+            ReadAnswer::Found(found.into_iter().map(|(_, row)| FoundCall { turn: row.turn, tool: row.tool }).collect())
         }
         Read::Turns { document: id } => {
             let (row, body) = document(act, id)?;

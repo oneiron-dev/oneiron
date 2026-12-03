@@ -62,7 +62,8 @@ fn declared_kinds() -> Vec<KindDecl> {
     let mut document = KindDecl::new(kinds::DOCUMENT, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
     document.indexed = Indexed { words: true, vector: false, graph: false };
     // The hash of its landed text is a row keyed under it (`<id>/landed`): an erase of the document takes it.
-    document.erased_with = vec![kinds::LANDED, KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    // So is each tool call found in its history (`<id>/call/<n>`): the tool's name is the source's word.
+    document.erased_with = vec![kinds::LANDED, kinds::FOUND_CALL, KIND_LINEAGE, KIND_ARCHIVE_MARK];
     // Tables of the pack's own: ids, counts, states and moments; no word of the material, and no hash of it
     // outside the row that goes with its document.
     let plain = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table);
@@ -70,7 +71,7 @@ fn declared_kinds() -> Vec<KindDecl> {
     // plain deletes, which no other machine would hear of: the kind stays on one machine, so that after an erase
     // of the document it became no other machine holds its bytes or gives them back.
     let upload = plain(kinds::UPLOAD).stays_on_one_machine("a file handed in is read by a run on the machine it was handed to, and its removal is not carried");
-    vec![document, plain(kinds::LANDED), upload, plain(kinds::SOURCE), plain(kinds::BATCH), plain(kinds::ITEM)]
+    vec![document, plain(kinds::LANDED), plain(kinds::FOUND_CALL), upload, plain(kinds::SOURCE), plain(kinds::BATCH), plain(kinds::ITEM)]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {

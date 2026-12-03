@@ -61,7 +61,13 @@ pub(crate) struct Gathered {
     pub names_readers: BTreeSet<String>,
     /// What a history's decoder saw and did not keep, summed over its conversations: the run's answer says it.
     pub not_landed: NotLanded,
+    /// The tool calls found in a history, by the own id of the item whose turns made them: the turn's place among
+    /// the item's turns and the tool's name as the source states it. The run lands each as an inert row.
+    pub found_calls: BTreeMap<String, Vec<(u32, String)>>,
 }
+
+/// A ceiling in code on the found calls kept for one document (the rest stay counted in the run's answer).
+pub const FOUND_CALLS_CEILING: usize = 1 << 16;
 
 /// The text of a document made from turns: one paragraph for each turn, the speaker and the stated time first.
 pub(crate) fn turns_text(turns: &[Turn]) -> String {
@@ -241,6 +247,10 @@ fn threads(mut conversations: Vec<HistoryConversation>, bounds: &Bounds, named: 
             continue;
         }
         let title = cut(conversation.title.as_deref().unwrap_or("conversation"), bounds.title_bytes);
+        let found: Vec<(u32, String)> = conversation.messages.iter().enumerate().flat_map(|(turn, message)| message.tools.iter().map(move |tool| (turn as u32, cut(tool, bounds.title_bytes)))).take(FOUND_CALLS_CEILING).collect();
+        if !found.is_empty() {
+            gathered.found_calls.insert(conversation.native_id.clone(), found);
+        }
         // The source's own sharing of the conversation (a channel's members, a direct message's two people).
         if conversation.sharing.is_some() {
             gathered.names_readers.insert(conversation.native_id.clone());

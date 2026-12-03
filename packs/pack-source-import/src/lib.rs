@@ -46,6 +46,9 @@ pub mod kinds {
     /// One item of a source, by the source's own id for it: the row it became, its state, its batch. It stays
     /// after an erase of that row, with ids alone, so that an erased item does not land again from that source.
     pub const ITEM: Name = Name::new("import.item");
+    /// A tool call found in an imported history (a send, a run of a command): which turn of the document called
+    /// which tool, keyed under the document and erased with it. Inert: nothing hears it and no job is armed for it.
+    pub const FOUND_CALL: Name = Name::new("import.found_call");
     /// The hash of a document's text as it landed, keyed under the document: by it a run knows the same words.
     /// It goes with the document's erase, so nothing made from erased words stays.
     pub const LANDED: Name = Name::new("import.landed");

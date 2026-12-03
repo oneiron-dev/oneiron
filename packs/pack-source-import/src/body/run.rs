@@ -154,7 +154,7 @@ fn from_filler(act: &Act, pack: &core_pack_api::base::register::Name, source: Id
 
 /// The document an item becomes: an Entity with its text, its original as the row's large bytes. Its id is made
 /// from the item's key and the batch that lands it, never from its text.
-fn put_document(act: &Act, item: Id, batch: Id, given: &Given) -> Result<(Id, Batch), Refusal> {
+fn put_document(act: &Act, item: Id, batch: Id, given: &Given, found: &[(u32, String)]) -> Result<(Id, Batch), Refusal> {
     let original = act.core.stage_blob(&given.original)?;
     let form = if given.of_turns { FORM_TURNS } else { FORM_DOCUMENT };
     let new = NewEntity {
@@ -178,7 +178,13 @@ fn put_document(act: &Act, item: Id, batch: Id, given: &Given) -> Result<(Id, Ba
     };
     let (EntityId(id), put) = act.memory().put_entity(act.view, act.kind(&kinds::DOCUMENT), &act.writer(), new)?;
     let landed = LandedRow { hash: ContentHash::of(given.text.as_bytes()), listed: given.listed, whole: Some(whole_of(given)) };
-    Ok((id, put.use_blob(document_key(id), original).put(act.row(landed_key(id), kinds::LANDED, &landed)?)))
+    let mut put = put.use_blob(document_key(id), original).put(act.row(landed_key(id), kinds::LANDED, &landed)?);
+    // A tool call found in the history (a send, a run of a command) is a row and nothing else: which turn called
+    // which tool. No argument of the call, and nothing that hears the row or arms a job for it.
+    for (n, (turn, tool)) in found.iter().enumerate() {
+        put = put.put(act.row(super::found_key(id, n as u32), kinds::FOUND_CALL, &super::FoundRow { turn: *turn, tool: tool.clone() })?);
+    }
+    Ok((id, put))
 }
 
 /// What the source gives for one run or one dry run: the items, the items its list named whose hash the ledger
@@ -387,7 +393,7 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
                 let back = again.and_then(|earlier| Some((earlier.document, act.memory().restore(act.view, &writer, &document_key(earlier.document)).ok()?)));
                 let (document, put) = match back {
                     Some(back) => back,
-                    None => match put_document(act, item, batch_id, given) {
+                    None => match put_document(act, item, batch_id, given, gathered.found_calls.get(&given.own_id).map_or(&[][..], Vec::as_slice)) {
                         Ok(put) => put,
                         Err(refusal) if PASSED_OVER.contains(&refusal.word.as_str()) => {
                             counts.known += 1;

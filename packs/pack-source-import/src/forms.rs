@@ -195,9 +195,10 @@ pub struct Ran {
     pub not_landed: NotLanded,
 }
 
-/// What a history's decoder saw and did not land (`CHOICE[tools-not-landed]`): tool calls (a send, a run of a
-/// command), their results, and everything else it counts (prompts of the system, attachments, bookkeeping lines,
-/// lines that do not read). Counts alone: no name and no argument of a call.
+/// What a history's decoder saw and did not land (`CHOICE[tools-not-landed]`): the arguments of tool calls (a
+/// send, a run of a command), their results, and everything else it counts (prompts of the system, attachments,
+/// bookkeeping lines, lines that do not read). Counts alone. THAT a tool was called, in which turn, is a row of
+/// its own (`Read::Found`): inert, with the tool's name and no argument.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotLanded {
     pub tool_calls: u32,
@@ -250,6 +251,16 @@ pub enum Read {
     Document { document: Id },
     /// The turns of a document that was landed from turns (a history, a transcript).
     Turns { document: Id },
+    /// The tool calls found in the history a document was landed from: rows of the import's own, inert.
+    Found { document: Id },
+}
+
+/// One tool call found in an imported history: the turn that made it (its place among the document's turns) and
+/// the tool's name as the source states it. Nothing of the call's arguments or of its result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FoundCall {
+    pub turn: u32,
+    pub tool: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -342,6 +353,7 @@ pub enum ReadAnswer {
     Items(Vec<ItemSeen>),
     Document(DocumentSeen),
     Turns(TurnsSeen),
+    Found(Vec<FoundCall>),
 }
 
 /// What `import.archive.check` answers for an archive that passed: how many entries may be read and how many the
