@@ -76,6 +76,7 @@ pub(crate) enum Step {
     ListVerbs,
     ListCatalogue,
     AdmitAgent,
+    AdmitAgentOfAct,
     OpenAsks,
 }
 
@@ -122,6 +123,7 @@ pub(crate) const ROUTES: &[HandRoute] = &[
     route("pack.list_catalogue", Hands::VerbTable, Step::ListCatalogue, false, "pack::listing_here", "nothing: a read"),
     route("checkin.open_asks", Hands::HeldActs, Step::OpenAsks, false, "checkin::open_asks_seen", "nothing: a read"),
     route("pack.admit_agent", Hands::InstallersKey, Step::AdmitAgent, false, "pack_tap::tapped_admission", "nothing: the admission and the give signed by the installer's key, appended and folded in the act's commit"),
+    route("pack.admit_agent_of_act", Hands::InstallersKey, Step::AdmitAgentOfAct, false, "pack_tap::act_admission", "nothing: the admission and the give signed by the key of the person whose act it is, appended and folded in the act's commit"),
 ];
 
 /// The route of `verb`, when its step needs the Gate's hands in a vault rooted as `rooted` says.
@@ -475,11 +477,15 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
             }
             Ok(plain(part_b::output(&seen), Batch::new(), &view))
         }
-        // The pack tap: the admission the installer's act named, signed with the installer's key kept here.
-        Step::AdmitAgent => {
-            let tapped = crate::core_body::part_b::pack_tap::tapped_admission(&cx, &view, input, &facts)?;
+        // The pack tap: the admission the installer's act named, signed with the installer's key kept here; and (need
+        // ADEF-NEW-6) the admission inside a person's own act, signed with that person's key kept here.
+        Step::AdmitAgent | Step::AdmitAgentOfAct => {
+            let tapped = match route.step {
+                Step::AdmitAgent => crate::core_body::part_b::pack_tap::tapped_admission(&cx, &view, input, &facts)?,
+                _ => crate::core_body::part_b::pack_tap::act_admission(&cx, &view, input, &facts)?,
+            };
             let key = super::sign::key_of_person(gate, &read.folded, tapped.signer)
-                .ok_or_else(|| Refusal::new(crate::words::NO_KEY_HERE, "the key of the person whose install act named the agent is not kept on this machine"))?;
+                .ok_or_else(|| Refusal::new(crate::words::NO_KEY_HERE, "the key of the person whose act admits the agent is not kept on this machine"))?;
             let mut out = plain(part_b::output(&tapped.person), tapped.batch, &view);
             out.acts = super::sign::sign_drafts_with(gate, read, &judged.actor, key, &tapped.acts, times)?;
             Ok(out)
