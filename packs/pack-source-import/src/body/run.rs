@@ -508,6 +508,8 @@ pub(crate) fn undo(act: &Act, args: BatchNamed) -> Result<Answer, Refusal> {
                 }
                 Err(_) => continue,
             },
+            // Never the state of a stored row: a read says it of an item under an earlier batch of its.
+            ItemState::Superseded => continue,
         };
         batch = act.put_item(batch, stated.source, item, Some(&row), &next)?;
     }

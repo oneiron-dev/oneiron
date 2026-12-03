@@ -277,12 +277,15 @@ pub struct BatchSeen {
     pub state: BatchState,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ItemState {
     /// Its newest version stands (an earlier version it superseded is archived).
     Landed,
     /// Archived: a complete read of its standing source no longer gave it, or its batch was undone.
     Retracted,
+    /// Said of an item under an EARLIER batch of its: the version that batch landed was put away by a later
+    /// batch's version (archived, not erased).
+    Superseded,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

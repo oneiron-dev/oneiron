@@ -141,4 +141,8 @@ Outside crates (each one the old code read with, at the version in the lock): `s
   `image` crate 0.25 and ten codecs (a heavy first build against the brief's 10 seconds); whether the host or
   `model-routing` validates a picture is the spine's choice, so it was not brought.
 - `I/ag_ui/` (3 files): the capture's rows and its asset's erase.
-- `crates/oneiron-store/src/serialize/okf_bundle.rs` (the OKF file): reads the store.
+
+The OKF file is NOT left behind (this list said so before the form was brought): `crates/oneiron-store/src/serialize/okf_bundle.rs`
+(406 lines: the concept, its front matter and its text) and `crates/oneiron/src/serialize/okf_bundle.rs` (172 lines:
+the bundle, an index for each kind, the root index) stand as `src/okf_form.rs` (pure) and `okf_write` in
+`src/body/read.rs`, which reads the caller's own view in place of the store.

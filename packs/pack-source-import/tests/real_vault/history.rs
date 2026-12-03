@@ -155,3 +155,26 @@ fn a_segment_that_did_not_change_keeps_its_id_when_another_part_of_its_page_chan
     assert!(before.len() >= 2 && new != old, "two segments, two versions: {before:?}");
     assert_eq!(tides(&before), tides(&after), "the unchanged segment keeps its id across the versions");
 }
+
+/// A batch's items are the items that batch wrote, whatever a later batch did to them: after April superseded
+/// March's version, March's batch still names its item, as superseded, and its counts still match.
+#[test]
+fn the_items_of_a_batch_are_still_named_after_a_later_batch_superseded_or_retracted_them() {
+    use pack_source_import::forms::{ItemState, Read, ReadAnswer};
+    let items = |vault: &mut Vault, batch: Id| match crate::fixtures::read(vault, Read::Items { batch }) {
+        ReadAnswer::Items(items) => items.into_iter().map(|item| (item.state, item.document.is_some())).collect::<Vec<_>>(),
+        other => panic!("items: {other:?}"),
+    };
+    let mut vault = installed();
+    let source = folder(&mut vault, true);
+    let march = run(&mut vault, source, &zip_of(&[("ledgers/curlew.md", MARCH), ("ledgers/dunlin.md", b"The dunlin count was nine.\n")], &[]), None);
+    assert_eq!(march.counts.landed, 2);
+    let april = run(&mut vault, source, &ledger(APRIL), None);
+    assert_eq!(april.counts, Counts { seen: 1, superseded: 1, retracted: 1, ..Counts::default() });
+    let mut of_march = items(&mut vault, march.batch);
+    of_march.sort();
+    assert_eq!(of_march, [(ItemState::Retracted, false), (ItemState::Superseded, false)], "March's batch still names its two items: one superseded, one retracted, neither given to a read");
+    let mut of_april = items(&mut vault, april.batch);
+    of_april.sort();
+    assert_eq!(of_april, [(ItemState::Landed, true), (ItemState::Retracted, false)]);
+}

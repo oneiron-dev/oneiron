@@ -171,7 +171,11 @@ proptest! {
     #[test]
     fn a_title_is_cut_inside_its_bound_and_never_inside_a_character(title in "\\PC{0,40}", max in 0usize..64) {
         let cut = cut(&title, max);
-        prop_assert!(cut.len() <= max && title.contains(cut.as_str()));
+        // The LONGEST prefix of whole characters inside the bound, then trimmed: a cut that keeps less (the empty
+        // title, say) does not pass.
+        let longest = title.char_indices().map(|(at, c)| at + c.len_utf8()).take_while(|end| *end <= max).last().unwrap_or(0);
+        prop_assert_eq!(cut.as_str(), title[..longest].trim());
+        prop_assert!(cut.len() <= max);
     }
 
     /// The bytes kept beside a document of turns read back as the same turns, and its text names each speaker.

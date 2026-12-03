@@ -4,7 +4,7 @@
 use super::run::{FIELD_FORM, FIELD_ITEM, FIELD_ORIGINAL, FIELD_ORIGINAL_LEN, FORM_TURNS};
 use super::{Act, BatchRow, SourceRow, adapters, document_key, done, refuse};
 use core_pack_api::base::hex;
-use crate::forms::{ArchiveChecked, BatchSeen, DocumentSeen, ItemSeen, OkfWritten, Read, ReadAnswer, SegmentSeen, SourceSeen, Turn, TurnsSeen, UploadNamed};
+use crate::forms::{ArchiveChecked, BatchSeen, DocumentSeen, ItemSeen, ItemState, OkfWritten, Read, ReadAnswer, SegmentSeen, SourceSeen, Turn, TurnsSeen, UploadNamed};
 use crate::okf_form::{OkfRow, bundle_zip};
 use crate::normalized::{docs_extraction_id, docs_semantic_segments};
 use crate::{kinds, words};
@@ -43,9 +43,21 @@ pub(crate) fn read(act: &Act, args: Read) -> Result<Answer, Refusal> {
         ),
         Read::Items { batch } => {
             let Some(stated) = act.own::<BatchRow>(&RowKey::by_id(kinds::BATCH, batch)) else { return refuse(words::NO_SUCH_BATCH, "no batch with that id at this place") };
-            let items = act.ledger(stated.source).into_iter().filter(|(_, row)| row.batch == batch);
             // The row an item became is named only while this reader's view gives it.
-            ReadAnswer::Items(items.map(|(item, row)| ItemSeen { item, document: Some(row.document).filter(|id| act.stands(*id)), state: row.state }).collect())
+            let given = |document: Id| Some(document).filter(|id| act.stands(*id));
+            let mut items = Vec::new();
+            for (item, row) in act.ledger(stated.source) {
+                if row.batch == batch {
+                    // The batch wrote the item's row last: its state now.
+                    items.push(ItemSeen { item, document: given(row.document), state: row.state });
+                } else if let Some(earlier) = row.chain().into_iter().rev().find(|earlier| earlier.batch == batch) {
+                    // An earlier batch of the item's: it stays the batch's item, so that the batch's counts match
+                    // what it names. A later retraction put the same document away; a later version superseded it.
+                    let retracted = earlier.document == row.document && row.state == ItemState::Retracted;
+                    items.push(ItemSeen { item, document: given(earlier.document), state: if retracted { ItemState::Retracted } else { ItemState::Superseded } });
+                }
+            }
+            ReadAnswer::Items(items)
         }
         Read::Document { document: id } => {
             let (row, body) = document(act, id)?;
