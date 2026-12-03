@@ -1170,8 +1170,8 @@ fn go_on(gate: &mut Gate, f: Flight, times: Times, asked: &mut Vec<AskedToRead>)
     // the same work, again under the same call, and that next run finds the inner act. So their held inner acts
     // stand: the act that waits for them is the next telling, and the Owner's yes is not spent for nothing.
     let told_again_by_the_core = f.heard.is_some() || matches!(f.origin, Origin::Work { .. });
-    // Need G3: the parts this act's body staged are removed at its end, done, held or refused; a part a row of its
-    // commit uses stays, and so does one an act this act runs inside staged first (`Gate::staged_parts`).
+    // Need G3: the act gives back its hold on each part its body staged at its end, done, held or refused; a part a
+    // row uses stays, and so does one another open act still holds (`Gate::staged_parts`, the Store's holds).
     let staged_before = gate.staged_parts.len();
     let answer = to_the_end(gate, f, times, asked);
     for part in gate.staged_parts.split_off(staged_before) {

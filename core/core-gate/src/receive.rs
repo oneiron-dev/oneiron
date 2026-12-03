@@ -457,20 +457,20 @@ fn take_unit(gate: &mut Gate, cx: &Receiving, run: &mut Option<RowRun>, unit: &U
             }
         };
         if changes_nothing(r, &taken) {
-            unstage_unheld(gate, r, &staged);
+            unstage_each(gate, &staged);
             report.known += 1;
             return;
         }
         if r.conflicts(&taken) {
-            unstage_unheld(gate, r, &staged);
+            unstage_each(gate, &staged);
             flush(gate, run, cx, report, ask);
             continue;
         }
-        // The parts were staged as each was whole (`judge`); the run holds those a step binds and takes them back
-        // when its commit does not land (`flush`). A part no step binds is taken back now.
+        // The parts were staged as each was whole (`judge`); the run holds those a step binds and gives them back
+        // after its commit (`flush`), landed or not. A part no step binds is given back now.
         let (bound, unbound): (Vec<BlobHash>, Vec<BlobHash>) =
             staged.into_iter().partition(|g| taken.carried.iter().any(|op| matches!(op, Op::UseBlobFor { hash, .. } if hash == g)));
-        unstage_unheld(gate, r, &unbound);
+        unstage_each(gate, &unbound);
         r.staged.extend(bound);
         let rebuild = taken.then.contains(&Then::RebuildTables);
         lay_with_index(r, unit, taken);
@@ -518,15 +518,15 @@ fn judge(gate: &mut Gate, r: &RowRun, unit: &Unit, cx: &Receiving, ask: &mut Opt
     match judged {
         Ok(Some(taken)) => Ok(Some((taken, staged))),
         other => {
-            unstage_unheld(gate, r, &staged);
+            unstage_each(gate, &staged);
             other.map(|_| None)
         }
     }
 }
 
-/// Takes back parts staged for a row that is not laid, but none the run already holds for a row it lays.
-fn unstage_unheld(gate: &mut Gate, r: &RowRun, staged: &[BlobHash]) {
-    staged.iter().filter(|hash| !r.staged.contains(hash)).for_each(|hash| crate::commit::unstage_blob(gate, hash));
+/// Gives back one hold for each staging in `staged`: a part the run still holds for a row it lays keeps its own hold.
+fn unstage_each(gate: &mut Gate, staged: &[BlobHash]) {
+    staged.iter().for_each(|hash| crate::commit::unstage_blob(gate, hash));
 }
 
 fn judge_staging(gate: &mut Gate, r: &RowRun, unit: &Unit, cx: &Receiving, ask: &mut Option<AskSender<'_>>, staged: &mut Vec<BlobHash>) -> Result<Option<Taken>, Refusal> {
@@ -684,6 +684,8 @@ fn flush(gate: &mut Gate, run: &mut Option<RowRun>, cx: &Receiving, report: &mut
     let RowRun { carried, batch, thens, units, staged, .. } = r;
     match crate::commit::commit_at(gate, plan(header(cx), ReceiptEnd::Received, batch, carried, Vec::new()), cx.times) {
         Ok(done) => {
+            // The commit bound the run's parts; the run's holds end with it.
+            unstage_each(gate, &staged);
             report.receipts.push(done.receipt);
             after_commit(gate, cx, thens, report);
             move_holds_of_arrived_intents(gate, cx, &units, report);
@@ -692,7 +694,7 @@ fn flush(gate: &mut Gate, run: &mut Option<RowRun>, cx: &Receiving, report: &mut
         // land does not keep the others out.
         Err(refusal) => {
             // The bytes staged for the run are taken back; a unit taken again alone gathers its own again.
-            staged.iter().for_each(|hash| crate::commit::unstage_blob(gate, hash));
+            unstage_each(gate, &staged);
             report.taken = report.taken.saturating_sub(units.len());
             if units.len() == 1 {
                 report.refused.push(refusal);

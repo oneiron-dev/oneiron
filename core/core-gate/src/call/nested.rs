@@ -663,10 +663,9 @@ impl CoreCalls for GateCalls<'_> {
         }
         let part = StagedPart::scanned(bytes);
         crate::commit::stage_blob(&mut gate, bytes)?;
-        // The first open act to stage a part holds it: an inner act that stages it again removes nothing at its end.
-        if !gate.staged_parts.contains(&hash) {
-            gate.staged_parts.push(hash);
-        }
+        // Each open act holds what it staged (S71's second reading, HIGH): an inner act that stages and binds the same
+        // bytes gives back its own hold at its end, and the outer act's hold keeps the file until the outer act ends.
+        gate.staged_parts.push(hash);
         staged.insert(hash, part);
         self.staged_sum.set(held.saturating_add(size));
         Ok(hash)

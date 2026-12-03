@@ -498,11 +498,12 @@ pub(crate) fn compact_when_larger(gate: &mut Gate, limit: u64) -> Result<Option<
 /// row uses them (store-10), so the plan's maker puts `Op::UseBlob` / `Op::DropBlob` in
 /// `plan.arrived`, the one field of ops that are applied as they are.
 // TRIAL[gate-g5-2]: CommitPlan has no field for UseBlob/DropBlob; they ride in `arrived`, which the receipt lists as changed only for Put and Delete.
+/// Each call is one hold, which the holder (an act, a run of arriving rows) gives back with [`unstage_blob`] once.
 pub(crate) fn stage_blob(gate: &mut Gate, bytes: &[u8]) -> Result<BlobHash, Refusal> {
-    gate.writer.handle.stage_blob(bytes)
+    gate.writer.handle.stage_blob_until_taken_back(bytes)
 }
 
-/// Takes back bytes staged for a commit that did not land, unless a row uses them (need G3).
+/// Gives back one hold of [`stage_blob`]; the file goes when no hold stands and no row uses it (need G3).
 pub(crate) fn unstage_blob(gate: &mut Gate, hash: &BlobHash) {
     // A file that cannot be removed now is removed at the next open, as every blob no row uses.
     let _ = gate.writer.handle.unstage_blob(hash);

@@ -69,9 +69,19 @@ pub struct WriteHandle {
     witness: Option<CommitWitnessKey>,
     /// The constraints of the store the Gate found relaxed (none, until it hands some in).
     relaxed: Relaxed,
-    /// The large bytes staged and neither bound by a commit nor taken back since (S71's second reading, HIGH): an
-    /// open act may still bind them, so no commit removes their file when it drops their last use.
-    open_stagings: BTreeSet<BlobHash>,
+    /// The large bytes staged and still held, with their holders (S71's second reading, HIGH): while a hold stands,
+    /// no commit removes their file when it drops their last use.
+    open_stagings: BTreeMap<BlobHash, Holds>,
+}
+
+/// The holders of one staged part. Need G3.
+#[derive(Default)]
+struct Holds {
+    /// Staged by [`WriteHandle::stage_blob`]: the next commit that binds the part gives this hold back.
+    until_bound: bool,
+    /// One for each staging by [`WriteHandle::stage_blob_until_taken_back`]: only [`WriteHandle::unstage_blob`] gives
+    /// one back, whatever a commit binds or drops.
+    until_taken_back: u32,
 }
 
 /// Which rows a [`Snapshot`] shows (ST-7).
@@ -218,7 +228,7 @@ impl View for Snapshot {
 impl Store {
     fn over(engine: Box<dyn Engine>, state: State, next_record: u64) -> (Store, WriteHandle) {
         let inner = Arc::new(Inner { state: Mutex::new(state), engine });
-        (Store { inner: inner.clone() }, WriteHandle { inner, next_record, witness: None, relaxed: Relaxed::default(), open_stagings: BTreeSet::new() })
+        (Store { inner: inner.clone() }, WriteHandle { inner, next_record, witness: None, relaxed: Relaxed::default(), open_stagings: BTreeMap::new() })
     }
 
     /// Opens a store that lives only as long as the process. Gives the store and its one write
@@ -571,13 +581,18 @@ impl WriteHandle {
         inner.engine.seam().reached(CommitStep::Checked)?;
         let seq = built.next.seq;
         let bodies = if prove { bodies_put(&change.ops, &built.next) } else { BTreeSet::new() };
-        for op in &change.ops {
-            if let Op::UseBlob { hash } | Op::UseBlobFor { hash, .. } = op {
-                self.open_stagings.remove(hash);
+        let bound: Vec<BlobHash> = change.ops.iter().filter_map(|op| if let Op::UseBlob { hash } | Op::UseBlobFor { hash, .. } = op { Some(*hash) } else { None }).collect();
+        self.commit(&Record::Commit { seq, ops: change.ops, any_token: self.relaxed.token_used_twice }, built.next)?;
+        // A binding commit gives back the hold of `stage_blob` alone: a hold until taken back stays.
+        for hash in &bound {
+            if let Some(holds) = self.open_stagings.get_mut(hash) {
+                holds.until_bound = false;
+                if holds.until_taken_back == 0 {
+                    self.open_stagings.remove(hash);
+                }
             }
         }
-        self.commit(&Record::Commit { seq, ops: change.ops, any_token: self.relaxed.token_used_twice }, built.next)?;
-        for hash in built.freed.iter().filter(|hash| !self.open_stagings.contains(*hash)) {
+        for hash in built.freed.iter().filter(|hash| !self.open_stagings.contains_key(*hash)) {
             // A file that cannot be removed now is removed by the sweep of the next open.
             let _ = inner.engine.remove_blob(hash);
         }
@@ -698,24 +713,50 @@ impl WriteHandle {
     /// a commit that never lands are removed at the next open. Until a commit binds them or
     /// [`Self::unstage_blob`] takes them back, no commit removes their file.
     pub fn stage_blob(&mut self, bytes: &[u8]) -> Result<BlobHash, Refusal> {
+        let hash = self.write_staged(bytes)?;
+        self.open_stagings.entry(hash).or_default().until_bound = true;
+        Ok(hash)
+    }
+
+    /// Stages as [`Self::stage_blob`] does, with one hold that no commit gives back, also one that binds the bytes:
+    /// only [`Self::unstage_blob`] does. Each call is one holder (an act of the Gate, a run of rows that arrive): its
+    /// file stays while any holder holds it, whatever another holder binds or drops, and until the next open at most.
+    pub fn stage_blob_until_taken_back(&mut self, bytes: &[u8]) -> Result<BlobHash, Refusal> {
+        let hash = self.write_staged(bytes)?;
+        self.open_stagings.entry(hash).or_default().until_taken_back += 1;
+        Ok(hash)
+    }
+
+    /// Writes the file of `bytes` unless it is there. Held also when a row already uses these bytes: an inner act may
+    /// drop that row before the holder binds them.
+    fn write_staged(&mut self, bytes: &[u8]) -> Result<BlobHash, Refusal> {
         let hash = BlobHash::of(bytes);
         // A stopped store answers no retry as kept: its last write of these bytes may not be durable.
         self.inner.engine.seam().alive()?;
         if !self.inner.engine.has_blob(&hash) {
             self.inner.engine.stage_blob(&hash, bytes)?;
         }
-        // Held also when a row already uses these bytes: an inner act may drop that row before this one binds them.
-        self.open_stagings.insert(hash);
         Ok(hash)
     }
 
-    /// Removes staged bytes that no row uses: the commit they were staged for did not land. Bytes a row uses stay.
-    /// A stopped store removes nothing: the record of the commit that failed may be in the journal, and the next
-    /// open then reads it back with its row's use of these bytes; that open removes what no row uses.
+    /// Gives back one hold on staged bytes (one of [`Self::stage_blob_until_taken_back`] while any stands, else that
+    /// of [`Self::stage_blob`]), and removes their file when no hold stands and no row uses them: the commit they were
+    /// staged for did not land. A stopped store removes nothing: the record of the commit that failed may be in the
+    /// journal, and the next open then reads it back with its row's use of these bytes; that open removes what no row uses.
     pub fn unstage_blob(&mut self, hash: &BlobHash) -> Result<(), Refusal> {
-        self.open_stagings.remove(hash);
+        let still_held = self.open_stagings.get_mut(hash).is_some_and(|holds| {
+            if holds.until_taken_back > 0 {
+                holds.until_taken_back -= 1;
+            } else {
+                holds.until_bound = false;
+            }
+            holds.until_bound || holds.until_taken_back > 0
+        });
+        if !still_held {
+            self.open_stagings.remove(hash);
+        }
         self.inner.engine.seam().alive()?;
-        if hold(&self.inner.state).blob_uses.contains_key(hash) {
+        if still_held || hold(&self.inner.state).blob_uses.contains_key(hash) {
             return Ok(());
         }
         self.inner.engine.remove_blob(hash)
