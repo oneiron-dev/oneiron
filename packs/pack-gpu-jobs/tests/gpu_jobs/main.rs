@@ -2,6 +2,7 @@
 //! machine is filled by a small pack of this folder (`scope_filler`), a provider of rented boxes by another
 //! (`rent_filler`); both answer in the forms of the ports.
 
+mod box_marks;
 mod gate;
 mod money;
 mod rent_filler;

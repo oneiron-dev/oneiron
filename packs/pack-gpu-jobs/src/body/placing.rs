@@ -202,7 +202,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
 /// Every box that is neither gone nor lost: one that may be let go (the one rule of `gpu.box.let_go`) is let go
 /// with ONE request at its provider, through the port as the rent went; any other is looked up, and a box that is
 /// letting go and that its provider still has is asked again (after the wait of `gpu.rent.down_again_after_ms`, or
-/// at once on the word `gpu.rent_delete_failed`). Of a look-up: a box that was asked for and is up is written up with its resource; a box the provider took away, or has
+/// at once on the word `gpu.rent_delete_failed`; while the mark of a held request stands, neither). Of a look-up: a box that was asked for and is up is written up with its resource; a box the provider took away, or has
 /// none of under the key, is lost. What the provider cannot tell changes nothing: the box stays as it is and is
 /// asked again at the next pass. A let-go whose fill is held for an ask (a provider's entry that asks) does not
 /// stop the pass, which places the orders of the whole vault: the box is written letting go, the held request is
@@ -248,6 +248,11 @@ fn boxes_looked_up(call: &Call, batch: &mut Batch, now: Moment) -> Result<(), Re
                 // read as letting go, and its own row is left as it stands, since the held request is bound to it.
                 let held: Option<BoxDownRow> = call.row(&super::renting::down_key(box_id));
                 let state = if held.is_some() { BoxState::LettingGo } else { row.state };
+                // The mark STANDS for the wait of the Setting, counted from its `at`, and no longer, whatever became
+                // of the held request (the Owner said no, never answered, or said yes and the request did not take
+                // with no word from the provider): a mark never stands for good.
+                let wait_ms = call.setting_int(&keys::RENT_DOWN_AGAIN_AFTER_MS, crate::declaration::defaults::RENT_DOWN_AGAIN_AFTER_MS);
+                let marked = held.is_some_and(|mark| now.0 < mark.at.0.saturating_add(wait_ms));
                 // One request to take the box down, counted on its row. A fill held for an ask is not counted: its
                 // mark is written beside the box and the box's row is not written; a request that could not be made
                 // changes nothing, and the next pass looks again.
@@ -267,23 +272,23 @@ fn boxes_looked_up(call: &Call, batch: &mut Batch, now: Moment) -> Result<(), Re
                     // A box that is letting go and that its provider still has is asked to go AGAIN: at once on the
                     // provider's word that its last delete failed; after the wait of the Setting, counted from the
                     // last request, when it shows the box up or stopped with its disk kept (a delete may still run
-                    // inside that wait), and no request of the box is held for an ask. Each request is counted on the
-                    // row and goes as the first went. No count of requests settles the box: only the provider's "gone"
-                    // does.
+                    // inside that wait). Each request is counted on the row and goes as the first went. No count of
+                    // requests settles the box: only the provider's "gone" does.
+                    // ONE standing ask for a box: while a mark stands NOTHING is sent, on the word as well (the held
+                    // request may have left on the Owner's yes and failed: it waits for the mark's end like any
+                    // other). Past the mark's wait ONE new request is sent; held again, its mark replaces the old
+                    // one in the same batch, so the loop asks once in each wait and a box never bills on unasked.
                     let letting_go = state == BoxState::LettingGo;
-                    let wait_ms = call.setting_int(&keys::RENT_DOWN_AGAIN_AFTER_MS, crate::declaration::defaults::RENT_DOWN_AGAIN_AFTER_MS);
                     let waited = row.down_at.is_none_or(|at| now.0 >= at.0.saturating_add(wait_ms));
                     match told {
                         RentState::Up { resource, machine, .. } if state == BoxState::Asked => BoxRow { state: BoxState::Up, resource: Some(resource), machine, ..row },
                         RentState::Gone { .. } => BoxRow { state: BoxState::Gone, ..row },
+                        RentState::Refused { word } if letting_go && word == words::RENT_DELETE_FAILED && marked => continue,
+                        RentState::Up { .. } | RentState::TakenAway if letting_go && (marked || !waited) => continue,
                         RentState::Refused { word } if letting_go && word == words::RENT_DELETE_FAILED => match down(batch, &row)? {
                             Some(sent) => sent,
                             None => continue,
                         },
-                        // ONE standing ask for a box: while a held request is marked, no request goes out after the
-                        // wait (the word above still sends one: it proves that an earlier request ran), and the
-                        // box's row is not written.
-                        RentState::Up { .. } | RentState::TakenAway if letting_go && (!waited || held.is_some()) => continue,
                         RentState::Up { .. } | RentState::TakenAway if letting_go => match down(batch, &row)? {
                             Some(sent) => sent,
                             None => continue,

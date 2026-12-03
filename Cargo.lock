@@ -3432,6 +3432,7 @@ dependencies = [
 name = "pack-gpu-jobs"
 version = "0.0.1"
 dependencies = [
+ "core-checkin",
  "core-gate",
  "core-grant",
  "core-line",

@@ -158,8 +158,8 @@ pub(super) fn down_key(box_id: Id) -> RowKey {
 /// `batch` with the mark of a box whose request to take it down is HELD for an ask (`gpu.box_down`), written where
 /// the box's row stands. The request did not go out and is not counted. The box's own row is NOT written: the held
 /// request is bound to it as this act read it, and the batch expects it so. ONE ask stands for a box: while the mark
-/// stands the placing loop reads the box as letting go and sends no request after the wait (each would be held as
-/// well, and the ask would gain a twin at every wait).
+/// stands (the wait of `gpu.rent.down_again_after_ms` from its moment) the placing loop reads the box as letting go
+/// and sends nothing; a mark written again takes the place of the one this act read.
 pub(super) fn down_held(call: &Call, batch: Batch, box_id: Id, now: Moment) -> Result<Batch, Refusal> {
     let key = RowKey::by_id(kinds::BOX, box_id);
     let stands = call.view.get(&key).map_or(Expected::Absent, |row| Expected::Version(row.version()));

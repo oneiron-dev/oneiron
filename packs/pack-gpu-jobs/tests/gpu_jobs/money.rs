@@ -20,10 +20,10 @@ use std::collections::BTreeMap;
 
 /// The attempt may run this long at most, and the amount the frame of the rent carries: the provider's quote of the
 /// box (600 s of cutoff, 43,200 s kept, 60 s of startup, 30 s of teardown and 1 s of rounding, at the rate).
-const CUTOFF_MS: u64 = 600_000;
-const AMOUNT: u64 = 43_891 * RATE;
+pub(super) const CUTOFF_MS: u64 = 600_000;
+pub(super) const AMOUNT: u64 = 43_891 * RATE;
 
-fn account() -> Id {
+pub(super) fn account() -> Id {
     Id::of(Purpose::new("gpu.test_account"), &[b"the account at the provider"])
 }
 
@@ -38,7 +38,7 @@ fn vault_told(ends_box: bool, word: Option<bool>) -> (Vault, LineId, Id) {
 }
 
 /// The same vault with this provider.
-fn vault_of((provider, provider_body): (core_pack_api::Declaration, rent_filler::Provider)) -> (Vault, LineId, Id) {
+pub(super) fn vault_of((provider, provider_body): (core_pack_api::Declaration, rent_filler::Provider)) -> (Vault, LineId, Id) {
     let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(provider.clone(), provider_body));
     vault.install(&declaration());
     vault.install(&provider);
@@ -52,7 +52,7 @@ fn vault_of((provider, provider_body): (core_pack_api::Declaration, rent_filler:
 }
 
 /// The Owner names the account for the line in `gpu.rent.accounts`.
-fn name_the_account(vault: &mut Vault, line: LineId) {
+pub(super) fn name_the_account(vault: &mut Vault, line: LineId) {
     let entry = format!("{PROVIDER}/{}", account().to_hex());
     set(vault, keys::RENT_ACCOUNTS, Value::Map(BTreeMap::from([(entry, Value::List(vec![Value::Text(line.0.to_hex())]))])));
 }
@@ -66,7 +66,7 @@ fn rent_for(vault: &mut Vault, order: Id, n: u16, line: LineId) -> CallAnswer {
     rent_with(vault, order, n, line, AMOUNT)
 }
 
-fn rent_args(order: Id, n: u16) -> RentArgs {
+pub(super) fn rent_args(order: Id, n: u16) -> RentArgs {
     RentArgs { order, n, provider: Name::new(PROVIDER), account: account(), class: String::new(), region: String::new() }
 }
 
@@ -82,13 +82,13 @@ fn counted(vault: &mut Vault, line: LineId) -> (u64, u64) {
 }
 
 /// What the provider was asked: one row for each key.
-fn asked(vault: &mut Vault) -> Vec<Asked> {
+pub(super) fn asked(vault: &mut Vault) -> Vec<Asked> {
     let rows = vault.rows_of::<Asked>(&BOXES);
     vault.reopen();
     rows
 }
 
-fn boxes(vault: &mut Vault) -> Vec<BoxRow> {
+pub(super) fn boxes(vault: &mut Vault) -> Vec<BoxRow> {
     let rows = vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::BOX).filter_map(|(_, row)| row.read_in_form::<BoxRow>().ok()).collect();
     vault.reopen();
     rows
@@ -318,7 +318,7 @@ fn a_box_whose_create_is_told(word: Option<bool>) -> (Vault, Id) {
     (vault, rented.box_id)
 }
 
-fn downs(vault: &mut Vault) -> u32 {
+pub(super) fn downs(vault: &mut Vault) -> u32 {
     asked(vault).iter().map(|one| one.downs).sum()
 }
 
@@ -648,7 +648,7 @@ fn a_box_that_is_up_and_may_be_let_go(resource: &str) -> (Vault, Id) {
     a_box_up_at(rent_filler::provider(true), resource)
 }
 
-fn a_box_up_at(provider: (core_pack_api::Declaration, rent_filler::Provider), resource: &str) -> (Vault, Id) {
+pub(super) fn a_box_up_at(provider: (core_pack_api::Declaration, rent_filler::Provider), resource: &str) -> (Vault, Id) {
     let (mut vault, line, order) = vault_of(provider);
     name_the_account(&mut vault, line);
     let rented: BoxOutcome = decode(&done(rent(&mut vault, order, line), &verbs::BOX_RENT).0);
@@ -662,12 +662,12 @@ fn a_box_up_at(provider: (core_pack_api::Declaration, rent_filler::Provider), re
     (vault, rented.box_id)
 }
 
-fn the_provider_shows(vault: &mut Vault, box_id: Id, state: RentState) {
+pub(super) fn the_provider_shows(vault: &mut Vault, box_id: Id, state: RentState) {
     done(vault.owner_answer(rent_filler::BECOMES, &rent_filler::Becomes { key: box_id, state }, home()), &rent_filler::BECOMES);
 }
 
 /// The requests the provider counted, and each box's state with the requests its row counts.
-fn let_go_so_far(vault: &mut Vault) -> (u32, Vec<(BoxState, u32)>) {
+pub(super) fn let_go_so_far(vault: &mut Vault) -> (u32, Vec<(BoxState, u32)>) {
     (downs(vault), boxes(vault).iter().map(|row| (row.state, row.downs)).collect())
 }
 
@@ -738,7 +738,7 @@ fn the_loops_look_up_names_the_boxs_place_so_a_provider_that_answers_only_where_
 }
 
 /// The marks of held requests to take a box down (`gpu.box_down`) and the version of every box's row, as stored.
-fn marks_and_box_versions(vault: &mut Vault) -> (usize, Vec<Id>) {
+pub(super) fn marks_and_box_versions(vault: &mut Vault) -> (usize, Vec<Id>) {
     let rows = vault.stored_rows();
     vault.reopen();
     (rows.iter().filter(|(key, _)| key.table == kinds::BOX_DOWN).count(), rows.iter().filter(|(key, _)| key.table == kinds::BOX).map(|(_, row)| row.version()).collect())
@@ -750,18 +750,19 @@ fn marks_and_box_versions(vault: &mut Vault) -> (usize, Vec<Id>) {
 /// act that is told "held" writes the mark in a row of its own beside the box and leaves the box's row as it stands:
 /// written on the box's row, the mark itself would end the request refused at the Owner's yes.
 #[test]
-fn a_down_held_for_an_ask_stands_as_one_ask_for_its_box_through_four_waits_and_the_owners_yes_sends_it_once() {
+fn a_down_held_for_an_ask_stands_as_one_ask_for_its_box_through_four_passes_of_its_marks_wait_and_the_owners_yes_sends_it_once() {
     let (mut vault, box_id) = a_box_up_at(rent_filler::provider_whose_down_asks(), "box-of-a-provider-that-asks");
-    set(&mut vault, keys::RENT_DOWN_AGAIN_AFTER_MS, Value::Int(40_000));
+    set(&mut vault, keys::RENT_DOWN_AGAIN_AFTER_MS, Value::Int(200_000));
     let asks_before = vault.open_asks().len();
     let (_, box_before) = marks_and_box_versions(&mut vault);
     vault.tick_after(31_000);
     assert_eq!((vault.open_asks().len() - asks_before, downs(&mut vault), marks_and_box_versions(&mut vault)), (1, 0, (1, box_before.clone())), "the request is held: one ask, nothing went out, the mark stands beside the box, and the box's row is not written");
-    // Four waits, the provider showing the box up at each look-up: no second request, so no second ask.
+    // Four passes inside the mark's wait, the provider showing the box up at each look-up: no second request, so no
+    // second ask (what follows past that wait: `box_marks`).
     for _ in 0..4 {
         vault.tick_after(41_000);
     }
-    assert_eq!((vault.open_asks().len() - asks_before, downs(&mut vault), marks_and_box_versions(&mut vault)), (1, 0, (1, box_before)), "after four waits ONE ask stands for the box, whose row stands as the held request read it and counts no request that went out");
+    assert_eq!((vault.open_asks().len() - asks_before, downs(&mut vault), marks_and_box_versions(&mut vault)), (1, 0, (1, box_before)), "after four passes ONE ask stands for the box, whose row stands as the held request read it and counts no request that went out");
     // The Owner's yes sends the one request; the provider takes the box down, and the look-up reads it gone.
     let (_, refused) = vault.confirm_every_open_ask();
     assert!(refused.is_empty(), "{refused:?}");
