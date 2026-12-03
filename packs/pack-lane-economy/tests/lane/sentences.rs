@@ -377,6 +377,25 @@ fn an_erase_of_a_seated_familys_project_takes_its_seat_with_the_packs_body_switc
     assert_eq!(seated(&mut vault), vec![family(2)], "a scan of every stored seat finds no seat of the erased family, and the other family's seat stays");
 }
 
+/// Sentence 8, its second half, for a FAMILY's arms: the Owner's erase of a seated family's project, with the pack's
+/// body switched off, takes the family's arm (written from its seat) and the arm's words: a scan of every stored row
+/// finds no arm and not the arm's title.
+#[test]
+fn an_erase_of_a_seated_familys_project_takes_its_arms_and_their_words_with_the_packs_body_switched_off() {
+    let (mut vault, lane) = a_lane();
+    let _arm = an_arm(&mut vault, lane, None);
+    assert!(vault.tables_holding(TITLE.as_bytes()).iter().any(|table| table.starts_with("lane.arm")), "the title stands in the arm's row before the erase");
+    vault.reopen();
+
+    done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_lane_economy::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
+    let place = FAMILY_PLACES.with(|places| places.borrow()[&1]);
+    vault.erase(&RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, family(1)), place);
+    let holding = vault.tables_holding(TITLE.as_bytes());
+    vault.reopen();
+    assert!(holding.is_empty(), "no stored row holds the arm's title after the family's erase: {holding:?}");
+    assert!(stored(&mut vault, &kinds::ARM).is_empty(), "no arm of the erased family stays");
+}
+
 /// Sentence 8, its second half, for the lane's project: the Owner's erase of the lane's project, with the pack's
 /// body switched off, takes every row the lane wrote (its period, seat, proposal, arm, review and notice): a scan of
 /// every stored row finds none and no word of the arm. The family's own erase is NOT PASSED (need LANE-N2, narrowed).

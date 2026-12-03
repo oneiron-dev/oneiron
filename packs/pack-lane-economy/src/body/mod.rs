@@ -79,7 +79,13 @@ impl LaneBody {
     pub(crate) fn put<T: Serialize>(&self, core: &dyn CoreCalls, view: &dyn View, cx: &ActContext, key: RowKey, kind: &Name, row: &T, sources: &[RowKey]) -> Result<Batch, Refusal> {
         let decl = self.declaration.kinds.iter().find(|k| &k.name == kind).expect("a kind this pack declares");
         let writer = core.memory().writer().unwrap_or(Writer { id: cx.actor.id, class: WriterClass::Agent });
-        core.memory().put_table_row(view, decl, &WriteContext { writer, at: cx.at }, draft(key, kind, cx, row), sources)
+        let (memory, write) = (core.memory(), WriteContext { writer, at: cx.at });
+        // A source that is a row of the pack's own table (an arm's seat) stands: Memory takes it in a batch of its own.
+        if sources.iter().all(|source| source.table == TABLE_ENTITY) {
+            memory.put_table_row(view, decl, &write, draft(key, kind, cx, row), sources)
+        } else {
+            memory.put_table_row_in_batch(view, decl, &write, draft(key, kind, cx, row), sources, &Batch::new())
+        }
     }
 
     /// The lane at the act's place: the keys in force there as one policy. No lane where `lane.allowance` or
@@ -534,6 +540,13 @@ pub(crate) fn lane_source(cx: &ActContext) -> Option<RowKey> {
 // family's erase by its key (`seat_key`); the family's arms, forecasts, verdicts and reviews do not yet.
 pub(crate) fn lane_sources(lane: &Lane) -> [RowKey; 1] {
     [lane.source.clone()]
+}
+
+/// What an arm's row is written from: the lane's project and its family's seat on the lane. A put again replaces a
+/// row's sources, so every write of the arm names both: the family's erase takes the seat by its key, and the seat's
+/// erase takes the arm by its lineage, and with it the arm's reviews, notices and claims by their keys.
+pub(crate) fn arm_sources(lane: &Lane, family: Id) -> [RowKey; 2] {
+    [lane.source.clone(), seat_key(lane.id, family)]
 }
 
 /// A key of the pack's own tables under its lane: `<lane>/<part>`.
