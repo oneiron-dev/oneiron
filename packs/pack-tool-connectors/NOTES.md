@@ -1,13 +1,13 @@
 # pack-tool-connectors (pack `tools`): notes of the first build
 
 ## The three numbers
-- Lines of Rust: 8,166 in the crate (`tools/crate_seconds.sh`), of which the pure modules ported ahead of this build
-  hold about 5,400 with their tests; this build added about 1,960 lines of code (the names, the declaration, the forms,
-  the body) and about 790 lines of tests. Budget 40,000.
-- `cargo check -p pack-tool-connectors` after a one-line edit: 0.58, 0.58, 0.70 s (three runs on the builders' machine,
+- Lines of Rust: 8,299 in the crate (`tools/crate_seconds.sh`), of which the pure modules ported ahead of this build
+  hold about 5,400 with their tests; this build added about 2,050 lines of code (the names, the declaration, the forms,
+  the body) and about 900 lines of tests. Budget 40,000.
+- `cargo check -p pack-tool-connectors` after a one-line edit: 0.56, 0.59, 0.68 s (three runs on the builders' machine,
   while other builds ran). Budget 10 s.
-- `cargo test -p pack-tool-connectors`: 3.8, 4.3, 8.5 s (measured with 79 tests; the crate now has 81: 67 in the crate,
-  14 through the base host in one binary). The doors alone run in 0.4 to 0.9 s once built.
+- `cargo test -p pack-tool-connectors`: 2.7, 3.6, 4.2 s for 81 tests (67 in the crate, 14 through the base host in one
+  binary). The doors alone run in 0.4 to 0.9 s once built.
 
 ## What it is
 A server is a row with a life: `Pending` (registered and screened, no slate accepted), `Stamped` (its slate accepted,
