@@ -2,7 +2,7 @@
 //! class of a batch, and what a read back proves.
 
 use crate::batch::{Api, class_of_batch, class_of_kind};
-use crate::forms::{ModuleReadBackAnswer, ModuleRequestShape, PlannedRequest, ToolClass};
+use crate::forms::{ModuleReadBackAnswer, PlannedRequest, ToolClass};
 use crate::plan::{Bounds, Call, NoPlan, plan};
 use crate::read_back::{ReadBack, read_back};
 use crate::tools::{Tool, describe};
@@ -31,21 +31,6 @@ fn sample(tool: Tool) -> Value {
         Tool::FileGet => json!({ "fileId": "made-up-file-0001" }),
         Tool::FileExport => json!({ "fileId": "made-up-file-0001", "mimeType": "text/plain" }),
     }
-}
-
-/// The offerer's published fit rule: the same host and method (ASCII case ignored), and the path segment by segment: a segment
-/// `*` is one segment, a LAST segment `**` one or more, a segment `*<end>` one segment that ends in `<end>`, every
-/// other segment itself. No `*` crosses a `/`; the query is no part of the path.
-fn fits_a_described_shape(shapes: &[ModuleRequestShape], request: &PlannedRequest) -> bool {
-    let segments = |path: &str| path.split('/').filter(|segment| !segment.is_empty()).map(str::to_owned).collect::<Vec<_>>();
-    let one = |pattern: &str, segment: &str| pattern == "*" || pattern == segment || pattern.strip_prefix('*').is_some_and(|end| !end.is_empty() && segment.len() > end.len() && segment.ends_with(end));
-    shapes.iter().any(|shape| {
-        let (pattern, path) = (segments(&shape.path), segments(&request.path));
-        let rest = pattern.last().is_some_and(|last| last == "**");
-        let head = if rest { &pattern[..pattern.len() - 1] } else { &pattern[..] };
-        let lengths = if rest { path.len() > head.len() } else { path.len() == head.len() };
-        shape.host.eq_ignore_ascii_case(&request.host) && shape.method.eq_ignore_ascii_case(&request.method) && lengths && head.iter().zip(&path).all(|(p, s)| one(p, s))
-    })
 }
 
 /// The rows of the pack's declared table that take a request, as the core's own matcher reads a row.
@@ -114,7 +99,7 @@ fn describe_lists_twelve_tools_eight_that_read_and_four_writes_that_send() {
 }
 
 #[test]
-fn every_request_a_tool_plans_is_one_row_of_the_table_and_fits_a_shape_the_tool_described() {
+fn every_request_a_tool_plans_is_one_row_of_the_table() {
     for tool in Tool::ALL {
         let planned = plan(tool, &sample(tool), &BOUNDS).unwrap_or_else(|no| panic!("{}: {no:?}", tool.name()));
         assert_eq!(planned.requests.len(), if tool.writes() { 2 } else { 1 }, "{}: a read is one request, a write the batch and the read back", tool.name());
@@ -123,12 +108,10 @@ fn every_request_a_tool_plans_is_one_row_of_the_table_and_fits_a_shape_the_tool_
         // request that sets it.
         let class = if tool.writes() { (Some(ToolClass::Send), Some(0)) } else { (Some(ToolClass::Read), None) };
         assert_eq!((planned.class, planned.class_set_by), class, "{}", tool.name());
-        let shapes = tool.described().requests;
         for (at, request) in planned.requests.iter().enumerate() {
             assert_eq!(sorted_as(request), Some(tool.rows()[at].class), "{} request {at}: {} {} is sorted by the row the tool names", tool.name(), request.method, request.path);
             assert_eq!(rows_taking(request).len(), 1, "{} request {at}: one row of the table and no second", tool.name());
             assert!(core_secret::broker::plain_path(&request.path), "{} request {at}: a plain path", tool.name());
-            assert!(fits_a_described_shape(&shapes, request), "{} request {at} fits a described shape", tool.name());
             assert!(request.headers.is_empty(), "{}: no header is planned, so none carries a login", tool.name());
             assert!(request.query.iter().all(|(name, _)| !["access_token", "oauth_token", "key"].contains(&name.as_str())), "{}: no login in a query", tool.name());
         }
@@ -158,26 +141,14 @@ fn a_pattern_cannot_name_the_end_of_a_segment_so_a_batch_update_is_sorted_by_a_r
 }
 
 #[test]
-fn a_request_outside_the_described_shapes_does_not_fit() {
-    // The shapes are exact: a values read is no path under a spreadsheet's own shape, and a batch update's shape
-    // names the end of its segment.
+fn each_tool_describes_the_exact_shapes_of_its_requests() {
+    // The shapes are exact: a batch update's shape names the end of its segment. The fit of a planned request to
+    // these shapes is the hub's rule, kept once beside the stand-in (`doors::the_stand_ins_fit_...`).
     let described = |tool: Tool| tool.described().requests.into_iter().map(|shape| format!("{} {}", shape.method, shape.path)).collect::<Vec<_>>();
     assert_eq!(described(Tool::ValuesBatchUpdate), vec!["POST /v4/spreadsheets/*/values:batchUpdate", "GET /v4/spreadsheets/*/values:batchGet"]);
     assert_eq!(described(Tool::SpreadsheetBatchUpdate), vec!["POST /v4/spreadsheets/*:batchUpdate", "GET /v4/spreadsheets/*"]);
     assert_eq!(described(Tool::DocumentBatchUpdate), vec!["POST /v1/documents/*:batchUpdate", "GET /v1/documents/*"]);
     assert_eq!(described(Tool::FileExport), vec!["GET /drive/v3/files/*/export"]);
-    let values = plan(Tool::ValuesBatchGet, &sample(Tool::ValuesBatchGet), &BOUNDS).expect("a plan").requests.remove(0);
-    assert!(!fits_a_described_shape(&Tool::SpreadsheetGet.described().requests, &values), "a `*` is one segment, not everything under");
-    let values_write = plan(Tool::ValuesBatchUpdate, &sample(Tool::ValuesBatchUpdate), &BOUNDS).expect("a plan").requests.remove(0);
-    assert!(!fits_a_described_shape(&Tool::SpreadsheetBatchUpdate.described().requests, &values_write), "a values write is not what the structural tool described");
-    let shapes = Tool::FileGet.described().requests;
-    let mut request = plan(Tool::FileGet, &sample(Tool::FileGet), &BOUNDS).expect("a plan").requests.remove(0);
-    assert!(fits_a_described_shape(&shapes, &request));
-    request.method = "DELETE".into();
-    assert!(!fits_a_described_shape(&shapes, &request), "a delete of the same file is outside what files.get described");
-    request.method = "GET".into();
-    request.host = wire::SHEETS.into();
-    assert!(!fits_a_described_shape(&shapes, &request), "another host is outside");
 }
 
 #[test]

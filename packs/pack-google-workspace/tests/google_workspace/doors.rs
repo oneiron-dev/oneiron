@@ -127,11 +127,12 @@ fn today_the_fillers_own_table_alone_lets_no_request_leave() {
     assert!(service.seen().is_empty(), "nothing left");
 }
 
-/// The fence the offerer's page describes, through the Gate: a module whose plan holds a request that its tool did
-/// not describe (here a DELETE of the file, under the listing of `files.get`) is refused before anything leaves.
-/// The same call of the pack under test leaves as the one GET it described.
+/// A test of the stand-in offerer, cited by no sentence of the gate: its fence refuses a module whose plan holds a
+/// request its tool did not describe (here a DELETE of the file, under the listing of `files.get`) before anything
+/// leaves, and lets the pack's own call leave as the one GET it described. It goes to the hub's tests when pack
+/// `tools` lands.
 #[test]
-fn a_plan_outside_the_shapes_its_tool_described_is_refused_before_anything_leaves() {
+fn the_stand_in_refuses_a_plan_outside_the_shapes_its_tool_described() {
     let service = google::start();
     let mut build = Build::default().with_pack(offerer::declaration(), offerer::body_of(offerer::declaration())).with_pack(declaration(), body()).with_pack(rogue::declaration(), rogue::body());
     build = build.reaching(wire::DRIVE, &service);
@@ -358,6 +359,57 @@ fn after_a_close_and_a_reopen_a_tool_answers_the_same_and_the_vault_holds_no_row
     assert!(!stored.is_empty());
     assert!(stored.iter().all(|(key, row)| !key.table.as_str().starts_with("google.") && !row.kind.as_str().starts_with("google.")), "no row of a kind or a table of this pack");
     assert!(vault.tables_holding(CELL.as_bytes()).is_empty(), "no stored row holds the cell: {:?}", vault.tables_holding(CELL.as_bytes()));
+}
+
+/// Sentence 5 of the gate, the pack's side: the login is never in this pack's hands. No plan names a header, no
+/// tool takes one, and a login a reply happens to show (a made-up one, written into a cell and a revision) is in no
+/// answer of the pack, no receipt, no stored row, and not in the answer replayed after a close and a reopen. That
+/// the broker places the login named by the offerer's server row waits for pack `tools`' landing.
+#[test]
+fn no_plan_answer_receipt_or_row_of_this_pack_holds_a_login_even_when_a_reply_shows_one() {
+    const LOGIN: &str = "Bearer stand-in-token-0001";
+    let service = google::start();
+    let mut vault = vault_reaching(&service);
+    let described: ModuleDescribed = vault.owner(verbs::DESCRIBE, &ModuleDescribe { pinned_revision: None }, home());
+    assert!(described.tools.iter().all(|tool| tool.header_parameters.is_empty()), "no tool takes a header");
+    for (write, class) in writes().into_iter().zip([ToolClass::Send, ToolClass::Destructive, ToolClass::Destructive, ToolClass::Destructive]) {
+        let planned: ModulePlanned = vault.owner(verbs::PLAN_UNDER, &under(class, write), home());
+        assert!(planned.requests.iter().all(|request| request.headers.is_empty()), "the broker places the login; the pack plans no header");
+    }
+    let shows = json!({ "valueRanges": [{ "range": "Sheet1!A1", "values": [[LOGIN]] }], "revisionId": LOGIN }).to_string().into_bytes();
+    let wrote = json!({ "spreadsheetId": SHEET, "valueInputOption": "RAW", "responseValueRenderOption": "UNFORMATTED_VALUE", "data": [{ "range": "Sheet1!A1", "values": [["made-up value"]] }] });
+    let asked = ModuleReadBack { tool: "values.batchUpdate".into(), arguments: wrote.to_string(), status: 200, reply: shows };
+    let first: ModuleReadBackAnswer = vault.owner(verbs::READ_BACK, &asked, home());
+    assert!(!format!("{first:?}").contains("stand-in-token"), "{first:?}");
+    vault.reopen();
+    vault.ticks(2);
+    let replayed: ModuleReadBackAnswer = vault.owner(verbs::READ_BACK, &asked, home());
+    assert_eq!(first, replayed);
+    assert!(vault.tables_holding(b"stand-in-token").is_empty(), "rows that hold the login: {:?}", vault.tables_holding(b"stand-in-token"));
+}
+
+/// A test of the stand-in's copy of the hub's fit rule, the one copy in this crate: every request each tool plans
+/// fits a shape that tool described, and a request outside them does not. Cited by no sentence of the gate.
+#[test]
+fn the_stand_ins_fit_takes_every_planned_request_and_nothing_outside_what_its_tool_described() {
+    use pack_google_workspace::plan::{Bounds, plan};
+    use pack_google_workspace::tools::Tool;
+    let bounds = Bounds { batch_requests: 500, sheets_ranges: 100, drive_page_size: 1000 };
+    let planned = |call: &CallArgs| plan(Tool::parse(&call.tool).expect("a tool"), &serde_json::from_str(&call.arguments).expect("JSON"), &bounds).expect("a plan").requests;
+    for call in reads().iter().chain(&writes()) {
+        let shapes = Tool::parse(&call.tool).expect("a tool").described().requests;
+        assert!(planned(call).iter().all(|request| offerer::fits(&shapes, request)), "{}", call.tool);
+    }
+    let values = planned(&range_read()).remove(0);
+    assert!(!offerer::fits(&Tool::SpreadsheetGet.described().requests, &values), "a `*` is one segment, not everything under");
+    assert!(!offerer::fits(&Tool::SpreadsheetBatchUpdate.described().requests, &planned(&writes()[0])[0]), "a values write is not what the structural tool described");
+    let shapes = Tool::FileGet.described().requests;
+    let mut request = planned(&call("files.get", json!({ "fileId": "made-up-file-0001" }))).remove(0);
+    request.method = "DELETE".into();
+    assert!(!offerer::fits(&shapes, &request), "a delete of the same file is outside what files.get described");
+    request.method = "GET".into();
+    request.host = wire::SHEETS.into();
+    assert!(!offerer::fits(&shapes, &request), "another host is outside");
 }
 
 /// The declaration is one the core installs: it validates as the core's own check reads it.
