@@ -132,6 +132,11 @@ impl Act<'_> {
         }
         // The team's rows are written at the place the act was judged at, from the task: its readers read them.
         let (task, place) = (task_key(args.task), self.cx.place);
+        // They stand where the task stands, so that the team is found from the task's own project: a start called
+        // from a place around the task's is refused.
+        if self.core.memory().read_row(self.view, &task).is_none_or(|row| row.place != place) {
+            return Err(refuse(words::NOT_AT_THE_TASKS_PLACE, "the task stands at a place inside this one: start its team at the task's own place"));
+        }
         // The lead is the proved actor, who holds the lead's power here. One lead has one team on a task: the
         // team's id is made from the task and its lead, never from the terms handed in.
         let lead = self.me();

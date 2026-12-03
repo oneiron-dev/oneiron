@@ -6,7 +6,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use pack_tasks::forms::Role;
 use pack_work_planning::forms::{BallotPut, BallotSort, Choices, LaunchArgs, Launched, WorkflowRef, WorkflowRunArgs, WorkflowSaveArgs, WorkflowSaved, WorkflowSeen, PlanRef, PlanState, RecordArgs, Recorded, RefereeTerms, SubmitArgs, TeamRef, TeamSeen, TeamStartArgs, TeamStarted, VoteArgs};
-use pack_work_planning::{PACK, caller_key_of_a_task, receipts, verbs, words};
+use pack_work_planning::{PACK, caller_key_of_a_task, keys, receipts, verbs, words};
 use proofs_host::{done, refused};
 
 /// How many stored rows are the pack's own: a row of one of its tables, or a row of Memory's of one of its kinds.
@@ -137,7 +137,7 @@ fn a_workflows_run_starts_its_first_step_alone_and_a_later_step_only_when_the_st
     let (draft, review, publish) = (plans.saved_definition("Drafter"), plans.saved_definition("Reviewer"), plans.saved_definition("Publisher"));
     let saved: WorkflowSaved = plans.done(None, verbs::WORKFLOW_SAVE, &WorkflowSaveArgs { workflow: None, expected_revision: 0, name: "the almanac line".into(), definitions: vec![draft, review, publish], forked_from: None });
     let payer = plans.line_of(None);
-    let run: Launched = plans.done(None, verbs::WORKFLOW_RUN, &WorkflowRunArgs { workflow: saved.workflow, revision: 0, line: "print the spring issue".into(), need: need(), payer: Some(payer), quote: Some(super::harness::QUOTE) });
+    let run: Launched = plans.done(None, verbs::WORKFLOW_RUN, &WorkflowRunArgs { workflow: saved.workflow, revision: saved.revision, line: "print the spring issue".into(), need: need(), payer: Some(payer), quote: Some(super::harness::QUOTE) });
     let tasks = plans.plan(None, run.plan).tasks;
     assert_eq!((tasks.len(), run.children.iter().map(|child| child.task).collect::<Vec<_>>(), run.waiting, plans.rows_of("dispatch.run")), (3, vec![tasks[0]], 2, 1), "the first step starts alone");
     let line = plans.line_of(None);
@@ -256,4 +256,78 @@ fn a_launch_quoted_above_the_room_of_its_line_is_refused_whole_with_the_numbers_
     plans.vault.done_or_confirmed(set, &SET);
     let launched: Launched = proofs_host::decode(&done(launch(&mut plans), &verbs::LAUNCH).0);
     assert_eq!((launched.children.len(), plans.rows_of("dispatch.run"), holds(&mut plans)), (3, 3, vec![24_000]), "the three children start under one hold of the quote");
+}
+
+/// The Owner sets a normal key of the pack; a risky one is confirmed where the vault asks him.
+fn set(plans: &mut Plans, key: Name, value: i64) {
+    match plans.vault.set(None, key, core_pack_api::decls::setting::Value::Int(value)) {
+        core_gate::types::CallAnswer::Done { .. } => {}
+        core_gate::types::CallAnswer::Held { .. } => drop(plans.vault.confirm_the_one_open_ask()),
+        other => panic!("the Owner changes the key: {other:?}"),
+    }
+}
+
+/// A cut is held to what the tasks pack refuses of a brief, whatever the pack's own keys are raised to: no apply
+/// stops half-way at a task the tasks pack refuses for its size.
+#[test]
+fn a_cut_whose_brief_the_tasks_pack_would_refuse_for_its_size_is_refused_at_the_cut_though_the_packs_own_keys_allow_it() {
+    let mut plans = Plans::open();
+    set(&mut plans, keys::BRIEF_BYTES_MAX, 20_000);
+    set(&mut plans, keys::READ_FIRST_MAX, 100);
+    let mut long = cut_of("a long brief", None, vec![spec("build", "dig the trenches", &[])]);
+    long.specs[0].objective = "x".repeat(9_000);
+    long.specs[0].read_first = vec!["y".repeat(9_000)];
+    let refusal = plans.refused(None, verbs::CUT, &long);
+    assert!(refusal.word == words::INPUT_TOO_LARGE && refusal.why.contains("16384"), "each part fits the raised key, and together they pass the tasks pack's ceiling: {}", refusal.why);
+    let mut many = cut_of("many handles", None, vec![spec("build", "dig the trenches", &[])]);
+    many.specs[0].read_first = (0..65).map(|n| format!("handle-{n}")).collect();
+    let refusal = plans.refused(None, verbs::CUT, &many);
+    assert!(refusal.word == words::INPUT_TOO_LARGE && refusal.why.contains("64"), "{}", refusal.why);
+    assert_eq!(plans.rows_of("plan.plan"), 0);
+}
+
+/// The key `plan.wide_above` counts RUNS: a task that starts no child does not make a launch wide.
+#[test]
+fn a_task_that_starts_no_child_does_not_count_toward_the_width_of_a_launch() {
+    use pack_work_planning::forms::{ForecastArgs, ForecastSeen};
+    let mut plans = Plans::open();
+    let mut specs = vec![spec("build", "dig the trenches", &[]), spec("docs", "draw the map", &[])];
+    specs[0].definition = Some(definition("first"));
+    let plan = plans.cut(None, &cut_of("orchard relocation", None, specs));
+    set(&mut plans, keys::WIDE_ABOVE, 1);
+    let quote: ForecastSeen = plans.done(None, verbs::FORECAST, &ForecastArgs { plan, unit: "tokens".into(), cap: None, left: None });
+    assert_eq!((quote.runs, quote.tasks, quote.wide), (1, 2, false), "one run is not above one, whatever the count of tasks");
+    plans.apply(None, plan);
+    let launched: Launched = plans.done(None, verbs::LAUNCH, &LaunchArgs { plan, need: need() });
+    assert!(!launched.wide);
+}
+
+/// A team's rows stand where its task stands: a start called from the place around the task's is refused, so
+/// that the team is found from the task's own project.
+#[test]
+fn a_team_is_started_at_its_tasks_own_place_and_a_start_from_the_place_around_it_is_refused() {
+    let mut plans = Plans::open();
+    let inner = plans.vault.start_project("the orchard", project().world);
+    let (ann, bo, cy) = (plans.team_member("Ann"), plans.team_member("Bo"), plans.team_member("Cy"));
+    let task = plans.vault.owner::<_, pack_tasks::forms::Created>(pack_tasks::verbs::CREATE, &pack_tasks::forms::CreateArgs::line("name the new variety"), inner).task;
+    let start = TeamStartArgs { task, pattern: "vote".into(), lead_run: None, members: vec![ann.id, bo.id, cy.id], referee: None };
+    let refusal = refused(plans.vault.owner_answer(verbs::TEAM_START, &start, project()));
+    assert_eq!(refusal.word, words::NOT_AT_THE_TASKS_PLACE, "{}", refusal.why);
+    assert_eq!(plans.rows_of("plan.team"), 0);
+    let team = plans.vault.owner::<_, TeamStarted>(verbs::TEAM_START, &start, inner).team;
+    let seen: TeamSeen = plans.vault.owner(verbs::TEAM_GET, &TeamRef { task, team }, inner);
+    assert_eq!(seen.members.len(), 3, "the team is found from its task's own project");
+}
+
+/// A run names the revision it runs: "the newest" would be resolved again when a held run goes on, and another
+/// revision saved in between would change the steps under tasks already made.
+#[test]
+fn a_run_of_a_workflow_that_names_no_revision_is_refused_and_makes_nothing() {
+    let mut plans = Plans::open();
+    let draft = plans.saved_definition("Drafter");
+    let saved: WorkflowSaved = plans.done(None, verbs::WORKFLOW_SAVE, &WorkflowSaveArgs { workflow: None, expected_revision: 0, name: "the almanac line".into(), definitions: vec![draft], forked_from: None });
+    let payer = plans.line_of(None);
+    let refusal = plans.refused(None, verbs::WORKFLOW_RUN, &WorkflowRunArgs { workflow: saved.workflow, revision: 0, line: "print the spring issue".into(), need: need(), payer: Some(payer), quote: Some(super::harness::QUOTE) });
+    assert_eq!(refusal.word, words::INPUT_UNREADABLE, "{}", refusal.why);
+    assert_eq!((plans.rows_of("plan.plan"), plans.rows_of("tasks.task")), (0, 0));
 }

@@ -211,6 +211,8 @@ pub mod words {
     /// The launch would not start what was reviewed: the cut froze another need or none, or its choices hold what
     /// a spawn cannot carry yet (models, a team's shape, a budget asked).
     pub const LAUNCH_NOT_AS_REVIEWED: Name = Name::new("plan.launch_not_as_reviewed");
+    /// A team is started at its task's own place: its rows stand where the task stands.
+    pub const NOT_AT_THE_TASKS_PLACE: Name = Name::new("plan.not_at_the_tasks_place");
     /// The caller is not a member of the team (a vote, a submission), or not its lead (the record).
     pub const NOT_OF_THE_TEAM: Name = Name::new("plan.not_of_the_team");
     /// The team has its pick: no vote and no submission is taken after it.
@@ -237,7 +239,7 @@ pub mod words {
     pub const ALL: &[Name] = &[
         CYCLE, UNKNOWN_KEY, MARKET_SHARE_SPENT, NO_SUCH_PLAN, NO_SUCH_TEAM, NO_SUCH_WORKFLOW, PLAN_WITHDRAWN, PLAN_APPLIED, PLAN_NOT_APPLIED, TEAM_MALFORMED, NOT_OF_THE_TEAM, TEAM_FINISHED,
         NOTHING_TO_PICK, INPUT_TOO_LARGE, INPUT_UNREADABLE, ROW_UNREADABLE, NO_SUCH_ENTRY, WORKFLOW_REVISION_CHANGED, NOT_THE_PLANNER, NOT_AT_THE_PLANS_PLACE, TASK_NOT_AT_HAND,
-        TEAM_TERMS_CHANGED, LEAD_RUN_NOT_PROVED, VERDICT_NOT_PROVED, PROVENANCE_NOT_PROVED, NOT_AT_THE_WORKFLOWS_PLACE, TASK_NOT_THE_PLANS, LAUNCH_NOT_AS_REVIEWED,
+        TEAM_TERMS_CHANGED, LEAD_RUN_NOT_PROVED, VERDICT_NOT_PROVED, PROVENANCE_NOT_PROVED, NOT_AT_THE_WORKFLOWS_PLACE, TASK_NOT_THE_PLANS, LAUNCH_NOT_AS_REVIEWED, NOT_AT_THE_TASKS_PLACE,
     ];
 }
 
@@ -260,6 +262,8 @@ pub mod ceilings {
     // entries). A cut is held to them when it is stored, so that no apply stops at a task the tasks pack refuses.
     pub const TASK_LINE_BYTES: usize = 1_024;
     pub const TASK_LIST: usize = 64;
+    /// The bytes of one brief, all its texts together (the objective and every entry of its lists): 16,384.
+    pub const TASK_BRIEF_BYTES: usize = 16_384;
 }
 
 /// The key a task of a plan is made under (`tasks.create`, `caller_key`): the plan's stored id, `/`, the task's

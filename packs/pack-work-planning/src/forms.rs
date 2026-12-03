@@ -512,7 +512,7 @@ pub struct WorkflowSeen {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkflowRunArgs {
     pub workflow: Id,
-    /// 0: the newest.
+    /// The revision to run, from 1. A run names its revision: 0 ("the newest") is refused.
     pub revision: u32,
     /// The one line of the work the workflow is run for.
     pub line: String,

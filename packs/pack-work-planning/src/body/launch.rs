@@ -17,6 +17,12 @@ use core_pack_api::rows::store::Batch;
 impl Act<'_> {
     /// The forecast of a launch of this plan: one run for each task that names a definition, one task for each
     /// other. No receipt of like work is read yet, so every run is stated at the labelled prior.
+    /// The key `plan.wide_above` counts runs: a launch is wide when it would start more children than the key says.
+    /// (The ported statement's own width mark counts every item of the work, a task that starts no child too.)
+    fn wide(&self, stated: &Forecast) -> bool {
+        stated.agent_count > u64::try_from(self.setting(&keys::WIDE_ABOVE)).unwrap_or(0)
+    }
+
     fn state(&self, plan: &Loaded, unit: &str, terms: &LineTerms) -> Result<Forecast, Refusal> {
         let items: Vec<ForecastItem> = plan
             .record
@@ -49,7 +55,7 @@ impl Act<'_> {
                 unpriced: u64::try_from(stated.unpriced_parts.len()).unwrap_or(u64::MAX),
                 cap: args.cap,
                 left: args.left,
-                wide: stated.width_check.is_some(),
+                wide: self.wide(&stated),
                 short: stated.over_available,
             },
             Batch::new(),
@@ -86,7 +92,7 @@ impl Act<'_> {
         }
         self.as_reviewed(&plan)?;
         let stated = self.state(&plan, crate::forecast::UNIT_TOKENS, &LineTerms { cap: None, spendable: None })?;
-        let wide = stated.width_check.is_some();
+        let wide = self.wide(&stated);
         let row = LaunchRow { plan: plan.plan, launch, children: Vec::new(), expected_units: stated.expected.units, wide };
         let batch = self.core.memory().put_table_row(self.view, self.kind(&kinds::LAUNCH), &self.writer(), self.draft(key, &kinds::LAUNCH, plan.place, &row)?, std::slice::from_ref(&plan.key))?;
         Ok(done(&opened(wide), batch)?.ending_in(receipts::LAUNCHED))

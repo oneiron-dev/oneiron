@@ -185,8 +185,10 @@ fn a_vote_by_three_members_gives_three_ballots_one_count_and_one_pick_and_the_lo
     expected.sort();
     assert_eq!(submissions, expected, "the losers' results are archived and still read; the pick's stands");
     assert_eq!((plans.rows_of("plan.ballot"), plans.rows_of("plan.submission")), (7, 4), "three votes, three submissions and one pick, and every result ever handed in: nothing was destroyed");
-    assert!(plans.holding(b"the name ochre").contains(&"memory.record (plan.submission)".to_owned()), "the submission that was set aside is kept");
-    assert!(plans.holding(b"the name amber").contains(&"memory.record (plan.submission)".to_owned()), "an archived result's words are still stored");
+    // Data with no copy: each result's words stand in its one submission record and in no other table.
+    for words in [&b"the name ochre"[..], b"the name amber", b"the name pippin", b"the name russet"] {
+        assert_eq!(plans.holding(words), ["memory.record (plan.submission)".to_owned()], "the words of a result, set aside or archived or picked, stand once");
+    }
     // The pick is written once.
     assert_eq!(plans.refused(None, verbs::TEAM_RECORD, &RecordArgs { task, team, pick: Some(ann.id), score: None, charged: None, digest: None, candidate: None, run: None }).word, words::TEAM_FINISHED);
     assert_eq!(plans.refused(Some(&cy), verbs::TEAM_VOTE, &VoteArgs { task, team, choice: ann.id }).word, words::TEAM_FINISHED);

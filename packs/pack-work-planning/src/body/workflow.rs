@@ -139,6 +139,11 @@ impl Act<'_> {
         if args.line.trim().is_empty() {
             return Err(refuse(words::INPUT_UNREADABLE, "a run of a workflow has the one line of its work"));
         }
+        // A run names the revision it runs. "The newest" would be resolved again when a held run goes on, and a
+        // revision saved in between would hand other steps to tasks already made.
+        if args.revision == 0 {
+            return Err(refuse(words::INPUT_UNREADABLE, "a run names the revision it runs: read the workflow and name the revision"));
+        }
         let (saved, revision) = self.revision_of(args.workflow, args.revision)?;
         let WorkflowDoc { name, definitions: steps, .. } = &saved.revisions[revision as usize - 1];
         let key = |step: usize| format!("step-{:04}", step + 1);

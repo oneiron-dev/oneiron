@@ -98,6 +98,11 @@ impl Act<'_> {
             self.fits("a task's brief", spec.objective.len() + spec.done_means.iter().map(String::len).sum::<usize>(), &keys::BRIEF_BYTES_MAX)?;
             self.fits("a task's list to read first", spec.read_first.len(), &keys::READ_FIRST_MAX)?;
             self.fits("a task's references to read first", spec.read_first.iter().map(String::len).sum(), &keys::BRIEF_BYTES_MAX)?;
+            // What the tasks pack refuses of a brief whatever this pack's keys are raised to: all its texts
+            // together, and the entries of one list. A cut is held to them, so no apply stops half-way.
+            let texts = spec.objective.len() + spec.done_means.iter().chain(&spec.read_first).map(String::len).sum::<usize>();
+            self.under("a task's brief, all its texts together (the tasks pack's own ceiling)", texts, ceilings::TASK_BRIEF_BYTES)?;
+            self.under("a task's list to read first (the tasks pack's own ceiling)", spec.read_first.len(), ceilings::TASK_LIST)?;
         }
         // The goal is a task the caller is shown at this place; the plan is written from it and goes with it.
         let mut written_from = args.written_from.clone();
