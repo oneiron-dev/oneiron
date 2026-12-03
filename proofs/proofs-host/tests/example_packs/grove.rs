@@ -303,3 +303,21 @@ fn a_persons_delete_and_erase_of_a_parent_take_the_pick_for_its_children() {
         assert!(!stands(&mut vault, &tree_key(tree)), "the cascade took {name}");
     }
 }
+
+/// The ruling ERASE-WAIT for a PICK: the Owner's `memory.erase_picked` of a parent with Cascade, confirmed by him,
+/// takes its subtree and writes ONE entry of the vault's activity in the erase's own commit: the picked verb and the
+/// parent's row, which the Owner reads.
+#[test]
+fn a_persons_picked_erase_with_cascade_writes_its_entry_that_the_owner_reads() {
+    let mut vault = vault();
+    let oak = plant(&mut vault, "oak", None);
+    let ash = plant(&mut vault, "ash", Some(oak));
+    let answer = picked(&mut vault, "memory.erase_picked", oak, Some(ChildPick::Cascade));
+    assert!(matches!(answer, core_gate::types::CallAnswer::Held { .. }), "an Owner's erase is held for his own confirm: {answer:?}");
+    vault.confirm_the_one_open_ask();
+    assert!(!stands(&mut vault, &tree_key(oak)) && !stands(&mut vault, &tree_key(ash)), "the cascade took the parent and its child");
+    let read = vault.owner_answer(Name::new("checkin.erase_entries"), &(), core_vault::log::log_place());
+    let core_gate::types::CallAnswer::Done { output, .. } = read else { panic!("the Owner reads the entries: {read:?}") };
+    let seen: Vec<(Name, core_checkin::Erased)> = proofs_host::decode::<Vec<core_checkin::EraseEntry>>(&output).into_iter().map(|e| (e.verb, e.what)).collect();
+    assert_eq!(seen, vec![(Name::new("memory.erase_picked"), core_checkin::Erased::Row(tree_key(oak)))]);
+}
