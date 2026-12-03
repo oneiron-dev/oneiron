@@ -87,7 +87,7 @@ fn a_fork_the_targets_filler_refuses_is_refused_with_the_fillers_word_and_leaves
 
 /// A campaign under the asking policy a new vault starts with. Wren's fork is held there and the Owner says yes to
 /// it; he cuts the cohorts, measures and readies; then the job is fired once.
-fn a_ready_candidate_the_job_was_fired_for(bed: &mut Bed) -> (CandidateRef, Id, Vec<RowKey>) {
+pub(crate) fn a_ready_candidate_the_job_was_fired_for(bed: &mut Bed) -> (CandidateRef, Id, Vec<RowKey>) {
     few_families_suffice(bed, 2);
     let campaign = bed.open();
     let fork = ForkArgs { campaign, parent: INCUMBENT, change: Some(change_row("a change")) };

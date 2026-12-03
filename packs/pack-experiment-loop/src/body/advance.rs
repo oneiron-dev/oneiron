@@ -7,9 +7,9 @@
 //! REWRITE of one attempt end to end (old `skill_optimize/job.rs`) and PORT of the size of one pass (old
 //! `autoreason_campaign/research/continuation/pass.rs`): 16 steps over 32 roots, the rest stays owed.
 
-use super::rows::{self, CampaignRow, CandidateRow, CohortRow, VerdictRow, WaitingRow, WaitingStep};
+use super::rows::{self, CampaignRow, CandidateRow, CohortRow, PassRow, VerdictRow, WaitingRow, WaitingStep};
 use super::{Call, campaign, done, draft, encode, stored};
-use crate::forms::{Advanced, CampaignStateWord, CandidateRef, CandidateStateWord, CasePurpose, ScoreArgs, VerdictWord};
+use crate::forms::{Advanced, CampaignStateWord, CandidateRef, CandidateStateWord, CasePurpose, ScoreArgs, VerdictRef, VerdictWord};
 use crate::{keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -25,7 +25,7 @@ pub const ROWS_WALKED_MAX: usize = 65_536;
 enum Nested {
     Done,
     /// Held for a person's yes: the held act stands, and the yes runs it alone.
-    Held,
+    Held(Id),
     /// Refused: the step stays owed and the firing goes on.
     Refused,
 }
@@ -33,11 +33,11 @@ enum Nested {
 /// One nested call of a verb of the pack's own. It names every row its request is made from, so one yes covers
 /// those rows and no other. The pack's own act names the campaign's place; a person's call by hand stays at the
 /// call's place.
-fn nested<A: serde::Serialize>(call: &Call, verb: &Name, place: Place, args: &A, binds: Vec<RowKey>) -> Nested {
-    let input = ActInput { place: call.is_own().then_some(place), args: encode(args), binds, ..ActInput::default() }.encode();
+fn nested<A: serde::Serialize>(call: &Call, verb: &Name, place: Place, args: &A, binds: &[RowKey]) -> Nested {
+    let input = ActInput { place: call.is_own().then_some(place), args: encode(args), binds: binds.to_vec(), ..ActInput::default() }.encode();
     match call.core.call_verb(verb, &input) {
         InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => Nested::Done,
-        InnerCall::Held(_) => Nested::Held,
+        InnerCall::Held(held) => Nested::Held(held.0),
         InnerCall::Refused(_) => Nested::Refused,
     }
 }
@@ -54,24 +54,66 @@ fn walked<T>(found: Vec<T>, what: &str) -> Result<Vec<T>, Refusal> {
     Ok(found)
 }
 
-/// One step of the job, asked at most once while the row it is about stands as it is. A step that was held leaves
-/// a mark (the row's version); the job passes a marked step over, so a firing opens no second ask for it. A row
-/// that changed since (a candidate measured again) is asked about again. True when the step is done.
-fn step<A: serde::Serialize>(call: &Call, batch: &mut Batch, verb: &Name, of: WaitingStep, mark: (RowKey, Place), about: &RowKey, place: Place, args: &A, binds: Vec<RowKey>) -> Result<bool, Refusal> {
-    let Some(version) = call.own_row(about).map(|row| row.version()) else { return Ok(false) };
-    let marked = call.own_row(&mark.0).map(|row| stored::<WaitingRow>(&row, "a waiting step's row")).transpose()?;
-    if marked.is_some_and(|waiting| waiting.about == version) {
-        return Ok(false);
+/// How a step stands before it is tried.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Standing {
+    /// Never tried while the rows it binds stood as they stand.
+    Fresh,
+    /// Refused while the rows it binds stood as they stand: tried again only with steps nothing fresh needs.
+    Refused,
+    /// Held while the rows it binds stood as they stand: its ask is open or was answered; nothing is tried.
+    Waits,
+}
+
+/// One step of the job: a nested call of `verb` with `args`, the rows it binds, and where its mark sits. The mark
+/// holds the fingerprint of EVERY bound row's version: a change of any of them (the cohort served to another, the
+/// campaign, the candidate measured again) ends what a yes covered, and the step is tried, and asked, again.
+struct StepOf<'a, A> {
+    verb: Name,
+    of: WaitingStep,
+    mark: RowKey,
+    mark_place: Place,
+    place: Place,
+    args: &'a A,
+    binds: Vec<RowKey>,
+}
+
+impl<A: serde::Serialize> StepOf<'_, A> {
+    fn about(&self, call: &Call) -> Id {
+        rows::bound(&self.binds.iter().map(|key| call.own_row(key).map(|row| row.version())).collect::<Vec<_>>())
     }
-    match nested(call, verb, place, args, binds) {
-        Nested::Done => Ok(true),
-        Nested::Refused => Ok(false),
-        Nested::Held => {
-            let waiting = WaitingRow { step: of, about: version, at: call.cx.at };
-            *batch = std::mem::take(batch).put(draft(mark.0, kinds::WAITING, mark.1, &waiting)?);
-            Ok(false)
-        }
+
+    fn standing(&self, call: &Call) -> Result<Standing, Refusal> {
+        let marked = call.own_row(&self.mark).map(|row| stored::<WaitingRow>(&row, "a waiting step's row")).transpose()?;
+        Ok(match marked {
+            Some(waiting) if waiting.about == self.about(call) => if waiting.held.is_some() { Standing::Waits } else { Standing::Refused },
+            _ => Standing::Fresh,
+        })
     }
+
+    /// Tries the step. True when it is done; held or refused, it leaves its mark and stays owed.
+    fn tried(&self, call: &Call, batch: &mut Batch) -> Result<bool, Refusal> {
+        let about = self.about(call);
+        let held = match nested(call, &self.verb, self.place, self.args, &self.binds) {
+            Nested::Done => return Ok(true),
+            Nested::Held(held) => Some(held),
+            Nested::Refused => None,
+        };
+        let waiting = WaitingRow { step: self.of, about, at: call.cx.at, held };
+        *batch = std::mem::take(batch).put(draft(self.mark.clone(), kinds::WAITING, self.mark_place, &waiting)?);
+        Ok(false)
+    }
+}
+
+/// The exposure or the confirm of one serving, with its mark under the cohort it serves.
+fn serving_step(campaign: Id, place: Place, of: WaitingStep, args: &ScoreArgs, cohort_place: Place) -> StepOf<'_, ScoreArgs> {
+    let verb = if of == WaitingStep::Expose { verbs::EXPOSE } else { verbs::CONFIRM };
+    StepOf { verb, of, mark: rows::waiting_serving_key(args.cohort, campaign, &args.candidate.hash, of), mark_place: cohort_place, place, args, binds: rows_of(args) }
+}
+
+/// The trade-off of one verdict, with its mark under the campaign.
+fn tradeoff_step<'a>(campaign: Id, place: Place, of: &'a VerdictRef, verdict: &RowKey) -> StepOf<'a, VerdictRef> {
+    StepOf { verb: verbs::TRADEOFF, of: WaitingStep::Tradeoff, mark: rows::waiting_tradeoff_key(campaign, of.verdict), mark_place: place, place, args: of, binds: vec![rows::campaign_key(campaign), verdict.clone()] }
 }
 
 pub(crate) fn advance(call: &Call) -> Result<Answer, Refusal> {
@@ -87,59 +129,98 @@ pub(crate) fn heard(call: &Call, input: &[u8]) -> Result<Answer, Refusal> {
     pass(call, Some(&campaigns))
 }
 
-/// One pass: over every running campaign within reach, or over those named.
+/// A piece of work a pass found: a serving of a ready candidate, or a trade-off with no pick and no ask.
+enum Work {
+    Serve { args: ScoreArgs, cohort_place: Place, exposed: bool },
+    Tradeoff { of: VerdictRef, verdict: RowKey },
+}
+
+/// One pass: over every running campaign within reach, or over those named. It goes on fairly from durable
+/// progress (old `autoreason_campaign/research/continuation/pass.rs`: each step is persisted on its own, a step
+/// that is held or refused is not taken again as if it were new): a whole pass starts after the campaign the last
+/// one stopped at; a step that waits is passed over and spends nothing; a step that was refused as the rows stand
+/// is tried again only after every fresh step; and the caps count what was really tried, a trade-off as a serving.
 fn pass(call: &Call, only: Option<&BTreeSet<Id>>) -> Result<Answer, Refusal> {
     let (max_steps, max_roots) = (call.int(&keys::PASS_MAX_STEPS), call.int(&keys::PASS_MAX_ROOTS));
     // The sealed cohorts within reach, the newest first.
     let mut cohorts: Vec<(Id, CohortRow, Place)> = super::cases::cohorts_placed(call)?.into_iter().filter(|(_, cohort, _)| cohort.sealed).collect();
     cohorts.sort_by(|a, b| b.1.cut_at.cmp(&a.1.cut_at).then(a.0.cmp(&b.0)));
     let mut advanced = Advanced::default();
-    let mut batch = Batch::new();
-    let (mut steps, mut roots) = (0u64, 0u64);
+    // The running campaigns whose pin stands, in key order, from the one after the last pass's stop.
+    let mut campaigns = Vec::new();
     for (key, row) in walked(call.own_rows(&kinds::CAMPAIGN, &[]), "campaigns")? {
         let (Some(id), Ok(stored_campaign)) = (Id::from_stored(&key), stored::<CampaignRow>(&row, "a campaign's row")) else { continue };
-        if stored_campaign.state != CampaignStateWord::Running || only.is_some_and(|only| !only.contains(&id)) {
-            continue;
-        }
         // A campaign whose goal moved is served nothing: every step of it would be refused, at every firing.
-        if campaign::pin_stands(call, &stored_campaign).is_err() {
-            continue;
+        if stored_campaign.state == CampaignStateWord::Running && only.is_none_or(|only| only.contains(&id)) && campaign::pin_stands(call, &stored_campaign).is_ok() {
+            campaigns.push((id, stored_campaign, row.place));
         }
-        advanced.campaigns += 1;
-        let mut worked = false;
-        for candidate in campaign::candidates(call, id)? {
+    }
+    let stopped_at = call.own_row(&rows::pass_key()).and_then(|row| stored::<PassRow>(&row, "the pass's row").ok());
+    if let (None, Some(stop)) = (only, stopped_at) {
+        let from = campaigns.iter().position(|(id, _, _)| *id > stop.after).unwrap_or(0);
+        campaigns.rotate_left(from);
+    }
+    advanced.campaigns = campaigns.len() as u32;
+    // What there is to do, each piece with how its next step stands.
+    let mut work = Vec::new();
+    for (id, stored_campaign, place) in &campaigns {
+        for candidate in campaign::candidates(call, *id)? {
             if candidate.state != CandidateStateWord::Ready {
                 continue;
             }
-            let of = CandidateRef { campaign: id, hash: candidate.hash };
-            let Some((cohort, cohort_place, exposed)) = next_serving(call, &of, &candidate, &stored_campaign, row.place, &cohorts)? else { continue };
-            if steps >= max_steps || (!worked && roots >= max_roots) {
-                advanced.owed += 1;
-                continue;
-            }
-            if !worked {
-                worked = true;
-                roots += 1;
-            }
-            steps += 1;
-            let args = ScoreArgs { candidate: of, cohort };
-            let about = rows::candidate_key(id, &candidate.hash);
-            let mark = |of_step| (rows::waiting_serving_key(cohort, id, &candidate.hash, of_step), cohort_place);
-            let served = exposed || step(call, &mut batch, &verbs::EXPOSE, WaitingStep::Expose, mark(WaitingStep::Expose), &about, row.place, &args, rows_of(&args))?;
-            if served && step(call, &mut batch, &verbs::CONFIRM, WaitingStep::Confirm, mark(WaitingStep::Confirm), &about, row.place, &args, rows_of(&args))? {
-                advanced.confirmed += 1;
-            } else {
-                advanced.owed += 1;
+            let of = CandidateRef { campaign: *id, hash: candidate.hash };
+            if let Some((cohort, cohort_place, exposed)) = next_serving(call, &of, &candidate, stored_campaign, *place, &cohorts)? {
+                work.push((*id, *place, Work::Serve { args: ScoreArgs { candidate: of, cohort }, cohort_place, exposed }));
             }
         }
         // A standing verdict "trade-off" that has no pick and no ask yet goes to the ladder: the pack's own act.
-        for (of, verdict_key) in super::scoring::unsettled_tradeoffs(call, id, &stored_campaign)? {
-            if steps >= max_steps {
-                break;
+        for (of, verdict) in super::scoring::unsettled_tradeoffs(call, *id, stored_campaign)? {
+            work.push((*id, *place, Work::Tradeoff { of, verdict }));
+        }
+    }
+    let mut batch = Batch::new();
+    let (mut steps, mut roots) = (0u64, BTreeSet::new());
+    let mut last = None;
+    // Fresh steps first, in the campaigns' order; then those refused as the rows stand. One that waits is owed.
+    for round in [Standing::Fresh, Standing::Refused] {
+        for (id, place, piece) in &work {
+            let standing = match piece {
+                Work::Serve { args, cohort_place, exposed } => serving_step(*id, *place, if *exposed { WaitingStep::Confirm } else { WaitingStep::Expose }, args, *cohort_place).standing(call)?,
+                Work::Tradeoff { of, verdict } => tradeoff_step(*id, *place, of, verdict).standing(call)?,
+            };
+            if standing != round {
+                advanced.owed += u32::from(round == Standing::Fresh && standing == Standing::Waits);
+                continue;
+            }
+            // The caps count what is really tried: a step of a campaign not yet worked in this pass is a root.
+            if steps >= max_steps || (!roots.contains(id) && roots.len() as u64 >= max_roots) {
+                advanced.owed += 1;
+                continue;
             }
             steps += 1;
-            let mark = (rows::waiting_tradeoff_key(id, of.verdict), row.place);
-            step(call, &mut batch, &verbs::TRADEOFF, WaitingStep::Tradeoff, mark, &verdict_key, row.place, &of, vec![rows::campaign_key(id), verdict_key.clone()])?;
+            roots.insert(*id);
+            last = Some(*id);
+            match piece {
+                Work::Serve { args, cohort_place, exposed } => {
+                    let served = *exposed || serving_step(*id, *place, WaitingStep::Expose, args, *cohort_place).tried(call, &mut batch)?;
+                    // The confirm follows its exposure in the same step, unless it already waits.
+                    let confirm = serving_step(*id, *place, WaitingStep::Confirm, args, *cohort_place);
+                    if served && (*exposed || confirm.standing(call)? != Standing::Waits) && confirm.tried(call, &mut batch)? {
+                        advanced.confirmed += 1;
+                    } else {
+                        advanced.owed += 1;
+                    }
+                }
+                Work::Tradeoff { of, verdict } => {
+                    tradeoff_step(*id, *place, of, verdict).tried(call, &mut batch)?;
+                }
+            }
+        }
+    }
+    // Durable progress of a whole pass: where it stopped, so the next one goes on after it.
+    if let (None, Some(after)) = (only, last) {
+        if stopped_at != Some(PassRow { after }) {
+            batch = batch.put(draft(rows::pass_key(), kinds::WAITING, call.cx.place, &PassRow { after })?);
         }
     }
     done(&advanced, batch)
@@ -147,14 +228,15 @@ fn pass(call: &Call, only: Option<&BTreeSet<Id>>) -> Result<Answer, Refusal> {
 
 /// The cohort a ready candidate is served next, and whether its exposure is already there: first an exposure with
 /// no verdict (a crash, a close or a hold came between the two acts); else, for a candidate with no standing verdict
-/// or with a standing "unknown", the newest sealed held-out cohort that has not retired, never served it and was
-/// not cut by its writer.
+/// or with a standing "unknown", the newest sealed held-out cohort that has not had its servings, never served it
+/// and was not cut by its writer. After a verdict "unknown" only a cohort cut LATER than the one it was said on
+/// is a retry (the gate's sentence 4: "exposed on a newer cohort"): an older cohort that never served it is not.
 fn next_serving(call: &Call, of: &CandidateRef, candidate: &CandidateRow, campaign: &CampaignRow, place: Place, cohorts: &[(Id, CohortRow, Place)]) -> Result<Option<(Id, Place, bool)>, Refusal> {
     // A cohort of the thing that stands inside the campaign's place: the serving is an act at that place.
     let mine = || cohorts.iter().filter(|(_, cohort, at)| cohort.thing == campaign.target.thing && at.is_inside(&place)).map(|(id, cohort, at)| (id, cohort, *at));
     let has = |key: RowKey| call.own_row(&key).is_some();
-    let mut settled = false;
-    for (id, _, at) in mine() {
+    let (mut settled, mut unknown_on) = (false, None);
+    for (id, cohort, at) in mine() {
         let verdict = call.own_row(&rows::verdict_key(of.campaign, &of.hash, *id));
         match verdict {
             None if has(rows::exposure_key(*id, of.campaign, &of.hash)) => return Ok(Some((*id, at, true))),
@@ -162,12 +244,15 @@ fn next_serving(call: &Call, of: &CandidateRef, candidate: &CandidateRow, campai
             Some(row) => {
                 let verdict: VerdictRow = stored(&row, "the verdict's row")?;
                 settled |= !verdict.voided && verdict.word != VerdictWord::Unknown;
+                if !verdict.voided && verdict.word == VerdictWord::Unknown {
+                    unknown_on = unknown_on.max(Some(cohort.cut_at));
+                }
             }
         }
     }
     if settled {
         return Ok(None);
     }
-    let serves = |cohort: &CohortRow| cohort.purpose == CasePurpose::HeldOut && !cohort.retired && !super::cases::served_out(call, cohort) && !super::scoring::cut_by_the_writer(cohort, candidate);
+    let serves = |cohort: &CohortRow| cohort.purpose == CasePurpose::HeldOut && !cohort.retired && !super::cases::served_out(call, cohort) && !super::scoring::cut_by_the_writer(cohort, candidate) && unknown_on.is_none_or(|last| cohort.cut_at > last);
     Ok(mine().find(|(id, cohort, _)| serves(cohort) && !has(rows::exposure_key(**id, of.campaign, &of.hash))).map(|(id, _, at)| (*id, at, false)))
 }

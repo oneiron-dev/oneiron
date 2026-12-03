@@ -417,3 +417,93 @@ fn a_campaign_pins_the_goals_row_as_it_stands_and_no_verdict_is_written_once_the
     let absent = refused(bed.vault.owner_answer(verbs::OPEN, &OpenArgs { goal: nowhere, ..bed.open_args(quality(), None) }, home()));
     assert_eq!(absent.word.as_str(), "experiment.goal_not_shown", "{absent}");
 }
+
+// ---------------------------------------------------------------------------------------------
+// F. The job's walk
+// ---------------------------------------------------------------------------------------------
+
+/// The mark of a step that waits holds every row the held step bound. The COHORT changes between the job's ask and
+/// the Owner's yes: the yes runs nothing, the candidate itself is unchanged and still ready, and the next firing
+/// asks again instead of passing it over for ever.
+#[test]
+fn a_cohort_that_changed_between_the_jobs_ask_and_the_owners_yes_leaves_no_ready_candidate_passed_over() {
+    let mut bed = bed_asking(true);
+    let (_, held_out, _) = crate::owed::a_ready_candidate_the_job_was_fired_for(&mut bed);
+    assert_eq!(bed.vault.open_asks().len(), 1, "the job's exposure waits for the Owner's yes");
+    // The Owner seals the cohort again: its row is written anew, the candidate's is not touched.
+    let sealed = bed.vault.owner_answer(verbs::CASES_SEAL, &CohortRef { cohort: held_out }, home());
+    bed.vault.done_or_confirmed(sealed, &verbs::CASES_SEAL);
+    let (_, refusals) = bed.vault.confirm_every_open_ask();
+    assert!(refusals.is_empty(), "{refusals:?}");
+    assert_eq!((bed.rows_in(&kinds::EXPOSURE), bed.vault.open_asks().len()), (0, 0), "the yes covered the cohort as it stood at the ask: nothing was exposed under it");
+    bed.vault.tick_after(HOUR_MS);
+    assert_eq!((bed.vault.open_asks().len(), bed.rows_in(&kinds::EXPOSURE)), (1, 0), "the job asks again for the rows as they stand now");
+    bed.vault.confirm_the_one_open_ask();
+    assert_eq!(bed.rows_in(&kinds::EXPOSURE), 1, "and this yes exposes the candidate");
+}
+
+/// A step that already waits spends none of the pass's steps: with one step a pass, the second ready candidate is
+/// asked for at the next firing while the first still waits.
+#[test]
+fn a_step_that_already_waits_spends_none_of_the_passes_steps_so_later_work_is_reached() {
+    let mut bed = bed_asking(true);
+    few_families_suffice(&mut bed, 2);
+    owner_sets(&mut bed.vault, pack_experiment_loop::keys::PASS_MAX_STEPS, 1);
+    owner_sets(&mut bed.vault, pack_experiment_loop::keys::COHORT_RETIRE_AFTER, 2);
+    let campaign = bed.open();
+    let mut candidates = Vec::new();
+    for change in ["a change", "another change"] {
+        let fork = ForkArgs { campaign, parent: INCUMBENT, change: Some(change_row(change)) };
+        let held = bed.vault.call_as(&bed.writer.key.clone(), verbs::FORK, &fork, home());
+        assert!(matches!(held, core_gate::types::CallAnswer::Held { .. }), "{held:?}");
+        bed.vault.confirm_the_one_open_ask();
+        candidates.push(CandidateRef { campaign, hash: made_hash(&[INCUMBENT], &fork.change) });
+    }
+    let (development, shown_cases) = bed.cohort(CasePurpose::Development, "dev", 2);
+    let (_, sealed_cases) = bed.cohort(CasePurpose::HeldOut, "held", 2);
+    for candidate in &candidates {
+        bed.passes(candidate.hash, &shown_cases);
+        bed.passes(candidate.hash, &sealed_cases);
+        bed.measured_and_ready(*candidate, development);
+    }
+    // One step a pass: the first pass asks for the exposure of one candidate. A later pass (the hearing entry and
+    // the hourly job each run one) finds that step waiting, spends nothing on it and asks for the other's.
+    bed.vault.tick_after(HOUR_MS);
+    bed.vault.tick_after(HOUR_MS);
+    assert_eq!(bed.vault.open_asks().len(), 2, "the step that waits spent no step: the other candidate's exposure is asked for too");
+    bed.vault.tick_after(HOUR_MS);
+    assert_eq!(bed.vault.open_asks().len(), 2, "and no step that waits is asked for twice");
+}
+
+/// Sentence 4, its middle part as worded: a candidate whose verdict was "unknown" is exposed on a NEWER cohort. An
+/// older cohort that never served it is not a retry; a cohort cut after the unknown verdict's is.
+#[test]
+fn a_candidate_whose_verdict_was_unknown_is_not_served_on_an_older_cohort_and_is_served_on_a_newer_one() {
+    let mut bed = bed();
+    let campaign = bed.open();
+    let candidate = bed.fork(campaign, INCUMBENT, "a change");
+    let (development, shown_cases) = bed.cohort(CasePurpose::Development, "dev", 2);
+    let (older, older_cases) = bed.cohort(CasePurpose::HeldOut, "older", 2);
+    bed.vault.tick_after(1_000);
+    let (middle, middle_cases) = bed.cohort(CasePurpose::HeldOut, "middle", 2);
+    for cases in [&shown_cases, &older_cases, &middle_cases] {
+        bed.passes(candidate.hash, cases);
+    }
+    bed.measured_and_ready(candidate, development);
+    // With the default of ten families the verdict on the middle cohort is unknown.
+    let serving = ScoreArgs { candidate, cohort: middle };
+    owner_confirming(&mut bed.vault, verbs::EXPOSE, &serving, home());
+    let first: Confirmed = bed.vault.owner(verbs::CONFIRM, &serving, home());
+    assert_eq!(first.word, VerdictWord::Unknown);
+    // Two families would now suffice, and the older cohort never served it: the job does not go back to it.
+    few_families_suffice(&mut bed, 2);
+    bed.vault.tick_after(HOUR_MS);
+    assert_eq!((bed.verdicts(candidate).len(), bed.cohort_shown(older).state.servings), (1, 0), "an older cohort is no retry of an unknown verdict");
+    // A cohort cut after it is.
+    bed.vault.tick_after(1_000);
+    let (newer, newer_cases) = bed.cohort(CasePurpose::HeldOut, "newer", 2);
+    bed.passes(candidate.hash, &newer_cases);
+    bed.vault.tick_after(HOUR_MS);
+    let verdicts: Vec<_> = bed.verdicts(candidate).iter().map(|verdict| (verdict.cohort, verdict.word)).collect();
+    assert_eq!((verdicts, bed.cohort_shown(older).state.servings), (vec![(middle, VerdictWord::Unknown), (newer, VerdictWord::Better)], 0));
+}

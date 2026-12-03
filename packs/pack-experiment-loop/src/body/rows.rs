@@ -206,14 +206,38 @@ pub enum WaitingStep {
     Tradeoff,
 }
 
-/// The mark the job leaves when a nested step of its own was held: while the row the step is about stands at this
-/// version, the job opens no second ask for the step.
+/// The mark the job leaves when a nested step of its own was held or refused: while EVERY row the step bound stands
+/// as it stood then, the job opens no second ask for a held step, and tries a refused one only with steps that
+/// nothing else needs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WaitingRow {
     pub step: WaitingStep,
-    /// The version of the candidate's row (of the verdict's, for a trade-off) when the step was asked.
+    /// The fingerprint of the versions of all the rows the step named in `ActInput::binds` (the campaign, the
+    /// candidate and the cohort; the campaign and the verdict for a trade-off) when it was tried.
     pub about: Id,
     pub at: Moment,
+    /// The held act, when the step was held: the hold this mark stands for. `None`: the step was refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<Id>,
+}
+
+/// Where the last pass of the job stopped: the next one goes on after this campaign, so the campaigns late in key
+/// order are reached. One row, at a key of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PassRow {
+    pub after: Id,
+}
+
+pub fn pass_key() -> RowKey {
+    RowKey::new(kinds::WAITING, b"pass/after".to_vec())
+}
+
+const PURPOSE_BOUND: Purpose = Purpose::new("experiment.rows_bound");
+
+/// The fingerprint of the versions of the rows a step bound, in their order: `None` in the place of a row that
+/// does not stand.
+pub fn bound(versions: &[Option<Id>]) -> Id {
+    Id::of(PURPOSE_BOUND, &[&bytes_of(&versions)])
 }
 
 fn bytes_of<T: Serialize>(value: &T) -> Vec<u8> {
