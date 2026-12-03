@@ -44,7 +44,7 @@ impl Act<'_> {
     }
 
     /// The same put, with the origin named: a caller's key makes it from the key, the place and the maker.
-    fn put_task_of(&self, origin: Vec<u8>, line: String, meta: &Meta, brief: Option<&Brief>, written_from: Vec<RowKey>) -> Result<(Id, Batch), Refusal> {
+    pub(super) fn put_task_of(&self, origin: Vec<u8>, line: String, meta: &Meta, brief: Option<&Brief>, written_from: Vec<RowKey>) -> Result<(Id, Batch), Refusal> {
         let meta = Meta { made_as: origin.clone(), revision: u32::from(brief.is_some()), ..meta.clone() };
         self.write_entity(origin, self.cx.place, line, &meta, brief.map(|brief| revisions::block(1, brief)), written_from)
     }
@@ -81,7 +81,19 @@ impl Act<'_> {
     // him when the roster can be read: TASK-ROSTER).
     pub fn revise(&self, args: ReviseArgs) -> Result<Answer, Refusal> {
         let task = self.load(args.task)?;
-        self.owner_only(&task)?;
+        let by_the_tracker = self.owner_or_tracker(&task)?;
+        // The old inbound edit was refused when the task had moved since the tracker read it (old
+        // `task_verb/linear_store.rs`, `Conflict { expected_revision, found }`): the tracker names what it read.
+        if (by_the_tracker || args.expected.is_some()) && args.expected != Some(task.meta.edits) {
+            let expected = args.expected.map_or_else(|| "no number".to_string(), |number| format!("edit {number}"));
+            return Err(refuse(words::MOVED_SINCE_READ, format!("the revise read {expected}; the task stands at edit {}: read it again", task.meta.edits)));
+        }
+        // The old inbound edit set the label from the tracker's title and kept the tracker's description, priority
+        // and status as mirror fields in the tracker's own rows ("Preserve execution spec", old
+        // `task_verb/linear_store.rs` `apply_issue_fields`): the tracker's body revises the line, nothing else.
+        if by_the_tracker && (ReviseArgs { line: None, expected: None, ..args.clone() }) != ReviseArgs::of(args.task) {
+            return Err(refuse(words::NOT_OWNER, "a tracker revises a task's line only: its description, priority and status are mirror fields the tracker keeps in its own rows, and only the task's owner revises the brief or the priority"));
+        }
         if matches!(task.meta.role, Role::Ask | Role::Checkin) {
             return Err(refuse(words::NOT_IN_THAT_STATE, "an ask's words are its form and a check-in has no brief: neither is revised"));
         }
@@ -105,15 +117,15 @@ impl Act<'_> {
         let priority = args.priority.or(task.meta.priority);
         let revised = brief != held || before.is_empty();
         if !revised && line == task.line && priority == task.meta.priority {
-            return done(&Revised { task: task.id, revision: task.meta.revision }, Batch::new());
+            return done(&Revised { task: task.id, revision: task.meta.revision, edits: task.meta.edits }, Batch::new());
         }
         self.fits("the revisions of a brief", before.len() + usize::from(revised), ceilings::REVISIONS)?;
         let number = task.meta.revision + u32::from(revised);
         // The document after this write: every revision before, then the new one.
         let document = revised.then(|| before.iter().zip(1u32..).map(|(brief, number)| revisions::block(number, brief)).chain([revisions::block(number, &brief)]).collect::<String>());
-        let meta = Meta { revision: number, priority, ..task.meta.clone() };
+        let meta = Meta { revision: number, priority, edits: task.meta.edits + 1, ..task.meta.clone() };
         let (_, batch) = self.write_entity(task.meta.made_as.clone(), task.place, line, &meta, document, Vec::new())?;
-        done(&Revised { task: task.id, revision: number }, batch)
+        done(&Revised { task: task.id, revision: number, edits: meta.edits }, batch)
     }
 
     /// `tasks.brief`: one revision of a task's brief, by its number (0: the newest).
@@ -139,6 +151,36 @@ impl Act<'_> {
     // task's owner. CHOICE[S3-Q2]: answer A also lets the project's lead; the lead is no value a body can read yet.
     fn owner_only(&self, task: &Loaded) -> Result<(), Refusal> {
         if task.standing.owner == Some(self.me()) { Ok(()) } else { Err(refuse(words::NOT_OWNER, "only the task's owner makes this move")) }
+    }
+
+    /// `tasks.revise`: the task's owner, or the BODY of the one pack the risky key `tasks.tracker.filler` names, as
+    /// the Gate proved it (`calling_pack`; section 2, "a change from outside": the line, from the tracker's title).
+    /// No other pack's body, and nobody through the door. True when the tracker's body is the caller. A tracker ends
+    /// no task: `tasks.cancel` and `tasks.finish` keep the owner's and the holder's checks (old
+    /// `task_verb/linear_store.rs`: inbound status "never authors Working or Terminal").
+    fn owner_or_tracker(&self, task: &Loaded) -> Result<bool, Refusal> {
+        if self.by_the_tracker() {
+            return Ok(true);
+        }
+        if task.standing.owner == Some(self.me()) {
+            return Ok(false);
+        }
+        Err(refuse(words::NOT_OWNER, format!("only the task's owner, or the body of the pack the key {} names, makes this move", keys::TRACKER_FILLER)))
+    }
+
+    /// The caller is the body of the pack the risky key `tasks.tracker.filler` names. Such a body reaches only
+    /// `tasks.revise` and the reads (`TasksBody::entry`); a tracker ends no task (old `task_verb/linear_store.rs`:
+    /// inbound status "never authors Working or Terminal").
+    pub(super) fn by_the_tracker(&self) -> bool {
+        self.core.calling_pack().is_some_and(|caller| self.tracker_filler() == Some(caller))
+    }
+
+    /// The pack the risky key `tasks.tracker.filler` names; `None` while it names none.
+    pub(super) fn tracker_filler(&self) -> Option<Name> {
+        match self.cx.settings.get(&keys::TRACKER_FILLER) {
+            Some(Value::Text(name)) if !name.is_empty() => Name::parse(name).ok(),
+            _ => None,
+        }
     }
 
     fn holder_only(&self, task: &Loaded) -> Result<Holder, Refusal> {
@@ -178,6 +220,26 @@ impl Act<'_> {
         done(&Moved { task, state, attempt }, batch)
     }
 
+    /// A caller's key fits its ceiling.
+    pub(super) fn fits_a_callers_key(&self, key: Option<&[u8]>) -> Result<(), Refusal> {
+        key.map_or(Ok(()), |key| self.fits("a caller's key", key.len(), ceilings::CALLER_KEY_BYTES))
+    }
+
+    /// The origin of a task or an ask made under a caller's key: from the key, the place and the maker, so two acts
+    /// with one key at one place by one maker make one row. `sort` keeps a create's key apart from an ask's.
+    pub(super) fn keyed_origin(&self, sort: &[u8], key: &[u8]) -> Vec<u8> {
+        let place = postcard::to_allocvec(&self.cx.place).expect("a place encodes: plain data");
+        Id::of(purposes::TASK, &[sort, key, &place, &self.me().to_stored()]).to_stored().to_vec()
+    }
+
+    /// The origin of an ask made under a caller's key: the key, the place, the asker AND the calling pack (none for
+    /// a person through the door), so two packs acting for one person with one key do not meet each other's ask.
+    /// (A create's key keeps its id without the pack: landed callers lean on it.)
+    pub(super) fn keyed_ask_origin(&self, key: &[u8]) -> Vec<u8> {
+        let caller = self.core.calling_pack().map(|pack| pack.as_str().as_bytes().to_vec()).unwrap_or_default();
+        self.keyed_origin(&[b"ask caller key".as_slice(), &caller].concat(), key)
+    }
+
     /// A text a move must carry: the line of a task, the reason of a give-back, the cause of a failure.
     fn not_blank(&self, what: &str, text: &str) -> Result<(), Refusal> {
         if text.trim().is_empty() { Err(refuse(words::INPUT_UNREADABLE, format!("{what} must not be blank"))) } else { Ok(()) }
@@ -192,9 +254,7 @@ impl Act<'_> {
         self.fits_a_brief(&args.brief)?;
         self.fits("what it waits on", args.waits_on.len(), ceilings::WAITS_ON)?;
         self.fits("the rows it is written from", args.written_from.len(), ceilings::SOURCES)?;
-        if let Some(key) = &args.caller_key {
-            self.fits("a caller's key", key.len(), ceilings::CALLER_KEY_BYTES)?;
-        }
+        self.fits_a_callers_key(args.caller_key.as_deref())?;
         if matches!(args.role, Role::Ask | Role::Checkin) {
             return Err(refuse(words::ROLE_NOT_A_CHILD, "an ask is made by tasks.ask and a check-in by tasks.checkin"));
         }
@@ -214,11 +274,7 @@ impl Act<'_> {
         let meta = Meta { parent: args.parent, waits_on: args.waits_on, due: args.due, type_ref: args.type_ref, open_to_take, watch: args.watch, origin: args.origin, ..Meta::of_role(args.role) };
         let (task, mut batch) = match &args.caller_key {
             None => self.put_task(args.line, &meta, b"task", Some(&args.brief), args.written_from)?,
-            Some(key) => {
-                let place = postcard::to_allocvec(&self.cx.place).expect("a place encodes: plain data");
-                let origin = Id::of(purposes::TASK, &[b"caller key", key, &place, &self.me().to_stored()]).to_stored().to_vec();
-                self.put_task_of(origin, args.line, &meta, Some(&args.brief), args.written_from)?
-            }
+            Some(key) => self.put_task_of(self.keyed_origin(b"caller key", key), args.line, &meta, Some(&args.brief), args.written_from)?,
         };
         // The task of this caller's key stands: nothing is written, and the answer is the standing task.
         if args.caller_key.is_some()

@@ -97,6 +97,8 @@ impl CompiledBody for MillBody {
             // The first try asks for another and leaves a word for it; the second refuses; the third is done.
             ("twice", 1) => Ok(landed.then(NextMove::TryAgainAfter { after_ms: 1_000, left: b"half ground".to_vec() })),
             ("twice", 2) => Err(Refusal::new(JAMMED, "the stone jammed")),
+            // A first try that leaves its next a string with the shape of a key (need SKILL-N4).
+            ("leave a key", 1) => Ok(landed.then(NextMove::TryAgainAfter { after_ms: 1_000, left: format!("AKIA{}", "Q".repeat(16)).into_bytes() })),
             ("give up", _) => Ok(landed.then(NextMove::GiveUp { word: SPOILED })),
             _ => Ok(landed),
         }
@@ -137,7 +139,7 @@ fn open(dir: &tempfile::TempDir, t: Times) -> Gate {
     gate
 }
 
-fn installed(dir: &tempfile::TempDir) -> Gate {
+pub(crate) fn installed(dir: &tempfile::TempDir) -> Gate {
     let mut gate = open(dir, at(1_000));
     for (n, decl) in [mill(), barn()].into_iter().enumerate() {
         let frame = ActInput { args: decl.encode(), ..ActInput::default() };
@@ -152,7 +154,7 @@ fn quiet_tick(gate: &mut Gate, ms: u64) {
     assert!(report.refused.is_empty(), "{:?}", report.refused);
 }
 
-fn order(gate: &mut Gate, id: &str, kind: &Name, key: &str, bytes: &str, ms: u64) -> CallAnswer {
+pub(crate) fn order(gate: &mut Gate, id: &str, kind: &Name, key: &str, bytes: &str, ms: u64) -> CallAnswer {
     call(gate, id, ORDER.as_str(), &(kind.to_string(), key.to_string(), bytes.to_string()), home(), at(ms))
 }
 

@@ -383,7 +383,7 @@ fn the_first_published_form_of_the_trackers_request_still_reads_the_bytes_of_the
         how: TrackerHow,
         seen: Option<TaskSeen>,
     }
-    let now = TrackerChanged { task: id(7), how: TrackerHow::Gone, seen: None, place: Some(core_pack_api::rows::scope::Place::whole_world(id(8))) };
+    let now = TrackerChanged { task: id(7), how: TrackerHow::Gone, seen: None, place: Some(core_pack_api::rows::scope::Place::whole_world(id(8))), edits: 3 };
     let first: FirstTrackerChanged = postcard::from_bytes(&postcard::to_allocvec(&now).expect("plain data")).expect("the first form reads the new bytes");
     assert!((first.task, first.how) == (id(7), TrackerHow::Gone) && first.seen.is_none());
 }
@@ -534,4 +534,59 @@ fn under_every_rule_but_first_an_ask_settles_when_all_asked_have_spoken_or_at_un
     assert_eq!(settled_at(&one_of_two, &two[..1], None, Moment(20)), None);
     assert_eq!(settled_at(&one_of_two, &two[..1], None, Moment(30)), Some((Settled::Collected { words: vec![(id(BEA), "a".into())] }, vec![id(1)])));
     assert_eq!(settled_at(&one_of_two, &[], None, Moment(30)), Some((Settled::ByDefault { branch: DefaultBranch::Hold }, vec![])), "nobody spoke: the asker's default");
+}
+
+/// THE FORMS OTHER PACKS SPELL, AS LANDED: the bytes of a value of each (postcard, written out by the landed forms'
+/// field order; an id is its length 33, its rule 1 and 32 bytes) read through the real type by plain
+/// `postcard::from_bytes`, and a request that uses no new field writes back the same bytes. A form from before a
+/// field was added at its end reads too; an answer from before reads with the new field at its default.
+#[test]
+fn the_landed_bytes_of_each_form_another_pack_spells_read_through_the_real_type_and_a_request_writes_them_back() {
+    use crate::forms::{AskArgs, Asked, CreateArgs, Created, DefaultBranch, KeyedAskArgs, KeyedAsked, ListArgs, ReviseArgs, Revised, TaskState, TrackerChanged, TrackerHow, TreeArgs};
+    const ID: [u8; 34] = {
+        let mut id = [0xab; 34];
+        (id[0], id[1]) = (33, 1);
+        id
+    };
+    let id = Id::from_stored(&ID[1..]).expect("an id of rule 1");
+    fn again<T: serde::Serialize + serde::de::DeserializeOwned>(landed: &[u8]) -> T {
+        let value: T = postcard::from_bytes(landed).expect("the real type reads the landed bytes");
+        assert_eq!(postcard::to_allocvec(&value).expect("plain data"), landed, "written back byte for byte");
+        value
+    }
+    // `tasks.revise` as pack-linear sends it (a line, an empty objective): the form without `expected`.
+    let revise = [&ID[..], &[1, 6], b"a line", &[1, 0, 0, 0, 0, 0, 0, 0]].concat();
+    assert_eq!(again::<ReviseArgs>(&revise), ReviseArgs { line: Some("a line".into()), objective: Some(String::new()), ..ReviseArgs::of(id) });
+    let bound = ReviseArgs { expected: Some(4), ..ReviseArgs::of(id) };
+    assert_eq!(postcard::from_bytes::<ReviseArgs>(&postcard::to_allocvec(&bound).expect("plain data")).expect("reads"), bound);
+    // `tasks.ask` as pack-self-heal spells it: no `about`, then with one.
+    let ask = [&[0, 5][..], b"seen?", &[1, 4], b"seen", &[7], b"nothing", &[0, 1], &ID, &[1, 0, 0, 1, 0]].concat();
+    let read: AskArgs = again(&ask);
+    assert_eq!((read.task, read.spec.who.clone(), read.spec.need, read.spec.default.clone(), read.spec.about), (None, vec![id], 1, DefaultBranch::Hold, None));
+    let about = [&ask[..], &[1], &ID].concat();
+    assert_eq!(again::<AskArgs>(&about).spec.about, Some(id));
+    // The keyed form reads both and writes them back with no key; with a key it writes `about`'s tag, then the key,
+    // and the real `AskArgs` reads its head.
+    assert_eq!(again::<KeyedAskArgs>(&ask), KeyedAskArgs { ask: read.clone(), caller_key: None });
+    assert_eq!(again::<KeyedAskArgs>(&about).ask.spec.about, Some(id));
+    let keyed = [&ask[..], &[0, 1, 1], b"k"].concat();
+    assert_eq!(again::<KeyedAskArgs>(&keyed), KeyedAskArgs { ask: read.clone(), caller_key: Some(b"k".to_vec()) });
+    assert_eq!(postcard::from_bytes::<AskArgs>(&keyed).expect("the head reads"), read);
+    // `tasks.create` of one line, as landed (ending at `written_from`), and its first form (ending at `origin`).
+    let create = [&[1][..], b"x", &[0; 16]].concat();
+    assert_eq!(again::<CreateArgs>(&create), CreateArgs::line("x"));
+    assert_eq!(postcard::from_bytes::<CreateArgs>(&create[..create.len() - 1]).expect("the first form reads"), CreateArgs::line("x"));
+    // `tasks.list` and `tasks.tree`, as landed and in their first forms.
+    assert_eq!((again::<ListArgs>(&[0; 6]), again::<TreeArgs>(&[0; 3])), (ListArgs::default(), TreeArgs::default()));
+    assert_eq!(postcard::from_bytes::<ListArgs>(&[0; 5]).expect("reads"), ListArgs::default());
+    assert_eq!(postcard::from_bytes::<TreeArgs>(&[0; 2]).expect("reads"), TreeArgs::default());
+    // The answers: `Asked` as landed, `Revised` before `edits`, `Created` before `already_stood`; the request of the
+    // port before `edits`.
+    let asked = [&ID[..], &[0]].concat();
+    assert_eq!(again::<Asked>(&asked), Asked { ask: id, state: TaskState::Open });
+    assert_eq!(postcard::from_bytes::<KeyedAsked>(&asked).expect("reads"), KeyedAsked { asked: Asked { ask: id, state: TaskState::Open }, already_stood: false });
+    assert_eq!(postcard::from_bytes::<Revised>(&[&ID[..], &[3]].concat()).expect("reads"), Revised { task: id, revision: 3, edits: 0 });
+    assert_eq!(postcard::from_bytes::<Created>(&asked).expect("reads"), Created { task: id, state: TaskState::Open, already_stood: false });
+    let told = postcard::from_bytes::<TrackerChanged>(&[&ID[..], &[1, 0, 0]].concat()).expect("reads");
+    assert_eq!(told, TrackerChanged { task: id, how: TrackerHow::Gone, seen: None, place: None, edits: 0 });
 }

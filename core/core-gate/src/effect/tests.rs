@@ -636,6 +636,25 @@ fn a_send_declared_never_sent_again_whose_end_nobody_can_tell_closes_not_confirm
     assert_eq!(script.sends(), 0, "never sent again");
 }
 
+/// The reading of c-gate-17, MED 9: never-sent-again wins over safe_to_repeat on every path that could send again.
+/// A request of an operation declared both is frozen at the bind as not safe to repeat, so the resend after a
+/// renewed login (`renewal::sends_once_more`, through `Leaving::may_repeat`) reads the same word as the step; and
+/// after a crash with a look-up that cannot tell it closes not confirmed and leaves no second time.
+#[test]
+fn never_sent_again_wins_over_safe_to_repeat_in_the_frozen_intent_that_every_resend_reads() {
+    let script = Script::new();
+    let mut g = gate(&script);
+    let both = OutsideRequest { never_sent_again: true, safe_to_repeat: Some(true), ..request(b"hello") };
+    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[both], None, &JournalFacts::default(), 100);
+    let row = intent(&g, key("act", 0));
+    assert_eq!(row.idempotent_outside, Some(false), "frozen not safe to repeat at the bind");
+    assert_eq!(super::broker::Leaving::of(&row).may_repeat, Some(false), "the renewal's resend reads the same word");
+    crash_after_start(&mut g, key("act", 0), 200);
+    tick(&mut g, 1_000);
+    tick(&mut g, 2_000);
+    assert_eq!((intent(&g, key("act", 0)).outcome, script.sends(), asks(&g)), (Some(IntentOutcome::NotConfirmed), 0, 0), "never sent again, and nobody is asked");
+}
+
 // ---------------------------------------------------------------------------------------------
 // The copy, the fence, the port
 // ---------------------------------------------------------------------------------------------

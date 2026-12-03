@@ -41,32 +41,32 @@ mod hands;
 pub(crate) mod heard;
 mod held;
 mod hooks;
+#[cfg(feature = "opened_for_its_tests")]
+#[doc(hidden)]
+pub mod invitee;
+#[cfg(not(feature = "opened_for_its_tests"))]
 pub(crate) mod invitee;
-mod measurement;
-mod nested;
+#[cfg(feature = "opened_for_its_tests")]
+#[doc(hidden)]
+pub mod measurement;
+#[cfg(not(feature = "opened_for_its_tests"))]
+pub(crate) mod measurement;
+#[cfg(feature = "opened_for_its_tests")]
+#[doc(hidden)]
+pub mod nested;
+#[cfg(not(feature = "opened_for_its_tests"))]
+pub(crate) mod nested;
 pub(crate) mod sign;
-mod waiting;
+#[cfg(feature = "opened_for_its_tests")]
+#[doc(hidden)]
+pub mod waiting;
+#[cfg(not(feature = "opened_for_its_tests"))]
+pub(crate) mod waiting;
 mod work;
 #[cfg(test)]
 mod bound_fill_tests;
 #[cfg(test)]
 mod read_rows_tests;
-#[cfg(test)]
-pub(crate) mod bytes_tests;
-#[cfg(test)]
-mod fill_tests;
-#[cfg(test)]
-mod hook_enqueue_tests;
-#[cfg(test)]
-mod hook_reach_tests;
-#[cfg(test)]
-mod hook_rewrite_tests;
-#[cfg(test)]
-mod hook_own_tests;
-#[cfg(test)]
-mod hook_narrower_tests;
-#[cfg(test)]
-mod logged_read_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -163,8 +163,8 @@ pub mod words {
     /// on an inner act that is held. A try is run with no ask and ended in one commit, so this try fails.
     pub const WORK_ENTRY_GUARDED: Name = Name::new("gate.work_entry_guarded");
     /// A body's call of another pack's verb names among the rows its run binds (`ActInput::binds`) a row of that
-    /// pack's own kind that the pack does not declare nameable by its callers (`Declaration::named_by_callers`), or
-    /// one the vault holds and the called verb's view does not give: the act is not held with it (need MR-11).
+    /// pack's own kind that the pack does not declare nameable by its callers (`Declaration::named_by_callers`): the
+    /// act is not held with it (need MR-11).
     pub const NAMED_ROW_NOT_NAMEABLE: Name = Name::new("gate.named_row_not_nameable");
 
     pub fn words() -> Vec<Name> {
@@ -399,16 +399,28 @@ impl Flight {
     }
 
     /// Needs HEALTH-RANDOM and ESIGN-LINK: the seed of this act's random bytes. The one its waiting row kept when
-    /// it runs again; for an act a body called, one made from the calling act's seed and this call; else a fresh
+    /// it runs again, or the one a refusal of an earlier run under the same call id kept (c-gate-16b's MED 13); for
+    /// an act a body called, one made from the calling act's seed and this call; else a fresh
     /// draw of the host's source. The caller of the act names none of them.
     fn random_seed(&self, gate: &Gate) -> [u8; 32] {
-        if let Some(kept) = self.waited.as_ref().and_then(|w| w.random) {
+        if let Some(kept) = self.waited.as_ref().and_then(|w| w.random).or_else(|| kept_seed(&gate.store.snapshot(), &self.call)) {
             return kept;
         }
         match self.from_outer.random {
             Some(outer) => *Id::of(PURPOSE_ACT_RANDOM, &[&outer, self.call.0.as_bytes()]).as_bytes(),
             None => gate.fresh.draw(b"act random"),
         }
+    }
+
+    /// A pack wrote this act's input: a pack's body called its verb, or a hook before the verb rewrote it, which is then
+    /// no longer the request as called (whose digest the act keeps, GA-3; c-secret-2's MED 12). A hook is a pack's.
+    fn input_by_a_pack(&self) -> bool {
+        self.from_outer.by_pack.as_ref().is_some_and(|p| *p != core_pack::CORE) || commit::request_digest(&self.as_request(), &self.actor.holder()) != self.request
+    }
+
+    /// c-gate-18b's MED 3: an act waits on this act's answer, on a row `waiting::inner_decided` hands it to.
+    fn answer_waited_on(&self, view: &dyn View) -> bool {
+        self.resumed.iter().map(|(held, _)| held.id).chain(self.waited.as_ref().map(|_| judge::held_of(self.call))).any(|inner| view.get(&waiting::waiting_key(&inner)).is_some())
     }
 
     /// True for an act that was judged and went on before: a held act resumed, or an act run again
@@ -479,6 +491,9 @@ pub(crate) struct FromOuter {
     pub(crate) random: Option<[u8; 32]>,
     /// The run the act whose body called this one belongs to (need CRIT-RUN-ACTOR; [`Flight::run_of_act`]).
     pub(crate) run: Option<core_pack_api::ActRun>,
+    /// The seed of this act's own random bytes, once its body ran and used it ([`Flight::random_seed`]): a refusal
+    /// after the body keeps it with the call id ([`seed_kept`]).
+    pub(crate) drawn: std::cell::Cell<Option<[u8; 32]>>,
 }
 
 /// What an inner act read, handed up to the act whose body called it (need G1, the second reading's fourth heavy
@@ -518,10 +533,12 @@ enum Stage {
     Write,
 }
 
+opened! {
 /// One act, whoever started it: a host's call, a due job (`Origin::Job`, from `tick`), a call of
 /// one pack's body into another pack's verb (`Origin::Nested`).
-pub(crate) fn run(gate: &mut Gate, req: CallReq, origin: Origin, times: Times) -> CallAnswer {
+pub fn run(gate: &mut Gate, req: CallReq, origin: Origin, times: Times) -> CallAnswer {
     run_step(gate, req, origin, times).0
+}
 }
 
 /// [`run`] for an act that is a step of a try (`tick`'s firing of a due job): the answer, and what
@@ -756,6 +773,7 @@ fn job_is_the_packs(read: &ReadState, row: &VerbRow, pack: &Name, job: &Name) ->
     Ok(())
 }
 
+opened! {
 /// GA-3: the same request again gives the first answer and writes nothing (a held act or an
 /// intent gives its stage); the same id with another request is refused. A refusal is never kept,
 /// so a refused request finds no key and runs again.
@@ -767,8 +785,9 @@ fn job_is_the_packs(read: &ReadState, row: &VerbRow, pack: &Name, job: &Name) ->
 /// (`Origin::Nested::fills`, which only `nested::GateCalls` makes after the caller's verb was found to declare the
 /// operation) and by nothing else: not by its name from a host, a job or a body's `call_verb`, and not by the
 /// telling of an outcome. A verb that fills nothing is not reached by a port call.
-pub(crate) fn callers_admit(verb: &core_pack_api::VerbDecl, owner: &Name, origin: &Origin) -> Result<(), Refusal> {
+pub fn callers_admit(verb: &core_pack_api::VerbDecl, owner: &Name, origin: &Origin) -> Result<(), Refusal> {
     callers_admit_at(verb, owner, origin, false, false)
+}
 }
 
 /// [`callers_admit`] at the door of a fresh call. Need G2, `hearing`: the origin is the firing of the pack's job
@@ -1480,6 +1499,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             let (random, run) = (f.random_seed(gate), f.run_of_act(gate));
             let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.actor.carries(), f.for_whom, judged.input.place, times, dropped, handed, ports).of_act(random, f.from_outer.by_pack.clone(), run);
             let answer = body.call(verb, &cx, &view, &f.input, &calls);
+            f.from_outer.drawn.set(calls.used_the_seed().then_some(random));
             let (outside, bound, inside, staged, read_bytes) = calls.finish()?;
             let answer = answer?;
             // The seam's `CHOICE[inner-call]`: nothing of this answer is applied; the act is kept waiting (`waiting::keep`).
@@ -1569,6 +1589,37 @@ fn receipt_word(gate: &Gate, judged: &Judged, ends_in: Option<Name>) -> Result<O
     Err(Refusal::new(crate::words::RECEIPT_WORD_NOT_DECLARED, format!("{} answered that its receipt ends in {word}, which the pack {} does not declare among its words.receipt_words", judged.verb.name, judged.owner)))
 }
 
+/// Need SKILL-N4: the one pattern of Secret's scan that the risky Setting `secret.scan_allows_pattern`, in force at
+/// the vault, lets through; none by default.
+fn pattern_scan_allows(read: &ReadState) -> Option<Name> {
+    core_secret::scan::allowed_pattern_in_force(crate::tables::value_at_vault(&read.snapshot, &read.tables.keys, &core_secret::scan::KEY_SCAN_ALLOWS_PATTERN).as_ref())
+}
+
+/// Need SKILL-N4: an act's input that a pack wrote (`Flight::input_by_a_pack`) is scanned as a put's body is, its
+/// framing read by nothing, before a held or a waiting row keeps it; a caller's own input is no pack's put.
+pub(super) fn refused_for_a_packs_input(read: &ReadState, f: &Flight) -> Option<Refusal> {
+    let pattern = f.input_by_a_pack().then(|| core_secret::scan::first_pattern_in_stored(&f.input, pattern_scan_allows(read).as_ref())).flatten()?;
+    Some(core_secret::scan::refused_for_pattern(&pattern, "the input a pack wrote for the act"))
+}
+
+/// Need SKILL-N4: the first pattern of Secret's scan, other than `allowed`, in what a pack's act puts: each row's key,
+/// and its body read field by field as stored (`first_pattern_in_stored`: the framing hides nothing), the staged
+/// bytes a row of the batch uses, the key and bytes of each piece of work it enqueues and what a try leaves for the
+/// next (Run keeps them in rows), and the answer the act keeps or hands to the act that waits; each read as a stored
+/// body is. It answers a pattern's name and which put held it (a row's table and place in the batch, a blob's hash).
+fn first_secret_pattern_of_put(allowed: Option<&Name>, batch: &Batch, used: &[(core_rows::store::BlobHash, Vec<u8>)], work: &[core_pack_api::EnqueueWork], left: Option<&[u8]>, kept_answer: Option<&[u8]>) -> Option<(Name, String)> {
+    let first = |content: &[u8], put: &dyn Fn() -> String| core_secret::scan::first_pattern_in_stored(content, allowed).map(|pattern| (pattern, put()));
+    let rows = batch.wants.iter().enumerate().filter_map(|(n, want)| match want {
+        core_rows::store::Want::Put(d) => first(&d.key.key, &|| format!("the key of row {n} of the batch, in {}", d.key.table)).or_else(|| first(&d.body, &|| format!("the body of row {n} of the batch, in {}", d.key.table))),
+        _ => None,
+    });
+    let blobs = used.iter().filter_map(|(hash, bytes)| first(bytes, &|| format!("the staged bytes {}", hash.to_hex())));
+    let work = work.iter().enumerate().filter_map(|(n, w)| first(&w.key, &|| format!("the key of work {n}, of {}", w.kind)).or_else(|| first(&w.bytes, &|| format!("the bytes of work {n}, of {}", w.kind))));
+    let left = left.and_then(|left| first(left, &|| "what the try leaves for its next try".into()));
+    let kept = kept_answer.and_then(|answer| first(answer, &|| "the answer the act keeps for a repeat of its call or hands on".into()));
+    rows.chain(blobs).chain(work).chain(left).chain(kept).next()
+}
+
 /// After the body: the checks, the judgement again on the newest state, the plan, one commit.
 fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut notes: Vec<HookNote>, times: Times) -> CallAnswer {
     let place = judged.input.place;
@@ -1620,6 +1671,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
         Ok(a) => a,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
     };
+    let allowed_pattern = pattern_scan_allows(&read);
     let under: Vec<Id> = allowed.under.iter().filter_map(|u| u.basis.grant()).map(|g| g.0).collect();
     let grants_used = last_uses(&read, &under, times);
     // Need G81: the due rows the body arms and disarms, judged on this same state and written with its batch.
@@ -1640,7 +1692,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
     };
     // Needs G177 and BUDGET-N2: the calls the hooks after the verb enqueued, as work of their own packs, in this act's commit.
-    let armed = armed.and(work::batch_of_hooks(gate, &read, f, judged, &hook_work, times, &mut notes));
+    let armed = armed.and(work::batch_of_hooks(gate, &read, f, judged, &hook_work, allowed_pattern.as_ref(), times, &mut notes));
     let served = match served_to_the_try(gate, &read, f, &out.served, times) {
         Ok(batch) => batch,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
@@ -1660,6 +1712,14 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
     // Need G3: an act that read large bytes keeps no answer either. A kept answer is a stored row, and the erase of
     // the row the bytes went with frees their file and no kept answer.
     let keeps = !read_only && !judged.verb.answer_not_kept && !out.read_bytes && !matches!(out.after, hands::After::ForHost(_));
+    // Need SKILL-N4: a put a pack caused (the act's pack, or one that wrote its input) whose content holds a value of a
+    // pattern of Secret's scan is refused, naming the pattern and the put, before any byte reaches the Store; the core's
+    // own acts are not scanned. The answer is read when the act keeps it or an act waits on it (c-gate-18b's MED 3).
+    let by_pack = judged.owner != core_pack::CORE || f.input_by_a_pack();
+    let left = if let core_pack_api::NextMove::TryAgainAfter { left, .. } = &out.next { Some(left.as_slice()) } else { None };
+    if by_pack && let Some((pattern, put)) = first_secret_pattern_of_put(allowed_pattern.as_ref(), &out.batch, &used, &out.work, left, (keeps || (judged.verb.answer_not_kept && f.answer_waited_on(&read.snapshot))).then_some(output.as_slice())) {
+        return refuse(gate, f, Some(judged), core_secret::scan::refused_for_pattern(&pattern, &put), Stage::Body, times);
+    }
     // Need G2: what the entry that hears writes itself to the kinds its pack hears, marked below once the commit's basis is known.
     let own_heard = f.heard.as_ref().map(|_| out.batch.clone());
     // Need G2: the rows an erase takes away take with them the told marks that no stretch of a hearing pack will clear.
@@ -1678,7 +1738,9 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
     // that waits on this one, on that act's row, with the rows this act read and the rows its request may have been
     // made from: by a resumed act (below) and by an act run again after it waited (`Flight::ends_the_wait`).
     let handed = judged.verb.answer_not_kept.then(|| waiting::Handed::of(output.clone(), &f.origin, &read.snapshot, &out.served, &out.read_inside, &out.sources, out.read_bytes));
-    let mut batch = body.and(grants_used).and(erased).and(armed).and(out.bound).and(spent).and(pins(&read, &allowed)).and(served).and(f.ends_the_wait(&read.snapshot, None, handed.clone())).and(measurement::row(f, place, &notes, &out.served, &out.read_inside, keeps));
+    let mut batch = body.and(grants_used).and(erased).and(armed).and(out.bound).and(spent).and(pins(&read, &allowed)).and(served).and(f.ends_the_wait(&read.snapshot, None, handed.clone())).and(measurement::row(f, place, &notes, allowed_pattern.as_ref(), &out.served, &out.read_inside, keeps));
+    // c-gate-16b's MED 13: the seed an earlier refusal kept for this call is spent with the act that lands.
+    batch = if kept_seed(&read.snapshot, &f.call).is_some() { batch.delete(RowKey::by_id(crate::kinds::TABLE_ACT_SEED, f.call.0)) } else { batch };
     if let Some((held, version)) = &f.resumed {
         let key = held_key(&held.id);
         let here = here(gate, times);
@@ -1786,13 +1848,27 @@ fn stale(gate: &mut Gate, f: &Flight, plan: &CommitPlan, refusal: Refusal, times
     let refusal = Refusal::new(crate::words::STALE, format!("the vault changed under the act; call it again ({})", refusal.why));
     let receipt = match commit::receipt_only(plan, crate::words::STALE) {
         Ok(mut only) => {
-            only.batch = give_back(gate, f, times).and(f.ends_the_wait(&gate.store.snapshot(), Some(&crate::words::STALE), None));
+            only.batch = give_back(gate, f, times).and(f.ends_the_wait(&gate.store.snapshot(), Some(&crate::words::STALE), None)).and(seed_kept(f, plan.header.place));
             only.clear = f.cleared_by_a_refusal();
             land_refusal(gate, f, only, times)
         }
         Err(_) => None,
     };
     CallAnswer::Refused { refusal, receipt }
+}
+
+/// c-gate-16b's MED 13: the row that keeps the seed of an act whose body ran, for a refusal's commit, keyed by the
+/// call: run again under the same call id, the act draws the same bytes, so what its first run made from them (an
+/// inner act that landed, a link's token) is made the same. Nothing when the body did not run or used no random
+/// byte and called nothing. The row is the
+/// Gate's own: no view of a body or a reader gives it.
+fn seed_kept(f: &Flight, place: Place) -> Batch {
+    f.from_outer.drawn.get().map_or_else(Batch::new, |seed| Batch::new().put(core_rows::store::Draft::of(RowKey::by_id(crate::kinds::TABLE_ACT_SEED, f.call.0), crate::kinds::KIND_ACT_SEED, place, &seed)))
+}
+
+/// The seed a refusal kept for this call ([`seed_kept`]).
+fn kept_seed(view: &dyn View, call: &CallId) -> Option<[u8; 32]> {
+    view.get(&RowKey::by_id(crate::kinds::TABLE_ACT_SEED, call.0))?.read()
 }
 
 /// A refusal after the proof leaves a refusal's receipt (GA-1): a commit of the receipt alone (and
@@ -1819,7 +1895,8 @@ fn refuse(gate: &mut Gate, f: &Flight, judged: Option<&Judged>, refusal: Refusal
     }
     let place = judged.map_or(f.place, |j| j.input.place);
     let under = judged.map(Judged::under).unwrap_or_default();
-    let batch = give_back(gate, f, times).and(f.ends_the_wait(&gate.store.snapshot(), Some(&refusal.word), None)).and(measurement::row(f, place, &f.notes, &[], &[], false));
+    let allowed_pattern = if f.notes.is_empty() { None } else { pattern_scan_allows(&gate.read_state(times)) };
+    let batch = give_back(gate, f, times).and(f.ends_the_wait(&gate.store.snapshot(), Some(&refusal.word), None)).and(measurement::row(f, place, &f.notes, allowed_pattern.as_ref(), &[], &[], false)).and(seed_kept(f, place));
     let (batch, ends_inner) = end_awaited_inner(gate, f, &refusal.word, stage, batch, times);
     let plan = CommitPlan {
         header: f.header(place, under),
@@ -1920,11 +1997,13 @@ fn after_commit(gate: &mut Gate, done: &CommitDone, times: Times) {
     }
 }
 
+opened! {
 /// A held act whose ask settled with a go: the act goes on from "go" (GA-4: admitted at most
 /// once, for the exact effect that was asked about; the answer is spent in the act's commit).
 #[cfg_attr(not(test), allow(dead_code, reason = "the fixed seam; tick resumes through resume_held_clearing"))]
-pub(crate) fn resume_held(gate: &mut Gate, held: HeldId, times: Times) -> CallAnswer {
+pub fn resume_held(gate: &mut Gate, held: HeldId, times: Times) -> CallAnswer {
     resume_held_clearing(gate, held, Vec::new(), times)
+}
 }
 
 /// [`resume_held`], with the markers that settled it (Check-in's `checkin.settled`) cleared in the
@@ -1972,7 +2051,7 @@ pub(crate) fn held_rows_stand(gate: &Gate, read: &ReadState, row: &HeldAct) -> b
         from_outer: FromOuter { by_pack: row.origin.called_by(), ..FromOuter::default() },
         heard: None,
     };
-    judge_flight(gate, read, &flight, false).map_or(true, |judged| row.origin.named_rows_stand(&judged.callers_view(read, flight.from_outer.by_pack.as_ref()), &judged.view(read), &read.snapshot))
+    judge_flight(gate, read, &flight, false).map_or(true, |judged| row.origin.named_rows_stand(&judged.callers_view(read, flight.from_outer.by_pack.as_ref()), &judged.view(read)))
 }
 
 fn resume_held_asked(gate: &mut Gate, held: HeldId, clear: Vec<Marker>, times: Times, asked: &mut Vec<AskedToRead>) -> CallAnswer {
@@ -2039,11 +2118,12 @@ fn resume_held_asked(gate: &mut Gate, held: HeldId, clear: Vec<Marker>, times: T
     go_on(gate, flight, times, asked)
 }
 
+opened! {
 /// The act that waits on the held act `inner`, now that `inner` is decided: its body runs again, as
 /// the act that was proved and called, judged again on today's state (its Grant is live; it asks
 /// nobody again). The commit that ends it removes its row and clears `clear` (the tick's marker).
 /// With what the body said its try was asked to read, as [`run_step`].
-pub(crate) fn run_again(gate: &mut Gate, inner: HeldId, clear: Vec<Marker>, times: Times) -> (CallAnswer, Vec<AskedToRead>) {
+pub fn run_again(gate: &mut Gate, inner: HeldId, clear: Vec<Marker>, times: Times) -> (CallAnswer, Vec<AskedToRead>) {
     let mut asked = Vec::new();
     let read = gate.read_state(times);
     if let Err(r) = vault_serves(&read) {
@@ -2088,6 +2168,7 @@ pub(crate) fn run_again(gate: &mut Gate, inner: HeldId, clear: Vec<Marker>, time
     };
     let answer = go_on(gate, flight, times, &mut asked);
     (answer, asked)
+}
 }
 
 /// For an erase's sweep and for the sweep a redaction owes (the packs' needs CHAN-R5 and TAG-N8): every held or
