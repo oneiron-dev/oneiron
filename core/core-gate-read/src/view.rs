@@ -130,6 +130,9 @@ pub struct NarrowedView {
     /// The caller first, then each of the audience. Never empty.
     readers: Vec<Reader>,
     served: RefCell<BTreeMap<RowKey, ServedRow>>,
+    /// A row served again at another version than its first (its own inner act changed it): each such reading,
+    /// judged beside the first ([`NarrowedView::sources`]).
+    served_again: RefCell<Vec<ServedRow>>,
     made: RefCell<MadeByMemory>,
     /// The proved writer of the act this view was made for ([`NarrowedView::written_by`]).
     writer: Option<core_rows::memory::Writer>,
@@ -234,6 +237,7 @@ impl NarrowedView {
         NarrowedView {
             base: RefCell::new(read.snapshot.clone().shown()),
             earlier: RefCell::new(Vec::new()),
+            served_again: RefCell::new(Vec::new()),
             tables: read.tables.clone(),
             body,
             readers,
@@ -332,7 +336,8 @@ impl NarrowedView {
         let mut out: BTreeMap<Id, Shown> = BTreeMap::new();
         let mut proved = true;
         let (base, earlier) = (self.base.borrow(), self.earlier.borrow());
-        for s in self.served.borrow().values() {
+        let (served, again) = (self.served.borrow(), self.served_again.borrow());
+        for s in served.values().chain(again.iter()) {
             // A served row is judged in the store it was served from: the newest store, the view as it reads now first,
             // that holds the row at the version served (a row the act's own inner act changed or deleted since is
             // judged as it was served); a version no store holds is judged where the row stands, as before.
@@ -342,7 +347,9 @@ impl NarrowedView {
             proved &= row.is_some();
             let level = row.map_or(level::SEALED, |row| level_of(at, &s.key, &row));
             let id = shown_id(&s.key);
-            out.insert(id, Shown { row: id, place: s.place, written: s.written, level });
+            // A row read at two versions is judged at the higher band of the two.
+            let shown = Shown { row: id, place: s.place, written: s.written, level };
+            out.entry(id).and_modify(|was| if shown.level > was.level { *was = shown }).or_insert(shown);
             if let Some(lineage) = core_memory::lineage_of(at, &s.key) {
                 for (source, mark) in &lineage.sources {
                     let id = shown_id(source);
@@ -361,13 +368,20 @@ impl NarrowedView {
     }
 
     fn record(&self, key: &RowKey, row: &Row) {
-        self.served.borrow_mut().entry(key.clone()).or_insert_with(|| ServedRow {
-            key: key.clone(),
-            version: row.version(),
-            place: row.place,
-            written: row.stamp.when,
-            part: None,
-        });
+        let served = ServedRow { key: key.clone(), version: row.version(), place: row.place, written: row.stamp.when, part: None };
+        let mut first = self.served.borrow_mut();
+        match first.get(key) {
+            None => {
+                first.insert(key.clone(), served);
+            }
+            Some(was) if was.version != served.version => {
+                let mut again = self.served_again.borrow_mut();
+                if !again.iter().any(|s| s.key == served.key && s.version == served.version) {
+                    again.push(served);
+                }
+            }
+            Some(_) => {}
+        }
     }
 
     /// True when the body may be given this row.
@@ -871,5 +885,39 @@ mod tests {
         v.write.apply(Change::from_batch(Batch::new().put(Draft::of(key.clone(), row.kind.clone(), row.place, &body)), &stamp)).expect("the inner act lowers the note's band");
         view.see_own_inner_commit(v.store.snapshot());
         assert_eq!(view.shown().iter().map(|s| s.level).collect::<Vec<_>>(), vec![level::RESTRICTED], "the band it was served at");
+    }
+
+    /// The second reading of c-gate-23b (MED, view.rs record): a row the body read, its own inner act then RAISED, and
+    /// the body read AGAIN is judged at the higher band too, so the floor holds what the act read last.
+    #[test]
+    fn a_served_row_its_own_inner_act_raised_and_read_again_is_judged_at_the_higher_band() {
+        let mut v = vault();
+        let key = put(&mut v, owner(), world("a"), level::PUBLIC, "the harbour plans", "n1").expect("the note lands");
+        let view = view(&v, owner());
+        view.get(&key).expect("the body reads the note");
+        let row = v.store.snapshot().get(&key).expect("the note");
+        let mut body: RecordBody = row.read().expect("a record");
+        body.level = level::RESTRICTED;
+        let stamp = Stamp { who: id("owner"), when: Moment(60), basis: id("the inner act's receipt"), machine: id("this machine") };
+        v.write.apply(Change::from_batch(Batch::new().put(Draft::of(key.clone(), row.kind.clone(), row.place, &body)), &stamp)).expect("the inner act raises the note's band");
+        view.see_own_inner_commit(v.store.snapshot());
+        view.get(&key).expect("the body reads the note again");
+        assert_eq!(view.shown().iter().map(|s| s.level).collect::<Vec<_>>(), vec![level::RESTRICTED], "the higher band it read last");
+    }
+
+    /// The merge's sentence (the second reading of c-gate-23b, MED): a row the body read, which its own inner act
+    /// then DELETED, is still judged as it was served: the act's sources stay proved (no `gate.source_unproved`).
+    #[test]
+    fn a_served_row_its_own_inner_act_deleted_keeps_the_acts_sources_proved() {
+        let mut v = vault();
+        let key = put(&mut v, owner(), world("a"), level::PRIVATE, "the harbour plans", "n1").expect("the note lands");
+        let view = view(&v, owner());
+        view.get(&key).expect("the body reads the note");
+        let stamp = Stamp { who: id("owner"), when: Moment(60), basis: id("the inner act's receipt"), machine: id("this machine") };
+        v.write.apply(Change::from_batch(Batch::new().delete(key.clone()), &stamp)).expect("the inner act deletes the note");
+        view.see_own_inner_commit(v.store.snapshot());
+        assert!(view.get(&key).is_none(), "the note is gone from the view");
+        assert!(view.sources() != core_scope::reader::Sources::Unproved, "the act's sources stay proved");
+        assert_eq!(view.shown().iter().map(|s| s.level).collect::<Vec<_>>(), vec![level::PRIVATE], "judged as it was served");
     }
 }
