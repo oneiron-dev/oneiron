@@ -187,6 +187,90 @@ fn a_move_by_a_caller_for_whom_calendars_put_asks_waits_on_it_and_after_the_yes_
     assert!(offered.contains(&nine) && !offered.contains(&ten), "the hour it left is offered again: {offered:?}");
 }
 
+/// A held confirm whose hold lapses (300 s) while the Owner decides, and a second visitor who holds the same slot in
+/// that time: the yes after 300 s books once on the event the put wrote. The resumed confirm is not refused by a hold
+/// taken after its put was asked (one booking, one event; never an event with no booking).
+#[test]
+fn a_held_confirm_said_yes_to_after_its_hold_lapsed_and_another_visitor_held_the_slot_books_once_on_its_one_event() {
+    use core_gate::types::CallAnswer;
+    let mut vault = vault();
+    let page = published_page(&mut vault);
+    let nine = tomorrow(&vault) + 9 * HOUR;
+    let at_nine = hold(&mut vault, &page, "ada", nine);
+    let front = vault.let_in("Front desk", None);
+    let powers = [verbs::CONFIRM, core_pack_api::decls::grant::powers::READ, pack_calendar::verbs::BUSY, pack_calendar::verbs::READ, pack_calendar::verbs::EVENT_PUT, pack_calendar::verbs::EVENT_CANCEL];
+    vault.give(Holder::person(front.person), None, &powers, Reach::At(home()));
+    assert!(matches!(vault.call_as(&front.key, verbs::CONFIRM, &confirm_ask(&page, "ada", &at_nine, nine), home()), CallAnswer::Held { .. }), "a caller with no role is asked");
+    let (_, refusals) = vault.confirm_every_open_ask();
+    assert!(refusals.is_empty(), "the confirm waits on its held put: {refusals:?}");
+    assert_eq!(vault.open_asks().len(), 1, "the put's own ask is open");
+    // The Owner takes longer than the hold's 300 s; another visitor holds the same hour in that time.
+    vault.machine.later(301_000);
+    let _second = hold(&mut vault, &page, "bea", nine);
+    let (receipts, refusals) = vault.confirm_every_open_ask();
+    assert!(refusals.is_empty(), "the resumed confirm is not refused after its put ran: {refusals:?}");
+    assert_eq!(receipts.iter().filter(|receipt| receipt.verb == verbs::CONFIRM && receipt.end == core_gate::types::ReceiptEnd::Applied).count(), 1, "the confirm is applied once: {receipts:?}");
+    let events = scan(&mut vault).iter().filter(|(key, row)| key.table == TABLE_ENTITY && row.kind == pack_calendar::kinds::EVENT).count();
+    let bookings = scan(&mut vault).iter().filter(|(_, row)| row.kind == pack_booking::kinds::BOOKING).count();
+    assert_eq!((events, bookings), (1, 1), "one event, one booking");
+}
+
+/// A held confirm whose page the Owner unpublishes while its put's ask is open: the page's rows are named by the put,
+/// so the yes does not run the put over a page that changed. No event stands with no booking.
+#[test]
+fn a_held_confirm_whose_page_is_unpublished_while_the_owner_decides_leaves_no_event_without_a_booking() {
+    use core_gate::types::CallAnswer;
+    let mut vault = vault();
+    let page = published_page(&mut vault);
+    let nine = tomorrow(&vault) + 9 * HOUR;
+    let at_nine = hold(&mut vault, &page, "ada", nine);
+    let front = vault.let_in("Front desk", None);
+    let powers = [verbs::CONFIRM, core_pack_api::decls::grant::powers::READ, pack_calendar::verbs::BUSY, pack_calendar::verbs::READ, pack_calendar::verbs::EVENT_PUT, pack_calendar::verbs::EVENT_CANCEL];
+    vault.give(Holder::person(front.person), None, &powers, Reach::At(home()));
+    assert!(matches!(vault.call_as(&front.key, verbs::CONFIRM, &confirm_ask(&page, "ada", &at_nine, nine), home()), CallAnswer::Held { .. }), "a caller with no role is asked");
+    vault.confirm_every_open_ask();
+    assert_eq!(vault.open_asks().len(), 1, "the put's own ask is open");
+    let _: pack_booking::forms::PageStored = vault.owner(verbs::PAGE_UNPUBLISH, &pack_booking::forms::PageRef { page: page.page }, home());
+    // The Owner says yes to every ask that opens, again and again: the put still never runs over the changed page.
+    for _ in 0..3 {
+        vault.confirm_every_open_ask();
+        vault.ticks_and_refusals(8);
+    }
+    let events = scan(&mut vault).iter().filter(|(key, row)| key.table == TABLE_ENTITY && row.kind == pack_calendar::kinds::EVENT).count();
+    let bookings = scan(&mut vault).iter().filter(|(_, row)| row.kind == pack_booking::kinds::BOOKING).count();
+    assert_eq!((events, bookings), (0, 0), "no event with no booking: the put does not run over the changed page");
+}
+
+/// A move pressed BEFORE the booking's start whose put the Owner says yes to AFTER the start: "the booking has started"
+/// is judged once, at the press, and not again at the yes, so the move stands and the booking and the event agree.
+#[test]
+fn a_move_pressed_before_the_start_and_said_yes_to_after_the_start_stands_and_the_booking_and_its_event_agree() {
+    use core_gate::types::CallAnswer;
+    let mut vault = vault();
+    let page = published_page(&mut vault);
+    let day = tomorrow(&vault);
+    let (nine, ten) = (day + 9 * HOUR, day + 10 * HOUR);
+    let first = booked(&mut vault, &page, "ada", nine);
+    let event = first.booking.expect("booked");
+    let front = vault.let_in("Front desk", None);
+    let powers = [verbs::RESCHEDULE, core_pack_api::decls::grant::powers::READ, pack_calendar::verbs::BUSY, pack_calendar::verbs::READ, pack_calendar::verbs::EVENT_PUT];
+    vault.give(Holder::person(front.person), None, &powers, Reach::At(home()));
+    let ask = pack_booking::forms::MoveAsk { booking: event, token: first.move_token.clone(), start_utc: ten, end_utc: ten + HOUR, visitor_zone: "UTC".to_owned(), start_wall: wall(ten), end_wall: wall(ten + HOUR) };
+    assert!(matches!(vault.call_as(&front.key, verbs::RESCHEDULE, &ask, home()), CallAnswer::Held { .. }), "a caller with no role is asked");
+    let (_, refusals) = vault.confirm_every_open_ask();
+    assert!(refusals.is_empty(), "the move waits on its held put: {refusals:?}");
+    assert_eq!(vault.open_asks().len(), 1, "the put's own ask is open");
+    // The Owner decides after the booking's old start (nine) has come, before the new hour.
+    vault.machine.later((nine + HOUR / 2) * 1_000 - vault.now());
+    let (receipts, refusals) = vault.confirm_every_open_ask();
+    assert!(refusals.is_empty(), "the resumed move is not judged started again at the yes: {refusals:?}");
+    assert_eq!(receipts.iter().filter(|receipt| receipt.verb == verbs::RESCHEDULE && receipt.word == Some(pack_booking::receipts::MOVED)).count(), 1, "moved once: {receipts:?}");
+    let shown: pack_booking::forms::BookingShown = vault.owner(verbs::BOOKING_READ, &pack_booking::forms::BookingRef { booking: event }, home());
+    let seen: pack_calendar::forms::EventSeen = vault.owner(pack_calendar::verbs::READ, &pack_calendar::forms::EventRef { event }, home());
+    assert_eq!(shown.start_utc, ten, "the booking sits at the new hour");
+    assert_eq!(seen.revision, shown.revision, "the booking records the event's revision: the two agree");
+}
+
 /// A cancel by a caller for whom `calendar.event.cancel` asks waits on it the same way: after the two yeses the booking
 /// is cancelled once, as the visitor's (the token's) cancel, not taken for the host's because the event reads
 /// cancelled now, and the hour is offered again.
