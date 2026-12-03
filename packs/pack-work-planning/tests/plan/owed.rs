@@ -216,6 +216,10 @@ fn a_withdrawn_plan_is_not_applied_an_applied_plan_is_not_withdrawn_and_a_cut_ov
     let refusal = plans.refused(Some(&bea), verbs::CUT, &long);
     assert_eq!(refusal.word, words::INPUT_TOO_LARGE);
     assert!(refusal.why.contains(keys::LINE_BYTES_MAX.as_str()), "{}", refusal.why);
+    // A line the tasks pack would refuse at the apply is refused at the cut, before anything is stored.
+    long.specs[0].line = "x".repeat(1_025);
+    let refusal = plans.refused(Some(&bea), verbs::CUT, &long);
+    assert!(refusal.word == words::INPUT_TOO_LARGE && refusal.why.contains("1024"), "{}", refusal.why);
     let mut many = cut("many handles");
     many.specs[0].read_first = (0..17).map(|n| format!("handle-{n}")).collect();
     assert!(plans.refused(Some(&bea), verbs::CUT, &many).why.contains(keys::READ_FIRST_MAX.as_str()));

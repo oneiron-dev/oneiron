@@ -75,6 +75,8 @@ impl Act<'_> {
                 return Err(refuse(words::INPUT_UNREADABLE, format!("the task {:?} has no line", spec.key)));
             }
             self.fits("a task's line", spec.line.len(), &keys::LINE_BYTES_MAX)?;
+            self.under("a task's line (the tasks pack's own ceiling)", spec.line.len(), ceilings::TASK_LINE_BYTES)?;
+            self.under("a task's lines of what done means (the tasks pack's own ceiling)", spec.done_means.len(), ceilings::TASK_LIST)?;
             self.fits("a task's brief", spec.objective.len() + spec.done_means.iter().map(String::len).sum::<usize>(), &keys::BRIEF_BYTES_MAX)?;
             self.fits("a task's list to read first", spec.read_first.len(), &keys::READ_FIRST_MAX)?;
             self.fits("a task's references to read first", spec.read_first.iter().map(String::len).sum(), &keys::BRIEF_BYTES_MAX)?;

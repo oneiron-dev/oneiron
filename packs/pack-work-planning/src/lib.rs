@@ -228,6 +228,10 @@ pub mod ceilings {
     pub const DEFINITIONS: usize = 1_024;
     /// The most rows of Memory one cut names as its sources.
     pub const SOURCES: usize = 64;
+    // NAMES[tasks]: what `tasks.create` refuses for its size (a line of 1,024 bytes, a list of the brief of 64
+    // entries). A cut is held to them when it is stored, so that no apply stops at a task the tasks pack refuses.
+    pub const TASK_LINE_BYTES: usize = 1_024;
+    pub const TASK_LIST: usize = 64;
 }
 
 /// The key a task of a plan is made under (`tasks.create`, `caller_key`): the plan's stored id, `/`, the task's

@@ -36,3 +36,10 @@ reference (node and tree version), compared whole as the old `TypeRef` was.
 - AD `spend_calibration.rs` 236-413: the calibration's reads and writes and the scan of closed scopes (Line's rows).
 - AD `fanout_statement.rs` 136-232: the reads of the caller's cap tree, the launch nodes and each consult's spend.
 - TM `observations.rs` 125-149: the newest try along a retry lineage (Run's rows).
+
+## Added by the pack's first build (pure modules beside the eleven above)
+
+- `cut` | `crates/oneiron/src/wave_orchestration.rs` 398-446, 578-645 | `order_of_a_cut(&[(&str, &[String])]) -> Result<Vec<usize>, CutRefusal>` | all checks kept in their order; the order is the old Kahn order with the frontier in key order. New ceilings: `ceilings::SPECS`, `ceilings::WAITS_ON`.
+- `market` | TM `market.rs` 119-215 (the granted part, the share, the bounty), 216-243 (`spend_share`) | `shares_of(pool, bounty_share_per_mille, members) -> Option<Shares>`, `charge_share(share, earned, spent, units) -> Result<u64, ShareSpent>` | not kept: the bounty mode, the halving round, the islands, the peek, the ledger (a member's spend is read from the referee's verdicts).
+- `estimate_rank` | `crates/oneiron-base/src/learning_ranking.rs` whole; the Beta arm of `learning_estimate.rs` (`fold_value`, `mean`, `ucb_bonus`); `crates/oneiron-contracts/src/posterior.rs` (`beta_std_dev`); TM `choice_learning.rs` 157-204 | `rank_by_estimate(&[ChoiceRecord], prior_runs, prior_mean, exploration) -> Vec<RankedChoice>` | the mean and counts forms of an estimate are not carried (the pack ranks successes and failures only).
+- `patterns` | `crates/oneiron/src/skill_hub/bootstrap.rs` 100-136 (the table `PATTERNS`); TM `pattern.rs` 270-289 (the line's prior on a type it names) | `SHIPPED`, `shipped_candidates(type_node, models, prior_mean_per_mille, prior_runs, otherwise) -> Vec<PatternCandidate>` | not kept: a pattern's default axis (no rule reads it).
