@@ -66,7 +66,20 @@ pub(crate) struct ItemRow {
     pub state: ItemState,
     /// The batch that wrote this row last.
     pub batch: Id,
+    /// What that batch's undo brings back: the version it archived, or for a retraction the same document with
+    /// the batch that had landed it.
     pub before: Option<Earlier>,
+    /// The `before` of the rows this one replaced, oldest first: each undo takes the last one out again, so
+    /// batches undone in order walk back one version at a time. Ids alone, as the rest of the row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub older: Vec<Earlier>,
+}
+
+impl ItemRow {
+    /// Every earlier state of the item this row remembers, oldest first.
+    pub fn chain(&self) -> Vec<Earlier> {
+        self.older.iter().cloned().chain(self.before.clone()).collect()
+    }
 }
 
 /// An item's row as the view gave it, with its version.

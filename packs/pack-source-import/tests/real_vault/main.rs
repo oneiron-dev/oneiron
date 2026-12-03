@@ -4,6 +4,7 @@
 
 mod fixtures;
 mod gate;
+mod history;
 mod owed;
 mod readers;
 mod source_filler;

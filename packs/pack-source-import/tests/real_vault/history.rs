@@ -1,0 +1,100 @@
+//! The history of one item of a source across runs, erases and undos: an undo brings back no word an erase took,
+//! batches undone in order walk back one version at a time, and a source that returns to earlier words lands no
+//! new document while the earlier one is still stored.
+
+use crate::fixtures::{document, documents_of, folder, home, installed, run, stored_documents, zip_of};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::rows::memory::TABLE_ENTITY;
+use core_pack_api::rows::store::RowKey;
+use pack_source_import::forms::{BatchNamed, Counts, Undone};
+use pack_source_import::verbs;
+use proofs_host::Vault;
+
+const MARCH: &[u8] = b"---\ntitle: Godwit ledger\n---\nThe sandpiper count was forty.\n";
+const APRIL: &[u8] = b"---\ntitle: Godwit ledger\n---\nThe sandpiper count was forty-two.\n";
+const MAY: &[u8] = b"---\ntitle: Godwit ledger\n---\nThe sandpiper count was fifty-one.\n";
+
+fn ledger(words: &[u8]) -> Vec<u8> {
+    zip_of(&[("ledgers/curlew.md", words)], &[])
+}
+
+fn undo(vault: &mut Vault, batch: Id) -> Undone {
+    vault.owner(verbs::BATCH_UNDO, &BatchNamed { batch }, home())
+}
+
+/// The one document a batch's items name that a read is given, by its text.
+fn standing(vault: &mut Vault, batch: Id) -> Vec<String> {
+    documents_of(vault, batch).into_iter().map(|id| document(vault, id).text).collect()
+}
+
+/// An undo never restores words an erase took, and never opens the way for them: March lands, April supersedes
+/// it, April is erased, April's batch is undone. The item keeps its erased version as its fence, so a run that
+/// brings April's words again lands nothing.
+#[test]
+fn an_undo_after_an_erase_of_the_superseding_version_keeps_the_items_fence_and_the_erased_words_do_not_land_again() {
+    let mut vault = installed();
+    let source = folder(&mut vault, true);
+    run(&mut vault, source, &ledger(MARCH), None);
+    let april = run(&mut vault, source, &ledger(APRIL), None);
+    assert_eq!(april.counts, Counts { seen: 1, superseded: 1, ..Counts::default() });
+    let erased = documents_of(&mut vault, april.batch)[0];
+    vault.erase(&RowKey::by_id(TABLE_ENTITY, erased), home());
+    assert_eq!(undo(&mut vault, april.batch).archived, 0, "nothing of the erased version is left to archive");
+    let again = run(&mut vault, source, &ledger(APRIL), None);
+    assert_eq!(again.counts, Counts { seen: 1, known: 1, ..Counts::default() }, "the erased words do not land again from this source");
+    let held = vault.tables_holding(b"forty-two");
+    vault.reopen();
+    assert!(held.is_empty(), "rows that hold a word of the erased version: {held:?}");
+    assert_eq!(stored_documents(&mut vault), ["Godwit ledger"], "March's version is the one stored row, archived");
+}
+
+/// Undo walks the chain: March, April and May land one over the other; May's batch undone gives April back, then
+/// April's batch undone gives March back. And an undo of a retraction gives the row back to the batch that landed
+/// it, whose own undo then finds it.
+#[test]
+fn batches_undone_in_order_give_back_one_version_at_a_time_and_an_undone_retraction_gives_the_row_back_to_the_batch_that_landed_it() {
+    let mut vault = installed();
+    let source = folder(&mut vault, true);
+    let march = run(&mut vault, source, &ledger(MARCH), None);
+    let april = run(&mut vault, source, &ledger(APRIL), None);
+    let may = run(&mut vault, source, &ledger(MAY), None);
+    assert!(standing(&mut vault, may.batch)[0].contains("fifty-one"));
+    undo(&mut vault, may.batch);
+    assert!(standing(&mut vault, april.batch).iter().any(|text| text.contains("forty-two")), "May undone: April's version stands, as April's batch's");
+    undo(&mut vault, april.batch);
+    assert!(standing(&mut vault, march.batch).iter().any(|text| text.contains("was forty.")), "April undone: March's version stands, as March's batch's");
+    assert_eq!(stored_documents(&mut vault).len(), 3, "three versions, none erased and none twice");
+
+    // A retraction and its undo, then the undo of the first landing.
+    let other = folder(&mut vault, true);
+    let both = run(&mut vault, other, &zip_of(&[("a.md", b"The avocet page."), ("b.md", b"The bunting page.")], &[]), None);
+    let fewer = run(&mut vault, other, &zip_of(&[("a.md", b"The avocet page.")], &[]), None);
+    assert_eq!(fewer.counts, Counts { seen: 1, known: 1, retracted: 1, ..Counts::default() });
+    undo(&mut vault, fewer.batch);
+    assert_eq!(standing(&mut vault, both.batch).len(), 2, "the retraction undone: both pages stand, as the first batch's");
+    assert_eq!(undo(&mut vault, both.batch).archived, 2, "the first batch's undo finds both of its rows");
+    assert!(standing(&mut vault, both.batch).is_empty());
+}
+
+/// A source that goes March, April, March lands no third document while March's is still stored: it comes back
+/// from the archive (the old ledger checked every still-stored revision's hash, not only the current one).
+#[test]
+fn a_source_that_returns_to_earlier_words_brings_the_stored_version_back_and_lands_no_third_document() {
+    let mut vault = installed();
+    let source = folder(&mut vault, true);
+    let march = run(&mut vault, source, &ledger(MARCH), None);
+    let first = documents_of(&mut vault, march.batch)[0];
+    run(&mut vault, source, &ledger(APRIL), None);
+    let back = run(&mut vault, source, &ledger(MARCH), None);
+    assert_eq!(back.counts, Counts { seen: 1, superseded: 1, ..Counts::default() });
+    assert_eq!(documents_of(&mut vault, back.batch), [first], "March's own row stands again");
+    assert_eq!(stored_documents(&mut vault).len(), 2, "no third document");
+    // And once more round: April again is April's stored row, not a fourth.
+    let april_again = run(&mut vault, source, &ledger(APRIL), None);
+    assert_eq!(stored_documents(&mut vault).len(), 2);
+    // The undo of a return gives back the version it had put away.
+    let returned = run(&mut vault, source, &ledger(MARCH), None);
+    undo(&mut vault, returned.batch);
+    assert!(standing(&mut vault, april_again.batch).iter().any(|text| text.contains("forty-two")), "the return undone: April's version stands again");
+    assert_eq!(stored_documents(&mut vault).len(), 2);
+}

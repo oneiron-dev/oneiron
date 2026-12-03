@@ -308,7 +308,7 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
                 Ok(restored) => {
                     batch = batch.and(restored);
                     counts.landed += 1;
-                    ItemRow { state: ItemState::Landed, batch: batch_id, before: None, ..row.row.clone() }
+                    ItemRow { document: row.document, state: ItemState::Landed, batch: batch_id, before: None, older: row.chain() }
                 }
                 Err(_) => {
                     counts.known += 1;
@@ -317,15 +317,26 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
             },
             // New, or changed: a new document. A key an erase closed is passed over.
             _ => {
-                let (document, put) = match put_document(act, item, batch_id, given) {
-                    Ok(put) => put,
-                    Err(refusal) if PASSED_OVER.contains(&refusal.word.as_str()) => {
-                        counts.known += 1;
-                        continue;
-                    }
-                    Err(refusal) => return Err(refusal),
+                // The source went back to words an earlier version of this item has, and that version is still
+                // stored (old `ingest/history/ledger.rs`: every still-stored revision's hash is checked, not the
+                // current one alone): it comes back from the archive, and no further document lands. A version an
+                // erase took left no hash, so it is never found here.
+                let same_words = |earlier: &Earlier| act.landed(earlier.document).is_some_and(|landed| landed.hash == hash);
+                let again = read.and_then(|row| row.chain().into_iter().rev().find(|earlier| earlier.document != row.document && same_words(earlier)));
+                let back = again.and_then(|earlier| Some((earlier.document, act.memory().restore(act.view, &writer, &document_key(earlier.document)).ok()?)));
+                let (document, put) = match back {
+                    Some(back) => back,
+                    None => match put_document(act, item, batch_id, given) {
+                        Ok(put) => put,
+                        Err(refusal) if PASSED_OVER.contains(&refusal.word.as_str()) => {
+                            counts.known += 1;
+                            continue;
+                        }
+                        Err(refusal) => return Err(refusal),
+                    },
                 };
                 batch = batch.and(put);
+                let older = read.map(|row| row.chain()).unwrap_or_default();
                 let mut before = None;
                 match earlier {
                     None => counts.landed += 1,
@@ -344,7 +355,7 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
                         }
                     }
                 }
-                ItemRow { document, state: ItemState::Landed, batch: batch_id, before }
+                ItemRow { document, state: ItemState::Landed, batch: batch_id, before, older }
             }
         };
         batch = act.put_item(batch, args.source, item, read, &row)?;
@@ -356,7 +367,8 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
                 batch = batch.and(archived);
             }
             counts.retracted += 1;
-            let retracted = ItemRow { state: ItemState::Retracted, batch: batch_id, before: None, ..row.row.clone() };
+            // The retraction remembers the batch that had landed the row: its undo gives the row back to that batch.
+            let retracted = ItemRow { document: row.document, state: ItemState::Retracted, batch: batch_id, before: Some(Earlier { document: row.document, batch: row.batch }), older: row.chain() };
             batch = act.put_item(batch, args.source, *item, Some(row), &retracted)?;
         }
     }
@@ -409,28 +421,38 @@ pub(crate) fn undo(act: &Act, args: BatchNamed) -> Result<Answer, Refusal> {
     let mut batch = Batch::new();
     let mut archived = 0u32;
     for (item, row) in act.ledger(stated.source).into_iter().filter(|(_, row)| row.batch == args.batch) {
+        // The fence: a version an erase took left no `import.landed`. Its item's row stays as it is (by it the
+        // erased item does not land again from this source) and nothing is brought back in its place.
+        if act.landed(row.document).is_none() {
+            continue;
+        }
         let document = document_key(row.document);
+        let mut older = row.older.clone();
         let next = match row.state {
             ItemState::Landed => {
                 if let Ok(moved) = act.memory().archive(act.view, &writer, &document) {
                     batch = batch.and(moved);
                     archived += 1;
                 }
-                // The version it superseded comes back, unless the batch that landed that one was undone too.
-                let earlier = row.before.as_ref().filter(|before| act.own::<BatchRow>(&RowKey::by_id(kinds::BATCH, before.batch)).is_some_and(|earlier| earlier.state == BatchState::Landed));
+                // The version it superseded comes back, unless an erase took that one or the batch that landed it
+                // was undone too. The row is then that batch's again, with what stood before it.
+                let landed_by = |before: &&Earlier| act.own::<BatchRow>(&RowKey::by_id(kinds::BATCH, before.batch)).is_some_and(|earlier| earlier.state == BatchState::Landed);
+                let earlier = row.before.as_ref().filter(|before| act.landed(before.document).is_some()).filter(landed_by);
                 match earlier.map(|before| (before, act.memory().restore(act.view, &writer, &document_key(before.document)))) {
                     Some((before, Ok(restored))) => {
                         batch = batch.and(restored);
-                        ItemRow { document: before.document, state: ItemState::Landed, batch: before.batch, before: None }
+                        ItemRow { document: before.document, state: ItemState::Landed, batch: before.batch, before: older.pop(), older }
                     }
                     _ => ItemRow { state: ItemState::Retracted, before: None, ..row.row.clone() },
                 }
             }
-            // The batch retracted it: it comes back.
+            // The batch retracted it: it comes back, as the row of the batch that had landed it, so that the undo
+            // of that batch finds it.
             ItemState::Retracted => match act.memory().restore(act.view, &writer, &document) {
                 Ok(restored) => {
                     batch = batch.and(restored);
-                    ItemRow { state: ItemState::Landed, ..row.row.clone() }
+                    let landed_by = row.before.as_ref().filter(|before| before.document == row.document).map_or(row.batch, |before| before.batch);
+                    ItemRow { document: row.document, state: ItemState::Landed, batch: landed_by, before: older.pop(), older }
                 }
                 Err(_) => continue,
             },
