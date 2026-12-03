@@ -57,7 +57,7 @@ pub mod rows {
     pub const PRESENTATION_BATCH_UPDATE: Row = batch_update(SLIDES, "/v1/presentations/*", "/v1/presentations/*:batchUpdate");
     pub const CHANGES_START_PAGE_TOKEN: Row = row(DRIVE, "GET", "/drive/v3/changes/startPageToken", Read);
     pub const CHANGES_LIST: Row = row(DRIVE, "GET", "/drive/v3/changes", Read);
-    /// One file's metadata, and its content with `alt=media`.
+    /// One file's metadata.
     pub const FILE_GET: Row = row(DRIVE, "GET", "/drive/v3/files/*", Read);
     pub const FILE_EXPORT: Row = row(DRIVE, "GET", "/drive/v3/files/*/export", Read);
     /// Listed so that it is judged, as data with no copy. No tool plans it: Drive is read only.

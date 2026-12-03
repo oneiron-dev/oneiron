@@ -24,21 +24,10 @@ pub const MAX_PAGE_TOKEN_BYTES: usize = 256;
 /// The suggestion views a document read may ask for.
 pub const SUGGESTIONS_VIEW_MODES: [&str; 4] = ["DEFAULT_FOR_CURRENT_ACCESS", "SUGGESTIONS_INLINE", "PREVIEW_SUGGESTIONS_ACCEPTED", "PREVIEW_WITHOUT_SUGGESTIONS"];
 
-/// The formats `files.export` asks Google for.
-pub const EXPORT_MIME_TYPES: [&str; 12] = [
-    "text/plain",
-    "text/markdown",
-    "text/html",
-    "text/csv",
-    "text/tab-separated-values",
-    "application/pdf",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-    "image/png",
-    "image/jpeg",
-    "image/svg+xml",
-];
+/// The formats `files.export` asks Google for: each a UTF-8 text, the only reply the port's JSON text carries
+/// whole. PDF, Office, image and SVG formats, and `files.download` of a stored file's bytes, return when the port
+/// carries bytes (old W/wire.rs answered them as base64).
+pub const EXPORT_MIME_TYPES: [&str; 5] = ["text/plain", "text/markdown", "text/html", "text/csv", "text/tab-separated-values"];
 
 /// The one field mask a spreadsheet's metadata read asks for.
 pub const SPREADSHEET_FIELDS: &str = "spreadsheetId,spreadsheetUrl,properties(title,locale,timeZone),sheets(properties(sheetId,title,index,sheetType,gridProperties))";
@@ -85,7 +74,6 @@ pub enum Call {
     ChangesStartPageToken { drive_id: Option<String> },
     ChangesList(ChangesList),
     FileGet { file_id: String },
-    FileDownload { file_id: String },
     FileExport { file_id: String, mime_type: String },
 }
 
@@ -353,10 +341,10 @@ impl Call {
                 }
                 Call::ChangesList(input)
             }
-            Tool::FileGet | Tool::FileDownload => {
+            Tool::FileGet => {
                 let input: FileRef = decode(arguments)?;
                 hold(plain_file_id(&input.file_id))?;
-                if tool == Tool::FileGet { Call::FileGet { file_id: input.file_id } } else { Call::FileDownload { file_id: input.file_id } }
+                Call::FileGet { file_id: input.file_id }
             }
             Tool::FileExport => {
                 let input: FileExport = decode(arguments)?;
@@ -481,7 +469,6 @@ pub fn requests_of(call: &Call) -> Result<ModulePlanned, NoPlan> {
             read(get(DRIVE, "/drive/v3/changes".into(), query)?)
         }
         Call::FileGet { file_id } => read(get(DRIVE, format!("/drive/v3/files/{file_id}"), vec![pair("supportsAllDrives", "true"), pair("fields", DRIVE_FILE_FIELDS)])?),
-        Call::FileDownload { file_id } => read(get(DRIVE, format!("/drive/v3/files/{file_id}"), vec![pair("alt", "media"), pair("supportsAllDrives", "true")])?),
         Call::FileExport { file_id, mime_type } => read(get(DRIVE, format!("/drive/v3/files/{file_id}/export"), vec![pair("mimeType", mime_type)])?),
     };
     // The batch is the first request of a write: it is the request that sets the class.

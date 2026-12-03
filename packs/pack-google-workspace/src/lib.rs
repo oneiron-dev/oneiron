@@ -1,4 +1,4 @@
-//! The **google** pack (crate `pack-google-workspace`): thirteen typed tools for Google Sheets, Docs, Slides and
+//! The **google** pack (crate `pack-google-workspace`): twelve typed tools for Google Sheets, Docs, Slides and
 //! Drive, behind the port `tools.module` of the pack `tools`.
 //!
 //! The one decision it hides: how one tool call becomes Google's exact requests. `plan` turns a call into the
@@ -10,7 +10,7 @@
 //!
 //! Where to look: [`entries`], [`ports`], [`keys`] and [`words`] are every name the pack declares; `declaration.rs`
 //! is the declaration item by item; `forms.rs` the forms of the port, spelled again from the offerer's published
-//! names; `wire.rs` the four hosts and the table of outside requests; `tools.rs` the thirteen tools as `describe`
+//! names; `wire.rs` the four hosts and the table of outside requests; `tools.rs` the twelve tools as `describe`
 //! answers them; `plan.rs` a call's checked input and its requests; `batch.rs` the class of a batch; `read_back.rs`
 //! what a read back proves; `body.rs` the three entries.
 
@@ -43,7 +43,7 @@ pub fn body() -> GoogleBody {
 /// The three entries: one verb for each operation of `tools.module` the pack fills. Only the core calls them.
 pub mod entries {
     use core_pack_api::base::register::Name;
-    /// Fills `tools.module.describe`: the thirteen tools.
+    /// Fills `tools.module.describe`: the twelve tools.
     pub const DESCRIBE: Name = Name::new("google.describe");
     /// Fills `tools.module.plan`: one tool call as its requests.
     pub const PLAN: Name = Name::new("google.plan");

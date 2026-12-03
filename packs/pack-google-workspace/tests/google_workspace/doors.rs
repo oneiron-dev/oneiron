@@ -66,7 +66,7 @@ fn range_read() -> CallArgs {
     call("values.batchGet", json!({ "spreadsheetId": SHEET, "ranges": ["Sheet1!A1:B2"] }))
 }
 
-/// One call of each of the nine tools that read.
+/// One call of each of the eight tools that read.
 fn reads() -> Vec<CallArgs> {
     vec![
         call("spreadsheets.get", json!({ "spreadsheetId": SHEET })),
@@ -76,7 +76,6 @@ fn reads() -> Vec<CallArgs> {
         call("changes.getStartPageToken", json!({})),
         call("changes.list", json!({ "pageToken": "42", "pageSize": 100 })),
         call("files.get", json!({ "fileId": "made-up-file-0001" })),
-        call("files.download", json!({ "fileId": "made-up-file-0001" })),
         call("files.export", json!({ "fileId": "made-up-file-0001", "mimeType": "text/plain" })),
     ]
 }
@@ -165,7 +164,7 @@ fn no_call_of_any_tool_makes_a_delete_of_a_file_or_a_share() {
     let planned: Vec<_> = writes().into_iter().zip(classes).flat_map(|(write, class)| vault.owner::<_, ModulePlanned>(verbs::PLAN_UNDER, &under(class, write), home()).requests).collect();
     assert_eq!(planned.len(), 8, "four batches, each with its read back");
     let seen = service.seen();
-    assert_eq!(seen.len(), 9, "each read left once");
+    assert_eq!(seen.len(), 8, "each read left once");
     assert!(seen.iter().all(|request| request.method == "GET"), "nothing but a GET left");
     assert!(seen.iter().all(|request| !request.path.contains("/permissions")));
     for request in &planned {
@@ -177,7 +176,7 @@ fn no_call_of_any_tool_makes_a_delete_of_a_file_or_a_share() {
     // A tool that writes is refused under the read verb, and nothing more left.
     let refusal = refused(vault.owner_answer(verbs::CALL_READ, &writes()[1], home()));
     assert_eq!(refusal.word.as_str(), "tools.wrong_class");
-    assert_eq!(service.seen().len(), 9);
+    assert_eq!(service.seen().len(), 8);
 }
 
 /// The need the brief calls NEW: the filler's own Settings are in force when it is called through another pack's

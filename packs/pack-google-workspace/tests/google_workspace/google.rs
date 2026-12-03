@@ -33,7 +33,7 @@ pub fn start() -> Service {
                 "file": { "id": "made-up-file-0001", "name": "Plan", "mimeType": "application/vnd.google-apps.document", "trashed": false } }] }).to_string())
         }),
         Route::new("GET", "/drive/v3/files/*", |seen| {
-            if seen.path.contains("/export") || seen.path.contains("alt=media") {
+            if seen.path.contains("/export") {
                 Answer::new(200, "the text of a made-up file")
             } else {
                 Answer::new(200, json!({ "id": "made-up-file-0001", "name": "Plan", "mimeType": "application/vnd.google-apps.document", "trashed": false }).to_string())

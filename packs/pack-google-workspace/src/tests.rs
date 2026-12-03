@@ -28,7 +28,7 @@ fn sample(tool: Tool) -> Value {
         Tool::PresentationBatchUpdate => json!({ "presentationId": "made-up-deck-0001", "requests": [{ "createSlide": { "objectId": "slide_made_up_1" } }], "writeControl": { "requiredRevisionId": "made-up-revision-3" } }),
         Tool::ChangesStartPageToken => json!({ "driveId": "made-up-drive-0001" }),
         Tool::ChangesList => json!({ "pageToken": "42", "pageSize": 100, "includeRemoved": true, "restrictToMyDrive": false, "driveId": "made-up-drive-0001" }),
-        Tool::FileGet | Tool::FileDownload => json!({ "fileId": "made-up-file-0001" }),
+        Tool::FileGet => json!({ "fileId": "made-up-file-0001" }),
         Tool::FileExport => json!({ "fileId": "made-up-file-0001", "mimeType": "text/plain" }),
     }
 }
@@ -85,11 +85,23 @@ fn the_declaration_declares_three_entries_three_keys_and_no_row() {
 }
 
 #[test]
-fn describe_lists_thirteen_tools_nine_that_read_and_four_writes_that_send() {
+fn describe_lists_twelve_tools_eight_that_read_and_four_writes_that_send() {
     let described = describe();
-    assert_eq!(described.tools.len(), 13);
+    assert_eq!(described.tools.len(), 12);
     let names: std::collections::BTreeSet<&str> = described.tools.iter().map(|tool| tool.name.as_str()).collect();
-    assert_eq!(names.len(), 13, "each name once");
+    assert_eq!(names.len(), 12, "each name once");
+    // No tool offers a reply the port's JSON text cannot carry: no download of a stored file's bytes, and an export
+    // only to a text format.
+    assert!(!names.contains("files.download") && Tool::parse("files.download").is_none(), "files.download is not offered");
+    // The text for models names the three verbs a call comes under, and never the plain write verb.
+    let text = String::from_utf8_lossy(crate::declaration::PACK_TEXT);
+    assert!(["tools.call.read", "tools.call.send", "tools.call.destructive"].iter().all(|verb| text.contains(verb)) && !text.contains("tools.call.write"), "{text}");
+    let export = described.tools.iter().find(|tool| tool.name == "files.export").expect("listed");
+    let schema: Value = serde_json::from_str(&export.input_schema).expect("JSON");
+    assert_eq!(schema["properties"]["mimeType"]["enum"], json!(["text/plain", "text/markdown", "text/html", "text/csv", "text/tab-separated-values"]));
+    for bytes in ["application/pdf", "image/png", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"] {
+        assert_eq!(plan(Tool::FileExport, &json!({ "fileId": "made-up-file-0001", "mimeType": bytes }), &BOUNDS).err(), Some(NoPlan::Invalid), "{bytes}");
+    }
     let writes: Vec<&str> = described.tools.iter().filter(|tool| tool.sends_outward == Some(true)).map(|tool| tool.name.as_str()).collect();
     assert_eq!(writes, vec!["values.batchUpdate", "spreadsheets.batchUpdate", "documents.batchUpdate", "presentations.batchUpdate"]);
     for tool in &described.tools {
@@ -203,7 +215,6 @@ fn the_requests_are_the_old_wires_paths_queries_and_bodies() {
     assert_eq!(query(&of(Tool::ChangesStartPageToken)[0]), "supportsAllDrives=true&driveId=made-up-drive-0001");
     let changes = query(&of(Tool::ChangesList)[0]);
     assert!(changes.starts_with("pageToken=42&pageSize=100&includeRemoved=true&restrictToMyDrive=false&driveId=made-up-drive-0001&supportsAllDrives=true&includeItemsFromAllDrives=true&fields=nextPageToken,newStartPageToken,changes("), "{changes}");
-    assert_eq!(query(&of(Tool::FileDownload)[0]), "alt=media&supportsAllDrives=true");
     assert_eq!((of(Tool::FileExport)[0].path.as_str(), query(&of(Tool::FileExport)[0])), ("/drive/v3/files/made-up-file-0001/export", "mimeType=text/plain".to_owned()));
 }
 
@@ -421,7 +432,7 @@ proptest! {
     #[test]
     fn only_a_plain_file_id_reaches_a_path(id in "\\PC{0,140}") {
         let plain = (1..=128).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-        for (tool, field) in [(Tool::SpreadsheetGet, "spreadsheetId"), (Tool::DocumentGet, "documentId"), (Tool::PresentationGet, "presentationId"), (Tool::FileGet, "fileId"), (Tool::FileDownload, "fileId")] {
+        for (tool, field) in [(Tool::SpreadsheetGet, "spreadsheetId"), (Tool::DocumentGet, "documentId"), (Tool::PresentationGet, "presentationId"), (Tool::FileGet, "fileId")] {
             let planned = plan(tool, &json!({ field: id }), &BOUNDS);
             prop_assert_eq!(planned.is_ok(), plain);
             if let Ok(planned) = planned {

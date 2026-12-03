@@ -1,4 +1,4 @@
-//! The thirteen tools as `describe` answers them: each tool's name, class, input schema and every request it can
+//! The twelve tools as `describe` answers them: each tool's name, class, input schema and every request it can
 //! plan (old `workspace_connector/sheets/tools.rs`, `docs.rs`, `slides.rs`, `drive.rs`: the tool lists and the input
 //! schemas). Arguments are spelled as Google's REST fields are.
 
@@ -24,7 +24,6 @@ pub enum Tool {
     ChangesStartPageToken,
     ChangesList,
     FileGet,
-    FileDownload,
     FileExport,
 }
 
@@ -32,7 +31,7 @@ use Tool::*;
 
 impl Tool {
     /// Every tool, in the listing's order.
-    pub const ALL: [Tool; 13] = [SpreadsheetGet, ValuesBatchGet, ValuesBatchUpdate, SpreadsheetBatchUpdate, DocumentGet, DocumentBatchUpdate, PresentationGet, PresentationBatchUpdate, ChangesStartPageToken, ChangesList, FileGet, FileDownload, FileExport];
+    pub const ALL: [Tool; 12] = [SpreadsheetGet, ValuesBatchGet, ValuesBatchUpdate, SpreadsheetBatchUpdate, DocumentGet, DocumentBatchUpdate, PresentationGet, PresentationBatchUpdate, ChangesStartPageToken, ChangesList, FileGet, FileExport];
 
     /// The tool's name, as a call names it.
     pub const fn name(self) -> &'static str {
@@ -48,7 +47,6 @@ impl Tool {
             ChangesStartPageToken => "changes.getStartPageToken",
             ChangesList => "changes.list",
             FileGet => "files.get",
-            FileDownload => "files.download",
             FileExport => "files.export",
         }
     }
@@ -86,7 +84,7 @@ impl Tool {
             PresentationBatchUpdate => &[rows::PRESENTATION_BATCH_UPDATE, rows::PRESENTATION_GET],
             ChangesStartPageToken => &[rows::CHANGES_START_PAGE_TOKEN],
             ChangesList => &[rows::CHANGES_LIST],
-            FileGet | FileDownload => &[rows::FILE_GET],
+            FileGet => &[rows::FILE_GET],
             FileExport => &[rows::FILE_EXPORT],
         }
     }
@@ -104,7 +102,6 @@ impl Tool {
             ChangesStartPageToken => "Google Drive, read only: the page token of the Drive's present state; changes after it are listed from it.",
             ChangesList => "Google Drive, read only: one page of changes from a page token, each with its file's metadata, then nextPageToken or newStartPageToken.",
             FileGet => "Google Drive, read only: one file's metadata.",
-            FileDownload => "Google Drive, read only: a stored file's content.",
             FileExport => "Google Drive, read only: a Google file's content in one format, such as a document as text/plain.",
         }
     }
@@ -176,11 +173,11 @@ impl Tool {
                 json!({
                     "fileId": file_id("A Google document's, spreadsheet's, presentation's or drawing's id."),
                     "mimeType": { "type": "string", "enum": EXPORT_MIME_TYPES,
-                        "description": "The format to export to: text/plain or text/markdown for a document's text, text/csv for a spreadsheet's first sheet, application/pdf for any." }
+                        "description": "The text format to export to: text/plain or text/markdown for a document's text, text/html for a document, text/csv or text/tab-separated-values for a spreadsheet's first sheet." }
                 }),
                 &["fileId", "mimeType"],
             ),
-            FileGet | FileDownload => object(json!({ "fileId": file_id("The file's id, as a change or its URL shows it.") }), &["fileId"]),
+            FileGet => object(json!({ "fileId": file_id("The file's id, as a change or its URL shows it.") }), &["fileId"]),
         }
     }
 
@@ -211,7 +208,7 @@ impl Tool {
     }
 }
 
-/// The answer of `describe`: the thirteen tools at [`REVISION`].
+/// The answer of `describe`: the twelve tools at [`REVISION`].
 pub fn describe() -> ModuleDescribed {
     ModuleDescribed { revision: REVISION.into(), tools: Tool::ALL.into_iter().map(Tool::described).collect() }
 }
