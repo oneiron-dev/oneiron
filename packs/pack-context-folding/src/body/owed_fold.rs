@@ -9,7 +9,7 @@
 use super::ledger_rows::{StubEpoch, StubRow, new_key, run_rows};
 use super::{Call, output, unreadable};
 use crate::fold_ledger::FoldRecord;
-use crate::forms::{CompactArgs, CompactAsked, StubPut, WriteOrder, Written};
+use crate::forms::{CompactArgs, CompactAsked, LandOrder, Landing, StubPut, WriteOrder, Written};
 use crate::model_forms::{Bind, CallAsked, CallAnsweredHead, Finish, Message, Part, Role};
 use crate::summary_checks::{self, CheckPolicy, SealedSpan, SummaryCheck};
 use crate::forms::board_forms::FoldArgs;
@@ -172,12 +172,15 @@ fn tokens(text: &str) -> u64 {
     text.len() as u64
 }
 
-/// One try of the work `fold.write`. Every source is read again at its version: a turn gone or changed ends the work
-/// with nothing landed and the log whole. Then the writer's nested call (`model.generate.unkept`, bound by the role
-/// `compaction`), the ported checks of its reply, and the epoch with the stub of its span in ONE batch that expects
-/// every turn at the version read. A reply that fails its checks is tried again up to `fold.tries`, then the work
-/// ends `fold.kept_raw` and the raw window stays. A writer's call held for an ask ends this try; the next try is told
-/// the unkept answer is not at hand (the Gate's H2D-AT-THE-TOP) and ends `fold.writer_unreachable`.
+/// One try of the work `fold.write`. The work makes no call that may be held: a try cannot wait on a held act
+/// (core-pack-api's `NextMove`: waiting ends the try `gate.work_entry_guarded`), and an unkept answer is handed to no
+/// try. So the writer's paid call is made by the pack's own act `fold.land`, which this try calls with the order:
+/// that act waits on the writer's call when it is held, receives its unkept answer after the Owner's yes, and lands
+/// the epoch with the stub of its span in its own batch. EVERY try walks the chain of attempts from the first:
+/// attempt 1 is `fold.land` with no failed check, and each kept `Again(check)` calls attempt k+1 with that check, in
+/// the same try, up to `fold.tries` and never past it. Attempt k's request and its place among this try's calls are
+/// the same in every try, so a held or done attempt is found again (the core names an inner act of a work by the
+/// work, the request and its number among the try's calls): a try after a guarded one asks nothing new.
 pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
     let tried = WorkTry::read(input)?;
     let order: WriteOrder = postcard::from_bytes(&tried.bytes).map_err(|_| unreadable("the order of the fold"))?;
@@ -198,6 +201,58 @@ pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
         let folded = usize::try_from(through - order.from).map_or(span.len(), |last| last.saturating_add(1)).min(span.len());
         return board_fold(call, &order, &span[..folded], board_from.unwrap_or(0));
     }
+    // A retry names the check the attempt before failed (old `engine_executor/compaction_host.rs`) and the
+    // ATTEMPT's number, never the try's.
+    let mut failed = None;
+    for number in 1..=tries_of(call).max(1) {
+        let land = LandOrder { order: order.clone(), failed: failed.take(), number };
+        match call.core.call_verb(&verbs::LAND, &ActInput { args: output(&land), ..ActInput::default() }.encode()) {
+            InnerCall::Done(bytes) => match postcard::from_bytes::<Landing>(&bytes).map_err(|_| unreadable("the landing"))? {
+                // CHOICE[FOLD-12]: the folded turns' frames are folded by one owed call after the epoch's own commit:
+                // the next try.
+                Landing::Landed(written) => return Ok(Answer { output: output(&written), ..Answer::default() }.ending_in(words::LANDED).then(NextMove::TryAgainAfter { after_ms: 0, left: BOARD_STEP.to_vec() })),
+                Landing::Again(check) => failed = Some(check),
+                // The act ended the fold with its word; the try answers its asks and owes the next with that word.
+                Landing::GaveUp(word) => return give_up(word),
+            },
+            InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
+            InnerCall::DoneNotAtHand(_) | InnerCall::Refused(_) => return give_up(words::WRITER_UNREACHABLE),
+        }
+    }
+    // The last attempt answers `GaveUp(fold.kept_raw)`, never `Again`; a `fold.tries` lowered between two attempts
+    // ends the walk here, with no attempt past it asked.
+    give_up(words::KEPT_RAW)
+}
+
+/// `fold.tries`, the attempts one fold makes (the pack's default where the Setting is unset).
+fn tries_of(call: &Call<'_>) -> u32 {
+    match call.cx.settings.get(&keys::TRIES) { Some(Value::Int(tries)) => u32::try_from(*tries).unwrap_or(0), _ => crate::declaration::TRIES as u32 }
+}
+
+/// `fold.land`, the act of the pack's own work `fold.write`. Its power is in no role, and the body answers
+/// `fold.no_such_entry` to every caller but one: the pack's own act (`is_own_act_of`) whose CALLING BODY is this
+/// pack's (`calling_pack`: a verb of another pack called inside an act of this pack, the board's or the hub's, is
+/// refused), inside a try of `fold.write` (`run_of_act`, where the core names one). Every source is read again at its version: a turn gone or changed
+/// ends the fold with nothing landed and the log whole. Then the writer's nested call (`model.generate.unkept`,
+/// bound by the role `compaction`), the ported checks of its reply, and the epoch with the stub of its span in ONE
+/// batch, this act's, that expects every turn at the version read. A writer's call held for an ask: this act waits
+/// on it, runs again after the Owner's yes and receives the unkept answer (an act above a held call waits at any
+/// depth, and the Gate hands an unkept answer once to the act that waits on it). A reply that fails its checks is
+/// answered `Again` up to `fold.tries`, then the fold ends `fold.kept_raw` and the raw window stays. A fold that ends
+/// unlanded answers `GaveUp(word)`, and the work's try answers its asks and owes the one that waited.
+pub(crate) fn land_fold(call: &Call<'_>, args: LandOrder) -> Result<Answer, Refusal> {
+    // The core tells `run_of_act` None to an act that was held or waited and runs later (shared core page 24, item
+    // 4): the land act after the Owner's yes. A run named is the work's; NEED[FOLD-LAND-RUN-AFTER-HOLD].
+    let in_the_work = call.core.run_of_act().is_none_or(|run| run.kind == verbs::WRITE);
+    if !call.cx.is_own_act_of(&crate::PACK) || call.core.calling_pack().as_ref() != Some(&crate::PACK) || !in_the_work {
+        return Err(Refusal::new(words::NO_SUCH_ENTRY, "fold.land is the act of the pack's own work fold.write, called by its body"));
+    }
+    let LandOrder { order, failed, number } = args;
+    let failed = failed.as_deref().and_then(|name| SummaryCheck::ALL.iter().copied().find(|check| check.as_str() == name));
+    let span = order.turns.get(order.from as usize..=order.through as usize).filter(|span| span.len() == order.versions.len()).ok_or_else(|| unreadable("the order's span"))?;
+    // A give-up answers with its word and leaves the asks to the work's try, which answers them with that word: an
+    // ask deleted here would withhold this act's kept answer, and every earlier attempt's, from the work's next try.
+    let give_up = |word| Ok(Answer { output: output(&Landing::GaveUp(word)), ..Answer::default() });
     let mut texts = Vec::with_capacity(span.len());
     for (turn, version) in span.iter().zip(&order.versions) {
         match call.view.get(turn) {
@@ -212,8 +267,9 @@ pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
             },
         }
     }
-    // The note is the asks' own words: an ask's row gone (an erase of a turn it was asked on, in the span or in the
-    // hot tail) ends the work before the writer's call, and no request carries it.
+    // The note is the asks' own words, sent as the order holds them: an ask's row gone (an erase of a turn it was
+    // asked on, in the span or in the hot tail) ends the fold before the writer's call, and no request carries it.
+    // Only the row's presence is checked here; no path rewrites an ask in flight, so its note is the order's.
     if order.asks.iter().any(|ask| call.view.get(ask).is_none()) {
         return give_up(words::SOURCE_GONE);
     }
@@ -224,15 +280,15 @@ pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
     let read_tokens: u64 = (order.from..).zip(&texts).map(|(step, text)| summary_checks::step_input_tokens(step, text, tokens)).sum();
     let budget = super::window::percent_of(read_tokens, share);
     let kept = summary_checks::steps_that_pin(&texts.iter().map(String::as_str).collect::<Vec<_>>(), budget, tokens);
+    // Every turn read shapes the request (the budget is the whole span's share), the turns past the cut too.
+    let read = span;
     let (span, texts) = (&span[..kept], &texts[..kept]);
     let order = WriteOrder { through: order.from + kept as u64 - 1, versions: order.versions[..kept].to_vec(), ..order.clone() };
     let steps: Vec<(u64, &str)> = (order.from..).zip(texts.iter().map(String::as_str)).collect();
     let span_tokens: u64 = steps.iter().map(|(step, text)| summary_checks::step_input_tokens(*step, text, tokens)).sum();
-    let tries = match call.cx.settings.get(&keys::TRIES) { Some(Value::Int(tries)) => u32::try_from(*tries).unwrap_or(0), _ => crate::declaration::TRIES as u32 };
-    // A retry names the check the try before failed (old `engine_executor/compaction_host.rs`) and its own number: a
-    // try's inner call is named by the work and the request, so a retry with the same request would find the
-    // earlier call again instead of asking the writer anew.
-    let failed = tried.left.as_deref().and_then(|left| SummaryCheck::ALL.iter().copied().find(|check| check.as_str().as_bytes() == left));
+    let tries = tries_of(call);
+    // A retry's request names the check the try before failed and its number: an inner call is named by its caller
+    // and the request, so a retry with the same request would find the earlier call again instead of asking anew.
     // The agent's note of its asks to fold goes to the writer (old `driver/request.rs`), as the order holds it.
     // The pins: each failed turn's first console line, kept word for word (old `compaction_host/pending.rs`); the
     // request carries them and the check fails a summary that drops one (old `compaction/gate.rs`).
@@ -242,7 +298,7 @@ pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
     let budget = if pinned > budget { budget.saturating_add(pinned) } else { budget };
     let mut request = summary_checks::request_input(order.from, &steps, &pins, order.note.as_deref(), budget, failed);
     if failed.is_some() {
-        request["try"] = serde_json::Value::from(tried.number);
+        request["try"] = serde_json::Value::from(number);
     }
     let request = request.to_string();
     let text = |text: &str| Part::Text { text: text.to_owned(), signature: None };
@@ -257,14 +313,14 @@ pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
         nobody_waits: true,
         voice: None,
     };
-    // The chief's rule of 03:45: this call may be held, and its request is made from the span's turns, read in this
-    // try, so it names every one of them (`ActInput::binds`; one yes covers only them), and the hub's fill turn at
-    // this place, the row its walk's attempt binds its fill to. The note is the order's own bytes, copied from the
-    // ask's row when the work was enqueued. NEED[FOLD-BINDS-ASK]: naming that row too is refused
-    // `gate.named_row_not_seen` though this body's view gives it (a row of `fold.pending`, read by the readers of
-    // its sources), also after the Gate's run c-gate-15. The hub's run model-routing-12 binds every rung of a walk to
-    // the fill turn (FOLD-HUB-BOUND-ROW, met): one yes covers the walk and the fill.
-    let binds = span.iter().cloned().chain([crate::hub::fill_turn(&call.cx.place)]).collect();
+    // The chief's rule of 03:45: this call may be held, and it names in `ActInput::binds` every row its request is
+    // made from, read in this act: every turn of the span read (the turns past the cut too: the budget the request
+    // carries is the share of all of them), the ask's own row (`fold.pending`: the request carries its note), and
+    // the hub's fill turn at this place, the row its walk's attempts bind their fill to (the hub marks `model.fill`
+    // nameable by its callers: one yes covers the walk and the fill). The Gate reads each named row through this
+    // body's view (landing 70): a row changed or erased between the ask and the yes ends the held call, and no
+    // request leaves. The stubs this act reads to number the epoch shape no request and are not named.
+    let binds = read.iter().chain(&order.asks).cloned().chain([crate::hub::fill_turn(&call.cx.place)]).collect();
     let answered = match call.core.call_verb(&crate::hub::GENERATE_UNKEPT, &ActInput { args: output(&asked), binds, ..ActInput::default() }.encode()) {
         InnerCall::Done(bytes) => postcard::from_bytes::<CallAnsweredHead>(&bytes).map_err(|_| unreadable("the writer's answer"))?,
         InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
@@ -275,7 +331,7 @@ pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
     let policy = CheckPolicy { tries, ..CheckPolicy::default() };
     let summary = match summary_checks::check_summary(&sealed, &reply, answered.finish == Finish::Stop, &policy, tokens) {
         Ok(summary) => summary,
-        Err(failure) if tried.number < tries => return Ok(Answer::default().then(NextMove::TryAgainAfter { after_ms: 0, left: failure.check.as_str().as_bytes().to_vec() })),
+        Err(failure) if number < tries => return Ok(Answer { output: output(&Landing::Again(failure.check.as_str().to_owned())), ..Answer::default() }),
         Err(_) => return give_up(words::KEPT_RAW),
     };
     land(call, &order, span, summary)
@@ -315,8 +371,7 @@ fn land(call: &Call<'_>, order: &WriteOrder, span: &[RowKey], summary: String) -
         batch = batch.expect(turn.clone(), Expected::Version(*version));
     }
     let written = Written { word: words::LANDED, epoch: Some(key), stubs: vec![StubPut { fold: ledger.last, key: stub_key }] };
-    // CHOICE[FOLD-12]: the folded turns' frames are folded by one owed call after the epoch's own commit: the next try.
-    let landed = Answer { output: output(&written), batch, ..Answer::default() }.ending_in(words::LANDED).then(NextMove::TryAgainAfter { after_ms: 0, left: BOARD_STEP.to_vec() });
+    let landed = Answer { output: output(&Landing::Landed(written)), batch, ..Answer::default() }.ending_in(words::LANDED);
     // The asks this fold answers go with the landing; an ask made while it was in flight is folded next.
     answered_and_next(call, order, order.through.saturating_add(1), Some(span), landed)
 }
