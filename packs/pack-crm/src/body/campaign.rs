@@ -10,15 +10,15 @@
 use super::member;
 use super::rows::{self, entity_key};
 use super::{Call, done, refuse};
-use crate::forms::{CampaignAnswer, CampaignId, CampaignPut, CampaignRef, CampaignState, CampaignStored, CampaignView, LadderAnswer, LadderPut, ProgramAnswer, ProgramPut, ProgramStored, StepStored, StepView};
+use crate::forms::{CampaignAnswer, CampaignFields, CampaignId, CampaignLife, CampaignPut, CampaignRef, CampaignState, CampaignStored, CampaignView, LadderAnswer, LadderPut, ProgramAnswer, ProgramPut, ProgramStored, StepStored, StepView};
 use crate::step_rules::{EMAIL_CHANNEL, Lifecycle, ProgramDraft, StepBounds, StepDraft, StepOutbound, StepRefusal, check_name, check_program_draft, next_version, program_edits_open, require_current_version};
 use crate::{keys, kinds, verbs, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{EntityId, NewRecord, RecordId, WriterClass};
-use core_pack_api::rows::scope::level;
-use core_pack_api::rows::store::{Batch, Row};
+use core_pack_api::rows::scope::{Place, level};
+use core_pack_api::rows::store::{Batch, Draft, Row, RowKey};
 
 /// The most bytes one step's words may have: a ceiling that keeps the process alive, no policy.
 pub const STEP_WORDS_CEILING_BYTES: usize = 1_048_576;
@@ -37,9 +37,24 @@ fn lifecycle(state: CampaignState) -> Lifecycle {
     }
 }
 
-/// The campaign at `id` that the act's view gives: its row, its name and its stored fields.
+fn life_key(campaign: Id) -> RowKey {
+    RowKey::new(kinds::TABLE_CAMPAIGN_LIFE, [campaign.to_stored().as_slice(), b"/life"].concat())
+}
+
+/// The campaign at `id` that the act's view gives: its row, its name, and its fields with its life.
 pub(crate) fn load(call: &Call, id: Id) -> Result<(Row, String, CampaignStored), Refusal> {
-    rows::entity(call, &kinds::CAMPAIGN, id).ok_or_else(|| refuse(words::NO_SUCH_CAMPAIGN, "no campaign with that id is shown here"))
+    let read = || {
+        let (row, name, fields) = rows::entity::<CampaignFields>(call, &kinds::CAMPAIGN, id)?;
+        let life: CampaignLife = call.view.get(&life_key(id))?.read_in_form().ok()?;
+        Some((row, name, CampaignStored { origin: fields.origin, state: life.state, paused_from: life.paused_from, version: life.version, launcher: life.launcher, ladder: fields.ladder, guide: fields.guide, brief: fields.brief, postal_address: fields.postal_address, marking: fields.marking }))
+    };
+    read().ok_or_else(|| refuse(words::NO_SUCH_CAMPAIGN, "no campaign with that id is shown here"))
+}
+
+/// The draft of a campaign's life row at the campaign's place.
+fn life_draft(campaign: Id, place: Place, stored: &CampaignStored) -> Result<Draft, Refusal> {
+    let life = CampaignLife { state: stored.state, paused_from: stored.paused_from, version: stored.version, launcher: stored.launcher };
+    Draft::in_form(life_key(campaign), kinds::CAMPAIGN_LIFE, place, &life).map_err(|_| refuse(words::INPUT_UNREADABLE, "a campaign's life does not write in its stored form"))
 }
 
 fn program_origin(campaign: Id) -> Vec<u8> {
@@ -80,13 +95,16 @@ pub(crate) fn put(call: &Call, new: CampaignPut) -> Result<Answer, Refusal> {
     if let Some(ladder) = stored.ladder {
         rows::ladder(call, ladder)?;
     }
-    let (campaign, batch) = rows::put_entity(call, &kinds::CAMPAIGN, stored.origin.clone(), place, &new.name, &stored, None, Vec::new())?;
-    done(&CampaignAnswer { campaign, version: stored.version, state: stored.state }, batch)
+    // The entity with its own fields, and its life beside it, written FROM the entity this batch puts.
+    let fields = CampaignFields { origin: stored.origin.clone(), ladder: stored.ladder, guide: stored.guide, brief: stored.brief, postal_address: stored.postal_address.clone(), marking: stored.marking.clone() };
+    let (campaign, batch) = rows::put_entity(call, &kinds::CAMPAIGN, stored.origin.clone(), place, &new.name, &fields, None, Vec::new())?;
+    let life = call.core.memory().put_table_row_in_batch(call.view, call.kind(&kinds::CAMPAIGN_LIFE), &call.writer(), life_draft(campaign, place, &stored)?, &[entity_key(campaign)], &batch)?;
+    done(&CampaignAnswer { campaign, version: stored.version, state: stored.state }, batch.and(life))
 }
 
 /// `crm.campaign.pause`, `.resume`, `.archive`, `.launch`.
 pub(crate) fn set_state(call: &Call, verb: &Name, named: CampaignRef) -> Result<Answer, Refusal> {
-    let (row, name, before) = load(call, named.campaign)?;
+    let (row, _, before) = load(call, named.campaign)?;
     require_current_version(before.version, named.seen_version).map_err(step_invalid)?;
     program_edits_open(lifecycle(before.state)).map_err(step_invalid)?;
     let mut after = CampaignStored { version: next_version(before.version).map_err(step_invalid)?, ..before.clone() };
@@ -114,7 +132,10 @@ pub(crate) fn set_state(call: &Call, verb: &Name, named: CampaignRef) -> Result<
         after.state = CampaignState::Launched;
         after.launcher = Some(call.cx.actor.id);
     }
-    let (campaign, batch) = rows::put_entity(call, &kinds::CAMPAIGN, after.origin.clone(), row.place, &name, &after, None, Vec::new())?;
+    // Only the life row moves: the campaign's entity, which its program and its steps are written from, is not
+    // written again by a change of state.
+    let campaign = named.campaign;
+    let batch = call.core.memory().put_table_row(call.view, call.kind(&kinds::CAMPAIGN_LIFE), &call.writer(), life_draft(campaign, row.place, &after)?, &[entity_key(campaign)])?;
     let answer = done(&CampaignAnswer { campaign, version: after.version, state: after.state }, Batch::new())?;
     // A launch, and a resume into the launched state, arm the first step of every member who is enrolled now.
     if after.state == CampaignState::Launched {

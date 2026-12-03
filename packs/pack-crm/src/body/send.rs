@@ -57,10 +57,10 @@ fn read_entry(call: &Call, key: &RowKey) -> Option<(Place, EntryRow)> {
     Some((row.place, row.read_in_form().ok()?))
 }
 
-/// Writes an entry FROM the person and the step: their readers read it, and the erase of either takes it.
+/// Writes an entry FROM the person: the person's readers read it, and the person's erase takes it.
 fn put_entry(call: &Call, key: RowKey, place: Place, row: &EntryRow) -> Result<Batch, Refusal> {
     let draft = Draft::in_form(key, kinds::ENTRY, place, row).map_err(|_| refuse(words::INPUT_UNREADABLE, "an entry does not write in its stored form"))?;
-    call.core.memory().put_table_row(call.view, call.kind(&kinds::ENTRY), &call.writer(), draft, &[entity_key(row.person.0), entity_key(row.step)])
+    call.core.memory().put_table_row(call.view, call.kind(&kinds::ENTRY), &call.writer(), draft, &[entity_key(row.person.0)])
 }
 
 /// Arms one entry for its due moment, where none stands for it yet: one entry is one send.

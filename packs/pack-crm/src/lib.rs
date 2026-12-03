@@ -43,7 +43,7 @@ pub const PACK: Name = Name::new("crm");
 /// Its kinds of row. A claim's kind is its predicate.
 pub mod kinds {
     use core_pack_api::base::register::Name;
-    /// A campaign: an Entity. Its fields hold its state, its version, its ladder, its house guide and its brief.
+    /// A campaign: an Entity. Its fields hold its ladder, its house guide, its brief and the two lines of its mail.
     pub const CAMPAIGN: Name = Name::new("crm.campaign");
     /// A campaign's program: an Entity. The saved query it draws from and its steps in order.
     pub const PROGRAM: Name = Name::new("crm.program");
@@ -61,10 +61,14 @@ pub mod kinds {
     pub const CADENCE: Name = Name::new("crm.cadence");
     /// A stage ladder: a Record. Stages in order, the evidence each move allows, the reply routes.
     pub const LADDER: Name = Name::new("crm.ladder");
-    /// One send of one step to one member: a row of the pack's own table, read by the readers of its sources (the
-    /// membership's head and the step). Ids, a state and moments; no word and no address.
+    /// One send of one step to one member: a row of the pack's own table, written from the person and read by
+    /// the person's readers. Ids, a state and moments; no word and no address.
     pub const ENTRY: Name = Name::new("crm.entry");
     pub const TABLE_ENTRY: Name = Name::new("crm.entry");
+    /// A campaign's life: its state, its version, who launched it. A row of the pack's own table, written from
+    /// the campaign and read by its readers, so that a pause or a launch never writes the campaign's entity again.
+    pub const CAMPAIGN_LIFE: Name = Name::new("crm.campaign_life");
+    pub const TABLE_CAMPAIGN_LIFE: Name = Name::new("crm.campaign_life");
 
     /// The claims on a person, in one list: what goes with the person's erase.
     pub const CLAIMS: &[Name] = &[MEMBER, STAGE, FIT, LAST_CONTACT, CADENCE];

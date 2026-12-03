@@ -329,3 +329,69 @@ fn a_copy_that_is_not_reviewed_and_a_receiver_compliance_asks_about_are_refused_
     let outgoing = crm.stored().into_iter().filter(|(key, _)| key.table.as_str().starts_with("mail.outgoing")).count();
     assert_eq!(outgoing, 0, "no draft of mail's was written");
 }
+
+/// A stop holds for every later send (CRM-I4): a suppressed member gets nothing from a due step, nothing from a
+/// person's own one-off send, and an intake by hand after the stop does not lift it.
+#[test]
+fn a_suppressed_member_gets_nothing_from_a_due_step_nor_from_a_persons_own_send_and_an_intake_by_hand_lifts_no_stop() {
+    let mut crm = Crm::opened();
+    let person = crm.reachable_contact("lead 7f3a", CONTACT);
+    let (campaign, step) = crm.campaign(None, 3_600, true);
+    let (other, _) = crm.campaign(None, 3_600, true);
+    crm.launch(campaign);
+    crm.launch(other);
+    assert_eq!((crm.enroll(campaign, person).armed, crm.enroll(other, person).armed), (1, 1));
+    let stopped: Suppressed = crm.owner(verbs::MEMBER_SUPPRESS, &PersonRef { person });
+    assert_eq!(stopped.memberships, 2, "the stop is written in every campaign of that person");
+    assert_eq!(crm.enroll(campaign, person).state, MemberStateSeen::Suppressed, "an intake by hand lifts no stop");
+    assert_eq!(refused(crm.answer(verbs::MEMBER_EXIT, &MemberRef { campaign, person })).word, words::MEMBER_NOT_DUE, "nor does an exit");
+    let dossier: Dossier = crm.owner(verbs::DOSSIER, &PersonRef { person });
+    assert!(dossier.memberships.len() == 2 && dossier.memberships.iter().all(|member| member.state == MemberStateSeen::Suppressed), "{dossier:?}");
+    // A person's own one-off send, and both due steps at their moment.
+    let frame = core_pack_api::ActInput { args: postcard::to_allocvec(&StepSendArgs { campaign, person, step }).expect("plain data"), recipients: to(CONTACT), ..Default::default() };
+    assert_eq!(refused(crm.vault.owner_frame(verbs::STEP_SEND, frame, home())).word, words::MEMBER_NOT_DUE);
+    crm.vault.machine.later(3_600_000);
+    let (_, refusals) = crm.vault.ticks_and_refusals(6);
+    assert_eq!(refusals.iter().filter(|refusal| refusal.word == words::MEMBER_NOT_DUE).count(), 2, "{refusals:?}");
+    assert!(crm.vault.open_asks().is_empty() && crm.sent() == 0 && crm.vault.sends_seen() == 0, "a suppressed member gets nothing");
+}
+
+/// A sequence of two steps: the second is armed only when mail's own row proves the first sent, and each leaves
+/// once. A campaign that is paused sends nothing; resumed, its due entry is armed again. The last contact the
+/// pack's own job states lands settled under the Owner's admission at the campaign.
+#[test]
+fn the_second_step_of_a_program_is_armed_when_mails_row_proves_the_first_sent_and_a_paused_campaign_sends_nothing() {
+    let mut crm = Crm::opened();
+    let person = crm.reachable_contact("lead 7f3a", CONTACT);
+    let made: CampaignAnswer = crm.owner(verbs::CAMPAIGN_PUT, &CampaignPut { campaign: None, seen_version: 0, name: "herons, two notes".into(), ladder: Some(crm.ladder), guide: None, brief: None, postal_address: Some(POSTAL.into()), marking: Some(MARKING.into()) });
+    let steps = vec![crm.step("step one", 0, true), StepPut { words: "A second note about the heron survey 9d0c.".into(), ..crm.step("step two", 60, true) }];
+    let program: ProgramAnswer = crm.owner(verbs::PROGRAM_PUT, &ProgramPut { campaign: made.campaign, seen_version: 0, name: "two notes".into(), query: None, steps });
+    assert_eq!(program.steps.len(), 2);
+    let campaign = made.campaign;
+    let launched = crm.launch(campaign);
+    crm.admit(campaign);
+    // Paused before the member's step is due: the firing is refused and nothing is drafted.
+    let paused: CampaignAnswer = crm.owner(verbs::CAMPAIGN_PAUSE, &CampaignRef { campaign, seen_version: launched.version });
+    assert_eq!(paused.state, CampaignState::Paused);
+    assert_eq!(crm.enroll(campaign, person).armed, 0, "a paused campaign arms nothing");
+    let resumed: CampaignAnswer = crm.owner(verbs::CAMPAIGN_RESUME, &CampaignRef { campaign, seen_version: paused.version });
+    assert_eq!(resumed.state, CampaignState::Launched);
+    // Resumed: the member's first step is armed and leaves once.
+    crm.vault.ticks(6);
+    crm.answer_every_ask();
+    assert_eq!(crm.sent(), 1, "the first step left");
+    assert_eq!(crm.entries().len(), 1, "the second step is not armed before the first is proved sent");
+    // The moment the second step is due: the first entry is settled from mail's row, the second armed and sent.
+    crm.vault.machine.later(60_000);
+    let receipts = crm.vault.ticks(8);
+    assert!(receipts.iter().any(|receipt| receipt.verb == verbs::STEP_DUE && receipt.word == Some(words::SENT)), "the settle's receipt ends in crm.sent: {:?}", receipts.iter().map(|receipt| (&receipt.verb, &receipt.word)).collect::<Vec<_>>());
+    crm.answer_every_ask();
+    crm.vault.ticks(6);
+    assert_eq!((crm.sent(), crm.vault.sends_seen()), (2, 2), "each step left once");
+    assert!(crm.vault.sent(1).text.contains("heron survey 9d0c"), "the second message carries the second step's words");
+    let mut states: Vec<EntryState> = crm.entries().into_iter().map(|entry| entry.state).collect();
+    states.sort_by_key(|state| *state as u8);
+    assert_eq!(states, vec![EntryState::Sending, EntryState::Sent], "the first is proved sent; the second is in mail's hands");
+    let dossier: Dossier = crm.owner(verbs::DOSSIER, &PersonRef { person });
+    assert!(dossier.last_contact.is_some_and(|contact| contact.medium == "email"), "the last contact is the proved send");
+}

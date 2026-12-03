@@ -474,8 +474,10 @@ pub struct EntryRow {
     pub outgoing: Option<Id>,
 }
 
-/// The stored fields of a campaign, a program and a step: JSON text in the entity's field `crm`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// A campaign as the body reads it: the entity's own fields (JSON text in its field `crm`: `origin`, `ladder`,
+/// `guide`, `brief`, `postal_address`, `marking`) and its life (the row `crm.campaign_life`: `state`,
+/// `paused_from`, `version`, `launcher`).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CampaignStored {
     /// The origin the entity was made from: a put of the next version names it again.
     pub origin: Vec<u8>,
@@ -487,12 +489,33 @@ pub struct CampaignStored {
     pub ladder: Option<Id>,
     pub guide: Option<Id>,
     pub brief: Option<Id>,
+    pub postal_address: Option<String>,
+    pub marking: Option<String>,
+}
+
+/// The entity's own fields of a campaign: JSON text in its field `crm`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CampaignFields {
+    pub origin: Vec<u8>,
+    pub ladder: Option<Id>,
+    pub guide: Option<Id>,
+    pub brief: Option<Id>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub postal_address: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub marking: Option<String>,
 }
 
+/// `crm.campaign_life`: at the key of the campaign's stored id, then `/life`. Ids, a state and a count.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CampaignLife {
+    pub state: CampaignState,
+    pub paused_from: Option<CampaignState>,
+    pub version: u64,
+    pub launcher: Option<Id>,
+}
+
+/// The stored fields of a program and of a step: JSON text in the entity's field `crm`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProgramStored {
     pub campaign: Id,

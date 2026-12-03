@@ -84,7 +84,7 @@ pub fn declaration() -> Declaration {
 /// The kinds. A campaign, its program and a step are Entities (a step's words are its document); a program and a
 /// step are written FROM their campaign, so the campaign's erase takes them. What the pack knows of a person is a
 /// Claim on that person: the person's erase takes it. An entry is a row of the pack's own table, written from the
-/// membership's head and the step and read by their readers.
+/// person and read by the person's readers; a campaign's life is one, written from the campaign.
 fn declared_kinds() -> Vec<KindDecl> {
     let entity = |name: Name, document: Option<DocumentForm>| {
         let mut kind = KindDecl::new(name, TABLE_ENTITY, Shape::Entity { document });
@@ -100,8 +100,9 @@ fn declared_kinds() -> Vec<KindDecl> {
     };
     let mut ladder = KindDecl::new(kinds::LADDER, TABLE_RECORD, Shape::Record);
     ladder.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
-    let entry = KindDecl::new(kinds::ENTRY, kinds::TABLE_ENTRY, Shape::Table).read_by(ReaderRule::ReadersOfSources);
-    [campaign, entity(kinds::PROGRAM, None), entity(kinds::STEP, Some(DocumentForm::Text))].into_iter().chain(kinds::CLAIMS.iter().map(claim)).chain([ladder, entry]).collect()
+    let from_its_source = |name: Name, table: Name| KindDecl::new(name, table, Shape::Table).read_by(ReaderRule::ReadersOfSources);
+    let (entry, life) = (from_its_source(kinds::ENTRY, kinds::TABLE_ENTRY), from_its_source(kinds::CAMPAIGN_LIFE, kinds::TABLE_CAMPAIGN_LIFE));
+    [campaign, entity(kinds::PROGRAM, None), entity(kinds::STEP, Some(DocumentForm::Text))].into_iter().chain(kinds::CLAIMS.iter().map(claim)).chain([ladder, entry, life]).collect()
 }
 
 /// The verbs. Every one acts at the call's place.
