@@ -121,6 +121,9 @@ fn deliveries_heard_from_channels_are_written_as_signals_once_each_and_with_the_
     assert_eq!((signals(&mut vault, identity), standing(&mut vault)), ((24, 1), Standing::Constrained), "1 bounce in 25 sends is 40 per mille: over 20, under 50");
     vault.ticks(8);
     assert_eq!(signals(&mut vault, identity), (24, 1), "told once");
+    // The entry that hears is the core's to call: the Owner's own call of it is refused and writes nothing.
+    refused(vault.owner_answer(verbs::HEARD, &(), home()));
+    assert_eq!(signals(&mut vault, identity), (24, 1), "no call by hand reaches the entry that hears");
 }
 
 /// TODAY'S TRUTH, a pin that turns round when the two packs spell one frame: the real channels pack asks

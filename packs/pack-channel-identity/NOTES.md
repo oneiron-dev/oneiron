@@ -17,7 +17,7 @@ after the hearing landed changed"; the table of the gate is of its tip).
   and run by `tools/test_change.py`: 2.6 s warm at load 33 (72 tests: 39 pure, 33 through the base host).
 - No outside crate. One more dev-dependency: `pack-native-mail`, the real filler of the port, for one test.
 - The run after the hearing landed added 112 lines of code (70 of them the new `src/heard.rs`) and took out 6, and
-  added 146 lines of tests (`tests/identity/heard.rs`): 3,374 code, 2,345 tests. One more dev-dependency,
+  added 149 lines of tests (`tests/identity/heard.rs`): 3,374 code, 2,348 tests. One more dev-dependency,
   `pack-channels`, the pack whose deliveries are heard. Its seconds are in that run's section.
 
 ## The gate, sentence by sentence
@@ -179,7 +179,7 @@ elsewhere, and a second member of the same place); an erase with the body switch
 - THE DOORS (`tests/identity/heard.rs`). (1) The channels pack's REAL declaration (the kind, its reader rule)
   with a body of the tests' own whose `channels.send` writes the delivery row in the publisher's own form, from
   its turn and its thread as the real send does: 24 deliveries and 1 bounce are heard once each, the address is
-  `Constrained` (40 per mille), a leaving row and a `not_there` row write nothing. It also proves that this
+  `Constrained` (40 per mille), a leaving row and a `not_there` row write nothing, and the Owner's own call of `identity.heard` is refused. It also proves that this
   pack's second spelling of the form reads the publisher's bytes. NOT the real send: see (2). (2) A pin of
   today's truth with the REAL channels pack and its own test platform: the send is refused `channels.no_identity`
   (`identity.select` answered `pack.input_frame`), no delivery lands, no signal is written. It turns round when
