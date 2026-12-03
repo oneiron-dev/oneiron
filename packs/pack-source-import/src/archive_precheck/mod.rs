@@ -432,13 +432,10 @@ fn walk<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<Walked, ArchiveRe
     Ok(walked)
 }
 
-/// Entry `index` as kept, or why it is skipped. An escaping path is named
-/// before a link or a special file.
+/// Entry `index` as kept, or why it is skipped. What the entry IS is judged before where its name points: a link
+/// or a special file is named so whatever its name says (a link named `../x` is a link, and the archive that
+/// holds it is unsafe); an escaping path is the reason of a regular entry alone.
 fn kept(entry: &ZipFile<'_>, index: usize) -> Result<CheckedEntry, SkipReason> {
-    let path = entry
-        .enclosed_name()
-        .ok_or(SkipReason::EscapingPath)?
-        .to_path_buf();
     let mode = entry.unix_mode();
     match mode.map(|mode| mode & FILE_TYPE_BITS) {
         Some(SYMBOLIC_LINK) => return Err(SkipReason::SymbolicLink),
@@ -447,6 +444,10 @@ fn kept(entry: &ZipFile<'_>, index: usize) -> Result<CheckedEntry, SkipReason> {
         }
         _ => {}
     }
+    let path = entry
+        .enclosed_name()
+        .ok_or(SkipReason::EscapingPath)?
+        .to_path_buf();
     Ok(CheckedEntry {
         index,
         path,

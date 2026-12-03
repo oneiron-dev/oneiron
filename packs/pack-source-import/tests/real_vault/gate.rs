@@ -193,6 +193,11 @@ fn an_archive_with_a_link_entry_is_refused_with_import_unsafe_archive_and_nothin
     assert!(stored_documents(&mut vault).is_empty(), "nothing of an unsafe archive is landed, the honest file beside the link neither");
     let ReadAnswer::Batches(batches) = read(&mut vault, Read::Batches { source: None }) else { panic!("batches") };
     assert!(batches.is_empty(), "no batch stands for a refused run");
+    // A link whose NAME leaves the archive is a link all the same: unsafe, and nothing of the archive lands.
+    let escaping = upload(&mut vault, &zip_of(&[("notes/heron.md", b"A heron stands in the reeds.\n")], &[("../../passwords", "/etc/passwd")]));
+    assert_eq!(refused(vault.owner_answer(verbs::ARCHIVE_CHECK, &UploadNamed { upload: escaping }, home())).word, words::UNSAFE_ARCHIVE);
+    assert_eq!(refused(vault.owner_answer(verbs::RUN, &Run { source, upload: Some(escaping), file_stem: None }, home())).word, words::UNSAFE_ARCHIVE, "a link whose name escapes is refused as a link");
+    assert!(stored_documents(&mut vault).is_empty(), "and the honest file beside it is not landed");
     // Bytes that are no archive, and an archive past the entries key, each by a word of its own.
     let not_a_zip = upload(&mut vault, b"%PDF-1.7 not a zip");
     assert_eq!(refused(vault.owner_answer(verbs::RUN, &Run { source, upload: Some(not_a_zip), file_stem: None }, home())).word, words::NOT_AN_ARCHIVE);
