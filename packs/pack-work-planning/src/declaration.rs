@@ -122,10 +122,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // A save adds a revision and never removes one; the first revision has none before it: no way named.
         write(verbs::WORKFLOW_SAVE, form::WORKFLOW_SAVE_ARGS, form::WORKFLOW_SAVED, Undo::Unstated),
         VerbDecl::read(verbs::WORKFLOW_GET, form::WORKFLOW_REF, form::WORKFLOW_SEEN),
-        // A workflow's run makes money leave only through the one launch it nests, which holds the quote. The run
-        // declares no loss of its own: the validator refuses a declared money loss with no quote and payer
-        // (`pack.money_without_quote`), and with them the Gate holds the quote a second time beside the launch's
-        // (need PLAN-N5).
+        // A nested paid call's money is the callee's: a workflow's run makes money leave only through the one
+        // `plan.launch` it nests, which declares the money, and the Gate holds the quote and asks at that call. The
+        // run declares only what it does itself: no loss, no quote, no payer of its own.
         write(verbs::WORKFLOW_RUN, form::WORKFLOW_RUN_ARGS, form::LAUNCHED, Undo::Unstated),
     ]
 }

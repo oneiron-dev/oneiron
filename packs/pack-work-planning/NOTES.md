@@ -62,6 +62,12 @@ the forms sent to other packs byte for byte, the saved workflow, the shapes, the
   started. A child whose answer the Gate keeps back is neither told nor written. The launch starts what the cut
   froze: the cut's need; a cut that chose models, a team's shape or a budget is refused
   (`plan.launch_not_as_reviewed`). It declares its money: the quote and the payer's line in the frame.
+- A NESTED PAID CALL'S MONEY IS THE CALLEE'S. `plan.workflow.run` declares no money: its money leaves only through
+  the `plan.launch` it nests, which declares the loss, the quote and the payer's line; the Gate holds the quote and
+  asks at that call. The run's arguments carry the caller's payer and quote and the run hands them on unchanged
+  (its own frame may carry none). Proved through the base host: `reading::an_agents_run_of_a_workflow_is_asked_once_for_the_paid_launch_it_nests_which_names_the_workflow_and_holds_the_quote_once`
+  (one ask that names the workflow's row, one hold of the quote) and, for the Owner's run, one hold in
+  `reading::a_workflows_run_starts_its_first_step_alone_and_a_later_step_only_when_the_step_before_it_has_its_result`.
 - THE APPLY adopts a task that stands under the plan's key only when it reads with the cut's fields and names the
   plan among its sources (`plan.task_not_the_plans` otherwise). A cut is held to the tasks pack's own ceilings of
   a brief (16,384 bytes of text, 64 entries of a list).

@@ -331,3 +331,41 @@ fn a_run_of_a_workflow_that_names_no_revision_is_refused_and_makes_nothing() {
     assert_eq!(refusal.word, words::INPUT_UNREADABLE, "{}", refusal.why);
     assert_eq!((plans.rows_of("plan.plan"), plans.rows_of("tasks.task")), (0, 0));
 }
+
+/// A nested paid call's money is the callee's: a workflow's run declares none, and `plan.launch`, which it nests, is
+/// the paid act. For an agent's run the Gate asks at THAT call, once, naming the row the call binds (the
+/// workflow), and holds the quote once on the line that pays.
+#[test]
+fn an_agents_run_of_a_workflow_is_asked_once_for_the_paid_launch_it_nests_which_names_the_workflow_and_holds_the_quote_once() {
+    use core_pack_api::decls::grant::{Holder, Reach, roles};
+    use core_pack_api::rows::store::RowKey;
+    let mut plans = Plans::open();
+    let agent = plans.vault.let_in_agent("Runner", None);
+    let powers: Vec<Name> = verbs::WRITES.iter().cloned().chain([super::dispatch_fixture::SPAWN]).collect();
+    plans.vault.give(Holder::person(agent.person), Some(roles::MEMBER), &powers, Reach::At(project()));
+    let runner = super::harness::Member { id: agent.person.into(), key: agent.key };
+    let draft = plans.saved_definition("Drafter");
+    let saved: WorkflowSaved = plans.done(None, verbs::WORKFLOW_SAVE, &WorkflowSaveArgs { workflow: None, expected_revision: 0, name: "the almanac line".into(), definitions: vec![draft], forked_from: None });
+    let payer = plans.line_of(Some(&runner));
+    let run = WorkflowRunArgs { workflow: saved.workflow, revision: saved.revision, line: "print the spring issue".into(), need: need(), payer: Some(payer), quote: Some(super::harness::QUOTE) };
+    let held = plans.answer(Some(&runner), verbs::WORKFLOW_RUN, &run, project());
+    assert!(matches!(held, core_gate::types::CallAnswer::Held { .. }), "an agent's run waits for the Owner: {held:?}");
+    assert_eq!((plans.rows_of("plan.plan"), plans.rows_of("dispatch.run")), (0, 0), "nothing before his yes");
+    let workflow_row = RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, saved.workflow);
+    let mut named: Vec<Vec<RowKey>> = Vec::new();
+    loop {
+        let asks = plans.vault.open_asks();
+        if asks.is_empty() {
+            break;
+        }
+        assert!(named.len() <= 12, "the asks end");
+        named.extend(asks.iter().map(|ask| ask.named.iter().map(|named| named.key.clone()).collect()));
+        plans.vault.confirm_every_open_ask();
+    }
+    let held: Vec<u64> = plans.stored().into_iter().filter_map(|(_, row)| core_line::hold_row_of(&row)).filter(|hold| hold.line.0 == payer).map(|hold| hold.amount).collect();
+    assert_eq!((plans.rows_of("dispatch.run"), held), (1, vec![super::harness::QUOTE]), "the one step's child is started, under one hold of the quote, after {} ask(s): {named:?}", named.len());
+    // Below the run's own ask, the asks that name the workflow's row are the nested calls the run itself makes;
+    // the paid launch is among them and is asked once.
+    let of_the_run: Vec<_> = named.iter().skip(1).filter(|keys| keys.as_slice() == [workflow_row.clone()]).collect();
+    assert_eq!(of_the_run.len(), 1, "the paid launch the run nests is asked once, and names the workflow: {named:?}");
+}
