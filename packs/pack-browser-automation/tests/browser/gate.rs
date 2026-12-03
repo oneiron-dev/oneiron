@@ -268,12 +268,12 @@ fn no_pay_press_without_a_quote_read_from_the_page_and_a_page_that_asks_for_more
 }
 
 /// The first reading's HIGH lines on "never sent again". The driver's contract: an act id is carried out at most
-/// once for a seat, for good, and a repeat answers the first outcome. TODAY'S END, pinned: when the answer to a
-/// press is never heard and the driver's history cannot be read, the look-up cannot tell and THE GATE offers the
-/// press for a second send (the pack's need BROWSER-N6: no such ask for an effect whose pack says it is never sent
-/// again). Where that ask is answered yes the request leaves again, and the driver presses nothing a second time.
+/// once for a seat, for good, and a repeat answers the first outcome. When the answer to a press is never heard and
+/// the driver's history cannot be read, the look-up cannot tell. The pack declares the driver's press and act
+/// never sent again (BROWSER-N6, in the core since its landing 70): NOBODY IS OFFERED A SECOND SEND AND NONE GOES;
+/// the step stays unknown and is flagged for the Owner, who is shown it in the activity.
 #[test]
-fn today_a_press_whose_end_no_look_up_can_tell_is_offered_by_the_gate_for_a_second_send_and_the_driver_presses_once() {
+fn a_press_whose_end_no_look_up_can_tell_is_offered_to_nobody_for_a_second_send_and_waits_flagged_for_the_owner() {
     let mut vault = Vault::installed();
     let seat = vault.open_seat(None).seat;
     let posts = |vault: &Vault| vault.service.seen().iter().filter(|seen| seen.method == "POST").count();
@@ -281,13 +281,37 @@ fn today_a_press_whose_end_no_look_up_can_tell_is_offered_by_the_gate_for_a_seco
     vault.guest.lock().expect("the guest").receipts_unavailable = true;
     vault.service.set_for_next(proofs_host::Mode::AnswerTooLate);
     vault.ticks_and_refusals(4);
-    assert_eq!((vault.presses_seen(), posts(&vault), vault.steps(None, seat)[0].state.clone()), (1, 1, words::UNKNOWN), "pressed once, and its end is not known");
-    let asks = vault.open_asks();
-    assert_eq!(asks.len(), 1, "today the Gate offers the unknown press for a second send: {asks:?}");
-    vault.answer_the_one_open_ask();
-    vault.ticks_and_refusals(8);
-    assert_eq!((vault.presses_seen(), posts(&vault)), (1, 2), "the request left a second time and the driver, which keeps the act's id, pressed nothing again");
-    assert_eq!(vault.steps(None, seat)[0].state, words::PRESSED, "the repeat was answered with the first outcome, the receipt of that act");
+    let send = core_pack_api::decls::checkin::classes::OUTBOUND_SEND;
+    assert!(vault.open_asks().iter().all(|ask| ask.class != send), "nobody is offered the press for a second send: {:?}", vault.open_asks());
+    let step = vault.steps(None, seat).into_iter().next().expect("the press's step");
+    assert_eq!((vault.presses_seen(), posts(&vault), step.state, step.flagged), (1, 1, words::UNKNOWN, Some(words::NOT_CONFIRMED)), "pressed once, unknown, flagged for the Owner");
+    // The one ask that stands is the showing of the flag (the pack's own call of the activity's verb): its yes
+    // shows the Owners one item that names the step and the word, and sends nothing again.
+    vault.confirm_the_one_open_ask();
+    vault.ticks_and_refusals(6);
+    let line = format!("step {}: {}", step.step.to_hex(), words::NOT_CONFIRMED.as_str());
+    let holding = vault.tables_holding(line.as_bytes());
+    assert!(holding.iter().any(|table| table.starts_with("views.activity_item")), "one item of the activity names the step and the word: {holding:?}");
+    vault.reopen();
+    assert_eq!((vault.presses_seen(), posts(&vault), vault.steps(None, seat)[0].state.clone()), (1, 1, words::UNKNOWN), "nothing left again and the step is still unknown");
+}
+
+/// The twin of the line above for the driver's act: a click whose answer is never heard and whose end no look-up
+/// can tell is sent by nobody again (the driver's act is declared never sent again as its press is); its step
+/// stays unknown and waits flagged for the Owner.
+#[test]
+fn a_click_whose_end_no_look_up_can_tell_is_sent_by_nobody_again_and_waits_flagged_for_the_owner() {
+    let mut vault = Vault::installed();
+    let seat = vault.open_seat(None).seat;
+    let _ = vault.act(None, seat, Act::Click { target: "e1".into() });
+    vault.guest.lock().expect("the guest").receipts_unavailable = true;
+    vault.service.set_for_next(proofs_host::Mode::AnswerTooLate);
+    vault.ticks_and_refusals(4);
+    let posts = vault.service.seen().iter().filter(|seen| seen.method == "POST").count();
+    let step = vault.steps(None, seat).into_iter().next().expect("the click's step");
+    assert_eq!((vault.acts_seen(), posts, step.state, step.flagged), (1, 1, words::UNKNOWN, Some(words::NOT_CONFIRMED)), "clicked once, unknown, flagged for the Owner");
+    let send = core_pack_api::decls::checkin::classes::OUTBOUND_SEND;
+    assert!(vault.open_asks().iter().all(|ask| ask.class != send), "nobody is offered the click for a second send");
 }
 
 /// The other line: a look-up answered with the receipt of ANOTHER act settles no step. The step stays
@@ -445,9 +469,9 @@ fn an_ask_of_a_takeover_that_no_longer_stands_is_shown_to_nobody() {
 
 /// The first reading's line on sentence 5: the machine stops while the step is STILL unknown. The press left once
 /// and its answer was never heard; the one look-up, which names the act of the press, could not tell; the vault is
-/// closed and opened again. After the reopen nothing is sent again and the step stays unknown. TODAY the Gate
-/// does not look the press up a second time once the driver's history reads again: its offer of a second send
-/// stays open instead (the pack's need BROWSER-N6).
+/// closed and opened again. After the reopen nothing is sent again and the step stays unknown: the act ended not
+/// confirmed (the driver's press is declared never sent again, BROWSER-N6), so there is no second look-up once the
+/// driver's history reads again and nobody is offered a second send; the one ask is the flag's showing.
 #[test]
 fn the_vault_is_closed_while_a_press_is_still_unknown_and_after_the_reopen_nothing_is_sent_again_and_the_step_stays_unknown() {
     let mut vault = Vault::installed();
@@ -468,7 +492,10 @@ fn the_vault_is_closed_while_a_press_is_still_unknown_and_after_the_reopen_nothi
     vault.guest.lock().expect("the guest").receipts_unavailable = false;
     vault.ticks_and_refusals(4);
     assert_eq!((vault.presses_seen(), posts(&vault), vault.steps(None, seat)[0].state.clone()), (1, 1, words::UNKNOWN), "one press and one request, before and after the reopen; the step is still unknown");
-    assert_eq!((look_ups(&vault).len(), vault.open_asks().len()), (1, 1), "today: no second look-up, and the Gate's offer of a second send stays open");
+    let send = core_pack_api::decls::checkin::classes::OUTBOUND_SEND;
+    assert_eq!(look_ups(&vault).len(), 1, "no second look-up");
+    assert!(vault.open_asks().iter().all(|ask| ask.class != send), "nobody is offered the press for a second send");
+    assert_eq!(vault.steps(None, seat)[0].flagged, Some(words::NOT_CONFIRMED), "the step waits flagged for the Owner");
 }
 
 /// The first reading's line on the takeover (the old FIX 7409: what was observed before a person had the guest
