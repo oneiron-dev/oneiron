@@ -299,12 +299,16 @@ fn flight_rows(vault: &mut Vault) -> usize {
 }
 
 /// The Owner's next ask under the default policy: the fold is owed again, its land act is asked (an ask that names
-/// no row), and after the yes the writer's paid call is asked. Whether that call is then served is the hub's.
-fn the_owners_next_fold_is_asked_again(vault: &mut Vault, turns: Vec<core_pack_api::rows::store::RowKey>) {
+/// no row), and after the yes the writer's paid call is asked. Then the Owner's yes to that call: what the hub hears,
+/// whether an epoch lands, and the words the ticks refused with are handed back for the door to assert.
+fn the_owners_next_fold_is_asked_again_and_given_the_yes(vault: &mut Vault, turns: Vec<core_pack_api::rows::store::RowKey>) -> Vec<String> {
     let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns, note: Some(NOTE.into()) }, home());
     let _ = vault.ticks_and_refusals(4);
     yes_to_the_land_act(vault);
     assert_eq!(vault.open_asks().len(), 1, "the writer's paid call of the next fold is asked: {:?}", vault.open_asks());
+    vault.answer_the_one_open_ask();
+    let (_, refusals) = vault.ticks_and_refusals(8);
+    refusals.iter().map(|refusal| refusal.to_string()).collect()
 }
 
 /// A turn of the span CHANGED between the ask and the yes (the core's `memory.redact` changes the record in place, it
@@ -314,7 +318,7 @@ fn the_owners_next_fold_is_asked_again(vault: &mut Vault, turns: Vec<core_pack_a
 /// of it: the work's give-up takes it, NO flight row is left, and the Owner's NEXT `fold.compact` owes the fold
 /// again, asked as every fold is (the redaction sealed only the note's row, for the Owner).
 #[test]
-fn a_turn_of_the_span_redacted_between_the_ask_and_the_yes_sends_no_request_lands_nothing_and_the_next_ask_is_owed_again() {
+fn a_turn_of_the_span_redacted_between_the_ask_and_the_yes_sends_no_request_lands_nothing_and_the_next_ask_is_owed_again_and_not_shown_to_land() {
     use core_gate::core_body::part_a::memory::{REDACT, Redaction};
     let (mut vault, heard) = vault_with_a_writer_that_asks(Replies::Summary);
     let turns = log(&mut vault, &TEXTS, home());
@@ -336,14 +340,21 @@ fn a_turn_of_the_span_redacted_between_the_ask_and_the_yes_sends_no_request_land
     assert!(heard.lock().unwrap().is_empty(), "the core's later try sent nothing either");
     assert!(vault.open_asks().is_empty(), "and opened no ask again: {:?}", vault.open_asks());
     assert_eq!(flight_rows(&mut vault), 0, "no flight row is left: the fold of the run is not in flight");
-    // The Owner's NEXT ask folds the run again: it is owed, its land act asked, its writer's call asked. (At the yes
-    // to that call the hub answers `model.not_confirmed` here: the fill the ended call started at this place stands,
-    // and the hub hands no kept answer for a request made from rows changed since: pack-model-routing's rule.)
-    the_owners_next_fold_is_asked_again(&mut vault, turns);
+    // The Owner's NEXT ask: it is owed, its land act asked, its writer's call asked, and the Owner says yes.
+    let words = the_owners_next_fold_is_asked_again_and_given_the_yes(&mut vault, turns);
+    // TODAY'S END, pinned (need FOLD-HUB-NEXT-FOLD-NOT-CONFIRMED): the next fold is a new order (its own key) whose
+    // land act names the place's fill turn as the hub's names page says; at the yes to its paid call the hub's walk
+    // ends `model.not_confirmed` ("the request left for the offer .. and its end is not known"), nothing is heard
+    // and nothing lands. When the need is met this door asserts one request heard and epoch 1.
+    assert_eq!(words.len(), 1, "one refusal: {words:?}");
+    assert!(words[0].starts_with("refused (model.not_confirmed)") && words[0].contains("its end is not known"), "{words:?}");
+    assert!(heard.lock().unwrap().is_empty(), "no request is heard after a redaction: the next fold is asked and NOT shown to land");
+    assert_eq!(epochs(&mut vault), 0, "nothing lands (FOLD-HUB-NEXT-FOLD-NOT-CONFIRMED)");
 }
 
 /// The same state, with an ERASE of a span turn while the paid call waits: no request, no epoch, no flight row, and
-/// no row of the fold holds anything of the turn or of the note made on it.
+/// no row of the vault (the core's tables too: the held request, a handed answer, queued work) holds anything of the
+/// turn or of the note made on it.
 #[test]
 fn a_turn_of_the_span_erased_while_the_paid_call_waits_leaves_no_row_of_the_fold_holding_it_and_no_flight() {
     let (mut vault, heard) = vault_with_a_writer_that_asks(Replies::Summary);
@@ -361,7 +372,7 @@ fn a_turn_of_the_span_erased_while_the_paid_call_waits_leaves_no_row_of_the_fold
     for value in [TEXTS[1], NOTE] {
         let tables = vault.tables_holding(value.as_bytes());
         vault.reopen();
-        assert!(tables.iter().all(|table| !table.starts_with("fold.")), "no row of the fold holds {value:?}: {tables:?}");
+        assert!(tables.is_empty(), "no row of the vault holds {value:?} while the paid call waits: {tables:?}");
     }
 }
 
