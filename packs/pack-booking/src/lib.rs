@@ -278,7 +278,8 @@ pub mod words {
     /// `calendar` gave no answer (the call was refused, or its answer does not read).
     pub const CALENDAR_NO_ANSWER: Name = Name::new("booking.calendar_no_answer");
     /// The booking is cancelled already, or started already and `booking.reschedule.after_start` is off, or a host
-    /// it is bound to left its event type, or its event was made a series in `calendar`.
+    /// it is bound to left its event type, or its event was made a series in `calendar` (a press then neither moves
+    /// nor cancels it: `booking.cancel` answers this word as well).
     pub const NOT_MOVABLE: Name = Name::new("booking.not_movable");
     /// The event type asks a deposit and no pack fills `booking.payment` in this vault, or the payment is not
     /// authorised: `booking.payment.filler.set`, then `booking.checkout.open`.

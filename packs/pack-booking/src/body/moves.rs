@@ -318,6 +318,11 @@ impl BookingBody {
         let seen = self.event_seen(call, ask.booking)?;
         let (state, said, revision) = if seen.status == StatusSaid::Cancelled {
             (BookingState::CancelledByHost, "cancelled;host", seen.revision)
+        } else if seen.rrule.is_some() {
+            // A booking is ONE slot, and `calendar.event.cancel` ends the whole event, rule and all (calendar names no
+            // cancel of one occurrence): a press, the visitor's token above all, would end every later occurrence of
+            // the host's series. It cancels nothing, as the move moves nothing; the host ends his series in calendar.
+            return Err(Refusal::new(words::NOT_MOVABLE, "the booking's event was made a series in calendar: a press cancels one booked slot, not a series; its host cancels it in calendar"));
         } else {
             let written = calendar_write(call, &calendar::EVENT_CANCEL, &EventRef { event: ask.booking }, vec![entity_key(ask.booking)])?;
             if by_owner { (BookingState::CancelledByHost, "cancelled;host", written.revision) } else { (BookingState::CancelledByVisitor, "cancelled;visitor", written.revision) }

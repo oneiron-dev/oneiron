@@ -403,3 +403,36 @@ fn a_booked_event_the_host_made_a_series_in_calendar_is_not_moved_by_a_press_and
     let after = (event_seen(&mut vault, first), read(&mut vault, first), event_seen(&mut vault, other));
     assert_eq!(after, before, "nothing is written: the series, the booking's row and the other booking's event stand as they were");
 }
+
+/// A booked event the host made a SERIES in calendar is not cancelled by a press either: `calendar.event.cancel`
+/// sets the status of the whole event, rule and all, and calendar names no cancel of one occurrence, so a
+/// visitor's cancel token would end every later occurrence of the host's series. The visitor's press and the
+/// host's are refused with `booking.not_movable` and nothing is written: the event keeps its rule and its status,
+/// the booking's row stays confirmed.
+#[test]
+fn a_booked_event_the_host_made_a_series_in_calendar_is_not_cancelled_by_a_press_and_nothing_is_written() {
+    use pack_calendar::forms::{EventPut, EventPutOutput, TimeKindSaid};
+    let mut vault = vault();
+    let page = published_page(&mut vault);
+    let day = tomorrow(&vault);
+    let (nine, ten) = (day + 9 * HOUR, day + 10 * HOUR);
+    let first = booked(&mut vault, &page, "ada", nine);
+    let event = first.booking.expect("booked");
+    vault.ticks(3);
+    let seen = event_seen(&mut vault, event);
+    let real = |w: WallClock| pack_calendar::forms::WallClock { y: w.y, mo: w.mo, d: w.d, h: w.h, mi: w.mi, s: w.s };
+    let series = EventPut { uid: Some(seen.uid.clone()), origin: Some(seen.origin), summary: seen.summary.clone(), description: seen.description.clone(), time_kind: TimeKindSaid::Zoned, free: seen.free, start: real(wall(nine)), end: Some(real(wall(ten))), zone: Some("UTC".to_owned()), rrule: Some("FREQ=DAILY".to_owned()), exception_of: None, attendees: seen.attendees.clone(), meeting_link: None, evidence: Vec::new() };
+    let _: EventPutOutput = vault.owner(pack_calendar::verbs::EVENT_PUT, &series, home());
+    vault.ticks(3);
+    let before = (event_seen(&mut vault, event), read(&mut vault, event));
+    assert_eq!(before.0.rrule.as_deref(), Some("FREQ=DAILY"), "the host's series");
+
+    let visitor = vault.owner_answer(verbs::CANCEL, &CancelAsk { booking: event, token: first.cancel_token.clone() }, home());
+    assert_eq!(refusal_word(visitor), words::NOT_MOVABLE.as_str(), "the visitor's press is refused by the pack's own word");
+    let host = vault.owner_answer(verbs::CANCEL, &CancelAsk { booking: event, token: None }, home());
+    assert_eq!(refusal_word(host), words::NOT_MOVABLE.as_str(), "the host's press too: he ends his series in calendar");
+    vault.ticks(3);
+    let after = (event_seen(&mut vault, event), read(&mut vault, event));
+    assert_eq!(after, before, "nothing is written: every occurrence of the series stands, the booking's row is confirmed");
+    assert_eq!(after.1.state, BookingState::Confirmed);
+}
