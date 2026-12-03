@@ -3,7 +3,7 @@
 //! PASSED and have no test: the notes name the needs.
 
 use super::dispatch_fixture::{self, Switch};
-use super::harness::{Member, Plans, cut_of, definition, elsewhere, project, spec, task_row};
+use super::harness::{Member, Plans, cut_of, definition, elsewhere, need, project, spec, task_row};
 use core_gate::types::CallAnswer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
@@ -13,10 +13,6 @@ use pack_tasks::forms::Role;
 use pack_work_planning::forms::{BallotPut, BallotSort, ForecastArgs, ForecastSeen, LaunchArgs, Launched, PlanRef, PlanState, RecordArgs, Recorded, RefereeTerms, SubmitArgs, TeamRef, TeamSeen, TeamStartArgs, TeamStarted, VoteArgs};
 use pack_work_planning::{caller_key_of_a_task, keys, verbs, words};
 use proofs_host::refused;
-
-fn need() -> Name {
-    Name::new("dispatch.need.work")
-}
 
 /// How many stored rows are the pack's own: a row of one of its tables, or a row of Memory's of one of its kinds.
 fn pack_rows(plans: &mut Plans) -> usize {
@@ -59,41 +55,46 @@ fn a_cut_of_a_goal_into_five_tasks_is_applied_through_tasks_create_each_waiting_
 }
 
 /// Sentence 2, as far as a test can stop a process: the apply meets what its first two inner acts left (the tasks
-/// of two keys standing under the plan's caller keys), and the launch is refused at its second spawn after the
-/// first landed. Each is followed by a close, a reopen and a tick, and the act sent again makes only the rest.
+/// of two keys standing under the plan's caller keys, as the cut describes them, written from the plan), and the
+/// launch is refused at its second spawn after the first landed. Each is followed by a close, a reopen and a tick,
+/// and the act sent again makes only the rest.
 #[test]
 fn an_apply_whose_first_two_tasks_stand_and_a_launch_stopped_after_its_first_spawn_make_only_the_rest_when_sent_again_after_a_close_a_reopen_and_a_tick() {
     let mut plans = Plans::open();
     let (first, second) = (definition("first"), definition("second"));
-    let mut specs = vec![spec("build", "dig the trenches", &[]), spec("docs", "draw the map", &[]), spec("test", "test the soil", &["build"])];
+    let mut specs = vec![spec("build", "dig the trenches", &[]), spec("docs", "draw the map", &[]), spec("test", "test the soil", &["build"]), spec("ship", "plant the saplings", &[])];
     specs[0].definition = Some(first);
-    specs[2].definition = Some(second);
-    let plan = plans.cut(None, &cut_of("orchard relocation", None, specs));
-    // What an apply stopped after two inner acts leaves: the tasks of its first two keys, made by the planner.
+    specs[3].definition = Some(second);
+    let plan = plans.cut(None, &cut_of("orchard relocation", None, specs.clone()));
+    // What an apply stopped after two inner acts leaves: the tasks of its first two keys, made by the planner as
+    // the cut describes them and written from the plan.
     let mut left = Vec::new();
-    for key in ["build", "docs"] {
-        let args = pack_tasks::forms::CreateArgs { caller_key: Some(caller_key_of_a_task(plan, key)), ..pack_tasks::forms::CreateArgs::line("made before the stop") };
+    for spec in &specs[..2] {
+        let brief = pack_tasks::forms::Brief { objective: spec.objective.clone(), done_means: spec.done_means.clone(), ..pack_tasks::forms::Brief::default() };
+        let args = pack_tasks::forms::CreateArgs { brief, written_from: vec![core_pack_api::rows::memory::record_key(core_pack_api::rows::memory::RecordId(plan))], caller_key: Some(caller_key_of_a_task(plan, &spec.key)), ..pack_tasks::forms::CreateArgs::line(&spec.line) };
         left.push(plans.done::<_, pack_tasks::forms::Created>(None, pack_tasks::verbs::CREATE, &args).task);
     }
     plans.vault.reopen();
     plans.vault.ticks(1);
     let applied = plans.apply(None, plan);
-    assert_eq!((applied.made, &applied.tasks[..2]), (1, &left[..]), "only the missing task is made, and the two that stood are the plan's");
-    assert_eq!(plans.rows_of("tasks.task"), 3, "no task exists twice");
+    assert_eq!((applied.made, &applied.tasks[..2]), (2, &left[..]), "only the missing tasks are made, and the two that stood are the plan's");
+    assert_eq!(plans.rows_of("tasks.task"), 4, "no task exists twice");
     // The launch: the second child's definition is off, so the launch is refused after its first spawn landed.
     let _: () = plans.done(None, dispatch_fixture::SWITCH, &Switch { definition: second, off: true });
     let stopped = plans.refused(None, verbs::LAUNCH, &LaunchArgs { plan, need: need() });
     assert_eq!(stopped.word, dispatch_fixture::AGENT_OFF);
-    assert_eq!((plans.rows_of("dispatch.run"), plans.rows_of("plan.launch_row")), (1, 0), "the first child stands and the launch has no row");
+    assert_eq!((plans.rows_of("dispatch.run"), plans.rows_of("plan.launch_row")), (1, 1), "the launch's own row stood before the first child, which stands");
     plans.vault.reopen();
     plans.vault.ticks(1);
     let _: () = plans.done(None, dispatch_fixture::SWITCH, &Switch { definition: second, off: false });
     let launched: Launched = plans.done(None, verbs::LAUNCH, &LaunchArgs { plan, need: need() });
-    assert_eq!(launched.children.iter().map(|child| child.task).collect::<Vec<_>>(), [applied.tasks[0], applied.tasks[2]]);
+    assert_eq!(launched.children.iter().map(|child| child.task).collect::<Vec<_>>(), [applied.tasks[0], applied.tasks[3]]);
     assert_eq!(plans.rows_of("dispatch.run"), 2, "no child exists twice");
+    let rows = plans.rows_of("plan.launch_row");
     let again: Launched = plans.done(None, verbs::LAUNCH, &LaunchArgs { plan, need: need() });
-    assert_eq!((again.children, plans.rows_of("dispatch.run")), (launched.children, 2), "a launch sent again starts nothing");
-    assert_eq!(plans.plan(None, plan).state, PlanState::Launched);
+    assert_eq!((again.children, plans.rows_of("dispatch.run"), plans.rows_of("plan.launch_row")), (launched.children, 2, rows), "a launch sent again starts nothing and writes no row");
+    let seen = plans.plan(None, plan);
+    assert_eq!((seen.state, seen.launches.len()), (PlanState::Launched, 1), "the plan has one launch");
 }
 
 /// Sentence 5, its second half, and the mark a launch above the key carries (the check itself waits for G90).
@@ -287,7 +288,7 @@ fn erasing_the_goals_task_erases_the_plan_and_its_launch_rows_and_erasing_a_task
     // Where the words and the rows sit before the erase: the check below can see them.
     assert!(plans.holding(b"quince relocation").contains(&"memory.record (plan.plan)".to_owned()));
     assert!(plans.holding(b"medlar").contains(&"memory.record (plan.plan)".to_owned()));
-    assert_eq!((plans.rows_of("plan.mark"), plans.rows_of("plan.launch_row")), (1, 1));
+    assert_eq!((plans.rows_of("plan.mark"), plans.rows_of("plan.launch_row")), (1, 2), "the mark, and the launch's own row and the row of its one child");
     plans.vault.erase(&task_row(goal), project());
     for words in [&b"quince"[..], b"medlar"] {
         let holding = plans.holding(words);

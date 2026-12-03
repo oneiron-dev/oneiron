@@ -21,6 +21,8 @@ const FIELD_ORIGIN: &str = "origin";
 struct Saved {
     origin: Vec<u8>,
     revisions: Vec<WorkflowDoc>,
+    /// Where the workflow stands: an edit is made there and nowhere else.
+    place: core_pack_api::rows::scope::Place,
 }
 
 fn workflow_key(workflow: Id) -> RowKey {
@@ -41,7 +43,7 @@ impl Act<'_> {
         let origin = body.fields.get(FIELD_ORIGIN).and_then(|text| hex::decode_vec(text)).ok_or_else(unreadable)?;
         let text = self.core.memory().read_document(self.view, EntityId(workflow)).ok_or_else(unreadable)?;
         let revisions = text.lines().map(|line| hex::decode_vec(line).and_then(|bytes| postcard::from_bytes(&bytes).ok())).collect::<Option<Vec<WorkflowDoc>>>().ok_or_else(unreadable)?;
-        Ok(Saved { origin, revisions })
+        Ok(Saved { origin, revisions, place: row.place })
     }
 
     /// `plan.workflow.save`. The old rules of a saved composition are kept: a name and at least one step; an edit
@@ -54,6 +56,11 @@ impl Act<'_> {
         let (origin, mut revisions, next) = match (args.workflow, args.forked_from) {
             (Some(workflow), None) => {
                 let saved = self.load_workflow(workflow)?;
+                // An edit writes the workflow's row again at the call's place: one found from a place around it
+                // would be moved there, so the edit is called at the workflow's own place.
+                if saved.place != self.cx.place {
+                    return Err(refuse(words::NOT_AT_THE_WORKFLOWS_PLACE, "the workflow stands at a place inside this one: edit it at its own place"));
+                }
                 let newest = u32::try_from(saved.revisions.len()).unwrap_or(u32::MAX);
                 if args.expected_revision != newest {
                     return Err(refuse(words::WORKFLOW_REVISION_CHANGED, format!("the workflow stands at revision {newest}, and the edit is of revision {}", args.expected_revision)));
@@ -126,7 +133,8 @@ impl Act<'_> {
     }
 
     /// `plan.workflow.run`: the list as the shape "in order". Three acts of this pack's own verbs, nested: each
-    /// lands by itself, and the run sent again goes on where it stopped.
+    /// lands by itself. The launch starts the first step alone; `plan.launch` of the plan the answer names starts
+    /// each later step once the step before it has its result (a step with no result starts nothing after it).
     pub fn workflow_run(&self, args: WorkflowRunArgs) -> Result<Answer, Refusal> {
         if args.line.trim().is_empty() {
             return Err(refuse(words::INPUT_UNREADABLE, "a run of a workflow has the one line of its work"));
@@ -150,7 +158,7 @@ impl Act<'_> {
                 definition: Some(*definition),
             })
             .collect();
-        let cut = CutArgs { title: format!("{name}: {}", args.line), goal: None, role: crate::forms::tasks::Role::Task, specs, choices: Choices { shape: "solo".into(), models: Vec::new(), width: 1 }, budget_ask: None, written_from: vec![workflow_key(args.workflow)] };
+        let cut = CutArgs { title: format!("{name}: {}", args.line), goal: None, role: crate::forms::tasks::Role::Task, specs, choices: Choices { shape: "solo".into(), models: Vec::new(), width: 1 }, budget_ask: None, written_from: vec![workflow_key(args.workflow)], need: Some(args.need.clone()) };
         let binds = vec![workflow_key(args.workflow)];
         let plan = match self.nested::<_, Cut>(&verbs::CUT, &cut, binds.clone())? {
             Nested::Done(cut) => cut.plan,

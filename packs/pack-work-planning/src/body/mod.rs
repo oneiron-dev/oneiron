@@ -45,7 +45,8 @@ pub(crate) fn done<T: Serialize>(output: &T, batch: Batch) -> Result<Answer, Ref
 pub(crate) enum Nested<T> {
     Done(T),
     Held(HeldAct),
-    /// The act ran again and found this inner act applied before, its answer not at hand: it is done, once.
+    /// The act ran again and found this inner act applied before, its answer not at hand (not kept, or withheld
+    /// today): it is done, once, and nothing of its answer is known.
     DoneBefore,
 }
 
@@ -116,6 +117,18 @@ impl Act<'_> {
         self.stands(&crate::leans_on::AGENTDEF_GET, &crate::forms::agentdef::GetArgs { definition, version: None })
     }
 
+    /// Asks the tasks pack for a task as the caller is shown it at the call's place, and reads the head of the
+    /// answer: whether everything it waits on has a result, and the fields it was made with.
+    pub fn task_seen(&self, task: Id) -> Result<Nested<crate::forms::tasks::TaskSeenHead>, Refusal> {
+        let frame = ActInput { args: encode(&crate::forms::tasks::TaskRef { task }), ..ActInput::default() };
+        match self.core.call_verb(&crate::leans_on::TASKS_GET, &frame.encode()) {
+            InnerCall::Done(bytes) => postcard::take_from_bytes(&bytes).map(|(head, _)| Nested::Done(head)).map_err(|_| refuse(words::ROW_UNREADABLE, "the answer of tasks.get does not read as its published form")),
+            InnerCall::Held(held) => Ok(Nested::Held(held)),
+            InnerCall::DoneNotAtHand(_) => Ok(Nested::DoneBefore),
+            InnerCall::Refused(refusal) => Err(refusal),
+        }
+    }
+
     fn stands<A: Serialize>(&self, read: &Name, args: &A) -> Result<Option<HeldAct>, Refusal> {
         let frame = ActInput { args: encode(args), ..ActInput::default() };
         match self.core.call_verb(read, &frame.encode()) {
@@ -157,6 +170,7 @@ impl CompiledBody for PlanBody {
             n if n == &verbs::GET => act.get(self.args(n, cx, input)?),
             n if n == &verbs::FORECAST => act.forecast(self.args(n, cx, input)?),
             n if n == &verbs::LAUNCH => act.launch(self.args(n, cx, input)?),
+            n if n == &verbs::LAUNCH_OPEN => act.launch_open(self.args(n, cx, input)?),
             n if n == &verbs::SHAPE => act.shape(self.args(n, cx, input)?),
             n if n == &verbs::TEAM_START => act.team_start(self.args(n, cx, input)?),
             n if n == &verbs::TEAM_VOTE => act.team_vote(self.args(n, cx, input)?),

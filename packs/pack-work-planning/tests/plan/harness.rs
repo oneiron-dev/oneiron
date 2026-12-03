@@ -26,6 +26,11 @@ pub fn elsewhere() -> Place {
     Place::whole_world(Id::of(Purpose::new("plan.tests"), &[b"elsewhere"]))
 }
 
+/// The need the tests' plans freeze for their children.
+pub fn need() -> Name {
+    Name::new("dispatch.need.work")
+}
+
 /// A made-up agent definition's id.
 pub fn definition(label: &str) -> Id {
     Id::of(Purpose::new("plan.tests"), &[b"definition", label.as_bytes()])
@@ -100,9 +105,22 @@ impl Plans {
 
     /// An agent definition saved through the real agent-definitions pack, at the project: its id.
     pub fn saved_definition(&mut self, name: &str) -> Id {
+        self.saved_definition_at(name, project())
+    }
+
+    pub fn saved_definition_at(&mut self, name: &str, place: Place) -> Id {
         use pack_agent_definitions::forms::{Bound, Definition, SaveArgs, Saved};
         let fields = Definition { name: name.into(), description: "a made-up definition of the tests".into(), instructions: "Do the step.".into(), skills: Vec::new(), connectors: Vec::new(), models: Vec::new(), voice: None, persona_hole: None, seat: None, bound: Bound::default(), dials: Vec::new() };
-        self.done::<_, Saved>(None, pack_agent_definitions::verbs::SAVE, &SaveArgs { definition: None, after: None, fields }).made.definition
+        self.vault.owner::<_, Saved>(pack_agent_definitions::verbs::SAVE, &SaveArgs { definition: None, after: None, fields }, place).made.definition
+    }
+
+    /// The Owner assigns a task to himself, accepts it and finishes it with a result: the real tasks pack's own moves.
+    pub fn finish(&mut self, task: Id) {
+        use pack_tasks::forms::{AssignArgs, FinishArgs, Moved, TaskRef};
+        let owner: Id = self.vault.owner_person().into();
+        let _: Moved = self.done(None, pack_tasks::verbs::ASSIGN, &AssignArgs { task, to: owner });
+        let _: Moved = self.done(None, pack_tasks::verbs::ACCEPT, &TaskRef { task });
+        let _: Moved = self.done(None, pack_tasks::verbs::FINISH, &FinishArgs { task, attempt: None, result: "done as asked".into(), behind: None, judged: None });
     }
 
     /// A task made through the real tasks pack.
@@ -154,7 +172,7 @@ pub fn spec(key: &str, line: &str, waits_on: &[&str]) -> TaskSpec {
 
 /// A cut of these tasks under a title, with the solo shape.
 pub fn cut_of(title: &str, goal: Option<Id>, specs: Vec<TaskSpec>) -> CutArgs {
-    CutArgs { title: title.into(), goal, role: if goal.is_some() { pack_work_planning::forms::tasks::Role::Milestone } else { pack_work_planning::forms::tasks::Role::Task }, specs, choices: Choices { shape: "solo".into(), models: Vec::new(), width: 1 }, budget_ask: None, written_from: Vec::new() }
+    CutArgs { title: title.into(), goal, role: if goal.is_some() { pack_work_planning::forms::tasks::Role::Milestone } else { pack_work_planning::forms::tasks::Role::Task }, specs, choices: Choices { shape: "solo".into(), models: Vec::new(), width: 1 }, budget_ask: None, written_from: Vec::new(), need: Some(need()) }
 }
 
 /// The key of a task's entity row, as the core's erase takes it.

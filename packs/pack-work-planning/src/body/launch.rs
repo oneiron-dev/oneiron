@@ -1,20 +1,18 @@
-//! The forecast and the launch: `plan.forecast`, `plan.launch`. The forecast is a quote and no second cap; the
-//! launch starts one child for each task that names an agent definition, through `dispatch.spawn`, each under an
-//! id made from the plan and the task's local key, so the same launch sent again starts nothing twice.
+//! The forecast and the launch: `plan.forecast`, `plan.launch.open`, `plan.launch`. The forecast is a quote and no
+//! second cap; the launch writes its own row first, then starts one child for each task that names an agent
+//! definition and waits on nothing without a result, through `dispatch.spawn`, each under an id made from the plan
+//! and the task's local key, so the same launch sent again starts nothing twice.
 
-use super::plan::{Loaded, launch_key, task_key};
+use super::plan::{Loaded, launch_children_key, launch_key, task_key};
 use super::{Act, Nested, done, refuse};
 use crate::forecast::{AgentNode, CapView, Forecast, ForecastItem, LineTerms, state_forecast};
-use crate::forms::{self, ChildSeen, ForecastArgs, ForecastSeen, LaunchArgs, LaunchRow, Launched};
+use crate::forms::{self, ChildSeen, ForecastArgs, ForecastSeen, LaunchArgs, LaunchRow, Launched, PlanRef};
 use crate::spend::{ExpectedSpend, SpendBasis};
-use crate::{keys, kinds, leans_on, purposes, receipts, words};
+use crate::{keys, kinds, leans_on, purposes, receipts, verbs, words};
 use core_pack_api::Answer;
-use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::base::register::Refusal;
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::Batch;
-
-// NAMES[agent-dispatch]: the purpose of a child run's id, `Id::of(Purpose "dispatch.run.id", &[asker, id])`.
-const PURPOSE_DISPATCH_RUN: Purpose = Purpose::new("dispatch.run.id");
 
 impl Act<'_> {
     /// The forecast of a launch of this plan: one run for each task that names a definition, one task for each
@@ -58,32 +56,100 @@ impl Act<'_> {
         )
     }
 
-    /// `plan.launch`: the planner's own act at the plan's place, after the apply.
+    /// The launch starts what was reviewed, or nothing. A spawn carries a definition, a need and a prompt: a cut
+    /// whose choices hold more (models, a team's shape and width, a budget asked) cannot be started as reviewed
+    /// yet, and a cut that froze no need has none to start a child for.
+    fn as_reviewed<'p>(&self, plan: &'p Loaded) -> Result<&'p Name, Refusal> {
+        let not = |why: &str| refuse(words::LAUNCH_NOT_AS_REVIEWED, format!("the launch would not start what was reviewed: {why}"));
+        let choices = &plan.record.choices;
+        if !(choices.shape.trim().is_empty() || choices.shape.trim().eq_ignore_ascii_case("solo")) || choices.width > 1 {
+            return Err(not("the cut chose a team's shape, and a launch starts no team yet"));
+        }
+        if !choices.models.is_empty() || plan.record.budget_ask.is_some() {
+            return Err(not("the cut chose models or asked a budget, and a spawn carries neither yet"));
+        }
+        plan.record.need.as_ref().ok_or_else(|| not("the cut froze no need for its children"))
+    }
+
+    /// `plan.launch.open`: the first half of a launch, the launch's own row. `plan.launch` calls it before it
+    /// starts a child, as an act of its own that lands by itself: no child stands before the row that says the
+    /// plan was launched, by whom, when and at what forecast. A plan has one launch: opened again, it answers.
+    pub fn launch_open(&self, args: PlanRef) -> Result<Answer, Refusal> {
+        let plan = self.load_plan(args.plan)?;
+        self.planner_at_the_plans_place(&plan)?;
+        self.applied(&plan).ok_or_else(|| refuse(words::PLAN_NOT_APPLIED, "the plan's tasks are not made yet: apply it first"))?;
+        let launch = Id::of(purposes::LAUNCH, &[&plan.plan.to_stored()]);
+        let key = launch_key(plan.plan, launch);
+        let opened = |wide: bool| Launched { launch, children: Vec::new(), wide, waiting: 0, withheld: 0, plan: plan.plan };
+        if let Some(stands) = self.view.get(&key).and_then(|row| row.read_in_form::<LaunchRow>().ok()) {
+            return done(&opened(stands.wide), Batch::new());
+        }
+        self.as_reviewed(&plan)?;
+        let stated = self.state(&plan, crate::forecast::UNIT_TOKENS, &LineTerms { cap: None, spendable: None })?;
+        let wide = stated.width_check.is_some();
+        let row = LaunchRow { plan: plan.plan, launch, children: Vec::new(), expected_units: stated.expected.units, wide };
+        let batch = self.core.memory().put_table_row(self.view, self.kind(&kinds::LAUNCH), &self.writer(), self.draft(key, &kinds::LAUNCH, plan.place, &row)?, std::slice::from_ref(&plan.key))?;
+        Ok(done(&opened(wide), batch)?.ending_in(receipts::LAUNCHED))
+    }
+
+    /// `plan.launch`: the planner's own act at the plan's place, after the apply. It opens the launch (its own
+    /// row first), then starts each child that is not started and whose task waits on nothing without a result;
+    /// sent again, it starts the children whose waits are done since. A child that stands is not started again.
     pub fn launch(&self, args: LaunchArgs) -> Result<Answer, Refusal> {
         let plan = self.load_plan(args.plan)?;
         self.planner_at_the_plans_place(&plan)?;
         let tasks = self.applied(&plan).ok_or_else(|| refuse(words::PLAN_NOT_APPLIED, "the plan's tasks are not made yet: apply it first"))?;
-        let stated = self.state(&plan, crate::forecast::UNIT_TOKENS, &LineTerms { cap: None, spendable: None })?;
-        let mut children: Vec<ChildSeen> = Vec::new();
+        // The need is the one the cut froze: the caller's is compared with it, never taken in its place.
+        let need = self.as_reviewed(&plan)?;
+        if need != &args.need {
+            return Err(refuse(words::LAUNCH_NOT_AS_REVIEWED, format!("the launch names the need {} and the cut froze {need}", args.need)));
+        }
+        let opened = match self.nested::<_, Launched>(&verbs::LAUNCH_OPEN, &PlanRef { plan: plan.plan }, vec![plan.key.clone()])? {
+            Nested::Done(opened) => opened,
+            Nested::Held(held) => return Ok(Answer::waiting_on(held)),
+            Nested::DoneBefore => return Err(refuse(words::TASK_NOT_AT_HAND, "the launch was opened before and its answer is withheld")),
+        };
+        let started = self.started(&plan);
+        let (mut children, mut new, mut waiting, mut withheld) = (Vec::new(), Vec::new(), 0u32, 0u32);
         for (spec, task) in plan.record.specs.iter().zip(&tasks) {
             let Some(definition) = spec.definition else { continue };
+            if let Some(child) = started.get(task) {
+                children.push(ChildSeen { task: *task, child: *child });
+                continue;
+            }
+            // A step starts only when the steps it waits on are done: the tasks pack's own read says when.
+            if !spec.waits_on.is_empty() {
+                match self.task_seen(*task)? {
+                    Nested::Done(seen) if seen.ready => {}
+                    Nested::Held(held) => return Ok(Answer::waiting_on(held)),
+                    _ => {
+                        waiting += 1;
+                        continue;
+                    }
+                }
+            }
             let id = Id::of(purposes::CHILD, &[&plan.plan.to_stored(), spec.key.as_bytes()]);
             let prompt = task_key(*task);
-            let spawn = forms::dispatch::SpawnArgs { definition, version: None, need: args.need.clone(), prompt: prompt.clone(), narrowing: None, id: Some(id) };
+            let spawn = forms::dispatch::SpawnArgs { definition, version: None, need: need.clone(), prompt: prompt.clone(), narrowing: None, id: Some(id) };
             // The request is made from the plan and the task: a held spawn names both rows.
-            let child = match self.nested::<_, forms::dispatch::Spawned>(&leans_on::DISPATCH_SPAWN, &spawn, vec![plan.key.clone(), prompt])? {
-                Nested::Done(spawned) => spawned.child,
+            match self.nested::<_, forms::dispatch::Spawned>(&leans_on::DISPATCH_SPAWN, &spawn, vec![plan.key.clone(), prompt])? {
+                Nested::Done(spawned) => {
+                    children.push(ChildSeen { task: *task, child: spawned.child });
+                    new.push(ChildSeen { task: *task, child: spawned.child });
+                }
                 Nested::Held(held) => return Ok(Answer::waiting_on(held)),
-                // The child stands and its answer is not at hand: its id is the published fingerprint of the asker and the id asked.
-                Nested::DoneBefore => Id::of(PURPOSE_DISPATCH_RUN, &[&self.me().to_stored(), &id.to_stored()]),
-            };
-            children.push(ChildSeen { task: *task, child });
+                // The child stands and the Gate keeps its answer back: its id is neither told nor written into a
+                // row the plan's readers see. The launch sent again asks for it anew.
+                Nested::DoneBefore => withheld += 1,
+            }
         }
-        let launch = Id::of(purposes::LAUNCH, &[&plan.plan.to_stored(), &self.cx.act.to_stored()]);
-        let wide = stated.width_check.is_some();
-        let row = LaunchRow { plan: plan.plan, launch, children: children.clone(), expected_units: stated.expected.units, wide };
-        let draft = self.draft(launch_key(plan.plan, launch), &kinds::LAUNCH, plan.place, &row)?;
-        let batch = self.core.memory().put_table_row(self.view, self.kind(&kinds::LAUNCH), &self.writer(), draft, std::slice::from_ref(&plan.key))?;
-        Ok(done(&Launched { launch, children, wide }, batch)?.ending_in(receipts::LAUNCHED))
+        let batch = if new.is_empty() {
+            Batch::new()
+        } else {
+            let row = LaunchRow { plan: plan.plan, launch: opened.launch, children: new, expected_units: 0, wide: opened.wide };
+            let draft = self.draft(launch_children_key(plan.plan, opened.launch, self.cx.act), &kinds::LAUNCH, plan.place, &row)?;
+            self.core.memory().put_table_row(self.view, self.kind(&kinds::LAUNCH), &self.writer(), draft, std::slice::from_ref(&plan.key))?
+        };
+        Ok(done(&Launched { launch: opened.launch, children, wide: opened.wide, waiting, withheld, plan: plan.plan }, batch)?.ending_in(receipts::LAUNCHED))
     }
 }

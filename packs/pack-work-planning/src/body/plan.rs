@@ -3,7 +3,7 @@
 
 use super::{Act, Nested, done, encode, refuse};
 use crate::cut::{CutRefusal, order_of_a_cut};
-use crate::forms::{self, Applied, Cut, CutArgs, LaunchRow, LaunchSeen, MarkRow, PlanRecord, PlanRef, PlanSeen, PlanState, TaskSpec, Withdrawn};
+use crate::forms::{self, Applied, ChildSeen, Cut, CutArgs, LaunchRow, LaunchSeen, MarkRow, PlanRecord, PlanRef, PlanSeen, PlanState, TaskSpec, Withdrawn};
 use crate::team_shape::{CoordinationPattern, TeamShape};
 use crate::{ceilings, keys, kinds, leans_on, purposes, receipts, words};
 use core_pack_api::Answer;
@@ -123,7 +123,7 @@ impl Act<'_> {
             _ => Source::ToolOutput,
         };
         let tasks = u32::try_from(args.specs.len()).unwrap_or(u32::MAX);
-        let record = PlanRecord { title: args.title, goal: args.goal, role: args.role, specs: args.specs, choices: args.choices, budget_ask: args.budget_ask };
+        let record = PlanRecord { title: args.title, goal: args.goal, role: args.role, specs: args.specs, choices: args.choices, budget_ask: args.budget_ask, need: args.need };
         // The text a person reads; the form the pack reads back is beside it, in the same record.
         let text = std::iter::once(record.title.clone()).chain(record.specs.iter().map(|spec| format!("- {}: {}", spec.key, spec.line))).collect::<Vec<_>>().join("\n");
         let new = NewRecord {
@@ -163,17 +163,23 @@ impl Act<'_> {
         self.mark(plan, PlanState::Applied).map(|mark| mark.tasks)
     }
 
-    /// The launches of a plan, in the order of their ids.
+    /// The rows of a plan's launch, in the order of their keys: the row that opened it first, then one row for
+    /// each act that started children.
     pub(crate) fn launches(&self, plan: &Loaded) -> Vec<(LaunchRow, Id, Moment)> {
         let prefix = [plan.plan.to_stored().as_slice(), b"/"].concat();
-        self.view
-            .scan(&kinds::LAUNCH, &prefix)
-            .into_iter()
+        let mut rows: Vec<_> = self.view.scan(&kinds::LAUNCH, &prefix).into_iter().collect();
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        rows.into_iter()
             .filter_map(|(_, row)| {
                 let launch = row.read_in_form::<LaunchRow>().ok()?;
                 (row.kind == kinds::LAUNCH && launch.plan == plan.plan).then_some((launch, row.stamp.who, row.stamp.when))
             })
             .collect()
+    }
+
+    /// The children a plan's launch has started so far, by task.
+    pub(crate) fn started(&self, plan: &Loaded) -> BTreeMap<Id, Id> {
+        self.launches(plan).into_iter().flat_map(|(row, _, _)| row.children).map(|child| (child.task, child.child)).collect()
     }
 
     /// Only the one who cut a plan applies, launches or withdraws it at the plan's own place. The tasks' ids are
@@ -240,6 +246,12 @@ impl Act<'_> {
             };
             match self.nested::<_, forms::tasks::Created>(&leans_on::TASKS_CREATE, &create, vec![plan.key.clone()])? {
                 Nested::Done(created) => {
+                    // A task that stood already is adopted only when it is the one this cut describes.
+                    if created.already_stood {
+                        if let Some(held) = self.the_plans_own_task(&plan, &create, created.task, &spec.key)? {
+                            return Ok(Answer::waiting_on(held));
+                        }
+                    }
                     made += u32::from(!created.already_stood);
                     tasks[place] = Some(created.task);
                 }
@@ -252,11 +264,44 @@ impl Act<'_> {
         Ok(done(&Applied { plan: plan.plan, tasks, made }, batch)?.ending_in(receipts::APPLIED))
     }
 
+    /// The tasks pack answers a create under a key that stands with the task that stands, whatever it holds. The
+    /// apply adopts it only when it is written from this plan and reads with the fields the cut intends (its
+    /// line, role, parent, what it waits on, its type and its brief); else the apply stops, and names the key.
+    /// `Some`: the read of the task is held and the act waits on it.
+    fn the_plans_own_task(&self, plan: &Loaded, intended: &forms::tasks::CreateArgs, task: Id, key: &str) -> Result<Option<core_pack_api::HeldAct>, Refusal> {
+        let seen = match self.task_seen(task)? {
+            Nested::Done(seen) => Some(seen),
+            Nested::Held(held) => return Ok(Some(held)),
+            Nested::DoneBefore => None,
+        };
+        let sorted = |ids: &[Id]| {
+            let mut ids = ids.to_vec();
+            ids.sort();
+            ids
+        };
+        let the_cuts = seen.is_some_and(|seen| {
+            let brief = seen.brief.unwrap_or_default();
+            (seen.line == intended.line && seen.role == intended.role && seen.parent == intended.parent && seen.type_ref == intended.type_ref && sorted(&seen.waits_on) == sorted(&intended.waits_on))
+                && (brief.objective, brief.read_first, brief.done_means) == (intended.brief.objective.clone(), intended.brief.read_first.clone(), intended.brief.done_means.clone())
+        });
+        let from_the_plan = self.core.memory().sources_of(self.view, &task_key(task)).is_some_and(|sources| sources.shown.contains(&plan.key));
+        match (the_cuts, from_the_plan) {
+            (true, true) => Ok(None),
+            (false, _) => Err(refuse(words::TASK_NOT_THE_PLANS, format!("a task stands under the plan's key for {key:?} and its fields are not the ones the cut describes: the apply stops"))),
+            (true, false) => Err(refuse(words::TASK_NOT_THE_PLANS, format!("a task stands under the plan's key for {key:?} and is not written from the plan: the apply stops"))),
+        }
+    }
+
     /// `plan.get`: the plan as it was cut, where it stands, its tasks once applied, its launches.
     pub fn get(&self, args: PlanRef) -> Result<Answer, Refusal> {
         let plan = self.load_plan(args.plan)?;
         let tasks = self.applied(&plan);
-        let launches: Vec<LaunchSeen> = self.launches(&plan).into_iter().map(|(row, by, at)| LaunchSeen { launch: row.launch, by, at, children: row.children, expected_units: row.expected_units, wide: row.wide }).collect();
+        // The plan's one launch, read from its rows: who opened it and when, and every child started so far, in
+        // the order of the plan's tasks.
+        let rows = self.launches(&plan);
+        let started = self.started(&plan);
+        let children = |tasks: &[Id]| tasks.iter().filter_map(|task| started.get(task).map(|child| ChildSeen { task: *task, child: *child })).collect();
+        let launches: Vec<LaunchSeen> = rows.first().map(|(row, by, at)| LaunchSeen { launch: row.launch, by: *by, at: *at, children: children(tasks.as_deref().unwrap_or_default()), expected_units: row.expected_units, wide: row.wide }).into_iter().collect();
         // The rows meet as a set: a launch says more than an apply, an apply more than a withdrawal.
         let state = match (launches.is_empty(), tasks.is_some(), self.mark(&plan, PlanState::Withdrawn).is_some()) {
             (false, _, _) => PlanState::Launched,
@@ -264,8 +309,8 @@ impl Act<'_> {
             (true, false, true) => PlanState::Withdrawn,
             (true, false, false) => PlanState::Cut,
         };
-        let PlanRecord { title, goal, role, specs, choices, budget_ask } = plan.record;
-        done(&PlanSeen { plan: plan.plan, place: plan.place, by: plan.by, at: plan.at, state, title, goal, role, specs, choices, budget_ask, tasks: tasks.unwrap_or_default(), launches }, Batch::new())
+        let PlanRecord { title, goal, role, specs, choices, budget_ask, need } = plan.record;
+        done(&PlanSeen { plan: plan.plan, place: plan.place, by: plan.by, at: plan.at, state, title, goal, role, specs, choices, budget_ask, tasks: tasks.unwrap_or_default(), launches, need }, Batch::new())
     }
 }
 
@@ -276,7 +321,12 @@ fn mark_key(plan: Id, state: PlanState) -> RowKey {
     })
 }
 
-/// The key of one launch of a plan.
+/// The key of the row that opens a plan's launch.
 pub(crate) fn launch_key(plan: Id, launch: Id) -> RowKey {
     part_key(&kinds::LAUNCH, plan, &launch.to_stored())
+}
+
+/// The key of the row of the children one act of the launch started: under the opening row's key.
+pub(crate) fn launch_children_key(plan: Id, launch: Id, act: Id) -> RowKey {
+    part_key(&kinds::LAUNCH, plan, &[launch.to_stored().as_slice(), b"/", act.to_stored().as_slice()].concat())
 }

@@ -14,7 +14,7 @@ use proofs_host::done;
 fn after_a_close_a_reopen_and_a_tick_a_plan_reads_the_same_and_holds_the_same_rows() {
     let mut plans = Plans::open();
     let mut specs = vec![spec("build", "dig the trenches", &[]), spec("test", "test the soil", &["build"])];
-    specs[1].definition = Some(definition("first"));
+    specs[0].definition = Some(definition("first"));
     let plan = plans.cut(None, &cut_of("orchard relocation", None, specs));
     plans.apply(None, plan);
     let _: Launched = plans.done(None, verbs::LAUNCH, &LaunchArgs { plan, need: Name::new("dispatch.need.work") });
@@ -26,7 +26,7 @@ fn after_a_close_a_reopen_and_a_tick_a_plan_reads_the_same_and_holds_the_same_ro
     plans.vault.ticks(2);
     let rows_after = rows(&mut plans);
     assert_eq!((plans.plan(None, plan), rows_after), (before.clone(), rows_before));
-    assert_eq!((before.state, before.launches.len(), rows_before), (PlanState::Launched, 1, 3), "the plan, its mark and its launch");
+    assert_eq!((before.state, before.launches.len(), rows_before), (PlanState::Launched, 1, 4), "the plan, its mark, its launch's own row and the row of the child it started");
 }
 
 #[test]
@@ -100,7 +100,7 @@ fn the_forms_this_pack_sends_to_tasks_and_agent_definitions_are_byte_for_byte_th
 }
 
 #[test]
-fn a_saved_workflow_keeps_its_revisions_and_its_run_makes_one_task_for_each_step_each_waiting_on_the_one_before_and_starts_their_children() {
+fn a_saved_workflow_keeps_its_revisions_and_its_run_makes_one_task_for_each_step_each_waiting_on_the_one_before_and_starts_the_first_steps_child() {
     let mut plans = Plans::open();
     let (draft, review, publish) = (plans.saved_definition("Drafter"), plans.saved_definition("Reviewer"), plans.saved_definition("Publisher"));
     // A step that is no agent definition at this place is refused in the owning pack's word, and nothing is saved.
@@ -128,14 +128,15 @@ fn a_saved_workflow_keeps_its_revisions_and_its_run_makes_one_task_for_each_step
     let edited_seen: WorkflowSeen = plans.done(None, verbs::WORKFLOW_GET, &WorkflowRef { workflow: fork.workflow, revision: edited.revision });
     assert_eq!((edited_seen.forked_from, edited_seen.definitions), (Some(first.workflow), vec![draft]), "the lineage stays through an edit");
     let launched: Launched = plans.done(None, verbs::WORKFLOW_RUN, &WorkflowRunArgs { workflow: first.workflow, revision: 0, line: "print the spring issue".into(), need: Name::new("dispatch.need.work") });
-    assert_eq!(launched.children.len(), 3, "one child for each step");
-    // Steps run in order: each step's task waits on the task of the step before it.
-    let tasks: Vec<Id> = launched.children.iter().map(|child| child.task).collect();
+    // Steps run in order: each step's task waits on the task of the step before it, and the first step's child
+    // starts alone (the later steps: `reading::a_workflows_run_starts_its_first_step_alone_...`).
+    let tasks = plans.plan(None, launched.plan).tasks;
+    assert_eq!((tasks.len(), launched.children.len(), launched.children[0].task, launched.waiting), (3, 1, tasks[0], 2), "one task for each step, and the first step's child");
     for (step, task) in tasks.iter().enumerate() {
         let seen = plans.task_seen(*task);
         assert_eq!(seen.waits_on, if step == 0 { Vec::new() } else { vec![tasks[step - 1]] }, "step {step}");
     }
-    assert_eq!((plans.rows_of("dispatch.run"), plans.rows_of("tasks.task")), (3, 3));
+    assert_eq!((plans.rows_of("dispatch.run"), plans.rows_of("tasks.task")), (1, 3));
 }
 
 #[test]

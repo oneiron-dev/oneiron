@@ -97,6 +97,9 @@ pub struct CutArgs {
     /// Other rows of Memory the cut was made from (what the planner's run was served): the plan goes with the
     /// erase of any of them. At most `ceilings::SOURCES`.
     pub written_from: Vec<RowKey>,
+    /// The need each child of a launch is started for (a name of `agent-dispatch`'s, `SpawnArgs::need`), frozen
+    /// with the cut: a launch starts children for this need and no other. `None`: the plan is not launched.
+    pub need: Option<Name>,
 }
 
 /// What `plan.cut` answers. Never words.
@@ -172,7 +175,10 @@ pub struct PlanSeen {
     pub budget_ask: Option<u64>,
     /// The tasks made for the specs, in their order; empty before an apply.
     pub tasks: Vec<Id>,
+    /// The plan's one launch, once it was opened (at most one entry), with every child started so far.
     pub launches: Vec<LaunchSeen>,
+    /// The need the cut froze for its children.
+    pub need: Option<Name>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -253,16 +259,26 @@ pub struct ForecastSeen {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchArgs {
     pub plan: Id,
-    /// The need each child is started for, a name of `agent-dispatch`'s (`SpawnArgs::need`).
+    /// The need each child is started for: the one the cut froze (`CutArgs::need`). Another one is refused
+    /// (`plan.launch_not_as_reviewed`): a launch starts what was reviewed.
     pub need: Name,
 }
 
 /// What `plan.launch` and `plan.workflow.run` answer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Launched {
+    /// The plan's one launch: its own row is written before any child starts.
     pub launch: Id,
+    /// Every child started so far, in the order of the plan's specs.
     pub children: Vec<ChildSeen>,
     pub wide: bool,
+    /// How many children are not started because a task theirs waits on has no result yet: `plan.launch` sent
+    /// again starts each one whose waits are done.
+    pub waiting: u32,
+    /// How many children stand whose run's answer is withheld today: their ids are not told and not written.
+    pub withheld: u32,
+    /// The plan (a workflow's run cuts one): the id `plan.launch` takes to start the steps after the first.
+    pub plan: Id,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -516,6 +532,7 @@ pub struct PlanRecord {
     pub specs: Vec<TaskSpec>,
     pub choices: Choices,
     pub budget_ask: Option<u64>,
+    pub need: Option<Name>,
 }
 
 /// A `plan.mark` row: where a plan stands. Written once for each state; the rows meet as a set.
@@ -528,7 +545,9 @@ pub struct MarkRow {
     pub tasks: Vec<Id>,
 }
 
-/// A `plan.launch_row` row.
+/// A `plan.launch_row` row. The rows of a plan's one launch meet as a set: the row that opens it (no child; the
+/// forecast it was opened with), written before any child starts, and one row for each act that started children,
+/// listing those it started.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchRow {
     pub plan: Id,
@@ -631,6 +650,32 @@ pub mod tasks {
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
     pub struct TaskRef {
         pub task: Id,
+    }
+
+    /// The head of what `tasks.get` answers (`TaskSeen`, its fields in the published order up to the brief; what
+    /// follows is not read). This pack reads whether a task is ready, and the fields a cut gave it.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct TaskSeenHead {
+        pub task: Id,
+        pub line: String,
+        pub role: Role,
+        pub state: u32,
+        /// Everything it waits on has a result.
+        pub ready: bool,
+        pub parent: Option<Id>,
+        pub waits_on: Vec<Id>,
+        pub due: Option<Moment>,
+        pub type_ref: Option<Id>,
+        pub owner: Option<Id>,
+        pub assignee: Option<Id>,
+        pub holder: Option<Id>,
+        pub attempt: Option<Id>,
+        pub partner: Option<Id>,
+        pub open_to_take: bool,
+        pub watch: bool,
+        pub blocked_on: Vec<Id>,
+        pub fork: Option<(Id, Id)>,
+        pub brief: Option<Brief>,
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

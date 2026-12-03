@@ -71,6 +71,8 @@ pub mod verbs {
     pub const GET: Name = Name::new("plan.get");
     pub const FORECAST: Name = Name::new("plan.forecast");
     pub const LAUNCH: Name = Name::new("plan.launch");
+    /// The first half of a launch, which `plan.launch` calls before it starts a child: the launch's own row.
+    pub const LAUNCH_OPEN: Name = Name::new("plan.launch.open");
     pub const TEAM_START: Name = Name::new("plan.team.start");
     pub const TEAM_VOTE: Name = Name::new("plan.team.vote");
     pub const TEAM_SUBMIT: Name = Name::new("plan.team.submit");
@@ -81,7 +83,7 @@ pub mod verbs {
     pub const WORKFLOW_RUN: Name = Name::new("plan.workflow.run");
     /// The verbs that write: the powers of a project's lead (the cut, the launch, the team), given by the Owner's
     /// Grant alone. The verbs that read: what the role presets give an admin and a member.
-    pub const WRITES: &[Name] = &[CUT, WITHDRAW, APPLY, LAUNCH, TEAM_START, TEAM_VOTE, TEAM_SUBMIT, TEAM_RECORD, WORKFLOW_SAVE, WORKFLOW_RUN];
+    pub const WRITES: &[Name] = &[CUT, WITHDRAW, APPLY, LAUNCH, LAUNCH_OPEN, TEAM_START, TEAM_VOTE, TEAM_SUBMIT, TEAM_RECORD, WORKFLOW_SAVE, WORKFLOW_RUN];
     pub const READS: &[Name] = &[SHAPE, GET, FORECAST, TEAM_GET, WORKFLOW_GET];
 }
 
@@ -134,7 +136,7 @@ pub mod purposes {
     use super::Purpose;
     /// A plan's origin: who cut it, at which place, and the digest of the cut's form.
     pub const PLAN: Purpose = Purpose::new("plan.plan");
-    /// A launch: the plan and the act that launched it.
+    /// A plan's one launch: the plan.
     pub const LAUNCH: Purpose = Purpose::new("plan.launch");
     /// A child of a launch: the plan and the task's local key.
     pub const CHILD: Purpose = Purpose::new("plan.child");
@@ -202,6 +204,13 @@ pub mod words {
     pub const VERDICT_NOT_PROVED: Name = Name::new("plan.verdict_not_proved");
     /// A submission states a harness or a model: they are read from the seat's own rows, never stated.
     pub const PROVENANCE_NOT_PROVED: Name = Name::new("plan.provenance_not_proved");
+    /// An edit of a workflow is called at the workflow's own place: one found from a place around it is not moved.
+    pub const NOT_AT_THE_WORKFLOWS_PLACE: Name = Name::new("plan.not_at_the_workflows_place");
+    /// A task stands under the key of one of the plan's tasks and is not the one the cut describes: the apply stops.
+    pub const TASK_NOT_THE_PLANS: Name = Name::new("plan.task_not_the_plans");
+    /// The launch would not start what was reviewed: the cut froze another need or none, or its choices hold what
+    /// a spawn cannot carry yet (models, a team's shape, a budget asked).
+    pub const LAUNCH_NOT_AS_REVIEWED: Name = Name::new("plan.launch_not_as_reviewed");
     /// The caller is not a member of the team (a vote, a submission), or not its lead (the record).
     pub const NOT_OF_THE_TEAM: Name = Name::new("plan.not_of_the_team");
     /// The team has its pick: no vote and no submission is taken after it.
@@ -228,7 +237,7 @@ pub mod words {
     pub const ALL: &[Name] = &[
         CYCLE, UNKNOWN_KEY, MARKET_SHARE_SPENT, NO_SUCH_PLAN, NO_SUCH_TEAM, NO_SUCH_WORKFLOW, PLAN_WITHDRAWN, PLAN_APPLIED, PLAN_NOT_APPLIED, TEAM_MALFORMED, NOT_OF_THE_TEAM, TEAM_FINISHED,
         NOTHING_TO_PICK, INPUT_TOO_LARGE, INPUT_UNREADABLE, ROW_UNREADABLE, NO_SUCH_ENTRY, WORKFLOW_REVISION_CHANGED, NOT_THE_PLANNER, NOT_AT_THE_PLANS_PLACE, TASK_NOT_AT_HAND,
-        TEAM_TERMS_CHANGED, LEAD_RUN_NOT_PROVED, VERDICT_NOT_PROVED, PROVENANCE_NOT_PROVED,
+        TEAM_TERMS_CHANGED, LEAD_RUN_NOT_PROVED, VERDICT_NOT_PROVED, PROVENANCE_NOT_PROVED, NOT_AT_THE_WORKFLOWS_PLACE, TASK_NOT_THE_PLANS, LAUNCH_NOT_AS_REVIEWED,
     ];
 }
 

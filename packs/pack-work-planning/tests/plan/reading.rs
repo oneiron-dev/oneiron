@@ -1,12 +1,12 @@
 //! What a second reader's lines asked of the pack, each proved once through the base host: who may cut, launch and
 //! lead a team, what a team's start and a market's verdict are bound to, what a launch and a workflow's run start.
 
-use super::harness::{Plans, cut_of, definition, project, spec};
+use super::harness::{Plans, cut_of, definition, need, project, spec};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use pack_tasks::forms::Role;
-use pack_work_planning::forms::{BallotPut, BallotSort, PlanRef, PlanState, RecordArgs, Recorded, RefereeTerms, SubmitArgs, TeamRef, TeamSeen, TeamStartArgs, TeamStarted, VoteArgs};
-use pack_work_planning::{PACK, receipts, verbs, words};
+use pack_work_planning::forms::{BallotPut, BallotSort, Choices, LaunchArgs, Launched, WorkflowRef, WorkflowRunArgs, WorkflowSaveArgs, WorkflowSaved, WorkflowSeen, PlanRef, PlanState, RecordArgs, Recorded, RefereeTerms, SubmitArgs, TeamRef, TeamSeen, TeamStartArgs, TeamStarted, VoteArgs};
+use pack_work_planning::{PACK, caller_key_of_a_task, receipts, verbs, words};
 use proofs_host::{done, refused};
 
 /// How many stored rows are the pack's own: a row of one of its tables, or a row of Memory's of one of its kinds.
@@ -127,4 +127,91 @@ fn a_submission_that_states_its_own_harness_or_model_is_refused_and_writes_nothi
     let _: BallotPut = plans.done(Some(&ann), verbs::TEAM_SUBMIT, &hand_in("", ""));
     let seen: TeamSeen = plans.done(Some(&lee), verbs::TEAM_GET, &TeamRef { task, team });
     assert_eq!((seen.ballots.len(), seen.ballots[0].harness.as_str(), seen.ballots[0].model.as_str(), seen.ballots[0].result.as_deref()), (1, "", "", Some("the name amber")));
+}
+
+/// A step starts only when the steps it waits on are done: a workflow's run starts its first step alone, and the
+/// launch sent again starts a later step once the step before it has its result. The plan has one launch.
+#[test]
+fn a_workflows_run_starts_its_first_step_alone_and_a_later_step_only_when_the_step_before_it_has_its_result() {
+    let mut plans = Plans::open();
+    let (draft, review, publish) = (plans.saved_definition("Drafter"), plans.saved_definition("Reviewer"), plans.saved_definition("Publisher"));
+    let saved: WorkflowSaved = plans.done(None, verbs::WORKFLOW_SAVE, &WorkflowSaveArgs { workflow: None, expected_revision: 0, name: "the almanac line".into(), definitions: vec![draft, review, publish], forked_from: None });
+    let run: Launched = plans.done(None, verbs::WORKFLOW_RUN, &WorkflowRunArgs { workflow: saved.workflow, revision: 0, line: "print the spring issue".into(), need: need() });
+    let tasks = plans.plan(None, run.plan).tasks;
+    assert_eq!((tasks.len(), run.children.iter().map(|child| child.task).collect::<Vec<_>>(), run.waiting, plans.rows_of("dispatch.run")), (3, vec![tasks[0]], 2, 1), "the first step starts alone");
+    // Sent again while the first step has no result: nothing starts and no row is written.
+    let rows = plans.rows_of("plan.launch_row");
+    let again: Launched = plans.done(None, verbs::LAUNCH, &LaunchArgs { plan: run.plan, need: need() });
+    assert_eq!((again.children.clone(), again.waiting, plans.rows_of("dispatch.run"), plans.rows_of("plan.launch_row")), (run.children.clone(), 2, 1, rows));
+    // The first step ends with its result: the second starts, the third still waits on the second.
+    plans.finish(tasks[0]);
+    let second: Launched = plans.done(None, verbs::LAUNCH, &LaunchArgs { plan: run.plan, need: need() });
+    assert_eq!((second.children.iter().map(|child| child.task).collect::<Vec<_>>(), second.waiting, plans.rows_of("dispatch.run")), (vec![tasks[0], tasks[1]], 1, 2));
+    let seen = plans.plan(None, run.plan);
+    assert_eq!((seen.launches.len(), seen.launches[0].launch, seen.launches[0].children.clone()), (1, run.launch, second.children), "one launch, with every child started so far");
+}
+
+/// An edit of a workflow found from the place around it is refused: the workflow stays at its own place.
+#[test]
+fn an_edit_of_a_workflow_called_from_the_place_around_it_is_refused_and_the_workflow_stays_at_its_own_place() {
+    let mut plans = Plans::open();
+    let inner = plans.vault.start_project("the orchard", project().world);
+    let draft = plans.saved_definition_at("Drafter", inner);
+    let save = |workflow: Option<Id>, expected_revision: u32, name: &str| WorkflowSaveArgs { workflow, expected_revision, name: name.into(), definitions: vec![draft], forked_from: None };
+    let saved: WorkflowSaved = plans.vault.owner(verbs::WORKFLOW_SAVE, &save(None, 0, "the almanac chain"), inner);
+    let place_of = |plans: &mut Plans| plans.stored().into_iter().find(|(_, row)| row.kind.as_str() == "plan.workflow").map(|(_, row)| row.place);
+    assert_eq!(place_of(&mut plans), Some(inner));
+    let refusal = refused(plans.vault.owner_answer(verbs::WORKFLOW_SAVE, &save(Some(saved.workflow), 1, "moved"), project()));
+    assert_eq!(refusal.word, words::NOT_AT_THE_WORKFLOWS_PLACE, "{}", refusal.why);
+    assert_eq!(place_of(&mut plans), Some(inner), "the workflow was not moved to the place around it");
+    // At its own place the edit lands, and the workflow still reads from the place around it.
+    let edited: WorkflowSaved = plans.vault.owner(verbs::WORKFLOW_SAVE, &save(Some(saved.workflow), 1, "the almanac line"), inner);
+    let seen: WorkflowSeen = plans.done(None, verbs::WORKFLOW_GET, &WorkflowRef { workflow: saved.workflow, revision: 0 });
+    assert_eq!((edited.revision, place_of(&mut plans), seen.name.as_str()), (2, Some(inner), "the almanac line"));
+}
+
+/// A task that stands under the key of one of the plan's tasks is adopted only when it is the one the cut
+/// describes, written from the plan: else the apply stops with a word and makes nothing on it.
+#[test]
+fn an_apply_stops_with_a_word_at_a_task_that_stands_under_the_plans_key_and_is_not_the_one_the_cut_describes() {
+    let mut plans = Plans::open();
+    let plan = plans.cut(None, &cut_of("orchard relocation", None, vec![spec("build", "dig the trenches", &[]), spec("test", "test the soil", &["build"])]));
+    let stray = pack_tasks::forms::CreateArgs { caller_key: Some(caller_key_of_a_task(plan, "build")), ..pack_tasks::forms::CreateArgs::line("fell the old trees") };
+    let _: pack_tasks::forms::Created = plans.done(None, pack_tasks::verbs::CREATE, &stray);
+    let refusal = plans.refused(None, verbs::APPLY, &PlanRef { plan });
+    assert_eq!(refusal.word, words::TASK_NOT_THE_PLANS, "{}", refusal.why);
+    assert_eq!((plans.rows_of("tasks.task"), plans.rows_of("plan.mark"), plans.plan(None, plan).state), (1, 0, PlanState::Cut), "no task was made on the stray one, and the plan is not applied");
+}
+
+/// A launch starts what the cut froze, or nothing: another need than the cut's, a cut that froze none, and choices
+/// a spawn cannot carry (models, a team's shape, a budget asked) are refused and start no child.
+#[test]
+fn a_launch_starts_what_the_cut_froze_or_nothing_another_need_or_choices_a_spawn_cannot_carry_are_refused_and_start_no_child() {
+    let mut plans = Plans::open();
+    let cut = |title: &str| {
+        let mut cut = cut_of(title, None, vec![spec("build", "dig the trenches", &[])]);
+        cut.specs[0].definition = Some(definition("first"));
+        cut
+    };
+    let launched = |plans: &mut Plans, args: pack_work_planning::forms::CutArgs, need: Name| {
+        let plan = plans.cut(None, &args);
+        plans.apply(None, plan);
+        (plan, plans.answer(None, verbs::LAUNCH, &LaunchArgs { plan, need }, project()))
+    };
+    let (reviewed, other_need) = launched(&mut plans, cut("as reviewed"), Name::new("dispatch.need.other"));
+    assert_eq!(refused(other_need).word, words::LAUNCH_NOT_AS_REVIEWED);
+    let odd = [
+        pack_work_planning::forms::CutArgs { need: None, ..cut("no need frozen") },
+        pack_work_planning::forms::CutArgs { choices: Choices { shape: "solo".into(), models: vec!["stand-in-model".into()], width: 1 }, ..cut("a model chosen") },
+        pack_work_planning::forms::CutArgs { choices: Choices { shape: "vote:3".into(), models: Vec::new(), width: 3 }, ..cut("a team's shape") },
+        pack_work_planning::forms::CutArgs { budget_ask: Some(5_000), ..cut("a budget asked") },
+    ];
+    for args in odd {
+        let title = args.title.clone();
+        let refusal = refused(launched(&mut plans, args, need()).1);
+        assert_eq!(refusal.word, words::LAUNCH_NOT_AS_REVIEWED, "{title}: {}", refusal.why);
+    }
+    assert_eq!((plans.rows_of("dispatch.run"), plans.rows_of("plan.launch_row")), (0, 0), "a refused launch started no child and opened nothing");
+    let done: Launched = plans.done(None, verbs::LAUNCH, &LaunchArgs { plan: reviewed, need: need() });
+    assert_eq!((done.children.len(), plans.rows_of("dispatch.run")), (1, 1), "the launch as reviewed goes");
 }
