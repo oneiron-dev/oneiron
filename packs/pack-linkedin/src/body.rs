@@ -585,6 +585,10 @@ fn lookup(cx: &ActContext, view: &dyn View, request: LookupRequest, core: &dyn C
             return answer(&LookedUp::Refused { reason: reason.clone() }, Batch::new());
         }
         SendState::Asked if row.press.is_none() => return answer(&LookedUp::CannotTell, Batch::new()),
+        // This build presses nothing, and the box names no id of a press's own message: a row that says a press was
+        // asked (written by a bench or an earlier build) is never taken on a message that merely stands at the right
+        // place. The press's own id is not known, so neither is the answer; the page is not looked at.
+        SendState::Asked | SendState::Pressed | SendState::NotKnown { .. } if !send_built_to_the_real_box() => return answer(&LookedUp::CannotTell, Batch::new()),
         // Not known (the box would not tell the step's end, e.g. while a person was awaited), or a press asked whose
         // end was never written, is read back as a press: taken only on proof.
         SendState::Asked | SendState::Pressed | SendState::NotKnown { .. } => {}

@@ -844,3 +844,20 @@ fn as_shipped_a_send_and_a_connect_are_refused_with_linkedin_send_not_offered_be
     }
 }
 
+/// THE FIFTH RUN, item 2 (HIGH 5, proof.rs:52): as the pack ships, the look-up takes no row as sent. A row the bench
+/// wrote, whose message now stands as this seat's at the right place with the words, is "cannot tell": the press's
+/// own id is not known, and the page is not looked at. The same for a request to connect whose control shows pending.
+#[test]
+fn as_shipped_the_look_up_never_answers_taken_on_a_message_that_merely_stands_at_the_right_place() {
+    for (site, word, to, text) in [(Site::Shows, "send", THREAD, WORDS), (Site::ProfileConnectable, "connect", ADA.1, "")] {
+        let mut bench = Bench::new(site);
+        let _: Encoded = bench.run(&verbs::ENCODE, &bench.request(word, "send 1", to, text), one(ADA.1)).unwrap();
+        let ask = LookupRequest { identity: id("identity"), key: id("send 1") };
+        let open = bench.run::<_, LookedUp>(&verbs::LOOKUP, &ask, Vec::new()).unwrap();
+        assert!(matches!(open, LookedUp::Taken { .. }), "{word}: on the open bench the place alone takes it (the fault behind the refusal): {open:?}");
+        as_shipped();
+        bench.core.calls.borrow_mut().clear();
+        assert_eq!(bench.run::<_, LookedUp>(&verbs::LOOKUP, &ask, Vec::new()).unwrap(), LookedUp::CannotTell, "{word}");
+        assert!(bench.core.calls.borrow().is_empty(), "{word}: the page is not looked at");
+    }
+}
