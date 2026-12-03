@@ -103,3 +103,25 @@ fn a_held_create_that_left_on_the_owners_yes_has_its_box_row_though_the_rents_ow
     }
     assert_eq!((downs(&mut vault), boxes(&mut vault).iter().map(|row| row.state).collect::<Vec<_>>()), (1, vec![BoxState::Gone]), "one request took the box down");
 }
+
+/// A create that LEFT is judged by what it was asked with, never by the clock or the quote of the run that reads its
+/// answer. The Owner's yes comes eleven minutes after the rent, past `gpu.quote.valid_ms`, and meanwhile he raised
+/// `gpu.rent.keep_output_ms`, so the quote the rent reads again is another amount. The rent that waited judged the
+/// box by that later quote, wrote the box the order wanted with its let-go owed, and the loop took it down unused,
+/// the whole amount spent. The provider already rented by the terms it was handed: the box stands, nothing is
+/// owed, and no request takes it down. (This stand-in answers a create "asked"; its look-up says the rest.)
+#[test]
+fn a_held_create_that_left_on_a_slow_yes_after_its_quote_moved_has_its_box_with_no_let_go_owed_and_no_request_takes_it_down() {
+    let (mut vault, order, line, asks_before) = a_rent_whose_create_is_held();
+    set(&mut vault, keys::RENT_KEEP_OUTPUT_MS, Value::Int(declaration::defaults::RENT_KEEP_OUTPUT_MS + 3_600_000));
+    vault.tick_after(660_000);
+    let (_, refused) = vault.confirm_every_open_ask();
+    assert!(refused.is_empty(), "{refused:?}");
+    assert_eq!((ups(&mut vault), vault.open_asks().len() - asks_before), (1, 0), "the create left on his yes, once");
+    assert_eq!(boxes(&mut vault).iter().map(|row| (row.order, row.n, row.let_go_owed, row.quote)).collect::<Vec<_>>(), vec![(order, 1, false, AMOUNT)], "the box the order wanted has its row and nothing is owed");
+    assert_eq!(counted(&mut vault, line), (0, AMOUNT), "the amount held is spent on the box that stands");
+    for _ in 0..3 {
+        vault.tick_after(31_000);
+    }
+    assert_eq!((downs(&mut vault), boxes(&mut vault).iter().map(|row| row.let_go_owed).collect::<Vec<_>>()), (0, vec![false]), "no request takes the box down");
+}

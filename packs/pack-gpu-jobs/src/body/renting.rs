@@ -13,8 +13,9 @@ use core_pack_api::rows::store::{Batch, Expected, RowKey};
 use core_pack_api::{Amount, Answer, LineRead, PortAnswer, PortCall};
 
 /// The provider's terms for the order's request and the quote of a box under them, asked now; or the answer that
-/// waits on a held act of the provider's pack. A provider that cannot end a box by itself is not quoted.
-fn quoted(call: &Call, args: &RentArgs, order: &OrderRow) -> Result<Result<(RentTerms, quote::Quote), Answer>, Refusal> {
+/// waits on a held act of the provider's pack. A provider that cannot end a box by itself is not quoted. `left`: the
+/// create of the box has left, and terms read again are not measured by the clock of the run that reads its answer.
+fn quoted(call: &Call, args: &RentArgs, order: &OrderRow, left: bool) -> Result<Result<(RentTerms, quote::Quote), Answer>, Refusal> {
     let now = call.cx.at;
     // The order's `request` goes into the ask: the call is bound to the order's row as this act read it.
     let order_key = RowKey::by_id(kinds::ORDER, args.order);
@@ -26,7 +27,7 @@ fn quoted(call: &Call, args: &RentArgs, order: &OrderRow) -> Result<Result<(Rent
     if !terms.provider_ends_box {
         return Err(refuse(words::BOX_HAS_NO_END, "the provider does not end a box by itself at an asked end"));
     }
-    if quote::is_stale(&terms, now, call.setting_int(&keys::QUOTE_VALID_MS, 600_000)) {
+    if !left && quote::is_stale(&terms, now, call.setting_int(&keys::QUOTE_VALID_MS, 600_000)) {
         return Err(refuse(words::QUOTE_STALE, format!("the provider's terms are older than the Setting {} allows", keys::QUOTE_VALID_MS)));
     }
     // CHOICE[GQ-4]: the disk is kept inside the quote: the kept time is part of the span that is held. A disk a stop
@@ -42,7 +43,7 @@ fn quoted(call: &Call, args: &RentArgs, order: &OrderRow) -> Result<Result<(Rent
 pub(super) fn quote_read(call: &Call) -> Result<Answer, Refusal> {
     let args: RentArgs = call.args()?;
     let order: OrderRow = call.row(&RowKey::by_id(kinds::ORDER, args.order)).ok_or_else(|| refuse(words::NO_SUCH_ORDER, "no order of this id is placed here"))?;
-    Ok(match quoted(call, &args, &order)? {
+    Ok(match quoted(call, &args, &order, false)? {
         Ok((terms, quoted)) => answer(&BoxQuote { amount: quoted.amount, ends_at: quoted.ends_at, quoted_at: terms.quoted_at }),
         Err(waits) => waits,
     })
@@ -64,7 +65,12 @@ fn framed(call: &Call) -> Option<(u64, Id)> {
 }
 
 /// The rent's own checks and the provider's quote; or the answer that waits on a held act of the provider's pack.
-fn wanted(call: &Call, args: &RentArgs) -> Result<Result<Wanted, Answer>, Refusal> {
+/// `left`: the create has left. Such a box is judged by what it was asked with: the provider rented by the terms it
+/// was handed (`RentUp.terms`) for the amount the frame held, so neither the age of terms read again nor a quote
+/// that moved since (the provider's price, a Setting of the kept time) says anything of a box that exists. Only a
+/// check that says the box is NOT WANTED refuses then: the order gone or closed, another box for the attempt, the
+/// attempt taken, the account no longer named for the line.
+fn wanted(call: &Call, args: &RentArgs, left: bool) -> Result<Result<Wanted, Answer>, Refusal> {
     let order: OrderRow = call.row(&RowKey::by_id(kinds::ORDER, args.order)).ok_or_else(|| refuse(words::NO_SUCH_ORDER, "no order of this id is placed here"))?;
     if order.cutoff_ms.is_none() || call.input.money.is_none() {
         return Err(refuse(words::CUTOFF_NEEDED, "a rented attempt names its cutoff, its amount and its payer's line"));
@@ -97,13 +103,17 @@ fn wanted(call: &Call, args: &RentArgs) -> Result<Result<Wanted, Answer>, Refusa
     if !lines.iter().any(|value| value.as_text() == Some(line.to_hex().as_str())) {
         return Err(refuse(words::NO_ACCOUNT, format!("the Setting {} names no entry `{entry}` for this line", keys::RENT_ACCOUNTS)));
     }
-    let (terms, quoted) = match quoted(call, args, &order)? {
+    let (terms, quoted) = match quoted(call, args, &order, left)? {
         Ok(quoted) => quoted,
         Err(waits) => return Ok(Err(waits)),
     };
     // The amount of a rent's frame is the provider's quote for that rent, never a ceiling: the Gate held it before
     // this body ran, and a done rent spends it whole. An order's ceiling is compared with the quote by whoever
     // makes the frame, before it is made.
+    if left {
+        // The frame's amount was the quote the create was asked by, and it is spent whole on the box.
+        return Ok(Ok(Wanted { line, terms, quoted: quote::Quote { amount, ..quoted } }));
+    }
     if quoted.amount > amount {
         return Err(refuse(words::QUOTE_SHORT, "the amount held does not cover the quote of the box"));
     }
@@ -115,9 +125,13 @@ fn wanted(call: &Call, args: &RentArgs) -> Result<Result<Wanted, Answer>, Refusa
 
 /// `gpu.box.rent`: a box for one attempt of one order. A create that has LEFT is always taken: a rent whose create
 /// was held for an ask runs again after the Owner's answer, and it reads what became of its create BEFORE its own
-/// checks. A box the provider made has its `gpu.box` row whatever those checks say by then (the accounts emptied, the
-/// quote moved, another box rented for the attempt): the rent ends done, the amount held is spent on the box that
-/// was made, and a box the checks no longer want is written with its let-go owed, which the placing loop sends.
+/// checks. A box the provider made has its `gpu.box` row whatever those checks say by then: the rent ends done and the
+/// amount held is spent on the box that was made. Only a check that says the box is no longer WANTED (the accounts
+/// emptied, the order closed, another box rented for the attempt) writes it with its let-go owed, which the placing
+/// loop sends; the clock and a quote that moved do not (`wanted`).
+/// NOT DONE, need GPU-N5: the end the create was asked with is not at hand in the run that reads its answer (the
+/// core tells no request of a kept fill, and nothing of a run that waits is applied), so the row of a create that
+/// left after a hold ends later than the box by the time the yes took.
 pub(super) fn rent(call: &Call) -> Result<Answer, Refusal> {
     let args: RentArgs = call.args()?;
     let box_id = Id::of(purposes::BOX, &[call.cx.act.as_bytes()]);
@@ -136,7 +150,7 @@ pub(super) fn rent(call: &Call) -> Result<Answer, Refusal> {
     };
     // CHOICE[GQ-3]: a box goes with its job: it is for one attempt, and is let go after it.
     let row = |line: Id, (state, resource, machine): (BoxState, Option<String>, Option<Id>), ends_at: Moment, rate: u64, quote: u64, let_go_owed: bool| BoxRow { provider: args.provider.clone(), account: args.account, line, order: args.order, n: args.n, state, resource, machine, ends_at, keep_until: None, rate, quote, hold: None, up_told: None, let_go_owed, rented_at: Some(call.cx.at), downs: 0, down_at: None };
-    let row = match (wanted(call, &args), made) {
+    let row = match (wanted(call, &args, made.is_some()), made) {
         (Ok(Ok(wanted)), Some(made)) => row(wanted.line, made, wanted.quoted.ends_at, wanted.terms.rate, wanted.quoted.amount, false),
         (Ok(Ok(Wanted { line, terms, quoted })), None) => {
             let up = RentUp { key: box_id, account: args.account, class: terms.class.clone(), region: terms.region.clone(), ends_at: quoted.ends_at, link: Vec::new(), terms: Some(terms.clone()) };
