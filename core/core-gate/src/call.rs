@@ -1798,7 +1798,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
         let carried = judged.audience.route.clone().map(|route| Carried { route, rows: out.shown.iter().map(CarriedRow::from_shown).collect() });
         // Card T12: who hears the outcome is frozen here, at the bind.
         let told = judged.verb.on_outcome.clone().map(|entry| crate::effect::rows::ToldTo { pack: judged.owner.clone(), entry });
-        let facts = JournalFacts { carried, told, judged_for: Some(judged.input.recipients.clone()), reads_recipients: judged.verb.reads_recipients, pack: Some(judged.owner.clone()), called_by: f.from_outer.by_pack.clone().filter(|pack| *pack != core_pack::CORE) };
+        let facts = JournalFacts { carried, told, judged_for: Some(judged.input.recipients.clone()), reads_recipients: judged.verb.reads_recipients, pack: Some(judged.owner.clone()), called_by: f.from_outer.by_pack.clone().filter(|pack| judged.owner == core_pack::CORE && *pack != core_pack::CORE) };
         match crate::effect::journal_with(&read.snapshot, &journal_header, &out.outside, f.hold, &facts, times) {
             Ok(b) => batch = batch.and(b),
             Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
