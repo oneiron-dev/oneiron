@@ -34,3 +34,7 @@ core-pack = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
+# Sentence 9 of the gate is proved with the packs that would act on a task and on a send installed beside the
+# import: both have landed. Tests only.
+pack-mail = { path = "../pack-mail" }
+pack-tasks = { path = "../pack-tasks" }

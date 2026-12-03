@@ -3805,6 +3805,8 @@ dependencies = [
  "core-pack",
  "core-pack-api",
  "core-vault",
+ "pack-mail",
+ "pack-tasks",
  "postcard",
  "proofs-host",
  "proptest",
