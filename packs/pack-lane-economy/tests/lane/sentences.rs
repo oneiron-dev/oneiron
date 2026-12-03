@@ -454,6 +454,33 @@ fn a_new_ideas_lapse_is_fixed_at_its_seat_and_a_later_raise_of_its_periods_does_
     assert!(later.index > lapse && !later.row.division.inputs.iter().any(|input| input.family == family(1)), "{:?}", later.row.division.inputs);
 }
 
+/// One sequential schedule after a change of `lane.period`, in both directions: the next period starts where the
+/// minted one ends, lasts the length in force, takes the next index (no index skipped) and reads its window up to
+/// its own start; the proposal made for the next period is the one its mint reads.
+#[test]
+fn after_a_change_of_the_periods_length_the_next_period_follows_the_minted_one_in_full_and_skips_no_index() {
+    let (mut vault, lane) = a_lane();
+    let day = 86_400_000;
+    let _: SeatOutcome = vault.owner(verbs::SEAT, &SeatArgs { family: family(1), track: Track::Demand }, lane);
+    for days in [2, 1] {
+        // Longer, then (from the period the longer one made) shorter again.
+        set_at(&mut vault, lane, keys::PERIOD, Value::Int(days * 86_400));
+        let next: PeriodSeen = vault.owner(verbs::PREVIEW, &Nothing {}, lane);
+        let current: LaneSeen = vault.owner(verbs::GET, &Nothing {}, lane);
+        let current = current.period.expect("a minted period");
+        assert_eq!(next.index, current.index + 1, "no index is skipped");
+        assert_eq!((next.row.start, next.row.end.0 - next.row.start.0), (current.row.end, days as u64 * day), "it starts at the minted end and lasts the length in force");
+        // Move into it and mint it with a proposal written for it in the period before.
+        let proposed: Proposed = vault.owner(verbs::PROPOSE, &ProposeArgs { ceilings: vec![(family(1), 1_000)] }, lane);
+        assert_eq!(proposed.period, next.index);
+        vault.tick_after(current.row.end.0 - vault.now() + 1);
+        let _: Proposed = vault.owner(verbs::PROPOSE, &ProposeArgs { ceilings: Vec::new() }, lane);
+        let made: LaneSeen = vault.owner(verbs::GET, &Nothing {}, lane);
+        let made = made.period.expect("the next period is minted");
+        assert_eq!((made.index, made.row.start, made.row.end), (next.index, next.row.start, next.row.end));
+    }
+}
+
 /// #10524 through the door: one standing proposal for a lane and period, a later one replaces it, and the mint of
 /// that period divides the market pool by it under the rule `proposed`.
 #[test]

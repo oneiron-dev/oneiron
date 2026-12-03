@@ -147,16 +147,18 @@ impl LaneBody {
         if let Some((index, row)) = newest.clone().filter(|(_, row)| at < row.end) {
             return Ok(PeriodNow { index, row, mint: Batch::new(), minted: true });
         }
-        // Periods are counted from the epoch of the recording clock: no machine's first write sets the count.
-        let clock = PeriodClock { anchor: Moment(0), period_secs: lane.policy.period_secs };
+        // One sequential schedule gives the bounds, the window, the count that ages a seat and the period a proposal
+        // names. The first period is counted from the epoch of the recording clock (no machine's first write sets the
+        // count); after a minted one the next periods follow it at the length in force, from its end: a change of
+        // `lane.period` neither shortens a period nor skips an index, and the window ends where the period starts.
         let out_of_range = || policy_refused(keys::PERIOD.as_str());
-        let counted = clock.index_at(at).map_err(|_| out_of_range())?;
-        let (start, end) = clock.bounds(counted).ok_or_else(out_of_range)?;
-        // A minted lane never reopens an earlier period: after a change of `lane.period` the count goes on from the newest.
-        let (index, start) = match &newest {
-            Some((newest, row)) => (counted.max(newest.checked_add(1).ok_or_else(out_of_range)?), start.max(row.end)),
-            None => (counted, start),
+        let (first, clock) = match &newest {
+            Some((newest, row)) => (newest.checked_add(1).ok_or_else(out_of_range)?, PeriodClock { anchor: row.end, period_secs: lane.policy.period_secs }),
+            None => (0, PeriodClock { anchor: Moment(0), period_secs: lane.policy.period_secs }),
         };
+        let counted = clock.index_at(at).map_err(|_| out_of_range())?;
+        let index = first.checked_add(counted).ok_or_else(out_of_range)?;
+        let (start, end) = clock.bounds(counted).ok_or_else(out_of_range)?;
         let seats: Vec<SeatTerms> = rows::<SeatRow>(view, cx, &kinds::SEAT, lane.id).into_iter().map(|(_, _, seat)| seat.terms).collect();
         lane.policy.check(Moment(0), division::seat_counts(&lane.policy, &seats, index)).map_err(|refused| policy_refused(refused.key()))?;
         let window = clock.window_of(counted, lane.policy.window_periods).ok_or_else(out_of_range)?;
