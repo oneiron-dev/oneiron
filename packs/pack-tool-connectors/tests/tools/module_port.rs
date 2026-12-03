@@ -65,7 +65,13 @@ impl CompiledBody for Module {
             // A call whose arguments say "header" is planned with a header its tool never declared.
             let headers = if plan.arguments.contains("header") { vec![("X-Trace".to_owned(), "t-1".to_owned())] } else { Vec::new() };
             let request = PlannedRequest { host: host.into(), method: "GET".into(), path: format!("/api/{}", plan.tool), query: Vec::new(), headers, body: Vec::new() };
-            postcard::to_allocvec(&ModulePlanned { requests: vec![request], preview: None, class: None, class_set_by: None })
+            // A call whose arguments say "edit-only" is a batch that sends nothing; "and-delete" one that deletes.
+            let (class, class_set_by) = match plan.arguments.as_str() {
+                a if a.contains("edit-only") => (Some(ToolClass::Write), None),
+                a if a.contains("and-delete") => (Some(ToolClass::Destructive), Some(0)),
+                _ => (None, None),
+            };
+            postcard::to_allocvec(&ModulePlanned { requests: vec![request], preview: None, class, class_set_by })
         } else {
             postcard::to_allocvec(&ModuleReadBackAnswer::CannotTell)
         };
@@ -177,7 +183,7 @@ fn a_module_pack_is_listed_and_screened_through_the_port_and_its_planned_call_st
 /// the one-way verb named, and called under `tools.call.destructive` alone; a write its module states stays inside
 /// is a plain write. Nothing reaches the server.
 #[test]
-fn a_writing_tool_its_module_does_not_say_stays_inside_is_a_send_called_under_the_one_way_verb_alone() {
+fn a_writing_tool_its_module_does_not_say_stays_inside_is_a_send_called_under_the_send_verb_alone() {
     let service = server();
     let mut vault = with_module(&service);
     let registered: ServerAnswer = vault.owner(verbs::REGISTER, &module_server(), home());
@@ -188,11 +194,42 @@ fn a_writing_tool_its_module_does_not_say_stays_inside_is_a_send_called_under_th
     let sends = |name: &str| seen.tools.iter().find(|tool| tool.name == name).map(|tool| (tool.class, tool.sends_outward));
     assert_eq!((sends("share_note"), sends("tag_note"), sends("find_note")), (Some((ToolClass::Write, true)), Some((ToolClass::Write, false)), Some((ToolClass::Read, false))));
     let share = tool(&mut vault, server, "share_note");
-    let as_write = refused(vault.owner_answer(verbs::CALL_WRITE, &call_args(server, &share, true), home()));
-    assert_eq!(as_write.word, pack_tool_connectors::words::WRONG_CLASS, "{as_write:?}");
-    assert!(as_write.why.contains(verbs::CALL_DESTRUCTIVE.as_str()), "the refusal names the one-way verb: {as_write:?}");
+    for verb in [verbs::CALL_WRITE, verbs::CALL_DESTRUCTIVE] {
+        let wrong = refused(vault.owner_answer(verb.clone(), &call_args(server, &share, true), home()));
+        assert_eq!(wrong.word, pack_tool_connectors::words::WRONG_CLASS, "{verb}: {wrong:?}");
+        assert!(wrong.why.contains(verbs::CALL_SEND.as_str()), "the refusal names the send verb: {wrong:?}");
+    }
+    let sent = refused(vault.owner_answer(verbs::CALL_SEND, &call_args(server, &share, true), home()));
+    assert_eq!(sent.word.as_str(), "gate.request_not_declared", "under the send verb the call reaches the Gate and stops at the undeclared host (G19): {sent:?}");
     let tag = tool(&mut vault, server, "tag_note");
     let plain = refused(vault.owner_answer(verbs::CALL_WRITE, &call_args(server, &tag, true), home()));
     assert_eq!(plain.word.as_str(), "gate.request_not_declared", "a write that stays inside is a plain write; its request stops at the undeclared host (G19): {plain:?}");
+    assert!(service.seen().is_empty(), "nothing reached the server");
+}
+
+/// The class of a batch is read from the batch, the strictest winning, and the hub refuses it under any other verb
+/// before anything leaves (the ruling on the brief's G27): a sending tool's plan that says its batch only edits is
+/// called as a write and refused as a send; a plan that says its batch deletes, wider than the tool was admitted
+/// for, is refused under every verb, its refusal naming the request that made it so.
+#[test]
+fn a_batch_says_its_own_class_and_a_call_under_another_verb_or_a_batch_wider_than_admitted_is_refused_before_it_leaves() {
+    let service = server();
+    let mut vault = with_module(&service);
+    let registered: ServerAnswer = vault.owner(verbs::REGISTER, &module_server(), home());
+    let server = registered.server;
+    accept_and_admit(&mut vault, server, registered.slate_waiting.expect("a slate waits"));
+    let _: ServerAnswer = vault.owner(verbs::ATTEST, &AttestArgs { server, declaration_hash: registered.declaration_hash }, home());
+    let share = tool(&mut vault, server, "share_note");
+    let with = |arguments: &str| CallArgs { arguments: arguments.into(), ..call_args(server, &share, true) };
+    let as_send = refused(vault.owner_answer(verbs::CALL_SEND, &with(r#"{"id":"edit-only"}"#), home()));
+    assert_eq!(as_send.word, pack_tool_connectors::words::WRONG_CLASS, "{as_send:?}");
+    assert!(as_send.why.contains(verbs::CALL_WRITE.as_str()), "the batch only edits: {as_send:?}");
+    let as_write = refused(vault.owner_answer(verbs::CALL_WRITE, &with(r#"{"id":"edit-only"}"#), home()));
+    assert_eq!(as_write.word.as_str(), "gate.request_not_declared", "the batch's own verb reaches the Gate (G19): {as_write:?}");
+    for verb in [verbs::CALL_SEND, verbs::CALL_DESTRUCTIVE] {
+        let wider = refused(vault.owner_answer(verb.clone(), &with(r#"{"id":"and-delete"}"#), home()));
+        assert_eq!(wider.word, pack_tool_connectors::words::NOT_ADMITTED, "{verb}: {wider:?}");
+        assert!(wider.why.contains("Destructive"), "{wider:?}");
+    }
     assert!(service.seen().is_empty(), "nothing reached the server");
 }

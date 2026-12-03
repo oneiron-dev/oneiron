@@ -10,6 +10,7 @@
 - TOOLS-N5 | `FarAnswer` hands a body `mcp-session-id` and the issuer part of a 401's `www-authenticate` challenge (its `resource_metadata` address, no token) | a tool server's session and a changed issuer are read | none of the gate (the MCP lifecycle and the hold of a changed issuer; both also need G19, and the issuer's binding G124)
 - TOOLS-N6 | a value of a RISKY key at a row of a plain kind (G80) written as the Owner's signed change and kept on every machine | per-server values of three risky keys | none of the gate (the brief names "vault, server" for `tools.call.unqualified`, `tools.destructive.preview`, `tools.refresh.every_s`; core-setting's row.rs says a value at a row of a plain kind is never signed and stays on the machine it was set on, so the keys stay at the vault)
 - TOOLS-N3 | a Setting of the core that holds the bound of every screened text (16,384 bytes today), readable by a pack's body | old pull request 8905: one bound for every screened text | none (the pack uses the same number as a field of its own bounds; sentence 5 passes)
+- TOOLS-N7 | `core_pack_api` names the Gate's path rule of a declared outside request (`core-secret` broker `path_matches`), with a segment `*<end>` (one segment ending in a literal, `*:batchUpdate`) | one fit rule, held shapes no wider than requests | none of the gate directly: a module's own request table must declare a wider row than the shape it describes (`/v4/spreadsheets/*:batchUpdate` cannot be declared), so the Gate lets through more than the hub admits
 
 ## Known by the brief's ids (not filed again)
 
@@ -30,4 +31,3 @@
 - G81 (a job armed for one row): used; `tools.refresh.due` for one server.
 - G80 (a Setting at a row): NOT used; the keys sit at the vault (see NOTES, "not done").
 - MARK (`KeyDecl::risky()`): used; three risky keys.
-TOOLS-N7 | `core_pack_api` names the Gate's path rule of a declared outside request (`core-secret` broker `path_matches`), with a segment `*<end>` (one segment ending in a literal, `*:batchUpdate`) | one fit rule, held shapes no wider than requests | none of the gate directly: a module's own request table must declare a wider row than the shape it describes (`/v4/spreadsheets/*:batchUpdate` cannot be declared), so the Gate lets through more than the hub admits

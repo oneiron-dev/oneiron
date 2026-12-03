@@ -482,11 +482,10 @@ pub struct ModulePlanned {
     pub preview: Option<String>,
     /// The class THIS batch holds, the strictest of its requests (`Read`, `Write`, `Send`, `Destructive`). Unset,
     /// it is the strictest the tool describes. A class stricter than the tool describes is refused; the call runs
-    /// only under the verb of this class, any other is refused `tools.wrong_class` naming it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// only under the verb of this class, any other is refused `tools.wrong_class` naming it. The form is
+    /// positional (postcard): a module spells both fields.
     pub class: Option<ToolClass>,
     /// Where `class` is stricter than `Read`: the index in `requests` of the request that made it so, for the preview.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub class_set_by: Option<u32>,
 }
 
@@ -514,3 +513,21 @@ pub enum ModuleReadBackAnswer {
 
 /// The bound of the text of `ModuleReadBackAnswer::Differs` the pack carries to a caller.
 pub const READ_BACK_DIFFERS_BYTES: usize = 512;
+
+impl ModuleReadBackAnswer {
+    /// The answer as the pack carries it to a caller: a `Differs` text cut at `READ_BACK_DIFFERS_BYTES` on a
+    /// character's edge. Its caller waits for an outcome entry of the exit's effect (`tools.module.read_back` has none).
+    pub fn bounded(self) -> Self {
+        match self {
+            ModuleReadBackAnswer::Differs(mut text) => {
+                let mut end = text.len().min(READ_BACK_DIFFERS_BYTES);
+                while !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                text.truncate(end);
+                ModuleReadBackAnswer::Differs(text)
+            }
+            other => other,
+        }
+    }
+}

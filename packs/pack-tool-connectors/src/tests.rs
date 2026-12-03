@@ -91,6 +91,24 @@ fn a_write_or_destructive_call_that_may_have_left_is_never_sent_again_and_a_read
     assert!(!decl.never_sent_again.contains(&(ports::EXIT, ports::EXIT_READ)));
 }
 
+/// A tool that sends is a send, and the Owner is asked about a send: `tools.call.send` is an outbound send, one way,
+/// whose loss is a secret leaving; the destructive verb, which a destroying tool that also sends is called under,
+/// names both losses (the second reading, MED declaration.rs:112).
+#[test]
+fn the_send_verb_is_an_outbound_send_one_way_with_a_secret_leaving_and_the_destructive_verb_names_both_losses() {
+    use core_pack_api::decls::setting::Loss;
+    use core_pack_api::{Access, Undo};
+    let decl = declaration();
+    let verb = |name: &Name| decl.verbs.iter().find(|verb| &verb.name == name).expect("declared").clone();
+    let send = verb(&verbs::CALL_SEND);
+    assert_eq!(send.access, Access::Write { class: classes::OUTBOUND_SEND, undo: Undo::OneWay });
+    assert_eq!(send.losses, vec![Loss::SecretLeaving]);
+    assert!(send.ports.contains(&core_pack_api::PortCall::new(ports::EXIT, ports::EXIT_EFFECT)), "it leaves through the exit's effect, never sent again");
+    assert_eq!(verb(&verbs::CALL_DESTRUCTIVE).losses, vec![Loss::DataWithNoCopy, Loss::SecretLeaving]);
+    assert_eq!(forms::called_as(forms::ToolClass::Write, false), forms::ToolClass::Send, "a write whose lister did not say it stays inside");
+    assert_eq!(forms::called_as(forms::ToolClass::Write, true), forms::ToolClass::Write);
+}
+
 /// The listing's bound (`manifest_bytes`) counts every field of a tool that is kept: its header names and its
 /// request shapes grow the count as its schema does (reading MED, listing.rs:203).
 #[test]
@@ -121,4 +139,32 @@ fn every_page_of_a_tool_servers_listing_is_read_and_a_repeated_cursor_refuses_it
     assert_eq!(asked, [serde_json::json!({}), serde_json::json!({"cursor": "c1"}), serde_json::json!({"cursor": "c2"})]);
     let repeating = list_pages(|_, _| Ok((vec![tool("a")], Some("same".into()))));
     assert!(matches!(repeating, Err(crate::body::Stop::Refused(refusal)) if refusal.word == words::LISTING_REFUSED));
+}
+
+/// A held shape is no wider than the request it stands for (the ruling on the port's first filler): a `*` is one
+/// segment anywhere, `*<end>` one segment ending in `<end>`, a last `**` the rest, as the core's table of outside
+/// requests fits a path; no `*` crosses a `/`, and a trailing `*` is no longer "anything under".
+#[test]
+fn a_request_shape_holds_a_star_for_one_segment_anywhere_and_a_literal_end_after_it() {
+    use crate::body::listing::path_fits;
+    assert!(path_fits("/v4/spreadsheets/*/values:batchGet", "/v4/spreadsheets/s1/values:batchGet"));
+    assert!(!path_fits("/v4/spreadsheets/*/values:batchGet", "/v4/spreadsheets/s1/x/values:batchGet"), "no star crosses a slash");
+    assert!(!path_fits("/v4/spreadsheets/*/values:batchGet", "/v4/spreadsheets/s1/values:batchClear"));
+    assert!(path_fits("/v4/spreadsheets/*:batchUpdate", "/v4/spreadsheets/s1:batchUpdate"));
+    assert!(!path_fits("/v4/spreadsheets/*:batchUpdate", "/v4/spreadsheets/s1/x:batchUpdate"));
+    assert!(!path_fits("/v4/spreadsheets/*:batchUpdate", "/v4/spreadsheets/:batchUpdate"), "the star stands for something");
+    assert!(!path_fits("/v4/spreadsheets/*", "/v4/spreadsheets/s1:batchUpdate/extra"), "a trailing star is one segment");
+    assert!(path_fits("/v4/spreadsheets/**", "/v4/spreadsheets/s1/values/A1"));
+    assert!(!path_fits("/v4/spreadsheets/**", "/v4/spreadsheets"));
+    assert!(path_fits("/api/*", "/api/n1?x=1"), "the query is not the path");
+}
+
+/// A read back that differs carries the names of the places to the caller, bounded, cut on a character's edge.
+#[test]
+fn a_read_back_that_differs_is_carried_bounded() {
+    use forms::{ModuleReadBackAnswer, READ_BACK_DIFFERS_BYTES};
+    let long = ModuleReadBackAnswer::Differs("é".repeat(READ_BACK_DIFFERS_BYTES));
+    let ModuleReadBackAnswer::Differs(text) = long.bounded() else { panic!("still differs") };
+    assert!(text.len() <= READ_BACK_DIFFERS_BYTES && text.len() >= READ_BACK_DIFFERS_BYTES - 1, "{}", text.len());
+    assert_eq!(ModuleReadBackAnswer::Differs("Sheet1!A1:B2".into()).bounded(), ModuleReadBackAnswer::Differs("Sheet1!A1:B2".into()));
 }
