@@ -7,7 +7,8 @@
 //! What this can NOT reach: no keystore, no row, no custody; it reads the bytes it is handed and answers a name of
 //! [`PATTERNS`], never a byte of the content.
 
-use super::{PATTERNS, spans};
+use super::recovery_phrase::phrase_in_bytes;
+use super::{PATTERNS, RECOVERY_PHRASE, spans};
 use crate::settings::refused_by_setting;
 use crate::words::CONTENT_HOLDS_A_SECRET;
 use core_base::register::{Name, Refusal};
@@ -46,7 +47,10 @@ pub fn allowed_pattern_in_force(value: Option<&Value>) -> Option<Name> {
 /// only, never the bytes it matched. A value of `allowed` hides no value of another pattern inside or across it. Pure. One read holds at most [`SCAN_WINDOW_BYTES`]; longer content is read
 /// whole, window after window, each sharing [`SCAN_WINDOW_OVERLAP_BYTES`] with the one before; a private key block
 /// whose END line lies past a window's end is named in that window. Bytes that are not
-/// UTF-8 end a token as a space does, so a blob of any kind is read.
+/// UTF-8 end a token as a space does, so a blob of any kind is read. Then the whole content is read once more, in
+/// one pass, by the framing-blind finder of recovery phrases (`recovery_phrase::phrase_in_bytes`): a phrase is
+/// named whatever framing (a length byte of any width, a list's separators, a letter glued to its edge) stands
+/// around and between its words.
 pub fn first_pattern_in(content: &[u8], allowed: Option<&Name>) -> Option<Name> {
     let mut start = 0;
     loop {
@@ -56,45 +60,27 @@ pub fn first_pattern_in(content: &[u8], allowed: Option<&Name>) -> Option<Name> 
             return Some(pattern);
         }
         if end == content.len() {
-            return None;
+            let phrase = allowed != Some(&RECOVERY_PHRASE) && phrase_in_bytes(content.iter().copied());
+            return phrase.then_some(RECOVERY_PHRASE);
         }
         start += SCAN_WINDOW_BYTES - SCAN_WINDOW_OVERLAP_BYTES;
     }
 }
 
-/// The first pattern of [`PATTERNS`], other than `allowed`, in a row's body as the Store keeps it, read as its
-/// text fields and never as its framing. A body in the stored form (`core_rows::form`: one version byte, then the
-/// record's canonical MessagePack) is decoded: each string, each run of bytes and each list of small numbers (a run
-/// of bytes written without the adapter) is read by itself, so a recovery phrase that is a field's whole text is
-/// found. A positional body (`Draft::of`) names no field and the scan has no declaration of its kind: it is read as
-/// its runs of text, split at bytes that are not UTF-8 and at control characters other than a tab or a line break,
-/// each run whole and again without its first, its last and both of its edge characters; and every span of UTF-8
-/// that the byte before it frames as its length (a positional text shorter than 128 bytes) is read alone, so no
-/// byte before its length byte or after its end (a text, an id, a number) joins it. Pure; it names a pattern,
-/// never a byte.
+/// The first pattern of [`PATTERNS`], other than `allowed`, in a row's body as the Store keeps it. The body is read
+/// whole by [`first_pattern_in`], whose finder of recovery phrases reads no framing, so a phrase is named in a
+/// positional body (`Draft::of`, whatever length byte or field stands around it), as a field of the stored form
+/// (`core_rows::form`) and as a list of its words in either. A body in the stored form is decoded as well: each
+/// string, each run of bytes and each list of small numbers (a run of bytes written without the adapter) is read by
+/// itself, so its framing glues no byte to a key. Pure; it names a pattern, never a byte.
 pub fn first_pattern_in_stored(stored: &[u8], allowed: Option<&Name>) -> Option<Name> {
     let record = stored.split_first().filter(|(version, _)| **version == core_rows::form::FORM_V1).and_then(|(_, mut rest)| {
         let value = rmpv::decode::read_value(&mut rest).ok()?;
         rest.is_empty().then_some(value)
     });
-    let Some(record) = record else { return first_pattern_in_text_runs(stored, allowed) };
     let mut runs = Vec::new();
-    text_runs(&record, &mut runs);
-    runs.iter().find_map(|run| first_pattern_in(run, allowed))
-}
-
-/// A positional body's runs of text, each read whole and without the characters at its edges, then its texts
-/// framed by a one-byte length.
-fn first_pattern_in_text_runs(stored: &[u8], allowed: Option<&Name>) -> Option<Name> {
-    let text = String::from_utf8_lossy(stored);
-    let framing = |c: char| c == char::REPLACEMENT_CHARACTER || (c.is_control() && !matches!(c, '\t' | '\n' | '\r'));
-    let in_runs = text.split(framing).filter(|run| !run.is_empty()).find_map(|run| {
-        let from = run.chars().next().map_or(0, char::len_utf8);
-        let to = run.len() - run.chars().next_back().map_or(0, char::len_utf8);
-        [run, &run[from..], &run[..to], &run[from..to.max(from)]].into_iter().find_map(|part| first_pattern_in(part.as_bytes(), allowed))
-    });
-    let framed = |(at, &n): (usize, &u8)| stored.get(at + 1..at + 1 + usize::from(n)).filter(|span| (1..128).contains(&n) && std::str::from_utf8(span).is_ok());
-    in_runs.or_else(|| stored.iter().enumerate().filter_map(framed).find_map(|span| first_pattern_in(span, allowed)))
+    record.iter().for_each(|record| text_runs(record, &mut runs));
+    first_pattern_in(stored, allowed).or_else(|| runs.iter().find_map(|run| first_pattern_in(run, allowed)))
 }
 
 /// The strings and runs of bytes of a decoded record, each whole, in the order they are written.
@@ -126,6 +112,7 @@ pub fn refused_for_pattern(pattern: &Name, put: &str) -> Refusal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scan::recovery_phrase::phrase_of;
     use crate::scan::{AWS_ACCESS_KEY_ID, GITHUB_TOKEN, PRIVATE_KEY_BLOCK, RECOVERY_PHRASE, SENSITIVE_ASSIGNMENT};
 
     /// Strings that only have a pattern's shape: a run of one letter after the prefix.
@@ -233,10 +220,10 @@ mod tests {
             zz_raw: Vec<u8>,
             trailer: String,
         }
-        // BIP39's public reference phrase of an entropy of zero bits: test data, no wallet.
-        let phrase = format!("{}about", "abandon ".repeat(11));
+        // BIP39's public reference phrase of an entropy of zero bits, made from it: test data, no wallet.
+        let phrase = phrase_of(&[0; 16]);
         let stored = |text: &str, raw: &[u8]| core_rows::form::encode(&Row { text: text.into(), zz_raw: raw.to_vec(), trailer: "a plain line".into() }).expect("a row encodes");
-        assert_eq!(first_pattern_in(&stored(&phrase, b""), None), None, "the framing hides the phrase from a read of the raw bytes");
+        assert_eq!(first_pattern_in(&stored(&phrase, b""), None), Some(RECOVERY_PHRASE), "the finder reads no framing");
         for text in [phrase.clone(), format!("{phrase}\nthe rest"), format!("the start:\n{phrase}")] {
             assert_eq!(first_pattern_in_stored(&stored(&text, b""), None), Some(RECOVERY_PHRASE), "{text}");
         }
@@ -245,7 +232,7 @@ mod tests {
         assert_eq!(first_pattern_in_stored(aws_shaped().as_bytes(), None), Some(AWS_ACCESS_KEY_ID), "bytes that are no stored form are read whole");
         // A positional body: a length byte before the text (`^` for 94 bytes) and a field after it.
         let positional = postcard::to_allocvec(&(format!("{phrase}."), 0u8, "a plain line")).expect("a row encodes");
-        assert_eq!(first_pattern_in(&positional, None), None, "the framing hides the phrase from a read of the raw bytes");
+        assert_eq!(first_pattern_in(&positional, None), Some(RECOVERY_PHRASE), "the finder reads no framing");
         assert_eq!(first_pattern_in_stored(&positional, None), Some(RECOVERY_PHRASE));
         let clean = postcard::to_allocvec(&("abandon abandon is prose", 0u8, "a plain line")).expect("a row encodes");
         assert_eq!(first_pattern_in_stored(&clean, None), None);
@@ -255,8 +242,9 @@ mod tests {
     /// stands before its length byte or after its last word: a text field, the last byte of an id, a number.
     #[test]
     fn a_positional_phrase_is_named_after_a_printable_field_an_id_or_a_number() {
-        // BIP39's public test phrase of the entropy 7f7f..7f, 75 bytes: its length byte is the letter `K`.
-        let phrase = "legal winner thank year wave sausage worth useful legal winner thank yellow";
+        // BIP39's public test phrase of the entropy 7f7f..7f, made from it, 75 bytes: its length byte is the letter `K`.
+        let phrase = phrase_of(&[0x7f; 16]);
+        let phrase = phrase.as_str();
         let id = (1u8, [b'k'; 32]); // a stored id's 33 bytes, its last one printable
         let bodies = [
             postcard::to_allocvec(&("a title", phrase)),
@@ -266,5 +254,46 @@ mod tests {
         for body in bodies {
             assert_eq!(first_pattern_in_stored(&body.expect("a row encodes"), None), Some(RECOVERY_PHRASE));
         }
+    }
+
+    /// The doors of the framing-blind finder (the reading of c-gate-18b, HIGH and MED 1): a phrase is named whatever
+    /// framing stands around or between its words, and prose of list words whose checksum fails is not.
+    #[test]
+    fn a_phrase_is_named_whatever_framing_stands_around_or_between_its_words() {
+        let named = |body: &[u8]| first_pattern_in_stored(body, None) == Some(RECOVERY_PHRASE);
+        let encoded = |body: postcard::Result<Vec<u8>>| body.expect("a row encodes");
+        let (p12, p24) = (phrase_of(&[0x3c; 16]), phrase_of(&[0x5a; 32]));
+        // A text of 128 bytes or more (a two-byte length) ending with the phrase; the next field's length byte (`x`,
+        // 120) and its first letter follow it, two printable bytes glued to the last word.
+        let long = format!("{}{p12}", "a note that runs on ".repeat(5));
+        assert!(long.len() >= 128);
+        assert!(named(&encoded(postcard::to_allocvec(&(long.as_str(), "y".repeat(120))))));
+        assert!(named(&encoded(postcard::to_allocvec(&(7u8, p24.as_str(), "y".repeat(120))))), "a 24-word phrase");
+        // A list of its words: positional, in the stored form and as a JSON text.
+        let words: Vec<&str> = p12.split(' ').collect();
+        assert!(named(&encoded(postcard::to_allocvec(&("a title", &words, 3u8)))));
+        assert!(named(&core_rows::form::encode(&("a title", &words)).expect("a row encodes")));
+        assert!(named(format!("{{\"seed\":[\"{}\"]}}", words.join("\",\"")).as_bytes()));
+        // After a length byte that is a lowercase letter, with a text ending in a letter before it.
+        let lettered = (0..=255u8).map(|n| phrase_of(&[n; 20])).find(|p| (97..=122).contains(&p.len())).expect("a phrase of 97 to 122 bytes");
+        assert!(named(&encoded(postcard::to_allocvec(&("a title", lettered.as_str(), "x")))));
+        // Prose of list words whose checksum fails is not named; text around it is not a list word.
+        let mut prose: Vec<&str> = words.clone();
+        prose.swap(0, 1);
+        let prose = format!("we said {} to them", prose.join(" "));
+        assert_eq!(first_pattern_in_stored(&encoded(postcard::to_allocvec(&(prose.as_str(), 7u8))), None), None);
+    }
+
+    /// The LOW of the reading of c-gate-18b: a clean text body of 64 KiB is read by the finder in one pass, each
+    /// byte once (counted, not timed), and nothing is named.
+    #[test]
+    fn a_clean_text_body_of_64_kib_is_read_once_by_the_finder() {
+        let text = "the quick note of the day, filed at 10:42 by the clerk; ".repeat(64 * 1024 / 56 + 1);
+        let body = postcard::to_allocvec(&(text.as_str(), 7u8)).expect("a row encodes");
+        assert!(body.len() >= 64 * 1024);
+        let mut reads = 0;
+        assert!(!super::super::recovery_phrase::phrase_in_bytes(body.iter().copied().inspect(|_| reads += 1)));
+        assert_eq!(reads, body.len(), "each byte is read once");
+        assert_eq!(first_pattern_in_stored(&body, None), None);
     }
 }

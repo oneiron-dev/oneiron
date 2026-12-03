@@ -421,3 +421,7 @@ its entry in the vault's activity log.
 - core-gate `call::fill_tests::a_fill_outcome_made_from_a_row_the_fill_was_served_is_told_as_withheld`: `fill_outcome`
   now hands the kept answer of a fill made from served rows, judged as `call_port` judges it on a run again, for the
   fill's own request (need MR-9); before, it was told withheld and the body's `call_port` handed it.
+- core-secret `scan::on_put::tests::a_stored_rows_fields_are_read_each_by_itself_so_framing_hides_no_phrase`: a read of
+  the raw stored bytes by `first_pattern_in` now NAMES the phrase (its framing-blind finder of recovery phrases reads no
+  framing); before, the test asserted that the framing hid it there. The phrases of this test and of
+  `a_positional_phrase_is_named_after_a_printable_field_an_id_or_a_number` are now made from their entropy.
