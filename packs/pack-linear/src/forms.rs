@@ -134,10 +134,14 @@ pub struct LinkRow {
     /// changes no version of the task's row).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub changes_told: u64,
+    /// The task's edit number `tasks` told last (`TrackerChanged::edits`): an inbound title revises the task's line
+    /// at this number and no other (0: a task never revised, or none told yet).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub told_edits: u32,
 }
 
-fn is_zero(n: &u64) -> bool {
-    *n == 0
+fn is_zero<N: Default + PartialEq>(n: &N) -> bool {
+    *n == N::default()
 }
 
 /// What a pending push was sent under: the team and the digest of the mapping in force (`Mapping::digest`).

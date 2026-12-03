@@ -1,11 +1,16 @@
 //! The forms of the `tasks` pack this pack calls and fills, spelled again from its published names
-//! (shared names of `tasks`, commit eb6e9938, section 3), byte for byte: a pack's crate names no other pack's crate.
-//! `tests/linear/with_tasks.rs` reads one request (`ReviseArgs`) in the real pack's form and one answer of the real
-//! `tasks.get` in this pack's `TaskSeen`.
+//! (shared names of `tasks`, commit 1d5cd406, section 3), byte for byte: a pack's crate names no other pack's crate.
+//! `tests/linear/with_tasks.rs` reads this pack's `ReviseArgs` in the real pack's form, the real `TrackerChanged` in
+//! this pack's, and one answer of the real `tasks.get` in this pack's `TaskSeen`.
 
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::rows::scope::Moment;
-use serde::{Deserialize, Serialize};
+use core_pack_api::rows::scope::{Moment, Place};
+use serde::{Deserialize, Deserializer, Serialize};
+
+/// A field added at the end of a form of `tasks`: bytes that end before it read as its default (as `tasks` reads it).
+fn tail<'de, D: Deserializer<'de>, T: Deserialize<'de> + Default>(d: D) -> Result<T, D::Error> {
+    if d.is_human_readable() { T::deserialize(d) } else { Ok(T::deserialize(d).unwrap_or_default()) }
+}
 
 /// The role of a task's row. One kind of row, six roles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -140,21 +145,6 @@ pub struct TaskRef {
     pub task: Id,
 }
 
-/// `tasks.assign` and `tasks.reassign`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AssignArgs {
-    pub task: Id,
-    pub to: Id,
-}
-
-/// `tasks.decline`, `tasks.give_back`, `tasks.refuse`, `tasks.redo`, `tasks.fail`, `tasks.cancel`: the task and one
-/// text (the reason).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NoteArgs {
-    pub task: Id,
-    pub text: String,
-}
-
 /// Where "done means met" was judged: the revision of the brief it was judged against and who judged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Judged {
@@ -246,6 +236,12 @@ pub struct TrackerChanged {
     pub task: Id,
     pub how: TrackerHow,
     pub seen: Option<TaskSeen>,
+    /// The task's place, when the task is there to read. (At the end of the form.)
+    pub place: Option<Place>,
+    /// The task's edit number now (0 when it is gone): named as `ReviseArgs::expected` in this pack's revise. A task
+    /// that moves after it is told again. (At the end of the form.)
+    #[serde(default, deserialize_with = "tail")]
+    pub edits: u32,
 }
 
 /// The answer of `tasks.tracker.changed`. A change from outside does not come back here: the filler calls this
@@ -256,8 +252,8 @@ pub struct TrackerTold {
     pub mirrored: bool,
 }
 
-/// `tasks.revise` (NAMES[tasks], the forms of its mend run): a tracker's title is `line`, its description
-/// `objective`; `None` leaves a part as it is.
+/// `tasks.revise` (NAMES[tasks]): a tracker's title is `line`; `None` leaves a part as it is. The tracker's body may
+/// send the line only, with `expected`: its description, priority, assignee and status stay mirror fields of its own.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviseArgs {
     pub task: Id,
@@ -269,11 +265,15 @@ pub struct ReviseArgs {
     pub done_means: Option<Vec<String>>,
     pub ask_when: Option<Vec<String>>,
     pub priority: Option<u8>,
+    /// The task's edit number the caller was told (`TrackerChanged::edits`): a task that moved since is refused
+    /// `tasks.moved_since_read`, nothing written. (At the end of the form; written only when set.)
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "tail")]
+    pub expected: Option<u32>,
 }
 
 impl ReviseArgs {
-    /// A revise of the line and the objective alone.
-    pub fn of(task: Id, line: Option<String>, objective: Option<String>) -> ReviseArgs {
-        ReviseArgs { task, line, objective, intent: None, limits: None, read_first: None, done_means: None, ask_when: None, priority: None }
+    /// A revise of the line alone, at the edit number told.
+    pub fn line(task: Id, line: String, expected: u32) -> ReviseArgs {
+        ReviseArgs { task, line: Some(line), objective: None, intent: None, limits: None, read_first: None, done_means: None, ask_when: None, priority: None, expected: Some(expected) }
     }
 }

@@ -9,7 +9,7 @@
 use crate::declaration::declaration;
 use crate::forms::*;
 use crate::merge;
-use crate::tasks_forms::{AssignArgs, NoteArgs, TaskSeen, TaskState, TrackerChanged, TrackerHow, TrackerTold};
+use crate::tasks_forms::{ReviseArgs, TaskSeen, TaskState, TrackerChanged, TrackerHow, TrackerTold};
 use crate::wire::{self, Mapping};
 use crate::{JOB_PULL, PACK, keys, kinds, ports, verbs, words};
 use core_pack_api::base::fingerprint::Id;
@@ -420,22 +420,14 @@ impl LinearBody {
         let revision = link.task_revision;
         let mut inbound = merge::inbound(&link, &task, &fields, revision, &change, seen_before);
         let Some(mut next) = inbound.link.take() else { return done(&Applied { task: Some(task), how: inbound.how }, Batch::new()) };
-        // The assignee and the status are applied through the moves of `tasks`; the title and the description in ONE
-        // call of `tasks.revise` (its line and its brief's objective). A priority is not applied: `tasks.get` gives
-        // none, so the vault's side of it is unknown here. A field `tasks` refuses stays on the link as a clash.
+        // The title alone is applied, through `tasks.revise` of the task's LINE at the edit number `tasks` told last
+        // (`ReviseArgs::expected`). The description, the priority, the assignee and the status are MIRROR fields: they
+        // stand in this pack's row (`remote`, and a clash while the vault's value differs) and never move the task
+        // (old `task_verb/linear_store.rs` `apply_issue_fields`: the label from the title, "Preserve ... every engine
+        // field"). An inbound status authors no end of a task and an inbound assignee sets no holder.
         let mut how = inbound.how;
-        let revised = if inbound.wins.contains(&Field::Title) || inbound.wins.contains(&Field::Description) {
-            self.apply_revise(cx, core, &task, &inbound.wins, &inbound.merged)?
-        } else {
-            false
-        };
         for field in inbound.wins.clone() {
-            let applied = match field {
-                Field::AssigneeRef => self.apply_assignee(cx, core, &task, &seen, inbound.merged.assignee_ref.as_deref())?,
-                Field::Status => self.apply_status(cx, core, &task, &inbound.merged.status)?,
-                Field::Title | Field::Description => revised,
-                Field::Priority => false,
-            };
+            let applied = field == Field::Title && self.call_tasks(cx, core, "tasks.revise", &ReviseArgs::line(task, inbound.merged.title.clone(), link.told_edits));
             if !applied {
                 let clash = FieldClash { field, task_hash: merge::field_hash(fields.value(field).as_deref()), issue_hash: merge::field_hash(change.fields.value(field).as_deref()) };
                 next.clashes.push(clash);
@@ -460,39 +452,11 @@ impl LinearBody {
         Ok(Answer { ends_in: Some(word), ..done(&Applied { task: Some(task), how }, batch)? })
     }
 
-    /// A title and a description edited in Linear, through `tasks.revise` (by the task's owner: a refusal leaves both
-    /// as a clash).
-    fn apply_revise(&self, cx: &ActContext, core: &dyn CoreCalls, task: &Id, wins: &std::collections::BTreeSet<Field>, merged: &Fields) -> Result<bool, Refusal> {
-        let line = wins.contains(&Field::Title).then(|| merged.title.clone());
-        let objective = wins.contains(&Field::Description).then(|| merged.description.clone().unwrap_or_default());
-        self.call_tasks(cx, core, "tasks.revise", &crate::tasks_forms::ReviseArgs::of(*task, line, objective))
-    }
-
-    /// A new assignee through `tasks.reassign` (or `tasks.assign` for a task no one holds). An assignee Linear names
-    /// that the map does not hold is not applied.
-    fn apply_assignee(&self, cx: &ActContext, core: &dyn CoreCalls, task: &Id, seen: &TaskSeen, to: Option<&str>) -> Result<bool, Refusal> {
-        let Some(to) = to.and_then(id_of_hex) else { return Ok(false) };
-        let verb = if seen.assignee.is_some() { "tasks.reassign" } else { "tasks.assign" };
-        self.call_tasks(cx, core, verb, &AssignArgs { task: *task, to })
-    }
-
-    /// A status that says cancelled through `tasks.cancel`; any other is not applied and stays a clash for a person.
-    /// A tracker's status never authors a completion or a result of a task (old `task_verb/linear_store.rs` lines
-    /// 219 to 222): an inbound "done" calls no `tasks.finish`.
-    fn apply_status(&self, cx: &ActContext, core: &dyn CoreCalls, task: &Id, status: &str) -> Result<bool, Refusal> {
-        match status {
-            "cancelled" => self.call_tasks(cx, core, "tasks.cancel", &NoteArgs { task: *task, text: String::new() }),
-            _ => Ok(false),
-        }
-    }
-
-    /// One call of a verb of `tasks`: done is applied; a refusal leaves the field as a clash; a held act waits.
-    fn call_tasks<T: Serialize>(&self, cx: &ActContext, core: &dyn CoreCalls, verb: &'static str, args: &T) -> Result<bool, Refusal> {
-        match core.call_verb(&Name::new(verb), &Self::tasks_input(cx, args)) {
-            InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => Ok(true),
-            InnerCall::Held(_) => Ok(false),
-            InnerCall::Refused(_) => Ok(false),
-        }
+    /// One call of a verb of `tasks`: done is applied; a refusal (`tasks.moved_since_read`: the owner's newer edit
+    /// wins) or a held act leaves the field as a clash in the link's row, never retried here: the next
+    /// `TrackerChanged` carries the new edit number.
+    fn call_tasks<T: Serialize>(&self, cx: &ActContext, core: &dyn CoreCalls, verb: &'static str, args: &T) -> bool {
+        matches!(core.call_verb(&Name::new(verb), &Self::tasks_input(cx, args)), InnerCall::Done(_) | InnerCall::DoneNotAtHand(_))
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -691,10 +655,6 @@ pub fn state_name(state: TaskState) -> &'static str {
         TaskState::Settled => "settled",
         TaskState::Withdrawn => "withdrawn",
     }
-}
-
-fn id_of_hex(hex: &str) -> Option<Id> {
-    Id::from_stored(&core_pack_api::base::hex::decode_vec(hex)?)
 }
 
 fn no_such_entry(name: &Name) -> Refusal {

@@ -38,15 +38,16 @@ fn the_declaration_validates_its_pin_is_stable_and_every_name_resolves() {
 }
 
 /// Sentence 7, its second half: no verb spends, deletes a task or touches a Grant. The pack reaches no guarded
-/// effect; the Grant it asks for itself names its own verbs and five verbs of `tasks` that move a task and delete
-/// none; the one send is `linear.push`, declared one-way under the class of an outbound send.
+/// effect; the Grant it asks for itself names its own verbs and, of `tasks`, the read and the revise alone (no move); the one send is `linear.push`, declared one-way under the class of an outbound send.
 #[test]
 fn no_verb_spends_deletes_a_task_or_touches_a_grant() {
     use core_pack_api::Undo;
     let decl = declaration();
     assert!(decl.effects.iter().all(|e| !e.guarded), "no guarded effect");
-    let tasks = ["tasks.get", "tasks.assign", "tasks.reassign", "tasks.cancel", "tasks.revise"];
-    assert!(!decl.grant_asked.powers.contains(&Name::new("tasks.finish")), "a tracker's status never finishes a task: the pack holds no tasks.finish");
+    let tasks = ["tasks.get", "tasks.revise"];
+    for verb in ["tasks.finish", "tasks.fail", "tasks.cancel", "tasks.cancel.force", "tasks.assign", "tasks.reassign"] {
+        assert!(!decl.grant_asked.powers.contains(&Name::new(verb)), "an inbound status ends no task and an inbound assignee sets no holder: no {verb}");
+    }
     let read = core_pack_api::decls::grant::powers::READ;
     assert!(decl.grant_asked.powers.iter().all(|p| p.is_under(&PACK) || tasks.contains(&p.as_str()) || p == &read), "{:?}", decl.grant_asked.powers);
     let sends: Vec<_> = decl.verbs.iter().filter_map(|v| match &v.access {
