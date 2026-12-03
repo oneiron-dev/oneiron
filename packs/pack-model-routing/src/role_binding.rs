@@ -34,6 +34,8 @@ pub struct Binding {
     pub role: String,
     pub able: Vec<String>,
     pub unable: Vec<PassedOver>,
+    /// The role's first bound offer: the first that can be tried by the rows, or an offer with no row listed before it.
+    pub first: Option<String>,
 }
 
 /// The role a bind names: a purpose names its role (old `purpose_key`, `ModelManifest::binding`).
@@ -53,14 +55,19 @@ pub fn bind(what: &Bind, kind: CallKind, from: &BindingFrom<'_>) -> Option<Bindi
     // The Setting first, then the season: a manifest's binding before the model pack's (old `route_role_with_pack`).
     // A role neither lists is bound to nothing: no binding, as an unbound role was no seat (old `NoSeat`).
     let listed = from.roles.get(&role).or_else(|| from.season.and_then(|season| season.roles.get(&role)))?;
-    let mut binding = Binding { role, able: Vec::new(), unable: Vec::new() };
+    let mut binding = Binding { role, able: Vec::new(), unable: Vec::new(), first: None };
     let mut seen = BTreeSet::new();
     for offer in listed.iter().take(bounds::LIST_ENTRIES) {
         if !seen.insert(offer.as_str()) {
             continue;
         }
         match unable_by_rows(offer, kind, from) {
-            Some(why) => binding.unable.push(PassedOver { offer: offer.clone(), why }),
+            Some(why) => {
+                if why == Unable::NotInCatalogue && binding.able.is_empty() {
+                    binding.first.get_or_insert_with(|| offer.clone());
+                }
+                binding.unable.push(PassedOver { offer: offer.clone(), why });
+            }
             None => binding.able.push(offer.clone()),
         }
     }
@@ -68,6 +75,7 @@ pub fn bind(what: &Bind, kind: CallKind, from: &BindingFrom<'_>) -> Option<Bindi
         // A stable sort: local offers to the front, each in its own order, none hidden.
         binding.able.sort_by_key(|offer| from.localities.get(offer).map_or(u8::MAX, |locality| locality_rank(*locality)));
     }
+    binding.first = binding.first.take().or_else(|| binding.able.first().cloned());
     Some(binding)
 }
 
@@ -84,9 +92,14 @@ fn unable_by_rows(offer: &str, kind: CallKind, from: &BindingFrom<'_>) -> Option
 
 /// A binding for a call that must not leave this device (old `role_route/on_device.rs`): every offer that is not
 /// on the device is passed over as a refused route, never tried and never dropped silently. The spine calls it when
-/// the call is kept on the device; the binding's fields do not say so (see the hand-in).
+/// the call is kept on the device; the binding's fields do not say so (see the hand-in). A first bound offer that
+/// is moved away is the first bound offer no longer: the first offer on the device is, so that a voice that names
+/// no provider is never taken as a voice of a provider the call may not reach.
 pub fn kept_on_device(mut binding: Binding, localities: &BTreeMap<String, Locality>) -> Binding {
     let (here, away): (Vec<String>, Vec<String>) = std::mem::take(&mut binding.able).into_iter().partition(|offer| localities.get(offer) == Some(&Locality::OnDevice));
+    if binding.first.as_ref().is_some_and(|first| away.contains(first)) {
+        binding.first = here.first().cloned();
+    }
     binding.able = here;
     binding.unable.extend(away.into_iter().map(|offer| PassedOver { offer, why: Unable::Failed(FailureClass::RouteRefused) }));
     binding
@@ -204,6 +217,7 @@ mod tests {
         let rows = rows();
         let binding = kept_on_device(bind(&Bind::Role("chat".into()), CallKind::Generate, &from(&rows, &[], false)).unwrap(), &rows.localities);
         assert_eq!(binding.able, ["here"]);
+        assert_eq!(binding.first.as_deref(), Some("here"), "the first bound offer is no longer the cloud offer that was passed over: a voice that names no provider is never a cloud provider's in a call kept on the device");
         assert!(binding.unable.contains(&PassedOver { offer: "cloud".into(), why: Unable::Failed(FailureClass::RouteRefused) }));
     }
 

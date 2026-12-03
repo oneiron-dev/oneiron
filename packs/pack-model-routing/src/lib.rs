@@ -57,8 +57,9 @@ pub mod kinds {
     /// An offer resting on one machine: until when, why, how many strikes.
     pub const COOLDOWN: Name = Name::new("model.cooldown");
     /// The turn of the fills at one place: one row a place, keyed by the place's encoding, which holds the act that
-    /// last put it. The fill of a walk's attempt is bound to it, so a caller that is held first names it
-    /// (`ActInput::binds`); every verb that changes a row a request is made from puts it again.
+    /// last put it. A fill is bound to it ONLY where the call named it (`ActInput::binds`: a caller that is held
+    /// first); every verb that changes a row a request is made from puts it again. Every other fill is bound to
+    /// its offer's row.
     pub const FILL: Name = Name::new("model.fill");
 }
 
@@ -82,6 +83,13 @@ pub mod verbs {
     pub const SCORE: Name = Name::new("model.score");
     pub const TRANSCRIBE: Name = Name::new("model.transcribe");
     pub const SPEAK: Name = Name::new("model.speak");
+    /// `model.transcribe` and `model.speak` whose answer the Gate does not keep: the heard words and the clip of a
+    /// person are kept by no receipt. Same forms as their kept twins, same rule as [`GENERATE_UNKEPT`].
+    pub const TRANSCRIBE_UNKEPT: Name = Name::new("model.transcribe.unkept");
+    pub const SPEAK_UNKEPT: Name = Name::new("model.speak.unkept");
+    /// The kinds of call off the record: each walks with the unkept attempt verbs, so only a filler that said of
+    /// its own entry that the Gate keeps no answer of it is asked.
+    pub const UNKEPT_CALLS: [Name; 3] = [GENERATE_UNKEPT, TRANSCRIBE_UNKEPT, SPEAK_UNKEPT];
     pub const IMAGE: Name = Name::new("model.image");
     /// One attempt at one offer that is free or paid by a plan.
     pub const ATTEMPT_FREE: Name = Name::new("model.attempt.free");
@@ -105,10 +113,10 @@ pub mod verbs {
     /// The job that asks each filler what it serves on this machine; also a verb.
     pub const HERE_REPORT: Name = Name::new("model.here.report");
 
-    /// The eight kinds of call and the unkept twin, each with the kind it asks a filler for.
-    pub const CALLS: [(Name, crate::forms::CallKind); 9] = {
+    /// The eight kinds of call and the three unkept twins, each with the kind it asks a filler for.
+    pub const CALLS: [(Name, crate::forms::CallKind); 11] = {
         use crate::forms::CallKind::*;
-        [(GENERATE, Generate), (GENERATE_UNKEPT, Generate), (EMBED, Embed), (RERANK, Rerank), (TAG, Tag), (SCORE, Score), (TRANSCRIBE, Transcribe), (SPEAK, Speak), (IMAGE, Image)]
+        [(GENERATE, Generate), (GENERATE_UNKEPT, Generate), (EMBED, Embed), (RERANK, Rerank), (TAG, Tag), (SCORE, Score), (TRANSCRIBE, Transcribe), (TRANSCRIBE_UNKEPT, Transcribe), (SPEAK, Speak), (SPEAK_UNKEPT, Speak), (IMAGE, Image)]
     };
 }
 
@@ -188,11 +196,16 @@ pub mod words {
     pub const SCHEMA_NOT_MET: Name = Name::new("model.schema_not_met");
     /// The row an attempt's fill was bound to is gone or was changed (the offer's row, or the place's fill turn,
     /// which every change of a row a request is made from puts again): the fill is not done under the request made
-    /// before the change. Nothing was sent; the call may be made again.
+    /// before the change. Nothing was sent; the call may be made again. A walk hands on to its next offer after a
+    /// rung that ended so, and ends with this word itself when no offer is left and no request of it failed.
     pub const OFFER_CHANGED: Name = Name::new("model.offer_changed");
     /// An attempt off the record names an offer whose filler has not said that its entry keeps no answer.
     pub const ANSWER_KEPT: Name = Name::new("model.answer_kept");
-    /// A rung of a walk met an offer that is marked as an outside agent: the walk passes it over.
+    /// A call names a voice, and no able offer of the voice's own provider can speak it: nothing was sent to
+    /// another provider's offer.
+    pub const VOICE_NOT_SERVED: Name = Name::new("model.voice_not_served");
+    /// A rung of a walk met an offer that is marked as an outside agent, or its offer was marked while it waited
+    /// and what became of its fill is known (its answer is not taken): the walk passes it over.
     pub const OFFER_OUTSIDE_AGENT: Name = Name::new("model.offer_outside_agent");
 
     /// The closed list of failure classes, as words: `model.failure.<class>`.

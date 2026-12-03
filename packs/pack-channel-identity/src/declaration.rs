@@ -7,7 +7,7 @@ use crate::forms::names as form;
 use crate::rule_rows::rules_to_value;
 use crate::selection::default_rules;
 use crate::standing::{Marks, Warmup};
-use crate::{PACK, effects, keys, kinds, port, verbs, words};
+use crate::{PACK, effects, heard, keys, kinds, port, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
@@ -15,7 +15,7 @@ use core_pack_api::decls::grant::{powers, roles};
 use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
+use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 
 pub const VERSION: Version = Version::new(0, 1, 0);
 
@@ -40,13 +40,16 @@ pub fn declaration() -> Declaration {
     d.keys = declared_keys();
     // The one job: armed for one requested address, it asks the provider's `prove` and settles the row.
     // CHOICE[chid-settle]: an armed job of the pack's own, not a verb the Gate calls with a request's outcome.
-    d.jobs = vec![JobDecl::new(verbs::SETTLE, When::PerArming).at_its_subject().under_power(verbs::SETTLE)];
+    // And the entry that hears the deliveries of `channels`: under the pack's own Grant, where its own act may
+    // read a delivery by that row's reader rule (its place and its sources). CHOICE[chid-hears].
+    d.jobs = vec![JobDecl::new(verbs::SETTLE, When::PerArming).at_its_subject().under_power(verbs::SETTLE), JobDecl::hearing(verbs::HEARD).under_power(verbs::HEARD)];
+    d.hears = vec![heard::DELIVERY];
     d.ports_offered = vec![provider_port()];
     d.ports_filled = vec![port::PROVIDER];
     d.words = Words { purposes: Vec::new(), receipt_words: words::RECEIPTS.to_vec(), error_words: words::ERRORS.to_vec(), role_presets: role_presets() };
     // The Grant it asks for itself: its job, the read its job needs, and the entries its port's tellings reach.
     // `identity.request` calls the pack's own `reserve`, `make.open` and `make` as acts inside it: the pack is a holder on their way.
-    d.grant_asked = GrantAsked { powers: [verbs::SETTLE, verbs::MAKE_TOLD, verbs::SIGNAL, verbs::RESERVE, verbs::OPEN_MAKE, verbs::MAKE, powers::READ].into_iter().collect() };
+    d.grant_asked = GrantAsked { powers: [verbs::SETTLE, verbs::HEARD, verbs::MAKE_TOLD, verbs::SIGNAL, verbs::RESERVE, verbs::OPEN_MAKE, verbs::MAKE, powers::READ].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -115,6 +118,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // as a fill, with no ask, and no person's call reaches it at all.
         VerbDecl::write(verbs::SIGNAL, form::SIGNAL_ARGS, form::SIGNAL_NOTED, work.clone(), Undo::Unstated, &[effects::SIGNAL_ROWS]).filling(port::PROVIDER, port::SIGNAL_TOLD),
         VerbDecl::write(verbs::MAKE_TOLD, form::MAKE_TOLD, form::NOTHING, work, Undo::Unstated, &rows).filling(port::PROVIDER, port::MAKE_TOLD),
+        // The entry that hears: only the core calls it, with its own frame of heard changes. Signal rows change.
+        VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(verbs::HEARD, form::HEARD, form::NOTHING, classes::STANDING_GRANT_WORK, Undo::Unstated, &[effects::SIGNAL_ROWS]) },
     ]
 }
 

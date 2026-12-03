@@ -9,7 +9,7 @@
 //! outcome is heard at the entry only the core calls, which proposes the outgoing row's settlement. A send whose
 //! outcome nobody could confirm is not sent again by the pack: the Gate looks it up, and after that a person decides.
 
-use super::{MailBody, account_row, done, outgoing_key, with_login, write_context};
+use super::{MailBody, account_key, account_row, done, outgoing_key, with_login, write_context};
 use crate::forms::{DraftArgs, DraftOutput, DraftParts, DraftView, FileShown, OutgoingRef, OutgoingRow, OutgoingState, PartsRow, SendArgs, SendOutput};
 use crate::parse::{self, AddressHeaders, DraftToRender, PartBounds, PartRefusal};
 use crate::wire::gmail;
@@ -94,8 +94,12 @@ pub(super) fn draft_put(body: &MailBody, cx: &ActContext, view: &dyn View, core:
     let new = NewRecord { place: cx.place, text: args.text, fields, source: Source::Generated, level: level::PRIVATE, written_from, origin };
     let (RecordId(draft), put) = core.memory().put_record(view, body.kind(&kinds::DRAFT), &write_context(cx, WriterClass::Agent), new)?;
     let row = OutgoingRow { account: args.account, login: account.login, revision, draft, answers: args.answers, state: OutgoingState::Drafted, sent_under: None, message_id: None, provider_id: None, provider_thread: None, failed_with: None, settled_at: None };
+    // The outgoing row is written from its account's row: whoever may read the account at the row's place may read
+    // it. Not from the revision's record: the erase of a draft's words leaves the row and the end of its send.
     let key = outgoing_key(id);
-    let batch = put.expect(key.clone(), expected).put(Draft::of(key, kinds::OUTGOING, cx.place, &row));
+    let drafted = Draft::of(key.clone(), kinds::OUTGOING, cx.place, &row);
+    let beside = core.memory().put_table_row_in_batch(view, body.kind(&kinds::OUTGOING), &write_context(cx, WriterClass::Agent), drafted, &[account_key(args.account)], &put)?;
+    let batch = put.expect(key, expected).and(beside);
     let batch = match earlier {
         Some(earlier) => with_parts(body, cx, view, core, id, earlier, draft, &carried, batch)?,
         None => batch,

@@ -6,6 +6,7 @@
 
 mod gate;
 mod harness;
+mod heard;
 mod open_make;
 mod owed;
 mod real_filler;

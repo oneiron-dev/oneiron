@@ -495,26 +495,59 @@ pub fn fold_unfolded(view: &dyn View, handed: &Handed) -> Batch {
 /// reads them) is still pending, never on a parent only a superseded revision names; a project that
 /// folds to nothing (no revision of it counts, or it is torn down) names none and never holds a
 /// child back. A child whose parent this batch writes is folded again (read::descendants); each
-/// project is written at most once, so the batch ends, and a ring of parents is left as it stands.
+/// project is written at most once, so the batch ends. When every project left waits (a ring), the
+/// ring is folded at its rest ([`ring_at_rest`]) or left as it stands. A fold whose parents would
+/// close a cycle over what this batch leaves is not written: the project stays as it was.
 fn fold_again(view: &dyn View, mut pending: BTreeSet<ProjectId>, mut fresh: Fresh, handed: &Handed) -> Batch {
     let mut batch = Batch::new();
     loop {
         let waits = |p: &ProjectId| refresh_as(view, *p, &[], handed, &fresh).0.is_some_and(|f| f.seats.parents.iter().any(|q| q != p && pending.contains(q)));
         let ready: Vec<ProjectId> = pending.iter().filter(|p| !waits(p)).copied().collect();
-        if ready.is_empty() {
+        if pending.is_empty() {
             return batch;
         }
+        let (ready, rest) = match ready.is_empty() {
+            false => (ready, Fresh::new()),
+            true => match ring_at_rest(view, &pending, &fresh, handed) {
+                Some(rest) => (pending.iter().copied().collect(), rest),
+                None => return batch,
+            },
+        };
         for p in ready {
             pending.remove(&p);
             let row: Option<InForce> = view.get(&in_force_key(p)).and_then(|r| r.read());
-            let (after, write) = refresh_as(view, p, &[], handed, &fresh);
-            if after != row && !fresh.contains_key(&p) {
+            let seen: Fresh = rest.clone().into_iter().chain(fresh.clone()).collect();
+            let (after, write) = refresh_as(view, p, &[], handed, &seen);
+            if after != row && !fresh.contains_key(&p) && closes_no_cycle(view, &seen, p, &after) {
                 batch = batch.and(write);
                 pending.extend(crate::read::descendants_as(view, p, &fresh).into_iter().filter(|d| !fresh.contains_key(d)));
                 fresh.insert(p, after);
             }
         }
     }
+}
+
+/// The rest of a ring: every project of `ring` waits on another, so each is folded on the others'
+/// folds of the pass before (the first pass on the rows as they stand, over `fresh`), until a pass
+/// gives each what it was handed; at most one pass per project of the ring after the first, the
+/// same in every order. `None` when no pass rests within that, or when the rest closes a cycle of
+/// parents: the ring then stays as it stands (fail closed).
+fn ring_at_rest(view: &dyn View, ring: &BTreeSet<ProjectId>, fresh: &Fresh, handed: &Handed) -> Option<Fresh> {
+    let mut seen = fresh.clone();
+    for _ in 0..=ring.len() {
+        let next: Fresh = ring.iter().map(|p| (*p, refresh_as(view, *p, &[], handed, &seen).0)).collect();
+        if ring.iter().all(|p| seen.get(p) == next.get(p)) {
+            return ring.iter().all(|p| closes_no_cycle(view, &seen, *p, &next[p])).then_some(next);
+        }
+        seen.extend(next);
+    }
+    None
+}
+
+/// True when `after`, `project`'s fold, names no parent that reaches `project` over the rows as
+/// `fresh` leaves them (`graph::check_no_cycle`): a cycle serves no authority, so it is never written.
+fn closes_no_cycle(view: &dyn View, fresh: &Fresh, project: ProjectId, after: &Option<InForce>) -> bool {
+    after.as_ref().is_none_or(|f| check_no_cycle(&crate::read::links_as(view, fresh), project, &f.seats.parents).is_ok())
 }
 
 fn refresh_with(view: &dyn View, project: ProjectId, extra: &[SignedRevision], handed: &Handed) -> Result<(Option<InForce>, Batch), Refusal> {

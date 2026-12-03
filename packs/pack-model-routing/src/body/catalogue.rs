@@ -153,8 +153,8 @@ impl Act<'_> {
     }
 
     /// The row of an offer that is in force for this act (the nearest place's), by its key and the version read: what
-    /// the fill of an attempt that is no rung of a walk is bound to, so that a change, a remove or an erase of the
-    /// offer ends a held fill refused.
+    /// a fill is bound to where no fill turn stands at the act's place, so that a change, a remove or an erase of
+    /// that very row ends a held fill refused.
     pub(super) fn offer_row(&self, name: &str) -> Option<(RowKey, Id)> {
         let mut nearest: Option<(RowKey, Row)> = None;
         for (key, row) in self.view.scan(&kinds::OFFER, &[]) {
@@ -283,15 +283,16 @@ pub(super) fn offers(act: &Act<'_>) -> Result<Answer, Refusal> {
         Some(OfferAble { offer: name.clone(), model: offer.model.clone(), provider: offer.provider.clone(), locality: catalogue.locality(offer)?, paid: offer.paid })
     });
     let offers = OffersShown { role: binding.role.clone(), able: able.collect(), unable: binding.unable };
-    // The bind's answer is kept with the act that bound: it carries the moment of that first run. A bind also puts
-    // the place's fill turn where none stands yet: the row the fills of this walk's attempts are bound to.
+    if act.name != &verbs::BIND {
+        return Ok(Answer { output: encode(&offers), ..Answer::default() });
+    }
+    // The bind's answer is kept with the act that bound: it carries the moment of that first run, and whose the role's
+    // first bound offer is, whatever this machine says of that offer now. A bind also puts the place's fill turn
+    // where none stands yet: the row the fills of this walk's attempts are bound to.
+    let first_provider = binding.first.as_ref().and_then(|first| catalogue.offers.get(first)).map(|offer| offer.provider.clone());
     let turn = fill_turn_key(&act.cx.place);
-    let (output, batch) = match act.name == &verbs::BIND {
-        true if act.view.get(&turn).is_none() => (encode(&Bound { at: act.cx.at, offers }), Batch::new().put(Draft::of(turn, kinds::FILL, act.cx.place, &act.cx.act))),
-        true => (encode(&Bound { at: act.cx.at, offers }), Batch::new()),
-        false => (encode(&offers), Batch::new()),
-    };
-    Ok(Answer { output, batch, ..Answer::default() })
+    let batch = if act.view.get(&turn).is_none() { Batch::new().put(Draft::of(turn, kinds::FILL, act.cx.place, &act.cx.act)) } else { Batch::new() };
+    Ok(Answer { output: encode(&Bound { at: act.cx.at, offers, first_provider }), batch, ..Answer::default() })
 }
 
 pub(super) fn no_role(bind: &Bind) -> Refusal {

@@ -25,6 +25,8 @@ core-grant = { workspace = true }
 core-pack = { workspace = true }
 core-setting = { workspace = true }
 core-vault = { workspace = true }
+# The pack whose deliveries this one hears, beside it in the door of the hearing.
+pack-channels = { path = "../pack-channels" }
 pack-native-mail = { path = "../pack-native-mail" }
 pack-notes = { path = "../pack-notes" }
 proofs-host = { workspace = true }

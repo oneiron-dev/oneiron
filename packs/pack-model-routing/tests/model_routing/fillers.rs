@@ -132,7 +132,7 @@ impl CompiledBody for Filler {
         let expected = before.map_or(Expected::Absent, |row| Expected::Version(row.version()));
         let mut asked_key = postcard::to_allocvec(&cx.place).expect("plain data");
         asked_key.extend(count.to_be_bytes());
-        let asked = (request.schema.is_some(), request.params.keys().cloned().collect::<Vec<String>>());
+        let asked = (request.schema.is_some(), request.params.keys().cloned().collect::<Vec<String>>(), request.voice.clone());
         let batch = Batch::new().expect(key.clone(), expected).put(Draft::of(key, table, cx.place, &(count + 1))).put(Draft::of(RowKey::new(table_asked(pack.as_str()), asked_key), table_asked(pack.as_str()), cx.place, &asked));
         let mut output = postcard::to_allocvec(&(self.script)(count, cx.at)).expect("plain data");
         output.extend(self.byte_after_answer.then_some(0));
@@ -246,9 +246,25 @@ pub fn catalogue_at(vault: &mut Vault, offers: &[Offered], place: Place) {
         put(vault, verbs::OFFER_PUT, &row, place);
     }
     // The season binds the role `chat`, and the role `choose` that `model.choose` asks, to the offers in order.
-    let bound: Vec<String> = offers.iter().map(|offer| offer_of(offer.pack)).collect();
-    let season = Season { name: "latest".to_string(), roles: BTreeMap::from([("chat".to_string(), bound.clone()), ("choose".to_string(), bound)]), replaced: None };
-    put(vault, verbs::SEASON_PUT, &season, place);
+    put(vault, verbs::SEASON_PUT, &season_binding(offers.iter().map(|offer| offer_of(offer.pack)).collect()), place);
+}
+
+fn season_binding(bound: Vec<String>) -> Season {
+    Season { name: "latest".to_string(), roles: BTreeMap::from([("chat".to_string(), bound.clone()), ("choose".to_string(), bound)]), replaced: None }
+}
+
+/// A SECOND offer of the provider of `pack`, put by the Owner at `home()`: free, of the same model and served by
+/// the same filler, so a request it is handed is counted at that filler. Its name.
+pub fn second_offer_of(vault: &mut Vault, pack: &str) -> String {
+    let name = format!("{}-second", offer_of(pack));
+    put(vault, verbs::OFFER_PUT, &Offer { name: name.clone(), model: format!("family/{pack}"), provider: pack.to_string(), wire_model: model_of(pack), kinds: vec![CallKind::Generate], paid: PaidBy::Free }, home());
+    name
+}
+
+/// The season put again at `home()`: the roles `chat` and `choose` bound to these offers, in this order.
+pub fn bind_the_roles_to(vault: &mut Vault, bound: &[String]) {
+    let changed: RowsChanged = vault.owner(verbs::SEASON_PUT, &season_binding(bound.to_vec()), home());
+    assert_eq!(changed.put, 1, "the season is put again");
 }
 
 fn put<T: Serialize>(vault: &mut Vault, verb: Name, row: &T, place: Place) {
@@ -270,6 +286,12 @@ pub fn chat() -> CallAsked {
     }
 }
 
+/// The frame of a call that names the fill turn of the place it is made at (`ActInput::binds`), as a caller that is
+/// held first writes it.
+pub fn naming_the_turn<T: Serialize>(args: &T, place: Place) -> ActInput {
+    ActInput { args: postcard::to_allocvec(args).expect("plain data"), binds: vec![RowKey::new(pack_model_routing::kinds::FILL, postcard::to_allocvec(&place).expect("plain data"))], ..ActInput::default() }
+}
+
 /// How many requests the filler `pack` was handed at every place, read from its stored rows after a close; the vault is opened again.
 pub fn requests_at(vault: &mut Vault, pack: &str) -> u64 {
     let count = vault.rows_of::<u64>(&table_requests(pack)).into_iter().sum();
@@ -287,9 +309,16 @@ pub fn kept_answer_of<O: DeserializeOwned>(vault: &mut Vault, call: core_gate::t
 
 /// What the filler `pack` was asked, request by request: whether it carried a schema, and its parameters' names.
 pub fn asked_at(vault: &mut Vault, pack: &str) -> Vec<(bool, Vec<String>)> {
-    let asked = vault.rows_of::<(bool, Vec<String>)>(&table_asked(pack));
+    let asked = vault.rows_of::<(bool, Vec<String>, Option<String>)>(&table_asked(pack));
     vault.reopen();
-    asked
+    asked.into_iter().map(|(schema, params, _)| (schema, params)).collect()
+}
+
+/// The voice the filler `pack` was handed, request by request.
+pub fn voices_at(vault: &mut Vault, pack: &str) -> Vec<Option<String>> {
+    let asked = vault.rows_of::<(bool, Vec<String>, Option<String>)>(&table_asked(pack));
+    vault.reopen();
+    asked.into_iter().map(|(_, _, voice)| voice).collect()
 }
 
 /// The rows of one table that were written in the stored form by name, after a close; the vault is opened again.
