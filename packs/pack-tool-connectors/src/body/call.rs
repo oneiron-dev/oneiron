@@ -129,6 +129,10 @@ impl ToolsBody {
                 last = Some(FarAnswer::read(&answer).ok_or_else(|| refuse(words::REPLY_UNREADABLE, "the server's answer does not read"))?);
             }
             let far = last.ok_or_else(|| refuse(words::REPLY_UNREADABLE, "the call was planned as no request"))?;
+            // A 429 is classed with its wait on either wire and is not sent again by the pack.
+            if let Some(wait) = reply_wire::rate_wait(far.status, far.header("retry-after"), cx.at.0 / 1000) {
+                return Err(refuse(words::RATE_REFUSED, format!("the server refused for its rate; it names a wait of {} s", wait.unwrap_or(0))));
+            }
             let read = if matches!(server.transport, Transport::Requests { .. }) {
                 // A tool server answers a JSON body or an event stream: the one message that answers the call.
                 reply_wire::retry_status(far.status).map_err(|(_, word)| refuse(words::REPLY_UNREADABLE, word))?;

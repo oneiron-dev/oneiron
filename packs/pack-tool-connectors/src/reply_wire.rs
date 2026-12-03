@@ -187,6 +187,13 @@ pub fn tool_result(mut message: Value) -> Option<ToolReply> {
 /// What the status of an answer to a retried call says before its body is read: a 5xx may have acted
 /// (`connector_server_error`, sent); any other status outside 2xx was not taken (`connector_answer_not_taken`, not
 /// sent). `Ok` reads the body.
+/// A 429 of either wire, a tool server's or a described API's (old `connector_call_host/sent.rs`, FIX 11025): the
+/// server refused for its rate before any tool ran, and its wait is read from `Retry-After` (seconds or a date).
+/// `None` for any other status.
+pub fn rate_wait(status: u16, retry_after: Option<&str>, now_unix_secs: u64) -> Option<Option<u64>> {
+    (status == 429).then(|| retry_after.and_then(|value| crate::http_call::retry_after_secs(value, now_unix_secs)))
+}
+
 pub fn retry_status(status: u16) -> Result<(), (bool, &'static str)> {
     if (500..600).contains(&status) {
         return Err((true, "connector_server_error"));
@@ -218,6 +225,15 @@ pub fn remote_task_from_result(message: &Value) -> Option<RemoteTask> {
 
 #[cfg(test)]
 mod tests {
+
+    /// A tool server's 429 keeps its wait as a described API's does; any other status has none.
+    #[test]
+    fn a_rate_refusal_of_either_wire_keeps_the_wait_its_retry_after_names() {
+        assert_eq!(rate_wait(429, Some("30"), 0), Some(Some(30)));
+        assert_eq!(rate_wait(429, None, 0), Some(None));
+        assert_eq!(rate_wait(503, Some("30"), 0), None);
+    }
+
     use super::*;
     use serde_json::json;
 
