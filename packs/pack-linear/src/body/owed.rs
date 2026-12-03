@@ -19,6 +19,7 @@ impl LinearBody {
         }
         match self.link(cx, view, &told.task)? {
             Some((row, link)) if !link.opted_out => {
+                let link = LinkRow { told_edits: told.edits, ..link };
                 let (batch, work) = self.mark_owed(cx, view, core, &told.task, row.place, link)?;
                 Ok(Answer { work: work.into_iter().collect(), ..done(&TrackerTold { mirrored: true }, batch)? })
             }
