@@ -14,7 +14,8 @@ Known by their ids and not filed again (the brief's section 5 and the known stop
 - G10 | the pack's own act asks a person each time | sentence 3 (the batch is not declared in this build)
 - G29, G71 | a derived row shown beyond its sources; the core checks a kind's fields | sentence 3 (counts from a private world, the invented example)
 - G16 | a caller from outside with no Grant | sentence 8, its first clause
-- MW-1 | a paid model call is carried inside its act | the filter and the invented example, when their role is bound to a paid offer
+- MW-1 | a paid model call is carried inside its act | a filter bound to a paid offer does not run (the preview says `NotFiltered`); the invented example
+- FOLD-HUB-BOUND-ROW | one yes for the hub's whole walk under a caller held first | a held preview may be asked twice for one text until the hub's next run
 
 Not requests of the core: two read verbs asked of other packs (`self-heal`: the row key of a finding in
 `heal.diagnostics.list`; `hubs`: origins by ref and by taken entity). They stand in `NOTES.md` under what is not done.

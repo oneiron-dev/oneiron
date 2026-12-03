@@ -1,8 +1,8 @@
 # pack-maker-feedback: notes of the first build
 
 `cargo check -p pack-maker-feedback` after a one-line edit: 0.59 to 0.85 s (with the workspace 0.84 to 1.04 s).
-`cargo test -p pack-maker-feedback`, build and run after such an edit: 13.3 to 14.5 s (67 unit tests, 17 doors through
-the base host; the doors' run alone 11 to 19 s). Lines of Rust: 5,418 (5,340 at the third measured run, before the last three doors), of which this build's code about 1,850 and its tests about 1,110; the rest is the pure rules ported before. Measured with
+`cargo test -p pack-maker-feedback`, build and run after such an edit: 13.3 to 14.5 s (measured at 67 unit tests and 17 doors; the
+build ends at 67 unit tests and 21 doors through the base host, whose run alone takes 11 to 12 s). Lines of Rust: 5,809 (5,340 at the third measured run, before the filter's call and the last doors), of which this build's code about 2,000 and its tests about 1,290; the rest is the pure rules ported before. Measured with
 `tools/crate_seconds.sh pack-maker-feedback` on the builders' machine while other builds ran (its load between
 24 and 50): three runs, each the median of three checks. Files opened outside the crate in this build: about 75 (the order, the rules, the
 guide, the brief and the design, 24 pages of the core's news, five names pages, the contract's declaration, body
@@ -10,9 +10,9 @@ and outside calls, the kinds and Memory's forms, the test set-up's notes, vault 
 declaration, body and tests, the hubs and self-heal packs' forms and tests, the tagging pack's call of the hub,
 the host's wire, and eleven files of the old repository).
 
-The first build holds the report with words (rung 4: route, preview, read, drop, send, retry, the outcome), the
-interview digest (rung 5), a maker's binding and the taking-in side. The automatic batch (rungs 1, 2a, 2b and 3),
-the filter and the read of a maker's issues at a code host are NOT built and NOT declared: each is listed under
+The first build holds the report with words (rung 4: route, preview with its filter, read, drop, send, retry,
+the outcome), the interview digest (rung 5), a maker's binding and the taking-in side. The automatic batch
+(rungs 1, 2a, 2b and 3) and the read of a maker's issues at a code host are NOT built and NOT declared: each is listed under
 "What is not done" with what it waits for. `PORTED.md` beside this file is the record of the pure rules ported
 before this build; this build calls them and changed one signature (`FloodWindow::admit_bucket`, added).
 
@@ -28,7 +28,13 @@ before this build; this build calls them and changed one signature (`FloodWindow
 | 6 | "Stop asking" given for one maker does not cover a send to another maker | NOT PASSED | G169 (a standing answer names its destination). Today every member's send asks |
 | 7 | A source is erased between the freeze and the send: the batch is retired and the next one holds no trace of it; an erase of an issue reaches its bundle and its signature | PASSED for the bundle; NOT PASSED for the batch and the signature | `owed::an_erase_of_an_issue_reaches_its_bundle_with_the_pack_switched_off` (a scan of every stored row for the kept bytes, the digest and the note's words); `gate::an_issue_erased_while_its_bundles_send_waits_for_the_yes_is_not_sent_by_a_later_yes`. The batch and the signature are not built (sentence 3); request MAKER-N1 for the ask that stays open |
 | 8 | A caller with no Grant lands a note through `feedback.take`: it reads nothing, a Member who is no Admin does not read `feedback.arrived`, and the flood keys are the only refusal | PASSED but for its first clause | `gate::a_note_lands_through_take_its_answer_reads_nothing_a_member_does_not_read_what_arrived_and_the_flood_keys_refuse`. NOT PASSED: "a caller with no Grant": G16; the test's caller is the Owner. Beside the flood keys the inbox refuses a shut inbox, an empty note and a note past `feedback.inbox.max_bytes` (the old inbox's own refusals) |
-| 9 | The losses. A Member cannot set one of the five risky keys, the Owner can, and with `feedback.send.plain_http` off a maker's address that is not encrypted gets no send. No verb pays; the filter and the example take their hold below the model verbs | PASSED for what is declared | `gate::a_member_cannot_set_a_risky_key_the_owner_can_and_an_address_that_is_not_encrypted_gets_no_send` (the member holds `setting.set` and sets a normal key first, so the refusal is the risky mark's); `tests::every_sending_verb_is_a_one_way_outbound_send` (no verb pays). NOT PASSED: the four other risky keys belong to the batch and are not declared; the filter is not built |
+| 9 | The losses. A Member cannot set one of the five risky keys, the Owner can, and with `feedback.send.plain_http` off a maker's address that is not encrypted gets no send. No verb pays; the filter and the example take their hold below the model verbs | PASSED for what is declared | `gate::a_member_cannot_set_a_risky_key_the_owner_can_and_an_address_that_is_not_encrypted_gets_no_send` (the member holds `setting.set` and sets a normal key first, so the refusal is the risky mark's); `tests::every_sending_verb_is_a_one_way_outbound_send` (no verb pays); the filter takes no hold of its own: it calls `model.tag` and the hub's own verbs hold what a call costs (`gate::with_a_tagger_bound_a_preview_is_filtered_and_the_filtered_bytes_are_what_leaves`, an offer that is not paid; a paid one is MW-1). NOT PASSED: the four other risky keys belong to the batch and are not declared; the invented example is not built |
+
+The filter, against the REAL `model-routing` pack with a recogniser behind its slot (`tests/feedback/tagger.rs`):
+`gate::with_a_tagger_bound_a_preview_is_filtered_and_the_filtered_bytes_are_what_leaves`,
+`gate::a_recognisers_answer_out_of_shape_leaves_the_whole_bundle_as_written_and_the_preview_says_so`,
+`gate::a_members_preview_is_filtered_under_her_own_powers`,
+`owed::an_erase_of_an_issue_takes_what_the_filter_was_handed`.
 
 Beside the gate: `gate::a_person_edits_an_interview_digest_and_her_yes_to_one_text_sends_that_text_once` (rung 5),
 `gate::a_send_to_a_makers_own_inbox_with_its_token_carries_the_kept_bytes_as_they_are` (a host no row of the
@@ -75,11 +81,11 @@ holds the encoding's token and the bundle's bytes as base64 in a fenced block) i
 | The send of a report and its outcome | REWRITE | 1,609 | `body/send.rs` 165 | DONE for a bundle and a digest |
 | The automatic batch | REWRITE | 1,189 | none | NOT STARTED |
 | The interview digest (rung 5) | REWRITE | 243 | `body/interview.rs` 125 | DONE |
-| The filter | REWRITE | 493 | `text_filter.rs` 124 (the pure rule: spans applied to a text, every free text of a bundle, one failure stops the bundle) | PART: the rule is ported and tested; the nested `model.tag` that recognises the spans is not built, so no preview is filtered |
+| The filter | REWRITE | 493 | `text_filter.rs` 124 (the pure rule: spans applied to a text, every free text of a bundle, one failure stops the bundle), `body/filter.rs` 166 (the nested `model.tag`, with the hub's forms spelt again) | DONE: a preview is filtered where a tagger is bound, and says `NotFiltered` where the filter cannot run. Not proved: a preview whose `model.tag` is held for a person (it answers that it waits) |
 
-This build added about 1,850 lines of Rust that are not tests (the body 1,030 with its shared module, the
-declaration 151, the names 231, the forms 299, the filter's pure rule 124, seven in a ported module) and about
-1,110 lines of tests (285 beside the code, 825 through the base host). The pieces it finished stand for 5,100 old lines (the bundle's spine, the maker's
+This build added about 2,000 lines of Rust that are not tests (the body 1,200 with its shared module and the
+filter's call, the declaration 153, the names 231, the forms 299, the filter's pure rule 124, seven in a ported
+module) and about 1,290 lines of tests (285 beside the code, about 1,000 through the base host). The pieces it finished stand for 5,100 old lines (the bundle's spine, the maker's
 route, the preview and the yes, the send and its outcome, the interview, the declaration).
 
 ## Rules of the old code that this build did not carry, and why
@@ -114,14 +120,13 @@ sent; the send reads the issue again at every call, as the old route gave no pay
 
 ## What is not done, each with its reason
 
-1. The filter's call (old `feedback/redaction.rs`, the server's `feedback_redaction.rs`): the nested `model.tag`.
-   The pure rule is ported (`text_filter.rs`) and no code calls it yet: every preview answers `NotFiltered` and
-   shows the bytes as written; nothing leaves without a yes to exactly those bytes. First steps of a next run:
-   the recogniser's request and answer as JSON for the tag slot (the server's old file is the case list; its
-   lines 149 to 159 and 194 to 202 pass text on with no word to the person and are NOT the case to keep), the
-   call with `Bind::Purpose("tag")` that names the place's fill turn in `binds`, the powers `model.tag`,
-   `model.bind` and `model.attempt.free` in the Grant the pack asks, `filter_bundle` over the bundle before its
-   bytes are made, and one door against the real `model-routing` pack with an offer that is not paid.
+1. Of the filter: a preview whose `model.tag` is HELD for a person answers that it waits (`Answer::waiting_on`);
+   no door proves it (it needs a caller the vault's table holds first). Each free text is one call of
+   `model.tag` (the old rule: the filter asks about exactly one text): a caller held first is then asked once
+   for each text, since one yes covers a verb once (a line for the order's reader). Until the hub's next run a
+   second ask can open under a caller held first (need FOLD-HUB-BOUND-ROW). The filter's identity (the model
+   that served) is not kept beside the bundle. A paid offer is not served (MW-1): the preview then says
+   `NotFiltered`.
 2. The automatic batch (`feedback.export`, the kinds `feedback.count`, `feedback.result`, `feedback.example`,
    `feedback.signature`, `feedback.batch`, the keys `feedback.improve`, `feedback.signatures`,
    `feedback.example.span_words`, `feedback.example.line_words`, `feedback.export.every`,

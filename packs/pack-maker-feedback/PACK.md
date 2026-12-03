@@ -5,7 +5,9 @@ sends back. Nothing else of the vault leaves through it.
 
 - `feedback.route`: for an issue, the maker of its subject, found from where the subject came from. A thing the
   owner made has no maker: its report stays in the vault.
-- `feedback.preview` builds the exact bytes of a report for its maker and keeps them as a bundle;
+- `feedback.preview` builds the exact bytes of a report for its maker and keeps them as a bundle. Where a tagger
+  is bound to the tag slot, names it recognises are replaced by their labels (`Filtered`); where none is, the
+  preview says `NotFiltered` and shows the words as written;
   `feedback.bundle.read` shows them; `feedback.bundle.drop` closes a bundle that was not sent.
 - `feedback.send` sends one kept bundle. It names the digest of the bytes that were shown: other bytes are refused.
   A send waits for a person's yes unless the Owner said otherwise. `feedback.retry` is a new act after a send
