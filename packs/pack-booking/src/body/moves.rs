@@ -5,7 +5,7 @@
 use super::deposit::deposit_key;
 use super::terms::fresh_token;
 use crate::deposit_moves::{DepositState, host_cancel_move, visitor_cancel_move, visitor_move_refund_cap};
-use super::{BookingBody, Call, SolveAsk, invitation_goes_from, booking_key, calendar_no_answer, done, encode, entity_key, full_days_shown, hold_key, host_digest, offered_while_money_is_closed, own_firing, read_row, refused, row, shown, token_digest, token_key};
+use super::{BookingBody, Call, SolveAsk, invitation_goes_from, booking_key, calendar_no_answer, done, encode, entity_key, full_days_shown, hold_key, host_digest, offered_while_money_is_closed, own_firing, page_state_key, read_row, refused, row, shown, token_digest, token_key};
 use crate::calendar_forms::{AttendeeSaid, EventPut, EventPutOutput, EventRef, EventSeen, OriginSaid, StatusSaid, TimeKindSaid, WallClock};
 use crate::civil_time::utc_wall_instant;
 use crate::forms::{BookingRef, BookingSeen, BookingShown, BookingState, CancelAsk, Cancelled, ConfirmAsk, Confirmed, DepositRow, Held, HoldAsk, HoldRow, MoveAsk, Moved, PageTerms, Pinned, PressOutcome, SlotsQuery, SlotsShown, TokenRow};
@@ -14,13 +14,13 @@ use crate::slot_occurrence::{confirm_solve_window, inclusive_occurrence, offers_
 use crate::solver::{SlotHostBinding, SolveResult, slot_duration_min};
 use crate::span::Span;
 use crate::event_type::EventType;
-use crate::{calendar, jobs, keys, kinds, purposes, receipts, words, work};
+use crate::{calendar, jobs, keys, kinds, purposes, receipts, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{BeliefState, ClaimBody, ClaimId, EntityId, Filter, NewClaim, Source, Stake, TABLE_CLAIM, WriteContext, WriterClass, claim_of_key};
 use core_pack_api::rows::scope::{Place, Window, level};
 use core_pack_api::rows::store::{Batch, Draft, RowKey};
-use core_pack_api::{ActInput, Answer, HeardChanges, HeardHow, InnerCall, WorkTry};
+use core_pack_api::{ActInput, Answer, HeardChanges, HeardHow, HeldAct, InnerCall};
 use std::collections::BTreeSet;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -33,7 +33,7 @@ impl BookingBody {
     pub(super) fn slots(&self, call: &Call, query: SlotsQuery) -> Result<Answer, Refusal> {
         let (page, pinned) = self.open_page(call, query.page, &query.page_token)?;
         let terms = self.offered(call, &page, &pinned, query.event_type)?;
-        let ask = SolveAsk { page: query.page, event_type: query.event_type, terms: &terms, window: (query.from_utc, query.to_utc), visitor_zone: &query.visitor_zone, duration_min: query.duration_min, own_session: None, except_booking: None };
+        let ask = SolveAsk { page: query.page, event_type: query.event_type, terms: &terms, window: (query.from_utc, query.to_utc), visitor_zone: &query.visitor_zone, duration_min: query.duration_min, own_session: None, except_booking: None, own_event: None };
         let solved = self.solve(call, &ask)?;
         let size = self.page_size(call);
         let from = usize::try_from(query.cursor.unwrap_or(0)).unwrap_or(usize::MAX);
@@ -57,7 +57,7 @@ impl BookingBody {
         let terms = self.offered(call, &page, &pinned, ask.event_type)?;
         let slot = Span { start: ask.start_utc, end: ask.end_utc };
         validate_slot(slot).map_err(refused)?;
-        let solve = SolveAsk { page: ask.page, event_type: ask.event_type, terms: &terms, window: inclusive_occurrence(slot).map_err(refused)?, visitor_zone: &ask.visitor_zone, duration_min: slot_duration_min(slot), own_session: Some(ask.session), except_booking: None };
+        let solve = SolveAsk { page: ask.page, event_type: ask.event_type, terms: &terms, window: inclusive_occurrence(slot).map_err(refused)?, visitor_zone: &ask.visitor_zone, duration_min: slot_duration_min(slot), own_session: Some(ask.session), except_booking: None, own_event: None };
         if !offers_slot(&self.solve(call, &solve)?.slots, slot) {
             return Err(Refusal::new(words::SLOT_TAKEN, "the slot is not offered any more"));
         }
@@ -91,41 +91,19 @@ impl BookingBody {
             let again = Confirmed { outcome: PressOutcome::Done, booking: Some(event), revision: first_revision, cancel_token: Some(cancel_token), move_token: Some(move_token), alternatives: Vec::new() };
             return Ok(done(&again, Batch::new()).ending_in(receipts::CONFIRMED));
         };
-        // Nothing confirms on a lapsed hold (BOOK-I1).
-        if is_expired(call.now(), hold.expires_at) {
-            return Err(gone());
-        }
         if ask.booker.trim().is_empty() || ask.booker.len() > BOOKER_CEILING {
             return Err(Refusal::new(words::INVALID_REQUEST, "the booker's address must be 1 to 1024 bytes"));
         }
         // The held event type must still be on the page, as the publish showed it (and no paid type is offered
         // while the money path is closed).
         let terms = self.offered(call, &page, &pinned, hold.event_type)?;
-        // UNREACHED WHILE THE MONEY PATH IS CLOSED (G58). A deposit event type confirms only on its authorised
-        // deposit, checked here so a refusal writes nothing.
-        let checkout = if terms.deposit.is_some() { Some(self.authorised_checkout(call, ask.page, ask.session)?) } else { None };
         let slot = Span { start: hold.start_utc, end: hold.end_utc };
         // The wall times the press says are the held slot's instants, checked BEFORE anything is written: no event
         // is put and then taken back.
         slot_on_the_utc_wall(ask.start_wall, ask.end_wall, slot)?;
-        // (3) Fresh availability, the session's own hold apart. The wide solve carries the alternatives; it offers
-        // the flex pool only where no ordinary slot exists in its window, so a held slot it does not offer is
-        // asked again over exactly its own interval, under the same ordinary-before-flex rule.
-        let pad = self.int(call.cx, &keys::CONFIRM_ALTERNATIVES_PAD_SECS);
-        let over = |window| SolveAsk { page: ask.page, event_type: hold.event_type, terms: &terms, window, visitor_zone: crate::civil_time::UTC, duration_min: slot_duration_min(slot), own_session: Some(ask.session), except_booking: None };
-        let wide = self.solve(call, &over(confirm_solve_window(slot, pad).map_err(refused)?))?;
-        let chosen = match binding_of(&wide, slot) {
-            Some(binding) => Some(binding),
-            None => binding_of(&self.solve(call, &over(inclusive_occurrence(slot).map_err(refused)?))?, slot),
-        };
-        // (4) Someone else took it: no event, no claim, no token.
-        let Some(binding) = chosen else {
-            let taken = Confirmed { outcome: PressOutcome::Taken, booking: None, revision: 0, cancel_token: None, move_token: None, alternatives: self.alternatives(call, &wide) };
-            return Ok(done(&taken, Batch::new()).ending_in(receipts::TAKEN));
-        };
-        let hosts = bound_hosts(&binding?)?;
-        // (5) The event: one event and one UID for the booking's life (BOOK-I2); the UID is made from the act, so
-        // a run again of this act puts the same event.
+        // (5, its request) The event: one event and one UID for the booking's life (BOOK-I2); the UID is made from
+        // the act, so a run again of this act asks the very same put. The request carries the event type's key and
+        // the held slot: the call names the event type's row and the hold's.
         let uid = format!("{}@booking.invalid", Id::of(purposes::REF, &[b"uid", call.cx.act.to_stored().as_slice()]).to_hex());
         let put = EventPut {
             uid: Some(uid),
@@ -143,9 +121,60 @@ impl BookingBody {
             meeting_link: None,
             evidence: Vec::new(),
         };
-        // The put's request carries the event type's key and the held slot: the call names the event type's row and
-        // the hold's.
-        let written = calendar_write(call, &calendar::EVENT_PUT, &put, vec![entity_key(hold.event_type), key.clone()])?;
+        // The page's rows are named too: the press opened the page by them, so a page unpublished, re-tokened or edited
+        // between the ask and the yes asks again, and the resumed confirm never meets `booking.page_gone` after its put ran.
+        let request = ActInput { args: encode(&put), binds: vec![entity_key(hold.event_type), key.clone(), entity_key(ask.page), page_state_key(ask.page)], ..ActInput::default() }.encode();
+        // UNREACHED WHILE THE MONEY PATH IS CLOSED (G58). A deposit event type confirms only on its authorised
+        // deposit, checked here so a refusal writes nothing.
+        let checkout = if terms.deposit.is_some() { Some(self.authorised_checkout(call, ask.page, ask.session)?) } else { None };
+        // (3) Fresh availability, the session's own hold apart. The wide solve carries the alternatives; it offers
+        // the flex pool only where no ordinary slot exists in its window, so a held slot it does not offer is
+        // asked again over exactly its own interval, under the same ordinary-before-flex rule.
+        let pad = self.int(call.cx, &keys::CONFIRM_ALTERNATIVES_PAD_SECS);
+        let over = |window, own_event| SolveAsk { page: ask.page, event_type: hold.event_type, terms: &terms, window, visitor_zone: crate::civil_time::UTC, duration_min: slot_duration_min(slot), own_session: Some(ask.session), except_booking: None, own_event };
+        // A confirm that waited on its held put is resumed after the yes. The core finds an inner act by its place
+        // among the act's calls, so the resumed confirm asks what became of its put where the first run made it:
+        // after the same solve's calls, BEFORE it judges that solve (which now finds the slot busy by its own event).
+        let started = |call: &Call| call.core.inner_outcome(&calendar::EVENT_PUT, &request).map(|outcome| put_answer(&calendar::EVENT_PUT, outcome)).transpose();
+        let wide = self.solve(call, &over(confirm_solve_window(slot, pad).map_err(refused)?, None))?;
+        let mut resumed = started(call)?;
+        let mut chosen = binding_of(&wide, slot);
+        if resumed.is_none() && chosen.is_none() {
+            let narrow = self.solve(call, &over(inclusive_occurrence(slot).map_err(refused)?, None))?;
+            resumed = started(call)?;
+            chosen = binding_of(&narrow, slot);
+        }
+        let resumed = match resumed {
+            Some(Err(held)) => return Ok(Answer::waiting_on(held)),
+            Some(Ok(written)) => Some(written),
+            None => None,
+        };
+        if resumed.is_some() {
+            // Handed the put that ran: the solver is asked only which hosts the slot binds, the busy time of the
+            // event this confirm's own put wrote set apart. It never puts again.
+            chosen = binding_of(&self.solve(call, &over(inclusive_occurrence(slot).map_err(refused)?, Some(slot)))?, slot);
+        } else if is_expired(call.now(), hold.expires_at) {
+            // Nothing confirms on a lapsed hold (BOOK-I1): judged when the press is made, not after a yes to its put.
+            return Err(gone());
+        }
+        // (4) Someone else took it: no event, no claim, no token. A resumed confirm whose slot binds no host any
+        // more (an event put at the place while it waited) is refused, and says so.
+        let Some(binding) = chosen else {
+            if resumed.is_some() {
+                return Err(Refusal::new(words::SLOT_TAKEN, "the slot of the event this confirm's put wrote binds no host any more"));
+            }
+            let taken = Confirmed { outcome: PressOutcome::Taken, booking: None, revision: 0, cancel_token: None, move_token: None, alternatives: self.alternatives(call, &wide) };
+            return Ok(done(&taken, Batch::new()).ending_in(receipts::TAKEN));
+        };
+        let hosts = bound_hosts(&binding?)?;
+        // (5) The put, unless the resumed confirm was handed its outcome. A put that asks makes this press wait.
+        let written = match resumed {
+            Some(written) => written,
+            None => match put_answer(&calendar::EVENT_PUT, call.core.call_verb(&calendar::EVENT_PUT, &request))? {
+                Ok(written) => written,
+                Err(held) => return Ok(Answer::waiting_on(held)),
+            },
+        };
         let event = written.event;
         // The booker and the sending account are PINNED on the booking's row: the invitation of this booking goes to
         // this address from this account, whatever the event's attendees and the page's terms say later.
@@ -168,11 +197,19 @@ impl BookingBody {
             // recorded by the hold token's digest, kept in a row that goes with the event.
             .put(row(call, token_key(event, "hold"), kinds::TOKEN, &TokenRow { digest: hold.token_digest, first_revision: written.revision })?)
             .put(row(call, key, kinds::HOLD, &HoldRow { confirmed: true, ..hold })?);
+        // The booking's facts, stated IN THIS ACT by the caller's hand as claims about the event its put just wrote,
+        // written from that event (they go with its erase), at the booking's place. The booker is the one the
+        // booking's row pins, never whoever stands first among the event's attendees later.
+        let writer = call.writer()?;
+        let facts = [(kinds::EVENT_TYPE_REF, booking.event_type.to_hex()), (kinds::SOURCE_PAGE, booking.page.to_hex()), (kinds::STATUS, "confirmed".to_owned()), (kinds::BOOKER, booking.booker.clone())];
+        let mut batch = batch;
+        for (kind, value) in facts {
+            // One claim for each fact of a booking: its origin is the event and the fact.
+            let origin = [event.to_stored().as_slice(), b"/", kind.as_str().as_bytes()].concat();
+            batch = batch.and(self.state_fact(call, &writer, booking.place, event, kind, value, origin)?);
+        }
         let out = Confirmed { outcome: PressOutcome::Done, booking: Some(event), revision: written.revision, cancel_token: Some(cancel_token), move_token: Some(move_token), alternatives: Vec::new() };
-        // The booking's facts on the event are stated by the pack's own work at the next tick: this act is not
-        // shown the event its own inner call just put (`memory.source_not_shown`; the need BOOK-N2). The work is
-        // keyed by the event and carries no word.
-        let answer = done(&out, batch).ending_in(receipts::CONFIRMED).enqueuing(work::FACTS_STATE, &event.to_stored(), Vec::new());
+        let answer = done(&out, batch).ending_in(receipts::CONFIRMED);
         // UNREACHED WHILE THE INVITATION IS CLOSED. One invitation for each booking: its job is armed once, here,
         // where the page names a mail account. A press again is answered from the recorded rows and arms nothing.
         let answer = if invitation_goes_from(page.invite_from) { answer.arming(jobs::INVITE_SEND, booking_key(event), call.cx.at) } else { answer };
@@ -180,54 +217,6 @@ impl BookingBody {
             Some(checkout_key) => answer.disarming(jobs::CHECKOUT_EXPIRE, checkout_key),
             None => answer,
         })
-    }
-
-    /// The work `booking.facts.state`: the booking's facts as claims on `calendar`'s event, written from the
-    /// event, at the booking's place. The booker is the one the booking's row pins (it goes with the event, as the
-    /// claim does); the work's own row keeps no address. A booking cancelled before the try keeps the status its
-    /// cancel stated.
-    pub(super) fn facts_state(&self, call: &Call, input: &[u8]) -> Result<Answer, Refusal> {
-        own_firing(call.cx)?;
-        let tried = WorkTry::read(input)?;
-        let Some(event) = Id::from_stored(&tried.key) else { return Ok(done(&0u64, Batch::new())) };
-        // Gone since (the event was erased, and the booking's rows with it): nothing to state.
-        let Some(kept) = call.view.get(&booking_key(event)) else { return Ok(done(&0u64, Batch::new())) };
-        let Ok(booking) = kept.read_in_form::<BookingSeen>() else { return Ok(done(&0u64, Batch::new())) };
-        // The place is the row's own, as the view gives it: never a field of its body.
-        let place = kept.place;
-        // The event must still stand at the booking's place: calendar's own word says when it does not, and then
-        // nothing is stated.
-        match call.core.call_verb(&calendar::READ, &ActInput { place: Some(place), args: encode(&EventRef { event }), ..ActInput::default() }.encode()) {
-            InnerCall::Done(_) => {}
-            InnerCall::Refused(refusal) if refusal.word.as_str().starts_with("calendar.") => return Ok(done(&0u64, Batch::new())),
-            _ => return Err(calendar_no_answer("calendar.read gave no answer about a booked event")),
-        }
-        let writer = call.writer()?;
-        let mut facts = vec![(kinds::EVENT_TYPE_REF, booking.event_type.to_hex()), (kinds::SOURCE_PAGE, booking.page.to_hex())];
-        if booking.state == BookingState::Confirmed {
-            facts.push((kinds::STATUS, "confirmed".to_owned()));
-        }
-        // The booker is the one the confirm pinned on the booking's row, never whoever stands first among the
-        // event's attendees by the time of this try.
-        if !booking.booker.is_empty() {
-            facts.push((kinds::BOOKER, booking.booker.clone()));
-        }
-        let mut batch = Batch::new();
-        let mut stated: u64 = 0;
-        for (kind, value) in facts {
-            // One claim for each fact of a booking, whatever the try: its origin is the event and the fact.
-            let origin = [event.to_stored().as_slice(), b"/", kind.as_str().as_bytes()].concat();
-            match self.state_fact(call, &writer, place, event, kind, value, origin) {
-                Ok(more) => {
-                    batch = batch.and(more);
-                    stated += 1;
-                }
-                // Stated by an earlier try, or closed by an erase: passed over.
-                Err(refusal) if ["memory.row_exists", "memory.not_shown", "memory.row_erased"].contains(&refusal.word.as_str()) => {}
-                Err(refusal) => return Err(refusal),
-            }
-        }
-        Ok(done(&stated, batch))
     }
 
     /// `booking.reschedule`: the same event at another slot, the revision up (old `execute_reschedule`).
@@ -248,10 +237,9 @@ impl BookingBody {
             return Ok(done(&Moved { outcome: PressOutcome::Done, booking: ask.booking, revision: booking.revision, alternatives: Vec::new() }, Batch::new()).ending_in(receipts::MOVED));
         }
         // A booking whose start has come is a meeting that is happening or that happened, not one at an
-        // inconvenient time. The line is the start second itself.
-        if call.now() >= booking.start_utc && !self.switch(call.cx, &keys::RESCHEDULE_AFTER_START) {
-            return Err(Refusal::new(words::NOT_MOVABLE, "a booking that has started cannot be rescheduled; the Setting booking.reschedule.after_start lets it through"));
-        }
+        // inconvenient time. The line is the start second itself, judged ONCE, at the press: a move resumed after a
+        // yes to its held put is not judged again at the yes's moment (its put already ran), see below.
+        let started = call.now() >= booking.start_utc && !self.switch(call.cx, &keys::RESCHEDULE_AFTER_START);
         // A booking is ONE slot. An event the host made a series in calendar would carry every later occurrence to
         // an hour no solve cleared: the press moves nothing, and the host moves his series in calendar.
         if seen.rrule.is_some() {
@@ -268,19 +256,52 @@ impl BookingBody {
             return Err(Refusal::new(words::NOT_MOVABLE, "a host this booking is bound to is no longer on its event type: the booking is not moved onto fewer hosts"));
         }
         let bound = terms.bound_to_hosts(&host_refs).map_err(refused)?;
-        let pad = self.int(call.cx, &keys::CONFIRM_ALTERNATIVES_PAD_SECS);
-        let over = |window| SolveAsk { page: booking.page, event_type: booking.event_type, terms: &bound, window, visitor_zone: &ask.visitor_zone, duration_min: slot_duration_min(target), own_session: None, except_booking: Some(ask.booking) };
-        let wide = self.solve(call, &over(confirm_solve_window(target, pad).map_err(refused)?))?;
-        let offered = offers_slot(&wide.slots, target) || offers_slot(&self.solve(call, &over(inclusive_occurrence(target).map_err(refused)?))?.slots, target);
-        if !offered {
-            return Ok(done(&Moved { outcome: PressOutcome::Taken, booking: ask.booking, revision: booking.revision, alternatives: self.alternatives(call, &wide) }, Batch::new()).ending_in(receipts::TAKEN));
-        }
         // The event is put AT THE INSTANTS JUST CHECKED: a UTC instant, in no zone, as the confirm puts it. An event
         // the host edited in calendar into a wall time in a zone would otherwise read the target's wall time in that
-        // zone and land at other instants than the ones the solve cleared.
+        // zone and land at other instants than the ones the solve cleared. The request is made from the event as
+        // `calendar.read` gave it: the call names the event's row.
         let moved = EventPut { start: ask.start_wall, end: Some(ask.end_wall), time_kind: TimeKindSaid::Absolute, zone: None, ..put_of(&seen) };
-        // The request is made from the event as `calendar.read` gave it: the call names the event's row.
-        let written = calendar_write(call, &calendar::EVENT_PUT, &moved, vec![entity_key(ask.booking)])?;
+        // The rows the checks above were made from are named too (the booking's row, its event type's): one of them
+        // changed between the ask and the yes asks again, so the resumed move judges the rows the yes covered and
+        // nothing it judges again can refuse after the put ran.
+        let request = ActInput { args: encode(&moved), binds: vec![entity_key(ask.booking), booking_key(ask.booking), entity_key(booking.event_type)], ..ActInput::default() }.encode();
+        let pad = self.int(call.cx, &keys::CONFIRM_ALTERNATIVES_PAD_SECS);
+        let over = |window| SolveAsk { page: booking.page, event_type: booking.event_type, terms: &bound, window, visitor_zone: &ask.visitor_zone, duration_min: slot_duration_min(target), own_session: None, except_booking: Some(ask.booking), own_event: None };
+        // A move that waited on its held put is resumed after the yes and asks what became of it where the first run
+        // made it: after the same solve's calls, before it judges that solve (the event sits at the target now).
+        // Handed the put that ran, it neither answers `taken` nor puts again. The put's answer was made from the
+        // event's row, so the core may hold it back (done, not at hand): the put is done, and the event's revision is
+        // read again.
+        let put_started = |call: &Call| match call.core.inner_outcome(&calendar::EVENT_PUT, &request) {
+            Some(InnerCall::DoneNotAtHand(_)) => self.event_seen(call, ask.booking).map(|now| Some(Ok(EventPutOutput { event: ask.booking, revision: now.revision, created: false }))),
+            outcome => outcome.map(|outcome| put_answer(&calendar::EVENT_PUT, outcome)).transpose(),
+        };
+        let wide = self.solve(call, &over(confirm_solve_window(target, pad).map_err(refused)?))?;
+        let mut resumed = put_started(call)?;
+        let mut offered = offers_slot(&wide.slots, target);
+        if resumed.is_none() && !offered {
+            offered = offers_slot(&self.solve(call, &over(inclusive_occurrence(target).map_err(refused)?))?.slots, target);
+            resumed = put_started(call)?;
+        }
+        let resumed = match resumed {
+            Some(Err(held)) => return Ok(Answer::waiting_on(held)),
+            Some(Ok(written)) => Some(written),
+            None => None,
+        };
+        // "The booking has started" refuses the press only, before any put: never a move whose put ran.
+        if resumed.is_none() && started {
+            return Err(Refusal::new(words::NOT_MOVABLE, "a booking that has started cannot be rescheduled; the Setting booking.reschedule.after_start lets it through"));
+        }
+        if resumed.is_none() && !offered {
+            return Ok(done(&Moved { outcome: PressOutcome::Taken, booking: ask.booking, revision: booking.revision, alternatives: self.alternatives(call, &wide) }, Batch::new()).ending_in(receipts::TAKEN));
+        }
+        let written = match resumed {
+            Some(written) => written,
+            None => match put_answer(&calendar::EVENT_PUT, call.core.call_verb(&calendar::EVENT_PUT, &request))? {
+                Ok(written) => written,
+                Err(held) => return Ok(Answer::waiting_on(held)),
+            },
+        };
         if written.event != ask.booking {
             return Err(calendar_no_answer("calendar.event.put answered another event than the booking's"));
         }
@@ -316,7 +337,22 @@ impl BookingBody {
         // A cancel already SAID IN CALENDAR and not heard yet (the pack's row still says confirmed) is the host's, the
         // first one: this press records it as the hearing would and cancels nothing a second time, whoever presses.
         let seen = self.event_seen(call, ask.booking)?;
-        let (state, said, revision) = if seen.status == StatusSaid::Cancelled {
+        // A cancel that waited on its held `calendar.event.cancel` is resumed after the yes and asks what became of
+        // it where the first run made it (after the same read): the event it cancelled reads cancelled now, and is
+        // not taken for the host's own cancel.
+        let request = ActInput { args: encode(&EventRef { event: ask.booking }), binds: vec![entity_key(ask.booking)], ..ActInput::default() }.encode();
+        let resumed = match call.core.inner_outcome(&calendar::EVENT_CANCEL, &request) {
+            None => None,
+            // Done, its answer held back (it was made from the event's row): the event read above is the cancelled one.
+            Some(InnerCall::DoneNotAtHand(_)) => Some(EventPutOutput { event: ask.booking, revision: seen.revision, created: false }),
+            Some(outcome) => match put_answer(&calendar::EVENT_CANCEL, outcome)? {
+                Ok(written) => Some(written),
+                Err(held) => return Ok(Answer::waiting_on(held)),
+            },
+        };
+        let (state, said, revision) = if let Some(written) = resumed {
+            if by_owner { (BookingState::CancelledByHost, "cancelled;host", written.revision) } else { (BookingState::CancelledByVisitor, "cancelled;visitor", written.revision) }
+        } else if seen.status == StatusSaid::Cancelled {
             (BookingState::CancelledByHost, "cancelled;host", seen.revision)
         } else if seen.rrule.is_some() {
             // A booking is ONE slot, and `calendar.event.cancel` ends the whole event, rule and all (calendar names no
@@ -324,7 +360,10 @@ impl BookingBody {
             // the host's series. It cancels nothing, as the move moves nothing; the host ends his series in calendar.
             return Err(Refusal::new(words::NOT_MOVABLE, "the booking's event was made a series in calendar: a press cancels one booked slot, not a series; its host cancels it in calendar"));
         } else {
-            let written = calendar_write(call, &calendar::EVENT_CANCEL, &EventRef { event: ask.booking }, vec![entity_key(ask.booking)])?;
+            let written = match put_answer(&calendar::EVENT_CANCEL, call.core.call_verb(&calendar::EVENT_CANCEL, &request))? {
+                Ok(written) => written,
+                Err(held) => return Ok(Answer::waiting_on(held)),
+            };
             if by_owner { (BookingState::CancelledByHost, "cancelled;host", written.revision) } else { (BookingState::CancelledByVisitor, "cancelled;visitor", written.revision) }
         };
         let after = BookingSeen { state, revision, ..booking.clone() };
@@ -534,18 +573,15 @@ fn calendar_call<T: Serialize, O: DeserializeOwned>(call: &Call, verb: &Name, ar
     }
 }
 
-/// A write of `calendar`'s (`calendar.event.put`, `calendar.event.cancel`) at the call's place. The call names in
-/// `binds` every row its request is made from: held, the ask freezes them.
-///
-/// A HELD write is NOT waited on: the press ends refused, and the held write ends with it (an act that ends
-/// refused ends its held inner act), so no event is left with no booking. A body that waited would run again
-/// after the yes and solve again BEFORE it reaches this call: the solve would then find the slot busy by the very
-/// event the write just put, answer `taken` and leave that event standing. A body cannot tell its first run from
-/// the run again (the need BOOK-N3).
-fn calendar_write<T: Serialize>(call: &Call, verb: &Name, args: &T, binds: Vec<RowKey>) -> Result<EventPutOutput, Refusal> {
-    match call.core.call_verb(verb, &ActInput { args: encode(args), binds, ..ActInput::default() }.encode()) {
-        InnerCall::Done(bytes) => postcard::from_bytes(&bytes).map_err(|_| calendar_no_answer(&format!("the answer of {verb} does not read"))),
-        InnerCall::Held(_) => Err(calendar_no_answer(&format!("{verb} is held for an ask of its own, and this press does not wait on it: a caller for whom {verb} asks cannot press"))),
+/// The answer of a write of `calendar`'s (`calendar.event.put`): its output, or the hold of the inner act this
+/// press then waits on (an act that ends refused ends its held inner act, so no event is left with no booking). A
+/// press resumed after the yes asks `inner_outcome` with the same request before it does its reads again, and is
+/// handed the write that ran: it never writes twice. The call names in `binds` every row its request is made
+/// from: held, the ask freezes them.
+fn put_answer(verb: &Name, answer: InnerCall) -> Result<Result<EventPutOutput, HeldAct>, Refusal> {
+    match answer {
+        InnerCall::Done(bytes) => postcard::from_bytes(&bytes).map(Ok).map_err(|_| calendar_no_answer(&format!("the answer of {verb} does not read"))),
+        InnerCall::Held(held) => Ok(Err(held)),
         InnerCall::Refused(refusal) => Err(calendar_no_answer(&format!("{verb} was refused: {}", refusal.word))),
         InnerCall::DoneNotAtHand(_) => Err(calendar_no_answer(&format!("{verb} is done and its answer is not at hand"))),
     }
