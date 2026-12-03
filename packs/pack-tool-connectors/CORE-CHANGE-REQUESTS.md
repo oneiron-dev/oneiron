@@ -15,20 +15,20 @@
 
 ## Known by the brief's ids (not filed again)
 
-- G19 | a request whose host is a row made at admission | sentences 1, 3, 8, 9: every request to a server's host stops at the Gate (`gate.read_outside_not_a_read` for a read, `gate.request_not_declared` for an effect)
+- G19 | a request whose host is a row made at admission, with an outcome entry of the pack for its effect | sentences 1, 3, 8, 9. The core's request table sorts and prices, it does not admit: a request naming a kept login the Owner bound leaves. So the PACK refuses: every write, send and destructive call ends `tools.outcome_not_taken` before it is journalled, until an outcome entry can take what became of it
 - G6 | one answer for a named list of core writes | sentences 1 and 3: the slate's one yes does not run `tools.admit`; a second call admits what the accepted slate names
 - G92 | the preview of a held call rendered by the body over the caller's view | sentence 1 (the delete's preview names what it would delete)
-- G8 | a server as an outside party with a ceiling on the class of data it is shown | sentence 8 (a call from a run that read a row above the tool's ceiling)
+- G8 | a server as an outside party with a ceiling on the class of data it is shown | sentence 8 (a call from a run that read a row above the tool's ceiling). Until then the PACK refuses every call of a tool whose ceiling would bind (below `Header`): `tools.ceiling_not_enforced`
 - G27 | the class of `tools.call` read from the tool's row | none: three verbs, one for each class (`CHOICE[call-class]`)
 - G124 | the binding of a login names its issuer | none of the gate; the hold of a changed issuer is not built
 - G5 | a login lent as a session into a fenced child process | none of the gate; a child-process server is not built
-- the trial's CR-connectors-1 | a Grant's power and a Check-in mode row that name one tool | sentence 1 in part: a slate row's mode (always ask, ask when unsure) is not applied to a call of that one tool; only "never allow" is, by the pack
+- the trial's CR-connectors-1 | a Grant's power and a Check-in mode row that name one tool | sentence 1 in part: a slate row's mode "always ask" or "ask when unsure" cannot be applied to a call of that one tool. Until then the PACK refuses every call of a tool accepted under one of them: `tools.mode_not_honoured` (a row that names no mode, or "always allow", is called under its verb's class)
 - the trial's CR-connectors-3 | a repeat of a call after its outcome answers in the verb's output form | none of the gate
 
 ## Built by the core since the brief (checked against the guide)
 
 - G1 (a port between packs): used; `tools.module` with a filler named by the server's row.
-- G7 (the answer of a read outside inside the act): used by `tools.call.read` and the listing of a tool server; no door reaches it because of G19.
+- G7 (the answer of a read outside inside the act): used by `tools.call.read` and the listing of a tool server; no door reaches a reply: the pack makes no call whose ceiling it cannot enforce (G8), and the fixture's tools are below `Header`.
 - G81 (a job armed for one row): used; `tools.refresh.due` for one server.
 - G80 (a Setting at a row): NOT used; the keys sit at the vault (see NOTES, "not done").
 - MARK (`KeyDecl::risky()`): used; three risky keys.

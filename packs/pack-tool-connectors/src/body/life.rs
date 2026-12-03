@@ -295,7 +295,8 @@ impl ToolsBody {
                 // it); only a wider shape it replaces, that waited for a yes, ends that wait.
                 Some(was) if was.state == ToolState::Admitted && next.state != ToolState::Flagged && narrows(&was, &next) => {
                     changed |= was.staged.is_some();
-                    ToolRow { state: ToolState::Admitted, ..next }
+                    // The mode the accepted slate gave the tool stays with it: a narrowing asks no new yes.
+                    ToolRow { state: ToolState::Admitted, accepted_mode: was.accepted_mode, ..next }
                 }
                 Some(was) if was.state == ToolState::Admitted && next.state != ToolState::Flagged => {
                     changed |= was.staged.as_ref().is_none_or(|staged| staged.hash != next.hash);

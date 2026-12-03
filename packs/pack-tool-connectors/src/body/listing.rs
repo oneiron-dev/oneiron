@@ -203,7 +203,8 @@ fn lines(text: &str) -> Vec<String> {
 
 impl ToolsBody {
     /// Lists a server's tools. A module answers inside the vault; a description file is handed in and translated;
-    /// a tool server is asked by a request, which leaves only when a row of the pack's requests names its host.
+    /// a tool server is asked by a request (`tools/list`: no argument of a caller is in it; with the server's login
+    /// bound it leaves to that login's destination).
     pub(super) fn list(&self, cx: &ActContext, core: &dyn CoreCalls, server: Id, login: Option<Id>, transport: &Transport, pinned: Option<&str>, asked_revision: &str, document: &[u8]) -> Result<Listing, Stop> {
         let bounds = self.bounds(cx);
         let refused = |why: String| refuse(words::LISTING_REFUSED, why);

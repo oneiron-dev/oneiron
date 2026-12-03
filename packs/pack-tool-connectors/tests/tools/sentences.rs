@@ -256,7 +256,7 @@ fn the_server_adds_a_tool_the_old_tool_stays_in_force_and_the_new_one_waits_for_
 /// the admission and is refused for the data ceiling that cannot be enforced (G8); the delete, called explicitly,
 /// is refused for the outcome that cannot be taken (G19). Neither request is made.
 #[test]
-fn a_server_with_a_reading_and_a_deleting_tool_is_registered_accepted_and_attested_and_each_call_reaches_the_exit_under_its_own_class() {
+fn a_server_with_a_reading_and_a_deleting_tool_is_registered_accepted_and_attested_and_each_call_is_refused_for_what_cannot_be_honoured() {
     let service = server();
     let mut vault = open(&service);
     let server = in_force(&mut vault, "notes", &[READ, DELETE]);
@@ -319,7 +319,7 @@ fn a_refresh_changes_a_narrowed_tool_in_place_stages_a_widened_one_beside_the_on
 /// off a destructive call needs no `explicit` and is not previewed (it is refused for its outcome, G19, like every write).
 /// Each change is the Owner's and leaves its row in the list of changes.
 #[test]
-fn with_the_screen_switched_off_a_listing_is_not_screened_and_with_the_preview_off_a_destructive_call_is_made_at_once() {
+fn with_the_screen_switched_off_a_listing_is_not_screened_and_with_the_preview_off_a_destructive_call_is_not_previewed() {
     let service = server();
     let mut vault = open(&service);
     let changes = |vault: &mut Vault| {

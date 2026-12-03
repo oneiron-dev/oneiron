@@ -14,8 +14,8 @@ fn rows_of(vault: &mut Vault, kind: &Name) -> Vec<(RowKey, Row)> {
 /// A server that is disabled or removed sends nothing: the switch puts every tool row of the server again in the
 /// same batch, so the version a journalled write was bound to (`BoundEnvelope::of_row`, the tool row as the call
 /// read it) is not the version at the send, and the Gate's fence refuses it (`gate.envelope_changed`) before
-/// anything leaves. The dispatch itself is not reached here: no write leaves today without a kept login, and the
-/// test host keeps none (the brief's G19); what this door proves is the change of every bound version.
+/// anything leaves. The dispatch itself is not reached here: the pack journals no write yet (every write is refused
+/// naming the brief's G19, its outcome cannot be taken); what this door proves is the change of every bound version.
 #[test]
 fn a_server_that_is_disabled_or_removed_changes_the_version_of_every_tool_row_a_journalled_write_was_bound_to() {
     let service = server();

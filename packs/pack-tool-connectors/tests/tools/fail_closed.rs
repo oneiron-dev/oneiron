@@ -39,6 +39,25 @@ fn a_tool_accepted_under_an_asking_mode_is_refused_naming_the_mode_with_a_bound_
     assert!(service.seen().is_empty(), "nothing reached the server");
 }
 
+/// A tool accepted under "always ask" that the server then narrows comes into force in place with no new yes, and
+/// KEEPS the mode its row was accepted under: attested again, its call is still refused naming the mode.
+#[test]
+fn a_tool_accepted_under_always_ask_that_narrows_in_place_keeps_its_mode_and_is_still_refused() {
+    let service = server();
+    let mut vault = open(&service);
+    let ids = |allowed: &[&str]| document_with(&[READ, DELETE], json!({"type": "string", "enum": allowed}));
+    let registered: ServerAnswer = vault.owner(verbs::REGISTER, &RegisterArgs { document: ids(&["n1", "n2"]), ..register_args("notes", &[]) }, home());
+    let server = registered.server;
+    accept_under(&mut vault, server, registered.slate_waiting.expect("a slate waits"), Some(slate::Mode::AlwaysAsk));
+    let narrowed: ServerAnswer = vault.owner(verbs::REFRESH, &RefreshArgs { server, document: ids(&["n1"]) }, home());
+    assert_eq!((narrowed.admitted, narrowed.staged, narrowed.slate_waiting), (2, 0, None), "the narrowing is in force with no new slate");
+    let _: ServerAnswer = vault.owner(verbs::ATTEST, &AttestArgs { server, declaration_hash: narrowed.declaration_hash }, home());
+    let read = tool(&mut vault, server, "read_note");
+    let refusal = refused(vault.owner_answer(verbs::CALL_READ, &call_args(server, &read, false), home()));
+    assert_eq!(refusal.word, words::MODE_NOT_HONOURED, "{refusal:?}");
+    assert!(service.seen().is_empty(), "nothing reached the server");
+}
+
 /// With the server's login bound and every row under "always allow": a read of a tool whose data ceiling binds is
 /// refused naming G8, an explicit delete is refused naming G19 before anything is journalled, ticks send nothing,
 /// no request reaches the server, and no row of the pack holds the login's value.

@@ -52,7 +52,7 @@ pub fn document_with(ops: &[Op], id_schema: Value) -> Vec<u8> {
 
 /// A stand-in for the server on loopback, at the exact paths of the description file's two operations for the note
 /// `n1`, each answering the status its description documents (200, a JSON body). No provider's shape is claimed:
-/// it is the fixture's own API. A test counts what it saw (nothing, while a request to its host cannot leave, G19).
+/// it is the fixture's own API. A test counts what it saw (nothing: the pack makes no call it cannot honour).
 pub fn server() -> Service {
     let note = || Answer::new(200, br#"{"id":"n1","text":"a note"}"#.to_vec());
     Service::start(vec![Route::new("GET", "/api/read_note/n1", move |_| note()), Route::new("DELETE", "/api/delete_note/n1", move |_| note())])

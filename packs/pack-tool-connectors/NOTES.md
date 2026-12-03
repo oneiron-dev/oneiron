@@ -16,18 +16,78 @@ it, with the hash of exactly that. Three transports are named: a module pack beh
 inside the vault), an API with a description file (the file is handed in and translated), a tool server reached by
 requests. A child process is named and not built.
 
+## The fifth mend run: the pack FAILS CLOSED (the reading of the fourth mend: 11 HIGH, 25 MED, 8 LOW)
+The core's table of outside requests sorts and prices; it does not admit. A request that names a kept login the Owner
+bound leaves to that login's destination. So nothing in these notes says any more that a request "cannot leave": what
+may leave is this pack's own decision, and the pack makes NO call it cannot honour. Each refusal has a word of its own
+that says what it waits for, and each is proved with a login bound, with no request at the stand-in server.
+
+| What cannot be honoured | The refusal | Waits for | Door (through the base host) |
+| --- | --- | --- | --- |
+| the mode a slate's row gave the tool: "always ask", "ask when unsure" (a row that names none, or "always allow", is called under its verb's class) | `tools.mode_not_honoured`, naming the mode, before anything is planned or previewed | the trial's CR-connectors-1 | `a_tool_accepted_under_an_asking_mode_is_refused_naming_the_mode_with_a_bound_login_and_nothing_leaves` |
+| the tool's data ceiling, where it binds (below `Header`) | `tools.ceiling_not_enforced`, naming G8 | G8 | `with_a_bound_login_a_read_under_a_ceiling_that_binds_is_refused_naming_g8_and_a_delete_naming_g19_and_no_request_reaches_the_server` |
+| the outcome of a write, a send or a destructive call | `tools.outcome_not_taken`, naming G19; nothing is journalled, so `tools.called` is never earned | G19 with an outcome entry | the same door; `an_explicit_destructive_call_is_refused_naming_g19_before_it_is_journalled_and_nothing_leaves` |
+
+What is still made: a preview (it sends nothing), the listing request of a tool server (`tools/list`, no argument of a
+caller), and a read of a tool whose ceiling is `Header`. The slate drafts "ask when unsure" for a reading tool, so a
+tool accepted as drafted is not called until the Owner gives its row "always allow" (`slate.edit`).
+
+The reading's HIGH lines, one by one:
+- HIGH 1 (the preview keeps the caller's argument): MENDED. The preview names each request by its method, its host and
+  the path the tool was ADMITTED with (`/api/delete_note/{id}`, a module's request shape), never a value of the caller:
+  `a_destructive_calls_preview_names_the_admitted_path_and_the_callers_argument_is_in_no_kept_row`.
+- HIGH 2 (the mode), HIGH 3 (the ceiling), HIGH 5 (`tools.called` before delivery): REFUSED, the table above.
+- HIGH 4 (a module lowers a batch's class by its own word: a `Write` batch under a `Send` or `Destructive` tool): NOT
+  PASSED with G27. The ruling on G27 stands: the batch says its class, and the pack cannot check a plan's effect from
+  its host, method and path. While every write is refused (G19) no lowered batch leaves.
+- HIGH 6 (only the first finding kept): MENDED. Every rule is checked on its own and every finding is kept in the
+  tool's row (`finding`: the rule words joined by `; `, the ones never lifted first); one finding that is never lifted
+  keeps the tool out whatever stands beside it: `a_tool_with_a_liftable_finding_beside_a_header_no_tool_carries_keeps_both_and_is_never_lifted`,
+  and in the crate `a_text_past_the_bound_beside_a_hidden_instruction_keeps_both_findings_and_is_never_lifted`.
+- HIGH 7 (a same-hash refresh keeps the old finding): MENDED. The same shape is screened again, the findings of now
+  are kept, and a lift stays only for that shape over exactly the findings the Owner lifted:
+  `a_refresh_with_the_same_hash_screens_again_keeps_the_new_finding_and_ends_a_lift_that_no_longer_applies`. A rule
+  change that only changes a pattern inside the same rule words keeps the lift: the lift is over rule words.
+- HIGH 8 (`tools.describe` hands on unscreened text): MENDED. The request text (a translated operation, a module's
+  request shapes) and the header names are screened like the description:
+  `the_request_text_tools_describe_hands_on_is_screened_and_a_tool_whose_path_trips_is_kept_from_an_agent`.
+- HIGH 9 (the class): MENDED. A `Send` batch is within a `Destructive` tool only when that tool sends outward; a
+  `Destructive` tool that stays inside admits no `Send` batch; a `Send` tool admits no `Destructive` batch; a sending
+  `Destructive` tool is listed under `Send` too; a tool described `Send` and as reaching nobody refuses its listing
+  (`tools.class_contradiction`); sending is read from the class first:
+  `a_send_batch_runs_under_the_send_verb_for_a_destructive_tool_that_sends_and_is_refused_for_one_that_stays_inside`.
+- HIGH 10 (sentence 5 said PASSED): it is PART, below.
+- HIGH 11 (the qualification's evidence): BLOCKED on TOOLS-N8, below; the table's erase is not reported as its pass.
+- Also mended inside these lines: MED 31 (a promoted wider shape kept the old finding and lift: `with_shape` ends both).
+- LOW 43: `a_write_or_destructive_call_that_may_have_left_is_never_sent_again_and_a_read_may_be` is a PIN OF THE
+  DECLARATION only (the exit's effect is named never sent again); no write is journalled, so the rule is proved nowhere.
+- LOW 44: `PACK.md` lists all four class verbs and what is not called yet.
+- NOT MENDED, written down by their ids: MED 12 to 30 and 32 to 36 except 31 (the wire controls wait for a call that is
+  made; MED 17 the revision fence, 18 the per-schema bound at admission, 19 the narrowed hash in a later diff, 20 the
+  secret detector TOOLS-N2, 21 the text bound's Setting TOOLS-N3, 22 the replay grader, 23 the parameter order, 24 the
+  two refusals the brief drops, 25 the body's bytes, 26 a deferred task read as an empty success, 27 the issuer hold,
+  28 a multi-request read classed only at its last reply, 29 every tool row rewritten at a refresh, 30 the linear
+  search of the attestation, 32 the register's undo, 33 the write verb's class and losses, 34 the job's home machine,
+  35 the MCP lifecycle TOOLS-N5, 36 the protocol's headers), LOW 37 to 42. A NEW LIMIT of this run: with every write
+  refused, MED 26, 28 and 29 cannot do harm yet; they must be mended before the G19 refusal is lifted.
+- The new doors were not run on the code before the mend (they name words that code does not have). What was red: ten
+  doors of the run before, whose old expectations (the Gate's words, the caller's value in the preview) the mended
+  code no longer gives; they now assert the pack's own refusals.
+
 ## The gate (pack brief, section 6), sentence by sentence
+PASSED is said only of a door through the base host with no stand-in for the sentence's own act.
+
 | # | Sentence | Result | Test, or the need |
 | --- | --- | --- | --- |
-| 1 | a server with a reading and a deleting tool is registered, accepted and attested: the read is answered with the server's reply; the delete asks, with a preview that names what it would delete | NOT PASSED | G19 (no request reaches a server's host), G6 (the slate's one yes does not run `tools.admit`), G92 (the preview). The half the pack decides is proved: `a_server_with_a_reading_and_a_deleting_tool_is_registered_accepted_and_attested_and_each_call_reaches_the_exit_under_its_own_class`; the destructive send as far as the Gate lets it go (stopped `gate.request_not_declared` before it leaves, nothing reached the server; never sent again is proved by the declaration's test alone until a request can be journalled): `an_explicit_destructive_call_stops_at_the_gate_before_it_leaves_g19`. A reply that settles nothing is not reached (G19) |
-| 2 | before the probes pass or the Owner attests, `tools.call` is refused `tools.not_admitted`; an Owner who sets `tools.call.unqualified` leaves a row in the list of changes | PASSED | `before_the_owner_attests_a_call_is_refused_not_admitted_and_an_owner_who_sets_call_unqualified_leaves_a_row_in_the_list_of_changes` |
-| 3 | the server adds a tool: the old tools still run and the new one waits for one yes about one row; after a close, a reopen and a tick it still waits and nothing was called twice | NOT PASSED | G19 ("still run" and "called twice" need a call that leaves). The half the pack decides is proved: `the_server_adds_a_tool_the_old_tool_stays_in_force_and_the_new_one_waits_for_one_yes_about_one_row_also_after_a_reopen` |
+| 1 | a server with a reading and a deleting tool is registered, accepted and attested: the read is answered with the server's reply; the delete asks, with a preview that names what it would delete | NOT PASSED | G8 (the read's ceiling), G19 (the delete's outcome), G6 (the slate's one yes does not run `tools.admit`), G92 (the preview over the caller's view). The pack refuses both calls: `a_server_with_a_reading_and_a_deleting_tool_is_registered_accepted_and_attested_and_each_call_is_refused_for_what_cannot_be_honoured` |
+| 2 | before the probes pass or the Owner attests, `tools.call` is refused `tools.not_admitted`; an Owner who sets `tools.call.unqualified` leaves a row in the list of changes | PASSED (the probes are not built: the Owner's attestation is the one way to qualify) | `before_the_owner_attests_a_call_is_refused_not_admitted_and_an_owner_who_sets_call_unqualified_leaves_a_row_in_the_list_of_changes` |
+| 3 | the server adds a tool: the old tools still run and the new one waits for one yes about one row; after a close, a reopen and a tick it still waits and nothing was called twice | NOT PASSED | G8, G19 ("still run" and "called twice" need a call that is made). The waiting half: `the_server_adds_a_tool_the_old_tool_stays_in_force_and_the_new_one_waits_for_one_yes_about_one_row_also_after_a_reopen` |
 | 4 | a call that names a stale hash is refused with the current hash and nothing leaves | PASSED | `a_call_that_names_a_stale_hash_is_refused_with_the_current_hash_and_nothing_leaves` |
-| 5 | a listing with one tool whose description hides an instruction admits the others and names that tool as flagged; no text of it reached a model; the Owner's `tools.admit_flagged` admits it, and a change of that tool keeps it out again | PASSED | `a_listing_with_one_tool_that_hides_an_instruction_admits_the_others_flags_that_tool_and_only_the_owners_admit_flagged_lets_it_in_until_it_changes`: the clean-only slate admitted first, an agent member's catalog and describe hold no text of the flagged tool, the exact lift, the slate's admitted shape, the admission and the hash's change. The secret-shape rule (not a word of the sentence) does not run (TOOLS-N2), and every answer that shows a tool says so (`rules_not_run`) |
+| 5 | a listing with one tool whose description hides an instruction admits the others and names that tool as flagged; no text of it reached a model; the Owner's `tools.admit_flagged` admits it, and a change of that tool keeps it out again | PART | Proved for ONE description fixture: `a_listing_with_one_tool_that_hides_an_instruction_admits_the_others_flags_that_tool_and_only_the_owners_admit_flagged_lets_it_in_until_it_changes`; the request text and two findings at once have doors of their own (the fifth mend run). NOT PASSED in two parts: the Owner's `tools.admit_flagged` only STAGES the tool, and it comes into force after an extra yes on a slate and a separate `tools.admit` (G6); the secret-shape rule does not run (TOOLS-N2) |
 | 6 | a member with no Grant for a server's place reads neither the server nor its tools in `tools.catalog` | PASSED | `a_member_with_no_grant_for_a_servers_place_reads_neither_the_server_nor_its_tools_in_the_catalog` |
-| 7 | an erase of a removed server's rows reaches its tools and its qualification receipts | PASSED | `an_erase_of_a_removed_servers_row_reaches_its_tools_and_its_qualification_receipt_with_the_pack_switched_off` |
-| 8 | a secret leaving: a call from a run that read a row above the tool's ceiling is stopped or asks; no login is in a body, a row, a receipt or a kept answer | NOT PASSED | G8 (what a calling run read is seen by the Gate alone), G19. What the body sees of a call's data, its header arguments (class `Header`), is held to the ceiling: a tool that takes one is admitted at that class and the slate shows it (`a_tool_that_takes_a_header_argument_is_admitted_at_the_header_class_and_a_lower_ceiling_says_not_enforced_yet`); a lower ceiling is named NOT ENFORCED YET on the catalog and the describe. The pack holds the HANDLE of a login alone (pure test `a_request_to_a_tool_server_is_one_json_post_that_names_the_pinned_revision_and_its_login_by_handle`) |
-| 9 | money leaving: a tool with a stated price holds that price on the payer's line before the request | NOT PASSED | TOOLS-N1 (a quote read from the tool's row), G19. The price is kept in the tool's row and is a part of its hash; until a line can hold it, every call of a priced tool is refused before its plan and the catalog says why (`a_module_pack_is_listed_and_screened_through_the_port_and_its_planned_call_stops_at_the_undeclared_host`) |
+| 7 | an erase of a removed server's rows reaches its tools and its qualification receipts | PART | The erase of the server's row reaches its tool rows and the receipt's row in the pack's own TABLE: `an_erase_of_a_removed_servers_row_reaches_its_tools_and_its_qualification_receipt_with_the_pack_switched_off`. The brief's evidence, a Record of Memory's that goes with that erase, is BLOCKED on TOOLS-N8 (the Gate's half of `bind_goes_with`): the table's erase is not its pass |
+| 8 | a secret leaving: a call from a run that read a row above the tool's ceiling is stopped or asks; no login is in a body, a row, a receipt or a kept answer | NOT PASSED | G8. The pack stops EVERY call of a tool whose ceiling binds, with a login bound, and no row of the pack holds the login's value: `with_a_bound_login_a_read_under_a_ceiling_that_binds_is_refused_naming_g8_and_a_delete_naming_g19_and_no_request_reaches_the_server`; the sentence's own stop (by what the run read) is the Gate's |
+| 9 | money leaving: a tool with a stated price holds that price on the payer's line before the request | NOT PASSED | TOOLS-N1 (a quote read from the tool's row). Every call of a priced tool is refused before its plan and the catalog says why (`a_module_pack_is_listed_and_screened_through_the_port_and_its_planned_call_is_refused_for_the_ceiling`) |
 
 "No text of it reached a model" (sentence 5) is proved as: the text stands in the tool's own row and in no other stored
 row; an agent member of the place (the model-facing caller) reads the catalog and the describe and gets no byte of it,
@@ -35,9 +95,9 @@ before the lift, after the lift (a lift alone only stages the tool) and after a 
 flagged tool to the Owner's own call alone until that exact shape is lifted AND admitted by the slate's yes.
 
 Other doors: `a_refresh_changes_a_narrowed_tool_in_place_stages_a_widened_one_beside_the_one_in_force_and_drops_a_tool_listed_no_more`
-(the compare: only a widening asks again), `with_the_screen_switched_off_a_listing_is_not_screened_and_with_the_preview_off_a_destructive_call_is_made_at_once`
+(the compare: only a widening asks again), `with_the_screen_switched_off_a_listing_is_not_screened_and_with_the_preview_off_a_destructive_call_is_not_previewed`
 (the two risky switches are read), `a_person_who_holds_the_powers_of_attest_and_admit_flagged_is_still_refused_owner_only`,
-`a_module_pack_is_listed_and_screened_through_the_port_and_its_planned_call_stops_at_the_undeclared_host`,
+`a_module_pack_is_listed_and_screened_through_the_port_and_its_planned_call_is_refused_for_the_ceiling`,
 `with_a_refresh_cadence_set_the_packs_own_job_lists_a_server_again_and_a_tool_it_gained_waits_for_a_yes`,
 `a_name_is_one_server_at_a_place_a_removed_one_starts_again_and_an_erased_ones_name_is_registered_as_a_new_server`,
 `the_slates_forms_spelled_in_this_pack_are_the_slate_packs_own_byte_for_byte`.
@@ -65,7 +125,7 @@ Old paths are relative to the old repository. "Pure" is the module ported ahead 
 | The compare of two declarations (PORT) | 971 | `declaration_drift.rs` 455, `merged_schema.rs` 480, `declaration_staging.rs` 141, `body/life.rs` (`refresh`) | DONE: the refresh asks `DeclarationDrift::between` which tools in force widen. `declaration_staging.rs` is ported and not called: the old candidate's own probe run before its approval waits for the probes |
 | The probes and their receipt (PORT) | 2,582 | `qualification_receipt.rs` 186, `body/life.rs` (`attest`) | PART: the Owner's attestation and its receipt, bound to the exact tool shapes it was made for. The probes are not built (`tools.qualify` is not declared) |
 | The translator (PORT) | 2,198 | `translate.rs` 253, `translate/` 1,573 | DONE (pure) and called by a registration and a refresh |
-| The shapes of a request and of a reply (PORT) | 1,132 | `reply_wire.rs` 295, `http_call.rs` 378, `body/call.rs` 114 | DONE as far as the exit: the frames are built and the replies read; no door reaches a reply (G19) |
+| The shapes of a request and of a reply (PORT) | 1,132 | `reply_wire.rs` 295, `http_call.rs` 378, `body/call.rs` 114 | DONE as far as the exit: the frames are built and the replies read; no door reaches a reply (the pack makes no call it cannot honour: G8, G19) |
 | A changed issuer (PORT) | 243 | `issuer_metadata.rs` 155 | PART: the parse; no code calls it (G19, G124) |
 | A tool's shape as TypeScript (COPY) | 303 | `typescript.rs` 403 | DONE; `tools.describe` answers it |
 | Where one HTTP API call goes (COPY) | 112 | `http_operation.rs` 133 | DONE |

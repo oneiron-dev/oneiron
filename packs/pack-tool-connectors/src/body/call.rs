@@ -155,9 +155,10 @@ impl ToolsBody {
             let would_send = frames.iter().zip(&admitted_paths).enumerate().map(|(i, (frame, path))| format!("{} {}{}{}", frame.method, frame.host, path, marked(i))).collect();
             return Ok(Answer { output: encode(&CallAnswer { call: cx.act, state: CallState::Previewed, would_send }), ..Answer::default() });
         }
-        // FAIL CLOSED, before anything that could leave. A write, a send or a destructive call leaves after the act's commit, and what became of it (delivered,
-        // refused, unknown, deferred, a 429) must come back as the tool's result: no outcome entry of the pack can
-        // take it yet. Nothing is journalled, so `tools.called` is never earned before a delivery.
+        // FAIL CLOSED, before anything that could leave. A write, a send or a destructive call leaves after the
+        // act's commit, and what became of it (delivered, refused, unknown, deferred, a 429) must come back as the
+        // tool's result: no outcome entry of the pack can take it yet. Nothing is journalled, so `tools.called` is
+        // never earned before a delivery.
         if class != ToolClass::Read {
             return Err(refuse(words::OUTCOME_NOT_TAKEN, format!("a {class:?} call's outcome cannot be taken yet: it waits for a request whose host is a row made at admission, with its outcome entry (the brief's G19); nothing is journalled and nothing leaves")));
         }

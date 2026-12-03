@@ -138,7 +138,7 @@ fn with_a_refresh_cadence_set_the_packs_own_job_lists_a_server_again_and_a_tool_
 /// is then refused by the pack itself: the tool's data ceiling cannot be enforced (the brief's need G8), so no
 /// request is made and nothing reaches the server.
 #[test]
-fn a_module_pack_is_listed_and_screened_through_the_port_and_its_planned_call_stops_at_the_undeclared_host() {
+fn a_module_pack_is_listed_and_screened_through_the_port_and_its_planned_call_is_refused_for_the_ceiling() {
     let service = server();
     let mut vault = with_module(&service);
     let registered: ServerAnswer = vault.owner(verbs::REGISTER, &module_server(), home());

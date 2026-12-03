@@ -51,8 +51,10 @@ pub fn declaration() -> Declaration {
         FileDecl::of("phrases/hidden_instructions.txt", HIDDEN_INSTRUCTIONS.as_bytes()),
         FileDecl::of("phrases/parameter_injection.txt", PARAMETER_INJECTION.as_bytes()),
     ];
-    // The table of outside requests holds no row: a server's host is known only when the Owner types it, and a
-    // request to a host no row names does not leave (the brief's need G19).
+    // The table of outside requests holds no row: a server's host is known only when the Owner types it (the
+    // brief's need G19). That table sorts and prices, it does not admit: a request that names a kept login the
+    // Owner bound leaves to that binding's destination. What may leave is therefore this body's own decision
+    // (`body/call.rs`): it refuses every call it cannot honour before a request is made.
     d
 }
 
