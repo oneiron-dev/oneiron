@@ -651,3 +651,21 @@ fn a_verb_of_another_pack_inside_folds_own_act_that_calls_fold_land_is_refused_b
     assert_eq!(epoch_spans(&mut vault), vec![(1, 0, 2)], "the real fold landed: its ask was not answered under it");
     assert_eq!(crate::set_up::asks_and_notes_left(&mut vault), 0, "the landing answered the ask");
 }
+
+/// (the outside reading's MED 27) `fold.tries` 0 makes no attempt: no request is heard, nothing lands, the work ends
+/// `fold.kept_raw` and the ask is answered. Before, the walk called the writer once whatever the Setting said.
+#[test]
+fn with_fold_tries_zero_no_writers_call_is_made_and_the_fold_ends_kept_raw() {
+    use core_pack_api::decls::setting::Value;
+    let (mut vault, heard) = vault_with_a_writer_heard(Replies::Summary);
+    proofs_host::done(vault.set(None, pack_context_folding::keys::TRIES, Value::Int(0)), &core_gate::core_body::part_a::setting::SET);
+    let turns = log(&mut vault, &TEXTS, home());
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns, note: Some(NOTE.into()) }, home());
+    let _ = vault.ticks_and_refusals(6);
+    assert!(heard.lock().unwrap().is_empty(), "no request: {:?}", heard.lock().unwrap());
+    assert_eq!(epochs(&mut vault), 0, "no epoch");
+    let tables = vault.tables_holding(b"fold.kept_raw");
+    vault.reopen();
+    assert!(tables.iter().any(|table| table == "run.work (run.work)"), "the work ended fold.kept_raw: {tables:?}");
+    assert_eq!(crate::set_up::asks_and_notes_left(&mut vault), 0, "the ask is answered");
+}

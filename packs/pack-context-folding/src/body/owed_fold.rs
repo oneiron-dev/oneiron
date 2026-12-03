@@ -249,7 +249,8 @@ pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
     // A retry names the check the attempt before failed (old `engine_executor/compaction_host.rs`) and the
     // ATTEMPT's number, never the try's.
     let mut failed = None;
-    for number in 1..=tries_of(call).max(1) {
+    // `fold.tries` 0 makes no attempt: the walk asks nothing and the fold ends `fold.kept_raw`.
+    for number in 1..=tries_of(call) {
         let land = LandOrder { order: order.clone(), failed: failed.take(), number };
         match call.core.call_verb(&verbs::LAND, &ActInput { args: output(&land), ..ActInput::default() }.encode()) {
             InnerCall::Done(bytes) => match postcard::from_bytes::<Landing>(&bytes).map_err(|_| unreadable("the landing"))? {
