@@ -299,6 +299,20 @@ pub struct ItemRow {
     pub parts: Vec<[u8; 32]>,
 }
 
+/// The stored row of one link of an outsider (kind `esign.link`): the hash of the link, never the link.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkRow {
+    pub recipient: String,
+    /// The hash of the link under the purpose `esign.link_hash`.
+    pub hash: [u8; 32],
+    /// The moment the link was made, in seconds.
+    pub made_at: u64,
+    /// When the link stops signing, and its cap end where the request's rules set one (`link_lifetime`).
+    pub hard_expires_at: u64,
+    pub cap_expires_at: Option<u64>,
+    pub revoked: bool,
+}
+
 /// The stored row of one sealed copy (kind `esign.sealed`); the row uses the sealed bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SealedRow {

@@ -78,6 +78,9 @@ pub mod kinds {
     /// One sealed copy of one item of a request: its hash, length and level; the row uses the sealed bytes. It
     /// goes with its request.
     pub const SEALED: Name = Name::new("esign.sealed");
+    /// One link of an outsider (a recipient who names no person of the vault): the hash of the link, its recipient
+    /// and how long it lives. It holds no link. It goes with its request.
+    pub const LINK: Name = Name::new("esign.link");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.
@@ -139,7 +142,9 @@ pub mod purposes {
     pub const SIGNATURE_IMAGE: Purpose = Purpose::new("esign.signature_image_ref");
     /// The hash a review names the values shown by: this recipient's current values, by field id.
     pub const REVIEW_VALUES: Purpose = Purpose::new("esign.review_values");
-    pub const NAMES: &[Name] = &[Name::new("esign.event_hash"), Name::new("esign.seal_operation"), Name::new("esign.signature_image_ref"), Name::new("esign.review_values")];
+    /// The hash the vault keeps of an outsider's link, in the link's place.
+    pub const LINK_HASH: Purpose = Purpose::new("esign.link_hash");
+    pub const NAMES: &[Name] = &[Name::new("esign.event_hash"), Name::new("esign.seal_operation"), Name::new("esign.signature_image_ref"), Name::new("esign.review_values"), Name::new("esign.link_hash")];
 }
 
 /// The effect its writes reach: its own rows change. Unguarded.

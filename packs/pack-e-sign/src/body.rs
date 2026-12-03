@@ -196,6 +196,16 @@ fn image_key(request: Id, recipient: &str, image_ref: &str) -> Option<RowKey> {
     Some(under(kinds::SIGNATURE_IMAGE, request, format!("/image/{recipient}/").as_bytes(), &image))
 }
 
+/// The hash the vault keeps of an outsider's link: the core's one hashing place, under a purpose of its own.
+pub fn link_hash(link: &str) -> [u8; 32] {
+    *Id::of(purposes::LINK_HASH, &[link.as_bytes()]).as_bytes()
+}
+
+/// The rows of one recipient's links: under the request, then the recipient, then the hash of the link.
+fn link_prefix(request: Id, recipient: &str) -> Vec<u8> {
+    [request.to_stored().as_slice(), format!("/link/{recipient}/").as_bytes()].concat()
+}
+
 /// The verifier's word against the sealer's, field by field (the old seal's rule): the level asked, the level
 /// reached and why it is lower. A seal may fall short of its level, never pass it, and each shortfall names the
 /// levels it fell between.
@@ -365,6 +375,27 @@ impl Loaded {
         let answer = self.done(batch)?;
         // A step that wrote no event moved no window and ended nothing: the deadline armed before it stands.
         Ok(if !wrote { answer } else if waits { answer.arming(verbs::EXPIRE, key, due) } else { answer.disarming(verbs::EXPIRE, key) })
+    }
+
+    /// `batch` with a link for each outsider (an acting recipient who names no person of the vault) whose turn it
+    /// is and who has none yet. The link is the act's next random bytes as hex: no caller chooses or foresees
+    /// them, and a run again of this act after a wait draws the same. The vault keeps the link's hash and never
+    /// the link. The link itself is for the notice that leaves; no notice leaves yet, so until one does it
+    /// reaches nobody and is kept nowhere.
+    fn with_links_owed(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, mut batch: Batch) -> Result<Batch, Refusal> {
+        let now = seconds(cx);
+        for known in self.state.document.recipients.iter().filter(|known| known.role.acts() && known.principal_ref.is_none()) {
+            let prefix = link_prefix(self.id, &known.id);
+            if self.state.require_turn(&known.id, now).is_err() || !view.scan(&kinds::LINK, &prefix).is_empty() {
+                continue;
+            }
+            let hash = link_hash(&core_pack_api::base::hex::encode(&core.act_random()?));
+            let lifetime = crate::link_lifetime::link_lifetime(&self.state.document, now);
+            let row = LinkRow { recipient: known.id.clone(), hash, made_at: now, hard_expires_at: lifetime.hard_expires_at, cap_expires_at: lifetime.cap_expires_at, revoked: false };
+            let key = RowKey::new(kinds::LINK, [prefix.as_slice(), &hash].concat());
+            batch = batch.put(Draft::in_form(key, kinds::LINK, self.place, &row).map_err(|_| unreadable("a link's row"))?);
+        }
+        Ok(batch)
     }
 
     /// The caller is the person this recipient names: a person of the vault signs in their own name. Anyone else
@@ -629,6 +660,7 @@ impl EsignBody {
             frozen.push(kept.hash);
         }
         let batch = request.append(cx, view, core, self.event_kind(), EsignEvent::Frozen, Batch::new())?;
+        let batch = request.with_links_owed(cx, view, core, batch)?; // LINKS-AT-THE-SEND
         request.row.frozen = frozen;
         // A request with only copies and viewers owes its seal at once: no signer is invented (the old fix 9607).
         let (id, owed) = (request.id, request.state.ready_to_seal());
@@ -740,6 +772,8 @@ impl EsignBody {
             }
             batch = request.append(cx, view, core, self.event_kind(), event, batch)?;
         }
+        // A signature that opens the next recipient's turn makes that recipient's link in its own commit.
+        let batch = request.with_links_owed(cx, view, core, batch)?; // LINKS-AT-A-SIGNATURE
         let (id, shown, owed) = (request.id, request.shown(), plan.seal_owed);
         let mut answer = request.done_armed(batch)?;
         answer.output = encode(&SignOutput { state: shown, step });

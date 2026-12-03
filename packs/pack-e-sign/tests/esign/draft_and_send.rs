@@ -270,3 +270,41 @@ fn an_item_longer_than_the_old_ceiling_of_256_mib_is_frozen_whole_and_read_acros
     let rows: Vec<ItemRow> = vault.stored_rows().into_iter().filter(|(row, _)| row.table == kinds::ITEM && row.key == key).filter_map(|(_, row)| row.read_in_form().ok()).collect();
     assert_eq!((rows[0].hash, rows[0].len, rows[0].parts.len()), (whole, len, 5), "the item's row names the whole and its five parts");
 }
+
+/// The stored rows of the outsiders' links, by request.
+fn stored_links(vault: &mut Vault) -> Vec<(Vec<u8>, LinkRow)> {
+    let rows: Vec<(Vec<u8>, LinkRow)> = vault.stored_rows().into_iter().filter(|(row, _)| row.table == kinds::LINK).filter_map(|(row, kept)| Some((row.key, kept.read_in_form().ok()?))).collect();
+    vault.reopen();
+    rows
+}
+
+/// An outsider's link is made from the act's random bytes: two sends alike in every word a caller chooses make two
+/// links, each kept as its hash under its request. A person of the vault has none, and an outsider whose turn has
+/// not come has none until the commit of the signature before theirs.
+#[test]
+fn the_send_makes_an_outsiders_link_from_the_acts_random_bytes_and_keeps_its_hash_under_the_request() {
+    let mut vault = vault();
+    let signer = vault.let_in("signer-a", Some(home()));
+    // In order: an outsider (a recipient who names no person of the vault) first, then a person of the vault.
+    let mut alike = document(&vault, true, &[("outsider", &signer), ("signer-a", &signer)], 3_600);
+    alike.recipients[0].principal_ref = None;
+    let first = send_document(&mut vault, alike.clone());
+    let second = send_document(&mut vault, alike);
+    let kept = stored_links(&mut vault);
+    assert_eq!(kept.iter().map(|(_, row)| row.recipient.clone()).collect::<Vec<_>>(), [reference("outsider"), reference("outsider")], "one link a request: for the outsider whose turn it is");
+    assert_ne!(kept[0].1.hash, kept[1].1.hash, "two sends alike in every word draw two links: nothing a caller chooses makes one");
+    for request in [first, second] {
+        let under = [request.to_stored().as_slice(), format!("/link/{}/", reference("outsider")).as_bytes()].concat();
+        let (key, row) = kept.iter().find(|(key, _)| key.starts_with(&under)).expect("a link's row is keyed under its request and its recipient");
+        assert!(key.ends_with(&row.hash) && !row.revoked && row.hard_expires_at > row.made_at, "the key ends in the link's hash, and the link lives to the request's deadline: {row:?}");
+    }
+    // In order the other way: the person of the vault first. The send makes no link; the signature that opens
+    // the outsider's turn makes it, in its own commit.
+    let mut later = document(&vault, true, &[("signer-a", &signer), ("outsider", &signer)], 3_600);
+    later.recipients[1].principal_ref = None;
+    let third = send_document(&mut vault, later);
+    assert_eq!(stored_links(&mut vault).len(), 2, "no link while the outsider's turn has not come");
+    assert_eq!(signs(&mut vault, &signer, third, "signer-a").state.status, Status::Pending);
+    let made: Vec<LinkRow> = stored_links(&mut vault).into_iter().filter(|(key, _)| key.starts_with(&third.to_stored())).map(|(_, row)| row).collect();
+    assert_eq!(made.iter().map(|row| row.recipient.clone()).collect::<Vec<_>>(), [reference("outsider")], "the link is made with the signature before the outsider's turn, once");
+}
