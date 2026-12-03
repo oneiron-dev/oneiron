@@ -107,8 +107,18 @@ impl Act<'_> {
     /// at the call's place for the caller. The answer is not read: a task that is not there is refused in the
     /// tasks pack's own word. `Some`: the read is held and the act waits on it.
     pub fn task_stands(&self, task: Id) -> Result<Option<HeldAct>, Refusal> {
-        let frame = ActInput { args: encode(&crate::forms::tasks::TaskRef { task }), ..ActInput::default() };
-        match self.core.call_verb(&crate::leans_on::TASKS_GET, &frame.encode()) {
+        self.stands(&crate::leans_on::TASKS_GET, &crate::forms::tasks::TaskRef { task })
+    }
+
+    /// The same question of the pack `agent-definitions`, through `agentdef.get`: does this definition stand at
+    /// the call's place for the caller. One that does not is refused in that pack's own word.
+    pub fn definition_stands(&self, definition: Id) -> Result<Option<HeldAct>, Refusal> {
+        self.stands(&crate::leans_on::AGENTDEF_GET, &crate::forms::agentdef::GetArgs { definition, version: None })
+    }
+
+    fn stands<A: Serialize>(&self, read: &Name, args: &A) -> Result<Option<HeldAct>, Refusal> {
+        let frame = ActInput { args: encode(args), ..ActInput::default() };
+        match self.core.call_verb(read, &frame.encode()) {
             InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => Ok(None),
             InnerCall::Held(held) => Ok(Some(held)),
             InnerCall::Refused(refusal) => Err(refusal),

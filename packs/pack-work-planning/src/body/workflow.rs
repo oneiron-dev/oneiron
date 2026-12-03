@@ -80,6 +80,16 @@ impl Act<'_> {
         if next.name.trim().is_empty() || next.definitions.is_empty() {
             return Err(unreadable("a workflow has a name and at least one definition"));
         }
+        // The old rule of a saved composition: every step is an agent definition that stands. Each is asked of
+        // the pack that owns it, once.
+        let mut asked = next.definitions.clone();
+        asked.sort();
+        asked.dedup();
+        for definition in asked {
+            if let Some(held) = self.definition_stands(definition)? {
+                return Ok(Answer::waiting_on(held));
+            }
+        }
         let name = next.name.clone();
         revisions.push(next);
         let revision = u32::try_from(revisions.len()).unwrap_or(u32::MAX);

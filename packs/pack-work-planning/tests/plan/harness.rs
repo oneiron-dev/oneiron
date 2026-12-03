@@ -1,5 +1,5 @@
-//! The vault the tests share: rooted, opened through the base host, with the REAL tasks pack, the fixture of
-//! `dispatch.spawn` and this pack, each installed by the core's verb and one tick. Every row is written through a
+//! The vault the tests share: rooted, opened through the base host, with the REAL tasks pack, the REAL
+//! agent-definitions pack, the fixture of `dispatch.spawn` and this pack, each installed by the core's verb and one tick. Every row is written through a
 //! verb and nothing is lifted by hand.
 
 use super::dispatch_fixture;
@@ -44,9 +44,14 @@ pub struct Member {
 impl Plans {
     /// Installed and ready with no step by hand: open, install, one tick each.
     pub fn open() -> Plans {
-        let build = Build::default().with_pack(pack_tasks::declaration(), pack_tasks::body()).with_pack(dispatch_fixture::declaration(), dispatch_fixture::body()).with_pack(declaration(), body());
+        let build = Build::default()
+            .with_pack(pack_tasks::declaration(), pack_tasks::body())
+            .with_pack(pack_agent_definitions::declaration(), pack_agent_definitions::body())
+            .with_pack(dispatch_fixture::declaration(), dispatch_fixture::body())
+            .with_pack(declaration(), body());
         let mut vault = Vault::open(build);
         vault.install(&pack_tasks::declaration());
+        vault.install(&pack_agent_definitions::declaration());
         vault.install(&dispatch_fixture::declaration());
         vault.install(&declaration());
         Plans { vault }
@@ -72,6 +77,13 @@ impl Plans {
     /// A call at the project that must be refused: its refusal.
     pub fn refused<T: Serialize>(&mut self, who: Option<&Member>, verb: Name, args: &T) -> Refusal {
         refused(self.answer(who, verb, args, project()))
+    }
+
+    /// An agent definition saved through the real agent-definitions pack, at the project: its id.
+    pub fn saved_definition(&mut self, name: &str) -> Id {
+        use pack_agent_definitions::forms::{Bound, Definition, SaveArgs, Saved};
+        let fields = Definition { name: name.into(), description: "a made-up definition of the tests".into(), instructions: "Do the step.".into(), skills: Vec::new(), connectors: Vec::new(), models: Vec::new(), voice: None, persona_hole: None, seat: None, bound: Bound::default(), dials: Vec::new() };
+        self.done::<_, Saved>(None, pack_agent_definitions::verbs::SAVE, &SaveArgs { definition: None, after: None, fields }).made.definition
     }
 
     /// A task made through the real tasks pack.

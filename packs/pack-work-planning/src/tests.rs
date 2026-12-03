@@ -14,7 +14,7 @@ impl NameTables for TheCore {
     fn holds(&self, table: NameTable, name: &Name) -> bool {
         match table {
             NameTable::CheckinClass => classes::ALL.contains(name),
-            NameTable::Power => [core_pack_api::decls::grant::powers::READ, leans_on::TASKS_CREATE, leans_on::TASKS_GET, leans_on::DISPATCH_SPAWN].contains(name),
+            NameTable::Power => [core_pack_api::decls::grant::powers::READ, leans_on::TASKS_CREATE, leans_on::TASKS_GET, leans_on::DISPATCH_SPAWN, leans_on::AGENTDEF_GET].contains(name),
             _ => false,
         }
     }
@@ -47,9 +47,9 @@ fn the_declaration_has_no_verb_that_leaves_the_store_and_calls_nothing_that_mint
         assert!(verb.effects.iter().all(|effect| effect == &EFFECT_ROWS), "{} reaches the pack's rows and nothing guarded", verb.name);
         assert!(matches!(&verb.access, core_pack_api::Access::Read) || matches!(&verb.access, core_pack_api::Access::Write { class, .. } if class == &classes::REVERSIBLE_WORK), "{} is a read or reversible work", verb.name);
     }
-    // What its own Grant asks: the read, three verbs of the two packs it leans on, and its own three a workflow's run nests.
+    // What its own Grant asks: the read, four verbs of the three packs it leans on, and its own three a workflow's run nests.
     let asked: Vec<&str> = decl.grant_asked.powers.iter().map(Name::as_str).collect();
-    assert_eq!(asked, ["dispatch.spawn", "memory.read", "plan.apply", "plan.cut", "plan.launch", "tasks.create", "tasks.get"]);
+    assert_eq!(asked, ["agentdef.get", "dispatch.spawn", "memory.read", "plan.apply", "plan.cut", "plan.launch", "tasks.create", "tasks.get"]);
 }
 
 /// The promise of the keys: one is risky, the threshold of the wide launch, and every key is one the body reads.

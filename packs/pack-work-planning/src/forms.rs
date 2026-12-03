@@ -619,6 +619,20 @@ pub mod tasks {
     }
 }
 
+/// NAMES[agent-definitions]: the input of `agentdef.get`, copied from the names page of the pack `agent-definitions`
+/// and compared byte for byte in a test against that pack. This pack asks whether a definition stands at the call's
+/// place for the caller, and reads nothing of the answer.
+pub mod agentdef {
+    use super::*;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct GetArgs {
+        pub definition: Id,
+        /// `None`: the newest version the reader is shown.
+        pub version: Option<u32>,
+    }
+}
+
 /// NAMES[agent-dispatch]: the forms of `dispatch.spawn`, copied from the names page of the pack `agent-dispatch`.
 pub mod dispatch {
     use super::*;

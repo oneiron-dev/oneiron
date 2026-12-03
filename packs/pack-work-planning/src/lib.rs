@@ -88,6 +88,8 @@ pub mod leans_on {
     pub const TASKS_GET: Name = Name::new("tasks.get");
     // NAMES[agent-dispatch]
     pub const DISPATCH_SPAWN: Name = Name::new("dispatch.spawn");
+    // NAMES[agent-definitions]
+    pub const AGENTDEF_GET: Name = Name::new("agentdef.get");
 }
 
 /// Its Setting keys.

@@ -55,7 +55,7 @@ fn the_owners_erase_of_a_plan_leaves_no_word_of_it_in_any_stored_row_with_the_pa
 
 /// The forms this pack sends to `tasks.create` and reads from it are byte for byte the tasks pack's own.
 #[test]
-fn the_request_and_the_answer_of_tasks_create_are_byte_for_byte_those_of_the_tasks_pack() {
+fn the_forms_this_pack_sends_to_tasks_and_agent_definitions_are_byte_for_byte_those_packs_own() {
     let id = |label: &str| Id::of(core_pack_api::base::fingerprint::Purpose::new("plan.tests"), &[label.as_bytes()]);
     let key = core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, id("source"));
     let ours = forms::tasks::CreateArgs {
@@ -89,6 +89,9 @@ fn the_request_and_the_answer_of_tasks_create_are_byte_for_byte_those_of_the_tas
         caller_key: ours.caller_key.clone(),
     };
     assert_eq!(postcard::to_allocvec(&ours).expect("encodes"), postcard::to_allocvec(&theirs).expect("encodes"));
+    // The two reads this pack asks: the same bytes as the owning packs' own inputs.
+    assert_eq!(postcard::to_allocvec(&forms::tasks::TaskRef { task: id("task") }).expect("encodes"), postcard::to_allocvec(&pack_tasks::forms::TaskRef { task: id("task") }).expect("encodes"));
+    assert_eq!(postcard::to_allocvec(&forms::agentdef::GetArgs { definition: id("def"), version: None }).expect("encodes"), postcard::to_allocvec(&pack_agent_definitions::forms::GetArgs { definition: id("def"), version: None }).expect("encodes"));
     for (state, already_stood) in [(pack_tasks::forms::TaskState::Open, false), (pack_tasks::forms::TaskState::Assigned, true), (pack_tasks::forms::TaskState::Cancelled, true)] {
         let answered = postcard::to_allocvec(&pack_tasks::forms::Created { task: id("task"), state, already_stood }).expect("encodes");
         let read: forms::tasks::Created = postcard::from_bytes(&answered).expect("this pack's copy reads the tasks pack's answer");
@@ -99,7 +102,10 @@ fn the_request_and_the_answer_of_tasks_create_are_byte_for_byte_those_of_the_tas
 #[test]
 fn a_saved_workflow_keeps_its_revisions_and_its_run_makes_one_task_for_each_step_each_waiting_on_the_one_before_and_starts_their_children() {
     let mut plans = Plans::open();
-    let (draft, review, publish) = (definition("draft"), definition("review"), definition("publish"));
+    let (draft, review, publish) = (plans.saved_definition("Drafter"), plans.saved_definition("Reviewer"), plans.saved_definition("Publisher"));
+    // A step that is no agent definition at this place is refused in the owning pack's word, and nothing is saved.
+    assert_eq!(plans.refused(None, verbs::WORKFLOW_SAVE, &WorkflowSaveArgs { workflow: None, expected_revision: 0, name: "a chain of nobody".into(), definitions: vec![draft, definition("nobody")], forked_from: None }).word.as_str(), "agentdef.no_such_definition");
+    assert_eq!(plans.rows_of("plan.workflow"), 0);
     let save = |workflow: Option<Id>, expected_revision: u32, name: &str, definitions: Vec<Id>, forked_from: Option<Id>| WorkflowSaveArgs { workflow, expected_revision, name: name.into(), definitions, forked_from };
     let first: WorkflowSaved = plans.done(None, verbs::WORKFLOW_SAVE, &save(None, 0, "the almanac chain", vec![draft, publish], None));
     // An edit is of exactly the revision its caller read.
