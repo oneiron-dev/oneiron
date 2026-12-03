@@ -101,8 +101,9 @@ kept first by the reader's budget.
    until the core can say which (RANK-N3). A budget that cut every row: `degraded`, the empty reply's reason
    `filter_matched_none` with the ported hint for a budget cut, each row named in `cut` (`ReaderBudget`); no Why
    value is added (the frozen form has none for it). A `Continue` passes over the rows SERVED (the handle keeps their
-   keys) and offers the rows the budget cut again, first, in their place, ONCE: a row the budget cut on two steps
-   running (a row longer than the budget) is passed over for good.
+   keys) and the rows each longer than the reader's WHOLE budget on its own (no step under it can serve them); every
+   other row the budget cut, for want of room only, is offered again in its rank order, so over the steps each row is
+   served once and none is dropped (the fourth mend run; a row was dropped before when cut on two steps running).
    Text in `txt`, `md` or `json`; the other five forms are refused as not written by this build. `run` is None
    unless `recall.capture.runs` is on (off by default until `recall.prune` exists). With it on, a run id may name
    NO row: the Gate lands an act without its work when the hook fails, cannot start or its enqueue is not taken
@@ -144,6 +145,12 @@ holds the caller's question and the keys of the rows served to it); it is never 
   `recall.prune.every`), the kind `recall.outcome`; the run row holds no served keys (RANK-N4, sentence 6). The prune
   did not fit the third run: the brief makes `recall.prune` OneWay, and a job runs with no ask only when it is not
   OneWay (the guide's part on jobs): its undo needs a ruling first.
+- A CHOICE while `recall.capture.runs` is off: the run row is narrower than the brief's section 2 (it holds the run
+  id, the asking act and the time, `RunRow` in `forms.rs`; not the effort, the reads with counts, the served keys with
+  versions and scores, or the mark). A row kept today could not feed `recall.explain` or the outcomes; the brief's
+  fields are built before the switch is turned on (RANK-N4 for the served keys).
+- Beside RANK-N1: the hook `recall.keep_run` runs after `recall.ask` only; the brief declares it after `recall.step`
+  too, so a step names no run and writes no run row. Hooking `recall.step` comes with the run rows turned on.
 - FOR A LATER VERSION OF THE REPLY FORM (`recall.form.reply` is FROZEN for its callers, the brief's section 8): the
   count of claims withheld because their body does not decode, and a Why value of its own for a budget that cut
   every row. The run: `Reply::run` was in the frozen form and stays; a caller finds the run row later through

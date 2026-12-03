@@ -43,7 +43,7 @@ fn server_of(cx: &ActContext) -> Option<String> {
 }
 
 /// The server's kept login the Owner named (`nativemail.login`); none when it is empty or names no id.
-fn login_of(cx: &ActContext, what: &str) -> Result<Id, Refusal> {
+fn kept_login_id(cx: &ActContext, what: &str) -> Result<Id, Refusal> {
     match cx.settings.get(&keys::LOGIN) {
         Some(Value::Text(text)) => wire::login_id(text),
         _ => None,
@@ -175,7 +175,7 @@ fn provision(declared: &Declaration, cx: &ActContext, view: &dyn View, core: &dy
         let kept: MakeRow = row.read().ok_or_else(|| Refusal::new(Name::new("identity.unreadable"), "the make's row does not read"))?;
         return Ok(answer(&Provisioned::Unknown { reference: kept.reference }));
     }
-    let login = login_of(cx, "provision")?;
+    let login = kept_login_id(cx, "provision")?;
     let mut batch = Batch::new();
     let mut run = || -> Result<Provisioned, Stop> {
         let (name, domain) = mailbox(&asked.platform, &asked.address, asked.identity)?;
@@ -214,7 +214,7 @@ fn prove(declared: &Declaration, cx: &ActContext, core: &dyn CoreCalls, input: &
     let server = server_of(cx).ok_or_else(|| not_offered("prove"))?;
     let asked: ProveRequest = request_of(declared, &entries::PROVE, cx, input)?;
     let Some(kept) = reference_of(&server, &asked.reference)? else { return Ok(answer(&Proved::CannotTell)) };
-    let login = login_of(cx, "prove")?;
+    let login = kept_login_id(cx, "prove")?;
     let run = || -> Result<Proved, Stop> {
         let (name, domain) = mailbox(&asked.platform, &asked.address, asked.identity)?;
         let session = Session::open(core, server.clone(), login)?;
@@ -234,28 +234,34 @@ fn prove(declared: &Declaration, cx: &ActContext, core: &dyn CoreCalls, input: &
     finish(run(), |_| Proved::CannotTell)
 }
 
-/// The make's outcome, told by the core once, as an act of the pack's own: the far side's answer read. Where the
-/// server's answer names this wire's creation (and so the make key) and the make's row stands for the very request
-/// the core tells of, the offerer is told (`identity.provider.make_told`, its item 6) and the row is deleted in the
-/// same commit, the read kept as the entry's answer: made, on the server's `created`; NOT made, only on its
-/// `notCreated` (the server's proof that nothing was made).
-/// A method error for the call other than `serverPartialFail` is the server's proof that nothing was made: told NOT
-/// made for the make whose row keeps this act and number. A doubt (no answer, a partial failure, an answer that names
-/// no creation of this wire) tells nothing: `make_told` has no form for a
-/// doubt (NAMES-GAP[channel-identity] in the notes) and the offerer asks `prove` again by its own job.
+/// The make's outcome, told by the core once, as an act of the pack's own: the far side's answer read. AT EVERY TOLD
+/// OUTCOME the make's row goes in this act's commit: the row found by the make key the server's answer names, or else
+/// the one row that keeps this act and number; the read is kept as the entry's answer. The offerer is told
+/// (`identity.provider.make_told`, its item 6) ONLY on a conclusive read: made, on the server's `created` for this
+/// wire's creation; NOT made, on its `notCreated` for it, or on a method error for the whole call other than
+/// `serverPartialFail` (RFC 8620 3.6.2: nothing changed). A doubt (no answer, a partial failure, an answer that names
+/// no creation of this wire) tells nothing: `make_told` has no form for a doubt (NAMES-GAP[channel-identity] in the
+/// notes) and the offerer asks `prove` again by its own job; the row goes all the same, so it never stays for good.
 fn make_outcome(declared: &Declaration, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, input: &[u8]) -> Result<Answer, Refusal> {
     let told: OutcomeTold = request_of(declared, &entries::MAKE_OUTCOME, cx, input)?;
-    let (key, read) = match &told.outcome {
+    let (named, read, whole_call_refused) = match &told.outcome {
         OutsideOutcome::Sent { answer: far } => match FarAnswer::read(far) {
-            // The server refused the whole call (RFC 8620 3.6.2: nothing changed): the answer names no creation, so
-            // the make is the one whose row keeps this act and number.
-            Some(far) => wire::call_refused(&far).map_or_else(|| wire::make_read(&far), |word| (make_of(view, &told), MakeRead::NotCreated { reason: word })),
-            None => (None, MakeRead::NotCreated { reason: Fault::Unreadable.word().into() }),
+            Some(far) => match wire::call_refused(&far) {
+                Some(word) => (None, MakeRead::NotCreated { reason: word }, true),
+                None => {
+                    let (key, read) = wire::make_read(&far);
+                    (key, read, false)
+                }
+            },
+            None => (None, MakeRead::NotCreated { reason: Fault::Unreadable.word().into() }, false),
         },
-        OutsideOutcome::Failed { .. } | OutsideOutcome::NotConfirmed => (None, MakeRead::NoAnswer),
+        OutsideOutcome::Failed { .. } | OutsideOutcome::NotConfirmed => (None, MakeRead::NoAnswer, false),
     };
-    let found = key.and_then(|key| view.get(&make_row_key(key)).and_then(|was| was.read::<MakeRow>().map(|kept| (key, was, kept))));
-    let Some((key, was, _)) = found.filter(|(_, _, kept)| kept.act == told.act && kept.number == told.request) else {
+    // The row only when it keeps the very request the core tells of (its act and number).
+    let row_of = |key: Id| view.get(&make_row_key(key)).filter(|was| was.read::<MakeRow>().is_some_and(|kept| kept.act == told.act && kept.number == told.request)).map(|was| (key, was));
+    let by_answer = named.and_then(row_of);
+    let conclusive = by_answer.is_some() || whole_call_refused;
+    let Some((key, was)) = by_answer.or_else(|| make_of(view, &told).and_then(row_of)) else {
         return Ok(answer(&read));
     };
     let made = matches!(read, MakeRead::Created { .. });
@@ -265,7 +271,7 @@ fn make_outcome(declared: &Declaration, cx: &ActContext, view: &dyn View, core: 
     };
     // An account of the derived name EXISTS (`primaryKeyViolation`: two makes raced, or the read-back missed it): it
     // is never told as not made; nothing is told, and the offerer's `prove` reads the account back.
-    if reason != wire::NAME_TAKEN {
+    if conclusive && reason != wire::NAME_TAKEN {
         let to = PortCall::new(port::PROVIDER, port::MAKE_TOLD).filled_by(port::OFFERER);
         match core.call_port(&to, &postcard::to_allocvec(&MakeTold { key, made, reason }).expect("a port form is plain data"), None) {
             // No address stands under the key at the offerer any more: its own settle proved it (or it is gone), so
@@ -276,8 +282,6 @@ fn make_outcome(declared: &Declaration, cx: &ActContext, view: &dyn View, core: 
             _ => {}
         }
     }
-    // The read is this act's answer; the row, which only stood for a make whose outcome was not known, goes in the
-    // same commit.
     let row_key = make_row_key(key);
     let batch = Batch::new().expect(row_key.clone(), Expected::Version(was.version())).delete(row_key);
     Ok(Answer { batch, ..answer(&read) })
@@ -285,10 +289,10 @@ fn make_outcome(declared: &Declaration, cx: &ActContext, view: &dyn View, core: 
 
 /// The make key of the row that stands for this request of the core's (its act and number): one row per make not
 /// told, so a few.
-fn make_of(view: &dyn View, told: &OutcomeTold) -> Option<core_pack_api::base::fingerprint::Id> {
+fn make_of(view: &dyn View, told: &OutcomeTold) -> Option<Id> {
     view.scan(&kinds::MAKE, &[]).into_iter().find_map(|(key, row)| {
         let kept: MakeRow = row.read()?;
-        (kept.act == told.act && kept.number == told.request).then(|| core_pack_api::base::fingerprint::Id::from_stored(&key))?
+        (kept.act == told.act && kept.number == told.request).then(|| Id::from_stored(&key))?
     })
 }
 
