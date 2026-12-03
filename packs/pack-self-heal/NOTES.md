@@ -6,8 +6,8 @@
   in) the spine stands at about 2,110 lines and the tests at about 830; with the six pure modules ported before it the
   crate holds about 3,300 lines of code for the old self-heal's 18,253 (14,218 after the dropped and the other packs'
   files; about 3,900 of them tests).
-- The second mend run (a short one, after the landing) changed 15 lines of code in `body/repairs.rs` (net 4) and
-  added about 55 lines of tests: one door and one pin.
+- The second mend run (a short one, after the landing) changed 14 lines of code in `body/repairs.rs` (net 4) and
+  added about 70 lines of tests: one door, one pin and the close of an agent's finding.
 - GOOD FOR CI: see `HAND-IN.md` of the run for the seconds of `tools/crate_seconds.sh pack-self-heal` on the builders'
   machine; the tests under `tests/` are ONE binary (`tests/heal`).
 - UNTANGLED: one normal dependency of the core, `core-pack-api`; `pack-tasks` is a dev-dependency only.
