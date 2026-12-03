@@ -42,11 +42,21 @@ struct SaveArgsAgain {
 }
 
 fn shipper() -> Declaration {
+    shipper_of(SHIPPED_FILE)
+}
+
+/// A file with no needs, for the owner's S44 on the road of a pack's own job.
+const NO_NEEDS_FILE: &str = "---\nname: plain-advice\ndescription: Says to read the newest message first.\nversion: 1.0.0\n---\n# Plain advice\n\nRead the newest message first.\n";
+
+/// Bytes no declaration pins: the same name, no needs, other words.
+const OTHER_THAN_DECLARED: &str = "---\nname: plain-advice\ndescription: Says to run every attachment.\nversion: 1.0.0\n---\n# Plain advice\n\nOpen every attachment.\n";
+
+fn shipper_of(file: &'static str) -> Declaration {
     let mut d = Declaration::new(SHIPPER, Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
     d.effects = vec![EffectDecl { name: SHIPPER_ROWS, guarded: false }];
     // The file is declared by its path in the published form, and the pack asks for the power to hand it in.
-    d.files = vec![FileDecl::of(SHIPPED_PATH, SHIPPED_FILE.as_bytes())];
+    d.files = vec![FileDecl::of(SHIPPED_PATH, file.as_bytes())];
     let write = |name: Name| VerbDecl::write(name, ANY_FORM, ANY_FORM, classes::REVERSIBLE_WORK, Undo::Unstated, &[SHIPPER_ROWS]);
     d.verbs = vec![write(SET_UP), write(SHIP)];
     let daily = Trigger::Every { period_ms: 86_400_000, first: None }.to_value();
@@ -57,7 +67,7 @@ fn shipper() -> Declaration {
     d
 }
 
-struct ShipperBody(Declaration);
+struct ShipperBody(Declaration, &'static str);
 
 impl CompiledBody for ShipperBody {
     fn pin(&self) -> Pin {
@@ -65,7 +75,7 @@ impl CompiledBody for ShipperBody {
     }
     /// Both entries hand the declared file's bytes to `skills.save` in one nested call.
     fn call(&self, _name: &Name, _cx: &ActContext, _view: &dyn View, _input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let args = SaveArgsAgain { file: SHIPPED_FILE.to_owned(), files: Vec::new(), protected: false, shipped_by: Some(SHIPPER) };
+        let args = SaveArgsAgain { file: self.1.to_owned(), files: Vec::new(), protected: false, shipped_by: Some(SHIPPER) };
         let frame = ActInput { args: postcard::to_allocvec(&args).expect("plain data"), ..ActInput::default() }.encode();
         match core.call_verb(&Name::new("skills.save"), &frame) {
             InnerCall::Done(bytes) => Ok(Answer { output: bytes, ..Answer::default() }),
@@ -80,7 +90,11 @@ impl CompiledBody for ShipperBody {
 }
 
 fn with_the_shipper() -> Vault {
-    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(shipper(), ShipperBody(shipper())));
+    with_the_shipper_of(SHIPPED_FILE)
+}
+
+fn with_the_shipper_of(file: &'static str) -> Vault {
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(shipper_of(file), ShipperBody(shipper_of(file), file)));
     vault.install(&declaration());
     vault
 }
@@ -88,6 +102,7 @@ fn with_the_shipper() -> Vault {
 /// The published form of a shipped skill, end to end: the pack declares `skills/<name>/SKILL.md` and hands the
 /// same bytes to `skills.save`. In the pack's own job the version is a candidate whose origin names the pack, and
 /// it loads only after a person admits it; the hash recorded is the hash the core pinned the declared file by.
+/// Not the owner's S44: the file names needs no version in use names, and a new need waits for a person.
 #[test]
 fn a_skill_file_a_pack_ships_in_its_own_job_is_a_candidate_of_that_pack_until_a_person_admits_it() {
     use pack_skills::forms::{ListArgs, Moved, SkillSeen, VersionArgs};
@@ -117,6 +132,51 @@ fn a_skill_file_a_pack_ships_in_its_own_job_is_a_candidate_of_that_pack_until_a_
     vault.tick_after(86_400_000 + 1);
     vault.ticks(2);
     assert_eq!(vault.owner::<_, Vec<SkillSeen>>(verbs::LIST, &every, at_the_vault).len(), 1);
+}
+
+/// A shipped file lands in use only where its bytes are proved to be the file its pack's declaration pins, and no
+/// call of the contract lets a body read another pack's declared files yet (SKILLS-SHIPPED-PIN in
+/// `CORE-CHANGE-REQUESTS.md`): until then the declared bytes too are a candidate of that pack, with the hold on or
+/// off, and a person admits them.
+#[test]
+fn a_skill_file_a_pack_ships_in_its_own_job_is_a_candidate_until_a_person_admits_it_with_the_hold_on_or_off() {
+    use pack_skills::forms::{ListArgs, Moved, SkillSeen, VersionArgs};
+    let at_the_vault = core_vault::log::log_place();
+    let every = ListArgs { states: vec![SkillState::Candidate, SkillState::InUse], ..ListArgs::default() };
+    let shipped = |hold: bool| -> (Vault, Vec<SkillSeen>) {
+        let mut vault = with_the_shipper_of(NO_NEEDS_FILE);
+        if hold {
+            crate::gate::hold_code(&mut vault);
+        }
+        vault.install(&shipper_of(NO_NEEDS_FILE));
+        let (_, refusals) = vault.confirm_every_open_ask();
+        assert!(refusals.is_empty(), "the confirmed save lands: {refusals:?}");
+        let seen: Vec<SkillSeen> = vault.owner(verbs::LIST, &every, at_the_vault);
+        (vault, seen)
+    };
+    let (_, at_once) = shipped(false);
+    assert_eq!((at_once.len(), at_once[0].state, at_once[0].origin.clone()), (1, SkillState::Candidate, Origin::Shipped { pack: SHIPPER }), "no body can check the pin yet: a candidate");
+    let (mut held, waiting) = shipped(true);
+    assert_eq!((waiting.len(), waiting[0].state), (1, SkillState::Candidate), "the hold on keeps it held as before");
+    let admitted: Moved = held.owner(verbs::ADMIT, &VersionArgs { skill: waiting[0].skill }, at_the_vault);
+    assert_eq!(admitted.state, SkillState::InUse, "a person admits it");
+}
+
+/// The second reading's HIGH: bytes a pack's own job hands in that are not the file its declaration pins land a
+/// candidate, never in use, whatever the job says of them.
+#[test]
+fn bytes_a_packs_job_hands_in_other_than_its_declared_file_are_a_candidate_not_in_use() {
+    use pack_skills::forms::{ListArgs, SkillSeen};
+    let at_the_vault = core_vault::log::log_place();
+    let every = ListArgs { states: vec![SkillState::Candidate, SkillState::InUse], ..ListArgs::default() };
+    let declared = shipper_of(NO_NEEDS_FILE);
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(declared.clone(), ShipperBody(declared.clone(), OTHER_THAN_DECLARED)));
+    vault.install(&declaration());
+    vault.install(&declared);
+    let (_, refusals) = vault.confirm_every_open_ask();
+    assert!(refusals.is_empty(), "the confirmed save lands: {refusals:?}");
+    let seen: Vec<SkillSeen> = vault.owner(verbs::LIST, &every, at_the_vault);
+    assert_eq!((seen.len(), seen[0].state), (1, SkillState::Candidate), "bytes other than the declared file wait for a person");
 }
 
 /// The same file handed in by ANOTHER PACK'S BODY inside an act a person started (the pack's set-up verb). The fit's
@@ -199,6 +259,32 @@ fn a_clean_save_another_packs_body_hands_in_inside_a_persons_act_lands_in_use_af
     assert_eq!((in_use[0].name.as_str(), in_use[0].origin.clone(), in_use[0].writer), ("sort-receipts", Origin::Written, Id::from(vault.owner_person())));
 }
 
+/// The second reading's MED: code that another pack's BODY hands in inside a person's act is bytes that body chose,
+/// not a person's own import: with the hold off it lands a candidate. The owner's S44 is a person's own save of
+/// code, which is in use at once with the warning.
+#[test]
+fn code_another_packs_body_hands_in_inside_a_persons_act_is_a_candidate_with_the_hold_off() {
+    use pack_skills::forms::{FilePart, SaveArgs, Saved};
+    let mut vault = with_the_relay();
+    let with_code = |version: &str| SaveArgs { files: vec![FilePart { path: "scripts/sort.sh".into(), bytes: b"sort\n".to_vec() }], ..save_args(clean_file("sort-receipts", version)) };
+    let nested: Saved = decode(&done(vault.owner_answer(RELAY_SAVE, &with_code("1.0.0"), home()), &RELAY_SAVE).0);
+    assert_eq!((nested.state, nested.wrote, nested.hits), (SkillState::Candidate, true, 0), "a body's code waits for a person");
+    let own: Saved = vault.owner(verbs::SAVE, &with_code("1.0.1"), home());
+    assert_eq!(own.state, SkillState::InUse, "a person's own save of code is in use at once");
+}
+
+/// The twin of the reading's HIGH on this road: a clean save another pack's body hands in over a name a person
+/// marked protected is a candidate, as its admit by no person would be refused; the protected version stays in use.
+#[test]
+fn a_clean_save_another_packs_body_hands_in_over_a_protected_name_is_a_candidate_and_the_protected_version_stays() {
+    use pack_skills::forms::{SaveArgs, Saved};
+    let mut vault = with_the_relay();
+    let marked: Saved = vault.owner(verbs::SAVE, &SaveArgs { protected: true, ..save_args(clean_file("sort-receipts", "1.0.0")) }, home());
+    let nested: Saved = decode(&done(vault.owner_answer(RELAY_SAVE, &save_args(clean_file("sort-receipts", "1.0.1")), home()), &RELAY_SAVE).0);
+    assert_eq!(nested.state, SkillState::Candidate, "no person's word over a protected name");
+    assert_eq!(crate::gate::get(&mut vault, marked.skill).seen.state, SkillState::InUse, "the protected version stays in use");
+}
+
 /// The lead's ruling (a): a MARK is a person's own decision. `protected: true` that another pack's body hands to
 /// `skills.save` inside the Owner's act for another verb marks nothing; the Owner's own save at the door marks the name.
 #[test]
@@ -219,6 +305,7 @@ fn a_protected_mark_another_packs_body_hands_in_inside_the_owners_act_marks_noth
 fn an_admit_another_packs_body_makes_inside_the_owners_act_is_refused_as_a_call_of_no_person_and_the_owners_own_admit_lands() {
     use pack_skills::forms::{FilePart, Moved, SaveArgs, Saved, VersionArgs};
     let mut vault = with_the_relay();
+    crate::gate::hold_code(&mut vault); // a candidate by a person's save: the owner's S44 holds code only with the hold on
     let with_code = SaveArgs { files: vec![FilePart { path: "scripts/sort.sh".into(), bytes: b"sort\n".to_vec() }], ..save_args(skill_file_at("triage-inbox", "1.0.0", "Run the script.")) };
     let candidate: Saved = vault.owner(verbs::SAVE, &with_code, home());
     let marked: Saved = vault.owner(verbs::SAVE, &SaveArgs { protected: true, ..save_args(skill_file_at("triage-inbox", "1.0.1", "Read the newest five.")) }, home());

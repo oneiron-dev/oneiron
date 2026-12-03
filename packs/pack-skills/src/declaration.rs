@@ -11,7 +11,7 @@ use core_pack_api::rows::store::{DocumentForm, KindDecl, ReaderRule, Shape};
 use core_pack_api::{ActorClass, BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, HookAt, HookDecl, OutcomeKind, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, VerbPattern, VerbSelector, Version, Words};
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
@@ -96,7 +96,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         // four keys that let them land with no person's word are risky.
         flag(keys::PROTECTED_AGENT_ADMIT, false, false, CompareRule::FalseIsStricter).risky(),
         KeyDecl::new(keys::FIT_KIND, Value::Name(fit_kinds::RULE_FIT), Value::Name(fit_kinds::OWNER_ASKED), CompareRule::NotComparable).at(&vault).risky(),
-        flag(keys::FIT_CODE_LANDS_IN_USE, false, false, CompareRule::FalseIsStricter).risky(),
+        flag(keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS, false, true, CompareRule::TrueIsStricter).risky(),
         flag(keys::FIT_ADVISORY_ASK, true, true, CompareRule::TrueIsStricter).risky(),
         KeyDecl::new(keys::FIT_ANALYSIS_BYTES, Value::Int(crate::fit_rule::FIT_ANALYSIS_BYTES_DEFAULT as i64), Value::Int(0), CompareRule::SmallerIsStricter).at(&vault),
         KeyDecl::new(keys::RANK_FILLER, Value::Name(NO_FILLER), Value::Name(NO_FILLER), CompareRule::NotComparable).at(&vault),

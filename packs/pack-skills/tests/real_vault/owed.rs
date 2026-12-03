@@ -138,6 +138,7 @@ fn archive_and_restore_undo_each_other_and_a_rejected_candidate_is_kept_as_evide
     assert_eq!((undone.state, undone.other), (SkillState::Archived, Some(saved.skill)));
     assert_eq!(list(&mut vault, &[]).iter().map(|seen| seen.skill).collect::<Vec<_>>(), [saved.skill], "the earlier version is in use again");
 
+    crate::gate::hold_code(&mut vault); // a candidate by a person's save: the owner's S44 holds code only with the hold on
     let with_code = SaveArgs { files: vec![FilePart { path: "scripts/sort.sh".into(), bytes: b"sort\n".to_vec() }], ..save_args(skill_file("sort-piles", "Run the script.")) };
     let candidate: Saved = vault.owner(verbs::SAVE, &with_code, home());
     let rejected: Moved = vault.owner(verbs::REJECT, &VersionArgs { skill: candidate.skill }, home());
@@ -180,6 +181,7 @@ fn when_two_machines_each_admitted_another_candidate_the_version_both_saw_stays_
     let mut first = installed();
     let both_saw: Saved = first.owner(verbs::SAVE, &save_args(skill_file("triage-inbox", "Read the newest ten.")), home());
     let candidate = |first: &mut proofs_host::Vault, version: &str| -> Saved {
+        crate::gate::hold_code(first); // a candidate by a person's save: the owner's S44 holds code only with the hold on
         let with_code = SaveArgs { files: vec![FilePart { path: "scripts/sort.sh".into(), bytes: version.as_bytes().to_vec() }], ..save_args(crate::gate::skill_file_at("triage-inbox", version, "Run the script.")) };
         first.owner(verbs::SAVE, &with_code, home())
     };
@@ -300,6 +302,7 @@ fn after_every_move_of_a_walk_through_the_life_the_name_has_one_version_in_use_a
     assert_eq!(in_use(&mut vault), [first.skill]);
     let second: Saved = vault.owner(verbs::SAVE, &save_args(crate::gate::skill_file_at("triage-inbox", "1.0.1", "Read the newest two.")), home());
     assert_eq!(in_use(&mut vault), [second.skill], "a person's new version replaces the one in use");
+    crate::gate::hold_code(&mut vault); // a candidate by a person's save: the owner's S44 holds code only with the hold on
     let with_code = SaveArgs { files: vec![FilePart { path: "scripts/sort.sh".into(), bytes: b"sort\n".to_vec() }], ..save_args(crate::gate::skill_file_at("triage-inbox", "1.0.2", "Run the script.")) };
     let third: Saved = vault.owner(verbs::SAVE, &with_code, home());
     assert_eq!(in_use(&mut vault), [second.skill], "a candidate changes nothing");

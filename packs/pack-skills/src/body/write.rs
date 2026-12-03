@@ -15,6 +15,7 @@ use crate::needs::{admit_widens_needs, permission_labels};
 use crate::skill_file::{FileRole, read_skill_file};
 use crate::{fit_kinds, keys, kinds, receipt_words, verbs, words};
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::decls::pack::warnings::CODE_NOT_TESTED_YET as NOT_TESTED_YET;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{EntityId, NewEntity, NewRecord, RecordId, Source, WriteContext, WriterClass, record_key};
 use core_pack_api::rows::scope::{Place, level};
@@ -111,9 +112,10 @@ struct Birth {
 
 /// `skills.save`.
 pub(crate) fn save(act: &Act, args: SaveArgs) -> Result<Answer, Refusal> {
-    // What the caller says of the bytes is data: the origin is a pack's only when the act is proved that pack's own.
+    // What the caller says of the bytes is data: the origin is a pack's only when the act is proved that pack's own
+    // and that pack's body is the one that called.
     let origin = match args.shipped_by {
-        Some(pack) if act.cx.is_own_act_of(&pack) => Origin::Shipped { pack },
+        Some(pack) if act.cx.is_own_act_of(&pack) && act.core.calling_pack().as_ref() == Some(&pack) => Origin::Shipped { pack },
         _ => Origin::Written,
     };
     // A name's tier is a person's mark: `protected` from any other proved writer marks nothing.
@@ -175,28 +177,37 @@ fn birth(act: &Act, born: Birth) -> Result<Answer, Refusal> {
     let held: Vec<String> = head.map(|version| permission_labels(&version.surface())).unwrap_or_default();
     let holds = |label: &str| by_a_person || held.iter().any(|held| held == label);
     let paths: Vec<String> = born.files.iter().map(|part| part.path.clone()).collect();
+    let hold_code = act.flag(&keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS);
     let kind = match act.name(&keys::FIT_KIND) {
         Some(kind) if kind == fit_kinds::RULE_FIT => FitKind::RuleFit,
         Some(kind) if kind == fit_kinds::UNREAD => FitKind::Unread,
         _ => FitKind::OwnerAsked,
     };
-    let fit = fit_package(&FitInput { kind, file_paths: &paths, surface: &surface, scan: &NO_SCAN, caller_holds: &holds, advisory_ids: &[], advisory_ask: act.flag(&keys::FIT_ADVISORY_ASK), analysis_bytes: act.int(&keys::FIT_ANALYSIS_BYTES) });
-    // Code that the fit cleared still waits while `skills.fit.code_lands_in_use` is off.
+    let fit = fit_package(&FitInput { kind, file_paths: &paths, surface: &surface, scan: &NO_SCAN, caller_holds: &holds, advisory_ids: &[], advisory_ask: act.flag(&keys::FIT_ADVISORY_ASK), analysis_bytes: act.int(&keys::FIT_ANALYSIS_BYTES), hold_code });
+    // The owner's S44: code a person saves comes into use at once with a warning, unless the hold is on.
     let code = file.role == FileRole::Callable || paths.iter().any(|path| path.starts_with("scripts/"));
-    let ready = fit.outcome == FitOutcome::Ready && (!code || act.flag(&keys::FIT_CODE_LANDS_IN_USE));
-    // A save in a person's act comes into use when nothing hit, also when another pack's body handed it in.
-    let state = life::born(act.in_a_persons_act(), ready);
+    let ready = fit.outcome == FitOutcome::Ready && !(code && hold_code);
+    // A name's tier is a person's mark: a save may set it, and no save clears it.
+    let protected = here.iter().filter_map(|version| version.tier).chain(born.mark).max();
+    // Another pack's body inside a person's act brings into use what nothing hit, when it carries no code and the
+    // name is not protected (the admit's own rule for no person). A pack's own shipped file waits for a person too:
+    // no call lets a body check its bytes against the file its pack's declaration pins (SKILLS-SHIPPED-PIN).
+    let shipped = matches!(born.origin, Origin::Shipped { .. });
+    let a_body_may = act.in_a_persons_act() && !shipped && !code && (protected != Some(true) || act.flag(&keys::PROTECTED_AGENT_ADMIT));
+    let state = life::born(by_a_person || a_body_may, ready);
     let hits = u32::from(!ready);
     // The reason kept with the decision, in the old order: a rule hit, then code that waits, then the fit's own.
+    let bound = act.int(&keys::FIT_ANALYSIS_BYTES);
     let analysis = if fit.outcome == FitOutcome::Ready && !ready {
-        let held = format!("it carries code; code stays a candidate while {} is off", keys::FIT_CODE_LANDS_IN_USE);
-        held.chars().take(act.int(&keys::FIT_ANALYSIS_BYTES)).collect()
+        let held = format!("it carries code; code stays a candidate while {} is on", keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS);
+        held.chars().take(bound).collect()
+    } else if code && state == SkillState::InUse {
+        let warned = format!("{}: in use before its tests passed, {} is off; {}", NOT_TESTED_YET, keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS, fit.analysis);
+        warned.chars().take(bound).collect()
     } else {
         fit.analysis
     };
 
-    // A name's tier is a person's mark: a save may set it, and no save clears it.
-    let protected = here.iter().filter_map(|version| version.tier).chain(born.mark).max();
     let list = |set: &std::collections::BTreeSet<String>| set.iter().cloned().collect();
     let meta = Meta {
         version,
@@ -248,6 +259,7 @@ fn birth(act: &Act, born: Birth) -> Result<Answer, Refusal> {
         batch = beside(act, batch, id, key.clone(), kinds::FILE, cx.place, &file_row)?.use_blob(key, blob);
     }
     let word = match (state, hits) {
+        (SkillState::InUse, _) if code => receipt_words::CODE_NOT_TESTED_YET,
         (SkillState::InUse, _) => receipt_words::ADMITTED,
         (_, 0) => receipt_words::CANDIDATE,
         _ => receipt_words::CANDIDATE_ON_HIT,

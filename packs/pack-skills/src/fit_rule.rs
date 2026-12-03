@@ -81,6 +81,8 @@ pub struct FitInput<'a> {
     pub advisory_ask: bool,
     /// `skills.fit.analysis_bytes`.
     pub analysis_bytes: usize,
+    /// `skills.hold_code_until_its_tests_pass`: code asks only while it is on.
+    pub hold_code: bool,
 }
 
 /// A fit's rung and its analysis, at most `analysis_bytes` long.
@@ -106,7 +108,8 @@ pub fn fit_package(input: &FitInput<'_>) -> FitDecision {
 }
 
 /// A rule hit is the scan's own finding: a malicious verdict, a high or critical risk, or a prohibited governance.
-/// Code is any `scripts/` file. The order is the old one: a hit, then code, then a missing permission.
+/// Code is any `scripts/` file; it asks only while the hold is on (the owner's S44: off, it runs at once with a
+/// warning). The order is the old one: a hit, then code, then a missing permission.
 fn rule_fit(input: &FitInput<'_>) -> (FitOutcome, String) {
     let scan = input.scan;
     if scan.verdict == ScanVerdict::Malicious || scan.risk >= ScanRisk::High || scan.governance == ScanGovernance::Prohibited
@@ -120,7 +123,7 @@ fn rule_fit(input: &FitInput<'_>) -> (FitOutcome, String) {
         );
     }
     let code: Vec<String> = input.file_paths.iter().filter(|path| path.starts_with("scripts/")).cloned().collect();
-    if !code.is_empty() {
+    if input.hold_code && !code.is_empty() {
         let tail = "); code stays Candidate until the owner allows it";
         return (FitOutcome::Ask, bounded_list("it carries code (", &code, tail, input.analysis_bytes));
     }
@@ -232,6 +235,7 @@ mod tests {
             advisory_ids: &ids,
             advisory_ask: true,
             analysis_bytes: bound,
+            hold_code: true,
         })
     }
 
@@ -241,6 +245,27 @@ mod tests {
             env: env.iter().map(|t| (*t).to_owned()).collect(),
             ..CapabilitySurface::default()
         }
+    }
+
+    /// The owner's S44: code asks only while `skills.hold_code_until_its_tests_pass` is on.
+    #[test]
+    fn code_alone_asks_only_while_the_hold_is_on() {
+        let paths = vec!["scripts/a.js".to_owned()];
+        let holds = |_: &str| false;
+        let mut input = FitInput {
+            kind: FitKind::RuleFit,
+            file_paths: &paths,
+            surface: &CapabilitySurface::default(),
+            scan: &CLEAN,
+            caller_holds: &holds,
+            advisory_ids: &[],
+            advisory_ask: true,
+            analysis_bytes: FIT_ANALYSIS_BYTES_DEFAULT,
+            hold_code: false,
+        };
+        assert_eq!(fit_package(&input).outcome, FitOutcome::Ready, "the hold off: code runs at once");
+        input.hold_code = true;
+        assert_eq!(fit_package(&input).outcome, FitOutcome::Ask, "the hold on keeps it held as before");
     }
 
     /// The order of the old fit: a scan hit, then code, then a permission the caller lacks, else ready.
@@ -304,6 +329,7 @@ mod tests {
             advisory_ids: &[],
             advisory_ask: true,
             analysis_bytes: FIT_ANALYSIS_BYTES_DEFAULT,
+            hold_code: true,
         };
         assert_eq!(fit_package(&input).outcome, FitOutcome::Ask);
         input.kind = FitKind::Unread;

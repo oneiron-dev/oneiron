@@ -16,7 +16,7 @@ fn the_declaration_validates_and_its_pin_is_stable() {
     assert_eq!(Declaration::decode(&d.encode()), Ok(d.canonical()));
     // Every key that lets text or code from outside, or text of the identity tier, land with no person's word is risky.
     let risky: Vec<_> = d.keys.iter().filter(|key| !key.set_by.is_normal()).map(|key| key.name.clone()).collect();
-    assert_eq!(risky, [keys::PROTECTED_AGENT_ADMIT, keys::FIT_KIND, keys::FIT_CODE_LANDS_IN_USE, keys::FIT_ADVISORY_ASK]);
+    assert_eq!(risky, [keys::PROTECTED_AGENT_ADMIT, keys::FIT_KIND, keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS, keys::FIT_ADVISORY_ASK]);
 }
 
 #[test]
