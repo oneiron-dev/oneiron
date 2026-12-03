@@ -133,12 +133,13 @@ fn a_mark_of_the_same_offer_put_at_an_inner_place_while_a_rungs_fill_is_held_end
     assert_eq!(requests_at(&mut vault, "filler-b"), 1, "one request, at the next offer");
 }
 
-// THE CORE'S ERASE of a row a request is made from, on one machine, where the place's turn STANDS, so that the fill
-// is bound to the turn and NOT to the erased row: the offer's row, its provider's or its model's, under a walk's
-// rung and under an attempt of a caller's own made after a bind put the turn. The attempt READ the row before it
-// asked for its fill, and the Gate ends a held act whose chain read a row that is erased, whatever row its envelope
-// names: at the FIRST tick after the Owner's confirm the row is gone and no ask stands any more, so no yes can be
-// given between the erase and the end of the fill, and no request made from the erased row leaves.
+// THE CORE'S ERASE of a row a request is made from, on one machine, where a fill turn is stored: the offer's row,
+// its provider's or its model's, under a walk's rung and under an attempt of a caller's own made after a bind put
+// the turn. What this door shows, WHATEVER ROW THE FILL IS BOUND TO (it does not read the fill's envelope): the
+// attempt READ the row before it asked for its fill, and the Gate ends a held act whose chain read a row that is
+// erased. At the FIRST tick after the Owner's confirm the row is gone and no ask stands any more; from that tick on
+// no yes can be given, and no request made from the erased row leaves. A yes given BEFORE that tick is the door
+// `today_a_yes_given_between_the_owners_confirm_of_an_erase_and_the_next_tick_...` below.
 #[test]
 fn the_cores_erase_of_an_offers_a_providers_or_a_models_row_ends_a_fill_held_on_the_places_turn_at_the_erases_own_tick_and_no_request_leaves() {
     for erased in [kinds::OFFER, kinds::PROVIDER, kinds::MODEL] {
@@ -154,7 +155,7 @@ fn the_cores_erase_of_an_offers_a_providers_or_a_models_row_ends_a_fill_held_on_
             assert!(matches!(held, CallAnswer::Held { .. }), "{erased} {under_a_walk}: the call waits on its held fill: {held:?}");
             let stored = vault.stored_rows();
             vault.reopen();
-            assert!(stored.iter().any(|(key, _)| key.table == kinds::FILL), "{erased} {under_a_walk}: the place's turn stands, so the fill is bound to it");
+            assert!(stored.iter().any(|(key, _)| key.table == kinds::FILL), "{erased} {under_a_walk}: a fill turn is stored at the place");
             let (row, _) = stored.into_iter().find(|(key, _)| key.table == erased).expect("the row a request is made from");
             vault.erase_confirmed(&row, home());
             let (_, mut refusals) = vault.ticks_and_refusals(1);
@@ -167,4 +168,35 @@ fn the_cores_erase_of_an_offers_a_providers_or_a_models_row_ends_a_fill_held_on_
             assert!(!refusals.is_empty() && refusals.iter().all(|refusal| refusal.word == words::OFFER_CHANGED || refusal.word == words::NOT_CONFIRMED), "{erased} {under_a_walk}: the call that waited ends refused: {refusals:?}");
         }
     }
+}
+
+// TODAY'S WINDOW of the core's erase, pinned as it is today and not as a promise of this pack (the line MR17-2: the
+// order inside one tick is the core's). The Owner confirms the erase of the offer's row while a rung's fill is held,
+// and the yes to that fill is given BEFORE the next tick. The tick reads the yes before it takes the erase on: ONE
+// request made from the row being erased leaves, and the call that waited ends refused. The answer of that request
+// stays in a kept call of the Gate after the erase (the need MR18-1). A change of the core that ends the fill at
+// the confirm turns this door red: turn it round then.
+#[test]
+fn today_a_yes_given_between_the_owners_confirm_of_an_erase_and_the_next_tick_sends_one_request_made_from_the_row_being_erased() {
+    let mut vault = vault_with(&[asks_first("filler-a")]);
+    let member = vault.let_in("member-a", Some(home()));
+    let held = vault.call_as(&member.key, verbs::GENERATE, &chat(), home());
+    assert!(matches!(held, CallAnswer::Held { .. }), "the call waits on its rung's held fill: {held:?}");
+    let stored = vault.stored_rows();
+    vault.reopen();
+    let (row, _) = stored.into_iter().find(|(key, _)| key.table == kinds::OFFER).expect("the offer's row");
+    vault.erase_confirmed(&row, home());
+    assert_eq!(vault.open_asks().len(), 1, "no tick yet: the fill's ask still stands after the Owner's confirm of the erase");
+    // The yes to the fill, and only then the ticks.
+    let (_, mut refusals) = vault.confirm_every_open_ask();
+    refusals.extend(vault.ticks_and_refusals(8).1);
+    let gone = vault.stored_rows().into_iter().all(|(key, _)| key != row);
+    vault.reopen();
+    assert!(gone && vault.open_asks().is_empty(), "the row is erased and no ask stands");
+    assert_eq!(requests_at(&mut vault, "filler-a"), 1, "TODAY: one request made from the row being erased: {refusals:?}");
+    let ends: Vec<&str> = refusals.iter().map(|refusal| refusal.word.as_str()).collect();
+    assert_eq!(ends, ["gate.envelope_changed", words::NOT_CONFIRMED.as_str()], "TODAY: after its request left, the rung is ended by the Gate for the row it read, and the call that waited ends as not confirmed: {refusals:?}");
+    // TODAY, the need MR18-1: the answer of the request that left in the window is kept by the Gate (this filler's
+    // entry keeps its answer), and that kept call outlives the erase of the row the request was made from.
+    assert_eq!((vault.tables_holding(ANSWER_WORDS.as_bytes()), vault.tables_holding(REQUEST_WORDS.as_bytes())), (vec!["gate.call (gate.call)".to_string()], Vec::<String>::new()), "TODAY: a kept call of the Gate holds the answer's words after the erase; no row holds the request's");
 }
