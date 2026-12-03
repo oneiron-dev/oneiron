@@ -63,6 +63,9 @@ pub fn declaration() -> Declaration {
     d.ports_filled = vec![ports::BOARD_SECTION];
     d.grant_asked = GrantAsked { powers: [jobs::ASK_CUTOFF, jobs::WATCH, jobs::TRACKER_TELL, verbs::BOARD_SECTION, powers::READ].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    // A task names its parent task by its id in hex (`Meta::fields`): Memory's delete and erase of a parent take
+    // the person's pick for its children (cascade or promote), and a leaf goes at once with no pick.
+    d.parent_fields = vec![(kinds::TASK, "parent".to_string())];
     d
 }
 

@@ -69,6 +69,14 @@ impl Vault {
         Vault(vault)
     }
 
+    /// A hosted vault with the pack installed: a person let in by an account signs in at the machine, which signs
+    /// their acts (card T23), so a person's held act can be applied after its yes.
+    pub fn installed_hosted() -> Vault {
+        let mut vault = proofs_host::Vault::open_hosted(Build::default().with_pack(declaration(), body()));
+        vault.install(&declaration());
+        Vault(vault)
+    }
+
     pub fn save_new(&mut self, fields: Definition) -> Saved {
         self.owner(verbs::SAVE, &SaveArgs { definition: None, after: None, fields }, home())
     }

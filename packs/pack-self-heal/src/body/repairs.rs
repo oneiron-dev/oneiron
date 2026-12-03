@@ -43,12 +43,19 @@ fn repair_origin(mended: &RowKey, repair: Id) -> Vec<u8> {
 }
 
 impl Act<'_> {
-    /// The place and the row of what a repair mends, when it is shown to this act and within reach.
-    fn mended(&self, mends: &Mended) -> Result<(Place, RowKey), Refusal> {
+    /// The place, the row and the sources of what a repair mends, when it is shown to this act and within reach. A
+    /// repair is written from what it mends: a case, an issue, a finding's record, or the row of a finding about an
+    /// actor (an entity from the pack's own plain row). A reader not shown that row is shown no repair of it, and
+    /// whatever erase takes it (its case's, its actor's) takes the repair.
+    fn mended(&self, mends: &Mended) -> Result<(Place, RowKey, Vec<RowKey>), Refusal> {
+        let entity = |place: Place, id: Id| (place, RowKey::by_id(TABLE_ENTITY, id), vec![RowKey::by_id(TABLE_ENTITY, id)]);
         match mends {
-            Mended::Case(id) => self.case(*id).map(|(place, _)| (place, RowKey::by_id(TABLE_ENTITY, *id))).ok_or_else(|| refuse(words::NO_SUCH_CASE, "no case with that id at this place")),
-            Mended::Issue(id) => self.issue(*id).map(|(place, _)| (place, RowKey::by_id(TABLE_ENTITY, *id))).ok_or_else(|| refuse(words::NO_SUCH_ISSUE, "no issue with that id at this place")),
-            Mended::Diagnostic { diagnostic, case } => self.find_diagnostic(*diagnostic, *case).map(|finding| (finding.row.place, finding.key)).ok_or_else(|| refuse(words::NO_SUCH_DIAGNOSTIC, "no diagnostic with that id at this place")),
+            Mended::Case(id) => self.case(*id).map(|(place, _)| entity(place, *id)).ok_or_else(|| refuse(words::NO_SUCH_CASE, "no case with that id at this place")),
+            Mended::Issue(id) => self.issue(*id).map(|(place, _)| entity(place, *id)).ok_or_else(|| refuse(words::NO_SUCH_ISSUE, "no issue with that id at this place")),
+            Mended::Diagnostic { diagnostic, case } => {
+                let finding = self.find_diagnostic(*diagnostic, *case).ok_or_else(|| refuse(words::NO_SUCH_DIAGNOSTIC, "no diagnostic with that id at this place"))?;
+                Ok((finding.row.place, finding.key.clone(), vec![finding.key]))
+            }
         }
     }
 
@@ -73,16 +80,13 @@ impl Act<'_> {
     /// diagnostic: an entity written from what it mends (a reader not shown that is shown no repair of it; its erase
     /// takes the repair). A second link of the same pair answers the first.
     pub fn repair_link(&self, args: RepairLinkArgs) -> Result<Answer, Refusal> {
-        let (place, mended) = self.mended(&args.mends)?;
+        let (place, mended, sources) = self.mended(&args.mends)?;
         let repair = repair_id(&args.mends, &args.by);
         let origin = repair_origin(&mended, repair);
         if let Some((_, _, state)) = self.repair(Act::entity_id(&kinds::REPAIR, &origin)) {
             return done(&RepairMoved { repair, state }, Batch::new());
         }
         let row = RepairRow { mends: args.mends, by: args.by, proposer: self.cx.actor.id, state: RepairState::Proposed, at: self.cx.at };
-        // Written from what it mends; an entity names no plain row as its source, so a repair of a finding about an
-        // actor names none (NEED HEAL-RECORD-OF-ACTOR: it outlives that actor's erase, ids and states only).
-        let sources = if mended.table == kinds::DIAGNOSTIC_OF_ACTOR { Vec::new() } else { vec![mended] };
         let (_, batch) = self.put_entity(&kinds::REPAIR, origin, place, LABEL, vec![(LINK, field_of(&row))], None, sources)?;
         done(&RepairMoved { repair, state: row.state }, batch)
     }
@@ -90,7 +94,7 @@ impl Act<'_> {
     /// `heal.repair.settle`: applied, declined or reverted, by a LATER entity beside the link, written from it (the
     /// link is never written again); not by the proposer (its lineage: G76).
     pub fn repair_settle(&self, args: RepairSettleArgs) -> Result<Answer, Refusal> {
-        let (_, mended) = self.mended(&args.mends)?;
+        let (_, mended, _) = self.mended(&args.mends)?;
         let entity = Act::entity_id(&kinds::REPAIR, &repair_origin(&mended, args.repair));
         let (place, link, state) = self.repair(entity).ok_or_else(|| refuse(words::NO_SUCH_REPAIR, "no repair with that id at this place"))?;
         if link.proposer == self.cx.actor.id {

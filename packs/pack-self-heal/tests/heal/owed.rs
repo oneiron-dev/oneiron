@@ -105,20 +105,25 @@ fn a_diagnostic_about_an_agent_is_listed_at_its_place_and_goes_with_the_erase_of
     let about = pack_self_heal::forms::ObserveArgs { actor: Some(finder.id), ..a_finding(2, None) };
     let filed: Observed = heal.done(None, verbs::OBSERVE, &about);
     let nobody: Observed = heal.done(None, verbs::OBSERVE, &a_finding(2, None));
-    let _: Labelled = heal.done(None, verbs::LABEL, &LabelArgs { finding: DiagnosticRef { diagnostic: filed.diagnostic, case: None }, real: true });
-    // A finding about the agent is a record at the place, listed for its readers; its label is written from it.
+    let about = DiagnosticRef { diagnostic: filed.diagnostic, case: None };
+    let _: Labelled = heal.done(None, verbs::LABEL, &LabelArgs { finding: about.clone(), real: true });
+    // Its close is a later row under the finding's own key (`<finding>/closed`, 122 bytes): a second close is refused.
+    let _: pack_self_heal::forms::DiagnosticClosed = heal.done(None, verbs::DIAGNOSTIC_CLOSE, &about);
+    assert_eq!(heal.refused(None, verbs::DIAGNOSTIC_CLOSE, &about).word, words::ALREADY_CLOSED, "the close under the agent's finding is read back");
+    // A finding about the agent is a row at the place, listed for its readers; its label and close are written from it.
     let about_finder = |heal: &mut Heal| {
         let under = heal.stored().into_iter().filter(|(key, _)| key.table == pack_self_heal::kinds::DIAGNOSTIC_OF_ACTOR && key.key.starts_with(&finder.id.to_stored())).map(|(key, _)| key.key.len()).collect::<Vec<_>>();
-        (under.iter().filter(|len| **len == 115).count(), under.iter().filter(|len| **len > 161).count())
+        (under.iter().filter(|len| **len == 115).count(), under.iter().filter(|len| **len == 122).count(), under.iter().filter(|len| **len > 161).count())
     };
-    assert_eq!(about_finder(&mut heal), (1, 1), "the finding under the agent's id, and its label");
+    assert_eq!(about_finder(&mut heal), (1, 1, 1), "the finding under the agent's id, its close and its label");
     let listed: Diagnostics = heal.done(None, verbs::DIAGNOSTICS_LIST, &DiagnosticsArgs::default());
     assert_eq!(listed.diagnostics.len(), 2, "a finding about an actor is listed at its place");
+    assert_eq!(listed.diagnostics.iter().find(|seen| seen.actor == Some(finder.id)).map(|seen| seen.state), Some(pack_self_heal::forms::DiagnosticState::Closed), "and reads as closed by the later row");
     let gwen = heal.person("Gwen", Some(roles::GUEST), project());
     let guests: Diagnostics = heal.done(Some(&gwen), verbs::DIAGNOSTICS_LIST, &DiagnosticsArgs::default());
     assert!(guests.diagnostics.iter().any(|seen| seen.actor == Some(finder.id)), "the place's: a guest at the place reads it");
     heal.vault.erase(&core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, finder.id), core_vault::log::log_place());
-    assert_eq!(about_finder(&mut heal), (0, 0), "gone with the agent");
+    assert_eq!(about_finder(&mut heal), (0, 0, 0), "gone with the agent, the close and the label with the finding");
     let left: Diagnostics = heal.done(None, verbs::DIAGNOSTICS_LIST, &DiagnosticsArgs::default());
     assert_eq!(left.diagnostics.iter().map(|seen| seen.diagnostic).collect::<Vec<_>>(), vec![nobody.diagnostic], "the finding about nobody stands");
 }
@@ -216,4 +221,48 @@ fn the_ids_the_pack_spells_for_a_case_and_a_finding_are_the_ids_memory_answers_f
     let filed: Observed = heal.done(None, verbs::OBSERVE, &a_finding(2, None));
     let findings = ids(heal.memory_rows_of(&pack_self_heal::kinds::DIAGNOSTIC));
     assert_eq!(findings, vec![pack_self_heal::diagnostic_record_of(filed.diagnostic, None, None, &project())], "the finding's record id, as Memory put it");
+}
+
+/// A repair of a finding about an actor is written from that finding's own row (an entity from the pack's own plain
+/// row), which is itself written from the case it is kept under: Memory's lineage of the repair names the finding, so
+/// Memory shows it only to a reader of the finding and of its case; the erase of the case takes the finding, its
+/// label, its close and the repair, and the erase of the actor takes a finding under no case and its repair.
+#[test]
+fn a_repair_of_a_finding_about_an_actor_is_written_from_that_finding_and_goes_with_the_erase_of_its_case_or_its_actor() {
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::rows::memory::TABLE_ENTITY;
+    use core_pack_api::rows::store::RowKey;
+    use pack_self_heal::forms::{DiagnosticClosed, DiagnosticRef, LabelArgs, Labelled, Mended, MendedBy, ObserveArgs, RepairLinkArgs, RepairMoved};
+    use pack_self_heal::kinds;
+    let mut heal = Heal::open();
+    let finder = heal.agent("Finder", project());
+    let bea = heal.person("Bea", None, project());
+    let FailedTry { task, result: ended, .. } = heal.failed_try(&bea, "net the brassicas");
+    let case = heal.the_case_of(ended);
+    let under: Observed = heal.done(None, verbs::OBSERVE, &ObserveArgs { actor: Some(finder.id), ..a_finding(2, Some(case)) });
+    let free: Observed = heal.done(None, verbs::OBSERVE, &ObserveArgs { actor: Some(finder.id), valid_from: Some(core_pack_api::rows::scope::Moment(2_000)), ..a_finding(2, None) });
+    let kept_under = DiagnosticRef { diagnostic: under.diagnostic, case: Some(case) };
+    let _: Labelled = heal.done(None, verbs::LABEL, &LabelArgs { finding: kept_under.clone(), real: true });
+    let _: DiagnosticClosed = heal.done(None, verbs::DIAGNOSTIC_CLOSE, &kept_under);
+    let by = MendedBy::Proposal(Id::of(Purpose::new("heal.tests"), &[b"a proposal"]));
+    let _: RepairMoved = heal.done(None, verbs::REPAIR_LINK, &RepairLinkArgs { mends: Mended::Diagnostic { diagnostic: under.diagnostic, case: Some(case) }, by: by.clone() });
+    let _: RepairMoved = heal.done(None, verbs::REPAIR_LINK, &RepairLinkArgs { mends: Mended::Diagnostic { diagnostic: free.diagnostic, case: None }, by });
+    let repairs = heal.memory_rows_of(&kinds::REPAIR);
+    assert_eq!(repairs.len(), 2, "one repair of each finding");
+    let case_key = RowKey::by_id(TABLE_ENTITY, case);
+    let rows = heal.stored();
+    let lineage_names_the_case = |of: &RowKey| rows.iter().any(|(key, row)| key.table.as_str() == "memory.lineage" && proofs_host::holds(&key.key, &of.key) && proofs_host::holds(&row.body, &case_key.key));
+    assert_eq!(repairs.iter().filter(|(key, _)| lineage_names_the_case(key)).count(), 1, "the lineage of the repair of the finding kept under the case names that finding, and so the case; the other names its own finding");
+    let under_finder = |rows: &[(RowKey, core_pack_api::rows::store::Row)]| rows.iter().filter(|(key, _)| key.table == kinds::DIAGNOSTIC_OF_ACTOR && key.key.starts_with(&finder.id.to_stored())).map(|(key, _)| key.clone()).collect::<Vec<_>>();
+    let kept: Vec<RowKey> = under_finder(&rows).into_iter().filter(|key| proofs_host::holds(&key.key, &case.to_stored())).collect();
+    assert_eq!(kept.len(), 3, "the finding under the case, its label and its close");
+    assert!(kept.iter().all(|key| rows.iter().any(|(lineage, _)| lineage.table.as_str() == "memory.lineage" && proofs_host::holds(&lineage.key, &key.key))), "each is a derived row: Memory shows it to the readers of its sources alone");
+    proofs_host::done(heal.vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_self_heal::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
+    heal.vault.erase(&RowKey::by_id(TABLE_ENTITY, task), project());
+    let rows = heal.stored();
+    assert!(!rows.iter().any(|(key, _)| key == &case_key), "the erase of the task took the case");
+    assert_eq!(under_finder(&rows).len(), 1, "and every row about the agent kept under the case; the finding under no case stands");
+    assert_eq!(heal.memory_rows_of(&kinds::REPAIR).len(), 1, "and the repair of the finding kept under it; the repair of the finding under no case stands");
+    heal.vault.erase(&RowKey::by_id(TABLE_ENTITY, finder.id), core_vault::log::log_place());
+    assert_eq!((under_finder(&heal.stored()).len(), heal.memory_rows_of(&kinds::REPAIR).len()), (0, 0), "the agent's erase takes the finding under no case and its repair");
 }

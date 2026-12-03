@@ -140,9 +140,15 @@ impl Heal {
     /// the try is open: the task, the TRY the accept opened, and the failed result `tasks.fail` wrote (it names no
     /// try: HEAL-TRY-OF-FAIL).
     pub fn failed_try(&mut self, assignee: &Person, line: &str) -> FailedTry {
+        self.failed_try_after(assignee, line, |_, _, _| ())
+    }
+
+    /// As `failed_try`, with `while_live` run while the try is open: it is handed the task and the try.
+    pub fn failed_try_after(&mut self, assignee: &Person, line: &str, while_live: impl FnOnce(&mut Heal, Id, Id)) -> FailedTry {
         let task = self.done::<_, Created>(None, pack_tasks::verbs::CREATE, &CreateArgs { assignee: Some(assignee.id), ..CreateArgs::line(line) }).task;
         let accepted: Moved = self.done(Some(assignee), pack_tasks::verbs::ACCEPT, &TaskRef { task });
         let attempt = accepted.attempt.expect("an accept opens a try");
+        while_live(self, task, attempt);
         let _: Moved = self.done(None, pack_tasks::verbs::FAIL, &NoteArgs { task, text: "the seed tray flooded".into() });
         let result = self
             .stored()

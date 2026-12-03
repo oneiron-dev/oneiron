@@ -6,6 +6,8 @@
   in) the spine stands at about 2,110 lines and the tests at about 830; with the six pure modules ported before it the
   crate holds about 3,300 lines of code for the old self-heal's 18,253 (14,218 after the dropped and the other packs'
   files; about 3,900 of them tests).
+- The second mend run (a short one, after the landing) changed 14 lines of code in `body/repairs.rs` (net 4) and
+  added about 70 lines of tests: one door, one pin and the close of an agent's finding.
 - GOOD FOR CI: see `HAND-IN.md` of the run for the seconds of `tools/crate_seconds.sh pack-self-heal` on the builders'
   machine; the tests under `tests/` are ONE binary (`tests/heal`).
 - UNTANGLED: one normal dependency of the core, `core-pack-api`; `pack-tasks` is a dev-dependency only.
@@ -15,13 +17,13 @@
 | # | Result | Test (in `tests/heal`) or the need |
 |---|---|---|
 | 1 | PASSED IN PART | `gate::an_agent_files_a_diagnostic_saying_tier_1_and_the_stored_row_is_tier_2_with_no_text_and_the_same_content_is_one_row`: tier 2, no text field, the agent's second filing ends done and writes no row (its receipt), the same content answers `already_stood` with one row. NOT PASSED: "the agent's next act is not held": on the test vault Check-in asks the Owner for every act of an agent, also under his never-ask row (HEAL-AGENT-ASK, with the chief). |
-| 2 | PART | `gate::a_try_that_ends_failed_opens_after_one_tick_one_case_that_names_the_try_and_the_task_is_unchanged`: after ONE tick one case of the failed end, its task named; the task's answer, every row under its id and every receipt stored before the tick unchanged. NOT PASSED: "names the try": `tasks.fail` names no try on its result and no verb of `tasks` ends a try as failed with the try named, so the case names the failed result (HEAL-TRY-OF-FAIL; the test pins it); "and its checkpoint" (G15); the wake of the one `heal.case.route` names (`agent-dispatch` is not in the build). |
+| 2 | PART | `gate::a_try_that_ends_failed_opens_after_one_tick_one_case_that_names_the_failed_result_and_the_task_is_unchanged`: after ONE tick one case of the failed end, its task named; the task's answer, every row under its id and every receipt stored before the tick unchanged. NOT PASSED: "names the try": `tasks.fail` names no try on its result and no verb of `tasks` ends a try as failed with the try named, so the case names the failed result (HEAL-TRY-OF-FAIL; the test pins it); "and its checkpoint" (G15); the wake of the one `heal.case.route` names (`agent-dispatch` is not in the build). |
 | 3 | NOT PASSED | G15: every fixed rule reads the Gate's receipts, the search records or a run's record. `heal.detect` writes nothing until then, never a finding over sources it did not read. |
 | 4 | PART | `gate::after_a_close_and_a_reopen_one_tick_opens_an_owed_case_once_and_the_same_finding_has_the_same_id_and_no_second_row`. The run of `heal.detect` over its window again: G15. |
 | 5 | PART | `gate::the_proposer_of_a_repair_is_refused_its_settle_and_another_holder_settles_it`. A run of the proposer's lineage: G76. "Proved" after clean windows: G15 (`heal.prove` writes nothing: quiet is known only from the rule's run). |
 | 6 | NOT PASSED | G77 (an act names its ground; a hook selects the acts that do) and G91. No hook is declared, and `heal.auto` (RISKY) is not declared until its reader lands (HEAL-UNREAD-KEYS). |
 | 7 | NOT PASSED | G15 and G164: the acts of a run are in its record. `heal.revert_run` refuses `heal.run_record_unread`. |
-| 8 | PART | `gate::a_guest_files_a_report_that_is_kept_and_listed_and_sent_nowhere_and_an_erase_of_a_try_reaches_its_case_and_its_diagnostics` (with the body switched off; the erase of the task takes the case, the finding under it, its close, its label and the case's repair). "Another Guest does not read it": G82; the test pins today's gap (she reads it) so that it turns round when the core gives the rule. |
+| 8 | PART | `gate::a_guest_files_a_report_that_is_kept_and_listed_and_sent_nowhere_and_an_erase_of_a_try_reaches_its_case_and_its_diagnostics` (with the body switched off; the erase of the task takes the case, the finding under it, its close, its label and the case's repair); `owed::a_repair_of_a_finding_about_an_actor_is_written_from_that_finding_and_goes_with_the_erase_of_its_case_or_its_actor` (the same for a finding about an agent kept under the case, its label, its close and its repair). NOT PASSED: "an erase of a try reaches ... the diagnostics that name it" for a row that names the try only in what it holds (G135: a receipt or a try as the source of a derived row): a blocked report's issue (it holds the task and the try) and its finding (kept under the reporter, the try in its evidence) are written from neither and are LEFT by the task's erase; the first test pins this as today's, so that it turns round with G135. The same holds for any `heal.observe` finding that names a try only in its evidence. "Another Guest does not read it": G82; the test pins today's gap (she reads it) so that it turns round when the core gives the rule. |
 | 9 | PART | RUN: `gate::a_diagnostic_is_labelled_closed_and_its_repair_settled_by_later_rows_and_no_row_of_the_pack_is_written_again` (label twice, link, settle, close: every row of the pack stored before each verb is stored after with the same bytes, one later row beside); the declaration: `gate::the_pack_takes_no_money_makes_no_outside_request_erases_nothing_and_touches_no_grant_roster_or_key`. NOT PASSED: "money: the typed question takes its hold below the typed path" (the question is not called: G9, G15); a case's and an issue's moves (note, hand, close, reopen, withdraw, dismiss) write their Entity's small facts again in place, as Memory's Entity does (the brief's shape for both): a later note stands over the earlier one. |
 
 The four every pack owes: installed and used with no step by hand (`Heal::open`: install, one tick; every test); close,
@@ -30,8 +32,11 @@ does not see (`owed::a_reader_in_another_place_or_without_the_power_does_not_see
 reaches everything with the body switched off (`owed::the_owners_erase_of_an_issue_leaves_no_word_of_its_note_in_any_stored_row_with_the_packs_body_switched_off`,
 sentence 8's test, `owed::a_diagnostic_about_an_agent_is_listed_at_its_place_and_goes_with_the_erase_of_that_agent_and_one_about_nobody_stands`). A reader at the place who is not shown a case is shown nothing kept under it: each such row is a
 Memory row written from the case (or from a finding written from it), so Memory's reader of sources gives it to the
-case's readers only (a finding about an actor: a row of a table read by the readers of its sources); no door yet shows a reader at the place who is not shown a case (the test vault gives no way to
-make one: the pack's own act must read the task to open its case).
+case's readers only (a finding about an actor: a row of a table read by the readers of its sources); `owed::a_repair_of_a_finding_about_an_actor_is_written_from_that_finding_and_goes_with_the_erase_of_its_case_or_its_actor`
+reads Memory's stored lineage of each row about an agent kept under a case (the finding, its label, its close) and of
+the repair, which names the finding (and so the case). NOT PASSED as a door of a READER: no door shows a reader at the place who is not
+shown a case being refused these rows, because the test vault gives no such reader (a case sits at its task's place
+at the level every reader there is given, and a Grant reaches a whole place: HEAL-READER-OF-CASE, a line for the lead).
 Also: `owed::the_moves_of_an_issue_a_diagnostic_and_a_case_keep_their_rules` (a case handed through the real
 `tasks.ask`), `owed::the_same_finding_at_two_places_is_two_rows_and_a_close_at_one_leaves_the_other`,
 `owed::a_report_repeated_after_its_issue_is_closed_lands_on_one_open_follow_up` (the old recurrence index),
@@ -80,8 +85,9 @@ the set-up's own `give`, as `let_in` gives a member's; no power by name.
   erase (`goes_with people.person`), its close and its labels with it (later rows under its key); it is written from
   its case (the case's erase takes it) or, under no case, from its place's anchor (`heal.place`, a row that holds
   nothing and stays: read by anyone in the place, it makes the finding the place's).
-- A repair of a finding about an actor names no source (an Entity cannot be written from a plain row): it outlives
-  that actor's erase, ids and states only (NEEDS THE CORE, HEAL-RECORD-OF-ACTOR).
+- A repair of a finding about an actor is written from that finding's own row (an Entity from the pack's own plain
+  row, since the landing of the seven moves): Memory shows it to a reader of the finding alone, and the erase that
+  takes the finding (its case's, its actor's) takes the repair. HEAL-RECORD-OF-ACTOR is met; no repair names no source.
 - A case is made from the task's entity (`written_from`): the erase of the task takes it, and with it every finding,
   repair and label written from it.
 - A repair (an Entity) is written from what it mends, a settle from the repair: the erase of the mended case, issue or

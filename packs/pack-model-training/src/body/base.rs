@@ -4,12 +4,12 @@
 //! length and hash before its bytes are kept; the manifest is kept once every file it names is; and before a
 //! dispatch every file the run's base pin names is resolved from that manifest (old `connector.rs` line 269).
 
-use super::{TrainBody, done, refuse};
-use crate::forms::{BaseFileIn, BaseManifest, CheckpointPin, FilePin};
+use super::{TrainBody, done, refuse, stage_in_parts};
+use crate::forms::{BaseFileIn, BaseManifest, CheckpointPin, FileKind, FilePin};
 use crate::{kinds, pure, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::store::{Batch, ByteRange, Draft, RowKey, View};
+use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, Draft, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls};
 use std::collections::BTreeSet;
 
@@ -23,29 +23,38 @@ fn file_key(model: &str, name: &str) -> RowKey {
     RowKey::by_id(kinds::TABLE_BASE, Id::of(PURPOSE_BASE, &[model.as_bytes(), name.as_bytes()]))
 }
 
-/// The kept file's bytes stand under its pin.
+/// A kept file's row: its kind, its pin, and the hashes of the parts its bytes were staged in, in order.
+type KeptFile = (FileKind, FilePin, Vec<BlobHash>);
+
+/// The kept file's row. A row kept before files were staged in parts holds (kind, pin): its bytes are one part,
+/// under the pin's hash.
+fn kept_file(view: &dyn View, model: &str, name: &str) -> Option<KeptFile> {
+    let row = view.get(&file_key(model, name))?;
+    row.read_in_form::<KeptFile>().ok().or_else(|| row.read_in_form::<(FileKind, FilePin)>().ok().map(|(kind, pin)| { let hash = pin.hash; (kind, pin, vec![hash]) }))
+}
+
+/// The kept file stands under this pin, and every part of its bytes stands under its row.
 fn file_stands(view: &dyn View, core: &dyn CoreCalls, model: &str, file: &FilePin) -> bool {
-    core.read_blob(view, &file_key(model, &file.name), &file.hash, ByteRange { from: 0, len: file.bytes.min(1) }).is_ok()
+    let key = file_key(model, &file.name);
+    kept_file(view, model, &file.name).is_some_and(|(_, pin, parts)| {
+        &pin == file && !parts.is_empty() && parts.iter().all(|hash| core.read_blob(view, &key, hash, ByteRange { from: 0, len: file.bytes.min(1) }).is_ok())
+    })
 }
 
 impl TrainBody {
     /// `train.base.keep_file`: one file, admitted by its kind, its bytes checked (old `stream.rs`: a file that ends
-    /// early, runs past its length or holds other bytes keeps nothing), then staged under its own row. The old
-    /// custody read each file through a bounded reader and never held it whole; the core stages large bytes whole
-    /// (GPU-N2), so a file pinned or sent above the take's ceiling `FILE_BYTES_MAX` is refused before it is hashed.
+    /// early, runs past its length or holds other bytes keeps nothing), then staged in parts of at most
+    /// `PART_BYTES`, one staging call each, all used by the file's own row (the owner's ruling S71: the pack sets no
+    /// ceiling of its own on a file's size; a disk that cannot take a part is the core's `store.staging_not_written`).
     pub(crate) fn keep_base_file(&self, cx: &ActContext, core: &dyn CoreCalls, args: BaseFileIn) -> Result<Answer, Refusal> {
-        use super::take::FILE_BYTES_MAX;
-        if args.file.bytes.max(args.bytes.len() as u64) > FILE_BYTES_MAX {
-            return refuse(words::TOO_LARGE, format!("{} is kept in one act: a file holds at most FILE_BYTES_MAX = {FILE_BYTES_MAX} bytes", args.file.name));
-        }
         pure::source_immutable(&args.model).and_then(|()| pure::kind_admits(args.kind, &args.file.name)).or_else(|why| refuse(words::INPUT_UNREADABLE, why))?;
         if !pure::file_matches(&args.file, &args.bytes) {
             return refuse(words::CUSTODY_FAILED, "the file's bytes end early, run past its length or differ from its pin: nothing is kept");
         }
-        let hash = core.stage_blob(&args.bytes)?;
+        let parts = stage_in_parts(core, &args.bytes)?;
         let key = file_key(&args.model, &args.file.name);
-        let draft = Draft::in_form(key.clone(), kinds::BASE_FILE, cx.place, &(args.kind, &args.file)).expect("a kept file encodes");
-        done(&args.file, Batch::new().put(draft).use_blob(key, hash))
+        let draft = Draft::in_form(key.clone(), kinds::BASE_FILE, cx.place, &(args.kind, &args.file, &parts)).expect("a kept file encodes");
+        done(&args.file, parts.into_iter().fold(Batch::new().put(draft), |batch, hash| batch.use_blob(key.clone(), hash)))
     }
 
     /// `train.base.keep`: the manifest, once every file it names is kept with that kind, length and hash.
@@ -53,7 +62,7 @@ impl TrainBody {
         let pin = CheckpointPin { model: args.model.clone(), files: args.files.iter().map(|(_, file)| file.clone()).collect() };
         pure::source_immutable(&pin.model).and_then(|()| pure::checkpoint_well_formed(&pin)).or_else(|why| refuse(words::INPUT_UNREADABLE, why))?;
         for (kind, file) in &args.files {
-            let kept = view.get(&file_key(&args.model, &file.name)).and_then(|row| row.read_in_form::<(crate::forms::FileKind, FilePin)>().ok());
+            let kept = kept_file(view, &args.model, &file.name).map(|(kind, pin, _)| (kind, pin));
             if kept.as_ref() != Some(&(*kind, file.clone())) || !file_stands(view, core, &args.model, file) {
                 return refuse(words::BASE_NOT_KEPT, "a file the manifest names is not kept with that kind, length and hash: keep it first");
             }
