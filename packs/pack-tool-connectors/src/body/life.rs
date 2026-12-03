@@ -258,6 +258,13 @@ impl ToolsBody {
         let mut tools = Vec::new();
         for next in screened {
             let tool = match old.remove(&next.name) {
+                // The same shape, screened again: the screen's verdict of NOW holds (the phrase lists or the switch
+                // may have changed). A tool that trips now is kept out (old pull request 8893); one that trips no
+                // more waits for a slate like a new one.
+                Some(was) if was.hash == next.hash && was.state != ToolState::Dropped && (was.state == ToolState::Flagged) != (next.state == ToolState::Flagged) => {
+                    changed = true;
+                    next
+                }
                 Some(was) if was.hash == next.hash && was.state != ToolState::Dropped => {
                     changed |= was.staged.is_some();
                     ToolRow { staged: None, ..was }
@@ -296,9 +303,11 @@ impl ToolsBody {
         if matches!(row.state, ServerState::Removed | ServerState::Disabled) {
             return Err(refuse(words::NOT_ADMITTED, "the server is switched off or removed").into());
         }
-        // Only the slate this pack drafted last for the server admits: an older one names older shapes.
-        if row.slate_waiting != Some(args.slate) && row.slate != Some(args.slate) {
-            return Err(not_accepted("it is not the slate drafted last for it").into());
+        // Only the slate this pack drafted LAST for the server admits: it names the shapes as they stand (every
+        // change of a shape drafts again or ends the wait). The slate accepted before names older shapes: taking
+        // it again would bring a wider shape into force that the Owner never said yes to.
+        if row.slate_waiting != Some(args.slate) {
+            return Err(not_accepted("it is not the slate that waits for this server").into());
         }
         let tools = self.in_force_by(core, args.server, args.slate, tool_rows(cx, view, args.server).into_iter().map(|(_, _, tool)| tool).collect())?;
         (row.slate, row.slate_waiting) = (Some(args.slate), None);

@@ -16,6 +16,10 @@ use core_pack_api::rows::store::View;
 use core_pack_api::{ActContext, Answer, BoundEnvelope, CoreCalls, FarAnswer, PortAnswer, PortCall, RequestFrame};
 use serde_json::{Value, json};
 
+/// The most requests one call of a module's tool is planned as. A ceiling in code: it keeps one act finite and
+/// is no policy.
+const MOST_REQUESTS_OF_ONE_CALL: usize = 64;
+
 fn reply(tool: ToolReply) -> CallReply {
     let text = |value: &Value| serde_json::to_string(value).expect("a JSON value encodes");
     CallReply { content: text(&tool.content), structured_content: tool.structured_content.as_ref().map(text), is_error: tool.is_error || tool.rpc_error.is_some() }
@@ -75,6 +79,9 @@ impl ToolsBody {
                     other => other.answered()?,
                 };
                 let planned: ModulePlanned = postcard::from_bytes(&planned).map_err(|_| unreadable("the module's plan does not read as its form".into()))?;
+                if planned.requests.len() > MOST_REQUESTS_OF_ONE_CALL {
+                    return Err(unreadable(format!("the module planned more than {MOST_REQUESTS_OF_ONE_CALL} requests for one call")));
+                }
                 planned.requests.into_iter().map(|r| RequestFrame { host: r.host, method: r.method, path: r.path, query: r.query, headers: r.headers, body: r.body, ..RequestFrame::default() }).collect()
             }
             Transport::ChildProcess => return Err(refuse(words::TRANSPORT_NOT_BUILT, "a server that is a child process waits for the runner of fenced programs")),

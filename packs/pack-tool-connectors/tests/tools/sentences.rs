@@ -168,6 +168,7 @@ fn the_server_adds_a_tool_the_old_tool_stays_in_force_and_the_new_one_waits_for_
     let mut vault = open(&service);
     let server = in_force(&mut vault, "notes", &[READ]);
     let read = tool(&mut vault, server, "read_note");
+    let first_slate = catalog(&mut vault, server).servers[0].slate.expect("the accepted slate");
     let refreshed: ServerAnswer = vault.owner(verbs::REFRESH, &RefreshArgs { server, document: document(&[READ, DELETE]) }, home());
     assert_eq!((refreshed.state, refreshed.admitted, refreshed.staged), (ServerState::Active, 1, 1));
     let waiting = refreshed.slate_waiting.expect("the difference waits for a yes");
@@ -180,6 +181,12 @@ fn the_server_adds_a_tool_the_old_tool_stays_in_force_and_the_new_one_waits_for_
         assert_eq!(tool(vault, server, "read_note"), read, "the old tool is in force as it was");
         assert_eq!(refused(vault.owner_answer(verbs::CALL_READ, &call_args(server, &read, false), home())).word.as_str(), "gate.read_outside_not_a_read", "the old tool passes every check of the pack");
     };
+    check(&mut vault);
+    // The slate accepted before the tool was added admits nothing now: only the yes to the one that waits does.
+    let older = refused(vault.owner_answer(verbs::ADMIT, &AdmitArgs { server, slate: first_slate }, home()));
+    assert_eq!(older.word, words::SLATE_NOT_ACCEPTED, "{older:?}");
+    let unaccepted = refused(vault.owner_answer(verbs::ADMIT, &AdmitArgs { server, slate: waiting }, home()));
+    assert_eq!(unaccepted.word, words::SLATE_NOT_ACCEPTED, "the slate that waits admits nothing before his yes: {unaccepted:?}");
     check(&mut vault);
     vault.close();
     vault.reopen();
@@ -288,6 +295,13 @@ fn with_the_screen_switched_off_a_listing_is_not_screened_and_with_the_preview_o
         CallAnswer::Done { .. } => "done".to_owned(),
     };
     assert_eq!(stopped, "gate.request_not_declared", "no preview: the call is made at once and stops at the Gate");
+    // The screen is switched on again: the same listing is screened by the verdict of now, and the tool that was
+    // admitted unscreened is kept out (old pull request 8893: a refresh drops a tool in force that now trips).
+    let set = vault.set(None, keys::SCREEN_ON, Value::Bool(true));
+    done_or_held_and_confirmed(&mut vault, set);
+    let screened: ServerAnswer = vault.owner(verbs::REFRESH, &RefreshArgs { server, document: document(&[DELETE, STEER]) }, home());
+    assert_eq!((screened.admitted, screened.flagged), (1, 1), "the tool that hides an instruction is kept out again");
+    assert_eq!(tool(&mut vault, server, "list_notes").state, ToolState::Flagged);
     assert!(service.seen().is_empty(), "nothing reached the server");
 }
 
