@@ -2,7 +2,7 @@
 
 `cargo check -p pack-maker-feedback` after a one-line edit: 0.59 to 0.85 s (with the workspace 0.84 to 1.04 s).
 `cargo test -p pack-maker-feedback`, build and run after such an edit: 13.3 to 14.5 s (measured at 67 unit tests and 17 doors; the
-build ends at 67 unit tests and 21 doors through the base host, whose run alone takes 11 to 12 s). Lines of Rust: 5,809 (5,340 at the third measured run, before the filter's call and the last doors), of which this build's code about 2,000 and its tests about 1,290; the rest is the pure rules ported before. Measured with
+build ends at 67 unit tests and 22 doors through the base host, whose run alone takes 11 to 12 s). Lines of Rust: 5,849 (5,340 at the third measured run, before the filter's call and the last doors), of which this build's code about 2,000 and its tests about 1,290; the rest is the pure rules ported before. Measured with
 `tools/crate_seconds.sh pack-maker-feedback` on the builders' machine while other builds ran (its load between
 24 and 50): three runs, each the median of three checks. Files opened outside the crate in this build: about 75 (the order, the rules, the
 guide, the brief and the design, 24 pages of the core's news, five names pages, the contract's declaration, body
@@ -34,6 +34,7 @@ The filter, against the REAL `model-routing` pack with a recogniser behind its s
 `gate::with_a_tagger_bound_a_preview_is_filtered_and_the_filtered_bytes_are_what_leaves`,
 `gate::a_recognisers_answer_out_of_shape_leaves_the_whole_bundle_as_written_and_the_preview_says_so`,
 `gate::a_members_preview_is_filtered_under_her_own_powers`,
+`gate::an_agents_preview_is_held_first_waits_on_the_filters_calls_and_is_filtered_after_the_yeses`,
 `owed::an_erase_of_an_issue_takes_what_the_filter_was_handed`.
 
 Beside the gate: `gate::a_person_edits_an_interview_digest_and_her_yes_to_one_text_sends_that_text_once` (rung 5),
@@ -81,7 +82,7 @@ holds the encoding's token and the bundle's bytes as base64 in a fenced block) i
 | The send of a report and its outcome | REWRITE | 1,609 | `body/send.rs` 165 | DONE for a bundle and a digest |
 | The automatic batch | REWRITE | 1,189 | none | NOT STARTED |
 | The interview digest (rung 5) | REWRITE | 243 | `body/interview.rs` 125 | DONE |
-| The filter | REWRITE | 493 | `text_filter.rs` 124 (the pure rule: spans applied to a text, every free text of a bundle, one failure stops the bundle), `body/filter.rs` 166 (the nested `model.tag`, with the hub's forms spelt again) | DONE: a preview is filtered where a tagger is bound, and says `NotFiltered` where the filter cannot run. Not proved: a preview whose `model.tag` is held for a person (it answers that it waits) |
+| The filter | REWRITE | 493 | `text_filter.rs` 124 (the pure rule: spans applied to a text, every free text of a bundle, one failure stops the bundle), `body/filter.rs` 166 (the nested `model.tag`, with the hub's forms spelt again) | DONE: a preview is filtered where a tagger is bound, and says `NotFiltered` where the filter cannot run; a preview held first waits on the filter's calls and ends filtered |
 
 This build added about 2,000 lines of Rust that are not tests (the body 1,200 with its shared module and the
 filter's call, the declaration 153, the names 231, the forms 299, the filter's pure rule 124, seven in a ported
@@ -120,13 +121,13 @@ sent; the send reads the issue again at every call, as the old route gave no pay
 
 ## What is not done, each with its reason
 
-1. Of the filter: a preview whose `model.tag` is HELD for a person answers that it waits (`Answer::waiting_on`);
-   no door proves it (it needs a caller the vault's table holds first). Each free text is one call of
-   `model.tag` (the old rule: the filter asks about exactly one text): a caller held first is then asked once
-   for each text, since one yes covers a verb once (a line for the order's reader). Until the hub's next run a
-   second ask can open under a caller held first (need FOLD-HUB-BOUND-ROW). The filter's identity (the model
-   that served) is not kept beside the bundle. A paid offer is not served (MW-1): the preview then says
-   `NotFiltered`.
+1. Of the filter: each free text is one call of `model.tag` (the old rule: the filter asks about exactly one
+   text). A preview by a caller the vault holds first is proved (it waits on each call and ends filtered, each
+   request sent once), and it takes FOUR yeses today for a report of three free texts: one for the preview and
+   one for each call, since a call of another pack's verb asks for itself. A line for the order's reader asks
+   whether the texts go as the messages of one call. Until the hub's next run a second ask can open for one
+   call under a caller held first (need FOLD-HUB-BOUND-ROW). The filter's identity (the model that served) is
+   not kept beside the bundle. A paid offer is not served (MW-1): the preview then says `NotFiltered`.
 2. The automatic batch (`feedback.export`, the kinds `feedback.count`, `feedback.result`, `feedback.example`,
    `feedback.signature`, `feedback.batch`, the keys `feedback.improve`, `feedback.signatures`,
    `feedback.example.span_words`, `feedback.example.line_words`, `feedback.export.every`,

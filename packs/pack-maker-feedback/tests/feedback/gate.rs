@@ -388,3 +388,43 @@ fn a_members_preview_is_filtered_under_her_own_powers() {
     let kept = vault.with_a_preview(Some(mia.key.clone()));
     assert_eq!(kept.previewed.filter, FilterState::Filtered);
 }
+
+/// A preview by a caller the vault holds first (an agent): nothing is kept and the tagger is asked nothing
+/// before a person's yes; the preview then waits on each of the filter's calls of the hub, which are another
+/// pack's acts and ask for themselves, and ends filtered. (Today that is four yeses for a report of three free
+/// texts: one for the preview and one for each call of `model.tag`. The number is not pinned: it is the cover
+/// of one yes, which is the Gate's and the hub's to change.)
+#[test]
+fn an_agents_preview_is_held_first_waits_on_the_filters_calls_and_is_filtered_after_the_yeses() {
+    use core_pack_api::base::register::Name;
+    let mut vault = Vault::installed_with_a_tagger();
+    let (hub, hash) = vault.package_from_a_hub("Quillfeather shelf", "# Heron ledger\nCount the herons.\n");
+    let maker = pack_maker_feedback::maker_of_hub(hub);
+    vault.bind_maker(maker);
+    let issue = vault.report(None, &hash, NOTE);
+    let scout = vault.let_in_agent("Scout", None);
+    let powers = [verbs::PREVIEW, verbs::BUNDLE_READ, Name::new("heal.issues.list"), Name::new("hubs.origin"), Name::new("model.tag"), Name::new("model.bind"), Name::new("model.attempt.free"), Name::new("memory.read")];
+    vault.give(Holder::person(scout.person), None, &powers, Reach::At(home()));
+    let answer = vault.call_as(&scout.key, verbs::PREVIEW, &PreviewArgs { issue, category: "bug".into() }, home());
+    assert!(matches!(answer, CallAnswer::Held { .. }), "an agent's write is held for a person: {answer:?}");
+    vault.ticks_and_refusals(3);
+    let kept: Vec<SentSeen> = vault.owner(verbs::SENT_LIST, &ListArgs::default(), home());
+    assert!(kept.is_empty(), "nothing is kept before the yes");
+    assert!(vault.rows_of::<u64>(&crate::tagger::CALLS).is_empty(), "the tagger is asked nothing before the yes");
+    vault.reopen();
+    let mut yeses = 0;
+    for _ in 0..8 {
+        let open = vault.open_asks().len();
+        if open == 0 {
+            break;
+        }
+        yeses += open;
+        vault.confirm_every_open_ask();
+        vault.ticks_and_refusals(4);
+    }
+    assert!(yeses >= 1 && vault.open_asks().is_empty(), "every ask was answered: {yeses}");
+    let kept: Vec<SentSeen> = vault.owner(verbs::SENT_LIST, &ListArgs::default(), home());
+    assert_eq!(kept.len(), 1, "the preview kept one bundle after {yeses} yes(es)");
+    assert_eq!(vault.read_bundle(None, kept[0].row).filter, FilterState::Filtered, "the waiting preview ended filtered");
+    assert_eq!(vault.rows_of::<u64>(&crate::tagger::CALLS).len(), 3, "one request for each free text, each once");
+}
