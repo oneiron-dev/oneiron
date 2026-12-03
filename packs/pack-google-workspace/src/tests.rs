@@ -1,18 +1,323 @@
-//! The declaration and the pure parts.
+//! The declaration and the pure parts: the listing, the plan of each tool with every bound of the old files, the
+//! class of a batch, and what a read back proves.
 
-use crate::forms::ToolClass;
-use crate::tools::Tool;
+use crate::batch::{Api, class_of_batch, class_of_kind};
+use crate::forms::{ModuleReadBackAnswer, ModuleRequestShape, PlannedRequest, ToolClass};
+use crate::plan::{Bounds, Call, NoPlan, plan};
+use crate::read_back::{ReadBack, read_back};
+use crate::tools::{Tool, describe};
+use crate::wire::{self, rows};
+use crate::{declaration, keys};
+use proptest::prelude::*;
+use serde_json::{Map, Value, json};
 
-#[test]
-fn the_declaration_validates_and_its_pin_is_stable() {
-    let d = crate::declaration();
-    assert_eq!(d.pin(), crate::declaration().pin());
-    assert_eq!(d.verbs.len(), 3);
-    assert!(d.kinds.is_empty() && d.jobs.is_empty() && d.hooks.is_empty());
+const BOUNDS: Bounds = Bounds { batch_requests: 500, sheets_ranges: 100, drive_page_size: 1000 };
+
+/// Arguments each tool takes, with made-up ids.
+fn sample(tool: Tool) -> Value {
+    match tool {
+        Tool::SpreadsheetGet => json!({ "spreadsheetId": "made-up-sheet-0001" }),
+        Tool::ValuesBatchGet => json!({ "spreadsheetId": "made-up-sheet-0001", "ranges": ["Sheet1!A1:B2", "'My sheet'!C3"], "valueRenderOption": "FORMULA", "majorDimension": "COLUMNS" }),
+        Tool::ValuesBatchUpdate => json!({ "spreadsheetId": "made-up-sheet-0001", "valueInputOption": "RAW", "responseValueRenderOption": "UNFORMATTED_VALUE", "data": [{ "range": "Sheet1!A1:B2", "values": [["a", 2], [true, null]] }] }),
+        Tool::SpreadsheetBatchUpdate => json!({ "spreadsheetId": "made-up-sheet-0001", "requests": [{ "addSheet": { "properties": { "title": "Plan" } } }] }),
+        Tool::DocumentGet => json!({ "documentId": "made-up-doc-0001", "suggestionsViewMode": "SUGGESTIONS_INLINE", "includeTabsContent": true }),
+        Tool::DocumentBatchUpdate => json!({ "documentId": "made-up-doc-0001", "requests": [{ "insertText": { "location": { "index": 1 }, "text": "hello" } }], "writeControl": { "requiredRevisionId": "made-up-revision-7" } }),
+        Tool::PresentationGet => json!({ "presentationId": "made-up-deck-0001" }),
+        Tool::PresentationBatchUpdate => json!({ "presentationId": "made-up-deck-0001", "requests": [{ "createSlide": { "objectId": "slide_made_up_1" } }], "writeControl": { "requiredRevisionId": "made-up-revision-3" } }),
+        Tool::ChangesStartPageToken => json!({ "driveId": "made-up-drive-0001" }),
+        Tool::ChangesList => json!({ "pageToken": "42", "pageSize": 100, "includeRemoved": true, "restrictToMyDrive": false, "driveId": "made-up-drive-0001" }),
+        Tool::FileGet | Tool::FileDownload => json!({ "fileId": "made-up-file-0001" }),
+        Tool::FileExport => json!({ "fileId": "made-up-file-0001", "mimeType": "text/plain" }),
+    }
+}
+
+/// The offerer's published fit rule: the same host and method (ASCII case ignored); the path itself, or a path
+/// under a shape whose path ends in `*`.
+fn fits_a_described_shape(shapes: &[ModuleRequestShape], request: &PlannedRequest) -> bool {
+    shapes.iter().any(|shape| {
+        let path = match shape.path.strip_suffix('*') {
+            Some(above) => request.path.starts_with(above),
+            None => request.path == shape.path,
+        };
+        shape.host.eq_ignore_ascii_case(&request.host) && shape.method.eq_ignore_ascii_case(&request.method) && path
+    })
+}
+
+fn batch_of(kinds: &[&str]) -> Vec<Map<String, Value>> {
+    kinds.iter().map(|kind| Map::from_iter([(kind.to_string(), json!({}))])).collect()
+}
+
+fn query(request: &PlannedRequest) -> String {
+    request.query.iter().map(|(name, value)| format!("{name}={value}")).collect::<Vec<_>>().join("&")
 }
 
 #[test]
-fn thirteen_tools_nine_read_and_four_write() {
-    assert_eq!(Tool::ALL.len(), 13);
-    assert_eq!(Tool::ALL.iter().filter(|tool| tool.class() == ToolClass::Read).count(), 9);
+fn the_declaration_declares_three_entries_three_keys_and_no_row() {
+    let d = declaration();
+    assert_eq!(d.pin(), declaration().pin(), "the pin is stable");
+    assert!(d.kinds.is_empty() && d.jobs.is_empty() && d.hooks.is_empty() && d.hears.is_empty() && d.ports_offered.is_empty(), "a pure wire");
+    assert_eq!(d.verbs.len(), 3);
+    assert!(d.verbs.iter().all(|verb| !verb.is_write() && verb.fills.is_some() && d.grant_asked.powers.contains(&verb.name)), "three reads, each an entry of the port, each power asked for the pack itself");
+    assert_eq!(d.keys.iter().map(|key| key.name.clone()).collect::<Vec<_>>(), vec![keys::BATCH_REQUESTS, keys::SHEETS_RANGES, keys::DRIVE_PAGE_SIZE]);
+    assert_eq!(d.requests.shapes.len(), rows::ALL.len());
+    let hosts: std::collections::BTreeSet<&str> = d.requests.shapes.iter().map(|shape| shape.host.as_str()).collect();
+    assert_eq!(hosts.into_iter().collect::<Vec<_>>(), vec![wire::DOCS, wire::SHEETS, wire::SLIDES, wire::DRIVE], "four hosts and no other");
+}
+
+#[test]
+fn describe_lists_thirteen_tools_nine_that_read_and_four_writes_that_send() {
+    let described = describe();
+    assert_eq!(described.tools.len(), 13);
+    let names: std::collections::BTreeSet<&str> = described.tools.iter().map(|tool| tool.name.as_str()).collect();
+    assert_eq!(names.len(), 13, "each name once");
+    let writes: Vec<&str> = described.tools.iter().filter(|tool| tool.sends_outward == Some(true)).map(|tool| tool.name.as_str()).collect();
+    assert_eq!(writes, vec!["values.batchUpdate", "spreadsheets.batchUpdate", "documents.batchUpdate", "presentations.batchUpdate"]);
+    for tool in &described.tools {
+        assert_eq!(tool.sends_outward.is_some_and(|sends| sends), tool.class != ToolClass::Read, "{}: a write is a send, a read is not", tool.name);
+        assert!(tool.sends_outward.is_some(), "{}: said, never left open", tool.name);
+        assert!(tool.header_parameters.is_empty(), "{}: no header of the pack's own", tool.name);
+        assert!(serde_json::from_str::<Value>(&tool.input_schema).is_ok_and(|schema| schema["type"] == "object" && schema["additionalProperties"] == false), "{}: a closed object", tool.name);
+        assert!(tool.requests.iter().all(|shape| shape.host != wire::DRIVE || shape.method == "GET"), "{}: Drive is read only", tool.name);
+    }
+}
+
+#[test]
+fn every_request_a_tool_plans_is_one_row_of_the_table_and_fits_a_shape_the_tool_described() {
+    for tool in Tool::ALL {
+        let planned = plan(tool, &sample(tool), &BOUNDS).unwrap_or_else(|no| panic!("{}: {no:?}", tool.name()));
+        assert_eq!(planned.requests.len(), if tool.writes() { 2 } else { 1 }, "{}: a read is one request, a write the batch and the read back", tool.name());
+        assert_eq!(planned.preview.is_some(), tool.writes(), "{}: a write has a preview", tool.name());
+        let shapes = tool.described().requests;
+        for (at, request) in planned.requests.iter().enumerate() {
+            assert!(tool.rows()[at].takes(&request.host, &request.method, &request.path), "{} request {at}: {} {}", tool.name(), request.method, request.path);
+            assert_eq!(rows::ALL.iter().filter(|row| row.takes(&request.host, &request.method, &request.path)).count(), 1, "{} request {at}: one row of the table and no second", tool.name());
+            assert!(fits_a_described_shape(&shapes, request), "{} request {at} fits a described shape", tool.name());
+            assert!(request.headers.is_empty(), "{}: no header is planned, so none carries a login", tool.name());
+        }
+        if tool.writes() {
+            assert_eq!((planned.requests[0].method.as_str(), planned.requests[1].method.as_str()), ("POST", "GET"), "{}: the batch, then the read back", tool.name());
+            assert!(planned.requests[1].body.is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_request_outside_the_described_shapes_does_not_fit() {
+    let shapes = Tool::FileGet.described().requests;
+    let mut request = plan(Tool::FileGet, &sample(Tool::FileGet), &BOUNDS).expect("a plan").requests.remove(0);
+    assert!(fits_a_described_shape(&shapes, &request));
+    request.method = "DELETE".into();
+    assert!(!fits_a_described_shape(&shapes, &request), "a delete of the same file is outside what files.get described");
+    request.method = "GET".into();
+    request.host = wire::SHEETS.into();
+    assert!(!fits_a_described_shape(&shapes, &request), "another host is outside");
+}
+
+#[test]
+fn no_tool_plans_a_delete_of_a_file_or_a_share_and_the_table_lists_both() {
+    assert_eq!((rows::FILE_DELETE.method, rows::FILE_SHARE.path), ("DELETE", "/drive/v3/files/*/permissions"));
+    assert!(declaration().requests.shapes.iter().any(|shape| shape.method == "DELETE" && shape.path == "/drive/v3/files/*"), "the delete is listed, so it is judged");
+    for tool in Tool::ALL {
+        assert!(!tool.rows().contains(&rows::FILE_DELETE) && !tool.rows().contains(&rows::FILE_SHARE), "{} names neither row", tool.name());
+        for request in plan(tool, &sample(tool), &BOUNDS).expect("a plan").requests {
+            assert!(!rows::FILE_DELETE.takes(&request.host, &request.method, &request.path) && !rows::FILE_SHARE.takes(&request.host, &request.method, &request.path), "{}", tool.name());
+            assert!(request.host != wire::DRIVE || request.method == "GET", "{}: every request to Drive is a GET", tool.name());
+        }
+    }
+}
+
+#[test]
+fn the_requests_are_the_old_wires_paths_queries_and_bodies() {
+    let of = |tool: Tool| plan(tool, &sample(tool), &BOUNDS).expect("a plan").requests;
+    let read = &of(Tool::ValuesBatchGet)[0];
+    assert_eq!((read.host.as_str(), read.path.as_str()), (wire::SHEETS, "/v4/spreadsheets/made-up-sheet-0001/values:batchGet"));
+    assert_eq!(query(read), "ranges=Sheet1!A1:B2&ranges='My sheet'!C3&valueRenderOption=FORMULA&majorDimension=COLUMNS");
+    let write = of(Tool::ValuesBatchUpdate);
+    assert_eq!(write[0].path, "/v4/spreadsheets/made-up-sheet-0001/values:batchUpdate");
+    let body: Value = serde_json::from_slice(&write[0].body).expect("JSON");
+    assert_eq!(body, json!({ "valueInputOption": "RAW", "includeValuesInResponse": false, "data": [{ "range": "Sheet1!A1:B2", "values": [["a", 2], [true, null]] }] }));
+    assert_eq!(query(&write[1]), "ranges=Sheet1!A1:B2&valueRenderOption=UNFORMATTED_VALUE", "the read back reads the written ranges, rendered as the call asked");
+    let structural = of(Tool::SpreadsheetBatchUpdate);
+    assert_eq!(structural[0].path, "/v4/spreadsheets/made-up-sheet-0001:batchUpdate");
+    assert_eq!(serde_json::from_slice::<Value>(&structural[0].body).expect("JSON")["includeSpreadsheetInResponse"], false);
+    assert!(query(&structural[1]).starts_with("fields=spreadsheetId,spreadsheetUrl,properties(title,locale,timeZone),sheets("));
+    let document = of(Tool::DocumentBatchUpdate);
+    assert_eq!(serde_json::from_slice::<Value>(&document[0].body).expect("JSON")["writeControl"], json!({ "requiredRevisionId": "made-up-revision-7" }));
+    assert_eq!((document[1].path.as_str(), document[1].query.len()), ("/v1/documents/made-up-doc-0001", 0), "the read back asks for the document as it is");
+    assert_eq!(query(&of(Tool::DocumentGet)[0]), "suggestionsViewMode=SUGGESTIONS_INLINE&includeTabsContent=true");
+    assert_eq!(query(&of(Tool::ChangesStartPageToken)[0]), "supportsAllDrives=true&driveId=made-up-drive-0001");
+    let changes = query(&of(Tool::ChangesList)[0]);
+    assert!(changes.starts_with("pageToken=42&pageSize=100&includeRemoved=true&restrictToMyDrive=false&driveId=made-up-drive-0001&supportsAllDrives=true&includeItemsFromAllDrives=true&fields=nextPageToken,newStartPageToken,changes("), "{changes}");
+    assert_eq!(query(&of(Tool::FileDownload)[0]), "alt=media&supportsAllDrives=true");
+    assert_eq!((of(Tool::FileExport)[0].path.as_str(), query(&of(Tool::FileExport)[0])), ("/drive/v3/files/made-up-file-0001/export", "mimeType=text/plain".to_owned()));
+}
+
+#[test]
+fn a_call_above_a_setting_has_no_plan_and_names_the_key() {
+    let two = Bounds { batch_requests: 2, sheets_ranges: 2, drive_page_size: 50 };
+    let three = json!({ "spreadsheetId": "made-up-sheet-0001", "requests": [{ "addSheet": {} }, { "addSheet": {} }, { "addSheet": {} }] });
+    assert_eq!(plan(Tool::SpreadsheetBatchUpdate, &three, &two), Err(NoPlan::Above { key: keys::BATCH_REQUESTS, asked: 3, bound: 2 }));
+    assert!(plan(Tool::SpreadsheetBatchUpdate, &three, &BOUNDS).is_ok(), "the same batch under the default");
+    let ranges = json!({ "spreadsheetId": "made-up-sheet-0001", "ranges": ["A1", "B1", "C1"] });
+    assert_eq!(plan(Tool::ValuesBatchGet, &ranges, &two), Err(NoPlan::Above { key: keys::SHEETS_RANGES, asked: 3, bound: 2 }));
+    let written = json!({ "spreadsheetId": "made-up-sheet-0001", "valueInputOption": "RAW", "data": [{ "range": "A1", "values": [] }, { "range": "B1", "values": [] }, { "range": "C1", "values": [] }] });
+    assert_eq!(plan(Tool::ValuesBatchUpdate, &written, &two), Err(NoPlan::Above { key: keys::SHEETS_RANGES, asked: 3, bound: 2 }));
+    assert_eq!(plan(Tool::ChangesList, &sample(Tool::ChangesList), &two), Err(NoPlan::Above { key: keys::DRIVE_PAGE_SIZE, asked: 100, bound: 50 }));
+    assert!(plan(Tool::ChangesList, &json!({ "pageToken": "42" }), &two).is_ok(), "a page with no size asked is Drive's own default");
+}
+
+#[test]
+fn the_old_files_refusals_are_kept() {
+    let invalid = |tool: Tool, arguments: Value| assert_eq!(plan(tool, &arguments, &BOUNDS).err(), Some(NoPlan::Invalid), "{}: {arguments}", tool.name());
+    // An unknown field, a missing field, an empty batch, a request of two kinds, a kind not in letters, a body that
+    // is no object (old `requests.rs`).
+    invalid(Tool::SpreadsheetGet, json!({ "spreadsheetId": "made-up-sheet-0001", "extra": 1 }));
+    invalid(Tool::SpreadsheetGet, json!({}));
+    invalid(Tool::SpreadsheetBatchUpdate, json!({ "spreadsheetId": "made-up-sheet-0001", "requests": [] }));
+    invalid(Tool::SpreadsheetBatchUpdate, json!({ "spreadsheetId": "made-up-sheet-0001", "requests": [{ "addSheet": {}, "deleteSheet": {} }] }));
+    invalid(Tool::DocumentBatchUpdate, json!({ "documentId": "made-up-doc-0001", "requests": [{ "insert_text": {} }] }));
+    invalid(Tool::PresentationBatchUpdate, json!({ "presentationId": "made-up-deck-0001", "requests": [{ "createSlide": 7 }] }));
+    // No range, a blank range, a control character, a cell that is no scalar, an option outside its list (old
+    // `sheets/tools.rs`).
+    invalid(Tool::ValuesBatchGet, json!({ "spreadsheetId": "made-up-sheet-0001", "ranges": [] }));
+    invalid(Tool::ValuesBatchGet, json!({ "spreadsheetId": "made-up-sheet-0001", "ranges": ["  "] }));
+    invalid(Tool::ValuesBatchGet, json!({ "spreadsheetId": "made-up-sheet-0001", "ranges": ["A1\n"] }));
+    invalid(Tool::ValuesBatchGet, json!({ "spreadsheetId": "made-up-sheet-0001", "ranges": ["A1"], "valueRenderOption": "formula" }));
+    invalid(Tool::ValuesBatchUpdate, json!({ "spreadsheetId": "made-up-sheet-0001", "valueInputOption": "RAW", "data": [{ "range": "A1", "values": [[{ "a": 1 }]] }] }));
+    invalid(Tool::ValuesBatchUpdate, json!({ "spreadsheetId": "made-up-sheet-0001", "valueInputOption": "TYPED", "data": [{ "range": "A1", "values": [[1]] }] }));
+    // The write control names exactly one plain revision (old `docs.rs`); a pinned revision is plain (old `slides.rs`).
+    invalid(Tool::DocumentBatchUpdate, json!({ "documentId": "made-up-doc-0001", "requests": [{ "insertText": {} }], "writeControl": {} }));
+    invalid(Tool::DocumentBatchUpdate, json!({ "documentId": "made-up-doc-0001", "requests": [{ "insertText": {} }], "writeControl": { "requiredRevisionId": "a", "targetRevisionId": "b" } }));
+    invalid(Tool::PresentationBatchUpdate, json!({ "presentationId": "made-up-deck-0001", "requests": [{ "createSlide": {} }], "writeControl": { "requiredRevisionId": " " } }));
+    // A view mode outside the four, a page token with a space, a page of no change, a format outside the twelve
+    // (old `docs.rs`, `drive.rs`).
+    invalid(Tool::DocumentGet, json!({ "documentId": "made-up-doc-0001", "suggestionsViewMode": "ALL" }));
+    invalid(Tool::ChangesList, json!({ "pageToken": "4 2" }));
+    invalid(Tool::ChangesList, json!({ "pageToken": "42", "pageSize": 0 }));
+    invalid(Tool::FileExport, json!({ "fileId": "made-up-file-0001", "mimeType": "application/zip" }));
+    // A target revision merges into the latest one: it is sent, and it pins nothing for the read back.
+    let merged = json!({ "documentId": "made-up-doc-0001", "requests": [{ "insertText": {} }], "writeControl": { "targetRevisionId": "made-up-revision-7" } });
+    assert!(matches!(Call::parse(Tool::DocumentBatchUpdate, &merged, &BOUNDS), Ok(Call::DocumentBatchUpdate { pinned: None, write_control: Some(_), .. })));
+}
+
+#[test]
+fn a_batch_is_as_strict_as_its_strictest_request_and_says_which_made_it_so() {
+    assert_eq!(class_of_batch(Api::Sheets, &batch_of(&["updateCells", "addSheet"])), (ToolClass::Write, vec![0, 1]));
+    assert_eq!(class_of_batch(Api::Sheets, &batch_of(&["updateCells", "deleteSheet", "addSheet"])), (ToolClass::Destructive, vec![1]));
+    assert_eq!(class_of_batch(Api::Docs, &batch_of(&["insertText", "deleteContentRange", "replaceAllText"])), (ToolClass::Destructive, vec![1, 2]));
+    assert_eq!(class_of_batch(Api::Slides, &batch_of(&["createSlide", "aKindNobodyKnows"])), (ToolClass::Destructive, vec![1]), "a kind the pack does not know is destructive, never a write");
+    assert_eq!(class_of_batch(Api::Sheets, &[]).0, ToolClass::Destructive, "nothing known is destructive");
+    // A kind of one API is not known in another.
+    assert_eq!((class_of_kind(Api::Sheets, "updateCells"), class_of_kind(Api::Docs, "updateCells")), (ToolClass::Write, ToolClass::Destructive));
+    // The preview of a batch that deletes a sheet names the sheet; the preview of a batch that writes one cell
+    // says write and names no request.
+    let deletes = json!({ "spreadsheetId": "made-up-sheet-0001", "requests": [{ "updateCells": { "range": { "sheetId": 0 } } }, { "deleteSheet": { "sheetId": 7001 } }] });
+    let preview: Value = serde_json::from_str(&plan(Tool::SpreadsheetBatchUpdate, &deletes, &BOUNDS).expect("a plan").preview.expect("a preview")).expect("JSON");
+    assert_eq!((preview["class"].as_str(), preview["kinds"].clone()), (Some("destructive"), json!(["updateCells", "deleteSheet"])));
+    assert_eq!(preview["destructive_because"], json!([{ "request": 1, "kind": "deleteSheet", "as_written": "{\"deleteSheet\":{\"sheetId\":7001}}" }]));
+    let one_cell = json!({ "spreadsheetId": "made-up-sheet-0001", "requests": [{ "updateCells": { "range": { "sheetId": 0 } } }] });
+    let preview: Value = serde_json::from_str(&plan(Tool::SpreadsheetBatchUpdate, &one_cell, &BOUNDS).expect("a plan").preview.expect("a preview")).expect("JSON");
+    assert_eq!((preview["class"].as_str(), preview.get("destructive_because")), (Some("write"), None));
+}
+
+#[test]
+fn a_read_back_that_matches_is_taken_and_one_that_differs_is_said_and_never_not_there() {
+    let call = |tool: Tool, arguments: Value| Call::parse(tool, &arguments, &BOUNDS).expect("a call");
+    let raw = call(Tool::ValuesBatchUpdate, sample(Tool::ValuesBatchUpdate));
+    let read = |values: Value| serde_json::to_vec(&json!({ "spreadsheetId": "made-up-sheet-0001", "valueRanges": [{ "range": "Sheet1!A1:B2", "majorDimension": "ROWS", "values": values }] })).expect("JSON");
+    // Written [["a", 2], [true, null]]: the null leaves its cell; Sheets leaves trailing empty cells out.
+    assert_eq!(read_back(&raw, 200, &read(json!([["a", 2], [true, "kept as it was"]]))), ReadBack::Matches);
+    assert_eq!(read_back(&raw, 200, &read(json!([["a", 2.0], [true]]))), ReadBack::Matches);
+    let differs = read_back(&raw, 200, &read(json!([["a", 3], [true]])));
+    assert_eq!(differs, ReadBack::Differs("range 0, row 0, column 1 does not read as written".into()), "the place, never the cell's content");
+    assert_eq!(differs.answer(), ModuleReadBackAnswer::CannotTell, "a read back that differs proves no absence: the batch is not sent again on it");
+    assert!(matches!(read_back(&raw, 200, &read(json!([]))), ReadBack::Differs(_)), "an empty range does not hold what was written");
+    // Entered as a person types it, or shown formatted: a cell that reads otherwise proves nothing.
+    let entered = call(Tool::ValuesBatchUpdate, json!({ "spreadsheetId": "made-up-sheet-0001", "valueInputOption": "USER_ENTERED", "data": [{ "range": "A1", "values": [["=1+1"]] }] }));
+    assert!(matches!(read_back(&entered, 200, &read(json!([["2"]]))), ReadBack::NotKnown(_)));
+    assert_eq!(read_back(&entered, 200, &read(json!([["=1+1"]]))), ReadBack::Matches);
+    // A range written by columns is read back by rows.
+    let columns = call(Tool::ValuesBatchUpdate, json!({ "spreadsheetId": "made-up-sheet-0001", "valueInputOption": "RAW", "responseValueRenderOption": "UNFORMATTED_VALUE", "data": [{ "range": "A1:B2", "majorDimension": "COLUMNS", "values": [["a", "b"], ["c", "d"]] }] }));
+    assert_eq!(read_back(&columns, 200, &read(json!([["a", "c"], ["b", "d"]]))), ReadBack::Matches);
+    // A status that is no success, a reply that is no JSON: not known, never failed.
+    assert!(matches!(read_back(&raw, 503, b"{}"), ReadBack::NotKnown(_)));
+    assert!(matches!(read_back(&raw, 200, b"<html>"), ReadBack::NotKnown(_)));
+    // Sheets: a deleted sheet is gone, an added sheet is there; another kind is not shown by this read.
+    let sheets = serde_json::to_vec(&json!({ "sheets": [{ "properties": { "sheetId": 0, "title": "Sheet1" } }, { "properties": { "sheetId": 9, "title": "Plan" } }] })).expect("JSON");
+    let structural = |requests: Value| call(Tool::SpreadsheetBatchUpdate, json!({ "spreadsheetId": "made-up-sheet-0001", "requests": requests }));
+    assert_eq!(read_back(&structural(json!([{ "deleteSheet": { "sheetId": 7001 } }, { "addSheet": { "properties": { "title": "Plan" } } }])), 200, &sheets), ReadBack::Matches);
+    assert_eq!(read_back(&structural(json!([{ "deleteSheet": { "sheetId": 9 } }])), 200, &sheets), ReadBack::Differs("request 0 is not in the read back".into()));
+    assert!(matches!(read_back(&structural(json!([{ "addSheet": { "properties": { "title": "Plan" } } }, { "updateCells": {} }])), 200, &sheets), ReadBack::NotKnown(_)));
+    // Slides: an object created under the caller's id is there, a deleted one is gone.
+    let deck = serde_json::to_vec(&json!({ "revisionId": "made-up-revision-4", "slides": [{ "objectId": "slide_made_up_1", "pageElements": [{ "objectId": "shape_made_up_2" }] }] })).expect("JSON");
+    assert_eq!(read_back(&call(Tool::PresentationBatchUpdate, sample(Tool::PresentationBatchUpdate)), 200, &deck), ReadBack::Matches);
+    let deletes = call(Tool::PresentationBatchUpdate, json!({ "presentationId": "made-up-deck-0001", "requests": [{ "deleteObject": { "objectId": "shape_made_up_2" } }] }));
+    assert!(matches!(read_back(&deletes, 200, &deck), ReadBack::Differs(_)));
+    // A batch pinned to a revision: a file still at that revision does not hold it.
+    let still = serde_json::to_vec(&json!({ "revisionId": "made-up-revision-7", "body": {} })).expect("JSON");
+    let moved = serde_json::to_vec(&json!({ "revisionId": "made-up-revision-8", "body": {} })).expect("JSON");
+    let document = call(Tool::DocumentBatchUpdate, sample(Tool::DocumentBatchUpdate));
+    assert!(matches!(read_back(&document, 200, &still), ReadBack::Differs(_)));
+    assert!(matches!(read_back(&document, 200, &moved), ReadBack::NotKnown(_)), "a revision that moved does not say whose change moved it");
+    // A read has no read back.
+    assert!(matches!(read_back(&call(Tool::FileGet, sample(Tool::FileGet)), 200, b"{}"), ReadBack::NotKnown(_)));
+}
+
+fn kind() -> impl Strategy<Value = String> {
+    prop_oneof![Just("updateCells".to_owned()), Just("addSheet".to_owned()), Just("deleteSheet".to_owned()), Just("insertText".to_owned()), Just("createSlide".to_owned()), "[a-zA-Z]{1,24}"]
+}
+
+proptest! {
+    /// Only an id in Google's alphabet reaches a path: the path of every plan is the fixed template around the id.
+    #[test]
+    fn only_a_plain_file_id_reaches_a_path(id in "\\PC{0,140}") {
+        let plain = (1..=128).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        for (tool, field) in [(Tool::SpreadsheetGet, "spreadsheetId"), (Tool::DocumentGet, "documentId"), (Tool::PresentationGet, "presentationId"), (Tool::FileGet, "fileId"), (Tool::FileDownload, "fileId")] {
+            let planned = plan(tool, &json!({ field: id }), &BOUNDS);
+            prop_assert_eq!(planned.is_ok(), plain);
+            if let Ok(planned) = planned {
+                prop_assert!(tool.rows()[0].takes(&planned.requests[0].host, &planned.requests[0].method, &planned.requests[0].path));
+            }
+        }
+        prop_assert_eq!(plan(Tool::ChangesStartPageToken, &json!({ "driveId": id }), &BOUNDS).is_ok(), plain);
+    }
+
+    /// The class of a batch fails closed: a batch is a write only when every kind in it is a known write of its API.
+    #[test]
+    fn a_batch_is_a_write_only_when_every_kind_is_a_known_write(kinds in proptest::collection::vec(kind(), 0..12)) {
+        let names: Vec<&str> = kinds.iter().map(String::as_str).collect();
+        for api in [Api::Sheets, Api::Docs, Api::Slides] {
+            let (class, because) = class_of_batch(api, &batch_of(&names));
+            let all_known = !names.is_empty() && names.iter().all(|kind| class_of_kind(api, kind) == ToolClass::Write);
+            prop_assert_eq!(class == ToolClass::Write, all_known);
+            prop_assert!(class != ToolClass::Read);
+            prop_assert!(names.is_empty() || !because.is_empty(), "the requests that made it so are named");
+            prop_assert!(because.iter().all(|at| class_of_kind(api, names[*at]) == class));
+        }
+    }
+
+    /// Whatever a read back holds, the answer to the port is taken or cannot tell: nothing makes a batch leave twice.
+    #[test]
+    fn no_reply_makes_a_read_back_answer_not_there(status in 100u16..600, reply in proptest::collection::vec(any::<u8>(), 0..200)) {
+        for tool in [Tool::ValuesBatchUpdate, Tool::SpreadsheetBatchUpdate, Tool::DocumentBatchUpdate, Tool::PresentationBatchUpdate] {
+            let call = Call::parse(tool, &sample(tool), &BOUNDS).expect("a call");
+            prop_assert!(read_back(&call, status, &reply).answer() != ModuleReadBackAnswer::NotThere);
+        }
+    }
+
+    /// A batch above the Setting has no plan, at every bound; a batch within it has one.
+    #[test]
+    fn a_batch_has_a_plan_exactly_when_it_is_within_the_setting(count in 1usize..40, bound in 0u64..40) {
+        let requests: Vec<Value> = (0..count).map(|_| json!({ "addSheet": {} })).collect();
+        let planned = plan(Tool::SpreadsheetBatchUpdate, &json!({ "spreadsheetId": "made-up-sheet-0001", "requests": requests }), &Bounds { batch_requests: bound, ..BOUNDS });
+        prop_assert_eq!(planned.is_ok(), count as u64 <= bound);
+    }
+
+    /// The old wire's spelling of a query value: letters, digits and `-._~` as they are, every other byte as `%XX`.
+    #[test]
+    fn a_query_value_is_spelled_as_the_old_wire_spelled_it(value in "\\PC{0,40}") {
+        let spelled = wire::query_value(&value);
+        prop_assert!(spelled.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~%".contains(&b)));
+        prop_assert_eq!(spelled.len(), value.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { 1 } else { 3 }).sum::<usize>());
+    }
 }
