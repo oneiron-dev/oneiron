@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron-base/src/learning_ranking.rs @ fc850abbb26
 //! The shared estimate ranking of the old engine (`crates/oneiron-base/src/learning_ranking.rs` whole, and the Beta
 //! arm of `learning_estimate.rs`: `fold_value`, `mean`, `ucb_bonus`; `crates/oneiron-contracts/src/posterior.rs`:
 //! `beta_std_dev`): every choice's mean plus its exploration bonus over the set's own runs, highest first, ties by

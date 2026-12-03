@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/wave_orchestration.rs @ fc850abbb26
 //! The checks of a cut and the order its tasks are made in: the old wave's rules (`crates/oneiron/src/
 //! wave_orchestration.rs`: `validate`, `check_blocker_references`, `topological_order`), kept in their order. A
 //! cut has no cap on its width: the two ceilings here keep the process alive and are no policy.

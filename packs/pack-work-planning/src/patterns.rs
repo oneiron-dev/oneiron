@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/skill_hub/bootstrap.rs @ fc850abbb26
 //! The five shipped pattern skills, each bound to the shape it teaches: its "works well for" line and the seed
 //! task types that line names (the old `skill_hub/bootstrap.rs`, the table `PATTERNS`). They are the seeds of the
 //! planner's team candidates; a better version of a shape comes as a skill the pack `skills` admits, never as an

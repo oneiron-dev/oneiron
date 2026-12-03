@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/team/market.rs @ fc850abbb26
 //! A market inside one hold, as far as values go: the equal shares of a pool beside its bounty, and a charge to
 //! one member's share. Ported from the old team folder's `market.rs` (`open_market`: the granted part, the share
 //! and the bounty that keeps the remainder; `spend_share`: the share is the limit). The pack keeps no ledger: a
