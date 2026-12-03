@@ -5,16 +5,32 @@ seventh run at a load of about 12; `tools/test_change.py`: build 0.2 s and run 2
 and the pure parts, 35 through the base host). Lines of Rust: 6,102, of which 3,707 are code and 2,395 tests (the
 seventh run added 59 lines of code and 191 of tests: the fill at the task's place, the caller's key on
 `tasks.create`, and a fixture hearer of `tasks.report`). Measured on the builders' machine with
-`tools/crate_seconds.sh pack-tasks` and `tools/check_budget.py` (sixth run: 0.59 s and 4.48 s).
+`tools/crate_seconds.sh pack-tasks` and `tools/check_budget.py` (sixth run: 0.59 s and 4.48 s). The EIGHTH run, on
+the landed pack, added 105 lines of code and 26 taken out (the caller's key on `tasks.ask`; the tracker's moves) and
+113 lines of tests; `tools/test_change.py`: build 3.2 s and run 1.3 s at a load of about 16 (73 tests: 36 and 37);
+`cargo check -p pack-tasks` after a one-line edit 4.1 s at that load. The NINTH run, on the landed pack (the second reading's 2 MED and 6 LOW: the tracker ends no task, its revise
+names the edit it read, the keyed ask by pack and answered first), added 108 lines of code and took out 30, and 131
+lines of tests; `tools/test_change.py`: build 1.6 s and run 1.5 s (75 tests: 36 and 39); `cargo check -p pack-tasks`
+after a one-line edit 1.35 s, on the builders' machine at a load of about 16. The TENTH run, on the landed pack (the
+forms byte for byte as landed, the tracker's edit number in the port's request, the tracker's line-only revise, no end
+by the tracker, also by force), added 110 lines of code and took out 103, and 185 lines of tests (66 out);
+`tools/test_change.py`: build 4.0 s and run 2.6 s (76 tests: 37 and 39); `cargo check -p pack-tasks` after a one-line
+edit 0.95 s; the ten crates that name this one pass unchanged (573 tests), on the builders' machine at a load of
+about 9 to 18. The ELEVENTH run, on the landed pack (the tracker's body reaches revise and the reads only; the
+children's pick written down as waiting on the Gate), added 12 lines of code and took out 15, and 41 lines of tests
+(6 out); `tools/test_change.py`: 76 tests (37 and 39) pass; `cargo check -p pack-tasks` after a one-line edit 3.98 s
+while ten other crates built beside it; the ten crates that name this one pass unchanged (573 tests), on the
+builders' machine.
 
 The tasks pack: a piece of work kept as a promise. One row with a role (task, goal, milestone, habit, check-in,
 ask), the facts of who owns it, who it is assigned to and who holds it, its results, and its questions to people. A
-task's state is READ from its facts, its results and its reports; it is stored nowhere. Built in seven runs: the first build, then three mend runs, each after a second reader read
+task's state is READ from its facts, its results and its reports; it is stored nowhere. Built in eight runs: the first build, then three mend runs, each after a second reader read
 it (the readings' lines and what became of each are in those runs' hand-ins), a fifth that tests the board's
 half of sentence 5 against the landed board pack, and a sixth that binds an ask to whom it is about and a task to
 the rows it is made from, so that each goes with their erase, and a seventh, on the landed pack, for what other packs
 asked of it: the tracker's fill at the task's place, a caller's key on `tasks.create`, and `tasks.report` as a kind
-others hear. Every declared verb runs.
+others hear, and an eighth, on the landed pack, for a caller's key on `tasks.ask` and the tracker's moves. Every
+declared verb runs.
 
 ## Its gate, sentence by sentence
 
@@ -25,7 +41,7 @@ others hear. Every declared verb runs.
 | 3 | An ask to two people under "first" settles once at the first answer; a later word is kept and changes nothing; after a close, a reopen and a tick past "until" there is still one settlement | PASSED on one machine: the one settlement is its stored row, written once, and no read works it out again (the stored row is the same bytes after the later word, the reopen and the tick). On two machines, PASSED where the settlement one machine wrote reached the other (a word given there later changes nothing; its cutoff writes nothing) and where words only meet at the exchange (answered and not yet settled on both, until one act settles). NOT PASSED, need TASK-ONE-SETTLER: two machines that have NOT met and each settle the same ask each write the row, and one of the two readings then changes | `gate::an_ask_to_two_people_under_first_settles_once_at_the_first_answer_a_later_word_is_kept_and_changes_nothing_and_after_a_reopen_and_a_tick_past_until_there_is_still_one_settlement`, `two_machines::a_settlement_that_arrived_is_the_state_a_word_given_later_on_the_other_machine_changes_nothing_and_words_that_only_meet_leave_the_ask_answered_and_not_yet_settled_until_one_act_settles_it` |
 | 4 | An ask nobody answers settles once by the asker's `default` at the first tick past "until", also when the vault was closed at that moment; a second tick writes nothing | PASSED: the settlement is written by the pack's own armed job with no ask. It is the pack's own act, not "the asker's own act": the mode such an act meets is G10. The set clock of the test set-up moves only with a tick, so "closed at that moment" is a close and a reopen before the first tick past "until" | `gate::an_ask_nobody_answers_settles_once_by_the_askers_default_at_the_first_tick_past_until_also_when_the_vault_was_closed_at_that_moment_and_a_second_tick_writes_nothing` |
 | 5 | A reader with no Grant at the project sees neither the task nor its ask in `tasks.list`, `tasks.tree` or the rows given to `board.section` | PASSED. Passed for the list, the tree and `tasks.get`, and for the board against the board pack itself (a dev-dependency since the fifth run): its frame, with this pack named as the filler (`BuildArgs::filler`), built AT the project for a reader NAMED on both rows who holds the board's power to peek (GIVEN BY HAND) and no read at the project, holds no line, no count and no word of either; the control is the same reader once he is a member: both rows. His frame is a `board.frame.peek` (the build's assembly, nothing kept): a kept frame is a write the Gate holds for the Owner's word when its writer has no role at the place. The member who owns both rows is shown them by `board.frame.build` | `gate::a_reader_with_no_grant_at_the_project_sees_neither_the_task_nor_its_ask_in_list_or_tree`, `gate::a_reader_with_no_grant_at_the_project_is_given_no_row_of_the_task_or_its_ask_by_the_boards_section` |
-| 6 | Memory's delete of a task with "cascade" removes its children, facts, results, reports, answers and settlement; with "promote" the children stay under its parent | PART. PASSED for the task's facts, results and reports and an ask's answers and settlement. NOT PASSED for the children: the core's delete takes no pick for them (TASK-DEL) | `gate::memorys_delete_of_a_task_removes_its_facts_results_and_reports_and_of_an_ask_its_answers_and_settlement` |
+| 6 | Memory's delete of a task with "cascade" removes its children, facts, results, reports, answers and settlement; with "promote" the children stay under its parent | PART. PASSED for the task's facts, results and reports and an ask's answers and settlement. NOT PASSED for the children (TASK-DEL-GATE): TASK-DEL's Memory half has landed (core-memory's `ChildPick` Cascade and Promote, `Declaration::parent_fields`), the Gate's half not. Through the base host the core's `memory.delete` takes the row's key alone, so no pick can be given, and the Gate does not make the contract's `delete_own_kind_picked` (`memory.move_not_made`); with `parent_fields: [(tasks.task, "parent")]` declared (tried in the eleventh run, NOT KEPT) a leaf went at once, a parent's plain delete went with no pick asked, and its child stayed naming the parent that was gone. The pack declares no `parent_fields` until a pick passes through the base host | `gate::memorys_delete_of_a_task_removes_its_facts_results_and_reports_and_of_an_ask_its_answers_and_settlement` |
 | 7 | Two Assigned facts that name different people close the task, and the refusal names the task and both assignees | PASSED, both ways: two paired machines that had not met (the fork names both, no move but the owner's goes on, and the owner's `reassign` writes on the fork and resolves it), and a second assignment refused before it commits on one machine | `gate::two_assigned_facts_that_name_different_people_close_the_task_and_the_refusal_names_the_task_and_both_assignees`, `gate::a_second_assignment_to_a_different_person_is_refused_and_the_refusal_names_the_task_and_both_assignees` |
 | 8 | With the key at its default, `tasks.ask` whose text asks for a password is refused and names the key; a Member cannot switch the key, the Owner can, and the switch leaves a row in the list of changes | PASSED. The member is first given the power to set Settings and changes a normal key, so the refusal is the risky mark's (`setting.risky_needs_owner`), not a missing power | `gate::with_the_key_at_its_default_an_ask_whose_text_asks_for_a_password_is_refused_and_names_the_key_a_member_cannot_switch_the_key_and_the_owner_can` |
 | 9 | A whole-vault archive and restore brings back a settled ask with its answers and its settlement | PASSED, by what the pack's OWN READS answer on the restored vault: `tasks.get` and the ask's read give the state, the asker, the form, how it settled and both words with their writers and which counted, the same as before the archive; `tasks.list` gives it as settled. Read by members with their own keys on the device (the restored copy keeps no key of the Owner's) | `gate::a_whole_vault_archive_and_restore_brings_back_a_settled_ask_with_its_answers_and_its_settlement` |
@@ -103,7 +119,7 @@ words with the body switched off. What does stay:
   `bound_to_a_row::a_task_made_from_a_row_goes_with_that_rows_erase_and_a_source_not_shown_or_over_the_ceiling_is_refused_with_nothing_written`).
   A delete of the row takes nothing (a delete keeps what was derived).
 - A CHILD of an erased task (an ask asked for it, a habit's check-ins, a milestone's tasks) is a task of its own and
-  stays, with a parent that is gone; a tree shows it at the top. The pick "cascade or promote" is TASK-DEL. So an ask
+  stays, with a parent that is gone; a tree shows it at the top. The pick "cascade or promote" is TASK-DEL-GATE (TASK-DEL's Memory half landed; the Gate's half not). So an ask
   asked FOR a task bound to a row stays after that row's erase, unless it is bound to the row itself.
 - The core's own rows that hold the erased id (receipt lines, marks): ruled as intended, an id is a fingerprint.
 - A write of this pack answers ids, counts and states, never text, so the answer the Gate keeps holds no word.
@@ -222,12 +238,6 @@ words with the body switched off. What does stay:
 - `tasks.cancel` leaves the task's open asks open, with their cutoffs armed: the old moves left them too
   (`TV/query_facade/cancel_effect.rs` stops a task's live tries and writes the Cancelled fact, nothing else), and the
   lead ruled to leave what the old code left. Each such ask settles by its own rule or its asker's default.
-- The tracker's moves (TRACKER-MOVES, asked by the pack `linear`): `tasks.revise` and `tasks.cancel` called by the
-  BODY of the pack `tasks.tracker.filler` names should pass the owner's check, as the old mirrored edit did
-  (`TV/mirror_edit.rs`, `TV/linear_store.rs`), and `tasks.finish` stays closed to it (a tracker's status never
-  authors a completion). Not built: the core tells a body THAT a body called it (`called_by_a_body`), not WHICH
-  pack's body (need TASKS-CALLER-PACK). Until then a title, a description or a status from the tracker is refused
-  as any other caller's who is not the owner or the holder.
 - A task told to the tracker's filler as GONE (archived or erased) names no place: its fill runs at the vault's
   level. A filler's row at the task's place goes with the task's erase when its kind declares
   `goes_with(tasks.task)` and its key is the task's id, as the fixture's does.
@@ -269,9 +279,42 @@ Every verb acts at the call's place; its power is its own name; postcard, fields
   `TrackerTold`), filled by the pack the RISKY key `tasks.tracker.filler` names and called by the pack's own hearing
   job `tasks.tracker.tell` for each task that changed, AT THE TASK'S PLACE (`PortCall::at`, since the seventh run;
   a task told as gone at the vault's level). A change from outside is a call of the verbs above under the caller's
-  own Grant (the owner's and the holder's checks hold for it: TRACKER-MOVES is not built). Until the core tells which
-pack calls (TASKS-CALLER-PACK), a tracker's change to a task it does not own or hold is refused, and the tracker
-keeps it as a clash for a person. Proved with a fixture filler (`tests/tasks/tracker_filler.rs`,
+  own Grant, with ONE exception since the eighth run (TRACKER-MOVES, asked by the pack `linear`; the core's
+  `calling_pack`): `tasks.revise` takes, beside the task's owner, the BODY of the one pack the risky key
+  `tasks.tracker.filler` names, for THE LINE ONLY (since the tenth run): the old inbound edit
+  (`TV/linear_store.rs` `apply_issue_fields`, "Preserve execution spec") set the task's label from the tracker's
+  title and kept the tracker's description, priority and status as mirror fields in the tracker's own rows, so an
+  objective, a priority or another part of the brief from the tracker's body is refused `tasks.not_owner` with a
+  reason that names the mirror fields; `TV/mirror_edit.rs` is the owner's title edit at an expected revision. The
+  tracker's revise MUST name `ReviseArgs::expected`, the task's edit number, which the port's request gives it
+  (`TrackerChanged::edits`, since the tenth run; `Revised::edits` too; every revise that writes bumps it): without one, or when the task moved since (an owner's edit in between), it is refused
+  `tasks.moved_since_read` naming both numbers, nothing written (the old `Conflict { expected_revision, found }`); for
+  the owner `expected` is optional. SINCE THE NINTH RUN THE TRACKER ENDS NO TASK: the eighth run let its body cancel,
+  and the old files never did (`TV/linear_store.rs`: inbound status "never authors Working or Terminal"; imported
+  status "never a forged completion/result"; the old sync has no cancel path), so `tasks.cancel` takes the task's
+  owner again (`tasks.cancel.force` its power's holder) and the tracker's body is refused `tasks.not_owner` on a
+  task, a habit, a goal and an ask; SINCE THE TENTH RUN ALSO BY FORCE: the tracker's body is refused at
+  `tasks.cancel.force` whatever its Grant holds, at `tasks.finish` of a task its actor holds, and at `tasks.fail`.
+  SINCE THE ELEVENTH RUN ONE ALLOW-LIST at the top of the body's `entry`: the tracker's body reaches `tasks.revise`
+  (the line, with `expected`) and the reads `tasks.get`, `tasks.list`, `tasks.tree` and `tasks.brief`, NOTHING ELSE:
+  every other verb (`tasks.assign`, `tasks.reassign`, `tasks.redo`, `tasks.ask`, `tasks.consult`, `tasks.answer`,
+  `tasks.ask.withdraw`, the ends, and every verb added later) is refused `tasks.not_owner`, whatever its actor owns or
+  its Grant holds. The old tracker kept the assignee as a mirror field and never set the engine's holder from it
+  (`TV/linear_store.rs`, "Preserve ... every engine field"). SET `tasks.tracker.filler` TO `linear` ONLY AFTER
+  LINEAR'S RUN THAT SENDS `ReviseArgs.expected` FROM `TrackerChanged.edits` HAS LANDED: its landed body revises with
+  no number and applies an assignee through `tasks.assign` and `tasks.reassign`, which are refused to it once the
+  key names it; it keeps the assignee as a mirror field of its own.
+  No other pack's body (the tests' calling pack asks to read, reaches the owner's check and hears `tasks.not_owner`), no third pack
+  called inside the tracker's act (`calling_pack` is the pack whose body made the call), and nobody through the door;
+  with the key not set no pack is taken. THIS HOLDS WHILE THE TRACKER'S ACTOR DOES NOT OWN THE TASK: a pack that
+  relays for an actor who owns the task (a third pack inside the tracker's act included) passes the owner's check as
+  that owner, because `calling_pack` names only the last body, not the chain of packs (a limit of the core). Proved:
+  `owed::the_body_of_the_pack_the_filler_key_names_revises_the_line_at_the_number_the_port_told_and_ends_nothing`,
+  `owed::while_the_key_names_the_tracker_another_packs_body_and_a_third_pack_inside_the_trackers_act_revise_nothing`.
+  The record of a tracker's revise names the act's PROVED writer (Memory's `writer()`), not the tracker's pack: a
+  pack cannot write another writer, and Memory has no writer class for a pack (NOT DONE: a need, TASK-WRITER-PACK).
+  Any other change of the tracker's to a task it does not hold is refused, and the tracker keeps it as a clash for a
+  person. Proved with a fixture filler (`tests/tasks/tracker_filler.rs`,
   `owed::a_changed_task_is_told_to_the_one_pack_the_owners_risky_key_names_and_to_nobody_while_it_names_none`).
 - The entry `tasks.board_section` fills `board.section` of the pack `board` with typed rows. The three rules the
   board's names give a filler, and how each is kept: (1) a typed row's key is a row the board's own view gives: it is
@@ -291,6 +334,40 @@ keeps it as a clash for a person. Proved with a fixture filler (`tests/tasks/tra
   always written so that the key after it reads in its place; a caller's copy that ends at `origin` or at
   `written_from` still calls (`CreateArgsFirst`, `CreateArgsSecond`), and a copy of `Created` that ends at `state`
   reads the answer.
+- ADDED IN THE EIGHTH RUN, MOVED IN THE TENTH: a caller's key on `tasks.ask` (at most 256 bytes; the ask's id is
+  made from the key, the place and the asker, and an ask that finds that ask standing writes nothing and answers it;
+  asked by the pack `experiment-loop`). Since the tenth run `AskArgs` and `Asked` are again the landed forms (two
+  fields each: other packs build them with struct literals, pack-self-heal's tests and pack-agent-health's body), and
+  the key travels in `KeyedAskArgs { ask: AskArgs, caller_key: Option<Vec<u8>> }`: without a key it is `AskArgs`
+  byte for byte; with one, `about` is written with its tag, then the key. The answer is `KeyedAsked { asked: Asked,
+  already_stood: bool }`, whose head every copy of `Asked` reads. Proved: `bound_to_a_row::a_callers_key_makes_one_ask_from_two_acts_and_the_second_ask_writes_nothing_and_answers_the_standing_ask`.
+- CHANGED IN THE NINTH RUN: the keyed ask's id is made from the key, the place, the asker AND the calling pack
+  (`calling_pack`, none for a person through the door), so two packs acting for one person with one key do not meet
+  each other's ask (`owed::two_packs_acting_for_one_person_with_one_key_do_not_meet_each_others_ask`). A create's
+  keyed id is NOT changed (landed callers lean on it): a create's key is SHARED by every pack acting for one person
+  at one place. A keyed ask said again is answered with the standing ask, read through the act's own view, BEFORE the
+  checks only a new ask needs (its `until`, the guard, the parent, the sources shown): a late retry is answered, not
+  refused. The standing ask is found by Memory's id rule (kind and origin, `EntityId::of`), as pack-agent-definitions
+  reads it; since the tenth run the check after the put stands as a second guard, should that copied rule miss.
+- SINCE THE TENTH RUN, A VALUE THAT USES NO NEW FIELD IS, BYTE FOR BYTE, THE FORM FROM BEFORE, AND THE REAL TYPE READS
+  EVERY FORM FROM BEFORE BY PLAIN `postcard::from_bytes`: a field added at the end of a form reads through
+  `forms::tail` (a caller's bytes that end before it read as its default; postcard gives none), and a new last
+  optional field of a request is written only when set (`ReviseArgs::expected`, `CreateArgs::caller_key`). The
+  body's decode chain is gone: every verb reads its real type. `CreateArgsFirst`/`Second`, `AskArgsFirst`,
+  `ListArgsFirst` and `TreeArgsFirst` stay as published names (pack-code-verification reads `CreateArgsSecond`);
+  the body uses none. Proved by `tests::the_landed_bytes_of_each_form_another_pack_spells_read_through_the_real_type_and_a_request_writes_them_back`
+  (the landed bytes written out) and by the tests of every crate that names this one, run unchanged.
+- KNOWN LIMITS OF THE FORMS (written down in the eleventh run; nothing in the forms changed): (1) `forms::tail` takes
+  EVERY decode error of a field added at the end as the end of the input, not only the end: a malformed tail that
+  is not the last (`CreateArgs::written_from`, `KeyedAskArgs`'s `about`) reads as empty and the next field reads on
+  from a moved cursor, so the task or ask is not written from the rows or the person it names (the removed decode
+  chain fell back the same way; the real type's reader is not strict). (2) `tasks.ask` and `tasks.consult` answer
+  `KeyedAsked` (3 fields) under the declared output `tasks.form.asked`, whose landed form had 2: every current reader
+  reads its head; a strict reader of the landed form (the rest must be empty) would refuse it.
+- ADDED IN THE NINTH RUN, each at an end: `ReviseArgs::expected: Option<u32>` (the task's edit number read; required
+  of the tracker's body), `Revised::edits: u32` (the edit number after the revise), the word
+  `tasks.moved_since_read`; a caller's copy of `ReviseArgs` that ends at `priority` reads as the real type. ADDED IN
+  THE TENTH RUN, at the end: `TrackerChanged::edits: u32` (the task's edit number now, 0 when gone).
 - The stand-in of the tests: none of an outside service (the pack makes no request outside). The board's half of
   sentence 5 runs the board pack itself; `tracker_filler` is a pack-shaped fixture of the tracker's port, `report_hearer` one that hears `tasks.report`.
 
