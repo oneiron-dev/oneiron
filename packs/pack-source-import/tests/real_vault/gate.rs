@@ -1,15 +1,19 @@
 //! The sentences of the gate (the brief of source-import, section 6), each as far as the core carries it today.
 
 use crate::fixtures::{attach, document, documents_of, elsewhere, folder, home, installed, read, run, stored_documents, turns, upload, zip_of};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::rows::scope::{Axis, Place};
 use core_pack_api::rows::store::RowKey;
-use pack_source_import::forms::{Adapter, ArchiveChecked, Attach, BatchNamed, BatchState, Counts, Format, ItemState, LeftOutWhy, Planned, Ran, Read, ReadAnswer, Run, Turn, Undone, UploadNamed};
+use pack_source_import::forms::{Adapter, ArchiveChecked, Attach, BatchNamed, BatchState, Counts, Format, ItemState, LeftOutWhy, Planned, Ran, Read, ReadAnswer, Run, SourceStated, Turn, Undone, UploadNamed, UploadPut, Uploaded};
 use pack_source_import::{JOB_RESCAN, declaration, keys, kinds, receipts, verbs, words};
 use proofs_host::{decode, done, refused};
 
 const THREE_FILES: [(&str, &[u8]); 3] = [("notes/heron.md", b"---\ntitle: The heron\n---\nA heron stands in the reeds.\n"), ("notes/otter.txt", b"An otter crosses the weir.\n"), ("plover.markdown", b"# The plover\n\nA plover runs on the shingle.\n")];
 
 /// Sentence 1, for a folder handed in as a zip archive (the walk of a folder on a disk is the base host's and is
-/// not built: the brief's NEW need).
+/// not built: the brief's NEW need). "Private" is proved as far as a place goes: what is imported at the importer's
+/// own desk is given to no member whose place is another desk of the same study. Among two members of ONE place
+/// nothing makes a row the importer's alone yet (the pack's need SI-OWN-ROWS): that half is not proved.
 #[test]
 fn a_folder_of_text_files_is_imported_into_a_private_place_each_file_is_one_row_and_a_second_run_lands_nothing() {
     let mut vault = installed();
@@ -35,6 +39,24 @@ fn a_folder_of_text_files_is_imported_into_a_private_place_each_file_is_one_row_
     // A place the import was not made at holds nothing of it.
     let ReadAnswer::Sources(there) = vault.owner(verbs::READ, &Read::Sources, elsewhere()) else { panic!("sources") };
     assert!(there.is_empty(), "the import is at its own place alone");
+
+    // The importer's own desk in the study, and a second member of the vault at another desk of the same study.
+    let desk = |name: &[u8]| Place { facet: Axis::One(Id::of(crate::fixtures::TEST, &[name])), ..home() };
+    let (mine, hers) = (desk(b"the importer's desk"), desk(b"another member's desk"));
+    let private: SourceStated = vault.owner(verbs::SOURCE_ATTACH, &Attach { adapter: Adapter::Shipped(Format::TextFolder), standing: true }, mine);
+    let handed: Uploaded = vault.owner(verbs::UPLOAD_PUT, &UploadPut { bytes: zip_of(&[("diary.md", b"The bittern boomed at dusk.\n")], &[]) }, mine);
+    let kept: Ran = vault.owner(verbs::RUN, &Run { source: private.source, upload: Some(handed.upload), file_stem: None }, mine);
+    assert_eq!(kept.counts, Counts { seen: 1, landed: 1, ..Counts::default() });
+    let ReadAnswer::Items(items) = vault.owner(verbs::READ, &Read::Items { batch: kept.batch }, mine) else { panic!("items") };
+    let diary = items[0].document.expect("the diary's document");
+    let mia = vault.let_in("Mia", Some(hers)).key;
+    assert_eq!(refused(vault.call_as(&mia, verbs::READ, &Read::Document { document: diary }, mine)).word, core_grant::words::MISSING_POWER, "her reach is not the importer's desk");
+    assert_eq!(refused(vault.call_as(&mia, verbs::READ, &Read::Document { document: diary }, hers)).word, words::NO_SUCH_DOCUMENT, "from her own desk the document is not there");
+    assert_eq!(decode::<ReadAnswer>(&done(vault.call_as(&mia, verbs::READ, &Read::Batches { source: None }, hers), &verbs::READ).0), ReadAnswer::Batches(Vec::new()), "nor is its batch");
+    // The run called from the whole study still lands at the desk: nothing of the diary stands wider than its source.
+    let rows = vault.stored_rows();
+    vault.reopen();
+    assert!(rows.iter().filter(|(_, row)| proofs_host::holds(&row.body, b"bittern")).all(|(_, row)| row.place == mine), "every row that holds a word of the diary stands at the importer's desk");
 }
 
 /// Sentence 2, for a rescan by a second archive of the same standing source.
@@ -46,6 +68,7 @@ fn one_file_is_changed_one_removed_and_one_made_unreadable_the_rescan_leaves_one
     assert_eq!(first.counts.landed, 3);
     let first_rows = documents_of(&mut vault, first.batch);
     let old_heron = first_rows.iter().copied().find(|id| document(&mut vault, *id).title == "The heron").expect("the first heron");
+    let old_plover = first_rows.iter().copied().find(|id| document(&mut vault, *id).title == "The plover").expect("the first plover");
     // The heron is changed, the plover is gone, the otter is no longer text.
     let later = zip_of(&[("notes/heron.md", b"---\ntitle: The heron\n---\nThe heron has flown to the estuary.\n"), ("notes/otter.txt", &[0xff, 0xfe, 0x00, 0xc3])], &[]);
     let rescan = run(&mut vault, source, &later, None);
@@ -65,6 +88,13 @@ fn one_file_is_changed_one_removed_and_one_made_unreadable_the_rescan_leaves_one
         let otter = documents_of(vault, first.batch);
         assert_eq!(otter.len(), 1, "of the first batch's items one still names a row the reader is given: {otter:?}");
         assert!(document(vault, otter[0]).text.contains("An otter crosses the weir."));
+        // The removed file's document is archived in the store, not only said so by its item: a read is refused
+        // it, its archive mark stands, and the row itself is still stored (a retraction erases nothing).
+        assert_eq!(refused(vault.owner_answer(verbs::READ, &Read::Document { document: old_plover }, home())).word, words::NO_SUCH_DOCUMENT);
+        let (rows, id) = (vault.stored_rows(), old_plover.to_stored());
+        vault.reopen();
+        assert!(rows.iter().any(|(key, row)| row.kind == core_pack_api::rows::memory::KIND_ARCHIVE_MARK && (proofs_host::holds(&key.key, &id) || proofs_host::holds(&row.body, &id))), "the plover's archive mark is stored");
+        assert!(rows.iter().any(|(key, row)| row.kind == kinds::DOCUMENT && key.key == id), "and so is the plover's own row");
         // Every version is a row: the old heron and the plover are archived, not erased, and nothing is twice.
         assert_eq!(stored_documents(vault), ["The heron", "The heron", "The plover", "otter"]);
     };
