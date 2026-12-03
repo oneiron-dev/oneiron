@@ -160,7 +160,9 @@ pub mod words {
     pub const SENT: Name = Name::new("crm.sent");
     /// The firing of a due entry sent nothing: the entry waits for a person who holds the send's power.
     pub const AWAITS_SENDER: Name = Name::new("crm.awaits_a_persons_send");
-    pub const RECEIPT_WORDS: &[Name] = &[ENROLLED, PAUSED, EXITED, SUPPRESSED, ADVANCED, PROPOSED, SENT, AWAITS_SENDER];
+    /// The sending pack's row had not ended at the last look: the send failed (the old held send's last re-drive).
+    pub const NOT_ENDED_AFTER_LAST_LOOK: Name = Name::new("crm.send_not_ended_at_the_last_look");
+    pub const RECEIPT_WORDS: &[Name] = &[ENROLLED, PAUSED, EXITED, SUPPRESSED, ADVANCED, PROPOSED, SENT, AWAITS_SENDER, NOT_ENDED_AFTER_LAST_LOOK];
 
     /// The arguments do not decode as the verb's input form.
     pub const INPUT_UNREADABLE: Name = Name::new("crm.input_unreadable");

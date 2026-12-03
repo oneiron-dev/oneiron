@@ -30,9 +30,12 @@ fn a_launched_campaigns_due_step_waits_for_a_person_whose_own_send_leaves_exactl
     // The Owner's own send of that entry: his acts ask nobody, and mail's send under it leaves at the next ticks.
     let handed: StepSent = done_as(crm.send(campaign, person, step, CONTACT));
     assert_eq!(handed.state, EntryState::Sending, "handed to mail; not yet proved sent");
-    crm.vault.ticks(6);
+    let receipts = crm.vault.ticks(6);
     crm.answer_every_ask();
     assert_eq!(crm.sent(), 1, "exactly one message left, counted at the far side");
+    // The pack's job settles the entry from mail's own row when it hears that row ended: nobody asked for it, and
+    // the step is the program's last.
+    assert!(receipts.iter().any(|receipt| receipt.verb == verbs::ENROL && receipt.word == Some(words::SENT)), "the settle's receipt ends in crm.sent: {:?}", receipts.iter().map(|receipt| (&receipt.verb, &receipt.word)).collect::<Vec<_>>());
     let message = crm.vault.sent(0);
     // The message is read as mail (its body left encoded): the reviewed copy between the marking and the way out.
     let expected = format!("{MARKING}\n\n{STEP_WORDS}\n\nIf you would rather not hear from me again, reply STOP to {OWN_ADDRESS} and I will not write to you again.\n{POSTAL}");
@@ -43,11 +46,9 @@ fn a_launched_campaigns_due_step_waits_for_a_person_whose_own_send_leaves_exactl
     crm.vault.reopen();
     crm.vault.ticks(6);
     assert_eq!((crm.sent(), crm.vault.sends_seen()), (1, 1), "after a close, a reopen and a tick still one");
-    // The pack's job looks at the entry again and settles it from mail's own row: nobody asked for it, and the
-    // step is the program's last.
+    // The entry's later looks change nothing: it stays settled, and nothing more leaves.
     crm.vault.machine.later(1_000_000);
-    let receipts = crm.vault.ticks(8);
-    assert!(receipts.iter().any(|receipt| receipt.verb == verbs::STEP_DUE && receipt.word == Some(words::SENT)), "the settle's receipt ends in crm.sent: {:?}", receipts.iter().map(|receipt| (&receipt.verb, &receipt.word)).collect::<Vec<_>>());
+    crm.vault.ticks(8);
     let entries = crm.entries();
     assert!(entries.len() == 1 && entries[0].state == EntryState::Sent, "{entries:?}");
     // The same call again by the person: a spent entry sends nothing.
@@ -352,6 +353,68 @@ fn what_the_backstop_reads_of_saved_query_waits_for_a_person_and_accepted_an_ent
     assert_eq!(his_entries, 2, "one entry for each of his two entries into the campaign, and no more however often the backstop runs");
 }
 
+/// Sentence 2 through the HEARING (CHID-N4, this pack's CRM-N1, built in the core): a sweep of the real saved-query
+/// pack writes its change, and `crm.enrol` hears it at the next ticks, before the backstop's next run. "Entered"
+/// delivered twice (the change written again in place, heard again) is one membership and one due send; "left"
+/// exits the membership the query made and no membership a person made. What the job states waits for a person
+/// (CRM-N2), as through the backstop.
+#[test]
+fn a_change_of_saved_query_heard_by_crm_enrol_entered_twice_is_one_membership_and_one_due_send_and_left_exits_only_the_querys_membership() {
+    use core_gate::core_body::part_a::memory::{SUPERSEDE_CLAIM, StateClaimInput, SupersedeClaimInput};
+    use pack_crm::kinds::MEMBER;
+    use pack_saved_query::forms::{EvaluateAnswer, Matcher, PutAnswer, PutArgs, SweepArgs};
+    let mut crm = Crm::opened();
+    let query: PutAnswer = crm.owner(pack_saved_query::verbs::PUT, &PutArgs { query: None, seen_version: 0, label: "gold tier".into(), entity_kind: core_memory::contact::KIND_CONTACT, filter: r#"{"op":"claim","predicate":"tier","cmp":"eq","value":"gold"}"#.into(), matcher: Matcher::Hard { expression: r#"{"op":"field","name":"city","cmp":"exists"}"#.into() } });
+    // A sweep, then three ticks a second apart: what ran in them. The backstop runs every 30 seconds and has just
+    // run, so only the hearing can take the change in these ticks.
+    let heard = |crm: &mut Crm| -> (EvaluateAnswer, Vec<core_pack_api::base::register::Name>) {
+        crm.vault.machine.later(30_000);
+        crm.vault.ticks(6);
+        let swept = crm.owner(pack_saved_query::verbs::SWEEP, &SweepArgs { query: query.query, version: 0, after: None });
+        (swept, crm.vault.ticks(3).into_iter().map(|receipt| receipt.verb).collect())
+    };
+    let to_silver = |crm: &mut Crm, subject, old: &core_pack_api::rows::store::RowKey, origin: &str| {
+        let (_, old) = core_pack_api::rows::memory::claim_of_key(old).expect("a claim's key");
+        let claim = StateClaimInput { kind: core_memory::shapes::KIND_CLAIM, subject, predicate: core_pack_api::base::register::Name::new("tier"), value: "silver".into(), holds: core_pack_api::rows::scope::Window::ALWAYS, source: core_pack_api::rows::memory::Source::UserStated, stake: core_pack_api::rows::memory::Stake::Ordinary, level: core_pack_api::rows::scope::level::PRIVATE, written_from: Vec::new(), origin: origin.as_bytes().to_vec() };
+        let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&SupersedeClaimInput { old, claim }).expect("plain data"), ..Default::default() };
+        let _: core_pack_api::rows::store::RowKey = done_as(crm.vault.owner_frame(SUPERSEDE_CLAIM, frame, home()));
+    };
+    // She entered the query and left it before any campaign drew from it; a person enrols her by hand.
+    let by_hand = crm.reachable_contact("lead 9c1d", "lead-9c1d@example.org");
+    let her_tier = crm.core_claim(by_hand, "tier", "gold", "her tier");
+    assert_eq!(heard(&mut crm).0.entered, 1);
+    to_silver(&mut crm, by_hand, &her_tier, "her tier, silver");
+    assert_eq!(heard(&mut crm).0.left, 1);
+    let (campaign, _) = crm.campaign(Some(query.query), 3_600, true);
+    crm.launch(campaign);
+    crm.enroll(campaign, by_hand);
+    // He enters the query: the hearing proposes his membership in the ticks after the sweep.
+    let by_query = crm.reachable_contact("lead 7f3a", CONTACT);
+    let his_tier = crm.core_claim(by_query, "tier", "gold", "his tier");
+    let (swept, ran) = heard(&mut crm);
+    assert_eq!(swept.entered, 1);
+    assert!(ran.contains(&verbs::ENROL) && !ran.contains(&verbs::ENROL_SCAN), "the hearing took the change, not the backstop: {ran:?}");
+    assert_eq!((crm.waiting(&MEMBER).len(), crm.members(campaign).len(), crm.entries().len()), (1, 1, 1), "one head waits; nothing is built on it yet");
+    crm.accept_the_one_waiting(&MEMBER, by_query);
+    assert_eq!((crm.members(campaign).len(), crm.entries().len()), (2, 2), "accepted: one membership and one due send");
+    // The same Entered written again in place (a new row decided it) and heard again: nothing new.
+    let his_second = crm.core_claim(by_query, "tier", "gold", "his tier, stated again");
+    let (_, ran) = heard(&mut crm);
+    assert!(ran.contains(&verbs::ENROL), "the Entered written again is heard again: {ran:?}");
+    assert_eq!((crm.entries().len(), crm.stored_claims(&MEMBER), crm.waiting(&MEMBER).len()), (2, 2, 0), "entered delivered twice: one membership, one due send");
+    // He leaves the query: the hearing proposes the exit of the membership the query made, and of no other.
+    to_silver(&mut crm, by_query, &his_tier, "his tier, silver");
+    to_silver(&mut crm, by_query, &his_second, "his tier, silver again");
+    let (swept, ran) = heard(&mut crm);
+    assert!(swept.left == 1 && ran.contains(&verbs::ENROL), "{ran:?}");
+    let waiting = crm.waiting(&MEMBER);
+    assert!(waiting.len() == 1 && waiting[0].0 == by_query, "one exit waits, his: {waiting:?}");
+    crm.accept_the_one_waiting(&MEMBER, by_query);
+    let members = crm.members(campaign);
+    assert_eq!(members.iter().find(|member| member.person == by_query).map(|member| member.state), Some(MemberStateSeen::Exited), "left exits the membership the query made");
+    assert_eq!(members.iter().find(|member| member.person == by_hand).map(|member| (member.state, member.by_query)), Some((MemberStateSeen::Enrolled, None)), "a membership a person made stands");
+}
+
 /// An enrolment the job proposed is accepted only while its entry into the query still stands: a person who
 /// accepts after the query's "left" is refused, and nothing is enrolled.
 #[test]
@@ -470,6 +533,27 @@ fn a_suppressed_member_gets_nothing_from_a_due_step_nor_from_a_persons_own_send_
     assert!(crm.vault.open_asks().is_empty() && crm.sent() == 0 && crm.vault.sends_seen() == 0, "a suppressed member gets nothing");
 }
 
+/// CRM-N3 by route A: the pack HEARS mail's outgoing rows. An entry a person handed to mail is settled `Sent` from
+/// mail's own row as soon as that row ends, in the ticks after the send, before the entry's first look is due (30
+/// seconds): no look is spent, and the step after it is armed from that moment.
+#[test]
+fn an_entry_in_mails_hands_is_settled_sent_when_mails_outgoing_row_is_heard_ended_before_its_first_look() {
+    let mut crm = Crm::opened();
+    let person = crm.reachable_contact("lead 7f3a", CONTACT);
+    let (campaign, step) = crm.campaign(None, 0, true);
+    crm.launch(campaign);
+    crm.enroll(campaign, person);
+    crm.vault.ticks(6);
+    let handed: StepSent = done_as(crm.send(campaign, person, step, CONTACT));
+    assert_eq!(handed.state, EntryState::Sending);
+    // Three ticks a second apart: mail's send leaves and its row ends; the hearing settles the entry.
+    let ran: Vec<_> = crm.vault.ticks(3).into_iter().map(|receipt| receipt.verb).collect();
+    assert_eq!(crm.sent(), 1, "the message left");
+    let settled = crm.entries();
+    assert!(ran.contains(&verbs::ENROL) && !ran.contains(&verbs::STEP_DUE), "the hearing, not a look: {ran:?}");
+    assert_eq!(settled.iter().map(|entry| (entry.state, entry.looks)).collect::<Vec<_>>(), vec![(EntryState::Sent, 0)], "settled from mail's row with no look spent");
+}
+
 /// A sequence of two steps with NO WAIT between them: an entry a person sent is looked at again by the pack's job
 /// while mail's row has not ended, the second step is armed only when mail's own row proves the first sent (also
 /// with a wait of 0), each leaves once, and the last step is settled with no person's call. A campaign that is
@@ -521,18 +605,16 @@ fn an_entry_in_mails_hands_is_looked_at_again_until_mails_row_ends_then_a_follow
     crm.vault.ticks(1);
     let looked = crm.entries();
     assert!(looked.len() == 1 && looked[0].state == EntryState::Sending && looked[0].looks == 1, "looked at once, not ended, not settled: {looked:?}");
-    crm.vault.ticks(6);
+    // mail's send leaves and its row ends: the hearing settles the first entry from that row (no further look);
+    // only then is the second, which has no wait, armed; it fires and waits for a person.
+    let receipts = crm.vault.ticks(6);
     crm.answer_every_ask();
     assert_eq!(crm.sent(), 1, "the first step left");
-    assert_eq!(crm.entries().len(), 1, "the second step is not armed before the first is proved sent");
-    // The next look: the first entry is settled from mail's row; the second, which has no wait, is armed and
-    // fires, and waits for a person.
-    crm.vault.machine.later(60_000);
-    let receipts = crm.vault.ticks(8);
-    assert!(receipts.iter().any(|receipt| receipt.verb == verbs::STEP_DUE && receipt.word == Some(words::SENT)), "the settle's receipt ends in crm.sent: {:?}", receipts.iter().map(|receipt| (&receipt.verb, &receipt.word)).collect::<Vec<_>>());
-    let mut states: Vec<EntryState> = crm.entries().into_iter().map(|entry| entry.state).collect();
-    states.sort_by_key(|state| *state as u8);
-    assert_eq!(states, vec![EntryState::Sent, EntryState::AwaitsSender], "the first is proved sent; the follow-up with no wait is due and waits for a person");
+    assert!(receipts.iter().any(|receipt| receipt.verb == verbs::ENROL && receipt.word == Some(words::SENT)), "the settle's receipt ends in crm.sent: {:?}", receipts.iter().map(|receipt| (&receipt.verb, &receipt.word)).collect::<Vec<_>>());
+    crm.vault.ticks(6);
+    let mut states: Vec<(EntryState, u32)> = crm.entries().into_iter().map(|entry| (entry.state, entry.looks)).collect();
+    states.sort_by_key(|(state, _)| *state as u8);
+    assert_eq!(states, vec![(EntryState::Sent, 1), (EntryState::AwaitsSender, 0)], "the first is proved sent after its one look; the follow-up with no wait is due and waits for a person");
     assert_eq!(crm.sent(), 1, "the job sent nothing of the second step");
     // The last contact of the proved send is the job's own word: it waits, and a person accepts it.
     let dossier: Dossier = crm.owner(verbs::DOSSIER, &PersonRef { person });

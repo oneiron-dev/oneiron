@@ -1,5 +1,5 @@
-//! The entries only the core calls beside the firing of a due entry: the hearing of `saved-query`'s changes, and
-//! the wake of a pause with a date.
+//! The entries only the core calls beside the firing of a due entry: the hearing of `saved-query`'s changes and of
+//! `mail`'s outgoing rows, and the wake of a pause with a date.
 //!
 //! Old code: `crates/oneiron/src/campaign/enrollment/detection.rs` (the detection pass and its baseline are
 //! `saved-query`'s now; this pack reads the heard `savedquery.change`), `enrollment/audience.rs`, and the half of
@@ -17,7 +17,7 @@
 use super::rows;
 use super::{Call, campaign, member, refuse, send};
 use crate::declaration::leans;
-use crate::forms::leans::{Cause, Change, ChangesArgs, Transition};
+use crate::forms::leans::{Cause, Change, ChangesArgs, OutgoingRowHead, Transition};
 use crate::forms::{CampaignState, ChannelArg, MemberStateSeen, MemberStored, ProgramStored};
 use crate::member_fold::{IntakeSource, MemberState, QueryTransition, Reconciled, reconcile_intake};
 use crate::step_rules::{Lifecycle, SavedQueryIntake, intake_open};
@@ -44,14 +44,18 @@ fn programs(call: &Call, only: Option<Id>) -> Vec<ProgramStored> {
     rows.into_iter().filter_map(|seen| rows::entity::<ProgramStored>(call, &kinds::PROGRAM, Id::from_stored(&seen.key.key)?)).map(|(_, _, program)| program).filter(|program| program.query.is_some() && (only.is_none() || program.query == only)).collect()
 }
 
-/// `crm.enrol`: one stretch of heard changes. Each heard change says only WHICH query moved: what moved is read
-/// through `saved-query`'s own read verb, as the backstop reads it.
+/// `crm.enrol`: one stretch of heard changes. Each heard change of `saved-query` says only WHICH query moved: what
+/// moved is read through `saved-query`'s own read verb, as the backstop reads it. Each heard outgoing row of
+/// `mail` is read AS IT STANDS through this act's view (never by how it was told: one line a row a stretch), and
+/// an entry in mail's hands whose row has ended is settled from it at once.
 pub(crate) fn enrol(call: &Call, input: &[u8]) -> Result<Answer, Refusal> {
     let heard = HeardChanges::read(input)?;
+    let outgoing = heard.changes.iter().filter(|change| change.kind == leans::MAIL_OUTGOING).filter_map(|change| Some((Id::from_stored(&change.key.key)?, call.view.get(&change.key)?.read::<OutgoingRowHead>()?.state)));
+    let ended: Vec<_> = outgoing.collect();
     let mut queries: Vec<Id> = heard.changes.iter().filter(|change| change.kind == leans::SAVEDQUERY_CHANGE && matches!(change.how, HeardHow::Written | HeardHow::Changed)).filter_map(|change| call.view.get(&change.key)?.read_in_form::<Change>().ok()).map(|told| told.query).collect();
     queries.sort();
     queries.dedup();
-    let mut answer = Answer::default();
+    let mut answer = send::settle_heard(call, &ended)?;
     for program in queries.into_iter().flat_map(|query| programs(call, Some(query))) {
         answer = take(call, &program, answer)?;
     }
