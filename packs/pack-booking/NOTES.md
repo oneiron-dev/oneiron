@@ -103,6 +103,10 @@ reader (sentence 8's test); an erase with the body switched off (the same test).
   hold is a hold taken again (the session's new hold replaces the first); a lost answer of a publish is a publish
   again (a new token). Sentence 2's "a replayed press gets the first answer and the same links" therefore holds for
   a press again, and NOT for a repeat of one call id: the price of keeping no link in any row.
+- A HELD PRESS KEEPS ITS TOKENS UNTIL IT IS DECIDED (measured, not a door): while a confirm waits for an ask, the
+  Gate's row of the held act holds the caller's frame, the page's and the hold's token in it; once the act ended, no
+  table holds them. A frame is the caller's own input and the Gate's to keep; a visitor's door that stamps digests
+  is G24.
 - THE PUBLISHED CARDS ARE PINNED. A publish records the version of the page's row and of each offered event type's
   row. A press opens the page only while its row stands at that version, and an event type is offered, held and
   confirmed only while its row does: an edit of the page or of an offered type needs a new publish (the guarded
@@ -143,12 +147,12 @@ reader (sentence 8's test); an erase with the body switched off (the same test).
 | New | Lines | Old | Old lines |
 |---|---|---|---|
 | `lib.rs`, `declaration.rs`, `forms.rs`, `calendar_forms.rs` | 1,143 | `B/mod.rs`, `B/lifecycle/mod.rs`, `oneiron-verb-wire/src/booking/` (4 files), `oneiron-records/src/booking/` (24 files) | 2,791 |
-| `body/mod.rs` (the page, the solve, the reads of busy, holds and bookings) | 384 | `B/solver/hold_source.rs`, `B/lifecycle/hold_source.rs`, the read side of `B/solver/oracle.rs`, `B/lifecycle/token.rs`, `B/lifecycle/public_authority.rs` | about 620 |
-| `body/terms.rs` | 146 | `B/config.rs` 241 to 762, `B/publication.rs`, `B/publication/mutation.rs` | 1,051 |
-| `body/moves.rs` | 553 | `B/lifecycle/transition.rs`, `claim.rs`, `claim/family.rs`, `passport.rs`, `feed_move.rs`, `confirmation_state.rs`, `types.rs` | 2,646 |
-| `body/invite.rs` | 48 | the invitation step of `B/lifecycle/transition.rs`; `B/invite_grant/` (6 files, 1,303: DROP, the Gate) | about 120 |
+| `body/mod.rs` (the page, the solve, the reads of busy, holds and bookings, the close of the money path) | 415 | `B/solver/hold_source.rs`, `B/lifecycle/hold_source.rs`, the read side of `B/solver/oracle.rs`, `B/lifecycle/token.rs`, `B/lifecycle/public_authority.rs` | about 620 |
+| `body/terms.rs` | 143 | `B/config.rs` 241 to 762, `B/publication.rs`, `B/publication/mutation.rs` | 1,051 |
+| `body/moves.rs` | 598 | `B/lifecycle/transition.rs`, `claim.rs`, `claim/family.rs`, `passport.rs`, `feed_move.rs`, `confirmation_state.rs`, `types.rs` | 2,646 |
+| `body/invite.rs` | 61 | the invitation step of `B/lifecycle/transition.rs`, the revised REQUEST of `B/lifecycle/feed_move.rs` 7 to 16; `B/invite_grant/` (6 files, 1,303: DROP, the Gate) | about 130 |
 | the Owner's return in `body/deposit.rs` | 43 | `B/lifecycle/owner_card/held_deposit.rs` (the return's moves), `B/lifecycle/deposit.rs` (its rows) | about 400 |
-| `body/deposit.rs` (the rest) | 268 | `B/lifecycle/deposit.rs` (the row's moves), `deposit/settle.rs`, `deposit/settle_row.rs`, `deposit/home_fence.rs` | about 1,900 |
+| `body/deposit.rs` (the rest; CLOSED, unreached) | 287 | `B/lifecycle/deposit.rs` (the row's moves), `deposit/settle.rs`, `deposit/settle_row.rs`, `deposit/home_fence.rs` | about 1,900 |
 | the pure modules (`PORTED.md`) | 3,405 | see `PORTED.md` | about 6,370 |
 
 Not carried on purpose (DROP, the invariant kept): the queue, the lease on the home and the attempts
@@ -166,11 +170,13 @@ private receipts and side tables; the hand-over by lists; the private list of du
 - What stays: a hold's row of a booking whose event was erased (ids, digests and moments under the page; no word;
   the sweep deletes it at its end); the event type and the page themselves (entities of Memory's, erased by hand).
   No answer with a link is kept by the Gate any more.
-- WHAT AN ERASE DOES NOT REACH YET, BY THE READING OF CALENDAR'S AND MAIL'S CODE (no door of this pack proves it
-  either way): once an invitation was drafted, the booker's address stands as the RECIPIENT of mail's draft, and
-  mail's draft takes no source for its recipients (the calendar part of the draft is written from the event and goes
-  with it). The second reader's line 14. This pack names the booking's row in the send's `binds`; the lineage of the
-  recipient needs a field of mail's draft and of `calendar.invite.send` (written for the order's owner).
+- WHAT AN ERASE DOES NOT REACH YET (the second reader's line 14; MEASURED in this run by a scan of every table
+  after the erase of an event whose invitation was drafted, in a vault with calendar and mail; the experiment is
+  not a door of the build, since it pins a fault of two other packs): the booker's address is gone from this
+  pack's row and claim, from calendar's attendee claim and from mail's parts, and STILL STANDS IN ONE RECORD OF
+  MAIL'S DRAFT, as its recipient. Mail's draft takes no source for its recipients, and `calendar.invite.send` hands
+  none on (the calendar part is written from the event and goes with it). This pack names the booking's row in the
+  send's `binds`; the lineage needs a field of mail's draft and of calendar's verb (written for the order's owner).
 - (CLOSED WITH THE MONEY PATH) An owed refund is not held back from an erase (BOOK-N4): no deposit's row is written
   today, so nothing is owed.
 
