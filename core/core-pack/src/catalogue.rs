@@ -623,7 +623,7 @@ pub fn first_commit(core: &Declaration, place: Place) -> Result<Batch, Refusal> 
 }
 
 /// Install (step 3, 1.16, the first row) with the hold of code ON: a pack that carries code lands as a candidate.
-/// [`install_given`] is the install with the Owner's Setting handed in.
+/// Tests only; the Gate calls [`install_given`], the install with the Owner's Setting handed in.
 pub fn install(view: &dyn View, decl: &Declaration, place: Place) -> Result<(CatalogueRow, Batch), Refusal> {
     install_given(view, decl, true, place)
 }
@@ -719,11 +719,14 @@ pub fn record_verdict(view: &dyn View, pack: &Name, verdict: Verdict, place: Pla
 }
 
 /// A holder lifts the hold on a candidate (an Owner where a hold needs one; the Gate judges who). A pack nothing holds
-/// (in force, off or removed) gives an empty batch: nothing was held, and nothing is written. A refused candidate is
-/// refused by the table, as a pack not installed is.
+/// (in force or off) gives an empty batch: nothing was held, and nothing is written. A removed pack is not installed
+/// and is refused as one never installed; a refused candidate is refused by the table.
 pub fn lift_hold(view: &dyn View, pack: &Name, place: Place) -> Result<Batch, Refusal> {
     let (found, mut row) = need_row(view, pack)?;
-    if matches!(row.state, S::Active | S::Off | S::Removed) {
+    if row.state == S::Removed {
+        return Err(Refusal::new(words::NOT_INSTALLED, format!("the pack {pack} is removed from this vault")));
+    }
+    if matches!(row.state, S::Active | S::Off) {
         return Ok(Batch::new());
     }
     row.state = PACK_LIFE.go(row.state, M::LiftHold, S::Active)?;
@@ -796,7 +799,8 @@ fn upgrade_judged(view: &dyn View, new: &Declaration, live: impl FnOnce(&Catalog
     Ok((wider, owing_test_run(write(Some(&found), &mut row, place, false), new)))
 }
 
-/// The pin moves to the upgrade candidate, with the hold of code ON: [`accept_upgrade_given`].
+/// The pin moves to the upgrade candidate, with the hold of code ON. Tests only; the Gate calls
+/// [`accept_upgrade_given`], with the Owner's Setting handed in.
 pub fn accept_upgrade(view: &dyn View, pack: &Name, ask_settled: bool, place: Place) -> Result<Batch, Refusal> {
     accept_upgrade_given(view, pack, ask_settled, true, place)
 }

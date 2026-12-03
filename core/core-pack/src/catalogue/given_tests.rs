@@ -8,10 +8,9 @@ use super::{
 use super::tests::{a_note, coded};
 use core_base::register::Refusal;
 use crate::declaration::{Declaration, Version};
-use crate::tests::{apply, notes, place, store_with_core};
+use crate::tests::{apply, installer, notes, place, store_with_core};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
-use core_decls::grant::Holder;
 use core_rows::store::Batch;
 
 
@@ -26,9 +25,6 @@ fn asking(mut d: Declaration) -> Declaration {
     d
 }
 
-fn installer() -> Holder {
-    Holder::person(Id::of(Purpose::new("test.pack.give"), &[b"installer"]))
-}
 
 
 #[test]

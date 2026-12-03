@@ -88,6 +88,11 @@ pub(crate) fn notes() -> Declaration {
     d
 }
 
+/// The person who installs a pack in these tests.
+pub(crate) fn installer() -> core_decls::grant::Holder {
+    core_decls::grant::Holder::person(Id::of(Purpose::new("test.pack.give"), &[b"installer"]))
+}
+
 pub(crate) fn refused_with(r: Result<impl std::fmt::Debug, Refusal>, word: Name) -> Refusal {
     match r {
         Err(e) => {

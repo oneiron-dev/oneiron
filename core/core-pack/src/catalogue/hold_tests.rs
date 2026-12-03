@@ -2,21 +2,15 @@
 //! version stand for one hash.
 use super::{BodyHere, Here, PackState, Verdict, WORK_REBUILD_VERB_TABLE, WORK_TEST_RUN, accept_upgrade_given, carry_give, here, install, install_given, lift_hold, read_row, record_verdict, upgrade};
 use crate::declaration::{Declaration, Version};
-use crate::tests::{apply, mail, notes, place, refused_with, store_with_core};
+use crate::tests::{apply, installer, mail, notes, place, refused_with, store_with_core};
 use crate::{declaration_part, setting_keys, words};
-use core_base::fingerprint::Id;
 use core_base::register::Name;
-use core_decls::grant::Holder;
 use core_decls::pack::keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS;
 use core_decls::setting::{CompareRule, SetBy, Value};
 use core_rows::store::{Batch, Want};
 
 fn owed(batch: &Batch) -> Vec<Name> {
     batch.wants.iter().filter_map(|w| match w { Want::Owe { work, .. } => Some(work.clone()), _ => None }).collect()
-}
-
-fn installer() -> Holder {
-    Holder::machine(Id::of(core_base::fingerprint::Purpose::new("test.world"), &[b"installer"]))
 }
 
 /// The hold is ONE Setting of Pack's, the Owner's (risky), off by default, and an unreadable value reads on.
@@ -108,6 +102,15 @@ fn lifting_the_hold_of_a_pack_nothing_holds_writes_nothing() {
         assert_eq!(lift_hold(&store.snapshot(), &pack, place()).expect("not refused"), Batch::new(), "{pack}");
     }
     refused_with(lift_hold(&store.snapshot(), &Name::new("absent"), place()), words::NOT_INSTALLED);
+}
+
+/// A removed pack is not installed: `pack.lift_hold` on it is refused as on a pack never installed.
+#[test]
+fn lifting_the_hold_of_a_removed_pack_is_refused_as_not_installed() {
+    let (store, mut w) = store_with_core();
+    apply(&mut w, install_given(&store.snapshot(), &notes(), false, place()).unwrap().1);
+    apply(&mut w, super::remove(&store.snapshot(), &notes().name, place()).unwrap());
+    refused_with(lift_hold(&store.snapshot(), &notes().name, place()), words::NOT_INSTALLED);
 }
 
 /// CF-13: one name and version stand for one hash in a vault. Another hash under an installed or a removed pack's
