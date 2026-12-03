@@ -35,5 +35,11 @@ core-vault = { workspace = true }
 proofs-host = { workspace = true }
 pack-hubs = { path = "../pack-hubs" }
 pack-self-heal = { path = "../pack-self-heal" }
+pack-tasks = { path = "../pack-tasks" }
 proptest = { workspace = true }
 rmpv = { workspace = true, features = ["with-serde"] }
+
+# The tests through the base host are ONE binary.
+[[test]]
+name = "feedback"
+path = "tests/feedback/main.rs"

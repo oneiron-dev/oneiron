@@ -98,7 +98,7 @@ impl CompiledBody for FeedbackBody {
             let frame = self.frame(name, cx, input)?;
             send::retry(self, cx, view, core, &frame.recipients, decode(name, &frame.args)?)
         } else if name == &verbs::SEND_SETTLE {
-            send::settle(cx, view, core, self.args::<OutcomeTold>(name, cx, input)?)
+            send::settle(cx, view, self.args::<OutcomeTold>(name, cx, input)?)
         } else if name == &verbs::MAKER_BIND {
             maker::bind(self, cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::MAKER_UNBIND {
@@ -145,9 +145,12 @@ fn id_of_text(text: &str) -> Option<Id> {
     hex::decode::<33>(text).and_then(|stored| Id::from_stored(&stored))
 }
 
-/// What Memory's write is told of the writer: the proved writer where the core tells one, else the proved actor.
+/// What Memory's write is told of the writer: the proved actor, with the class of the words written. A body may
+/// say that what it writes is an agent's or the outside's (it claims no person); it never says "a human" for an
+/// act the core does not prove a human's, so that class is read from the core.
 fn write_context(cx: &ActContext, core: &dyn CoreCalls, class: WriterClass) -> WriteContext {
-    WriteContext { writer: core.memory().writer().unwrap_or(Writer { id: cx.actor.id, class }), at: cx.at }
+    let class = if class == WriterClass::Human { core.memory().writer().map_or(class, |proved| proved.class) } else { class };
+    WriteContext { writer: Writer { id: cx.actor.id, class }, at: cx.at }
 }
 
 fn decode<T: DeserializeOwned>(verb: &Name, args: &[u8]) -> Result<T, Refusal> {

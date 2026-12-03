@@ -1,0 +1,182 @@
+//! The sentences of the pack's gate, through the base host against a code host on this machine's loopback. One
+//! test per sentence that can pass on the core as it is, named as the sentence; every act goes through open,
+//! call and tick: no Grant is given by hand to the pack and no hold is lifted by hand.
+
+use crate::harness::*;
+use core_gate::types::{CallAnswer, ReceiptEnd};
+use core_pack_api::decls::grant::Holder;
+use core_pack_api::decls::setting::Value;
+use core_grant::Reach;
+use pack_maker_feedback::forms::*;
+use pack_maker_feedback::{keys, verbs, words};
+use proofs_host::Mode;
+
+/// Sentence 1: a Member previews a report for a maker and an Owner sends it: the bytes that leave equal the
+/// bytes shown and exactly one send is seen at the controlled host; a send that names another digest than the
+/// kept bytes' (a changed note) is not made under the earlier yes.
+#[test]
+fn a_member_previews_a_report_and_an_owner_sends_it_the_bytes_that_leave_are_the_bytes_shown_and_one_send_is_seen() {
+    let mut vault = Vault::installed();
+    let mia = vault.let_in("Mia", Some(home()));
+    let kept = vault.with_a_preview(Some(mia.key.clone()));
+    let shown = vault.read_bundle(Some(mia.key.clone()), kept.previewed.bundle);
+    assert_eq!((shown.state, shown.digest.as_str(), shown.bytes.len() as u64), (DeliveryState::Previewed, kept.previewed.digest.as_str(), kept.previewed.bytes));
+    assert!(shown.bytes.windows(NOTE.len()).any(|window| window == NOTE.as_bytes()), "the bytes shown carry the note's words");
+    assert_eq!(vault.sends_seen(), 0, "a preview sends nothing");
+
+    // A changed note is other bytes: a send that names their digest for this bundle is refused.
+    let other = refused(vault.send(None, kept.previewed.bundle, &"0".repeat(66)));
+    assert_eq!(other.word, words::DIGEST_MISMATCH, "{}", other.why);
+    assert_eq!(vault.sends_seen(), 0);
+
+    let answer = vault.send(None, kept.previewed.bundle, &kept.previewed.digest);
+    assert!(matches!(&answer, CallAnswer::Done { receipt, .. } if receipt.end == ReceiptEnd::IntentWritten), "the Owner's own send is journalled: {answer:?}");
+    let receipts = vault.ticks(6);
+    assert_eq!(vault.sends_seen(), 1, "exactly one send at the code host: {:?} {:?}", receipts.iter().map(|r| (r.verb.to_string(), r.end, r.word.clone())).collect::<Vec<_>>(), vault.service.seen().iter().map(|seen| (seen.method.clone(), seen.path.clone())).collect::<Vec<_>>());
+    let (encoding, left) = vault.filed_bytes(0);
+    assert_eq!((encoding.as_str(), &left), (shown.encoding.as_str(), &shown.bytes), "the bytes that left are the bytes shown");
+    assert!(vault.service.seen().iter().all(|seen| seen.header("authorization") == Some("Bearer stand-in-token-0001")), "the maker's token is placed by the broker");
+    assert!(receipts.iter().any(|r| r.verb == verbs::SEND_SETTLE && r.word == Some(words::SENT)), "the outcome's receipt ends in the pack's word: {receipts:?}");
+    assert_eq!(vault.state_of(kept.previewed.bundle), DeliveryState::Sent);
+
+    // A sent bundle is not sent again, by a send or by a retry.
+    assert_eq!(refused(vault.send(None, kept.previewed.bundle, &kept.previewed.digest)).word, words::WRONG_STATE);
+    assert_eq!(refused(vault.retry(None, kept.previewed.bundle, &kept.previewed.digest, false)).word, words::WRONG_STATE);
+    vault.ticks(4);
+    assert_eq!(vault.sends_seen(), 1);
+}
+
+/// A call that may be held names the row its request is made from: a member's send waits for the Owner's yes,
+/// nothing leaves before it, and one yes sends the kept bytes once.
+#[test]
+fn a_members_send_waits_for_the_owners_yes_and_one_yes_sends_the_named_bundle_once() {
+    let mut vault = Vault::installed();
+    let mia = vault.let_in("Mia", Some(home()));
+    let kept = vault.with_a_preview(Some(mia.key.clone()));
+    vault.give(Holder::person(mia.person), None, &[verbs::SEND], Reach::At(home()));
+    let answer = vault.send(Some(mia.key.clone()), kept.previewed.bundle, &kept.previewed.digest);
+    assert!(matches!(answer, CallAnswer::Held { .. }), "a member's send asks every time: {answer:?}");
+    let asks = vault.open_asks();
+    assert_eq!(asks.len(), 1, "one ask, the send's: {asks:?}");
+    vault.ticks(3);
+    assert_eq!(vault.sends_seen(), 0, "nothing leaves before the yes");
+    vault.confirm_the_one_open_ask();
+    vault.ticks(6);
+    assert_eq!(vault.sends_seen(), 1, "one yes, one send");
+    assert_eq!(vault.state_of(kept.previewed.bundle), DeliveryState::Sent);
+}
+
+/// Sentence 4: the maker's host answers nothing: the send is "uncertain" and is not sent again by itself; after
+/// a close, a reopen and a tick there is still one send; `feedback.retry` by an Owner is a second act with its
+/// own receipt.
+#[test]
+fn the_makers_host_answers_nothing_the_send_is_uncertain_and_is_not_sent_again_by_itself_and_a_retry_by_an_owner_is_a_second_act() {
+    let mut vault = Vault::installed();
+    let kept = vault.with_a_preview(None);
+    vault.service.set(Mode::NeverAnswer);
+    let first = vault.send(None, kept.previewed.bundle, &kept.previewed.digest);
+    let CallAnswer::Done { receipt: first_receipt, .. } = first else { panic!("the Owner's send is journalled: {first:?}") };
+    let (receipts, refusals) = vault.ticks_and_refusals(8);
+    assert_eq!(vault.sends_seen(), 1, "one request reached the maker's host");
+    assert!(receipts.iter().any(|r| r.verb == verbs::SEND_SETTLE && r.word == Some(words::UNCERTAIN)), "the outcome nobody could confirm ends in the pack's word: {receipts:?} {refusals:?}");
+    assert_eq!(vault.state_of(kept.previewed.bundle), DeliveryState::Uncertain);
+    assert!(vault.open_asks().is_empty(), "nobody is asked to send it again");
+
+    vault.reopen();
+    vault.ticks(6);
+    assert_eq!(vault.sends_seen(), 1, "after a close, a reopen and the ticks there is still one send");
+    assert_eq!(vault.state_of(kept.previewed.bundle), DeliveryState::Uncertain);
+
+    // A retry of an unknown outcome is the Owner's own, and he says so.
+    let unsaid = refused(vault.retry(None, kept.previewed.bundle, &kept.previewed.digest, false));
+    assert_eq!(unsaid.word, words::WRONG_STATE, "{}", unsaid.why);
+    vault.service.set(Mode::Answer);
+    let second = vault.retry(None, kept.previewed.bundle, &kept.previewed.digest, true);
+    let CallAnswer::Done { receipt: second_receipt, .. } = second else { panic!("the Owner's retry is journalled: {second:?}") };
+    assert_ne!(first_receipt.id, second_receipt.id, "the retry is a second act with its own receipt");
+    assert_eq!(second_receipt.verb, verbs::RETRY);
+    vault.ticks(6);
+    assert_eq!(vault.sends_seen(), 2, "the retry is one more request");
+    assert_eq!(vault.state_of(kept.previewed.bundle), DeliveryState::Sent);
+}
+
+/// The maker's host refuses: the send is "not delivered", and a retry is a new act that carries the same bytes.
+#[test]
+fn a_send_the_makers_host_refuses_is_not_delivered_and_a_retry_sends_the_same_bytes() {
+    let mut vault = Vault::installed();
+    let kept = vault.with_a_preview(None);
+    vault.far.lock().expect("the code host").issues_disabled = true;
+    vault.send(None, kept.previewed.bundle, &kept.previewed.digest);
+    let receipts = vault.ticks(6);
+    assert!(receipts.iter().any(|r| r.verb == verbs::SEND_SETTLE && r.word == Some(words::NOT_DELIVERED)), "{receipts:?}");
+    assert_eq!(vault.state_of(kept.previewed.bundle), DeliveryState::NotDelivered);
+    assert_eq!(refused(vault.send(None, kept.previewed.bundle, &kept.previewed.digest)).word, words::WRONG_STATE, "a failed send is sent again by a retry, not by a send");
+    vault.far.lock().expect("the code host").issues_disabled = false;
+    vault.retry(None, kept.previewed.bundle, &kept.previewed.digest, false);
+    vault.ticks(6);
+    assert_eq!(vault.state_of(kept.previewed.bundle), DeliveryState::Sent);
+    let shown = vault.read_bundle(None, kept.previewed.bundle);
+    assert_eq!(vault.filed_bytes(0).1, shown.bytes, "the retry carried the kept bytes");
+}
+
+/// Sentence 8, as far as the core lets it be tried (a caller with no Grant is need G16): a note lands through
+/// `feedback.take` only while the inbox is open; the answer holds an id and nothing else; a Member who is no
+/// Admin does not read what arrived; the flood keys refuse past their number.
+#[test]
+fn a_note_lands_through_take_its_answer_reads_nothing_a_member_does_not_read_what_arrived_and_the_flood_keys_refuse() {
+    let mut vault = Vault::installed();
+    let note = |text: &str| TakeArgs { note: Some(text.into()), category: Some("papercut".into()), bundle: None, encoding: None, sender: Some([7; 16]) };
+    let shut = refused(vault.owner_answer(verbs::TAKE, &note("the saffron lantern flickers"), home()));
+    assert_eq!(shut.word, words::INBOX_SHUT, "{}", shut.why);
+    done(vault.set(None, keys::INBOX_OPEN, Value::Bool(true)), &core_pack_api::base::register::Name::new("setting.set"));
+    done(vault.set(None, keys::INBOX_FLOOD_PER_SENDER, Value::Int(2)), &core_pack_api::base::register::Name::new("setting.set"));
+    vault.ticks(1);
+    let (output, _) = done(vault.owner_answer(verbs::TAKE, &note("the saffron lantern flickers"), home()), &verbs::TAKE);
+    let taken: Taken = decode(&output);
+    assert_eq!(output, postcard::to_allocvec(&taken).expect("plain data"), "the answer is one id and nothing of the vault");
+    let arrived: Vec<ArrivedSeen> = vault.owner(verbs::ARRIVED_LIST, &ListArgs::default(), home());
+    assert_eq!(arrived.len(), 1);
+    assert_eq!((arrived[0].arrived, arrived[0].how, arrived[0].text.as_str(), arrived[0].category.as_deref()), (taken.arrived, ArrivedHow::Note, "the saffron lantern flickers", Some("papercut")));
+
+    let mia = vault.let_in("Mia", Some(home()));
+    let not_hers = refused(vault.call_as(&mia.key, verbs::ARRIVED_LIST, &ListArgs::default(), home()));
+    assert_eq!(not_hers.word.as_str(), "grant.missing_power", "a Member who is no Admin does not read what arrived: {}", not_hers.why);
+
+    done(vault.owner_answer(verbs::TAKE, &note("a second note"), home()), &verbs::TAKE);
+    let flood = refused(vault.owner_answer(verbs::TAKE, &note("a third note"), home()));
+    assert_eq!(flood.word, words::INBOX_FLOOD, "{}", flood.why);
+    let other_sender = TakeArgs { sender: Some([9; 16]), ..note("a note from another sender") };
+    done(vault.owner_answer(verbs::TAKE, &other_sender, home()), &verbs::TAKE);
+    let empty = refused(vault.owner_answer(verbs::TAKE, &TakeArgs { note: Some("  ".into()), ..other_sender }, home()));
+    assert_eq!(empty.word, words::NOTE_REFUSED);
+}
+
+/// Sentence 9, the secret leaving: a Member cannot set one of the five risky keys and the Owner can; with
+/// `feedback.send.plain_http` off a maker's address that is not encrypted gets no send.
+#[test]
+fn a_member_cannot_set_a_risky_key_the_owner_can_and_an_address_that_is_not_encrypted_gets_no_send() {
+    let mut vault = Vault::installed();
+    let mia = vault.let_in("Mia", Some(home()));
+    // She holds the power to set Settings, and sets a normal key of the pack: so the refusal below is the risky
+    // mark's, not a missing power's.
+    vault.give(Holder::person(mia.person), None, &[core_pack_api::base::register::Name::new("setting.set")], Reach::Vault);
+    let normal = vault.set_signed(Some(mia.key.clone()), keys::INBOX_OPEN, Value::Bool(true));
+    assert!(matches!(normal, CallAnswer::Done { .. }), "a Member with the power sets a normal key: {normal:?}");
+    let answer = vault.set_signed(Some(mia.key.clone()), keys::SEND_PLAIN_HTTP, Value::Bool(true));
+    assert!(matches!(&answer, CallAnswer::Refused { refusal, .. } if refusal.word.as_str() == "setting.risky_needs_owner"), "a Member does not set the risky key: {answer:?}");
+    let kept = vault.with_a_preview(None);
+    // The Owner binds the maker again at an address that is not encrypted.
+    let plain: MakerMoved = vault.owner(verbs::MAKER_BIND, &MakerBind { maker: kept.maker, host: CODE_HOST.into(), path: ISSUES_PATH.into(), login: None, encrypted: false }, home());
+    assert!(plain.bound);
+    let frame = |bundle, digest: &str| {
+        let mut frame = Vault::send_frame(&SendArgs { bundle, digest: digest.into() }, bundle);
+        frame.recipients[0].address = format!("http://{CODE_HOST}{ISSUES_PATH}");
+        frame
+    };
+    let not_encrypted = refused(vault.call(None, verbs::SEND, frame(kept.previewed.bundle, &kept.previewed.digest), home()));
+    assert_eq!(not_encrypted.word, words::NOT_ENCRYPTED, "{}", not_encrypted.why);
+    vault.ticks(3);
+    assert_eq!(vault.sends_seen(), 0, "with the key off an address that is not encrypted gets no send");
+    let set = vault.set(None, keys::SEND_PLAIN_HTTP, Value::Bool(true));
+    assert!(matches!(set, CallAnswer::Done { .. }), "the Owner sets the risky key: {set:?}");
+}

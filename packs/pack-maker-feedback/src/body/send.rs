@@ -21,7 +21,7 @@ use core_pack_api::{ActContext, Answer, BoundEnvelope, CoreCalls, FarAnswer, Log
 /// The request that carries a bundle's bytes to its maker's bound address, in the old wire's two shapes: to the
 /// code host an issue whose body holds the encoding's token and the bytes as base64 in a fenced block (binary
 /// MessagePack survives the issue API's text body exactly); to any other address the bytes themselves.
-pub(super) fn bundle_request(binding: &Binding, maker: Id, encoding: BundleEncoding, digest: &str, bytes: &[u8], act: Id) -> RequestFrame {
+pub(super) fn bundle_request(binding: &Binding, maker: Id, encoding: BundleEncoding, digest: &str, bytes: &[u8]) -> RequestFrame {
     let (content_type, body) = if binding.host == CODE_HOST {
         let issue = serde_json::json!({ "title": format!("Feedback {digest}"), "body": format!("{}\n```base64\n{}\n```", encoding.as_str(), STANDARD.encode(bytes)) });
         ("application/json", issue.to_string().into_bytes())
@@ -29,8 +29,9 @@ pub(super) fn bundle_request(binding: &Binding, maker: Id, encoding: BundleEncod
         ("application/msgpack", bytes.to_vec())
     };
     let login = binding.login.map(|login| LoginUse { login, account: maker, destination: Destination { host: binding.host.clone(), subdomains: false } });
-    // The old client sent the intent's reference as its idempotency key: here the act's id, the same on a run again.
-    let headers = vec![("content-type".to_string(), content_type.to_string()), ("idempotency-key".to_string(), act.to_hex())];
+    // The old client sent the intent's reference as its idempotency key: the host writes that header itself, with
+    // the act's id, and a request that names it is not sent.
+    let headers = vec![("content-type".to_string(), content_type.to_string())];
     RequestFrame { host: binding.host.clone(), method: "POST".into(), path: binding.path.clone(), headers, body, login, ..RequestFrame::default() }
 }
 
@@ -66,12 +67,13 @@ fn journal(body: &FeedbackBody, cx: &ActContext, view: &dyn View, core: &dyn Cor
     if recipients != [to.clone()] {
         return Err(Refusal::new(words::BAD_ADDRESS, "the send names one recipient, the maker's bound address, and the frame names another"));
     }
-    let request = bundle_request(&binding, row.maker, encoding, &row.digest, &bytes, cx.act);
-    let envelope = BoundEnvelope { row: bundle_record_key(bundle), revision: record_row.version(), recipients: vec![to], account: binding.login.unwrap_or(row.maker), attachments: Vec::new() };
+    let request = bundle_request(&binding, row.maker, encoding, &row.digest, &bytes);
+    let envelope = BoundEnvelope { row: bundle_record_key(bundle), revision: record_row.version(), recipients: vec![to], account: row.maker, attachments: Vec::new() };
     let journalled = core.call_port(&PortCall::new(ports::DELIVERY, ports::POST), &request.encode(), Some(&envelope)).journalled()?;
     row.state = DeliveryState::Going;
     row.sends += 1;
     row.sent_under = Some((journalled.act, journalled.number));
+    row.to_the_code_host = binding.host == CODE_HOST;
     row.failed_with = None;
     row.at = cx.at;
     let batch = put_delivery(delivery_key(&bundle_record_key(bundle)), &row, stored.place, Expected::Version(stored.version()))?;
@@ -96,7 +98,7 @@ pub(super) fn retry(body: &FeedbackBody, cx: &ActContext, view: &dyn View, core:
 
 /// `feedback.send.settle`: the core tells how a send ended; the entry settles the pack's own row and names the
 /// receipt's word. A success that proves nothing, and an outcome nobody could confirm, settle as "uncertain".
-pub(super) fn settle(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, told: OutcomeTold) -> Result<Answer, Refusal> {
+pub(super) fn settle(cx: &ActContext, view: &dyn View, told: OutcomeTold) -> Result<Answer, Refusal> {
     let going = view.scan(&kinds::TABLE_DELIVERY, b"").into_iter().find_map(|(_, stored)| {
         let row = stored.read_in_form::<DeliveryRow>().ok().filter(|row| row.sent_under == Some((told.act, told.request)))?;
         Some((stored, row))
@@ -105,10 +107,9 @@ pub(super) fn settle(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, tol
     if row.state != DeliveryState::Going {
         return Ok(Answer::default());
     }
-    let to_the_code_host = binding_of(view, core, row.maker).is_some_and(|binding| binding.host == CODE_HOST);
     let word = match told.outcome {
         OutsideOutcome::Sent { answer } => match FarAnswer::read(&answer) {
-            Some(answer) if proves_taken(to_the_code_host, &answer) => (row.state = DeliveryState::Sent, words::SENT).1,
+            Some(answer) if proves_taken(row.to_the_code_host, &answer) => (row.state = DeliveryState::Sent, words::SENT).1,
             // The maker's host answered and refused: a client's or a server's error is no delivery.
             Some(answer) if answer.status >= 400 => (row.state = DeliveryState::NotDelivered, words::NOT_DELIVERED).1,
             _ => (row.state = DeliveryState::Uncertain, words::UNCERTAIN).1,
@@ -140,13 +141,13 @@ mod tests {
     fn the_request_carries_the_kept_bytes_in_the_old_wires_two_shapes() {
         let bytes = [0x86u8, 0xa8, 0x00, 0xff];
         let inbox = Binding { host: "maker.example".into(), path: "/v1/feedback".into(), login: Some(id("login")), encrypted: true };
-        let sent = bundle_request(&inbox, id("maker"), BundleEncoding::V1, "d1", &bytes, id("act"));
+        let sent = bundle_request(&inbox, id("maker"), BundleEncoding::V1, "d1", &bytes);
         assert_eq!((sent.method.as_str(), sent.host.as_str(), sent.path.as_str(), sent.body.as_slice()), ("POST", "maker.example", "/v1/feedback", &bytes[..]));
-        assert_eq!(sent.headers[0], ("content-type".to_string(), "application/msgpack".to_string()));
+        assert_eq!(sent.headers, vec![("content-type".to_string(), "application/msgpack".to_string())], "the idempotency key is the host's to write");
         let login = sent.login.expect("the handle is named");
         assert_eq!((login.login, login.destination), (id("login"), Destination { host: "maker.example".into(), subdomains: false }));
         let code_host = Binding { host: CODE_HOST.into(), path: "/repos/acme/skills/issues".into(), login: None, encrypted: true };
-        let filed = bundle_request(&code_host, id("maker"), BundleEncoding::V1, "d1", &bytes, id("act"));
+        let filed = bundle_request(&code_host, id("maker"), BundleEncoding::V1, "d1", &bytes);
         let body: serde_json::Value = serde_json::from_slice(&filed.body).expect("json");
         assert_eq!(body["title"], "Feedback d1");
         assert_eq!(body["body"], format!("oneiron.feedback.bundle.v1\n```base64\n{}\n```", STANDARD.encode(bytes)));

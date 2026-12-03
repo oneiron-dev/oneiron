@@ -3599,6 +3599,7 @@ dependencies = [
  "icu_segmenter",
  "pack-hubs",
  "pack-self-heal",
+ "pack-tasks",
  "postcard",
  "proofs-host",
  "proptest",

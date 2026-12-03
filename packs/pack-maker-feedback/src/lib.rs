@@ -3,7 +3,9 @@
 //!
 //! The one decision it hides: in which form, on which switch and after which preview experience of a made thing
 //! leaves the vault. Words leave only as kept bytes a person said yes to, for one maker; the automatic rungs hold
-//! no words and go by a switch that is a Setting.
+//! no words and go by a switch that is a Setting. THIS BUILD holds the report with words (route, preview, send,
+//! retry, the outcome), the maker's binding and the taking-in side; the automatic batch and the interview digest
+//! are not declared yet (`NOTES.md` says what a next run builds first).
 //!
 //! A host adds the pack with two calls: [`declaration`] (the data the core carries it by) and [`body`] (the compiled
 //! body). The pack builds the exact bytes of a send and the description of its request; the Grant, the ask, the
@@ -41,28 +43,13 @@ pub const PACK: Name = Name::new("feedback");
 /// Its kinds of row, and the tables of its own.
 pub mod kinds {
     use core_pack_api::base::register::Name;
-    /// One count of rung 1: a class of failure from a closed list, the kind of agent, a time bucket, a count. A
-    /// record of Memory's with no text field, written from the diagnostics it counts; it stays on the home machine.
-    pub const COUNT: Name = Name::new("feedback.count");
-    /// "Fixed" or "not fixed" for one case and one candidate fix (rung 2a). A record with no text field.
-    pub const RESULT: Name = Name::new("feedback.result");
-    /// One invented example and the result of the check against copied spans (rung 2b). A record, written from
-    /// its case; it stays on the home machine until sent.
-    pub const EXAMPLE: Name = Name::new("feedback.example");
-    /// One signature for one issue and one maker (rung 3). A record with no text field, written from the issue.
-    pub const SIGNATURE: Name = Name::new("feedback.signature");
     /// The exact bytes of a report after the filter, their digest, the maker and the issue (rung 4). A record of
     /// Memory's, written once from the issue: it goes with the issue's erase.
     pub const BUNDLE: Name = Name::new("feedback.bundle");
-    /// The exact body of one automatic send, its digest, the maker and what it counted. A record written once
-    /// from the rows it froze.
-    pub const BATCH: Name = Name::new("feedback.batch");
-    /// A digest of an interview in work (rung 5): an entity of Memory's with a text document the person edits.
-    pub const INTERVIEW: Name = Name::new("feedback.interview");
     /// On a maker's vault: a note or a bundle that came in, how, and its digest. A record written for an outside
     /// source, found by its words.
     pub const ARRIVED: Name = Name::new("feedback.arrived");
-    /// The state of the one send of a bundle, a batch or a digest: ids, a digest, a state and moments, no word of
+    /// The state of the one send of a bundle: ids, a digest, a state and moments, no word of
     /// content. Keyed under its record's key (`<record>/delivery`), so the record's erase takes it.
     pub const DELIVERY: Name = Name::new("feedback.delivery_state");
     /// Where a maker is reached: the address an Owner bound and the handle of the maker's token (an id, never a
@@ -96,11 +83,6 @@ pub mod verbs {
     /// A new act that sends again a send proved not delivered; or, by an Owner who says so, one whose outcome
     /// stayed unknown.
     pub const RETRY: Name = Name::new("feedback.retry");
-    pub const INTERVIEW_OPEN: Name = Name::new("feedback.interview.open");
-    pub const INTERVIEW_SUBMIT: Name = Name::new("feedback.interview.submit");
-    /// The person's yes to one digest; sends it.
-    pub const INTERVIEW_SETTLE: Name = Name::new("feedback.interview.settle");
-    pub const INTERVIEW_CLOSE: Name = Name::new("feedback.interview.close");
     /// Names, for a maker, the address and the handle of a token an Owner put by the core's own verb.
     pub const MAKER_BIND: Name = Name::new("feedback.maker.bind");
     /// Takes the address off a maker: a later send to that maker waits until it is bound again.
@@ -109,12 +91,7 @@ pub mod verbs {
     pub const TAKE: Name = Name::new("feedback.take");
     pub const ARRIVED_LIST: Name = Name::new("feedback.arrived.list");
     pub const SENT_LIST: Name = Name::new("feedback.sent.list");
-    /// The entry that hears a case, an issue and a correction record. Only the core calls it.
-    pub const HEAR: Name = Name::new("feedback.hear");
 }
-
-/// The job that freezes and sends the automatic batch, one for each maker. It is also a verb of this name.
-pub const JOB_EXPORT: Name = Name::new("feedback.export");
 
 /// Its effects. The guard before a send is Check-in's class of the sending verbs.
 pub mod effects {
@@ -135,28 +112,14 @@ pub mod ports {
 /// Its Setting keys. Every number the old code held as a constant is one of these, with that number as its default.
 pub mod keys {
     use core_pack_api::base::register::Name;
-    /// Rungs 1, 2a and 2b. Off: nothing of them is assembled and a frozen batch is retired. RISKY.
-    pub const IMPROVE: Name = Name::new("feedback.improve");
-    /// Rung 3, a dial of its own. RISKY.
-    pub const SIGNATURES: Name = Name::new("feedback.signatures");
     /// Off: a send to a maker goes over an encrypted connection only. RISKY.
     pub const SEND_PLAIN_HTTP: Name = Name::new("feedback.send.plain_http");
-    /// The longest run of words an invented example may share with the real talk. RISKY.
-    pub const EXAMPLE_SPAN_WORDS: Name = Name::new("feedback.example.span_words");
-    /// The longest whole line, in words, it may share. RISKY.
-    pub const EXAMPLE_LINE_WORDS: Name = Name::new("feedback.example.line_words");
-    /// The cadence of the automatic batch.
-    pub const EXPORT_EVERY: Name = Name::new("feedback.export.every");
-    /// Results and examples in one batch; the rest go with the next.
-    pub const EXPORT_RECORDS: Name = Name::new("feedback.export.records");
     /// Whether this vault takes in feedback from outside.
     pub const INBOX_OPEN: Name = Name::new("feedback.inbox.open");
     /// Notes taken from one sender in one hour.
     pub const INBOX_FLOOD_PER_SENDER: Name = Name::new("feedback.inbox.flood.per_sender");
     /// Notes taken from everyone in one hour.
     pub const INBOX_FLOOD_ALL: Name = Name::new("feedback.inbox.flood.all");
-    /// Per mille: how near two notes must be to be shown as one.
-    pub const DUPLICATE_NEAR: Name = Name::new("feedback.duplicate.near");
 }
 
 /// The purposes of the ids the pack makes.
@@ -168,15 +131,11 @@ pub mod purposes {
     pub const BUNDLE: Purpose = Purpose::new("feedback.bundle");
     /// The origin of what arrived: the act that took it in.
     pub const ARRIVED: Purpose = Purpose::new("feedback.arrived");
-    /// The origin of a batch's record: the maker and the act that froze it.
-    pub const BATCH: Purpose = Purpose::new("feedback.batch");
-    /// The origin of an interview: the maker, the person and the act that opened it.
-    pub const INTERVIEW: Purpose = Purpose::new("feedback.interview");
-    /// The digest of the exact bytes of a send (a bundle of the second encoding, a batch, an interview digest).
+    /// The digest of a plain note that came in.
     pub const DIGEST: Purpose = Purpose::new("feedback.digest");
     /// The keyed bucket of a sender's address in the flood window.
     pub const SENDER: Purpose = Purpose::new("feedback.sender");
-    pub const ALL: &[Purpose] = &[MAKER, BUNDLE, ARRIVED, BATCH, INTERVIEW, DIGEST, SENDER];
+    pub const ALL: &[Purpose] = &[MAKER, BUNDLE, ARRIVED, DIGEST, SENDER];
 }
 
 /// The words a receipt or a refusal of this pack can end in.
@@ -184,17 +143,11 @@ pub mod words {
     use core_pack_api::base::register::Name;
     /// The maker's host answered and took it.
     pub const SENT: Name = Name::new("feedback.sent");
-    /// The send waits for a person's yes.
-    pub const HELD: Name = Name::new("feedback.held");
     /// No answer, or an answer that proves nothing: it is never sent again by itself.
     pub const UNCERTAIN: Name = Name::new("feedback.uncertain");
     /// The maker's host refused it.
     pub const NOT_DELIVERED: Name = Name::new("feedback.not_delivered");
-    /// A private world's rows were left out: counts only.
-    pub const WITHHELD_PRIVATE: Name = Name::new("feedback.withheld_private");
-    /// A text passed the pack's own check against copied spans.
-    pub const CHECKED_BY_PACK: Name = Name::new("feedback.checked_by_pack");
-    pub const RECEIPT_WORDS: &[Name] = &[SENT, HELD, UNCERTAIN, NOT_DELIVERED, WITHHELD_PRIVATE, CHECKED_BY_PACK];
+    pub const RECEIPT_WORDS: &[Name] = &[SENT, UNCERTAIN, NOT_DELIVERED];
 
     /// The arguments do not read as the verb's input form.
     pub const INPUT_UNREADABLE: Name = Name::new("feedback.input_unreadable");
@@ -226,16 +179,12 @@ pub mod words {
     pub const INBOX_FLOOD: Name = Name::new("feedback.inbox_flood");
     /// A note that is empty, or names a category outside the closed list.
     pub const NOTE_REFUSED: Name = Name::new("feedback.note_refused");
-    /// The switch of the rung is off: the Setting `feedback.improve` (or `feedback.signatures`) lets it through.
-    pub const RUNG_OFF: Name = Name::new("feedback.rung_off");
-    /// No interview of that id is shown at the call's place, or it is not the caller's.
-    pub const NO_SUCH_INTERVIEW: Name = Name::new("feedback.no_such_interview");
     /// A list asked for more rows than one answer carries.
     pub const OVER_BOUND: Name = Name::new("feedback.over_bound");
     pub const ERROR_WORDS: &[Name] = &[
         INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_ISSUE, LOCAL_REPORT, NO_SUCH_BUNDLE, DIGEST_MISMATCH, WRONG_STATE,
         MAKER_NOT_BOUND, BAD_ADDRESS, NOT_ENCRYPTED, BUNDLE_REFUSED, RETRY_NOT_PROVED, INBOX_SHUT, INBOX_FLOOD,
-        NOTE_REFUSED, RUNG_OFF, NO_SUCH_INTERVIEW, OVER_BOUND,
+        NOTE_REFUSED, OVER_BOUND,
     ];
 }
 

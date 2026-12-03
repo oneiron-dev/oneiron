@@ -8,6 +8,7 @@ use super::{FeedbackBody, bundle_record_key, delivery_key, done, encode, id_of_t
 use crate::bundle_codec::{BundleEncoding, BundleRefused, FeedbackBundle, FeedbackCategory, FeedbackPlatform, FeedbackProposal, bundle_digest, encode_bundle};
 use crate::declaration::VERSION;
 use crate::forms::{BundleRef, BundleSeen, DeliveryMoved, DeliveryState, FilterState, IssueRef, PreviewArgs, Previewed, RouteSeen, Routed, SentWhat};
+use crate::report_route::{ReportDisclosure, ReportRoute, report_disclosure};
 use crate::{kinds, purposes, words};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -33,6 +34,9 @@ pub(super) struct DeliveryRow {
     pub sends: u32,
     /// The act and the request number of the send whose outcome is not told yet.
     pub sent_under: Option<(Id, u32)>,
+    /// Whether the journalled send went to the code host: the proof of its taking is read by that wire's rule,
+    /// whatever the maker is bound to when the outcome is told.
+    pub to_the_code_host: bool,
     /// The word a failed send ended in.
     pub failed_with: Option<Name>,
     /// Who kept it: the one who may drop it, beside an Owner.
@@ -80,7 +84,14 @@ pub(super) fn route(view: &dyn View, core: &dyn CoreCalls, args: IssueRef) -> Re
 // CHOICE[maker-4]: a preview has no life span; the old 3,600 seconds and its 60 seconds of clock skew are not carried.
 pub(super) fn preview(body: &FeedbackBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: PreviewArgs) -> Result<Answer, Refusal> {
     let issue = issue_shown(core, args.issue)?;
-    let RouteSeen::Maker { maker, hub, .. } = route_of_subject(core, &issue.subject, |_| false) else {
+    let seen = route_of_subject(core, &issue.subject, |_| false);
+    let route = match &seen {
+        RouteSeen::Local => ReportRoute::OwnerInbox,
+        RouteSeen::Maker { maker, .. } => ReportRoute::Maker { maker_ref: id_text(*maker) },
+    };
+    // A report with words for a maker waits for a yes to its bytes; one about the owner's own thing stays local.
+    // (A report with no words is a signature, rung 3, which this build does not assemble.)
+    let (RouteSeen::Maker { maker, hub, .. }, ReportDisclosure::NeedsApproval) = (seen, report_disclosure(&route, true)) else {
         return Err(Refusal::new(words::LOCAL_REPORT, "the issue's subject came from no one maker: its report stays in the vault"));
     };
     let category: FeedbackCategory = serde_json::from_value(serde_json::Value::String(args.category)).map_err(|_| bundle_refused(BundleRefused::InvalidField("category")))?;
@@ -111,7 +122,7 @@ pub(super) fn preview(body: &FeedbackBody, cx: &ActContext, view: &dyn View, cor
     // Written from the issue: the issue's erase takes the bundle, and the bundle is read by the issue's readers.
     let new = NewRecord { place: cx.place, text: STANDARD.encode(&bytes), fields, source: Source::Generated, level: level::PRIVATE, written_from: vec![RowKey::by_id(TABLE_ENTITY, args.issue)], origin };
     let (RecordId(record), put) = core.memory().put_record(view, body.kind(&kinds::BUNDLE), &write_context(cx, core, WriterClass::Agent), new)?;
-    let row = DeliveryRow { record, what: SentWhat::Bundle, maker, digest: digest.clone(), state: DeliveryState::Previewed, sends: 0, sent_under: None, failed_with: None, kept_by: cx.actor.id, words_of: Some(issue.reporter), at: cx.at };
+    let row = DeliveryRow { record, what: SentWhat::Bundle, maker, digest: digest.clone(), state: DeliveryState::Previewed, sends: 0, sent_under: None, to_the_code_host: false, failed_with: None, kept_by: cx.actor.id, words_of: Some(issue.reporter), at: cx.at };
     let batch = put.and(put_delivery(delivery_key(&bundle_record_key(record)), &row, cx.place, Expected::Absent)?);
     done(&Previewed { bundle: record, maker, digest, bytes: bytes.len() as u64, filter }, batch)
 }
@@ -127,9 +138,10 @@ pub(super) fn read(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args:
     Ok(Answer { output: encode(&seen), ..Answer::default() })
 }
 
-/// `feedback.bundle.drop`: closes a bundle that was not sent. The one who kept it, or an Owner.
+/// `feedback.bundle.drop`: takes back a bundle that was not sent: its record and the state of its send are
+/// deleted, so nothing of the preview stays. The one who kept it, or an Owner.
 pub(super) fn drop_bundle(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: BundleRef) -> Result<Answer, Refusal> {
-    let (stored, mut row) = delivery_of(cx, view, args.bundle)?;
+    let (_, row) = delivery_of(cx, view, args.bundle)?;
     let by_the_owner = core.owners().is_ok_and(|owners| cx.actor_is_owner(&owners));
     if row.kept_by != cx.actor.id && !by_the_owner {
         return Err(no_such_bundle());
@@ -137,7 +149,7 @@ pub(super) fn drop_bundle(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls
     if row.state != DeliveryState::Previewed {
         return Err(Refusal::new(words::WRONG_STATE, "only a bundle that was kept and not sent is dropped"));
     }
-    row.state = DeliveryState::Dropped;
-    let batch = put_delivery(delivery_key(&bundle_record_key(args.bundle)), &row, stored.place, Expected::Version(stored.version()))?;
-    done(&DeliveryMoved { bundle: args.bundle, state: row.state, sends: row.sends }, batch)
+    // The record's delete takes the state row under its key (the kind's `erased_with`).
+    let batch = core.memory().delete_own_kind(view, &write_context(cx, core, WriterClass::Agent), &bundle_record_key(args.bundle))?;
+    done(&DeliveryMoved { bundle: args.bundle, state: DeliveryState::Dropped, sends: row.sends }, batch)
 }

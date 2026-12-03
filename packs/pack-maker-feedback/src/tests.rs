@@ -17,11 +17,12 @@ fn the_declaration_validates_and_the_body_is_pinned_to_it() {
     }
 }
 
-/// The brief's ruling (a): five keys stand before a secret leaving and are risky; every other key is normal.
+/// The brief's ruling (a) for the keys this build declares: the plain connection stands before a secret leaving
+/// and is risky; the inbox's keys are normal.
 #[test]
-fn the_five_keys_before_a_secret_leaving_are_risky_and_no_other() {
+fn the_key_before_a_secret_leaving_is_risky_and_no_other() {
     let risky: Vec<_> = declaration().keys.into_iter().filter(|key| key.set_by == SetBy::Risky).map(|key| key.name).collect();
-    assert_eq!(risky, vec![keys::IMPROVE, keys::SIGNATURES, keys::SEND_PLAIN_HTTP, keys::EXAMPLE_SPAN_WORDS, keys::EXAMPLE_LINE_WORDS]);
+    assert_eq!(risky, vec![keys::SEND_PLAIN_HTTP]);
 }
 
 /// Every verb that sends is an outbound send that says it cannot be undone, so it asks unless the Owner said
@@ -29,9 +30,11 @@ fn the_five_keys_before_a_secret_leaving_are_risky_and_no_other() {
 #[test]
 fn every_sending_verb_is_a_one_way_outbound_send() {
     let decl = declaration();
-    for name in [verbs::SEND, verbs::RETRY, verbs::INTERVIEW_SETTLE, JOB_EXPORT] {
+    for name in [verbs::SEND, verbs::RETRY] {
         let verb = decl.verbs.iter().find(|v| v.name == name).expect("declared");
         assert!(matches!(&verb.access, Access::Write { class, undo: Undo::OneWay } if class.as_str() == "checkin.class.outbound_send"), "{name}");
         assert_eq!(verb.on_outcome, Some(verbs::SEND_SETTLE), "{name}");
     }
+    // The gate's sentence 9, money leaving: no verb of the pack pays.
+    assert!(decl.verbs.iter().all(|verb| verb.money.is_none()), "no verb pays");
 }

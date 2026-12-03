@@ -22,12 +22,6 @@ pub mod names {
     pub const DELIVERY_MOVED: Name = Name::new("feedback.form.delivery_moved");
     /// The core's own form of an outcome (`core_pack_api::OutcomeTold`).
     pub const OUTCOME_TOLD: Name = Name::new("feedback.form.outcome_told");
-    pub const EXPORTED: Name = Name::new("feedback.form.exported");
-    pub const INTERVIEW_OPEN: Name = Name::new("feedback.form.interview_open");
-    pub const INTERVIEW_SUBMIT: Name = Name::new("feedback.form.interview_submit");
-    pub const INTERVIEW_REF: Name = Name::new("feedback.form.interview_ref");
-    pub const INTERVIEW_SETTLE: Name = Name::new("feedback.form.interview_settle");
-    pub const INTERVIEW_MOVED: Name = Name::new("feedback.form.interview_moved");
     pub const MAKER_BIND: Name = Name::new("feedback.form.maker_bind");
     pub const MAKER_REF: Name = Name::new("feedback.form.maker_ref");
     pub const MAKER_MOVED: Name = Name::new("feedback.form.maker_moved");
@@ -36,8 +30,6 @@ pub mod names {
     pub const LIST_ARGS: Name = Name::new("feedback.form.list_args");
     pub const ARRIVED: Name = Name::new("feedback.form.arrived");
     pub const SENT: Name = Name::new("feedback.form.sent");
-    /// The core's own form of a stretch of heard changes (`core_pack_api::HeardChanges`).
-    pub const HEARD: Name = Name::new("feedback.form.heard");
     /// The contract's request frame and far answer, as the port's forms.
     pub const REQUEST_FRAME: Name = Name::new("feedback.form.request_frame");
     pub const FAR_ANSWER: Name = Name::new("feedback.form.far_answer");
@@ -119,8 +111,6 @@ pub enum DeliveryState {
     Uncertain,
     /// The maker's host refused it. `feedback.retry` is a new act.
     NotDelivered,
-    /// Retired before it left: its switch went off, or a row it froze was erased.
-    Retired,
 }
 
 /// What `feedback.bundle.read` answers: the exact bytes a send carries.
@@ -159,58 +149,6 @@ pub struct DeliveryMoved {
     pub state: DeliveryState,
     /// How many sends were journalled for it so far, this one included.
     pub sends: u32,
-}
-
-/// What the job `feedback.export` answers.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct Exported {
-    /// Batches frozen and journalled in this act, one for each maker.
-    pub batches: u32,
-    /// Frozen batches retired (the switch went off, or a row they froze is gone).
-    pub retired: u32,
-    /// Rows left out because their world is private (counts are still carried).
-    pub withheld_private: u32,
-}
-
-/// `feedback.interview.open`: the maker the digest is for.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InterviewOpen {
-    pub maker: Id,
-}
-
-/// `feedback.interview.submit`: the digest's text as the person edited it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InterviewSubmit {
-    pub interview: Id,
-    pub text: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InterviewRef {
-    pub interview: Id,
-}
-
-/// `feedback.interview.settle`: the person's yes to the digest whose bytes have this digest.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InterviewSettle {
-    pub interview: Id,
-    pub digest: String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum InterviewState {
-    Open,
-    Submitted,
-    Settled,
-    Closed,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InterviewMoved {
-    pub interview: Id,
-    pub state: InterviewState,
-    /// The digest of the text as it stands; empty while there is none.
-    pub digest: String,
 }
 
 /// `feedback.maker.bind`: where a maker is reached. `host` is a bare host with an optional port; `path` a plain
@@ -284,8 +222,6 @@ pub struct ArrivedSeen {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SentWhat {
     Bundle,
-    Batch,
-    Interview,
 }
 
 /// One send, as `feedback.sent.list` gives it. No word of what was sent.
