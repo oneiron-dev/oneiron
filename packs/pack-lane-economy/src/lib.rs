@@ -140,6 +140,8 @@ pub mod words {
     /// A seat on the pinned track is the Owner's to give.
     pub const PINNED_SEAT_IS_OWNERS: Name = Name::new("lane.pinned_seat_is_owners");
     pub const NO_SUCH_SEAT: Name = Name::new("lane.no_such_seat");
+    /// The family holds a seat on another track.
+    pub const SEAT_STANDS: Name = Name::new("lane.seat_stands");
     pub const NO_SUCH_ARM: Name = Name::new("lane.no_such_arm");
     /// The division of a period was refused (too many seats, a pool short).
     pub const DIVISION_REFUSED: Name = Name::new("lane.division_refused");
@@ -158,14 +160,14 @@ pub mod words {
     /// An order on an offer `lane.offers` names that is no claim of that lane.
     pub const OFFER_MANAGED: Name = Name::new("lane.offer_managed");
     pub const ALL: &[Name] = &[
-        INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_LANE, POLICY_REFUSED, NO_SEAT_FREE, PINNED_SEAT_IS_OWNERS, NO_SUCH_SEAT, NO_SUCH_ARM, DIVISION_REFUSED,
+        INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_LANE, POLICY_REFUSED, NO_SEAT_FREE, PINNED_SEAT_IS_OWNERS, NO_SUCH_SEAT, SEAT_STANDS, NO_SUCH_ARM, DIVISION_REFUSED,
         ARM_SHAPE, ADMIT_REFUSED, RUNG_STATE, FORECAST_LATE, FORECAST_REFUSED, REVIEWER_NOT_INDEPENDENT, OFFER_MANAGED,
     ];
 }
 
 /// The compiled body a host adds beside [`declaration`].
 pub fn body() -> LaneBody {
-    LaneBody
+    LaneBody::new()
 }
 
 /// Every purpose the pack fingerprints under, once.

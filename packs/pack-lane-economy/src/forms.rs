@@ -75,8 +75,8 @@ pub struct RungRow {
     pub holds: u8,
     /// The rung's one forecast: the chance per mille that it passes, and when it was written.
     pub forecast: Option<(u16, Moment)>,
-    /// The scored outcome, once the rung closed scored.
-    pub scored: Option<bool>,
+    /// The scored outcome and its moment, once the rung closed scored.
+    pub scored: Option<(bool, Moment)>,
     /// The verdict's author and moment (the lead's last verdict on this rung).
     pub verdict_by: Option<Id>,
     pub verdict_at: Option<Moment>,
@@ -99,8 +99,12 @@ pub struct ArmRow {
     pub cohort: Option<RuleRef>,
     /// Whether the arm holds a first allowance from its admit (a re-run holds none).
     pub first_allowance: bool,
+    /// When the first allowance ended (its first rung closed), if it has.
+    pub first_allowance_ended: Option<Moment>,
     pub admitted_by: Id,
     pub admitted_at: Moment,
+    /// The act that admitted the arm: the same act again answers the arm, another ask for its contract is refused.
+    pub admit_act: Id,
     /// The period the arm was admitted in.
     pub period: u32,
     /// The declared runner: the one actor who may write the arm's forecasts.
@@ -258,7 +262,7 @@ pub struct ForecastArgs {
 }
 
 /// `lane.arm.kill`, `lane.arm.hold`, `lane.arm.promote`: the lead's verdict on the arm's current rung. `numbers`
-/// counts the measured numbers the verdict cites and `text_sha256` names its text: neither is kept as words.
+/// counts the measured numbers the verdict cites; `text` is checked against its bound and is NOT stored.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerdictArgs {
     pub arm: Id,

@@ -1,0 +1,474 @@
+//! The compiled body: the lane and its policy, the period and its mint, the seats, the proposal, the reads and the
+//! hook here; the arm, its verdicts, its review and the overdue job in `arms`.
+//!
+//! Every row lies at the lane's place and is keyed under the lane's id, and every verb acts at the call's place: a
+//! family, an arm and a period named in the input are looked for among the rows of THIS lane only.
+// CHOICE[lane-family-place]: the design acts on an arm "at the family" (a child project of the lane); a place does not nest projects, so every verb acts at the lane's project and a family is an id.
+
+mod arms;
+
+use crate::division::{self, PeriodDivision, ScoredRung, SeatTerms, SettledClaim};
+use crate::forms::{ArmRow, ClaimRow, FamilyRef, LaneSeen, NoticeRow, PeriodRow, PeriodSeen, ProposalRow, ProposeArgs, Proposed, SeatArgs, SeatOutcome, SeatRow};
+use crate::policy::{LanePolicy, PeriodClock, RuleRef, ShareRule, Side, Track};
+use crate::room::PeriodRoom;
+use crate::{arm::RungEnd, arm::RungState, declaration, gpu, hooks, jobs, keys, kinds, purposes, verbs, words};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
+use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Phase, Pin, read_input};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+/// The most families one proposal names: the division's own ceiling of seats.
+const PROPOSAL_CEILING: usize = division::SEATS_CEILING;
+
+/// The body of the lane economy.
+pub struct LaneBody {
+    declaration: Declaration,
+}
+
+/// A lane as an act reads it: its id (of the call's place) and its policy (the keys in force there).
+pub(crate) struct Lane {
+    pub id: Id,
+    pub policy: LanePolicy,
+}
+
+/// The period an act stands in: its index, its row, and the write that makes it when this act is its first.
+pub(crate) struct PeriodNow {
+    pub index: u32,
+    pub row: PeriodRow,
+    pub mint: Batch,
+    pub minted: bool,
+}
+
+impl LaneBody {
+    pub fn new() -> LaneBody {
+        LaneBody { declaration: declaration() }
+    }
+
+    /// The verb's own form: the frame read as the verb's declaration says, then its `args`.
+    fn args<T: DeserializeOwned>(&self, verb: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
+        let decl = self.declaration.verbs.iter().find(|v| &v.name == verb).ok_or_else(|| no_such_entry(verb))?;
+        let frame = read_input(decl, &cx.place, input)?;
+        postcard::from_bytes(&frame.args).map_err(|_| unreadable(&format!("the arguments of {verb}")))
+    }
+
+    /// The value of a key in force at the act's place, or the key's default.
+    fn value(&self, cx: &ActContext, key: &Name) -> Value {
+        let decl = self.declaration.keys.iter().find(|k| &k.name == key).expect("a key this pack declares");
+        cx.settings.get(key).cloned().unwrap_or_else(|| decl.default.clone())
+    }
+
+    /// A key's whole number, zero or more; any other value is refused with the key's name.
+    pub(crate) fn number(&self, cx: &ActContext, key: &Name) -> Result<u64, Refusal> {
+        self.value(cx, key).as_int().and_then(|n| u64::try_from(n).ok()).ok_or_else(|| policy_refused(key.as_str()))
+    }
+
+    fn number32(&self, cx: &ActContext, key: &Name) -> Result<u32, Refusal> {
+        u32::try_from(self.number(cx, key)?).map_err(|_| policy_refused(key.as_str()))
+    }
+
+    /// The lane at the act's place: the keys in force there as one policy. No lane where `lane.allowance` or
+    /// `lane.period` is not set (0).
+    pub(crate) fn lane(&self, cx: &ActContext) -> Result<Lane, Refusal> {
+        let (allowance_secs, period_secs) = (self.number(cx, &keys::ALLOWANCE)?, self.number(cx, &keys::PERIOD)?);
+        if allowance_secs == 0 || period_secs == 0 {
+            return Err(Refusal::new(words::NO_LANE, "no lane at this place: the Owner sets lane.allowance and lane.period at the lane's project"));
+        }
+        let list = |key: &Name| self.value(cx, key).as_list().map(<[Value]>::to_vec).ok_or_else(|| policy_refused(key.as_str()));
+        let rung_caps_secs = list(&keys::RUNGS)?
+            .iter()
+            .map(|cap| cap.as_int().and_then(|n| u64::try_from(n).ok()).ok_or_else(|| policy_refused(keys::RUNGS.as_str())))
+            .collect::<Result<Vec<u64>, Refusal>>()?;
+        let rules = list(&keys::RULE)?
+            .iter()
+            .map(|rule| rule_named(rule).map(RuleRef::current).ok_or_else(|| policy_refused(keys::RULE.as_str())))
+            .collect::<Result<Vec<RuleRef>, Refusal>>()?;
+        let pinned_track = match self.value(cx, &keys::PINNED_TRACK).as_name().map(Name::as_str) {
+            Some("demand") => Track::Demand,
+            Some("interest") => Track::Interest,
+            _ => return Err(policy_refused(keys::PINNED_TRACK.as_str())),
+        };
+        let policy = LanePolicy {
+            period_secs,
+            allowance_secs,
+            rung_caps_secs,
+            pinned_per_mille: self.number32(cx, &keys::PINNED)?,
+            pinned_track,
+            seat_cap: self.number32(cx, &keys::SEAT_CAP)?,
+            pinned_seat_cap: self.number32(cx, &keys::PINNED_SEAT_CAP)?,
+            floor_arms: self.number32(cx, &keys::FLOOR_ARMS)?,
+            reserve_floors: self.number32(cx, &keys::RESERVE)?,
+            new_idea_slots: self.number32(cx, &keys::NEW_IDEA_SLOTS)?,
+            new_idea_periods: self.number32(cx, &keys::NEW_IDEA_PERIODS)?,
+            rules,
+            window_periods: self.number32(cx, &keys::WINDOW_PERIODS)?,
+            posterior_slots: self.number32(cx, &keys::POSTERIOR_SLOTS)?,
+            posterior_evidence: self.number32(cx, &keys::POSTERIOR_EVIDENCE)?,
+            running_per_family: self.number32(cx, &keys::RUNNING_PER_FAMILY)?,
+            review_secs: self.number(cx, &keys::REVIEW_SECONDS)?,
+            forecast_required: self.value(cx, &keys::FORECAST_REQUIRED).as_bool().ok_or_else(|| policy_refused(keys::FORECAST_REQUIRED.as_str()))?,
+            forecast_score_after: self.number32(cx, &keys::FORECAST_SCORE_AFTER)?,
+            hold_ttl_secs: self.number(cx, &keys::HOLD_TTL)?,
+            pinned_mode: Default::default(),
+            invalid_cost: Default::default(),
+        };
+        Ok(Lane { id: lane_id(cx), policy })
+    }
+
+    /// The period that holds `at`, as the rows give it: the newest minted period while it has not ended, else the
+    /// division of the next one under the policy in force (made once, at the first write inside it: `mint` holds
+    /// that write, and a read drops it). The same rows and the same moment give the same period.
+    pub(crate) fn period_at(&self, cx: &ActContext, view: &dyn View, lane: &Lane, at: Moment) -> Result<PeriodNow, Refusal> {
+        let newest = rows::<PeriodRow>(view, cx, &kinds::PERIOD, lane.id).pop().and_then(|(key, _, row)| Some((index_of(&key)?, row)));
+        if let Some((index, row)) = newest.clone().filter(|(_, row)| at < row.end) {
+            return Ok(PeriodNow { index, row, mint: Batch::new(), minted: true });
+        }
+        // Periods are counted from the epoch of the recording clock: no machine's first write sets the count.
+        let clock = PeriodClock { anchor: Moment(0), period_secs: lane.policy.period_secs };
+        let out_of_range = || policy_refused(keys::PERIOD.as_str());
+        let counted = clock.index_at(at).map_err(|_| out_of_range())?;
+        let (start, end) = clock.bounds(counted).ok_or_else(out_of_range)?;
+        // A minted lane never reopens an earlier period: after a change of `lane.period` the count goes on from the newest.
+        let (index, start) = match &newest {
+            Some((newest, row)) => (counted.max(newest.checked_add(1).ok_or_else(out_of_range)?), start.max(row.end)),
+            None => (counted, start),
+        };
+        let seats: Vec<SeatTerms> = rows::<SeatRow>(view, cx, &kinds::SEAT, lane.id).into_iter().map(|(_, _, seat)| seat.terms).collect();
+        lane.policy.check(Moment(0), division::seat_counts(&lane.policy, &seats, index)).map_err(|refused| policy_refused(refused.key()))?;
+        let window = clock.window_of(counted, lane.policy.window_periods).ok_or_else(out_of_range)?;
+        let (claims, rungs) = settled(view, cx, lane.id);
+        let tallies = division::window_tallies(window, &claims, &rungs);
+        let proposal = view.get(&proposal_key(lane.id, index)).filter(|row| row.place == cx.place).and_then(|row| row.read_in_form::<ProposalRow>().ok());
+        let division = division::divide_period(lane.id, index, &lane.policy, &seats, &tallies, proposal.as_ref().map(|p| p.ceilings.as_slice()))
+            .map_err(|refused| Refusal::new(words::DIVISION_REFUSED, format!("the period was not divided: {refused:?}")))?;
+        let digest = Id::of_record(purposes::PERIOD_DIGEST, &division).map_err(|_| unreadable("the division's fields"))?;
+        let row = PeriodRow { start, end, division, digest };
+        let key = period_key(lane.id, index);
+        let mint = Batch::new().expect(key.clone(), Expected::Absent).put(draft(key, &kinds::PERIOD, cx, &row));
+        Ok(PeriodNow { index, row, mint, minted: false })
+    }
+
+    // ---- reads ----
+
+    /// `lane.get`: the lane at the call's place. It mints nothing.
+    fn get(&self, cx: &ActContext, view: &dyn View) -> Result<Answer, Refusal> {
+        let lane = self.lane(cx)?;
+        let period = rows::<PeriodRow>(view, cx, &kinds::PERIOD, lane.id).pop().and_then(|(key, _, row)| Some(PeriodSeen { index: index_of(&key)?, row, minted: true }));
+        let seen = LaneSeen {
+            lane: lane.id,
+            period,
+            seats: rows::<SeatRow>(view, cx, &kinds::SEAT, lane.id).into_iter().map(|(_, _, row)| row).collect(),
+            proposals: rows::<ProposalRow>(view, cx, &kinds::PROPOSAL, lane.id).into_iter().map(|(_, _, row)| row).collect(),
+            notices: rows::<NoticeRow>(view, cx, &kinds::NOTICE, lane.id).into_iter().map(|(_, _, row)| row).collect(),
+        };
+        Ok(answer(&seen, Batch::new()))
+    }
+
+    /// `lane.preview`: the NEXT period as the rows and the keys would divide it now. It writes nothing.
+    fn preview(&self, cx: &ActContext, view: &dyn View) -> Result<Answer, Refusal> {
+        let lane = self.lane(cx)?;
+        let now = self.period_at(cx, view, &lane, cx.at)?;
+        // With the current period minted, the next one is the period that holds its end.
+        let next = if now.minted { self.period_at(cx, view, &lane, now.row.end)? } else { now };
+        Ok(answer(&PeriodSeen { index: next.index, row: next.row, minted: false }, Batch::new()))
+    }
+
+    // ---- the seats and the proposal ----
+
+    /// `lane.family.seat`: the lead seats a family inside the seat keys; a seat beyond a cap is the Owner's.
+    fn seat(&self, cx: &ActContext, view: &dyn View, args: SeatArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let lane = self.lane(cx)?;
+        let now = self.period_at(cx, view, &lane, cx.at)?;
+        let (policy, next) = (&lane.policy, now.index.saturating_add(1));
+        let seats = rows::<SeatRow>(view, cx, &kinds::SEAT, lane.id);
+        let key = seat_key(lane.id, args.family);
+        let stored = seats.iter().find(|(k, _, _)| k == &key);
+        let stands = |terms: &SeatTerms| terms.lapsed_from_period.is_none_or(|lapse| lapse > next) && terms.lapses_from(policy.new_idea_periods).is_none_or(|lapse| lapse > now.index);
+        let seat = Id::of(purposes::SEAT, &[lane.id.as_bytes(), args.family.as_bytes()]);
+        let mut terms = match stored {
+            // The first write keeps the row: the same ask again answers it, another track for a seated family is refused.
+            Some((_, _, row)) if stands(&row.terms) && row.terms.asked_track() == args.track => {
+                return Ok(answer(&SeatOutcome { seat, from_period: row.terms.first_funded_period() }, now.mint));
+            }
+            Some((_, _, row)) if stands(&row.terms) => return Err(Refusal::new(words::SEAT_STANDS, "the family holds a seat on another track: unseat it first")),
+            // An unseat of this period taken back: the seat's terms stand as they were.
+            Some((_, _, row)) if row.terms.lapsed_from_period == Some(next) && row.terms.asked_track() == args.track => SeatTerms { lapsed_from_period: None, ..row.terms.clone() },
+            _ => SeatTerms { seat, family: args.family, track: args.track, graduated_from: None, lapsed_from_period: None, effective_from_period: next, late_floor: None },
+        };
+        let others: Vec<SeatTerms> = seats.iter().filter(|(k, _, _)| k != &key).map(|(_, _, row)| row.terms.clone()).collect();
+        // The caps count the seats the next division funds, this one with them.
+        let all: Vec<SeatTerms> = others.iter().cloned().chain([terms.clone()]).collect();
+        let counts = division::seat_counts(policy, &all, next);
+        let (filled, cap, cap_key) = match (args.track, policy.side_of(args.track)) {
+            (Track::NewIdea, _) => (counts.new_ideas, u64::from(policy.new_idea_slots), &keys::NEW_IDEA_SLOTS),
+            (_, Side::Pinned) => (counts.pinned, u64::from(policy.pinned_seat_cap), &keys::PINNED_SEAT_CAP),
+            (_, Side::Unpinned) => (counts.unpinned, u64::from(policy.seat_cap), &keys::SEAT_CAP),
+        };
+        if filled > cap {
+            let owners = core.owners()?;
+            let owner = cx.actor_is_owner(&owners) && !core.called_by_a_body();
+            if args.track == Track::NewIdea || !owner {
+                let word = if policy.side_of(args.track) == Side::Pinned && args.track != Track::NewIdea { words::PINNED_SEAT_IS_OWNERS } else { words::NO_SEAT_FREE };
+                return Err(Refusal::new(word, format!("{filled} seats would stand where {cap_key} lets a lead fill {cap}: the Owner seats beyond it, or raises {cap_key}")));
+            }
+        }
+        policy.check(Moment(0), counts).map_err(|refused| policy_refused(refused.key()))?;
+        // A seat asked after the mint takes its floor in this period from its side's reserve or the new-idea pool, when one is left.
+        if terms.late_floor.is_none() && terms.effective_from_period == next {
+            let room = PeriodRoom::fold(&now.row.division, &others, &[]);
+            let floor = now.row.division.floor_secs();
+            let fits = match args.track {
+                Track::NewIdea => room.new_idea_slots_taken() < usize::try_from(policy.new_idea_slots).unwrap_or(usize::MAX),
+                track => room.reserve_left(now.row.division.policy.side_of(track)) >= floor,
+            };
+            if fits && floor > 0 {
+                terms.late_floor = Some((now.index, floor));
+            }
+        }
+        let from_period = terms.first_funded_period();
+        let mut batch = now.mint.put(draft(key.clone(), &kinds::SEAT, cx, &SeatRow { terms, seated_by: cx.actor.id }));
+        batch = expecting(batch, key, stored.map(|(_, row, _)| row));
+        Ok(answer(&SeatOutcome { seat, from_period }, batch))
+    }
+
+    /// `lane.family.unseat`: the seat is funded for the last time in the period that stands.
+    fn unseat(&self, cx: &ActContext, view: &dyn View, args: FamilyRef) -> Result<Answer, Refusal> {
+        let lane = self.lane(cx)?;
+        let now = self.period_at(cx, view, &lane, cx.at)?;
+        let key = seat_key(lane.id, args.family);
+        let (row, mut seat) = read_row::<SeatRow>(view, cx, &key).ok_or_else(|| Refusal::new(words::NO_SUCH_SEAT, "the family holds no seat on this lane"))?;
+        let next = now.index.saturating_add(1);
+        if seat.terms.lapsed_from_period.is_none_or(|lapse| lapse > next) {
+            seat.terms.lapsed_from_period = Some(next);
+        }
+        let out = SeatOutcome { seat: seat.terms.seat, from_period: seat.terms.lapsed_from_period.unwrap_or(next) };
+        let batch = expecting(now.mint.put(draft(key.clone(), &kinds::SEAT, cx, &seat)), key, Some(&row));
+        Ok(answer(&out, batch))
+    }
+
+    /// `lane.plan.propose`: the ceilings of the families for the next period (#10524). One standing proposal for
+    /// each lane and period; a later one replaces it. The mint checks it, and else falls back to the rule's own.
+    fn propose(&self, cx: &ActContext, view: &dyn View, args: ProposeArgs) -> Result<Answer, Refusal> {
+        let lane = self.lane(cx)?;
+        if args.ceilings.len() > PROPOSAL_CEILING {
+            return Err(unreadable(&format!("a proposal of more than {PROPOSAL_CEILING} families")));
+        }
+        let now = self.period_at(cx, view, &lane, cx.at)?;
+        let period = now.index.saturating_add(1);
+        let key = proposal_key(lane.id, period);
+        let batch = now.mint.put(draft(key, &kinds::PROPOSAL, cx, &ProposalRow { period, ceilings: args.ceilings, by: cx.actor.id }));
+        Ok(answer(&Proposed { period }, batch))
+    }
+
+    // ---- the hook ----
+
+    /// Before `gpu.order.place` and `gpu.order.place_open`: an order that names a machine whose offer `lane.offers`
+    /// (in force at the order's place) manages is skipped; any other order goes on.
+    // CHOICE[LANE-Q1]: reading A. An offer no lane names meets no rule of this pack. Under reading B this hook goes.
+    fn managed_offer(&self, cx: &ActContext, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        if point.phase != Phase::Before || ![gpu::ORDER_PLACE, gpu::ORDER_PLACE_OPEN].contains(&point.verb) {
+            return Err(no_such_entry(&point.verb));
+        }
+        let offers = self.value(cx, &keys::OFFERS);
+        let managed: Vec<&str> = offers.as_list().unwrap_or(&[]).iter().filter_map(Value::as_text).collect();
+        if managed.is_empty() {
+            return Ok(vec![HookOutcome::Continue]);
+        }
+        // An order this hook cannot read on a place where a lane manages offers does not go on unread.
+        let frame: ActInput = postcard::from_bytes(&point.args).map_err(|_| unreadable("the frame of the order"))?;
+        let (order, _) = postcard::take_from_bytes::<OrderMachines>(&frame.args).map_err(|_| unreadable("the order"))?;
+        let named = order.limits.machines.iter().chain(order.wishes.machine.iter());
+        // NEED LANE-N1: a hook is not told the outer act of a nested call, so an order placed by a claim of this lane
+        // cannot be told from any other; no claim is built (need G57), so every order on a managed offer is skipped.
+        if named.into_iter().any(|machine| managed.contains(&hex(machine).as_str())) {
+            return Ok(vec![HookOutcome::Skip { reason: words::OFFER_MANAGED.to_string() }]);
+        }
+        Ok(vec![HookOutcome::Continue])
+    }
+}
+
+impl Default for LaneBody {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CompiledBody for LaneBody {
+    fn pin(&self) -> Pin {
+        self.declaration.pin()
+    }
+
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        match name {
+            n if n == &verbs::GET => self.args::<crate::forms::Nothing>(n, cx, input).and_then(|_| self.get(cx, view)),
+            n if n == &verbs::PREVIEW => self.args::<crate::forms::Nothing>(n, cx, input).and_then(|_| self.preview(cx, view)),
+            n if n == &verbs::ARM_LIST => self.arm_list(cx, view, self.args(n, cx, input)?),
+            n if n == &verbs::FORECAST_SCORE => self.args::<crate::forms::Nothing>(n, cx, input).and_then(|_| self.forecast_score(cx, view)),
+            n if n == &verbs::SEAT => self.seat(cx, view, self.args(n, cx, input)?, core),
+            n if n == &verbs::UNSEAT => self.unseat(cx, view, self.args(n, cx, input)?),
+            n if n == &verbs::PROPOSE => self.propose(cx, view, self.args(n, cx, input)?),
+            n if n == &verbs::ADMIT => self.admit(cx, view, self.args(n, cx, input)?),
+            n if n == &verbs::FORECAST => self.forecast(cx, view, self.args(n, cx, input)?),
+            n if n == &verbs::KILL => self.verdict(cx, view, self.args(n, cx, input)?, crate::arm::Decision::Kill),
+            n if n == &verbs::HOLD => self.verdict(cx, view, self.args(n, cx, input)?, crate::arm::Decision::Hold),
+            n if n == &verbs::PROMOTE => self.verdict(cx, view, self.args(n, cx, input)?, crate::arm::Decision::Promote),
+            n if n == &verbs::INVALID => {
+                let args: crate::forms::InvalidArgs = self.args(n, cx, input)?;
+                self.verdict(cx, view, args.verdict, crate::arm::Decision::Invalid(args.reason))
+            }
+            n if n == &verbs::REVIEW_SETTLE => self.review_settle(cx, view, self.args(n, cx, input)?),
+            n if n == &jobs::REVIEW_OVERDUE => self.review_overdue(cx, view, input),
+            other => Err(no_such_entry(other)),
+        }
+    }
+
+    fn hook(&self, hook: &Name, cx: &ActContext, _view: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        if hook == &hooks::MANAGED_OFFER { self.managed_offer(cx, point) } else { Err(no_such_entry(hook)) }
+    }
+}
+
+/// The part of the input of `gpu.order.place` this pack reads: the machines an order limits itself to and the one
+/// it wishes for. The fields before them are read past in their published order.
+// NAMES[gpu-jobs]: `PlaceArgs { workload, request, cutoff_ms, limits, wishes, .. }` of the published names (fifteenth issue); `tests` compares the bytes with that pack's own form.
+#[derive(Deserialize)]
+struct OrderMachines {
+    _workload: Id,
+    _request: Option<OrderRequest>,
+    _cutoff_ms: Option<u64>,
+    limits: OrderLimits,
+    wishes: OrderWishes,
+}
+
+#[derive(Deserialize)]
+struct OrderRequest {
+    _threads: u32,
+    _memory_mib: u64,
+    _disk_mib: u64,
+    _devices: Vec<(Name, u32, u64, Vec<String>, u32)>,
+    _tools: Vec<(String, String)>,
+    _whole_machine: bool,
+}
+
+#[derive(Deserialize)]
+struct OrderLimits {
+    machines: Vec<Id>,
+    _devices: Vec<String>,
+    _caps: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct OrderWishes {
+    machine: Option<Id>,
+}
+
+/// A machine's id as `lane.offers` and `lane.machines` spell it: its 32 bytes in lower-case hex.
+pub fn hex(id: &Id) -> String {
+    id.as_bytes().iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn rule_named(value: &Value) -> Option<ShareRule> {
+    ShareRule::of_name(value.as_name().map(Name::as_str).or(value.as_text())?)
+}
+
+/// The id of the lane at the act's place.
+fn lane_id(cx: &ActContext) -> Id {
+    Id::of(purposes::LANE, &[&postcard::to_allocvec(&cx.place).expect("a place encodes")])
+}
+
+/// A key of the pack's own tables under its lane: `<lane>/<part>`.
+fn under(kind: &Name, lane: Id, part: &[u8]) -> RowKey {
+    RowKey::new(kind.clone(), [lane.to_stored().as_slice(), b"/", part].concat())
+}
+
+fn period_key(lane: Id, index: u32) -> RowKey {
+    under(&kinds::PERIOD, lane, &index.to_be_bytes())
+}
+
+/// The period's index a period row's key ends in.
+fn index_of(key: &RowKey) -> Option<u32> {
+    Some(u32::from_be_bytes(key.key.last_chunk::<4>().copied()?))
+}
+
+fn proposal_key(lane: Id, period: u32) -> RowKey {
+    under(&kinds::PROPOSAL, lane, &period.to_be_bytes())
+}
+
+fn seat_key(lane: Id, family: Id) -> RowKey {
+    under(&kinds::SEAT, lane, &family.to_stored())
+}
+
+pub(crate) fn arm_key(lane: Id, arm: Id) -> RowKey {
+    under(&kinds::ARM, lane, &arm.to_stored())
+}
+
+/// The rows of one kind of one lane, in key order: those the act's view gives AT THE CALL'S PLACE (a caller at the
+/// vault's level reads no lane's rows through a lane of another place).
+pub(crate) fn rows<T: Serialize + DeserializeOwned>(view: &dyn View, cx: &ActContext, kind: &Name, lane: Id) -> Vec<(RowKey, Row, T)> {
+    view.scan(kind, &[lane.to_stored().as_slice(), b"/"].concat())
+        .into_iter()
+        .filter(|(_, row)| &row.kind == kind && row.place == cx.place)
+        .filter_map(|(key, row)| {
+            let form = row.read_in_form::<T>().ok()?;
+            Some((RowKey::new(kind.clone(), key), row, form))
+        })
+        .collect()
+}
+
+/// One row by its key, at the call's place; a row out of reach reads as one that is not there.
+pub(crate) fn read_row<T: Serialize + DeserializeOwned>(view: &dyn View, cx: &ActContext, key: &RowKey) -> Option<(Row, T)> {
+    let row = view.get(key).filter(|row| row.kind == key.table && row.place == cx.place)?;
+    let form = row.read_in_form::<T>().ok()?;
+    Some((row, form))
+}
+
+/// What the lane's settled claims and scored rungs say (#10457: the cost is the charges of settled claims).
+fn settled(view: &dyn View, cx: &ActContext, lane: Id) -> (Vec<SettledClaim>, Vec<ScoredRung>) {
+    let arms = rows::<ArmRow>(view, cx, &kinds::ARM, lane);
+    let invalid = |arm: Id, rung: u8| {
+        arms.iter().any(|(key, _, row)| key == &arm_key(lane, arm) && matches!(row.rungs.get(usize::from(rung.saturating_sub(1))).map(|r| &r.state), Some(RungState::Closed(RungEnd::Invalid(_)))))
+    };
+    let claims = rows::<ClaimRow>(view, cx, &kinds::CLAIM, lane)
+        .into_iter()
+        .filter_map(|(_, _, claim)| {
+            let (charged_secs, ended_at) = claim.charged?;
+            Some(SettledClaim { family: claim.family, charged_secs, ended_at, rung_closed_invalid: invalid(claim.arm, claim.rung) })
+        })
+        .collect();
+    let rungs = arms.iter().flat_map(|(_, _, arm)| arm.rungs.iter().filter_map(|rung| rung.scored.map(|(won, at)| ScoredRung { family: arm.family, won, at }))).collect();
+    (claims, rungs)
+}
+
+/// The division a period row keeps, for the modules that read it.
+#[allow(dead_code)]
+pub(crate) fn division_of(period: &PeriodRow) -> &PeriodDivision {
+    &period.division
+}
+
+pub(crate) fn draft<T: Serialize>(key: RowKey, kind: &Name, cx: &ActContext, row: &T) -> Draft {
+    Draft::in_form(key, kind.clone(), cx.place, row).expect("a row of the pack's own form encodes")
+}
+
+/// The batch with the row at `key` expected as the act read it: absent, or at the version it read.
+pub(crate) fn expecting(batch: Batch, key: RowKey, read: Option<&Row>) -> Batch {
+    batch.expect(key, read.map_or(Expected::Absent, |row| Expected::Version(row.version())))
+}
+
+pub(crate) fn answer<T: Serialize>(output: &T, batch: Batch) -> Answer {
+    Answer { output: postcard::to_allocvec(output).expect("an output form encodes: every field is plain data"), batch, ..Answer::default() }
+}
+
+pub(crate) fn unreadable(what: &str) -> Refusal {
+    Refusal::new(words::INPUT_UNREADABLE, format!("{what} do not read as the verb's form"))
+}
+
+/// A key's value is outside its range: the refusal names the key that would let the act through.
+pub(crate) fn policy_refused(key: &str) -> Refusal {
+    Refusal::new(words::POLICY_REFUSED, format!("the value of {key} at this lane is outside its range: change {key}"))
+}
+
+fn no_such_entry(name: impl std::fmt::Display) -> Refusal {
+    Refusal::new(words::NO_SUCH_ENTRY, format!("the lane economy has no verb, job or hook {name}"))
+}
