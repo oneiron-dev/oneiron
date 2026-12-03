@@ -2,8 +2,11 @@
 //! answers output bytes and a `Batch`. Rows of its own tables are cut to the call's place for a read; a write is
 //! called at the definition's own place and lands there (the chief's rule 4: an act stays where it was judged).
 
+mod admit;
 mod read;
 mod write;
+
+pub use admit::{admitted_agent_id, agent_name};
 
 use crate::declaration::declaration;
 use crate::forms::{Bound, DialValue, SkillRef, VersionRef, version_origin};
@@ -128,10 +131,7 @@ impl CompiledBody for AgentDefinitionsBody {
         } else if name == &verbs::SET_OFF || name == &verbs::SET_ON || name == &verbs::RETIRE {
             self.switch(name, cx, view, memory, self.args_of(name, cx, input)?)
         } else if name == &verbs::ADMIT {
-            let _: crate::forms::AdmitArgs = self.args_of(name, cx, input)?;
-            // The core's pack tap admits only an agent the declaration in force brings, named by the Owner's install;
-            // a definition a person saves after the install is brought by no declaration (the core's page 24).
-            Err(not_built("an admit makes an agent from a definition a person saved after the install; the core's tap admits only the agents a pack's declaration brings (any other is refused pack.agent_not_tapped), and this pack brings none: a person's own admit act for one agent is the core's need ADEF-NEW-6"))
+            self.admit(cx, view, core, self.args_of(name, cx, input)?)
         } else if name == &verbs::GET {
             self.get(cx, view, memory, self.args_of(name, cx, input)?)
         } else if name == &verbs::LIST {
@@ -199,8 +199,4 @@ fn no_such_entry(name: &Name) -> Refusal {
 
 fn no_such_definition(definition: &Id) -> Refusal {
     Refusal::new(words::NO_SUCH_DEFINITION, format!("no definition {} at the call's place", definition.short()))
-}
-
-fn not_built(why: &str) -> Refusal {
-    Refusal::new(words::NOT_BUILT, why.to_string())
 }

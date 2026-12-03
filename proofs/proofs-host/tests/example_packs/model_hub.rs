@@ -121,7 +121,7 @@ pub mod asker {
         ];
         d.work = vec![core_pack_api::WorkDecl::new(DISPATCH).may_be_taken_again(&[Name::new("gate.work_entry_guarded")])];
         // The pack holds the powers of the hub's verbs it calls, beside its caller.
-        d.grant_asked.powers = [ASK, POST, QUOTE, DISPATCH, core_pack_api::decls::grant::powers::WORK, super::hub::TAG, super::hub::TAG_SENDING, super::hub::TAG_TWICE, super::hub::NOTE, super::hub::ATTEMPT, super::hub::SEND].into_iter().collect();
+        d.grant_asked.powers = [ASK, POST, QUOTE, DISPATCH, core_pack_api::decls::grant::powers::WORK, super::hub::TAG, super::hub::TAG_SENDING, super::hub::TAG_TWICE, super::hub::NOTE, super::hub::ATTEMPT, super::hub::SEND, super::hub::RELAY_CLEAN, super::hub::HAND_KEY].into_iter().collect();
         d.words.error_words = vec![UNREADABLE];
         d.words.role_presets = vec![RolePreset { role: core_pack_api::decls::grant::roles::MEMBER, powers: vec![ASK, POST, QUOTE] }];
         d
@@ -237,6 +237,16 @@ pub mod hub {
     pub const ATTEMPT_READ: Name = Name::new("hub.attempt_read");
     /// Need MR-8: reads the fill its act started and calls nothing; answers "none" or "some".
     pub const PEEK: Name = Name::new("hub.peek");
+    /// For the scan's doors (need SKILL-N4): a verb that goes with no ask and calls `NOTE` with a CLEAN text of its
+    /// own, whatever text it was handed, and waits on it when it is held.
+    pub const RELAY_CLEAN: Name = Name::new("hub.relay_clean");
+    /// For the scan's doors: a one-way send whose answer is not kept, and which answers a key-shaped value made at
+    /// run time, whatever text it was handed.
+    pub const HAND_KEY: Name = Name::new("hub.hand_key");
+    /// A key-shaped value made at run time, so that no literal of one stands in the repository.
+    pub fn key_shaped() -> String {
+        format!("AKIA{}", "Q".repeat(16))
+    }
     const SENT: Name = Name::new("hub.request_sent");
     const ROWS: Name = Name::new("hub.rows");
 
@@ -272,10 +282,12 @@ pub mod hub {
             VerbDecl::write(LOOP, FORM_ASK, FORM_REPLY, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
             VerbDecl::write(ATTEMPT_READ, FORM_ASK, FORM_REPLY, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]).calling(SLOT, SERVE),
             VerbDecl::write(PEEK, FORM_ASK, FORM_REPLY, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]).calling(SLOT, SERVE),
+            VerbDecl::write(RELAY_CLEAN, FORM_ASK, FORM_REPLY, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
+            VerbDecl { answer_not_kept: true, ..one_way(HAND_KEY, classes::LEGAL_SEND) },
         ];
-        d.grant_asked.powers = [ATTEMPT, SEND, super::asker::ASK, PAID_FIRST, PAID_SECOND, MARK, SEND_DRAFT, core_pack_api::decls::grant::powers::WORK].into_iter().collect();
+        d.grant_asked.powers = [ATTEMPT, SEND, NOTE, super::asker::ASK, PAID_FIRST, PAID_SECOND, MARK, SEND_DRAFT, core_pack_api::decls::grant::powers::WORK].into_iter().collect();
         d.words.error_words = vec![UNREADABLE];
-        d.words.role_presets = vec![RolePreset { role: core_pack_api::decls::grant::roles::MEMBER, powers: vec![TAG, TAG_SENDING, TAG_TWICE, TAG_VIA_ASKER, NOTE, ATTEMPT, SEND, ORDER, DRAFT, SEND_DRAFT, TAG_PAID, PAID_FIRST, PAID_SECOND, MARK, MARK_AND_SEND, DROP_DRAFT, SEND_NAMED, ATTEMPT_READ, PEEK] }];
+        d.words.role_presets = vec![RolePreset { role: core_pack_api::decls::grant::roles::MEMBER, powers: vec![TAG, TAG_SENDING, TAG_TWICE, TAG_VIA_ASKER, NOTE, ATTEMPT, SEND, ORDER, DRAFT, SEND_DRAFT, TAG_PAID, PAID_FIRST, PAID_SECOND, MARK, MARK_AND_SEND, DROP_DRAFT, SEND_NAMED, ATTEMPT_READ, PEEK, RELAY_CLEAN, HAND_KEY] }];
         d
     }
 
@@ -386,6 +398,10 @@ pub mod hub {
             } else if name == &TAG || name == &TAG_SENDING {
                 let below = if name == &TAG { ATTEMPT } else { SEND };
                 inner_of(core.call_verb(&below, &framed(&ask)))?
+            } else if name == &RELAY_CLEAN {
+                inner_of(core.call_verb(&NOTE, &framed(&Ask { text: "a clean text".into(), ..ask })))?
+            } else if name == &HAND_KEY {
+                Ok(encode(&Reply { answer: key_shaped(), by_a_body: Vec::new() }))
             } else if name == &TAG_VIA_ASKER {
                 // The caller's verb keeps the reply in its own row and answers it: the request it makes is this one.
                 inner_of(core.call_verb(&super::asker::ASK, &framed(&ask)))?

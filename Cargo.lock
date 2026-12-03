@@ -3007,6 +3007,7 @@ dependencies = [
 name = "pack-booking"
 version = "0.0.1"
 dependencies = [
+ "core-checkin",
  "core-gate",
  "core-pack",
  "core-pack-api",
@@ -4234,6 +4235,25 @@ dependencies = [
  "serde",
  "serde_json",
  "url",
+]
+
+[[package]]
+name = "pack-work-planning"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-line",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "core-vault",
+ "pack-agent-definitions",
+ "pack-tasks",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
 ]
 
 [[package]]

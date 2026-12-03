@@ -435,7 +435,7 @@ fn put_entity(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<
     let a: PutEntityInput = args(&put_entity_decl(), cx, input)?;
     let kind = kind_decl(facts, &a.kind)?;
     let wcx = write_context(cx, facts)?;
-    let id = EntityId::of(&[a.kind.as_str().as_bytes(), &origin_or_act(a.origin, cx)]);
+    let id = core_memory::entity_id(&a.kind, &origin_or_act(a.origin, cx));
     // Rewriting an entity that is there moves it to the act's place: it must sit inside it now.
     if let Some(old) = view.get(&entity_key(id)) {
         inside_act_place(cx, &old.place)?;

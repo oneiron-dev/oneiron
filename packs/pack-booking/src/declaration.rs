@@ -2,7 +2,7 @@
 
 use crate::body::INVITATION_OPEN;
 use crate::forms::names as form;
-use crate::{PACK, calendar, effects, jobs, keys, kinds, mail, payment, purposes, receipts, verbs, words, work};
+use crate::{PACK, calendar, effects, jobs, keys, kinds, mail, payment, purposes, receipts, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{BILLING, OUTBOUND_SEND, REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::grant::powers;
@@ -11,7 +11,7 @@ use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, Shape};
-use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, WorkDecl, Words};
+use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 1, 0);
@@ -71,7 +71,6 @@ pub fn declaration() -> Declaration {
     // What `calendar` says of an event that carries a booking: the event itself, a status (a cancel said in
     // calendar, with its basis), a new wall time. Only changes after the install are told.
     d.hears = vec![calendar::EVENT, calendar::STATUS, calendar::WALL_TIME];
-    d.work = vec![WorkDecl::new(work::FACTS_STATE)];
     d.ports_offered = vec![payment_port()];
     // The Grant it asks for itself: its sweep and its work, with the read and the work that show them their
     // rows, and the four verbs of `calendar` its body calls inside a caller's act (every holder on the way of a
@@ -80,7 +79,7 @@ pub fn declaration() -> Declaration {
     // calls inside it; the job is an outbound send, so it asks unless a row of the Owner's says otherwise.
     let invitation = [jobs::INVITE_SEND, calendar::INVITE_SEND].into_iter().chain(mail::CALLED_BY_THE_INVITATION).filter(|_| INVITATION_OPEN);
     d.grant_asked = GrantAsked {
-        powers: [jobs::HOLD_SWEEP, jobs::HEARD, jobs::DEPOSIT_SETTLE, jobs::CHECKOUT_EXPIRE, work::FACTS_STATE, powers::READ, powers::WORK, calendar::BUSY, calendar::READ, calendar::EVENT_PUT, calendar::EVENT_CANCEL].into_iter().chain(invitation).collect(),
+        powers: [jobs::HOLD_SWEEP, jobs::HEARD, jobs::DEPOSIT_SETTLE, jobs::CHECKOUT_EXPIRE, powers::READ, powers::WORK, calendar::BUSY, calendar::READ, calendar::EVENT_PUT, calendar::EVENT_CANCEL].into_iter().chain(invitation).collect(),
     };
     d.words = Words {
         purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(),
@@ -187,7 +186,6 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // The entry that hears, and the entry of the pack's work: only the core calls them.
         // A move or a cancel heard from calendar arms the invitation's job as a press does.
         VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(jobs::HEARD, form::CORE_FRAME, form::COUNT, STANDING_GRANT_WORK, Undo::Unstated, arming) },
-        VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(work::FACTS_STATE, form::CORE_FRAME, form::COUNT, STANDING_GRANT_WORK, Undo::Unstated, &fx) },
     ];
     if INVITATION_OPEN {
         // The invitation's job: an outbound send, one-way; the body refuses any call but the pack's own firing. It

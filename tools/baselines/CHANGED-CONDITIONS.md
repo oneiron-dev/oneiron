@@ -475,3 +475,7 @@ another hash under them is refused at install, for a removed pack too.
   turned round as its doc line asked (need LANE-N4): a machine that holds a full copy folds the projects' state in
   force for itself, so it holds as many rows of `project.in_force` as the first machine and the lead's read at the
   lane's place is done on both machines.
+- proofs-host `example_packs::heard_plain_table::a_row_of_another_packs_plain_table_read_by_anyone_in_the_place_is_told_once_to_the_pack_that_hears_it`:
+  the library's card (a plain row read by the readers of its sources) is now told to the hearing pack and read, beside
+  the shelf, because the pack may read its page (need CHID-N4 = CRM-N1); before, a kind with that rule was told to no
+  hearer. The name is kept as the rule asks.
