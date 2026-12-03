@@ -65,14 +65,14 @@ fn a_change_from_a_containing_place_keeps_every_row_of_the_server_at_the_place_i
     assert!(service.seen().is_empty(), "nothing reached the server");
 }
 
-/// Sentence 1's send, as far as the Gate lets it go today: an explicit destructive call is journalled under the
-/// pack's operation that is never sent again, and the Gate stops its request before it leaves
-/// (`gate.request_not_declared`: no row of the pack's requests names a server's host, the brief's G19, and the test
-/// host keeps no login a request could leave with). After the stop no ask offers to send it again, ticks send
-/// nothing, and the server saw nothing. A reply that settles nothing is not reached: sentence 1 is NOT PASSED with
-/// G19, and this door is turned round when a request to the server's host can leave.
+/// An explicit destructive call stops at the Gate before it leaves (`gate.request_not_declared`: no row of the
+/// pack's requests names a server's host, the brief's G19, and the test host keeps no login a request could leave
+/// with); ticks after the stop send nothing and the server saw nothing. What this door proves is the stop: the
+/// rule of never sent again is proved by the declaration's test alone
+/// (`a_write_or_destructive_call_that_may_have_left_is_never_sent_again_and_a_read_may_be`) until a request can be
+/// journalled. A reply that settles nothing is not reached: sentence 1 is NOT PASSED with G19.
 #[test]
-fn an_explicit_destructive_call_stops_at_the_gate_before_it_leaves_and_no_ask_offers_to_send_it_again() {
+fn an_explicit_destructive_call_stops_at_the_gate_before_it_leaves_g19() {
     let service = server();
     let mut vault = open(&service);
     let server = in_force(&mut vault, "notes", &[READ, DELETE]);
@@ -86,7 +86,7 @@ fn an_explicit_destructive_call_stops_at_the_gate_before_it_leaves_and_no_ask_of
     };
     assert_eq!(stopped.first().map(|r| r.word.as_str()), Some("gate.request_not_declared"), "{stopped:?}");
     vault.ticks(3);
-    assert!(vault.open_asks().is_empty(), "no ask offers to send it again");
+    assert!(vault.open_asks().is_empty(), "no ask is left open after the stop");
     assert!(service.seen().is_empty(), "nothing reached the server");
 }
 
