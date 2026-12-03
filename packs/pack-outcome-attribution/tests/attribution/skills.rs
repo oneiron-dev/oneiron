@@ -308,6 +308,75 @@ fn an_agents_held_re_ask_after_a_withdrawn_ask_is_asked_and_not_refused_for_its_
     assert_eq!(stored_questions(&mut vault).len(), 2, "the new question stands at its own row");
 }
 
+/// Two judged defects of a version under the floor (`attribution.retire.after` 1), and the propose's arguments.
+fn under_the_floor() -> (Vault, RetireArgs) {
+    let mut vault = open_with_skills();
+    let doer = vault.let_in("Doer", Some(home()));
+    let weak = version(b"weak");
+    two_judged_defects(&mut vault, &doer.key, weak);
+    let set = vault.set(None, keys::RETIRE_AFTER, Value::Int(1));
+    assert!(matches!(set, CallAnswer::Done { .. }), "{set:?}");
+    (vault, RetireArgs { skill: weak, executor: doer.person.into(), work_type: None })
+}
+
+/// The stored rows of `kind`, by key.
+fn keys_of(vault: &mut Vault, kind: &Name) -> Vec<core_pack_api::rows::store::RowKey> {
+    let keys = vault.stored_rows().into_iter().filter(|(key, _)| &key.table == kind).map(|(key, _)| key).collect();
+    vault.reopen();
+    keys
+}
+
+/// Landing 70 (need BIND-CALLER-VIEW): an agent's propose held at its `tasks.ask` names the rows its request is made
+/// from, and the ask SHOWS each as this pack's view gave it: every judgment of the evidence and every use that selects
+/// it, beside the question's row (absent at its ask).
+#[test]
+fn an_agents_held_propose_shows_its_judgments_and_their_uses_on_the_ask() {
+    let (mut vault, args) = under_the_floor();
+    let admin = an_admin(&mut vault);
+    propose_held_at_the_question(&mut vault, &admin, &args);
+    let [open] = vault.open_asks().try_into().expect("one open ask: the question");
+    let judgments = keys_of(&mut vault, &pack_outcome_attribution::kinds::JUDGMENT);
+    let uses = keys_of(&mut vault, &pack_outcome_attribution::kinds::USE);
+    assert_eq!(judgments.len(), 2, "two judged tries");
+    assert!(!uses.is_empty(), "the uses that select them");
+    for key in judgments.iter().chain(&uses) {
+        let named = open.named.iter().find(|named| &named.key == key).unwrap_or_else(|| panic!("the ask shows {key:?}: {:?}", open.named));
+        assert!(named.shown.is_some() && named.through.is_none(), "shown as the pack's own view gave it: {named:?}");
+    }
+    let question = open.named.iter().find(|named| named.key.table == pack_outcome_attribution::kinds::RETIRE).expect("the question's row is named");
+    assert_eq!(question.shown, None, "the question's row is absent at its ask");
+}
+
+/// Landing 70: a judgment of the evidence labelled again between the held ask and the Owner's yes: the yes runs no
+/// question on evidence that moved.
+#[test]
+fn a_judgment_labelled_again_between_the_held_ask_and_the_yes_sends_no_question() {
+    let (mut vault, args) = under_the_floor();
+    let admin = an_admin(&mut vault);
+    propose_held_at_the_question(&mut vault, &admin, &args);
+    let [open] = vault.open_asks().try_into().expect("one open ask: the question");
+    let judgment = keys_of(&mut vault, &pack_outcome_attribution::kinds::JUDGMENT).remove(0);
+    let _: Judged = vault.owner(verbs::LABEL, &LabelArgsFirst { judgment, label: OutcomeLabel::Environment }, home());
+    let (asked, words) = owner_says_yes_to(&mut vault, &open);
+    assert_eq!(asked, 0, "no question goes out on evidence that moved: {words:?}");
+    assert!(stored_questions(&mut vault).is_empty(), "no question's row stands");
+}
+
+/// Landing 70: a judgment of the evidence withdrawn between the held ask and the Owner's yes: the yes runs no
+/// question on evidence that moved.
+#[test]
+fn a_judgment_withdrawn_between_the_held_ask_and_the_yes_sends_no_question() {
+    let (mut vault, args) = under_the_floor();
+    let admin = an_admin(&mut vault);
+    propose_held_at_the_question(&mut vault, &admin, &args);
+    let [open] = vault.open_asks().try_into().expect("one open ask: the question");
+    let judgment = keys_of(&mut vault, &pack_outcome_attribution::kinds::JUDGMENT).remove(0);
+    let _: Judged = vault.owner(verbs::JUDGE_WITHDRAW, &pack_outcome_attribution::forms::WithdrawArgs { judgment }, home());
+    let (asked, words) = owner_says_yes_to(&mut vault, &open);
+    assert_eq!(asked, 0, "no question goes out on evidence that moved: {words:?}");
+    assert!(stored_questions(&mut vault).is_empty(), "no question's row stands");
+}
+
 /// The first reading's MED at retire.rs 60 (one question, and a new one after it is settled): while the stored ask
 /// waits no second question goes out; once its asker withdrew it (an ask that settled reads the same way), the next
 /// propose asks again and the question's row names the new ask.

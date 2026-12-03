@@ -6,3 +6,4 @@ mod gate;
 mod flagged_step;
 mod harness;
 mod recorded_trail;
+mod seat_caller;
