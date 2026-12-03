@@ -43,6 +43,49 @@ of the pack's own body, and then against the real bodies as those branches stood
 No core file was changed. `CORE-CHANGE-REQUESTS.md` holds one request of the mend run (GPU-N1); every other need
 this pack met is one its brief lists by its id (below).
 
+## The ninth run (Thu 3 Dec 2026): the Down is bound to the box's row; the held mark is a row of its own
+
+A short mend run for one line the eighth run left open. Two rules met. The first: a call that may be held names
+every row whose content goes into its request. Every field of the loop's `gpu.rent.down` is read from the box's row
+(`account`, `resource`, `up_told`), its fill may be held for an ask (a filler's entry that asks), and its call named
+no row: a yes that came after the box's row had changed still sent the request. The second: the act that is told
+"held" marked that same row (`LettingGo`, the moment, `down_held`), so a call bound to the row would have ended
+refused at every yes, by the mark itself.
+
+The mend, by the ruling: the mark is a row of its own, the new kind `gpu.box_down`, keyed `<box id>/` beside the
+box and written where the box's row stands (`forms::BoxDownRow { at }`, `renting::down_held`). The kind `gpu.box`
+declares it erased with the box (`kinds::OF_A_BOX`, the mechanism an order's six kinds use). The call of
+`gpu.rent.down` is bound to the box's row at the version the act read (`renting::taken_down`, a bound envelope of
+one row), for the loop and for a person's `gpu.box.let_go` alike. The act that is told "held" does not write the
+box's row and expects it as read. The placing loop reads a box with a mark as letting go, whatever its row's state
+says: it sends no request after the wait, sends one at once on the word `gpu.rent_delete_failed`, and leaves the
+box's row unwritten while the provider shows the box. Every act that writes a box's row takes the mark away in the
+same batch (`renting::down_mark_gone`: the loop, a person's let-go, a report that lands a create): the held request
+leaves no more once that row is written, and a mark left behind would stop the loop's next request for nothing.
+The field `down_held` of the row `gpu.box` is gone; `downs` and `down_at` stay on the box's row and are written only
+by an act whose request was answered.
+
+Doors (`tests/gpu_jobs/money.rs`), each red with its part of the mend taken out:
+- `a_held_down_whose_boxs_row_changed_between_the_ask_and_the_owners_yes_ends_envelope_changed_and_nothing_is_sent`
+  (the provider ends the box by itself, the look-up writes it gone, then the yes: the held request is dropped with
+  `gate.envelope_changed` and the provider counts no request; with the call unbound the request was sent);
+- `a_down_held_for_an_ask_stands_as_one_ask_for_its_box_through_four_waits_and_the_owners_yes_sends_it_once` (the
+  eighth run's door, now reading the mark's row and the version of the box's row, which must stand unwritten from
+  the ask to the yes; with the mark written on the box's row it is red);
+- `an_erase_of_a_box_takes_the_mark_of_its_held_down_with_it` (a scan of every stored row of the pack's kinds whose
+  key begins with the box's id, the pack switched off; without the declared link the mark's row is left).
+
+What this changes for a person's let-go: its `gpu.rent.down` is bound to the box's row too. When the filler's entry
+asks and the Owner's yes to the let-go did not carry the box's row, the core may ask once more for the bound
+request; a caller that names the box's row in its frame's bound rows gets one ask. Not proved by a door here.
+
+What is left, known and not mended: the same shape in three other calls, said to the lead and not changed in this
+run. `gpu.unknown_box.let_go` reads its request from the row `gpu.unknown_box` and names no row; `gpu.box.rent`
+and `gpu.box.quote` read the order's request from the row `gpu.order` and name no row; the serving loop's calls of
+`gpu.scope` read the order's and the workload's rows and name none. What the eighth run said of the mark stands:
+the loop is not handed the answer of a held request, so after the yes the mark stays until a look-up says gone or
+the port's word says the delete failed.
+
 ## The eighth run (Thu 3 Dec 2026): the loop's look-up names the box's place; one standing ask per box
 
 A short mend run after the second reading of the filler of `gpu.rent` through its door with this pack's real loop,
@@ -85,7 +128,8 @@ written as a request that went out (`downs` counted, `down_at` set). With the bo
 after each wait; each was held as well, and the ask the Owner had not answered gained a twin at every wait. Measured
 by the door before the mend: five open asks after four waits.
 
-The mend: the row `gpu.box` gains `down_held: bool` at its end (left out when false). A held request marks the row
+The mend (the ninth run moved the mark off the box's row into a row of its own, above; what follows is how the
+eighth run left it): the row `gpu.box` gains `down_held: bool` at its end (left out when false). A held request marks the row
 (`renting::down_held`), is NOT counted in `downs` (it did not go out; when it runs later on the Owner's yes the
 row still does not count it, since the loop is not handed its answer) and keeps its moment. While the row is marked
 the loop sends no request after the wait. It still sends one on the port's word `gpu.rent_delete_failed`, which
@@ -567,7 +611,7 @@ NOT DONE in this run:
 ## What the pack is
 
 Which machine runs a work order, and when. `src/lib.rs` holds every name. `src/forms.rs`: the rows, the verbs' forms
-and the forms of the three ports. `src/declaration.rs`: eleven kinds, sixteen verbs (two of them the loops), the
+and the forms of the three ports. `src/declaration.rs`: thirteen kinds, sixteen verbs (two of them the loops), the
 Setting keys (seven risky), three ports. `src/body/`: `orders.rs` (pin, withdraw, place, cancel, the reads, the
 drain's clear), `placing.rs` (the placing loop), `serving.rs` (the serving loop with its launch and its stop, the
 write-off), `renting.rs` (the quote, the rent and the let-go of a box).
@@ -703,6 +747,7 @@ An erase of an order takes the order and its rows of the six kinds, with the byt
   repeats a word of it.
 - `gpu.offer`: a machine's facts, no content; made again at every pass.
 - `gpu.box`: ids, a state, a rate and moments, no content; it stays so that a box that still bills is not forgotten.
+  The erase of a box's own row takes the mark of its held request to take it down (`gpu.box_down`: a moment).
 - `gpu.unknown_box`: ids, the provider's own name of a box and its status word, no content of the vault; it stays
   so that a box that may bill is not forgotten.
 - A write's answer the Gate keeps: ids, states and counts only. An output's bytes are answered by a read.
