@@ -5,6 +5,8 @@ Use this pack to learn which address speaks on a thread, and to get, bind or rel
 - `identity.select`: before a send, ask which address speaks on this thread at this platform. The thread's passport
   wins; else the rule rows pick a face for what the thread is about and the live address of that face is given.
   When none fits the answer is `identity.none_fits`: do not send under another address.
+  The call's frame names the place the thread's row sits at; another place is refused. With no relationship
+  named, only the thread's passport answers.
 - `identity.pin`: at the first send on a thread, write its passport. It never changes a passport that stands;
   `identity.repin` is the owner's change.
 - `identity.bind` and `identity.unbind`: an account a person already has, under a login they gave.

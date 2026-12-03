@@ -28,7 +28,11 @@ fn the_copies_of_saved_querys_mails_and_compliances_forms_write_the_bytes_those_
     let stored = |draft: Result<Draft, _>| draft.ok().map(|draft: Draft| draft.body);
     assert_eq!(stored(Draft::in_form(key.clone(), pack_saved_query::kinds::CHANGE, place, &ours)), stored(Draft::in_form(key, pack_saved_query::kinds::CHANGE, place, &theirs)), "Change, in its stored form by name");
     assert_eq!(bytes(&copied::ChangesArgs { query: id("query"), entity: None, after: Some((id("a"), id("b"), id("c"))), limit: 0 }), bytes(&saved_query::ChangesArgs { query: id("query"), entity: None, after: Some((id("a"), id("b"), id("c"))), limit: 0 }), "ChangesArgs");
-    assert_eq!(pack_crm::declaration().hears, vec![pack_saved_query::kinds::CHANGE], "the kind heard is saved-query's change record");
+    assert_eq!(pack_crm::declaration().hears, vec![pack_saved_query::kinds::CHANGE, pack_mail::kinds::OUTGOING], "the kinds heard: saved-query's change record and mail's outgoing row");
+    // mail: its stored outgoing row, read by its first fields as the hearing reads it.
+    let row = pack_mail::forms::OutgoingRow { account: id("account"), login: id("login"), revision: 2, draft: id("draft"), answers: None, state: pack_mail::forms::OutgoingState::Failed, sent_under: Some((id("act"), 1)), message_id: Some("<m-0001@example.org>".into()), provider_id: None, provider_thread: None, failed_with: Some(core_pack_api::base::register::Name::new("mail.stand_in_failure")), settled_at: None };
+    let head: copied::OutgoingRowHead = postcard::from_bytes(&bytes(&row)).expect("the first fields read");
+    assert_eq!(head, copied::OutgoingRowHead { account: id("account"), login: id("login"), revision: 2, draft: id("draft"), answers: None, state: copied::OutgoingState::Failed }, "OutgoingRow");
 
     // compliance: the judge's request and answer, and the JSON values of its claims on a person.
     let facts = compliance::BasisFacts { recorded: true, explicit_opt_in: true, no_objection: true, ..Default::default() };

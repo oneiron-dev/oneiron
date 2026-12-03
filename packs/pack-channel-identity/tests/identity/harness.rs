@@ -403,16 +403,20 @@ pub fn thread(vault: &mut Vault, who: Option<&LetIn>, words: &str) -> RowKey {
 
 /// A call of a verb of the pack at home that ends done.
 pub fn call<T: Serialize, O: DeserializeOwned>(vault: &mut Vault, who: Option<&LetIn>, verb: Name, args: &T) -> O {
-    vault.done_by(who.map(|who| who.key), verb, args, home())
+    let answer = vault.call(who.map(|who| who.key), verb.clone(), frame(&verb, args), home());
+    postcard::from_bytes(&proofs_host::done(answer, &verb).0).expect("the answer reads as its form")
+}
+
+/// The frame of a call at home. `identity.select` reads its place from its frame, and the tests' threads are
+/// rows at home, so its frame names home: the thread's own place. Every other verb acts at the call's place.
+fn frame<T: Serialize>(verb: &Name, args: &T) -> ActInput {
+    ActInput { place: (verb == &verbs::SELECT).then(home), args: postcard::to_allocvec(args).expect("plain data"), ..ActInput::default() }
 }
 
 /// The refusal of a call of a verb of the pack at home.
 pub fn refusal<T: Serialize>(vault: &mut Vault, who: Option<&LetIn>, verb: Name, args: &T) -> Refusal {
-    let answer = match who {
-        Some(who) => vault.call_as(&who.key, verb, args, home()),
-        None => vault.owner_answer(verb, args, home()),
-    };
-    proofs_host::refused(answer)
+    let frame = frame(&verb, args);
+    proofs_host::refused(vault.call(who.map(|who| who.key), verb, frame, home()))
 }
 
 /// `who` binds an account they have; the answer's id is the address's.

@@ -744,6 +744,17 @@ pub mod leans {
         Discarded,
     }
 
+    /// The first fields of mail's stored `OutgoingRow`, in its order: what a hearer of `mail.outgoing` reads.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct OutgoingRowHead {
+        pub account: Id,
+        pub login: Id,
+        pub revision: u32,
+        pub draft: Id,
+        pub answers: Option<Id>,
+        pub state: OutgoingState,
+    }
+
     /// The first fields of mail's `DraftView`, in its order: what a send names and where the message stands.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
     pub struct DraftViewHead {

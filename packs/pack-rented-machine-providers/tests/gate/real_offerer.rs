@@ -170,7 +170,12 @@ fn a_let_go_that_names_a_box_without_the_vaults_tag_sends_nothing_and_says_so() 
 /// (no hold, G103) and whose word has not come when the loop passes the window; the Owner's write-off after its
 /// wait (lost, its let-go owed); the box then stands at the provider under the key's name and labels; the sweep's
 /// report reads it as landed, and the placing loop sends the owed Down, which asks the Owner (an outbound send of a
-/// job) and leaves on his confirm. GCE fails that delete. The second Down after it is NOT proved here (NOTES.md).
+/// job) and leaves on his confirm. GCE fails that delete: the refused Down writes nothing, and the box stays lost
+/// with its let-go owed and the word on its create "sent". The SECOND Down then leaves through the same door: the
+/// loop's next pass past the wait of `gpu.rent.down_again_after_ms` sends it, it asks the Owner again, leaves on his
+/// confirm and GCE takes it (a request held for an ask writes no row of the box when it leaves: the row stays lost
+/// with the let-go owed and no request counted); the loop's next pass, whose look-up says gone, writes the box gone and
+/// sends nothing more. GCE saw exactly two deletes.
 #[test]
 fn the_real_placing_loop_sends_the_owed_down_of_a_written_off_box_that_landed() {
     use pack_gpu_jobs::forms::{BoxRef, BoxState};
@@ -205,8 +210,37 @@ fn the_real_placing_loop_sends_the_owed_down_of_a_written_off_box_that_landed() 
         let (_, refused) = vault.confirm_every_open_ask();
         assert!(refused.is_empty(), "{refused:?}");
     }
-    let deletes: Vec<String> = vault.compute_requests().into_iter().filter(|r| r.starts_with("DELETE")).collect();
-    assert!(deletes.first().is_some_and(|delete| delete.contains(&wire::box_name(&rented.box_id))), "the owed Down left for the box's name: {deletes:?}");
-    assert_eq!(the_box(&mut vault).state, BoxState::LettingGo, "the offerer wrote the box letting go");
+    let deletes = |vault: &Vault| -> Vec<String> { vault.compute_requests().into_iter().filter(|r| r.starts_with("DELETE")).collect() };
+    let first = deletes(&vault);
+    assert_eq!(first.len(), 1, "one Down left: {first:?}");
+    assert!(first[0].contains(&wire::box_name(&rented.box_id)), "the owed Down left for the box's name: {first:?}");
     assert_eq!(vault.far.lock().unwrap().instances.len(), 1, "GCE failed that delete: the box stands");
+    // The refused Down wrote nothing: the box stays lost, its let-go still owed, the word on its create "sent".
+    let failed = the_box(&mut vault);
+    assert_eq!((failed.state, failed.let_go_owed, failed.up_told), (BoxState::Lost, true, Some(true)), "the box after the failed Down: {failed:?}");
+    // The loop's next passes, each past the wait of `gpu.rent.down_again_after_ms`: the owed Down is sent again through
+    // the same door, asks the Owner again and leaves on his confirm; GCE takes it.
+    for _ in 0..2 {
+        vault.tick_after(601_000);
+        let (_, refused) = vault.confirm_every_open_ask();
+        assert!(refused.is_empty(), "{refused:?}");
+        if deletes(&vault).len() > 1 {
+            break;
+        }
+    }
+    let both = deletes(&vault);
+    assert_eq!(both.len(), 2, "exactly one more Down reached GCE: {both:?}");
+    assert!(both[1].contains(&wire::box_name(&rented.box_id)), "the second Down names the box: {both:?}");
+    assert!(vault.far.lock().unwrap().instances.is_empty(), "GCE took the second delete: the box is gone at GCE");
+    // The second Down left on the Owner's confirm of a held request: that writes no row of the box.
+    let taken = the_box(&mut vault);
+    assert_eq!((taken.state, taken.let_go_owed, taken.downs), (BoxState::Lost, true, 0), "the box after the second Down: {taken:?}");
+    // The next passes: the look-up says gone, the box is written gone, and no third Down leaves.
+    for _ in 0..2 {
+        vault.tick_after(601_000);
+        let (_, refused) = vault.confirm_every_open_ask();
+        assert!(refused.is_empty(), "{refused:?}");
+    }
+    assert_eq!(the_box(&mut vault).state, BoxState::Gone, "the look-up said gone");
+    assert_eq!(deletes(&vault).len(), 2, "GCE saw exactly two Downs");
 }

@@ -40,6 +40,23 @@ const ROWS: Name = Name::new("scope-stand-in.rows");
 const UNREADABLE: Name = Name::new("scope-stand-in.unreadable");
 
 /// An output with these bytes is served one byte short of what the scope stated: a machine whose bytes do not match.
+/// An output the machine makes when asked instead of keeping it in a row: `len` bytes of a fixed pattern, so that a
+/// door can serve an output far above what a row holds.
+const GENERATED: &[u8] = b"an output the machine generates, of this length: ";
+
+pub fn generated(len: u64) -> Vec<u8> {
+    [GENERATED, &len.to_be_bytes()].concat()
+}
+
+/// The bytes `from..from + len` of a generated output.
+pub fn pattern(from: u64, len: u64) -> Vec<u8> {
+    (from..from + len).map(|at| (at % 251) as u8).collect()
+}
+
+fn generated_len(bytes: &[u8]) -> Option<u64> {
+    bytes.strip_prefix(GENERATED).and_then(|rest| rest.try_into().ok()).map(u64::from_be_bytes)
+}
+
 pub const SERVED_OTHERWISE: &[u8] = b"bytes that the machine serves otherwise than it stated";
 
 /// The machine this scope fences.
@@ -76,18 +93,34 @@ fn entry(last: &str) -> Name {
 }
 
 pub fn filler() -> (Declaration, ScopeFiller) {
+    filler_of(None)
+}
+
+/// A scope whose entry that launches ASKS (declared one way, in a class that asks): the serving loop's call of it
+/// is held for the Owner's yes.
+pub fn filler_whose_launch_asks() -> (Declaration, ScopeFiller) {
+    filler_of(Some("launch"))
+}
+
+/// A scope whose entry that signals ASKS in the same way: each signal of the serving loop is held.
+pub fn filler_whose_signal_asks() -> (Declaration, ScopeFiller) {
+    filler_of(Some("signal"))
+}
+
+fn filler_of(asks: Option<&str>) -> (Declaration, ScopeFiller) {
     let mut d = Declaration::new(Name::new(FILLER), Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
     d.kinds = vec![KindDecl::new(RUN, RUN, Shape::Table), KindDecl::new(DRAINED, DRAINED, Shape::Table)];
     d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
     let read = |last: &str, operation: Name, request: Name, answer: Name| VerbDecl::read(entry(last), request, answer).filling(ports::SCOPE, operation);
     let write = |name: Name, input: Name| VerbDecl::write(name, input, form::SCOPE_STATE, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]);
+    let asking = |last: &str, input: Name| if asks == Some(last) { VerbDecl::write(entry(last), input, form::SCOPE_STATE, classes::DELETE_ITEMS, Undo::OneWay, &[ROWS]) } else { write(entry(last), input) };
     d.verbs = vec![
         read("describe", ports::SCOPE_DESCRIBE, form::NOTHING, form::SCOPE_FACTS),
-        write(entry("launch"), form::SCOPE_LAUNCH).filling(ports::SCOPE, ports::SCOPE_LAUNCH),
+        asking("launch", form::SCOPE_LAUNCH).filling(ports::SCOPE, ports::SCOPE_LAUNCH),
         write(entry("stop"), form::SCOPE_KEY).filling(ports::SCOPE, ports::SCOPE_STOP),
         write(entry("forget"), form::SCOPE_KEY).filling(ports::SCOPE, ports::SCOPE_FORGET),
-        write(entry("signal"), form::SCOPE_SIGNAL).filling(ports::SCOPE, ports::SCOPE_SIGNAL),
+        asking("signal", form::SCOPE_SIGNAL).filling(ports::SCOPE, ports::SCOPE_SIGNAL),
         read("look_up", ports::SCOPE_LOOK_UP, form::SCOPE_KEY, form::SCOPE_STATE),
         read("output", ports::SCOPE_OUTPUT, form::SCOPE_OUTPUT_ASK, form::SCOPE_OUTPUT_BYTES),
         write(FINISH, form::SCOPE_KEY),
@@ -195,6 +228,9 @@ impl CompiledBody for ScopeFiller {
                 return Err(Refusal::new(words::OUTPUT_GONE, "the payload of this key is gone from the machine"));
             }
             let bytes = run(view, ask.key).and_then(|run| run.outputs.into_iter().find(|(name, _)| name == &ask.name)).map(|(_, bytes)| bytes).unwrap_or_default();
+            if let Some(whole) = generated_len(&bytes) {
+                return Ok(Answer { output: pattern(ask.from, ask.len.min(whole.saturating_sub(ask.from))), ..Answer::default() });
+            }
             let served = if bytes == SERVED_OTHERWISE { &bytes[1..] } else { &bytes[..] };
             let stretch = served.get(ask.from as usize..(ask.from + ask.len) as usize).unwrap_or_default().to_vec();
             return Ok(Answer { output: stretch, ..Answer::default() });
@@ -208,7 +244,10 @@ impl CompiledBody for ScopeFiller {
         if name == &FINISH {
             let done: Finish = read(input)?;
             let Some(before) = run(view, done.key) else { return Err(Refusal::new(UNREADABLE, "the scope never saw this key")) };
-            let outputs = done.outputs.iter().map(|(name, bytes)| ScopeOutput { name: name.clone(), hash: BlobHash::of(bytes), bytes: bytes.len() as u64 }).collect();
+            let outputs = done.outputs.iter().map(|(name, bytes)| match generated_len(bytes) {
+                Some(len) => ScopeOutput { name: name.clone(), hash: BlobHash::of(&pattern(0, len)), bytes: len },
+                None => ScopeOutput { name: name.clone(), hash: BlobHash::of(bytes), bytes: bytes.len() as u64 },
+            }).collect();
             let end = End { cause: words::EXITED, occupied_ms: done.occupied_ms, exit: Some(done.exit), checkpoint: None };
             return Ok(put(cx, view, done.key, &Run { state: ScopeState::Ended { end, outputs }, outputs: done.outputs, ..before }));
         }

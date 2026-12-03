@@ -13,3 +13,5 @@ Known by their ids in the brief and not filed again: G76 and G31 (sentence 3, th
 pack with no body cannot hand its skill files in), G15 (a run's record), MW-1 of the model wire (sentence 7).
 NOT FILED, answered by the core: "a body is told that its direct caller is another body"
 (`CoreCalls::called_by_a_body`); `NOTES.md` says what it would change for a save nested in another pack's verb.
+SKILLS-SHIPPED-PIN | a body reads the hash its pin names for a file another pack's declaration declares: `CoreCalls::declared_file(&self, pack: &Name, path: &str) -> Option<FileDecl>` (or the Gate marks a nested save whose bytes match one) | a shipped file lands in use only when proved | the owner's S44 for a pack's own shipped file (it lands a candidate today); a part of G14
+SKILLS-READ-CORE-HOLD | a body reads the core's Setting `pack.hold_code_until_its_tests_pass` in force at its act (in `ActContext::settings` or a `CoreCalls` read) | one hold for every pack, not a copy per pack | the owner's S44 hold read from the core (built on the pack's own copy `skills.hold_code_until_its_tests_pass`)

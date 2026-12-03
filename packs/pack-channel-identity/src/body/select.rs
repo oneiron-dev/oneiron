@@ -11,7 +11,7 @@ use crate::address_life::AddressState;
 use crate::{keys, kinds, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Expected};
 use core_pack_api::Answer;
 
@@ -52,7 +52,12 @@ impl Run<'_> {
     }
 
     /// `identity.select`: the thread's passport first; else the rule rows; no fall to another face.
-    pub(super) fn select(&self, args: SelectArgs) -> Result<Answer, Refusal> {
+    /// `place` is the place the call's frame named: it must be the thread's own, the place the thread's row sits
+    /// at as this act is shown it. A thread this act is not shown has no place a caller could name.
+    pub(super) fn select(&self, args: SelectArgs, place: Place) -> Result<Answer, Refusal> {
+        if self.view.get(&args.thread).is_none_or(|thread| thread.place != place) {
+            return Err(refuse(core_pack_api::words::INPUT_FRAME, "the frame of identity.select names a place that is not the thread's own: a caller chooses no other place"));
+        }
         // The candidates: the addresses of this platform, inside the call's place, that speak for the person the
         // act is for. An address that is not live stays a candidate, so a passport on it is refused, not replaced.
         // NEED[G20]: "may speak as this address" is a Grant at the address's row; until then the person it speaks for.

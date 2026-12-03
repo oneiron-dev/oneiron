@@ -344,6 +344,28 @@ pub struct OutputRow {
     pub refused: Option<Name>,
 }
 
+/// A `gpu.output` row as it is STORED: the fields every verb answers (`OutputRow`, whose form the answers keep), and
+/// at its end the parts of an output that came home in several staged parts. A part's hash opens nothing and is in
+/// no answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputStored {
+    pub hash: BlobHash,
+    pub bytes: u64,
+    pub declared: bool,
+    pub refused: Option<Name>,
+    /// The hash of each staged part, in order; every part but the last holds 64 MiB (the bound on one staging).
+    /// Empty, and left out of the stored form, for an output in one part, whose bytes are staged under `hash`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stretches: Vec<BlobHash>,
+}
+
+impl OutputStored {
+    /// The row as the verbs answer it.
+    pub fn seen(self) -> OutputRow {
+        OutputRow { hash: self.hash, bytes: self.bytes, declared: self.declared, refused: self.refused }
+    }
+}
+
 /// One device a machine offers.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceFacts {
@@ -479,6 +501,19 @@ pub struct BoxRow {
     /// The moment of the last such request: the wait of `gpu.rent.down_again_after_ms` counts from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub down_at: Option<Moment>,
+}
+
+/// A `gpu.box_down` row, beside its box (`<box id>/`): a request of the placing loop to take the box down is HELD
+/// for an ask and has not gone out. The held request is bound to the box's row as the loop read it, so the act that
+/// is told "held" writes this row and never the box's: the Owner's yes sends the request only while the box's row
+/// still stands so. The mark STANDS for the wait of `gpu.rent.down_again_after_ms` counted from `at`: so long the box
+/// is letting go and the loop sends nothing (one ask stands for a box); past it the loop sends one new request. It
+/// goes when the box's row is written (a request was answered, or the box is gone or lost) and with the box's erase. A held request is not counted in the box's `downs`, also when it runs later on the
+/// Owner's yes: the loop kept it without waiting on it and is not handed its answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoxDownRow {
+    /// The moment the request was held.
+    pub at: Moment,
 }
 
 fn is_zero(count: &u32) -> bool {

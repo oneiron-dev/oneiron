@@ -29,7 +29,7 @@ pub mod defaults {
     pub const ENROL_EVERY_MS: u64 = 30_000;
     /// How the job looks again at an entry whose send has not ended at the sending pack: the waits and the count
     /// of the old held send (`crates/oneiron-server/src/campaign_enrollment.rs` lines 40 to 49): 30 seconds,
-    /// doubling to 15 minutes, 192 looks. After the last look a person's `crm.step.send` of the entry looks.
+    /// doubling to 15 minutes, 192 looks. After the last look a send whose row has not ended fails.
     pub const LOOK_AGAIN_FIRST_SECS: u64 = 30;
     pub const LOOK_AGAIN_CAP_SECS: u64 = 900;
     pub const LOOK_AGAIN_MOST: u32 = 192;
@@ -48,6 +48,8 @@ pub mod leans {
     pub const MAIL_DRAFT_PUT: Name = Name::new("mail.draft.put");
     pub const MAIL_DRAFT_READ: Name = Name::new("mail.draft.read");
     pub const MAIL_MESSAGE_SEND: Name = Name::new("mail.message.send");
+    /// mail's outgoing row: heard, so an entry in mail's hands settles when mail's row ends.
+    pub const MAIL_OUTGOING: Name = Name::new("mail.outgoing");
     /// The kinds a class of evidence names as its source: a message of mail's, an event of calendar's, and the
     /// outcome of a meeting (a claim about its event whose value begins with the outcome's word).
     pub const MAIL_MESSAGE: Name = Name::new("mail.message");
@@ -73,7 +75,7 @@ pub fn declaration() -> Declaration {
     d.keys = declared_keys();
     // The entry that hears saved-query's changes; one firing for each entry (a member and a step) at its due
     // moment; one firing for each pause with a date.
-    d.hears = vec![leans::SAVEDQUERY_CHANGE];
+    d.hears = vec![leans::SAVEDQUERY_CHANGE, leans::MAIL_OUTGOING];
     d.jobs = vec![
         JobDecl::hearing(verbs::ENROL).under_power(verbs::ENROL),
         JobDecl::new(verbs::ENROL_SCAN, When::Setting(keys::ENROL_EVERY)).on_the_home_machine().may_be_taken_again(),
@@ -139,8 +141,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // From the launch on the campaign's steps send: an outbound send, taken back by a pause.
         VerbDecl::write(verbs::CAMPAIGN_LAUNCH, form::CAMPAIGN_REF, form::CAMPAIGN_ANSWER, OUTBOUND_SEND, Undo::ByVerb { verb: verbs::CAMPAIGN_PAUSE }, &[effects::ROWS]),
         write(verbs::PROGRAM_PUT, form::PROGRAM_PUT, form::PROGRAM_ANSWER, Undo::ByVerb { verb: verbs::PROGRAM_PUT }),
-        // A review is taken back by the next put that changes the step's words: that put clears it.
-        write(verbs::PROGRAM_REVIEW, form::PROGRAM_REVIEW, form::PROGRAM_ANSWER, Undo::ByVerb { verb: verbs::PROGRAM_PUT }),
+        // A review names no undo: a put of the same words and subject keeps it, so a put that puts the program
+        // back as it was leaves the step reviewed; only a put that changes the words clears it.
+        write(verbs::PROGRAM_REVIEW, form::PROGRAM_REVIEW, form::PROGRAM_ANSWER, Undo::Unstated),
         // A record's content is not replaced: a changed ladder is a new record, and no verb takes one back.
         write(verbs::LADDER_PUT, form::LADDER_PUT, form::LADDER_ANSWER, Undo::Unstated),
         // An intake by hand changes nothing of a paused or exited membership but its channels (the old rule of
