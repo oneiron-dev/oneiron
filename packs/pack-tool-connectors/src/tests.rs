@@ -76,3 +76,12 @@ fn a_finding_is_kept_as_its_rules_word_and_only_a_rule_other_than_the_text_bound
     assert_eq!(lifted.len(), 7, "seven rules may be lifted: {lifted:?}");
     assert!(!may_be_lifted("manifest text bound exceeded") && !may_be_lifted(UNRESOLVED));
 }
+
+/// A writing or destructive call whose end nobody can tell is never sent again: the exit's effect operation, the
+/// one every write and destructive call leaves through, is in `never_sent_again`; its read operation is not.
+#[test]
+fn a_write_or_destructive_call_that_may_have_left_is_never_sent_again_and_a_read_may_be() {
+    let decl = declaration();
+    assert!(decl.never_sent_again.contains(&(ports::EXIT, ports::EXIT_EFFECT)));
+    assert!(!decl.never_sent_again.contains(&(ports::EXIT, ports::EXIT_READ)));
+}

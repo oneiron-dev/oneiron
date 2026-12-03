@@ -32,6 +32,9 @@ pub fn declaration() -> Declaration {
     // One arming for each server: the job lists that server again, as the pack's own act at the server's place.
     d.jobs = vec![JobDecl::new(verbs::REFRESH_DUE, When::PerArming).at_its_subject().under_power(verbs::REFRESH_DUE)];
     d.ports_offered = vec![module_port(), exit_port()];
+    // A writing or destructive call that left, or may have left, is never sent again: an Owner's yes is no proof
+    // that the first one did not happen (the lead's ruling on line 1 of the reading). A read may be sent again.
+    d.never_sent_again = vec![(ports::EXIT, ports::EXIT_EFFECT)];
     d.words = Words {
         purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(),
         receipt_words: words::RECEIPT_WORDS.to_vec(),
