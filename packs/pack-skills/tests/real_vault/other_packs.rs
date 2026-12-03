@@ -88,6 +88,7 @@ fn with_the_shipper() -> Vault {
 /// The published form of a shipped skill, end to end: the pack declares `skills/<name>/SKILL.md` and hands the
 /// same bytes to `skills.save`. In the pack's own job the version is a candidate whose origin names the pack, and
 /// it loads only after a person admits it; the hash recorded is the hash the core pinned the declared file by.
+/// Not the owner's S44: the file names needs no version in use names, and a new need waits for a person.
 #[test]
 fn a_skill_file_a_pack_ships_in_its_own_job_is_a_candidate_of_that_pack_until_a_person_admits_it() {
     use pack_skills::forms::{ListArgs, Moved, SkillSeen, VersionArgs};
@@ -219,6 +220,7 @@ fn a_protected_mark_another_packs_body_hands_in_inside_the_owners_act_marks_noth
 fn an_admit_another_packs_body_makes_inside_the_owners_act_is_refused_as_a_call_of_no_person_and_the_owners_own_admit_lands() {
     use pack_skills::forms::{FilePart, Moved, SaveArgs, Saved, VersionArgs};
     let mut vault = with_the_relay();
+    crate::gate::hold_code(&mut vault); // a candidate by a person's save: the owner's S44 holds code only with the hold on
     let with_code = SaveArgs { files: vec![FilePart { path: "scripts/sort.sh".into(), bytes: b"sort\n".to_vec() }], ..save_args(skill_file_at("triage-inbox", "1.0.0", "Run the script.")) };
     let candidate: Saved = vault.owner(verbs::SAVE, &with_code, home());
     let marked: Saved = vault.owner(verbs::SAVE, &SaveArgs { protected: true, ..save_args(skill_file_at("triage-inbox", "1.0.1", "Read the newest five.")) }, home());

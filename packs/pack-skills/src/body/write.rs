@@ -15,6 +15,7 @@ use crate::needs::{admit_widens_needs, permission_labels};
 use crate::skill_file::{FileRole, read_skill_file};
 use crate::{fit_kinds, keys, kinds, receipt_words, verbs, words};
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::decls::pack::warnings::CODE_NOT_TESTED_YET as NOT_TESTED_YET;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{EntityId, NewEntity, NewRecord, RecordId, Source, WriteContext, WriterClass, record_key};
 use core_pack_api::rows::scope::{Place, level};
@@ -175,22 +176,29 @@ fn birth(act: &Act, born: Birth) -> Result<Answer, Refusal> {
     let held: Vec<String> = head.map(|version| permission_labels(&version.surface())).unwrap_or_default();
     let holds = |label: &str| by_a_person || held.iter().any(|held| held == label);
     let paths: Vec<String> = born.files.iter().map(|part| part.path.clone()).collect();
+    let hold_code = act.flag(&keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS);
     let kind = match act.name(&keys::FIT_KIND) {
         Some(kind) if kind == fit_kinds::RULE_FIT => FitKind::RuleFit,
         Some(kind) if kind == fit_kinds::UNREAD => FitKind::Unread,
         _ => FitKind::OwnerAsked,
     };
-    let fit = fit_package(&FitInput { kind, file_paths: &paths, surface: &surface, scan: &NO_SCAN, caller_holds: &holds, advisory_ids: &[], advisory_ask: act.flag(&keys::FIT_ADVISORY_ASK), analysis_bytes: act.int(&keys::FIT_ANALYSIS_BYTES) });
-    // Code that the fit cleared still waits while `skills.fit.code_lands_in_use` is off.
-    let code = file.role == FileRole::Callable || paths.iter().any(|path| path.starts_with("scripts/"));
-    let ready = fit.outcome == FitOutcome::Ready && (!code || act.flag(&keys::FIT_CODE_LANDS_IN_USE));
+    let fit = fit_package(&FitInput { kind, file_paths: &paths, surface: &surface, scan: &NO_SCAN, caller_holds: &holds, advisory_ids: &[], advisory_ask: act.flag(&keys::FIT_ADVISORY_ASK), analysis_bytes: act.int(&keys::FIT_ANALYSIS_BYTES), hold_code });
+    // The owner's S44: code that waits only for its tests (a program, a file a pack ships in its own job, whose
+    // bytes the core pinned at the Owner's install) comes into use at once with a warning, unless the hold is on.
+    let shipped = matches!(born.origin, Origin::Shipped { .. });
+    let code = shipped || file.role == FileRole::Callable || paths.iter().any(|path| path.starts_with("scripts/"));
+    let ready = fit.outcome == FitOutcome::Ready && !(code && hold_code);
     // A save in a person's act comes into use when nothing hit, also when another pack's body handed it in.
-    let state = life::born(act.in_a_persons_act(), ready);
+    let state = life::born(act.in_a_persons_act() || shipped, ready);
     let hits = u32::from(!ready);
     // The reason kept with the decision, in the old order: a rule hit, then code that waits, then the fit's own.
+    let bound = act.int(&keys::FIT_ANALYSIS_BYTES);
     let analysis = if fit.outcome == FitOutcome::Ready && !ready {
-        let held = format!("it carries code; code stays a candidate while {} is off", keys::FIT_CODE_LANDS_IN_USE);
-        held.chars().take(act.int(&keys::FIT_ANALYSIS_BYTES)).collect()
+        let held = format!("it carries code; code stays a candidate while {} is on", keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS);
+        held.chars().take(bound).collect()
+    } else if code && state == SkillState::InUse {
+        let warned = format!("{}: in use before its tests passed, {} is off; {}", NOT_TESTED_YET, keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS, fit.analysis);
+        warned.chars().take(bound).collect()
     } else {
         fit.analysis
     };
@@ -248,6 +256,7 @@ fn birth(act: &Act, born: Birth) -> Result<Answer, Refusal> {
         batch = beside(act, batch, id, key.clone(), kinds::FILE, cx.place, &file_row)?.use_blob(key, blob);
     }
     let word = match (state, hits) {
+        (SkillState::InUse, _) if code => receipt_words::CODE_NOT_TESTED_YET,
         (SkillState::InUse, _) => receipt_words::ADMITTED,
         (_, 0) => receipt_words::CANDIDATE,
         _ => receipt_words::CANDIDATE_ON_HIT,

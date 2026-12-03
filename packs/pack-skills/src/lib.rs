@@ -96,8 +96,11 @@ pub mod keys {
     pub const PROTECTED_AGENT_ADMIT: Name = Name::new("skills.protected.agent_or_verdict_admit");
     /// RISKY: which fit a save runs (`skills.fit.rule_fit`, `skills.fit.owner_asked`, `skills.fit.unread`).
     pub const FIT_KIND: Name = Name::new("skills.fit.kind");
-    /// RISKY: a skill with a program lands in use before its sandbox test passed.
-    pub const FIT_CODE_LANDS_IN_USE: Name = Name::new("skills.fit.code_lands_in_use");
+    /// RISKY, off by default: code a save brings (a `scripts/` file, a callable's program, a file a pack ships in
+    /// its own job) waits as a candidate until a person admits it. Off: it comes into use at once and its kept
+    /// analysis carries the core's warning `pack.code_not_tested_yet`. The pack's own copy of the core's Setting
+    /// `pack.hold_code_until_its_tests_pass`, which a body cannot read (need SKILLS-READ-CORE-HOLD).
+    pub const HOLD_CODE_UNTIL_ITS_TESTS_PASS: Name = Name::new("skills.hold_code_until_its_tests_pass");
     /// RISKY: a dependency advisory on taken bytes lands them as a candidate.
     pub const FIT_ADVISORY_ASK: Name = Name::new("skills.fit.advisory_ask");
     /// Bytes of the fit's analysis kept with its decision.
@@ -132,6 +135,10 @@ pub mod receipt_words {
     pub const CANDIDATE: Name = Name::new("skills.candidate");
     /// A save landed as a candidate because the fit step found a rule hit or asks a person.
     pub const CANDIDATE_ON_HIT: Name = Name::new("skills.candidate_on_hit");
+    /// A version with code came into use at once, before its tests passed: the owner's S44 with
+    /// `skills.hold_code_until_its_tests_pass` off. The pack's word for the core's warning `pack.code_not_tested_yet`
+    /// (a pack's words stand under its own name).
+    pub const CODE_NOT_TESTED_YET: Name = Name::new("skills.code_not_tested_yet");
     /// The same bytes under the same name are already held here: nothing was written.
     pub const DUPLICATE: Name = Name::new("skills.duplicate");
     pub const STALE: Name = Name::new("skills.stale");
@@ -141,7 +148,7 @@ pub mod receipt_words {
     pub const RESTORED: Name = Name::new("skills.restored");
     pub const LOADED: Name = Name::new("skills.loaded");
 
-    pub const ALL: &[Name] = &[ADMITTED, CANDIDATE, CANDIDATE_ON_HIT, DUPLICATE, STALE, REVERTED, REJECTED, ARCHIVED, RESTORED, LOADED];
+    pub const ALL: &[Name] = &[ADMITTED, CODE_NOT_TESTED_YET, CANDIDATE, CANDIDATE_ON_HIT, DUPLICATE, STALE, REVERTED, REJECTED, ARCHIVED, RESTORED, LOADED];
 }
 
 /// The words a refusal of this pack can end in.

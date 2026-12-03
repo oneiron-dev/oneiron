@@ -56,6 +56,7 @@ fn the_real_board_builds_a_frame_whose_skills_section_shows_the_skill_in_use_tha
     // The core's search finds a row by any word it shares with the message: this one shares none in its name and
     // its text (and the pack's own bookkeeping of a version is no word the search meets).
     let _other: Saved = vault.owner(verbs::SAVE, &save_args(skill_file("triage-inbox", "Read ten.")), home());
+    crate::gate::hold_code(&mut vault); // a candidate by a person's save: the owner's S44 holds code only with the hold on
     let with_code = pack_skills::forms::SaveArgs { files: vec![pack_skills::forms::FilePart { path: "scripts/sow.sh".into(), bytes: b"sow\n".to_vec() }], ..save_args(skill_file("order-seeds", "Order the seeds in January.")) };
     let candidate: Saved = vault.owner(verbs::SAVE, &with_code, home());
     assert_eq!(candidate.state, pack_skills::forms::SkillState::Candidate);

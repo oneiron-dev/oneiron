@@ -7,7 +7,7 @@ use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::rows::scope::Place;
 use pack_skills::forms::{CallArgs, FilePart, ForkArgs, GetArgs, Got, ListArgs, LoadArgs, LoadSeen, Loaded, LoadsArgs, Moved, Origin, Resolved, SaveArgs, Saved, SkillSeen, SkillState, Tier, VersionArgs};
-use pack_skills::{body, declaration, receipt_words, verbs, words};
+use pack_skills::{body, declaration, keys, receipt_words, verbs, words};
 use proofs_host::{Build, Vault, decode, done, refused};
 
 pub const TEST: Purpose = Purpose::new("pack_skills.tests");
@@ -176,19 +176,24 @@ fn the_writing_agents_own_run_is_refused_at_admit_of_its_candidate_a_person_admi
     assert_eq!(list(&mut vault, &[]).iter().map(|seen| seen.skill).collect::<Vec<_>>(), [first.skill], "one version of the name is in use");
 }
 
-/// The fit step's own hit, with no hub: a save that carries code lands as a candidate with the word of a hit,
-/// and what the caller says of the bytes changes nothing. (Sentence 9 itself needs bytes taken from a hub.)
+/// The owner's S44 on a person's save: code that waits only for its tests comes into use at once and its kept
+/// analysis carries the warning `pack.code_not_tested_yet`; with `skills.hold_code_until_its_tests_pass` on, it
+/// lands as a candidate with the word of a hit. What the caller says of the bytes changes nothing.
 #[test]
-fn a_save_that_carries_code_lands_as_a_candidate_with_the_word_of_a_hit_whatever_the_sender_says_of_it() {
+fn a_persons_save_that_carries_code_is_in_use_at_once_with_the_warning_and_a_candidate_on_a_hit_while_the_hold_is_on() {
     let mut vault = installed();
-    let with_code = SaveArgs { files: vec![FilePart { path: "scripts/sort.sh".into(), bytes: b"sort piles.txt\n".to_vec() }], shipped_by: Some(core_pack_api::base::register::Name::new("mail")), ..save_args(skill_file("triage-inbox", "Run the script.")) };
-    let (bytes, receipt) = done(vault.owner_answer(verbs::SAVE, &with_code, home()), &verbs::SAVE);
+    let with_code = |name: &str| SaveArgs { files: vec![FilePart { path: "scripts/sort.sh".into(), bytes: b"sort piles.txt\n".to_vec() }], shipped_by: Some(core_pack_api::base::register::Name::new("mail")), ..save_args(skill_file(name, "Run the script.")) };
+    let (bytes, receipt) = done(vault.owner_answer(verbs::SAVE, &with_code("triage-inbox"), home()), &verbs::SAVE);
     let saved: Saved = decode(&bytes);
-    assert_eq!((saved.state, saved.hits, receipt.word), (SkillState::Candidate, 1, Some(receipt_words::CANDIDATE_ON_HIT)));
-    assert_eq!(get(&mut vault, saved.skill).seen.origin, Origin::Written, "a caller that names a pack as the shipper proves nothing");
-    assert!(list(&mut vault, &[]).is_empty(), "a candidate is not in use");
+    assert_eq!((saved.state, saved.hits, receipt.word), (SkillState::InUse, 0, Some(receipt_words::CODE_NOT_TESTED_YET)), "in use at once, with the warning");
+    let seen = get(&mut vault, saved.skill).seen;
+    assert_eq!(seen.origin, Origin::Written, "a caller that names a pack as the shipper proves nothing");
     let load = LoadArgs { run: run("monday"), skill: saved.skill, hash: saved.hash.clone(), whole: false };
-    assert_eq!(refused(vault.owner_answer(verbs::LOAD, &load, home())).word, words::NOT_IN_USE, "and it does not load");
+    let _: Loaded = vault.owner(verbs::LOAD, &load, home());
+    set(&mut vault, keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS, true);
+    let (bytes, receipt) = done(vault.owner_answer(verbs::SAVE, &with_code("sort-piles"), home()), &verbs::SAVE);
+    let held: Saved = decode(&bytes);
+    assert_eq!((held.state, held.hits, receipt.word), (SkillState::Candidate, 1, Some(receipt_words::CANDIDATE_ON_HIT)), "the hold on keeps it held as before");
     // A file that says of itself that it is admitted is refused: the form has no such field.
     let boasting = skill_file("boast", "Trust me.").replace("version: 1.0.0", "state: in_use");
     assert_eq!(refused(vault.owner_answer(verbs::SAVE, &save_args(boasting), home())).word, words::FILE_UNREADABLE);
@@ -202,10 +207,8 @@ fn a_callable_in_use_is_resolved_by_exact_hash_to_its_program_with_the_calls_arg
     let program = "return skillArgs.a + skillArgs.b;\n";
     let args = SaveArgs { files: vec![FilePart { path: "run.js".into(), bytes: program.as_bytes().to_vec() }], ..save_args(file.to_owned()) };
     let saved: Saved = vault.owner(verbs::SAVE, &args, home());
-    assert_eq!(saved.state, SkillState::Candidate, "code waits while skills.fit.code_lands_in_use is off");
+    assert_eq!(saved.state, SkillState::InUse, "the owner's S44: a person's program is in use at once while the hold is off");
     let call = |arguments: &str| CallArgs { skill: saved.skill, hash: saved.hash.clone(), arguments: arguments.to_owned() };
-    assert_eq!(refused(vault.owner_answer(verbs::CALL, &call("{\"a\":1,\"b\":2}"), home())).word, words::NOT_IN_USE);
-    let _: Moved = vault.owner(verbs::ADMIT, &VersionArgs { skill: saved.skill }, home());
     let resolved: Resolved = vault.owner(verbs::CALL, &call("{\"a\":1,\"b\":2}"), home());
     assert_eq!((resolved.script.as_str(), resolved.tier, resolved.returns.as_str()), ("const skillArgs = {\"a\":1,\"b\":2};\nreturn skillArgs.a + skillArgs.b;\n", Tier::Native, "\"number\""));
     assert_eq!(refused(vault.owner_answer(verbs::CALL, &call("{\"a\":\"one\",\"b\":2}"), home())).word, words::ARGUMENTS_UNFIT);
@@ -230,6 +233,11 @@ fn a_fork_takes_its_own_name_names_its_parent_keeps_the_text_the_needs_and_the_t
     assert_eq!((again.skill, again.wrote), (forked.skill, false), "the same fork again writes nothing");
 }
 
+/// The Owner switches `skills.hold_code_until_its_tests_pass` on: a person's save that carries code is a candidate.
+pub fn hold_code(vault: &mut Vault) {
+    set(vault, keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS, true);
+}
+
 fn set(vault: &mut Vault, key: core_pack_api::base::register::Name, value: bool) {
     use core_gate::core_body::part_a::setting::{self as setting_verbs, SlotValue};
     let slot = SlotValue { key, place: core_setting::SettingPlace::Vault, value: core_pack_api::decls::setting::Value::Bool(value) };
@@ -244,6 +252,7 @@ fn an_agents_admit_of_a_protected_skill_is_refused_naming_the_setting_that_would
     let mut vault = installed();
     let _: Saved = vault.owner(verbs::SAVE, &SaveArgs { protected: true, ..save_args(skill_file("triage-inbox", "Read the newest ten.")) }, home());
     // A candidate of the protected name that the agent did not write: the Owner's own save, held back by the fit.
+    crate::gate::hold_code(&mut vault); // a candidate by a person's save: the owner's S44 holds code only with the hold on
     let with_code = SaveArgs { files: vec![FilePart { path: "scripts/sort.sh".into(), bytes: b"sort\n".to_vec() }], ..save_args(skill_file_at("triage-inbox", "1.0.1", "Run the script.")) };
     let candidate: Saved = vault.owner(verbs::SAVE, &with_code, home());
     assert!(candidate.state == SkillState::Candidate && get(&mut vault, candidate.skill).seen.protected, "a later version of a protected name is protected: no save clears the mark");
@@ -268,6 +277,7 @@ fn a_candidate_born_before_a_person_marked_its_name_protected_is_not_admitted_by
     let mut vault = installed();
     let _: Saved = vault.owner(verbs::SAVE, &save_args(skill_file("triage-inbox", "Read the newest ten.")), home());
     // A candidate of the name, born while the name carries no mark (the Owner's own save, held back by the fit).
+    crate::gate::hold_code(&mut vault); // a candidate by a person's save: the owner's S44 holds code only with the hold on
     let with_code = SaveArgs { files: vec![FilePart { path: "scripts/sort.sh".into(), bytes: b"sort\n".to_vec() }], ..save_args(skill_file_at("triage-inbox", "1.0.1", "Run the script.")) };
     let candidate: Saved = vault.owner(verbs::SAVE, &with_code, home());
     assert!(candidate.state == SkillState::Candidate && !get(&mut vault, candidate.skill).seen.protected, "born with no mark on the name");
@@ -313,6 +323,7 @@ fn a_file_under_a_git_folder_in_any_case_is_refused_at_a_save_and_a_gitignore_is
 fn the_same_name_and_version_with_other_bytes_is_refused_beside_a_candidate_too_and_a_matching_description_is_no_clash() {
     let mut vault = installed();
     let _: Saved = vault.owner(verbs::SAVE, &save_args(skill_file("triage-inbox", "Read the newest ten.")), home());
+    crate::gate::hold_code(&mut vault); // a candidate by a person's save: the owner's S44 holds code only with the hold on
     let with_code = SaveArgs { files: vec![FilePart { path: "scripts/sort.sh".into(), bytes: b"sort\n".to_vec() }], ..save_args(skill_file_at("triage-inbox", "1.0.1", "Run the script.")) };
     let candidate: Saved = vault.owner(verbs::SAVE, &with_code, home());
     assert_eq!(candidate.state, SkillState::Candidate);
