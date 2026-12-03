@@ -195,7 +195,14 @@ impl Act<'_> {
         let (RecordId(record), batch) = self.core.memory().put_record(self.view, self.kind(&kinds::SUBMISSION), &writer, new)?;
         let ballot = ballot_id(team.row.team, BallotSort::Submission, &[&me]);
         let row = BallotRow { task: args.task, team: args.team, ballot, sort: BallotSort::Submission, member: self.me(), record: Some(record), harness: args.harness, model: args.model, bid: args.bid, score: None, charged: None };
-        let batch = batch.and(self.put_ballot(&team, &[b"submission/".as_slice(), &me].concat(), &row)?);
+        let mut batch = batch.and(self.put_ballot(&team, &[b"submission/".as_slice(), &me].concat(), &row)?);
+        // The member's submission before this one is set aside: archived, never deleted.
+        let before = self.ballots(&team).into_iter().find(|ballot| ballot.row.sort == BallotSort::Submission && ballot.row.member == self.me()).and_then(|ballot| ballot.row.record);
+        if let Some(earlier) = before.filter(|earlier| *earlier != record) {
+            if self.core.memory().read_row(self.view, &record_key(RecordId(earlier))).is_some() {
+                batch = batch.and(self.core.memory().archive(self.view, &writer, &record_key(RecordId(earlier)))?);
+            }
+        }
         Ok(done(&BallotPut { ballot }, batch)?.ending_in(receipts::SUBMITTED))
     }
 

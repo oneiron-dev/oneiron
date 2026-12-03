@@ -4,6 +4,7 @@
 use super::{Act, Nested, done, encode, refuse};
 use crate::cut::{CutRefusal, order_of_a_cut};
 use crate::forms::{self, Applied, Cut, CutArgs, LaunchRow, LaunchSeen, MarkRow, PlanRecord, PlanRef, PlanSeen, PlanState, TaskSpec, Withdrawn};
+use crate::team_shape::{CoordinationPattern, TeamShape};
 use crate::{ceilings, keys, kinds, leans_on, purposes, receipts, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
@@ -56,6 +57,17 @@ fn refused(refusal: CutRefusal) -> Refusal {
     }
 }
 
+/// A shape from its token: `solo`, or a team's pattern, `:` and its width.
+fn shape_of(token: &str) -> Option<TeamShape> {
+    let (pattern, width) = match token.split_once(':') {
+        Some((pattern, width)) => (pattern, width.parse::<u32>().ok()?),
+        None => (token, 1),
+    };
+    let pattern = CoordinationPattern::from_token(pattern)?;
+    // A token reads back to itself: solo carries no width, a team always does.
+    (TeamShape { pattern, width }.token() == token.trim().to_ascii_lowercase()).then_some(TeamShape { pattern, width })
+}
+
 fn order(specs: &[TaskSpec]) -> Result<Vec<usize>, Refusal> {
     let pairs: Vec<(&str, &[String])> = specs.iter().map(|spec| (spec.key.as_str(), spec.waits_on.as_slice())).collect();
     order_of_a_cut(&pairs).map_err(refused)
@@ -70,6 +82,12 @@ impl Act<'_> {
         self.fits("the plan's title", args.title.len(), &keys::LINE_BYTES_MAX)?;
         self.under("the rows a cut is written from", args.written_from.len(), ceilings::SOURCES)?;
         order(&args.specs)?;
+        // The choices the cut was made with hold together: a shape that reads back, at a width it admits.
+        self.fits("the models of a plan's choices", args.choices.models.len(), &keys::SHAPE_MODELS_MAX)?;
+        let shape = if args.choices.shape.trim().is_empty() { Some(TeamShape::SOLO) } else { shape_of(&args.choices.shape) };
+        if !shape.is_some_and(|shape| shape.width == args.choices.width.max(1) && shape.pattern.admits_width(shape.width)) {
+            return Err(refuse(words::INPUT_UNREADABLE, format!("the shape {:?} at the width {} is no shape a team can run", args.choices.shape, args.choices.width)));
+        }
         for spec in &args.specs {
             if spec.line.trim().is_empty() {
                 return Err(refuse(words::INPUT_UNREADABLE, format!("the task {:?} has no line", spec.key)));

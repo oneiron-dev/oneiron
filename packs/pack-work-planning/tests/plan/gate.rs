@@ -144,7 +144,8 @@ fn a_vote_by_three_members_gives_three_ballots_one_count_and_one_pick_and_the_lo
     let (ann, bo, cy) = (plans.member("Ann", Some(project())), plans.member("Bo", Some(project())), plans.member("Cy", Some(project())));
     let task = plans.task(None, "name the new variety", Role::Task);
     let team = team_of(&mut plans, task, "vote", &[&ann, &bo, &cy], None).team;
-    for (member, what) in [(&ann, "the name amber"), (&bo, "the name russet"), (&cy, "the name pippin")] {
+    // A member's later submission stands in place of the one before, which is archived and kept.
+    for (member, what) in [(&ann, "the name ochre"), (&ann, "the name amber"), (&bo, "the name russet"), (&cy, "the name pippin")] {
         submit(&mut plans, member, task, team, what);
     }
     for (voter, choice) in [(&ann, &bo), (&bo, &bo)] {
@@ -176,7 +177,8 @@ fn a_vote_by_three_members_gives_three_ballots_one_count_and_one_pick_and_the_lo
     let mut expected = vec![(ann.id, Some("the name amber"), true), (bo.id, Some("the name russet"), false), (cy.id, Some("the name pippin"), true)];
     expected.sort();
     assert_eq!(submissions, expected, "the losers' results are archived and still read; the pick's stands");
-    assert_eq!((plans.rows_of("plan.ballot"), plans.rows_of("plan.submission")), (7, 3), "three votes, three submissions and one pick are stored: nothing was destroyed");
+    assert_eq!((plans.rows_of("plan.ballot"), plans.rows_of("plan.submission")), (7, 4), "three votes, three submissions and one pick, and every result ever handed in: nothing was destroyed");
+    assert!(plans.holding(b"the name ochre").contains(&"memory.record (plan.submission)".to_owned()), "the submission that was set aside is kept");
     assert!(plans.holding(b"the name amber").contains(&"memory.record (plan.submission)".to_owned()), "an archived result's words are still stored");
     // The pick is written once.
     assert_eq!(plans.refused(None, verbs::TEAM_RECORD, &RecordArgs { task, team, pick: Some(ann.id), score: None, charged: None, digest: None }).word, words::TEAM_FINISHED);

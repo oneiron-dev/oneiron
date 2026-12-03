@@ -150,7 +150,7 @@ impl Act<'_> {
                 definition: Some(*definition),
             })
             .collect();
-        let cut = CutArgs { title: format!("{name}: {}", args.line), goal: None, role: crate::forms::tasks::Role::Task, specs, choices: Choices { shape: "rotation".into(), models: Vec::new(), width: 1 }, budget_ask: None, written_from: vec![workflow_key(args.workflow)] };
+        let cut = CutArgs { title: format!("{name}: {}", args.line), goal: None, role: crate::forms::tasks::Role::Task, specs, choices: Choices { shape: "solo".into(), models: Vec::new(), width: 1 }, budget_ask: None, written_from: vec![workflow_key(args.workflow)] };
         let binds = vec![workflow_key(args.workflow)];
         let plan = match self.nested::<_, Cut>(&verbs::CUT, &cut, binds.clone())? {
             Nested::Done(cut) => cut.plan,

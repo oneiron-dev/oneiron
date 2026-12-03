@@ -229,6 +229,15 @@ fn a_withdrawn_plan_is_not_applied_an_applied_plan_is_not_withdrawn_and_a_cut_ov
     let mut many = cut("many handles");
     many.specs[0].read_first = (0..17).map(|n| format!("handle-{n}")).collect();
     assert!(plans.refused(Some(&bea), verbs::CUT, &many).why.contains(keys::READ_FIRST_MAX.as_str()));
+    // The choices of a cut hold together: a shape that reads back, at a width it admits.
+    for (shape, width) in [("vote:2", 2), ("vote:3", 4), ("solo:1", 1), ("parliament:5", 5)] {
+        let mut odd = cut("an odd shape");
+        odd.choices = forms::Choices { shape: shape.into(), models: Vec::new(), width };
+        assert_eq!(plans.refused(Some(&bea), verbs::CUT, &odd).word, words::INPUT_UNREADABLE, "{shape} at {width}");
+    }
+    let mut voted = cut("a vote of three");
+    voted.choices = forms::Choices { shape: "vote:3".into(), models: vec!["stand-in-model".into()], width: 3 };
+    plans.cut(Some(&bea), &voted);
     // A goal that is no task at this place is refused in the tasks pack's own word, and nothing is stored.
     let before = plans.rows_of("plan.plan");
     let stranger = cut_of("a plan of nothing", Some(Id::of(core_pack_api::base::fingerprint::Purpose::new("plan.tests"), &[b"no task"])), vec![spec("build", "dig the trenches", &[])]);
