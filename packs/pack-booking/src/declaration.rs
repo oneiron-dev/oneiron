@@ -1,0 +1,139 @@
+//! The declaration of the booking pack: everything the core carries it by. Data only.
+
+use crate::forms::names as form;
+use crate::{PACK, calendar, effects, keys, kinds, payment, purposes, receipts, verbs, words};
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+use core_pack_api::decls::grant::roles::{ADMIN, DELEGATE};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM, TABLE_ENTITY};
+use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, Shape};
+use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
+
+/// The version of this pack's declaration.
+pub const VERSION: Version = Version::new(0, 1, 0);
+
+/// Today's numbers, read from the old code.
+pub mod defaults {
+    /// `HOLD_TTL_SECS` (old `booking/lifecycle/transition.rs`): 300 seconds.
+    pub const HOLD_TTL_SECS: i64 = 300;
+    /// The old public view's fixed prefix (`booking/public_lens.rs`): 128 slots.
+    pub const PUBLIC_SLOTS_PAGE_SIZE: i64 = 128;
+    /// `MAX_ALLOWED_DURATIONS` (old `booking/config.rs`): 8.
+    pub const EVENT_TYPE_MAX_LENGTHS: i64 = 8;
+    /// The pad around a taken slot (old `booking/lifecycle/occurrence.rs`): one day.
+    pub const CONFIRM_ALTERNATIVES_PAD_SECS: i64 = 86_400;
+}
+
+/// The friend-hangout preset row, bytes unchanged from the old repository
+/// (`crates/oneiron/src/booking/companion_preset/presets/friend_hangout_v1.json`).
+pub const FRIEND_HANGOUT_PRESET: &[u8] = include_bytes!("../presets/friend_hangout_v1.json");
+
+/// The text for models that says what the pack is for.
+pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
+
+/// The pack's declaration.
+pub fn declaration() -> Declaration {
+    let mut d = Declaration::new(PACK, VERSION);
+    d.body = BodyForm::Compiled;
+    d.kinds = declared_kinds();
+    d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }];
+    d.verbs = declared_verbs();
+    d.keys = declared_keys();
+    d.ports_offered = vec![payment_port()];
+    d.words = Words {
+        purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(),
+        receipt_words: receipts::ALL.to_vec(),
+        error_words: words::ALL.to_vec(),
+        role_presets: role_presets(),
+    };
+    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT), FileDecl::of("presets/friend_hangout_v1.json", FRIEND_HANGOUT_PRESET)];
+    d
+}
+
+/// The port `booking.payment`: six operations a payment connector pack fills, one filler for each vault. All
+/// answer inside the vault; the connector declares its own requests that leave it.
+fn payment_port() -> PortDecl {
+    let op = |name: Name, request: Name, answer: Name| PortOperation::new(name, Reach::Inside, request, answer);
+    PortDecl::new(payment::PORT, form::PAYMENT_REF, form::PAYMENT_SEEN)
+        .with(op(payment::OPEN, form::PAYMENT_OPEN, form::PAYMENT_SEEN))
+        .with(op(payment::READ, form::PAYMENT_REF, form::PAYMENT_SEEN))
+        .with(op(payment::CAPTURE, form::PAYMENT_CAPTURE, form::PAYMENT_SEEN))
+        .with(op(payment::VOID, form::PAYMENT_REF, form::PAYMENT_SEEN))
+        .with(op(payment::REFUND, form::PAYMENT_REFUND, form::PAYMENT_SEEN))
+        .with(op(payment::FIND_REFUNDS, form::PAYMENT_REF, form::REFUNDS_FOUND))
+}
+
+/// The kinds. The event type and the page are Entities of Memory's with their terms as the document; the four
+/// claims are about `calendar`'s event and go with its erase (a claim's key starts with its subject); the tables
+/// hold ids, states and moments.
+fn declared_kinds() -> Vec<KindDecl> {
+    let entity = |name: Name, with: &[Name]| {
+        let mut kind = KindDecl::new(name, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
+        kind.erased_with = with.iter().cloned().chain([KIND_LINEAGE, KIND_ARCHIVE_MARK]).collect();
+        kind
+    };
+    let claim = |name: Name| {
+        let mut claim = KindDecl::new(name, TABLE_CLAIM, Shape::Claim);
+        claim.indexed = Indexed { words: false, vector: false, graph: true };
+        claim
+    };
+    vec![
+        entity(kinds::EVENT_TYPE, &[]),
+        entity(kinds::PAGE, &[kinds::PAGE_STATE]),
+        KindDecl::new(kinds::PAGE_STATE, kinds::PAGE_STATE, Shape::Table),
+        claim(kinds::STATUS),
+        claim(kinds::EVENT_TYPE_REF),
+        claim(kinds::BOOKER),
+        claim(kinds::SOURCE_PAGE),
+        KindDecl::new(kinds::BOOKING, kinds::BOOKING, Shape::Table).goes_with(&[calendar::EVENT]),
+        KindDecl::new(kinds::TOKEN, kinds::TOKEN, Shape::Table).goes_with(&[calendar::EVENT]),
+        KindDecl::new(kinds::HOLD, kinds::HOLD, Shape::Table),
+    ]
+}
+
+/// The verbs.
+fn declared_verbs() -> Vec<VerbDecl> {
+    let fx = [effects::ROWS];
+    let write = |name: Name, input, output, undo| VerbDecl::write(name, input, output, REVERSIBLE_WORK, undo, &fx);
+    vec![
+        VerbDecl::read(verbs::SLOTS, form::SLOTS_QUERY, form::SLOTS_SHOWN),
+        VerbDecl::read(verbs::BOOKING_READ, form::BOOKING_REF, form::BOOKING_SEEN),
+        write(verbs::HOLD, form::HOLD_ASK, form::HELD, Undo::Unstated),
+        write(verbs::CONFIRM, form::CONFIRM_ASK, form::CONFIRMED, Undo::ByVerb { verb: verbs::CANCEL }),
+        write(verbs::RESCHEDULE, form::MOVE_ASK, form::MOVED, Undo::ByVerb { verb: verbs::RESCHEDULE }),
+        write(verbs::CANCEL, form::CANCEL_ASK, form::CANCELLED, Undo::OneWay),
+        write(verbs::EVENT_TYPE_PUT, form::EVENT_TYPE_PUT, form::EVENT_TYPE_STORED, Undo::ByVerb { verb: verbs::EVENT_TYPE_PUT }),
+        write(verbs::PAGE_PUT, form::PAGE_PUT, form::PAGE_STORED, Undo::ByVerb { verb: verbs::PAGE_PUT }),
+        write(verbs::PAGE_PUBLISH, form::PAGE_REF, form::PUBLISHED, Undo::ByVerb { verb: verbs::PAGE_UNPUBLISH }),
+        write(verbs::PAGE_UNPUBLISH, form::PAGE_REF, form::PAGE_STORED, Undo::ByVerb { verb: verbs::PAGE_PUBLISH }),
+    ]
+}
+
+/// The Setting keys, each with today's number.
+fn declared_keys() -> Vec<KeyDecl> {
+    let int = |name, n: i64| KeyDecl::new(name, Value::Int(n), Value::Int(n), CompareRule::NotComparable).at(&[PlaceKind::Vault]);
+    vec![
+        int(keys::HOLD_TTL_SECS, defaults::HOLD_TTL_SECS),
+        int(keys::PUBLIC_SLOTS_PAGE_SIZE, defaults::PUBLIC_SLOTS_PAGE_SIZE),
+        int(keys::EVENT_TYPE_MAX_LENGTHS, defaults::EVENT_TYPE_MAX_LENGTHS),
+        int(keys::CONFIRM_ALTERNATIVES_PAD_SECS, defaults::CONFIRM_ALTERNATIVES_PAD_SECS),
+    ]
+}
+
+/// The Owner holds every power. An admin and an agent's Grant (`delegate`): all but the publish (the brief's
+/// preset row; the design's choice 3: a preset, not a lock).
+fn role_presets() -> Vec<RolePreset> {
+    let all = [
+        verbs::SLOTS,
+        verbs::BOOKING_READ,
+        verbs::HOLD,
+        verbs::CONFIRM,
+        verbs::RESCHEDULE,
+        verbs::CANCEL,
+        verbs::EVENT_TYPE_PUT,
+        verbs::PAGE_PUT,
+        verbs::PAGE_UNPUBLISH,
+    ];
+    [ADMIN, DELEGATE].into_iter().map(|role| RolePreset { role, powers: all.iter().cloned().collect() }).collect()
+}

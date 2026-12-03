@@ -1,0 +1,434 @@
+//! The pack's forms: every verb's input and output and the forms of the port `booking.payment` (postcard, inside
+//! the core's frame, fields in the order written; an enum's variants are numbered in the order written, from 0),
+//! and the rows of its own tables (the stored form by name).
+//!
+//! A visitor's read has no field of an event (old `booking/public_lens.rs`, BOOK-I7): a slot is two instants.
+
+use crate::deposit_terms::DepositTerms;
+use crate::event_type::EventType;
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::scope::Place;
+use serde::{Deserialize, Serialize};
+
+/// The names of the forms, as the declaration lists them.
+pub mod names {
+    use core_pack_api::base::register::Name;
+    pub const SLOTS_QUERY: Name = Name::new("booking.form.slots_query");
+    pub const SLOTS_SHOWN: Name = Name::new("booking.form.slots_shown");
+    pub const HOLD_ASK: Name = Name::new("booking.form.hold_ask");
+    pub const HELD: Name = Name::new("booking.form.held");
+    pub const CONFIRM_ASK: Name = Name::new("booking.form.confirm_ask");
+    pub const CONFIRMED: Name = Name::new("booking.form.confirmed");
+    pub const CANCEL_ASK: Name = Name::new("booking.form.cancel_ask");
+    pub const CANCELLED: Name = Name::new("booking.form.cancelled");
+    pub const MOVE_ASK: Name = Name::new("booking.form.move_ask");
+    pub const MOVED: Name = Name::new("booking.form.moved");
+    pub const BOOKING_REF: Name = Name::new("booking.form.booking_ref");
+    pub const BOOKING_SEEN: Name = Name::new("booking.form.booking_seen");
+    pub const EVENT_TYPE_PUT: Name = Name::new("booking.form.event_type_put");
+    pub const EVENT_TYPE_STORED: Name = Name::new("booking.form.event_type_stored");
+    pub const PAGE_PUT: Name = Name::new("booking.form.page_put");
+    pub const PAGE_REF: Name = Name::new("booking.form.page_ref");
+    pub const PAGE_STORED: Name = Name::new("booking.form.page_stored");
+    pub const PUBLISHED: Name = Name::new("booking.form.published");
+    pub const FILLER: Name = Name::new("booking.form.payment_filler");
+    pub const CHECKOUT_ASK: Name = Name::new("booking.form.checkout_ask");
+    pub const CHECKOUT_OPENED: Name = Name::new("booking.form.checkout_opened");
+    pub const DEPOSIT_RETURN: Name = Name::new("booking.form.deposit_return");
+    pub const DEPOSIT_SEEN: Name = Name::new("booking.form.deposit_seen");
+    pub const PAYMENT_OPEN: Name = Name::new("booking.form.payment_open");
+    pub const PAYMENT_REF: Name = Name::new("booking.form.payment_ref");
+    pub const PAYMENT_CAPTURE: Name = Name::new("booking.form.payment_capture");
+    pub const PAYMENT_REFUND: Name = Name::new("booking.form.payment_refund");
+    pub const PAYMENT_SEEN: Name = Name::new("booking.form.payment_seen");
+    pub const REFUNDS_FOUND: Name = Name::new("booking.form.refunds_found");
+    /// The input of a job's firing and of the entry that hears: the core's frame.
+    pub const CORE_FRAME: Name = Name::new("booking.form.core_frame");
+    /// The output of a job and of the entry that hears: how many rows it changed.
+    pub const COUNT: Name = Name::new("booking.form.count");
+}
+
+// ---------------------------------------------------------------------------------------------
+// The visitor's verbs
+// ---------------------------------------------------------------------------------------------
+
+/// `booking.slots` (read): the offer of slots of one event type of one published page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlotsQuery {
+    /// The page's id ([`PageStored::page`]).
+    pub page: Id,
+    /// The page's token, as `booking.page.publish` answered it once.
+    pub page_token: String,
+    /// The event type's id; one the page offers.
+    pub event_type: Id,
+    /// The window asked, UNIX seconds, both ends inside.
+    pub from_utc: u64,
+    pub to_utc: u64,
+    /// The visitor's zone (IANA): caps count by its days and weeks.
+    pub visitor_zone: String,
+    /// One of the event type's lengths; `None`: its default length.
+    pub duration_min: Option<u16>,
+    /// The page's cursor ([`SlotsShown::next`]); `None`: from the start.
+    pub cursor: Option<u32>,
+}
+
+/// One slot: two instants and whether it lies in a host's preferred hours. No field of an event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlotShown {
+    pub start_utc: u64,
+    /// The first second after the slot.
+    pub end_utc: u64,
+    pub preferred: bool,
+}
+
+/// Which cap filled a day or a week.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CapShown {
+    Daily,
+    Weekly,
+}
+
+/// A day of the visitor's zone that a cap filled: its date as the solver says it, and the cap.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FullDayShown {
+    pub date: String,
+    pub cap: CapShown,
+}
+
+/// The answer of `booking.slots`: at most `booking.public.slots_page_size` slots in the solver's order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlotsShown {
+    pub slots: Vec<SlotShown>,
+    pub full_days: Vec<FullDayShown>,
+    /// The slots come from the event type's flex windows.
+    pub flex_used: bool,
+    /// The cursor of the next page; `None`: this was the last.
+    pub next: Option<u32>,
+}
+
+/// `booking.hold` (write): hold one offered slot for one session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HoldAsk {
+    pub page: Id,
+    pub page_token: String,
+    pub event_type: Id,
+    pub start_utc: u64,
+    /// The first second after the slot.
+    pub end_utc: u64,
+    pub visitor_zone: String,
+    /// The session's digest: the caller makes it; a second hold of the same session and event type replaces the
+    /// first.
+    pub session: Id,
+}
+
+/// The answer of `booking.hold`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Held {
+    pub hold: Id,
+    pub expires_at: u64,
+}
+
+/// `booking.confirm` (write): confirm a held slot. The booker's address is the ONE recipient in the frame
+/// (`ActInput::recipients`); the form holds no address and no name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfirmAsk {
+    pub page: Id,
+    pub page_token: String,
+    pub hold: Id,
+    pub session: Id,
+    /// The mail account of `mail` the invitation leaves from (`calendar.invite.send`); `None`: no invitation.
+    pub mail_account: Option<Id>,
+}
+
+/// How a confirm or a move ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PressOutcome {
+    /// Written: the event stands at this slot.
+    Done,
+    /// The slot was taken since the hold: nothing was written; `alternatives` holds other slots.
+    Taken,
+}
+
+/// The answer of `booking.confirm`. The two tokens are answered ONCE, to the one who pressed; the rows keep
+/// their digests.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Confirmed {
+    pub outcome: PressOutcome,
+    /// `calendar`'s event; `None` when taken.
+    pub booking: Option<Id>,
+    pub revision: u32,
+    pub cancel_token: Option<String>,
+    pub move_token: Option<String>,
+    pub alternatives: Vec<SlotShown>,
+    /// Whether the invitation was asked of `calendar.invite.send` (it leaves when that act is done).
+    pub invitation_asked: bool,
+}
+
+/// `booking.cancel` (write): by the booking's cancel token, or by a host with no token.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CancelAsk {
+    pub booking: Id,
+    pub token: Option<String>,
+}
+
+/// The answer of `booking.cancel`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cancelled {
+    pub booking: Id,
+    pub revision: u32,
+    /// What is owed back of a deposit, in the currency's minor unit; 0 with no deposit.
+    pub refund_owed_minor: u64,
+}
+
+/// `booking.reschedule` (write): by the booking's move token, or by a host with no token.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MoveAsk {
+    pub booking: Id,
+    pub token: Option<String>,
+    pub start_utc: u64,
+    pub end_utc: u64,
+    pub visitor_zone: String,
+}
+
+/// The answer of `booking.reschedule`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Moved {
+    pub outcome: PressOutcome,
+    pub booking: Id,
+    pub revision: u32,
+    pub alternatives: Vec<SlotShown>,
+}
+
+/// One booking, by `calendar`'s event id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BookingRef {
+    pub booking: Id,
+}
+
+/// A booking's state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BookingState {
+    Confirmed,
+    CancelledByVisitor,
+    CancelledByHost,
+}
+
+/// The answer of `booking.read`, and the body of a `booking.booking` row: ids, states and moments, no word.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BookingSeen {
+    pub booking: Id,
+    pub page: Id,
+    pub event_type: Id,
+    pub start_utc: u64,
+    pub end_utc: u64,
+    pub state: BookingState,
+    /// `calendar`'s revision of the event when the pack last wrote it.
+    pub revision: u32,
+    /// The hosts bound to the slot, as the event type names them.
+    pub host_refs: Vec<String>,
+    pub confirmed_at: u64,
+    /// The place the booking stands at: the page's.
+    pub place: Place,
+}
+
+// ---------------------------------------------------------------------------------------------
+// The owner's verbs
+// ---------------------------------------------------------------------------------------------
+
+/// `booking.event_type.put` (write): the terms, whole. The same `terms.key` at the same place is the same row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventTypePut {
+    pub terms: EventType,
+}
+
+/// The answer of `booking.event_type.put`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventTypeStored {
+    pub event_type: Id,
+    pub created: bool,
+}
+
+/// What a page says: its key, its display name and the event types it offers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageTerms {
+    /// The page's key, of the owner's choosing; the same key at the same place is the same page.
+    pub key: String,
+    pub display_name: String,
+    pub event_types: Vec<Id>,
+}
+
+/// `booking.page.put` (write).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PagePut {
+    pub terms: PageTerms,
+}
+
+/// One page, by its id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageRef {
+    pub page: Id,
+}
+
+/// The answer of `booking.page.put` and `booking.page.unpublish`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageStored {
+    pub page: Id,
+    pub published: bool,
+}
+
+/// The answer of `booking.page.publish`: the page's token, answered once (`bkp_` and 32 lowercase hex); the row
+/// keeps its digest.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Published {
+    pub page: Id,
+    pub page_token: String,
+}
+
+/// `booking.payment.filler.set`: the pack that fills `booking.payment` for this vault.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Filler {
+    pub pack: Name,
+}
+
+/// `booking.checkout.open` (write): open the payment of a held slot's deposit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckoutAsk {
+    pub page: Id,
+    pub page_token: String,
+    pub hold: Id,
+    pub session: Id,
+}
+
+/// The answer of `booking.checkout.open`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckoutOpened {
+    /// The payment's reference: the hold's id.
+    pub reference: Id,
+    pub amount_minor: u64,
+    pub currency: String,
+    /// The lease's end: the hold lasts until then, and an authorisation not confirmed by then is voided.
+    pub expires_at: u64,
+    pub state: PaymentState,
+}
+
+/// `booking.deposit.return` (write): the Owner gives back `amount_minor` of one booking's deposit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DepositReturn {
+    pub booking: Id,
+    pub amount_minor: u64,
+    pub currency: String,
+}
+
+/// A deposit's state as the pack keeps it: `paid` only when the port's answer proved the capture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DepositStateSeen {
+    /// Opened, not yet authorised.
+    Open,
+    Authorised,
+    Captured,
+    Voided,
+    /// A move of money was asked and its outcome is not known: it is looked up.
+    Unknown,
+}
+
+/// The answer of `booking.deposit.return`, and the body of a `booking.deposit` row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DepositSeen {
+    pub reference: Id,
+    pub state: DepositStateSeen,
+    /// The terms frozen at checkout (BOOK-I8: the terms shown are the terms kept).
+    pub terms: DepositTerms,
+    pub captured_minor: u64,
+    /// What went back, proved by the port's answers.
+    pub refunded_minor: u64,
+    /// What is owed back and has not gone yet (BOOK-I4: it does not go down, and does not pass what came in).
+    pub owed_minor: u64,
+}
+
+// ---------------------------------------------------------------------------------------------
+// The port `booking.payment`
+// ---------------------------------------------------------------------------------------------
+
+/// `booking.payment.open`: open a payment that authorises `amount_minor`. `reference` is the key the far side
+/// finds the payment by again (its idempotency key): the same reference opens nothing twice.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaymentOpen {
+    pub reference: Id,
+    pub amount_minor: u64,
+    /// ISO 4217, three lowercase letters.
+    pub currency: String,
+    /// The authorisation is let go at this moment unless captured.
+    pub expires_at: u64,
+}
+
+/// `booking.payment.read`, `.void`, `.find_refunds`: one payment by its reference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaymentRef {
+    pub reference: Id,
+}
+
+/// `booking.payment.capture`: capture exactly this amount of what was authorised.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaymentCapture {
+    pub reference: Id,
+    pub amount_minor: u64,
+    pub currency: String,
+}
+
+/// `booking.payment.refund`: give back `amount_minor`. `refund` is the refund's own key: the same key refunds
+/// nothing twice.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaymentRefund {
+    pub reference: Id,
+    pub refund: Id,
+    pub amount_minor: u64,
+    pub currency: String,
+}
+
+/// A payment's state at the far side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PaymentState {
+    /// The far side knows no payment under this reference.
+    NotThere,
+    /// Opened: the visitor has not authorised it yet.
+    Open,
+    /// The amount is authorised (held on the visitor's side), not captured.
+    Authorised,
+    Captured,
+    /// The authorisation was let go, or lapsed.
+    Voided,
+    /// The far side refused the payment.
+    Failed,
+    /// The filler cannot tell (the far side did not answer, or answered what it cannot read): look up again.
+    Unknown,
+}
+
+/// The answer of every operation but `find_refunds`: what the far side says of the payment NOW.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaymentSeen {
+    pub reference: Id,
+    pub state: PaymentState,
+    pub authorised_minor: u64,
+    pub captured_minor: u64,
+    /// The sum of the refunds the far side took.
+    pub refunded_minor: u64,
+    pub currency: String,
+}
+
+/// One refund the far side knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefundSeen {
+    /// The refund's key as [`PaymentRefund::refund`] gave it.
+    pub refund: Id,
+    pub amount_minor: u64,
+    /// The far side took it (money is on its way back or back).
+    pub taken: bool,
+}
+
+/// The answer of `booking.payment.find_refunds`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefundsFound {
+    pub reference: Id,
+    pub refunds: Vec<RefundSeen>,
+}

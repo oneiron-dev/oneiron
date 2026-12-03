@@ -1,22 +1,277 @@
-//! Booking: on what terms someone outside may take a host's time. The pure rules, ported ahead of the declaration;
-//! `PORTED.md` says which old file each module stands for.
+//! The **booking** pack: on what terms someone outside the vault may take a host's time, and how those terms are
+//! kept. It offers slots, holds one, confirms it as an event of `calendar`, moves it and cancels it. The terms are
+//! one row, the event type; the solver, the life of a booking and the deposit rule all read it.
+//!
+//! Every name the pack declares is a constant here. [`declaration`] is the data the core carries it by; [`body`]
+//! is the compiled body. `PORTED.md` says which old file each pure module stands for.
 
 pub mod abuse_rules;
+mod body;
+pub mod calendar_forms;
 pub mod civil_time;
 pub mod constraint;
 pub mod constraint_front;
 pub mod conversion_view;
+mod declaration;
 pub mod deposit_moves;
 pub mod deposit_terms;
 pub mod emergency_proposals;
 pub mod event_type;
+pub mod forms;
 pub mod hangout_proposal;
 pub mod hold_expiry;
 pub mod personal_link;
 pub mod refusal;
 pub mod reminder_plan;
-pub mod solver;
-pub mod solver_stages;
 pub mod slot_occurrence;
 pub mod snippet_links;
+pub mod solver;
+pub mod solver_stages;
 pub mod span;
+
+#[cfg(test)]
+mod tests;
+
+pub use body::BookingBody;
+pub use declaration::{VERSION, declaration};
+
+use core_pack_api::base::register::Name;
+
+/// The pack's own name: every name it declares sits under it.
+pub const PACK: Name = Name::new("booking");
+
+/// Its kinds of row.
+pub mod kinds {
+    use core_pack_api::base::register::Name;
+    /// The terms: hosts and their calendars, hours, lengths, step, buffers, notice, window, caps, routing, deposit
+    /// terms. An Entity of Memory's; its document is the terms in JSON ([`crate::event_type::EventType`]).
+    pub const EVENT_TYPE: Name = Name::new("booking.event_type");
+    /// A page: its display name and the event types it offers. An Entity of Memory's; its document is
+    /// [`crate::forms::PageTerms`] in JSON.
+    pub const PAGE: Name = Name::new("booking.page");
+    /// The published state of one page: whether it is published and the digest of its token. A row of the pack's
+    /// own table, keyed `<page stored id>/published`; it goes with the page.
+    pub const PAGE_STATE: Name = Name::new("booking.page_state");
+    /// A claim on `calendar`'s event: `confirmed` or `cancelled;<visitor|host>`.
+    pub const STATUS: Name = Name::new("booking.status");
+    /// A claim on `calendar`'s event: the event type's id, 64 lowercase hex.
+    pub const EVENT_TYPE_REF: Name = Name::new("booking.event_type_ref");
+    /// A claim on `calendar`'s event: the booker's address as said.
+    pub const BOOKER: Name = Name::new("booking.booker");
+    /// A claim on `calendar`'s event: the page's id, 64 lowercase hex.
+    pub const SOURCE_PAGE: Name = Name::new("booking.source_page");
+    /// One booking's state for the pack's own reads: the slot, the host, the event type's and the page's ids, the
+    /// state. Ids, states and moments, no word. Keyed `<event stored id>/booking`; it goes with the event.
+    pub const BOOKING: Name = Name::new("booking.booking");
+    /// A hold of one slot: the slot, the page, the session's digest, when it lapses.
+    pub const HOLD: Name = Name::new("booking.hold");
+    /// A token's digest and what it opens (cancel, move). Keyed `<event stored id>/token/<what>`.
+    pub const TOKEN: Name = Name::new("booking.token");
+    /// One deposit: the payment's reference, the terms frozen at checkout, the state. Keyed
+    /// `<event stored id>/deposit` once confirmed.
+    pub const DEPOSIT: Name = Name::new("booking.deposit");
+}
+
+/// Its verbs. Each is also the power a caller's Grant must name (a power is a verb's name).
+pub mod verbs {
+    use core_pack_api::base::register::Name;
+    /// The offer of slots: the solver's eight steps over `calendar.busy`.
+    pub const SLOTS: Name = Name::new("booking.slots");
+    /// The hold of one slot; it lapses.
+    pub const HOLD: Name = Name::new("booking.hold");
+    /// The confirm of a held slot: the event, the claims, the tokens; one invitation.
+    pub const CONFIRM: Name = Name::new("booking.confirm");
+    /// The cancel of a booking, by its token or by a host.
+    pub const CANCEL: Name = Name::new("booking.cancel");
+    /// The move of a booking to another slot: the same event, the revision up.
+    pub const RESCHEDULE: Name = Name::new("booking.reschedule");
+    /// The state of one booking, for a caller who is shown it.
+    pub const BOOKING_READ: Name = Name::new("booking.read");
+    /// Write an event type (a new one, or the version after).
+    pub const EVENT_TYPE_PUT: Name = Name::new("booking.event_type.put");
+    /// Write a page.
+    pub const PAGE_PUT: Name = Name::new("booking.page.put");
+    /// Publish a page: its token is answered once.
+    pub const PAGE_PUBLISH: Name = Name::new("booking.page.publish");
+    /// Take a page back: its token opens nothing any more.
+    pub const PAGE_UNPUBLISH: Name = Name::new("booking.page.unpublish");
+    /// The Owner names the pack that fills `booking.payment` for this vault.
+    pub const PAYMENT_FILLER_SET: Name = Name::new("booking.payment.filler.set");
+    /// Open a checkout for a held slot of an event type with a deposit.
+    pub const CHECKOUT_OPEN: Name = Name::new("booking.checkout.open");
+    /// The Owner gives a deposit back, whole or in part.
+    pub const DEPOSIT_RETURN: Name = Name::new("booking.deposit.return");
+}
+
+/// Its jobs, each also a write verb of the same name.
+pub mod jobs {
+    use core_pack_api::base::register::Name;
+    /// Deletes lapsed holds, at `booking.hold.sweep_every_secs`.
+    pub const HOLD_SWEEP: Name = Name::new("booking.hold.sweep");
+    /// Armed for one checkout at its lease's end: voids an authorisation that was not confirmed.
+    pub const CHECKOUT_EXPIRE: Name = Name::new("booking.checkout.expire");
+    /// Does what is owed on a deposit (capture, void, refund) and looks up what is unknown.
+    pub const DEPOSIT_SETTLE: Name = Name::new("booking.deposit.settle");
+    /// The entry that hears `calendar`'s changes of an event that carries a booking.
+    pub const HEARD: Name = Name::new("booking.heard");
+}
+
+/// The port the payment connector fills, and its six operations. All answer inside the vault: the connector pack
+/// declares its own requests that leave it.
+pub mod payment {
+    use core_pack_api::base::register::Name;
+    pub const PORT: Name = Name::new("booking.payment");
+    /// Open a payment that authorises an amount: request [`crate::forms::PaymentOpen`], answer `PaymentSeen`.
+    pub const OPEN: Name = Name::new("booking.payment.open");
+    /// What the payment's state is: request [`crate::forms::PaymentRef`], answer `PaymentSeen`.
+    pub const READ: Name = Name::new("booking.payment.read");
+    /// Capture what was authorised: request [`crate::forms::PaymentCapture`], answer `PaymentSeen`.
+    pub const CAPTURE: Name = Name::new("booking.payment.capture");
+    /// Let an authorisation go: request `PaymentRef`, answer `PaymentSeen`.
+    pub const VOID: Name = Name::new("booking.payment.void");
+    /// Give captured money back: request [`crate::forms::PaymentRefund`], answer `PaymentSeen`.
+    pub const REFUND: Name = Name::new("booking.payment.refund");
+    /// Every refund the far side knows of one payment: request `PaymentRef`, answer `RefundsFound`.
+    pub const FIND_REFUNDS: Name = Name::new("booking.payment.find_refunds");
+}
+
+/// What the pack calls and reads of `calendar` (its published names).
+pub mod calendar {
+    use core_pack_api::base::register::Name;
+    /// The event: an Entity of Memory's.
+    pub const EVENT: Name = Name::new("calendar.event");
+    /// `calendar.busy`: in `BusyQuery`, out `Busy`.
+    pub const BUSY: Name = Name::new("calendar.busy");
+    /// `calendar.event.put`: in `EventPut`, out `EventPutOutput`.
+    pub const EVENT_PUT: Name = Name::new("calendar.event.put");
+    /// `calendar.event.cancel`: in `EventRef`, out `EventPutOutput`.
+    pub const EVENT_CANCEL: Name = Name::new("calendar.event.cancel");
+    /// `calendar.invite.send`: in `InviteArgs`, the recipients in the frame; out `InviteOutput`.
+    pub const INVITE_SEND: Name = Name::new("calendar.invite.send");
+    /// `calendar.read`: in `EventRef`, out `EventSeen`.
+    pub const READ: Name = Name::new("calendar.read");
+    /// `<confirmed|cancelled>;<basis>;<UNIX seconds>`.
+    pub const STATUS: Name = Name::new("calendar.status");
+}
+
+/// Its Setting keys, each with today's number from the old code.
+pub mod keys {
+    use core_pack_api::base::register::Name;
+    /// Seconds a hold lasts (old `HOLD_TTL_SECS`, 300; today's maximum of 300 is not carried).
+    pub const HOLD_TTL_SECS: Name = Name::new("booking.hold.ttl_secs");
+    /// The sweep's cadence.
+    pub const HOLD_SWEEP_EVERY_SECS: Name = Name::new("booking.hold.sweep_every_secs");
+    /// Seconds a checkout's lease lasts, and the longest lease.
+    pub const CHECKOUT_TTL_SECS: Name = Name::new("booking.checkout.ttl_secs");
+    pub const CHECKOUT_MAX_SECS: Name = Name::new("booking.checkout.max_secs");
+    /// On, a booking may be moved after its start.
+    pub const RESCHEDULE_AFTER_START: Name = Name::new("booking.reschedule.after_start");
+    /// RISKY. Off: an event type with a deposit is published only against a test key. `// CHOICE[BOOK-Q1]`
+    pub const DEPOSIT_LIVE_MONEY: Name = Name::new("booking.deposit.live_money");
+    /// The settle job's cadence.
+    pub const DEPOSIT_SETTLE_EVERY_SECS: Name = Name::new("booking.deposit.settle_every_secs");
+    /// The slots one page of `booking.slots` answers (today's fixed prefix of 128).
+    pub const PUBLIC_SLOTS_PAGE_SIZE: Name = Name::new("booking.public.slots_page_size");
+    /// The most lengths an event type offers (old `MAX_ALLOWED_DURATIONS`, 8).
+    pub const EVENT_TYPE_MAX_LENGTHS: Name = Name::new("booking.event_type.max_lengths");
+    /// How far around a taken slot other slots are looked for (86,400 seconds).
+    pub const CONFIRM_ALTERNATIVES_PAD_SECS: Name = Name::new("booking.confirm.alternatives_pad_secs");
+    /// The longest name of a booker, in characters (old 120).
+    pub const LINK_NAME_MAX_CHARS: Name = Name::new("booking.link.name_max_chars");
+    /// The conversion policy of the public page, today's values: visible slots 5.
+    pub const PUBLIC_VISIBLE_SLOTS: Name = Name::new("booking.public.visible_slots");
+}
+
+/// The effects its writes reach.
+pub mod effects {
+    use core_pack_api::base::register::Name;
+    pub const ROWS: Name = Name::new("booking.rows");
+    /// Guarded: an invitation, a cancel notice.
+    pub const SENT_OUTSIDE: Name = Name::new("booking.sent_outside");
+    /// Guarded: money moved through the port.
+    pub const PAYMENT: Name = Name::new("booking.payment_moved");
+    /// Guarded: derived offers shown to anyone who holds the page's token.
+    pub const SHOWN_TO_PUBLIC: Name = Name::new("booking.shown_to_public");
+}
+
+/// The words its receipts end in.
+pub mod receipts {
+    use core_pack_api::base::register::Name;
+    pub const HELD: Name = Name::new("booking.held");
+    pub const CONFIRMED: Name = Name::new("booking.confirmed");
+    pub const MOVED: Name = Name::new("booking.moved");
+    pub const CANCELLED: Name = Name::new("booking.cancelled");
+    /// The slot was taken between the offer and the press: nothing is written, other slots are answered.
+    pub const TAKEN: Name = Name::new("booking.taken");
+    pub const ALL: &[Name] = &[HELD, CONFIRMED, MOVED, CANCELLED, TAKEN];
+}
+
+/// The words a refusal of this pack can end in.
+pub mod words {
+    use core_pack_api::base::register::Name;
+    /// The page is not published, not shown to the caller, or its token does not prove it.
+    pub const PAGE_GONE: Name = Name::new("booking.page_gone");
+    /// The slot is not offered any more (another hold or booking has it).
+    pub const SLOT_TAKEN: Name = Name::new("booking.slot_taken");
+    /// The hold is not there, lapsed, or is another session's.
+    pub const HOLD_GONE: Name = Name::new("booking.hold_gone");
+    /// No booking with that id is shown to the caller, or the token does not open it.
+    pub const NO_SUCH_BOOKING: Name = Name::new("booking.no_such_booking");
+    /// The event type breaks one of its rules (the old `InvalidConfig`), or is not there.
+    pub const INVALID_EVENT_TYPE: Name = Name::new("booking.invalid_event_type");
+    /// The visitor's request breaks a rule: its window, its zone, its slot (the old `InvalidConstraint`).
+    pub const INVALID_REQUEST: Name = Name::new("booking.invalid_request");
+    /// The input does not read as the verb's form, or a list in it is longer than its ceiling.
+    pub const INPUT_UNREADABLE: Name = Name::new("booking.input_unreadable");
+    /// The body was called with a name that is not one of its verbs or jobs.
+    pub const NO_SUCH_ENTRY: Name = Name::new("booking.no_such_entry");
+    /// A zone other than UTC: zone rules are `calendar`'s alone until the contract shows civil time (BOOK-N1).
+    pub const ZONE_NOT_SERVED: Name = Name::new("booking.zone_not_served");
+    /// `calendar` gave no answer (the call was refused, or its answer does not read).
+    pub const CALENDAR_NO_ANSWER: Name = Name::new("booking.calendar_no_answer");
+    /// The booking is cancelled already, or started already and `booking.reschedule.after_start` is off.
+    pub const NOT_MOVABLE: Name = Name::new("booking.not_movable");
+    /// The event type asks a deposit and no pack fills `booking.payment` in this vault, or the payment is not
+    /// authorised: `booking.payment.filler.set`, then `booking.checkout.open`.
+    pub const DEPOSIT_NOT_PAID: Name = Name::new("booking.deposit_not_paid");
+    /// The payment's outcome is unknown: it is looked up, never asked again blindly.
+    pub const PAYMENT_UNKNOWN: Name = Name::new("booking.payment_unknown");
+    /// More would go back than came in.
+    pub const REFUND_OVER_PAID: Name = Name::new("booking.refund_over_paid");
+    /// A job's verb called by anyone but the pack's own firing.
+    pub const JOB_ONLY: Name = Name::new("booking.job_only");
+    pub const ALL: &[Name] = &[
+        PAGE_GONE,
+        SLOT_TAKEN,
+        HOLD_GONE,
+        NO_SUCH_BOOKING,
+        INVALID_EVENT_TYPE,
+        INVALID_REQUEST,
+        INPUT_UNREADABLE,
+        NO_SUCH_ENTRY,
+        ZONE_NOT_SERVED,
+        CALENDAR_NO_ANSWER,
+        NOT_MOVABLE,
+        DEPOSIT_NOT_PAID,
+        PAYMENT_UNKNOWN,
+        REFUND_OVER_PAID,
+        JOB_ONLY,
+    ];
+}
+
+/// The purposes its fingerprints are made under.
+pub mod purposes {
+    use core_pack_api::base::fingerprint::Purpose;
+    /// The digest of a token (the page's, a cancel's, a move's): the row keeps the digest, never the token.
+    pub const TOKEN: Purpose = Purpose::new("booking.token");
+    /// The origin of an event type's and a page's Entity: who named it and by what key.
+    pub const ORIGIN: Purpose = Purpose::new("booking.origin");
+    /// A hold's id, a payment's reference, a session's digest.
+    pub const REF: Purpose = Purpose::new("booking.ref");
+    pub const ALL: &[Purpose] = &[TOKEN, ORIGIN, REF];
+}
+
+/// The compiled body a host adds beside [`declaration`].
+pub fn body() -> BookingBody {
+    BookingBody::new()
+}
