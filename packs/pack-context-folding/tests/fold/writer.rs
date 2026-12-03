@@ -394,7 +394,7 @@ fn a_reader_who_may_not_read_one_turn_of_the_span_gets_neither_the_epoch_nor_a_h
     let found: Vec<SearchHit> = vault.owner(SEARCH, &query, home());
     assert!(found.iter().any(|hit| hit.key == epoch.key), "the Owner's search finds the epoch by a word of its summary: a search that can see");
     // A member of another world, who holds the powers there and is shown no turn of this log.
-    let away = vault.let_in("Ada", Some(crate::set_up::elsewhere()));
+    let away = vault.let_in("member-away", Some(crate::set_up::elsewhere()));
     let args = WindowArgs { run: run(), turns: turns.clone(), step: 5, used_tokens: 10, window_tokens: 1000 };
     let seen: Window = postcard::from_bytes(&proofs_host::done(vault.call_as(&away.key, verbs::WINDOW, &args, crate::set_up::elsewhere()), &verbs::WINDOW).0).expect("a window");
     assert!(seen.epoch.is_none() && seen.stubs.is_empty() && seen.raw_from == 0, "no epoch and no stub; the raw tail from t0: {seen:?}");
@@ -414,7 +414,7 @@ fn a_reader_at_home_who_may_not_read_one_turn_of_the_span_is_shown_no_epoch_and_
     let args = |turns: &[core_pack_api::rows::store::RowKey]| WindowArgs { run: run(), turns: turns.to_vec(), step: 5, used_tokens: 10, window_tokens: 1000 };
     for turn_one_at in [home(), elsewhere()] {
         let mut vault = vault_with_a_writer(Replies::Summary);
-        let reader = vault.let_in("Ada", Some(home()));
+        let reader = vault.let_in("member-at-home", Some(home()));
         let turns = vec![turn(&mut vault, TEXTS[0], home()), turn(&mut vault, TEXTS[1], turn_one_at), turn(&mut vault, TEXTS[2], home()), turn(&mut vault, TEXTS[3], home()), turn(&mut vault, TEXTS[4], home())];
         let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
         vault.ticks(6);

@@ -40,13 +40,13 @@ fn a_reader_without_the_power_and_a_member_of_another_place_neither_mark_nor_see
     let mut vault = vault();
     let turns = log(&mut vault, &["one", "two", "three"], home());
     let _ = marked(&mut vault, &mark(&turns, 0, 1, None, NOTE, 2), home());
-    let guest = vault.let_in("Gil", None);
+    let guest = vault.let_in("guest-no-place", None);
     // A person without the power is not served: the act is held for a yes, or refused; nothing is written.
     let no_power = vault.call_as(&guest.key, verbs::MARK, &mark(&turns, 2, 2, None, NOTE, 2), home());
     assert!(matches!(no_power, CallAnswer::Held { .. } | CallAnswer::Refused { .. }), "{no_power:?}");
     let no_read = vault.call_as(&guest.key, verbs::LIST, &pack_context_folding::forms::ListArgs { run: run() }, home());
     assert!(matches!(no_read, CallAnswer::Held { .. } | CallAnswer::Refused { .. }), "a read without the power is not answered: {no_read:?}");
-    let away = vault.let_in("Ada", Some(elsewhere()));
+    let away = vault.let_in("member-away", Some(elsewhere()));
     let listed: pack_context_folding::forms::FoldList = postcard::from_bytes(&proofs_host::done(vault.call_as(&away.key, verbs::LIST, &pack_context_folding::forms::ListArgs { run: run() }, elsewhere()), &verbs::LIST).0).expect("a list");
     assert!(listed.folds.is_empty(), "a member of another place is shown no fold of this run");
     let not_shown = refused(vault.call_as(&away.key, verbs::MARK, &mark(&turns, 2, 2, None, NOTE, 2), elsewhere()));
