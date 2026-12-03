@@ -6,7 +6,8 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::{CompiledBody, Declaration, NameTable, NameTables};
 
-/// The names the core owns that the pack uses: Check-in's classes, and the box's verbs it calls (NAMES[browser-automation]).
+/// The names the core owns that the pack uses: Check-in's classes, Memory's `read`, and the box's verbs it calls
+/// (NAMES[browser-automation]).
 struct TheCore;
 
 impl NameTables for TheCore {
@@ -14,7 +15,7 @@ impl NameTables for TheCore {
         use crate::forms::{browser, identity};
         match table {
             NameTable::CheckinClass => classes::ALL.contains(name),
-            NameTable::Power => [browser::SEAT_READ, browser::OBSERVE, browser::ACT, browser::STEP_LIST, browser::PRESS_PREPARE, browser::PRESS_SEND, identity::READ_OWN].contains(name),
+            NameTable::Power => [core_pack_api::decls::grant::powers::READ, browser::SEAT_READ, browser::OBSERVE, browser::ACT, browser::STEP_LIST, browser::PRESS_PREPARE, browser::PRESS_SEND, identity::READ_OWN].contains(name),
             NameTable::Port => name == &port::PLATFORM,
             _ => false,
         }
