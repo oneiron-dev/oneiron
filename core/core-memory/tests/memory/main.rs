@@ -12,6 +12,7 @@ mod document_read_back;
 mod edit_key;
 mod erased_edit;
 mod erased_key_closed;
+mod entity_from_own_row;
 mod erase_word_by_place;
 mod erased_with;
 mod fifth_mend;
