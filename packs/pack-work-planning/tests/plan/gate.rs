@@ -398,7 +398,14 @@ fn erasing_the_goals_task_erases_the_plan_and_its_launch_rows_and_erasing_a_task
     assert!(plans.holding(b"quince relocation").contains(&"memory.record (plan.plan)".to_owned()));
     assert!(plans.holding(b"medlar").contains(&"memory.record (plan.plan)".to_owned()));
     assert_eq!((plans.rows_of("plan.mark"), plans.rows_of("plan.launch_row")), (1, 2), "the mark, and the launch's own row and the row of its one child");
-    plans.vault.erase(&task_row(goal), project());
+    // The goal's task is a parent (the plan's tasks stand under it): since tasks declares its parent field, its erase
+    // names the pick, here `cascade` (the whole subtree goes with it).
+    let erase_picked = core_gate::core_body::part_a::memory::ERASE_PICKED;
+    let args = postcard::to_allocvec(&(task_row(goal), Some(core_pack_api::ChildPick::Cascade))).expect("plain data");
+    let frame = core_pack_api::ActInput { place: Some(project()), args, ..core_pack_api::ActInput::default() };
+    let answer = plans.vault.owner_frame(erase_picked.clone(), frame, project());
+    plans.vault.done_or_confirmed(answer, &erase_picked);
+    plans.vault.ticks(8);
     for words in [&b"quince"[..], b"medlar"] {
         let holding = plans.holding(words);
         assert!(holding.is_empty(), "rows that still hold the erased plan's words: {holding:?}");
