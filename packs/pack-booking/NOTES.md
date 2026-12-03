@@ -34,6 +34,12 @@ host in one binary, which runs in 4 to 19 s as the shared machine's load goes); 
 (7,697 under `src/`, of which about 1,430 are the pure modules' own tests; 1,528 under `tests/`). The mend run
 changed 415 lines in and 177 out under `src/` (net 238: about 180 of code, about 55 of unit tests) and 361 in and
 416 out under `tests/` (net 55 fewer: the doors of the deposit left with the close of the money path).
+After the second mend run (the move's two rules, the close of the invitation, the answer of `booking.read`): 119
+tests (87 in the crate, 32 doors, which ran in 2.6 s); 9,307 lines of Rust (7,764 under `src/`, 1,543 under
+`tests/`); the run changed 87 lines in and 21 out of code under `src/` (about half of the 87 are notes in the
+code), 6 in and 5 out of the unit tests, 140 in and 125 out under `tests/` (the three doors of the invitation left
+with its close; four doors came). `cargo check` after the run's edits: 4.0 s, measured once by hand, not by
+`tools/crate_seconds.sh`.
 
 Built in the first run: the declaration, the forms, the body (`src/body/`: `mod.rs` the shared parts and the solve,
 `terms.rs` the owner's terms, `moves.rs` the moves of a booking, the hearing and the work, `deposit.rs` the deposit),
