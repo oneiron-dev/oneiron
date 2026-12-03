@@ -4,7 +4,7 @@
 
 use super::fillers::*;
 use super::gate::serve_also;
-use pack_model_routing::forms::{AttemptAsked, CallAnswered, CallAsked, CallKind, PaidBy};
+use pack_model_routing::forms::{AttemptAsked, CallAnswered, CallAsked, CallKind, OffersAsked, OffersShown, PaidBy};
 use pack_model_routing::{verbs, words};
 use proofs_host::refused;
 
@@ -22,6 +22,38 @@ fn a_voice_that_names_no_provider_is_not_sent_to_the_next_provider_when_the_role
     let refusal = refused(vault.owner_answer(verbs::SPEAK, &speak("voice-one"), home()));
     assert_eq!(refusal.word, words::VOICE_NOT_SERVED, "{refusal}");
     assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (0, 0), "NO request at the other provider's offer: {refusal}");
+}
+
+// TWO OFFERS OF ONE PROVIDER around another provider's: the role is [A1 paid by use, B1, A2]. A caller that reads
+// `model.offers` sees B's offer as the first that can be asked and sends B's voice with no provider; the role's
+// first bound offer is A's. The two do not agree on whose voice it is, so nothing is sent: B's voice id and the
+// words to speak never reach A's second offer, and B's own offer is not handed a voice the binding calls A's.
+#[test]
+fn a_voice_that_names_no_provider_never_reaches_a_second_offer_of_the_first_bound_offers_provider_when_the_first_offer_that_can_be_asked_is_another_providers() {
+    let mut vault = vault_with(&[Offered { paid: PaidBy::Use, ..offered("filler-a", serves) }, offered("filler-b", serves)]);
+    let second = second_offer_of(&mut vault, "filler-a");
+    bind_the_roles_to(&mut vault, &[offer_of("filler-a"), offer_of("filler-b"), second.clone()]);
+    serve_also(&mut vault, CallKind::Speak);
+    let shown: OffersShown = vault.owner(verbs::OFFERS, &OffersAsked { bind: chat().bind, kind: CallKind::Speak }, home());
+    assert_eq!(shown.able.iter().map(|able| (able.offer.clone(), able.provider.as_str())).collect::<Vec<_>>(), [(offer_of("filler-b"), "filler-b"), (second, "filler-a")], "what a caller reads: B's offer is the first that can be asked");
+    let refusal = refused(vault.owner_answer(verbs::SPEAK, &speak("a-voice-of-b"), home()));
+    assert_eq!(refusal.word, words::VOICE_NOT_SERVED, "{refusal}");
+    assert_eq!((voices_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (Vec::new(), 0), "NO request at A's second offer, and none at B's: {refusal}");
+}
+
+// The same two offers of one provider, NEXT to each other: the role is [A1 paid by use, A2, B1]. The role's first
+// bound offer and the first offer that can be asked are both A's, so the hub and a caller that reads `model.offers`
+// agree: a paid offer that leads the role does not silence the voice. A's second offer serves it, and B's is asked
+// nothing.
+#[test]
+fn a_voice_that_names_no_provider_is_served_by_the_next_offer_of_the_same_provider_when_the_roles_first_bound_offer_is_paid_by_use() {
+    let mut vault = vault_with(&[Offered { paid: PaidBy::Use, ..offered("filler-a", serves) }, offered("filler-b", serves)]);
+    let second = second_offer_of(&mut vault, "filler-a");
+    bind_the_roles_to(&mut vault, &[offer_of("filler-a"), second.clone(), offer_of("filler-b")]);
+    serve_also(&mut vault, CallKind::Speak);
+    let answered: CallAnswered = vault.owner(verbs::SPEAK, &speak("voice-one"), home());
+    assert_eq!(answered.served.offer, second, "the second offer of the voice's provider serves");
+    assert_eq!((voices_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (vec![Some("voice-one".to_string())], 0));
 }
 
 // The role's first bound offer can speak, and the fallback after it, ANOTHER provider's, rests after a rate limit.

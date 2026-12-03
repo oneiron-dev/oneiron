@@ -246,9 +246,25 @@ pub fn catalogue_at(vault: &mut Vault, offers: &[Offered], place: Place) {
         put(vault, verbs::OFFER_PUT, &row, place);
     }
     // The season binds the role `chat`, and the role `choose` that `model.choose` asks, to the offers in order.
-    let bound: Vec<String> = offers.iter().map(|offer| offer_of(offer.pack)).collect();
-    let season = Season { name: "latest".to_string(), roles: BTreeMap::from([("chat".to_string(), bound.clone()), ("choose".to_string(), bound)]), replaced: None };
-    put(vault, verbs::SEASON_PUT, &season, place);
+    put(vault, verbs::SEASON_PUT, &season_binding(offers.iter().map(|offer| offer_of(offer.pack)).collect()), place);
+}
+
+fn season_binding(bound: Vec<String>) -> Season {
+    Season { name: "latest".to_string(), roles: BTreeMap::from([("chat".to_string(), bound.clone()), ("choose".to_string(), bound)]), replaced: None }
+}
+
+/// A SECOND offer of the provider of `pack`, put by the Owner at `home()`: free, of the same model and served by
+/// the same filler, so a request it is handed is counted at that filler. Its name.
+pub fn second_offer_of(vault: &mut Vault, pack: &str) -> String {
+    let name = format!("{}-second", offer_of(pack));
+    put(vault, verbs::OFFER_PUT, &Offer { name: name.clone(), model: format!("family/{pack}"), provider: pack.to_string(), wire_model: model_of(pack), kinds: vec![CallKind::Generate], paid: PaidBy::Free }, home());
+    name
+}
+
+/// The season put again at `home()`: the roles `chat` and `choose` bound to these offers, in this order.
+pub fn bind_the_roles_to(vault: &mut Vault, bound: &[String]) {
+    let changed: RowsChanged = vault.owner(verbs::SEASON_PUT, &season_binding(bound.to_vec()), home());
+    assert_eq!(changed.put, 1, "the season is put again");
 }
 
 fn put<T: Serialize>(vault: &mut Vault, verb: Name, row: &T, place: Place) {

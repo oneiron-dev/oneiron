@@ -74,15 +74,22 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
     let mut met = Met::default();
     // A call that names a voice stays at the voice's OWN provider, by the walk itself, and the provider is read from
     // the binding this walk KEPT, never from the rows as they stand at a run again: the rungs a walk calls are a
-    // function of its act alone. A voice written `<provider>/<voice>` is that provider's. A voice with no `/` is a
-    // voice of the provider of the role's FIRST bound offer, able or passed over for whatever this machine says of
-    // it (paid by use, resting, not ready here, retired, marked): the binding keeps whose it is. Only the able
-    // offers of that one provider are handed the call. Where it has none, nothing is sent: no other provider is
-    // handed the voice or the words to speak. Another provider's offer that rests refuses nothing.
+    // function of its act alone. A voice written `<provider>/<voice>` is that provider's. A voice with no `/` is
+    // handed on only where the hub and a caller that reads `model.offers` AGREE on whose it is: the provider of the
+    // role's FIRST bound offer (able or passed over for whatever this machine says of it) is also the provider of
+    // the first offer that can be asked. Where they differ nothing is sent: the caller wrote its voice for one
+    // provider and the binding calls it another's. Only the able offers of that one provider are handed the call;
+    // another provider's offer that rests refuses nothing.
     let voice_at: Option<&str> = match asked.voice.as_deref().map(|voice| voice.split_once('/')) {
         None => None,
         Some(Some((provider, _))) => Some(provider),
-        Some(None) => Some(first_provider.as_deref().ok_or_else(|| voice_not_served("the voice names no provider and the binding does not say whose the role's first bound offer is: nothing is sent"))?),
+        Some(None) => {
+            let first = first_provider.as_deref().ok_or_else(|| voice_not_served("the voice names no provider and the binding does not say whose the role's first bound offer is: nothing is sent"))?;
+            if bound.able.first().is_some_and(|able| able.provider != first) {
+                return Err(voice_not_served("the voice names no provider, and the role's first bound offer is of another provider than the first offer that can be asked: nothing is sent"));
+            }
+            Some(first)
+        }
     };
     for able in &bound.able {
         if voice_at.is_some_and(|provider| provider != able.provider) {
@@ -183,7 +190,10 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
             return Err(voice_not_served(&format!("no offer of the voice's provider {shown} served{last}: nothing was sent to another provider's offer")));
         }
         // It kept the call from none: the call ends as any call no offer served, by the offers of the voice's own
-        // provider alone, so that a caller reads the word of a rest and the moment it ends.
+        // provider alone, so that a caller reads the word of a rest and the moment it ends. Whose a passed offer is
+        // comes from the rows AS THEY STAND at this run (a passed offer's line keeps no provider): an offer erased
+        // or moved to another provider since the bind drops out of this word, or comes into it. Only the word of a
+        // call that sent nothing reads them; which offers are asked never does.
         passed.retain(|passed| catalogue.offers.get(&passed.offer).is_some_and(|offer| offer.provider == provider));
     }
     Err(none_served(act, &deadline, &passed, &met))
