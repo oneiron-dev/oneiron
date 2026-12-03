@@ -5,15 +5,13 @@
 //! from the row BEFORE the erase (its kept answer) leaves with the erase. Through the base host in a rooted vault:
 //! install, call, the Owner's erase and yes, ticks.
 
-use super::held_act_that_read_an_erased_row::{quote_held, vault};
+use super::held_act_that_read_an_erased_row::{WORDS, quote_held, vault};
 use super::platform_filler::{Encodes, table_encoded};
 use super::home;
 use super::platforms::verbs;
 use core_gate::types::ReceiptEnd;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::{RecordId, record_key};
-
-const WORDS: &[u8] = b"zebra-quartz";
 
 /// A yes given in the window resumes nothing and nothing leaves: Bea's quote of a page waits on its held send (the
 /// platform's entry is a send, whose answer the Gate keeps). The Owner confirms the erase of the page and says yes
@@ -63,7 +61,8 @@ fn the_kept_answer_of_a_send_made_from_a_row_before_its_erase_leaves_with_the_er
     vault.reopen();
     assert!(!before.is_empty(), "the Gate keeps an answer made from the page's words");
     vault.erase_confirmed(&record_key(RecordId(page)), home());
-    vault.ticks_and_refusals(8);
+    let (_, refused) = vault.ticks_and_refusals(8);
+    assert!(refused.is_empty(), "the erase's sweep landed once, with nothing refused and tried again: {refused:?}");
     let kept = vault.tables_holding(WORDS);
     vault.reopen();
     assert_eq!(kept, Vec::<String>::new(), "no row holds the erased page's words");
