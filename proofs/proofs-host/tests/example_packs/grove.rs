@@ -21,6 +21,7 @@ use core_pack_api::rows::store::{Batch, Draft, KindDecl, ReaderRule, RowKey, Sha
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, ChildPick, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
 use proofs_host::{Build, Vault};
 
+mod inner_commit;
 mod reader;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -46,6 +47,8 @@ const STATE: Name = Name::new("grove.fact.state");
 const RESTATE: Name = Name::new("grove.fact.restate");
 const PUT_TAG: Name = Name::new("grove.tag.put");
 const LINK_TREES: Name = Name::new("grove.link.put");
+/// Plants a tree by an inner act of `grove.plant`, then states a fact about it in the same act (needs BOOK-N2, EXP-N1).
+const PLANT_THEN_STATE: Name = Name::new("grove.plant_then_state");
 /// A read: whether the act's view gives the row at a key.
 const SHOWN: Name = Name::new("grove.shown");
 
@@ -61,9 +64,11 @@ fn declaration() -> Declaration {
     ];
     d.parent_fields = vec![(TREE, "parent".to_string())];
     d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
-    let writes = [PLANT, PLANT_FROM_TAG, FELL, WRITE_NOTE, BIND, BIND_TWISTED, STATE, RESTATE, PUT_TAG, LINK_TREES];
+    let writes = [PLANT, PLANT_FROM_TAG, FELL, WRITE_NOTE, BIND, BIND_TWISTED, STATE, RESTATE, PUT_TAG, LINK_TREES, PLANT_THEN_STATE];
     d.verbs = writes.iter().cloned().map(|name| VerbDecl::write(name, FORM, FORM, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS])).collect();
     d.verbs.push(VerbDecl::read(SHOWN, FORM, FORM));
+    // The pack is on the way of its nested call of its own plant: it asks for that verb's power.
+    d.grant_asked = core_pack_api::GrantAsked { powers: [PLANT].into_iter().collect() };
     // A member may call every verb of the pack (the doors with a second reader, `reader.rs`).
     d.words.role_presets = vec![core_pack_api::RolePreset { role: core_pack_api::decls::grant::roles::MEMBER, powers: writes.into_iter().chain([SHOWN]).collect() }];
     d.words.error_words = vec![UNREADABLE];
@@ -153,6 +158,17 @@ impl CompiledBody for GroveBody {
             let tag: String = args(input)?;
             let draft = Draft::of(RowKey::new(TAG, tag.clone().into_bytes()), TAG, cx.place, &tag);
             done(&(), memory.put_table_row(view, self.kind(&TAG), &writer(cx), draft, &[])?)
+        } else if name == &PLANT_THEN_STATE {
+            let named: String = args(input)?;
+            let inner = ActInput { args: postcard::to_allocvec(&(named, None::<Id>)).expect("plain data"), ..ActInput::default() }.encode();
+            let output = match core.call_verb(&PLANT, &inner) {
+                core_pack_api::InnerCall::Done(output) => output,
+                other => return Err(Refusal::new(UNREADABLE, format!("the inner plant is not done: {other:?}"))),
+            };
+            let planted: Id = postcard::from_bytes(&output).map_err(|_| Refusal::new(UNREADABLE, "the inner plant's answer"))?;
+            let seen = view.get(&tree_key(planted)).is_some();
+            let (ClaimId(id), batch) = memory.state_claim(view, self.kind(&FACT), &writer(cx), fact(cx, planted, "young".to_string()))?;
+            done(&(planted, seen, id), batch)
         } else if name == &SHOWN {
             let key: RowKey = args(input)?;
             done(&view.get(&key).is_some(), Batch::new())
