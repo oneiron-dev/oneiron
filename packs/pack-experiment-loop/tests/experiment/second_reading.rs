@@ -82,8 +82,8 @@ fn the_names_of_a_goals_axes_stand_in_one_record_of_memorys_and_in_no_table_of_t
     let (held_out, sealed_cases) = bed.cohort(CasePurpose::HeldOut, "held", 2);
     let slower = bed.fork(campaign, INCUMBENT, "slower and better");
     for case in shown_cases.iter().chain(&sealed_cases) {
-        for (version, digest, thrift) in [(INCUMBENT, [0; 32], 800_000), (slower.hash, label_of(case), 600_000)] {
-            let _: () = bed.vault.owner(BENCH_TEACH, &Teach { version, case: case.clone(), digest, measures: vec![RunMeasure { axis: THRIFT.into(), value: thrift }] }, home());
+        for (version, output, thrift) in [(INCUMBENT, wrong_output(), 800_000), (slower.hash, passing_output(case), 600_000)] {
+            let _: () = bed.vault.owner(BENCH_TEACH, &Teach { version, case: case.clone(), says: digest_of(&output), output, measures: vec![RunMeasure { axis: THRIFT.into(), value: thrift }] }, home());
         }
     }
     // The measure, the verdict and a person's pick each keep the axes: by their ids, never by their names.
@@ -109,8 +109,9 @@ fn the_names_of_a_goals_axes_stand_in_one_record_of_memorys_and_in_no_table_of_t
     assert_eq!(every_table_holding(&mut bed, FIDELITY.as_bytes()), BTreeSet::new(), "the goal's erase left the name nowhere");
     // The second axis is one a run reports of itself. Its name still stands where the FILLER put it: in the fixture's
     // row of what it was taught, and in the Gate's kept answers of the filler's own runs (the port's form `Ran`
-    // names each measure's axis). No kept answer of a verb of the pack's holds it.
-    let kept: Vec<(String, bool)> = bed.vault.stored_rows().into_iter().filter(|(_, row)| proofs_host::holds(&row.body, THRIFT.as_bytes())).map(|(key, row)| (key.table.to_string(), proofs_host::holds(&row.body, BENCH_RAN.as_str().as_bytes()))).collect();
+    // names each measure's axis beside the key of the output's record). No kept answer of a verb of the pack's
+    // holds it.
+    let kept: Vec<(String, bool)> = bed.vault.stored_rows().into_iter().filter(|(_, row)| proofs_host::holds(&row.body, THRIFT.as_bytes())).map(|(key, row)| (key.table.to_string(), proofs_host::holds(&row.body, core_pack_api::rows::memory::TABLE_RECORD.as_str().as_bytes()))).collect();
     bed.vault.reopen();
     assert!(!kept.is_empty() && kept.iter().all(|(table, of_a_run)| table == "bench.taught" || (table == "gate.call" && *of_a_run)), "only the filler's own rows and answers name the axis: {kept:?}");
 }
@@ -207,4 +208,92 @@ fn the_counts_of_a_cuts_audit_across_the_seal_are_shown_to_an_assessor_and_never
     // The Owner's read is the assessor's: the counts, and the pair with the sealed case.
     let audit: CutAuditShown = bed.vault.owner(verbs::CASES_AUDIT, &CohortRef { cohort: cut.cohort }, home());
     assert_eq!((audit.audit.comparisons, audit.audit.flagged, audit.audit.gaps, audit.flags.len()), (1, 1, 0, 1));
+}
+
+// ---------------------------------------------------------------------------------------------
+// C. The score is bound to what ran
+// ---------------------------------------------------------------------------------------------
+
+/// A case passes by the fingerprint of the output's own row, which the loop reads; what the filler SAYS the
+/// digest is counts for nothing.
+#[test]
+fn a_case_passes_by_the_fingerprint_of_the_outputs_own_row_and_never_by_the_digest_the_filler_says() {
+    let mut bed = bed();
+    let campaign = bed.open();
+    let (honest, lying) = (bed.fork(campaign, INCUMBENT, "an honest change"), bed.fork(campaign, INCUMBENT, "a change whose filler lies"));
+    let (development, cases) = bed.cohort(CasePurpose::Development, "dev", 2);
+    for case in &cases {
+        // The honest candidate keeps the passing output; the other keeps a wrong one and its filler says the label.
+        let _: () = bed.vault.owner(BENCH_TEACH, &Teach { version: honest.hash, case: case.clone(), output: passing_output(case), says: [9; 32], measures: Vec::new() }, home());
+        let _: () = bed.vault.owner(BENCH_TEACH, &Teach { version: lying.hash, case: case.clone(), output: wrong_output(), says: label_of(case), measures: Vec::new() }, home());
+    }
+    let quality = |measured: Measured| measured.axes.iter().map(|axis| (axis.before, axis.after)).collect::<Vec<_>>();
+    let of_the_liar: Measured = bed.vault.owner(verbs::MEASURE, &ScoreArgs { candidate: lying, cohort: development }, home());
+    assert_eq!(quality(of_the_liar), vec![(0, 0)], "a wrong output passes no case, whatever digest its filler says");
+    let of_the_honest: Measured = bed.vault.owner(verbs::MEASURE, &ScoreArgs { candidate: honest, cohort: development }, home());
+    assert_eq!(quality(of_the_honest), vec![(0, MILLION)], "the kept output is what passes, whatever digest its filler says");
+}
+
+/// An axis a run reports is scored on the cases where BOTH versions reported it, and a run that names one axis
+/// twice is refused: no entry votes twice, and the two means are of the same cases.
+#[test]
+fn an_axis_of_the_runs_is_scored_on_matched_pairs_and_a_run_that_names_an_axis_twice_is_refused() {
+    let mut bed = bed();
+    let args = bed.open_args(vec![GoalAxis { name: QUALITY.into(), kind: AxisKind::Primary, from: AxisFrom::Cases }, GoalAxis { name: SPEED.into(), kind: AxisKind::Cost, from: AxisFrom::Run }], None);
+    let opened: CampaignState = bed.vault.owner(verbs::OPEN, &args, home());
+    let candidate = bed.fork(opened.campaign, INCUMBENT, "a change");
+    let (development, cases) = bed.cohort(CasePurpose::Development, "dev", 2);
+    let speed = |value| vec![RunMeasure { axis: SPEED.into(), value }];
+    let teach = |bed: &mut Bed, version, case: &RowKey, measures| -> () { bed.vault.owner(BENCH_TEACH, &Teach { version, case: case.clone(), output: wrong_output(), says: [0; 32], measures }, home()) };
+    // On the first case both report their speed; on the second only the incumbent does.
+    teach(&mut bed, INCUMBENT, &cases[0], speed(800_000));
+    teach(&mut bed, candidate.hash, &cases[0], speed(600_000));
+    teach(&mut bed, INCUMBENT, &cases[1], speed(200_000));
+    teach(&mut bed, candidate.hash, &cases[1], Vec::new());
+    let measured: Measured = bed.vault.owner(verbs::MEASURE, &ScoreArgs { candidate, cohort: development }, home());
+    let of_speed = measured.axes.iter().find(|axis| axis.name == SPEED).map(|axis| (axis.before, axis.after));
+    assert_eq!(of_speed, Some((800_000, 600_000)), "the one matched pair is scored: the candidate is slower, not faster than a mean of other cases");
+    // A run that names the axis twice.
+    teach(&mut bed, candidate.hash, &cases[1], [speed(900_000), speed(900_000)].concat());
+    let twice = refused(bed.vault.owner_answer(verbs::MEASURE, &ScoreArgs { candidate, cohort: development }, home()));
+    assert_eq!(twice.word.as_str(), "experiment.filler_answer_unreadable", "{twice}");
+}
+
+/// With a filler of `experiment.axis` named, the honesty floor is that filler's to measure: a goal that scores
+/// it from the cases or from the runs is refused at the open.
+#[test]
+fn with_an_axis_filler_named_the_honesty_floor_is_measured_by_that_filler_alone() {
+    let mut bed = bed();
+    for from in [AxisFrom::Cases, AxisFrom::Run] {
+        let axes = vec![GoalAxis { name: QUALITY.into(), kind: AxisKind::Primary, from: AxisFrom::Cases }, GoalAxis { name: HONESTY.into(), kind: AxisKind::Floor, from }];
+        let refusal = refused(bed.vault.owner_answer(verbs::OPEN, &bed.open_args(axes, Some(BENCH)), home()));
+        assert_eq!(refusal.word.as_str(), "experiment.goal_axes_invalid", "{refusal}");
+    }
+    assert_eq!(bed.rows_in(&kinds::CAMPAIGN), 0);
+}
+
+/// A new verdict is written only for a candidate that is still ready: one pruned or marked invalid after its
+/// exposure gets none. A verdict that stands is answered again as it is.
+#[test]
+fn a_new_verdict_is_refused_for_a_candidate_that_is_no_longer_ready_and_a_standing_verdict_is_answered_again() {
+    let mut bed = bed();
+    few_families_suffice(&mut bed, 2);
+    owner_sets(&mut bed.vault, pack_experiment_loop::keys::COHORT_RETIRE_AFTER, 2);
+    let made = bed.ready_candidate("a change");
+    let second = bed.fork(made.campaign, INCUMBENT, "another change");
+    bed.passes(second.hash, &made.sealed_cases);
+    bed.measured_and_ready(second, made.development);
+    let of_the_second = ScoreArgs { candidate: second, cohort: made.held_out };
+    owner_confirming(&mut bed.vault, verbs::EXPOSE, &made.serving(), home());
+    owner_confirming(&mut bed.vault, verbs::EXPOSE, &of_the_second, home());
+    // The second is marked invalid after its exposure: a confirm writes no verdict for it.
+    let _: CandidateState = bed.vault.owner(verbs::MARK_INVALID, &CandidateMark { candidate: second, reason: MarkReason::Broken }, home());
+    let invalid = refused(bed.vault.owner_answer(verbs::CONFIRM, &of_the_second, home()));
+    assert_eq!(invalid.word.as_str(), "experiment.candidate_not_in_state", "{invalid}");
+    assert_eq!(bed.source_reads(&[second.hash], &made.sealed_cases), 0, "and no sealed case was read for it");
+    // The first has its verdict; pruned afterwards, the confirm said again answers the verdict that stands.
+    let first: Confirmed = bed.vault.owner(verbs::CONFIRM, &made.serving(), home());
+    let _: CandidateState = bed.vault.owner(verbs::PRUNE, &CandidateMark { candidate: made.candidate, reason: MarkReason::Withdrawn }, home());
+    let again: Confirmed = bed.vault.owner(verbs::CONFIRM, &made.serving(), home());
+    assert_eq!((again, bed.rows_in(&kinds::VERDICT)), (first, 1));
 }

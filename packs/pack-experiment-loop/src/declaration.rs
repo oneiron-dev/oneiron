@@ -53,7 +53,7 @@ pub fn declaration() -> Declaration {
     // (CHOICE[exp-3]: the scoring on held-out cases is the pack's own act under its own Grant), and the core's read power, under which
     // a filler's entry reads the case and the version it is handed. And `tasks.ask`, the one verb of another pack
     // its body calls (the ask of a trade-off): every holder on the way of a nested call holds the verb's power.
-    d.grant_asked.powers = [verbs::ADVANCE, verbs::HEARD, verbs::EXPOSE, verbs::CONFIRM, verbs::TRADEOFF, powers::READ, crate::tasks_forms::ASK].into_iter().collect();
+    d.grant_asked.powers = [verbs::ADVANCE, verbs::HEARD, verbs::EXPOSE, verbs::CONFIRM, verbs::TRADEOFF, verbs::OUTPUT_DIGEST, powers::READ, crate::tasks_forms::ASK].into_iter().collect();
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -103,6 +103,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // A later row voids one verdict and the first stays; a confirm on a fresh cohort writes a new one.
         VerbDecl::write(verbs::VERDICT_VOID, form::VERDICT_REF, form::CONFIRMED, REVERSIBLE_WORK, by(verbs::CONFIRM), &verdict_rows),
         VerbDecl::read(verbs::VERDICT_GET, form::VERDICT_ASK, form::VERDICTS),
+        // The scoring's own read of an output's row; the body answers no caller but the pack's own body.
+        VerbDecl::read(verbs::OUTPUT_DIGEST, form::OUTPUT_REF, form::OUTPUT_DIGEST),
         // A later cohort replaces one; a seal and a retirement are not taken back.
         VerbDecl::write(verbs::CASES_AUTHOR, form::AUTHOR_ARGS, form::COHORT_STATE, REVERSIBLE_WORK, Undo::Unstated, &case_rows),
         VerbDecl::write(verbs::CASES_SEAL, form::COHORT_REF, form::COHORT_STATE, REVERSIBLE_WORK, Undo::OneWay, &case_rows),
@@ -150,7 +152,7 @@ fn role_presets() -> Vec<RolePreset> {
     let steward: Vec<Name> = reads
         .iter()
         .cloned()
-        .chain([verbs::OPEN, verbs::CLOSE, verbs::FORK, verbs::WEAVE, verbs::MEASURE, verbs::READY, verbs::PRUNE, verbs::MARK_INVALID])
+        .chain([verbs::OPEN, verbs::CLOSE, verbs::FORK, verbs::WEAVE, verbs::MEASURE, verbs::OUTPUT_DIGEST, verbs::READY, verbs::PRUNE, verbs::MARK_INVALID])
         .chain([verbs::CASES_AUTHOR, verbs::CASES_SEAL, verbs::CASES_RETIRE, verbs::PICK_RECORD])
         .collect();
     let admin: Vec<Name> = steward.iter().cloned().chain([verbs::EXPOSE, verbs::CONFIRM, verbs::VERDICT_VOID, verbs::TRADEOFF, verbs::ADVANCE, verbs::CASES_AUDIT]).collect();

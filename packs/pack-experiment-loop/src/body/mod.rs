@@ -172,6 +172,8 @@ impl CompiledBody for ExperimentBody {
             scoring::void(&call, args(&bytes, "the verdict to void")?)
         } else if name == &verbs::VERDICT_GET {
             done(&scoring::verdicts(&call, args(&bytes, "the verdicts asked for")?)?, Batch::new())
+        } else if name == &verbs::OUTPUT_DIGEST {
+            scoring::output_digest(&call, args(&bytes, "the output's row")?)
         } else if name == &verbs::TRADEOFF {
             scoring::tradeoff(&call, args(&bytes, "the verdict of the trade-off")?)
         } else if name == &verbs::PICK_RECORD {

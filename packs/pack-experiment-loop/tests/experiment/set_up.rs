@@ -55,13 +55,31 @@ const BENCH_UNREADABLE: Name = Name::new("bench.unreadable");
 /// The thing the fixture protects: it is no target.
 pub const BENCH_PROTECTED: Name = Name::new("bench.protected");
 
-/// The input of `bench.teach`: what the run of `version` on `case` outputs.
+/// The input of `bench.teach`: what the run of `version` on `case` outputs, and what the filler SAYS its digest is
+/// (an honest filler says the digest of what it kept; a test may teach it to say another).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Teach {
     pub version: VersionHash,
     pub case: RowKey,
-    pub digest: VersionHash,
+    pub output: String,
+    pub says: VersionHash,
     pub measures: Vec<RunMeasure>,
+}
+
+/// The output a run keeps: a record of Memory's, one for each run, as a filler keeps content.
+pub const BENCH_OUTPUT: Name = Name::new("bench.output");
+
+/// The output that passes a case.
+pub fn passing_output(case: &RowKey) -> String {
+    format!("the right answer to the case {}", Id::of(TEST, &[b"case", &bytes(case)]))
+}
+
+pub fn wrong_output() -> String {
+    "a wrong answer".to_string()
+}
+
+pub fn digest_of(output: &str) -> VersionHash {
+    output_digest(output)
 }
 
 /// The input of `bench.teach_axis`.
@@ -74,7 +92,8 @@ pub struct TeachAxis {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Taught {
-    digest: VersionHash,
+    output: String,
+    says: VersionHash,
     measures: Vec<RunMeasure>,
 }
 
@@ -98,11 +117,16 @@ pub fn ran_key(version: &VersionHash, case: &RowKey) -> RowKey {
 
 pub struct Bench(Declaration);
 
+fn writer(cx: &ActContext) -> core_pack_api::rows::memory::WriteContext {
+    core_pack_api::rows::memory::WriteContext { writer: core_pack_api::rows::memory::Writer { id: cx.actor.id, class: core_pack_api::rows::memory::WriterClass::Agent }, at: cx.at }
+}
+
 pub fn bench() -> (Declaration, Bench) {
     let mut d = Declaration::new(BENCH, Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
     d.kinds = [BENCH_VERSION, BENCH_TAUGHT, BENCH_RAN, BENCH_AXIS].into_iter().map(|kind| KindDecl::new(kind.clone(), kind, Shape::Table)).collect();
     d.kinds.push(KindDecl::new(BENCH_DERIVED, core_pack_api::rows::memory::TABLE_RECORD, Shape::Record));
+    d.kinds.push(KindDecl::new(BENCH_OUTPUT, core_pack_api::rows::memory::TABLE_RECORD, Shape::Record));
     d.effects = vec![EffectDecl { name: BENCH_ROWS, guarded: false }];
     let write = |name: &str, input: Name, output: Name| VerbDecl::write(Name::parse(name).expect("a name"), input, output, classes::REVERSIBLE_WORK, Undo::Unstated, &[BENCH_ROWS]);
     let none = Name::new("bench.form.none");
@@ -152,12 +176,16 @@ impl CompiledBody for Bench {
             "bench.run" => {
                 let run: RunRequest = read(&request)?;
                 let taught = view.get(&about(BENCH_TAUGHT, &run.version, &bytes(&run.case))).and_then(|row| row.read::<Taught>());
-                let (digest, measures) = taught.map_or(([0; 32], Vec::new()), |taught| (taught.digest, taught.measures));
+                let (output, says, measures) = taught.map_or(("an output nobody taught".to_string(), [0; 32], Vec::new()), |taught| (taught.output, taught.says, taught.measures));
                 // A filler reads the case's task under its own view: the fixture reads the source row and counts it.
                 let source_read = u64::from(view.get(&run.case).is_some());
                 let key = ran_key(&run.version, &run.case);
                 let (runs, source_reads) = view.get(&key).and_then(|row| row.read::<(u64, u64)>()).unwrap_or((0, 0));
-                answer(bytes(&Ran { output: key.clone(), digest, measures }), Batch::new().put(Draft::of(key, BENCH_RAN, cx.place, &(runs + 1, source_reads + source_read))))
+                // Each run keeps its output as a record of its own: content goes to Memory.
+                let kind = self.0.kinds.iter().find(|kind| kind.name == BENCH_OUTPUT).expect("declared");
+                let new = core_pack_api::rows::memory::NewRecord { place: cx.place, text: output, fields: Default::default(), source: core_pack_api::rows::memory::Source::Generated, level: core_pack_api::rows::scope::level::PRIVATE, written_from: Vec::new(), origin: bytes(&(run.version, &run.case, runs + 1)) };
+                let (kept, record) = core.memory().put_record(view, kind, &writer(cx), new)?;
+                answer(bytes(&Ran { output: record_key(kept), digest: says, measures }), record.put(Draft::of(key, BENCH_RAN, cx.place, &(runs + 1, source_reads + source_read))))
             }
             "bench.compare" => {
                 let compare: CompareRequest = read(&request)?;
@@ -172,15 +200,14 @@ impl CompiledBody for Bench {
             "bench.teach" => {
                 let teach: Teach = read(&request)?;
                 let key = about(BENCH_TAUGHT, &teach.version, &bytes(&teach.case));
-                answer(bytes(&()), Batch::new().put(Draft::of(key, BENCH_TAUGHT, cx.place, &Taught { digest: teach.digest, measures: teach.measures })))
+                answer(bytes(&()), Batch::new().put(Draft::of(key, BENCH_TAUGHT, cx.place, &Taught { output: teach.output, says: teach.says, measures: teach.measures })))
             }
             "bench.derive" => {
                 // A record written from another row: the test's source with a lineage.
                 let (from, text): (RowKey, String) = read(&request)?;
                 let kind = self.0.kinds.iter().find(|kind| kind.name == BENCH_DERIVED).expect("declared");
-                let writer = core_pack_api::rows::memory::WriteContext { writer: core_pack_api::rows::memory::Writer { id: cx.actor.id, class: core_pack_api::rows::memory::WriterClass::Agent }, at: cx.at };
                 let new = core_pack_api::rows::memory::NewRecord { place: cx.place, text, fields: Default::default(), source: core_pack_api::rows::memory::Source::Generated, level: core_pack_api::rows::scope::level::PRIVATE, written_from: vec![from], origin: cx.act.to_stored().to_vec() };
-                let (id, batch) = core.memory().put_record(view, kind, &writer, new)?;
+                let (id, batch) = core.memory().put_record(view, kind, &writer(cx), new)?;
                 answer(bytes(&id.0), batch)
             }
             "bench.teach_axis" => {
@@ -322,15 +349,15 @@ impl Bed {
     /// The fixture is taught that `version` passes these cases.
     pub fn passes(&mut self, version: VersionHash, cases: &[RowKey]) {
         for case in cases {
-            let _: () = self.vault.owner(BENCH_TEACH, &Teach { version, case: case.clone(), digest: label_of(case), measures: Vec::new() }, home());
+            let _: () = self.vault.owner(BENCH_TEACH, &Teach { version, case: case.clone(), output: passing_output(case), says: label_of(case), measures: Vec::new() }, home());
         }
     }
 
     /// The fixture is taught what a run of `version` on each of these cases outputs: a pass or not, and its speed.
     pub fn teaches(&mut self, version: VersionHash, cases: &[RowKey], passes: bool, speed: PartsPerMillion) {
         for case in cases {
-            let digest = if passes { label_of(case) } else { [0; 32] };
-            let _: () = self.vault.owner(BENCH_TEACH, &Teach { version, case: case.clone(), digest, measures: vec![RunMeasure { axis: SPEED.into(), value: speed }] }, home());
+            let output = if passes { passing_output(case) } else { wrong_output() };
+            let _: () = self.vault.owner(BENCH_TEACH, &Teach { version, case: case.clone(), says: digest_of(&output), output, measures: vec![RunMeasure { axis: SPEED.into(), value: speed }] }, home());
         }
     }
 
@@ -426,9 +453,9 @@ pub fn change_row(change: &str) -> RowKey {
     RowKey::new(Name::new("bench.change"), change.as_bytes().to_vec())
 }
 
-/// The label of a case: the digest a passing output hashes to.
+/// The label of a case: the digest of the stored bytes of the output that passes it.
 pub fn label_of(case: &RowKey) -> VersionHash {
-    *Id::of(TEST, &[b"label", &bytes(case)]).as_bytes()
+    digest_of(&passing_output(case))
 }
 
 /// The Owner switches the experiment loop off, or on again, with the core's own verb: off, its body runs no more

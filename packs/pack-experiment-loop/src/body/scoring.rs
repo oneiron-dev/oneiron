@@ -39,13 +39,38 @@ fn in_range(value: PartsPerMillion, filler: &core_pack_api::base::register::Name
     Ok(())
 }
 
+/// `experiment.output.digest`: the fingerprint of the text of the row at `output` (a record's text, an entity's
+/// document), read through this act's view. It answers the pack's own body and nobody else; a row that is not given is refused, so no score is taken
+/// from a filler's word for an output nobody can read.
+pub(crate) fn output_digest(call: &Call, output: core_pack_api::rows::store::RowKey) -> Result<Answer, Refusal> {
+    if call.core.calling_pack().as_ref() != Some(&crate::PACK) {
+        return Err(Refusal::new(words::NO_SUCH_ENTRY, "experiment.output.digest answers the pack's own scoring act and no other caller"));
+    }
+    let text = cases::text_of(call, &output).ok_or_else(|| Refusal::new(words::OUTPUT_NOT_SHOWN, "the row a filler names as the output of a run is no row of Memory's that the scoring act is given: a score is taken from the output's row, never from the filler's word"))?;
+    done(&crate::forms::output_digest(&text), Batch::new())
+}
+
+/// The digest of a run's output, by a nested call of [`output_digest`]: this body's view is the snapshot of its
+/// act's start and does not hold the row the fill just committed; the nested act reads the vault as it stands.
+fn digest_of_the_output(call: &Call, place: Place, output: &core_pack_api::rows::store::RowKey) -> Result<Step<VersionHash>, Refusal> {
+    let input = core_pack_api::ActInput { place: call.is_own().then_some(place), args: super::encode(output), ..core_pack_api::ActInput::default() }.encode();
+    let unreadable = || Refusal::new(words::OUTPUT_NOT_SHOWN, "the fingerprint of a run's output is not at hand");
+    match call.core.call_verb(&crate::verbs::OUTPUT_DIGEST, &input) {
+        core_pack_api::InnerCall::Done(bytes) => postcard::from_bytes(&bytes).map(Step::Got).map_err(|_| unreadable()),
+        core_pack_api::InnerCall::Held(held) => Ok(Step::Wait(Answer::waiting_on(held))),
+        core_pack_api::InnerCall::DoneNotAtHand(_) => Err(unreadable()),
+        core_pack_api::InnerCall::Refused(refusal) => Err(refusal),
+    }
+}
+
 fn share(part: u64, of: u64) -> PartsPerMillion {
     ((part * u64::from(MILLION)) / of.max(1)).min(u64::from(MILLION)) as PartsPerMillion
 }
 
 /// Runs the incumbent and the candidate on every case of the cohort this act is shown, through the target's
-/// filler, and scores each axis of the goal for both. Fixed code: a labelled case passes when the digest of the
-/// output equals its label.
+/// filler, and scores each axis of the goal for both. Fixed code, bound to what ran: a labelled case passes when
+/// the fingerprint of the output's OWN ROW, read here, equals its label (the filler's word for the digest is not
+/// read); an axis the runs report is scored on the cases where BOTH versions reported it, each once.
 fn score(call: &Call, id: Id, place: Place, campaign: &CampaignRow, candidate: &VersionHash, cohort: Id) -> Result<Step<Scored>, Refusal> {
     let Scorer::Digest = campaign.scorer;
     let goal_axes = campaign::goal_axes(call, id, campaign)?;
@@ -53,25 +78,40 @@ fn score(call: &Call, id: Id, place: Place, campaign: &CampaignRow, candidate: &
     let (filler, thing) = (&campaign.target.filler, &campaign.target.thing);
     let arms = [campaign.incumbent, *candidate];
     let (mut labelled, mut passed) = (0u64, [0u64; 2]);
-    let mut measures: [BTreeMap<String, (u64, u64)>; 2] = [BTreeMap::new(), BTreeMap::new()];
+    // For each axis the runs report: the sums of both versions over the matched pairs, and their count.
+    let mut measures: BTreeMap<String, ([u64; 2], u64)> = BTreeMap::new();
     for case in &found {
+        let mut of_the_case: [BTreeMap<String, PartsPerMillion>; 2] = [BTreeMap::new(), BTreeMap::new()];
         for (arm, version) in arms.iter().enumerate() {
             let request = RunRequest { campaign: id, thing: thing.clone(), version: *version, case: case.source.clone() };
             let ran: Ran = match call.fill(target::PORT, target::RUN, filler, place, &request)? {
                 Step::Got(ran) => ran,
                 Step::Wait(waiting) => return Ok(Step::Wait(waiting)),
             };
-            if case.label.is_some_and(|label| label == ran.digest) {
-                passed[arm] += 1;
+            // Only a labelled case is graded: its output's row is read, by a nested act of the pack's own.
+            if let Some(label) = case.label {
+                match digest_of_the_output(call, place, &ran.output)? {
+                    Step::Got(digest) => passed[arm] += u64::from(digest == label),
+                    Step::Wait(waiting) => return Ok(Step::Wait(waiting)),
+                }
             }
-            // A run reports at most one measure for each axis a goal may have.
+            // A run reports at most one measure for each axis a goal may have, and each axis once.
             if ran.measures.len() > GOAL_AXES_MAX {
                 return Err(Refusal::new(words::CEILING_REACHED, format!("{filler} reported more than {GOAL_AXES_MAX} measures of one run (GOAL_AXES_MAX)")));
             }
             for measure in ran.measures {
                 in_range(measure.value, filler)?;
-                let sum = measures[arm].entry(measure.axis).or_insert((0, 0));
-                *sum = (sum.0 + u64::from(measure.value), sum.1 + 1);
+                if of_the_case[arm].insert(measure.axis, measure.value).is_some() {
+                    return Err(Refusal::new(words::FILLER_ANSWER_UNREADABLE, format!("{filler} reported one axis twice for one run: each axis of a run is one measure")));
+                }
+            }
+        }
+        let [before, after] = of_the_case;
+        for (axis, before) in before {
+            if let Some(after) = after.get(&axis) {
+                let (sums, pairs) = measures.entry(axis).or_insert(([0, 0], 0));
+                *sums = [sums[0] + u64::from(before), sums[1] + u64::from(*after)];
+                *pairs += 1;
             }
         }
         labelled += u64::from(case.label.is_some());
@@ -81,10 +121,7 @@ fn score(call: &Call, id: Id, place: Place, campaign: &CampaignRow, candidate: &
     for goal_axis in &goal_axes {
         let pair = match goal_axis.from {
             AxisFrom::Cases => (labelled > 0).then(|| [share(passed[0], labelled), share(passed[1], labelled)]),
-            AxisFrom::Run => match (measures[0].get(&goal_axis.name), measures[1].get(&goal_axis.name)) {
-                (Some(before), Some(after)) => Some([share(before.0, before.1 * u64::from(MILLION)), share(after.0, after.1 * u64::from(MILLION))]),
-                _ => None,
-            },
+            AxisFrom::Run => measures.get(&goal_axis.name).map(|(sums, pairs)| sums.map(|sum| share(sum, pairs * u64::from(MILLION)))),
             AxisFrom::Filler => {
                 let Some(axis_filler) = &campaign.axis_filler else { return Err(Refusal::new(words::GOAL_AXES_INVALID, "an axis comes from a filler and the campaign names none")) };
                 let mut values = [None, None];
@@ -220,6 +257,11 @@ pub(crate) fn confirm(call: &Call, args: ScoreArgs) -> Result<Answer, Refusal> {
     if let Some(standing) = call.own_row(&key) {
         let standing: VerdictRow = stored(&standing, "the verdict's row")?;
         return done(&Confirmed { verdict: standing.verdict, word: standing.word }, Batch::new());
+    }
+    // A NEW verdict is for a candidate that is still ready: one pruned or marked invalid since its exposure gets
+    // none (a verdict that stands was answered above, as it is).
+    if candidate.state != CandidateStateWord::Ready {
+        return Err(Refusal::new(words::CANDIDATE_NOT_IN_STATE, "only a ready candidate is confirmed: this one was pruned, marked invalid or measured again since its exposure; experiment.ready takes it back"));
     }
     let (cohort_row, mut cohort) = cohort_for(call, args.cohort, &stored_campaign)?;
     // No sealed case is read before the exposure's row is there: it was committed by an act before this one.

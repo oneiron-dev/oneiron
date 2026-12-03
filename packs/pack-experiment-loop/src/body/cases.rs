@@ -123,9 +123,9 @@ pub const FLAGS_KEPT_MAX: usize = 4_096;
 
 const PURPOSE_SHINGLE: core_pack_api::base::fingerprint::Purpose = core_pack_api::base::fingerprint::Purpose::new("experiment.cut_audit.shingle");
 
-/// The text of a case's source, read for this comparison alone: a record's text or an entity's document. `None`
-/// is a gap of the audit.
-fn text_of(call: &Call, source: &RowKey) -> Option<String> {
+/// The text of a row of Memory's, as this act's view gives it: a record's text or an entity's document. Read for
+/// the near-copy audit of a cut (`None` is a gap of the audit) and for the fingerprint of a run's output.
+pub(crate) fn text_of(call: &Call, source: &RowKey) -> Option<String> {
     use core_pack_api::rows::memory::{EntityId, RecordBody, TABLE_ENTITY, TABLE_RECORD};
     if source.table == TABLE_RECORD {
         call.view.get(source)?.read::<RecordBody>().map(|body| body.text)

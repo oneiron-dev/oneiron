@@ -104,6 +104,10 @@ pub mod verbs {
     pub const PICK_RECORD: Name = Name::new("experiment.pick.record");
     /// A trade-off: a preference the goal already holds answers the same question again; else the Owners are asked.
     pub const TRADEOFF: Name = Name::new("experiment.tradeoff");
+    /// The fingerprint of a run's output, read from the output's own row. Only the pack's own scoring calls it, as
+    /// a nested act: a body's view is the snapshot of its act's start and does not hold the row its fill just
+    /// committed, and a nested act reads the vault as it stands then.
+    pub const OUTPUT_DIGEST: Name = Name::new("experiment.output.digest");
     /// The pack's own job, and the verb of the same name a holder may call by hand.
     pub const ADVANCE: Name = Name::new("experiment.advance");
     /// The entry that hears a candidate or a verdict written or changed: only the core calls it. It runs the job's
@@ -214,6 +218,9 @@ pub mod words {
     pub const WRITER_MAY_NOT_SCORE: Name = Name::new("experiment.writer_may_not_score");
     /// The target's filler answered bytes that do not read as the operation's answer form.
     pub const FILLER_ANSWER_UNREADABLE: Name = Name::new("experiment.filler_answer_unreadable");
+    /// The row a filler names as a run's output is not given to the scoring act: no score is taken from the
+    /// filler's word for it.
+    pub const OUTPUT_NOT_SHOWN: Name = Name::new("experiment.output_not_shown");
     /// The filler made a candidate whose hash is the incumbent's or one the campaign already holds.
     pub const CANDIDATE_NOT_NEW: Name = Name::new("experiment.candidate_not_new");
     /// A walk over a campaign's rows met the ceiling a constant of the code names.
@@ -255,6 +262,7 @@ pub mod words {
         NO_EXPOSURE,
         WRITER_MAY_NOT_SCORE,
         FILLER_ANSWER_UNREADABLE,
+        OUTPUT_NOT_SHOWN,
         CANDIDATE_NOT_NEW,
         CEILING_REACHED,
         VERDICT_ALREADY_VOID,

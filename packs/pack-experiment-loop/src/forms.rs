@@ -50,11 +50,22 @@ pub mod names {
     pub const COMPARE_BYTES: Name = Name::new("experiment.form.compare_bytes");
     pub const AXIS_REQUEST: Name = Name::new("experiment.form.axis_request");
     pub const AXIS_VALUE: Name = Name::new("experiment.form.axis_value");
+    /// The input of `experiment.output.digest`: the key of an output's row. Its answer: 32 bytes.
+    pub const OUTPUT_REF: Name = Name::new("experiment.form.output_ref");
+    pub const OUTPUT_DIGEST: Name = Name::new("experiment.form.output_digest");
 }
 
 /// The content hash of one version of a thing, as the thing's own pack names it: 32 bytes. In postcard an array of
 /// 32 bytes is those 32 bytes, with no length before them.
 pub type VersionHash = [u8; 32];
+
+/// The digest of one output: the pack's fingerprint of the output's TEXT, as the row a filler kept it in holds it
+/// ([`Ran::output`]: a record's text, or an entity's document). The loop reads that row itself and takes this of
+/// it; a case's label is this of the output that passes.
+pub fn output_digest(text: &str) -> VersionHash {
+    use core_pack_api::base::fingerprint::Purpose;
+    *Id::of(Purpose::new("experiment.output"), &[text.as_bytes()]).as_bytes()
+}
 
 /// A score or a share in parts per million: 0 to 1,000,000. Higher is better on every axis (a cost axis is scored
 /// so that cheaper is higher).
@@ -109,10 +120,13 @@ pub struct RunRequest {
 /// The answer of `experiment.target.run`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ran {
-    /// The output's ref: the row the filler kept the output in.
+    /// The output's ref: the row the filler kept the output in. It is a row of Memory's that the scoring act's view
+    /// gives (a record, or an entity with a document; a row of a pack's plain table is given to no other pack): the
+    /// loop reads its text and fingerprints it ([`output_digest`]); a case with a label passes when that equals
+    /// the label.
     pub output: RowKey,
-    /// The digest of the output's bytes, by the filler's own hash of a version's bytes. A case with a label passes
-    /// when this equals the label.
+    /// The filler's own word for the output's digest. The loop does NOT score by it: a score is bound to the
+    /// output's row, never to what a filler says of it.
     pub digest: VersionHash,
     /// What the run measured of itself, by the name of a goal's axis (its cost, its time).
     pub measures: Vec<RunMeasure>,
@@ -449,7 +463,8 @@ pub struct CaseDraft {
     pub source: RowKey,
     /// The family of sources it belongs to (one task contract, one conversation): the caller's id for it.
     pub family: Id,
-    /// The digest a passing output hashes to; `None`: the case has no label and counts on no `Cases` axis.
+    /// The digest a passing output hashes to ([`output_digest`] of its text); `None`: the case has no label and
+    /// counts on no `Cases` axis.
     pub label: Option<VersionHash>,
 }
 

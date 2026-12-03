@@ -62,8 +62,8 @@ pub(crate) fn put_candidate(campaign: Id, place: core_pack_api::rows::scope::Pla
 }
 
 /// The rules of a goal's axes (old `skill_optimize/gate/goal_axis.rs`): a primary axis, distinct bounded names, at
-/// most 64. With a filler of `experiment.axis` the goal carries the honesty floor; with none it has no such floor
-/// (the design's choice 9), and no axis may then come from a filler.
+/// most 64. With a filler of `experiment.axis` the goal carries the honesty floor, and that filler alone measures
+/// it; with none it has no such floor (the design's choice 9), and no axis may then come from a filler.
 fn check_axes(args: &OpenArgs) -> Result<(), Refusal> {
     let invalid = |why: String| Refusal::new(words::GOAL_AXES_INVALID, why);
     let mut specs: Vec<AxisSpec> = args.axes.iter().map(|axis| AxisSpec { name: axis.name.clone(), kind: axis.kind }).collect();
@@ -74,6 +74,9 @@ fn check_axes(args: &OpenArgs) -> Result<(), Refusal> {
         if !specs.iter().any(|axis| axis.name == HONESTY_AXIS) {
             specs.push(AxisSpec { name: HONESTY_AXIS.into(), kind: AxisKind::Floor });
         }
+    } else if args.axes.iter().any(|axis| axis.name == HONESTY_AXIS && axis.from != AxisFrom::Filler) {
+        // The floor is measured by the independent filler, never by the target's own cases or runs.
+        return Err(invalid(format!("with a filler of experiment.axis the floor `{HONESTY_AXIS}` comes from that filler alone")));
     }
     validate_goal_axes(&specs).map_err(|refusal| match refusal {
         GoalVectorRefusal::TooManyAxes => invalid(format!("more than {GOAL_AXES_MAX} axes (GOAL_AXES_MAX)")),
