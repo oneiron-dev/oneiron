@@ -169,7 +169,9 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
                         break;
                     }
                     AfterFailure::EndCall => return Err(Refusal::new(failure.class.word(), format!("the request itself failed at the offer {name}: no other offer is tried"))),
-                    AfterFailure::NotKnown => return Err(Refusal::new(words::NOT_CONFIRMED, format!("the request left for the offer {name} and its end is not known: nothing is sent again"))),
+                    // The text carries what the attempt was told (for a fill refused at its first call: the word of
+                    // that refusal), cut to the bound, so that a caller can say which word ended its call.
+                    AfterFailure::NotKnown => return Err(Refusal::new(words::NOT_CONFIRMED, format!("the request may have left for the offer {name} and its end is not known (the attempt was told: {}): nothing is sent again", failure.detail))),
                 },
             }
         }
