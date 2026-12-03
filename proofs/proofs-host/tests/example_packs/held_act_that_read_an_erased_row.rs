@@ -15,7 +15,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::{RecordId, record_key};
 use proofs_host::{Build, Vault};
 
-const WORDS: &[u8] = b"zebra-quartz";
+pub(super) const WORDS: &[u8] = b"zebra-quartz";
 
 /// A rooted vault whose member Bea chose `platform-a`, whose entry is what `first` says: a SEND (held for the
 /// Owner), a relay that hands the text on to `platform-b` (a send) and waits on it, or a read.

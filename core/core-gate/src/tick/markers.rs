@@ -276,17 +276,24 @@ fn is_go(ask: &AskRow) -> bool {
 /// `checkin.settled`: the held act of that ask goes on (`call::resume_held`) on a go, and is
 /// dropped (`call::drop_held`) otherwise (step 3, 1.17 rows "resume" and "drop").
 ///
+/// True when the held act of a settled ask takes words back: an act of the class erase (a pack's as well as the
+/// core's) or Memory's redaction (`memory.redact`, whose class is the one that deletes items). The fan-out's ruling
+/// REDACTION-SWEEP: a redaction owes what an erase owes.
+fn takes_words_back(view: &dyn core_rows::store::View, ask: &AskRow) -> bool {
+    ask.act.class == core_checkin::classes::ERASE || crate::call::read_held(view, &HeldId(ask.act.held_act)).is_some_and(|(held, _)| held.verb == crate::core_body::part_a::memory::REDACT)
+}
+
 /// The packs' need MR18-1 (the design's rule "an erase leaves nothing", step 3, 1.5): an erase whose ask settled is
-/// taken on FIRST, so a yes given between the Owner's confirm of an erase and this tick is read after the erase's
-/// mark is in the store, and a held act whose chain read the erased row ends dropped below with nothing sent. An
-/// erase with a go that did not end in this pass (its resume refused with nothing written, its marker kept) holds
+/// taken on FIRST, and so is a held redaction ([`takes_words_back`]), so a yes given between the Owner's confirm of an erase and this tick is read after the erase's
+/// mark is in the store, and a held act whose chain read the erased row ends dropped below with nothing sent. One
+/// with a go that did not end in this pass (its resume refused with nothing written, its marker kept) holds
 /// every other go back to a later pass, where the erase is tried first again; drops and denials still run. The
 /// limit: while such an erase fails at every pass, no yes resumes (the safe side: nothing leaves, the refusal is
 /// reported at each tick).
 fn settled_asks(gate: &mut Gate, pass: &mut Pass<'_>) {
     let view = gate.store.snapshot();
     let ask_of = |marker: &Marker| Id::from_stored(&marker.key).and_then(|id| core_checkin::read_ask(&view, AskId(id)).ok()).map(|(ask, _)| ask);
-    let (first, then): (Vec<_>, Vec<_>) = gate.store.markers(&core_checkin::WORK_SETTLED).into_iter().map(|marker| (ask_of(&marker), marker)).partition(|(ask, _)| ask.as_ref().is_some_and(|ask| ask.act.class == core_checkin::classes::ERASE));
+    let (first, then): (Vec<_>, Vec<_>) = gate.store.markers(&core_checkin::WORK_SETTLED).into_iter().map(|marker| (ask_of(&marker), marker)).partition(|(ask, _)| ask.as_ref().is_some_and(|ask| takes_words_back(&view, ask)));
     drop(view);
     let first = first.into_iter().map(|(ask, marker)| (true, ask, marker));
     let mut held_back = false;

@@ -79,6 +79,7 @@ mod port_between_packs;
 mod held_fill_of_an_erased_row;
 mod held_act_that_read_an_erased_row;
 mod yes_between_an_erase_and_its_tick;
+mod yes_in_a_redactions_window;
 mod scan_of_a_held_acts_input;
 mod scan_of_a_waiting_act;
 mod held_inner_act_ends_with_its_outer_act;
