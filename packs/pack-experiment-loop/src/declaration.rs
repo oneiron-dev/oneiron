@@ -51,10 +51,11 @@ pub fn declaration() -> Declaration {
     d.words.role_presets = role_presets();
     // The Grant it asks for itself: its job, the two scoring acts and the trade-off the job makes as nested calls
     // (CHOICE[exp-3]: the scoring on held-out cases is the pack's own act under its own Grant), and the core's read power, under which
-    // a filler's entry reads the case and the version it is handed. And three verbs of the pack `tasks` its body
-    // calls for the ask of a trade-off (`tasks.ask`, and the reads `tasks.get` and `tasks.list` by which it finds
-    // the ask again and reads its settlement): every holder on the way of a nested call holds the verb's power.
-    d.grant_asked.powers = [verbs::ADVANCE, verbs::HEARD, verbs::EXPOSE, verbs::CONFIRM, verbs::TRADEOFF, verbs::OUTPUT_DIGEST, verbs::RUN_KEEP, powers::READ, crate::tasks_forms::ASK, crate::tasks_forms::GET, crate::tasks_forms::LIST].into_iter().collect();
+    // a filler's entry reads the case and the version it is handed. And two verbs of the pack `tasks` its body
+    // calls for the ask of a trade-off (`tasks.ask`, made once under the pack's own key, and the read `tasks.get`
+    // of that ask's settlement by its id): every holder on the way of a nested call holds the verb's power. No
+    // list of asks is read.
+    d.grant_asked.powers = [verbs::ADVANCE, verbs::HEARD, verbs::EXPOSE, verbs::CONFIRM, verbs::TRADEOFF, verbs::OUTPUT_DIGEST, verbs::RUN_KEEP, powers::READ, crate::tasks_forms::ASK, crate::tasks_forms::GET].into_iter().collect();
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -68,7 +69,7 @@ fn declared_kinds() -> Vec<KindDecl> {
     // its source: it is the goal's preference. A kept run is keyed under its campaign and names its case's source.
     let table = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table);
     let mut campaign = table(kinds::CAMPAIGN).read_by(ReaderRule::ReadersOfSources);
-    campaign.erased_with = vec![kinds::CANDIDATE, kinds::VERDICT, kinds::WAITING, kinds::GOAL_AXES_AT, kinds::RUN];
+    campaign.erased_with = vec![kinds::CANDIDATE, kinds::VERDICT, kinds::WAITING, kinds::GOAL_AXES_AT, kinds::RUN, kinds::EXPOSURE];
     let mut cohort = table(kinds::CASES).read_by(ReaderRule::ReadersOfSources);
     cohort.erased_with = vec![kinds::CASE, kinds::EXPOSURE, kinds::FLAG, kinds::WAITING];
     let goal_axes = KindDecl::new(kinds::GOAL_AXES, core_pack_api::rows::memory::TABLE_RECORD, Shape::Record);

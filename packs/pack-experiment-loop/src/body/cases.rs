@@ -207,21 +207,25 @@ pub(crate) fn served_out(call: &Call, cohort: &CohortRow) -> bool {
     cohort.purpose == CasePurpose::HeldOut && u64::from(cohort.servings) >= call.int(&keys::COHORT_RETIRE_AFTER)
 }
 
-/// True when an exposure with no verdict can still get one: its campaign's pin stands and its candidate is neither
-/// pruned nor marked invalid (`experiment.confirm` refuses both). A row this act is not shown says nothing, and
-/// its scoring counts as outstanding. (Old `skill_optimize/eval_set/cohort.rs` retires on a named author's
-/// decision with the exposure counts that author read; it has no rule for an exposure without a verdict.)
+/// True when an exposure with no verdict can still get one: its campaign stands, is running and its pin stands,
+/// and its candidate is neither pruned nor marked invalid (`experiment.confirm` refuses each of the others). A
+/// campaign that is closed, or that is not there (erased; its exposures go with it, and one that is left counts
+/// for nothing), strands its exposures: a cohort serves every campaign on its thing, and one campaign's end must
+/// not keep it sealed for the others. A candidate's row this act is not shown says nothing, and its scoring counts
+/// as outstanding. A cohort retired over a stranded exposure says no verdict on it afterwards (`confirm`). (Old
+/// `skill_optimize/eval_set/cohort.rs` retires on a named author's decision with the exposure counts that author
+/// read; it has no rule for an exposure without a verdict.)
 fn can_still_get_a_verdict(call: &Call, exposure: &ExposureRow) -> bool {
     use crate::forms::CandidateStateWord::{Invalid, Pruned};
     let campaign = call.own_row(&rows::campaign_key(exposure.campaign)).and_then(|row| stored::<rows::CampaignRow>(&row, "a campaign's row").ok());
     let candidate = call.own_row(&rows::candidate_key(exposure.campaign, &exposure.candidate)).and_then(|row| stored::<rows::CandidateRow>(&row, "a candidate's row").ok());
-    campaign.is_none_or(|campaign| super::campaign::pin_stands(call, &campaign).is_ok()) && candidate.is_none_or(|candidate| !matches!(candidate.state, Pruned | Invalid))
+    campaign.is_some_and(|campaign| campaign.state == crate::forms::CampaignStateWord::Running && super::campaign::pin_stands(call, &campaign).is_ok()) && candidate.is_none_or(|candidate| !matches!(candidate.state, Pruned | Invalid))
 }
 
 /// The servings of a cohort whose scoring is outstanding: an exposure with no verdict this act is shown, that can
 /// still get one. While one stands the cohort's cases are sealed, whatever its count of servings says. An
-/// exposure whose candidate was pruned or marked invalid, or whose campaign's goal moved, is stranded and holds no
-/// cohort sealed: once the cohort has retired, `experiment.confirm` says no verdict on it.
+/// exposure whose candidate was pruned or marked invalid, or whose campaign's goal moved, or whose campaign was
+/// closed or is gone, is stranded and holds no cohort sealed: once the cohort has retired, `experiment.confirm` says no verdict on it.
 pub(crate) fn outstanding(call: &Call, cohort: Id) -> Result<usize, Refusal> {
     let mut open = 0;
     for (_, row) in call.own_rows(&kinds::EXPOSURE, &rows::prefix_under(cohort, &[rows::EXPOSURES])) {

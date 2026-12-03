@@ -1,8 +1,8 @@
 //! The forms of the pack `tasks` that this pack sends and reads, spelt again here from its published names (a
-//! pack's crate names no other pack's crate): the input and the answer of `tasks.ask`, and what `tasks.get` and
-//! `tasks.list` answer of an ask (its published spec, its words, its settlement). Postcard, fields and variants in
-//! the published order. A test with the real pack compares one request and one answer byte for byte, and the doors
-//! read the real pack's answers through these forms.
+//! pack's crate names no other pack's crate): the input and the answer of `tasks.ask` with a caller's key, and
+//! what `tasks.get` answers of an ask (its published spec, its words, its settlement). Postcard, fields and
+//! variants in the published order. A test with the real pack compares the keyed request and the answer byte for
+//! byte, and the doors read the real pack's answers through these forms.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
@@ -13,8 +13,6 @@ use serde::{Deserialize, Serialize};
 pub const ASK: Name = Name::new("tasks.ask");
 /// The read of one task or ask by its id: input [`TaskRef`], answer [`TaskSeen`].
 pub const GET: Name = Name::new("tasks.get");
-/// The tasks at the call's place: input [`ListArgs`], answer [`TasksSeen`].
-pub const LIST: Name = Name::new("tasks.list");
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AskOption {
@@ -80,11 +78,37 @@ pub enum TaskState {
     Withdrawn,
 }
 
-/// What `tasks.ask` answers: the ask's handle.
+/// `tasks.ask` with a caller's key: with it the ask's id is made from the key, the place, the asker and the calling
+/// pack, and an ask of that key that stands is answered with nothing written. Without a key it is written as
+/// [`AskArgs`], byte for byte; with one: `task`, the spec's first form, `about` WITH its tag, then the key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyedAskArgs {
+    pub ask: AskArgs,
+    pub caller_key: Option<Vec<u8>>,
+}
+
+impl Serialize for KeyedAskArgs {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let Some(key) = &self.caller_key else { return self.ask.serialize(s) };
+        let spec = self.ask.spec.clone();
+        let first = AskSpecFirst { what: spec.what, options: spec.options, rec: spec.rec, who: spec.who, need: spec.need, decide: spec.decide, until: spec.until, default: spec.default, consult: spec.consult };
+        (self.ask.task, first, spec.about, Some(key)).serialize(s)
+    }
+}
+
+/// The head of what `tasks.ask` answers: the ask's handle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Asked {
     pub ask: Id,
     pub state: TaskState,
+}
+
+/// The whole answer of `tasks.ask`: the handle, then `already_stood`: true when the ask named a caller's key whose
+/// ask stood already: nothing was made, and the handle is the standing ask's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyedAsked {
+    pub asked: Asked,
+    pub already_stood: bool,
 }
 
 /// The input of `tasks.get`.
@@ -203,33 +227,20 @@ pub struct TaskSeen {
     pub ask: Option<AskSeen>,
 }
 
-/// The input of `tasks.list`.
-#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct ListArgs {
-    pub asked: Option<Id>,
-    pub origin: Option<Id>,
-    pub role: Option<Role>,
-    pub live_only: bool,
-    pub count: u32,
-    pub after: Option<Id>,
-}
-
-/// The answer of `tasks.list`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TasksSeen {
-    pub tasks: Vec<(u32, TaskSeen)>,
-    pub more: bool,
-    pub unreadable: u32,
-    pub next: Option<Id>,
-}
-
 /// The two options of the ask of a trade-off, by their ids.
 pub const OPTION_CANDIDATE: &str = "candidate";
 pub const OPTION_INCUMBENT: &str = "incumbent";
 
-/// The ONE ask of a verdict "trade-off": the same verdict and the same people asked give the same spec, field for
-/// field, so the ask that stands is found again by a read. Its text names the verdict by its id and no candidate
-/// and no word of a case: its reader opens the verdict under their own Grant.
+/// The key of the ONE ask of a verdict "trade-off": made from the campaign's id and the verdict's id and from
+/// nothing a caller chooses. The pack `tasks` makes one ask for one key (by one asker at one place, for this
+/// pack): an ask said again answers the ask that stands, whoever is asked today.
+pub fn tradeoff_ask_key(campaign: Id, verdict: Id) -> Vec<u8> {
+    [b"experiment.tradeoff.ask/".as_slice(), campaign.as_bytes(), verdict.as_bytes()].concat()
+}
+
+/// The ask of a verdict "trade-off", as the pack puts it. Its text names the verdict by its id and no candidate
+/// and no word of a case: its reader opens the verdict under their own Grant. No ask is known by this text: the
+/// pack's ask is the one `tasks.ask` answered under [`tradeoff_ask_key`], kept by its id on the verdict's row.
 pub fn tradeoff_ask(verdict: Id, who: Vec<Id>) -> AskSpec {
     let option = |id: &str, then: &str| AskOption { id: id.into(), then: then.into() };
     AskSpec {
@@ -244,13 +255,4 @@ pub fn tradeoff_ask(verdict: Id, who: Vec<Id>) -> AskSpec {
         consult: false,
         about: None,
     }
-}
-
-/// True when an ask a read gives is the ask of the verdict that `made` is put for: the same question (its text
-/// names the verdict's id), options and rule, put to people who are ALL among those `made` asks. The list of those
-/// asked is not compared whole: an Owner added since the ask leaves it the verdict's ask; an ask that reached
-/// anyone the pack would not ask (the candidate's writer, someone who is no Owner) is another ask.
-pub fn is_the_ask_of(seen: &AskSpecFirst, made: &AskSpec) -> bool {
-    let the_question = seen.what == made.what && seen.options == made.options && seen.decide == made.decide && seen.need == made.need && seen.default == made.default && !seen.consult;
-    the_question && !seen.who.is_empty() && seen.who.iter().all(|asked| made.who.contains(asked))
 }

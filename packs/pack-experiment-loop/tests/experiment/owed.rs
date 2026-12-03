@@ -301,6 +301,17 @@ fn the_copy_of_the_ask_forms_has_the_bytes_of_the_real_tasks_pack() {
     let read: mine::Asked = postcard::from_bytes(&postcard::to_allocvec(&their_answer).unwrap()).expect("the answer of tasks.ask reads as the copy");
     assert_eq!((read.ask, read.state), (who, mine::TaskState::Asked));
     assert_eq!(mine::ASK, pack_tasks::verbs::ASK);
+    // The keyed ask, as the pack sends it for a trade-off, and the whole answer: with a key and without one.
+    for caller_key in [Some(mine::tradeoff_ask_key(who, who)), None] {
+        let mine_keyed = mine::KeyedAskArgs { ask: my_ask.clone(), caller_key: caller_key.clone() };
+        let theirs_keyed = theirs::KeyedAskArgs { ask: their_ask.clone(), caller_key };
+        let sent = postcard::to_allocvec(&mine_keyed).unwrap();
+        assert_eq!(sent, postcard::to_allocvec(&theirs_keyed).unwrap(), "the keyed request of tasks.ask");
+        assert_eq!(postcard::from_bytes::<theirs::KeyedAskArgs>(&sent).expect("tasks.ask reads the keyed request"), theirs_keyed);
+    }
+    let their_keyed_answer = theirs::KeyedAsked { asked: their_answer, already_stood: true };
+    let read: mine::KeyedAsked = postcard::from_bytes(&postcard::to_allocvec(&their_keyed_answer).unwrap()).expect("the whole answer of tasks.ask reads as the copy");
+    assert_eq!((read.asked.ask, read.asked.state, read.already_stood), (who, mine::TaskState::Asked, true));
 }
 
 /// The trade-off is the pack's own act: the job's firing after a verdict "trade-off" asks the Owners, once.

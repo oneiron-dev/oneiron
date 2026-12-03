@@ -360,27 +360,6 @@ fn a_pick_is_taken_from_the_settlement_of_the_verdicts_ask_and_no_caller_names_a
     assert_eq!(bed.rows_in(&kinds::PICK), 1);
 }
 
-/// The ask of a verdict is made once. An ask that stands for the verdict (the same question to the same people)
-/// is found by a read before any ask is made: a fresh call after a lost commit meets it and asks nothing more.
-#[test]
-fn the_ask_of_a_tradeoff_that_already_stands_is_found_again_and_no_second_ask_is_made() {
-    let mut bed = bed();
-    let (of, _) = a_tradeoff(&mut bed);
-    // The ask as the pack makes it stands already, and the verdict's row does not name it: what a commit of the
-    // ask followed by a lost commit of the trade-off leaves.
-    let owner = bed.vault.owner_person();
-    let spec = pack_experiment_loop::tasks_forms::tradeoff_ask(of.verdict, vec![owner.into()]);
-    let standing: pack_tasks::forms::Asked = bed.vault.owner(pack_tasks::verbs::ASK, &pack_experiment_loop::tasks_forms::AskArgs { task: None, spec }, home());
-    let asks = |bed: &mut Bed| -> usize {
-        let listed: pack_tasks::forms::TasksSeen = bed.vault.owner(pack_tasks::verbs::LIST, &pack_tasks::forms::ListArgs { role: Some(pack_tasks::forms::Role::Ask), ..Default::default() }, home());
-        listed.tasks.len()
-    };
-    assert_eq!(asks(&mut bed), 1);
-    owner_confirming(&mut bed.vault, verbs::TRADEOFF, &of, home());
-    let settled: TradeoffSettled = bed.vault.owner(verbs::TRADEOFF, &of, home());
-    assert_eq!((settled, asks(&mut bed)), (TradeoffSettled::Asked { ask: standing.ask }, 1), "the ask that stood is the verdict's ask, and no second one was made");
-}
-
 // ---------------------------------------------------------------------------------------------
 // E. The goal's pin is the goal's
 // ---------------------------------------------------------------------------------------------
@@ -404,7 +383,7 @@ fn a_campaign_pins_the_goals_row_as_it_stands_and_no_verdict_is_written_once_the
     assert_eq!(other_policy.word.as_str(), "experiment.campaign_pinned_otherwise", "{other_policy}");
     owner_confirming(&mut bed.vault, verbs::EXPOSE, &made.serving(), home());
     // The goal is revised between the exposure and the confirm: its row is another row now.
-    let revise = pack_tasks::forms::ReviseArgs { task: goal.task, line: Some("answer briefly".into()), objective: None, intent: None, limits: None, read_first: None, done_means: None, ask_when: None, priority: None };
+    let revise = pack_tasks::forms::ReviseArgs { task: goal.task, line: Some("answer briefly".into()), objective: None, intent: None, limits: None, read_first: None, done_means: None, ask_when: None, priority: None, expected: None };
     proofs_host::done(bed.vault.owner_answer(pack_tasks::verbs::REVISE, &revise, home()), &pack_tasks::verbs::REVISE);
     let moved = refused(bed.vault.owner_answer(verbs::CONFIRM, &made.serving(), home()));
     assert_eq!(moved.word.as_str(), "experiment.goal_moved", "{moved}");

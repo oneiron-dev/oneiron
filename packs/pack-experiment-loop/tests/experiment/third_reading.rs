@@ -9,38 +9,10 @@ use pack_experiment_loop::forms::*;
 use pack_experiment_loop::{keys, kinds, verbs};
 use proofs_host::refused;
 
-// ---------------------------------------------------------------------------------------------
-// A. One ask for one verdict, found again in every state
-// ---------------------------------------------------------------------------------------------
-
-/// The ask as the pack makes it for the verdict, made while the verdict's row does not name it: what a commit of
-/// the ask followed by a lost commit of the trade-off leaves.
-fn an_ask_the_verdict_does_not_name(bed: &mut Bed, of: &VerdictRef) -> Id {
-    let owner = bed.vault.owner_person();
-    let spec = pack_experiment_loop::tasks_forms::tradeoff_ask(of.verdict, vec![owner.into()]);
-    let standing: pack_tasks::forms::Asked = bed.vault.owner(pack_tasks::verbs::ASK, &pack_experiment_loop::tasks_forms::AskArgs { task: None, spec }, home());
-    standing.ask
-}
-
 /// The asks at the place, in every state.
-fn asks(bed: &mut Bed) -> usize {
+pub fn asks(bed: &mut Bed) -> usize {
     let listed: pack_tasks::forms::TasksSeen = bed.vault.owner(pack_tasks::verbs::LIST, &pack_tasks::forms::ListArgs { role: Some(pack_tasks::forms::Role::Ask), ..Default::default() }, home());
     listed.tasks.len()
-}
-
-/// An ask that was settled before the pack found it again is the verdict's ask all the same: its settlement
-/// becomes the pick, by the person who settled it, and no second ask is made.
-#[test]
-fn an_ask_settled_before_the_pack_finds_it_again_becomes_the_pick_and_no_second_ask_is_made() {
-    let mut bed = bed();
-    let (of, candidate) = a_tradeoff(&mut bed);
-    let standing = an_ask_the_verdict_does_not_name(&mut bed, &of);
-    let answered: pack_tasks::forms::Answered = bed.vault.owner(pack_tasks::verbs::ANSWER, &pack_tasks::forms::AnswerArgs { ask: standing, option: "candidate".into(), evidence: Vec::new() }, home());
-    assert!(answered.counted);
-    owner_confirming(&mut bed.vault, verbs::TRADEOFF, &of, home());
-    let settled: TradeoffSettled = bed.vault.owner(verbs::TRADEOFF, &of, home());
-    assert!(matches!(settled, TradeoffSettled::Picked { choice, by: PickedBy::Person, .. } if choice == candidate.hash), "the settlement is the pick: {settled:?}");
-    assert_eq!((asks(&mut bed), bed.rows_in(&kinds::PICK), bed.verdicts(candidate)[0].asked), (1, 1, Some(standing)), "one ask, one pick, and the verdict names the ask");
 }
 
 // ---------------------------------------------------------------------------------------------
