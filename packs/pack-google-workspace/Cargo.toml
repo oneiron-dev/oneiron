@@ -1,0 +1,32 @@
+[package]
+name = "pack-google-workspace"
+description = "The Google Workspace connector: typed tools for Sheets, Docs, Slides and Drive behind the port tools.module; a file stays at Google and is edited in place."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core (`tools/check_order.py` holds this). The Gate, the
+# broker and the base host are reached only at run time, through the contract.
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+# Reads a tool call's JSON arguments and Google's JSON answers, writes the JSON of a batch, as the old connector
+# did. Already in the workspace.
+serde_json = { workspace = true }
+
+# The pack's tests: the declaration and the pure parts (`src/tests.rs`), and the pack in a real vault through the
+# base host behind a stand-in offerer of `tools.module` (`tests/`). Only the tests see these crates.
+[dev-dependencies]
+core-gate = { workspace = true }
+core-grant = { workspace = true }
+core-pack = { workspace = true }
+core-secret = { workspace = true }
+core-setting = { workspace = true }
+core-vault = { workspace = true }
+proofs-host = { workspace = true }
+proptest = { workspace = true }

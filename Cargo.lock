@@ -3330,6 +3330,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-google-workspace"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "core-setting",
+ "core-vault",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pack-gpu-jobs"
 version = "0.0.1"
 dependencies = [
