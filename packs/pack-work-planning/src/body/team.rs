@@ -270,30 +270,39 @@ impl Act<'_> {
         // The pick becomes the task's result through the tasks pack's own `tasks.finish`, whose holder rule judges
         // the lead (a lead who does not hold the task's try is refused there, and no pick is written). The result
         // NAMES the picked submission and copies none of its words: they stand once, in the submission's record,
-        // and go with its erase. A task that reads as done has its result; a member who handed in nothing leaves
-        // none to name.
+        // and go with its erase. A member who handed in nothing leaves none to name.
         let handed_in = ballots.iter().filter(|ballot| ballot.row.sort == BallotSort::Submission && ballot.row.member == pick).find_map(|ballot| ballot.row.record.filter(|record| self.result_of(*record).is_some_and(|(_, archived)| !archived)).map(|record| (ballot.row.ballot, record)));
-        if let Some((submission, record)) = handed_in {
-            let has_its_result = match self.task_seen(team.row.task)? {
-                Nested::Done(seen) => seen.state == forms::tasks::STATE_DONE,
-                Nested::Held(held) => return Ok(Answer::waiting_on(held)),
-                Nested::DoneBefore => false,
-            };
-            let result = format!("the team's pick: the submission {} of the member {} (its words: plan.team.get)", submission.to_hex(), pick.to_hex());
-            let finish = forms::tasks::FinishArgs { task: team.row.task, attempt: None, result, behind: None, judged: None };
-            if !has_its_result && let Nested::Held(held) = self.nested::<_, forms::tasks::Moved>(&leans_on::TASKS_FINISH, &finish, vec![task_key(team.row.task), record_key(RecordId(record))])? {
-                return Ok(Answer::waiting_on(held));
+        let result = handed_in.map(|(submission, _)| crate::result_of_a_pick(submission, pick));
+        // A nested finish lands by itself, before this record's own rows: when those rows then do not land, or
+        // when the task was finished in other words, the task is done and no pick stands. A pick never disagrees
+        // with a result that stands: it is written only for the submission the task's result names.
+        let has_its_result = match self.task_seen(team.row.task)? {
+            Nested::Done(seen) if seen.state == forms::tasks::STATE_DONE => {
+                if seen.result.map(|(_, words)| words) != result {
+                    return Err(Refusal::new(words::PICK_NOT_THE_TASKS_RESULT, "the task is done and its result does not name this pick's submission: a pick is recorded only for the member the task's result names"));
+                }
+                true
             }
-        }
+            Nested::Done(_) | Nested::DoneBefore => false,
+            Nested::Held(held) => return Ok(Answer::waiting_on(held)),
+        };
+        // The record's own rows are drafted first: what Memory refuses of them is refused before the task is finished.
         let ballot = ballot_id(team.row.team, BallotSort::Pick, &[]);
         let row = BallotRow { task: team.row.task, team: team.row.team, ballot, sort: BallotSort::Pick, member: pick, record: None, harness: String::new(), model: String::new(), bid: None, score: None, charged: None };
         let mut batch = self.put_ballot(team, b"pick", &row)?;
         let mut archived = 0u32;
-        // Data with no copy: the other members' submissions are archived, never deleted, and still read.
+        // Data with no copy: the other members' submissions are archived, never deleted, and still read. One that
+        // is not shown any more (erased, or archived before) is left as it is.
         for loser in ballots.iter().filter(|ballot| ballot.row.sort == BallotSort::Submission && ballot.row.member != pick) {
-            if let Some(record) = loser.row.record {
-                batch = batch.and(self.core.memory().archive(self.view, &self.writer(), &record_key(RecordId(record)))?);
+            if let Some(key) = loser.row.record.map(|record| record_key(RecordId(record))).filter(|key| self.core.memory().read_row(self.view, key).is_some()) {
+                batch = batch.and(self.core.memory().archive(self.view, &self.writer(), &key)?);
                 archived += 1;
+            }
+        }
+        if let (false, Some((_, record)), Some(result)) = (has_its_result, handed_in, result) {
+            let finish = forms::tasks::FinishArgs { task: team.row.task, attempt: None, result, behind: None, judged: None };
+            if let Nested::Held(held) = self.nested::<_, forms::tasks::Moved>(&leans_on::TASKS_FINISH, &finish, vec![task_key(team.row.task), record_key(RecordId(record))])? {
+                return Ok(Answer::waiting_on(held));
             }
         }
         Ok(done(&Recorded { team: team.row.team, pick: Some(pick), votes: votes_for(&count, pick), archived, closed: true }, batch)?.ending_in(receipts::FINISHED))

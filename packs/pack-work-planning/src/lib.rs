@@ -240,12 +240,14 @@ pub mod words {
     pub const TASK_NOT_AT_HAND: Name = Name::new("plan.task_not_at_hand");
     /// The launch's own row is written inside `plan.launch` of the plan and by no call of its own.
     pub const NOT_INSIDE_A_LAUNCH: Name = Name::new("plan.not_inside_a_launch");
+    /// The task is done and its result does not name this pick's submission: the pick is not written.
+    pub const PICK_NOT_THE_TASKS_RESULT: Name = Name::new("plan.pick_not_the_tasks_result");
 
     pub const ALL: &[Name] = &[
         CYCLE, UNKNOWN_KEY, MARKET_SHARE_SPENT, NO_SUCH_PLAN, NO_SUCH_TEAM, NO_SUCH_WORKFLOW, PLAN_WITHDRAWN, PLAN_APPLIED, PLAN_NOT_APPLIED, TEAM_MALFORMED, NOT_OF_THE_TEAM, TEAM_FINISHED,
         NOTHING_TO_PICK, INPUT_TOO_LARGE, INPUT_UNREADABLE, ROW_UNREADABLE, NO_SUCH_ENTRY, WORKFLOW_REVISION_CHANGED, NOT_THE_PLANNER, NOT_AT_THE_PLANS_PLACE, TASK_NOT_AT_HAND,
         TEAM_TERMS_CHANGED, LEAD_RUN_NOT_PROVED, VERDICT_NOT_PROVED, PROVENANCE_NOT_PROVED, NOT_AT_THE_WORKFLOWS_PLACE, TASK_NOT_THE_PLANS, LAUNCH_NOT_AS_REVIEWED, NOT_AT_THE_TASKS_PLACE,
-        NOT_INSIDE_A_LAUNCH, NOT_THE_LAUNCHER,
+        NOT_INSIDE_A_LAUNCH, NOT_THE_LAUNCHER, PICK_NOT_THE_TASKS_RESULT,
     ];
 }
 
@@ -277,6 +279,13 @@ pub mod ceilings {
 /// again by the same maker meets the task that stands.
 pub fn caller_key_of_a_task(plan: core_pack_api::base::fingerprint::Id, key: &str) -> Vec<u8> {
     [plan.to_stored().as_slice(), b"/", key.as_bytes()].concat()
+}
+
+/// The words of the result a team's pick gives its task through `tasks.finish`: they NAME the picked submission
+/// (its ballot's id) and its member, and copy none of the submission's words. A record reads them back: a task
+/// that is done takes only the pick its result names.
+pub fn result_of_a_pick(submission: core_pack_api::base::fingerprint::Id, member: core_pack_api::base::fingerprint::Id) -> String {
+    format!("the team's pick: the submission {} of the member {} (its words: plan.team.get)", submission.to_hex(), member.to_hex())
 }
 
 /// The compiled body a host adds beside [`declaration`].

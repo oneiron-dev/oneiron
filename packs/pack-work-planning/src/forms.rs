@@ -655,8 +655,9 @@ pub mod tasks {
         pub task: Id,
     }
 
-    /// The head of what `tasks.get` answers (`TaskSeen`, its fields in the published order up to the brief; what
-    /// follows is not read). This pack reads whether a task is ready, and the fields a cut gave it.
+    /// The head of what `tasks.get` answers (`TaskSeen`, its fields in the published order up to the head of the
+    /// result; what follows is not read). This pack reads whether a task is ready, the fields a cut gave it, and
+    /// the words of its result.
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
     pub struct TaskSeenHead {
         pub task: Id,
@@ -679,6 +680,8 @@ pub mod tasks {
         pub blocked_on: Vec<Id>,
         pub fork: Option<(Id, Id)>,
         pub brief: Option<Brief>,
+        /// The head of the published `Option<ResultSeen>`: its outcome as its number, then its words.
+        pub result: Option<(u32, String)>,
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

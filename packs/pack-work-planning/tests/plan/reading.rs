@@ -332,6 +332,79 @@ fn a_leads_pick_is_written_as_the_tasks_result_naming_the_picked_submission_and_
     assert_eq!(again.pick, Some(ann.id), "the record sent again answers the pick that stands");
 }
 
+/// A team's pick never disagrees with its task's result. The task is done and no pick stands (the state a record
+/// leaves when the finish it nests has landed and its own rows have not; here the lead finished the task, in the
+/// words a pick of Ann's submission writes): a record that names another member is refused and writes nothing,
+/// and the record that names the result's member writes the pick. A task its lead finished in other words names no
+/// submission, and takes no member's pick.
+#[test]
+fn a_record_whose_pick_the_done_tasks_result_does_not_name_is_refused_and_writes_nothing_and_the_pick_the_result_names_is_written() {
+    use pack_tasks::forms::{FinishArgs, Moved};
+    use pack_work_planning::result_of_a_pick;
+    let mut plans = Plans::open();
+    let (lee, ann, bo, cy) = (plans.lead("Lee"), plans.team_member("Ann"), plans.team_member("Bo"), plans.team_member("Cy"));
+    // A team of the three on a new task, with a submission of Ann's and one of Bo's: the task, the team, Ann's ballot.
+    let team_on = |plans: &mut Plans, line: &str| {
+        let task = plans.task(None, line, Role::Task);
+        let team = plans.done::<_, TeamStarted>(Some(&lee), verbs::TEAM_START, &TeamStartArgs { task, pattern: "vote".into(), lead_run: None, members: vec![ann.id, bo.id, cy.id], referee: None }).team;
+        let hand_in = |words: &str| SubmitArgs { task, team, result: words.into(), harness: String::new(), model: String::new(), bid: None };
+        let of_ann: BallotPut = plans.done(Some(&ann), verbs::TEAM_SUBMIT, &hand_in("the name amber"));
+        let _: BallotPut = plans.done(Some(&bo), verbs::TEAM_SUBMIT, &hand_in("the name russet"));
+        (task, team, of_ann.ballot)
+    };
+    let finished_by_the_lead = |plans: &mut Plans, task: Id, result: String| {
+        plans.held_by(task, Some(&lee));
+        let _: Moved = plans.done(Some(&lee), pack_tasks::verbs::FINISH, &FinishArgs { task, attempt: None, result, behind: None, judged: None });
+    };
+    let pick = |task: Id, team: Id, member: Id| RecordArgs { task, team, pick: Some(member), score: None, charged: None, digest: None, candidate: None, run: None };
+    let (task, team, of_ann) = team_on(&mut plans, "name the new variety");
+    finished_by_the_lead(&mut plans, task, result_of_a_pick(of_ann, ann.id));
+    let rows = plans.rows_of("plan.ballot");
+    let other = plans.answer(Some(&lee), verbs::TEAM_RECORD, &pick(task, team, bo.id), project());
+    let open: TeamSeen = plans.done(Some(&lee), verbs::TEAM_GET, &TeamRef { task, team });
+    assert_eq!((open.pick, plans.rows_of("plan.ballot"), open.ballots.iter().filter(|ballot| ballot.archived).count()), (None, rows, 0), "a record of another member than the result's wrote no pick and archived nothing: {other:?}");
+    let refusal = refused(other);
+    assert_eq!(refusal.word, words::PICK_NOT_THE_TASKS_RESULT, "{}", refusal.why);
+    let recorded: Recorded = plans.done(Some(&lee), verbs::TEAM_RECORD, &pick(task, team, ann.id));
+    let result = plans.task_seen(task).result.expect("the task has its result");
+    assert_eq!((recorded.pick, result.text), (Some(ann.id), result_of_a_pick(of_ann, ann.id)), "the pick and the task's result name the same submission");
+    // Finished in other words: the result names no submission, so no member's pick agrees with it.
+    let (task, team, _) = team_on(&mut plans, "name the second variety");
+    finished_by_the_lead(&mut plans, task, "named by hand".into());
+    for member in [ann.id, bo.id, cy.id] {
+        let refusal = plans.refused(Some(&lee), verbs::TEAM_RECORD, &pick(task, team, member));
+        assert_eq!(refusal.word, words::PICK_NOT_THE_TASKS_RESULT, "{}", refusal.why);
+    }
+    assert_eq!(plans.done::<_, TeamSeen>(Some(&lee), verbs::TEAM_GET, &TeamRef { task, team }).pick, None, "a task finished in other words has no pick");
+}
+
+/// A loser's submission the Owner erased before the record does not stop the pick: the record is done in one act,
+/// the pick stands with the task's result that names it, and a later record of another member is refused. (The
+/// record's own rows are drafted before the finish it nests, and a loser's record that is not shown is left.)
+#[test]
+fn a_record_made_after_a_losers_submission_was_erased_writes_the_pick_the_tasks_result_names_and_no_later_record_moves_it() {
+    use core_pack_api::rows::memory::{RecordId, record_key};
+    let mut plans = Plans::open();
+    let (lee, ann, bo, cy) = (plans.lead("Lee"), plans.team_member("Ann"), plans.team_member("Bo"), plans.team_member("Cy"));
+    let task = plans.task(None, "name the new variety", Role::Task);
+    let team = plans.done::<_, TeamStarted>(Some(&lee), verbs::TEAM_START, &TeamStartArgs { task, pattern: "vote".into(), lead_run: None, members: vec![ann.id, bo.id, cy.id], referee: None }).team;
+    let hand_in = |words: &str| SubmitArgs { task, team, result: words.into(), harness: String::new(), model: String::new(), bid: None };
+    let _: BallotPut = plans.done(Some(&bo), verbs::TEAM_SUBMIT, &hand_in("the name russet"));
+    let records = record_key(RecordId(task)).table;
+    let of_bo = plans.stored().into_iter().find(|(key, row)| key.table == records && row.kind.as_str() == "plan.submission").map(|(key, _)| key).expect("Bo's submission stands");
+    let of_ann: BallotPut = plans.done(Some(&ann), verbs::TEAM_SUBMIT, &hand_in("the name amber"));
+    plans.vault.erase(&of_bo, project());
+    plans.held_by(task, Some(&lee));
+    let pick = |member: Id| RecordArgs { task, team, pick: Some(member), score: None, charged: None, digest: None, candidate: None, run: None };
+    let first = plans.answer(Some(&lee), verbs::TEAM_RECORD, &pick(ann.id), project());
+    let second = plans.answer(Some(&lee), verbs::TEAM_RECORD, &pick(bo.id), project());
+    let seen: TeamSeen = plans.done(Some(&lee), verbs::TEAM_GET, &TeamRef { task, team });
+    let result = plans.task_seen(task).result.expect("the task has its result");
+    assert_eq!((seen.pick, result.text), (Some(ann.id), pack_work_planning::result_of_a_pick(of_ann.ballot, ann.id)), "the pick and the task's result name the same submission: {first:?} then {second:?}");
+    let recorded: Recorded = proofs_host::decode(&done(first, &verbs::TEAM_RECORD).0);
+    assert_eq!((recorded.pick, recorded.archived, refused(second).word), (Some(ann.id), 0, words::TEAM_FINISHED), "the first record is done with nothing left to archive, and the second is refused");
+}
+
 /// Every override of a market is kept in the log beside the referee's result: a lead's second override stands
 /// beside the first.
 #[test]
