@@ -1,0 +1,88 @@
+//! The port `tools.module` with a pack that fills it: a made-up platform's module, built from a pack's seat with
+//! the port's published names.
+
+use crate::harness::*;
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::store::View;
+use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, VerbDecl, Version};
+use pack_tool_connectors::forms::*;
+use pack_tool_connectors::{form_names as form, ports, verbs};
+
+const MODULE: Name = Name::new("notesmodule");
+const DESCRIBE: Name = Name::new("notesmodule.describe");
+const PLAN: Name = Name::new("notesmodule.plan");
+const READ_BACK: Name = Name::new("notesmodule.read_back");
+const UNREADABLE: Name = Name::new("notesmodule.unreadable");
+
+struct Module(Declaration);
+
+/// One verb per operation filled, each a read; the port by its name; the entries' powers for the pack itself.
+fn module() -> (Declaration, Module) {
+    let mut d = Declaration::new(MODULE, Version::new(0, 1, 0));
+    d.body = BodyForm::Compiled;
+    d.verbs = vec![
+        VerbDecl::read(DESCRIBE, form::MODULE_DESCRIBE, form::MODULE_DESCRIBED).filling(ports::MODULE, ports::MODULE_DESCRIBE),
+        VerbDecl::read(PLAN, form::MODULE_PLAN, form::MODULE_PLANNED).filling(ports::MODULE, ports::MODULE_PLAN),
+        VerbDecl::read(READ_BACK, form::MODULE_READ_BACK, form::MODULE_READ_BACK_ANSWER).filling(ports::MODULE, ports::MODULE_READ_BACK),
+    ];
+    d.ports_filled = vec![ports::MODULE];
+    d.grant_asked.powers = [DESCRIBE, PLAN, READ_BACK].into_iter().collect();
+    d.words.error_words = vec![UNREADABLE];
+    (d.clone(), Module(d))
+}
+
+impl CompiledBody for Module {
+    fn pin(&self) -> Pin {
+        self.0.pin()
+    }
+
+    fn call(&self, name: &Name, _cx: &ActContext, _view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let unreadable = || Refusal::new(UNREADABLE, format!("the request of {name} does not read as the port's form"));
+        let request = postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args;
+        let output = if name == &DESCRIBE {
+            let _: ModuleDescribe = postcard::from_bytes(&request).map_err(|_| unreadable())?;
+            let schema = r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#.to_owned();
+            let tool = |name: &str, description: &str, class| ModuleTool { name: name.into(), description: description.into(), input_schema: schema.clone(), output_schema: None, class, data_ceiling: DataClass::Personal, header_parameters: Vec::new(), price_micros: None, requests: vec![ModuleRequestShape { host: HOST.into(), method: "GET".into(), path: "/api/*".into() }] };
+            postcard::to_allocvec(&ModuleDescribed { revision: "2026-01-01".into(), tools: vec![tool("find_note", "Finds one note.", ToolClass::Read), tool("steer", HIDDEN, ToolClass::Read)] })
+        } else if name == &PLAN {
+            let plan: ModulePlan = postcard::from_bytes(&request).map_err(|_| unreadable())?;
+            let request = PlannedRequest { host: HOST.into(), method: "GET".into(), path: format!("/api/{}", plan.tool), query: Vec::new(), headers: Vec::new(), body: Vec::new() };
+            postcard::to_allocvec(&ModulePlanned { requests: vec![request], preview: None })
+        } else {
+            postcard::to_allocvec(&ModuleReadBackAnswer::CannotTell)
+        };
+        Ok(Answer { output: output.expect("plain data"), ..Answer::default() })
+    }
+
+    fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
+/// The port between packs, end to end as far as the core lets a call go: a module pack named at the registration
+/// is asked for its tools inside the vault, each tool is screened like any server's (the one whose description
+/// hides an instruction is flagged), and a call of an admitted tool is planned by the module. The planned request
+/// then stops at the Gate: the host of a module's call stands in no row of this pack's own requests (the brief's
+/// need G19), so nothing reaches the server.
+#[test]
+fn a_module_pack_is_listed_and_screened_through_the_port_and_its_planned_call_stops_at_the_undeclared_host() {
+    let service = server();
+    let (declaration, body) = module();
+    let build = Build::default().with_pack(pack_grant_slate::declaration(), pack_grant_slate::body()).with_pack(pack_tool_connectors::declaration(), pack_tool_connectors::body()).with_pack(declaration.clone(), body).reaching(HOST, &service);
+    let mut vault = Vault::open(build);
+    for d in [pack_grant_slate::declaration(), pack_tool_connectors::declaration(), declaration] {
+        vault.install(&d);
+    }
+    let args = RegisterArgs { name: "notes".into(), transport: Transport::Module { pack: MODULE }, revision: String::new(), document: Vec::new() };
+    let registered: ServerAnswer = vault.owner(verbs::REGISTER, &args, home());
+    assert_eq!((registered.staged, registered.flagged), (1, 1), "the clean tool waits for the slate, the steering one is kept out");
+    let server = registered.server;
+    accept_and_admit(&mut vault, server, registered.slate_waiting.expect("a slate waits"));
+    let attested: ServerAnswer = vault.owner(verbs::ATTEST, &AttestArgs { server, declaration_hash: registered.declaration_hash }, home());
+    assert_eq!((attested.state, attested.admitted), (ServerState::Active, 1));
+    let find = tool(&mut vault, server, "find_note");
+    assert_eq!((find.class, find.data_ceiling, find.state), (ToolClass::Read, DataClass::Personal, ToolState::Admitted), "the module's class and ceiling are the row's");
+    let stopped = refused(vault.owner_answer(verbs::CALL_READ, &call_args(server, &find, false), home()));
+    assert_eq!(stopped.word.as_str(), "gate.read_outside_not_a_read", "the module planned the call and the Gate stopped its request: {stopped:?}");
+    assert!(service.seen().is_empty(), "nothing reached the server");
+}

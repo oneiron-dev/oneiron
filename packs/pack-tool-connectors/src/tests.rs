@@ -6,12 +6,17 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::{CompiledBody, Declaration, NameTable, NameTables};
 
-/// The names the core owns that the pack uses: Check-in's classes.
+/// The names the pack uses that are not its own: Check-in's classes, Grant's read power, the slate's verbs.
 struct TheCore;
 
 impl NameTables for TheCore {
     fn holds(&self, table: NameTable, name: &Name) -> bool {
-        matches!(table, NameTable::CheckinClass) && classes::ALL.contains(name)
+        match table {
+            NameTable::CheckinClass => classes::ALL.contains(name),
+            // The core's read power, and the three verbs of the slate pack this pack calls.
+            NameTable::Power => name == &core_pack_api::decls::grant::powers::READ || [slate_forms::DRAFT, slate_forms::DIFF, slate_forms::READ].contains(name),
+            _ => false,
+        }
     }
 }
 

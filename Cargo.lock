@@ -3899,12 +3899,17 @@ dependencies = [
 name = "pack-tool-connectors"
 version = "0.0.1"
 dependencies = [
+ "core-gate",
+ "core-grant",
  "core-pack",
  "core-pack-api",
+ "core-setting",
+ "core-vault",
  "http",
  "httpdate",
  "icu_normalizer",
  "jsonschema",
+ "pack-grant-slate",
  "postcard",
  "proofs-host",
  "proptest",

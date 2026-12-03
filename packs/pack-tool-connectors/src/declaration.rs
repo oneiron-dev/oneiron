@@ -6,7 +6,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, REVERSIBLE_WORK};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value};
 use core_pack_api::rows::store::{KindDecl, Shape};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
+use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 use std::collections::BTreeMap;
 
 pub const VERSION: Version = Version::new(0, 1, 0);
@@ -32,7 +32,11 @@ pub fn declaration() -> Declaration {
         error_words: words::ERROR_WORDS.to_vec(),
         role_presets: role_presets(),
     };
-    // No work of its own: the pack asks for no Grant.
+    // No work of its own. A nested call has this pack in its chain of holders, so the pack asks, for itself, for
+    // the three verbs of the slate it calls and for the core's read power (the slate's words are a record of
+    // Memory's, read by `slate.read` with this pack among its readers).
+    // NAMES[grant-slate]: `slate.draft`, `slate.diff`, `slate.read`.
+    d.grant_asked = GrantAsked { powers: [crate::slate_forms::DRAFT, crate::slate_forms::DIFF, crate::slate_forms::READ, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
     d.files = vec![
         FileDecl::of("PACK.md", PACK_TEXT),
         FileDecl::of("phrases/hidden_instructions.txt", HIDDEN_INSTRUCTIONS.as_bytes()),

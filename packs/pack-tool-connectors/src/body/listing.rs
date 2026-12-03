@@ -31,11 +31,11 @@ pub(crate) struct Listing {
     pub tools: Vec<Listed>,
 }
 
-/// The host and the path of an endpoint: an `https` address with a host and no login in it.
+/// The host and the path of an endpoint: an `http` or `https` address with a host and no login in it.
 pub(crate) fn endpoint_parts(endpoint: &str) -> Result<(String, String), Refusal> {
-    let bad = || refuse(words::INPUT_UNREADABLE, "the server's address is not an https address with a host and no login in it");
+    let bad = || refuse(words::INPUT_UNREADABLE, "the server's address is not an http or https address with a host and no login in it");
     let url = url::Url::parse(endpoint).map_err(|_| bad())?;
-    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+    if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() {
         return Err(bad());
     }
     Ok((url.host_str().ok_or_else(bad)?.to_owned(), url.path().to_owned()))
