@@ -345,9 +345,13 @@ fn a_turn_of_the_span_redacted_between_the_ask_and_the_yes_sends_no_request_land
     // TODAY'S END, pinned (need FOLD-HUB-NEXT-FOLD-NOT-CONFIRMED): the next fold is a new order (its own key) whose
     // land act names the place's fill turn as the hub's names page says; at the yes to its paid call the hub's walk
     // ends `model.not_confirmed` ("the request left for the offer .. and its end is not known"), nothing is heard
-    // and nothing lands. When the need is met this door asserts one request heard and epoch 1.
+    // and nothing lands. The hub names what its attempt was told: `writer.unreadable`, the stand-in writer's word for a
+    // request that carries no note of the agent's; the request this pack built left with `"note": null` (the next
+    // ask's note row stands, but the work is not shown it). The fault is this pack's own; NOTES.md says what mends it.
+    // When it is mended this door asserts one request heard and epoch 1.
     assert_eq!(words.len(), 1, "one refusal: {words:?}");
     assert!(words[0].starts_with("refused (model.not_confirmed)") && words[0].contains("its end is not known"), "{words:?}");
+    assert!(words[0].contains("(the attempt was told: writer.unreadable)"), "the word the attempt was told: {words:?}");
     assert!(heard.lock().unwrap().is_empty(), "no request is heard after a redaction: the next fold is asked and NOT shown to land");
     assert_eq!(epochs(&mut vault), 0, "nothing lands (FOLD-HUB-NEXT-FOLD-NOT-CONFIRMED)");
 }
