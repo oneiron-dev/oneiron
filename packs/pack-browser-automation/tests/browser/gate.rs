@@ -85,8 +85,13 @@ fn a_delete_button_at_the_site_asks_before_the_press() {
     let mut vault = Vault::installed();
     let member = vault.let_in("member-a", Some(home())).key;
     let seat = vault.open_seat(Some(member)).seat;
-    let held = vault.press(Some(member), verbs::PRESS_DESTRUCTIVE, seat, "e6");
+    let step = started(vault.prepare(Some(member), seat, "e6"), &verbs::PRESS_PREPARE).step;
+    let held = vault.press_step(Some(member), verbs::PRESS_DESTRUCTIVE, seat, step);
     assert!(matches!(held, CallAnswer::Held { .. }), "data with no copy asks before the press: {held:?}");
+    // The ask shows the one row the press names in `binds`, the step's record (what the press is about), at the
+    // version its caller was shown, read through the caller's view: its key and version, never a word of it.
+    let named: Vec<_> = vault.open_asks().into_iter().flat_map(|ask| ask.named).map(|row| (row.key, row.shown.is_some(), row.through)).collect();
+    assert_eq!(named, vec![(record_key(RecordId(step)), true, None)], "the ask shows the step's record");
     vault.ticks(4);
     assert_eq!(vault.presses_seen(), 0, "nothing was pressed before the yes");
     vault.confirm_the_one_open_ask();

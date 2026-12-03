@@ -311,7 +311,13 @@ the list above stand as they were: the second run had the three lines and nothin
    failed on its way still closes its step as unknown, unflagged (the Gate tells no such end for a send it may
    repeat). The pin "today the Gate offers a second send" is turned round; BROWSER-N6 is used, not needed.
 3. Landing 70, item by item: the pack tap: not this pack's (it brings no agent). A held call's named rows read
-   through the caller's view and shown on the ask: used, see the door below. Kinds callers may name: see below.
+   through the caller's view and shown on the ask: used and pinned. A press names its step's record in `binds`; the
+   Owner's ask shows that record's key and the version the caller was shown, never a word of it: at the door
+   (`a_delete_button_at_the_site_asks_before_the_press`), and through another pack's press, where a caller with
+   `read` is shown the version and a caller with none sees the record as not there
+   (`a_press_held_through_another_pack_shows_the_owner_the_steps_record_as_the_callers_view_gives_it`). Kinds callers
+   may name (`named_by_callers`): not this pack's: the one row a press names is a record in Memory's table, not a
+   row of this pack's own tables, so it is read through the caller's view and needs no mark.
    `act_random`, `act_spent_micros`, `calling_pack`, `run_of_act`: not this pack's (no sentence or pin waited for
    them: an act's id is the act's own, the driver keeps its waits). A hook after a read that enqueues: not this
    pack's (it hooks nothing). A resumed inner act's answer at every depth: not this pack's (its one inner call is
@@ -324,5 +330,6 @@ the list above stand as they were: the second run had the three lines and nothin
 `web.render` (name this pack, `browser`, in `web.render.order`). Every name with its form: `src/lib.rs`,
 `src/forms.rs`, and the names page of the fan-out. The driver's forms: `src/forms.rs`, module `driver`.
 A pack whose body calls a verb on a seat (`browser.seat.read`, `browser.observe`, `browser.act`, a press, ...) asks
-the core's `read` in its own Grant beside the verbs' powers: without it the seat is answered `browser.no_such_seat`.
+the core's `read` in its own Grant beside the verbs' powers: without it the seat is answered `browser.no_such_seat`,
+and the step's record its press names in `binds` is shown on the ask as a row not there for it.
 It declares no "never sent again" of its own: this pack lists `browser.driver.press` and `browser.driver.act`.
