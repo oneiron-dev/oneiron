@@ -417,6 +417,25 @@ fn a_family_seated_again_on_another_track_inside_a_period_keeps_its_earlier_late
     assert_eq!(late_floor(&mut vault, 2), None, "the reserve's floor is not given twice");
 }
 
+/// The old store persisted each new idea's lapse: a seat lapses as the policy at its seat said, and a later raise
+/// of `lane.new_idea.periods` does not revive it.
+#[test]
+fn a_new_ideas_lapse_is_fixed_at_its_seat_and_a_later_raise_of_its_periods_does_not_revive_it() {
+    let (mut vault, lane) = a_lane();
+    set_at(&mut vault, lane, keys::NEW_IDEA_SLOTS, Value::Int(1));
+    let _: SeatOutcome = vault.owner(verbs::SEAT, &SeatArgs { family: family(1), track: Track::NewIdea }, lane);
+    let seen: LaneSeen = vault.owner(verbs::GET, &Nothing {}, lane);
+    let terms = seen.seats[0].terms.clone();
+    let lapse = terms.new_idea_lapse.expect("a new idea's lapse is written at its seat");
+    assert_eq!(Some(lapse), terms.lapses_from(2), "two periods from its first funded one (the default)");
+    set_at(&mut vault, lane, keys::NEW_IDEA_PERIODS, Value::Int(9));
+    assert_eq!(terms.lapses_from(9), Some(lapse), "the raised Setting does not move it");
+    // Past its lapse, the division of a period lists it no more.
+    vault.tick_after(u64::from(lapse + 1) * DAY_MS);
+    let later: PeriodSeen = vault.owner(verbs::PREVIEW, &Nothing {}, lane);
+    assert!(later.index > lapse && !later.row.division.inputs.iter().any(|input| input.family == family(1)), "{:?}", later.row.division.inputs);
+}
+
 /// #10524 through the door: one standing proposal for a lane and period, a later one replaces it, and the mint of
 /// that period divides the market pool by it under the rule `proposed`.
 #[test]

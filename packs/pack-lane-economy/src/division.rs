@@ -39,6 +39,11 @@ pub struct SeatTerms {
     /// (period, seconds): the floor the seat took in the period it was asked, from that period's reserve or
     /// new-idea pool.
     pub late_floor: Option<(u32, u64)>,
+    /// A new idea's lapse as the policy in force at its seat gave it (old `gpu_line/store.rs` persisted each lapse):
+    /// a later `lane.new_idea.periods` does not revive or shorten it. A seat stored before reads it empty and lapses
+    /// by the policy of the period that reads it.
+    #[serde(default)]
+    pub new_idea_lapse: Option<u32>,
 }
 
 impl SeatTerms {
@@ -54,7 +59,7 @@ impl SeatTerms {
 
     /// The period a new idea that has not graduated lapses from; `None` for every other seat.
     pub fn lapses_from(&self, new_idea_periods: u32) -> Option<u32> {
-        (self.track == Track::NewIdea).then(|| self.first_funded_period().saturating_add(new_idea_periods))
+        (self.track == Track::NewIdea).then(|| self.new_idea_lapse.unwrap_or_else(|| self.first_funded_period().saturating_add(new_idea_periods)))
     }
 
     /// Whether the division of period `index` lists the seat.
@@ -596,6 +601,7 @@ pub(crate) mod tests {
             lapsed_from_period: None,
             effective_from_period: 0,
             late_floor: None,
+            new_idea_lapse: None,
         }
     }
 

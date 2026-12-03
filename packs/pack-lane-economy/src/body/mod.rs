@@ -259,7 +259,10 @@ impl LaneBody {
                 } else {
                     Some((now.index, floor))
                 };
-                SeatTerms { seat, family: args.family, track: args.track, graduated_from: None, lapsed_from_period: None, effective_from_period: next, late_floor }
+                let mut terms = SeatTerms { seat, family: args.family, track: args.track, graduated_from: None, lapsed_from_period: None, effective_from_period: next, late_floor, new_idea_lapse: None };
+                // A new idea's lapse is fixed now, by the minted period's policy.
+                terms.new_idea_lapse = terms.lapses_from(period.policy.new_idea_periods);
+                terms
             }
         };
         // The seats of a track a lead may fill: the pinned track's `lane.pinned_seat_cap`, demand's `lane.seat_cap`,
