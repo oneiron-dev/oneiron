@@ -6,7 +6,9 @@ tests, a spine run (the port's forms the fillers asked for, the offerer's checks
 second reading of the spine (this page's section "What the mend run changed"), and a SECOND MEND RUN of 45 minutes
 after a reading of the first (the section "What the second mend run changed"), and a SHORT RUN of 35 minutes after
 the core's landing that tells a hearer a plain row read by the readers of its sources (the section "What the run
-after the hearing landed changed"; the table of the gate is of its tip).
+after the hearing landed changed"), and a SHORT MEND RUN of 25 minutes that made `identity.select` read the frame
+and the bytes the landed channels pack sends (the section "What the run that reads channels' select changed"; the
+table of the gate is of its tip).
 
 ## The three numbers (on the builders' machine, load about 30 on 30 threads)
 
@@ -19,17 +21,19 @@ after the hearing landed changed"; the table of the gate is of its tip).
 - The run after the hearing landed added 112 lines of code (70 of them the new `src/heard.rs`) and took out 6, and
   added 149 lines of tests (`tests/identity/heard.rs`): 3,374 code, 2,348 tests. One more dev-dependency,
   `pack-channels`, the pack whose deliveries are heard. Its seconds are in that run's section.
+- The run that reads channels' select added 31 lines of code and took out 6, and added 92 lines of tests and took
+  out 32. Its tests by `tools/test_change.py`: 10.1 s at a load over 100 (75 tests: 39 pure, 36 through the base host).
 
 ## The gate, sentence by sentence
 
 | # | the sentence | state | the test (`tests/identity/`), or the need |
 |---|---|---|---|
 | 1 | a person binds an account they have; select gives it by a rule row; the passport is written at the first send; the send asks; no rotate, no hold; unbind takes the login out of custody | NOT PASSED: G18 (custody), G172 (the send's ask) | what holds: `a_person_binds_an_account_they_have_select_gives_it_by_a_rule_row_a_pin_writes_the_passport_it_is_never_held_back_and_after_the_unbind_nobody_speaks` (no verb rotates any address) |
-| 2 | after the rule row is changed a send on the same thread goes under the old mask; two machines leave one passport | NOT PASSED as a sentence: PART. The pack that sends is in the tree now and its send beside this pack is refused before anything leaves (the two packs spell the frame of `identity.select` differently: the pin under sentence 6), so no SEND is proved | what holds: `after_the_rule_row_is_changed_select_on_a_thread_with_a_passport_still_gives_the_passports_address`, `two_machines_that_pin_first_on_one_thread_with_two_addresses_leave_one_passport` |
+| 2 | after the rule row is changed a send on the same thread goes under the old mask; two machines leave one passport | PASSED FOR A THREAD THAT HAS A PASSPORT, through the base host with the real channels pack; PART as the design means it: the passport of the doors is written by a call of `identity.pin`, because the landed `channels.send` writes none at a first send and names no relationship (sentence 1's "the passport is written at the first send" is two packs' names: the lead's line CHID-L2) | `after_the_rule_row_is_changed_a_send_of_the_real_channels_pack_on_the_same_thread_goes_under_the_passports_address` (`heard.rs`), `after_the_rule_row_is_changed_select_on_a_thread_with_a_passport_still_gives_the_passports_address`, `two_machines_that_pin_first_on_one_thread_with_two_addresses_leave_one_passport` |
 | 3 | a send by someone whose Grant does not name the address is refused by the Gate before any filler is called | NOT PASSED: G20 | what holds: `an_address_that_speaks_for_another_person_is_never_selected_for_a_caller_and_an_address_has_one_holder` |
 | 4 | one request at the provider; requested, provisioned on the outcome, bound; an unknown outcome is looked up through `prove`; asked once after a close, a reopen and a tick | PASSED against the test provider (its entry's calls are counted, not only its makes); against the real filler the usual request reserves one row, opens its make and is stopped at the filler's first read of its server: an account made, `provisioned`, `bound`, the look-up through `prove` and the count are not reached there (its need G19) | against the real filler: `the_usual_request_against_the_real_filler_reserves_one_row_opens_its_make_and_stops_at_the_fillers_first_read_of_its_server_and_asked_again_it_reserves_no_second_row`; against the test provider: `a_request_makes_one_request_at_the_provider_the_address_is_requested_then_provisioned_on_the_outcome_then_bound_an_unknown_outcome_is_looked_up_through_prove_and_after_a_close_a_reopen_and_a_tick_the_provider_was_asked_once`; `real_filler.rs` |
 | 5 | a released address is held back; another agent's request inside the hold answers `identity.held_back`; what arrives is routed; an agent cannot shorten the hold, the Owner can, the change is listed | PART: all but "what arrives is still routed" (no message arrives in any test: the READ of who would be handed it names the last holder) | `a_released_address_of_the_vaults_own_is_held_back_a_request_for_it_for_another_agent_inside_the_hold_answers_identity_held_back_the_route_read_still_names_its_last_holder_an_agent_cannot_shorten_the_hold_the_owner_can_and_the_change_is_in_the_list_of_changes` |
-| 6 | deliveries heard from `channels` and `mail` are written as signals; bounces over 20 per mille constrain; `delivery-policy` reads that standing | NOT PASSED, PART. BUILT AND PROVED: the hearing of `channels` (CHID-N4 is met by the core): a delivery row of the publisher's kind and form is heard once and written as a signal, and bounces over 20 per mille constrain. WHAT STILL STOPS THE SENTENCE: (a) no delivery of the REAL send lands beside this pack: `channels.send` is refused `channels.no_identity` because the two packs spell the frame of `identity.select` differently (two packs' names, no need of the core); (b) `mail` gives a hearer no delivery that names an address of this pack; (c) no test installs `delivery-policy` | `deliveries_heard_from_channels_are_written_as_signals_once_each_and_with_the_default_marks_an_address_whose_bounces_pass_20_per_mille_is_constrained`; the pin `today_a_send_of_the_real_channels_pack_beside_this_pack_is_refused_no_identity_and_no_delivery_lands` (`heard.rs`); by the telling way: `signals_are_noted_only_by_the_addresss_own_provider_and_with_the_default_marks_an_address_whose_bounces_pass_20_per_mille_is_constrained_and_a_sender_reads_that_standing` |
+| 6 | deliveries heard from `channels` and `mail` are written as signals; bounces over 20 per mille constrain; `delivery-policy` reads that standing | NOT PASSED, PART. BUILT AND PROVED: the hearing of `channels`, with the REAL send: the real channels body sends under the address `identity.select` answers, its one delivery is heard once and written as one signal; and bounces over 20 per mille constrain (rows of the publisher's kind and form). WHAT STILL STOPS THE SENTENCE: (b) `mail` gives a hearer no delivery that names an address of this pack; (c) no test installs `delivery-policy` | `a_send_of_the_real_channels_pack_goes_out_under_the_address_this_pack_selects_one_delivery_lands_and_is_heard_as_one_signal_and_a_frame_naming_another_place_is_refused`, `deliveries_heard_from_channels_are_written_as_signals_once_each_and_with_the_default_marks_an_address_whose_bounces_pass_20_per_mille_is_constrained` (`heard.rs`); by the telling way: `signals_are_noted_only_by_the_addresss_own_provider_and_with_the_default_marks_an_address_whose_bounces_pass_20_per_mille_is_constrained_and_a_sender_reads_that_standing` |
 | 7 | a Member with no `identity.read` at the place lists no address and reads no signal; `identity.none_fits` and no other face | PASSED, in another place and in the SAME place | `a_member_who_holds_no_identity_read_at_the_place_lists_no_address_and_reads_no_signal_in_another_place_and_in_the_same_place_and_with_no_fitting_address_select_answers_identity_none_fits_and_no_other_face` |
 | 8 | an erase of a thread removes its passport; an erase of an address after its hold removes its signals | PASSED (decoded rows, raw keys and a scan of every stored row; the thread is a note, not a channel's) | `an_erase_of_a_thread_removes_its_passport_and_an_erase_of_an_address_after_its_hold_removes_its_signals_with_the_packs_body_switched_off` |
 | 9 | the losses: the login is in no row, body or receipt and a send under the owner's own name asks by default; a priced request holds the provider's quote and gives it back on a refusal | NOT PASSED: G18, G172, G73 | what holds: a row holds the HANDLE of a login, never a value; a priced provider is asked nothing (`a_provider_that_names_a_price_before_or_after_the_reservation_is_asked_to_make_nothing_and_the_refusal_names_the_need`); `an_agents_request_reserves_nothing_and_asks_no_provider_before_the_owners_yes_and_one_make_is_asked_and_today_he_is_asked_again_for_the_reservation_and_the_make` |
@@ -37,10 +41,9 @@ after the hearing landed changed"; the table of the gate is of its tip).
 Sentence 6, as it stands. THE HEARING WAY IS BUILT for `channels`: the pack lists `channels.delivery` in what it
 hears, and its entry `identity.heard` writes one signal for each delivery row that proves one (the section "What the
 run after the hearing landed changed"). The sentence does not pass yet, and nothing of the core stops it:
-(a) the real `channels.send` asks `identity.select` with a frame that NAMES the thread's own place and with
-arguments of two fields (`thread`, `platform`); this pack's verb acts at the call's place and reads three (a last
-`relationship`). The frame is refused `pack.input_frame`, the send ends `channels.no_identity`, and no delivery
-lands. One of the two packs spells the other's names: no form was changed in this run. (b) `mail` offers a hearer
+(a) IS MENDED: the real `channels.send` asks `identity.select` with a frame that names the thread's own place and
+with arguments of two fields; this pack reads both now, and a delivery of the real send is heard (the section
+"What the run that reads channels' select changed"). (b) `mail` offers a hearer
 `mail.message` and `mail.message_state`; the state of a send is a row of `mail.outgoing`, which is told to no
 hearer and names a mail account, not an address of this pack. (c) The standing is read with `identity.read`; no
 test installs `delivery-policy` beside this pack. The telling way (a provider's own act fills
@@ -180,10 +183,10 @@ elsewhere, and a second member of the same place); an erase with the body switch
   with a body of the tests' own whose `channels.send` writes the delivery row in the publisher's own form, from
   its turn and its thread as the real send does: 24 deliveries and 1 bounce are heard once each, the address is
   `Constrained` (40 per mille), a leaving row and a `not_there` row write nothing, and the Owner's own call of `identity.heard` is refused. It also proves that this
-  pack's second spelling of the form reads the publisher's bytes. NOT the real send: see (2). (2) A pin of
-  today's truth with the REAL channels pack and its own test platform: the send is refused `channels.no_identity`
-  (`identity.select` answered `pack.input_frame`), no delivery lands, no signal is written. It turns round when
-  the two packs spell one frame; then door (1) is run with the real body and the tests' own body goes.
+  pack's second spelling of the form reads the publisher's bytes. NOT the real send: see (2). (2) Then a pin of
+  that day's truth (the real send was refused `channels.no_identity`); the next run turned it round into the door
+  of the real send (the section "What the run that reads channels' select changed"). The tests' own body stays for
+  door (1): the test platform answers no bounce by its reason, and 25 real sends are 25 set-ups of a turn.
   NOT RUN against the tree before the core's landing (no other commit may be checked out here): before it a
   hearer was told no such row at all; the core's own door is `a_card_read_by_the_readers_of_its_sources_is_told_to_a_hearer_that_may_read_it`.
 - ONE SEND, ONE SIGNAL, BY BOTH WAYS. A provider that tells a signal about a send of `channels` names the
@@ -199,6 +202,35 @@ elsewhere, and a second member of the same place); an erase with the body switch
   hearer was told of. Nothing was built for it.
 - The seconds: `cargo check -p pack-channel-identity` after a one-line edit: 0.49 s (load about 17); the tests, built and run by
   `tools/test_change.py`: 11.2 s at load 18 (the one binary of `tests/identity/` runs in 3.1 s under `cargo test`; 74 tests: 39 pure, 35 through the base host).
+
+## What the run that reads channels' select changed, and the door of each change
+
+The second reading's line: beside this pack the real `channels.send` was refused `channels.no_identity`, because
+`identity.select` refused its call twice over. The ruling: this pack reads what the landed channels pack sends.
+
+- THE FRAME. `identity.select` is declared `PlaceFrom::Input`: its act is judged at the place its frame names. The
+  body refuses `pack.input_frame` when that place is not the place the thread's row sits at, as the act's view
+  gives the row; a thread the act is not shown is refused the same way (its place cannot be read, and the refusal
+  does not say which of the two it was). A caller chooses no other place. A frame that names no place is refused
+  by the frame's own reader.
+- THE ARGUMENTS. `SelectArgs` is read whole, or with its LAST field left out as `relationship: None` (`select_args`
+  in `src/body/mod.rs`: on an unexpected end one zero byte is added, and the bytes must then read exactly). Bytes
+  cut anywhere else, and bytes with anything after the last field, do not read (`identity.unreadable`). The form
+  itself is unchanged, and so is every form of the port.
+- WITH NO RELATIONSHIP NAMED the answer comes from the thread's passport alone, as before: the doors pin the thread.
+- THE TESTS' OWN CALLS of `identity.select` go through `call` and `refusal` of `tests/identity/harness.rs`: for this
+  one verb their frame now names home, where the tests' threads (notes) sit. No assertion of theirs changed.
+- DOORS (`tests/identity/heard.rs`, the real channels pack and its own test platform beside this pack):
+  `a_send_of_the_real_channels_pack_goes_out_under_the_address_this_pack_selects_one_delivery_lands_and_is_heard_as_one_signal_and_a_frame_naming_another_place_is_refused`
+  (red without the change: the first select is refused `pack.input_frame`, "it names a place, and the verb acts at
+  the call's place"): the two-field bytes in a frame naming the thread's place answer the passport's address; the
+  same bytes in a frame naming another place are refused, called at home and called at that place; bytes with a
+  byte past the last field are refused; the real send is done, one delivery row stands, one signal is written,
+  told once. And
+  `after_the_rule_row_is_changed_a_send_of_the_real_channels_pack_on_the_same_thread_goes_under_the_passports_address`:
+  the Owner binds a second account and changes the rule row to name it; a select with a relationship on a thread
+  with no passport answers the second account (the row is in force); a send on the pinned thread is heard as a
+  signal of the FIRST account (two signals there, none on the second).
 
 ## The old code, piece by piece (lines at the old repository's commit the brief names)
 
@@ -271,8 +303,11 @@ binding is an agent's, by the shown row of the person or the act's proved writer
   it is admitted, so a held one does not leave over a row that changed (the core binds a send to people that way).
 - THE TEST PROVIDER STILL TAKES ANY NAME: the real filler refuses a local part that is not the derived one. 67
   places of the tests name an address whole; they were not turned in the minutes of the second mend run.
-- Hearing the deliveries of `mail`, and a delivery of the REAL send of `channels` (sentence 6): above. The names
-  of `identity.select` between the two packs: not changed in this run (no form changes in it).
+- Hearing the deliveries of `mail` (sentence 6): above.
+- THE FIRST PASSPORT OF A THREAD A SEND STARTS: the landed `channels.send` names no relationship and writes no
+  passport, so on a thread with no passport `identity.select` answers `identity.none_fits` and the send ends
+  `channels.no_identity`. Who writes the first passport (the sender calls `identity.pin`, or a selection with no
+  relationship named picks by a rule) is the two packs' names: not changed in the run that reads channels' select.
 - The port's `signals` operation is called by no code. It is not withdrawn: the landed filler declares its entry.
 - The provider's own telling of a make (`make_told`) is called by the test provider only: the mailbox provider's
   outcome entry does not call it yet (its own gap), so against it a make is settled by `prove` alone.
@@ -316,7 +351,9 @@ beside its makes. It differs from the real filler in three things, said here: it
 
 ## The names other packs lean on
 
-Verbs: `identity.select`, `identity.pin`, `identity.repin`, `identity.bind`, `identity.unbind`, `identity.request`
+Verbs: `identity.select` (ITS FRAME NAMES THE PLACE THE THREAD'S ROW SITS AT, `ActInput { place: Some(..) }`: no place or
+another place is refused `pack.input_frame`; its arguments may leave the last field `relationship` out, read as
+none, and then only the thread's passport answers), `identity.pin`, `identity.repin`, `identity.bind`, `identity.unbind`, `identity.request`
 (with `identity.reserve`, `identity.make.open` and `identity.make` inside it), `identity.withdraw`, `identity.release`, `identity.read` and
 `identity.read.own` (the standing a sender reads: `ReadArgs::Address`, field `standing`). The job
 `identity.settle`; the entry that hears, `identity.heard` (only the core calls it). It HEARS `channels.delivery`

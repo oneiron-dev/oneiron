@@ -15,7 +15,7 @@ use core_pack_api::decls::grant::{powers, roles};
 use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
-use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
+use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PlaceFrom, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 
 pub const VERSION: Version = Version::new(0, 1, 0);
 
@@ -80,7 +80,10 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let mut release = VerbDecl::write(verbs::RELEASE, form::ADDRESS_REF, form::CHANGED, classes::OUTBOUND_SEND, Undo::OneWay, &asked).calling(port::PROVIDER, port::RELEASE);
     release.losses = vec![Loss::DataWithNoCopy, Loss::SecretLeaving];
     vec![
-        VerbDecl::read(verbs::SELECT, form::SELECT_ARGS, form::SELECTED),
+        // The selection reads its place from its frame: a caller (a send of another pack, inside an act a person
+        // started) names the thread's own place and the act is judged there. The body refuses a frame whose
+        // place is not the place the thread's row sits at: a caller chooses no other place.
+        VerbDecl { place: PlaceFrom::Input, ..VerbDecl::read(verbs::SELECT, form::SELECT_ARGS, form::SELECTED) },
         VerbDecl::read(verbs::READ, form::READ_ARGS, form::READ_ANSWER),
         VerbDecl::read(verbs::READ_OWN, form::READ_ARGS, form::READ_ANSWER),
         // The first pin of a thread never changes a passport that stands, and no verb takes a passport away
