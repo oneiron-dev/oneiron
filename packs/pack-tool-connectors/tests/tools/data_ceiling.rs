@@ -37,3 +37,21 @@ fn a_tool_that_takes_a_header_argument_is_admitted_at_the_header_class_and_a_low
     assert_eq!((shown("traced_read"), shown("read_note")), (slate::DataClass::Header, slate::DataClass::Public), "the slate shows the ceiling the tool is admitted with");
     assert!(service.seen().is_empty(), "nothing reached the server");
 }
+
+/// The one call the pack still hands to the exit: a read of a header-bearing tool (its ceiling is `Header`, nothing
+/// binds) whose row says "always allow". With the server's login bound it passes every check of the pack, and the
+/// read is then refused by the Gate (no row of the pack's requests covers a server's host: a READ outside, unlike
+/// an effect, is not made on a kept login alone). The server saw nothing: no reply of a server is read yet.
+#[test]
+fn a_header_bearing_read_under_always_allow_passes_the_packs_checks_and_with_a_login_bound_the_gate_refuses_the_read() {
+    use proofs_host::{Answer, Route, Service};
+    let service = Service::start(vec![Route::new("GET", "/api/traced_read/n1", move |_| Answer::new(200, br#"{"id":"n1","text":"a note"}"#.to_vec()))]);
+    let mut vault = open(&service);
+    let server = in_force_with_a_bound_login_from(&mut vault, "notes", traced_document(), Some(slate::Mode::AlwaysAllow));
+    let traced = tool(&mut vault, server, "traced_read");
+    assert!(!ceiling_binds(traced.data_ceiling));
+    let asked = CallArgs { arguments: r#"{"id":"n1","X-Trace":"t-1"}"#.into(), ..call_args(server, &traced, false) };
+    let refusal = refused(vault.owner_answer(verbs::CALL_READ, &asked, home()));
+    assert_eq!(refusal.word.as_str(), "gate.read_outside_not_a_read", "the pack hands the read to the exit and the Gate refuses it: {refusal:?}");
+    assert!(service.seen().is_empty(), "nothing reached the server, with its login bound");
+}

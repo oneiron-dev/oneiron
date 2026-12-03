@@ -138,13 +138,19 @@ pub const KEPT: &[u8] = b"stand-in-token-0001";
 /// switched off and registered again under the same name (the same id) with the login's handle; its slate is
 /// accepted with every tool's row under `mode` (`None`: as drafted) and it is attested.
 pub fn in_force_with_a_bound_login(vault: &mut Vault, name: &str, ops: &[Op], mode: Option<slate::Mode>) -> Id {
+    in_force_with_a_bound_login_from(vault, name, document(ops), mode)
+}
+
+/// The same, from this description file.
+pub fn in_force_with_a_bound_login_from(vault: &mut Vault, name: &str, document: Vec<u8>, mode: Option<slate::Mode>) -> Id {
     use core_gate::core_body::part_b::secret::{PutArgs, PutDone};
     use core_secret::broker::{Binding, Destination, Placement};
-    let server = register(vault, name, ops).server;
+    let args = RegisterArgs { document, ..register_args(name, &[]) };
+    let server = vault.owner::<_, ServerAnswer>(verbs::REGISTER, &args, home()).server;
     let bindings = [verbs::CALL_READ, verbs::CALL_WRITE, verbs::CALL_SEND, verbs::CALL_DESTRUCTIVE].map(|purpose| Binding { account: server, destination: Destination { host: HOST.into(), subdomains: false }, purpose }).to_vec();
     let kept: PutDone = vault.owner(core_pack_api::base::register::Name::new("secret.put"), &PutArgs { bindings, placement: Placement::BearerHeader, paid: false, value: KEPT.to_vec() }, core_vault::log::log_place());
     let _: ServerAnswer = vault.owner(verbs::DISABLE, &ServerRef { server }, home());
-    let registered: ServerAnswer = vault.owner(verbs::REGISTER, &RegisterArgs { login: Some(kept.secret.0), ..register_args(name, ops) }, home());
+    let registered: ServerAnswer = vault.owner(verbs::REGISTER, &RegisterArgs { login: Some(kept.secret.0), ..args }, home());
     assert_eq!(registered.server, server, "a registration over a switched-off server keeps its id");
     accept_under(vault, server, registered.slate_waiting.expect("a slate waits"), mode);
     let attested: ServerAnswer = vault.owner(verbs::ATTEST, &AttestArgs { server, declaration_hash: registered.declaration_hash }, home());

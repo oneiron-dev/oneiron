@@ -29,7 +29,11 @@ that says what it waits for, and each is proved with a login bound, with no requ
 | the outcome of a write, a send or a destructive call | `tools.outcome_not_taken`, naming G19; nothing is journalled, so `tools.called` is never earned | G19 with an outcome entry | the same door; `an_explicit_destructive_call_is_refused_naming_g19_before_it_is_journalled_and_nothing_leaves` |
 
 What is still made: a preview (it sends nothing), the listing request of a tool server (`tools/list`, no argument of a
-caller), and a read of a tool whose ceiling is `Header` and whose row says "always allow". The slate drafts "ask when
+caller), and a read of a tool whose ceiling is `Header` and whose row says "always allow". That read is handed to the
+exit and, as observed through the base host with a login bound, the Gate refuses it (`gate.read_outside_not_a_read`:
+a read outside is made only under a row of the pack's requests, G19) and the server sees nothing:
+`a_header_bearing_read_under_always_allow_passes_the_packs_checks_and_with_a_login_bound_the_gate_refuses_the_read`.
+So no reply of a server is read through a door yet, and no sentence that needs one is PASSED. The slate drafts "ask when
 unsure" for a reading tool and no mode for a deleting or header-bearing one, so a tool accepted as drafted is neither
 previewed nor called until the Owner gives its row "always allow" (`slate.edit`).
 
@@ -77,8 +81,8 @@ The reading's HIGH lines, one by one:
 
 The numbers of this run, on the builders' machine under load: the crate holds 8,394 lines of Rust under `src/` and
 1,447 under `tests/` (this run: `src/` +256 and -154, of which about 40 are tests in the crate; `tests/` +366
-and -42); `cargo check -p pack-tool-connectors` after a one-line edit 3.1 s; the tests 116 (81 in the crate in 0.1 s,
-35 doors in one binary in 1.8 to 7.8 s). The effect's journalling (10 lines) is gone from `body/call.rs` until an
+and -42); `cargo check -p pack-tool-connectors` after a one-line edit 3.1 s; the tests 117 (81 in the crate in 0.1 s,
+36 doors in one binary in 1.8 to 7.8 s). The effect's journalling (10 lines) is gone from `body/call.rs` until an
 outcome entry can take what became of a write.
 
 ## The gate (pack brief, section 6), sentence by sentence
