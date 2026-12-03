@@ -187,22 +187,37 @@ impl Act<'_> {
         self.launches(plan).into_iter().flat_map(|(row, _, _)| row.children).map(|child| (child.task, child.child)).collect()
     }
 
-    /// Only the one who cut a plan applies, launches or withdraws it at the plan's own place. The tasks' ids are
-    /// made from the plan's key and their MAKER, so a second maker would make every task a second time.
-    pub(crate) fn planner_at_the_plans_place(&self, plan: &Loaded) -> Result<(), Refusal> {
-        if plan.by != self.me() {
-            return Err(Refusal::new(words::NOT_THE_PLANNER, "the plan was cut by someone else: its tasks and its children are made by the one who cut it"));
-        }
+    /// A plan is applied, launched and withdrawn at its own place. WHO may is the Gate's to judge: the verb's
+    /// power at that place, never the cut's author as such.
+    pub(crate) fn at_the_plans_place(&self, plan: &Loaded) -> Result<(), Refusal> {
         if plan.place != self.cx.place {
             return Err(Refusal::new(words::NOT_AT_THE_PLANS_PLACE, "the plan stands at a place inside this one: call at the plan's own place, where its tasks are made"));
         }
         Ok(())
     }
 
+    /// Only the one who cut a plan applies it: the tasks' ids are made from the plan's key and their MAKER, so a
+    /// second maker would make every task a second time.
+    fn planner_at_the_plans_place(&self, plan: &Loaded) -> Result<(), Refusal> {
+        if plan.by != self.me() {
+            return Err(Refusal::new(words::NOT_THE_PLANNER, "the plan was cut by someone else: its tasks are made by the one who cut it"));
+        }
+        self.at_the_plans_place(plan)
+    }
+
+    /// A launch stays with the one who opened it: a child's id is made from its asker, so a second launcher would
+    /// start every child a second time. A plan nobody launched is launched by whoever the Gate lets.
+    pub(crate) fn launcher_at_the_plans_place(&self, plan: &Loaded) -> Result<(), Refusal> {
+        if self.launches(plan).iter().any(|(_, opened_by, _)| *opened_by != self.me()) {
+            return Err(Refusal::new(words::NOT_THE_LAUNCHER, "the plan's launch was opened by someone else: its children are started by the one who opened it"));
+        }
+        self.at_the_plans_place(plan)
+    }
+
     /// `plan.withdraw`: closes a plan that was not applied. A second withdraw writes nothing.
     pub fn withdraw(&self, args: PlanRef) -> Result<Answer, Refusal> {
         let plan = self.load_plan(args.plan)?;
-        self.planner_at_the_plans_place(&plan)?;
+        self.at_the_plans_place(&plan)?;
         if self.applied(&plan).is_some() {
             return Err(Refusal::new(words::PLAN_APPLIED, "the plan was applied: cancel its tasks with tasks.cancel"));
         }

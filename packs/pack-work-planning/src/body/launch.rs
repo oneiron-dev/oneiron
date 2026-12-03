@@ -93,7 +93,7 @@ impl Act<'_> {
             return Err(Refusal::new(words::NOT_INSIDE_A_LAUNCH, "the launch's own row is written inside plan.launch: launch the plan"));
         }
         let plan = self.load_plan(args.plan)?;
-        self.planner_at_the_plans_place(&plan)?;
+        self.launcher_at_the_plans_place(&plan)?;
         self.applied(&plan).ok_or_else(|| Refusal::new(words::PLAN_NOT_APPLIED, "the plan's tasks are not made yet: apply it first"))?;
         let launch = Id::of(purposes::LAUNCH, &[&plan.plan.to_stored()]);
         let key = launch_key(plan.plan, launch);
@@ -108,12 +108,13 @@ impl Act<'_> {
         Ok(done(&opened(wide), batch)?.ending_in(receipts::LAUNCHED))
     }
 
-    /// `plan.launch`: the planner's own act at the plan's place, after the apply. It opens the launch (its own
+    /// `plan.launch`: an act at the plan's place, after the apply, of whoever the Gate lets launch; once opened,
+    /// of the one who opened it. It opens the launch (its own
     /// row first), then starts each child that is not started and whose task waits on nothing without a result;
     /// sent again, it starts the children whose waits are done since. A child that stands is not started again.
     pub fn launch(&self, args: LaunchArgs) -> Result<Answer, Refusal> {
         let plan = self.load_plan(args.plan)?;
-        self.planner_at_the_plans_place(&plan)?;
+        self.launcher_at_the_plans_place(&plan)?;
         let tasks = self.applied(&plan).ok_or_else(|| Refusal::new(words::PLAN_NOT_APPLIED, "the plan's tasks are not made yet: apply it first"))?;
         // The need is the one the cut froze: the caller's is compared with it, never taken in its place.
         let (need, _) = self.as_reviewed(&plan)?;

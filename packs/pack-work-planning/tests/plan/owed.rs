@@ -229,8 +229,6 @@ fn a_withdrawn_plan_is_not_applied_an_applied_plan_is_not_withdrawn_and_a_cut_ov
     let bea = plans.lead("Bea");
     let cut = |title: &str| cut_of(title, None, vec![spec("build", "dig the trenches", &[])]);
     let withdrawn = plans.cut(Some(&bea), &cut("the first try"));
-    // Only the one who cut a plan withdraws or applies it.
-    assert_eq!(plans.refused(None, verbs::WITHDRAW, &forms::PlanRef { plan: withdrawn }).word, words::NOT_THE_PLANNER);
     let _: forms::Withdrawn = plans.done(Some(&bea), verbs::WITHDRAW, &forms::PlanRef { plan: withdrawn });
     let _: forms::Withdrawn = plans.done(Some(&bea), verbs::WITHDRAW, &forms::PlanRef { plan: withdrawn });
     assert_eq!((plans.plan(None, withdrawn).state, plans.rows_of("plan.mark")), (PlanState::Withdrawn, 1), "a second withdraw writes nothing");

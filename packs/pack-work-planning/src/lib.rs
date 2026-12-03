@@ -229,8 +229,10 @@ pub mod words {
     pub const NO_SUCH_ENTRY: Name = Name::new("plan.no_such_entry");
     /// An edit of a workflow names another revision than the newest: someone saved since the caller read.
     pub const WORKFLOW_REVISION_CHANGED: Name = Name::new("plan.workflow_revision_changed");
-    /// The caller did not cut the plan: only the one who cut it applies, launches or withdraws it.
+    /// The caller did not cut the plan: only the one who cut it applies it.
     pub const NOT_THE_PLANNER: Name = Name::new("plan.not_the_planner");
+    /// The plan's launch was opened by someone else: its children are started by the one who opened it.
+    pub const NOT_THE_LAUNCHER: Name = Name::new("plan.not_the_launcher");
     /// The plan stands at a place inside the call's: apply and launch it at its own place.
     pub const NOT_AT_THE_PLANS_PLACE: Name = Name::new("plan.not_at_the_plans_place");
     /// A task of the plan was made before and its answer is withheld today.
@@ -244,7 +246,7 @@ pub mod words {
         CYCLE, UNKNOWN_KEY, MARKET_SHARE_SPENT, NO_SUCH_PLAN, NO_SUCH_TEAM, NO_SUCH_WORKFLOW, PLAN_WITHDRAWN, PLAN_APPLIED, PLAN_NOT_APPLIED, TEAM_MALFORMED, NOT_OF_THE_TEAM, TEAM_FINISHED,
         NOTHING_TO_PICK, INPUT_TOO_LARGE, INPUT_UNREADABLE, ROW_UNREADABLE, NO_SUCH_ENTRY, WORKFLOW_REVISION_CHANGED, NOT_THE_PLANNER, NOT_AT_THE_PLANS_PLACE, TASK_NOT_AT_HAND,
         TEAM_TERMS_CHANGED, LEAD_RUN_NOT_PROVED, VERDICT_NOT_PROVED, PROVENANCE_NOT_PROVED, NOT_AT_THE_WORKFLOWS_PLACE, TASK_NOT_THE_PLANS, LAUNCH_NOT_AS_REVIEWED, NOT_AT_THE_TASKS_PLACE,
-        FORECAST_OVER_CAP, NOT_INSIDE_A_LAUNCH,
+        FORECAST_OVER_CAP, NOT_INSIDE_A_LAUNCH, NOT_THE_LAUNCHER,
     ];
 }
 

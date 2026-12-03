@@ -288,6 +288,28 @@ fn the_launchs_own_row_is_written_only_inside_a_launch_and_its_verb_called_by_it
     assert_eq!((launched.children.len(), plans.plan(None, plan).launches.len()), (1, 1), "the launch itself opens its row and starts its child");
 }
 
+/// Who launches or withdraws a plan is the Gate's to judge (the verb's power at the plan's place), not the cut's
+/// author: another lead launches a plan and withdraws one. A launch stays with the one who opened it, because a
+/// child's id is made from its asker; the apply stays the cut author's, because a task's id is made from its maker.
+#[test]
+fn another_lead_launches_and_withdraws_a_plan_and_the_launch_stays_with_the_one_who_opened_it_and_the_apply_with_the_one_who_cut_it() {
+    let mut plans = Plans::open();
+    let powers: Vec<Name> = verbs::WRITES.iter().cloned().chain([super::dispatch_fixture::SPAWN]).collect();
+    let (lee, lou) = (plans.member_with("Lee", &powers), plans.member_with("Lou", &powers));
+    let mut cut = cut_of("orchard relocation", None, vec![spec("build", "dig the trenches", &[])]);
+    cut.specs[0].definition = Some(definition("first"));
+    let plan = plans.cut(Some(&lee), &cut);
+    assert_eq!(plans.refused(Some(&lou), verbs::APPLY, &PlanRef { plan }).word, words::NOT_THE_PLANNER, "the apply is the cut author's");
+    plans.apply(Some(&lee), plan);
+    let launched: Launched = plans.done(Some(&lou), verbs::LAUNCH, &LaunchArgs { plan, need: need() });
+    assert_eq!((launched.children.len(), plans.rows_of("dispatch.run")), (1, 1), "another lead launches the plan");
+    let refusal = plans.refused(Some(&lee), verbs::LAUNCH, &LaunchArgs { plan, need: need() });
+    assert_eq!((refusal.word, plans.rows_of("dispatch.run")), (words::NOT_THE_LAUNCHER, 1), "the launch is the one's who opened it, and no child exists twice: {}", refusal.why);
+    let other = plans.cut(Some(&lee), &cut_of("a second plan", None, vec![spec("build", "dig the trenches", &[])]));
+    let _: pack_work_planning::forms::Withdrawn = plans.done(Some(&lou), verbs::WITHDRAW, &PlanRef { plan: other });
+    assert_eq!(plans.plan(Some(&lee), other).state, PlanState::Withdrawn, "another lead withdraws a plan");
+}
+
 /// The Owner sets a normal key of the pack; a risky one is confirmed where the vault asks him.
 fn set(plans: &mut Plans, key: Name, value: i64) {
     match plans.vault.set(None, key, core_pack_api::decls::setting::Value::Int(value)) {

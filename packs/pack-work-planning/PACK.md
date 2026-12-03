@@ -14,7 +14,8 @@ verbs for the lead, a person or an agent.
 - `plan.apply` makes the plan's tasks through `tasks.create`, each under a key made from the plan and the task's
   local key: sent again, it makes exactly the tasks that are missing. A task that stands under such a key and is
   not the one the cut describes stops the apply (`plan.task_not_the_plans`). `plan.withdraw` closes a plan that
-  was not applied. Only the one who cut a plan applies, launches or withdraws it.
+  was not applied. Only the one who cut a plan applies it; who launches or withdraws it is the Gate's to judge,
+  and a launch stays with the one who opened it.
 - `plan.get` shows a plan, where it stands (cut, withdrawn, applied, launched), its tasks and its one launch.
 - `plan.forecast` states, before a launch, the runs, the tasks, the expected spend and what the line has left. It
   is a quote and holds nothing.

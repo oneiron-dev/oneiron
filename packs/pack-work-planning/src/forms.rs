@@ -256,7 +256,8 @@ pub struct ForecastSeen {
 // The launch: `plan.launch`, `plan.workflow.run`
 // ---------------------------------------------------------------------------------------------
 
-/// `plan.launch`: called AT THE PLAN'S PLACE by the one who cut the plan, after its apply.
+/// `plan.launch`: called AT THE PLAN'S PLACE after its apply, by a holder of its power; once the launch is
+/// opened, by the one who opened it. Its frame carries no money.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchArgs {
     pub plan: Id,
