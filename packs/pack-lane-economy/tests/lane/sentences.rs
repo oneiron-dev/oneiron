@@ -598,6 +598,10 @@ fn an_order_with_no_claim_that_could_land_on_an_offer_lane_offers_names_is_skipp
     // An order bound to an offer no lane names runs, also when it wishes for the managed one.
     let placed: OrderOutcome = vault.owner(gpu::ORDER_PLACE, &order(Some(plain), Some(managed)), lane);
     assert_eq!(orders(&mut vault), 1);
+    // A lane whose other keys are out of range still manages its offers (the hook fails closed).
+    set_at(&mut vault, lane, keys::RULE, Value::List(vec![Value::Name(Name::new("no_such_rule"))]));
+    assert_eq!(refused(vault.owner_answer(gpu::ORDER_PLACE, &order(None, None), lane)).why, words::OFFER_MANAGED.to_string());
+    set_at(&mut vault, lane, keys::RULE, Value::List(vec![Value::Name(Name::new("payoff"))]));
     // The offer's text is the machine's id as `gpu.offer` keys it.
     assert_eq!(offer_of_machine(&managed), core_pack_api::base::hex::encode(&RowKey::by_id(Name::new("gpu.offer"), managed).key));
     // Only a lane manages offers: at a project where no lane stands, the same Setting stops no order.

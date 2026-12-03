@@ -337,9 +337,10 @@ impl LaneBody {
         if point.phase != Phase::Before || ![gpu::ORDER_PLACE, gpu::ORDER_PLACE_OPEN].contains(&point.verb) {
             return Err(no_such_entry(&point.verb));
         }
-        // Only a lane manages offers: at a place where no lane stands (no `lane.allowance` or `lane.period`), no
-        // offer is managed and every order goes on.
-        if self.lane(cx).is_err() {
+        // Only a lane manages offers: at a place where no lane stands (`lane.allowance` or `lane.period` is 0), no
+        // offer is managed and every order goes on. A lane whose other keys are out of range still manages its offers.
+        let set = |key: &Name| self.value(cx, key).as_int().is_some_and(|n| n != 0);
+        if !(set(&keys::ALLOWANCE) && set(&keys::PERIOD)) {
             return Ok(vec![HookOutcome::Continue]);
         }
         let offers = self.value(cx, &keys::OFFERS);
