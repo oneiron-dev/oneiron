@@ -114,20 +114,14 @@ pub struct Answer {
     /// that waits or is refused (a refusal's word is the refusal's own).
     pub ends_in: Option<Name>,
     /// The rows pieces of work of [`Answer::work`] are about (need MQ-N2), one entry per piece and row; empty (the
-    /// default): about no row. Once such work has ended, the erase of a named row takes the work's key, bytes and
-    /// left-over from Run's index, and the work stays a bare fact that it ran. It can NOT make the work's entry read
+    /// default): about no row. The erase of a named row takes the work's key, bytes and left-over from Run's index
+    /// (work still open keeps them until it ends), and the work stays a bare fact that it ran. It can NOT make the work's entry read
     /// the row, nor name a piece this answer does not enqueue (such an entry is ignored).
     pub work_about: Vec<WorkAbout>,
 }
 
 /// What a delete of an entity with children does with them (need TASK-DEL; [`CoreCalls::delete_own_kind_picked`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ChildPick {
-    /// The whole subtree goes with it, in the same commit, each row judged as its own delete.
-    Cascade,
-    /// Each child's parent becomes the deleted one's parent, or none.
-    Promote,
-}
+pub use core_rows::memory::ChildPick;
 
 /// A row one piece of enqueued work is about ([`Answer::work_about`]): the piece by its kind and key.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -281,7 +275,9 @@ impl Answer {
         self.work.push(EnqueueWork { kind, key: key.to_vec(), bytes });
         self
     }
-    /// [`Answer::enqueuing`] of work about the row `about` ([`Answer::work_about`], need MQ-N2).
+    /// [`Answer::enqueuing`] of work about the row `about` ([`Answer::work_about`], need MQ-N2). The `key` must be
+    /// the row's id, or carry nothing of the row's content: Run keeps the work's id, a hash of the key, after the
+    /// erase, so a key built from content could be found again by hashing guesses.
     pub fn enqueuing_about(mut self, kind: Name, key: &[u8], bytes: Vec<u8>, about: RowKey) -> Answer {
         self.work_about.push(WorkAbout { kind: kind.clone(), key: key.to_vec(), about });
         self.enqueuing(kind, key, bytes)

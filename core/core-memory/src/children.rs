@@ -15,17 +15,8 @@ use crate::{EntityBody, EntityId, TABLE_ENTITY, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Refusal, Register};
 use core_rows::store::{Batch, KindDecl, RowKey, View};
-use serde::{Deserialize, Serialize};
+pub use core_rows::memory::ChildPick;
 use std::collections::{BTreeMap, BTreeSet};
-
-/// What a delete or an erase of an entity with children does with them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ChildPick {
-    /// The whole subtree goes with it, in the same commit: each row below is in the statement, judged as its own.
-    Cascade,
-    /// Each child's parent becomes the deleted one's parent, or none: the children are written again, not taken.
-    Promote,
-}
 
 /// The entities of `parent`'s kind whose field `field` names `parent`, in key order. One scan of the entities.
 pub fn children_of(view: &dyn View, parent: &RowKey, field: &str) -> Vec<RowKey> {
