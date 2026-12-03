@@ -5,6 +5,7 @@
 use crate::forms::{AddressShape, Described, MailboxReference, MakeRead, MakeRow, MakeTold, PLATFORM_EMAIL, ProveRequest, Proved, ProvisionRequest, Provisioned, port};
 use crate::wire::{self, Fault};
 use crate::{entries, keys, kinds, make_row_key, server_port};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::{Batch, Draft, Expected, View};
@@ -20,7 +21,7 @@ pub fn body() -> NativeMail {
     NativeMail { declaration: crate::declaration() }
 }
 
-/// Why an entry stopped before it had an answer of the port's form: a refusal (the Gate's, G19 today, or this pack's
+/// Why an entry stopped before it had an answer of the port's form: a refusal (the Gate's or this pack's
 /// `nativemail.other_mailbox`), or the server's answer said no.
 enum Stop {
     Refused(Refusal),
@@ -39,6 +40,15 @@ fn server_of(cx: &ActContext) -> Option<String> {
         Some(Value::Text(host)) if !host.trim().is_empty() => Some(host.trim().to_ascii_lowercase()),
         _ => None,
     }
+}
+
+/// The server's kept login the Owner named (`nativemail.login`); none when it is empty or names no id.
+fn login_of(cx: &ActContext, what: &str) -> Result<Id, Refusal> {
+    match cx.settings.get(&keys::LOGIN) {
+        Some(Value::Text(text)) => wire::login_id(text),
+        _ => None,
+    }
+    .ok_or_else(|| Refusal::new(port::NOT_OFFERED, format!("{what}: no kept login of the server is named (the Owner sets `nativemail.login` to the id `secret.put` answered)")))
 }
 
 fn not_offered(what: &str) -> Refusal {
@@ -92,18 +102,19 @@ fn domain_of(cx: &ActContext) -> Option<String> {
 struct Session<'a> {
     core: &'a dyn CoreCalls,
     server: String,
+    login: Id,
     api: wire::Interface,
 }
 
 impl<'a> Session<'a> {
-    fn open(core: &'a dyn CoreCalls, server: String) -> Result<Session<'a>, Stop> {
-        let session = read(core, &wire::session(&server))?;
+    fn open(core: &'a dyn CoreCalls, server: String, login: Id) -> Result<Session<'a>, Stop> {
+        let session = read(core, &wire::session(&server, login))?;
         let api = wire::interface(&server, &session)?;
-        Ok(Session { core, server, api })
+        Ok(Session { core, server, login, api })
     }
 
     fn ask(&self, (method, arguments): (&str, serde_json::Value)) -> Result<serde_json::Value, Stop> {
-        let far = read(self.core, &wire::call(&self.server, &self.api.path, method, arguments))?;
+        let far = read(self.core, &wire::call(&self.server, self.login, &self.api.path, method, arguments))?;
         Ok(wire::method_result(&far, method)?)
     }
 
@@ -122,7 +133,7 @@ impl<'a> Session<'a> {
 
     /// An effect: journalled with the act, sent after its commit; the request it was journalled as.
     fn effect(&self, operation: Name, (method, arguments): (&str, serde_json::Value)) -> Result<RequestKey, Stop> {
-        let frame = wire::call(&self.server, &self.api.path, method, arguments);
+        let frame = wire::call(&self.server, self.login, &self.api.path, method, arguments);
         self.core.call_port(&PortCall::new(server_port::PORT, operation), &frame.encode(), None).journalled().map_err(Stop::Refused)
     }
 }
@@ -164,10 +175,11 @@ fn provision(declared: &Declaration, cx: &ActContext, view: &dyn View, core: &dy
         let kept: MakeRow = row.read().ok_or_else(|| Refusal::new(Name::new("identity.unreadable"), "the make's row does not read"))?;
         return Ok(answer(&Provisioned::Unknown { reference: kept.reference }));
     }
+    let login = login_of(cx, "provision")?;
     let mut batch = Batch::new();
     let mut run = || -> Result<Provisioned, Stop> {
         let (name, domain) = mailbox(&asked.platform, &asked.address, asked.identity)?;
-        let session = Session::open(core, server.clone())?;
+        let session = Session::open(core, server.clone(), login)?;
         let domain_id = session.domain(&domain, domain_of(cx).as_deref())?;
         match session.account(&name, &domain_id)? {
             Some(account) => Ok(Provisioned::Held { login: None, reference: reference(&server, &account)? }),
@@ -202,9 +214,10 @@ fn prove(declared: &Declaration, cx: &ActContext, core: &dyn CoreCalls, input: &
     let server = server_of(cx).ok_or_else(|| not_offered("prove"))?;
     let asked: ProveRequest = request_of(declared, &entries::PROVE, cx, input)?;
     let Some(kept) = reference_of(&server, &asked.reference)? else { return Ok(answer(&Proved::CannotTell)) };
+    let login = login_of(cx, "prove")?;
     let run = || -> Result<Proved, Stop> {
         let (name, domain) = mailbox(&asked.platform, &asked.address, asked.identity)?;
-        let session = Session::open(core, server.clone())?;
+        let session = Session::open(core, server.clone(), login)?;
         let domain_id = session.domain(&domain, domain_of(cx).as_deref())?;
         // A query that finds no account is not documented by the server as proof that a make never landed: it
         // is answered as "cannot tell", never as "not held" (the guide, "AN UNKNOWN OUTCOME").

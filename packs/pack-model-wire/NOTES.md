@@ -25,9 +25,10 @@ codec modules of two other builders were three branches; this run merged them an
 - Codecs that `serve` calls today: chat completions, Messages, Gemini, Responses (one turn, no chain row), the
   embeddings (four shapes), rerank, the transcription and hosted speech (three providers), the image calls of the
   OpenAI wire (generation, edit as a form, masked edit as JSON), of the Gemini wire and of the OpenRouter wire.
-- A wire with no row of its table yet (System One, Soniox, VoxCPM2, Irodori and MOSS, ComfyUI: hosts of the owner's
-  own, need G19; sessions, need G25) declares `serve` as a READ that answers `unsupported`. Their codecs are built
-  and tested as values (frames, packing, shapes); nothing calls them from `serve`.
+- A wire whose body builds no request yet (System One and ComfyUI, hosts of the owner's own: rows at the bound
+  login's destination, served after MW-1; Soniox, VoxCPM2, Irodori and MOSS: sessions, need G25) declares `serve` as
+  a READ that answers `unsupported` and calls no operation. Their codecs are built and tested as values (frames,
+  packing, shapes); nothing calls them from `serve`.
 - ONE multipart writer, `src/multipart.rs` (marked with need MW-10: a writer in the contract): the voice clone, the
   transcription, the image edit and the ComfyUI upload are written by it. Its boundary is the fingerprint of what the
   form holds; a name that would break a header line, and a value in which the boundary stands, are refused.
@@ -94,9 +95,9 @@ codec modules of two other builders were three branches; this run merged them an
 | 2a | the key is in no byte handed to the body, row, receipt, intent or answer | NOT PASSED | MW-1 (no request leaves, so nothing can be shown) |
 | 2b | a request the wire builds for a host other than the binding's destination is not sent | NOT PASSED | MW-1. The broker's judgement of a kept login's binding (`secret.binding_not_on_record`, `secret.wrong_destination`) runs when a journalled request is about to leave, after the commit; a wire's act is refused before it commits an intent, so a request with a login bound to one host and built for a second declared host never reaches the broker: the proof (the broker's word, no request at either service) has no door. Proved today, which is NOT the sentence, and with no login: a host no row of the wire names is no route (`a_request_for_a_host_no_row_of_the_wire_names_is_no_route_and_nothing_is_sent`); a path no row covers is the Gate's `gate.request_not_declared` (`a_request_built_for_a_path_no_row_of_the_wire_covers_is_refused_as_not_declared_and_not_sent`) |
 | 3a | the kept secret marked paid, no hold: the use is refused | NOT PASSED | MW-1. The broker already refuses a paid use with no hold (`secret.paid_without_hold`) at the same judgement as 2b, after the commit: no door from a wire's act. G103 (the hold carried into a nested call) is for the paid use that passes, not for this refusal |
-| 3b | the owner's own server with no paid mark passes on `model.attempt.free` | NOT PASSED | G19 (no row can name his host), G17, MW-1 (the free request must be answered inside the act too) |
+| 3b | the owner's own server with no paid mark passes on `model.attempt.free` | NOT PASSED | G17, MW-1 (the free request must be answered inside the act too). A host of his own has its rows at the bound login's destination since the tenth run (System One, ComfyUI) |
 | 4 | 429 with reset to `rate_limited` with that reset; refused body to `invalid_request`; drop after send to `cut_after_send`; one request seen | NOT PASSED | MW-1. MW-2 is built: `settle` hands the far answer's headers to the classing. The classing itself is proved as values in each codec's tests (the limit reading of `wire_common.rs`, `rerank::tests::a_batch_answer_scores_each_index_once_and_a_status_is_one_failure_class`, a Responses stream cut as `cut_after_send`) |
-| 5 | a provider row with a host of the owner's own is served with no declaration changed | NOT PASSED | G17, G19, MW-1. The test of an unlisted host proves the opposite of the sentence on purpose: today such a host is no route |
+| 5 | a provider row with a host of the owner's own is served with no declaration changed | NOT PASSED | G17, MW-1 (System One's and ComfyUI's rows stand at the bound login's destination since the tenth run; their serve is not built). The test of an unlisted host proves the opposite of the sentence on purpose: today such a host is no route |
 | 6 | the chain row survives a close and reopen; a forgotten id costs one full input; the row goes with the run | NOT PASSED | no run id in the port's request (the offering pack waits for the core's G83), G25, MW-1 |
 | 7 | a second run does not read the chain row of the first | NOT PASSED | the same: no run id |
 | 8 | a DELETE of a voice is admitted only as its own destructive act and removes no row | PART: the class half NOT PASSED | WHAT LACKS for the class half: a door through the base host in which an ask SEEN is of the class of the wire's own entry `wire_speech_hosted.clone_delete`. The one ask the door sees is of `agentvoice.target.drop`, the offerer's verb (its own `checkin.class.delete_items`, declared by agent-voices); the entry's class is read only from its declaration, so an entry declared reversible would leave every host-side assertion green. Such a door needs an outer act whose own class is not asked (a reversible offerer calling `agentvoice.cloner` delete): the port's only caller is the drop, and no example offerer is built (a next run). THE ACT HALF PASSED: `a_deputys_drop_is_asked_as_a_delete_and_after_the_yes_deletes_the_voice_once_and_removes_no_other_row`, through the base host with the real `agent-voices`: a Deputy (whom the core asks on `checkin.class.delete_items`; the Owner it never asks) drops the voice; the drop is held and the ONE open ask (`open_asks()`) is of class `checkin.class.delete_items`; nothing reaches the stand-in before the yes; after it ONE `DELETE`; a receipt after the yes names the verb `wire_speech_hosted.clone_delete`, and under it no row of either pack's tables changes but this wire's own `clone_sent` row (the drop's act id, no content; the core's `gate.*` and `run.*` record of the request); a scan of every stored row before and after the drop: the pointer is the ONE row that went, every other row stands byte for byte, the designed clips among them; once the delete's end is told the drop reads `deleted: Some(true)` and no `clone_sent` row is left. The declaration: `the_cloners_entries_declare_the_class_and_undo_the_offerers_page_states` (`checkin.class.delete_items`, one-way, `DataWithNoCopy`), `the_hosted_speech_wire_alone_declares_the_cloner_and_only_its_delete_entry_names_the_delete_operation`. Also `cartesias_make_look_and_drop_name_its_version_and_the_look_settles_the_voice_still_making` (the same drop at Cartesia, as the Owner) |
@@ -157,6 +158,48 @@ Also proved through the base host and the real Gate:
 The stand-in service answers a chat completion in the shape of the old
 `crates/oneiron-llm/src/openai_compat/tests.rs`; no test reaches a request that leaves yet (MW-1). The stand-in caller
 (`tests/model_wire/caller.rs`) offers `model.slot` with the names file's forms: the model pack has not landed.
+
+## Every request frame fits a row of its own wire's table: what the ninth run did (a short run after the core's landing 85)
+
+A request with a kept login the Owner bound leaves to the binding's destination whatever its shape; the Gate's next
+rule holds it to the pack's own rows of `d.requests` (host, method, path). The body refuses a host its table does not
+name (`admit`), by host only, so each wire now has ONE DOOR (in `src/tests_entries.rs`, `every_*_frame_*` and
+`the_*_wire_has_no_row_and_sends_no_frame`) that builds every frame the wire's codecs can build, through the body with
+a scripted core where the body builds it, at the base path of the provider row whose protocol it is, and asserts a
+row of THAT wire's table fits each frame by the core's own matcher (`*` one segment): the chat at both hosts; the
+messages; the generation and its streamed twin (`:streamGenerateContent`); the responses; the four embedding codecs;
+the rerank; the transcription, the three speech protocols and the clone's make, look (the listing GET) and delete
+at both vendors that clone; the image generation and edit; the two other image wires. Each door also sends the same
+call to a host off the table: no route (`host not declared`), nothing sent. The five wires with no row then (need G19, a
+host known only at run time; need G25, a session) are refused at every codec before a frame is built.
+
+Rows added (red before, in the doors of the embedding and the rerank): a provider row has ONE base path for all its
+codecs, so a row that serves the embedding and the rerank at the same provider builds both under `/v1` or both under
+`/v2`. The table had `/v2/embed` and `/v1/rerank` only.
+- `Wire::Embed`: `api.cohere.com POST /v1/embed`, class Send (as the old embedding call, a generate).
+- `Wire::Rerank`: `api.cohere.com POST /v2/rerank`, class Send (as the old rerank call).
+No other row changed; no published name changed.
+
+## Rows at the bound login's destination: what the tenth run did (a short run after the core's landing 89)
+
+The Gate's next run admits a request that carries a kept login only under a row of its pack's own `d.requests`; a
+host known only at run time is the row's marker `RequestShape::BOUND_LOGIN_DESTINATION`, which covers a request
+naming a kept login, sent to that login's destination. Every request of these wires carries the route's login (the
+body refuses a route with none). Per wire whose host is the route's:
+- System One: `@marker POST /systemone`, Send (its one request, the tag pack; as a generate).
+- ComfyUI: `@marker POST /upload/image`, Send (a reference's upload); `@marker POST /prompt`, Send (the workflow's
+  submit, a generate); `@marker GET /history/*`, Read (the job's state); `@marker GET /view`, Read (the image). It
+  sends no delete.
+- Soniox, VoxCPM2, Irodori and MOSS: NO ROW. Each is a session over a socket (need G25): the body builds no request
+  frame for it, under a login or without, so no row at the marker can cover one.
+The doors (`src/tests_entries.rs`, `every_system_one_frame_fits_a_row_at_the_bound_logins_destination_*` and
+`every_comfyui_frame_*_at_the_bound_logins_destination_*`): every frame each codec builds at the owner's host is
+covered under a kept login bound to that host, with its class, and by no row without a login, under a login bound
+to another host, or at a path no row names (the core's own matcher, `core_secret::broker::classify_for`). Both were
+red on the table before. The serve of these two wires is still a read that answers `unsupported` and calls no
+operation (the body builds none of their requests, MW-1); the wire's port offers an operation for each class of its
+rows, as every wire's does. `the_system_one_wire_sends_no_frame_through_the_body_yet` and
+`the_comfyui_wire_sends_no_frame_through_the_body_yet` keep the proof that nothing is built through the body.
 
 ## The second reading of run 7: what the eighth run did (a short mend run after the core's landing 58)
 
@@ -299,7 +342,7 @@ Read and found to be no fault of this pack:
 
 - Gate 1, 2a, 2b, 3a, 4: the core's MW-1 (a send answered inside the act). No test was added that only looks like a
   proof.
-- Gate 3b and 5: G19 and G17 (a host of the owner's own in a row), then MW-1.
+- Gate 3b and 5: G17, then MW-1 (the rows at the bound login's destination stand since the tenth run).
 - Gate 6, 7 and 9: G83 (the caller's run in the act's context), G25 (a session), MW-1.
 - Gate 8: PART since the mend run of the cloner (model-wire-6): the class is not witnessed through the base host (see the table).
 - THE CLASS OF `serve` (an open question, put to the chief with MW-1): the entry sends a caller's content to a
@@ -326,7 +369,7 @@ Read and found to be no fault of this pack:
   port's request carries none of them. `// NAMES[model-routing]` in `image_request.rs`.
 - A byte bound held WHILE an answer is read (ComfyUI's JSON answer and image, System One's response): the core's
   MW-23, filed in this run; the codecs check the buffered answer today. ComfyUI's poll Settings have no reader until
-  the wire has a row (G19).
+  the body serves the wire (MW-1).
 - The seconds a transcription heard and a worker's receipts (old FIX 8318): the port's usage has no place.
   `// NAMES[model-routing]` in `media.rs`.
 - Irodori and MOSS: an answer bound to its generation, its place in the order and its pending submission: G25.
@@ -415,7 +458,10 @@ earlier answer and its time, no content; it stays on one machine and goes when t
 
 ## Not done, each with its reason
 
-- A served call: need MW-1. Every sentence of the gate waits for it or for G17, G19, G25, G103.
+- A served call: need MW-1. Every sentence of the gate waits for it or for G17, G25, G103.
+- System One and ComfyUI through `serve`: their rows stand at the bound login's destination; the body builds no
+  request for them yet (System One's tag request read from the port's request, ComfyUI's job of an upload, a submit
+  and reads until done: several requests in one attempt), after MW-1.
 - A request in flight is not cut at the call's deadline: the request frame carries none (need MW-16).
 - The Responses chain row (REWRITE) and the socket: no run id in the port's request; G25.
 - The video jobs of the image wires (a send, then reads until done: several requests in one attempt, MW-1 first);
@@ -426,7 +472,7 @@ earlier answer and its time, no content; it stays on one machine and goes when t
   tries again; the pack holds no queue).
 - Keys read by no code yet: `wire_chat.refusal_message_max_bytes` (a failure's detail holds the provider's code,
   never its words, so nothing is cut to it), `wire_responses.socket` (G25), `wire_system_one.*`,
-  `wire_image_comfyui.*`, `wire_speech_irodori.*` (their codecs take them as parameters; no `serve` row, G19),
+  `wire_image_comfyui.*`, `wire_speech_irodori.*` (their codecs take them as parameters; not served yet, MW-1),
   `wire_speech_voxcpm2.frame_max_bytes`, `wire_speech_soniox.*` (G25).
 - A told end that the core tells as not confirmed is told as nothing (`NAMES-GAP[agent-voices]`), and no test
   proves that arm yet: the stand-in cannot make the broker's look-up fail to confirm.

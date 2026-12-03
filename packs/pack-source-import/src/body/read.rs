@@ -1,0 +1,137 @@
+//! The reads: sources, batches, items, a document with the stable ids of its segments, the turns of a history, and
+//! the check of an archive. Every read is cut to the call's place; the view decides what the reader is given.
+
+use super::run::{FIELD_FORM, FIELD_ITEM, FIELD_ORIGINAL, FIELD_ORIGINAL_LEN, FORM_TURNS};
+use super::{Act, BatchRow, SourceRow, adapters, document_key, done, refuse};
+use core_pack_api::base::hex;
+use crate::forms::{ArchiveChecked, BatchSeen, DocumentSeen, FoundCall, ItemSeen, ItemState, OkfWritten, Read, ReadAnswer, SegmentSeen, SourceSeen, Turn, TurnsSeen, UploadNamed};
+use crate::okf_form::{OkfRow, bundle_zip};
+use crate::normalized::{docs_extraction_id, docs_semantic_segments};
+use crate::{kinds, words};
+use core_pack_api::Answer;
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::{Name, Refusal};
+use std::collections::BTreeMap;
+use core_pack_api::rows::memory::{ClaimBody, EdgeBody, EntityBody, EntityId, Filter, RecordBody, Seen, TABLE_CLAIM, TABLE_EDGE, TABLE_ENTITY, TABLE_RECORD, claim_of_key};
+use core_pack_api::rows::store::{BlobHash, ByteRange, Batch, Row, RowKey};
+
+/// A document's Entity as this act's view gives it, inside the call's place; one out of reach is not there.
+fn document(act: &Act, id: Id) -> Result<(Row, EntityBody), Refusal> {
+    let found = act.view.get(&document_key(id)).filter(|row| row.kind == kinds::DOCUMENT && row.place.is_inside(&act.place));
+    match found.and_then(|row| Some((row.read::<EntityBody>()?, row))) {
+        Some((body, row)) => Ok((row, body)),
+        None => refuse(words::NO_SUCH_DOCUMENT, "no document with that id at this place"),
+    }
+}
+
+/// `import.read`.
+pub(crate) fn read(act: &Act, args: Read) -> Result<Answer, Refusal> {
+    let by_id = |rest: &[u8]| Id::from_stored(rest);
+    let answer = match args {
+        Read::Sources => ReadAnswer::Sources(
+            act.own_under::<SourceRow>(&kinds::SOURCE, &[])
+                .into_iter()
+                .filter_map(|(key, row)| Some(SourceSeen { source: by_id(&key)?, adapter: row.adapter, standing: row.standing, state: row.state }))
+                .collect(),
+        ),
+        Read::Batches { source } => ReadAnswer::Batches(
+            act.own_under::<BatchRow>(&kinds::BATCH, &[])
+                .into_iter()
+                .filter(|(_, row)| source.is_none_or(|source| row.source == source))
+                .filter_map(|(key, row)| Some(BatchSeen { batch: by_id(&key)?, source: row.source, by: row.by, at: row.at, counts: row.counts, complete: row.complete, state: row.state }))
+                .collect(),
+        ),
+        Read::Items { batch } => {
+            let Some(stated) = act.own::<BatchRow>(&RowKey::by_id(kinds::BATCH, batch)) else { return refuse(words::NO_SUCH_BATCH, "no batch with that id at this place") };
+            // The row an item became is named only while this reader's view gives it.
+            let given = |document: Id| Some(document).filter(|id| act.stands(*id));
+            let mut items = Vec::new();
+            for (item, row) in act.ledger(stated.source) {
+                if row.batch == batch {
+                    // The batch wrote the item's row last: its state now.
+                    items.push(ItemSeen { item, document: given(row.document), state: row.state });
+                } else if let Some(earlier) = row.chain().into_iter().rev().find(|earlier| earlier.batch == batch) {
+                    // An earlier batch of the item's: it stays the batch's item, so that the batch's counts match
+                    // what it names. A later retraction put the same document away; a later version superseded it.
+                    let retracted = earlier.document == row.document && row.state == ItemState::Retracted;
+                    items.push(ItemSeen { item, document: given(earlier.document), state: if retracted { ItemState::Retracted } else { ItemState::Superseded } });
+                }
+            }
+            ReadAnswer::Items(items)
+        }
+        Read::Document { document: id } => {
+            let (row, body) = document(act, id)?;
+            let text = act.memory().read_document(act.view, EntityId(id)).unwrap_or_default();
+            // The stable part of a segment's id is the ITEM, not this version's document: an unchanged segment keeps
+            // its id when another part of the page changes (old `ingest/docs_import.rs`: corpus, page, block).
+            let page = body.fields.get(FIELD_ITEM).cloned().unwrap_or_else(|| hex::encode(&id.to_stored()));
+            let segments = docs_semantic_segments(&text).into_iter().map(|segment| SegmentSeen { id: docs_extraction_id("import", &page, &format!("{}/{}", segment.section, segment.block)), heading: segment.section, text: segment.text }).collect();
+            ReadAnswer::Document(DocumentSeen { document: id, title: body.label, text, segments, of_turns: body.fields.get(FIELD_FORM).is_some_and(|form| form == FORM_TURNS), imported_by: row.stamp.who, imported_at: row.stamp.when })
+        }
+        Read::Found { document: id } => {
+            document(act, id)?;
+            let under = [id.to_stored().as_slice(), super::FOUND_UNDER].concat();
+            let found = act.own_under::<super::FoundRow>(&kinds::FOUND_CALL, &under);
+            ReadAnswer::Found(found.into_iter().map(|(_, row)| FoundCall { turn: row.turn, tool: row.tool }).collect())
+        }
+        Read::Turns { document: id } => {
+            let (row, body) = document(act, id)?;
+            let original = (body.fields.get(FIELD_FORM).is_some_and(|form| form == FORM_TURNS)).then(|| Some((hex::decode::<32>(body.fields.get(FIELD_ORIGINAL)?)?, body.fields.get(FIELD_ORIGINAL_LEN)?.parse::<u64>().ok()?))).flatten();
+            let Some((hash, len)) = original else { return refuse(words::NO_SUCH_DOCUMENT, "that document was not landed from turns") };
+            let bytes = act.core.read_blob(act.view, &document_key(id), &BlobHash(hash), ByteRange { from: 0, len })?;
+            let turns: Vec<Turn> = postcard::from_bytes(&bytes).or_else(|_| refuse(words::NO_SUCH_DOCUMENT, "the document's turns do not read"))?;
+            ReadAnswer::Turns(TurnsSeen { document: id, turns, imported_by: row.stamp.who, imported_at: row.stamp.when })
+        }
+    };
+    done(&answer, Batch::new())
+}
+
+/// `import.archive.check`: the check of an uploaded archive before a byte of it is inflated.
+pub(crate) fn archive_check(act: &Act, args: UploadNamed) -> Result<Answer, Refusal> {
+    let (_, bytes) = act.upload_bytes(args.upload)?;
+    let checked = adapters::checked(&bytes, act.archive_entries())?;
+    let entries = checked.entries().iter().filter(|entry| !entry.directory).count() as u32;
+    done(&ArchiveChecked { entries, skipped: checked.skipped().len() as u32 }, Batch::new())
+}
+
+/// A ceiling in code on the rows of one table of Memory's that one bundle holds.
+pub const OKF_ROWS_CEILING: usize = 100_000;
+
+/// `import.okf.write`: what the caller's view gives at the call's place, as an Open Knowledge Format bundle in one
+/// zip. An entity (with its document), a record and a claim are one concept each; an edge is a link of the entity
+/// it starts from, a claim links to what it is about and cites the rows it was written from. The view decides what is in it: nothing is read past it, and
+/// a kept value is never in a row of Memory's, so none is in the bundle.
+pub(crate) fn okf_write(act: &Act) -> Result<Answer, Refusal> {
+    let filter = Filter { inside: Some(act.place), ..Filter::default() };
+    let rows_of = |table: &Name| -> Result<Vec<Seen>, Refusal> {
+        let rows = act.memory().read_rows(act.view, table, &filter, OKF_ROWS_CEILING + 1);
+        if rows.len() > OKF_ROWS_CEILING {
+            return refuse(words::OVER_CEILING, format!("one bundle holds at most {OKF_ROWS_CEILING} rows of {table}"));
+        }
+        Ok(rows)
+    };
+    let row_of = |seen: &Seen, id: Id| OkfRow { kind: seen.row.kind.as_str().to_owned(), id: id.to_hex(), learned_at_s: seen.row.stamp.when.0 / 1000, ..OkfRow::default() };
+    let mut links: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    for edge in rows_of(&TABLE_EDGE)?.iter().filter_map(|seen| seen.row.read::<EdgeBody>()) {
+        links.entry(edge.from.0.to_hex()).or_default().push((edge.relation.as_str().replace('_', " "), edge.to.0.to_hex()));
+    }
+    let mut rows = Vec::new();
+    for seen in rows_of(&TABLE_ENTITY)? {
+        let (Some(id), Some(body)) = (Id::from_stored(&seen.key.key), seen.row.read::<EntityBody>()) else { continue };
+        let row = row_of(&seen, id);
+        rows.push(OkfRow { title: Some(body.label), text: act.memory().read_document(act.view, EntityId(id)), fields: body.fields.into_iter().collect(), links: links.remove(&row.id).unwrap_or_default(), ..row });
+    }
+    for seen in rows_of(&TABLE_RECORD)? {
+        let (Some(id), Some(body)) = (Id::from_stored(&seen.key.key), seen.row.read::<RecordBody>()) else { continue };
+        rows.push(OkfRow { text: Some(body.text), fields: body.fields.into_iter().collect(), ..row_of(&seen, id) });
+    }
+    for seen in rows_of(&TABLE_CLAIM)? {
+        let (Some((_, claim)), Some(body)) = (claim_of_key(&seen.key), seen.row.read::<ClaimBody>()) else { continue };
+        // What the claim was written from, as far as the view shows it: the form's citations.
+        let cited = act.memory().sources_of(act.view, &seen.key).map(|sources| sources.shown).unwrap_or_default();
+        let citations = cited.iter().filter_map(|key| claim_of_key(key).map(|(_, claim)| claim.0).or_else(|| Id::from_stored(&key.key))).map(|id| id.to_hex()).collect();
+        rows.push(OkfRow { title: Some(body.predicate.as_str().to_owned()), text: Some(body.value), links: vec![("about".to_owned(), body.subject.0.to_hex())], citations, ..row_of(&seen, claim.0) });
+    }
+    let Some(bundle) = bundle_zip(&rows, act.cx.at.0 / 1000) else { return refuse(words::OVER_CEILING, "the bundle is past what one archive holds") };
+    done(&OkfWritten { concepts: rows.len() as u32, bundle }, Batch::new())
+}

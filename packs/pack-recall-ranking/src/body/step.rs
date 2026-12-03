@@ -2,23 +2,26 @@
 //! how many rows it was served); it gives no power: every step reads again through the act's view, so a row the
 //! reader lost since is not served, and a forged handle reaches nothing a fresh ask would not.
 
-use super::ask::{Skip, ask, status_cut};
+use super::ask::{Skip, ask, cut_of_the_gate, status_gate};
 use super::{Keys, refused};
-use crate::forms::{AskArgs, Cut, CutWhy, Mark, Read, Reply, Served, Step, StepArgs, Why};
+use crate::forms::{AskArgs, CutWhy, Mark, Read, Reply, Served, Step, StepArgs, Why};
 use crate::words;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::store::View;
+use core_pack_api::rows::store::{RowKey, View};
+use std::collections::BTreeSet;
 use core_pack_api::{ActContext, CoreCalls};
 use serde::{Deserialize, Serialize};
 
 /// Ceiling of the code on a handle's bytes (rule 5).
 pub const HANDLE_BYTES_AT_MOST: usize = 1 << 21;
 
-/// What a handle holds.
+/// What a handle holds: the ask, the rows passed over for good (each row served so far, and each row the reader's
+/// budget cut on two steps running), and the rows the budget cut on the last step, which the next step offers again.
 #[derive(Serialize, Deserialize)]
 struct Handle {
     ask: AskArgs,
-    served: u32,
+    passed_over: BTreeSet<RowKey>,
+    cut_by_budget: BTreeSet<RowKey>,
 }
 
 pub fn step(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &StepArgs) -> Result<Reply, Refusal> {
@@ -29,19 +32,19 @@ pub fn step(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &StepA
         }
         postcard::from_bytes(bytes).map_err(|_| refused(words::NO_SUCH_HANDLE, "the handle does not read: start again with a search"))
     };
-    let (asked, skip) = match &args.step {
+    let (asked, skip, cut_before) = match &args.step {
         Step::Stop => return Ok(Reply { mark: Mark::Stopped, ..Reply::default() }),
-        Step::Search(asked) => (asked.clone(), 0),
+        Step::Search(asked) => (asked.clone(), BTreeSet::new(), BTreeSet::new()),
         Step::Continue => {
             let h = handle()?;
-            (h.ask, h.served)
+            (h.ask, h.passed_over, h.cut_by_budget)
         }
         Step::Widen => {
             let h = handle()?;
             // From the rows the ask was served under (`recall.rows.default` when it named none); 0 is no cut, and
             // twice no cut stays no cut.
             let rows = h.ask.rows.unwrap_or(Keys::read(&cx.settings).rows_default).saturating_mul(2);
-            (AskArgs { rows: Some(rows), ..h.ask }, 0)
+            (AskArgs { rows: Some(rows), ..h.ask }, BTreeSet::new(), BTreeSet::new())
         }
         Step::Drill { row } => return drill(view, core, row, handle()?),
         Step::Expand { .. } => {
@@ -51,27 +54,38 @@ pub fn step(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &StepA
             return Ok(reply);
         }
     };
-    let mut reply = ask(cx, view, core, &asked, Some(Skip(skip as usize)))?;
-    // The places passed over: the rows served and those the reader's budget cut, so a later step serves neither.
-    let budget_cut = reply.cut.iter().filter(|cut| cut.why == CutWhy::ReaderBudget).count();
-    let served = skip.saturating_add((reply.rows.len() + budget_cut) as u32);
-    reply.handle = Some(encode(&Handle { ask: asked, served })?);
+    let mut passed_over = skip.clone();
+    let mut reply = ask(cx, view, core, &asked, Some(Skip(skip)))?;
+    // Passed over for good: a row served. A row the reader's budget cut was not served, and the next step offers it
+    // again first, once: cut on that step too (a row longer than the budget is cut on every step), it is passed over
+    // for good, so no Continue offers it without end.
+    passed_over.extend(reply.rows.iter().map(|row| row.key.clone()));
+    let mut cut_by_budget = BTreeSet::new();
+    for cut in reply.cut.iter().filter(|cut| cut.why == CutWhy::ReaderBudget) {
+        if cut_before.contains(&cut.key) {
+            passed_over.insert(cut.key.clone());
+        } else {
+            cut_by_budget.insert(cut.key.clone());
+        }
+    }
+    reply.handle = Some(encode(&Handle { ask: asked, passed_over, cut_by_budget })?);
     Ok(reply)
 }
 
 /// The rows a row was written from, as the reader is shown them: each source the view gives, read through it. A
-/// source claim the status gate keeps out is not served: it goes to `cut` with its reason.
+/// source claim the status gate keeps out is not served: it goes to `cut` with its reason, or, when its body does not
+/// decode, is counted and named nowhere.
 fn drill(view: &dyn View, core: &dyn CoreCalls, row: &core_pack_api::rows::store::RowKey, h: Handle) -> Result<Reply, Refusal> {
     let memory = core.memory();
     let sources = memory.sources_of(view, row).unwrap_or_default();
-    let mut cut = Vec::new();
+    let mut gated = std::collections::BTreeMap::new();
     let rows: Vec<Served> = sources
         .shown
         .iter()
         .filter_map(|key| {
             let source = memory.read_row(view, key)?;
-            if let Some(why) = status_cut(key, &source) {
-                cut.push(Cut { key: key.clone(), why });
+            if let Some(gate) = status_gate(key, &source) {
+                gated.insert(key.clone(), gate);
                 return None;
             }
             let of = memory.sources_of(view, key).unwrap_or_default();
@@ -79,6 +93,7 @@ fn drill(view: &dyn View, core: &dyn CoreCalls, row: &core_pack_api::rows::store
         })
         .collect();
     let reads = vec![crate::forms::ReadMade { read: Read::Sources, hits: rows.len() as u32 }];
+    let cut = cut_of_the_gate(gated);
     Ok(Reply { effort: String::new(), rows, cut, reads, run: None, handle: Some(encode(&h)?), ..Reply::default() })
 }
 

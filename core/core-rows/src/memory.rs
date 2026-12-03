@@ -52,6 +52,21 @@ pub fn entity_draft(id: EntityId, place: Place, body: &EntityBody) -> Draft {
     Draft::of(RowKey::by_id(TABLE_ENTITY, id.0), body.kind.clone(), place, body)
 }
 
+/// The id of an entity from its kind and its origin: the ONE rule Memory's puts use (need SLATE-CR-6), so a body
+/// finds an entity by its origin before or without a put. A pure function of its two values: it reads no row and
+/// tells nothing of whether the entity stands or whether the reader is shown it (read it with `read_row`).
+pub fn entity_id(kind: &Name, origin: &[u8]) -> EntityId {
+    EntityId::of(&[kind.as_str().as_bytes(), origin])
+}
+
+/// The subject a claim ABOUT A RECORD is stated under (need CHAN-R3: a reaction is a claim about a turn): the
+/// claims about one record are the one prefix of `claim_key` this id starts. A pure function: no entity stands
+/// under it, and it reaches no row; who reads such a claim is said by [`MemoryCalls::state_claim_about_record`].
+/// Three parts, so it never meets an [`entity_id`] (two parts), whatever a kind is named.
+pub fn record_subject(record: RecordId) -> EntityId {
+    EntityId::of(&[TABLE_RECORD.as_str().as_bytes(), &record.0.to_stored(), b"subject"])
+}
+
 /// Reads an entity by id. Narrowing to what a reader may see is done by the view the Gate gives.
 pub fn read_entity(view: &dyn View, id: &EntityId) -> Option<(Row, EntityBody)> {
     let row = view.get(&RowKey::by_id(TABLE_ENTITY, id.0))?;
@@ -479,6 +494,16 @@ pub trait MemoryCalls {
     /// not there; nothing of such a row is copied in.
     fn state_claim(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
         move_not_made("state_claim")
+    }
+    /// Need CHAN-R3: states a claim of a kind whose shape is `Claim` about the RECORD at `record` (a reaction about a
+    /// turn), as [`MemoryCalls::state_claim`] states one about an entity: `new.subject` is set to
+    /// [`record_subject`] of the record, and the record is named among the claim's sources, so ONLY A READER OF THE
+    /// RECORD reads the claim and an erase of the record takes it. One answer, `memory.not_shown`, where no record
+    /// stands at `record` that the act's reader is shown. It can NOT reach: a record the reader is not shown (not
+    /// there and not shown answer the same), a looser reading of the claim than of the record, a claim kind the
+    /// calling pack did not declare (the Gate's to judge). A Memory that does not make it: `memory.move_not_made`.
+    fn state_claim_about_record(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _record: &RowKey, _new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
+        move_not_made("state_claim_about_record")
     }
     /// Puts one row of a plain table (a kind whose shape is `Table`, in a table that is not Memory's) that
     /// names its sources: the row and its lineage in one batch, so the reader rule and an erase of a source

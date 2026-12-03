@@ -8,6 +8,7 @@ use crate::{Wire, body, keys, requests};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::{Holder, HolderKind};
+use core_pack_api::decls::secret::{Destination, RequestClass, RequestShape};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
 use core_pack_api::rows::store::{BlobHash, ByteRange, Row, RowKey, View};
@@ -230,4 +231,307 @@ fn with_no_ask_the_providers_ceiling_is_sent_before_the_wires_fallback() {
     assert_eq!(capped(64_000, None), Some(64_000), "a row's 64000 is not cut at the Setting's 4096");
     assert_eq!(capped(0, None), Some(4096), "no ceiling stated: the fallback");
     assert_eq!(capped(64_000, Some(100_000)), Some(64_000), "an ask is cut at the ceiling");
+}
+
+// ---- Every request frame of each wire fits a row of that wire's own table (host, method, path) ----
+//
+// A request with a kept login leaves to the binding's destination whatever its shape; the Gate's next rule holds it
+// to the pack's own rows of `d.requests`. So each wire's door builds every frame its codecs can build, through the
+// body where the body builds it, at the base path of the provider row whose protocol it is, and asserts a row of
+// THAT wire's table fits it by the core's own matcher (`*` one segment). A route to a host the wire's table does not
+// name is refused before anything is built, and nothing is sent.
+
+fn slot(kind: CallKind, codec: &str, host: &str, base_path: &str, parts: Vec<Part>) -> SlotRequest {
+    let route = Route { provider: "stand-in".into(), codec: codec.into(), host: Some(host.into()), base_path: base_path.into(), login: Some(LoginHandle { login: id("login"), account: id("account") }) };
+    SlotRequest { kind, model: "stand-in-model".into(), route, messages: vec![Message { role: Role::User, parts }], tools: Vec::new(), params: Default::default(), provider_options: Default::default(), schema: None, deadline: None, limits: ModelLimits::not_stated(), voice: None, raw_controls: Vec::new() }
+}
+
+fn words() -> Part {
+    Part::Text { text: "a plain question".into(), signature: None }
+}
+
+/// A core whose every far side answers 500: each call hands over its first frame and ends.
+fn far_failing() -> Scripted {
+    Scripted::answering((0..32).map(|_| far(500, json!({}))).collect())
+}
+
+/// The frames the body hands the core for each request, one at least for each (so a door cannot pass empty).
+fn served_frames(wire: Wire, requests: &[SlotRequest]) -> Vec<RequestFrame> {
+    let core = far_failing();
+    for request in requests {
+        let before = core.sent.borrow().len();
+        let _ = try_call(wire, wire.serve(), request, &[], &core);
+        assert!(core.sent.borrow().len() > before, "{wire:?} through {} at {:?}{} built no frame", request.route.codec, request.route.host, request.route.base_path);
+    }
+    core.sent.take()
+}
+
+fn under_base(base_path: &str, built: crate::forms::WireRequest) -> RequestFrame {
+    RequestFrame { method: built.method, path: format!("{}{}", base_path.trim_end_matches('/'), built.path), ..RequestFrame::default() }
+}
+
+/// Every frame fits a row of the wire's own table by host, method and path; returns the paths seen.
+fn every_frame_fits_a_row(wire: Wire, frames: &[RequestFrame]) -> Vec<String> {
+    let table = requests(wire);
+    for frame in frames {
+        let fits = table.shapes.iter().any(|row| row.host == frame.host && row.method == frame.method && core_secret::broker::path_matches(&row.path, &frame.path));
+        assert!(fits, "{wire:?}: no row of its table fits {} {} {}", frame.method, frame.host, frame.path);
+    }
+    frames.iter().map(|frame| format!("{} {}{}", frame.method, frame.host, frame.path)).collect()
+}
+
+/// The same call to a host the wire's table does not name: no route, and nothing is sent.
+fn a_host_off_the_table_is_refused(wire: Wire, mut request: SlotRequest) {
+    request.route.host = Some("elsewhere.example.com".into());
+    let core = far_failing();
+    let answer: SlotAnswer = call(wire, wire.serve(), &request, &[], &core);
+    let SlotAnswer::Failed(failure) = answer else { panic!("{wire:?}: a host off the table is no route: {answer:?}") };
+    assert_eq!((failure.class, failure.detail.as_str()), (FailureClass::RouteRefused, "host not declared"));
+    assert!(core.sent.borrow().is_empty(), "{wire:?}: nothing is sent");
+}
+
+#[test]
+fn every_chat_frame_fits_a_row_of_the_chat_table() {
+    let wire = Wire::Chat;
+    let requests = [slot(CallKind::Generate, "openai.chat", requests::hosts::OPENAI, "/v1", vec![words()]), slot(CallKind::Generate, "openai.chat", requests::hosts::OPENROUTER, "/api/v1", vec![words()])];
+    let seen = every_frame_fits_a_row(wire, &served_frames(wire, &requests));
+    assert_eq!(seen, ["POST api.openai.com/v1/chat/completions", "POST openrouter.ai/api/v1/chat/completions"]);
+    a_host_off_the_table_is_refused(wire, requests[0].clone());
+}
+
+#[test]
+fn every_messages_frame_fits_a_row_of_the_messages_table() {
+    let wire = Wire::Messages;
+    let request = slot(CallKind::Generate, "anthropic.messages", requests::hosts::ANTHROPIC, "/v1", vec![words()]);
+    let seen = every_frame_fits_a_row(wire, &served_frames(wire, std::slice::from_ref(&request)));
+    assert_eq!(seen, ["POST api.anthropic.com/v1/messages"]);
+    a_host_off_the_table_is_refused(wire, request);
+}
+
+#[test]
+fn every_gemini_frame_and_its_streamed_twin_fit_a_row_of_the_gemini_table() {
+    let wire = Wire::Gemini;
+    let request = slot(CallKind::Generate, "gemini.generate", requests::hosts::GEMINI, "/v1beta", vec![words()]);
+    let mut frames = served_frames(wire, std::slice::from_ref(&request));
+    // The codec's streamed form, its other path (`:streamGenerateContent`), built as the body would place it.
+    let streamed = crate::gemini::build_request(&request, &request.limits, true).expect("the streamed request builds");
+    frames.push(RequestFrame { host: requests::hosts::GEMINI.into(), ..under_base("/v1beta", streamed) });
+    let seen = every_frame_fits_a_row(wire, &frames);
+    assert_eq!(seen, ["POST generativelanguage.googleapis.com/v1beta/models/stand-in-model:generateContent", "POST generativelanguage.googleapis.com/v1beta/models/stand-in-model:streamGenerateContent"]);
+    a_host_off_the_table_is_refused(wire, request);
+}
+
+#[test]
+fn every_responses_frame_fits_a_row_of_the_responses_table() {
+    let wire = Wire::Responses;
+    let request = slot(CallKind::Generate, "openai.responses", requests::hosts::OPENAI, "/v1", vec![words()]);
+    let seen = every_frame_fits_a_row(wire, &served_frames(wire, std::slice::from_ref(&request)));
+    assert_eq!(seen, ["POST api.openai.com/v1/responses"]);
+    a_host_off_the_table_is_refused(wire, request);
+}
+
+/// A provider row has ONE base path for all its codecs: a Cohere row that serves the embedding at `/v1` builds
+/// `/v1/embed`, one at `/v2` builds `/v2/embed`; both are rows.
+#[test]
+fn every_embed_frame_of_each_codec_at_both_paths_of_a_pair_fits_a_row_of_the_embed_table() {
+    let wire = Wire::Embed;
+    let (openai, cohere) = (requests::hosts::OPENAI, requests::hosts::COHERE);
+    let requests = [
+        slot(CallKind::Embed, "openai.embed", openai, "/v1", vec![words()]),
+        slot(CallKind::Embed, "infinity.embed", openai, "/v1", vec![words()]),
+        slot(CallKind::Embed, "jina.embed", openai, "/v1", vec![words()]),
+        slot(CallKind::Embed, "cohere.embed", cohere, "/v2", vec![words()]),
+        slot(CallKind::Embed, "cohere.embed", cohere, "/v1", vec![words()]),
+    ];
+    let seen = every_frame_fits_a_row(wire, &served_frames(wire, &requests));
+    assert_eq!(seen, ["POST api.openai.com/v1/embeddings", "POST api.openai.com/v1/embeddings", "POST api.openai.com/v1/embeddings", "POST api.cohere.com/v2/embed", "POST api.cohere.com/v1/embed"]);
+    let mut jina = requests[2].clone();
+    jina.route.host = Some("api.jina.ai".into());
+    a_host_off_the_table_is_refused(wire, jina);
+}
+
+/// The rerank's pair, as the embedding's: a Cohere row at `/v1` builds `/v1/rerank`, at `/v2` `/v2/rerank`.
+#[test]
+fn every_rerank_frame_at_both_paths_of_a_pair_fits_a_row_of_the_rerank_table() {
+    let wire = Wire::Rerank;
+    let rerank = |base: &str| {
+        let mut request = slot(CallKind::Rerank, "cohere.rerank", requests::hosts::COHERE, base, vec![words()]);
+        request.messages.push(Message { role: Role::User, parts: vec![Part::Text { text: "a document".into(), signature: None }] });
+        request
+    };
+    let requests = [rerank("/v1"), rerank("/v2")];
+    let seen = every_frame_fits_a_row(wire, &served_frames(wire, &requests));
+    assert_eq!(seen, ["POST api.cohere.com/v1/rerank", "POST api.cohere.com/v2/rerank"]);
+    a_host_off_the_table_is_refused(wire, requests[0].clone());
+}
+
+/// Hosted speech: the transcription, the speech of each of the three protocols, and the clone's make, look and
+/// delete at each vendor that clones.
+#[test]
+fn every_hosted_speech_frame_with_the_clones_make_look_and_delete_fits_a_row_of_the_hosted_speech_table() {
+    let wire = Wire::SpeechHosted;
+    let (openai, cartesia, elevenlabs) = (requests::hosts::OPENAI, requests::hosts::CARTESIA, requests::hosts::ELEVENLABS);
+    let speak = |codec: &str, host: &str, base: &str| {
+        let mut request = slot(CallKind::Speak, codec, host, base, vec![words()]);
+        request.voice = Some("stand-in-voice".into());
+        request
+    };
+    let audio = Part::Audio { media_type: "audio/wav".into(), data: "UklGRg==".into() };
+    let requests = [slot(CallKind::Transcribe, "openai.transcribe", openai, "/v1", vec![audio]), speak("openai.speech", openai, "/v1"), speak("cartesia.speech", cartesia, ""), speak("elevenlabs.speech", elevenlabs, "")];
+    let mut frames = served_frames(wire, &requests);
+    let core = far_failing();
+    for (provider, codec, host) in [("cartesia", "cartesia.speech", cartesia), ("elevenlabs", "elevenlabs.speech", elevenlabs)] {
+        let route = Route { provider: provider.into(), codec: codec.into(), host: Some(host.into()), base_path: String::new(), login: Some(LoginHandle { login: id("login"), account: id("account") }) };
+        let clips = vec![crate::forms::Clip { media_type: "audio/mpeg".into(), audio: vec![1, 2, 3], words: "a plain line".into() }];
+        let make = crate::forms::CloneMake { act: id("the make"), provider: Name::new(provider), route: route.clone(), name: "a voice".into(), language: "en".into(), clips };
+        let look = CloneLook { act: id("the make"), provider: Name::new(provider), route: route.clone() };
+        let delete = CloneDelete { provider: Name::new(provider), route, provider_voice_id: "voice-b".into(), act: id("the drop") };
+        let _ = try_call(wire, wire.name("clone_make"), &make, &[], &core);
+        let _ = try_call(wire, wire.name("clone_look"), &look, &[], &core);
+        let _ = try_call(wire, wire.name("clone_delete"), &delete, &[], &core);
+    }
+    frames.extend(core.sent.take());
+    let seen = every_frame_fits_a_row(wire, &frames);
+    assert_eq!(
+        seen,
+        [
+            "POST api.openai.com/v1/audio/transcriptions",
+            "POST api.openai.com/v1/audio/speech",
+            "POST api.cartesia.ai/tts/bytes",
+            "POST api.elevenlabs.io/v1/text-to-speech/stand-in-voice",
+            "POST api.cartesia.ai/voices/clone",
+            "GET api.cartesia.ai/voices",
+            "DELETE api.cartesia.ai/voices/voice-b",
+            "POST api.elevenlabs.io/v1/voices/add",
+            "GET api.elevenlabs.io/v1/voices",
+            "DELETE api.elevenlabs.io/v1/voices/voice-b",
+        ]
+    );
+    a_host_off_the_table_is_refused(wire, requests[0].clone());
+}
+
+#[test]
+fn every_openai_image_frame_the_generation_and_the_edit_fits_a_row_of_its_table() {
+    let wire = Wire::ImageOpenai;
+    let reference = Part::Image { media_type: "image/png".into(), image: crate::forms::ImageContent::Base64 { data: "iVBORw0KGgo=".into() } };
+    let requests = [slot(CallKind::Image, "openai.image", requests::hosts::OPENAI, "/v1", vec![words()]), slot(CallKind::Image, "openai.image", requests::hosts::OPENAI, "/v1", vec![words(), reference])];
+    let seen = every_frame_fits_a_row(wire, &served_frames(wire, &requests));
+    assert_eq!(seen, ["POST api.openai.com/v1/images/generations", "POST api.openai.com/v1/images/edits"]);
+    a_host_off_the_table_is_refused(wire, requests[0].clone());
+}
+
+#[test]
+fn every_gemini_image_frame_fits_a_row_of_its_table() {
+    let wire = Wire::ImageGemini;
+    let request = slot(CallKind::Image, "gemini.image", requests::hosts::GEMINI, "/v1beta", vec![words()]);
+    let seen = every_frame_fits_a_row(wire, &served_frames(wire, std::slice::from_ref(&request)));
+    assert_eq!(seen, ["POST generativelanguage.googleapis.com/v1beta/models/stand-in-model:generateContent"]);
+    a_host_off_the_table_is_refused(wire, request);
+}
+
+#[test]
+fn every_openrouter_image_frame_fits_a_row_of_its_table() {
+    let wire = Wire::ImageOpenrouter;
+    let request = slot(CallKind::Image, "openrouter.image", requests::hosts::OPENROUTER, "/api/v1", vec![words()]);
+    let seen = every_frame_fits_a_row(wire, &served_frames(wire, std::slice::from_ref(&request)));
+    assert_eq!(seen, ["POST openrouter.ai/api/v1/images"]);
+    a_host_off_the_table_is_refused(wire, request);
+}
+
+/// A wire whose call is a session (need G25) declares no row; a wire whose host is the route's (System One,
+/// ComfyUI) declares its rows at the bound login's destination only, and its serve through the body is a later run's
+/// (MW-1): every call of each of its codecs is refused before a frame is built.
+fn a_wire_with_no_row_sends_no_frame(wire: Wire, kind: CallKind) {
+    assert!(requests(wire).shapes.iter().all(|row| row.host == RequestShape::BOUND_LOGIN_DESTINATION), "{wire:?} has no row at a fixed host");
+    for codec in crate::body::codecs(wire) {
+        let mut request = slot(kind, codec, "models.example.com", "", vec![words()]);
+        request.voice = Some("stand-in-voice".into());
+        a_host_off_the_table_is_refused(wire, request);
+    }
+}
+
+#[test]
+fn the_system_one_wire_sends_no_frame_through_the_body_yet() {
+    a_wire_with_no_row_sends_no_frame(Wire::SystemOne, CallKind::Tag);
+}
+
+#[test]
+fn the_soniox_wire_has_no_row_and_sends_no_frame() {
+    a_wire_with_no_row_sends_no_frame(Wire::SpeechSoniox, CallKind::Transcribe);
+}
+
+#[test]
+fn the_voxcpm2_wire_has_no_row_and_sends_no_frame() {
+    a_wire_with_no_row_sends_no_frame(Wire::SpeechVoxcpm2, CallKind::Speak);
+}
+
+#[test]
+fn the_irodori_and_moss_wire_has_no_row_and_sends_no_frame() {
+    a_wire_with_no_row_sends_no_frame(Wire::SpeechIrodori, CallKind::Speak);
+}
+
+#[test]
+fn the_comfyui_wire_sends_no_frame_through_the_body_yet() {
+    a_wire_with_no_row_sends_no_frame(Wire::ImageComfyui, CallKind::Image);
+}
+
+// ---- The wires whose host is the route's, given at run time: rows at the bound login's destination ----
+//
+// Every frame such a wire's codec builds, at the owner's host, is covered by a row of its table at the marker when
+// the request carries a kept login bound to that host, with its fixed-host twins' class; by the core's own matcher,
+// no row covers it without a login, under a login bound to another host, or at a path no row names.
+
+/// Each frame's class under the route's login, and no class without it; returns the shapes seen.
+fn every_frame_fits_a_marker_row_only_under_its_login(wire: Wire, frames: Vec<(crate::forms::WireRequest, RequestClass)>) -> Vec<String> {
+    use core_secret::broker::{Classified, OutsideRequest, classify_for};
+    let table = requests(wire);
+    assert!(!table.shapes.is_empty() && table.shapes.iter().all(|row| row.host == RequestShape::BOUND_LOGIN_DESTINATION), "{wire:?}: rows at the marker only");
+    let owners = Destination { host: "models.example.com".into(), subdomains: false };
+    let elsewhere = Destination { host: "elsewhere.example.com".into(), subdomains: false };
+    let mut seen = Vec::new();
+    for (built, class) in frames {
+        let asked = OutsideRequest { host: owners.host.clone(), method: built.method.clone(), path: built.path.clone() };
+        let shape = format!("{} {}", asked.method, asked.path);
+        assert!(matches!(classify_for(&table, &asked, Some(&owners)), Classified::Listed(got) if got == class), "{wire:?}: {shape} under the login is {class:?}");
+        assert!(matches!(classify_for(&table, &asked, None), Classified::Unlisted), "{wire:?}: {shape} without a login fits no row");
+        assert!(matches!(classify_for(&table, &asked, Some(&elsewhere)), Classified::Unlisted), "{wire:?}: {shape} under a login bound elsewhere fits no row");
+        seen.push(shape);
+    }
+    let stray = OutsideRequest { host: owners.host.clone(), method: "POST".into(), path: "/elsewhere".into() };
+    assert!(matches!(classify_for(&table, &stray, Some(&owners)), Classified::Unlisted), "{wire:?}: a path no row names fits no row");
+    seen
+}
+
+#[test]
+fn every_system_one_frame_fits_a_row_at_the_bound_logins_destination_and_none_without_the_login() {
+    use crate::system_one::{PackQuestion, PackRequest, build_request};
+    let question = PackQuestion { question: json!({ "text": "Is it?", "contract": { "kind": "choice", "options": ["a", "b"] } }), score_levels: vec!["low".into(), "mid".into(), "high".into()] };
+    let pack = PackRequest { questions: vec![question], state: json!({ "note": "x" }), images: Vec::new() };
+    let built = build_request(&pack, "stand-in-model", None, 1024).expect("the codec builds a frame");
+    let seen = every_frame_fits_a_marker_row_only_under_its_login(Wire::SystemOne, vec![(built, RequestClass::Send)]);
+    assert_eq!(seen, ["POST /systemone"]);
+}
+
+#[test]
+fn every_comfyui_frame_the_upload_submit_history_and_view_fits_a_row_at_the_bound_logins_destination_and_none_without_the_login() {
+    use crate::comfyui::{ComfyRender, ComfyWorkflow, InputField, history_request, submit_request, upload_request, view_request};
+    let field = |node: &str, input: &str| InputField { node: node.into(), input: input.into() };
+    let workflow = ComfyWorkflow {
+        graph: json!({ "6": { "inputs": { "text": "" } }, "5": { "inputs": { "width": 0, "height": 0 } }, "9": { "inputs": {} } }),
+        prompt: field("6", "text"),
+        width: field("5", "width"),
+        height: field("5", "height"),
+        params: Default::default(),
+        references: Vec::new(),
+        output_node: "9".into(),
+    };
+    let render = ComfyRender { prompt: "a plain picture".into(), width: 768, height: 512, params: Default::default() };
+    let frames = vec![
+        (upload_request("reference.png", "image/png", &[0x89, b'P', b'N', b'G'], 1 << 20).expect("an upload"), RequestClass::Send),
+        (submit_request(&workflow, &render, &[], "stand-in-client").expect("a submit"), RequestClass::Send),
+        (history_request("stand-in-prompt"), RequestClass::Read),
+        (view_request("out.png", "", "output"), RequestClass::Read),
+    ];
+    let seen = every_frame_fits_a_marker_row_only_under_its_login(Wire::ImageComfyui, frames);
+    assert_eq!(seen, ["POST /upload/image", "POST /prompt", "GET /history/stand-in-prompt", "GET /view"]);
 }

@@ -7,7 +7,8 @@ use core_gate::types::{CallAnswer, ReceiptEnd};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::RowKey;
 use pack_recall_ranking::forms::{AskArgs, Mark, ModelStage, Why};
-use pack_recall_ranking::keys;
+use pack_recall_ranking::forms::RunRow;
+use pack_recall_ranking::{keys, kinds};
 use std::collections::BTreeMap;
 
 /// Sentence 1, as far as it passes today. At light effort the rows that bear on the question come in order, each
@@ -41,7 +42,7 @@ fn s1_recall_ask_at_light_effort_returns_the_rows_that_bear_on_a_question_in_ord
         assert_eq!((&row.sources, row.sources_not_shown), (&sources, 0), "a derived record names its source; one put as ground truth names none");
         assert!(row.text.contains("river") || row.text.contains("heron"), "its words as the reader is given them");
     }
-    assert!(reply.run.is_none() && reply.empty.is_none(), "no run id until run rows exist (RANK-N1)");
+    assert!(reply.run.is_none() && reply.empty.is_none(), "no run is named while run rows are off by default");
 
     let nothing = ask(&mut vault, &light("zebra"));
     assert_eq!(nothing.rows.len(), 0, "nothing found is an empty list, never an invented row");
@@ -93,14 +94,17 @@ fn s2_a_row_a_second_reader_may_not_read_does_not_appear_and_her_scores_counts_a
     assert_eq!((hers.reads, hers.withheld_by_floor, hers.cut), (without.reads, without.withheld_by_floor, without.cut), "and her counts");
 }
 
-/// Sentence 4 is NOT PASSED: its first half, a deadline of 1 ms, needs RANK-N2; its second half's "no run row and no
-/// run id" holds for EVERY reply until run rows exist (RANK-N1), so it is not proved by the skip. This PINS what
-/// stands: `recall.reader_budget` set to `none` returns `skipped`, reads nothing, serves no row and names no run id,
-/// and the receipt ends in `recall.skipped`.
+/// Sentence 4, its second half (its first half is NOT PASSED: the pin below). With run rows kept
+/// (`recall.capture.runs` on), an ask that is not skipped has a run row and names its id (s5); the skip proves it in
+/// the same vault: `recall.reader_budget` set to `none` returns `skipped`, reads nothing, serves no row, names no run
+/// id, and after a close, a reopen and the ticks only the earlier ask's run row stands; the receipt ends in
+/// `recall.skipped`.
 #[test]
-fn pin_of_s4_recall_reader_budget_set_to_none_returns_skipped_and_reads_nothing() {
+fn s4_second_half_recall_reader_budget_set_to_none_returns_skipped_with_no_run_row_and_no_run_id() {
     let mut vault = opened();
     record(&mut vault, "r8", "a heron by the river");
+    capture_runs(&mut vault);
+    let budgeted = ask(&mut vault, &light("heron")).run.expect("an ask with a budget names its run");
     let none: BTreeMap<String, Value> = [("default".to_owned(), Value::Text("none".into()))].into_iter().collect();
     proofs_host::done(vault.set(None, keys::READER_BUDGET, Value::Map(none)), &core_gate::core_body::part_a::setting::SET);
     let CallAnswer::Done { output, receipt, .. } = ask_answer(&mut vault, None, &light("heron"), home()) else { panic!("the ask is answered") };
@@ -108,6 +112,43 @@ fn pin_of_s4_recall_reader_budget_set_to_none_returns_skipped_and_reads_nothing(
     assert_eq!((reply.mark, reply.run, reply.rows.len(), reply.reads.len()), (Mark::Skipped, None, 0, 0), "skipped: no read made, no run id");
     assert_eq!(reply.why, vec![Why::SkippedByProfile]);
     assert_eq!((receipt.end, receipt.word), (ReceiptEnd::Applied, Some(pack_recall_ranking::words::SKIPPED)));
+    vault.close();
+    vault.reopen();
+    vault.tick_after(1_000);
+    vault.ticks(3);
+    let runs: Vec<_> = run_rows(&mut vault).into_iter().map(|row| row.run).collect();
+    assert_eq!(runs, vec![budgeted], "one run row, the earlier ask's: the skipped ask has none");
+}
+
+/// Sentence 5 is NOT PASSED: its first half passes here (the core lets a hook after a read enqueue its own work, the
+/// answer to RANK-N1): after a close, a reopen and a tick, one run row stands for each earlier ask, keyed by the run
+/// id its reply named, and no stored row of the run table holds a word of a question or of a row. Its second half,
+/// `recall.prune` at its cadence and `recall.runs.keep_for`, is not built.
+#[test]
+fn s5_first_half_after_close_reopen_and_tick_one_run_row_stands_for_each_ask_and_holds_no_word() {
+    let mut vault = opened();
+    record(&mut vault, "r11", "a kingfisher by the weir");
+    capture_runs(&mut vault);
+    let first = ask(&mut vault, &light("kingfisher"));
+    let second = ask(&mut vault, &light("weir"));
+    vault.close();
+    vault.reopen();
+    vault.tick_after(1_000);
+    // The work is readied, tried and run over the ticks that follow (the core's queue of work).
+    vault.ticks(3);
+    let mut runs: Vec<_> = run_rows(&mut vault).into_iter().map(|row| row.run).collect();
+    runs.sort();
+    let mut named = vec![first.run.expect("a run id"), second.run.expect("a run id")];
+    named.sort();
+    assert_eq!(runs, named, "one run row for each ask, under the id its reply named");
+    for word in [b"kingfisher".as_slice(), b"weir"] {
+        let holding = vault.tables_holding(word);
+        assert!(!holding.is_empty(), "the word is stored in its record");
+        assert!(!holding.iter().any(|table| table.starts_with(&format!("{} ", kinds::TABLE_RUN))), "no run row holds {:?}: {holding:?}", String::from_utf8_lossy(word));
+    }
+    vault.reopen();
+    vault.ticks(3);
+    assert_eq!(run_rows(&mut vault).len(), 2, "later ticks write no run row again");
 }
 
 /// Sentence 7 is NOT PASSED (G41, G83): the body has no model stage at all, so "a stage whose nested call would need
@@ -181,4 +222,56 @@ fn a_claim_of_an_ephemeral_class_ranks_below_a_durable_one_after_thirty_days() {
     let expected = 2f32.powf(-30.0 / 14.0) / 2f32.powf(-30.0 / 365.0);
     let ratio = reply.rows[1].score / reply.rows[0].score;
     assert!((ratio - expected).abs() < 0.01, "the scores fell by the two classes' factors: {ratio} against {expected}");
+}
+
+/// Sentence 4's first half is NOT PASSED (RANK-N2, its deadline half): the plan is cut by the time the act has spent
+/// (`CoreCalls::act_spent_micros`, whole milliseconds), but the core gives an act no deadline in its frame, so a
+/// deadline of 1 ms is met only once a millisecond has passed, which the reads may not take. This door proves what
+/// passes through the base host: a deadline of 1 ms is never an error; the reply is `partial` exactly when it names
+/// the deadline, then with the first read only and the receipt word `recall.partial`; and a deadline not met cuts no
+/// read.
+#[test]
+fn pin_of_s4_a_deadline_cuts_the_plan_by_the_time_the_act_spent_and_is_never_an_error() {
+    let mut vault = opened();
+    record(&mut vault, "r10", "a heron by the river");
+    let window = pack_recall_ranking::forms::TimeWindow { from_ms: None, until_ms: None, clock: pack_recall_ranking::forms::Clock::Learned };
+    let asked = |deadline_ms| AskArgs { vector: Some(vec![1.0, 0.0]), window: Some(window), deadline_ms: Some(deadline_ms), ..light("heron") };
+    let CallAnswer::Done { output, receipt, .. } = ask_answer(&mut vault, None, &asked(1), home()) else { panic!("a deadline of 1 ms is answered, not refused") };
+    let reply: pack_recall_ranking::forms::Reply = proofs_host::decode(&output);
+    let reads = |reply: &pack_recall_ranking::forms::Reply| reply.reads.iter().map(|made| made.read).collect::<Vec<_>>();
+    if reply.mark == Mark::Partial {
+        assert!(reply.why.contains(&Why::Deadline { deadline_ms: 1 }), "{:?}", reply.why);
+        assert_eq!(reads(&reply), vec![pack_recall_ranking::forms::Read::Words]);
+        assert_eq!(receipt.word, Some(pack_recall_ranking::words::PARTIAL));
+    } else {
+        assert!(!reply.why.iter().any(|why| matches!(why, Why::Deadline { .. })), "{:?}", reply.why);
+    }
+    let reply = ask(&mut vault, &asked(3_600_000));
+    assert_eq!(reads(&reply), vec![pack_recall_ranking::forms::Read::Words, pack_recall_ranking::forms::Read::Vector, pack_recall_ranking::forms::Read::Time], "a deadline not met cuts no read");
+    assert_eq!(reply.mark, Mark::Full, "{:?}", reply.why);
+}
+
+/// Until `recall.prune` is built no run row is written by default (`recall.capture.runs` is off): an ask names no
+/// run and, after a close, a reopen and the ticks, no run row stands. The kind `recall.run` stays on one machine.
+#[test]
+fn run_rows_are_off_by_default_until_the_prune_exists_and_stay_on_one_machine() {
+    let mut vault = opened();
+    record(&mut vault, "r12", "a heron by the river");
+    let reply = ask(&mut vault, &light("heron"));
+    assert!(reply.mark != Mark::Skipped && reply.run.is_none(), "no run id while run rows are off: {:?}", reply.run);
+    vault.close();
+    vault.reopen();
+    vault.tick_after(1_000);
+    vault.ticks(3);
+    assert!(run_rows(&mut vault).is_empty(), "no run row is written");
+    let declared = pack_recall_ranking::declaration();
+    let run = declared.kinds.iter().find(|kind| kind.name == kinds::RUN).expect("the run kind is declared");
+    assert!(!run.travels(), "each machine keeps and prunes its own run rows: {:?}", run.travel);
+}
+
+/// The run rows as they are stored, each read as its form; the vault is opened again after.
+fn run_rows(vault: &mut proofs_host::Vault) -> Vec<RunRow> {
+    let rows = vault.stored_rows();
+    vault.reopen();
+    rows.into_iter().filter(|(key, _)| key.table == kinds::TABLE_RUN).filter_map(|(_, row)| row.read_in_form::<RunRow>().ok()).collect()
 }
