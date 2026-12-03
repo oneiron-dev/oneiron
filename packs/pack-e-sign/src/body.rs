@@ -663,9 +663,15 @@ impl EsignBody {
     }
 
     /// `esign.void`: the request ends with no seal; its expiry is disarmed. A fork does not stop it: the void is
-    /// appended to the part the branches share, and ends the request on every branch.
+    /// appended to the part the branches share, and ends the request on every branch. A fork one of whose branches
+    /// already ended the request (a seal, an expiry) refuses it with `esign.request_ended`.
     fn void(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: VoidArgs) -> Result<Answer, Refusal> {
         let mut request = Loaded::read_over_a_fork(cx, view, core, args.request)?;
+        // The old fix 9608, over a fork: a request one branch sealed or expired has ended there, and an ended
+        // request is not voided. The part the branches share would take the void, so the branches are asked first.
+        if request.fork.iter().any(|row| matches!(row.event, EsignEvent::Sealed { .. } | EsignEvent::Expired { .. })) {
+            return Err(refusal(words::REQUEST_ENDED, "a branch of this request's fork was sealed or expired: a request that ended is not voided"));
+        }
         let batch = request.append(cx, view, core, self.event_kind(), EsignEvent::Voided { reason: args.reason }, Batch::new())?;
         request.done_armed(batch)
     }
