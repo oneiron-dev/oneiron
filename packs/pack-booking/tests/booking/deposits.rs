@@ -209,6 +209,12 @@ fn the_owners_return_owes_the_rest_after_a_late_cancels_part_once_and_lets_a_cap
     let far = tomorrow(&vault) + 2 * DAY + 10 * HOUR;
     let (reference, booked) = book(&mut vault, "cy", far);
     let event = booked.booking.expect("booked");
+    // An admin holds every other power of the pack's preset, and not this one: the Owner's alone (a preset).
+    let admin = vault.let_in("Admin", Some(home()));
+    vault.give(core_pack_api::decls::grant::Holder::person(admin.person), Some(core_pack_api::decls::grant::roles::ADMIN), &[], core_pack_api::decls::grant::Reach::At(home()));
+    let by_admin = vault.call_as(&admin.key, verbs::DEPOSIT_RETURN, &DepositReturnAsk { booking: event }, home());
+    assert_eq!(refusal_word(by_admin), "grant.missing_power", "an admin holds no power to return a deposit");
+    assert_eq!(deposit_of(&mut vault, event).state, DepositState::CaptureDue { amount_minor: AMOUNT }, "and moves nothing");
     let returned = give_back(&mut vault, event);
     assert_eq!((returned.moved, returned.state), (OwnerReturn::Queued, DepositState::VoidDue));
     settle(&mut vault);
