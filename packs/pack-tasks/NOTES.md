@@ -272,20 +272,24 @@ Every verb acts at the call's place; its power is its own name; postcard, fields
   a task told as gone at the vault's level). A change from outside is a call of the verbs above under the caller's
   own Grant, with ONE exception since the eighth run (TRACKER-MOVES, asked by the pack `linear`; the core's
   `calling_pack`): `tasks.revise` takes, beside the task's owner, the BODY of the one pack the risky key
-  `tasks.tracker.filler` names, for the line, the objective and the priority ONLY: the old inbound edit
-  (`TV/linear_store.rs`) set the task's label from the tracker's title and kept the tracker's description and
-  priority as mirror fields; `TV/mirror_edit.rs` is the owner's title edit at an expected revision. The tracker's
-  revise MUST name `ReviseArgs::expected`, the task's edit number it read (`Revised::edits`; every revise that writes
-  bumps it): without one, or when the task moved since (an owner's edit in between), it is refused
+  `tasks.tracker.filler` names, for THE LINE ONLY (since the tenth run): the old inbound edit
+  (`TV/linear_store.rs` `apply_issue_fields`, "Preserve execution spec") set the task's label from the tracker's
+  title and kept the tracker's description, priority and status as mirror fields in the tracker's own rows, so an
+  objective, a priority or another part of the brief from the tracker's body is refused `tasks.not_owner` with a
+  reason that names the mirror fields; `TV/mirror_edit.rs` is the owner's title edit at an expected revision. The
+  tracker's revise MUST name `ReviseArgs::expected`, the task's edit number, which the port's request gives it
+  (`TrackerChanged::edits`, since the tenth run; `Revised::edits` too; every revise that writes bumps it): without one, or when the task moved since (an owner's edit in between), it is refused
   `tasks.moved_since_read` naming both numbers, nothing written (the old `Conflict { expected_revision, found }`); for
   the owner `expected` is optional. SINCE THE NINTH RUN THE TRACKER ENDS NO TASK: the eighth run let its body cancel,
   and the old files never did (`TV/linear_store.rs`: inbound status "never authors Working or Terminal"; imported
   status "never a forged completion/result"; the old sync has no cancel path), so `tasks.cancel` takes the task's
   owner again (`tasks.cancel.force` its power's holder) and the tracker's body is refused `tasks.not_owner` on a
-  task, a habit, a goal and an ask; `tasks.finish` keeps its holder's check. No other pack's body, no third pack
+  task, a habit, a goal and an ask; SINCE THE TENTH RUN ALSO BY FORCE: the tracker's body is refused at
+  `tasks.cancel.force` whatever its Grant holds, at `tasks.finish` of a task its actor holds, and at `tasks.fail`.
+  No other pack's body (the tests' calling pack asks to read, reaches the owner's check and hears `tasks.not_owner`), no third pack
   called inside the tracker's act (`calling_pack` is the pack whose body made the call), and nobody through the door;
   with the key not set no pack is taken. Proved:
-  `owed::the_body_of_the_pack_the_filler_key_names_revises_at_the_number_it_read_and_cancels_nothing`,
+  `owed::the_body_of_the_pack_the_filler_key_names_revises_the_line_at_the_number_the_port_told_and_ends_nothing`,
   `owed::while_the_key_names_the_tracker_another_packs_body_and_a_third_pack_inside_the_trackers_act_revise_nothing`.
   The record of a tracker's revise names the act's PROVED writer (Memory's `writer()`), not the tracker's pack: a
   pack cannot write another writer, and Memory has no writer class for a pack (NOT DONE: a need, TASK-WRITER-PACK).
@@ -310,12 +314,13 @@ Every verb acts at the call's place; its power is its own name; postcard, fields
   always written so that the key after it reads in its place; a caller's copy that ends at `origin` or at
   `written_from` still calls (`CreateArgsFirst`, `CreateArgsSecond`), and a copy of `Created` that ends at `state`
   reads the answer.
-- ADDED IN THE EIGHTH RUN, each at an end: `AskArgs::caller_key: Option<Vec<u8>>` (at most 256 bytes; the ask's id
-  is made from the key, the place and the asker, and an ask that finds that ask standing writes nothing and answers
-  it; asked by the pack `experiment-loop`) and `Asked::already_stood: bool`. Inside `AskArgs` the ask's form is now
-  written whole (`about` with its tag) so that the key after it reads in its place; a caller's copy that ends at
-  `consult` or at `about` still calls (`AskArgsFirst`, `AskArgsSecond`), and a copy of `Asked` that ends at `state`
-  reads the answer. Proved: `bound_to_a_row::a_callers_key_makes_one_ask_from_two_acts_and_the_second_ask_writes_nothing_and_answers_the_standing_ask`.
+- ADDED IN THE EIGHTH RUN, MOVED IN THE TENTH: a caller's key on `tasks.ask` (at most 256 bytes; the ask's id is
+  made from the key, the place and the asker, and an ask that finds that ask standing writes nothing and answers it;
+  asked by the pack `experiment-loop`). Since the tenth run `AskArgs` and `Asked` are again the landed forms (two
+  fields each: other packs build them with struct literals, pack-self-heal's tests and pack-agent-health's body), and
+  the key travels in `KeyedAskArgs { ask: AskArgs, caller_key: Option<Vec<u8>> }`: without a key it is `AskArgs`
+  byte for byte; with one, `about` is written with its tag, then the key. The answer is `KeyedAsked { asked: Asked,
+  already_stood: bool }`, whose head every copy of `Asked` reads. Proved: `bound_to_a_row::a_callers_key_makes_one_ask_from_two_acts_and_the_second_ask_writes_nothing_and_answers_the_standing_ask`.
 - CHANGED IN THE NINTH RUN: the keyed ask's id is made from the key, the place, the asker AND the calling pack
   (`calling_pack`, none for a person through the door), so two packs acting for one person with one key do not meet
   each other's ask (`owed::two_packs_acting_for_one_person_with_one_key_do_not_meet_each_others_ask`). A create's
@@ -323,11 +328,19 @@ Every verb acts at the call's place; its power is its own name; postcard, fields
   at one place. A keyed ask said again is answered with the standing ask, read through the act's own view, BEFORE the
   checks only a new ask needs (its `until`, the guard, the parent, the sources shown): a late retry is answered, not
   refused. The standing ask is found by Memory's id rule (kind and origin, `EntityId::of`), as pack-agent-definitions
-  reads it. `#[serde(default)]` on a field added at an end serves a self-describing reader only: under postcard an
-  older form is read by the decode chain (`AskArgsFirst`/`Second`, `CreateArgsFirst`/`Second`, `ReviseArgsFirst`).
+  reads it; since the tenth run the check after the put stands as a second guard, should that copied rule miss.
+- SINCE THE TENTH RUN, A VALUE THAT USES NO NEW FIELD IS, BYTE FOR BYTE, THE FORM FROM BEFORE, AND THE REAL TYPE READS
+  EVERY FORM FROM BEFORE BY PLAIN `postcard::from_bytes`: a field added at the end of a form reads through
+  `forms::tail` (a caller's bytes that end before it read as its default; postcard gives none), and a new last
+  optional field of a request is written only when set (`ReviseArgs::expected`, `CreateArgs::caller_key`). The
+  body's decode chain is gone: every verb reads its real type. `CreateArgsFirst`/`Second`, `AskArgsFirst`,
+  `ListArgsFirst` and `TreeArgsFirst` stay as published names (pack-code-verification reads `CreateArgsSecond`);
+  the body uses none. Proved by `tests::the_landed_bytes_of_each_form_another_pack_spells_read_through_the_real_type_and_a_request_writes_them_back`
+  (the landed bytes written out) and by the tests of every crate that names this one, run unchanged.
 - ADDED IN THE NINTH RUN, each at an end: `ReviseArgs::expected: Option<u32>` (the task's edit number read; required
   of the tracker's body), `Revised::edits: u32` (the edit number after the revise), the word
-  `tasks.moved_since_read`; a caller's copy of `ReviseArgs` that ends at `priority` still calls (`ReviseArgsFirst`).
+  `tasks.moved_since_read`; a caller's copy of `ReviseArgs` that ends at `priority` reads as the real type. ADDED IN
+  THE TENTH RUN, at the end: `TrackerChanged::edits: u32` (the task's edit number now, 0 when gone).
 - The stand-in of the tests: none of an outside service (the pack makes no request outside). The board's half of
   sentence 5 runs the board pack itself; `tracker_filler` is a pack-shaped fixture of the tracker's port, `report_hearer` one that hears `tasks.report`.
 

@@ -154,9 +154,8 @@ pub struct CreateArgs {
     /// The rows of Memory the task is made from (a repository, a finding): its entity is written from them, Memory
     /// refuses one the caller is not shown, and an erase of one takes the task and every row that hangs on it. At
     /// most `ceilings::SOURCES`. (Added at the end of the form after its first publication; the first form, which
-    /// ends at `origin`, still calls, through the decode chain: postcard gives no default for a missing last field,
-    /// and `default` serves a self-describing reader only.) Always written, so that the field after it reads in its
-    /// own place.
+    /// ends at `origin`, still reads as the real type, through [`tail`].) Always written, so that the field after it
+    /// reads in its own place.
     #[serde(default, deserialize_with = "tail")]
     pub written_from: Vec<RowKey>,
     /// A caller's key, at most `ceilings::CALLER_KEY_BYTES` bytes: with it the task's id is made from the key, the
