@@ -85,3 +85,20 @@ fn a_callers_own_call_at_another_place_is_not_listed_here_and_its_stale_row_is_n
     call.place = home;
     assert_eq!(live(&call), [], "and at home only the stale call stands, which is not listed");
 }
+
+// A call whose caller left while a reply played owes the person's turn only in a state nobody hands back: such a
+// call is not marked as owing turns (only an ended call is), it is not resumed after the ceiling, and the person's
+// next start after the ceiling deletes its row.
+#[test]
+fn a_call_left_while_a_reply_played_is_not_resumed_after_the_ceiling_and_loses_its_row_at_that_persons_next_start() {
+    let mut call = Call::answering(Script::default());
+    call.now += crate::forms::CALL_ROW_LIVE_MS + 1;
+    let left = call.state.take();
+    call.state = left.clone();
+    assert_eq!(call.one_part(2_000, PartIn::Drained { epoch: 1 }, &[]).map_err(|refusal| refusal.word), Err(words::CALL_ENDED), "a state of a call no part touched for the ceiling is not taken");
+    call.state = None;
+    call.part(0, start());
+    assert_eq!(call.rows.borrow().0.len(), 1, "the row of the call left mid-reply is deleted by the start: only the new call's stands");
+    call.state = left;
+    assert_eq!(call.one_part(2_000, PartIn::Drained { epoch: 1 }, &[]).map_err(|refusal| refusal.word), Err(words::CALL_ENDED));
+}

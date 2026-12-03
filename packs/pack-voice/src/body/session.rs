@@ -293,7 +293,9 @@ impl At<'_> {
         let batch = if state.floor.is_ended() && state.owed.is_empty() {
             batch.delete(key)
         } else {
-            let row = CallRow { session: state.session, sequence: state.sequence, digest: digest_of(&bytes), started: state.started, turns_owed: !state.owed.is_empty() };
+            // Only an ENDED call is marked as owing turns: a live call owes the person's turn for the whole length
+            // of every reply, and a row so marked would outlive a caller who left mid-reply.
+            let row = CallRow { session: state.session, sequence: state.sequence, digest: digest_of(&bytes), started: state.started, turns_owed: state.floor.is_ended() && !state.owed.is_empty() };
             batch.put(Draft::in_form(key, kinds::CALL, self.cx.place, &row).map_err(|_| part_refused("the call's row does not encode"))?)
         };
         let answer = Answer { batch, ..done(&SessionParts { state: bytes, parts: run.out }) };
@@ -366,6 +368,11 @@ impl At<'_> {
         let kept: CallRow = row.read_in_form().map_err(|_| not_the_state_handed_out())?;
         if kept.session != state.session || kept.sequence != state.sequence || kept.digest != digest_of(bytes) {
             return Err(not_the_state_handed_out());
+        }
+        // A call no part touched for the ceiling is gone, as the sweep of a start takes it: it is not resumed. An
+        // ended call that owes turns waits for its `HangUp` again however long it takes.
+        if !kept.turns_owed && !call_is_live(row.stamp.when, self.cx.at) {
+            return Err(Refusal::new(words::CALL_ENDED, "no part of this call came for longer than a live call waits: it has ended; start a new one"));
         }
         Ok((state, Expected::Version(row.version())))
     }
