@@ -58,7 +58,7 @@ pub struct AskArgs {
     pub reader: Option<String>,
     /// The reader's budget in tokens, which wins over `recall.reader_budget`; `Some(0)`: no cut.
     pub reader_tokens: Option<u64>,
-    /// The deadline in milliseconds; `None`: 5,000 (100 in call mode). It cuts nothing until RANK-N2.
+    /// The deadline in milliseconds; `None`: 5,000 (100 in call mode). It cuts the plan by the time the act has spent.
     /// Zero is refused; no upper bound refuses one.
     pub deadline_ms: Option<u64>,
     /// The form the reply's text is written in: `toon`, `md`, `json`, `yaml`, `txt`, `openai-compat`,
@@ -133,7 +133,8 @@ pub struct Reply {
     pub empty: Option<Empty>,
     /// Each read made, with how many hits it gave the reader.
     pub reads: Vec<ReadMade>,
-    /// The run's id: `None` until run rows exist (RANK-N1), so no reply names an id that nothing resolves.
+    /// The run's id, under which the work after `recall.ask` writes its run row; `None` for a skipped ask and from
+    /// `recall.step`.
     pub run: Option<Id>,
     /// The rows written in the asked form; `None` when no form was asked.
     pub text: Option<String>,

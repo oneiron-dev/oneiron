@@ -21,3 +21,6 @@ Ranked search: the rows of the vault that bear on a question, best first, and wh
 - A claim the vault replaced, withdrew or has not approved is never served: it is named in `cut` with its reason. A
   claim whose body does not decode is not served either: it is only counted (`withheld_unreadable`).
 - A message found by its words comes back as its turn.
+- Each ask that is not skipped names its `run`; the vault keeps one run row for it (which act, and when; no word of
+  the question or of a row). A `deadline_ms` cuts the plan by the time the ask has spent: the reply is then
+  `partial` and says so.
