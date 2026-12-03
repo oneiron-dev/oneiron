@@ -498,7 +498,7 @@ fn seat_key(lane: Id, family: Id) -> RowKey {
 
 /// An arm's key is its stored id alone: its reviews, notices and claims are keyed `<arm>/<part>` and go with its erase.
 pub(crate) fn arm_key(arm: Id) -> RowKey {
-    RowKey::new(kinds::ARM, arm.to_stored().to_vec())
+    RowKey::by_id(kinds::ARM, arm)
 }
 
 /// The rows of one kind of one lane, in key order: those the act's view gives AT THE CALL'S PLACE (a caller at the

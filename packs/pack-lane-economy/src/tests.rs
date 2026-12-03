@@ -61,7 +61,7 @@ fn the_preset_names_only_declared_keys_and_its_values_pass_the_policys_check() {
 /// request and without, with a caller's key after it, and a form that is not an order.
 // NAMES[gpu-jobs]
 #[test]
-fn the_machines_of_an_order_are_read_from_the_bytes_of_the_gpu_packs_own_form() {
+fn the_machines_an_order_is_bound_to_are_read_from_the_bytes_of_the_gpu_packs_own_form() {
     use core_pack_api::base::fingerprint::{Id, Purpose};
     use core_pack_api::base::register::Name;
     use pack_gpu_jobs::forms::{DeviceClaim, Limits, OrderClass, PlaceArgs, Request, Sharing, Tool, Wait, Wishes};
