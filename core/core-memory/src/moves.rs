@@ -37,7 +37,7 @@ use core_rows::scope::{Moment, Place, Window};
 use core_rows::store::{Batch, DocumentForm, Draft, Expected, KindDecl, Row, RowKey, Shape, View};
 use std::collections::BTreeSet;
 
-pub use core_rows::memory::{NewClaim, NewEntity, NewRecord};
+pub use core_rows::memory::{NewClaim, NewEdge, NewEntity, NewRecord};
 
 use PresenceMove as PM;
 use PresenceState as PS;
@@ -630,18 +630,6 @@ pub fn reject_claim(view: &dyn View, subject: EntityId, id: ClaimId) -> Result<B
 // ---------------------------------------------------------------------------------------------
 // Edges
 // ---------------------------------------------------------------------------------------------
-
-/// An edge to put between two entities.
-#[derive(Clone, Debug, PartialEq)]
-pub struct NewEdge {
-    pub from: EntityId,
-    pub to: EntityId,
-    pub relation: Name,
-    pub weight: f32,
-    pub place: Place,
-    pub level: u8,
-    pub written_from: Vec<RowKey>,
-}
 
 /// Puts an edge between two entities that are there.
 pub fn put_edge(view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewEdge) -> Result<Batch, Refusal> {
