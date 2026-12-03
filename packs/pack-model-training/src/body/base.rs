@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 
 const PURPOSE_BASE: Purpose = Purpose::new("train.base");
 
-fn manifest_key(model: &str) -> RowKey {
+pub(super) fn manifest_key(model: &str) -> RowKey {
     RowKey::by_id(kinds::TABLE_BASE, Id::of(PURPOSE_BASE, &[model.as_bytes()]))
 }
 
@@ -30,8 +30,14 @@ fn file_stands(view: &dyn View, core: &dyn CoreCalls, model: &str, file: &FilePi
 
 impl TrainBody {
     /// `train.base.keep_file`: one file, admitted by its kind, its bytes checked (old `stream.rs`: a file that ends
-    /// early, runs past its length or holds other bytes keeps nothing), then staged under its own row.
+    /// early, runs past its length or holds other bytes keeps nothing), then staged under its own row. The old
+    /// custody read each file through a bounded reader and never held it whole; the core stages large bytes whole
+    /// (GPU-N2), so a file pinned or sent above the take's ceiling `FILE_BYTES_MAX` is refused before it is hashed.
     pub(crate) fn keep_base_file(&self, cx: &ActContext, core: &dyn CoreCalls, args: BaseFileIn) -> Result<Answer, Refusal> {
+        use super::take::FILE_BYTES_MAX;
+        if args.file.bytes.max(args.bytes.len() as u64) > FILE_BYTES_MAX {
+            return refuse(words::TOO_LARGE, format!("{} is kept in one act: a file holds at most FILE_BYTES_MAX = {FILE_BYTES_MAX} bytes", args.file.name));
+        }
         pure::source_immutable(&args.model).and_then(|()| pure::kind_admits(args.kind, &args.file.name)).or_else(|why| refuse(words::INPUT_UNREADABLE, why))?;
         if !pure::file_matches(&args.file, &args.bytes) {
             return refuse(words::CUSTODY_FAILED, "the file's bytes end early, run past its length or differ from its pin: nothing is kept");
