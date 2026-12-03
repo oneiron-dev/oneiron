@@ -202,10 +202,8 @@ pub struct LanePolicy {
     pub hold_ttl_secs: u64,
     /// No key names it (section 2); the old default. Always written: a read's answer is positional, and a field
     /// left out of it would shift every field after the policy.
-    #[serde(default)]
     pub pinned_mode: PinnedMode,
     /// No key names it (section 2); the old default. Always written, as `pinned_mode`.
-    #[serde(default)]
     pub invalid_cost: InvalidCost,
 }
 

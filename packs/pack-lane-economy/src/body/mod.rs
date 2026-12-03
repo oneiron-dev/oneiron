@@ -152,7 +152,7 @@ impl LaneBody {
     /// that write, and a read drops it). The same rows and the same moment give the same division; a write hands
     /// `core` in, a read hands `None`.
     pub(crate) fn period_at(&self, cx: &ActContext, view: &dyn View, lane: &Lane, at: Moment, core: Option<&dyn CoreCalls>) -> Result<PeriodNow, Refusal> {
-        let newest = rows::<PeriodRow>(view, cx, &kinds::PERIOD, lane.id).pop().and_then(|(key, _, row)| Some((index_of(&key)?, row)));
+        let newest = rows::<PeriodRow>(view, cx, &kinds::PERIOD, lane.id)?.pop().and_then(|(key, _, row)| Some((index_of(&key)?, row)));
         if let Some((index, row)) = newest.clone().filter(|(_, row)| at < row.end) {
             return Ok(PeriodNow { index, row, mint: Batch::new(), minted: true });
         }
@@ -168,12 +168,12 @@ impl LaneBody {
         let counted = clock.index_at(at).map_err(|_| out_of_range())?;
         let index = first.checked_add(counted).ok_or_else(out_of_range)?;
         let (start, end) = clock.bounds(counted).ok_or_else(out_of_range)?;
-        let seats: Vec<SeatTerms> = rows::<SeatRow>(view, cx, &kinds::SEAT, lane.id).into_iter().map(|(_, _, seat)| seat.terms).collect();
+        let seats: Vec<SeatTerms> = rows::<SeatRow>(view, cx, &kinds::SEAT, lane.id)?.into_iter().map(|(_, _, seat)| seat.terms).collect();
         lane.policy.check(Moment(0), division::seat_counts(&lane.policy, &seats, index)).map_err(|refused| policy_refused(refused.key()))?;
         let window = clock.window_of(counted, lane.policy.window_periods).ok_or_else(out_of_range)?;
-        let (claims, rungs) = settled(view, cx, lane.id);
+        let (claims, rungs) = settled(view, cx, lane.id)?;
         let tallies = division::window_tallies(window, &claims, &rungs);
-        let proposal = view.get(&proposal_key(lane.id, index)).filter(|row| row.place == cx.place).and_then(|row| row.read_in_form::<ProposalRow>().ok());
+        let proposal = read_row::<ProposalRow>(view, cx, &proposal_key(lane.id, index))?.map(|(_, proposal)| proposal);
         let division = division::divide_period(lane.id, index, &lane.policy, &seats, &tallies, proposal.as_ref().map(|p| p.ceilings.as_slice()))
             .map_err(|refused| Refusal::new(words::DIVISION_REFUSED, format!("the period was not divided: {refused:?}")))?;
         // The digest names the whole economic snapshot (old `gpu_line/mint.rs`): the bounds, the tallies' cutoff (the
@@ -199,7 +199,7 @@ impl LaneBody {
     /// `lane.get`: the lane at the call's place. It mints nothing.
     fn get(&self, cx: &ActContext, view: &dyn View) -> Result<Answer, Refusal> {
         let lane = self.lane(cx)?;
-        let period = rows::<PeriodRow>(view, cx, &kinds::PERIOD, lane.id).pop().and_then(|(key, _, mut row)| {
+        let period = rows::<PeriodRow>(view, cx, &kinds::PERIOD, lane.id)?.pop().and_then(|(key, _, mut row)| {
             // The seed of a two-rule period is withheld until the period has ended.
             if cx.at < row.end {
                 row.cohort_seed = None;
@@ -209,9 +209,9 @@ impl LaneBody {
         let seen = LaneSeen {
             lane: lane.id,
             period,
-            seats: rows::<SeatRow>(view, cx, &kinds::SEAT, lane.id).into_iter().map(|(_, _, row)| row).collect(),
-            proposals: rows::<ProposalRow>(view, cx, &kinds::PROPOSAL, lane.id).into_iter().map(|(_, _, row)| row).collect(),
-            notices: rows::<NoticeRow>(view, cx, &kinds::NOTICE, lane.id).into_iter().map(|(_, _, row)| row).collect(),
+            seats: rows::<SeatRow>(view, cx, &kinds::SEAT, lane.id)?.into_iter().map(|(_, _, row)| row).collect(),
+            proposals: rows::<ProposalRow>(view, cx, &kinds::PROPOSAL, lane.id)?.into_iter().map(|(_, _, row)| row).collect(),
+            notices: rows::<NoticeRow>(view, cx, &kinds::NOTICE, lane.id)?.into_iter().map(|(_, _, row)| row).collect(),
         };
         Ok(answer(&seen, Batch::new()))
     }
@@ -238,7 +238,7 @@ impl LaneBody {
         let now = self.period_at(cx, view, &lane, cx.at, Some(core))?;
         // A lead's cap and a seat's floor are the policy in force: the minted period's. An edit applies from the next mint.
         let (period, next) = (&now.row.division, now.index.checked_add(1).ok_or_else(|| policy_refused(keys::PERIOD.as_str()))?);
-        let seats = rows::<SeatRow>(view, cx, &kinds::SEAT, lane.id);
+        let seats = rows::<SeatRow>(view, cx, &kinds::SEAT, lane.id)?;
         let key = seat_key(lane.id, args.family);
         let stored = seats.iter().find(|(k, _, _)| k == &key);
         let seat = Id::of(purposes::SEAT, &[lane.id.as_bytes(), args.family.as_bytes()]);
@@ -309,7 +309,7 @@ impl LaneBody {
         let lane = self.lane(cx)?;
         let now = self.period_at(cx, view, &lane, cx.at, Some(core))?;
         let key = seat_key(lane.id, args.family);
-        let (_, mut seat) = read_row::<SeatRow>(view, cx, &key).ok_or_else(|| Refusal::new(words::NO_SUCH_SEAT, "the family holds no seat on this lane"))?;
+        let (_, mut seat) = read_row::<SeatRow>(view, cx, &key)?.ok_or_else(|| Refusal::new(words::NO_SUCH_SEAT, "the family holds no seat on this lane"))?;
         let next = now.index.saturating_add(1);
         if seat.terms.lapsed_from_period.is_none_or(|lapse| lapse > next) {
             seat.terms.lapsed_from_period = Some(next);
@@ -523,35 +523,47 @@ pub(crate) fn arm_key(arm: Id) -> RowKey {
 
 /// The rows of one kind of one lane, in key order: those the act's view gives AT THE CALL'S PLACE (a caller at the
 /// vault's level reads no lane's rows through a lane of another place).
-pub(crate) fn rows<T: Serialize + DeserializeOwned>(view: &dyn View, cx: &ActContext, kind: &Name, lane: Id) -> Vec<(RowKey, Row, T)> {
+pub(crate) fn rows<T: Serialize + DeserializeOwned>(view: &dyn View, cx: &ActContext, kind: &Name, lane: Id) -> Result<Vec<(RowKey, Row, T)>, Refusal> {
     // A period, a seat and a proposal are keyed under their lane; an arm and the rows under it by the arm, and the place tells the lane.
     let prefix = if [kinds::PERIOD, kinds::SEAT, kinds::PROPOSAL].contains(kind) { [lane.to_stored().as_slice(), b"/"].concat() } else { Vec::new() };
-    view.scan(kind, &prefix)
+    let found: Vec<(RowKey, Row, Option<T>)> = view
+        .scan(kind, &prefix)
         .into_iter()
         .filter(|(_, row)| &row.kind == kind && row.place == cx.place)
-        .filter_map(|(key, row)| {
-            let form = row.read_in_form::<T>().ok()?;
-            Some((RowKey::new(kind.clone(), key), row, form))
+        .map(|(key, row)| {
+            let form = row.read_in_form::<T>().ok();
+            (RowKey::new(kind.clone(), key), row, form)
         })
-        .collect()
+        .collect();
+    // A row of the pack's own kind that does not read in its form is named, never left out in silence.
+    let unread = found.iter().filter(|(_, _, form)| form.is_none()).count();
+    if unread > 0 {
+        return Err(row_unreadable(kind, unread));
+    }
+    Ok(found.into_iter().filter_map(|(key, row, form)| Some((key, row, form?))).collect())
 }
 
-/// One row by its key, at the call's place; a row out of reach reads as one that is not there.
-pub(crate) fn read_row<T: Serialize + DeserializeOwned>(view: &dyn View, cx: &ActContext, key: &RowKey) -> Option<(Row, T)> {
-    let row = view.get(key).filter(|row| row.kind == key.table && row.place == cx.place)?;
-    let form = row.read_in_form::<T>().ok()?;
-    Some((row, form))
+/// One row by its key, at the call's place; a row out of reach reads as one that is not there, and a row that does
+/// not read in its form is refused by name.
+pub(crate) fn read_row<T: Serialize + DeserializeOwned>(view: &dyn View, cx: &ActContext, key: &RowKey) -> Result<Option<(Row, T)>, Refusal> {
+    let Some(row) = view.get(key).filter(|row| row.kind == key.table && row.place == cx.place) else { return Ok(None) };
+    let form = row.read_in_form::<T>().map_err(|_| row_unreadable(&key.table, 1))?;
+    Ok(Some((row, form)))
+}
+
+fn row_unreadable(kind: &Name, count: usize) -> Refusal {
+    Refusal::new(words::ROW_UNREADABLE, format!("{count} stored row(s) of {kind} at this lane do not read in their form: nothing is decided on the rows that do"))
 }
 
 /// What the lane's settled claims and scored rungs say (#10457: the cost is the charges of settled claims).
-fn settled(view: &dyn View, cx: &ActContext, lane: Id) -> (Vec<SettledClaim>, Vec<ScoredRung>) {
-    let arms = rows::<ArmRow>(view, cx, &kinds::ARM, lane);
+fn settled(view: &dyn View, cx: &ActContext, lane: Id) -> Result<(Vec<SettledClaim>, Vec<ScoredRung>), Refusal> {
+    let arms = rows::<ArmRow>(view, cx, &kinds::ARM, lane)?;
     // The arms by their key, once: each claim looks its arm up.
     let by_key: std::collections::BTreeMap<&RowKey, &ArmRow> = arms.iter().map(|(key, _, row)| (key, row)).collect();
     let invalid = |arm: Id, rung: u8| {
         by_key.get(&arm_key(arm)).is_some_and(|row| matches!(row.rungs.get(usize::from(rung.saturating_sub(1))).map(|r| &r.state), Some(RungState::Closed(RungEnd::Invalid(_)))))
     };
-    let claims = rows::<ClaimRow>(view, cx, &kinds::CLAIM, lane)
+    let claims = rows::<ClaimRow>(view, cx, &kinds::CLAIM, lane)?
         .into_iter()
         .filter_map(|(_, _, claim)| {
             let (charged_secs, ended_at) = claim.charged?;
@@ -559,7 +571,7 @@ fn settled(view: &dyn View, cx: &ActContext, lane: Id) -> (Vec<SettledClaim>, Ve
         })
         .collect();
     let rungs = arms.iter().flat_map(|(_, _, arm)| arm.rungs.iter().filter_map(|rung| rung.scored.map(|(won, at)| ScoredRung { family: arm.family, won, at }))).collect();
-    (claims, rungs)
+    Ok((claims, rungs))
 }
 
 pub(crate) fn draft<T: Serialize>(key: RowKey, kind: &Name, cx: &ActContext, row: &T) -> Draft {

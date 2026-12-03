@@ -42,9 +42,8 @@ pub struct SeatTerms {
     /// new-idea pool.
     pub late_floor: Option<(u32, u64)>,
     /// A new idea's lapse as the policy in force at its seat gave it (old `gpu_line/store.rs` persisted each lapse):
-    /// a later `lane.new_idea.periods` does not revive or shorten it. A seat stored before reads it empty and lapses
-    /// by the policy of the period that reads it.
-    #[serde(default)]
+    /// a later `lane.new_idea.periods` does not revive or shorten it. `None` on a new idea: it lapses by the policy of
+    /// the period that reads it.
     pub new_idea_lapse: Option<u32>,
 }
 
@@ -150,7 +149,6 @@ pub struct ShareTable {
     pub unallocated: u64,
     /// The proposed rule only: why the proposal was not taken.
     // Always written: the table is part of a read's positional answer.
-    #[serde(default)]
     pub proposal_refused: Option<ProposalRefused>,
 }
 

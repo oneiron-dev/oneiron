@@ -337,3 +337,14 @@ mod old_draw_order_cases {
         }
     }
 }
+
+/// A stored form is positional: a claim with no binding reads back as it was written (a field skipped when empty
+/// made such a row unreadable, and a scan dropped it).
+#[test]
+fn a_claim_row_with_no_binding_reads_back_as_written() {
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    let id = |n: u8| Id::of(Purpose::new("lane.test_row"), &[&[n]]);
+    let row = crate::forms::ClaimRow { arm: id(1), family: id(2), rung: 1, period: 0, order: None, charged: None, binding: None };
+    let back: crate::forms::ClaimRow = postcard::from_bytes(&postcard::to_allocvec(&row).expect("a row encodes")).expect("the row reads back");
+    assert_eq!(back, row);
+}

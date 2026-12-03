@@ -65,9 +65,6 @@ pub struct SeatRow {
     /// The seats this one replaced that took a late floor or a new-idea slot in a period: a period's late
     /// allocations stand by their ORIGINAL seat and source, whatever the family's seat is now (old
     /// `gpu_line/doors.rs`, a new seat `replaces` the last). Only those of the period of the replacement are kept.
-    /// Always written (the row is also a field of `lane.get`'s output, a positional form); a row stored before it
-    /// reads it empty.
-    #[serde(default)]
     pub replaced: Vec<SeatTerms>,
 }
 
@@ -107,9 +104,7 @@ pub struct RungRow {
     /// The moment from which a promote's review counts as overdue: the verdict's moment and `lane.review.overdue_after`
     /// as it stood at the promote. The job reads this row, not the key again.
     pub review_due: Option<Moment>,
-    /// The lead's last verdict on this rung as written: its units, result, numbers, text and evidence. Always
-    /// written (the row is a field of `lane.arm.list`'s output); a row stored before reads it empty.
-    #[serde(default)]
+    /// The lead's last verdict on this rung as written: its units, result, numbers, text and evidence.
     pub verdict: Option<VerdictArgs>,
 }
 
@@ -154,7 +149,7 @@ pub struct ClaimRow {
     /// The seconds charged, once the hold settled, and the moment of the end.
     pub charged: Option<(u64, Moment)>,
     // CHOICE[lane-10653]: the artifact the outputs of the claim's order come back to as its next version; landing it is the artifact's pack's call.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    // Always written: a stored form is positional, and a field left out would make the row unreadable.
     pub binding: Option<Id>,
 }
 

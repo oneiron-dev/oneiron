@@ -51,7 +51,7 @@ impl LaneBody {
     /// An arm of this lane by its id, as the act read it.
     fn arm(&self, cx: &ActContext, view: &dyn View, arm: Id) -> Result<(RowKey, Row, ArmRow), Refusal> {
         let key = arm_key(arm);
-        let (row, form) = read_row::<ArmRow>(view, cx, &key).ok_or_else(|| Refusal::new(words::NO_SUCH_ARM, "no arm with that id on this lane"))?;
+        let (row, form) = read_row::<ArmRow>(view, cx, &key)?.ok_or_else(|| Refusal::new(words::NO_SUCH_ARM, "no arm with that id on this lane"))?;
         Ok((key, row, form))
     }
 
@@ -72,7 +72,7 @@ impl LaneBody {
             supersedes: args.supersedes,
         };
         arm::check_admit_shape(&ask).map_err(refused)?;
-        let arms = rows::<ArmRow>(view, cx, &kinds::ARM, lane.id);
+        let arms = rows::<ArmRow>(view, cx, &kinds::ARM, lane.id)?;
         let id_of = |key: &RowKey| Id::from_stored(&key.key);
         let known: Vec<FamilyArm<'_>> = arms
             .iter()
@@ -84,7 +84,7 @@ impl LaneBody {
         let target = args.supersedes.and_then(|id| known.iter().find(|arm| arm.id == id));
         // The live seat: one no write ended and, a new idea, not lapsed. A seat that counts from a later mint and
         // took no late floor has no room this period, which the draw plan below refuses.
-        let (period, seats) = (&now.row.division, rows::<SeatRow>(view, cx, &kinds::SEAT, lane.id));
+        let (period, seats) = (&now.row.division, rows::<SeatRow>(view, cx, &kinds::SEAT, lane.id)?);
         let seat = seats.iter().map(|(_, _, seat)| &seat.terms).find(|terms| terms.family == args.family && live(terms, period.policy.new_idea_periods, now.index));
         // The same ask: every field of it as the open arm keeps it. It answers that arm under any act.
         let same_ask = |id: &Id| {
@@ -110,7 +110,7 @@ impl LaneBody {
         // CHOICE[LANE-Q1]: the room is counted from this pack's rows of this period; the one count across machines is the Line's hold (need G57).
         let first_allowance = match (holds_first, seat) {
             (true, Some(seat)) => {
-                let claims = rows::<ClaimRow>(view, cx, &kinds::CLAIM, lane.id);
+                let claims = rows::<ClaimRow>(view, cx, &kinds::CLAIM, lane.id)?;
                 let holds: Vec<SpendRow> = arms
                     .iter()
                     .filter_map(|(key, _, row)| {
@@ -166,7 +166,7 @@ impl LaneBody {
             return Err(Refusal::new(words::FORECAST_REFUSED, "the arm's declared runner declares its chance: another caller does not write it"));
         }
         let rung = usize::from(args.rung).checked_sub(1).and_then(|at| row.rungs.get(at));
-        let claimed_at_rung = rows::<ClaimRow>(view, cx, &kinds::CLAIM, lane.id).iter().any(|(_, _, claim)| claim.arm == args.arm && claim.rung == args.rung);
+        let claimed_at_rung = rows::<ClaimRow>(view, cx, &kinds::CLAIM, lane.id)?.iter().any(|(_, _, claim)| claim.arm == args.arm && claim.rung == args.rung);
         let facts = ForecastFacts {
             arm_open: row.state == ArmState::Open,
             current_rung: u8::try_from(row.rungs.len()).unwrap_or(u8::MAX),
@@ -210,7 +210,7 @@ impl LaneBody {
         let (key, _, mut row) = self.arm(cx, view, args.arm)?;
         // The units a verdict cites are the claims of this arm and rung, each named by the stored id its key ends in
         // (`<arm>/<claim>`; none is written until G57).
-        let claims_at_rung: Vec<Id> = rows::<ClaimRow>(view, cx, &kinds::CLAIM, lane.id)
+        let claims_at_rung: Vec<Id> = rows::<ClaimRow>(view, cx, &kinds::CLAIM, lane.id)?
             .into_iter()
             .filter(|(_, _, claim)| claim.arm == args.arm && claim.rung == args.rung)
             .filter_map(|(key, _, _)| key.key.last_chunk::<33>().and_then(|stored| Id::from_stored(stored)))
@@ -289,7 +289,7 @@ impl LaneBody {
     /// By hand it is cut to the call's place like any verb, and writes nothing before the time has passed.
     pub(super) fn review_overdue(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let key = armed_about(input)?;
-        let Some((_, row)) = read_row::<ArmRow>(view, cx, &key).filter(|_| key.table == kinds::ARM) else {
+        let Some((_, row)) = read_row::<ArmRow>(view, cx, &key)?.filter(|_| key.table == kinds::ARM) else {
             // The pack's own firing for an arm that is gone ends quietly; a caller is told the arm is not there.
             return if cx.is_own_act_of(&PACK) { Ok(answer(&0u32, Batch::new())) } else { Err(Refusal::new(words::NO_SUCH_ARM, "no arm with that key on this lane")) };
         };
@@ -311,10 +311,10 @@ impl LaneBody {
     pub(super) fn arm_list(&self, cx: &ActContext, view: &dyn View, args: ArmListArgs) -> Result<Answer, Refusal> {
         let lane = self.lane(cx)?;
         let mut reviews: std::collections::BTreeMap<Id, Vec<ReviewRow>> = std::collections::BTreeMap::new();
-        for (_, _, review) in rows::<ReviewRow>(view, cx, &kinds::REVIEW, lane.id) {
+        for (_, _, review) in rows::<ReviewRow>(view, cx, &kinds::REVIEW, lane.id)? {
             reviews.entry(review.arm).or_default().push(review);
         }
-        let mut seen: Vec<ArmSeen> = rows::<ArmRow>(view, cx, &kinds::ARM, lane.id)
+        let mut seen: Vec<ArmSeen> = rows::<ArmRow>(view, cx, &kinds::ARM, lane.id)?
             .into_iter()
             .filter(|(_, _, row)| args.family.is_none_or(|family| family == row.family) && (!args.open_only || row.state == ArmState::Open))
             .filter_map(|(key, _, row)| {
@@ -330,7 +330,7 @@ impl LaneBody {
     /// resolved forecasts; shown once `lane.forecast.score_after` forecasts of a model are resolved.
     pub(super) fn forecast_score(&self, cx: &ActContext, view: &dyn View) -> Result<Answer, Refusal> {
         let lane = self.lane(cx)?;
-        let arms = rows::<ArmRow>(view, cx, &kinds::ARM, lane.id);
+        let arms = rows::<ArmRow>(view, cx, &kinds::ARM, lane.id)?;
         let forecasts = arms.iter().flat_map(|(_, _, arm)| {
             arm.rungs.iter().filter_map(move |rung| {
                 let (pass_per_mille, _) = rung.forecast?;

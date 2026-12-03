@@ -176,10 +176,12 @@ pub mod words {
     pub const FAMILY_NOT_UNDER_LANE: Name = Name::new("lane.family_not_under_lane");
     /// The seats of the lane's project could not be read: a review is not confirmed unread.
     pub const SEATS_UNREADABLE: Name = Name::new("lane.seats_unreadable");
+    /// A stored row of the pack's own kind does not read in its form: the refusal names the kind and the count.
+    pub const ROW_UNREADABLE: Name = Name::new("lane.row_unreadable");
     pub const ALL: &[Name] = &[
         INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_LANE, POLICY_REFUSED, NO_SEAT_FREE, PINNED_SEAT_IS_OWNERS, NO_SUCH_SEAT, SEAT_STANDS, NO_SUCH_ARM, NO_ROOM, DIVISION_REFUSED,
         ARM_SHAPE, ADMIT_REFUSED, RUNG_STATE, FORECAST_LATE, FORECAST_REFUSED, REVIEWER_NOT_INDEPENDENT, OFFER_MANAGED,
-        OFFER_MANAGED_BY_NO_LANE, FAMILY_NOT_UNDER_LANE, SEATS_UNREADABLE,
+        OFFER_MANAGED_BY_NO_LANE, FAMILY_NOT_UNDER_LANE, SEATS_UNREADABLE, ROW_UNREADABLE,
     ];
 }
 
