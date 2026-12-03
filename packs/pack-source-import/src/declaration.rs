@@ -6,7 +6,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
-use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, Value};
+use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, Loss, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
@@ -66,7 +66,11 @@ fn declared_kinds() -> Vec<KindDecl> {
     // Tables of the pack's own: ids, counts, states and moments; no word of the material, and no hash of it
     // outside the row that goes with its document.
     let plain = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table);
-    vec![document, plain(kinds::LANDED), plain(kinds::UPLOAD), plain(kinds::SOURCE), plain(kinds::BATCH), plain(kinds::ITEM)]
+    // A file handed in is read by a run on the machine it was handed to. Its taking by a run and its discard are
+    // plain deletes, which no other machine would hear of: the kind stays on one machine, so that after an erase
+    // of the document it became no other machine holds its bytes or gives them back.
+    let upload = plain(kinds::UPLOAD).stays_on_one_machine("a file handed in is read by a run on the machine it was handed to, and its removal is not carried");
+    vec![document, plain(kinds::LANDED), upload, plain(kinds::SOURCE), plain(kinds::BATCH), plain(kinds::ITEM)]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
@@ -74,8 +78,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let write = |name: Name, input: Name, output: Name, undo: Undo| VerbDecl::write(name, input, output, classes::REVERSIBLE_WORK, undo, &fx);
     vec![
         write(verbs::UPLOAD_PUT, form::UPLOAD_PUT, form::UPLOADED, Undo::ByVerb { verb: verbs::UPLOAD_DISCARD }),
-        // A discard removes the bytes: no verb brings them back.
-        write(verbs::UPLOAD_DISCARD, form::UPLOAD_NAMED, form::UPLOADED, Undo::Unstated),
+        // A discard destroys the bytes handed in, which may be their last copy: a delete of items with no way back.
+        VerbDecl { losses: vec![Loss::DataWithNoCopy], ..VerbDecl::write(verbs::UPLOAD_DISCARD, form::UPLOAD_NAMED, form::UPLOADED, classes::DELETE_ITEMS, Undo::OneWay, &fx) },
         write(verbs::SOURCE_ATTACH, form::ATTACH, form::SOURCE_STATED, Undo::ByVerb { verb: verbs::SOURCE_DETACH }).calling(port::SOURCE, port::DESCRIBE),
         // A detach keeps what the source brought; attaching again is `import.source.attach` of a new source.
         write(verbs::SOURCE_DETACH, form::SOURCE_NAMED, form::SOURCE_STATED, Undo::Unstated),

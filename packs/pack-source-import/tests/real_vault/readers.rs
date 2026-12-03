@@ -64,7 +64,13 @@ fn a_member_holds_the_run_and_the_read_alone_and_a_detach_a_discard_and_an_undo_
     // not his to detach, discard or undo.
     let cal = vault.let_in("Cal", Some(home()));
     vault.give(Holder::person(cal.person), None, &[verbs::UPLOAD_DISCARD, verbs::SOURCE_DETACH, verbs::BATCH_UNDO], core_grant::Reach::At(home()));
-    assert_eq!(refused(vault.call_signed(&cal.key, verbs::UPLOAD_DISCARD, &UploadNamed { upload: handed }, home())).word, words::NOT_THE_IMPORTERS);
+    // A discard is a delete of items: his asks the Owner first, and after the Owner's yes the body still refuses
+    // what is not his. The upload stands.
+    let held = vault.call_signed(&cal.key, verbs::UPLOAD_DISCARD, &UploadNamed { upload: handed }, home());
+    assert!(matches!(held, core_gate::types::CallAnswer::Held { .. }), "a member's delete of items asks: {held:?}");
+    let (_, refusals) = vault.confirm_every_open_ask();
+    assert!(refusals.iter().any(|refusal| refusal.word == words::NOT_THE_IMPORTERS), "after the yes the discard is refused as not his: {refusals:?}");
+    done(vault.owner_answer(verbs::ARCHIVE_CHECK, &UploadNamed { upload: handed }, home()), &verbs::ARCHIVE_CHECK);
     assert_eq!(refused(vault.call_signed(&cal.key, verbs::SOURCE_DETACH, &SourceNamed { source }, home())).word, words::NOT_THE_IMPORTERS);
     assert_eq!(refused(vault.call_signed(&cal.key, verbs::BATCH_UNDO, &BatchNamed { batch: ran.batch }, home())).word, words::NOT_THE_IMPORTERS);
     assert_eq!(stored_documents(&mut vault), ["Godwit ledger"], "nothing of the import changed");

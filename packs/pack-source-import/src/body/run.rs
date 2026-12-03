@@ -261,8 +261,11 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
         Ok(sourced) => sourced,
         Err(held) => return Ok(Err(held)),
     };
-    // The run takes the upload: its bytes stay only as the originals of the documents.
-    if let Some(upload) = upload {
+    // The run takes the upload only when everything in it landed: its bytes then stay as the originals of the
+    // documents. When an item was left out, the file handed in is the last copy of those bytes: it is kept, the
+    // answer says so, and its importer's discard (which declares the loss) is what destroys it.
+    let upload_kept = upload.is_some() && (!gathered.left_out.is_empty() || !gathered.complete);
+    if let Some(upload) = upload.filter(|_| !upload_kept) {
         batch = batch.delete(upload);
     }
 
@@ -361,7 +364,7 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
     counts.seen = seen.len() as u32;
     let stated = BatchRow { source: args.source, by: cx.actor.id, at: cx.at, counts, complete: gathered.complete, state: BatchState::Landed };
     batch = batch.put(act.row(RowKey::by_id(kinds::BATCH, batch_id), kinds::BATCH, &stated)?);
-    Ok(Ok((Ran { batch: batch_id, source: args.source, counts, left_out, complete: gathered.complete }, batch)))
+    Ok(Ok((Ran { batch: batch_id, source: args.source, counts, left_out, complete: gathered.complete, upload_kept }, batch)))
 }
 
 /// The job `import.rescan`: one run of every standing source another pack fills, at the source's place, all in the

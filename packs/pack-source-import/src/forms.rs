@@ -188,6 +188,9 @@ pub struct Ran {
     pub left_out: Vec<LeftOut>,
     /// False when the source could not be read to its end: such a run retracts nothing.
     pub complete: bool,
+    /// True when the run read an upload and did NOT take it: an item of it was left out, so the file handed in,
+    /// the last copy of those bytes, stays until its importer discards it (`import.upload.discard`).
+    pub upload_kept: bool,
 }
 
 /// What `import.plan` answers: what a run of the same input would do, with nothing written. A filler's item whose
