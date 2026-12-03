@@ -185,8 +185,8 @@ fn an_apply_stops_with_a_word_at_a_task_that_stands_under_the_plans_key_and_is_n
 }
 
 /// A launch starts what the cut froze, or nothing: another need than the cut's, a cut that froze none, and choices
-/// a spawn cannot carry (models, a team's shape) are refused and start no child. (The budget the cut asked is the
-/// plan's cap: its own door below.)
+/// a spawn cannot carry (models, a team's shape) are refused and start no child. (The budget the cut asked stops
+/// no launch: its own door below.)
 #[test]
 fn a_launch_starts_what_the_cut_froze_or_nothing_another_need_or_choices_a_spawn_cannot_carry_are_refused_and_start_no_child() {
     let mut plans = Plans::open();
@@ -246,30 +246,24 @@ fn a_launch_of_two_children_takes_no_hold_and_charges_nothing_and_each_childs_ow
     assert_eq!((again.children, plans.holds().len(), plans.spent(line)), (launched.children, 2, 16_000), "the launch sent again charges nothing");
 }
 
-/// The launch's cap is the plan's own, and the pack's own check: a launch whose forecast is above what the cut
-/// asked for the whole plan is refused with the numbers before any child and takes no hold; the same work cut
-/// with room for its forecast goes. (The gate's sentence 3 asks a refusal by the hold of a root of work: G55.)
+/// The forecast is a quote and not a second cap: a launch whose forecast is above what the cut asked for the whole
+/// plan (`budget_ask`) is not refused by the pack and starts every child. What the cut asked stays a field of the
+/// plan, read back as it was cut. (Nothing but the cap of its line stops a launch, and that cap is a hold of the
+/// core's the children draw from: the need G55, the gate's sentence 3.)
 #[test]
-fn a_launch_whose_forecast_is_above_the_plans_cap_is_refused_with_the_numbers_before_any_child_and_takes_no_hold() {
+fn a_launch_whose_forecast_is_above_what_the_cut_asked_for_the_plan_is_not_refused_by_the_pack_and_starts_every_child() {
     let mut plans = Plans::open();
-    // Three children at the forecast's prior of 8,000 are forecast at 24,000.
-    let three = |title: &str, cap: u64| {
-        let mut specs = vec![spec("build", "dig the trenches", &[]), spec("docs", "draw the map", &[]), spec("ship", "plant the saplings", &[])];
-        for (spec, label) in specs.iter_mut().zip(["first", "second", "third"]) {
-            spec.definition = Some(definition(label));
-        }
-        pack_work_planning::forms::CutArgs { budget_ask: Some(cap), ..cut_of(title, None, specs) }
-    };
-    let tight = plans.cut(None, &three("orchard relocation", 16_000));
-    plans.apply(None, tight);
-    let refusal = plans.refused(None, verbs::LAUNCH, &LaunchArgs { plan: tight, need: need() });
-    assert_eq!(refusal.word, words::FORECAST_OVER_CAP, "{}", refusal.why);
-    assert!(refusal.why.contains("24000") && refusal.why.contains("16000"), "the refusal carries the numbers: {}", refusal.why);
-    assert_eq!((plans.rows_of("dispatch.run"), plans.rows_of("plan.launch_row"), plans.holds()), (0, 0, Vec::new()), "refused whole: no child, no row, no hold");
-    let roomy = plans.cut(None, &three("orchard relocation, with room", 24_000));
-    plans.apply(None, roomy);
-    let launched: Launched = plans.done(None, verbs::LAUNCH, &LaunchArgs { plan: roomy, need: need() });
-    assert_eq!((launched.children.len(), plans.rows_of("dispatch.run"), plans.holds()), (3, 3, Vec::new()), "a forecast at the plan's cap goes, and holds nothing");
+    // Three children at the forecast's prior of 8,000 are forecast at 24,000; the cut asked 16,000.
+    let mut specs = vec![spec("build", "dig the trenches", &[]), spec("docs", "draw the map", &[]), spec("ship", "plant the saplings", &[])];
+    for (spec, label) in specs.iter_mut().zip(["first", "second", "third"]) {
+        spec.definition = Some(definition(label));
+    }
+    let plan = plans.cut(None, &pack_work_planning::forms::CutArgs { budget_ask: Some(16_000), ..cut_of("orchard relocation", None, specs) });
+    plans.apply(None, plan);
+    let launched: Launched = plans.done(None, verbs::LAUNCH, &LaunchArgs { plan, need: need() });
+    let seen = plans.plan(None, plan);
+    assert_eq!((launched.children.len(), plans.rows_of("dispatch.run"), plans.holds()), (3, 3, Vec::new()), "every child is started and the launch holds nothing");
+    assert_eq!((seen.budget_ask, seen.launches[0].expected_units), (Some(16_000), 24_000), "the plan says what the cut asked and the launch says its forecast: neither stopped the other");
 }
 
 /// The launch's own row is written only inside `plan.launch` of the plan: its verb called by itself, by one who

@@ -20,8 +20,8 @@ verbs for the lead, a person or an agent.
 - `plan.forecast` states, before a launch, the runs, the tasks, the expected spend and what the line has left. It
   is a quote and holds nothing.
 - `plan.launch` holds no money and names no line: each child's paid call carries its own quote and line, and is
-  judged where it is made. What the cut asked for the whole plan is the plan's cap: a launch forecast above it
-  is refused before any child (`plan.forecast_over_cap`). The launch writes its own row first (`plan.launch.open`,
+  judged where it is made. What the cut asked for the whole plan (`budget_ask`) is read back with the plan and
+  stops no launch: the forecast is a quote and not a second cap. The launch writes its own row first (`plan.launch.open`,
   refused when it is called outside a launch), then starts one child for each task that names an agent definition
   and waits on nothing without a result, through `dispatch.spawn`. Sent again, it starts the children whose waits
   are done since; a child that stands is never started twice. It starts what the cut froze: the cut's need, and

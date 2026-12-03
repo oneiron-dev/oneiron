@@ -64,8 +64,8 @@ impl Act<'_> {
 
     /// The launch starts what was reviewed, or nothing. A spawn carries a definition, a need and a prompt: a cut
     /// whose choices hold more (models, a team's shape and width) cannot be started as reviewed yet, and a cut
-    /// that froze no need has none to start a child for. What the cut asked for the whole plan is the plan's cap:
-    /// a forecast above it starts nothing. The pack's own check, in the forecast's unit: it takes no hold.
+    /// that froze no need has none to start a child for. The forecast is a quote and stops nothing: what the cut
+    /// asked for the whole plan (`budget_ask`) is no second cap, and nothing but the cap of its line stops a launch.
     fn as_reviewed<'p>(&self, plan: &'p Loaded) -> Result<(&'p Name, Forecast), Refusal> {
         let not = |why: &str| Refusal::new(words::LAUNCH_NOT_AS_REVIEWED, format!("the launch would not start what was reviewed: {why}"));
         let choices = &plan.record.choices;
@@ -76,11 +76,7 @@ impl Act<'_> {
             return Err(not("the cut chose models, and a spawn carries none yet"));
         }
         let need = plan.record.need.as_ref().ok_or_else(|| not("the cut froze no need for its children"))?;
-        let stated = self.state(plan, crate::forecast::UNIT_TOKENS, &LineTerms { cap: None, spendable: None })?;
-        match plan.record.budget_ask {
-            Some(cap) if stated.expected.units > cap => Err(Refusal::new(words::FORECAST_OVER_CAP, format!("the launch is forecast at {} and the plan's cap is {cap}: cut the plan with a cap that holds its forecast", stated.expected.units))),
-            _ => Ok((need, stated)),
-        }
+        Ok((need, self.state(plan, crate::forecast::UNIT_TOKENS, &LineTerms { cap: None, spendable: None })?))
     }
 
     /// `plan.launch.open`: the first half of a launch, the launch's own row. `plan.launch` calls it before it

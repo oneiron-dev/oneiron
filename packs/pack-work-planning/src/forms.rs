@@ -92,8 +92,9 @@ pub struct CutArgs {
     pub role: tasks::Role,
     pub specs: Vec<TaskSpec>,
     pub choices: Choices,
-    /// The plan's cap: what the planner asks for the whole plan, in the forecast's unit. A launch whose forecast
-    /// is above it is refused before any child (`plan.forecast_over_cap`). `None`: no cap of the plan's own.
+    /// What the planner asks for the whole plan, in the forecast's unit: a field of the cut, read back with the
+    /// plan. It stops nothing: the forecast is a quote and not a second cap, and a launch is stopped only by the
+    /// cap of its line (the core's hold, the need G55). `None`: the cut asked nothing.
     pub budget_ask: Option<u64>,
     /// Other rows of Memory the cut was made from (what the planner's run was served): the plan goes with the
     /// erase of any of them. At most `ceilings::SOURCES`.
