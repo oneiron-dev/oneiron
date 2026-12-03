@@ -208,11 +208,11 @@ fn a_markets_referee_is_fixed_at_the_start_a_score_from_anyone_else_does_not_cou
         CallAnswer::Held { .. } => drop(plans.vault.confirm_the_one_open_ask()),
         other => panic!("the Owner changes the key: {other:?}"),
     }
-    // The same terms keep the first record; other terms name another team and leave this one as it is.
+    // The same terms keep the first record; other terms at the lead's slot are refused and leave the referee as it was fixed.
     let same = team_of(&mut plans, task, "market", &[&ann, &bo], Some(terms.clone()));
     assert_eq!((same.team, same.already_stood), (team, true));
-    let other = team_of(&mut plans, task, "market", &[&ann, &bo], Some(RefereeTerms { rule: "suite/yield".into(), ..terms.clone() }));
-    assert_ne!(other.team, team);
+    let other = TeamStartArgs { task, pattern: "market".into(), lead_run: None, members: vec![ann.id, bo.id], referee: Some(RefereeTerms { rule: "suite/yield".into(), ..terms.clone() }) };
+    assert_eq!(plans.refused(None, verbs::TEAM_START, &other).word, words::TEAM_TERMS_CHANGED, "the referee is not changed after the start");
     assert_eq!(team_seen(&mut plans, task, team).referee, Some(terms.clone()));
     submit(&mut plans, &ann, task, team, "the stock from the north slope");
     submit(&mut plans, &bo, task, team, "the stock from the river field");

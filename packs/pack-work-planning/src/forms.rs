@@ -291,7 +291,8 @@ pub struct TeamStartArgs {
     pub task: Id,
     /// The shape's pattern, as `team_shape::CoordinationPattern::as_str` spells it.
     pub pattern: String,
-    /// The lead's run, when the lead is an agent's run.
+    /// The lead's run. LEAVE IT `None`: no act proves the run it belongs to yet, and a run named here is refused
+    /// (`plan.lead_run_not_proved`). The lead is the proved caller.
     pub lead_run: Option<Id>,
     pub members: Vec<Id>,
     /// For a market, and only for a market.
@@ -302,7 +303,8 @@ pub struct TeamStartArgs {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TeamStarted {
     pub team: Id,
-    /// True when a start on the same terms stood already: the first record is kept.
+    /// True when this lead's team on the task stood already on the same terms: the first record is kept. Other
+    /// terms at the same lead's slot are refused (`plan.team_terms_changed`).
     pub already_stood: bool,
 }
 

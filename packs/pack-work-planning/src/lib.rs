@@ -138,7 +138,7 @@ pub mod purposes {
     pub const LAUNCH: Purpose = Purpose::new("plan.launch");
     /// A child of a launch: the plan and the task's local key.
     pub const CHILD: Purpose = Purpose::new("plan.child");
-    /// A team: the task and the act that started it.
+    /// A team: the task and its proved lead. One lead has one team on a task.
     pub const TEAM: Purpose = Purpose::new("plan.team");
     /// A ballot: the team, the member and the ballot's sort.
     pub const BALLOT: Purpose = Purpose::new("plan.ballot");
@@ -189,6 +189,10 @@ pub mod words {
     pub const PLAN_NOT_APPLIED: Name = Name::new("plan.plan_not_applied");
     /// A team's shape and its width or its referee do not go together; the refusal says which.
     pub const TEAM_MALFORMED: Name = Name::new("plan.team_malformed");
+    /// A team stands at this lead's slot on the task with other terms: one lead has one team on a task.
+    pub const TEAM_TERMS_CHANGED: Name = Name::new("plan.team_terms_changed");
+    /// The start names a lead's run and nothing proves that the caller is that run: it is not written.
+    pub const LEAD_RUN_NOT_PROVED: Name = Name::new("plan.lead_run_not_proved");
     /// The caller is not a member of the team (a vote, a submission), or not its lead (the record).
     pub const NOT_OF_THE_TEAM: Name = Name::new("plan.not_of_the_team");
     /// The team has its pick: no vote and no submission is taken after it.
@@ -215,6 +219,7 @@ pub mod words {
     pub const ALL: &[Name] = &[
         CYCLE, UNKNOWN_KEY, MARKET_SHARE_SPENT, NO_SUCH_PLAN, NO_SUCH_TEAM, NO_SUCH_WORKFLOW, PLAN_WITHDRAWN, PLAN_APPLIED, PLAN_NOT_APPLIED, TEAM_MALFORMED, NOT_OF_THE_TEAM, TEAM_FINISHED,
         NOTHING_TO_PICK, INPUT_TOO_LARGE, INPUT_UNREADABLE, ROW_UNREADABLE, NO_SUCH_ENTRY, WORKFLOW_REVISION_CHANGED, NOT_THE_PLANNER, NOT_AT_THE_PLANS_PLACE, TASK_NOT_AT_HAND,
+        TEAM_TERMS_CHANGED, LEAD_RUN_NOT_PROVED,
     ];
 }
 

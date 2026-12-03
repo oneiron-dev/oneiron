@@ -5,7 +5,7 @@ use super::harness::{Plans, cut_of, project, spec};
 use core_pack_api::base::fingerprint::Id;
 use pack_tasks::forms::Role;
 use pack_work_planning::forms::{PlanRef, PlanState, RecordArgs, TeamRef, TeamSeen, TeamStartArgs, TeamStarted, VoteArgs};
-use pack_work_planning::{PACK, verbs};
+use pack_work_planning::{PACK, verbs, words};
 use proofs_host::refused;
 
 /// How many stored rows are the pack's own: a row of one of its tables, or a row of Memory's of one of its kinds.
@@ -44,4 +44,30 @@ fn a_member_reads_a_plan_and_a_team_and_neither_cuts_applies_or_withdraws_a_plan
     assert_eq!(pack_rows(&mut plans), before, "a refused member wrote nothing");
     // The lead's own pick lands: the powers are the lead's.
     let _: pack_work_planning::forms::Recorded = plans.done(Some(&lee), verbs::TEAM_RECORD, &pick);
+}
+
+/// One lead has one team on a task, whatever terms are handed in again: the same start answers the team that
+/// stands, other terms at the lead's slot are refused, and so is a lead's run that nothing proves. None writes.
+#[test]
+fn a_leads_start_sent_again_answers_the_one_team_that_stands_and_other_terms_or_a_leads_run_nothing_proves_are_refused_and_write_nothing() {
+    let mut plans = Plans::open();
+    let (lee, ann, bo, cy) = (plans.lead("Lee"), plans.team_member("Ann"), plans.team_member("Bo"), plans.team_member("Cy"));
+    let task = plans.task(None, "name the new variety", Role::Task);
+    let start = TeamStartArgs { task, pattern: "vote".into(), lead_run: None, members: vec![ann.id, bo.id, cy.id], referee: None };
+    let first: TeamStarted = plans.done(Some(&lee), verbs::TEAM_START, &start);
+    let again: TeamStarted = plans.done(Some(&lee), verbs::TEAM_START, &start);
+    assert_eq!((first.already_stood, again.team, again.already_stood), (false, first.team, true));
+    for other in [TeamStartArgs { pattern: "committee".into(), ..start.clone() }, TeamStartArgs { members: vec![ann.id, bo.id, cy.id, lee.id], ..start.clone() }] {
+        let refusal = plans.refused(Some(&lee), verbs::TEAM_START, &other);
+        assert_eq!(refusal.word, words::TEAM_TERMS_CHANGED, "{}", refusal.why);
+    }
+    // A lead's run is a word of the caller: no act names the run it belongs to, so the start refuses it.
+    let unproved = plans.refused(Some(&lee), verbs::TEAM_START, &TeamStartArgs { lead_run: Some(ann.id), ..start.clone() });
+    assert_eq!(unproved.word, words::LEAD_RUN_NOT_PROVED, "{}", unproved.why);
+    let seen: TeamSeen = plans.done(Some(&lee), verbs::TEAM_GET, &TeamRef { task, team: first.team });
+    assert_eq!((plans.rows_of("plan.team"), seen.pattern.as_str(), seen.members.len(), seen.lead, seen.lead_run), (1, "vote", 3, lee.id, None), "the one team stands as it was started");
+    // Another lead on the same task leads a team of their own.
+    let lou = plans.lead("Lou");
+    let theirs: TeamStarted = plans.done(Some(&lou), verbs::TEAM_START, &TeamStartArgs { pattern: "committee".into(), ..start });
+    assert!(theirs.team != first.team && !theirs.already_stood);
 }

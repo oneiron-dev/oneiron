@@ -94,7 +94,7 @@ impl Act<'_> {
     }
 
     /// `plan.team.start`: the team and, for a market, its referee, fixed now. The setter is the proved caller and
-    /// the time is the act's: the input names neither. A start on the same terms keeps the first record.
+    /// the time is the act's: the input names neither. A start on the same terms answers the team that stands.
     pub fn team_start(&self, args: TeamStartArgs) -> Result<Answer, Refusal> {
         let malformed = |why: String| refuse(words::TEAM_MALFORMED, why);
         let pattern = CoordinationPattern::from_token(&args.pattern).filter(|pattern| pattern.is_team()).ok_or_else(|| malformed(format!("{:?} is no shape of a team", args.pattern)))?;
@@ -122,25 +122,36 @@ impl Act<'_> {
             }
             (None, false) => {}
         }
-        // A market's shares are cut now, from the pool and the bounty share in force now, and kept in the team's row.
-        let shares = match &args.referee {
-            Some(terms) => shares_of(terms.pool, self.setting(&keys::MARKET_BOUNTY_SHARE), args.members.len()).ok_or_else(|| malformed(format!("the key {} lies in 0..=999 per mille", keys::MARKET_BOUNTY_SHARE)))?,
-            None => Shares { each: 0, bounty: 0 },
-        };
+        // No act names the run it belongs to (the core's need G76), so nothing proves that the caller IS the run it
+        // names: a lead's run is never written on the caller's word.
+        if args.lead_run.is_some() {
+            return Err(refuse(words::LEAD_RUN_NOT_PROVED, "the start names a lead's run, and no act proves the run it belongs to: start the team as its proved lead, with no run"));
+        }
         if let Some(held) = self.task_stands(args.task)? {
             return Ok(Answer::waiting_on(held));
         }
         // The team's rows are written at the place the act was judged at, from the task: its readers read them.
         let (task, place) = (task_key(args.task), self.cx.place);
+        // The lead is the proved actor, who holds the lead's power here. One lead has one team on a task: the
+        // team's id is made from the task and its lead, never from the terms handed in.
         let lead = self.me();
-        // The team's id is made from its terms: the same terms name the same team, other terms another one.
-        let terms = encode(&(pattern.as_str(), &args.lead_run, &args.members, &args.referee));
-        let team = Id::of(purposes::TEAM, &[&args.task.to_stored(), &lead.to_stored(), &terms]);
+        let team = Id::of(purposes::TEAM, &[&args.task.to_stored(), &lead.to_stored()]);
         let key = team_key(args.task, team);
-        if self.view.get(&key).is_some() {
-            return Ok(done(&TeamStarted { team, already_stood: true }, Batch::new())?.ending_in(receipts::TEAM_STARTED));
+        if let Some(stands) = self.view.get(&key) {
+            let stands = stands.read_in_form::<TeamRow>().map_err(|_| refuse(words::ROW_UNREADABLE, "the team's row does not read as its form"))?;
+            // The same terms again answer the team that stands (its shares stay as they were cut); other terms are refused.
+            return if (stands.pattern.as_str(), &stands.members, &stands.referee) == (pattern.as_str(), &args.members, &args.referee) {
+                Ok(done(&TeamStarted { team, already_stood: true }, Batch::new())?.ending_in(receipts::TEAM_STARTED))
+            } else {
+                Err(refuse(words::TEAM_TERMS_CHANGED, "this lead's team on the task stands with other terms: one lead has one team on a task"))
+            };
         }
-        let row = TeamRow { task: args.task, team, pattern: pattern.as_str().to_owned(), lead, lead_run: args.lead_run, members: args.members, referee: args.referee, share: shares.each, bounty: shares.bounty };
+        // A market's shares are cut now, from the pool and the bounty share in force now, and kept in the team's row.
+        let shares = match &args.referee {
+            Some(terms) => shares_of(terms.pool, self.setting(&keys::MARKET_BOUNTY_SHARE), args.members.len()).ok_or_else(|| malformed(format!("the key {} lies in 0..=999 per mille", keys::MARKET_BOUNTY_SHARE)))?,
+            None => Shares { each: 0, bounty: 0 },
+        };
+        let row = TeamRow { task: args.task, team, pattern: pattern.as_str().to_owned(), lead, lead_run: None, members: args.members, referee: args.referee, share: shares.each, bounty: shares.bounty };
         let batch = self.core.memory().put_table_row(self.view, self.kind(&kinds::TEAM), &self.writer(), self.draft(key, &kinds::TEAM, place, &row)?, &[task])?;
         Ok(done(&TeamStarted { team, already_stood: false }, batch)?.ending_in(receipts::TEAM_STARTED))
     }
