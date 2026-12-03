@@ -26,6 +26,12 @@ pub const REVISE_THROUGH_A_THIRD: Name = Name::new("tracker.revise_through_a_thi
 pub const ASK_TASK: Name = Name::new("tracker.ask");
 pub const CANCEL_FORCE_TASK: Name = Name::new("tracker.cancel_force_task");
 pub const FINISH_TASK: Name = Name::new("tracker.finish_task");
+/// An assignee, a reassign, a redo and a withdrawn ask from the tracker, passed on by its BODY as nested calls of
+/// `tasks.assign`, `tasks.reassign`, `tasks.redo` and `tasks.ask.withdraw` (the same arguments).
+pub const ASSIGN_TASK: Name = Name::new("tracker.assign_task");
+pub const REASSIGN_TASK: Name = Name::new("tracker.reassign_task");
+pub const REDO_TASK: Name = Name::new("tracker.redo_task");
+pub const WITHDRAW_ASK: Name = Name::new("tracker.withdraw_ask");
 
 /// What the fixture keeps of one task: how often it was told, and what the last telling said.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,8 +65,12 @@ pub fn declaration() -> Declaration {
     d.verbs.push(VerbDecl::write(REVISE_THROUGH_A_THIRD, forms::names::REVISE_ARGS, forms::names::REVISED, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT]));
     d.verbs.push(VerbDecl::write(CANCEL_FORCE_TASK, forms::names::NOTE_ARGS, forms::names::MOVED, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT]));
     d.verbs.push(VerbDecl::write(FINISH_TASK, forms::names::FINISH_ARGS, forms::names::MOVED, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT]));
+    d.verbs.push(VerbDecl::write(ASSIGN_TASK, forms::names::ASSIGN_ARGS, forms::names::MOVED, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT]));
+    d.verbs.push(VerbDecl::write(REASSIGN_TASK, forms::names::ASSIGN_ARGS, forms::names::MOVED, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT]));
+    d.verbs.push(VerbDecl::write(REDO_TASK, forms::names::NOTE_ARGS, forms::names::MOVED, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT]));
+    d.verbs.push(VerbDecl::write(WITHDRAW_ASK, forms::names::TASK_REF, forms::names::MOVED, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT]));
     d.ports_filled = vec![ports::TRACKER];
-    d.grant_asked.powers = [ENTRY, CANCEL_TASK, REVISE_TASK, ASK_TASK, REVISE_THROUGH_A_THIRD, proofs_host::calling_pack::CALL, pack_tasks::verbs::CANCEL, pack_tasks::verbs::REVISE, pack_tasks::verbs::ASK, CANCEL_FORCE_TASK, FINISH_TASK, pack_tasks::verbs::CANCEL_FORCE, pack_tasks::verbs::FINISH, core_pack_api::decls::grant::powers::READ].into_iter().collect();
+    d.grant_asked.powers = [ENTRY, CANCEL_TASK, REVISE_TASK, ASK_TASK, REVISE_THROUGH_A_THIRD, proofs_host::calling_pack::CALL, pack_tasks::verbs::CANCEL, pack_tasks::verbs::REVISE, pack_tasks::verbs::ASK, CANCEL_FORCE_TASK, FINISH_TASK, pack_tasks::verbs::CANCEL_FORCE, pack_tasks::verbs::FINISH, ASSIGN_TASK, REASSIGN_TASK, REDO_TASK, WITHDRAW_ASK, pack_tasks::verbs::ASSIGN, pack_tasks::verbs::REASSIGN, pack_tasks::verbs::REDO, pack_tasks::verbs::ASK_WITHDRAW, core_pack_api::decls::grant::powers::READ].into_iter().collect();
     d.words.error_words = vec![Name::new("tracker.unreadable")];
     d
 }
@@ -78,13 +88,17 @@ impl CompiledBody for Tracker {
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         // The mirrored moves: the same arguments, passed on to the tasks pack's verb at the call's place.
-        if [&CANCEL_TASK, &REVISE_TASK, &ASK_TASK, &REVISE_THROUGH_A_THIRD, &CANCEL_FORCE_TASK, &FINISH_TASK].contains(&name) {
+        if [&CANCEL_TASK, &REVISE_TASK, &ASK_TASK, &REVISE_THROUGH_A_THIRD, &CANCEL_FORCE_TASK, &FINISH_TASK, &ASSIGN_TASK, &REASSIGN_TASK, &REDO_TASK, &WITHDRAW_ASK].contains(&name) {
             let verb = match name {
                 n if n == &CANCEL_TASK => pack_tasks::verbs::CANCEL,
                 n if n == &REVISE_TASK => pack_tasks::verbs::REVISE,
                 n if n == &ASK_TASK => pack_tasks::verbs::ASK,
                 n if n == &CANCEL_FORCE_TASK => pack_tasks::verbs::CANCEL_FORCE,
                 n if n == &FINISH_TASK => pack_tasks::verbs::FINISH,
+                n if n == &ASSIGN_TASK => pack_tasks::verbs::ASSIGN,
+                n if n == &REASSIGN_TASK => pack_tasks::verbs::REASSIGN,
+                n if n == &REDO_TASK => pack_tasks::verbs::REDO,
+                n if n == &WITHDRAW_ASK => pack_tasks::verbs::ASK_WITHDRAW,
                 _ => proofs_host::calling_pack::CALL,
             };
             let outer = postcard::from_bytes::<ActInput>(input).map_err(|_| Refusal::new(Name::new("tracker.unreadable"), "the input does not read"))?;

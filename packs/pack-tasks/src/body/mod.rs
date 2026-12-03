@@ -11,7 +11,7 @@ pub(crate) mod section;
 #[cfg(test)]
 pub(crate) use moves::checkin_days;
 
-use crate::{declaration, jobs, receipts, verbs, words};
+use crate::{declaration, jobs, keys, receipts, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::{Batch, KindDecl, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
@@ -108,6 +108,13 @@ impl TasksBody {
             () => {
                 self.args(name, cx, input)?
             };
+        }
+        // The body of the pack the risky key `tasks.tracker.filler` names does what the old tracker did and nothing
+        // else: it revises a task's line and reads (old `task_verb/linear_store.rs`: the assignee, the status and the
+        // description are mirror fields the tracker keeps in its own rows, "Preserve ... every engine field"). Every
+        // other verb, and every verb added later, is refused to it, whatever its actor owns or its Grant holds.
+        if act.by_the_tracker() && ![verbs::REVISE, verbs::GET, verbs::LIST, verbs::TREE, verbs::BRIEF].contains(name) {
+            return Err(refuse(words::NOT_OWNER, format!("the body of the pack the key {} names revises a task's line and reads, nothing else: a tracker's status ends no task and its assignee is a mirror field in its own rows; {name} is the task's owner's or holder's move", keys::TRACKER_FILLER)));
         }
         match name {
             // Every published form of a verb's arguments reads through the real type: a field added at the end of a

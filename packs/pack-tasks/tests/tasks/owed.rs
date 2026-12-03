@@ -505,7 +505,8 @@ fn the_body_of_the_pack_the_filler_key_names_revises_the_line_at_the_number_the_
     use pack_tasks::forms::{AskArgs, Asked, FinishArgs, NoteArgs, ReviseArgs, Revised, Role};
     use super::harness::yes_or_no;
     use pack_tasks::words;
-    use super::tracker_filler::{CANCEL_FORCE_TASK, CANCEL_TASK, FINISH_TASK, PACK as TRACKER, REVISE_TASK};
+    use pack_tasks::forms::AssignArgs;
+    use super::tracker_filler::{ASK_TASK, ASSIGN_TASK, CANCEL_FORCE_TASK, CANCEL_TASK, FINISH_TASK, PACK as TRACKER, REASSIGN_TASK, REDO_TASK, REVISE_TASK, WITHDRAW_ASK};
     /// A caller's copy of `ReviseArgs` as first published, ending at `priority`.
     #[derive(serde::Serialize)]
     struct ReviseArgsBefore {
@@ -592,8 +593,25 @@ fn the_body_of_the_pack_the_filler_key_names_revises_the_line_at_the_number_the_
         }
     }
     assert_ne!(tasks.get(None, task).state, TaskState::Cancelled);
-    // `tasks.finish` of a task the tracker's actor (the vault's Owner) holds: refused, the try stays open.
+    // The tracker's body does only what the old tracker did, revise the line and read, even on a task or an ask its
+    // actor (the vault's Owner) owns, whatever its Grant holds: an assignee from the tracker is a mirror field it keeps
+    // in its own rows (old `task_verb/linear_store.rs`, "Preserve ... every engine field"); it assigns, reassigns,
+    // redoes, asks and withdraws nothing.
+    let owned = tasks.create(None, &CreateArgs { assignee: Some(bea.id), ..CreateArgs::line("the Owner's roadmap") });
+    let owners_ask = tasks.done::<_, Asked>(None, verbs::ASK, &AskArgs { task: None, spec: yes_or_no("is the Owner's roadmap clear", &[bea.id], None) }).ask;
     let owner: Id = tasks.vault.owner_person().into();
+    for (by, refusal) in [
+        (ASSIGN_TASK, tasks.refused(None, ASSIGN_TASK, &AssignArgs { task: owned, to: owner })),
+        (REASSIGN_TASK, tasks.refused(None, REASSIGN_TASK, &AssignArgs { task: owned, to: owner })),
+        (REDO_TASK, tasks.refused(None, REDO_TASK, &NoteArgs { task: owned, text: "reopened in the tracker".into() })),
+        (WITHDRAW_ASK, tasks.refused(None, WITHDRAW_ASK, &TaskRef { task: owners_ask })),
+        (ASK_TASK, tasks.refused(None, ASK_TASK, &AskArgs { task: None, spec: yes_or_no("is the tracker's board clear", &[bea.id], None) })),
+    ] {
+        assert_eq!(refusal.word, words::NOT_OWNER, "{by}: {}", refusal.why);
+    }
+    assert_eq!(tasks.get(None, owned).assignee, Some(bea.id), "the assignee the Owner gave stands");
+    assert_eq!(tasks.get(None, owners_ask).state, TaskState::Asked, "the Owner's ask stands");
+    // `tasks.finish` of a task the tracker's actor (the vault's Owner) holds: refused, the try stays open.
     let held = tasks.create(None, &CreateArgs { assignee: Some(owner), ..CreateArgs::line("the Owner's own task") });
     tasks.moved(None, verbs::ACCEPT, &TaskRef { task: held });
     let refusal = tasks.refused(None, FINISH_TASK, &FinishArgs { task: held, attempt: None, result: "done in the tracker".into(), behind: None, judged: None });

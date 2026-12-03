@@ -168,17 +168,10 @@ impl Act<'_> {
         Err(refuse(words::NOT_OWNER, format!("only the task's owner, or the body of the pack the key {} names, makes this move", keys::TRACKER_FILLER)))
     }
 
-    /// A tracker ends no task (old `task_verb/linear_store.rs`: inbound status "never authors Working or Terminal"):
-    /// its body is refused every end, `tasks.cancel.force` too, whatever its actor owns or holds or its Grant gives.
-    fn ends_by_the_tracker(&self, verb: &Name) -> Result<(), Refusal> {
-        if self.by_the_tracker() {
-            return Err(refuse(words::NOT_OWNER, format!("a tracker's status ends no task: {verb} is the task's owner's or holder's move, never the body of the pack the key {} names", keys::TRACKER_FILLER)));
-        }
-        Ok(())
-    }
-
-    /// The caller is the body of the pack the risky key `tasks.tracker.filler` names.
-    fn by_the_tracker(&self) -> bool {
+    /// The caller is the body of the pack the risky key `tasks.tracker.filler` names. Such a body reaches only
+    /// `tasks.revise` and the reads (`TasksBody::entry`); a tracker ends no task (old `task_verb/linear_store.rs`:
+    /// inbound status "never authors Working or Terminal").
+    pub(super) fn by_the_tracker(&self) -> bool {
         self.core.calling_pack().is_some_and(|caller| self.tracker_filler() == Some(caller))
     }
 
@@ -476,7 +469,6 @@ impl Act<'_> {
     /// `tasks.finish`: the result of the caller's open try, expecting no result of that try yet.
     pub fn finish(&self, args: FinishArgs) -> Result<Answer, Refusal> {
         let task = self.load(args.task)?;
-        self.ends_by_the_tracker(&verbs::FINISH)?;
         let holder = self.holder_only(&task)?;
         if args.attempt.is_some_and(|attempt| attempt != holder.attempt) {
             return Err(refuse(words::CLOSED_TRY, "the try named is not the try that stands"));
@@ -505,7 +497,6 @@ impl Act<'_> {
     pub fn fail(&self, verb: &Name, args: NoteArgs) -> Result<Answer, Refusal> {
         self.not_blank("the cause of a failure", &args.text)?;
         let task = self.load(args.task)?;
-        self.ends_by_the_tracker(verb)?;
         self.owner_only(&task)?;
         self.in_state(&task, verb, &[TaskState::Open, TaskState::Assigned, TaskState::Taken, TaskState::Blocked, TaskState::Unconfirmed])?;
         let (_, draft) = self.result(task.id, task.place, None, Outcome::Failed, args.text, None)?;
@@ -519,7 +510,6 @@ impl Act<'_> {
     /// stops a task's live tries and writes the Cancelled fact, nothing else).
     pub fn cancel(&self, verb: &Name, args: NoteArgs, forced: bool) -> Result<Answer, Refusal> {
         let task = self.load(args.task)?;
-        self.ends_by_the_tracker(verb)?;
         if !forced {
             self.owner_only(&task)?;
         }
