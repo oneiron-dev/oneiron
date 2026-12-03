@@ -253,10 +253,10 @@ pub mod words {
     /// The event type asks a deposit and no pack fills `booking.payment` in this vault, or the payment is not
     /// authorised: `booking.payment.filler.set`, then `booking.checkout.open`.
     pub const DEPOSIT_NOT_PAID: Name = Name::new("booking.deposit_not_paid");
-    /// NOT DECLARED in this version, with the next: the payment's outcome is unknown: it is looked up, never asked
-    /// again blindly.
+    /// What the far side holds of the payment is not at hand, or it does not say the money came in: the Owner's
+    /// return reckons nothing from the row alone (asked again when the far side answers).
     pub const PAYMENT_UNKNOWN: Name = Name::new("booking.payment_unknown");
-    /// More would go back than came in.
+    /// NOT DECLARED in this version: more would go back than came in.
     pub const REFUND_OVER_PAID: Name = Name::new("booking.refund_over_paid");
     /// A job's verb called by anyone but the pack's own firing.
     pub const JOB_ONLY: Name = Name::new("booking.job_only");
@@ -273,6 +273,7 @@ pub mod words {
         CALENDAR_NO_ANSWER,
         NOT_MOVABLE,
         DEPOSIT_NOT_PAID,
+        PAYMENT_UNKNOWN,
         JOB_ONLY,
     ];
 }
