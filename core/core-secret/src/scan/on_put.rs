@@ -66,11 +66,12 @@ pub fn first_pattern_in(content: &[u8], allowed: Option<&Name>) -> Option<Name> 
 /// text fields and never as its framing. A body in the stored form (`core_rows::form`: one version byte, then the
 /// record's canonical MessagePack) is decoded: each string, each run of bytes and each list of small numbers (a run
 /// of bytes written without the adapter) is read by itself, so a recovery phrase that is a field's whole text is
-/// found. A positional body (`Draft::of`) names no field: it is read as its runs of text, split at bytes that are
-/// not UTF-8 and at control characters other than a tab or a line break, each run whole and again without its
-/// first, its last and both of its edge characters (a positional length is one byte, a letter when a text is 32 to
-/// 127 bytes long). Its limit: a text right after another text in a positional body, whose length byte is a letter,
-/// stays joined to the end of that text. Pure; it names a pattern, never a byte.
+/// found. A positional body (`Draft::of`) names no field and the scan has no declaration of its kind: it is read as
+/// its runs of text, split at bytes that are not UTF-8 and at control characters other than a tab or a line break,
+/// each run whole and again without its first, its last and both of its edge characters; and every span of UTF-8
+/// that the byte before it frames as its length (a positional text shorter than 128 bytes) is read alone, so no
+/// byte before its length byte or after its end (a text, an id, a number) joins it. Pure; it names a pattern,
+/// never a byte.
 pub fn first_pattern_in_stored(stored: &[u8], allowed: Option<&Name>) -> Option<Name> {
     let record = stored.split_first().filter(|(version, _)| **version == core_rows::form::FORM_V1).and_then(|(_, mut rest)| {
         let value = rmpv::decode::read_value(&mut rest).ok()?;
@@ -82,15 +83,18 @@ pub fn first_pattern_in_stored(stored: &[u8], allowed: Option<&Name>) -> Option<
     runs.iter().find_map(|run| first_pattern_in(run, allowed))
 }
 
-/// A positional body's runs of text, each read whole and without the characters at its edges.
+/// A positional body's runs of text, each read whole and without the characters at its edges, then its texts
+/// framed by a one-byte length.
 fn first_pattern_in_text_runs(stored: &[u8], allowed: Option<&Name>) -> Option<Name> {
     let text = String::from_utf8_lossy(stored);
     let framing = |c: char| c == char::REPLACEMENT_CHARACTER || (c.is_control() && !matches!(c, '\t' | '\n' | '\r'));
-    text.split(framing).filter(|run| !run.is_empty()).find_map(|run| {
+    let in_runs = text.split(framing).filter(|run| !run.is_empty()).find_map(|run| {
         let from = run.chars().next().map_or(0, char::len_utf8);
         let to = run.len() - run.chars().next_back().map_or(0, char::len_utf8);
         [run, &run[from..], &run[..to], &run[from..to.max(from)]].into_iter().find_map(|part| first_pattern_in(part.as_bytes(), allowed))
-    })
+    });
+    let framed = |(at, &n): (usize, &u8)| stored.get(at + 1..at + 1 + usize::from(n)).filter(|span| (1..128).contains(&n) && std::str::from_utf8(span).is_ok());
+    in_runs.or_else(|| stored.iter().enumerate().filter_map(framed).find_map(|span| first_pattern_in(span, allowed)))
 }
 
 /// The strings and runs of bytes of a decoded record, each whole, in the order they are written.
@@ -245,5 +249,22 @@ mod tests {
         assert_eq!(first_pattern_in_stored(&positional, None), Some(RECOVERY_PHRASE));
         let clean = postcard::to_allocvec(&("abandon abandon is prose", 0u8, "a plain line")).expect("a row encodes");
         assert_eq!(first_pattern_in_stored(&clean, None), None);
+    }
+
+    /// HIGH of the reading of c-gate-18: a recovery phrase in a positional body is named whatever printable byte
+    /// stands before its length byte or after its last word: a text field, the last byte of an id, a number.
+    #[test]
+    fn a_positional_phrase_is_named_after_a_printable_field_an_id_or_a_number() {
+        // BIP39's public test phrase of the entropy 7f7f..7f, 75 bytes: its length byte is the letter `K`.
+        let phrase = "legal winner thank year wave sausage worth useful legal winner thank yellow";
+        let id = (1u8, [b'k'; 32]); // a stored id's 33 bytes, its last one printable
+        let bodies = [
+            postcard::to_allocvec(&("a title", phrase)),
+            postcard::to_allocvec(&(id, phrase, b'z')),
+            postcard::to_allocvec(&(65u32, phrase, "x")),
+        ];
+        for body in bodies {
+            assert_eq!(first_pattern_in_stored(&body.expect("a row encodes"), None), Some(RECOVERY_PHRASE));
+        }
     }
 }
