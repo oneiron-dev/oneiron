@@ -25,7 +25,11 @@ pub mod defaults {
     pub const PACKAGE_MAX_BYTES: i64 = 32 * 1024 * 1024;
     pub const PACKAGE_FILE_MAX_BYTES: i64 = 16 * 1024 * 1024;
     pub const PACKAGE_EXPANDED_MAX_BYTES: i64 = 40 * 1024 * 1024;
-    pub const PACKAGE_MAX_FILES: i64 = 4096;
+    /// The old reader refuses no package for its count of files (its fix 10100: "No source-file count refuses a
+    /// package"; its test keeps the package one file past the earlier cap of 4096). The bytes bound a package:
+    /// a file takes at least its two four-byte lengths in an encoded package, so the default is the count the
+    /// expanded bound already allows, 5,242,880. An Owner's lower value refuses as before.
+    pub const PACKAGE_MAX_FILES: i64 = PACKAGE_EXPANDED_MAX_BYTES / 8;
     pub const INDEX_MAX_BYTES: i64 = 2 * 1024 * 1024;
     pub const SCAN_ADVISORY_BATCH: i64 = 256;
     pub const SCAN_ADVISORY_ANSWER_MAX_BYTES: i64 = 1024 * 1024;

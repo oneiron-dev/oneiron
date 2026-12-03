@@ -148,9 +148,11 @@ Rules of the old files that this build does NOT keep, each with its reason (the 
   comparison (the taker's); an advisory lookup before a take (the brief gives a take no loss of its own);
   origins and signals as records of Memory's with a maker (a larger change; G85); late and superseded scans kept
   as closed evidence; a signal stamped too far in the future (clamped, as the old code did; the brief says not
-  kept). OPEN FOR A RULING: the old archive reader refused no count of files and read a link inside the folder as
-  a copy (its fix 10100); the brief makes the count a key with 4096 and says "no symlink". This build keeps the
-  brief's key and the old code's link rule.
+  kept). The count of files (the second mend): the old reader refuses no package for its count (its fix 10100;
+  its test keeps the package one file past the earlier cap of 4096), so the default of `hubs.package.max_files`
+  is the count the expanded bound already allows, 5,242,880 (40 MiB over the 8 bytes a file takes at least in an
+  encoded package); the brief's key stays and an Owner's lower value refuses. OPEN FOR A RULING: the old reader
+  read a link inside the folder as a copy; the brief says "no symlink". This build keeps the old code's link rule.
 - A take at a place NARROWER than the package's (a project, for a package kept at its world) answers
   `hubs.no_such_package`: a row at a wider place is not in a call's reach (the stop SKILL-L5).
 - NOT PROVED through a hold: the take's fill is bound to the package's row (`BoundEnvelope::of_row`) and every

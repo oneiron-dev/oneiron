@@ -428,3 +428,17 @@ mod index_over_http {
         assert_eq!(advisory_lookups(&service(3), &coordinates, 1, 1024).expect("answered"), Ok(vec![Vec::new(), Vec::new(), Vec::new()]));
     }
 }
+
+/// Old rule (the old package reader's fix 10100, "No source-file count refuses a package"): the package one file
+/// past the old cap of 4096 is kept under the default bounds, as the old test of that fix pins; the bounds on
+/// bytes are what stop a package. An Owner's lower `hubs.package.max_files` still refuses.
+#[test]
+fn a_package_one_file_past_the_old_cap_of_4096_files_is_kept_under_the_default_bounds() {
+    use crate::body::package::checked_package;
+    use crate::skill_archive::PackageBounds;
+    let files: Vec<PackageFile> = (0..=4096).map(|n| PackageFile { path: format!("file-{n}"), content: Vec::new() }).collect();
+    let (kept, _) = checked_package(files.clone(), &PackageBounds::DEFAULT).expect("no count of files refuses a package");
+    assert_eq!(kept.len(), 4097);
+    let lowered = PackageBounds { max_files: 4096, ..PackageBounds::DEFAULT };
+    assert!(checked_package(files, &lowered).unwrap_err().to_string().contains("hubs.package.max_files"));
+}
