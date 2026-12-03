@@ -13,7 +13,7 @@ use crate::{verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::View;
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InputRead, Pin, read_input};
+use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InputRead, Pin, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
@@ -80,9 +80,9 @@ fn read<T: DeserializeOwned>(bytes: &[u8], what: &str) -> Result<T, Refusal> {
     exactly(bytes).map_err(|_| unreadable(what))
 }
 
-/// Reads a form whose LAST field is a flag that is left out of the bytes when it is not set: exactly the form with
-/// the flag, or exactly the form from before the field (bytes that end where the flag would stand read as not
-/// set). No other fault is read round, and no byte may follow.
+/// Reads a form whose LAST field is a flag or an optional value that is left out of the bytes when it is not set:
+/// exactly the form with the field, or exactly the form from before it (bytes that end where the field would stand
+/// read as not set). No other fault is read round, and no byte may follow.
 fn read_with_last_flag<T: DeserializeOwned>(bytes: &[u8], what: &str) -> Result<T, Refusal> {
     match exactly(bytes) {
         Err(postcard::Error::DeserializeUnexpectedEnd) => exactly(&[bytes, &[0]].concat()),
@@ -110,6 +110,9 @@ struct Act<'a> {
     cx: &'a ActContext,
     view: &'a dyn View,
     input: InputRead,
+    /// Whether the call of this verb NAMED the fill turn of its place (`ActInput::binds`): a caller that is held
+    /// first does, so that the one yes carries the fills below it. A walk hands the name on to its rungs.
+    names_turn: bool,
     core: &'a dyn CoreCalls,
 }
 
@@ -121,7 +124,8 @@ impl CompiledBody for ModelBody {
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let no_such_verb = || Refusal::new(words::NO_SUCH_VERB, format!("the model pack has no verb {name}"));
         let verb = self.declaration.verbs.iter().find(|verb| &verb.name == name).ok_or_else(no_such_verb)?;
-        let act = Act { body: self, name, cx, view, input: read_input(verb, &cx.place, input)?, core };
+        let names_turn = postcard::from_bytes::<ActInput>(input).is_ok_and(|frame| frame.binds.contains(&catalogue::fill_turn_key(&cx.place)));
+        let act = Act { body: self, name, cx, view, input: read_input(verb, &cx.place, input)?, names_turn, core };
         if let Some((_, kind)) = verbs::CALLS.iter().find(|(call, _)| call == name) {
             return walk::call(&act, *kind);
         }
@@ -145,7 +149,21 @@ impl CompiledBody for ModelBody {
 #[cfg(test)]
 mod tests {
     use super::{read, read_with_last_flag};
-    use crate::forms::{CallKind, OfferRow, PaidBy};
+    use crate::forms::{Bound, CallKind, OfferRow, OffersShown, PaidBy};
+    use core_pack_api::rows::scope::Moment;
+
+    // A binding the Gate kept from before `Bound` named the provider of the role's first bound offer is the moment
+    // and the offers, and nothing after them: it reads with no provider, so a walk that runs again on it refuses a
+    // voice that names none. A binding with no known provider is written as those same bytes.
+    #[test]
+    fn a_binding_kept_from_before_it_named_the_first_bound_offers_provider_reads_with_no_provider() {
+        let offers = OffersShown { role: "chat".into(), able: Vec::new(), unable: Vec::new() };
+        let old = postcard::to_allocvec(&(Moment(7), &offers)).unwrap();
+        let bound = |first_provider: Option<&str>| Bound { at: Moment(7), offers: offers.clone(), first_provider: first_provider.map(str::to_string) };
+        assert_eq!(read_with_last_flag::<Bound>(&old, "the binding").unwrap(), bound(None));
+        assert_eq!(postcard::to_allocvec(&bound(None)).unwrap(), old, "no provider known: the bytes of the old shape");
+        assert_eq!(read_with_last_flag::<Bound>(&postcard::to_allocvec(&bound(Some("a"))).unwrap(), "the binding").unwrap(), bound(Some("a")));
+    }
 
     // The offer a caller puts is exactly the form with the mark or exactly the form from before it: bytes that go
     // on after either are refused, and so are bytes that end earlier.

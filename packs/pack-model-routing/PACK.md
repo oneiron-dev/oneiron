@@ -5,7 +5,7 @@ to an ordered list of offers (an offer is a model at a place), tries the first o
 the pack that fills the port `model.slot` for it, and on a failure that says "hand on" tries the next.
 
 - To ask a model: `model.generate` (or `model.embed`, `model.rerank`, `model.tag`, `model.score`, `model.transcribe`,
-  `model.speak`, `model.image`). `model.generate.unkept` is the same call with no kept answer.
+  `model.speak`, `model.image`). `model.generate.unkept`, `model.transcribe.unkept` and `model.speak.unkept` are the same calls with no kept answer.
 - To see which offers can serve a role here, and why another cannot: `model.offers`.
 - The catalogue is rows: `model.provider.put`, `model.model.put`, `model.offer.put`, `model.season.put`, and a
   `remove` for each. Which offers a role is bound to is the Setting `model.roles`.

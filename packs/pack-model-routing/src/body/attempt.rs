@@ -113,10 +113,18 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
     let passed = binding.as_ref().and_then(|binding| binding.unable.iter().find(|passed| passed.offer == asked.offer)).map(|passed| &passed.why);
     let marked_rung = passed == Some(&Unable::OutsideAgent) && asked.rung_of_walk;
     if ran_before {
-        // The mark came while this rung waited: a walk takes no answer of an offer that is marked now, and its
-        // request may have left, so no other offer is tried either.
+        // The mark came while this rung waited: a walk takes no answer of an offer that is marked now.
         if marked_rung {
-            return Err(not_confirmed("this offer is marked as an outside agent since this rung waited, and a walk takes no answer of it"));
+            return Err(match &standing {
+                // A fill the Gate dropped (the mark changed the row it was bound to) left nothing: read by its word.
+                Some((_, PortAnswer::Refused(refusal))) => of_refused_standing(refusal.clone()),
+                // The fill's outcome is KNOWN: it was answered (the request left, and its answer is not taken), or
+                // it is still held (it ends with this act, and nothing leaves). The rung ends with the word of the
+                // mark, and the walk passes the offer over as a marked one.
+                Some((_, PortAnswer::Answered(_) | PortAnswer::Held(_))) => Refusal::new(words::OFFER_OUTSIDE_AGENT, "this offer is marked as an outside agent since this rung waited: a walk takes no answer of it, and what became of its fill is known"),
+                // Done, its answer not at hand: what became of the request is not known, so no other offer is tried.
+                _ => not_confirmed("this offer is marked as an outside agent since this rung waited, and a walk takes no answer of it"),
+            });
         }
     } else {
         // No fill of this act stands: every word below is true of this act, at its first run and at any later one.
@@ -127,6 +135,14 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
         let binding = binding.as_ref().ok_or_else(|| no_role(&asked.call.bind))?;
         if marked_rung {
             return Err(Refusal::new(words::OFFER_OUTSIDE_AGENT, "this offer is marked as an outside agent: a walk hands it no call, and nothing is sent"));
+        }
+        // A voice written with its provider (`<provider>/<voice>`) is spoken by no other provider's offer, at a rung
+        // or at an attempt of a caller's own: the first part is held against this offer's own provider, whatever
+        // providers' rows stand.
+        if let (Some((voice_at, _)), Some(offer)) = (asked.call.voice.as_deref().and_then(|voice| voice.split_once('/')), offer) {
+            if voice_at != offer.provider {
+                return Err(Refusal::new(words::VOICE_NOT_SERVED, "this offer is not of the provider the call's voice names: nothing is sent"));
+            }
         }
         if !binding.able.contains(&asked.offer) && passed != Some(&Unable::OutsideAgent) {
             return Err(match passed {
@@ -158,13 +174,17 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
     if !ran_before && unkept && !catalogue.here.get(&provider.filler).is_some_and(|here| here.serve_keeps_no_answer) {
         return Err(Refusal::new(words::ANSWER_KEPT, format!("the filler of this offer has not said that its entry keeps no answer ({} asks it): a call off the record is not handed to it", verbs::HERE_REPORT)));
     }
-    // EVERY fill is bound to a row of this pack, at the version this act read. A RUNG OF A WALK is bound to the
-    // place's fill turn, the one row a caller that is held first can name (`ActInput::binds`), so that a person's one
-    // yes carries the walk's fills: every verb that changes or removes a row a request is made from puts the turn
-    // again, and a held fill then ends refused with nothing sent. Any other attempt, and a rung at a place where no
-    // bind put a turn, is bound to the offer's own row: a change, a remove or an erase of the offer ends it refused.
+    // EVERY fill is bound to ONE row of this pack, at the version this act read (an envelope holds one row). It is
+    // the place's FILL TURN wherever one stands: every verb of this machine that changes or removes a row a request
+    // is made from (an offer's, a provider's, a model's row, a filler's report), at this place or at one this place
+    // is inside, puts the turn again, so a held fill ends refused with nothing sent after ANY such change, a mark
+    // put at an inner place among them. It is the one row a caller that is held first can name
+    // (`ActInput::binds`), so that a person's one yes carries the fills. The turn is one machine's: a change that
+    // arrives from another machine does not end a fill bound to it (the need MR-10, pinned as today's). Only where
+    // NO turn stands at the place (an attempt of a caller's own where no walk bound before) is the fill bound to the
+    // offer's own row: a change or a remove of that very row ends it, a provider's or a model's row does not.
     let turn = fill_turn_key(&act.cx.place);
-    let on_the_turn = act.view.get(&turn).filter(|_| asked.rung_of_walk).map(|row| (turn, row.version()));
+    let on_the_turn = act.view.get(&turn).map(|row| (turn, row.version()));
     let (bound_row, revision) = on_the_turn.or_else(|| act.offer_row(&asked.offer)).ok_or_else(|| gone("the offer's row does not stand here"))?;
     let envelope = BoundEnvelope::of_row(bound_row, revision, act.cx.actor.id);
     // The offer's rest as this act counts it, whatever place's row carries it: a rest written above this place
@@ -186,7 +206,7 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
         let shown: String = name.chars().take(bounds::NAME_BYTES / 4).collect();
         return answered(failed(FailureClass::Unsupported, &shown), Batch::new());
     }
-    let request = SlotRequest { kind, model: offer.wire_model.clone(), route, messages: call.messages, tools: call.tools, params, provider_options: BTreeMap::new(), schema: call.schema, deadline: call.deadline, limits, voice: call.voice, raw_controls: raw_controls_admitted(&limits) };
+    let request = SlotRequest { kind, model: offer.wire_model.clone(), route, messages: call.messages, tools: call.tools, params, provider_options: BTreeMap::new(), schema: call.schema, deadline: call.deadline, limits, voice: call.voice.as_deref().map(|voice| voice.split_once('/').filter(|(named, _)| *named == offer.provider).map_or(voice, |(_, own)| own).to_string()), raw_controls: raw_controls_admitted(&limits) };
     let fill = |filler: &Name| act.core.call_port(&PortCall::new(port::SLOT, port::SERVE).filled_by(filler.clone()), &encode(&request), Some(&envelope));
     let outcome = match standing {
         None => fill(&provider.filler),

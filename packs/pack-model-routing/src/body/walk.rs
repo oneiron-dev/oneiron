@@ -9,9 +9,9 @@
 //! hands on; a next offer is a new act with its own hold; nothing is sent again after an end that is not known.
 //! Replaced: the run admission, the broker, the backends and the config.
 
-use super::{Act, bounded_name, encode, read};
+use super::{Act, bounded_name, encode, read, read_with_last_flag};
 use crate::call_deadline::{CallDeadline, Wait};
-use super::catalogue::ATTESTED_ROUTE;
+use super::catalogue::{ATTESTED_ROUTE, fill_turn_key};
 use crate::forms::{AfterFailure, AttemptAnswered, Bind, Bound, CallAnswered, CallAsked, CallKind, ChooseAsked, CooldownWhy, FailureClass, Locality, OffersAsked, PassedOver, RungAsked, ServedBy, SlotAnswer, Unable, bounds};
 use crate::{cooldown, keys, model_facts, schema_fit, verbs, words};
 use core_pack_api::base::register::Refusal;
@@ -48,8 +48,8 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
     check(&asked)?;
     let deadline = CallDeadline::of_caller(asked.deadline);
     // The first call of every run: at the first run it binds, at a later one the Gate hands the kept binding.
-    let Bound { at: bound_at, offers: bound } = match act.core.call_verb(&verbs::BIND, &ActInput { args: encode(&OffersAsked { bind: asked.bind.clone(), kind }), ..ActInput::default() }.encode()) {
-        InnerCall::Done(bytes) => read(&bytes, "the binding")?,
+    let Bound { at: bound_at, offers: bound, first_provider } = match act.core.call_verb(&verbs::BIND, &ActInput { args: encode(&OffersAsked { bind: asked.bind.clone(), kind }), ..ActInput::default() }.encode()) {
+        InnerCall::Done(bytes) => read_with_last_flag(&bytes, "the binding")?,
         InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
         InnerCall::DoneNotAtHand(_) => return Err(Refusal::new(words::NOT_CONFIRMED, "this call was bound before and its binding is not at hand: nothing is sent again")),
         InnerCall::Refused(refusal) => return Err(refusal),
@@ -64,7 +64,7 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
     let catalogue = act.catalogue();
     // An offer paid by use is not among the bound offers that can serve (the paid path is closed): every attempt of a
     // walk is one of the two verbs that hold no money.
-    let attempt_verb = if act.name == &verbs::GENERATE_UNKEPT { verbs::ATTEMPT_FREE_UNKEPT } else { verbs::ATTEMPT_FREE };
+    let attempt_verb = if verbs::UNKEPT_CALLS.contains(act.name) { verbs::ATTEMPT_FREE_UNKEPT } else { verbs::ATTEMPT_FREE };
     let schema_attempts = act.body.count(act.cx, &keys::SCHEMA_ATTEMPTS);
     if asked.schema.is_some() && schema_attempts == 0 {
         return Err(Refusal::new(words::SCHEMA_NOT_MET, format!("{} is 0: a call with a schema is asked of no offer", keys::SCHEMA_ATTEMPTS)));
@@ -72,13 +72,37 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
     let schema_attempts = schema_attempts.max(1);
     let mut passed = bound.unable.clone();
     let mut met = Met::default();
+    // A call that names a voice stays at the voice's OWN provider, by the walk itself, and the provider is read from
+    // the binding this walk KEPT, never from the rows as they stand at a run again: the rungs a walk calls are a
+    // function of its act alone. A voice written `<provider>/<voice>` is that provider's. A voice with no `/` is
+    // handed on only where the hub and a caller that reads `model.offers` AGREE on whose it is: the provider of the
+    // role's FIRST bound offer (able or passed over for whatever this machine says of it) is also the provider of
+    // the first offer that can be asked. Where they differ nothing is sent: the caller wrote its voice for one
+    // provider and the binding calls it another's. Only the able offers of that one provider are handed the call;
+    // another provider's offer that rests refuses nothing.
+    let voice_at: Option<&str> = match asked.voice.as_deref().map(|voice| voice.split_once('/')) {
+        None => None,
+        Some(Some((provider, _))) => Some(provider),
+        Some(None) => {
+            let first = first_provider.as_deref().ok_or_else(|| voice_not_served("the voice names no provider and the binding does not say whose the role's first bound offer is: nothing is sent"))?;
+            if bound.able.first().is_some_and(|able| able.provider != first) {
+                return Err(voice_not_served("the voice names no provider, and the role's first bound offer is of another provider than the first offer that can be asked: nothing is sent"));
+            }
+            Some(first)
+        }
+    };
     for able in &bound.able {
+        if voice_at.is_some_and(|provider| provider != able.provider) {
+            continue;
+        }
         // Every bound offer takes its call, in the bound order: none is skipped for what the rows say now.
         let name = &able.offer;
         let pass = |passed: &mut Vec<PassedOver>, why: Unable| passed.push(PassedOver { offer: name.clone(), why });
         // An attempt whose filler asks a person first WAITS on that fill, and the walk waits on the attempt: the
         // yes has an act to hand the answer to, and the no ends the call refused with nothing sent.
-        let input = ActInput { args: encode(&RungAsked { offer: name.clone(), kind, call: asked.clone(), ends_when_held: false, rung_of_walk: true }), ..ActInput::default() }.encode();
+        // The rung's call names the place's fill turn where this walk's own call named it, and nowhere else.
+        let binds = act.names_turn.then(|| fill_turn_key(&act.cx.place)).into_iter().collect();
+        let input = ActInput { args: encode(&RungAsked { offer: name.clone(), kind, call: asked.clone(), ends_when_held: false, rung_of_walk: true }), binds, ..ActInput::default() }.encode();
         // One offer is asked again only for a reply that does not fit its schema, at most `model.schema.attempts`
         // times in all, and only over a route the Gate attests is no third party's: none is today (need G35).
         for asking in 1..=schema_attempts {
@@ -99,10 +123,18 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
                     pass(&mut passed, Unable::Cooling { until, why });
                     break;
                 }
-                // The offer was marked as an outside agent after this walk was bound (it waited on an earlier rung):
-                // the rung handed it nothing, and it is passed over as every marked offer is.
+                // The offer was marked as an outside agent after this walk was bound (it waited on an earlier rung,
+                // or on this one): the rung handed it nothing, or took no answer of a fill whose outcome is known,
+                // and it is passed over as every marked offer is.
                 InnerCall::Refused(refusal) if refusal.word == words::OFFER_OUTSIDE_AGENT => {
                     pass(&mut passed, Unable::OutsideAgent);
+                    break;
+                }
+                // The rung's fill was dropped before its entry ran (the row it was bound to changed while it was
+                // held): nothing was sent to this offer, and the walk hands on as for an offer that rests.
+                InnerCall::Refused(refusal) if refusal.word == words::OFFER_CHANGED => {
+                    met.changed = true;
+                    pass(&mut passed, Unable::Failed(FailureClass::NotSent));
                     break;
                 }
                 // A call off the record is not handed to a filler that keeps its answer: the next offer is tried.
@@ -143,12 +175,33 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
                         break;
                     }
                     AfterFailure::EndCall => return Err(Refusal::new(failure.class.word(), format!("the request itself failed at the offer {name}: no other offer is tried"))),
-                    AfterFailure::NotKnown => return Err(Refusal::new(words::NOT_CONFIRMED, format!("the request left for the offer {name} and its end is not known: nothing is sent again"))),
+                    // The text carries what the attempt was told (for a fill refused at its first call: the word of
+                    // that refusal), cut to the bound, so that a caller can say which word ended its call.
+                    AfterFailure::NotKnown => return Err(Refusal::new(words::NOT_CONFIRMED, format!("the request may have left for the offer {name} and its end is not known (the attempt was told: {}): nothing is sent again", failure.detail))),
                 },
             }
         }
     }
+    if let Some(provider) = voice_at {
+        // The voice kept the call from an offer of another provider that could have been asked: said with the word
+        // of the voice. (A rung whose fill was dropped, with no failure: the word of that.)
+        if bound.able.iter().any(|able| able.provider != provider) && !(met.changed && met.last.is_none()) {
+            let (shown, last): (String, String) = (provider.chars().take(64).collect(), met.last.map_or(String::new(), |class| format!(" (the last one failed: {})", class.word())));
+            return Err(voice_not_served(&format!("no offer of the voice's provider {shown} served{last}: nothing was sent to another provider's offer")));
+        }
+        // It kept the call from none: the call ends as any call no offer served, by the offers of the voice's own
+        // provider alone, so that a caller reads the word of a rest and the moment it ends. Whose a passed offer is
+        // comes from the rows AS THEY STAND at this run (a passed offer's line keeps no provider): an offer erased
+        // or moved to another provider since the bind drops out of this word, or comes into it. Only the word of a
+        // call that sent nothing reads them; which offers are asked never does.
+        passed.retain(|passed| catalogue.offers.get(&passed.offer).is_some_and(|offer| offer.provider == provider));
+    }
     Err(none_served(act, &deadline, &passed, &met))
+}
+
+/// The end of a call that names a voice and that no offer of the voice's own provider serves.
+fn voice_not_served(why: &str) -> Refusal {
+    Refusal::new(words::VOICE_NOT_SERVED, format!("{why}; a call that names a voice is handed to no other provider's offer, and a caller writes a voice as <provider>/<voice>"))
 }
 
 /// What a walk met beside the offers it passed: the rests its own failures started, and the class of its last one.
@@ -156,14 +209,21 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
 struct Met {
     rests: BTreeMap<String, (Moment, CooldownWhy)>,
     last: Option<FailureClass>,
+    /// A rung of this walk ended `model.offer_changed`: its fill was dropped, and nothing was sent to its offer.
+    changed: bool,
 }
 
 /// The end of a call no offer served (old `models/walk.rs`: `route_refused_only`, `parked`, `outage`, `limited`;
 /// `ladder/call_deadline.rs`: `ended`). In this order: every offer met was refused for its route, which a client may
 /// try again; every offer that could serve rests, by an outage (the provider's own failure)
 /// or by a limit (when the first is back, or a timeout when the caller's deadline is sooner); else the last failure.
+/// Before all of these: a rung's fill was dropped (`model.offer_changed`) and no request of this walk failed.
 fn none_served(act: &Act<'_>, deadline: &CallDeadline, passed: &[PassedOver], met: &Met) -> Refusal {
     let tried: Vec<String> = passed.iter().take(8).map(|passed| format!("{}: {:?}", passed.offer, passed.why)).collect();
+    // A rung's fill was dropped and no offer left was asked: nothing was sent under the rows as they were.
+    if met.changed && met.last.is_none() {
+        return Refusal::new(words::OFFER_CHANGED, "an offer was changed while its filler's entry was held and no other offer of the role served: nothing was sent, and the call may be made again");
+    }
     let route_refused = |why: &Unable| why == &Unable::Failed(FailureClass::RouteRefused);
     if !passed.is_empty() && passed.iter().all(|passed| route_refused(&passed.why)) {
         return Refusal::new(FailureClass::RouteRefused.word(), "no route of the role's offers is admitted here: the call was not sent, and may be tried again");

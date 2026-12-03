@@ -251,7 +251,8 @@ pub struct SlotRequest {
     pub deadline: Option<Moment>,
     /// What the offer's model can take, from its row.
     pub limits: ModelLimits,
-    /// In a `Speak` call: the voice, by the provider's own name for it. None: the provider's default.
+    /// In a `Speak` call: the voice, by the provider's own name for it (never with the provider's name before it:
+    /// the hub cuts that off). None: the provider's default.
     pub voice: Option<String>,
     /// The raw spellings of a typed control that this model's abilities admit ([`raw_controls_admitted`]): a filler
     /// forwards no other raw spelling of a tool or of a JSON reply, from `params` or from `provider_options`.
@@ -562,7 +563,11 @@ pub struct CallAsked {
     /// Nobody waits on this work. No rule reads it while the paid path is closed: what happens when the payer's line
     /// does not hold the quote is a key's to say, and that key returns with the paid path.
     pub nobody_waits: bool,
-    /// As [`SlotRequest::voice`].
+    /// In a `Speak` call: the voice. `<provider>/<voice>`, where `<provider>` is the name of a provider's row in the
+    /// catalogue and `<voice>` the provider's own name for the voice: the walk asks only offers of that provider,
+    /// and the filler is handed `<voice>` ([`SlotRequest::voice`]). A voice that names no provider of the catalogue
+    /// is handed on as it is, and the walk stays at the provider of the first offer it asks. None: the provider's
+    /// default voice, and the walk is not kept at one provider.
     pub voice: Option<String>,
 }
 
@@ -717,8 +722,12 @@ pub enum Unable {
     /// The call is off the record and this offer's filler has not said that its entry keeps no answer
     /// (`model.answer_kept`): it is not asked.
     AnswerKept,
-    /// Its row is marked as an outside agent ([`OfferRow::outside_agent`]): no walk hands a call to it. An attempt that
-    /// names it is served.
+    /// Its row is marked as an outside agent ([`OfferRow::outside_agent`]): a walk hands it no call and takes no answer
+    /// of it; an attempt that names it is served. IN A WALK'S RECORD OF THE OFFERS IT PASSED OVER this reason does not
+    /// always mean that the offer was handed nothing. It also stands for an offer a request LEFT for, whose answer
+    /// was not taken: the offer was marked while the rung's fill was held, by a change that did not end the held fill
+    /// (one that arrived from another machine of the vault: the need MR-10), and the yes sent the request made before
+    /// the mark. The form has no reason of its own for a request that left; its next version gets one.
     OutsideAgent,
 }
 
@@ -749,6 +758,11 @@ pub struct Bound {
     /// The moment of the act that bound: the first run's.
     pub at: Moment,
     pub offers: OffersShown,
+    /// The provider of the role's FIRST bound offer for this kind of call and this caller, able now or passed over
+    /// for what this machine says of it: the one provider a voice that names none is a voice of. Left out of the
+    /// bytes when it is not known (that offer has no row), as in an answer kept from before the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_provider: Option<String>,
 }
 
 /// One model put to the choice, with its description.

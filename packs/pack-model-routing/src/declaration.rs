@@ -59,7 +59,8 @@ pub fn declaration() -> Declaration {
     d.kinds.push(KindDecl::new(kinds::HERE, kinds::HERE, Shape::Table).stays_on_one_machine("what a filler serves on the machine its report ran on"));
     // The turn of a place's fills is this machine's: a held fill waits on one machine.
     d.kinds.push(KindDecl::new(kinds::FILL, kinds::FILL, Shape::Table).stays_on_one_machine("the turn of the fills held on the machine an attempt ran on"));
-    // A caller of a kind of call names the fill turn of its place in a held call (need MR-11): one yes carries the walk.
+    // A caller of a kind of call names the fill turn of its place in a held call: one yes carries the walk. A fill
+    // is bound to the turn only under such a call; every other fill is bound to its offer's row, which travels.
     d.named_by_callers = vec![kinds::FILL];
     d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }, EffectDecl { name: effects::REQUEST_SENT, guarded: false }, EffectDecl { name: effects::WALK_BOUND, guarded: false }];
     d.verbs = declared_verbs();
@@ -96,7 +97,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // and the attempt verbs alone declare `model.request_sent`. The same holds for `model.choose` above.
     for (name, _) in verbs::CALLS {
         let mut call = write(name.clone(), form::CALL_ASKED, form::CALL_ANSWERED, Undo::OneWay, &[effects::WALK_BOUND]);
-        call.answer_not_kept = name == verbs::GENERATE_UNKEPT;
+        call.answer_not_kept = verbs::UNKEPT_CALLS.contains(&name);
         all.push(call);
     }
     // CHOICE[two-verbs]: one attempt verb with money and one without, until a body can report its cost; and a twin
@@ -165,7 +166,7 @@ fn declared_keys() -> Vec<KeyDecl> {
 
 fn error_words() -> Vec<Name> {
     use words::*;
-    let mut all = vec![NO_OFFER, ALL_COOLING, UNPAID, CUT, NOT_CONFIRMED, OFFER_NOT_BOUND, OFFER_COOLING, OFFER_PAID_BY_USE, OFFER_NOT_PAID_BY_USE, QUOTE_BELOW_COST, PAID_NOT_CARRIED, ROW_INVALID, NO_SUCH_ROW, OVER_BOUND, UNREADABLE, NO_SUCH_VERB, SCHEMA_NOT_MET, OFFER_CHANGED, ANSWER_KEPT, OFFER_OUTSIDE_AGENT];
+    let mut all = vec![NO_OFFER, ALL_COOLING, UNPAID, CUT, NOT_CONFIRMED, OFFER_NOT_BOUND, OFFER_COOLING, OFFER_PAID_BY_USE, OFFER_NOT_PAID_BY_USE, QUOTE_BELOW_COST, PAID_NOT_CARRIED, ROW_INVALID, NO_SUCH_ROW, OVER_BOUND, UNREADABLE, NO_SUCH_VERB, SCHEMA_NOT_MET, OFFER_CHANGED, ANSWER_KEPT, OFFER_OUTSIDE_AGENT, VOICE_NOT_SERVED];
     all.extend(crate::forms::FailureClass::ALL.iter().map(|class| class.word()));
     all
 }
