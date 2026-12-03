@@ -15,7 +15,7 @@ use crate::slate_forms as slate;
 use crate::{kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, HeldAct, InnerCall};
 use std::collections::{BTreeMap, BTreeSet};
@@ -175,7 +175,8 @@ impl ToolsBody {
                 batch = batch.delete(key);
             }
         }
-        Ok(self.answer(cx, server, &row, tools, batch)?)
+        // A name is one server at one place: a server of this name stands at exactly the act's place.
+        Ok(self.answer(cx, cx.place, server, &row, tools, batch)?)
     }
 
     /// When the pack's own job lists this server again: after `tools.refresh.every_s`, for a server whose listing
@@ -212,11 +213,12 @@ impl ToolsBody {
     /// The batch and the answer of a write about a server: its row, each tool's row, the counts, the word. Each
     /// such move also arms the job for the server's next listing (arming again replaces the time), so a cadence
     /// set after the registration takes hold at the server's next move, and a cadence set to 0 ends at the next
-    /// firing.
-    fn answer(&self, cx: &ActContext, server: Id, row: &ServerRow, tools: Vec<ToolRow>, mut batch: Batch) -> Result<Answer, Refusal> {
-        batch = batch.put(put(server_key(server), kinds::SERVER, cx.place, row)?);
+    /// firing. `at`: the place the server was registered at. Every row of a server is changed there, whatever
+    /// place inside it or containing it the act was called at: a caller of that place keeps reading its server.
+    fn answer(&self, cx: &ActContext, at: Place, server: Id, row: &ServerRow, tools: Vec<ToolRow>, mut batch: Batch) -> Result<Answer, Refusal> {
+        batch = batch.put(put(server_key(server), kinds::SERVER, at, row)?);
         for tool in &tools {
-            batch = batch.put(put(tool_key(server, &tool.name), kinds::TOOL, cx.place, tool)?);
+            batch = batch.put(put(tool_key(server, &tool.name), kinds::TOOL, at, tool)?);
         }
         let answer = server_answer(server, row, &tools);
         let word = if row.slate_waiting.is_some() && row.slate.is_some() {
@@ -240,7 +242,7 @@ impl ToolsBody {
     /// no more is dropped; a tool in force that now trips is kept out (old pull request 8893).
     /// `drafts`: a person's call drafts the slate's difference for what waits; the pack's own job does not.
     pub(super) fn refresh(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: RefreshArgs, drafts: bool) -> Result<Answer, Stop> {
-        let (_, mut row) = server_row(cx, view, args.server)?;
+        let (at, mut row) = server_row(cx, view, args.server)?;
         if row.state == ServerState::Removed {
             return Err(refuse(words::NO_SUCH_SERVER, "the server is removed").into());
         }
@@ -300,12 +302,12 @@ impl ToolsBody {
             // The slate that waited was drafted from the listing before this one: it admits nothing any more.
             row.slate_waiting = None;
         }
-        Ok(self.answer(cx, args.server, &row, tools, Batch::new())?)
+        Ok(self.answer(cx, at.place, args.server, &row, tools, Batch::new())?)
     }
 
     /// Admits what the accepted slate of this server names. Nothing of the input is believed but the two ids.
     pub(super) fn admit(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: AdmitArgs) -> Result<Answer, Stop> {
-        let (_, mut row) = server_row(cx, view, args.server)?;
+        let (at, mut row) = server_row(cx, view, args.server)?;
         let not_accepted = |why: &str| refuse(words::SLATE_NOT_ACCEPTED, format!("the slate named is not the accepted slate of this server: {why}"));
         if matches!(row.state, ServerState::Removed | ServerState::Disabled) {
             return Err(refuse(words::NOT_ADMITTED, "the server is switched off or removed").into());
@@ -319,7 +321,7 @@ impl ToolsBody {
         let tools = self.in_force_by(core, args.server, args.slate, tool_rows(cx, view, args.server).into_iter().map(|(_, _, tool)| tool).collect())?;
         (row.slate, row.slate_waiting) = (Some(args.slate), None);
         row.state = if row.qualified_for.is_some() { ServerState::Active } else { ServerState::Stamped };
-        Ok(self.answer(cx, args.server, &row, tools, Batch::new())?)
+        Ok(self.answer(cx, at.place, args.server, &row, tools, Batch::new())?)
     }
 
     /// The Owner admits a tool the screen kept out, exactly as he saw it (old pull requests 8903 and 8916): the
@@ -327,7 +329,7 @@ impl ToolsBody {
     /// the text bound are never lifted.
     pub(super) fn admit_flagged(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: AdmitFlaggedArgs) -> Result<Answer, Stop> {
         owner_only(cx, core, "admits a tool the screen kept out")?;
-        let (_, mut row) = server_row(cx, view, args.server)?;
+        let (at, mut row) = server_row(cx, view, args.server)?;
         let (_, _, tool) = tool_row(cx, view, args.server, &args.tool)?;
         if tool.state != ToolState::Flagged {
             return Err(refuse(words::NOT_FLAGGED, "the screen did not keep this tool out").into());
@@ -344,7 +346,7 @@ impl ToolsBody {
         let tools = self.propose(core, args.server, &mut row, tools, binds)?;
         let lifted = tools.iter().find(|t| t.name == lifted.name).cloned().unwrap_or(lifted);
         let output = encode(&ToolAnswer { server: args.server, hash: lifted.hash, state: lifted.state });
-        let answer = self.answer(cx, args.server, &row, tools, Batch::new())?;
+        let answer = self.answer(cx, at.place, args.server, &row, tools, Batch::new())?;
         Ok(Answer { output, ..answer }.ending_in(words::STAGED))
     }
 
@@ -352,7 +354,7 @@ impl ToolsBody {
     /// the hash it was made for (old `connector_key/qualification/receipt.rs`).
     pub(super) fn attest(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: AttestArgs) -> Result<Answer, Refusal> {
         owner_only(cx, core, "attests a server")?;
-        let (_, mut row) = server_row(cx, view, args.server)?;
+        let (at, mut row) = server_row(cx, view, args.server)?;
         if row.state == ServerState::Removed {
             return Err(refuse(words::NO_SUCH_SERVER, "the server is removed"));
         }
@@ -368,18 +370,18 @@ impl ToolsBody {
             row.state = ServerState::Active;
         }
         let tools: Vec<ToolRow> = tool_rows(cx, view, args.server).into_iter().map(|(_, _, tool)| tool).collect();
-        let batch = Batch::new().put(put(server_key(args.server), kinds::SERVER, cx.place, &row)?).put(put(qualification_key(args.server), kinds::QUALIFICATION, cx.place, &kept)?);
+        let batch = Batch::new().put(put(server_key(args.server), kinds::SERVER, at.place, &row)?).put(put(qualification_key(args.server), kinds::QUALIFICATION, at.place, &kept)?);
         Ok(Answer { output: encode(&server_answer(args.server, &row, &tools)), batch, ..Answer::default() }.ending_in(words::OWNER_ATTESTED))
     }
 
     /// Switches a server off, or removes it: nothing of it is called, and nothing already journalled leaves. Its
     /// rows stay for the record.
     pub(super) fn switch_off(&self, cx: &ActContext, view: &dyn View, args: ServerRef, remove: bool) -> Result<Answer, Refusal> {
-        let (_, mut row) = server_row(cx, view, args.server)?;
+        let (at, mut row) = server_row(cx, view, args.server)?;
         row.state = if remove { ServerState::Removed } else { ServerState::Disabled };
         row.slate_waiting = None;
         let stored = tool_rows(cx, view, args.server);
-        let mut batch = Batch::new().put(put(server_key(args.server), kinds::SERVER, cx.place, &row)?);
+        let mut batch = Batch::new().put(put(server_key(args.server), kinds::SERVER, at.place, &row)?);
         // A write already journalled is bound to its tool row as the call read it (`BoundEnvelope::of_row`): every
         // tool row is put again in this batch, its version changes, and the Gate's fence refuses that write before
         // it leaves (`gate.envelope_changed`).

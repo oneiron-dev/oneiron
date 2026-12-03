@@ -40,3 +40,27 @@ fn a_server_that_is_disabled_or_removed_changes_the_version_of_every_tool_row_a_
     }
     assert!(service.seen().is_empty(), "nothing reached the server");
 }
+
+/// A row is changed at the place it was registered at: the Owner admits, attests and disables, from the world
+/// that contains the project, a server registered in the project; every row of it stays at the project, and a
+/// caller at the project still reads the server and its tools.
+#[test]
+fn a_change_from_a_containing_place_keeps_every_row_of_the_server_at_the_place_it_was_registered_at() {
+    let service = server();
+    let mut vault = open(&service);
+    let project = vault.start_project("a project", home().world);
+    let registered: ServerAnswer = vault.owner(verbs::REGISTER, &register_args("notes", &[READ, DELETE]), project);
+    let server = registered.server;
+    accept_and_admit(&mut vault, server, registered.slate_waiting.expect("a slate waits"));
+    let _: ServerAnswer = vault.owner(verbs::ATTEST, &AttestArgs { server, declaration_hash: registered.declaration_hash }, home());
+    let _: ServerAnswer = vault.owner(verbs::DISABLE, &ServerRef { server }, home());
+    for kind in [kinds::SERVER, kinds::TOOL, kinds::QUALIFICATION] {
+        let rows = rows_of(&mut vault, &kind);
+        assert!(!rows.is_empty(), "{kind}");
+        assert!(rows.iter().all(|(_, row)| row.place == project), "{kind}: every row stays at the project");
+    }
+    vault.reopen();
+    let seen: Catalog = vault.owner(verbs::CATALOG, &CatalogArgs { server: Some(server) }, project);
+    assert_eq!((seen.servers.len(), seen.tools.len()), (1, 2), "the project's caller still reads its server");
+    assert!(service.seen().is_empty(), "nothing reached the server");
+}
