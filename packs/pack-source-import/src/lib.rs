@@ -148,6 +148,9 @@ pub mod words {
     pub const PDF_NOT_CARRIED: Name = Name::new("import.pdf_not_carried");
     /// The batch was undone before.
     pub const BATCH_UNDONE_BEFORE: Name = Name::new("import.batch_undone_before");
+    /// A file, a source or a batch of another person: its importer or an Owner takes, detaches, discards or undoes
+    /// it.
+    pub const NOT_THE_IMPORTERS: Name = Name::new("import.not_the_importers");
 
     pub const ALL: &[Name] = &[
         INPUT_UNREADABLE,
@@ -166,6 +169,7 @@ pub mod words {
         OVER_CEILING,
         PDF_NOT_CARRIED,
         BATCH_UNDONE_BEFORE,
+        NOT_THE_IMPORTERS,
     ];
 }
 

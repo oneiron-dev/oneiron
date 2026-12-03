@@ -13,7 +13,7 @@ use crate::{kinds, port, purposes, receipts, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{EntityId, NewEntity, Source};
-use core_pack_api::rows::scope::level;
+use core_pack_api::rows::scope::{Place, level};
 use core_pack_api::rows::store::{Batch, RowKey};
 use core_pack_api::{Answer, ContentHash, HeldAct, PortAnswer, PortCall};
 use std::collections::{BTreeMap, BTreeSet};
@@ -131,6 +131,9 @@ fn put_document(act: &Act, item: Id, batch: Id, given: &Given) -> Result<(Id, Ba
         level: level::PRIVATE,
         document: Some(given.text.clone()),
         source: Source::Imported,
+        // NEED[SI-ENTITY-FROM-OWN-ROW]: its lineage would be the source it comes from (a row of this pack's own
+        // table at this same place). Memory takes such a source for a table row and a Record written in a batch,
+        // not for an Entity (`memory.source_not_memory`), so the document names no source yet.
         written_from: Vec::new(),
     };
     let (EntityId(id), put) = act.memory().put_entity(act.view, act.kind(&kinds::DOCUMENT), &act.writer(), new)?;
@@ -157,13 +160,13 @@ fn sourced(act: &Act, source: &SourceRow, args: &Run, ledger: &BTreeMap<Id, Kept
     }
 }
 
-/// The source of a run, attached and at this place.
-fn attached(act: &Act, source: Id) -> Result<SourceRow, Refusal> {
-    let Some(row) = act.own::<SourceRow>(&RowKey::by_id(kinds::SOURCE, source)) else { return refuse(words::NO_SUCH_SOURCE, "no source with that id at this place") };
+/// The source of a run, attached and inside the act's place, with the place it stands at: the run's place.
+fn attached(act: &Act, source: Id) -> Result<(Place, SourceRow), Refusal> {
+    let Some((place, row)) = act.placed::<SourceRow>(&RowKey::by_id(kinds::SOURCE, source)) else { return refuse(words::NO_SUCH_SOURCE, "no source with that id at this place") };
     if row.state == SourceState::Detached {
         return refuse(words::SOURCE_DETACHED, "the source is detached: attach a source before a run");
     }
-    Ok(row)
+    Ok((place, row))
 }
 
 /// The items a complete read of a standing source no longer gave, whose document still stands. A document its
@@ -175,7 +178,8 @@ fn missing<'a>(act: &'a Act, source: &SourceRow, complete: bool, ledger: &'a BTr
 
 /// `import.plan`: the dry run. It gathers as a run does and writes nothing; a filler's items are listed, not read.
 pub(crate) fn plan(act: &Act, args: Run) -> Result<Answer, Refusal> {
-    let source = attached(act, args.source)?;
+    let (place, source) = attached(act, args.source)?;
+    let act = &act.at(place);
     let ledger = act.ledger(args.source);
     let (gathered, unchanged, _) = match sourced(act, &source, &args, &ledger, false)? {
         Ok(sourced) => sourced,
@@ -226,7 +230,8 @@ pub(crate) fn run(act: &Act, args: Run) -> Result<Answer, Refusal> {
 /// filler it waits on.
 fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal> {
     let cx = act.cx;
-    let source = attached(act, args.source)?;
+    let (place, source) = attached(act, args.source)?;
+    let act = &act.at(place);
     // One batch for each act and source: the job's one act runs many sources.
     let batch_id = Id::of(purposes::BATCH, &[&cx.act.to_stored(), &args.source.to_stored()]);
     let ledger = act.ledger(args.source);
@@ -370,7 +375,9 @@ pub(crate) fn rescan(act: &Act) -> Result<Answer, Refusal> {
 /// archive. Nothing is erased. Only rows the batch wrote last are touched: a later batch's work stands.
 pub(crate) fn undo(act: &Act, args: BatchNamed) -> Result<Answer, Refusal> {
     let key = RowKey::by_id(kinds::BATCH, args.batch);
-    let Some(mut stated) = act.own::<BatchRow>(&key) else { return refuse(words::NO_SUCH_BATCH, "no batch with that id at this place") };
+    let Some((place, mut stated)) = act.placed::<BatchRow>(&key) else { return refuse(words::NO_SUCH_BATCH, "no batch with that id at this place") };
+    act.theirs(stated.by, "the batch")?;
+    let act = &act.at(place);
     if stated.state == BatchState::Undone {
         return refuse(words::BATCH_UNDONE_BEFORE, "the batch was undone before");
     }

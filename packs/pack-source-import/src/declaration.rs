@@ -105,8 +105,8 @@ fn declared_keys() -> Vec<KeyDecl> {
     ]
 }
 
-/// A member imports into a place they may write to and reads what the view gives them there.
+/// The brief's presets: a Member holds the run and the read, into a place they reach; every other verb is an
+/// Owner's, or a holder's under a Grant that names it.
 fn role_presets() -> Vec<RolePreset> {
-    let all = [verbs::UPLOAD_PUT, verbs::UPLOAD_DISCARD, verbs::SOURCE_ATTACH, verbs::SOURCE_DETACH, verbs::RUN, verbs::PLAN, verbs::BATCH_UNDO, verbs::READ, verbs::OKF_WRITE, verbs::ARCHIVE_CHECK];
-    vec![RolePreset { role: roles::MEMBER, powers: all.to_vec() }, RolePreset { role: roles::ADMIN, powers: all.to_vec() }]
+    vec![RolePreset { role: roles::MEMBER, powers: vec![verbs::RUN, verbs::READ] }]
 }

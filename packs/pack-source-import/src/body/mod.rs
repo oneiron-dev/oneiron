@@ -164,6 +164,27 @@ impl Act<'_> {
         row.read_in_form().ok()
     }
 
+    /// [`Act::own`] with the place the row stands at.
+    pub fn placed<T: Serialize + DeserializeOwned>(&self, key: &RowKey) -> Option<(Place, T)> {
+        let row = self.view.get(key).filter(|row| row.place.is_inside(&self.place))?;
+        Some((row.place, row.read_in_form().ok()?))
+    }
+
+    /// This act at a place inside its own: the place of the source or the batch it works on. What a run lands
+    /// stands where its source stands, never at the wider place of the call.
+    pub fn at(&self, place: Place) -> Act<'_> {
+        Act { decl: self.decl, cx: self.cx, view: self.view, core: self.core, place }
+    }
+
+    /// What a person handed in, attached or ran is theirs: it is taken, detached, discarded or undone by that
+    /// person or by an Owner, whoever else holds the verb. The pack's own job takes nothing of a person's.
+    pub fn theirs(&self, by: Id, what: &str) -> Result<(), Refusal> {
+        if by == self.cx.actor.id || self.cx.actor_is_owner(&self.core.owners()?) {
+            return Ok(());
+        }
+        refuse(words::NOT_THE_IMPORTERS, format!("{what} is another importer's: its importer or an Owner does this"))
+    }
+
     /// Every row of one of the pack's own tables under a prefix, inside the call's place, with the rest of its key.
     pub fn own_under<T: Serialize + DeserializeOwned>(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, T)> {
         let rows = self.view.scan(table, prefix).into_iter();
@@ -210,10 +231,13 @@ impl Act<'_> {
         u64::try_from(set.or_else(default).unwrap_or(0).max(0)).unwrap_or(0)
     }
 
-    /// The bytes of an upload this act's view gives, at the call's place.
+    /// The bytes of an upload this act's view gives, when the upload stands AT the act's place (a run's place is
+    /// its source's: a file handed in at a narrower place is no upload of a wider source) and is the caller's own
+    /// or the caller is an Owner.
     pub fn upload_bytes(&self, upload: Id) -> Result<(RowKey, Vec<u8>), Refusal> {
         let key = RowKey::by_id(kinds::UPLOAD, upload);
-        let Some(row) = self.own::<UploadRow>(&key) else { return refuse(words::NO_SUCH_UPLOAD, "no upload with that id at this place") };
+        let Some((_, row)) = self.placed::<UploadRow>(&key).filter(|(place, _)| *place == self.place) else { return refuse(words::NO_SUCH_UPLOAD, "no upload with that id at this place: a file is handed in at the place of the source that reads it") };
+        self.theirs(row.by, "the upload")?;
         let bytes = self.core.read_blob(self.view, &key, &row.hash, core_pack_api::rows::store::ByteRange { from: 0, len: row.len })?;
         Ok((key, bytes))
     }
@@ -233,6 +257,7 @@ impl Act<'_> {
     fn upload_discard(&self, args: UploadNamed) -> Result<Answer, Refusal> {
         let key = RowKey::by_id(kinds::UPLOAD, args.upload);
         let Some(row) = self.own::<UploadRow>(&key) else { return refuse(words::NO_SUCH_UPLOAD, "no upload with that id at this place") };
+        self.theirs(row.by, "the upload")?;
         done(&Uploaded { upload: args.upload, len: row.len }, Batch::new().delete(key))
     }
 
@@ -256,9 +281,10 @@ impl Act<'_> {
     /// A detach keeps every row the source brought; a run of a detached source is refused.
     fn source_detach(&self, args: SourceNamed) -> Result<Answer, Refusal> {
         let key = RowKey::by_id(kinds::SOURCE, args.source);
-        let Some(mut row) = self.own::<SourceRow>(&key) else { return refuse(words::NO_SUCH_SOURCE, "no source with that id at this place") };
+        let Some((place, mut row)) = self.placed::<SourceRow>(&key) else { return refuse(words::NO_SUCH_SOURCE, "no source with that id at this place") };
+        self.theirs(row.by, "the source")?;
         row.state = SourceState::Detached;
-        done(&SourceStated { source: args.source, state: row.state }, Batch::new().put(self.row(key, kinds::SOURCE, &row)?))
+        done(&SourceStated { source: args.source, state: row.state }, Batch::new().put(self.at(place).row(key, kinds::SOURCE, &row)?))
     }
 }
 

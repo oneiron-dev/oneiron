@@ -5,4 +5,5 @@
 mod fixtures;
 mod gate;
 mod owed;
+mod readers;
 mod source_filler;

@@ -31,10 +31,10 @@ fn a_reader_with_no_grant_is_refused_a_member_of_another_place_is_given_nothing_
     assert_eq!(decode::<ReadAnswer>(&done(from_her_place(&mut vault, &Read::Batches { source: None }), &verbs::READ).0), ReadAnswer::Batches(Vec::new()));
     assert_eq!(refused(from_her_place(&mut vault, &Read::Items { batch: ran.batch })).word, words::NO_SUCH_BATCH, "a batch out of her reach is one that is not there");
     assert_eq!(refused(from_her_place(&mut vault, &Read::Document { document: ledger })).word, words::NO_SUCH_DOCUMENT);
-    // Her own run from her place cannot name the source, and her undo cannot name the batch.
+    // Her own run from her place cannot name the source, and the undo is not a member's.
     vault.never_ask_for_reversible_work();
     assert_eq!(refused(vault.call_signed(&mia, verbs::RUN, &Run { source, upload: None, file_stem: None }, elsewhere())).word, words::NO_SUCH_SOURCE);
-    assert_eq!(refused(vault.call_signed(&mia, verbs::BATCH_UNDO, &pack_source_import::forms::BatchNamed { batch: ran.batch }, elsewhere())).word, words::NO_SUCH_BATCH);
+    assert_eq!(refused(vault.call_signed(&mia, verbs::BATCH_UNDO, &pack_source_import::forms::BatchNamed { batch: ran.batch }, elsewhere())).word, core_grant::words::MISSING_POWER, "a member holds no undo");
     assert_eq!(stored_documents(&mut vault), ["Godwit ledger"], "nothing of the import changed");
 
     let bea = vault.let_in("Bea", Some(home())).key;
@@ -146,6 +146,8 @@ fn a_member_of_the_place_who_runs_the_owners_source_again_supersedes_his_version
     let first = run(&mut vault, source, &zip_of(&LEDGER, &[]), None);
     let old = documents_of(&mut vault, first.batch)[0];
     let bea = vault.let_in("Bea", Some(home()));
+    // A member holds the run and the read; the Owner gives her the handing in of a file by a Grant that names it.
+    vault.give(core_pack_api::decls::grant::Holder::person(bea.person), None, &[verbs::UPLOAD_PUT], core_grant::Reach::At(home()));
     vault.never_ask_for_reversible_work();
     let changed = zip_of(&[("ledgers/curlew.md", b"---\ntitle: Godwit ledger\n---\nThe sandpiper count was forty-two.\n")], &[]);
     let handed: Uploaded = decode(&done(vault.call_signed(&bea.key, verbs::UPLOAD_PUT, &pack_source_import::forms::UploadPut { bytes: changed }, home()), &verbs::UPLOAD_PUT).0);
