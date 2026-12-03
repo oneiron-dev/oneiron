@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 
-use crate::civil_time::{WallTime, ZoneRules};
+use crate::civil_time::{CivilWall, WallTime};
 use crate::refusal::BookingRefusal;
 use crate::solver::SlotMask;
 
@@ -48,7 +48,7 @@ pub fn snippet_links(
     page_token: &str,
     public_page_url: &str,
     max_links: usize,
-    zones: &dyn ZoneRules,
+    zones: &dyn CivilWall,
 ) -> Result<Vec<SnippetLink>, BookingRefusal> {
     let offered: BTreeMap<u64, u64> = mask.slots.iter().rev().map(|slot| (slot.start_utc, slot.end_utc)).collect();
     let distinct: std::collections::BTreeSet<u64> = selected_start_utc.iter().copied().collect();
@@ -62,13 +62,13 @@ pub fn snippet_links(
         return Err(surface("invalid public-face booking URL or hint"));
     }
     // Checked even for an empty mask: an unknown zone never silently becomes UTC.
-    zones.utc_to_wall(mask.window_start_utc, visitor_tz).map_err(|_| surface("invalid booking snippet timezone"))?;
+    zones.civil(mask.window_start_utc, visitor_tz).map_err(|_| surface("invalid booking snippet timezone"))?;
     selected_start_utc
         .iter()
         .map(|start| {
             let end = *offered.get(start).ok_or_else(|| surface("snippet time is not an offered slot"))?;
-            let wall = zones.utc_to_wall(*start, visitor_tz).map_err(|_| surface("invalid booking snippet timezone"))?;
-            let utc = zones.utc_to_wall(*start, "UTC").map_err(|_| surface("invalid booking snippet instant"))?;
+            let wall = zones.civil(*start, visitor_tz).map_err(|_| surface("invalid booking snippet timezone"))?;
+            let utc = zones.civil(*start, "UTC").map_err(|_| surface("invalid booking snippet instant"))?;
             Ok(SnippetLink {
                 label: format!("{} {visitor_tz} ({} UTC)", wall_text(&wall), wall_text(&utc)),
                 href: format!(
@@ -83,7 +83,7 @@ pub fn snippet_links(
 
 /// The selection a link names, when the link is this page's and its query is exactly the closed form.
 #[must_use]
-pub fn snippet_selection_from_url(href: &str, page_token: &str, zones: &dyn ZoneRules) -> Option<SnippetSelection> {
+pub fn snippet_selection_from_url(href: &str, page_token: &str, zones: &dyn CivilWall) -> Option<SnippetSelection> {
     let (page_url, query) = href.split_once('?')?;
     if !valid_public_page_url(page_url, page_token) {
         return None;
@@ -94,13 +94,13 @@ pub fn snippet_selection_from_url(href: &str, page_token: &str, zones: &dyn Zone
 /// The one closed parser of a link's query: four fields in order, each once, canonical percent-encoding, a
 /// non-blank event type, `start < end`, and a zone the tables know. A query of any length parses.
 #[must_use]
-pub fn parse_snippet_query(query: &str, zones: &dyn ZoneRules) -> Option<SnippetSelection> {
+pub fn parse_snippet_query(query: &str, zones: &dyn CivilWall) -> Option<SnippetSelection> {
     let mut parts = query.split('&');
     let event_type = decode_component(parts.next()?.strip_prefix("event_type=")?)?;
     let start_utc = parts.next()?.strip_prefix("start_utc=")?.parse().ok()?;
     let end_utc = parts.next()?.strip_prefix("end_utc=")?.parse().ok()?;
     let visitor_tz = decode_component(parts.next()?.strip_prefix("visitor_tz=")?)?;
-    if parts.next().is_some() || event_type.trim().is_empty() || start_utc >= end_utc || zones.utc_to_wall(start_utc, &visitor_tz).is_err() {
+    if parts.next().is_some() || event_type.trim().is_empty() || start_utc >= end_utc || zones.civil(start_utc, &visitor_tz).is_err() {
         return None;
     }
     Some(SnippetSelection { event_type, start_utc, end_utc, visitor_tz })

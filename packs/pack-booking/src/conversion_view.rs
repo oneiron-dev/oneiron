@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::civil_time::ZoneRules;
+use crate::civil_time::CivilWall;
 use crate::refusal::BookingRefusal;
 use crate::snippet_links::snippet_links;
 use crate::solver::{RankedSlot, SlotMask};
@@ -144,8 +144,8 @@ pub struct ZonedTime {
 
 /// # Errors
 /// `Surface` for a zone the tables do not know: never a UTC label instead.
-pub fn zoned_time(utc: u64, zone: &str, zones: &dyn ZoneRules) -> Result<ZonedTime, BookingRefusal> {
-    let wall = zones.utc_to_wall(utc, zone).map_err(|_| BookingRefusal::Surface("invalid booking display zone".to_owned()))?;
+pub fn zoned_time(utc: u64, zone: &str, zones: &dyn CivilWall) -> Result<ZonedTime, BookingRefusal> {
+    let wall = zones.civil(utc, zone).map_err(|_| BookingRefusal::Surface("invalid booking display zone".to_owned()))?;
     Ok(ZonedTime {
         utc,
         zone: zone.to_owned(),
@@ -171,7 +171,7 @@ pub fn display_zones(
     host_zone: &str,
     location: MeetingLocation,
     requested_lock: bool,
-    zones: &dyn ZoneRules,
+    zones: &dyn CivilWall,
 ) -> Result<(ZonedTime, ZonedTime, bool), BookingRefusal> {
     if requested_lock && location != MeetingLocation::Physical {
         return Err(invalid_config());
@@ -200,7 +200,7 @@ pub fn slots_snippet(
     copy: SnippetCopy<'_>,
     policy: &ConversionPolicy,
     slots_page_size: usize,
-    zones: &dyn ZoneRules,
+    zones: &dyn CivilWall,
 ) -> Result<String, BookingRefusal> {
     policy.validate()?;
     if selected_starts_utc.is_empty()

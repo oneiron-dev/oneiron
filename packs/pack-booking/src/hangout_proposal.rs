@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::civil_time::ZoneRules;
+use crate::civil_time::CivilWall;
 use crate::event_type::EventType;
 use crate::refusal::BookingRefusal;
 use crate::solver::RankedSlot;
@@ -109,7 +109,7 @@ pub struct ProposalChoice {
 
 /// The shortlist a proposal freezes: by rank, then start; at most `max_choices`; numbered from 0.
 #[must_use]
-pub fn curated_shortlist(slots: &[RankedSlot], visitor_tz: &str, max_choices: u16, zones: &dyn ZoneRules) -> Vec<ProposalChoice> {
+pub fn curated_shortlist(slots: &[RankedSlot], visitor_tz: &str, max_choices: u16, zones: &dyn CivilWall) -> Vec<ProposalChoice> {
     let mut ordered = slots.to_vec();
     ordered.sort_by(|left, right| right.rank.total_cmp(&left.rank).then(left.start_utc.cmp(&right.start_utc)));
     ordered.truncate(usize::from(max_choices));
@@ -123,8 +123,8 @@ pub fn curated_shortlist(slots: &[RankedSlot], visitor_tz: &str, max_choices: u1
 /// `2026-10-30 14:00-14:30 Asia/Tokyo`, or with both dates when it crosses midnight. A zone the tables do not know
 /// labels the slot in UTC: no proposal is refused for its label.
 #[must_use]
-pub fn choice_label(slot: &RankedSlot, visitor_tz: &str, zones: &dyn ZoneRules) -> String {
-    let walls = |zone: &str| Some((zones.utc_to_wall(slot.start_utc, zone).ok()?, zones.utc_to_wall(slot.end_utc, zone).ok()?));
+pub fn choice_label(slot: &RankedSlot, visitor_tz: &str, zones: &dyn CivilWall) -> String {
+    let walls = |zone: &str| Some((zones.civil(slot.start_utc, zone).ok()?, zones.civil(slot.end_utc, zone).ok()?));
     let Some((zone, (start, end))) =
         walls(visitor_tz).map(|walls| (visitor_tz, walls)).or_else(|| walls("UTC").map(|walls| ("UTC", walls)))
     else {

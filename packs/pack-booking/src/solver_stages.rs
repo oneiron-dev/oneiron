@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::civil_time::{
-    ZoneRules, civil_date_text, host_zone_refusal, local_day, local_weekday_minute, wall_window_to_utc, week_of,
+    ZoneRules, host_zone_refusal, local_day, local_weekday_minute, wall_window_to_utc, week_of,
     weekday_of,
 };
 use crate::constraint::Constraint;
@@ -401,7 +401,7 @@ pub fn rank_and_emit(
         slots: ranked,
         flex_used: false,
         host_bindings,
-        full_days: filled.into_iter().map(|(day, cap)| FullDay { date: civil_date_text(day), cap }).collect(),
+        full_days: filled.into_iter().map(|(day, cap)| FullDay { day, cap }).collect(),
     }
 }
 

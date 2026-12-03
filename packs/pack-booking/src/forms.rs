@@ -89,10 +89,11 @@ pub enum CapShown {
     Weekly,
 }
 
-/// A day of the visitor's zone that a cap filled: its date as the solver says it, and the cap.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// A day of the visitor's zone that a cap filled: the day's number since 1970-01-01 on the visitor's wall, and
+/// the cap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FullDayShown {
-    pub date: String,
+    pub day: i64,
     pub cap: CapShown,
 }
 

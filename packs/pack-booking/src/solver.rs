@@ -60,10 +60,11 @@ pub enum BookingCapKind {
     Weekly,
 }
 
-/// A visitor-local date a meeting cap filled.
+/// A day of the visitor's wall that a meeting cap filled: the day's number since `1970-01-01` on that wall (the
+/// old form said the date as text; the civil date of a day is `calendar`'s to say, BOOK-N1).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FullDay {
-    pub date: String,
+    pub day: i64,
     pub cap: BookingCapKind,
 }
 
@@ -386,7 +387,7 @@ mod tests {
         let booked = MONDAY + 9 * 3_600;
         let result = solve(&row, &request(MONDAY, MONDAY + 2 * DAY - 1), MONDAY - DAY, &[("host-a".to_owned(), vec![])], &[booked], &[]);
         assert!(result.slots.iter().all(|slot| slot.start_utc >= MONDAY + DAY));
-        assert_eq!(result.full_days, vec![FullDay { date: "2026-03-02".to_owned(), cap: BookingCapKind::Daily }]);
+        assert_eq!(result.full_days, vec![FullDay { day: 20_514, cap: BookingCapKind::Daily }]);
         // Lifted, the same day is offered.
         let plan = plan_solve(&row, &request(MONDAY, MONDAY + 2 * DAY - 1), MONDAY - DAY, None, MeetingCaps::Lift, 8, &TestZones).unwrap().unwrap();
         assert_eq!(plan.count_read_span, None);
