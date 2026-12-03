@@ -212,3 +212,80 @@ fn a_visitors_move_far_ahead_does_not_buy_back_a_late_cancels_full_refund_and_a_
     vault.ticks(2);
     assert_eq!(ledger(&mut vault, opened.reference).refunds.iter().map(|(_, amount)| *amount).collect::<Vec<_>>(), vec![AMOUNT / 2]);
 }
+
+/// Sentence 6 with a deposit: a host's cancel heard from `calendar` and a visitor's cancel, in both orders, give
+/// ONE owed amount: the first cancel's. NOT in it: an echo of the owner's own cancel (#10364 is calendar's).
+#[test]
+fn a_hosts_cancel_heard_from_calendar_and_a_visitors_cancel_in_both_orders_give_one_owed_amount() {
+    use pack_calendar::forms::{EventPutOutput, EventRef};
+    let mut vault = paid_vault();
+    let page = paid_page(&mut vault);
+    // Two bookings inside the notice (a visitor's cancel owes half), captured.
+    let now = vault.now() / 1_000;
+    let hours: Vec<u64> = (now / HOUR + 1..now / HOUR + 24).map(|hour| hour * HOUR).filter(|start| (9..17).contains(&((start % DAY) / HOUR))).take(2).collect();
+    let mut booked_with_deposit = Vec::new();
+    for (who, start) in [("ada", hours[0]), ("bob", hours[1])] {
+        let held = hold(&mut vault, &page, who, start);
+        let opened = checkout(&mut vault, &page, who, &held);
+        authorise(&mut vault, opened.reference);
+        booked_with_deposit.push((opened.reference, confirm(&mut vault, &page, who, &held, start)));
+    }
+    vault.tick_after(60_000);
+    vault.ticks(2);
+    let (first_reference, first) = booked_with_deposit[0].clone();
+    let (second_reference, second) = booked_with_deposit[1].clone();
+    let (first_event, second_event) = (first.booking.expect("booked"), second.booking.expect("booked"));
+    assert_eq!(deposit_of(&mut vault, first_event).state, DepositState::Captured { amount_minor: AMOUNT });
+
+    // The host first (said in calendar, heard): all is owed. The visitor's cancel after it changes nothing.
+    let _: EventPutOutput = vault.owner(pack_calendar::verbs::EVENT_CANCEL, &EventRef { event: first_event }, home());
+    vault.ticks(3);
+    assert_eq!(deposit_of(&mut vault, first_event).state, DepositState::RefundDue { amount_minor: AMOUNT }, "the heard host's cancel owes all");
+    let after: Cancelled = vault.owner(verbs::CANCEL, &CancelAsk { booking: first_event, token: first.cancel_token.clone() }, home());
+    assert_eq!(after.refund_owed_minor, AMOUNT, "the visitor's cancel after it answers what is owed and lowers nothing");
+    vault.tick_after(60_000);
+    vault.ticks(2);
+    assert_eq!(ledger(&mut vault, first_reference).refunds.iter().map(|(_, amount)| *amount).collect::<Vec<_>>(), vec![AMOUNT], "one refund of all");
+
+    // The visitor first (inside the notice: half). The host's cancel heard after it changes nothing.
+    let cancelled: Cancelled = vault.owner(verbs::CANCEL, &CancelAsk { booking: second_event, token: second.cancel_token.clone() }, home());
+    assert_eq!(cancelled.refund_owed_minor, AMOUNT / 2);
+    vault.ticks(3);
+    assert_eq!(deposit_of(&mut vault, second_event).state, DepositState::RefundDue { amount_minor: AMOUNT / 2 }, "what the pack hears of the cancelled event owes nothing more");
+    vault.tick_after(60_000);
+    vault.ticks(2);
+    assert_eq!(ledger(&mut vault, second_reference).refunds.iter().map(|(_, amount)| *amount).collect::<Vec<_>>(), vec![AMOUNT / 2], "one refund of the late part");
+}
+
+/// The erase of an event takes its deposit's row with the booking's other rows; the erase of a page takes its
+/// published state, its holds and its checkouts.
+#[test]
+fn the_erase_of_an_event_takes_its_deposits_row_and_the_erase_of_a_page_takes_its_state_its_holds_and_its_checkouts() {
+    use core_pack_api::rows::memory::TABLE_ENTITY;
+    let mut vault = paid_vault();
+    let page = paid_page(&mut vault);
+    let day = tomorrow(&vault) + 2 * DAY;
+    let held = hold(&mut vault, &page, "ada", day + 9 * HOUR);
+    let opened = checkout(&mut vault, &page, "ada", &held);
+    authorise(&mut vault, opened.reference);
+    let event = confirm(&mut vault, &page, "ada", &held, day + 9 * HOUR).booking.expect("booked");
+    vault.tick_after(60_000);
+    vault.ticks(2);
+    // A second session's open checkout and hold stand under the page.
+    let other = hold(&mut vault, &page, "bob", day + 10 * HOUR);
+    checkout(&mut vault, &page, "bob", &other);
+    let under = |vault: &mut Vault, id: Id| -> Vec<String> { own_rows(vault).into_iter().filter(|(key, _)| key.key.starts_with(&id.to_stored())).map(|(_, row)| row.kind.as_str().to_owned()).collect() };
+    let of_event = under(&mut vault, event);
+    assert!(of_event.contains(&kinds::DEPOSIT.as_str().to_owned()) && of_event.contains(&kinds::BOOKING.as_str().to_owned()), "the deposit's and the booking's rows stand under the event: {of_event:?}");
+    vault.erase(&RowKey::by_id(TABLE_ENTITY, event), home());
+    assert!(under(&mut vault, event).is_empty(), "the erase of the event took every row of the pack under it");
+
+    let of_page = under(&mut vault, page.page);
+    for kind in [kinds::PAGE_STATE, kinds::HOLD, kinds::DEPOSIT] {
+        assert!(of_page.contains(&kind.as_str().to_owned()), "a row of {kind} stands under the page: {of_page:?}");
+    }
+    vault.erase(&RowKey::by_id(TABLE_ENTITY, page.page), home());
+    assert!(under(&mut vault, page.page).is_empty(), "the erase of the page took its state, its holds and its checkouts");
+    let query = SlotsQuery { page: page.page, page_token: page.token.clone(), event_type: page.event_type, from_utc: day, to_utc: day + DAY - 1, visitor_zone: "UTC".to_owned(), duration_min: None, cursor: None };
+    assert_eq!(refusal_word(vault.owner_answer(verbs::SLOTS, &query, home())), words::PAGE_GONE.as_str());
+}

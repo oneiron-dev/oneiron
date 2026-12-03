@@ -1,9 +1,9 @@
 # pack-booking: notes of the first build
 
 The three numbers (on the builders' machine, `tools/crate_seconds.sh pack-booking`, three runs, 4 jobs): `cargo check`
-after a one-line edit 0.72 s; the tests 2.74 s (109 tests: 85 in the crate, 24 doors through the base host in one
-binary); 8,586 lines of Rust in the crate (7,287 under `src/`, of which about 1,370 are the pure modules' own tests;
-1,299 under `tests/`).
+after a one-line edit 0.72 s; the tests 2.74 s (111 tests: 85 in the crate, 26 doors through the base host in one
+binary); 8,660 lines of Rust in the crate (7,287 under `src/`, of which about 1,370 are the pure modules' own tests;
+1,373 under `tests/`).
 
 Built in this run: the declaration, the forms, the body (`src/body/`: `mod.rs` the shared parts and the solve,
 `terms.rs` the owner's terms, `moves.rs` the moves of a booking, the hearing and the work, `deposit.rs` the deposit),
@@ -18,9 +18,9 @@ and the doors. The pure modules were ported before it (`PORTED.md`).
 | 3 | PASSED in part | `doors::a_press_with_a_forged_token_writes_nothing_and_leaves_a_refusals_receipt_and_a_visitors_read_has_no_field_of_an_event`. NOT PASSED: "a good one leaves a receipt that names the door" (G24: no door for a press that proves a token; a press is a call of a holder of the verb's power). |
 | 4 | PASSED against the test filler; NOT PASSED as designed (G58) | `deposits::a_deposit_through_a_test_filler_of_booking_payment_...`: checkout, authorised, confirm, captured once; the refund's answer is lost while the far side takes it, a close, a reopen and a tick: the look-up finds it, one refund asked once; what went back is not above what came in. Counted at the far side (`teller.ledger`). The amounts stand in the deposit's row as the port's answers proved them, NOT as entries of a line (G58). |
 | 5 | PASSED | `deposits::a_checkout_that_is_not_confirmed_is_voided_at_its_leases_end_also_when_the_job_fires_late` (hours late, across a close and a reopen). |
-| 6 | PASSED in part | `hearing::a_hosts_cancel_heard_from_calendar_and_a_visitors_cancel_in_both_orders_give_one_cancel`: one cancel and one state in both orders. The heard host's cancel owes the deposit back whole in code (`moves.rs`, `heard`), NOT proved by a door with a deposit. NOT PASSED: "an echo of the owner's own cancel owes nothing" (#10364 is calendar's; no door here makes an echo). |
+| 6 | PASSED against the test filler, but its echo | `deposits::a_hosts_cancel_heard_from_calendar_and_a_visitors_cancel_in_both_orders_give_one_owed_amount`: the host first (heard: all is owed; the visitor's cancel after it lowers nothing; one refund of all at the far side), and the visitor first (the late part; what is heard after owes nothing more; one refund of the late part). The state alone: `hearing::a_hosts_cancel_heard_from_calendar_and_a_visitors_cancel_in_both_orders_give_one_cancel`. NOT PASSED: "an echo of the owner's own cancel owes nothing" (#10364 is calendar's; no door here makes an echo). The amounts: G58, as in 4. |
 | 7 | NOT PASSED: not started | The waitlist (two kinds, three verbs, one job) is not built. |
-| 8 | PASSED in part | `readers::a_member_with_no_power_at_the_pages_place_reads_no_hold_token_or_booking_and_the_erase_of_the_event_takes_its_claims_its_booking_row_and_its_tokens`: no power in the place; the powers in another place (the body cuts its own tables to the call's place); the erase with the body switched off, proved by a scan of every stored row for the booker's address and the event's id. NOT PASSED: "the erase is refused with a named Setting while a refund is owed" (BOOK-N4); the deposit's row going with the erase is declared (`goes_with`) and not proved by a door. |
+| 8 | PASSED in part | `readers::a_member_with_no_power_at_the_pages_place_reads_no_hold_token_or_booking_and_the_erase_of_the_event_takes_its_claims_its_booking_row_and_its_tokens`: no power in the place; the powers in another place (the body cuts its own tables to the call's place); the erase with the body switched off, proved by a scan of every stored row for the booker's address and the event's id. The deposit's row: `deposits::the_erase_of_an_event_takes_its_deposits_row_and_the_erase_of_a_page_takes_its_state_its_holds_and_its_checkouts`. NOT PASSED: "the erase is refused with a named Setting while a refund is owed" (BOOK-N4). |
 | 9 | PASSED in part | A secret leaving: the pack's rows keep digests only (`doors::two_visitors_...` scans every table for each token; the tokens stand in the Gate's kept answers, see below). NOT PASSED: "a refund holds on the deposit's line before the port call" (G58); "with the page's line empty `booking.constraint.parse` makes no model call" (the verb is not built; MW-1); "a lapsed hold is the only row lost at a hand-over" (G107, no second machine tried). |
 
 The four every pack owes: installed and used with no step by hand (every door); close, reopen and tick
@@ -98,8 +98,8 @@ private receipts and side tables; the hand-over by lists; the private list of du
 ## What stays after an erase, and why
 
 - The erase of an EVENT takes the booking's row, its three token rows, its deposit's row and the pack's claims
-  about it (`goes_with`, and a claim's key starts with its subject). Proved for all but the deposit's row.
-- The erase of a PAGE takes its published state, its holds and its checkouts (`erased_with`). Not proved by a door.
+  about it (`goes_with`, and a claim's key starts with its subject). Proved by two doors.
+- The erase of a PAGE takes its published state, its holds and its checkouts (`erased_with`). Proved by a door.
 - What stays: a hold's row and a checkout's row of a booking whose event was erased (ids, digests and moments under
   the page; no word; the sweep deletes the hold at its end); the filler's row (a pack's name); the event type and
   the page themselves (entities of Memory's, erased by hand). The Gate's kept answer of a confirm holds the tokens
