@@ -197,8 +197,9 @@ fn with_the_key_at_its_default_an_ask_whose_text_asks_for_a_password_is_refused_
 }
 
 /// Sentence 6, the half the core carries today: Memory's delete of a task takes its facts, results and reports,
-/// and of an ask its answers and its settlement. The caller's pick for the CHILDREN (cascade or promote) is not
-/// in the core's delete: that half is not passed (need TASK-DEL).
+/// and of an ask its answers and its settlement. The caller's pick for the CHILDREN (cascade or promote): TASK-DEL's
+/// Memory half has landed, the Gate's half not (TASK-DEL-GATE): the core's delete takes no pick through the base
+/// host, so that half is not passed and the pack declares no parent field.
 #[test]
 fn memorys_delete_of_a_task_removes_its_facts_results_and_reports_and_of_an_ask_its_answers_and_settlement() {
     use core_gate::core_body::part_a::memory as memory_verbs;
