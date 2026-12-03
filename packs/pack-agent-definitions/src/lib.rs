@@ -27,7 +27,7 @@ mod tests;
 pub use body::AgentDefinitionsBody;
 /// The keys of a definition's rows, for a caller that names them in `ActInput::binds` (the core's landings 61 and
 /// 70): the state row (on or off, retired, the newest version), a version's entity and a version's form row.
-pub use body::{form_key, state_key, version_key};
+pub use body::{admitted_agent_id, agent_name, form_key, state_key, version_key};
 pub use declaration::{DEFAULT_SEAT, VERSION, declaration};
 
 use core_pack_api::base::fingerprint::Purpose;
@@ -49,7 +49,7 @@ pub mod kinds {
     /// One row per definition: on or off, retired, its newest version. Ids, numbers and states only.
     pub const STATE: Name = Name::new("agentdef.state");
     /// This resident, or this child run, was made from this version, by whom. Written once, keyed by the
-    /// definition's id first. No verb writes it yet: the admit waits for ADEF-NEW-6, the spawn is `agent-dispatch`'s.
+    /// definition's id first, then the agent's. `agentdef.admit` writes it for a resident; a spawn is `agent-dispatch`'s.
     pub const MADE: Name = Name::new("agentdef.made");
 }
 
@@ -112,8 +112,8 @@ pub mod purposes {
     pub const ALL: &[Name] = &[Name::new("agentdef.definition")];
 }
 
-/// The words a done act's receipt ends in (`Answer::ending_in`). The brief's `admitted` and `narrowed` wait for
-/// the admit (ADEF-NEW-6) and the narrowing (ADEF-NEW-1, G31): no code says them yet, so they are not declared.
+/// The words a done act's receipt ends in (`Answer::ending_in`). The brief's `narrowed` waits for the narrowing
+/// (ADEF-NEW-1, G31): no code says it yet, so it is not declared.
 pub mod receipt_words {
     use core_pack_api::base::register::Name;
     pub const SAVED: Name = Name::new("agentdef.receipt.saved");
@@ -124,12 +124,13 @@ pub mod receipt_words {
     /// An agent's new definition that names a model choice or reaches past the act's slice: saved off, a proposal
     /// no dispatch runs until the Owner's `agentdef.set_on` (old `agent_def/doors.rs`, FIX 4472).
     pub const PROPOSED: Name = Name::new("agentdef.receipt.proposed");
-    pub const ALL: &[Name] = &[SAVED, FORKED, ON, OFF, RETIRED, PROPOSED];
+    /// One agent was admitted from a version, in the caller's own act (`agentdef.admit`).
+    pub const ADMITTED: Name = Name::new("agentdef.receipt.admitted");
+    pub const ALL: &[Name] = &[SAVED, FORKED, ON, OFF, RETIRED, PROPOSED, ADMITTED];
 }
 
-/// The words a refusal of this pack can end in. The brief's `agentdef.off` (a spawn from a definition that is off,
-/// `agent-dispatch`'s) and `agentdef.unknown_skill` (a check against the skills pack's names) wait for the code that
-/// says them: they are not declared.
+/// The words a refusal of this pack can end in. The brief's `agentdef.unknown_skill` (a check against the skills
+/// pack's names) waits for the code that says it: it is not declared.
 pub mod words {
     use core_pack_api::base::register::Name;
     /// The input's arguments do not decode as the verb's input form.
@@ -149,6 +150,9 @@ pub mod words {
     pub const NOT_THE_NEWEST: Name = Name::new("agentdef.not_the_newest");
     /// The definition is retired: nothing new is made from it and it is not saved again.
     pub const RETIRED: Name = Name::new("agentdef.retired");
+    /// The definition is off: nothing is made from it until the Owner's `agentdef.set_on` (an admit here; a spawn
+    /// is `agent-dispatch`'s).
+    pub const OFF: Name = Name::new("agentdef.off");
     /// An agent's save only creates: it saves no new version of a stored definition and forks none (old
     /// `agent_def/doors.rs`: "agent-authored definitions cannot assert fork lineage").
     pub const AGENT_CREATES_ONLY: Name = Name::new("agentdef.agent_creates_only");
@@ -167,6 +171,7 @@ pub mod words {
         FIELD_EMPTY,
         NOT_THE_NEWEST,
         RETIRED,
+        OFF,
         AGENT_CREATES_ONLY,
         NOT_BUILT,
         STORED_UNREADABLE,

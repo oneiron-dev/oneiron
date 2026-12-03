@@ -8,6 +8,7 @@
 //! `agentdef.definition` with the origin [`version_origin`] (`<definition id, hex>/v<number>`).
 
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::ContentHash;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::{Moment, Place};
@@ -143,22 +144,24 @@ pub struct Switched {
     pub still_to_narrow: Vec<Id>,
 }
 
-/// `agentdef.admit`: admit a resident from a version (`None`: the newest) at the frame's place (a project), named
-/// on `machine`.
+/// `agentdef.admit`: make ONE agent from one saved version of a definition, in the caller's own act at the
+/// definition's place. The version is named: the ask of a held admission shows its digest, label and Grant.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdmitArgs {
     pub definition: Id,
-    pub version: Option<u32>,
-    pub machine: Id,
-    /// The resident's name shown to people.
-    pub label: String,
+    pub version: u32,
 }
 
-/// What `admit` answers: People's invitation, and the `made` row's key.
+/// What `admit` answers: the agent the core admitted (a person of People's), the version it is made from, and that
+/// version's digest (the one the ask showed). The `made` row is keyed by the definition's id, then the agent's.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Admitted {
-    pub invitation: Id,
-    pub made: Id,
+    pub agent: Id,
+    pub from: VersionRef,
+    pub digest: ContentHash,
+    /// `agentdef.off` or `agentdef.retired` when the definition was set off or retired while the admission was held:
+    /// the core applied it at the yes, so the agent is in and its `made` row stands. An answer, never stored.
+    pub definition_stopped: Option<Name>,
 }
 
 /// `agentdef.get`: one version (`None`: the newest) of one definition at the call's place.

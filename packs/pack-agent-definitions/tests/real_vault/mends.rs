@@ -45,11 +45,12 @@ fn a_write_called_from_the_world_on_a_definition_saved_in_a_project_changes_no_r
     assert_eq!(listed.len(), 1);
 }
 
-/// Sentence 9, as the chief ruled (LEAD-RULING-FILLER-GRANT): on the declaration the vault holds installed, the pack
-/// asks nothing but the entry power of the port it fills; no verb leaves the Store, none moves money, none sends a
-/// request (so none with a secret).
+/// Sentence 9, as ruled for a filler (LEAD-RULING-FILLER-GRANT): on the declaration the vault holds installed, the
+/// pack asks the entry power of the port it fills and `people.invite`, the ceiling the core judges its admit's nested
+/// `pack.admit_agent_of_act` under (a holder on the way of a person's act); it has no job, so no act of its own
+/// can use either; no verb leaves the Store, none moves money, none sends a request (so none with a secret).
 #[test]
-fn the_installed_declaration_asks_nothing_but_the_entry_power_of_the_port_it_fills() {
+fn the_installed_declaration_asks_only_the_fillers_entry_power_and_the_invite_its_admit_is_judged_under() {
     let mut vault = Vault::installed();
     vault.close();
     let store = vault.machine.closed_store();
@@ -60,7 +61,9 @@ fn the_installed_declaration_asks_nothing_but_the_entry_power_of_the_port_it_fil
     assert_eq!(installed.pin(), declaration().pin(), "the vault holds the declaration the pack ships");
     let fillers: Vec<_> = installed.verbs.iter().filter(|v| v.fills.as_ref().is_some_and(|f| f.port == HUB_TAKER)).map(|v| v.power.clone()).collect();
     assert_eq!(installed.ports_filled, [HUB_TAKER]);
-    assert_eq!(installed.grant_asked.powers.iter().cloned().collect::<Vec<_>>(), fillers, "it asks the entry power of the port it fills, and nothing else");
+    let asked: Vec<_> = fillers.into_iter().chain([core_pack_api::decls::grant::powers::INVITE]).collect();
+    assert_eq!(installed.grant_asked.powers.iter().cloned().collect::<Vec<_>>(), asked, "the filler's entry power and the admit's invite ceiling, nothing else");
+    assert!(installed.jobs.is_empty(), "no job: no act the pack starts itself can use what it asks");
     assert!(installed.requests.shapes.is_empty(), "no request leaves the vault, with a secret or without");
     assert!(installed.ports_offered.is_empty() && installed.sealed_formats.is_empty(), "no port of its own, no sealed format");
     assert!(installed.verbs.iter().all(|v| v.money.is_none() && v.ports.is_empty() && v.losses.is_empty()), "no money, no port called, no loss");
@@ -158,9 +161,9 @@ fn a_second_machine_without_the_set_on_power_is_refused_and_nothing_is_on_after_
     }
 }
 
-/// `agentdef.seat_of`, asked by `agent-dispatch`: declared and answered through the base host. No verb writes a `made`
-/// row yet (ADEF-NEW-6), so for an agent of the vault it answers `agentdef.no_such_agent` rather than a guessed mapping.
-/// (The door for an agent made from a definition, on, then off, then retired, waits for that writer.)
+/// `agentdef.seat_of`, asked by `agent-dispatch`: declared and answered through the base host. An agent of the vault
+/// that no `made` row names answers `agentdef.no_such_agent` rather than a guessed mapping (an admitted resident's
+/// seat is read in the admit's test).
 #[test]
 fn seat_of_an_agent_no_definition_names_answers_no_such_agent() {
     let mut vault = Vault::installed();
