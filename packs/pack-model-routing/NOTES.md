@@ -779,7 +779,7 @@ tree `dispatch_byoa/validate.rs` and `connector.rs`, `llm/manifest.rs` and `llm/
 
 ## The sixteenth run (a mend run of the second reading of the fourteenth run, after landing 93): what changed and why
 - THE NUMBERS (measured on the builders' machine): 7,305 lines of Rust, 3,482 of them tests (`tools/check_budget.py`).
-  The run added 48 lines of code and took out 39, added 74 lines of tests and took out 72. No old line is newly
+  The run added 51 lines of code and took out 40, added 79 lines of tests and took out 74. No old line is newly
   ported. `cargo check -p pack-model-routing` after a one-line edit: 4.2 s (load about 13 on 30 threads).
   `cargo test -p pack-model-routing`: 155 tests (88 of the crate, 67 through the base host in one binary), all pass,
   4.4 s to 16.8 s by the load.
@@ -818,6 +818,11 @@ tree `dispatch_byoa/validate.rs` and `connector.rs`, `llm/manifest.rs` and `llm/
   the code: where no turn stands the attempt binds its fill to the offer's row, which the held call did not name.
   A row that is absent cannot be bound (an envelope names a version). The way that needs no core: the caller calls
   `model.bind` once, outside its held call, so that the turn stands at its ask. Not proven by a door.
+- THE WORD AN ATTEMPT WAS TOLD. A caller met `model.not_confirmed` after a fill whose FIRST call was refused with a
+  word outside the lists of refusals from before a filler's entry (`FailureClass::of_refused_fill`). The walk dropped
+  that word; its text now ends "(the attempt was told: ...)". No word was added to the lists: a word enters them only
+  with a door that proves it comes before anything is handed to the filler. That door is not built.
+- THE DOOR OF ROWS CHANGED IN A HOLD proves the offer's, the provider's and the model's row.
 - PUTS AGAIN (landing 79): no row of this pack is put with a source; the turn, the cooldown rows and the here rows
   are put again with none. `CoreCalls::inner_outcome` (the need MR-12, built by the core): not taken up in this
   run; the door that pins the walk's `model.not_confirmed` after a removed row stands as it was.
