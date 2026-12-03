@@ -1,11 +1,13 @@
 # pack-experiment-loop: notes (the first build, the first mend run after its second reading, and the second mend run after its third)
 
-**The three numbers** (on the builders' machine, at the end of the mend run): `cargo check -p pack-experiment-loop`
-after a one-line edit 0.88, 0.90 and 0.96 s (three runs, load about 7) (budget 10 s); its tests 7.64, 3.09 and 3.04 s (the first of the three built the test binary again; the binary of the doors runs 2.5 to 4.1 s) (85 unit tests, 42 doors through the base
-host in ONE binary); 11,220 lines of Rust in the crate (budget 40,000). The first build added 2,545 lines of
-code and 1,197 of tests, and a second run the three ported modules of 494 lines; the mend run added 1,092 lines of
-code and took 270 away (822 more), and added 772 lines of tests and took 49 away (723 more); the pure modules ported
-before are the rest (`PORTED.md`).
+**The three numbers** (on the builders' machine, at the end of the second mend run, load about 30):
+`cargo check -p pack-experiment-loop` after a one-line edit 1.00 and 0.79 s (budget 10 s); its tests 17.7 s for the
+whole command at that load (the binary of the doors ran 3.1 to 6.3 s over the run's five full runs) (86 unit tests,
+48 doors through the base host in ONE binary); 11,576 lines of Rust in the crate (budget 40,000). The first build
+added 2,545 lines of code and 1,197 of tests, and a second run the three ported modules of 494 lines; the first
+mend run added 1,092 lines of code and took 270 away (822 more), and added 772 lines of tests and took 49 away
+(723 more); the second mend run added 226 lines of code and took 77 away (149 more), and added 222 lines of tests
+and took 15 away (207 more); the pure modules ported before are the rest (`PORTED.md`).
 
 The pack is the engine's one improver: a campaign tries a candidate of any target against the axes of a goal and
 writes a verdict for one candidate hash, one incumbent hash and one revision of the goal. It admits nothing.
@@ -89,11 +91,22 @@ Each mended line has a door through the base host that was run red before its me
   that is no longer ready before it asks the filler. NOT DONE: the door for a make held while a parent of a weave
   is pruned; a fill's envelope still carries ONE row (the campaign's for a make, the case's for a run, none for an
   axis value): the need EXP-N5.
-- A PAID RUN ASKED TWICE: NOT DONE. A run whose answer is "done, not at hand" still refuses the whole measure or
-  confirm, and the next act runs every case of both arms again. What it takes: each run in a nested act of the
-  pack's own that commits a row keyed by (campaign, version, cohort, case) with the output's row key and its
-  measures, written from the case and the candidate, read before the filler is asked. That is one more verb in the
-  declaration and one more act for each run; it was not started in this run's minutes.
+- A PAID RUN ASKED TWICE: MENDED. Each run is made by a nested act of the pack's own, `experiment.run.keep`, which
+  commits one row of the new kind `experiment.run` for (campaign, cohort, version, case): the row the output stands
+  in and each measure by its axis's fingerprint, no word of the output. The row is keyed under the campaign and
+  written from the case's source, so it goes with either's erase. A kept run is answered as it stands and the
+  filler is asked for nothing. The scoring act makes the nested call EVERY time, also for a run it is shown as
+  kept: an act that runs again must make the same calls in the same order (a first cut that read the kept row
+  first was refused by the core with `gate.call_id_reused`). When the nested answer is "done, not at hand" the
+  kept row is read if the act is shown it; if not, the act is refused and, said again, reads it (that branch is
+  read and not run: no door makes the core give that answer). WHAT CHANGES FOR A CALLER: a measure said again for
+  the same candidate and cohort asks the filler for no run it already made; one more act for each run. Door:
+  `third_reading::a_confirm_cut_after_two_of_its_four_runs_is_finished_by_the_next_act_with_two_more_runs_counted_at_the_filler`
+  (run red: two runs counted twice at the filler). Two doors follow the new rule: sentence 8's door counts the
+  candidate's kept runs before the campaign's erase and none after; the door on an axis named twice shows it on a
+  fresh cohort. NOT PROVED: a kept run after its OUTPUT's row was erased (the row names the output and is not
+  written from it: the nested act is not shown a row the fill just committed, EXP-N1); the scoring then refuses
+  with `experiment.output_not_shown` for a labelled case, and nothing runs that case again.
 - Sentence 3 is proved FOR THE FILLER'S READS ONLY (see the table): the test set-up offers no record of the reads
   another path makes, so no assertion was added.
 
@@ -178,8 +191,8 @@ keeps; every one but the two noted in its commit was run red before its mend.
 
 ## What is NOT done, each with its reason
 
-- From the third reading, not reached in the second mend run, each as the reading found it: a paid run asked
-  twice (above); the door for a held make of a weave; the authored and the project rules of a goal still not fed
+- From the third reading, not reached in the second mend run, each as the reading found it: the door for a held
+  make of a weave; the authored and the project rules of a goal still not fed
   to the trade-off's ladder (`TradeoffInputs` gets none); the axes of the runs still scored as raw averages over
   matched pairs, with no paired estimate; `experiment.select` does not use the estimator of `parent_selection`;
   no pinned digest of a cohort's members; the archive's lines of `output_archive`, the judge's statistics, the
@@ -278,6 +291,16 @@ is given), not `Ran::digest`. A target's admit reads `experiment.verdict.get`. T
 kinds `experiment.verdict` and `experiment.candidate` are told to a pack that hears them. The stand-in of the tests
 (`bench`, in `tests/experiment/set_up.rs`) fills both ports as a filler is told to; it is a fixture, not a provider:
 its `run` names no undo, which is why a new vault asks once for each run.
+
+CHANGED FOR A CALLER IN THE SECOND MEND RUN, no form of a port or of a verb among it: `experiment.measure` and
+`experiment.confirm` ask a filler for each run ONCE (a kept run is not made again; a filler's `run` for one
+version on one case is taken as one answer); `experiment.confirm` refuses `experiment.cohort_not_in_state` on a
+cohort that retired since the exposure; `experiment.cases.retire` is no longer refused for an exposure whose
+candidate was pruned or marked invalid or whose goal moved; `experiment.tradeoff` takes up the verdict's ask in
+whatever state it stands, and the job records the pick of a settled ask by itself; a caller that names rows for a
+held `experiment.expose` names the campaign's and the candidate's. NEW: the verb `experiment.run.keep` (it answers
+the pack's own body only; in the steward's and the admin's presets, as `experiment.output.digest` is, because every
+holder on the way of a nested call holds the verb's power) and the kind `experiment.run` (told to nobody).
 
 ## New limits of the ports run (`case_cut_audit`)
 
