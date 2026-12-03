@@ -4,7 +4,7 @@
 after a one-line edit 0.88, 0.90 and 0.96 s (three runs, load about 7) (budget 10 s); its tests 7.64, 3.09 and 3.04 s (the first of the three built the test binary again; the binary of the doors runs 2.5 to 4.1 s) (85 unit tests, 42 doors through the base
 host in ONE binary); 11,220 lines of Rust in the crate (budget 40,000). The first build added 2,545 lines of
 code and 1,197 of tests, and a second run the three ported modules of 494 lines; the mend run added 1,092 lines of
-code and took 270 (822 more) away, and added 772 lines of tests and took 49 (723 more) away; the pure modules ported
+code and took 270 away (822 more), and added 772 lines of tests and took 49 away (723 more); the pure modules ported
 before are the rest (`PORTED.md`).
 
 The pack is the engine's one improver: a campaign tries a candidate of any target against the axes of a goal and
