@@ -87,8 +87,10 @@ The same fault elsewhere: `rent` is the only body that reads a kept fill before 
 the run that reads the answer, later than the end the provider was asked with by the time the yes took. The asked
 end is not at hand there: the core tells no request of a kept fill, the quote is read again, the provider's answer
 (`RentState`) carries no end, and nothing of a run that waits is applied, so no row can be written before the ask.
-What this means until the core gives it: such a row overstates the box's life by the Owner's delay; the provider
-still ends the box at the asked end by itself, and a look-up that then says the box is not there settles the row.
+What this means until the core gives it: such a row overstates the box's life by the Owner's delay. The provider
+still ends the box at the asked end by itself. A box written up is written lost at the first look-up that says it
+is not there; a box whose create's outcome is not known is asked again for that delay longer than it need be, and
+the rule of the row's end (`may_be_let_go`) waits that much longer.
 No door: one that asked for the equal end would be red.
 
 **The two LOW.** The two words of the core in `serving.rs` stay text (the contract exports neither) and now say
