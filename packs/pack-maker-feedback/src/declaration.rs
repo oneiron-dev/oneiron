@@ -8,7 +8,7 @@ use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK, STA
 use core_pack_api::decls::secret::{RequestClass, RequestShape, RequestTable};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY, TABLE_RECORD};
-use core_pack_api::rows::store::{Indexed, KindDecl, Shape};
+use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 
 pub const VERSION: Version = Version::new(0, 1, 0);
@@ -67,6 +67,7 @@ fn declared_kinds() -> Vec<KindDecl> {
         // A bundle keeps the exact bytes of a send; the state of the send is a row of the pack's own keyed under
         // the record, which the record's erase takes.
         record(kinds::BUNDLE, with_delivery()).stays_on_one_machine("a bundle stays on the machine that holds its send"),
+        KindDecl { erased_with: with_delivery(), ..KindDecl::new(kinds::INTERVIEW, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) }) },
         KindDecl { indexed: Indexed { words: true, vector: false, graph: false }, ..record(kinds::ARRIVED, side.clone()) },
         KindDecl::new(kinds::DELIVERY, kinds::TABLE_DELIVERY, Shape::Table),
         KindDecl { erased_with: side, ..KindDecl::new(kinds::MAKER, TABLE_ENTITY, Shape::Entity { document: None }) },
@@ -99,6 +100,13 @@ fn declared_verbs() -> Vec<VerbDecl> {
         sending(verbs::SEND, form::SEND_ARGS, form::DELIVERY_MOVED),
         sending(verbs::RETRY, form::RETRY_ARGS, form::DELIVERY_MOVED),
         core_only(verbs::SEND_SETTLE, form::OUTCOME_TOLD, form::NOTHING),
+        // A close deletes an interview that was not settled: it takes back the open and every submit. Nothing
+        // restores a deleted digest, so the close states no undo.
+        work(verbs::INTERVIEW_OPEN, form::INTERVIEW_OPEN, form::INTERVIEW_MOVED, by(verbs::INTERVIEW_CLOSE)),
+        work(verbs::INTERVIEW_SUBMIT, form::INTERVIEW_SUBMIT, form::INTERVIEW_MOVED, by(verbs::INTERVIEW_CLOSE)),
+        VerbDecl::read(verbs::INTERVIEW_READ, form::INTERVIEW_REF, form::INTERVIEW_SEEN),
+        sending(verbs::INTERVIEW_SETTLE, form::INTERVIEW_SETTLE, form::DELIVERY_MOVED),
+        work(verbs::INTERVIEW_CLOSE, form::INTERVIEW_REF, form::INTERVIEW_MOVED, Undo::Unstated),
         work(verbs::MAKER_BIND, form::MAKER_BIND, form::MAKER_MOVED, by(verbs::MAKER_UNBIND)),
         work(verbs::MAKER_UNBIND, form::MAKER_REF, form::MAKER_MOVED, by(verbs::MAKER_BIND)),
         // What landed is taken back by Memory's archive or erase, which a pack cannot name as an undo.
@@ -122,12 +130,14 @@ fn declared_keys() -> Vec<KeyDecl> {
     ]
 }
 
-/// Who may do what by default: a Member and a Guest preview and drop; an Admin sends, binds and retries (the
-/// Owner holds every power). A power under a send is given by no role where the Gate keeps it from a preset.
+/// Who may do what by default: a Member and a Guest preview and drop; a Member keeps an interview digest of her
+/// own and gives her own yes to it (her send still asks, by the vault's table); an Admin sends, binds and retries
+/// (the Owner holds every power).
 fn role_presets() -> Vec<RolePreset> {
     use core_pack_api::decls::grant::roles::{ADMIN, GUEST, MEMBER};
     use verbs::*;
     let previewing = vec![ROUTE, PREVIEW, BUNDLE_READ, BUNDLE_DROP];
-    let admin: Vec<Name> = previewing.iter().cloned().chain([SEND, RETRY, MAKER_BIND, MAKER_UNBIND, ARRIVED_LIST, SENT_LIST, TAKE]).collect();
-    vec![RolePreset { role: ADMIN, powers: admin }, RolePreset { role: MEMBER, powers: previewing.clone() }, RolePreset { role: GUEST, powers: previewing }]
+    let member: Vec<Name> = previewing.iter().cloned().chain([INTERVIEW_OPEN, INTERVIEW_SUBMIT, INTERVIEW_READ, INTERVIEW_CLOSE, INTERVIEW_SETTLE]).collect();
+    let admin: Vec<Name> = member.iter().cloned().chain([SEND, RETRY, MAKER_BIND, MAKER_UNBIND, ARRIVED_LIST, SENT_LIST, TAKE]).collect();
+    vec![RolePreset { role: ADMIN, powers: admin }, RolePreset { role: MEMBER, powers: member }, RolePreset { role: GUEST, powers: previewing }]
 }

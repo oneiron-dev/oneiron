@@ -153,9 +153,9 @@ impl Vault {
     }
 
     /// The Owner keeps the maker's token with the core's own verb, bound to the maker at the code host for the
-    /// two verbs that send, and binds the maker's address at the home world.
+    /// three verbs that send, and binds the maker's address at the home world.
     pub fn bind_maker(&mut self, maker: Id) {
-        let bindings = [verbs::SEND, verbs::RETRY].map(|purpose| Binding { account: maker, destination: Destination { host: CODE_HOST.into(), subdomains: false }, purpose }).to_vec();
+        let bindings = [verbs::SEND, verbs::RETRY, verbs::INTERVIEW_SETTLE].map(|purpose| Binding { account: maker, destination: Destination { host: CODE_HOST.into(), subdomains: false }, purpose }).to_vec();
         let kept: PutDone = self.owner(Name::new("secret.put"), &PutArgs { bindings, placement: Placement::BearerHeader, paid: false, value: TOKEN.to_vec() }, core_vault::log::log_place());
         let bound: MakerMoved = self.owner(verbs::MAKER_BIND, &MakerBind { maker, host: CODE_HOST.into(), path: ISSUES_PATH.into(), login: Some(kept.secret.0), encrypted: true }, home());
         assert!(bound.bound);
@@ -188,6 +188,17 @@ impl Vault {
 
     pub fn retry(&mut self, who: Option<KeyHandle>, bundle: Id, digest: &str, outcome_unknown: bool) -> CallAnswer {
         self.call(who, verbs::RETRY, Vault::send_frame(&RetryArgs { bundle, digest: digest.into(), outcome_unknown }, bundle), home())
+    }
+
+    /// The frame of a call that sends the row at `key`: the one recipient, and the row named.
+    pub fn frame_naming<T: serde::Serialize>(args: &T, key: core_pack_api::rows::store::RowKey) -> ActInput {
+        let to = Recipient { role: RecipientRole::To, address: format!("https://{CODE_HOST}{ISSUES_PATH}") };
+        ActInput { args: postcard::to_allocvec(args).expect("plain data"), recipients: vec![to], binds: vec![key], ..ActInput::default() }
+    }
+
+    /// The JSON of the `n`th issue the code host filed.
+    pub fn filed(&self, n: usize) -> serde_json::Value {
+        serde_json::from_slice(&self.far.lock().expect("the code host").filed[n]).expect("json")
     }
 
     pub fn state_of(&mut self, bundle: Id) -> DeliveryState {

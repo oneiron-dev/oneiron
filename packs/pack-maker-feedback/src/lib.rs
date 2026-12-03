@@ -4,8 +4,8 @@
 //! The one decision it hides: in which form, on which switch and after which preview experience of a made thing
 //! leaves the vault. Words leave only as kept bytes a person said yes to, for one maker; the automatic rungs hold
 //! no words and go by a switch that is a Setting. THIS BUILD holds the report with words (route, preview, send,
-//! retry, the outcome), the maker's binding and the taking-in side; the automatic batch and the interview digest
-//! are not declared yet (`NOTES.md` says what a next run builds first).
+//! retry, the outcome), the interview digest, the maker's binding and the taking-in side; the automatic batch
+//! is not declared yet (`NOTES.md` says what a next run builds first).
 //!
 //! A host adds the pack with two calls: [`declaration`] (the data the core carries it by) and [`body`] (the compiled
 //! body). The pack builds the exact bytes of a send and the description of its request; the Grant, the ask, the
@@ -46,10 +46,12 @@ pub mod kinds {
     /// The exact bytes of a report after the filter, their digest, the maker and the issue (rung 4). A record of
     /// Memory's, written once from the issue: it goes with the issue's erase.
     pub const BUNDLE: Name = Name::new("feedback.bundle");
+    /// A digest of an interview in work (rung 5): an entity of Memory's with a text document the person edits.
+    pub const INTERVIEW: Name = Name::new("feedback.interview");
     /// On a maker's vault: a note or a bundle that came in, how, and its digest. A record written for an outside
     /// source, found by its words.
     pub const ARRIVED: Name = Name::new("feedback.arrived");
-    /// The state of the one send of a bundle: ids, a digest, a state and moments, no word of
+    /// The state of the one send of a bundle or of a digest: ids, a digest, a state and moments, no word of
     /// content. Keyed under its record's key (`<record>/delivery`), so the record's erase takes it.
     pub const DELIVERY: Name = Name::new("feedback.delivery_state");
     /// Where a maker is reached: the address an Owner bound and the handle of the maker's token (an id, never a
@@ -83,6 +85,16 @@ pub mod verbs {
     /// A new act that sends again a send proved not delivered; or, by an Owner who says so, one whose outcome
     /// stayed unknown.
     pub const RETRY: Name = Name::new("feedback.retry");
+    /// Opens the digest of an interview for one maker: a document the person edits.
+    pub const INTERVIEW_OPEN: Name = Name::new("feedback.interview.open");
+    /// Puts the digest's text as the person edited it, for their review.
+    pub const INTERVIEW_SUBMIT: Name = Name::new("feedback.interview.submit");
+    /// The digest's text as it stands: what the person's yes is given to.
+    pub const INTERVIEW_READ: Name = Name::new("feedback.interview.read");
+    /// The person's yes to one digest; sends it.
+    pub const INTERVIEW_SETTLE: Name = Name::new("feedback.interview.settle");
+    /// Takes back an interview that was not settled: it is deleted.
+    pub const INTERVIEW_CLOSE: Name = Name::new("feedback.interview.close");
     /// Names, for a maker, the address and the handle of a token an Owner put by the core's own verb.
     pub const MAKER_BIND: Name = Name::new("feedback.maker.bind");
     /// Takes the address off a maker: a later send to that maker waits until it is bound again.
@@ -131,11 +143,15 @@ pub mod purposes {
     pub const BUNDLE: Purpose = Purpose::new("feedback.bundle");
     /// The origin of what arrived: the act that took it in.
     pub const ARRIVED: Purpose = Purpose::new("feedback.arrived");
+    /// The origin of an interview: the maker, the person and the act that opened it.
+    pub const INTERVIEW: Purpose = Purpose::new("feedback.interview");
+    /// The digest of an interview's text.
+    pub const INTERVIEW_DIGEST: Purpose = Purpose::new("feedback.interview.digest");
     /// The digest of a plain note that came in.
     pub const DIGEST: Purpose = Purpose::new("feedback.digest");
     /// The keyed bucket of a sender's address in the flood window.
     pub const SENDER: Purpose = Purpose::new("feedback.sender");
-    pub const ALL: &[Purpose] = &[MAKER, BUNDLE, ARRIVED, DIGEST, SENDER];
+    pub const ALL: &[Purpose] = &[MAKER, BUNDLE, ARRIVED, INTERVIEW, INTERVIEW_DIGEST, DIGEST, SENDER];
 }
 
 /// The words a receipt or a refusal of this pack can end in.
@@ -179,12 +195,16 @@ pub mod words {
     pub const INBOX_FLOOD: Name = Name::new("feedback.inbox_flood");
     /// A note that is empty, or names a category outside the closed list.
     pub const NOTE_REFUSED: Name = Name::new("feedback.note_refused");
+    /// No interview of that id is shown at the call's place, or it is another person's.
+    pub const NO_SUCH_INTERVIEW: Name = Name::new("feedback.no_such_interview");
+    /// A digest's text that is blank, holds a control character, or is longer than the ceiling the refusal names.
+    pub const DIGEST_REFUSED: Name = Name::new("feedback.digest_refused");
     /// A list asked for more rows than one answer carries.
     pub const OVER_BOUND: Name = Name::new("feedback.over_bound");
     pub const ERROR_WORDS: &[Name] = &[
         INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_ISSUE, LOCAL_REPORT, NO_SUCH_BUNDLE, DIGEST_MISMATCH, WRONG_STATE,
         MAKER_NOT_BOUND, BAD_ADDRESS, NOT_ENCRYPTED, BUNDLE_REFUSED, RETRY_NOT_PROVED, INBOX_SHUT, INBOX_FLOOD,
-        NOTE_REFUSED, OVER_BOUND,
+        NOTE_REFUSED, NO_SUCH_INTERVIEW, DIGEST_REFUSED, OVER_BOUND,
     ];
 }
 

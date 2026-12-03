@@ -30,7 +30,7 @@ fn the_key_before_a_secret_leaving_is_risky_and_no_other() {
 #[test]
 fn every_sending_verb_is_a_one_way_outbound_send() {
     let decl = declaration();
-    for name in [verbs::SEND, verbs::RETRY] {
+    for name in [verbs::SEND, verbs::RETRY, verbs::INTERVIEW_SETTLE] {
         let verb = decl.verbs.iter().find(|v| v.name == name).expect("declared");
         assert!(matches!(&verb.access, Access::Write { class, undo: Undo::OneWay } if class.as_str() == "checkin.class.outbound_send"), "{name}");
         assert_eq!(verb.on_outcome, Some(verbs::SEND_SETTLE), "{name}");

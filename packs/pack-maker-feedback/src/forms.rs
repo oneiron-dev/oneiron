@@ -22,6 +22,12 @@ pub mod names {
     pub const DELIVERY_MOVED: Name = Name::new("feedback.form.delivery_moved");
     /// The core's own form of an outcome (`core_pack_api::OutcomeTold`).
     pub const OUTCOME_TOLD: Name = Name::new("feedback.form.outcome_told");
+    pub const INTERVIEW_OPEN: Name = Name::new("feedback.form.interview_open");
+    pub const INTERVIEW_SUBMIT: Name = Name::new("feedback.form.interview_submit");
+    pub const INTERVIEW_REF: Name = Name::new("feedback.form.interview_ref");
+    pub const INTERVIEW_SETTLE: Name = Name::new("feedback.form.interview_settle");
+    pub const INTERVIEW_MOVED: Name = Name::new("feedback.form.interview_moved");
+    pub const INTERVIEW_SEEN: Name = Name::new("feedback.form.interview_seen");
     pub const MAKER_BIND: Name = Name::new("feedback.form.maker_bind");
     pub const MAKER_REF: Name = Name::new("feedback.form.maker_ref");
     pub const MAKER_MOVED: Name = Name::new("feedback.form.maker_moved");
@@ -151,6 +157,61 @@ pub struct DeliveryMoved {
     pub sends: u32,
 }
 
+/// `feedback.interview.open`: the maker the digest is for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InterviewOpen {
+    pub maker: Id,
+}
+
+/// `feedback.interview.submit`: the digest's whole text as the person edited it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InterviewSubmit {
+    pub interview: Id,
+    pub text: String,
+}
+
+/// `feedback.interview.read`, `feedback.interview.close`: one interview, by its entity's id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InterviewRef {
+    pub interview: Id,
+}
+
+/// `feedback.interview.settle`: the person's yes to the digest whose text has this digest. Another is refused.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InterviewSettle {
+    pub interview: Id,
+    pub digest: String,
+}
+
+/// Where a digest stands: the old three states. A closed interview is deleted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InterviewState {
+    Drafting,
+    UserReview,
+    Settled,
+}
+
+/// What a write of an interview answers. No word of the digest.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InterviewMoved {
+    pub interview: Id,
+    pub state: InterviewState,
+    /// The digest of the text as it stands: lower-case hex.
+    pub digest: String,
+}
+
+/// What `feedback.interview.read` answers: the text the person's yes is given to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InterviewSeen {
+    pub interview: Id,
+    pub maker: Id,
+    pub state: InterviewState,
+    pub digest: String,
+    pub text: String,
+    /// Where its send stands, once it was settled.
+    pub delivery: Option<DeliveryState>,
+}
+
 /// `feedback.maker.bind`: where a maker is reached. `host` is a bare host with an optional port; `path` a plain
 /// path that starts with `/`; `login` the handle of a token an Owner put by the core's own verb, or none;
 /// `encrypted`: whether the address is reached over an encrypted connection.
@@ -222,6 +283,7 @@ pub struct ArrivedSeen {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SentWhat {
     Bundle,
+    Interview,
 }
 
 /// One send, as `feedback.sent.list` gives it. No word of what was sent.

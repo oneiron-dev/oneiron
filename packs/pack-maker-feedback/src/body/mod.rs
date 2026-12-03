@@ -3,6 +3,7 @@
 
 mod bundle;
 mod intake;
+mod interview;
 mod maker;
 mod neighbours;
 mod send;
@@ -99,6 +100,17 @@ impl CompiledBody for FeedbackBody {
             send::retry(self, cx, view, core, &frame.recipients, decode(name, &frame.args)?)
         } else if name == &verbs::SEND_SETTLE {
             send::settle(cx, view, self.args::<OutcomeTold>(name, cx, input)?)
+        } else if name == &verbs::INTERVIEW_OPEN {
+            interview::open(self, cx, view, core, self.args(name, cx, input)?)
+        } else if name == &verbs::INTERVIEW_SUBMIT {
+            interview::submit(self, cx, view, core, self.args(name, cx, input)?)
+        } else if name == &verbs::INTERVIEW_READ {
+            interview::read(cx, view, core, self.args(name, cx, input)?)
+        } else if name == &verbs::INTERVIEW_CLOSE {
+            interview::close(cx, view, core, self.args(name, cx, input)?)
+        } else if name == &verbs::INTERVIEW_SETTLE {
+            let frame = self.frame(name, cx, input)?;
+            interview::settle(self, cx, view, core, &frame.recipients, decode(name, &frame.args)?)
         } else if name == &verbs::MAKER_BIND {
             maker::bind(self, cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::MAKER_UNBIND {

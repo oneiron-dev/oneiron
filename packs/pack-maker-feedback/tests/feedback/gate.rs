@@ -180,3 +180,61 @@ fn a_member_cannot_set_a_risky_key_the_owner_can_and_an_address_that_is_not_encr
     let set = vault.set(None, keys::SEND_PLAIN_HTTP, Value::Bool(true));
     assert!(matches!(set, CallAnswer::Done { .. }), "the Owner sets the risky key: {set:?}");
 }
+
+/// Rung 5: a person edits the digest of an interview and gives her own yes to one text; that text leaves once.
+/// Nobody else reads her digest; a settled digest takes no new text; a close deletes one that was not settled.
+#[test]
+fn a_person_edits_an_interview_digest_and_her_yes_to_one_text_sends_that_text_once() {
+    use core_pack_api::rows::memory::TABLE_ENTITY;
+    use core_pack_api::rows::store::RowKey;
+    const DIGEST_TEXT: &str = "The heron ledger helped on Monday; the marigold tally was wrong twice.";
+    let mut vault = Vault::installed();
+    let mia = vault.let_in("Mia", Some(home()));
+    let noor = vault.let_in("Noor", Some(home()));
+    let (hub, _) = vault.package_from_a_hub("Quillfeather shelf", "# Heron ledger\n");
+    let maker = pack_maker_feedback::maker_of_hub(hub);
+    vault.bind_maker(maker);
+    let opened: InterviewMoved = vault.done_by(Some(mia.key.clone()), verbs::INTERVIEW_OPEN, &InterviewOpen { maker }, home());
+    assert_eq!(opened.state, InterviewState::Drafting);
+    let draft: InterviewMoved = vault.done_by(Some(mia.key.clone()), verbs::INTERVIEW_SUBMIT, &InterviewSubmit { interview: opened.interview, text: "a first wording".into() }, home());
+    let edited: InterviewMoved = vault.done_by(Some(mia.key.clone()), verbs::INTERVIEW_SUBMIT, &InterviewSubmit { interview: opened.interview, text: DIGEST_TEXT.into() }, home());
+    assert_eq!((edited.interview, edited.state), (opened.interview, InterviewState::UserReview));
+    assert_ne!(draft.digest, edited.digest, "another text is another digest");
+    let seen: InterviewSeen = vault.done_by(Some(mia.key.clone()), verbs::INTERVIEW_READ, &InterviewRef { interview: opened.interview }, home());
+    assert_eq!((seen.text.as_str(), seen.digest.as_str(), seen.delivery), (DIGEST_TEXT, edited.digest.as_str(), None));
+    let not_hers = refused(vault.call_as(&noor.key, verbs::INTERVIEW_READ, &InterviewRef { interview: opened.interview }, home()));
+    assert_eq!(not_hers.word, words::NO_SUCH_INTERVIEW, "another member of the same world does not read her digest: {}", not_hers.why);
+
+    // Her yes to the earlier wording is not a yes to this text.
+    let key = RowKey::by_id(TABLE_ENTITY, opened.interview);
+    // (A member's send is held before its body runs: the Owner's yes lets the body run, and the body refuses.)
+    let earlier = vault.call(Some(mia.key.clone()), verbs::INTERVIEW_SETTLE, Vault::frame_naming(&InterviewSettle { interview: opened.interview, digest: draft.digest }, key.clone()), home());
+    assert!(matches!(earlier, CallAnswer::Held { .. }), "{earlier:?}");
+    let (_, refusals) = vault.confirm_every_open_ask();
+    let (_, later) = vault.ticks_and_refusals(4);
+    assert!(refusals.iter().chain(&later).any(|refusal| refusal.word == words::DIGEST_MISMATCH), "the body refuses a yes to other text: {refusals:?} {later:?}");
+    assert_eq!(vault.sends_seen(), 0, "nothing left under the yes to the earlier wording");
+    assert!(vault.open_asks().is_empty(), "the refused act's ask is closed");
+    let answer = vault.call(Some(mia.key.clone()), verbs::INTERVIEW_SETTLE, Vault::frame_naming(&InterviewSettle { interview: opened.interview, digest: edited.digest.clone() }, key), home());
+    assert!(matches!(answer, CallAnswer::Held { .. }), "a member's send asks: {answer:?}");
+    assert_eq!(vault.sends_seen(), 0, "nothing leaves before the yes");
+    vault.confirm_the_one_open_ask();
+    vault.ticks(6);
+    assert_eq!(vault.sends_seen(), 1, "the digest left once");
+    let filed = vault.filed(0);
+    assert_eq!((filed["body"].as_str(), filed["title"].as_str()), (Some(DIGEST_TEXT), Some(format!("Interview digest {}", edited.digest).as_str())));
+    let seen: InterviewSeen = vault.done_by(Some(mia.key.clone()), verbs::INTERVIEW_READ, &InterviewRef { interview: opened.interview }, home());
+    assert_eq!((seen.state, seen.delivery), (InterviewState::Settled, Some(DeliveryState::Sent)));
+    let late = refused(vault.call_as(&mia.key, verbs::INTERVIEW_SUBMIT, &InterviewSubmit { interview: opened.interview, text: "other words".into() }, home()));
+    assert_eq!(late.word, words::WRONG_STATE, "a settled digest takes no new text");
+
+    // A close deletes an interview that was not settled: its words are in no stored row.
+    let second: InterviewMoved = vault.done_by(Some(mia.key.clone()), verbs::INTERVIEW_OPEN, &InterviewOpen { maker }, home());
+    let _: InterviewMoved = vault.done_by(Some(mia.key.clone()), verbs::INTERVIEW_SUBMIT, &InterviewSubmit { interview: second.interview, text: "the periwinkle gate squeaks".into() }, home());
+    assert!(!vault.tables_holding(b"periwinkle gate").is_empty(), "the words sit in the vault before the close");
+    vault.reopen();
+    let _: InterviewMoved = vault.done_by(Some(mia.key.clone()), verbs::INTERVIEW_CLOSE, &InterviewRef { interview: second.interview }, home());
+    vault.ticks(2);
+    let left = vault.tables_holding(b"periwinkle gate");
+    assert!(left.is_empty(), "a closed interview leaves no word: {left:?}");
+}
