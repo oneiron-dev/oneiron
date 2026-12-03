@@ -34,5 +34,5 @@ fills (a drive). It lands as evidence at the place its source stands at, never a
 - An archive is checked before a byte of it is inflated: one with a link, a device, a pipe or a socket entry, or with
   entries that overlap, is refused (`import.unsafe_archive`).
 - An erased document does not land again from its source. Nothing made from its words is kept.
-- Erasing a source erases nothing it brought: erase the documents themselves.
+- Erasing a source erases what it brought: each document landed from it, its items and a file a run kept.
 - The job `import.rescan` follows every standing source another pack fills, at the cadence `import.rescan.every`.
