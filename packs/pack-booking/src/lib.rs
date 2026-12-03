@@ -118,6 +118,9 @@ pub mod jobs {
     pub const CHECKOUT_EXPIRE: Name = Name::new("booking.checkout.expire");
     /// Does what is owed on a deposit (capture, void, refund) and looks up what is unknown.
     pub const DEPOSIT_SETTLE: Name = Name::new("booking.deposit.settle");
+    /// Armed for one booking at its confirm, where its page names a mail account: one invitation to its booker
+    /// through `calendar.invite.send`.
+    pub const INVITE_SEND: Name = Name::new("booking.invite.send");
 
 }
 
@@ -149,6 +152,20 @@ pub mod payment {
 }
 
 /// What the pack calls and reads of `calendar` (its published names).
+/// The verbs of `mail` (landed: names copied from its crate) that `calendar.invite.send` calls inside the
+/// invitation's act: every holder on the way of a nested call holds the called verb's power.
+pub mod mail {
+    use core_pack_api::base::register::Name;
+    pub const ACCOUNT_LIST: Name = Name::new("mail.account.list");
+    pub const DRAFT_PUT: Name = Name::new("mail.draft.put");
+    pub const DRAFT_PUT_PARTS: Name = Name::new("mail.draft.put_parts");
+    pub const DRAFT_READ: Name = Name::new("mail.draft.read");
+    pub const DRAFT_DISCARD: Name = Name::new("mail.draft.discard");
+    pub const MESSAGE_SEND: Name = Name::new("mail.message.send");
+    /// The six, as the pack's Grant names them.
+    pub const CALLED_BY_THE_INVITATION: [Name; 6] = [ACCOUNT_LIST, DRAFT_PUT, DRAFT_PUT_PARTS, DRAFT_READ, DRAFT_DISCARD, MESSAGE_SEND];
+}
+
 pub mod calendar {
     use core_pack_api::base::register::Name;
     /// The event: an Entity of Memory's.

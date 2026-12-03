@@ -67,7 +67,7 @@ impl BookingBody {
 
     /// `booking.confirm`: turns a live hold into a booking (old `confirm_in_writer`, its five steps in its order).
     pub(super) fn confirm(&self, call: &Call, ask: ConfirmAsk) -> Result<Answer, Refusal> {
-        self.open_page(call, ask.page, &ask.page_token)?;
+        let page = self.open_page(call, ask.page, &ask.page_token)?;
         // (2) Holds are keyed by the session, so a token taken from another session finds no row at all; a token
         // that is not this hold's finds the same word.
         let gone = || Refusal::new(words::HOLD_GONE, "no live hold of this session answers this token");
@@ -169,6 +169,9 @@ impl BookingBody {
         // shown the event its own inner call just put (`memory.source_not_shown`; the need BOOK-N2). The work is
         // keyed by the event and carries no word.
         let answer = done(&out, batch).ending_in(receipts::CONFIRMED).enqueuing(work::FACTS_STATE, &event.to_stored(), Vec::new());
+        // One invitation for each booking: its job is armed once, here, where the page names a mail account. A
+        // press again is answered by the Gate's kept answer and arms nothing.
+        let answer = if page.invite_from.is_some() { answer.arming(jobs::INVITE_SEND, booking_key(event), call.cx.at) } else { answer };
         Ok(match answer_arms {
             Some(checkout_key) => answer.disarming(jobs::CHECKOUT_EXPIRE, checkout_key),
             None => answer,

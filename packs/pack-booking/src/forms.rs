@@ -263,6 +263,9 @@ pub struct PageTerms {
     pub key: String,
     pub display_name: String,
     pub event_types: Vec<Id>,
+    /// The mail account (mail's id) the booking's invitation leaves from; none: no invitation is sent.
+    #[serde(default)]
+    pub invite_from: Option<Id>,
 }
 
 /// `booking.page.put` (write).

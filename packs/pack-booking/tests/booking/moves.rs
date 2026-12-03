@@ -219,7 +219,7 @@ fn an_event_type_with_a_deposit_is_not_published_while_no_pack_fills_the_payment
     let mut paid = terms("paid-hour");
     paid.deposit = Some(DepositTerms { amount_minor: 5_000, currency: "eur".to_owned(), refund: DepositRefundRule { full_refund_notice_secs: 86_400, late_cancel_refund_percent: 50 } });
     let paid_type = event_type(&mut vault, &paid);
-    let stored: PageStored = vault.owner(verbs::PAGE_PUT, &PagePut { terms: PageTerms { key: "paid-door".to_owned(), display_name: "Paid".to_owned(), event_types: vec![paid_type] } }, home());
+    let stored: PageStored = vault.owner(verbs::PAGE_PUT, &PagePut { terms: PageTerms { key: "paid-door".to_owned(), display_name: "Paid".to_owned(), event_types: vec![paid_type], invite_from: None } }, home());
     assert_eq!(refusal_word(vault.owner_answer(verbs::PAGE_PUBLISH, &PageRef { page: stored.page }, home())), words::DEPOSIT_NOT_PAID.as_str());
 }
 

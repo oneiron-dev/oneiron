@@ -5,6 +5,7 @@
 mod deposits;
 mod doors;
 mod hearing;
+mod invite;
 mod moves;
 mod readers;
 mod real_calendar;
@@ -20,7 +21,7 @@ use pack_booking::forms::{ConfirmAsk, Confirmed, EventTypePut, EventTypeStored, 
 use pack_booking::{declaration, verbs};
 use proofs_host::{Build, Vault};
 
-const TEST: Purpose = Purpose::new("booking.real_vault_test");
+pub const TEST: Purpose = Purpose::new("booking.real_vault_test");
 pub const HOUR: u64 = 3_600;
 pub const DAY: u64 = 86_400;
 pub const BOOKER: &str = "visitor-ada@example.com";
@@ -94,7 +95,7 @@ pub fn event_type(vault: &mut Vault, terms: &EventType) -> Id {
 }
 
 pub fn publish(vault: &mut Vault, key: &str, event_type: Id) -> Page {
-    let terms = PageTerms { key: key.to_owned(), display_name: "Office hours".to_owned(), event_types: vec![event_type] };
+    let terms = PageTerms { key: key.to_owned(), display_name: "Office hours".to_owned(), event_types: vec![event_type], invite_from: None };
     let stored: PageStored = vault.owner(verbs::PAGE_PUT, &PagePut { terms }, home());
     let published: Published = vault.owner(verbs::PAGE_PUBLISH, &PageRef { page: stored.page }, home());
     Page { page: stored.page, token: published.page_token, event_type }

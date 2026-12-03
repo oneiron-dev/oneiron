@@ -2962,6 +2962,7 @@ dependencies = [
  "core-pack-api",
  "core-vault",
  "pack-calendar",
+ "pack-mail",
  "postcard",
  "proofs-host",
  "proptest",

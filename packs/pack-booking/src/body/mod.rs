@@ -2,6 +2,7 @@
 //! the page and its token, the event type, the solve over `calendar.busy`, the pack's own rows.
 
 mod deposit;
+mod invite;
 mod moves;
 mod terms;
 
@@ -248,6 +249,7 @@ impl CompiledBody for BookingBody {
             n if n == &verbs::DEPOSIT_RETURN => self.deposit_return(&call, self.args(n, cx, input)?),
             n if n == &jobs::CHECKOUT_EXPIRE => self.checkout_expire(&call, input),
             n if n == &jobs::DEPOSIT_SETTLE => self.deposit_settle(&call),
+            n if n == &jobs::INVITE_SEND => self.invite_send(&call, input),
             n if n == &jobs::HOLD_SWEEP => self.hold_sweep(&call),
             n if n == &work::FACTS_STATE => self.facts_state(&call, input),
             n if n == &jobs::HEARD => self.heard(&call, input),

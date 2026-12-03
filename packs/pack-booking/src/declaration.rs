@@ -1,7 +1,7 @@
 //! The declaration of the booking pack: everything the core carries it by. Data only.
 
 use crate::forms::names as form;
-use crate::{PACK, calendar, effects, jobs, keys, kinds, payment, purposes, receipts, verbs, words, work};
+use crate::{PACK, calendar, effects, jobs, keys, kinds, mail, payment, purposes, receipts, verbs, words, work};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{BILLING, OUTBOUND_SEND, REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::grant::powers;
@@ -56,6 +56,7 @@ pub fn declaration() -> Declaration {
         JobDecl::new(jobs::HOLD_SWEEP, When::Setting(keys::HOLD_SWEEP_EVERY)).on_the_home_machine().may_be_taken_again().under_power(jobs::HOLD_SWEEP),
         JobDecl::hearing(jobs::HEARD).under_power(jobs::HEARD),
         JobDecl::new(jobs::DEPOSIT_SETTLE, When::Setting(keys::DEPOSIT_SETTLE_EVERY)).on_the_home_machine().may_be_taken_again().under_power(jobs::DEPOSIT_SETTLE),
+        JobDecl::new(jobs::INVITE_SEND, When::PerArming).at_its_subject().under_power(jobs::INVITE_SEND).on_the_home_machine().may_be_taken_again(),
         JobDecl::new(jobs::CHECKOUT_EXPIRE, When::PerArming).at_its_subject().under_power(jobs::CHECKOUT_EXPIRE).on_the_home_machine().may_be_taken_again(),
     ];
     // What `calendar` says of an event that carries a booking: the event itself, a status (a cancel said in
@@ -65,9 +66,11 @@ pub fn declaration() -> Declaration {
     d.ports_offered = vec![payment_port()];
     // The Grant it asks for itself: its sweep and its work, with the read and the work that show them their
     // rows, and the four verbs of `calendar` its body calls inside a caller's act (every holder on the way of a
-    // nested call holds the called verb's power). Nothing that sends.
+    // nested call holds the called verb's power). One send: the invitation's job and the verb of calendar's it
+    // calls, with the six verbs of mail's that calendar calls inside it; the job is an outbound send, so it asks
+    // unless a row of the Owner's says otherwise.
     d.grant_asked = GrantAsked {
-        powers: [jobs::HOLD_SWEEP, jobs::HEARD, jobs::DEPOSIT_SETTLE, jobs::CHECKOUT_EXPIRE, work::FACTS_STATE, powers::READ, powers::WORK, calendar::BUSY, calendar::READ, calendar::EVENT_PUT, calendar::EVENT_CANCEL].into_iter().collect(),
+        powers: [jobs::HOLD_SWEEP, jobs::HEARD, jobs::DEPOSIT_SETTLE, jobs::CHECKOUT_EXPIRE, jobs::INVITE_SEND, work::FACTS_STATE, powers::READ, powers::WORK, calendar::BUSY, calendar::READ, calendar::EVENT_PUT, calendar::EVENT_CANCEL, calendar::INVITE_SEND].into_iter().chain(mail::CALLED_BY_THE_INVITATION).collect(),
     };
     d.words = Words {
         purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(),
@@ -158,6 +161,10 @@ fn declared_verbs() -> Vec<VerbDecl> {
             .calling(payment::PORT, payment::REFUND)
             .calling(payment::PORT, payment::FIND_REFUNDS),
         write(jobs::CHECKOUT_EXPIRE, form::CORE_FRAME, form::COUNT, Undo::Unstated).calling(payment::PORT, payment::READ).calling(payment::PORT, payment::VOID),
+        // The invitation's job: an outbound send of calendar's, one-way; the body refuses any call but the pack's
+        // own firing. It writes no row itself: `booking.rows` stands because a write must name an effect
+        // (`pack.write_without_effect`); what leaves is calendar's and mail's own declared effects.
+        VerbDecl::write(jobs::INVITE_SEND, form::CORE_FRAME, form::COUNT, OUTBOUND_SEND, Undo::OneWay, &fx),
         // The sweep's verb: the body refuses any call but the pack's own firing.
         write(jobs::HOLD_SWEEP, form::CORE_FRAME, form::COUNT, Undo::Unstated),
         // The entry that hears, and the entry of the pack's work: only the core calls them.

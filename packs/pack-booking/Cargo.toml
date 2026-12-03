@@ -25,6 +25,8 @@ proofs-host = { workspace = true }
 # The real pack `calendar` (landed), for the tests alone: its forms are compared byte for byte with this crate's
 # copies of them, and the gate's doors run with it installed beside this pack.
 pack-calendar = { path = "../pack-calendar" }
+# The real pack `mail` (landed), for the invitation's door: calendar's invitation is a draft of mail's.
+pack-mail = { path = "../pack-mail" }
 proptest = { workspace = true }
 
 [[test]]

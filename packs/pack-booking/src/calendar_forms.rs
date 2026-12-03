@@ -182,3 +182,4 @@ pub struct EventSeen {
     pub attendee_outside: Vec<bool>,
     pub status_said_at: Option<u64>,
 }
+
