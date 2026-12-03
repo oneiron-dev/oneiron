@@ -17,7 +17,7 @@ use core_base::register::{Name, Refusal};
 use core_memory::read::{Filter, Found, Seen};
 use core_memory::shapes::TABLE_DOCUMENT;
 use core_memory::{SideRows, narrowed, words};
-use core_rows::memory::{ClaimId, EntityId, MemoryCalls, NewClaim, NewEntity, NewRecord, Query, RecordId, SourcesOf, SourcesSeen, WriteContext, Writer, WriterClass};
+use core_rows::memory::{ClaimId, EntityId, MemoryCalls, NewClaim, NewEdge, NewEntity, NewRecord, Query, RecordId, SourcesOf, SourcesSeen, WriteContext, Writer, WriterClass};
 use core_rows::store::{Batch, Draft, KindDecl, ReaderRule, Row, RowKey, View};
 
 /// Memory's moves for the body of one act, over the view the Gate made for it, with what the Gate read of the act
@@ -161,7 +161,12 @@ impl MemoryCalls for ActMemory<'_> {
         let kind = self.own_kind(kind)?;
         self.document_shown(kind, &new)?;
         let claims = claims.into_iter().map(|(kind, claim)| Ok((self.own_kind(kind)?, claim))).collect::<Result<Vec<_>, Refusal>>()?;
-        self.kept(core_memory::put_entity_with_claims_admitted(self.0, SideRows(self.0.whole()), &|key| self.shown(key), &|kind, place| self.erase_word_seen(kind, place), &|key| self.import_admitted(key), kind, &self.proved(cx), new, claims), |(_, _, batch)| batch)
+        // A source in the pack's own plain table is taken as `put_table_row_in_batch` takes one that stands (need
+        // SI-ENTITY-FROM-OWN-ROW), never of a kind read by its subject and the Owner.
+        let kinds = &self.0.tables().kinds;
+        let own = |name: &Name| self.own_kind_named(name) && kinds.get(name).is_some_and(|kind| kind.readers != ReaderRule::SubjectAndOwner);
+        let sees_reading = |place: &core_rows::scope::Place, at, band| self.0.sees_reading(place, at, band);
+        self.kept(core_memory::put_entity_with_claims_from_own_rows(self.0, SideRows(self.0.whole()), &|key| self.shown(key), &|kind, place| self.erase_word_seen(kind, place), &sees_reading, &own, &|key| self.import_admitted(key), kind, &self.proved(cx), new, claims), |(_, _, batch)| batch)
     }
     fn state_claim(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
         self.kept(core_memory::state_claim_from_shown_for(self.0, SideRows(self.0.whole()), &|key| self.shown(key), &|kind, place| self.erase_word_seen(kind, place), &|key| self.import_admitted(key), self.own_kind(kind)?, &self.proved(cx), new), |(_, batch)| batch)
@@ -198,6 +203,18 @@ impl MemoryCalls for ActMemory<'_> {
             self.0.keep_handed(batch);
         }
         self.kept(answered, |(_, batch)| batch)
+    }
+    /// Need SI-EDGE: over the act's own view, the ends read as [`Self::put_table_row_in_batch`] reads a source; the
+    /// handed batch is kept beside the answer the same way.
+    fn put_edge_in_batch(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewEdge, batch: &Batch) -> Result<Batch, Refusal> {
+        let kinds = &self.0.tables().kinds;
+        let own = |name: &Name| self.own_kind_named(name) && kinds.get(name).is_some_and(|kind| kind.readers != ReaderRule::SubjectAndOwner);
+        let sees_reading = |place: &core_rows::scope::Place, at, band| self.0.sees_reading(place, at, band);
+        let answered = core_memory::put_edge_in_batch(self.0, SideRows(self.0.whole()), &|key| self.shown(key), &sees_reading, &own, self.own_kind(kind)?, &self.proved(cx), new, batch);
+        if answered.is_ok() {
+            self.0.keep_handed(batch);
+        }
+        self.kept(answered, |batch| batch)
     }
     /// Over the whole view, for a row of the calling pack's kinds that the act's own view gives, whoever wrote it.
     fn delete_own_kind(&self, _handed: &dyn View, cx: &WriteContext, key: &RowKey) -> Result<Batch, Refusal> {
