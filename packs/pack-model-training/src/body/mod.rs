@@ -41,6 +41,20 @@ fn done<T: Serialize>(output: &T, batch: Batch) -> Result<Answer, Refusal> {
     Ok(Answer { output: postcard::to_allocvec(output).expect("an output encodes"), batch, ..Answer::default() })
 }
 
+/// The most bytes one staging call holds: the core's default bound on one staging of large bytes (64 MiB). A
+/// larger file is staged in parts of at most this many bytes, one call each, and the commit binds every part to
+/// the row that uses it, as it lies (the owner's ruling S71: an act's staged sum has no bound of the pack's).
+pub(crate) const PART_BYTES: usize = 64 << 20;
+
+/// Stages `bytes` in parts of at most [`PART_BYTES`], one staging call each: the parts' hashes, in order (an empty
+/// file is one empty part). A disk that cannot take a part is the core's `store.staging_not_written`, passed on.
+pub(crate) fn stage_in_parts(core: &dyn CoreCalls, bytes: &[u8]) -> Result<Vec<core_pack_api::rows::store::BlobHash>, Refusal> {
+    if bytes.is_empty() {
+        return Ok(vec![core.stage_blob(bytes)?]);
+    }
+    bytes.chunks(PART_BYTES).map(|part| core.stage_blob(part)).collect()
+}
+
 pub(crate) fn decode<T: DeserializeOwned>(bytes: &[u8], what: &str) -> Result<T, Refusal> {
     postcard::from_bytes(bytes).or_else(|_| refuse(words::INPUT_UNREADABLE, format!("{what} does not decode")))
 }

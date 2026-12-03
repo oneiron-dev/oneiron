@@ -51,16 +51,25 @@ fn a_base_file_short_past_its_length_or_of_other_bytes_is_refused_and_keeps_noth
     assert!(vault.tables_holding(b"a base mode").iter().all(|table| !table.starts_with("train.")), "no byte of a refused file is kept");
 }
 
-/// The other MED: a file is kept in one act, and the core stages it whole, so a file pinned above the take's
-/// ceiling `FILE_BYTES_MAX` is refused `train.too_large` before a byte is hashed, and nothing is kept.
+/// The owner's ruling S71 (the take's own 256 MiB ceiling goes): a base file above 256 MiB is staged in parts of at
+/// most 64 MiB, one staging call each, bound by the file's own row; its manifest is kept and a start on it runs.
+/// The test's file is 256 MiB and one byte, made of a repeated stretch (about 1.5 GiB of working memory at its peak
+/// on the builders' machine, as the input travels through the base host whole).
 #[test]
-fn a_base_file_pinned_above_the_ceiling_is_refused_train_too_large_and_keeps_nothing() {
+fn a_base_file_above_256_mib_is_kept_whole_in_parts_and_a_start_on_it_runs() {
     let mut vault = open_with_gpu();
-    let bytes = b"a base model";
-    let pin = FilePin { bytes: (256 << 20) + 1, ..pin_of("model.safetensors", bytes) };
-    let file = BaseFileIn { model: MODEL.into(), kind: FileKind::Weights, file: pin, bytes: bytes.to_vec() };
-    assert_eq!(refused(vault.owner_answer(verbs::BASE_KEEP_FILE, &file, home())).word, words::TOO_LARGE);
-    assert!(vault.tables_holding(bytes).iter().all(|table| !table.starts_with("train.")), "no byte of it is kept");
+    let bytes: Vec<u8> = b"a large base".iter().copied().cycle().take((256 << 20) + 1).collect();
+    let weights = pin_of("model.safetensors", &bytes);
+    let _: FilePin = vault.owner(verbs::BASE_KEEP_FILE, &BaseFileIn { model: MODEL.into(), kind: FileKind::Weights, file: weights.clone(), bytes }, home());
+    let config = pin_of("config.json", b"{\"layers\":2}");
+    let _: FilePin = vault.owner(verbs::BASE_KEEP_FILE, &BaseFileIn { model: MODEL.into(), kind: FileKind::Config, file: config.clone(), bytes: b"{\"layers\":2}".to_vec() }, home());
+    let manifest = BaseManifest { model: MODEL.into(), files: vec![(FileKind::Weights, weights), (FileKind::Config, config)] };
+    let kept: CheckpointPin = vault.owner(verbs::BASE_KEEP, &manifest, home());
+    let rows = notes(&mut vault, 12, "rows to train on");
+    let cut = prepare(&mut vault, rows);
+    let start = StartArgs { run: cut.run, base: kept, recipe: "lora-small".into(), request: request(), writes: crate::gpu::adapter_writes() };
+    let started: pack_model_training::forms::RunOutcome = vault.owner(verbs::START, &start, home());
+    assert!(matches!(started.state, pack_model_training::forms::RunState::Ordered { .. }), "the large base starts: {:?}", started.state);
 }
 
 #[test]
