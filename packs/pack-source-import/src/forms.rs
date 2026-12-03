@@ -1,0 +1,464 @@
+//! The pack's input and output forms: the arguments inside the core's frame (`core_pack_api::ActInput::args`), the
+//! output bytes of each verb and the requests and answers of the port `import.source`, encoded with postcard.
+
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::scope::Moment;
+use serde::{Deserialize, Serialize};
+
+/// The names of the forms, as the declaration gives them.
+pub mod names {
+    use core_pack_api::base::register::Name;
+    pub const UPLOAD_PUT: Name = Name::new("import.form.upload_put");
+    pub const UPLOADED: Name = Name::new("import.form.uploaded");
+    pub const UPLOAD_NAMED: Name = Name::new("import.form.upload_named");
+    pub const ATTACH: Name = Name::new("import.form.attach");
+    pub const SOURCE_NAMED: Name = Name::new("import.form.source_named");
+    pub const SOURCE_STATED: Name = Name::new("import.form.source_stated");
+    pub const RUN: Name = Name::new("import.form.run");
+    pub const RAN: Name = Name::new("import.form.ran");
+    pub const PLANNED: Name = Name::new("import.form.planned");
+    pub const RESCAN_ASKED: Name = Name::new("import.form.rescan_asked");
+    pub const RESCANNED: Name = Name::new("import.form.rescanned");
+    pub const BATCH_NAMED: Name = Name::new("import.form.batch_named");
+    pub const UNDONE: Name = Name::new("import.form.undone");
+    pub const READ: Name = Name::new("import.form.read");
+    pub const READ_ANSWER: Name = Name::new("import.form.read_answer");
+    pub const ARCHIVE_CHECKED: Name = Name::new("import.form.archive_checked");
+    pub const OKF_ASKED: Name = Name::new("import.form.okf_asked");
+    pub const OKF_WRITTEN: Name = Name::new("import.form.okf_written");
+    pub const DESCRIBE_ASKED: Name = Name::new("import.form.describe_asked");
+    pub const DESCRIBED: Name = Name::new("import.form.described");
+    pub const LIST_ASKED: Name = Name::new("import.form.list_asked");
+    pub const LISTED: Name = Name::new("import.form.listed");
+    pub const READ_ASKED: Name = Name::new("import.form.read_asked");
+    pub const ITEM_READ: Name = Name::new("import.form.item_read");
+}
+
+/// The kind of export a shipped adapter reads. A new one is added at the end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Format {
+    /// A zip archive of text files (`.txt`, `.md`, `.markdown`): one document for each file, keyed by its path.
+    TextFolder,
+    /// The `conversations.json` of a ChatGPT export: one document of turns for each thread of a conversation.
+    ChatgptExport,
+    /// The `conversations.json` of a Claude export.
+    ClaudeExport,
+    /// One session log of Claude Code (JSON lines).
+    ClaudeCodeLog,
+    /// One rollout file of Codex (JSON lines).
+    CodexRollout,
+    /// A transcript a hook handed in (the Copilot or the Cursor form).
+    HookTranscript,
+    /// A dropped transcript: one document of turns, or a plain document when it does not parse into turns.
+    Transcript,
+    /// A PDF. Refused in this build (`import.pdf_not_carried`).
+    Pdf,
+    /// One conversation in a provider's wire form (the OpenAI-compatible, the Anthropic messages, the Gemini form):
+    /// one document of turns for each thread.
+    OpenaiConversation,
+    AnthropicConversation,
+    GeminiConversation,
+    /// A transcript as JSON lines, and a meeting transcript in the pack's JSON form: one document of turns for each
+    /// thread.
+    JsonlTranscript,
+    MeetingTranscript,
+    /// A documents export (a corpus with its pages, as JSON): one document for each page, keyed by the page's id.
+    DocsExport,
+    /// A Slack workspace export as a zip archive: one document of turns for each channel, private channel, group
+    /// DM and DM, keyed by the source's id of the conversation.
+    SlackExport,
+}
+
+/// Which adapter reads a source.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Adapter {
+    /// An adapter of this body: it reads an upload of the format.
+    Shipped(Format),
+    /// Another pack that fills the port `import.source`, by its name.
+    Filler(Name),
+}
+
+/// `import.upload.put`: a file's bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UploadPut {
+    pub bytes: Vec<u8>,
+}
+
+/// What `import.upload.put` answers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Uploaded {
+    pub upload: Id,
+    pub len: u64,
+}
+
+/// `import.upload.discard` and `import.archive.check`: the upload.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UploadNamed {
+    pub upload: Id,
+}
+
+/// `import.source.attach`: the adapter, and whether the source stays attached for later runs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attach {
+    pub adapter: Adapter,
+    pub standing: bool,
+}
+
+/// `import.source.detach`, and what attach and detach answer with [`SourceStated`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceNamed {
+    pub source: Id,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SourceState {
+    Attached,
+    Detached,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceStated {
+    pub source: Id,
+    pub state: SourceState,
+}
+
+/// `import.run`: one run of one source. A shipped adapter reads `upload` (and the run takes the upload); a filler
+/// is asked for its list and its items and `upload` stays `None`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Run {
+    pub source: Id,
+    pub upload: Option<Id>,
+    /// The file's name without its extension, for a format whose ids are told apart by it (a session log, a rollout,
+    /// a hook transcript, a dropped transcript): the same file handed in again names the same stem.
+    pub file_stem: Option<String>,
+    /// The caller's word that the file may be taken WITH the bytes this run does not land, where the run cannot
+    /// keep it (it also holds an item erased here, or a document that cannot be named as its source). Without it
+    /// such a run is refused `import.upload_cannot_be_kept` and writes nothing: no byte goes unasked.
+    pub lose_unlanded: bool,
+}
+
+/// The counts of a run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Counts {
+    /// Items the source gave in this run.
+    pub seen: u32,
+    /// Items that became a new row.
+    pub landed: u32,
+    /// Items whose content was landed before (or erased here): nothing written.
+    pub known: u32,
+    /// Items whose content changed: a new version beside the old one, which is archived.
+    pub superseded: u32,
+    /// Items a complete read of a standing source no longer gave: archived, not erased.
+    pub retracted: u32,
+    /// Items left out, each with its reason in [`Ran::left_out`].
+    pub left_out: u32,
+}
+
+/// Why an item was left out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LeftOutWhy {
+    /// Its bytes do not read as text (or as its format).
+    Unreadable,
+    /// It is past a bound of `import.parse.bounds`.
+    PastBound,
+    /// The archive check skipped it (a path that leaves the archive, a folder entry is not counted).
+    SkippedByArchiveCheck,
+    /// A file of a kind the adapter does not read.
+    NotRead,
+    /// It has no words.
+    Empty,
+    /// The source gave its id twice in one run: the first stands.
+    Twice,
+    /// The source names the item's own readers (a conversation's sharing, a filler's `readers`), and this build
+    /// has no door that keeps them: it is not landed for everyone at the run's place.
+    ReadersNotKept,
+}
+
+/// One item left out: its key (never its name or a word of it) and its place in the source's order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftOut {
+    pub item: Id,
+    pub ordinal: u32,
+    pub why: LeftOutWhy,
+}
+
+/// What `import.run` answers: ids, counts and states, never a word of the material.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ran {
+    pub batch: Id,
+    pub source: Id,
+    pub counts: Counts,
+    pub left_out: Vec<LeftOut>,
+    /// False when the source could not be read to its end: such a run retracts nothing.
+    pub complete: bool,
+    /// True when the run read an upload and did NOT take it: an item of it was left out, so the file handed in,
+    /// the last copy of those bytes, stays until its importer discards it (`import.upload.discard`). A folder of
+    /// text files is cut by entry (way 1): what stays is an archive of the left-out entries alone.
+    pub upload_kept: bool,
+    /// What the decoder of a history saw and did not land, by kind: counted here, never dropped unseen.
+    pub not_landed: NotLanded,
+    /// The documents the kept upload is written from (way 2, a format whose landed and left-out parts are woven
+    /// together): an erase of ANY of them takes the kept file in the same commit, with the bytes of it that never
+    /// landed. That is a loss with no copy, said here before it happens. Zero for a file cut by entry (way 1).
+    pub upload_erased_with: u32,
+    /// True when the run took an upload that held bytes it did not land, on the caller's word (`Run::lose_unlanded`):
+    /// the file also held an item erased here (or one whose document cannot be named as its source), and no kept
+    /// row may hold such an item's words.
+    pub upload_lost: bool,
+}
+
+/// What a history's decoder saw and did not land (`CHOICE[tools-not-landed]`): the arguments of tool calls (a
+/// send, a run of a command), their results, and everything else it counts (prompts of the system, attachments,
+/// bookkeeping lines, lines that do not read). Counts alone. THAT a tool was called, in which turn, is a row of
+/// its own (`Read::Found`) when `import.tools.land` is on: inert, with the tool's name and no argument. Off (the
+/// default), it is counted here and no row of it is written.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotLanded {
+    pub tool_calls: u32,
+    pub tool_results: u32,
+    pub other: u32,
+}
+
+/// What `import.plan` answers: what a run of the same input would do, with nothing written. A filler's item whose
+/// listed hash is not known is counted as new or changed without a read of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Planned {
+    pub counts: Counts,
+    pub left_out: Vec<LeftOut>,
+    pub complete: bool,
+}
+
+/// What one firing of the job `import.rescan` answers: the standing sources another pack fills that it found, and
+/// how the run of each ended.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rescanned {
+    pub sources: u32,
+    pub ran: u32,
+    /// Runs that wait on a held act of the filler.
+    pub waiting: u32,
+    pub refused: u32,
+}
+
+/// `import.batch.undo`: the batch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BatchNamed {
+    pub batch: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Undone {
+    pub batch: Id,
+    /// The rows of the batch that were archived.
+    pub archived: u32,
+}
+
+/// `import.read`: what to read, at the call's place.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Read {
+    Sources,
+    /// The batches of one source, or of every source.
+    Batches { source: Option<Id> },
+    /// The items a batch landed, superseded or retracted.
+    Items { batch: Id },
+    /// One document: its text and the stable ids of its segments.
+    Document { document: Id },
+    /// The turns of a document that was landed from turns (a history, a transcript).
+    Turns { document: Id },
+    /// The tool calls found in the history a document was landed from: rows of the import's own, inert.
+    Found { document: Id },
+}
+
+/// One tool call found in an imported history: the turn that made it (its place among the document's turns) and
+/// the tool's name as the source states it. Nothing of the call's arguments or of its result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FoundCall {
+    pub turn: u32,
+    pub tool: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceSeen {
+    pub source: Id,
+    pub adapter: Adapter,
+    pub standing: bool,
+    pub state: SourceState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BatchState {
+    Landed,
+    Undone,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BatchSeen {
+    pub batch: Id,
+    pub source: Id,
+    pub by: Id,
+    pub at: Moment,
+    pub counts: Counts,
+    pub complete: bool,
+    pub state: BatchState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum ItemState {
+    /// Its newest version stands (an earlier version it superseded is archived).
+    Landed,
+    /// Archived: a complete read of its standing source no longer gave it, or its batch was undone.
+    Retracted,
+    /// Said of an item under an EARLIER batch of its: the version that batch landed was put away by a later
+    /// batch's version (archived, not erased).
+    Superseded,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemSeen {
+    pub item: Id,
+    /// The row it became; `None` once that row is not given to the reader (erased, or out of reach).
+    pub document: Option<Id>,
+    pub state: ItemState,
+}
+
+/// One segment of a document's text, with its stable id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SegmentSeen {
+    pub id: String,
+    pub heading: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentSeen {
+    pub document: Id,
+    pub title: String,
+    pub text: String,
+    pub segments: Vec<SegmentSeen>,
+    /// True when it was landed from turns: `Read::Turns` gives them.
+    pub of_turns: bool,
+    /// Who imported it and when, by the stamp.
+    pub imported_by: Id,
+    pub imported_at: Moment,
+}
+
+/// One turn as the source stated it: who spoke and when are the SOURCE's words, not the stamp's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Turn {
+    /// The speaker as the source names them (a role, a name, a member's id of the source).
+    pub speaker: String,
+    /// The stated time, in UNIX milliseconds, when the source gives one.
+    pub at_ms: Option<i64>,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnsSeen {
+    pub document: Id,
+    pub turns: Vec<Turn>,
+    pub imported_by: Id,
+    pub imported_at: Moment,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReadAnswer {
+    Sources(Vec<SourceSeen>),
+    Batches(Vec<BatchSeen>),
+    Items(Vec<ItemSeen>),
+    Document(DocumentSeen),
+    Turns(TurnsSeen),
+    Found(Vec<FoundCall>),
+}
+
+/// What `import.archive.check` answers for an archive that passed: how many entries may be read and how many the
+/// check skipped. A refusal ends in `import.unsafe_archive`, `import.not_an_archive` or
+/// `import.archive_entries_over`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchiveChecked {
+    pub entries: u32,
+    pub skipped: u32,
+}
+
+/// `import.okf.write`: no argument; the bundle is cut from what the caller's view gives at the call's place.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OkfAsked {}
+
+/// What `import.okf.write` answers: how many rows became concepts, and the bundle, one zip archive.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OkfWritten {
+    pub concepts: u32,
+    pub bundle: Vec<u8>,
+}
+
+// ---- the port `import.source` (a pack that fills it declares one entry for each operation) ----
+
+/// `describe`: the source that is being attached (see [`ListAsked::source`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DescribeAsked {
+    pub source: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Described {
+    /// The formats it reads, in its own words.
+    pub formats: Vec<String>,
+    /// Whether the source names its own readers.
+    pub names_its_readers: bool,
+    /// Whether it can stay attached.
+    pub can_stay_attached: bool,
+    /// What the source's terms say about an export, in one plain line; the import refuses nothing for it.
+    pub terms: String,
+}
+
+/// `list`: items from a cursor (`None`: from the start).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListAsked {
+    pub cursor: Option<Vec<u8>>,
+    /// The import's id of the attached source this request is for (what `import.source.attach` answered): a
+    /// filler that holds more than one folder or drive tells them apart by it, in a row of its own. Two sources
+    /// of one filler at one place are two streams, not one stream landed twice.
+    pub source: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemListed {
+    /// The source's own id of the item.
+    pub id: String,
+    /// The hash of its content, as the source computes it (32 bytes; any stable hash).
+    pub hash: [u8; 32],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Listed {
+    pub items: Vec<ItemListed>,
+    /// The cursor of the next page; `None` at the end.
+    pub next: Option<Vec<u8>>,
+    /// False when the source could not be listed to its end.
+    pub complete: bool,
+}
+
+/// `read`: one item by the source's own id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadAsked {
+    pub id: String,
+    /// The attached source the item is read for (see [`ListAsked::source`]).
+    pub source: Id,
+}
+
+/// What an item is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ItemContent {
+    /// A document: its text and its original bytes.
+    Document { text: String, original: Vec<u8> },
+    /// Turns with their stated speakers and times.
+    Turns(Vec<Turn>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemRead {
+    pub id: String,
+    pub title: String,
+    pub content: ItemContent,
+    /// The source's own readers of the item, as the source names them; empty when it names none.
+    pub readers: Vec<String>,
+}

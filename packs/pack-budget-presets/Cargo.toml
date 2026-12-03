@@ -1,0 +1,25 @@
+[package]
+name = "pack-budget-presets"
+description = "Budget presets: what is said, and to whom, as a line runs low. A level only tells; the cap is Line's."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+
+[dev-dependencies]
+core-grant = { workspace = true }
+core-pack = { workspace = true }
+core-store = { workspace = true }
+proofs-host = { workspace = true }
+proptest = { workspace = true }
+
+[[test]]
+name = "budget"
+path = "tests/budget/main.rs"

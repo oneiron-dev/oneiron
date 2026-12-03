@@ -24,6 +24,10 @@ pub fn blocks(decl: &core_pack_api::HookDecl) -> bool {
     decl.outcomes.iter().any(|kind| matches!(kind, core_pack_api::OutcomeKind::Skip | core_pack_api::OutcomeKind::Ask))
 }
 
+/// The power to run before a verb (the packs' need of a hook pack that judges another pack's verb): the name's
+/// form is the contract's, one place for it.
+pub use core_pack_api::{run_before, verb_run_before};
+
 /// What a hook said beside the act. It never changes the result.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Notice {

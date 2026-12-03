@@ -5,6 +5,7 @@ use crate::*;
 
 mod look_up;
 mod one_row_and_goes_with;
+mod owners_and_verb_forms;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::hex;
 use core_base::register::{Name, Refusal};
@@ -258,6 +259,9 @@ impl CoreCalls for TestCore {
         }
         InnerCall::Done(b"put".to_vec())
     }
+    fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
+        None
+    }
     fn call_port(&self, call: &PortCall, request: &[u8], _bound: Option<&BoundEnvelope>) -> PortAnswer {
         if call.operation != WIRE_SEND {
             return PortAnswer::Answered(request.to_vec());
@@ -353,7 +357,7 @@ impl NameTables for CoreTables {
             NameTable::CheckinClass => name == &n("checkin.outbound_send") || name == &n("checkin.class.reversible_work"),
             NameTable::Power => core_decls::grant::powers::CORE.contains(name) || name == &n("mail.fetch.run"),
             NameTable::SettingKey => name == &n("gate.allow_send_without_undo_window"),
-            NameTable::Effect | NameTable::Port => false,
+            NameTable::Effect | NameTable::Port | NameTable::Verb | NameTable::Kind => false,
         }
     }
 }

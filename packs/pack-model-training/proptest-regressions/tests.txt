@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 5bda5cdf3aa1e8690040f22a10a561a89fd51fe681e97d2bea52dfffd8ae8c38 # shrinks to rows = [CutRow { group: [103, 48], line: [108, 105, 110, 101, 32, 48], others: None }, CutRow { group: [103, 48], line: [108, 105, 110, 101, 32, 48], others: None }, CutRow { group: [103, 50], line: [108, 105, 110, 101, 32, 51], others: None }, CutRow { group: [103, 50], line: [108, 105, 110, 101, 32, 48], others: None }, CutRow { group: [103, 54], line: [108, 105, 110, 101, 32, 51], others: None }], permille = 430

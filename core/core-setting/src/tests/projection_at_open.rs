@@ -120,3 +120,40 @@ fn a_stored_value_of_a_key_new_in_the_build_is_compared_with_the_default_the_ope
         assert_eq!(entries_since(&store, &before).len(), entries_written);
     }
 }
+
+/// The door: the same open. The promise (the ruling "stricter: the row stays", for a key with NO order): the open
+/// never moves a key from its declared strictest to its default by itself. A stored row no signed act backs that
+/// holds the key's strictest, or that cannot be read (it reads the strictest, SG-2), stays, at the vault and below
+/// it, and no entry is written; the same row holding the accepted default is no bound of its own and goes with its entry.
+#[test]
+fn a_stored_row_of_a_key_with_no_order_that_reads_the_strictest_stays_at_the_open() {
+    let other = Name::new("test.other_model");
+    let keys = build_adding(vec![KeyDecl::new(other.clone(), text("local"), text("none"), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Project])]);
+    let (store, mut w) = Store::open_in_memory();
+    apply(&mut w, first_commit(&keys), "first commit");
+    let unreadable = |key: &Name, place: SettingPlace| {
+        let body = ValueRow { key: key.clone(), place, value: RowValue::Set(text("another")), standing: SlotStanding::Unreadable };
+        Batch::new().put(crate::row::value_draft(keys.get(key).unwrap(), &body))
+    };
+    // The vault's row holds the declared strictest; a project's row of the same key cannot be read.
+    set_now(&store, &mut w, &keys, &MODEL, SettingPlace::Vault, text("none"));
+    apply(&mut w, unreadable(&MODEL, project("p")), "a project's row that cannot be read");
+    // The vault's row of the other key cannot be read; a project's row of it holds the strictest, another the default.
+    apply(&mut w, unreadable(&other, SettingPlace::Vault), "the vault's row that cannot be read");
+    set_now(&store, &mut w, &keys, &other, project("p"), text("none"));
+    set_now(&store, &mut w, &keys, &other, project("q"), text("local"));
+    let before = entries(&store);
+
+    apply(&mut w, projection_at_open(&store.snapshot(), &SettingPart::new(), &keys, true), "the open");
+    let in_force = |key: &Name, at: &ReadAt| {
+        let read = read(&store, &keys, key, at);
+        (read.value, read.source)
+    };
+    assert_eq!(in_force(&MODEL, &ReadAt::vault()), (text("none"), Source::Row(SettingPlace::Vault)), "the strictest at the vault stays");
+    assert_eq!(in_force(&MODEL, &at(&[(0, "p")])), (text("none"), Source::Unreadable(Some(project("p")))), "a row below the vault that cannot be read stays");
+    assert_eq!(in_force(&other, &ReadAt::vault()), (text("none"), Source::Unreadable(Some(SettingPlace::Vault))), "the vault's row that cannot be read stays");
+    assert_eq!(in_force(&other, &at(&[(0, "p")])), (text("none"), Source::Row(project("p"))), "the strictest below the vault stays");
+    let gone = ChangeRow { key: other.clone(), of: ChangeOf::Value { place: project("q"), from: Some(text("local")), to: None, direction: Direction::Changed }, under: None };
+    assert_eq!(entries_since(&store, &before), vec![gone], "one entry, for the one row that is not the strictest");
+    assert!(projection_at_open(&store.snapshot(), &SettingPart::new(), &keys, true).is_empty(), "a second open writes nothing");
+}

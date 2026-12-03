@@ -75,6 +75,9 @@ fn two_calls_with_two_views_do_not_tell_a_row_that_stands_unseen_from_an_erased_
 
     let asks = |view: &dyn View| -> Vec<Refusal> { cards[1..].iter().map(|key| refusal(door.put_table_row(view, &card_kind(), &human(30), card_draft(key), &[inside.clone()]))).collect() };
     let (first_call, second_call) = (asks(&made_up), asks(&true_view));
+    // Every key answers the one word, whatever view is handed in: the erased key (cards[2]) too, since the erase's
+    // word is given only where the reader's place holds the place its mark keeps (the whole world), and this
+    // reader sees one room.
     assert_eq!(first_call[0].word, w::NOT_SHOWN);
     assert!(first_call.iter().chain(&second_call).all(|answer| *answer == first_call[0]), "one answer, whatever view is handed in: {first_call:?} {second_call:?}");
     // The row its reader is given, through either view, is rewritten as before.

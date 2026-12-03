@@ -18,26 +18,30 @@
 //! No crate that holds rules is below this one: a change of logic in a notion or in the Gate does not check a
 //! pack again. A body never writes, never checks a permission and never asks on its own.
 
+pub mod agents;
 pub mod body;
 pub mod declaration;
 pub mod outside;
+pub mod setting_read;
 
 pub use core_base as base;
 pub use core_decls as decls;
 pub use core_rows as rows;
 
 pub use body::{
-    ActContext, ActInput, Amount, Answer, ArmMove, AskedToRead, EnqueueWork, NextMove, ReadLogged, WorkTry, AttachmentEvidence, Audience, BoundEnvelope, CompiledBody, CoreCalls,
+    ActContext, ActInput, ActRun, Amount, Answer, ArmMove, AskedToRead, EnqueueWork, NextMove, WorkAbout, ChildPick, ReadLogged, WorkTry, AttachmentEvidence, Audience, BoundEnvelope, CompiledBody, CoreCalls,
     AnswerNotAtHand, HeardChange, HeardChanges, HeardHow, HeldAct, HookEnd, HookOutcome, HookPoint, InnerCall, InputRead, LineRead, MoneyRead, OutcomeTold, OutsideOutcome, Recipient,
     RecipientRole, SettingsInForce, TestRun, armed_about, check_outcomes, read_input,
 };
+pub use agents::{ADMIT_AGENT, AGENTS_BROUGHT, AdmitAgentArgs, AgentBrought, AgentOnScreen};
+pub use setting_read::{SettingOrigin, SigningAct};
 pub use outside::{FarAnswer, LoginUse, LookUpFrame, LookUpVerdict, PortAnswer, RequestFrame, RequestKey};
 pub use declaration::{
     Access, ActorClass, BodyForm, Callers, ContentHash, DECLARATION_FORMAT, Declaration, EffectDecl, FileDecl,
     GrantAsked, HookAt, HookDecl, HostMoment, KeyValue, MoneyOut, NameTable, NameTables, NameUsed, OutcomeKind,
     PayerLine, Phase, Pin, PlaceFrom, PortCall, PortDecl, PortOperation, Quote, Reach, RolePreset, ShownTo, RiskyAsked, TrustAsked, Undo, VerbDecl,
     WorkDecl,
-    VerbPattern, VerbSelector, Version, Words,
+    VerbPattern, VerbSelector, Version, Words, run_before, verb_run_before,
 };
 
 #[cfg(test)]
@@ -60,6 +64,12 @@ pub mod words {
     pub const PORT_ANSWERED_OTHERWISE: Name = Name::new("pack.port_answered_otherwise");
     /// The core a body was handed reads no Setting at a row (a stand-in of a test; the Gate reads it).
     pub const NO_SETTING_AT_ROW: Name = Name::new("pack.no_setting_at_row");
+    /// The core a body was handed tells of no Owners (a stand-in of a test; the Gate tells them).
+    pub const OWNERS_NOT_TOLD: Name = Name::new("pack.owners_not_told");
+    /// The core a body was handed draws no random bytes for its act (a stand-in of a test; the Gate draws them).
+    pub const NO_ACT_RANDOM: Name = Name::new("pack.no_act_random");
+    /// The core a body was handed measures no time of its act: no steady clock was handed in, or a stand-in.
+    pub const NO_ACT_TIME: Name = Name::new("pack.no_act_time");
     /// Every word above, for the build's check that no word is declared twice.
-    pub const ALL: &[Name] = &[HOOK_OUTCOME_NOT_ALLOWED, DECLARATION_UNREADABLE, INPUT_FRAME, NO_SETTLE_ENTRY, PORT_ANSWERED_OTHERWISE, NO_SETTING_AT_ROW];
+    pub const ALL: &[Name] = &[HOOK_OUTCOME_NOT_ALLOWED, DECLARATION_UNREADABLE, INPUT_FRAME, NO_SETTLE_ENTRY, PORT_ANSWERED_OTHERWISE, NO_SETTING_AT_ROW, OWNERS_NOT_TOLD, NO_ACT_RANDOM, NO_ACT_TIME];
 }

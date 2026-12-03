@@ -50,6 +50,10 @@ pub const NOT_A_MARK: Name = Name::new("memory.not_a_mark");
 pub const SOURCE_NOT_SHOWN: Name = Name::new("memory.source_not_shown");
 /// A row of a kind read by the readers of its sources (`ReaderRule::ReadersOfSources`) names none.
 pub const NO_SOURCE_NAMED: Name = Name::new("memory.no_source_named");
+/// The id a body's move would write at is taken by a row the act's view does not give (archived, withheld, not
+/// shown): the move drafts nothing, so the body may choose another id or none. It tells nothing of that row: no
+/// kind, value, writer or moment (needs TAKEN-ID-NOT-GIVEN, P2-ENTITY-WITHHELD; `crate::body_moves`).
+pub const ID_TAKEN: Name = Name::new("memory.id_taken");
 pub use core_rows::memory::MOVE_NOT_MADE;
 
 /// Work owed: the purge of an erase that has begun. Its key is the encoded [`core_rows::store::RowKey`] of
@@ -70,6 +74,9 @@ pub const WORK_ERASE_SWEEP_ARRIVED: Name = Name::new("memory.erase.sweep_arrived
 /// A move that must read what the body's view does not give (a plain row's mark and lineage, every edit of a
 /// document) was asked through a door of the Gate's that cannot: one handed no side rows, or one that trusts the view.
 pub const SIDE_ROWS_NOT_HANDED: Name = Name::new("memory.side_rows_not_handed");
+
+/// A delete or erase of an entity with children, asked with no pick (need TASK-DEL): the word names the two picks.
+pub const CHILDREN_NEED_A_PICK: Name = Name::new("memory.children_need_a_pick");
 
 /// Every word above, for the Gate's list of words a receipt can end in. The index kernels refuse
 /// nothing (a search narrows, a fill says `NoAnswer`), so these are all of the crate's.
@@ -99,6 +106,7 @@ pub fn words() -> Vec<Name> {
         NO_SOURCE_NAMED,
         MOVE_NOT_MADE,
         SIDE_ROWS_NOT_HANDED,
+        CHILDREN_NEED_A_PICK,
     ]
 }
 

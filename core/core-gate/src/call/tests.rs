@@ -487,6 +487,108 @@ fn ga_4_a_held_act_is_admitted_once_and_the_second_resume_is_refused() {
     assert_eq!(again, b"written".to_vec());
 }
 
+/// Need MQ-N9 on every resume path: a row the held call named (`ActInput::binds`), put by another act between the
+/// ask and the yes, ends the act at the resume of the fixed seam too, not only on the tick's path: the word of a
+/// changed envelope, nothing of the act lands, and its held row leaves (it does not wait for a second yes).
+#[test]
+fn a_held_act_whose_named_row_was_put_after_the_ask_ends_at_the_seams_resume() {
+    let mut gate = pack_gate();
+    let named = RowKey::new(NOTE, b"the named note".to_vec());
+    let frame = ActInput { args: encode(&"by the job".to_string()), binds: vec![named.clone()], ..ActInput::default() }.encode();
+    let (held, _) = held_of(run(&mut gate, req("job write naming a note", NOTES_WRITE, frame, None), job(NOTES_WRITE), at(30)));
+    let (other, _) = held_of(run(&mut gate, req("job write of the named note", NOTES_WRITE, text_frame("the named note"), None), job(NOTES_WRITE), at(31)));
+    approve(&mut gate, "approve the other write", &other);
+    done(resume_held(&mut gate, other, at(45)));
+    assert!(gate.store.snapshot().get(&named).is_some(), "another act put the named row after the ask");
+    approve(&mut gate, "approve the naming write", &held);
+    let (refusal, receipt) = refused(resume_held(&mut gate, held, at(50)));
+    assert_eq!(refusal.word, crate::effect::words::ENVELOPE_CHANGED, "{refusal}");
+    assert_eq!(receipt.map(|r| r.end), Some(ReceiptEnd::Dropped));
+    let snap = gate.store.snapshot();
+    assert!(snap.get(&RowKey::new(NOTE, b"by the job".to_vec())).is_none(), "nothing of the act landed");
+    assert!(read_held(&snap, &held).is_none(), "the held act ended with its word");
+}
+
+/// The cover's rows are the caller's: a call that names among the rows its run binds a
+/// row the vault holds and the caller's view does not give (here the Gate's own row of another held act) is held as
+/// for a row not there, with no word of its own; its ask shows the row as not there for the caller. That row's
+/// delete between the ask and the yes tells nothing either: the yes runs the act.
+#[test]
+fn a_call_naming_a_row_the_callers_view_does_not_give_is_held_and_answered_as_for_a_row_not_there() {
+    let mut gate = pack_gate();
+    let (first, _) = held_of(run(&mut gate, req("job write first", NOTES_WRITE, text_frame("first"), None), job(NOTES_WRITE), at(30)));
+    let hidden = held_key(&first);
+    let frame = ActInput { args: encode(&"second".to_string()), binds: vec![hidden.clone()], ..ActInput::default() }.encode();
+    let (second, _) = held_of(run(&mut gate, req("job write naming a hidden row", NOTES_WRITE, frame, None), job(NOTES_WRITE), at(31)));
+    let (row, _) = read_held(&gate.store.snapshot(), &second).expect("the second act is held");
+    assert_eq!(row.origin.named_rows(), vec![(hidden.clone(), None)], "frozen as a row not there");
+    approve(&mut gate, "approve the first", &first);
+    done(resume_held(&mut gate, first, at(40)));
+    assert!(gate.store.snapshot().get(&hidden).is_none(), "the hidden row went between the ask and the yes");
+    approve(&mut gate, "approve the second", &second);
+    let (_, applied) = done(resume_held(&mut gate, second, at(50)));
+    assert_eq!(applied.end, ReceiptEnd::Applied, "the hidden row's change tells nothing at the yes");
+}
+
+/// A view that gives no row: the called verb's view where it is given none of the rows named.
+struct GivesNone;
+
+impl View for GivesNone {
+    fn get(&self, _key: &RowKey) -> Option<core_rows::store::Row> {
+        None
+    }
+    fn scan(&self, _table: &Name, _prefix: &[u8]) -> Vec<(Vec<u8>, core_rows::store::Row)> {
+        Vec::new()
+    }
+    fn seq(&self) -> u64 {
+        0
+    }
+}
+
+/// Need MR-11: a row of the CALLED pack's own kind that a body of another pack names is judged through the called
+/// verb's view. A row of a kind the pack does not mark nameable is refused at the ask with
+/// `gate.named_row_not_nameable`. A marked row that view does not give is frozen as absent whether the vault holds
+/// it or not (the reading of c-gate-17, MED 10: the caller learns nothing of a row it may not read), and stands at
+/// the yes only while that view still gives no row there.
+#[test]
+fn a_row_of_the_called_packs_kind_is_refused_unless_marked_and_a_marked_row_not_given_is_held_as_absent_alike() {
+    let mut gate = pack_gate();
+    let (first, _) = held_of(run(&mut gate, req("job write first", NOTES_WRITE, text_frame("first"), None), job(NOTES_WRITE), at(30)));
+    let hidden = held_key(&first);
+    let absent = RowKey::new(hidden.table.clone(), b"no act of this key".to_vec());
+    let vault = gate.store.snapshot();
+    let pack = Name::new("gate");
+    let sight = |nameable: Vec<Name>| held::CalleeSight { pack: pack.clone(), nameable, others_refused: true, view: &GivesNone };
+    let naming = |row: &RowKey, nameable: Vec<Name>| {
+        let frame = ActInput { binds: vec![row.clone()], ..ActInput::default() }.encode();
+        held::FrozenOrigin::Host.naming(&frame, &vault, false, Some(sight(nameable)))
+    };
+    let word = |named: Result<held::FrozenOrigin, Refusal>| named.err().map(|refusal| refusal.word);
+    assert_eq!(word(naming(&hidden, Vec::new())), Some(super::words::NAMED_ROW_NOT_NAMEABLE), "a kind not marked");
+    let frozen = |row: &RowKey| naming(row, vec![hidden.table.clone()]).expect("marked: held").callee_rows().map(|(by, rows)| (by.clone(), rows.to_vec()));
+    assert_eq!(frozen(&hidden), Some((pack.clone(), vec![(hidden.clone(), None)])), "held by the vault, not given: frozen as an absent one, no tell");
+    assert_eq!(frozen(&absent), Some((pack.clone(), vec![(absent.clone(), None)])), "absent: the same");
+    let origin = naming(&absent, vec![hidden.table.clone()]).expect("marked and absent: held");
+    assert!(origin.named_rows_stand(&GivesNone, &GivesNone), "still absent at the yes");
+    let put_since = held::FrozenOrigin::CalleeRows { act: Box::new(held::FrozenOrigin::Host), pack, rows: vec![(hidden, None)] };
+    assert!(put_since.named_rows_stand(&GivesNone, &GivesNone), "a row the called verb's view still does not give stands as absent");
+    assert!(!put_since.named_rows_stand(&GivesNone, &vault), "a row that view now gives ends the act");
+}
+
+/// Need BROWSER-N6, read from the declarations: an operation the SENDING pack lists in `Declaration::never_sent_again`
+/// is frozen as never sent again on its intent; another operation, or the same one sent by another pack, is not.
+#[test]
+fn an_operation_the_sending_pack_lists_never_sent_again_is_frozen_so_and_no_other() {
+    let mut gate = pack_gate();
+    let (port, press) = (Name::new("notes.driver"), Name::new("notes.driver.press"));
+    let marked = gate.compiled.iter_mut().find(|d| d.name == NOTES).expect("the notes pack is compiled");
+    marked.never_sent_again = vec![(port.clone(), press.clone())];
+    let call = |operation: &Name| core_pack_api::PortCall::new(port.clone(), operation.clone());
+    assert!(nested::never_sent_again(&gate, &NOTES, &call(&press)), "the press the sending pack lists");
+    assert!(!nested::never_sent_again(&gate, &NOTES, &call(&Name::new("notes.driver.look"))), "another operation of the port");
+    assert!(!nested::never_sent_again(&gate, &Name::new("other"), &call(&press)), "the same operation sent by a pack that lists nothing");
+}
+
 /// CK13 ("the ask and the held act's row land in ONE commit"): a call that is held moves the store's commit number
 /// by exactly one, and the ask's row, the held act's row and the receipt of the hold all carry that one commit's
 /// stamp (the same act as their basis, the same moment, the same machine). So no reader finds an ask with no act to
@@ -646,11 +748,12 @@ fn a_record_put_by_a_core_verb_is_found_by_the_cores_search_through_the_same_cal
 #[test]
 fn the_verbs_that_need_the_gates_hands_are_routed() {
     let gate = bench();
-    // Part B's fifteen, People's way back in, part A's two listings (join A), and the invitee's
-    // own accept (A2).
-    assert_eq!(hands::ROUTES.len(), 19);
+    // Part B's fifteen, People's way back in, part A's two listings (join A), the invitee's
+    // own accept (A2), the pack tap's admission (signed with the installer's key), and the open asks with the rows
+    // each held call names.
+    assert_eq!(hands::ROUTES.len(), 21);
     let names: BTreeSet<&Name> = hands::ROUTES.iter().map(|r| &r.verb).collect();
-    assert_eq!(names.len(), 19, "each once");
+    assert_eq!(names.len(), 21, "each once");
     for r in hands::ROUTES {
         let row = gate.verbs.get(&r.verb).unwrap_or_else(|| panic!("{} is a declared core verb", r.verb));
         assert!(matches!(row.body, VerbBody::Core(_)), "{} has a core body", r.verb);

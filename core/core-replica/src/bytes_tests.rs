@@ -4,7 +4,7 @@
 
 use crate::behind::{Level, fresh_state_for, move_copy, take_replacement_with};
 use crate::life::{BehindMove, BehindState};
-use crate::bytes::{BytesBound, BytesHere, Gathering, PIECE_FORMAT_VERSION, Piece, PieceAsk, Step, decode_ask, decode_piece, encode_ask, encode_piece, name_uses, piece_to_serve};
+use crate::bytes::{BytesBound, BytesHere, Gathered, Gathering, PIECE_FORMAT_VERSION, Piece, PieceAsk, Step, decode_ask, decode_piece, encode_ask, encode_piece, name_uses, piece_to_serve};
 use crate::holding::Carriage;
 use crate::merge::{MergeRule, mark_delete};
 use crate::receive::{Handed, Outcome, receive_with_bytes};
@@ -86,6 +86,7 @@ fn take(v: &Vault, from: &Copy, to: &mut Copy, unit: &Unit, bound: BytesBound<'_
         protected: &v.protected,
         removed_through: &v.removed_through,
         pins: &v.pins,
+        catalogue_table: None,
         at,
     };
     let mut gathered = Vec::new();
@@ -95,8 +96,7 @@ fn take(v: &Vault, from: &Copy, to: &mut Copy, unit: &Unit, bound: BytesBound<'_
         if received.lacking.is_empty() {
             for op in &received.taken.carried {
                 if let Op::UseBlobFor { hash, .. } = op {
-                    let whole = gathered.iter().find(|g| g.hash() == *hash).expect("a use is bound only to gathered bytes");
-                    to.handle.stage_blob(whole.bytes())?;
+                    assert!(gathered.iter().any(|g: &Gathered| g.hash() == *hash), "a use is bound only to gathered bytes");
                 }
             }
             let outcome = received.taken.outcome;
@@ -108,7 +108,11 @@ fn take(v: &Vault, from: &Copy, to: &mut Copy, unit: &Unit, bound: BytesBound<'_
             let mut step = Gathering::begin(&c.key, lacks, bound)?;
             loop {
                 match step {
-                    Step::Whole(whole) => break gathered.push(whole),
+                    // Staged as it is whole, as the Gate does; only its hash and length are kept.
+                    Step::Whole(whole, bytes) => {
+                        to.handle.stage_blob(&bytes)?;
+                        break gathered.push(whole);
+                    }
                     Step::More(more) => {
                         // The ask and the piece cross the port in their own encoding.
                         let ask = decode_ask(&encode_ask(&more.next_ask(bound)))?;

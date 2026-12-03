@@ -43,6 +43,10 @@ pub const KIND_INTENT: Name = Name::new("gate.intent");
 /// That a read outside left, by the act's id and the read's number (card T12): no content, never an order to send.
 pub const TABLE_READ_LEFT: Name = Name::new("gate.read_left");
 pub const KIND_READ_LEFT: Name = Name::new("gate.read_left");
+/// The seed of an act's random bytes, kept when the act ended refused after its body drew them (needs HEALTH-RANDOM
+/// and ESIGN-LINK): a call again under the same id draws the same bytes; keyed by the call.
+pub const TABLE_ACT_SEED: Name = Name::new("gate.act_seed");
+pub const KIND_ACT_SEED: Name = Name::new("gate.act_seed");
 /// The storage id of this copy and what else is true of this one machine's store.
 pub const TABLE_LOCAL: Name = Name::new("gate.local");
 pub const KIND_LOCAL: Name = Name::new("gate.local");
@@ -57,6 +61,11 @@ pub const WORK_OUTCOME_OWED: Name = Name::new("gate.outcome_owed");
 /// A held inner act is decided (applied or dropped) and an outer act waits on it: the marker's key
 /// is the inner act's held id; `tick` runs the outer act's body again and the act's commit clears it.
 pub const WORK_INNER_DECIDED: Name = Name::new("gate.inner_decided");
+/// A redaction landed on a row that a held or waiting act of this machine names (the fan-out's ruling
+/// REDACTION-SWEEP): `tick` ends those acts, as the sweep of an erase does, and clears the marker. One marker
+/// for each redacted row that a held, waiting or measured act names, keyed by the row: the sweep reads every held
+/// and waiting act, and takes what the Gate kept of the acts that are done and had read that row.
+pub const WORK_REDACTION_SWEEP: Name = Name::new("gate.redaction_sweep");
 
 pub fn kinds() -> Vec<KindDecl> {
     vec![
@@ -78,6 +87,8 @@ pub fn kinds() -> Vec<KindDecl> {
         KindDecl::new(KIND_HEARD, TABLE_HEARD, Shape::Table),
         KindDecl::new(KIND_READ_LEFT, TABLE_READ_LEFT, Shape::Table)
             .stays_on_one_machine("that a read left is a record of the machine it left from; nothing sends from it (card T12)"),
+        KindDecl::new(KIND_ACT_SEED, TABLE_ACT_SEED, Shape::Table)
+            .stays_on_one_machine("a call again under its id reaches the machine that keeps its answer (GA-3), and the seed with it"),
         KindDecl::new(KIND_LOCAL, TABLE_LOCAL, Shape::Table)
             .stays_on_one_machine("facts of this one copy: its storage id, whether it has joined"),
     ]
