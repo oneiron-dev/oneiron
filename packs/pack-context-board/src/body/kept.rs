@@ -23,15 +23,18 @@ const PURPOSE_TURN: Purpose = Purpose::new("board.frame.turn");
 
 /// The stored form of a `board.frame` row. Until a row can be read at a named earlier version, the lines are
 /// kept as the bytes that were served. After a fold the row keeps the hash of its text, its turn and its token
-/// counts, and nothing else: no line, no text, no key of a served row. (Memory's lineage of a row only grows: the
-/// lineage row of a folded frame still names every served row, and an erase of any of them still takes it.)
+/// counts, and nothing else: no line, no text, no key of a served row. (A put again of a row replaces its sources:
+/// the fold's put names every row the build was served and the turn, since the hash and the token counts it keeps
+/// are made from their words; so Memory's lineage row of a folded frame still names them, and an erase of any of
+/// them still takes it.)
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct KeptFrame {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<RowKey>,
     pub folded: bool,
     /// Every row the build was served for this frame, shown or not (a folded, collapsed or cut section was still
-    /// read): with the step's turn, the sources the row names. Keys, no content; a fold drops them.
+    /// read): with the step's turn, the sources the row names. Keys, no content; a fold drops them from the row and
+    /// still names them as the folded row's sources ([`sources`]).
     pub served: Vec<RowKey>,
     pub frame: Frame,
     /// The reader's layout row as it stood before this build made its waiting edits the layout in force: what a
@@ -101,17 +104,22 @@ fn shown(frame: &Frame) -> Vec<RowKey> {
     frame.sections.iter().flat_map(|section| &section.lines).filter_map(|line| line.row.clone()).collect::<BTreeSet<_>>().into_iter().collect()
 }
 
-/// The batch that puts a frame row at `key`, with its lineage, by Memory's move. Its sources are every row the
-/// build was served and the step's turn.
-fn put_at(call: &Call<'_>, key: RowKey, kept: &KeptFrame, place: Place) -> Result<Batch, Refusal> {
-    let sources: Vec<RowKey> = kept.served.iter().cloned().chain(kept.turn.clone()).collect::<BTreeSet<_>>().into_iter().collect();
+/// The rows a frame row is written from: every row its build was served and the step's turn. Taken from the frame
+/// as built: the folded row holds no served key and is still written from them.
+fn sources(built: &KeptFrame) -> Vec<RowKey> {
+    built.served.iter().cloned().chain(built.turn.clone()).collect::<BTreeSet<_>>().into_iter().collect()
+}
+
+/// The batch that puts the frame row `kept` at `key`, written from `sources`, with its lineage, by Memory's move.
+/// A put again replaces the row's sources: every put names all of them.
+fn put_at(call: &Call<'_>, key: RowKey, kept: &KeptFrame, sources: &[RowKey], place: Place) -> Result<Batch, Refusal> {
     let draft = Draft::in_form(key, kinds::FRAME, place, kept).map_err(|_| unreadable("the frame row"))?;
-    call.core.memory().put_table_row(call.view, call.kind(&kinds::FRAME), &call.writer(), draft, &sources)
+    call.core.memory().put_table_row(call.view, call.kind(&kinds::FRAME), &call.writer(), draft, sources)
 }
 
 /// The batch that keeps the frame a build made for `run`, at the call's place.
 pub(crate) fn put(call: &Call<'_>, run: Id, frame: Id, kept: &KeptFrame) -> Result<Batch, Refusal> {
-    put_at(call, key(call, run, frame, kept.turn.as_ref()), kept, call.cx.place)
+    put_at(call, key(call, run, frame, kept.turn.as_ref()), kept, &sources(kept), call.cx.place)
 }
 
 /// `board.frame.read`: the kept frame at the served versions, whole or not at all.
@@ -161,8 +169,10 @@ pub(crate) fn fold(call: &Call<'_>, asked: FoldArgs) -> Result<(Folded, Batch), 
         if kept.folded {
             continue;
         }
-        // The folded row stays at the place its frame was built at, which is the call's place or inside it.
-        batch = batch.and(put_at(call, RowKey::new(kinds::FRAME, key), &kept.folded(), row.place)?);
+        // The folded row stays at the place its frame was built at, which is the call's place or inside it, and is
+        // written from the rows the frame was: its hash and token counts are made from their words.
+        let written_from = sources(&kept);
+        batch = batch.and(put_at(call, RowKey::new(kinds::FRAME, key), &kept.folded(), &written_from, row.place)?);
         frames += 1;
     }
     Ok((Folded { frames }, batch))
