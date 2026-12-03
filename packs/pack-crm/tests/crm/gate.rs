@@ -55,7 +55,14 @@ fn a_member_enrolled_by_hand_and_crm_stage_advance_with_an_evidence_row_the_stag
     use pack_crm::ladder::StageEvidenceClass::MeaningfulReply;
     let mut crm = Crm::opened();
     let person = crm.reachable_contact("lead 7f3a", CONTACT);
-    let (campaign, _) = crm.campaign(None, 0, true);
+    let (campaign, _) = crm.campaign(None, 3_600, true);
+    // Only a launched campaign enrols, and only a contact, on at least one channel.
+    let channels = vec![ChannelArg { channel: "email".into(), basis_evidence: id("basis"), sender: crm.account }];
+    assert_eq!(refused(crm.answer(verbs::MEMBER_ENROLL, &EnrollArgs { campaign, person, channels: channels.clone() })).word, words::NOT_LAUNCHED);
+    crm.launch(campaign);
+    assert_eq!(refused(crm.answer(verbs::MEMBER_ENROLL, &EnrollArgs { campaign, person, channels: Vec::new() })).word, words::NO_EVIDENCE);
+    let no_contact = pack_crm::forms::EnrollArgs { campaign, person: core_pack_api::rows::memory::EntityId(campaign), channels };
+    assert_eq!(refused(crm.answer(verbs::MEMBER_ENROLL, &no_contact)).word, words::NO_SUCH_ROW, "a membership is about a contact, not about any entity");
     assert_eq!(crm.enroll(campaign, person).state, MemberStateSeen::Enrolled);
     let advance = |evidence| AdvanceArgs { campaign, person, to: "replied".into(), evidence_class: MeaningfulReply, evidence };
     // No evidence row, and a row that is not there: no evidence.
@@ -138,7 +145,8 @@ fn a_reply_not_interested_and_a_due_step_that_cross_the_member_is_exited_and_the
 fn a_second_reader_with_no_power_at_the_campaigns_place_sees_no_member_stage_or_step() {
     let mut crm = Crm::opened();
     let person = crm.reachable_contact("lead 7f3a", CONTACT);
-    let (campaign, _) = crm.campaign(None, 0, true);
+    let (campaign, _) = crm.campaign(None, 3_600, true);
+    crm.launch(campaign);
     crm.enroll(campaign, person);
     let evidence = crm.reply.clone();
     let _: StageAnswer = crm.owner(verbs::STAGE_ADVANCE, &AdvanceArgs { campaign, person, to: "replied".into(), evidence_class: pack_crm::ladder::StageEvidenceClass::MeaningfulReply, evidence: vec![evidence] });
@@ -244,9 +252,9 @@ fn what_the_backstop_reads_of_saved_query_waits_for_a_person_and_accepted_an_ent
     to_silver(&mut crm, by_hand, &her_tier, "her tier, silver");
     assert_eq!(sweep(&mut crm).left, 1);
     let (campaign, _) = crm.campaign(Some(query.query), 3_600, true);
-    crm.enroll(campaign, by_hand);
     crm.launch(campaign);
-    assert_eq!(crm.entries().len(), 1, "the launch armed her first step");
+    crm.enroll(campaign, by_hand);
+    assert_eq!(crm.entries().len(), 1, "her enrolment armed her first step");
     // He enters the query: the backstop proposes his membership, and reads the same change at every later run.
     let by_query = crm.reachable_contact("lead 7f3a", CONTACT);
     let his_tier = crm.core_claim(by_query, "tier", "gold", "his tier");
@@ -382,7 +390,7 @@ fn a_copy_that_is_not_reviewed_and_a_receiver_compliance_asks_about_are_refused_
 /// A stop holds for every later send (CRM-I4): a suppressed member gets nothing from a due step, nothing from a
 /// person's own one-off send, and an intake by hand after the stop does not lift it.
 #[test]
-fn a_suppressed_member_gets_nothing_from_a_due_step_nor_from_a_persons_own_send_and_an_intake_by_hand_lifts_no_stop() {
+fn a_suppressed_member_gets_nothing_from_a_due_step_nor_from_a_persons_own_send_and_a_stop_forbids_every_later_enrolment() {
     let mut crm = Crm::opened();
     let person = crm.reachable_contact("lead 7f3a", CONTACT);
     let (campaign, step) = crm.campaign(None, 3_600, true);
@@ -392,7 +400,11 @@ fn a_suppressed_member_gets_nothing_from_a_due_step_nor_from_a_persons_own_send_
     assert_eq!((crm.enroll(campaign, person).armed, crm.enroll(other, person).armed), (1, 1));
     let stopped: Suppressed = crm.owner(verbs::MEMBER_SUPPRESS, &PersonRef { person });
     assert_eq!(stopped.memberships, 2, "the stop is written in every campaign of that person");
-    assert_eq!(crm.enroll(campaign, person).state, MemberStateSeen::Suppressed, "an intake by hand lifts no stop");
+    let (third, _) = crm.campaign(None, 3_600, true);
+    crm.launch(third);
+    let channels = vec![ChannelArg { channel: "email".into(), basis_evidence: id("basis"), sender: crm.account }];
+    assert_eq!(refused(crm.answer(verbs::MEMBER_ENROLL, &EnrollArgs { campaign: third, person, channels: channels.clone() })).word, words::MEMBER_NOT_DUE, "a stop forbids an enrolment into another campaign");
+    assert_eq!(refused(crm.answer(verbs::MEMBER_ENROLL, &EnrollArgs { campaign, person, channels })).word, words::MEMBER_NOT_DUE, "and an intake by hand lifts no stop");
     assert_eq!(refused(crm.answer(verbs::MEMBER_EXIT, &MemberRef { campaign, person })).word, words::MEMBER_NOT_DUE, "nor does an exit");
     let dossier: Dossier = crm.owner(verbs::DOSSIER, &PersonRef { person });
     assert!(dossier.memberships.len() == 2 && dossier.memberships.iter().all(|member| member.state == MemberStateSeen::Suppressed), "{dossier:?}");
@@ -425,10 +437,17 @@ fn the_second_step_of_a_program_is_armed_when_mails_row_proves_the_first_sent_an
     let stale = crm.answer(verbs::CAMPAIGN_PUT, &CampaignPut { campaign: Some(campaign), seen_version: made.version, name: "a stale edit".into(), ladder: None, guide: None, brief: None, postal_address: None, marking: None });
     assert_eq!(refused(stale).word, words::STALE_VERSION, "a put names the version its caller read");
     let launched = crm.launch(campaign);
-    // Paused before the member's step is due: the firing is refused and nothing is drafted.
+    // Paused before the member's step fires: the firing is refused and nothing is drafted; a paused campaign
+    // enrols nobody.
+    assert_eq!(crm.enroll(campaign, person).armed, 1);
     let paused: CampaignAnswer = crm.owner(verbs::CAMPAIGN_PAUSE, &CampaignRef { campaign, seen_version: launched.version });
     assert_eq!(paused.state, CampaignState::Paused);
-    assert_eq!(crm.enroll(campaign, person).armed, 0, "a paused campaign arms nothing");
+    let (_, refusals) = crm.vault.ticks_and_refusals(6);
+    assert!(refusals.iter().any(|refusal| refusal.word == words::NOT_LAUNCHED), "{refusals:?}");
+    assert!(crm.vault.open_asks().is_empty() && crm.sent() == 0, "a paused campaign sends nothing");
+    let other = crm.reachable_contact("lead 9c1d", "lead-9c1d@example.org");
+    let channels = vec![ChannelArg { channel: "email".into(), basis_evidence: id("basis"), sender: crm.account }];
+    assert_eq!(refused(crm.answer(verbs::MEMBER_ENROLL, &EnrollArgs { campaign, person: other, channels })).word, words::NOT_LAUNCHED);
     let resumed: CampaignAnswer = crm.owner(verbs::CAMPAIGN_RESUME, &CampaignRef { campaign, seen_version: paused.version });
     assert_eq!(resumed.state, CampaignState::Launched);
     // Resumed: the member's first step is armed and leaves once.
@@ -502,7 +521,8 @@ fn the_owners_word_moves_a_stage_only_past_the_ladders_proposal_stage_and_a_clas
     use pack_crm::ladder::StageEvidenceClass::{CalendarEventOutcome, CounterpartyLedger, DocumentArtifactAndSendReceipt, MeaningfulReply};
     let mut crm = Crm::opened();
     let person = crm.reachable_contact("lead 7f3a", CONTACT);
-    let (campaign, _) = crm.campaign(None, 0, true);
+    let (campaign, _) = crm.campaign(None, 3_600, true);
+    crm.launch(campaign);
     crm.enroll(campaign, person);
     let reply = crm.reply.clone();
     let named = |to: &str, class, evidence: &core_pack_api::rows::store::RowKey| AdvanceArgs { campaign, person, to: to.into(), evidence_class: class, evidence: vec![evidence.clone()] };

@@ -89,6 +89,12 @@ pub(crate) fn of(call: &Call, person: EntityId, campaign: Id) -> Result<Option<M
     folded(rows::claims::<MemberStored>(call, &kinds::MEMBER, person).into_iter().filter(|head| head.approved && head.value.campaign == campaign).collect())
 }
 
+/// True where a stop stands for `person` in any campaign the act is shown: a stop holds for every later send and
+/// forbids every later enrolment (CRM-I4), whichever campaign it was written in.
+pub(crate) fn stopped(call: &Call, person: EntityId) -> bool {
+    rows::claims::<MemberStored>(call, &kinds::MEMBER, person).iter().any(|head| head.approved && head.value.state == MemberStateSeen::Suppressed)
+}
+
 /// Writes one head in the place of those folded: one is stated, and every head read is withdrawn where the new
 /// one is believed at once. A head that waits for a person (what the pack's own job states) takes nothing away:
 /// the heads before stand until a person accepts it (`crm.proposal.accept`).
@@ -136,10 +142,19 @@ fn receipt_word(state: MemberState) -> Name {
 /// `crm.member.enroll`: an intake by hand.
 pub(crate) fn enroll(call: &Call, named: EnrollArgs) -> Result<Answer, Refusal> {
     let (campaign_row, _, campaign) = campaign::load(call, named.campaign)?;
-    if campaign.state == CampaignState::Archived {
-        return Err(refuse(words::NOT_LAUNCHED, "an archived campaign takes no member"));
+    // The old `manual_enrollment_candidate`: only an active campaign enrols; a membership is about a person; an
+    // enrolment names its channels, each once; a stop forbids it.
+    if campaign.state != CampaignState::Launched {
+        return Err(refuse(words::NOT_LAUNCHED, "a campaign that is not launched (a draft, paused or archived) enrols nobody"));
     }
     let (_, person) = rows::person(call, named.person)?;
+    let mut held = std::collections::BTreeSet::new();
+    if named.channels.is_empty() || named.channels.len() > crate::member_fold::HEADS_CEILING || !named.channels.iter().all(|row| !row.channel.trim().is_empty() && held.insert(crate::member_fold::normalize_token(&row.channel))) {
+        return Err(refuse(words::NO_EVIDENCE, "an enrolment names at least one channel with its basis, each channel once"));
+    }
+    if stopped(call, named.person) {
+        return Err(refuse(words::MEMBER_NOT_DUE, "a stop stands for this person: it forbids an enrolment"));
+    }
     let before = of(call, named.person, named.campaign)?;
     let incoming = MemberStored { campaign: named.campaign, enrollment: call.cx.act, state: MemberStateSeen::Enrolled, channels: named.channels, derivation: None, since: call.now_secs() };
     let reconciled = reconcile_intake(before.as_ref().map(|member| &member.effective), &value_of(&incoming), IntakeSource::Manual, call.now_secs());

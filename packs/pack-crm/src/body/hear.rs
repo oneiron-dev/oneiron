@@ -135,6 +135,10 @@ fn apply(call: &Call, told: &Change, program: &ProgramStored, mut answer: Answer
     let Ok((campaign_row, _, _)) = campaign::load(call, program.campaign) else { return Ok(answer) };
     let person = EntityId(told.entity);
     let Ok((_, shown)): Result<(_, EntityBody), _> = rows::person(call, person) else { return Ok(answer) };
+    // A stop anywhere forbids an enrolment by the query as it forbids one by hand.
+    if told.transition == Transition::Entered && member::stopped(call, person) {
+        return Ok(answer);
+    }
     let before = member::of(call, person, program.campaign)?;
     let carried = before.as_ref().and_then(|member| member.effective.value.derivation.as_ref()).map(|derivation| derivation.epoch);
     let (transition, state) = match told.transition {

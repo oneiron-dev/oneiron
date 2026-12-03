@@ -144,6 +144,9 @@ fn hand_over(call: &Call, key: RowKey, place: Place, entry: EntryRow, named: Opt
     }
     // The member, read again: only an enrolled member of the same entry into the campaign is due anything.
     let member = member::of(call, entry.person, entry.campaign)?.filter(|member| member.state() == MemberState::Enrolled).ok_or_else(|| refuse(words::MEMBER_NOT_DUE, "the member is suppressed, exited, paused or gone: nothing is sent"))?;
+    if member::stopped(call, entry.person) {
+        return Err(refuse(words::MEMBER_NOT_DUE, "a stop stands for this person in another campaign: nothing is sent"));
+    }
     if entry_key(entry.person, entry_id(entry.campaign, entry.person, member.enrollment, entry.step)) != key {
         return Err(refuse(words::MEMBER_NOT_DUE, "the entry belongs to an earlier entry into the campaign: nothing is sent"));
     }

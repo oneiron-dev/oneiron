@@ -49,9 +49,10 @@ pub(crate) fn put_entity<T: Serialize>(call: &Call, kind: &Name, origin: Vec<u8>
     Ok((id, batch))
 }
 
-/// The person a claim is about, as the act's view gives the entity; a person not shown is one that is not there.
+/// The person a claim is about, as the act's view gives the entity: a contact of the core's own kind (the old
+/// "campaign membership requires a PERSON"). A person not shown, and an entity of another kind, are not there.
 pub(crate) fn person(call: &Call, person: EntityId) -> Result<(Row, EntityBody), Refusal> {
-    read_entity(call.view, &person).ok_or_else(|| refuse(words::NO_SUCH_ROW, "no person with that id is shown here"))
+    read_entity(call.view, &person).filter(|(_, body)| body.kind == leans::CONTACT).ok_or_else(|| refuse(words::NO_SUCH_ROW, "no person with that id is shown here"))
 }
 
 /// One believed claim of the pack about a person.
