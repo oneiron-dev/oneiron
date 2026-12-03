@@ -333,7 +333,7 @@ impl NarrowedView {
     }
 
     fn shown_and_proof(&self) -> (Vec<Shown>, bool) {
-        let mut out: BTreeMap<Id, Shown> = BTreeMap::new();
+        let mut out: BTreeMap<(Id, Place), Shown> = BTreeMap::new();
         let mut proved = true;
         let (base, earlier) = (self.base.borrow(), self.earlier.borrow());
         let (served, again) = (self.served.borrow(), self.served_again.borrow());
@@ -347,9 +347,9 @@ impl NarrowedView {
             proved &= row.is_some();
             let level = row.map_or(level::SEALED, |row| level_of(at, &s.key, &row));
             let id = shown_id(&s.key);
-            // A row read at two versions is judged at the higher band of the two.
+            // A row read at two versions is judged at each place it was read, at the higher band of the two.
             let shown = Shown { row: id, place: s.place, written: s.written, level };
-            out.entry(id).and_modify(|was| if shown.level > was.level { *was = shown }).or_insert(shown);
+            out.entry((id, s.place)).and_modify(|was| if shown.level > was.level { *was = shown }).or_insert(shown);
             if let Some(lineage) = core_memory::lineage_of(at, &s.key) {
                 for (source, mark) in &lineage.sources {
                     let id = shown_id(source);
@@ -360,7 +360,7 @@ impl NarrowedView {
                             Shown { row: id, place: s.place, written: s.written, level: level::SEALED }
                         }
                     };
-                    out.insert(id, shown);
+                    out.insert((id, shown.place), shown);
                 }
             }
         }
@@ -903,6 +903,24 @@ mod tests {
         view.see_own_inner_commit(v.store.snapshot());
         view.get(&key).expect("the body reads the note again");
         assert_eq!(view.shown().iter().map(|s| s.level).collect::<Vec<_>>(), vec![level::RESTRICTED], "the higher band it read last");
+    }
+
+    /// The reading of c-gate-24 (MED, view.rs record): a row the body read, its own inner act then MOVED to another
+    /// place at the same band, and the body read again is judged at both places, the one it read last included.
+    #[test]
+    fn a_served_row_its_own_inner_act_moved_and_read_again_is_judged_at_both_places() {
+        let mut v = vault();
+        let key = put(&mut v, owner(), world("a"), level::PRIVATE, "the harbour plans", "n1").expect("the note lands");
+        let view = view(&v, owner());
+        view.get(&key).expect("the body reads the note");
+        let row = v.store.snapshot().get(&key).expect("the note");
+        let body: RecordBody = row.read().expect("a record");
+        let stamp = Stamp { who: id("owner"), when: Moment(60), basis: id("the inner act's receipt"), machine: id("this machine") };
+        v.write.apply(Change::from_batch(Batch::new().put(Draft::of(key.clone(), row.kind.clone(), world("b"), &body)), &stamp)).expect("the inner act moves the note");
+        view.see_own_inner_commit(v.store.snapshot());
+        view.get(&key).expect("the body reads the note again");
+        let places: BTreeSet<Place> = view.shown().iter().map(|s| s.place).collect();
+        assert_eq!(places, BTreeSet::from([world("a"), world("b")]), "judged where it was read first and where it was read last");
     }
 
     /// The other side of an act's own inner commit (the reading of c-gate-22, MED 3): the view reads the store the inner
