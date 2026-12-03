@@ -2,7 +2,7 @@
 
 `cargo check -p pack-maker-feedback` after a one-line edit: 0.59 to 0.85 s (with the workspace 0.84 to 1.04 s).
 `cargo test -p pack-maker-feedback`, build and run after such an edit: 13.3 to 14.5 s (67 unit tests, 17 doors through
-the base host; the doors' run alone 11 to 19 s). Lines of Rust: 5,340 at the third run (5,460 with the last three doors), of which this build's code about 1,850 and its tests about 1,110; the rest is the pure rules ported before. Measured with
+the base host; the doors' run alone 11 to 19 s). Lines of Rust: 5,418 (5,340 at the third measured run, before the last three doors), of which this build's code about 1,850 and its tests about 1,110; the rest is the pure rules ported before. Measured with
 `tools/crate_seconds.sh pack-maker-feedback` on the builders' machine while other builds ran (its load between
 24 and 50): three runs, each the median of three checks. Files opened outside the crate in this build: about 75 (the order, the rules, the
 guide, the brief and the design, 24 pages of the core's news, five names pages, the contract's declaration, body
