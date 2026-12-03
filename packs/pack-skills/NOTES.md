@@ -210,7 +210,8 @@ to hold `memory.read` itself, since the entry reads under the filler's own Grant
 - Turned (red against the old body, green now): a_persons_save_that_carries_code_is_in_use_at_once_with_the_warning_and_a_candidate_on_a_hit_while_the_hold_is_on
   (was a_save_that_carries_code_lands_as_a_candidate_with_the_word_of_a_hit_whatever_the_sender_says_of_it);
   a_callable_in_use_is_resolved_by_exact_hash_to_its_program_with_the_calls_arguments_and_unfit_arguments_are_refused
-  (its program is in use at once); code_alone_asks_only_while_the_hold_is_on (the fit rule).
+  (its program is in use at once); code_alone_asks_only_while_the_hold_is_on (the fit rule);
+  a_skill_file_a_pack_ships_in_its_own_job_needing_nothing_new_is_in_use_at_the_yes_and_a_candidate_while_the_hold_is_on (new).
 - Stand, not S44: an agent's save is a candidate (a_persons_save_is_in_use_after_the_fit_step_the_same_save_by_an_agent_is_a_candidate_and_each_receipt_names_the_writer_the_core_stamped,
   the_writing_agents_own_run_is_refused_at_admit_of_its_candidate_a_person_admits_it_and_revert_brings_the_earlier_version_back_and_the_later_one_is_a_candidate);
   a need no version in use names is a candidate (a_save_another_packs_body_hands_in_inside_a_persons_act_that_names_a_need_no_version_in_use_names_is_a_candidate_on_a_hit,
@@ -225,7 +226,7 @@ to hold `memory.read` itself, since the entry reads under the filler's own Grant
 - A skill a pack's own job ships, when it names a need no version in use names (the shipped file of the tests does),
   takes TWO words of a person: Check-in's yes to the job's held save, and the admit of the candidate it lands as
   (a new need is not the owner's S44: it stands). One that needs nothing new comes into use at that yes with
-  `skills.code_not_tested_yet` unless the Owner's hold is on (S44); no test proves that case yet (NOT done, below).
+  `skills.code_not_tested_yet` unless the Owner's hold is on (S44): a_skill_file_a_pack_ships_in_its_own_job_needing_nothing_new_is_in_use_at_the_yes_and_a_candidate_while_the_hold_is_on.
 - `CHOICE[skills-risky-keys]`: four keys are risky. Declared and read: `skills.fit.kind`,
   `skills.hold_code_until_its_tests_pass`, `skills.fit.advisory_ask`, `skills.protected.agent_or_verdict_admit`.
 - `CHOICE[skills-line]`: a token of the index line is counted as four bytes (the old code names no measure).
@@ -252,9 +253,6 @@ to hold `memory.read` itself, since the entry reads under the filler's own Grant
   ask in a pack's own job (the lead's ruling 1), so the pair is stricter than either alone.
 
 ## NOT done, each with its reason
-- The owner's S44 for a skill file a pack ships in its own job that needs nothing new (in use at Check-in's yes with
-  `skills.code_not_tested_yet`, a candidate with the hold on) is built and proved by no test: the stand-in shipper's
-  file names two needs. A next run adds a second shipped file with no needs.
 - `skills.from_talk` (the REWRITE row) and with it sentences 6 (first half) and 7: it waits for the pack `talk`,
   whose message kinds are not published (`model-routing` is in the base now). THE STALE RULE IS WRITTEN, REACHED BY
   NO BIRTH, PROVED BY NO TEST THROUGH THE GATE, AND WAITS FOR THE PACK `talk`: every birth writes no source, so

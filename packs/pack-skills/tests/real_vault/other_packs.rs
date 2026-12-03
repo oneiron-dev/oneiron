@@ -42,11 +42,18 @@ struct SaveArgsAgain {
 }
 
 fn shipper() -> Declaration {
+    shipper_of(SHIPPED_FILE)
+}
+
+/// A file with no needs, for the owner's S44 on the road of a pack's own job.
+const NO_NEEDS_FILE: &str = "---\nname: plain-advice\ndescription: Says to read the newest message first.\nversion: 1.0.0\n---\n# Plain advice\n\nRead the newest message first.\n";
+
+fn shipper_of(file: &'static str) -> Declaration {
     let mut d = Declaration::new(SHIPPER, Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
     d.effects = vec![EffectDecl { name: SHIPPER_ROWS, guarded: false }];
     // The file is declared by its path in the published form, and the pack asks for the power to hand it in.
-    d.files = vec![FileDecl::of(SHIPPED_PATH, SHIPPED_FILE.as_bytes())];
+    d.files = vec![FileDecl::of(SHIPPED_PATH, file.as_bytes())];
     let write = |name: Name| VerbDecl::write(name, ANY_FORM, ANY_FORM, classes::REVERSIBLE_WORK, Undo::Unstated, &[SHIPPER_ROWS]);
     d.verbs = vec![write(SET_UP), write(SHIP)];
     let daily = Trigger::Every { period_ms: 86_400_000, first: None }.to_value();
@@ -57,7 +64,7 @@ fn shipper() -> Declaration {
     d
 }
 
-struct ShipperBody(Declaration);
+struct ShipperBody(Declaration, &'static str);
 
 impl CompiledBody for ShipperBody {
     fn pin(&self) -> Pin {
@@ -65,7 +72,7 @@ impl CompiledBody for ShipperBody {
     }
     /// Both entries hand the declared file's bytes to `skills.save` in one nested call.
     fn call(&self, _name: &Name, _cx: &ActContext, _view: &dyn View, _input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let args = SaveArgsAgain { file: SHIPPED_FILE.to_owned(), files: Vec::new(), protected: false, shipped_by: Some(SHIPPER) };
+        let args = SaveArgsAgain { file: self.1.to_owned(), files: Vec::new(), protected: false, shipped_by: Some(SHIPPER) };
         let frame = ActInput { args: postcard::to_allocvec(&args).expect("plain data"), ..ActInput::default() }.encode();
         match core.call_verb(&Name::new("skills.save"), &frame) {
             InnerCall::Done(bytes) => Ok(Answer { output: bytes, ..Answer::default() }),
@@ -80,7 +87,11 @@ impl CompiledBody for ShipperBody {
 }
 
 fn with_the_shipper() -> Vault {
-    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(shipper(), ShipperBody(shipper())));
+    with_the_shipper_of(SHIPPED_FILE)
+}
+
+fn with_the_shipper_of(file: &'static str) -> Vault {
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(shipper_of(file), ShipperBody(shipper_of(file), file)));
     vault.install(&declaration());
     vault
 }
@@ -118,6 +129,32 @@ fn a_skill_file_a_pack_ships_in_its_own_job_is_a_candidate_of_that_pack_until_a_
     vault.tick_after(86_400_000 + 1);
     vault.ticks(2);
     assert_eq!(vault.owner::<_, Vec<SkillSeen>>(verbs::LIST, &every, at_the_vault).len(), 1);
+}
+
+/// The owner's S44 on the road of a pack's own job: a shipped file that needs nothing new is in use at Check-in's
+/// yes; with `skills.hold_code_until_its_tests_pass` on it is a candidate of that pack until a person admits it.
+#[test]
+fn a_skill_file_a_pack_ships_in_its_own_job_needing_nothing_new_is_in_use_at_the_yes_and_a_candidate_while_the_hold_is_on() {
+    use pack_skills::forms::{ListArgs, Moved, SkillSeen, VersionArgs};
+    let at_the_vault = core_vault::log::log_place();
+    let every = ListArgs { states: vec![SkillState::Candidate, SkillState::InUse], ..ListArgs::default() };
+    let shipped = |hold: bool| -> (Vault, Vec<SkillSeen>) {
+        let mut vault = with_the_shipper_of(NO_NEEDS_FILE);
+        if hold {
+            crate::gate::hold_code(&mut vault);
+        }
+        vault.install(&shipper_of(NO_NEEDS_FILE));
+        let (_, refusals) = vault.confirm_every_open_ask();
+        assert!(refusals.is_empty(), "the confirmed save lands: {refusals:?}");
+        let seen: Vec<SkillSeen> = vault.owner(verbs::LIST, &every, at_the_vault);
+        (vault, seen)
+    };
+    let (_, at_once) = shipped(false);
+    assert_eq!((at_once.len(), at_once[0].state, at_once[0].origin.clone()), (1, SkillState::InUse, Origin::Shipped { pack: SHIPPER }), "in use at the yes");
+    let (mut held, waiting) = shipped(true);
+    assert_eq!((waiting.len(), waiting[0].state), (1, SkillState::Candidate), "the hold on keeps it held as before");
+    let admitted: Moved = held.owner(verbs::ADMIT, &VersionArgs { skill: waiting[0].skill }, at_the_vault);
+    assert_eq!(admitted.state, SkillState::InUse, "a person admits it");
 }
 
 /// The same file handed in by ANOTHER PACK'S BODY inside an act a person started (the pack's set-up verb). The fit's
