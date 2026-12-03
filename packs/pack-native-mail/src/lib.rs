@@ -1,6 +1,6 @@
 //! The vault's own mail service (`nativemail`): a mailbox is made and read back on a mail server the vault names
 //! (no close is known: `release` and `signals` answer `identity.not_offered`). It fills ONE port,
-//! `identity.provider`, which the pack `identity` offers; it keeps one row per make whose outcome is not known yet
+//! `identity.provider`, which the pack `identity` offers; it keeps one row per make whose outcome is not told yet
 //! (`nativemail.make`: the journalled request and the server, no account, no address), offers no verb of its own and
 //! runs no job. The fetch and the submission of mail on that server are `mail`'s (the brief, section 8).
 //!

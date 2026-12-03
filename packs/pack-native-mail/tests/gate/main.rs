@@ -111,7 +111,7 @@ fn keep_the_servers_login(vault: &mut Vault) -> Id {
 /// The rows at the bound login's destination, through the Gate, with the server's login kept and bound and named by
 /// `nativemail.login`: every request of the provision fits its row, leaves to the binding's destination alone with the
 /// login placed by the broker, and the stand-in makes the one account. Sentence 7: no request asks an update or a
-/// destroy, and the login's value is in no stored row and no receipt. The make's outcome is told (`created`), the
+/// destroy, and the login's value is in no request's body, no stored row (the kept answers among them) and no receipt. The make's outcome is told (`created`), the
 /// stand-in offerer takes `make_told`, no tick refuses anything, and the make's row is gone.
 #[test]
 fn with_the_login_bound_each_request_fits_its_row_and_goes_to_the_bindings_destination() {
@@ -136,6 +136,7 @@ fn with_the_login_bound_each_request_fits_its_row_and_goes_to_the_bindings_desti
     let asks = |s: &proofs_host::Seen, word: &str| serde_json::from_slice::<serde_json::Value>(&s.body).is_ok_and(|b| b["methodCalls"].as_array().into_iter().flatten().any(|c| c[1].get(word).is_some()));
     assert!(!seen.iter().any(|s| asks(s, "update") || asks(s, "destroy")), "an update or a destroy left");
     let key = server_stand_in::KEY.as_bytes();
+    assert!(!seen.iter().any(|s| s.body.windows(key.len()).any(|w| w == key)), "a request's body holds the login");
     assert!(!receipts.iter().any(|r| format!("{r:?}").contains(server_stand_in::KEY)), "a receipt holds the login");
     assert_eq!(vault.tables_holding(key), Vec::<String>::new(), "a stored row or receipt holds the login's bytes");
     assert_eq!(own_rows(&mut vault), 0, "the told make's row is gone");
