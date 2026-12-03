@@ -8,7 +8,10 @@ seventh run added 59 lines of code and 191 of tests: the fill at the task's plac
 `tools/crate_seconds.sh pack-tasks` and `tools/check_budget.py` (sixth run: 0.59 s and 4.48 s). The EIGHTH run, on
 the landed pack, added 105 lines of code and 26 taken out (the caller's key on `tasks.ask`; the tracker's moves) and
 113 lines of tests; `tools/test_change.py`: build 3.2 s and run 1.3 s at a load of about 16 (73 tests: 36 and 37);
-`cargo check -p pack-tasks` after a one-line edit 4.1 s at that load.
+`cargo check -p pack-tasks` after a one-line edit 4.1 s at that load. The NINTH run, on the landed pack (the second reading's 2 MED and 6 LOW: the tracker ends no task, its revise
+names the edit it read, the keyed ask by pack and answered first), added 108 lines of code and took out 30, and 131
+lines of tests; `tools/test_change.py`: build 1.6 s and run 1.5 s (75 tests: 36 and 39); `cargo check -p pack-tasks`
+after a one-line edit 1.35 s, on the builders' machine at a load of about 16.
 
 The tasks pack: a piece of work kept as a promise. One row with a role (task, goal, milestone, habit, check-in,
 ask), the facts of who owns it, who it is assigned to and who holds it, its results, and its questions to people. A
