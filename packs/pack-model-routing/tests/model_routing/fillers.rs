@@ -132,7 +132,7 @@ impl CompiledBody for Filler {
         let expected = before.map_or(Expected::Absent, |row| Expected::Version(row.version()));
         let mut asked_key = postcard::to_allocvec(&cx.place).expect("plain data");
         asked_key.extend(count.to_be_bytes());
-        let asked = (request.schema.is_some(), request.params.keys().cloned().collect::<Vec<String>>());
+        let asked = (request.schema.is_some(), request.params.keys().cloned().collect::<Vec<String>>(), request.voice.clone());
         let batch = Batch::new().expect(key.clone(), expected).put(Draft::of(key, table, cx.place, &(count + 1))).put(Draft::of(RowKey::new(table_asked(pack.as_str()), asked_key), table_asked(pack.as_str()), cx.place, &asked));
         let mut output = postcard::to_allocvec(&(self.script)(count, cx.at)).expect("plain data");
         output.extend(self.byte_after_answer.then_some(0));
@@ -293,9 +293,16 @@ pub fn kept_answer_of<O: DeserializeOwned>(vault: &mut Vault, call: core_gate::t
 
 /// What the filler `pack` was asked, request by request: whether it carried a schema, and its parameters' names.
 pub fn asked_at(vault: &mut Vault, pack: &str) -> Vec<(bool, Vec<String>)> {
-    let asked = vault.rows_of::<(bool, Vec<String>)>(&table_asked(pack));
+    let asked = vault.rows_of::<(bool, Vec<String>, Option<String>)>(&table_asked(pack));
     vault.reopen();
-    asked
+    asked.into_iter().map(|(schema, params, _)| (schema, params)).collect()
+}
+
+/// The voice the filler `pack` was handed, request by request.
+pub fn voices_at(vault: &mut Vault, pack: &str) -> Vec<Option<String>> {
+    let asked = vault.rows_of::<(bool, Vec<String>, Option<String>)>(&table_asked(pack));
+    vault.reopen();
+    asked.into_iter().map(|(_, _, voice)| voice).collect()
 }
 
 /// The rows of one table that were written in the stored form by name, after a close; the vault is opened again.

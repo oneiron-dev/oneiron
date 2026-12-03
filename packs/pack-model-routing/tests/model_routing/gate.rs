@@ -741,14 +741,17 @@ fn model_transcribe_unkept_and_model_speak_unkept_are_handed_only_to_a_filler_th
     }
 }
 
-// A CALL THAT NAMES A VOICE STAYS AT THE VOICE'S OWN PROVIDER, by the walk itself. Two offers of two providers are
-// bound in order; the first answers rate limited. (1) A voice named with its provider, `<provider>/<voice>`, the
-// second offer's: the first offer is not asked at all, and the second serves. (2) A voice that names no provider is
-// taken as a voice of the provider first asked: that offer fails, and the walk does NOT hand the clause and the
-// voice on to the other provider's offer. (3) The first offer rests now, and the voice is named as its provider's:
-// no able offer of that provider can speak, the call ends `model.voice_not_served`, and nothing is sent elsewhere.
+// A CALL THAT NAMES A VOICE STAYS AT THE VOICE'S OWN PROVIDER, by the walk itself, read from the binding it kept. Two
+// offers of two providers are bound in order; the first answers rate limited. (1) A voice written with its provider,
+// `<provider>/<voice>`, the second offer's: the first offer is not asked at all, the second serves, and its filler is
+// handed the voice's own name, the provider cut off; a voice whose own name holds a `/` is handed whole. (2) A voice
+// that names no provider is a voice of the provider of the role's first bound offer: that offer fails, and the walk
+// does NOT hand the clause and the voice on to the other provider's offer. (3) The first offer rests now, and the
+// voice is written as its provider's: the call ends `model.voice_not_served`, nothing sent elsewhere. (4) A voice
+// that names no provider while the first bound offer rests and the second provider's can speak: NO request. (5) A
+// voice written with a provider that is the provider of no offer of the role: NO request, at no provider.
 #[test]
-fn a_call_that_names_a_voice_is_not_handed_to_another_providers_offer_when_the_first_fails_or_rests_and_ends_with_the_word_that_says_so() {
+fn a_call_that_names_a_voice_is_not_handed_to_another_providers_offer_when_the_first_fails_or_rests_or_the_named_provider_is_none_of_the_roles_and_ends_with_the_word_that_says_so() {
     let mut vault = vault_with(&[offered("filler-a", rate_limited), offered("filler-b", serves)]);
     serve_also(&mut vault, CallKind::Speak);
     let speak = |voice: &str, temperature: &str| {
@@ -759,10 +762,19 @@ fn a_call_that_names_a_voice_is_not_handed_to_another_providers_offer_when_the_f
     let answered: CallAnswered = vault.owner(verbs::SPEAK, &speak("filler-b/voice-one", "0"), home());
     assert_eq!(answered.served.offer, offer_of("filler-b"), "the offer of the voice's provider serves");
     assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (0, 1), "(1) the other provider's offer, first in the order, was not asked");
+    let answered: CallAnswered = vault.owner(verbs::SPEAK, &speak("filler-b/voice/one", "0.5"), home());
+    assert_eq!(answered.served.offer, offer_of("filler-b"), "a voice whose own name holds a `/` is served by its provider's offer");
+    assert_eq!(voices_at(&mut vault, "filler-b"), vec![Some("voice-one".to_string()), Some("voice/one".to_string())], "(1) the filler is handed the voice's own name, the provider's cut off");
     let refusal = refused(vault.owner_answer(verbs::SPEAK, &speak("voice-one", "1"), home()));
-    assert_ne!(refusal.word, words::SERVED, "{refusal}");
-    assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (1, 1), "(2) the first offer failed and the walk did not go to the other provider's: {refusal}");
+    assert_eq!(refusal.word, words::VOICE_NOT_SERVED, "{refusal}");
+    assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (1, 2), "(2) the first offer failed and the walk did not go to the other provider's: {refusal}");
     let refusal = refused(vault.owner_answer(verbs::SPEAK, &speak("filler-a/voice-one", "2"), home()));
     assert_eq!(refusal.word, words::VOICE_NOT_SERVED, "{refusal}");
-    assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (1, 1), "(3) the voice's provider rests: ZERO requests at the other provider's offer");
+    assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (1, 2), "(3) the voice's provider rests: ZERO requests at the other provider's offer");
+    let refusal = refused(vault.owner_answer(verbs::SPEAK, &speak("voice-one", "3"), home()));
+    assert_eq!(refusal.word, words::VOICE_NOT_SERVED, "{refusal}");
+    assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (1, 2), "(4) the first bound offer rests: a voice that names no provider reaches no other provider's offer");
+    let refusal = refused(vault.owner_answer(verbs::SPEAK, &speak("no-such-provider/voice-one", "4"), home()));
+    assert_eq!(refusal.word, words::VOICE_NOT_SERVED, "{refusal}");
+    assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (1, 2), "(5) a provider that is none of the role's offers': nothing is sent to any provider");
 }

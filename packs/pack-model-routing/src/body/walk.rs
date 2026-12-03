@@ -72,17 +72,23 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
     let schema_attempts = schema_attempts.max(1);
     let mut passed = bound.unable.clone();
     let mut met = Met::default();
-    // A call that names a voice stays at the voice's OWN provider, by the walk itself: a voice's name means nothing
-    // at another provider, and the words to speak are handed to no provider the caller did not name. The provider
-    // is the one the voice names (`<provider>/<voice>`); a voice that names none is taken as a voice of the provider
-    // of the first offer asked. An offer of another provider is not asked, whatever becomes of the first.
-    let voice_at: Option<String> = asked.voice.as_deref().and_then(|voice| catalogue.voice_of(voice).0.map(str::to_string).or_else(|| bound.able.first().map(|able| able.provider.clone())));
-    let mut asked_any = false;
+    // A call that names a voice stays at the voice's OWN provider, by the walk itself, and the provider is read from
+    // the binding this walk KEPT, never from the rows as they stand at a run again: the rungs a walk calls are a
+    // function of its act alone. A voice written `<provider>/<voice>` goes to the able offers of that provider or
+    // nowhere: a first part that is the provider of no able offer of the binding ends the call with nothing sent. A
+    // voice with no `/` is a voice of the provider of the role's FIRST bound offer, able or resting. The kept binding
+    // does not say whether a resting offer came before the first able one, so where an offer of the role rests at
+    // the bind such a call ends with nothing sent: the words to speak reach no provider the voice may not be of.
+    let voice_at: Option<&str> = match asked.voice.as_deref().map(|voice| voice.split_once('/')) {
+        None => None,
+        Some(Some((provider, _))) => Some(bound.able.iter().find(|able| able.provider == provider).map(|able| able.provider.as_str()).ok_or_else(|| voice_not_served("the voice names a provider of no offer of the role that can speak here now: nothing is sent"))?),
+        Some(None) if bound.unable.iter().any(|passed| matches!(passed.why, Unable::Cooling { .. })) => return Err(voice_not_served("the voice names no provider and an offer of the role rests, so the provider of the role's first offer cannot speak now or is not known from the binding: nothing is sent")),
+        Some(None) => bound.able.first().map(|able| able.provider.as_str()),
+    };
     for able in &bound.able {
-        if voice_at.as_ref().is_some_and(|provider| *provider != able.provider) {
+        if voice_at.is_some_and(|provider| provider != able.provider) {
             continue;
         }
-        asked_any = true;
         // Every bound offer takes its call, in the bound order: none is skipped for what the rows say now.
         let name = &able.offer;
         let pass = |passed: &mut Vec<PassedOver>, why: Unable| passed.push(PassedOver { offer: name.clone(), why });
@@ -168,12 +174,18 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
             }
         }
     }
-    // The voice's provider has no offer that can speak here: said by name, and nothing was sent elsewhere.
-    if let (Some(provider), false) = (&voice_at, asked_any) {
-        let shown: String = provider.chars().take(64).collect();
-        return Err(Refusal::new(words::VOICE_NOT_SERVED, format!("no offer of the voice's provider {shown} can speak here now, and a call that names a voice is handed to no other provider's offer: nothing was sent")));
+    // No offer of the voice's provider served (each rested or failed): said with the word of the voice, and nothing
+    // was sent to another provider's offer. (A rung whose fill was dropped, with no failure: the word of that.)
+    if let (Some(provider), false) = (voice_at, met.changed && met.last.is_none()) {
+        let (shown, last): (String, String) = (provider.chars().take(64).collect(), met.last.map_or(String::new(), |class| format!(" (the last one failed: {})", class.word())));
+        return Err(voice_not_served(&format!("no offer of the voice's provider {shown} served{last}: nothing was sent to another provider's offer")));
     }
     Err(none_served(act, &deadline, &passed, &met))
+}
+
+/// The end of a call that names a voice and that no offer of the voice's own provider serves.
+fn voice_not_served(why: &str) -> Refusal {
+    Refusal::new(words::VOICE_NOT_SERVED, format!("{why}; a call that names a voice is handed to no other provider's offer, and a caller writes a voice as <provider>/<voice>"))
 }
 
 /// What a walk met beside the offers it passed: the rests its own failures started, and the class of its last one.
