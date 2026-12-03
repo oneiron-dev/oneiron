@@ -330,9 +330,11 @@ impl Act<'_> {
             if me != team.row.lead && !self.cx.actor_is_owner(&self.core.owners()?) {
                 return Err(Refusal::new(words::NOT_OF_THE_TEAM, "a market's score comes from its referee; an override is the lead's or an Owner's"));
             }
-            let by = me.to_stored();
-            let ballot = ballot_id(team.row.team, BallotSort::Override, &[&by]);
-            let batch = self.put_ballot(team, &[b"override/".as_slice(), &by].concat(), &BallotRow { ballot, member, ..blank })?;
+            // One row for each override, keyed by its act: a later override of the same lead stands beside the
+            // earlier one, and the log loses none.
+            let (by, act) = (me.to_stored(), self.cx.act.to_stored());
+            let ballot = ballot_id(team.row.team, BallotSort::Override, &[&by, &act]);
+            let batch = self.put_ballot(team, &[b"override/".as_slice(), &by, b"/", &act].concat(), &BallotRow { ballot, member, ..blank })?;
             return Ok(done(&recorded(award_of(terms, team, ballots, None).map(|(member, _)| member), false), batch)?.ending_in(receipts::OVERRIDE_LOGGED));
         }
         // Only the referee fixed before the work scores a market: its own identity, and the digest pinned at the start.

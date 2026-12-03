@@ -338,6 +338,26 @@ fn a_leads_pick_is_written_as_the_tasks_result_naming_the_picked_submission_and_
     assert_eq!(again.pick, Some(ann.id), "the record sent again answers the pick that stands");
 }
 
+/// Every override of a market is kept in the log beside the referee's result: a lead's second override stands
+/// beside the first.
+#[test]
+fn a_leads_second_override_of_a_market_is_logged_beside_the_first() {
+    let mut plans = Plans::open();
+    let (lee, ann, bo, referee) = (plans.lead("Lee"), plans.team_member("Ann"), plans.team_member("Bo"), plans.member_with("Ref", &[verbs::TEAM_RECORD]));
+    let task = plans.task(None, "breed the hardier stock", Role::Task);
+    let terms = RefereeTerms { kind: Name::new("referee.test_suite"), rule: "suite/hardiness".into(), digest: "stand-in-digest-0001".into(), referee: referee.id, pool: 1_000 };
+    let team = plans.done::<_, TeamStarted>(Some(&lee), verbs::TEAM_START, &TeamStartArgs { task, pattern: "market".into(), lead_run: None, members: vec![ann.id, bo.id], referee: Some(terms) }).team;
+    for pick in [bo.id, ann.id] {
+        let _: Recorded = plans.done(Some(&lee), verbs::TEAM_RECORD, &RecordArgs { task, team, pick: Some(pick), score: None, charged: None, digest: None, candidate: None, run: None });
+    }
+    let seen: TeamSeen = plans.done(Some(&lee), verbs::TEAM_GET, &TeamRef { task, team });
+    let mut logged: Vec<Id> = seen.ballots.iter().filter(|ballot| ballot.sort == BallotSort::Override).map(|ballot| ballot.member).collect();
+    let mut both = vec![ann.id, bo.id];
+    logged.sort();
+    both.sort();
+    assert_eq!(logged, both, "both overrides stand in the log");
+}
+
 /// The Owner sets a normal key of the pack; a risky one is confirmed where the vault asks him.
 fn set(plans: &mut Plans, key: Name, value: i64) {
     match plans.vault.set(None, key, core_pack_api::decls::setting::Value::Int(value)) {
