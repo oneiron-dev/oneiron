@@ -681,16 +681,6 @@ fn upkeep(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
     let call = CallId::of(&[b"open", &gate.boot.to_stored()]);
     let plan = plan_of(call, VERB_OPEN, Holder::machine(gate.machine), Origin::Host, ReceiptEnd::Applied, batch);
     commit::commit_at(gate, plan, times)?;
-    // A pass that folded the first of a ring of projects on the rows as they stood is followed by another, until one
-    // writes nothing (`core_project::moves::fold_unfolded`).
-    for pass in 1u64.. {
-        let batch = core_project::moves::fold_unfolded(&gate.store.snapshot(), &core_gate_read::fold::project_handed(&gate.folded));
-        if batch.is_empty() {
-            break;
-        }
-        let call = CallId::of(&[b"open", &gate.boot.to_stored(), &pass.to_be_bytes()]);
-        commit::commit_at(gate, plan_of(call, VERB_OPEN, Holder::machine(gate.machine), Origin::Host, ReceiptEnd::Applied, batch), times)?;
-    }
     Ok(())
 }
 
