@@ -88,7 +88,7 @@ fn an_ask_about_a_person_goes_with_that_persons_erase_with_the_body_switched_off
     let owner: Id = tasks.vault.owner_person().into();
     let until = Some(Moment(tasks.vault.now() + HOUR_MS));
     let spec = AskSpec { about: Some(bea.id), ..yes_or_no("may the plover marsh tally be lifted for her", &[owner], until) };
-    let ask = tasks.done::<_, Asked>(None, verbs::ASK, &AskArgs { task: None, spec }).ask;
+    let ask = tasks.done::<_, Asked>(None, verbs::ASK, &AskArgs { task: None, spec, caller_key: None }).ask;
     let answered: Answered = tasks.done(None, verbs::ANSWER, &AnswerArgs { ask, option: "yes".into(), evidence: Vec::new() });
     assert_eq!(answered.state, TaskState::Settled, "the ask has its word and its settlement row");
     let about_no_one = tasks.ask_first(None, "shall the reed beds be cut", &[cal.id]);
@@ -182,4 +182,51 @@ fn a_callers_key_makes_one_task_from_two_acts_and_the_second_create_writes_nothi
     let old: CreatedBefore = tasks.done(None, verbs::CREATE, &CreateArgsBeforeTheKey { first: first_part, written_from: vec![task_row(first.task)] });
     assert_eq!(old.state, TaskState::Open);
     assert_eq!(tasks.get(None, old.task).task, old.task, "the task the old form made reads back");
+}
+
+/// A caller's copy of `AskArgs` as published second, ending at the ask's form, before `caller_key`.
+#[derive(Serialize)]
+struct AskArgsBeforeTheKey {
+    task: Option<Id>,
+    spec: AskSpec,
+}
+
+/// A caller's copy of `Asked` as first published, before `already_stood`.
+#[derive(serde::Deserialize)]
+struct AskedBefore {
+    ask: Id,
+    state: TaskState,
+}
+
+/// A CALLER'S KEY on `tasks.ask` (asked by the pack `experiment-loop`): two asks with one key, from two acts of one
+/// asker at one place, make ONE ask; the second writes nothing and answers the standing ask, saying so at the end
+/// of the answer. The same key by another asker, or at another place, is a second ask; a key over its ceiling is
+/// refused with the ceiling named. A caller's copy of the form from before the key (with and without `about`) still
+/// calls and makes a new ask each time, and a caller's copy of the answer from before `already_stood` reads it.
+#[test]
+fn a_callers_key_makes_one_ask_from_two_acts_and_the_second_ask_writes_nothing_and_answers_the_standing_ask() {
+    let mut tasks = Tasks::open();
+    let bea = tasks.member("Bea", Some(project()));
+    let keyed = |key: &[u8]| AskArgs { task: None, spec: yes_or_no("is the run worth a second seed", &[bea.id], None), caller_key: Some(key.to_vec()) };
+    let first: Asked = tasks.done(None, verbs::ASK, &keyed(b"run 12"));
+    assert!(!first.already_stood, "the first ask with the key makes the ask");
+    let rows_of_the_pack = |tasks: &mut Tasks| tasks.stored().into_iter().filter(|(_, row)| row.kind.as_str().starts_with("tasks.")).count();
+    let before = rows_of_the_pack(&mut tasks);
+    let again: Asked = tasks.done(None, verbs::ASK, &keyed(b"run 12"));
+    assert_eq!((again.ask, again.state, again.already_stood), (first.ask, TaskState::Asked, true), "the second act with the key answers the standing ask and says nothing was made");
+    assert_eq!(rows_of_the_pack(&mut tasks), before, "the second ask wrote no row of the pack");
+    let hers: Asked = tasks.done(Some(&bea), verbs::ASK, &keyed(b"run 12"));
+    assert!(hers.ask != first.ask && !hers.already_stood, "another asker's key is another ask");
+    let there: Asked = tasks.vault.done_by(None, verbs::ASK, &keyed(b"run 12"), elsewhere());
+    assert!(there.ask != first.ask && !there.already_stood, "the same key at another place is another ask");
+    let over = tasks.refused(None, verbs::ASK, &keyed(&[7u8; 257]));
+    assert!(over.word == words::INPUT_TOO_LARGE && over.why.contains("256"), "the refusal names the ceiling: {} {}", over.word, over.why);
+    // The form from before the key: every call makes an ask, read by a caller's copy of the answer.
+    let about_bea = AskSpec { about: Some(bea.id), ..yes_or_no("is the seed log kept", &[bea.id], None) };
+    for spec in [yes_or_no("is the seed log kept", &[bea.id], None), about_bea] {
+        let old = AskArgsBeforeTheKey { task: None, spec };
+        let (one, two): (AskedBefore, AskedBefore) = (tasks.done(None, verbs::ASK, &old), tasks.done(None, verbs::ASK, &old));
+        assert!(one.ask != two.ask && one.state == TaskState::Asked, "with no key every ask makes an ask, as before");
+        assert!(tasks.get(None, one.ask).ask.is_some(), "the ask the old form made reads back");
+    }
 }

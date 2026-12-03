@@ -30,7 +30,10 @@ impl Act<'_> {
     }
 
     /// Makes the ask's task, its owner fact and its cutoff. `parent`: the task it is asked for.
-    fn put_ask(&self, parent: Option<Id>, spec: AskSpec, context: Vec<Id>, parties: Option<Fact>) -> Result<Answer, Refusal> {
+    /// `caller_key`: with it the ask's id is made from the key, the place and the asker, and an ask of that key
+    /// that stands is answered with nothing written.
+    fn put_ask(&self, parent: Option<Id>, spec: AskSpec, context: Vec<Id>, parties: Option<Fact>, caller_key: Option<&[u8]>) -> Result<Answer, Refusal> {
+        self.fits_a_callers_key(caller_key)?;
         self.guard(&spec)?;
         ask_rule::check(&spec, &ASK_LIMITS).map_err(|fault| refuse(words::ASK_MALFORMED, fault.why))?;
         // An "until" that has passed would settle the ask by its default at the next tick, before anyone read it.
@@ -52,12 +55,21 @@ impl Act<'_> {
         // An ask about a person or an agent is written from that one's row: it goes with that one's erase.
         let about = spec.about.map(|about| RowKey::by_id(TABLE_ENTITY, about)).into_iter().collect();
         let meta = Meta { parent: parent.map(|parent| parent.id), ask: Some(spec), context, ..Meta::of_role(Role::Ask) };
-        let (ask, mut batch) = self.put_task(line, &meta, b"ask", None, about)?;
+        let (ask, mut batch) = match caller_key {
+            None => self.put_task(line, &meta, b"ask", None, about)?,
+            Some(key) => self.put_task_of(self.keyed_origin(b"ask caller key", key), line, &meta, None, about)?,
+        };
+        // The ask of this caller's key stands: nothing is written, and the answer is the standing ask.
+        if caller_key.is_some()
+            && let Some(standing) = self.try_load(ask)
+        {
+            return done(&Asked { ask, state: standing.state, already_stood: true }, Batch::new());
+        }
         batch = batch.put(self.fact(ask, self.cx.place, Fact::Owner { owner: self.me() })?);
         if let Some(parties) = parties {
             batch = batch.put(self.fact(ask, self.cx.place, parties)?);
         }
-        let answer = done(&Asked { ask, state: TaskState::Asked }, batch)?;
+        let answer = done(&Asked { ask, state: TaskState::Asked, already_stood: false }, batch)?;
         // The cutoff: one deadline for this ask, armed in this commit.
         Ok(match until {
             Some(until) => answer.arming(jobs::ASK_CUTOFF, task_key(ask), until),
@@ -69,14 +81,14 @@ impl Act<'_> {
         if args.spec.consult {
             return Err(refuse(words::ASK_MALFORMED, "a consult is made by tasks.consult"));
         }
-        self.put_ask(args.task, args.spec, Vec::new(), None)
+        self.put_ask(args.task, args.spec, Vec::new(), None, args.caller_key.as_deref())
     }
 
     pub fn consult(&self, args: ConsultArgs) -> Result<Answer, Refusal> {
         self.fits("the context", args.context.len(), consult::MAX_REFS)?;
         consult::check_context(&args.context).map_err(|fault| refuse(words::ASK_MALFORMED, fault.why))?;
         let parties = Fact::ConsultAssignee { asker: self.me(), assignee: Some(args.who) };
-        self.put_ask(args.task, consult::spec_of(args.what, args.who, args.until), args.context, Some(parties))
+        self.put_ask(args.task, consult::spec_of(args.what, args.who, args.until), args.context, Some(parties), None)
     }
 
     fn open_ask(&self, id: Id) -> Result<(Loaded, AskSpec), Refusal> {

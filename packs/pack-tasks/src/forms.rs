@@ -268,7 +268,44 @@ pub struct Moved {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AskArgs {
     pub task: Option<Id>,
+    /// Written whole (`about` with its tag, even when empty), so that the field after it reads in its own place.
+    #[serde(with = "ask_spec_whole")]
     pub spec: AskSpec,
+    /// A caller's key, at most `ceilings::CALLER_KEY_BYTES` bytes: with it the ask's id is made from the key, the
+    /// place and the asker, not from the act, so one asker asking "the one ask of this" from two acts gets one ask:
+    /// an ask that finds the ask of that key standing writes nothing and answers it (`Asked::already_stood`).
+    /// `None`: every ask makes an ask, as before. (Added at the end of the form after its second publication; the
+    /// forms that end at `consult` and at `about` still call.)
+    #[serde(default)]
+    pub caller_key: Option<Vec<u8>>,
+}
+
+/// An ask's form inside [`AskArgs`], written whole: the first form, then `about` as a plain option.
+mod ask_spec_whole {
+    use super::{AskSpec, AskSpecFirst, Id};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(spec: &AskSpec, s: S) -> Result<S::Ok, S::Error> {
+        (AskSpecFirst::from(spec.clone()), spec.about).serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<AskSpec, D::Error> {
+        let (first, about) = <(AskSpecFirst, Option<Id>)>::deserialize(d)?;
+        Ok(AskSpec { about, ..first.into() })
+    }
+}
+
+/// The second published form of [`AskArgs`], before `caller_key`: a caller built against it still sends it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskArgsSecond {
+    pub task: Option<Id>,
+    pub spec: AskSpec,
+}
+
+impl From<AskArgsSecond> for AskArgs {
+    fn from(second: AskArgsSecond) -> AskArgs {
+        AskArgs { task: second.task, spec: second.spec, caller_key: None }
+    }
 }
 
 /// The first published form of [`AskArgs`] (its form ends at `consult`), which a caller built against it still sends.
@@ -280,7 +317,7 @@ pub struct AskArgsFirst {
 
 impl From<AskArgsFirst> for AskArgs {
     fn from(first: AskArgsFirst) -> AskArgs {
-        AskArgs { task: first.task, spec: first.spec.into() }
+        AskArgs { task: first.task, spec: first.spec.into(), caller_key: None }
     }
 }
 
@@ -300,6 +337,11 @@ pub struct ConsultArgs {
 pub struct Asked {
     pub ask: Id,
     pub state: TaskState,
+    /// True when the ask named a caller's key whose ask stood already: nothing was made, and `ask` and `state` are
+    /// the standing ask's. (Added at the end after the form's first publication: a caller's copy that ends at
+    /// `state` reads the answer.)
+    #[serde(default)]
+    pub already_stood: bool,
 }
 
 /// `tasks.answer`: one word. For a consult the option is `answer` (with evidence) or `cannot_tell`.

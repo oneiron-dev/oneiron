@@ -126,7 +126,7 @@ impl Tasks {
     /// A yes-or-no ask to these people, settled by the first answer, until one hour from now, default "hold".
     pub fn ask_first(&mut self, who: Option<&Member>, what: &str, asked: &[Id]) -> Id {
         let spec = yes_or_no(what, asked, Some(Moment(self.vault.now() + HOUR_MS)));
-        self.done::<_, Asked>(who, verbs::ASK, &AskArgs { task: None, spec }).ask
+        self.done::<_, Asked>(who, verbs::ASK, &AskArgs { task: None, spec, caller_key: None }).ask
     }
 
     /// Every row as it is stored (read after a close), with the vault open again after.

@@ -66,7 +66,7 @@ fn the_moves_of_a_task_read_the_states_of_the_table_and_a_move_out_of_turn_is_re
     let past = core_pack_api::rows::scope::Moment(tasks.vault.now().saturating_sub(1));
     assert_eq!(tasks.refused(None, verbs::CREATE, &CreateArgs::line("  ")).word, words::INPUT_UNREADABLE);
     assert_eq!(tasks.refused(None, verbs::CREATE, &CreateArgs { due: Some(past), ..CreateArgs::line("due yesterday") }).word, words::INPUT_UNREADABLE);
-    let asked_too_late = pack_tasks::forms::AskArgs { task: None, spec: super::harness::yes_or_no("was it yesterday?", &[bea.id], Some(past)) };
+    let asked_too_late = pack_tasks::forms::AskArgs { task: None, spec: super::harness::yes_or_no("was it yesterday?", &[bea.id], Some(past)), caller_key: None };
     assert_eq!(tasks.refused(None, verbs::ASK, &asked_too_late).word, words::ASK_MALFORMED, "an until that has passed would settle the ask before anyone read it");
     // Decline: a report, no fact; the task stays assigned. Only the assignee accepts.
     assert_eq!(tasks.moved(Some(&bea), verbs::DECLINE, &note(task, "not this week")).state, TaskState::Assigned);

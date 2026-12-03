@@ -132,7 +132,11 @@ impl TasksBody {
             v if v == &verbs::CANCEL => act.cancel(v, args!(), false),
             v if v == &verbs::CANCEL_FORCE => act.cancel(v, args!(), true),
             v if v == &verbs::CHECKIN => act.checkin(args!()),
-            v if v == &verbs::ASK => act.ask(self.args(name, cx, input).or_else(|_| self.args::<crate::forms::AskArgsFirst>(name, cx, input).map(Into::into))?),
+            v if v == &verbs::ASK => act.ask(
+                self.args(name, cx, input)
+                    .or_else(|_| self.args::<crate::forms::AskArgsSecond>(name, cx, input).map(Into::into))
+                    .or_else(|_| self.args::<crate::forms::AskArgsFirst>(name, cx, input).map(Into::into))?,
+            ),
             v if v == &verbs::CONSULT => act.consult(args!()),
             v if v == &verbs::ANSWER => act.answer(args!()),
             v if v == &verbs::ASK_WITHDRAW => act.withdraw(args!()),

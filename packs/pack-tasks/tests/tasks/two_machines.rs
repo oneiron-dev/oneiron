@@ -71,7 +71,7 @@ fn a_settlement_that_arrived_is_the_state_a_word_given_later_on_the_other_machin
     let by_the_first = tasks.ask_first(Some(&ann), "shall the beds be dug this week?", &[bea.id, cal.id]);
     // A collection: no rule, a word of everyone asked, until one hour from now.
     let spec = AskSpec { decide: None, ..yes_or_no("shall the hedge be cut this week?", &[bea.id, cal.id], Some(Moment(tasks.vault.now() + HOUR_MS))) };
-    let collected: Id = tasks.done::<_, Asked>(Some(&ann), verbs::ASK, &AskArgs { task: None, spec }).ask;
+    let collected: Id = tasks.done::<_, Asked>(Some(&ann), verbs::ASK, &AskArgs { task: None, spec, caller_key: None }).ask;
     let mut second = tasks.vault.pair_a_second_machine();
     tasks.vault.give_a_full_copy(&mut second);
     second.reopen();

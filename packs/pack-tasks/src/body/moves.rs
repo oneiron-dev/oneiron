@@ -44,7 +44,7 @@ impl Act<'_> {
     }
 
     /// The same put, with the origin named: a caller's key makes it from the key, the place and the maker.
-    fn put_task_of(&self, origin: Vec<u8>, line: String, meta: &Meta, brief: Option<&Brief>, written_from: Vec<RowKey>) -> Result<(Id, Batch), Refusal> {
+    pub(super) fn put_task_of(&self, origin: Vec<u8>, line: String, meta: &Meta, brief: Option<&Brief>, written_from: Vec<RowKey>) -> Result<(Id, Batch), Refusal> {
         let meta = Meta { made_as: origin.clone(), revision: u32::from(brief.is_some()), ..meta.clone() };
         self.write_entity(origin, self.cx.place, line, &meta, brief.map(|brief| revisions::block(1, brief)), written_from)
     }
@@ -178,6 +178,18 @@ impl Act<'_> {
         done(&Moved { task, state, attempt }, batch)
     }
 
+    /// A caller's key fits its ceiling.
+    pub(super) fn fits_a_callers_key(&self, key: Option<&[u8]>) -> Result<(), Refusal> {
+        key.map_or(Ok(()), |key| self.fits("a caller's key", key.len(), ceilings::CALLER_KEY_BYTES))
+    }
+
+    /// The origin of a task or an ask made under a caller's key: from the key, the place and the maker, so two acts
+    /// with one key at one place by one maker make one row. `sort` keeps a create's key apart from an ask's.
+    pub(super) fn keyed_origin(&self, sort: &[u8], key: &[u8]) -> Vec<u8> {
+        let place = postcard::to_allocvec(&self.cx.place).expect("a place encodes: plain data");
+        Id::of(purposes::TASK, &[sort, key, &place, &self.me().to_stored()]).to_stored().to_vec()
+    }
+
     /// A text a move must carry: the line of a task, the reason of a give-back, the cause of a failure.
     fn not_blank(&self, what: &str, text: &str) -> Result<(), Refusal> {
         if text.trim().is_empty() { Err(refuse(words::INPUT_UNREADABLE, format!("{what} must not be blank"))) } else { Ok(()) }
@@ -192,9 +204,7 @@ impl Act<'_> {
         self.fits_a_brief(&args.brief)?;
         self.fits("what it waits on", args.waits_on.len(), ceilings::WAITS_ON)?;
         self.fits("the rows it is written from", args.written_from.len(), ceilings::SOURCES)?;
-        if let Some(key) = &args.caller_key {
-            self.fits("a caller's key", key.len(), ceilings::CALLER_KEY_BYTES)?;
-        }
+        self.fits_a_callers_key(args.caller_key.as_deref())?;
         if matches!(args.role, Role::Ask | Role::Checkin) {
             return Err(refuse(words::ROLE_NOT_A_CHILD, "an ask is made by tasks.ask and a check-in by tasks.checkin"));
         }
@@ -214,11 +224,7 @@ impl Act<'_> {
         let meta = Meta { parent: args.parent, waits_on: args.waits_on, due: args.due, type_ref: args.type_ref, open_to_take, watch: args.watch, origin: args.origin, ..Meta::of_role(args.role) };
         let (task, mut batch) = match &args.caller_key {
             None => self.put_task(args.line, &meta, b"task", Some(&args.brief), args.written_from)?,
-            Some(key) => {
-                let place = postcard::to_allocvec(&self.cx.place).expect("a place encodes: plain data");
-                let origin = Id::of(purposes::TASK, &[b"caller key", key, &place, &self.me().to_stored()]).to_stored().to_vec();
-                self.put_task_of(origin, args.line, &meta, Some(&args.brief), args.written_from)?
-            }
+            Some(key) => self.put_task_of(self.keyed_origin(b"caller key", key), args.line, &meta, Some(&args.brief), args.written_from)?,
         };
         // The task of this caller's key stands: nothing is written, and the answer is the standing task.
         if args.caller_key.is_some()

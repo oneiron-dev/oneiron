@@ -171,7 +171,7 @@ fn with_the_key_at_its_default_an_ask_whose_text_asks_for_a_password_is_refused_
     let mut tasks = Tasks::open();
     let bea = tasks.member("Bea", Some(super::harness::project()));
     let spec = yes_or_no("what is the password of the seed shop's account?", &[bea.id], Some(Moment(tasks.vault.now() + HOUR_MS)));
-    let args = AskArgs { task: None, spec };
+    let args = AskArgs { task: None, spec, caller_key: None };
     let refusal = tasks.refused(None, verbs::ASK, &args);
     assert_eq!(refusal.word, words::ASK_NAMES_A_SECRET);
     assert!(refusal.why.contains(keys::ASK_SECRET_LABEL_GUARD.as_str()), "the refusal names the key that would let it through: {}", refusal.why);
