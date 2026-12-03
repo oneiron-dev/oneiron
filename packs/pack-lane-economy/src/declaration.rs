@@ -50,8 +50,10 @@ pub mod defaults {
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
-    // Every kind is a plain table of its own name; its rows lie at the lane's place. An arm's reviews, notices and
-    // claims are keyed under the arm and go with its erase.
+    // Every kind is a table of its own name; its rows lie at the lane's place and are written through Memory with
+    // the lane's project as their source, so its erase takes them with the body off. An arm's reviews, notices and
+    // claims are keyed under the arm and go with its erase. NOT YET the shapes of the brief's section 2 (an Entity
+    // for a period and an arm, a Record for a seat, a review and a notice): see NOTES.md.
     d.kinds = [kinds::PERIOD, kinds::SEAT, kinds::ARM, kinds::CLAIM, kinds::REVIEW, kinds::PROPOSAL, kinds::NOTICE]
         .into_iter()
         .map(|kind| KindDecl::new(kind.clone(), kind, Shape::Table))

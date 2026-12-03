@@ -28,8 +28,22 @@ fn world() -> Id {
     Id::of(Purpose::new("lane.test_world"), &[b"home"])
 }
 
+thread_local! {
+    /// The families this test started as projects, by number (each test runs on a thread of its own).
+    static FAMILIES: std::cell::RefCell<std::collections::BTreeMap<u8, Id>> = Default::default();
+}
+
+/// Family `n`: the project started for it in this test, or a bare id that names no project (a family the test
+/// only sees refused).
 fn family(n: u8) -> Id {
-    Id::of(Purpose::new("lane.test_family"), &[&[n]])
+    FAMILIES.with(|families| families.borrow().get(&n).copied()).unwrap_or_else(|| Id::of(Purpose::new("lane.test_family"), &[&[n]]))
+}
+
+/// The Owner starts family `n` as a project of its own: what the lane writes about the family names that project.
+fn start_family(vault: &mut Vault, n: u8) -> Id {
+    let Axis::One(project) = vault.start_project(&format!("family {n}"), world()).project else { panic!("a family is a project") };
+    FAMILIES.with(|families| families.borrow_mut().insert(n, project));
+    project
 }
 
 /// The Owner sets a key at the lane's project with the core's own verb.
@@ -65,6 +79,9 @@ fn a_lane() -> (Vault, Place) {
     vault.install(&declaration());
     let lane = vault.start_project("the lane", world());
     make_it_a_lane(&mut vault, lane);
+    for n in [1, 2] {
+        start_family(&mut vault, n);
+    }
     (vault, lane)
 }
 
@@ -295,6 +312,36 @@ fn an_erase_of_an_arm_takes_its_row_its_review_and_its_notice_with_the_packs_bod
     assert!(stored(&mut vault, &kinds::ARM).is_empty(), "the erased arm does not come back");
 }
 
+/// Sentence 8, its second half, for the lane's project: the Owner's erase of the lane's project, with the pack's
+/// body switched off, takes every row the lane wrote (its period, seat, proposal, arm, review and notice): a scan of
+/// every stored row finds none and no word of the arm. The family's own erase is NOT PASSED (need LANE-N2, narrowed).
+#[test]
+fn an_erase_of_the_lanes_project_takes_every_row_of_the_lane_with_the_packs_body_switched_off() {
+    let (mut vault, lane) = a_lane();
+    let reviewer = with_powers(&mut vault, "reviewer", &[verbs::REVIEW_SETTLE], lane);
+    let arm = an_arm(&mut vault, lane, None);
+    let _: Proposed = vault.owner(verbs::PROPOSE, &ProposeArgs { ceilings: Vec::new() }, lane);
+    let _: ArmOutcome = vault.owner(verbs::PROMOTE, &verdict(arm, 1), lane);
+    vault.tick_after(8 * DAY_MS);
+    vault.ticks(2);
+    let unresolved = ReviewArgs { arm, rung: 1, verdict: ReviewVerdict::Unresolved, verdict_revision: 1, evidence_sha256: EVIDENCE.into() };
+    done(vault.call_as(&reviewer.key, verbs::REVIEW_SETTLE, &unresolved, lane), &verbs::REVIEW_SETTLE);
+    let lane_tables = [kinds::PERIOD, kinds::SEAT, kinds::PROPOSAL, kinds::ARM, kinds::REVIEW, kinds::NOTICE];
+    for table in &lane_tables {
+        assert!(!stored(&mut vault, table).is_empty(), "a row of {table} stands before the erase");
+    }
+
+    done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_lane_economy::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
+    let Axis::One(project) = lane.project else { panic!("a lane is a project") };
+    vault.erase(&RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, project), lane);
+    let left: Vec<String> = vault.stored_rows().into_iter().filter(|(key, _)| key.table.as_str().starts_with("lane.")).map(|(key, row)| format!("{} ({})", key.table, row.kind)).collect();
+    vault.reopen();
+    assert!(left.is_empty(), "no row of the lane stays after the erase of its project: {left:?}");
+    let holding = vault.tables_holding(TITLE.as_bytes());
+    vault.reopen();
+    assert!(holding.is_empty(), "no stored row holds the arm's title: {holding:?}");
+}
+
 /// The seat's rule of section 2: the lead seats a family inside the seat keys, the refusal names the key that
 /// would let the seat through, and a seat beyond a cap (a pinned seat with `lane.pinned_seat_cap` at 0) is the Owner's.
 #[test]
@@ -302,6 +349,9 @@ fn the_lead_seats_a_family_inside_the_seat_keys_and_a_seat_beyond_them_is_the_ow
     let (mut vault, lane) = a_lane();
     set_at(&mut vault, lane, keys::NEW_IDEA_SLOTS, Value::Int(1));
     let lead = with_powers(&mut vault, "lead", &[verbs::SEAT, verbs::UNSEAT], lane);
+    for n in [4, 5] {
+        start_family(&mut vault, n);
+    }
     let seat = |n: u8, track: Track| SeatArgs { family: family(n), track };
     done(vault.call_as(&lead.key, verbs::SEAT, &seat(1, Track::Demand), lane), &verbs::SEAT);
     done(vault.call_as(&lead.key, verbs::SEAT, &seat(2, Track::Demand), lane), &verbs::SEAT);

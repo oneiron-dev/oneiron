@@ -15,8 +15,9 @@ use crate::{arm::RungEnd, arm::RungState, declaration, gpu, hooks, jobs, keys, k
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::memory::{TABLE_ENTITY, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::{Axis, Moment};
-use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
+use core_pack_api::rows::store::{Batch, Draft, Row, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Phase, Pin, read_input};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -33,6 +34,8 @@ pub struct LaneBody {
 pub(crate) struct Lane {
     pub id: Id,
     pub policy: LanePolicy,
+    /// The lane's project in Memory: the source of every row written about the lane.
+    pub source: RowKey,
 }
 
 /// The period an act stands in: its index, its row, and the write that makes it when this act is its first.
@@ -70,16 +73,25 @@ impl LaneBody {
         u32::try_from(self.number(cx, key)?).map_err(|_| policy_refused(key.as_str()))
     }
 
+    /// A row of the pack's own table written through Memory with its lineage. `sources` are EVERY row whose content
+    /// it holds (a put again replaces the sources a row had): an erase of any of them takes the row with the pack's
+    /// body switched off. Memory expects the row as the act's view gives it.
+    pub(crate) fn put<T: Serialize>(&self, core: &dyn CoreCalls, view: &dyn View, cx: &ActContext, key: RowKey, kind: &Name, row: &T, sources: &[RowKey]) -> Result<Batch, Refusal> {
+        let decl = self.declaration.kinds.iter().find(|k| &k.name == kind).expect("a kind this pack declares");
+        let writer = core.memory().writer().unwrap_or(Writer { id: cx.actor.id, class: WriterClass::Agent });
+        core.memory().put_table_row(view, decl, &WriteContext { writer, at: cx.at }, draft(key, kind, cx, row), sources)
+    }
+
     /// The lane at the act's place: the keys in force there as one policy. No lane where `lane.allowance` or
     /// `lane.period` is not set (0).
     pub(crate) fn lane(&self, cx: &ActContext) -> Result<Lane, Refusal> {
         let (allowance_secs, period_secs) = (self.number(cx, &keys::ALLOWANCE)?, self.number(cx, &keys::PERIOD)?);
         // A lane is a project: its verbs are called at the project's own place, where its rows lie. A call at the
         // vault's level, or at a part of the project, would read and write another set of rows.
-        let at_a_project = matches!(cx.place.project, Axis::One(_)) && cx.place.facet == Axis::Whole && cx.place.relationship == Axis::Whole;
-        if allowance_secs == 0 || period_secs == 0 || !at_a_project {
+        let at_a_project = cx.place.facet == Axis::Whole && cx.place.relationship == Axis::Whole;
+        let Some(source) = lane_source(cx).filter(|_| at_a_project && allowance_secs != 0 && period_secs != 0) else {
             return Err(Refusal::new(words::NO_LANE, "no lane at this place: a lane is a project where the Owner set lane.allowance and lane.period, and its verbs are called at that project"));
-        }
+        };
         let list = |key: &Name| self.value(cx, key).as_list().map(<[Value]>::to_vec).ok_or_else(|| policy_refused(key.as_str()));
         // The offers a lane manages are named once each, none blank (the old line's check).
         let offers: Vec<String> = list(&keys::OFFERS)?.iter().map(|offer| offer.as_text().unwrap_or("").to_string()).collect();
@@ -123,7 +135,7 @@ impl LaneBody {
             pinned_mode: Default::default(),
             invalid_cost: Default::default(),
         };
-        Ok(Lane { id: lane_id(cx), policy })
+        Ok(Lane { id: lane_id(cx), policy, source })
     }
 
     /// The period that holds `at`, as the rows give it: the newest minted period while it has not ended, else the
@@ -162,7 +174,10 @@ impl LaneBody {
         };
         let row = PeriodRow { start, end, division, digest, cohort_seed_commit: cohort_seed.as_ref().map(crate::cohort::cohort_seed_commit), cohort_seed };
         let key = period_key(lane.id, index);
-        let mint = Batch::new().expect(key.clone(), Expected::Absent).put(draft(key, &kinds::PERIOD, cx, &row));
+        let mint = match core {
+            Some(core) => self.put(core, view, cx, key, &kinds::PERIOD, &row, std::slice::from_ref(&lane.source))?,
+            None => Batch::new(),
+        };
         Ok(PeriodNow { index, row, mint, minted: false })
     }
 
@@ -261,7 +276,7 @@ impl LaneBody {
         let all: Vec<SeatTerms> = others.iter().cloned().chain([terms.clone()]).collect();
         lane.policy.check(Moment(0), division::seat_counts(&lane.policy, &all, terms.effective_from_period.max(next))).map_err(|refused| policy_refused(refused.key()))?;
         let from_period = terms.first_funded_period();
-        let batch = expecting(now.mint.put(draft(key.clone(), &kinds::SEAT, cx, &SeatRow { terms, seated_by: cx.actor.id })), key, stored.map(|(_, row, _)| row));
+        let batch = now.mint.and(self.put(core, view, cx, key, &kinds::SEAT, &SeatRow { terms, seated_by: cx.actor.id }, &lane_sources(&lane))?);
         Ok(answer(&SeatOutcome { seat, from_period }, batch))
     }
 
@@ -270,13 +285,13 @@ impl LaneBody {
         let lane = self.lane(cx)?;
         let now = self.period_at(cx, view, &lane, cx.at, Some(core))?;
         let key = seat_key(lane.id, args.family);
-        let (row, mut seat) = read_row::<SeatRow>(view, cx, &key).ok_or_else(|| Refusal::new(words::NO_SUCH_SEAT, "the family holds no seat on this lane"))?;
+        let (_, mut seat) = read_row::<SeatRow>(view, cx, &key).ok_or_else(|| Refusal::new(words::NO_SUCH_SEAT, "the family holds no seat on this lane"))?;
         let next = now.index.saturating_add(1);
         if seat.terms.lapsed_from_period.is_none_or(|lapse| lapse > next) {
             seat.terms.lapsed_from_period = Some(next);
         }
         let out = SeatOutcome { seat: seat.terms.seat, from_period: seat.terms.lapsed_from_period.unwrap_or(next) };
-        let batch = expecting(now.mint.put(draft(key.clone(), &kinds::SEAT, cx, &seat)), key, Some(&row));
+        let batch = now.mint.and(self.put(core, view, cx, key, &kinds::SEAT, &seat, &lane_sources(&lane))?);
         Ok(answer(&out, batch))
     }
 
@@ -290,7 +305,7 @@ impl LaneBody {
         let now = self.period_at(cx, view, &lane, cx.at, Some(core))?;
         let period = now.index.saturating_add(1);
         let key = proposal_key(lane.id, period);
-        let batch = now.mint.put(draft(key, &kinds::PROPOSAL, cx, &ProposalRow { period, ceilings: args.ceilings, by: cx.actor.id }));
+        let batch = now.mint.and(self.put(core, view, cx, key, &kinds::PROPOSAL, &ProposalRow { period, ceilings: args.ceilings, by: cx.actor.id }, std::slice::from_ref(&lane.source))?);
         Ok(answer(&Proposed { period }, batch))
     }
 
@@ -350,7 +365,7 @@ impl CompiledBody for LaneBody {
                 self.verdict(cx, view, args.verdict, crate::arm::Decision::Invalid(args.reason), core)
             }
             n if n == &verbs::REVIEW_SETTLE => self.review_settle(cx, view, self.args(n, cx, input)?, core),
-            n if n == &jobs::REVIEW_OVERDUE => self.review_overdue(cx, view, input),
+            n if n == &jobs::REVIEW_OVERDUE => self.review_overdue(cx, view, input, core),
             other => Err(no_such_entry(other)),
         }
     }
@@ -418,6 +433,29 @@ fn rule_named(value: &Value) -> Option<ShareRule> {
 /// The id of the lane at the act's place.
 fn lane_id(cx: &ActContext) -> Id {
     Id::of(purposes::LANE, &[&postcard::to_allocvec(&cx.place).expect("a place encodes")])
+}
+
+/// A project's row in Memory (a project is an Entity of Memory's): what a lane or a family wrote names it as a source.
+pub(crate) fn project_source(project: Id) -> RowKey {
+    RowKey::by_id(TABLE_ENTITY, project)
+}
+
+/// The project at the act's place, as a source; `None` at no project.
+pub(crate) fn lane_source(cx: &ActContext) -> Option<RowKey> {
+    match cx.place.project {
+        Axis::One(project) => Some(project_source(project)),
+        _ => None,
+    }
+}
+
+/// What the lane's rows are written from: the lane's project. Its erase takes every row of the lane with the pack's
+/// body switched off; an arm's reviews and notices go with the arm's own erase by their keys.
+// NEED LANE-N2 (narrowed to this): a row at the lane's place cannot name its FAMILY as a source: the family's
+// project entity is not shown to an act at the lane's place (`memory.source_not_shown`), and a row of the pack's own
+// table, the seat, is no source (`memory.source_not_memory`). The family's own erase does not reach its seat, arms,
+// forecasts, verdicts and reviews in a lane until then.
+pub(crate) fn lane_sources(lane: &Lane) -> [RowKey; 1] {
+    [lane.source.clone()]
 }
 
 /// A key of the pack's own tables under its lane: `<lane>/<part>`.
@@ -488,11 +526,6 @@ fn settled(view: &dyn View, cx: &ActContext, lane: Id) -> (Vec<SettledClaim>, Ve
 
 pub(crate) fn draft<T: Serialize>(key: RowKey, kind: &Name, cx: &ActContext, row: &T) -> Draft {
     Draft::in_form(key, kind.clone(), cx.place, row).expect("a row of the pack's own form encodes")
-}
-
-/// The batch with the row at `key` expected as the act read it: absent, or at the version it read.
-pub(crate) fn expecting(batch: Batch, key: RowKey, read: Option<&Row>) -> Batch {
-    batch.expect(key, read.map_or(Expected::Absent, |row| Expected::Version(row.version())))
 }
 
 pub(crate) fn answer<T: Serialize>(output: &T, batch: Batch) -> Answer {
