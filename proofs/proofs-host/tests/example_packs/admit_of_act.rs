@@ -147,3 +147,17 @@ fn the_pack_hears_the_removal_of_the_agent_it_admitted() {
     vault.ticks(4);
     assert_eq!((before, heard_of(&mut vault, agent)), (vec!["Written".to_string()], vec!["Changed".to_string()]), "told of the admission, then of the removal");
 }
+
+/// The ask of a person's admission shows what its yes admits (need ADEF-NEW-6): the agent, the digest of the
+/// version, its label and its Grant, as the act names them.
+#[test]
+fn the_ask_of_an_admission_inside_an_act_shows_the_versions_digest_label_and_grant() {
+    let mut vault = vault();
+    let bob = vault.let_in("Bob", Some(vault_place()));
+    vault.give(Holder::person(bob.person), None, &[powers::INVITE, ADMIT, powers::READ], Reach::Vault);
+    let answer = vault.call_as(&bob.key, ADMIT, &asked("reader", "Reads.", &[powers::READ]), vault_place());
+    assert!(matches!(answer, core_gate::types::CallAnswer::Held { .. }), "{answer:?}");
+    let shown: Vec<Option<AdmitOfActArgs>> = vault.open_asks().into_iter().map(|ask| ask.admits).collect();
+    let admits = AdmitOfActArgs { agent: Name::new("makers.reader"), digest: ContentHash::of(b"Reads."), label: "The reader".to_string(), grant: GrantAsked { powers: [powers::READ].into_iter().collect() } };
+    assert_eq!(shown, vec![Some(admits)], "the one ask shows the agent, the version's digest, its label and its Grant");
+}

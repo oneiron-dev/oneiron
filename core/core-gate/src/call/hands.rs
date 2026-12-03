@@ -469,7 +469,10 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
             let mut seen = part_b::checkin::open_asks_seen(&cx, &view)?;
             let held: Vec<super::HeldAct> = read.snapshot.scan(&crate::kinds::TABLE_HELD, b"").into_iter().filter_map(|(_, row)| row.read()).collect();
             for ask in &mut seen {
-                let Some(origin) = held.iter().find(|h| h.ask == ask.ask).map(|h| &h.origin) else { continue };
+                let Some(held) = held.iter().find(|h| h.ask == ask.ask) else { continue };
+                // Need ADEF-NEW-6: a held admission inside a person's act shows what its yes admits.
+                ask.admits = (held.verb == core_pack_api::ADMIT_AGENT_OF_ACT).then(|| postcard::from_bytes::<core_pack_api::ActInput>(&held.input).ok().and_then(|frame| postcard::from_bytes(&frame.args).ok())).flatten();
+                let origin = &held.origin;
                 let callers = origin.named_rows().into_iter().map(|(key, shown)| part_b::checkin::NamedRowShown { key, shown, through: None });
                 // A row of the called pack's nameable kind shows its key and that pack only (need MR-11).
                 let theirs = origin.callee_rows().map(|(pack, rows)| rows.iter().map(|(key, _)| part_b::checkin::NamedRowShown { key: key.clone(), shown: None, through: Some(pack.clone()) }).collect()).unwrap_or_else(Vec::new);
