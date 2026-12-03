@@ -14,7 +14,7 @@ impl NameTables for TheCore {
         match table {
             NameTable::CheckinClass => classes::ALL.contains(name),
             // The core's read power, and the three verbs of the slate pack this pack calls.
-            NameTable::Power => name == &core_pack_api::decls::grant::powers::READ || [slate_forms::DRAFT, slate_forms::DIFF, slate_forms::READ].contains(name),
+            NameTable::Power => name == &core_pack_api::decls::grant::powers::READ || name == &verbs::REFRESH_DUE || [slate_forms::DRAFT, slate_forms::DIFF, slate_forms::READ].contains(name),
             _ => false,
         }
     }

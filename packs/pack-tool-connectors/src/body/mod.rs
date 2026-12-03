@@ -231,8 +231,11 @@ impl CompiledBody for ToolsBody {
         if name == &verbs::REGISTER {
             return life::settled(self.register(cx, view, core, read(&args, "the registration")?));
         }
+        if name == &verbs::REFRESH_DUE {
+            return self.refresh_due(cx, view, core, input);
+        }
         if name == &verbs::REFRESH {
-            return life::settled(self.refresh(cx, view, core, read(&args, "the refresh")?));
+            return life::settled(self.refresh(cx, view, core, read(&args, "the refresh")?, true));
         }
         if name == &verbs::ADMIT {
             return life::settled(self.admit(cx, view, core, read(&args, "the admission")?));

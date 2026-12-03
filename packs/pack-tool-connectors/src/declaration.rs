@@ -6,6 +6,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, REVERSIBLE_WORK};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value};
 use core_pack_api::rows::store::{KindDecl, Shape};
+use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 use std::collections::BTreeMap;
 
@@ -25,6 +26,8 @@ pub fn declaration() -> Declaration {
     d.effects = vec![EffectDecl { name: effects::SERVER_ROWS, guarded: false }, EffectDecl { name: effects::CALL, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
+    // One arming for each server: the job lists that server again, as the pack's own act at the server's place.
+    d.jobs = vec![JobDecl::new(verbs::REFRESH_DUE, When::PerArming).at_its_subject().under_power(verbs::REFRESH_DUE)];
     d.ports_offered = vec![module_port(), exit_port()];
     d.words = Words {
         purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(),
@@ -32,11 +35,11 @@ pub fn declaration() -> Declaration {
         error_words: words::ERROR_WORDS.to_vec(),
         role_presets: role_presets(),
     };
-    // No work of its own. A nested call has this pack in its chain of holders, so the pack asks, for itself, for
-    // the three verbs of the slate it calls and for the core's read power (the slate's words are a record of
+    // Its own work is the job that lists a server again. A nested call has this pack in its chain of holders, so
+    // the pack asks, for itself, for the three verbs of the slate it calls and for the core's read power (the slate's words are a record of
     // Memory's, read by `slate.read` with this pack among its readers).
     // NAMES[grant-slate]: `slate.draft`, `slate.diff`, `slate.read`.
-    d.grant_asked = GrantAsked { powers: [crate::slate_forms::DRAFT, crate::slate_forms::DIFF, crate::slate_forms::READ, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
+    d.grant_asked = GrantAsked { powers: [verbs::REFRESH_DUE, crate::slate_forms::DRAFT, crate::slate_forms::DIFF, crate::slate_forms::READ, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
     d.files = vec![
         FileDecl::of("PACK.md", PACK_TEXT),
         FileDecl::of("phrases/hidden_instructions.txt", HIDDEN_INSTRUCTIONS.as_bytes()),
@@ -87,6 +90,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // An attestation is taken back by nothing here: a changed declaration ends it, a new one replaces it.
     let attest = write(verbs::ATTEST, form::ATTEST_ARGS, form::SERVER_ANSWER, Undo::Unstated);
     let refresh = write(verbs::REFRESH, form::REFRESH_ARGS, form::SERVER_ANSWER, Undo::Unstated).calling(ports::MODULE, ports::MODULE_DESCRIBE).calling(ports::EXIT, ports::EXIT_READ);
+    // The job's verb: the same listing and compare, for the server the arming names. Reversible work under the
+    // pack's own Grant, so it fires with no ask. The body runs it for the pack's own act alone; it is in no role.
+    let refresh_due = write(verbs::REFRESH_DUE, form::NOTHING, form::NOTHING, Undo::Unstated).calling(ports::MODULE, ports::MODULE_DESCRIBE).calling(ports::EXIT, ports::EXIT_READ);
     // Neither restores what the other changed: a disabled server is switched on by a new registration's slate.
     let disable = write(verbs::DISABLE, form::SERVER_REF, form::SERVER_ANSWER, Undo::Unstated);
     let remove = write(verbs::REMOVE, form::SERVER_REF, form::SERVER_ANSWER, Undo::Unstated);
@@ -103,6 +109,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         admit_flagged,
         attest,
         refresh,
+        refresh_due,
         disable,
         remove,
         call_read,
@@ -131,6 +138,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         KeyDecl::new(keys::CALL_UNQUALIFIED, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter).risky(),
         KeyDecl::new(keys::DESTRUCTIVE_PREVIEW, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).risky(),
         KeyDecl::new(keys::SCREEN_ON, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).risky(),
+        KeyDecl::new(keys::REFRESH_EVERY_S, Value::Int(0), Value::Int(0), CompareRule::NotComparable),
         KeyDecl::new(keys::PARSE_BOUNDS, bounds.clone(), bounds, CompareRule::NotComparable),
     ]
 }

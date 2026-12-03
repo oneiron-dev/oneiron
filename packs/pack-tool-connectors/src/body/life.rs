@@ -15,6 +15,7 @@ use crate::slate_forms as slate;
 use crate::{kinds, server_id, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, HeldAct, InnerCall};
 use std::collections::{BTreeMap, BTreeSet};
@@ -162,6 +163,7 @@ impl ToolsBody {
         }
         let mut row = ServerRow { name: args.name, transport: args.transport, revision: revision.clone(), state: ServerState::Pending, declaration_hash: declaration_hash(&revision, &tools), qualified_for: None, slate: None, slate_waiting: None, login: args.login };
         let tools = self.propose(core, server, &mut row, tools, Vec::new())?;
+        let due = self.next_listing(cx, &row);
         // A registration over a removed or disabled server starts again: what the old listing left goes.
         let mut batch = Batch::new().delete(qualification_key(server));
         for (key, _, old) in tool_rows(cx, view, server) {
@@ -169,7 +171,42 @@ impl ToolsBody {
                 batch = batch.delete(key);
             }
         }
-        Ok(self.answer(cx, server, &row, tools, batch)?)
+        let answer = self.answer(cx, server, &row, tools, batch)?;
+        Ok(match due {
+            Some(due) => answer.arming(verbs::REFRESH_DUE, server_key(server), due),
+            None => answer,
+        })
+    }
+
+    /// When the pack's own job lists this server again: after `tools.refresh.every_s`, for a server whose listing
+    /// the pack can ask for itself (a module, a tool server; a description file is handed in by a person). `None`
+    /// while the key is 0 and for a server that is switched off or removed.
+    fn next_listing(&self, cx: &ActContext, row: &ServerRow) -> Option<Moment> {
+        let every = self.setting(cx, &crate::keys::REFRESH_EVERY_S).as_int().and_then(|s| u64::try_from(s).ok()).filter(|s| *s > 0)?;
+        let listed_by_the_pack = matches!(row.transport, Transport::Module { .. } | Transport::Requests { .. });
+        (listed_by_the_pack && !matches!(row.state, ServerState::Removed | ServerState::Disabled)).then(|| Moment(cx.at.0.saturating_add(every.saturating_mul(1000))))
+    }
+
+    /// The firing of the job armed for one server: the same listing and compare as `tools.refresh`, then armed
+    /// again for the next cadence. A listing that is refused (the module is off, the server's host is not reached)
+    /// changes nothing and the next cadence asks again. The job stages what it finds and drafts NO slate: the
+    /// slate's draft, called from a pack's own job, is held for an ask of its own, and a job that asks at every
+    /// cadence is an ask the Owner did not order. The difference is drafted by the next `tools.refresh` of a person.
+    pub(super) fn refresh_due(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, input: &[u8]) -> Result<Answer, Refusal> {
+        // "This act is my own job's" is the core's answer, never the input's: a call by hand is refused.
+        if !cx.is_own_act_of(&crate::PACK) {
+            return Err(refuse(words::NO_SUCH_ENTRY, format!("{} is the pack's own job; call {}", verbs::REFRESH_DUE, verbs::REFRESH)));
+        }
+        let about = core_pack_api::armed_about(input)?;
+        let server = Id::from_stored(&about.key).ok_or_else(|| refuse(words::NO_SUCH_SERVER, "the arming names no server"))?;
+        let Ok((_, row)) = server_row(cx, view, server) else { return Ok(Answer::default()) };
+        let Some(due) = self.next_listing(cx, &row) else { return Ok(Answer::default()) };
+        let listed = match self.refresh(cx, view, core, RefreshArgs { server, document: Vec::new() }, false) {
+            Ok(answer) => Answer { output: Vec::new(), ..answer },
+            Err(Stop::Held(held)) => return Ok(Answer::waiting_on(held)),
+            Err(Stop::Refused(_)) => Answer::default(),
+        };
+        Ok(listed.arming(verbs::REFRESH_DUE, about, due))
     }
 
     /// The batch and the answer of a write about a server: its row, each tool's row, the counts, the word.
@@ -194,7 +231,8 @@ impl ToolsBody {
     /// Lists a server again at its pinned revision, screens again and compares. A new tool and a wider shape
     /// wait for a slate's yes while the tools in force go on; the same or less changes in place; a tool listed
     /// no more is dropped; a tool in force that now trips is kept out (old pull request 8893).
-    pub(super) fn refresh(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: RefreshArgs) -> Result<Answer, Stop> {
+    /// `drafts`: a person's call drafts the slate's difference for what waits; the pack's own job does not.
+    pub(super) fn refresh(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: RefreshArgs, drafts: bool) -> Result<Answer, Stop> {
         let (_, mut row) = server_row(cx, view, args.server)?;
         if row.state == ServerState::Removed {
             return Err(refuse(words::NO_SUCH_SERVER, "the server is removed").into());
@@ -240,8 +278,13 @@ impl ToolsBody {
             tools.push(ToolRow { state: ToolState::Dropped, staged: None, ..gone });
         }
         row.declaration_hash = declaration_hash(&row.revision, &tools);
-        if changed {
+        // What waits with no slate drafted for it (the job staged it) is drafted now, as a change is.
+        let undrafted = row.slate_waiting.is_none() && tools.iter().any(|tool| tool.state == ToolState::Staged || tool.staged.is_some());
+        if drafts && (changed || undrafted) {
             tools = self.propose(core, args.server, &mut row, tools, binds)?;
+        } else if changed {
+            // The slate that waited was drafted from the listing before this one: it admits nothing any more.
+            row.slate_waiting = None;
         }
         Ok(self.answer(cx, args.server, &row, tools, Batch::new())?)
     }
@@ -269,7 +312,7 @@ impl ToolsBody {
     pub(super) fn admit_flagged(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: AdmitFlaggedArgs) -> Result<Answer, Stop> {
         owner_only(cx, core, "admits a tool the screen kept out")?;
         let (_, mut row) = server_row(cx, view, args.server)?;
-        let (key, _, tool) = tool_row(cx, view, args.server, &args.tool)?;
+        let (_, _, tool) = tool_row(cx, view, args.server, &args.tool)?;
         if tool.state != ToolState::Flagged {
             return Err(refuse(words::NOT_FLAGGED, "the screen did not keep this tool out").into());
         }
@@ -285,7 +328,6 @@ impl ToolsBody {
         let tools = self.propose(core, args.server, &mut row, tools, binds)?;
         let lifted = tools.iter().find(|t| t.name == lifted.name).cloned().unwrap_or(lifted);
         let output = encode(&ToolAnswer { server: args.server, hash: lifted.hash, state: lifted.state });
-        let _ = key;
         let answer = self.answer(cx, args.server, &row, tools, Batch::new())?;
         Ok(Answer { output, ..answer }.ending_in(words::STAGED))
     }
@@ -321,7 +363,7 @@ impl ToolsBody {
         row.slate_waiting = None;
         let tools: Vec<ToolRow> = tool_rows(cx, view, args.server).into_iter().map(|(_, _, tool)| tool).collect();
         let batch = Batch::new().put(put(server_key(args.server), kinds::SERVER, cx, &row)?);
-        Ok(Answer { output: encode(&server_answer(args.server, &row, &tools)), batch, ..Answer::default() })
+        Ok(Answer { output: encode(&server_answer(args.server, &row, &tools)), batch, ..Answer::default() }.disarming(verbs::REFRESH_DUE, server_key(args.server)))
     }
 }
 

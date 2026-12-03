@@ -67,6 +67,9 @@ pub mod verbs {
     pub const ADMIT_FLAGGED: Name = Name::new("tools.admit_flagged");
     pub const ATTEST: Name = Name::new("tools.attest");
     pub const REFRESH: Name = Name::new("tools.refresh");
+    /// The job armed for one server: it lists that server again at the cadence `tools.refresh.every_s`. It runs
+    /// as the pack's own act alone: a call by hand is refused.
+    pub const REFRESH_DUE: Name = Name::new("tools.refresh.due");
     // CHOICE[call-class]: one verb for each class a slate can give, until a verb's class can be read from a row (G27).
     pub const CALL_READ: Name = Name::new("tools.call.read");
     pub const CALL_WRITE: Name = Name::new("tools.call.write");
@@ -86,6 +89,8 @@ pub mod keys {
     pub const DESTRUCTIVE_PREVIEW: Name = Name::new("tools.destructive.preview");
     /// RISKY. True: a server's text reaches no reader before the screen.
     pub const SCREEN_ON: Name = Name::new("tools.screen.on");
+    /// NORMAL. Seconds between two listings of a server by the pack's own job; 0: listed again only when asked.
+    pub const REFRESH_EVERY_S: Name = Name::new("tools.refresh.every_s");
     /// NORMAL. The bounds of the parsers, by name ([`crate::bounds::ParseBounds`]).
     pub const PARSE_BOUNDS: Name = Name::new("tools.parse.bounds");
 }
