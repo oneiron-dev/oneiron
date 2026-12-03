@@ -1,3 +1,165 @@
-# pack-google-workspace: notes
+# pack-google-workspace: notes of the first build
 
-First build in progress; the names are in the declaration and in `src/tools.rs`.
+- Lines of Rust: 2,602, of which code 1,504 and tests 1,098 (`src/tests.rs`, `tests/google_workspace/`), against
+  2,984 old lines carried (3,292 in scope, less the 308 the brief drops; the Microsoft workbook module of 418 lines is
+  not this pack's).
+- `cargo check -p pack-google-workspace` after a one-line edit: 0.25 to 0.30 s; `cargo test -p pack-google-workspace`:
+  1.7 to 1.9 s (`tools/crate_seconds.sh`, three runs on the builders' machine with other builders running).
+- Tests: 30 (18 of the declaration and the pure parts, six of them properties; 12 through the Gate in one binary).
+
+## What it is
+The pack `google`: thirteen typed tools for Google Sheets, Docs, Slides and Drive behind the port `tools.module` of
+the pack `tools`. It declares no kind, no verb a person calls, no job and no hook, and it keeps no row. It fills the
+port's three operations with three read entries: `google.describe` (the listing), `google.plan` (one call as
+Google's exact requests, with the class the call holds) and `google.read_back` (what the read after a write proves).
+It sends nothing itself: the planned requests leave through the offerer's own exit, and the broker places the login.
+No token, no refresh, no header or query of a credential is made, read, kept or logged by this pack, in code or in a
+test.
+
+Built against the PUBLISHED NAMES of the pack `tools` alone (it had not landed): every place is marked
+`// NAMES[tool-connectors]`, and `src/forms.rs` spells its forms again. The doors run against a STAND-IN offerer of
+`tools.module` written from that page (`tests/google_workspace/offerer.rs`): this pack owes one run against the real
+one when it lands (compare one request and one answer of each operation byte for byte, with that pack as a
+dev-dependency).
+
+## The gate (pack brief google-workspace, section 6)
+
+"Pack's side" below means: what this pack answers through the port is proved through the base host; the rest of the
+sentence is the offerer's verb, which the stand-in does not have.
+
+| # | Sentence | Result | Test |
+| --- | --- | --- | --- |
+| 1 | A read of a range through `tools.call` leaves as a request that matches a row of the class read, and its answer comes back in the call | PASSED behind the stand-in offerer: one GET leaves, the pack's declared table sorts it as a read by the core's own classifier, the answer is in the call's reply. NOT PASSED with G17 for one half: the table the Gate itself reads is the SENDER's, so the stand-in carries a copy of this pack's table (pinned: with the filler's table alone nothing leaves) | `doors::a_read_of_a_range_through_tools_call_leaves_as_a_request_of_the_class_read_and_its_answer_comes_back_in_the_call`; `doors::today_the_fillers_own_table_alone_lets_no_request_leave` |
+| 2 | A write of a range is one batch and one read back, with one receipt that ends in `read_back_matches`; the vault holds no row of this pack afterwards | NOT PASSED: waits for the offerer's sending of a write and its outcome (its page: `read_back` has no caller yet). Pack's side proved: the plan of a write is one batch, then one read back; the read back's own receipt ends in `google.read_back_matches`; no stored row is of a kind or a table of this pack | `doors::a_write_is_planned_as_one_batch_and_one_read_back_and_the_read_back_says_taken_differs_or_cannot_tell`; `doors::after_a_close_and_a_reopen_a_tool_answers_the_same_and_the_vault_holds_no_row_of_this_pack` |
+| 3 | A batch that deletes a sheet asks, with a preview that names the sheet; a batch that writes one cell does not ask for that reason | NOT PASSED for "asks": the ask is the offerer's `tools.call.destructive`; the class read by the core from the body is G27. Pack's side proved: the batch that deletes is answered `Destructive` with a preview that names the sheet's id; the batch of one cell is answered `Send` and names no destructive request; a call under any other verb than its class is refused before anything is sent. A cell write still asks, as a send, until G8 | `doors::a_batch_that_deletes_a_sheet_is_destructive_with_a_preview_that_names_the_sheet_and_one_cell_is_not`; `doors::a_batch_under_a_lighter_verb_than_its_class_is_refused_before_anything_is_sent_and_says_which_request` |
+| 4 | The answer to a batch is lost, the vault is closed, reopened and ticked: the read back settles the act and no second batch leaves | NOT PASSED: the offerer's outcome is not built. Pack's side proved: no reply makes `read_back` answer "not there" (a property), a read back that was not answered is "cannot tell", and the pack makes no request of its own | `tests::no_reply_makes_a_read_back_answer_not_there`; the door of sentence 2 |
+| 5 | The short login has ended: the broker renews it, and neither value is in a body, a receipt, a kept answer or a replayed answer | NOT PASSED: the login is named by the offerer's server row and placed by the broker; no door of this pack holds a login (the brief's G18). Pack's side proved: no plan carries a header or a login in its query, and the port's forms have no field for one | `tests::every_request_a_tool_plans_is_one_row_of_the_table_and_fits_a_shape_the_tool_described` |
+| 6 | A member with no Grant for a tool of this module cannot call it, and reads no receipt of another member's call | PART: a member calls a tool where the role reaches, and is refused `grant.missing_power` in another place and with no Grant; an entry of the module is called by nobody by hand. NOT PASSED: a Grant for ONE tool (the slate's row) and the receipts of another member's call are the offerer's and the core's: waits for the pack `tools` | `doors::a_member_calls_a_tool_where_their_role_reaches_and_nowhere_else`; `doors::nobody_calls_an_entry_of_the_module_by_hand` |
+| 7 | No call of any tool makes the request DELETE `/drive/v3/files/*` or POST `/drive/v3/files/*/permissions` | PASSED: each of the thirteen tools is called through the Gate (nine reads leave as nine GETs; four writes are planned as a call's plan is); neither request is among what left or was planned; both rows are declared, so they are judged | `doors::no_call_of_any_tool_makes_a_delete_of_a_file_or_a_share`; `tests::no_tool_plans_a_delete_of_a_file_or_a_share_and_the_table_lists_both` |
+| 8 | A whole Drive is attached at the test server: every file listed before any text is read, a shared drive's other files not listed, a failing file left out | NOT PASSED: the adapter `google.drive` behind `import.source` is not built (see "NOT done") | none |
+
+The lead's rules for this build, each with its proof:
+- THE CLASS OF A BATCH, FAIL CLOSED: `plan` reads every request and answers the strictest class; a kind that is not a
+  known write of its API is destructive (`tests::a_batch_is_a_write_only_when_every_kind_is_a_known_write`, a
+  property); a call under another verb is refused before anything is sent, the refusal naming the right verb and the
+  request (the door named at sentence 3). G27 (the class read by the core) is NOT PASSED.
+- NEVER SENT TWICE: this pack makes no request and answers "not there" for no reply.
+- EVERY HOST IS FIXED: four hosts, fourteen rows, no host, method or path from a caller; only an id in Google's
+  alphabet reaches a path (`tests::only_a_plain_file_id_reaches_a_path`, a property).
+- A DECLARED KEY IS READ BY CODE: each of the three keys changes what a door sees, and the filler's own Settings ARE in
+  force when it is called through another pack's verb (the brief's NEW need: in the core, no request filed)
+  (`doors::a_call_above_a_key_of_the_pack_is_refused_before_it_is_sent_and_names_the_key`).
+- THE DESCRIBED SHAPES ARE HELD: every planned request fits an exact shape its tool described; a module whose plan
+  holds a DELETE under the listing of `files.get` is refused `tools.not_admitted` before anything leaves
+  (`doors::a_plan_outside_the_shapes_its_tool_described_is_refused_before_anything_leaves`).
+
+The four every pack owes: installed and used with no step by hand (every door: `install`, then a call); close,
+reopen and tick with the same result (`doors::after_a_close_and_a_reopen_...`: the second call asks the service
+again, a read's answer is not kept); a second reader (`doors::a_member_calls_a_tool_where_their_role_reaches_and_nowhere_else`);
+an erase reaches everything: the pack keeps no row, so there is nothing to reach, and the same door scans every
+stored row for a cell that a read answered (it asserts first that the cell was in the call's reply) and for a kind or
+a table under the pack's name.
+
+## The stand-ins
+- THE OFFERER (`tests/google_workspace/offerer.rs`), from the page of the pack `tools` alone: the port and its forms,
+  `tools.call.read` with `CallArgs` and `CallReply`, the fit of a planned request to a described shape (segment by
+  segment, `*`, a last `**`, `*<end>`), the headers a plan may carry, the batch's class against the tool's listing
+  (`tools.not_admitted`) and against the verb the call came under (`tools.wrong_class`). It has NOT: the slate, the
+  hash, the qualification, the sending of a write and its outcome. Its table of outside requests is this pack's,
+  copied (G17).
+- GOOGLE (`tests/google_workspace/google.rs`), a service on the machine's loopback; no door reaches the real service.
+  The REQUESTS are the old transports' own (`sheets/wire.rs`, `docs.rs`, `slides.rs`, `drive.rs` of the old
+  `workspace_connector`). The old connector handed every reply on as it came and read none, so the ANSWERS are made
+  from the field masks those files ask for (a spreadsheet's metadata: `sheets/wire.rs`; a file and a page of changes:
+  `drive.rs`) and, for `valueRanges`, a document and a deck, from the vendor's reference as the builder knows it.
+  NOT CHECKED against the vendor's own text in this build: the shape of `valueRanges`, of a document, of a deck; the
+  lists of request kinds in `src/batch.rs`; that a pinned revision that still stands means no change.
+
+## Old lines
+
+| Piece | Old | Lines | New | Lines |
+| --- | --- | --- | --- | --- |
+| PORT the tools and their shapes | `sheets/` (3 files), `docs.rs`, `slides.rs`, `drive.rs`, `requests.rs` | 1,490 | `src/tools.rs`, `src/plan.rs` | 715 |
+| PORT prepare, send once, read back | `run.rs`, `receipt.rs` | 492 | `src/read_back.rs`, `src/batch.rs` | 282 |
+| REWRITE the declaration, the table, the entries | `mod.rs`, `wire.rs` | 1,002 | `src/lib.rs`, `declaration.rs`, `forms.rs`, `wire.rs`, `body.rs` | 507 |
+| DROP the renewal of the login | `token.rs` | 95 | none: the broker's | - |
+| DROP the once-only claim of a write | `invocation.rs` | 213 | none: the Gate's act id; `read_back` never answers "not there" | - |
+
+No outside crate was brought: `serde_json` is the workspace's (the old connector read arguments and wrote bodies
+with it).
+
+## Rules kept, by old file
+- `requests.rs`: a file id in Google's alphabet within 128 bytes, the only thing that reaches a path (property); a
+  batch of 1 to `google.batch.requests` requests, each one key in letters holding one object; a pinned revision not
+  blank, within 256 bytes, free of control characters; arguments decoded as the tool's typed input, unknown fields
+  refused.
+- `sheets/tools.rs`, `sheets/wire.rs`: 1 to `google.sheets.ranges` ranges, each not blank, within 512 bytes, free of
+  control characters; a cell is a scalar; the three option lists; the field mask of a metadata read; the query of a
+  values read in the old order; `includeValuesInResponse: false` and `includeSpreadsheetInResponse: false` (the read
+  back reads again); the read back of a values write reads the written ranges, rendered as the call asked.
+- `docs.rs`, `slides.rs`: the four suggestion views; the write control names exactly one plain revision (Docs), a
+  plain required revision (Slides); the read back is the document or the deck as it is.
+- `drive.rs`: read only; the five tools' queries in the old order with the two fixed field sets; a page token of
+  visible ASCII within 256 bytes; a page of 1 to `google.drive.page_size`; the twelve export formats.
+- `wire.rs`: the four hosts and the methods; a path with its query within 16 KiB and a body within 8 MiB, the path
+  measured in the old percent spelling (`query_value`, a property).
+- `run.rs`, `receipt.rs`: a write is the batch and then the read back; an answer that is lost is not known, never
+  failed; nothing is sent again by the pack.
+
+## What changed against the old code, and why
+- THE CLASS OF A BATCH is new: the old connector showed a batch's request kinds and classed nothing. The lists of
+  plain writes in `src/batch.rs` are short on purpose: a kind that is not listed costs an ask, never a silent delete.
+- THE READ BACK IS COMPARED: the old connector handed the read back on beside the reply. `read_back` now says
+  matches, differs (with the place) or not known. What it can prove: a values write cell by cell (exactly when
+  written RAW and read back UNFORMATTED; otherwise a cell that reads otherwise proves nothing); a deleted or added
+  sheet; a Slides object deleted or created under the caller's id; a batch pinned to a revision that still stands.
+  A Docs batch with no pin: not known.
+- A SETTING IS NOT IN A SCHEMA: the old schemas named 500, 100 and 1000 as maxima; the listing must not change with a
+  Setting (a changed schema is a new tool hash), so `plan` refuses above the key and names it.
+- THE QUERY TRAVELS AS PAIRS: the port's `PlannedRequest::query`; the host spells it. No header is planned: the old
+  transports sent none of their own to these four APIs (the one header of the old folder is the Microsoft workbook
+  session's), so `header_parameters` is empty for every tool.
+- `repeat_safe_key` is not sent, per tool: Sheets `values.batchUpdate` and `spreadsheets.batchUpdate` take no
+  request id of the caller's; Docs and Slides `batchUpdate` take none either, and their own way to make a batch safe
+  to repeat is the caller's pin (`writeControl.requiredRevisionId`: a batch that went has moved the revision, so the
+  same batch again is refused by Google). The pin is the caller's choice and is passed through.
+- THE ONE READ BEFORE A WRITE is the caller's own call of the read tool (it gives the revision a batch can pin); the
+  plan of a write is the batch and the read back, as the old plan was.
+
+## A write is a send (the ruling), and G8
+The four tools that write into a Google file say `sends_outward: Some(true)`, and a batch that only writes is
+answered as the class `Send`: a Google file may be shared, so what is written there may be shown to people outside
+the vault whom this pack cannot see. `PACK.md` says so in one sentence. With G8 (a file at an outside service as an
+outside party with a ceiling) a write into a file that nobody else reads could go as a plain write: until then every
+write asks.
+
+## What stays after an erase
+Nothing of this pack's: it keeps no row. A read's reply is in no stored row (the scan of the reopen door). A plan's
+preview and a read back's text hold ids, kinds and places; a destructive request is shown as written in the preview
+(at most 512 bytes each), which is the offerer's to keep or not.
+
+## NOT done
+- THE DRIVE ADAPTER `google.drive` behind `import.source` (sentence 8; intents #8023, #8027, #7803) is NOT STARTED,
+  and the key `google.drive.quota_share_per_mille` is NOT DECLARED (no code reads it without the adapter). The page
+  of `source-import` stands; three things stop a build that could be proved: (1) its `list` and `read` must ANSWER
+  the files' names and text, so the adapter itself must read Drive: it needs a port of this pack's own to leave by
+  and a row of its own with the handle of the login (the page: "in a row of its own") and a verb that binds it,
+  where the brief gives this pack no kind and no verb; (2) "every file is listed by name first" needs a listing of
+  the files that exist, and the brief's table has no such request (the change list starts at the present); (3) the
+  code of the attach is in pull requests this build could not read, only their intents. A next run needs the
+  lead's word on (1) and (2).
+- THE REPLY OF A READ IS NOT SHAPED: the old connector answered a file's content as `{mimeType, size, text |
+  contentBase64}` (text when UTF-8, a leading byte-order mark stripped, else base64; old `wire.rs`,
+  `WorkspaceContent`, about 60 lines) and a refused status as `{status, error}` (old `run.rs`). The port has no
+  operation that hands a read's reply to the module, so no code of this pack could hold the rule: one line for the
+  lead.
+- THE OUTCOME WORDS `delivered`, `not_sent`, `uncertain` of the old receipts are not declared: no entry of this pack
+  learns what became of a send (that is the Gate's outcome, read by the offerer). The read back's own three words
+  are declared.
+- One run against the real pack `tools`; sentences 2, 4, 5 and the rest of 3 and 6 wait for it.
+- The bounds the brief does not make keys stay constants with the old numbers (`src/plan.rs`, `src/wire.rs`): 128,
+  256, 512, 256 bytes, 16 KiB, 8 MiB. New, in code: 16 MiB on the arguments' text and on a read back's reply.
+
+## Names other packs lean on
+None but the module's name `google` and the thirteen tools' names, classes and arguments: `NAMES.md` of the build's
+job, and `src/tools.rs`. `linear` fills the same port: `src/forms.rs` is the port's forms as this pack spells them.
