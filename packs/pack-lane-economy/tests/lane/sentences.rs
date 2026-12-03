@@ -511,3 +511,29 @@ fn a_period_of_two_rules_stores_the_commit_of_its_seed_and_a_read_shows_the_seed
     let ended = after.period.expect("the period, still the newest: a read mints none");
     assert_eq!((ended.index, ended.row.cohort_seed), (period.index, Some(seed)));
 }
+
+/// Intent #10515, for the rows this build has: a whole-vault archive carries a lane's rows, they come back on a new
+/// machine as they stood, and the restored copy reopens no job: the review that was waiting when the archive was
+/// taken goes overdue there and no notice is written.
+#[test]
+fn a_restored_copy_holds_the_lanes_rows_as_they_stood_and_reopens_no_job() {
+    let (mut vault, lane) = a_lane();
+    set_at(&mut vault, lane, keys::REVIEW_OVERDUE_AFTER, Value::Int(86_400));
+    let arm = an_arm(&mut vault, lane, None);
+    let _: ArmOutcome = vault.owner(verbs::PROMOTE, &verdict(arm, 1), lane);
+    let archive = vault.archive();
+    let mut restored = vault.restore_on_a_new_machine(archive);
+    // The restored copy holds the period, the seat and the arm, the arm still waiting for its review.
+    let arms: Vec<pack_lane_economy::forms::ArmRow> = restored.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::ARM).map(|(_, row)| row.read_in_form().expect("the stored form")).collect();
+    restored.reopen();
+    assert_eq!(arms.len(), 1);
+    assert_eq!((arms[0].title.as_str(), arms[0].rungs[0].state.clone()), (TITLE, RungState::AwaitingReview));
+    assert_eq!((stored(&mut restored, &kinds::PERIOD).len(), stored(&mut restored, &kinds::SEAT).len()), (1, 1));
+    // Past the due moment the restored copy fires nothing; the machine the archive was taken on does.
+    restored.tick_after(2 * DAY_MS);
+    restored.ticks(3);
+    assert!(stored(&mut restored, &kinds::NOTICE).is_empty(), "a restored copy reopens no job");
+    vault.tick_after(2 * DAY_MS);
+    vault.ticks(3);
+    assert_eq!(stored(&mut vault, &kinds::NOTICE).len(), 1, "the first machine's job still fires");
+}

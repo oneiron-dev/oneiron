@@ -3,9 +3,9 @@
 The three numbers, on the builders' machine (shared with other builders):
 - `cargo check -p pack-lane-economy` after a one-line edit: 2.2 s, 1.1 s, 0.5 s in three runs (median 1.1 s).
 - `cargo test -p pack-lane-economy`: 3.5 s built and run after a one-line edit; 1.6 s run again (48 unit tests in
-  0.1 s, five of them properties; 11 doors through the base host in about 1 s).
-- Lines of Rust: 3,528 of code and 1,469 of tests. Of the code, 2,049 lines are the pure modules ported ahead of
-  this build (`PORTED.md`) and 1,476 are this build's (the declaration 164, the forms 306, the names 190, the body 819).
+  0.1 s, five of them properties; 12 doors through the base host in about 1 s).
+- Lines of Rust: 3,539 of code and 1,498 of tests. Of the code, 2,049 lines are the pure modules ported ahead of
+  this build (`PORTED.md`) and 1,490 are this build's (the declaration 164, the forms 309, the names 190, the body 827).
 
 What this build is: the declaration, the period and its mint (with the seed of a two-rule period), the seats, the
 proposal, the arm with its first allowance, forecast, verdicts and review, the notice of an overdue review, the hook
@@ -31,7 +31,8 @@ The pure parts, as properties (`src/tests.rs`): no sequence of asks for room ove
 tallies in any order give the same period and it balances; a moment lies inside the bounds of the period that holds it; a window's tallies do not depend on the order
 of its rows; bytes that are no order never stop the reader of an order's machines.
 
-Beside the gate: `a_period_of_two_rules_stores_the_commit_of_its_seed_and_a_read_shows_the_seed_only_once_the_period_has_ended`,
+Beside the gate: `a_restored_copy_holds_the_lanes_rows_as_they_stood_and_reopens_no_job` (#10515),
+`a_period_of_two_rules_stores_the_commit_of_its_seed_and_a_read_shows_the_seed_only_once_the_period_has_ended`,
 `the_lead_seats_a_family_inside_the_seat_keys_and_a_seat_beyond_them_is_the_owners`,
 `the_planners_proposal_for_the_next_period_is_checked_at_its_mint_and_a_later_one_replaces_it` (#10524),
 `the_leads_verdict_is_one_write_a_hold_keeps_the_rung_open_once_a_kill_scores_at_once_and_an_invalid_closes_it_unscored`
@@ -45,13 +46,13 @@ tick with the same result once (the two tests of sentence 7), the second reader 
 |---|---|---|---|---|
 | The division: pools, draw order, sharing rules | `gpu_line/mint.rs`, `fold.rs`, `cohort.rs` | 2,079 | 1,430 (`policy`, `division`, `room`, `cohort`) and the mint in `body/mod.rs` | PORT, done |
 | The arm, its rungs, the forecast and its score | `experiment_arm/mod.rs`, `admit.rs`, `forecast.rs`, `score.rs`, `read.rs` | 1,514 | 619 (`arm`, `forecast_score`) and `body/arms.rs` 306 | PORT, done but the contract note's check |
-| The declaration: kinds, the policy as keys | `gpu_line/defaults.rs`, `wire.rs`, `mod.rs`, `tables.rs`, `claim/tables.rs`, `experiment_arm/wire.rs`, `tables.rs` | 421 | 660 (`declaration`, `forms`, `lib`) | REWRITE, done without the claim's names |
+| The declaration: kinds, the policy as keys | `gpu_line/defaults.rs`, `wire.rs`, `mod.rs`, `tables.rs`, `claim/tables.rs`, `experiment_arm/wire.rs`, `tables.rs` | 421 | 663 (`declaration`, `forms`, `lib`) | REWRITE, done without the claim's names |
 | The verbs of a lane | `gpu_line/doors.rs` | 482 | `body/mod.rs` 513 (with the mint, the reads and the hook) | REWRITE, done |
 | The claim as a hold, the order as its nested act | `gpu_line/claim/mod.rs`, `claim/allocation.rs`, `store.rs` | 1,356 | 0 | NOT STARTED (G57) |
 | A repeat-safe key and a role check of its own | `gpu_line/intent.rs`, `doors_caller.rs` | 318 | 0 | DROP: a replay is the Gate's by the act's id; the same ask under another act answers the seat or the arm already made; who may call is the Grant |
 
-3,528 new lines of code stand for 4,496 old lines (the claim's 1,356 and the dropped 318 apart). The brief's estimate
-of "under 3,000 of code" is passed already, with the claim still to come: the stored and read forms (306) and the
+3,539 new lines of code stand for 4,496 old lines (the claim's 1,356 and the dropped 318 apart). The brief's estimate
+of "under 3,000 of code" is passed already, with the claim still to come: the stored and read forms (309) and the
 names (190) are larger than the estimate allowed for.
 
 ## What the old doors' rules became (read line by line against `gpu_line/doors.rs` and `experiment_arm/admit.rs`)
@@ -129,6 +130,10 @@ NOT kept, each with its reason:
   does not find an arm by its title, and the arm goes with no erase but its own (which the core's `memory.erase`
   does reach, with the reviews and notices under it: proved). A second run that makes the arm an Entity with its
   title as the document keeps the keys under it as they are (`<arm>/<part>`).
+- An arm's id is its logical key (the lane, the family, the contract it pins, the arm it supersedes): the admit's own
+  rules leave one arm for each, so the same admit on two machines is one row. An arm's key is that id alone, so its
+  reviews and notices go with its erase; the price is that a read of a lane's arms scans the arms' table and keeps
+  the rows at the call's place (no prefix names the lane).
 - One review for each rung and reviewer (key `<arm>/r<rung><reviewer>`): a reviewer's later review replaces their own.
 - The moment a promote's review counts as overdue is written on the rung at the promote (`RungRow::review_due`,
   from `lane.review.overdue_after` in force at the lane then); the job reads the row, so a later change of the key
@@ -167,7 +172,9 @@ NOT kept, each with its reason:
   commit assigned none either. The seed is hidden by this pack's reads; a reader of the stored row itself (the
   Owner's export) sees it. Two machines that mint the same two-rule period before they meet draw two seeds and one
   row stands: no arm leans on the seed yet.
-- #10515 (a restored copy of a lane's rows reopens no job, order or approval): not tried in this run.
+- #10515, for the rows this build has, is PROVED: `a_restored_copy_holds_the_lanes_rows_as_they_stood_and_reopens_no_job`
+  (the archive carries the period, the seat and the arm; on the restored copy the waiting review goes overdue and no
+  notice is written, while the first machine's job fires). The claim's part of it (no order placed) waits for the claim.
 - A new-idea family's move to demand or interest on a confirmed promote (#10457, second clause): the old tree has
   the field (`graduated`) and no door that writes it, and the brief does not say who names the new track.
 - The notices of an ended order, an unknown end and a returned machine (they hear `gpu`), and "no lead stands" (a
