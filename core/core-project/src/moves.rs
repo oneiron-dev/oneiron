@@ -490,18 +490,17 @@ pub fn fold_unfolded(view: &dyn View, handed: &Handed) -> Batch {
 }
 
 /// `pending` folded again, parents first, each on its parents as this batch leaves them (`fresh`),
-/// and written where its fold differs from its row. A project waits while a parent that one of its
-/// OWN signed revisions names is still pending; a parent that folds to nothing (no revision of it
-/// counts, or it is torn down) is done at once and never holds a child back. A child whose parent
-/// this batch writes is folded again (read::descendants); each project is written at most once, so
-/// the batch ends, and a ring of parents is left as it stands.
+/// and written where its fold differs from its row. A project waits while a parent of its state in
+/// force (its fold as this batch leaves its parents: the revisions that count, as the cycle check
+/// reads them) is still pending, never on a parent only a superseded revision names; a project that
+/// folds to nothing (no revision of it counts, or it is torn down) names none and never holds a
+/// child back. A child whose parent this batch writes is folded again (read::descendants); each
+/// project is written at most once, so the batch ends, and a ring of parents is left as it stands.
 fn fold_again(view: &dyn View, mut pending: BTreeSet<ProjectId>, mut fresh: Fresh, handed: &Handed) -> Batch {
     let mut batch = Batch::new();
-    let names_as_parent = |p: ProjectId, q: ProjectId| {
-        history(view, p).iter().any(|r| r.body.project == p && r.body.seats.parents.contains(&q) && r.check_form().and_then(|()| signer_of(r, handed)).is_ok())
-    };
     loop {
-        let ready: Vec<ProjectId> = pending.iter().filter(|p| !pending.iter().any(|q| q != *p && names_as_parent(**p, *q))).copied().collect();
+        let waits = |p: &ProjectId| refresh_as(view, *p, &[], handed, &fresh).0.is_some_and(|f| f.seats.parents.iter().any(|q| q != p && pending.contains(q)));
+        let ready: Vec<ProjectId> = pending.iter().filter(|p| !waits(p)).copied().collect();
         if ready.is_empty() {
             return batch;
         }

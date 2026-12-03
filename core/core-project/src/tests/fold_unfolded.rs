@@ -105,3 +105,28 @@ fn a_parents_change_folds_its_children_again_on_both_machines() {
         assert_eq!(read_in_force(&b.view(), p), read_in_force(&a.view(), p), "the same state in force on both machines");
     }
 }
+
+/// A project moved under its former child: p sat under q, p moved to the root, then q moved under
+/// p (each move valid against the states in force). Both machines hold revisions in which each
+/// names the other as parent; the wait reads only the parents in force, so the paired machine
+/// folds p, then q under it, and holds the same states in force as the first.
+#[test]
+fn a_project_moved_under_its_former_child_folds_on_a_paired_machine() {
+    let v = Vault::new();
+    let (mut a, mut b) = (Machine::new("a"), Machine::new("b"));
+    let root = rooted(&v, &mut [&mut a]);
+    let q = start(&v, &mut [&mut a], plan("q", &[root], None, &["bob"], &[]));
+    let p = start(&v, &mut [&mut a], plan("p", &[q], None, &["cat"], &[]));
+    let p_to_root = change(&v, &a, p, "ann", |r| r.seats.parents = vec![root]);
+    a.apply(revise(&a.view(), &p_to_root, &v.handed()).expect("p leaves q for the root"));
+    let q_under_p = change(&v, &a, q, "ann", |r| r.seats.parents = vec![p]);
+    a.apply(revise(&a.view(), &q_under_p, &v.handed()).expect("q moves under its former child"));
+    assert!(fold_unfolded(&a.view(), &v.handed()).is_empty(), "the first machine's rows are its fold");
+
+    carry(&a, &mut b);
+    fold_until_none_is_left(&mut b, &v.handed());
+    for project in [root, p, q] {
+        assert!(read_in_force(&b.view(), project).is_some(), "every project folds on the paired machine");
+        assert_eq!(read_in_force(&b.view(), project), read_in_force(&a.view(), project), "the same state in force on both machines");
+    }
+}
