@@ -68,7 +68,8 @@ fn a_call_that_names_a_stale_hash_is_refused_with_the_current_hash_and_nothing_l
     assert!(wrong.why.contains(verbs::CALL_READ.as_str()), "{wrong:?}");
     let previewed = vault.owner_answer(verbs::CALL_DESTRUCTIVE, &call_args(server, &delete, false), home());
     let CallAnswer::Done { output, .. } = previewed else { panic!("a preview is done with nothing sent: {previewed:?}") };
-    assert_eq!(decode::<pack_tool_connectors::forms::CallAnswer>(&output).state, CallState::Previewed);
+    let preview = decode::<pack_tool_connectors::forms::CallAnswer>(&output);
+    assert_eq!((preview.state, preview.would_send), (CallState::Previewed, vec!["DELETE tools.example/api/delete_note/n1".to_owned()]), "the preview names what the call would delete");
     assert!(service.seen().is_empty(), "nothing reached the server");
 }
 

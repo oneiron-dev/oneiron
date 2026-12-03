@@ -57,11 +57,6 @@ impl ToolsBody {
             let verb = [verbs::CALL_READ, verbs::CALL_WRITE, verbs::CALL_DESTRUCTIVE][called_as as usize].clone();
             return Err(refuse(words::WRONG_CLASS, format!("this tool is called with {verb}")));
         }
-        // A destructive tool runs on an explicit call. What it would do is shown by the ask of the explicit call,
-        // which names the tool's row; a preview in the body's own words waits for the core (the brief's G92).
-        if class == ToolClass::Destructive && !args.explicit && self.switch(cx, &keys::DESTRUCTIVE_PREVIEW) {
-            return Ok(Answer { output: encode(&CallAnswer { call: cx.act, state: CallState::Previewed }), ..Answer::default() });
-        }
         let bounds = self.bounds(cx);
         let unreadable = |why: String| refuse(words::INPUT_UNREADABLE, why);
         // The requests of this one call, by transport. The repeat-safe key is the act's id.
@@ -126,6 +121,13 @@ impl ToolsBody {
         if frames.is_empty() {
             return Err(unreadable("the call was planned as no request".into()));
         }
+        // A destructive tool runs on an explicit call; without one, the pack answers what it would send and sends
+        // nothing. The ask of the explicit call names the tool's row; its preview rendered over the caller's view
+        // waits for the core (the brief's G92).
+        if class == ToolClass::Destructive && !args.explicit && self.switch(cx, &keys::DESTRUCTIVE_PREVIEW) {
+            let would_send = frames.iter().map(|frame| format!("{} {}{}", frame.method, frame.host, frame.path)).collect();
+            return Ok(Answer { output: encode(&CallAnswer { call: cx.act, state: CallState::Previewed, would_send }), ..Answer::default() });
+        }
         let frames: Vec<RequestFrame> = frames.into_iter().map(|frame| with_login(frame, args.server, server.login)).collect();
         if class == ToolClass::Read {
             // A reading tool: each request is answered inside the act; the last answer is the tool's reply.
@@ -160,6 +162,6 @@ impl ToolsBody {
         for frame in &frames {
             core.call_port(&PortCall::new(ports::EXIT, ports::EXIT_EFFECT), &frame.encode(), Some(&bound)).journalled()?;
         }
-        Ok(Answer { output: encode(&CallAnswer { call: cx.act, state: CallState::Journalled }), ..Answer::default() }.ending_in(words::CALLED))
+        Ok(Answer { output: encode(&CallAnswer { call: cx.act, state: CallState::Journalled, would_send: Vec::new() }), ..Answer::default() }.ending_in(words::CALLED))
     }
 }

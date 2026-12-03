@@ -295,10 +295,13 @@ pub enum CallState {
 }
 
 /// What `tools.call.write` and `tools.call.destructive` answer: an id and a state, never the reply's words.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallAnswer {
     pub call: Id,
     pub state: CallState,
+    /// For a `Previewed` call: each request it would send, as `METHOD host path` (the caller's own arguments in the
+    /// path; no header, no body, no login). Empty for every other state.
+    pub would_send: Vec<String>,
 }
 
 /// The input of `tools.catalog`: one server, or every server shown at the call's place.
