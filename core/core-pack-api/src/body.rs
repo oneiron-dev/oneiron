@@ -469,8 +469,9 @@ pub trait CoreCalls {
     /// predicate: the new claim names the old ([`core_rows::memory::ClaimBody::supersedes`]) and the old reads as
     /// superseded (closed as replaced, `replaced_by` the new id) once the new one is believed. The answer is the new
     /// claim's id and the batch, which joins the body's answer. Else ONE word, `memory.not_shown`, for an old claim
-    /// that is not there, not shown, of another kind or about another subject. A core that does not make this move
-    /// refuses it (`memory.move_not_made`).
+    /// that is not there, not shown, of another kind than `kind` or about another subject; a `kind` the calling pack
+    /// does not declare is refused `memory.wrong_shape`. A core that does not make this move refuses it
+    /// (`memory.move_not_made`).
     /// It can NOT reach a claim of another pack's kind or of the core's, nor one the reader is not shown, nor change a
     /// word of the old claim; a model's claim never replaces what a person stated.
     fn supersede_own_claim(&self, _view: &dyn View, _kind: &core_rows::store::KindDecl, _cx: &core_rows::memory::WriteContext, _old: &RowKey, _new: core_rows::memory::NewClaim) -> Result<(core_rows::memory::ClaimId, Batch), Refusal> {
