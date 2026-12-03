@@ -277,7 +277,8 @@ pub mod words {
     pub const ZONE_NOT_SERVED: Name = Name::new("booking.zone_not_served");
     /// `calendar` gave no answer (the call was refused, or its answer does not read).
     pub const CALENDAR_NO_ANSWER: Name = Name::new("booking.calendar_no_answer");
-    /// The booking is cancelled already, or started already and `booking.reschedule.after_start` is off.
+    /// The booking is cancelled already, or started already and `booking.reschedule.after_start` is off, or a host
+    /// it is bound to left its event type, or its event was made a series in `calendar`.
     pub const NOT_MOVABLE: Name = Name::new("booking.not_movable");
     /// The event type asks a deposit and no pack fills `booking.payment` in this vault, or the payment is not
     /// authorised: `booking.payment.filler.set`, then `booking.checkout.open`.

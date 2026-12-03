@@ -15,6 +15,9 @@ ten fields of the row's form: ids, states and moments): never the booker's addre
 address stands on the booking's own row alone, which goes with the event's erase. A move puts the event at the
 instants it checked (a UTC instant, in no zone), whatever time kind the host gave the event in calendar since
 (`moves::a_booking_whose_event_the_host_edited_into_a_wall_time_in_a_zone_...`).
+A booked event the host made a SERIES in calendar (a rule on it) is not moved by a press: `booking.not_movable`,
+nothing written (`moves::a_booked_event_the_host_made_a_series_in_calendar_...`; measured before the mend: the move
+went through and the series stood on another booking's hour the next day). The host moves his series in calendar.
 
 THE MONEY PATH IS CLOSED UNTIL G58. A paid event type (one whose terms ask a deposit) is refused with
 `booking.deposit_not_offered` at the page's put and at its publish, and wherever a press would reach one;

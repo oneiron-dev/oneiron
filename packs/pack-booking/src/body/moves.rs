@@ -252,6 +252,11 @@ impl BookingBody {
         if call.now() >= booking.start_utc && !self.switch(call.cx, &keys::RESCHEDULE_AFTER_START) {
             return Err(Refusal::new(words::NOT_MOVABLE, "a booking that has started cannot be rescheduled; the Setting booking.reschedule.after_start lets it through"));
         }
+        // A booking is ONE slot. An event the host made a series in calendar would carry every later occurrence to
+        // an hour no solve cleared: the press moves nothing, and the host moves his series in calendar.
+        if seen.rrule.is_some() {
+            return Err(Refusal::new(words::NOT_MOVABLE, "the booking's event was made a series in calendar: a press moves one checked slot, not a series; its host moves it in calendar"));
+        }
         // The wall times the press says are the target's instants, checked BEFORE anything is written.
         slot_on_the_utc_wall(ask.start_wall, ask.end_wall, target)?;
         // The move keeps the booking's hosts: the solve is bound to the host binding the booking's row stores, WHOLE

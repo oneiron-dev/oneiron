@@ -370,3 +370,36 @@ fn a_booking_whose_event_the_host_edited_into_a_wall_time_in_a_zone_is_moved_to_
     assert!(busy.next.is_none() && spans.windows(2).all(|pair| pair[0].1 < pair[1].0), "no second is busy twice: {spans:?}");
     assert_eq!((spans.first().map(|span| span.0), spans.last().map(|span| span.1), spans.iter().map(|span| span.1 + 1 - span.0).sum::<u64>()), (Some(ten), Some(eleven + HOUR - 1), 2 * HOUR), "the two bookings' hours, side by side: {spans:?}");
 }
+
+/// A booked event the host made a SERIES in calendar is not moved by a press: the move would carry every later
+/// occurrence to an hour no solve cleared (here the next day's, where a second booking stands). The press is
+/// refused with `booking.not_movable` and nothing is written: the event keeps its rule and its time, the booking's
+/// row its slot, and the second booking's event stands alone in its hour.
+#[test]
+fn a_booked_event_the_host_made_a_series_in_calendar_is_not_moved_by_a_press_and_nothing_is_written() {
+    use pack_calendar::forms::{EventPut, EventPutOutput, TimeKindSaid};
+    let mut vault = vault();
+    let page = published_page(&mut vault);
+    let day = tomorrow(&vault);
+    let (nine, ten) = (day + 9 * HOUR, day + 10 * HOUR);
+    let first = booked(&mut vault, &page, "ada", nine).booking.expect("booked");
+    vault.ticks(3);
+    let seen = event_seen(&mut vault, first);
+    let real = |w: WallClock| pack_calendar::forms::WallClock { y: w.y, mo: w.mo, d: w.d, h: w.h, mi: w.mi, s: w.s };
+    // Every day at the booked hour, on the wall of the zone UTC.
+    let series = EventPut { uid: Some(seen.uid.clone()), origin: Some(seen.origin), summary: seen.summary.clone(), description: seen.description.clone(), time_kind: TimeKindSaid::Zoned, free: seen.free, start: real(wall(nine)), end: Some(real(wall(ten))), zone: Some("UTC".to_owned()), rrule: Some("FREQ=DAILY".to_owned()), exception_of: None, attendees: seen.attendees.clone(), meeting_link: None, evidence: Vec::new() };
+    let _: EventPutOutput = vault.owner(pack_calendar::verbs::EVENT_PUT, &series, home());
+    vault.ticks(3);
+    let made = event_seen(&mut vault, first);
+    assert_eq!(made.rrule.as_deref(), Some("FREQ=DAILY"), "the host's series");
+    // A second booking, the next day at ten: the hour the series would reach if the first were moved to ten.
+    let other = booked(&mut vault, &page, "bob", ten + DAY).booking.expect("booked");
+    vault.ticks(3);
+    let before = (event_seen(&mut vault, first), read(&mut vault, first), event_seen(&mut vault, other));
+
+    let answer = vault.owner_answer(verbs::RESCHEDULE, &move_ask(first, None, ten), home());
+    assert_eq!(refusal_word(answer), words::NOT_MOVABLE.as_str(), "the press is refused by the pack's own word");
+    vault.ticks(3);
+    let after = (event_seen(&mut vault, first), read(&mut vault, first), event_seen(&mut vault, other));
+    assert_eq!(after, before, "nothing is written: the series, the booking's row and the other booking's event stand as they were");
+}
