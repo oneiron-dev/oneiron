@@ -3,8 +3,9 @@
 Three numbers, measured at the end of the eighth run on the builders' machine (load about 40): `cargo check -p
 pack-gpu-jobs` after a warm one-line edit **7.5 s** (one measurement under that load; 0.5 s at load 12 to 17 in the
 run before) | `cargo test -p pack-gpu-jobs` **18.9 s** by `tools/test_change.py` under that load (one run; 62 unit
-tests and ONE binary of 59 doors through the base host; the doors alone 6.7 to 8.4 s in four runs of `cargo test`) |
-**7,412** lines of Rust, 3,047 of them tests (the budget tool's count).
+tests and ONE binary of 59 doors through the base host; the doors alone 6.7 to 8.4 s in four runs of `cargo test`;
+with the sixtieth door, the 257 MiB output, the doors take about 35 s) | **7,412** lines of Rust, 3,047 of them
+tests (the budget tool's count before the output in stretches, which adds about 90 lines of code and 50 of tests).
 
 The numbers before it: three numbers, measured at the end of the seventh run on the builders' machine (load 12 to 17): `cargo check -p
 pack-gpu-jobs` after a warm one-line edit **0.5 s** (one measurement) | `cargo test -p pack-gpu-jobs` **2.1 s** by
@@ -45,7 +46,7 @@ this pack met is one its brief lists by its id (below).
 ## The eighth run (Thu 3 Dec 2026): the loop's look-up names the box's place; one standing ask per box
 
 A short mend run after the second reading of the filler of `gpu.rent` through its door with this pack's real loop,
-and after the ruling on a held request. Two lines mended, one not done.
+and after the ruling on a held request, and the lift of the output's ceiling. Three lines mended.
 
 **1. The look-up named no place (heavy).** Checked in the code first, and it was this pack's fault. The placing loop
 is a job at the vault's level. Its two look-ups (`src/body/placing.rs`: the one of a create told "not confirmed" and
@@ -106,16 +107,29 @@ envelope. It was not changed in this run, because the two rules meet: a fill bou
 once that row changes, and the ruling above writes the mark on that same row in the act that was told "held". To
 name the row, the mark has to lie in a row of its own beside the box. One line for the lead, who rules.
 
-**3. NOT DONE: an output in stretches.** `OUTPUT_BYTES_CEILING` (256 MiB, `src/body/serving.rs`) still stands, and
-an output above it is still owed. The core no longer needs it (an act's staged sum has no bound; one staging call
-takes 64 MiB at most), so the reason written beside it in these notes is no longer the core's total: it is this
-pack's own unbuilt part. What a next run builds: `brought_home` asks the scope for stretches of at most 64 MiB
-(`ScopeOutputAsk` has `from` and `len` already), stages each by itself, hashes the whole with the running file hash
-of the contract's base and compares it with the stated hash once every stretch is home; the row `gpu.output` gains
-the stretches' hashes at its end and uses every one of them; `gpu.output.read` reads across them; a staging the
-disk cannot take (`store.staging_not_written`) is handed on. Not built in this run because it changes a stored form
-and a read verb, needs proof that one row may use several staged parts, and needs a door with real bytes above
-64 MiB, which the scope's test stand-in (it keeps an output in a row) cannot serve.
+**3. An output comes home in stretches (the ceiling is lifted).** `OUTPUT_BYTES_CEILING` (256 MiB) is gone. It was
+written for a bound on an act's staged sum, which the core no longer has; one staging takes 64 MiB at most. Read in
+the code first: the loop staged an output with ONE staging of its whole length, so by the core's bound on one staging
+an output between 64 and 256 MiB could not be staged either (read, not run: no door had bytes that large).
+`brought_home` (`src/body/serving.rs`) now asks the scope for stretches of at most 64 MiB (`OUTPUT_STRETCH_BYTES`;
+`ScopeOutputAsk` had `from` and `len` already), checks each stretch's length, stages each by itself, counts the hash
+of the whole over the stretches with the running file hash of the contract's base and compares it with the stated
+hash once all are home: one stretch at a time is in working memory. The STORED row `gpu.output` (`OutputStored`)
+keeps the parts' hashes at its end, left out for an output in one part, and uses every part; the form the read verbs
+answer (`OutputRow`) is unchanged, since a part's hash opens nothing. `gpu.output.read` reads across the parts
+(`orders::read_across`); a stretch past the end is refused with the core's own word, as before. Door, red with the
+old ceiling put back (no output came home):
+`gate::an_output_above_256_mib_comes_home_whole_in_stretches_and_a_read_across_two_of_them_answers_its_bytes`
+(257 MiB, five stretches, a read across the first two, the last bytes, a stretch past the end). It takes about 30 s
+on the builders' machine, most of it the scope's test stand-in making and hashing the bytes: the one door of the
+pack that is not cheap. The stand-in makes such an output when asked (`scope_filler::generated`), since a row cannot
+hold it.
+
+What is not built of it: a staging the core refuses (a full disk: `store.staging_not_written`) is handed on as it
+is, so the pass ends refused and what EARLIER passes brought home stands; outputs that came home earlier in the SAME
+pass are fetched again at the next pass. No door proves the full disk (a test cannot fill one). An output that is
+fetched in several passes is not built either: the whole output comes home in one act or not at all. For a filler of
+`gpu.scope`: `gpu.scope.output` is now asked in stretches and must answer exactly `len` bytes from `from`.
 
 **Owed, not started (no minutes left).** The gap a hooking pack named: its hook before the placing verbs sees the
 order's words and not where the order may land. Owed: either a read verb that answers the offers an order may land
@@ -127,7 +141,7 @@ source (no draft names one), so no put again drops one. No pin or note of this p
 caller's named rows or a resumed inner act's answer; need GPU-N1's first half is as it was. No test row holds text
 shaped like a key or a token (the doors are green under the scan on every save).
 
-Lines of Rust of this run: 54 added and 21 taken out in `src/`, 76 added and 4 taken out in the tests.
+Lines of Rust of this run: 146 added and 54 taken out in `src/`, 129 added and 5 taken out in the tests.
 
 ## The seventh run (Thu 3 Dec 2026): a delete that was never asked again
 
@@ -413,12 +427,11 @@ three light ones; two forms of the port `gpu.rent` were added for its filler.
 A second reader found four heavy, ten middle and eight light lines. What this run changed, and what it did not:
 
 - AN OUTPUT IS OWED UNTIL IT IS HOME. A fetch that did not answer (held, refused, done with no answer at hand, failed
-  in passing, or above the 256 MiB one act brings home) writes no row: the attempt has no end, the order does not
+  in passing) writes no row: the attempt has no end, the order does not
   close, and the scope is not told to forget the payload; the next pass asks again. Only bytes of another length or
   hash are `gpu.output_mismatch` for good. A stop that answers an end writes no end either: the look-up of the next
-  pass brings the outputs home first. Door: `gate::an_output_whose_fetch_does_not_answer_...`. NOT BUILT: an output
-  above 256 MiB is owed for ever and its order stays placed (need GPU-N2: large bytes are staged whole, so an output
-  cannot come home in stretches); its bytes stay on the machine, which is not told to forget them.
+  pass brings the outputs home first. Door: `gate::an_output_whose_fetch_does_not_answer_...`. SINCE THE EIGHTH RUN
+  an output of any length comes home, in stretches of 64 MiB (above); the 256 MiB of this line is gone.
 - AN UNCONFIRMED ATTEMPT IS LOOKED UP AT EVERY PASS until the scope can tell; a look-up that errs changes nothing.
   The after rule runs for an attempt that was unconfirmed and ended after all. A launch whose answer is not known
   stays `Asked` through its start window and is then unconfirmed: it never ends as `gpu.never_started` on one "not
@@ -496,8 +509,8 @@ the mends taken out: exactly the six new doors of the first commit failed).
   says so, and that is final; any other refusal proves nothing and the output stays owed); a recorded cancel (the end
   the scope told is written though an output is owed, and the order closes as cancelled); the Owner's write-off, for
   an attempt that ended at its scope and whose output is owed for `gpu.write_off.wait_ms` (the row keeps
-  `output_owed_since`; the end keeps what the scope measured, with the cause `gpu.written_off`). An output above the
-  256 MiB one act brings home stays owed until need GPU-N2 and has the same two ways out. Doors:
+  `output_owed_since`; the end keeps what the scope measured, with the cause `gpu.written_off`). (An output above
+  256 MiB stayed owed until the eighth run, which brings it home in stretches.) Doors:
   `gate::a_cancel_of_an_order_whose_output_is_owed_ends_the_attempt_and_closes_the_order_and_the_scope_may_then_forget`,
   `gate::an_output_whose_payload_is_gone_for_good_ends_the_wait_with_its_word_and_an_output_owed_past_the_wait_is_written_off_by_the_owner`.
 - A LOOK-UP THAT ERRS HAS A BOUND. After it has erred for longer than the window the attempt is unconfirmed, with
@@ -630,7 +643,8 @@ Eight more doors, of rules the brief and the old tests keep, all passing: `gate:
 `money::a_box_whose_delete_the_provider_refused_and_still_shows_up_is_asked_to_go_again_after_the_wait_and_not_before_and_gone_settles_it`,
 `money::a_look_up_that_says_the_last_delete_failed_and_a_persons_own_let_go_each_ask_a_box_that_is_letting_go_again_at_once`,
 `money::a_box_that_is_letting_go_and_that_its_provider_stopped_with_its_disk_kept_is_not_written_lost_and_is_asked_to_go_again_after_the_wait`.
-Two more of the eighth run: `money::the_loops_look_up_names_the_boxs_place_so_a_provider_that_answers_only_where_its_account_stands_is_reached_and_the_box_is_settled`,
+Three more of the eighth run: `gate::an_output_above_256_mib_comes_home_whole_in_stretches_and_a_read_across_two_of_them_answers_its_bytes`,
+`money::the_loops_look_up_names_the_boxs_place_so_a_provider_that_answers_only_where_its_account_stands_is_reached_and_the_box_is_settled`,
 `money::a_down_held_for_an_ask_stands_as_one_ask_for_its_box_through_four_waits_and_the_owners_yes_sends_it_once`.
 The table's results are unchanged by the eighth run.
 
@@ -695,8 +709,8 @@ An erase of an order takes the order and its rows of the six kinds, with the byt
 
 ## Not built, and why
 
-- An output above 256 MiB in stretches, the offers an order may land on for a hooking pack, and a request to take a
-  box down that names the box's row: each is said in "The eighth run" above, with what a next run builds.
+- The offers an order may land on for a hooking pack, a request to take a box down that names the box's row, and an
+  output fetched over several passes: each is said in "The eighth run" above, with what a next run builds.
 - A device's sharing: the form of a machine's device has no field for how its holder shares it, for how many may
   claim it, for a device that is withheld, or for memory it shares with the host. A held device is read as held
   alone, as the old placing side read it; the old serving side's finer rule (a shared claim beside shared holders up
