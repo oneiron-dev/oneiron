@@ -21,6 +21,12 @@ pub const VERSION: Version = Version::new(0, 1, 0);
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
+/// The skill of a lane's lead: text for models.
+pub const LEAD_SKILL: &[u8] = include_bytes!("../skills/lane-lead/SKILL.md");
+
+/// A preset as a file of values. Nothing applies it: an Owner who accepts it sets each key himself.
+pub const PRESET: &[u8] = include_bytes!("../presets/fortnight-of-96-hours.json");
+
 /// Today's numbers of the keys that have a default (the old `gpu_line/defaults.rs`; the first lane's own numbers
 /// are that lane's values and no defaults).
 pub mod defaults {
@@ -76,7 +82,7 @@ pub fn declaration() -> Declaration {
     d.grant_asked = GrantAsked {
         powers: [jobs::REVIEW_OVERDUE, powers::READ, run_before(&gpu::ORDER_PLACE), run_before(&gpu::ORDER_PLACE_OPEN)].into_iter().collect(),
     };
-    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT), FileDecl::of("skills/lane-lead/SKILL.md", LEAD_SKILL), FileDecl::of("presets/fortnight-of-96-hours.json", PRESET)];
     d
 }
 

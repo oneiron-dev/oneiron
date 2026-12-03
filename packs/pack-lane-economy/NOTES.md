@@ -2,13 +2,14 @@
 
 The three numbers, on the builders' machine (shared with other builders):
 - `cargo check -p pack-lane-economy` after a one-line edit: 2.2 s, 1.1 s, 0.5 s in three runs (median 1.1 s).
-- `cargo test -p pack-lane-economy`: 3.5 s built and run after a one-line edit; 1.6 s run again (41 unit tests in
-  0.1 s, four of them properties; 10 doors through the base host in about 1 s). `tools/test_change.py`: 4.2 s.
-- Lines of Rust: 3,498 of code and 1,213 of tests. Of the code, 2,049 lines are the pure modules ported ahead of
-  this build (`PORTED.md`) and 1,449 are this build's (the declaration 158, the forms 298, the names 190, the body 803).
+- `cargo test -p pack-lane-economy`: 3.5 s built and run after a one-line edit; 1.6 s run again (42 unit tests in
+  0.1 s, four of them properties; 11 doors through the base host in about 1 s).
+- Lines of Rust: 3,525 of code and 1,307 of tests. Of the code, 2,049 lines are the pure modules ported ahead of
+  this build (`PORTED.md`) and 1,476 are this build's (the declaration 164, the forms 306, the names 190, the body 816).
 
-What this build is: the declaration, the period and its mint, the seats, the proposal, the arm with its forecast,
-verdicts and review, the notice of an overdue review, the hook before the two placing verbs of `gpu`, and four reads.
+What this build is: the declaration, the period and its mint (with the seed of a two-rule period), the seats, the
+proposal, the arm with its first allowance, forecast, verdicts and review, the notice of an overdue review, the hook
+before the two placing verbs of `gpu`, four reads, the lead's skill and one preset as a file of values.
 What it is not: THE CLAIM IS NOT BUILT. A claim is a hold in seconds on a line of the core (need G57), and no table
 of seconds of this pack stands in for that line.
 
@@ -30,7 +31,8 @@ The pure parts, as properties (`src/tests.rs`): the same seats and tallies in an
 balances; a moment lies inside the bounds of the period that holds it; a window's tallies do not depend on the order
 of its rows; bytes that are no order never stop the reader of an order's machines.
 
-Beside the gate: `the_lead_seats_a_family_inside_the_seat_keys_and_a_seat_beyond_them_is_the_owners`,
+Beside the gate: `a_period_of_two_rules_stores_the_commit_of_its_seed_and_a_read_shows_the_seed_only_once_the_period_has_ended`,
+`the_lead_seats_a_family_inside_the_seat_keys_and_a_seat_beyond_them_is_the_owners`,
 `the_planners_proposal_for_the_next_period_is_checked_at_its_mint_and_a_later_one_replaces_it` (#10524),
 `the_leads_verdict_is_one_write_a_hold_keeps_the_rung_open_once_a_kill_scores_at_once_and_an_invalid_closes_it_unscored`
 (#10446), and the four every pack owes: installed and used with no step by hand (every door), close, reopen and
@@ -41,18 +43,30 @@ tick with the same result once (the two tests of sentence 7), the second reader 
 
 | Piece | Old files | Old lines | New lines of code | State |
 |---|---|---|---|---|
-| The division: pools, draw order, sharing rules | `gpu_line/mint.rs`, `fold.rs`, `cohort.rs` | 2,079 | 1,430 (`policy`, `division`, `room`, `cohort`) and the mint in `body/mod.rs` | PORT, done but the seed of a two-rule period |
+| The division: pools, draw order, sharing rules | `gpu_line/mint.rs`, `fold.rs`, `cohort.rs` | 2,079 | 1,430 (`policy`, `division`, `room`, `cohort`) and the mint in `body/mod.rs` | PORT, done |
 | The arm, its rungs, the forecast and its score | `experiment_arm/mod.rs`, `admit.rs`, `forecast.rs`, `score.rs`, `read.rs` | 1,514 | 619 (`arm`, `forecast_score`) and `body/arms.rs` 306 | PORT, done but the contract note's check |
-| The declaration: kinds, the policy as keys | `gpu_line/defaults.rs`, `wire.rs`, `mod.rs`, `tables.rs`, `claim/tables.rs`, `experiment_arm/wire.rs`, `tables.rs` | 421 | 646 (`declaration`, `forms`, `lib`) | REWRITE, done without the claim's names |
-| The verbs of a lane | `gpu_line/doors.rs` | 482 | `body/mod.rs` 497 (with the mint, the reads and the hook) | REWRITE, done |
+| The declaration: kinds, the policy as keys | `gpu_line/defaults.rs`, `wire.rs`, `mod.rs`, `tables.rs`, `claim/tables.rs`, `experiment_arm/wire.rs`, `tables.rs` | 421 | 660 (`declaration`, `forms`, `lib`) | REWRITE, done without the claim's names |
+| The verbs of a lane | `gpu_line/doors.rs` | 482 | `body/mod.rs` 510 (with the mint, the reads and the hook) | REWRITE, done |
 | The claim as a hold, the order as its nested act | `gpu_line/claim/mod.rs`, `claim/allocation.rs`, `store.rs` | 1,356 | 0 | NOT STARTED (G57) |
 | A repeat-safe key and a role check of its own | `gpu_line/intent.rs`, `doors_caller.rs` | 318 | 0 | DROP: a replay is the Gate's by the act's id; the same ask under another act answers the seat or the arm already made; who may call is the Grant |
 
-3,498 new lines of code stand for 4,496 old lines (the claim's 1,356 and the dropped 318 apart). The brief's estimate
-of "under 3,000 of code" is passed already, with the claim still to come: the stored and read forms (298) and the
+3,525 new lines of code stand for 4,496 old lines (the claim's 1,356 and the dropped 318 apart). The brief's estimate
+of "under 3,000 of code" is passed already, with the claim still to come: the stored and read forms (306) and the
 names (190) are larger than the estimate allowed for.
 
 ## What the old doors' rules became (read line by line against `gpu_line/doors.rs` and `experiment_arm/admit.rs`)
+
+The brief says the two old folders hold no test module. The old tree's cases ARE written down, as integration tests
+beside the crate (`crates/oneiron/tests/gpu_line_doors.rs`, `gpu_line_mint.rs`, `gpu_line_draw_order.rs`,
+`experiment_arm_admit.rs`, `experiment_arm_forecast.rs`): the doors here were read against their names. Each old
+case of a door has its door here (the period minted once with its digest; the late seat that takes a reserved floor
+or waits; the seat past the cap and the interest seat that need the Owner; the lead's new idea and the full period;
+the policy edit that does not reach a begun period; the two-rule mint that commits its seed and hides it; the first
+allowance held, refused when none fits, lapsed when dormant; the second arm on a contract by supersedes; one
+forecast for a rung, the runner's, written by the lead), except: the intent key's replay (the Gate's, by the act's
+id), "one vault holds one line" and "the schedule is fixed once a period is minted" (the brief drops the first and
+changes the second), the cases of who may call (Grants: the Gate's), and every case of a claim (G57). The cases of
+the mint and of the draw order are unit tests of the ported modules; they were not compared one by one in this run.
 
 Kept: every write of the lane mints the current period first. A seat's key is its family: the same ask answers the
 seat already made, another track is refused. A lead's cap by track under the minted period's policy (the pinned
@@ -62,7 +76,11 @@ takes a floor at once from its side's reserve while one is left; a new idea take
 that replaces one which held a floor this period gets no second floor. The policy in force must fund the new seat.
 An arm's logical key (an open arm of the family that pins the contract): the same ask answers it under any act,
 another ask is a conflict; the live seat; the supersedes rules; a first allowance planned in the draw order of the
-seat's track, and `lane.no_room` with the short pool and the largest amount that fits when none fits.
+seat's track, and `lane.no_room` with the short pool and the largest amount that fits when none fits. A rung's
+forecast is written down by the caller who holds the power (the lead) and its author is the arm's own runner, kept
+from the admit: the ask names no author. A two-rule period draws its seed at the mint, stores its commit, and hides
+the seed from this pack's reads until the period has ended; a new arm's cohort stays empty, as in the old tree at
+this commit (its assignment was a later row there, and `cohort::cohort_rule` is ported for it).
 
 NOT kept, each with its reason:
 - "The family is a project and a child of the lane's project" (`NoProject`, `NotChild`) and "a family seated on
@@ -111,8 +129,8 @@ NOT kept, each with its reason:
 - The Owner's erase of an arm's row takes the row (its title, contract path, runner model, ledger ids, card digest)
   and, by `erased_with`, its reviews, its notices and (when built) its claims: all are keyed `<arm>/<part>`. Proved
   by a scan of every stored row for the title, with the body switched off.
-- What stays: `lane.period` (the policy, ids of families and seats, seconds: a minted period keeps the tallies it was
-  divided by, as numbers by family id), `lane.seat` (ids, a track, the actor who seated), `lane.proposal` (ids and
+- What stays: `lane.period` (the policy, ids of families and seats, seconds, a two-rule period's seed of random
+  bytes: a minted period keeps the tallies it was divided by, as numbers by family id), `lane.seat` (ids, a track, the actor who seated), `lane.proposal` (ids and
   seconds). None holds a word of content, an address or a name. A verdict's text is checked against its bound and
   not stored; a review keeps the SHA-256 of its evidence, not the evidence.
 - A write answers ids and states only.
@@ -123,14 +141,15 @@ NOT kept, each with its reason:
   `gpu.order_state` and `gpu.attempt`; the checks `lane.running_per_family` and `lane.forecast.required` (both judged
   at a claim): G57. `ClaimRow` with the binding's field (#10653) is in `forms.rs`; the refusal word
   `lane.result_binding_unreadable` is the claim's.
-- The seed of a two-rule period (`cohort::cohort_rule` is ported and not called): the mint would draw it and no
-  read may show it before the period's end. With two rules in `lane.rule` the market pool IS halved and an arm's
-  cohort stays empty. Not built for time; whether hiding it needs the core was not checked.
+- An arm's place in a two-rule period's blocks (`cohort::cohort_rule`, ported and not called): the old tree at this
+  commit assigned none either. The seed is hidden by this pack's reads; a reader of the stored row itself (the
+  Owner's export) sees it. Two machines that mint the same two-rule period before they meet draw two seeds and one
+  row stands: no arm leans on the seed yet.
+- #10515 (a restored copy of a lane's rows reopens no job, order or approval): not tried in this run.
 - A new-idea family's move to demand or interest on a confirmed promote (#10457, second clause): the old tree has
   the field (`graduated`) and no door that writes it, and the brief does not say who names the new track.
 - The notices of an ended order, an unknown end and a returned machine (they hear `gpu`), and "no lead stands" (a
   Grant a body cannot read): only the overdue review's notice is written.
-- The files `skills/lane-lead/SKILL.md` and the preset of values: not written.
 - `lane.unknown.write_off_after` and the Owner's write-off: Line's (G57).
 - A scarce thing counted by this pack's rows on one machine: the last reserved floor (a seat's late floor) and the
   room of a first allowance are read from the rows the act sees. Two machines may each give the last one before
@@ -141,6 +160,11 @@ In `CORE-CHANGE-REQUESTS.md`: LANE-N1, LANE-N2, LANE-N3 (filed by this build); G
 not filed again). Built since the brief and used here: a job armed for one row (`When::PerArming`), a hook that
 reads its own pack's Settings and asks `run_before`, the receipt's word, an erase that reaches a row of a pack's
 own table, the Owners told to a body.
+
+## The files
+`PACK.md`, `skills/lane-lead/SKILL.md` (text for models) and `presets/fortnight-of-96-hours.json`: the values of the
+first lane the old engine ran, read from the old tests' own preset (`crates/oneiron/tests/gpu_line_mint.rs`). It is a
+file of values: no code applies it, and an Owner who accepts it sets each key. A third pinned is 333 per mille.
 
 ## The names others lean on
 None: no pack leans on `lane`. It leans on `gpu` by two names of verbs its hook stands before

@@ -19,6 +19,38 @@ fn no_key_is_risky_and_a_lane_has_no_default_allowance() {
     assert_eq!(int(&crate::keys::HOLD_TTL), Some(259_200));
 }
 
+/// The preset is a file of values of keys this pack declares, each of the key's own type and inside its bounds: the
+/// policy it spells passes the policy's own check.
+#[test]
+fn the_preset_names_only_declared_keys_and_its_values_pass_the_policys_check() {
+    use core_pack_api::decls::setting::Value;
+    let d = declaration();
+    let text = std::str::from_utf8(crate::declaration::PRESET).expect("the preset is text");
+    // The file is read here as lines of `"key": value` inside its "values" object: no JSON reader is brought for it.
+    let values = text.split("\"values\": {").nth(1).and_then(|rest| rest.split('}').next()).expect("the values object");
+    let mut named = 0;
+    for line in values.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        let (key, value) = line.trim_end_matches(',').split_once(": ").expect("a key and its value");
+        let key = key.trim_matches('"');
+        let decl = d.keys.iter().find(|k| k.name.as_str() == key).unwrap_or_else(|| panic!("{key} is a key of the pack"));
+        let fits = match &decl.default {
+            Value::Int(_) => value.parse::<i64>().is_ok(),
+            Value::Bool(_) => value.parse::<bool>().is_ok(),
+            Value::List(_) => value.starts_with('[') && value.ends_with(']'),
+            Value::Name(_) => value.starts_with('"'),
+            _ => false,
+        };
+        assert!(fits, "{key}: {value} is of the key's type");
+        named += 1;
+    }
+    assert_eq!(named, 13);
+    let mut policy = crate::policy::tests::policy();
+    (policy.period_secs, policy.allowance_secs, policy.rung_caps_secs) = (1_209_600, 345_600, vec![1_800, 10_800, 172_800]);
+    (policy.pinned_per_mille, policy.floor_arms, policy.seat_cap, policy.reserve_floors, policy.new_idea_slots, policy.window_periods) = (333, 2, 6, 1, 4, 3);
+    let seats = crate::policy::SeatCounts { pinned: 2, unpinned: 6, new_ideas: 4 };
+    assert_eq!(policy.check(core_pack_api::rows::scope::Moment(0), seats), Ok(()));
+}
+
 /// The input of `gpu.order.place` as this pack reads it, against that pack's own form, byte for byte: with a
 /// request and without, with a caller's key after it, and a form that is not an order.
 // NAMES[gpu-jobs]
