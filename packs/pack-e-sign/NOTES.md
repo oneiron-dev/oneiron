@@ -113,9 +113,17 @@ hash of the last one, who drafted, the frozen hashes), `esign.event_ref`, `esign
   leaves; nothing can prove a link either (G16, G8). `revoked` is written false and no verb sets it yet.
 - A VOID OVER A FORK WITH AN ENDED BRANCH IS REFUSED (the old fix 9608 over a fork): when a branch holds a seal
   or an expiry the sender's void ends `esign.request_ended` and writes nothing. Before, the void was appended to
-  the part the branches share, where the request still waits, and voided a completed request. FOUND, NOT MENDED:
-  the read over such a fork still shows the state of the shared part ("pending") beside both branches; a verb
-  that settles a fork is not built.
+  the part the branches share, where the request still waits, and voided a completed request.
+- A BRANCH THAT ENDED THE REQUEST DECIDES ITS STATUS OVER A FORK (READ-OVER-A-SEALED-FORK, mended): the read
+  folds that branch whole on the shared part, so `esign.read` and `esign.list` say "completed", "rejected",
+  "expired" or "voided" beside both branches, and never "pending" beside a sealed copy. When two branches ended
+  it differently a seal wins, then an expiry, then a void (the sealed copy stands; the old fix 9608 voids no
+  completed request); between two ends of one kind, the earlier, then the lower hash. Every act that would extend
+  such a chain (a sign step, an image, an extend, an expiry) is refused `esign.request_ended`, not the fork's
+  word; the seal work ends. Over a single ended request a sign step answers `ended` (or `esign.window_ended` past
+  the window) and writes no event: over a fork no event can be appended, so it refuses. The list reads each
+  request as the read does (before, it showed the row's status: over a fork, one branch's). A verb that settles a
+  fork is not built.
 
 ### The draft and the send
 - A draft takes BYTES and names no item: the request's items are the hash and the length of the bytes handed in,
@@ -257,8 +265,8 @@ machine still holds is never read or listed again.
 - The promises of `commitments`: not started (`promise_moves` is ported and called by nothing yet).
 - `artifacts`: no names are published (see "The draft and the send").
 - A verb that settles a fork of a chain: the family of the need HOME-MACHINE-CLAIM. A sealed copy's read and the
-  report over a fork go through the loader the other reads use; no test holds a request that is both sealed and
-  forked (no door makes one on two test machines today).
+  report over a fork go through the loader the other reads use; a request both sealed and forked, and one both
+  expired and forked, are held by doors on two test machines (event_records.rs).
 - `body.rs` is 972 lines, over the bound of 800 (the reading's light line): the seal work and the reads are not
   yet moved into files of their own.
 - The expiry fires on the machine where it was armed (the needs CAL-N5 and HOME-MACHINE-CLAIM): a request whose
