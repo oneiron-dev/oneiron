@@ -142,7 +142,8 @@ A second reading, as far as this build came. Three pieces of the old code were r
   (no such row exists here: the address is the contact's own address claim); the stop's twins by a shared party key.
 The other pieces were NOT read against their old files in this build: the eleven other ported modules (none was
 changed), and the old files behind `body/campaign.rs`, the rest of `body/send.rs` (`K/sender.rs`, `K/step_body.rs`,
-`K/send_hygiene.rs`) and the reads, which were built from the brief's rows and the ported rules' own comments.
+`K/send_hygiene.rs` past its header) and the reads, which were built from the brief's rows and the ported rules' own
+comments.
 Expect findings there.
 
 ## What stays after an erase, and why
@@ -164,6 +165,10 @@ Expect findings there.
 - A STOP OF A PERSON WHO IS A MEMBER OF NO CAMPAIGN WRITES NOTHING: `crm.member.suppress` answers 0. The stop is
   kept on the memberships (one head for each campaign the person is in; read for every campaign from then on); a
   person-level stop with no membership is the sending pack's to keep (CRM-N4).
+- A HARD BOUNCE DOES NOT SUPPRESS. The old `K/send_hygiene.rs` (its first leg) wrote, in one turn, the bounce's
+  fact, the stop on the channel and the member's head as suppressed; a soft bounce moved statistics only. Here mail
+  tells this pack nothing of a bounce, hard or soft (its row of an outgoing message says sent, failed or not
+  confirmed): an entry whose send failed is written `Failed`, and no stop is written from it. CRM-N3 and CRM-N4.
 - `crm.unsubscribe.redeem` and the one-click link: G24. `unsubscribe_link` is ported and not called. Bulk mode with a
   List-Unsubscribe header: not built (the header is the sending pack's).
 - A send for the launcher under the launcher's Grant as it stands at the send: G12.
