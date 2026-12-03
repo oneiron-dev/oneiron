@@ -94,3 +94,33 @@ fn the_facts_the_packs_own_work_states_wait_for_approval_and_an_owners_cancel_is
     assert!(after.contains(&("cancelled;visitor".to_owned(), ApprovalState::Approved)), "the Owner's own cancel is approved: {after:?}");
     assert!(after.iter().any(|(value, _)| value == "confirmed"), "the withdrawn status is kept as history: {after:?}");
 }
+
+/// A caller with the powers and no role is asked: the confirm is held, and under its yes the nested
+/// `calendar.event.put` (another pack's verb) asks again. The confirm does not wait on it: it ends refused, the
+/// held put ends with it, no event and no booking is left, and the hold still stands for a caller who is not asked.
+#[test]
+fn a_confirm_whose_nested_put_is_held_ends_refused_and_leaves_no_event_and_no_booking() {
+    use core_gate::types::CallAnswer;
+    use pack_booking::forms::PressOutcome;
+    let mut vault = vault();
+    let page = published_page(&mut vault);
+    let nine = tomorrow(&vault) + 9 * HOUR;
+    let held = hold(&mut vault, &page, "ada", nine);
+    let front = vault.let_in("Front desk", None);
+    // The powers of the verb and of every verb below it, and Memory's read: the page and its event type are rows
+    // of Memory's, shown only to a reader of the place (no Grant of a page stands for a press yet: G39).
+    let powers = [verbs::CONFIRM, core_pack_api::decls::grant::powers::READ, pack_calendar::verbs::BUSY, pack_calendar::verbs::READ, pack_calendar::verbs::EVENT_PUT, pack_calendar::verbs::EVENT_CANCEL];
+    vault.give(Holder::person(front.person), None, &powers, Reach::At(home()));
+    let answer = vault.call_as(&front.key, verbs::CONFIRM, &confirm_ask(&page, "ada", &held, nine), home());
+    assert!(matches!(answer, CallAnswer::Held { .. }), "a caller with no role is asked: {answer:?}");
+    assert_eq!(vault.open_asks().len(), 1, "one ask is open: the confirm's");
+    let (receipts, refusals) = vault.confirm_every_open_ask();
+    assert_eq!(refusals.iter().map(|refusal| refusal.word.as_str()).collect::<Vec<_>>(), vec![pack_booking::words::CALENDAR_NO_ANSWER.as_str()], "the confirm ends refused by its own word: {receipts:?}");
+    vault.ticks(3);
+    assert!(vault.open_asks().is_empty(), "the held put ended with the confirm: no ask is left for an act nobody waits for");
+    let rows = scan(&mut vault);
+    assert_eq!(rows.iter().filter(|(key, row)| key.table == TABLE_ENTITY && row.kind == pack_calendar::kinds::EVENT).count(), 0, "no event");
+    assert_eq!(rows.iter().filter(|(_, row)| row.kind == pack_booking::kinds::BOOKING || row.kind == pack_booking::kinds::TOKEN).count(), 0, "no booking, no token");
+    // The hold still stands: the Owner, who is not asked, confirms it.
+    assert_eq!(confirm(&mut vault, &page, "ada", &held, nine).outcome, PressOutcome::Done);
+}

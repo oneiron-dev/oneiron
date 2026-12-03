@@ -16,7 +16,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{BeliefState, ClaimBody, ClaimId, EntityId, Filter, NewClaim, Source, Stake, TABLE_CLAIM, WriteContext, WriterClass, claim_of_key};
 use core_pack_api::rows::scope::{Place, Window, level};
-use core_pack_api::rows::store::{Batch, Draft};
+use core_pack_api::rows::store::{Batch, Draft, RowKey};
 use core_pack_api::{ActInput, Answer, HeardChanges, HeardHow, InnerCall, WorkTry};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -136,7 +136,8 @@ impl BookingBody {
             meeting_link: None,
             evidence: Vec::new(),
         };
-        let written: EventPutOutput = calendar_call(call, &calendar::EVENT_PUT, &put)?;
+        // The put's request carries the event type's key: the call names the event type's row.
+        let written = calendar_write(call, &calendar::EVENT_PUT, &put, vec![entity_key(hold.event_type)])?;
         let event = written.event;
         // `calendar` says what instants the wall times are: the event is the booking only when its span is the
         // held slot. A wall that says another time is taken back, and nothing of the pack's is written.
@@ -242,7 +243,8 @@ impl BookingBody {
         }
         let before = put_of(&seen);
         let moved = EventPut { start: ask.start_wall, end: Some(ask.end_wall), ..before.clone() };
-        let written: EventPutOutput = calendar_call(call, &calendar::EVENT_PUT, &moved)?;
+        // The request is made from the event as `calendar.read` gave it: the call names the event's row.
+        let written = calendar_write(call, &calendar::EVENT_PUT, &moved, vec![entity_key(ask.booking)])?;
         let span = self.event_span(call, ask.booking);
         if written.event != ask.booking || !matches!(span, Ok(Some(said)) if said == (target.start, target.end - 1)) {
             // The wall said another time (or calendar gave no answer): the event is put back where it stood, and
@@ -261,7 +263,7 @@ impl BookingBody {
         if booking.state != BookingState::Confirmed {
             return Ok(done(&Cancelled { booking: ask.booking, revision: booking.revision, refund_owed_minor: 0 }, Batch::new()).ending_in(receipts::CANCELLED));
         }
-        let written: EventPutOutput = calendar_call(call, &calendar::EVENT_CANCEL, &EventRef { event: ask.booking })?;
+        let written = calendar_write(call, &calendar::EVENT_CANCEL, &EventRef { event: ask.booking }, vec![entity_key(ask.booking)])?;
         let (state, said) = if by_owner { (BookingState::CancelledByHost, "cancelled;host") } else { (BookingState::CancelledByVisitor, "cancelled;visitor") };
         let after = BookingSeen { state, revision: written.revision, ..booking };
         let batch = self.cancel_status(call, call.cx.place, ask.booking, said)?.put(row(call, booking_key(ask.booking), kinds::BOOKING, &after)?);
@@ -335,7 +337,7 @@ impl BookingBody {
         // The job runs at the vault's level: it reads each row before it deletes it.
         for (key, held) in call.view.scan(&kinds::HOLD, b"") {
             if held.read_in_form::<HoldRow>().is_ok_and(|hold| is_expired(now, hold.expires_at)) {
-                batch = batch.delete(core_pack_api::rows::store::RowKey::new(kinds::HOLD, key));
+                batch = batch.delete(RowKey::new(kinds::HOLD, key));
                 swept += 1;
             }
         }
@@ -428,6 +430,23 @@ fn calendar_call<T: Serialize, O: DeserializeOwned>(call: &Call, verb: &Name, ar
         InnerCall::Done(bytes) => postcard::from_bytes(&bytes).map_err(|_| calendar_no_answer(&format!("the answer of {verb} does not read"))),
         InnerCall::Refused(refusal) => Err(calendar_no_answer(&format!("{verb} was refused: {}", refusal.word))),
         InnerCall::Held(_) | InnerCall::DoneNotAtHand(_) => Err(calendar_no_answer(&format!("{verb} gave no answer"))),
+    }
+}
+
+/// A write of `calendar`'s (`calendar.event.put`, `calendar.event.cancel`) at the call's place. The call names in
+/// `binds` every row its request is made from: held, the ask freezes them.
+///
+/// A HELD write is NOT waited on: the press ends refused, and the held write ends with it (an act that ends
+/// refused ends its held inner act), so no event is left with no booking. A body that waited would run again
+/// after the yes and solve again BEFORE it reaches this call: the solve would then find the slot busy by the very
+/// event the write just put, answer `taken` and leave that event standing. A body cannot tell its first run from
+/// the run again (the need BOOK-N3).
+fn calendar_write<T: Serialize>(call: &Call, verb: &Name, args: &T, binds: Vec<RowKey>) -> Result<EventPutOutput, Refusal> {
+    match call.core.call_verb(verb, &ActInput { args: encode(args), binds, ..ActInput::default() }.encode()) {
+        InnerCall::Done(bytes) => postcard::from_bytes(&bytes).map_err(|_| calendar_no_answer(&format!("the answer of {verb} does not read"))),
+        InnerCall::Held(_) => Err(calendar_no_answer(&format!("{verb} is held for an ask of its own, and this press does not wait on it: a caller for whom {verb} asks cannot press"))),
+        InnerCall::Refused(refusal) => Err(calendar_no_answer(&format!("{verb} was refused: {}", refusal.word))),
+        InnerCall::DoneNotAtHand(_) => Err(calendar_no_answer(&format!("{verb} is done and its answer is not at hand"))),
     }
 }
 
