@@ -1414,6 +1414,8 @@ pub(crate) struct BodyOut {
     arms: Vec<core_pack_api::ArmMove>,
     /// The work of its own kinds a pack's body enqueues with this act, and the next move of a try's entry (need G4).
     work: Vec<core_pack_api::EnqueueWork>,
+    /// Need MQ-N2: the rows pieces of `work` are about.
+    work_about: Vec<core_pack_api::WorkAbout>,
     next: core_pack_api::NextMove,
     /// What Memory's moves made for a pack's body in this act (`view::MadeByMemory`); a core verb's is empty.
     made: crate::view::MadeByMemory,
@@ -1468,7 +1470,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             let acts = sign::sign_drafts(gate, &read, &judged.actor, &answer.acts, times)?;
             // Card T13: the Grant a signed give of a catalogue move made is recorded against the hash it came with, in this commit.
             let batch = crate::core_body::part_a::pack::signed_gives_came_with(answer.batch, &acts).and(last_uses_at_give(&read, &acts, times));
-            Ok(Ran::Answered(BodyOut { output: answer.output, batch, acts, outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: view.served(), read_inside: Vec::new(), asked: Vec::new(), after: hands::After::Nothing, staged: Default::default(), read_bytes: false, arms: Vec::new(), work: Vec::new(), next: Default::default(), made: Default::default(), ends_in: None }))
+            Ok(Ran::Answered(BodyOut { output: answer.output, batch, acts, outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: view.served(), read_inside: Vec::new(), asked: Vec::new(), after: hands::After::Nothing, staged: Default::default(), read_bytes: false, arms: Vec::new(), work: Vec::new(), work_about: Vec::new(), next: Default::default(), made: Default::default(), ends_in: None }))
         }
         VerbBody::Pack(body) => {
             let body = body.clone();
@@ -1513,7 +1515,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
                 return Ok(Ran::WaitsOn(HeldId(held.0), random));
             }
             let read_inside = inside.iter().flat_map(|inner| inner.served.iter().cloned()).collect();
-            Ok(Ran::Answered(BodyOut { output: answer.output, batch: answer.batch, acts: Vec::new(), outside, bound, shown: view.shown(), sources: InnerRead::joined(view.sources(), &inside), served: view.served(), read_inside, asked: answer.asked, after: hands::After::Nothing, staged, read_bytes, arms: answer.arms, work: answer.work, next: answer.next, made: view.made_by_memory(), ends_in: answer.ends_in }))
+            Ok(Ran::Answered(BodyOut { output: answer.output, batch: answer.batch, acts: Vec::new(), outside, bound, shown: view.shown(), sources: InnerRead::joined(view.sources(), &inside), served: view.served(), read_inside, asked: answer.asked, after: hands::After::Nothing, staged, read_bytes, arms: answer.arms, work: answer.work, work_about: answer.work_about, next: answer.next, made: view.made_by_memory(), ends_in: answer.ends_in }))
         }
     }
 }
@@ -1693,7 +1695,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
     };
     // Need G4: the work the body enqueues, and for a try's entry the end of its try, both in this act's commit.
-    let armed = match work::batch_of(gate, &read, f, judged, &out.work, &out.next, &under, times, &mut notes).map(|batch| armed.and(batch)) {
+    let armed = match work::batch_of(gate, &read, f, judged, &out.work, &out.work_about, &out.next, &under, times, &mut notes).map(|batch| armed.and(batch)) {
         Ok(batch) => batch,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
     };

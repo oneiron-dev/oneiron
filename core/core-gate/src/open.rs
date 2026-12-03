@@ -729,7 +729,7 @@ fn after_restart(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
 }
 
 /// Where and when a move of Run's is made at `open`.
-fn run_here(gate: &Gate, times: Times) -> core_run::Here {
+pub(crate) fn run_here(gate: &Gate, times: Times) -> core_run::Here {
     core_run::Here { machine: MachineId(gate.machine), copy: gate.copy, now: times.recording }
 }
 

@@ -73,7 +73,7 @@ use crate::types::{CommitDone, CommitPlan, Origin, ReadState, Receipt, ReceiptEn
 use crate::Gate;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal, Register};
-use core_rows::store::{BlobHash, Change, Committed, Expectation, Expected, KindDecl, Op, Stamp, View};
+use core_rows::store::{Batch, BlobHash, Change, Committed, Expectation, Expected, KindDecl, Op, RowKey, Stamp, View, Want};
 use core_store::{Compacted, ProofOfCommit};
 use core_vault::SignedAct;
 
@@ -332,6 +332,10 @@ fn land_with_outcomes(
     // f. What a changed key's hook owes: for the batch, the fold's views and the arriving rows.
     let owed = hook::owed(&before, &gate.tables, &batch, &plan.arrived, times.recording)?;
     batch = batch.and(owed);
+    // Need MQ-N2: an erase in this commit, or one that arrives with it, ends a pack's open work about the erased rows
+    // and takes the input of its ended work (Run's index).
+    let erased_work = erased_work(&before, &crate::open::run_here(gate, times), &batch, &plan.arrived)?;
+    batch = batch.and(erased_work);
     // Need G80: the values at a row of a keyed kind leave in the commit by which the row leaves.
     let leaving = hook::values_leaving(&before, &gate.tables, &batch, &plan.arrived);
     batch = batch.and(leaving);
@@ -502,4 +506,24 @@ pub(crate) fn stage_blob(gate: &mut Gate, bytes: &[u8]) -> Result<BlobHash, Refu
 pub(crate) fn unstage_blob(gate: &mut Gate, hash: &BlobHash) {
     // A file that cannot be removed now is removed at the next open, as every blob no row uses.
     let _ = gate.writer.handle.unstage_blob(hash);
+}
+
+/// Need MQ-N2: Run's batch that ends a pack's OPEN work and takes the key, bytes and left-over of its ENDED work
+/// about every row whose erase mark `batch` puts or `arrived` brings from another machine
+/// (`core_run::pack_work_erased`); empty when nothing is erased.
+fn erased_work(before: &dyn View, here: &core_run::Here, batch: &Batch, arrived: &[Op]) -> Result<Batch, Refusal> {
+    let erased_at = |key: &RowKey, body: &[u8]| matches!(postcard::from_bytes::<core_memory::Mark>(body), Ok(core_memory::Mark::Erased { .. })).then(|| core_memory::row_of_mark_key(key)).flatten();
+    let put = batch.wants.iter().filter_map(|w| match w {
+        Want::Put(m) => erased_at(&m.key, &m.body),
+        _ => None,
+    });
+    let came = arrived.iter().filter_map(|op| match op {
+        Op::Put { key, row } => erased_at(key, &row.body),
+        _ => None,
+    });
+    let erased: Vec<RowKey> = put.chain(came).collect();
+    if erased.is_empty() {
+        return Ok(Batch::new());
+    }
+    core_run::pack_work_erased(before, here, &erased)
 }
