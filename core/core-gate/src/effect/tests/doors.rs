@@ -30,6 +30,9 @@ fn a_marked_read_leaves_once_for_its_act_whatever_its_number_in_a_run_again() {
     assert_eq!((again.word, script.sends()), (words::SEND_NOT_CONFIRMED, 1), "not sent a second time");
     read_marked(&mut g, 0, b"another request").expect("a marked read that never left leaves, at the first one's number");
     assert_eq!(script.sends(), 2);
+    // Its number was taken by the first read: it is recorded all the same, so a third run does not send it again.
+    let third = read_marked(&mut g, 0, b"another request").expect_err("run again a third time");
+    assert_eq!((third.word, script.sends()), (words::SEND_NOT_CONFIRMED, 2), "the second marked read left once");
 }
 
 /// The reach of a port call comes from the declared operation, but the method and the path are the body's. A

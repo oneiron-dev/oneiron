@@ -25,14 +25,21 @@ pub fn read_outside(gate: &mut Gate, header: &ActHeader, carried: Option<&Carrie
     // Grant taken back since the judgement (by a call this body made itself) ends the running act before it reads.
     commit::power_still_stands(&gate.folded, &header.under)?;
     broker::sorted_as_a_read(gate, &header.verb, request)?;
-    let left = ReadLeft { key: IntentKey { call: header.call, number }, verb: header.verb.clone(), port: call.port.clone(), operation: call.operation.clone(), written: times.recording, request: Some(super::rows::request_digest(&call.port, request)) };
-    let leaving = Leaving { verb: &header.verb, hold: None, carried, request, sent_under: left.sent_under(), number, may_repeat: Some(!marked), is_look_up: false, called_by: None };
+    let mut left = ReadLeft { key: IntentKey { call: header.call, number }, verb: header.verb.clone(), port: call.port.clone(), operation: call.operation.clone(), written: times.recording, request: Some(super::rows::request_digest(&call.port, request)) };
     let view = gate.store.snapshot();
     // A marked read is known by what it is (its port, operation and request), not by its number in the run: an act
     // run again whose body reads once more or once less before it neither sends it twice nor refuses one never sent.
-    if marked && reads_left_of(&view, &header.call).iter().any(|before| before.is_the_same_read(&left)) {
-        return Err(Refusal::new(words::SEND_NOT_CONFIRMED, "the read is declared never sent again (need BROWSER-N6) and left once for this act: run again, it is not sent again"));
+    if marked {
+        let before = reads_left_of(&view, &header.call);
+        if before.iter().any(|read| read.is_the_same_read(&left)) {
+            return Err(Refusal::new(words::SEND_NOT_CONFIRMED, "the read is declared never sent again (need BROWSER-N6) and left once for this act: run again, it is not sent again"));
+        }
+        // Its number taken by another read of an earlier run, it is recorded (and sent) at the first free one, so
+        // that this guard finds it in every later run.
+        let taken = |n: &u16| before.iter().any(|read| read.key.number == *n);
+        left.key.number = (number..=u16::MAX).chain(0..number).find(|n| !taken(n)).ok_or_else(|| Refusal::new(words::SEND_NOT_CONFIRMED, "every number of a read in this act is taken: the marked read cannot be recorded, so it does not leave"))?;
     }
+    let leaving = Leaving { verb: &header.verb, hold: None, carried, request, sent_under: left.sent_under(), number: left.key.number, may_repeat: Some(!marked), is_look_up: false, called_by: None };
     broker::preflight(gate, &view, &leaving)?;
     // Recorded before it leaves. An act that is run again (after a stale refusal) finds its record and reads again:
     // a read is safe to repeat, and one record says that it left.
