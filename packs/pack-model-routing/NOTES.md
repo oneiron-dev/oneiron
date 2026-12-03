@@ -934,3 +934,15 @@ in one binary), all pass.
   the place's turn; the door only finds a stored turn and never reads the fill's envelope. The comment and the
   assertion's text now say the real claim: from the first tick after the confirm no ask stands and no request made
   from the erased row leaves, whatever row the fill is bound to.
+- A BINDING KEPT FROM BEFORE `first_provider` (the reading's LOW): a unit test writes the old shape (the moment and
+  the offers) and reads it as `Bound` with no provider, and shows that a binding with no known provider is written
+  as those same bytes: `body::tests::a_binding_kept_from_before_it_named_the_first_bound_offers_provider_reads_with_no_provider`.
+  It was true before; nothing proved it.
+- `role_binding::kept_on_device` SETS THE FIRST BOUND OFFER AGAIN (the reading's LOW). It left `first` on an offer
+  it had moved away, so a voice that names no provider would have been a cloud provider's in a call kept on the
+  device. The first offer on the device is now the first bound offer where the old one was moved away. It is kept,
+  not removed: it is the port of old `role_route/on_device.rs` and no rule of the old code is dropped; it still has
+  no caller (sentence 3, G35). Red before: `role_binding::tests::a_call_kept_on_the_device_never_falls_back_to_a_cloud_model_silently`.
+- THE WORD OF A VOICE'S CALL READS TODAY'S ROWS (the reading's LOW): the comment in `src/body/walk.rs` now says that
+  the offers of the voice's provider among the passed ones are told from the rows as they stand at that run. Only
+  the word of a call that sent nothing reads them; which offers are asked comes from the kept binding alone.

@@ -149,7 +149,21 @@ impl CompiledBody for ModelBody {
 #[cfg(test)]
 mod tests {
     use super::{read, read_with_last_flag};
-    use crate::forms::{CallKind, OfferRow, PaidBy};
+    use crate::forms::{Bound, CallKind, OfferRow, OffersShown, PaidBy};
+    use core_pack_api::rows::scope::Moment;
+
+    // A binding the Gate kept from before `Bound` named the provider of the role's first bound offer is the moment
+    // and the offers, and nothing after them: it reads with no provider, so a walk that runs again on it refuses a
+    // voice that names none. A binding with no known provider is written as those same bytes.
+    #[test]
+    fn a_binding_kept_from_before_it_named_the_first_bound_offers_provider_reads_with_no_provider() {
+        let offers = OffersShown { role: "chat".into(), able: Vec::new(), unable: Vec::new() };
+        let old = postcard::to_allocvec(&(Moment(7), &offers)).unwrap();
+        let bound = |first_provider: Option<&str>| Bound { at: Moment(7), offers: offers.clone(), first_provider: first_provider.map(str::to_string) };
+        assert_eq!(read_with_last_flag::<Bound>(&old, "the binding").unwrap(), bound(None));
+        assert_eq!(postcard::to_allocvec(&bound(None)).unwrap(), old, "no provider known: the bytes of the old shape");
+        assert_eq!(read_with_last_flag::<Bound>(&postcard::to_allocvec(&bound(Some("a"))).unwrap(), "the binding").unwrap(), bound(Some("a")));
+    }
 
     // The offer a caller puts is exactly the form with the mark or exactly the form from before it: bytes that go
     // on after either are refused, and so are bytes that end earlier.
