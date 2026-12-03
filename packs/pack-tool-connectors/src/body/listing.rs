@@ -151,13 +151,30 @@ pub(crate) fn with_login(frame: RequestFrame, server: Id, login: Option<Id>) -> 
 /// True when a module's planned request is one its tool described at admission: the same host and method, and
 /// the path itself or, for a shape that ends in `*`, a path under it.
 pub(crate) fn planned_within(shapes: &[ModuleRequestShape], host: &str, method: &str, path: &str) -> bool {
-    shapes.iter().any(|shape| {
-        let path_fits = match shape.path.strip_suffix('*') {
-            Some(under) => path.starts_with(under),
-            None => path == shape.path,
+    shapes.iter().any(|shape| shape.host.eq_ignore_ascii_case(host) && shape.method.eq_ignore_ascii_case(method) && path_fits(&shape.path, path))
+}
+
+/// A request's path fits a shape segment by segment: the rule of the core's table of outside requests
+/// (`core-secret` broker `path_matches`: `*` is one segment, a last `**` the rest), and a segment `*<end>`
+/// (`*:batchUpdate`) for one non-empty segment ending in `<end>`. No `*` crosses a `/`; the query is not the path.
+// NEED[TOOLS-N7]: the rule is spelled again here until `core_pack_api` names the Gate's, with the `*<end>` segment.
+pub(crate) fn path_fits(shape: &str, path: &str) -> bool {
+    let segments = |p: &str| p.split(['?', '#']).next().unwrap_or("").split('/').filter(|s| !s.is_empty()).map(str::to_owned).collect::<Vec<_>>();
+    let (shape, path) = (segments(shape), segments(path));
+    for (i, part) in shape.iter().enumerate() {
+        if part == "**" && i + 1 == shape.len() {
+            return path.len() > i;
+        }
+        let Some(seg) = path.get(i) else { return false };
+        let fits = match part.strip_prefix('*') {
+            Some(end) => !end.contains('*') && seg.len() > end.len() && seg.ends_with(end),
+            None => part == seg,
         };
-        shape.host.eq_ignore_ascii_case(host) && shape.method.eq_ignore_ascii_case(method) && path_fits
-    })
+        if !fits {
+            return false;
+        }
+    }
+    path.len() == shape.len()
 }
 
 /// A tool's hash: everything the screen saw of it, framed.

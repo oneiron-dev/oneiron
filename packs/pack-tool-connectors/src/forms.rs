@@ -36,12 +36,22 @@ pub enum ServerState {
     Removed,
 }
 
-/// The class a tool's admission gave it: which of the three call verbs runs it.
+/// The class a tool's admission gave it, and the class of one planned batch: which call verb runs it. A tool's row
+/// holds `Read`, `Write` or `Destructive`; `Send` (added last, so stored forms keep their places) is the class of a
+/// write that reaches a person or the public outside the vault. Strictness is `rank`, not the order of the variants.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ToolClass {
     Read,
     Write,
     Destructive,
+    Send,
+}
+
+impl ToolClass {
+    /// Read < Write < Send < Destructive: a destructive call that also sends is called as `Destructive`.
+    pub fn rank(self) -> u8 {
+        match self { ToolClass::Read => 0, ToolClass::Write => 1, ToolClass::Send => 2, ToolClass::Destructive => 3 }
+    }
 }
 
 /// The class of data a tool may be shown: later is wider. The same four, in the same order, as the slate's rows.
@@ -133,9 +143,9 @@ pub struct ToolRow {
 }
 
 /// The verb class a tool is called under: a writing tool that reaches a person or the public outside the vault, or
-/// whose lister did not say, is a send and is called only as `Destructive` (it asks every time).
+/// whose lister did not say, is a send and is called only as `Send` (`tools.call.send`, it asks every time).
 pub fn called_as(class: ToolClass, stays_inside: bool) -> ToolClass {
-    if class == ToolClass::Write && !stays_inside { ToolClass::Destructive } else { class }
+    if class == ToolClass::Write && !stays_inside { ToolClass::Send } else { class }
 }
 
 /// True when a call of a tool of this class reaches, or may reach, a person or the public outside the vault.
@@ -408,7 +418,9 @@ pub struct ModuleDescribe {
 }
 
 /// One request shape of a module's tool: where a call of it goes. The module pack declares the same row in its own
-/// table of outside requests.
+/// table of outside requests. A path fits segment by segment, the Gate's rule for a declared request: a segment `*`
+/// stands for one segment, a segment `*<end>` (`*:batchUpdate`) for one segment ending in `<end>`, a last segment
+/// `*` for one or more; no `*` crosses a `/`, and the query is not part of the path.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModuleRequestShape {
     pub host: String,
@@ -468,6 +480,14 @@ pub struct ModulePlanned {
     pub requests: Vec<PlannedRequest>,
     /// What the call would do, in the module's words, for a destructive tool's preview.
     pub preview: Option<String>,
+    /// The class THIS batch holds, the strictest of its requests (`Read`, `Write`, `Send`, `Destructive`). Unset,
+    /// it is the strictest the tool describes. A class stricter than the tool describes is refused; the call runs
+    /// only under the verb of this class, any other is refused `tools.wrong_class` naming it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<ToolClass>,
+    /// Where `class` is stricter than `Read`: the index in `requests` of the request that made it so, for the preview.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class_set_by: Option<u32>,
 }
 
 /// The request of `tools.module.read_back`: the call and the server's answer to it.
@@ -480,11 +500,17 @@ pub struct ModuleReadBack {
 }
 
 /// The answer of `tools.module.read_back`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ModuleReadBackAnswer {
     /// The write is there.
     Taken,
     /// The provider documents this answer as proof that nothing was written.
     NotThere,
     CannotTell,
+    /// The write went and what stands differs from what the batch asked: the names of the places that differ (a
+    /// cell range, a field), at most `READ_BACK_DIFFERS_BYTES`, never their content. A longer text is cut.
+    Differs(String),
 }
+
+/// The bound of the text of `ModuleReadBackAnswer::Differs` the pack carries to a caller.
+pub const READ_BACK_DIFFERS_BYTES: usize = 512;

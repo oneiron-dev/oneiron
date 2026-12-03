@@ -65,7 +65,7 @@ impl CompiledBody for Module {
             // A call whose arguments say "header" is planned with a header its tool never declared.
             let headers = if plan.arguments.contains("header") { vec![("X-Trace".to_owned(), "t-1".to_owned())] } else { Vec::new() };
             let request = PlannedRequest { host: host.into(), method: "GET".into(), path: format!("/api/{}", plan.tool), query: Vec::new(), headers, body: Vec::new() };
-            postcard::to_allocvec(&ModulePlanned { requests: vec![request], preview: None })
+            postcard::to_allocvec(&ModulePlanned { requests: vec![request], preview: None, class: None, class_set_by: None })
         } else {
             postcard::to_allocvec(&ModuleReadBackAnswer::CannotTell)
         };

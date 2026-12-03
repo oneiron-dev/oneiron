@@ -74,6 +74,9 @@ pub mod verbs {
     pub const CALL_READ: Name = Name::new("tools.call.read");
     pub const CALL_WRITE: Name = Name::new("tools.call.write");
     pub const CALL_DESTRUCTIVE: Name = Name::new("tools.call.destructive");
+    /// A write that reaches a person or the public outside the vault (a tool whose lister did not say it stays
+    /// inside, or a batch a module plans as `Send`): an outbound send, one way, asked every time.
+    pub const CALL_SEND: Name = Name::new("tools.call.send");
     pub const DISABLE: Name = Name::new("tools.disable");
     pub const REMOVE: Name = Name::new("tools.remove");
     pub const CATALOG: Name = Name::new("tools.catalog");

@@ -30,3 +30,4 @@
 - G81 (a job armed for one row): used; `tools.refresh.due` for one server.
 - G80 (a Setting at a row): NOT used; the keys sit at the vault (see NOTES, "not done").
 - MARK (`KeyDecl::risky()`): used; three risky keys.
+TOOLS-N7 | `core_pack_api` names the Gate's path rule of a declared outside request (`core-secret` broker `path_matches`), with a segment `*<end>` (one segment ending in a literal, `*:batchUpdate`) | one fit rule, held shapes no wider than requests | none of the gate directly: a module's own request table must declare a wider row than the shape it describes (`/v4/spreadsheets/*:batchUpdate` cannot be declared), so the Gate lets through more than the hub admits

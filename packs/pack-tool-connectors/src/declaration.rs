@@ -3,7 +3,7 @@
 use crate::bounds::ParseBounds;
 use crate::{PACK, effects, form_names as form, keys, kinds, ports, purposes, verbs, words};
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, REVERSIBLE_WORK};
+use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, OUTBOUND_SEND, REVERSIBLE_WORK};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::decls::schedule::{JobDecl, When};
@@ -109,8 +109,13 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let call_read = VerbDecl::read(verbs::CALL_READ, form::CALL_ARGS, form::CALL_REPLY).calling(ports::EXIT, ports::EXIT_READ).calling(ports::MODULE, ports::MODULE_PLAN);
     let leaving = |verb: VerbDecl| verb.calling(ports::EXIT, ports::EXIT_EFFECT).calling(ports::MODULE, ports::MODULE_PLAN);
     let call_write = leaving(VerbDecl::write(verbs::CALL_WRITE, form::CALL_ARGS, form::CALL_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &[effects::CALL]));
+    // A send is its own verb: an outbound send, one way, whose loss is a secret leaving (the ask names a send).
+    let mut call_send = leaving(VerbDecl::write(verbs::CALL_SEND, form::CALL_ARGS, form::CALL_ANSWER, OUTBOUND_SEND, Undo::OneWay, &[effects::CALL]));
+    call_send.losses = vec![Loss::SecretLeaving];
+    // A destructive call may also send (a writing tool's lister said nothing, a batch both deletes and shares): its
+    // ask names both losses.
     let mut call_destructive = leaving(VerbDecl::write(verbs::CALL_DESTRUCTIVE, form::CALL_ARGS, form::CALL_ANSWER, DELETE_ITEMS, Undo::OneWay, &[effects::CALL]));
-    call_destructive.losses = vec![Loss::DataWithNoCopy];
+    call_destructive.losses = vec![Loss::DataWithNoCopy, Loss::SecretLeaving];
     vec![
         register,
         admit,
@@ -123,6 +128,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         call_read,
         call_write,
         call_destructive,
+        call_send,
         VerbDecl::read(verbs::CATALOG, form::CATALOG_ARGS, form::CATALOG),
         VerbDecl::read(verbs::DESCRIBE, form::TOOL_REF, form::TOOL_DESCRIBED),
     ]
@@ -150,5 +156,5 @@ fn declared_keys() -> Vec<KeyDecl> {
 fn role_presets() -> Vec<RolePreset> {
     use core_pack_api::decls::grant::roles::MEMBER;
     use verbs::*;
-    vec![RolePreset { role: MEMBER, powers: vec![CATALOG, DESCRIBE, CALL_READ, CALL_WRITE, CALL_DESTRUCTIVE] }]
+    vec![RolePreset { role: MEMBER, powers: vec![CATALOG, DESCRIBE, CALL_READ, CALL_WRITE, CALL_DESTRUCTIVE, CALL_SEND] }]
 }

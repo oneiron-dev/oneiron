@@ -12,7 +12,7 @@ use crate::forms::*;
 use crate::http_call::{HEADERS_NO_TOOL_CARRIES, HttpAnswer, ToolReply, http_call_request, read_http_answer, request_headers, split_header_arguments};
 use crate::http_operation::HttpOperation;
 use crate::{keys, ports, reply_wire, verbs, words};
-use core_pack_api::base::register::Refusal;
+use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::View;
 use core_pack_api::{ActContext, Answer, BoundEnvelope, CoreCalls, FarAnswer, PortAnswer, PortCall, RequestFrame};
 use serde_json::{Value, json};
@@ -51,16 +51,17 @@ impl ToolsBody {
         if tool.price_micros.is_some() {
             return Err(not_admitted("the tool states a price, and no payer's line can hold it before the request yet (the pack's need TOOLS-N1)".into()));
         }
-        // A tool that sends is a send: called under the one-way verb alone (old open-world guard).
-        let called_as = called_as(tool.class, tool.stays_inside);
-        if called_as != class {
-            let verb = [verbs::CALL_READ, verbs::CALL_WRITE, verbs::CALL_DESTRUCTIVE][called_as as usize].clone();
-            return Err(refuse(words::WRONG_CLASS, format!("this tool is called with {verb}")));
+        // A tool that sends is a send: called under the send verb alone (old open-world guard). A module's batch
+        // says its own class, so its check waits for the plan; every other tool's class is its row's.
+        let described = called_as(tool.class, tool.stays_inside);
+        if !matches!(server.transport, Transport::Module { .. }) && described != class {
+            return Err(wrong_class(described, None));
         }
         let bounds = self.bounds(cx);
         let unreadable = |why: String| refuse(words::INPUT_UNREADABLE, why);
         // The requests of this one call, by transport. The repeat-safe key is the act's id.
         let key = super::hex(&cx.act);
+        let mut set_by: Option<u32> = None;
         let frames: Vec<RequestFrame> = match &server.transport {
             Transport::Described { endpoint } => {
                 let operation: HttpOperation = tool.http.as_deref().and_then(|text| serde_json::from_str(text).ok()).ok_or_else(|| unreadable("the tool's row names no operation".into()))?;
@@ -99,6 +100,17 @@ impl ToolsBody {
                     other => other.answered()?,
                 };
                 let planned: ModulePlanned = postcard::from_bytes(&planned).map_err(|_| unreadable("the module's plan does not read as its form".into()))?;
+                // The class of a batch is read from the batch, the strictest winning; unsaid, it is the strictest the
+                // tool describes. Wider than described is not admitted; any verb but its own is refused, before
+                // anything leaves (the ruling on the brief's G27).
+                let batch = planned.class.unwrap_or(described);
+                if batch.rank() > described.rank() {
+                    return Err(not_admitted(format!("the module planned a {batch:?} batch for a tool admitted as at most {described:?}")));
+                }
+                if batch != class {
+                    return Err(wrong_class(batch, planned.class_set_by.and_then(|i| planned.requests.get(i as usize))));
+                }
+                set_by = planned.class_set_by.filter(|i| (*i as usize) < planned.requests.len());
                 if planned.requests.len() > MOST_REQUESTS_OF_ONE_CALL {
                     return Err(unreadable(format!("the module planned more than {MOST_REQUESTS_OF_ONE_CALL} requests for one call")));
                 }
@@ -125,7 +137,8 @@ impl ToolsBody {
         // nothing. The ask of the explicit call names the tool's row; its preview rendered over the caller's view
         // waits for the core (the brief's G92).
         if class == ToolClass::Destructive && !args.explicit && self.switch(cx, &keys::DESTRUCTIVE_PREVIEW) {
-            let would_send = frames.iter().map(|frame| format!("{} {}{}", frame.method, frame.host, frame.path)).collect();
+            let marked = |i: usize| if set_by == Some(i as u32) { " (this request makes the call destructive)" } else { "" };
+            let would_send = frames.iter().enumerate().map(|(i, frame)| format!("{} {}{}{}", frame.method, frame.host, frame.path, marked(i))).collect();
             return Ok(Answer { output: encode(&CallAnswer { call: cx.act, state: CallState::Previewed, would_send }), ..Answer::default() });
         }
         let frames: Vec<RequestFrame> = frames.into_iter().map(|frame| with_login(frame, args.server, server.login)).collect();
@@ -164,4 +177,15 @@ impl ToolsBody {
         }
         Ok(Answer { output: encode(&CallAnswer { call: cx.act, state: CallState::Journalled, would_send: Vec::new() }), ..Answer::default() }.ending_in(words::CALLED))
     }
+}
+
+/// The verb a call of this class comes under.
+pub(super) fn verb_of(class: ToolClass) -> Name {
+    match class { ToolClass::Read => verbs::CALL_READ, ToolClass::Write => verbs::CALL_WRITE, ToolClass::Send => verbs::CALL_SEND, ToolClass::Destructive => verbs::CALL_DESTRUCTIVE }
+}
+
+/// `tools.wrong_class`, naming the verb to call and, for a module's batch, the request that set its class.
+fn wrong_class(class: ToolClass, set_by: Option<&PlannedRequest>) -> Refusal {
+    let by = set_by.map(|r| format!(" (the batch's {} {}{} makes it {class:?})", r.method, r.host, r.path)).unwrap_or_default();
+    refuse(words::WRONG_CLASS, format!("this call is called with {}{by}", verb_of(class)))
 }

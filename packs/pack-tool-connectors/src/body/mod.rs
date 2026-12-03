@@ -271,7 +271,7 @@ impl CompiledBody for ToolsBody {
         if name == &verbs::DISABLE || name == &verbs::REMOVE {
             return self.switch_off(cx, view, read(&args, "the server")?, name == &verbs::REMOVE);
         }
-        let class = if name == &verbs::CALL_READ { ToolClass::Read } else if name == &verbs::CALL_WRITE { ToolClass::Write } else { ToolClass::Destructive };
+        let class = [ToolClass::Read, ToolClass::Write, ToolClass::Send, ToolClass::Destructive].into_iter().find(|c| &call::verb_of(*c) == name).unwrap_or(ToolClass::Destructive);
         self.call_tool(cx, view, core, read(&args, "the call")?, class)
     }
 
