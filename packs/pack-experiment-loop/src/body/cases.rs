@@ -23,8 +23,15 @@ pub(crate) fn state_of(cohort: Id, row: &CohortRow) -> CohortState {
     CohortState { cohort, purpose: row.purpose, sealed: row.sealed, retired: row.retired, cases: row.cases, servings: row.servings }
 }
 
-pub(crate) fn put(cohort: Id, place: core_pack_api::rows::scope::Place, row: &CohortRow) -> Result<Answer, Refusal> {
-    done(&state_of(cohort, row), Batch::new().put(draft(rows::cohort_key(cohort), kinds::CASES, place, row)?))
+/// The cohort's row, written from its target: read by the thing's readers, gone with the thing. Every write of
+/// the row goes through here, so it keeps its one source.
+pub(crate) fn put_cohort(call: &Call, cohort: Id, place: core_pack_api::rows::scope::Place, row: &CohortRow) -> Result<Batch, Refusal> {
+    let drafted = draft(rows::cohort_key(cohort), kinds::CASES, place, row)?;
+    call.core.memory().put_table_row(call.view, call.kind(&kinds::CASES), &call.writer(), drafted, &[row.thing.clone()])
+}
+
+pub(crate) fn put(call: &Call, cohort: Id, place: core_pack_api::rows::scope::Place, row: &CohortRow) -> Result<Answer, Refusal> {
+    done(&state_of(cohort, row), put_cohort(call, cohort, place, row)?)
 }
 
 /// The cases of a cohort that this act's view gives, in key order: a case whose source is gone or out of the
@@ -40,6 +47,11 @@ pub(crate) fn author(call: &Call, args: AuthorArgs) -> Result<Answer, Refusal> {
     }
     if args.cases.is_empty() {
         return Err(Refusal::new(words::NO_CASE_TO_CUT, "a cohort is cut from at least one case"));
+    }
+    // A cohort is derived from its target: the thing is read through the caller's view. One answer for a thing
+    // that does not stand and for one the caller is not shown.
+    if call.view.get(&args.thing).is_none() {
+        return Err(Refusal::new(words::TARGET_NOT_SHOWN, "the thing this cohort is cut for does not stand at a place the caller reads"));
     }
     // A thing keeps one fixed reference cohort (old `eval_set/cohort.rs`).
     if args.purpose == CasePurpose::Reference && cohorts(call)?.iter().any(|(_, cohort)| cohort.thing == args.thing && cohort.purpose == CasePurpose::Reference) {
@@ -58,7 +70,10 @@ pub(crate) fn author(call: &Call, args: AuthorArgs) -> Result<Answer, Refusal> {
                 return Err(Refusal::new(words::FAMILY_HAS_ANOTHER_PURPOSE, "a family of sources named here already has another purpose for this thing"));
             }
             Some(_) => {}
-            None if marked.insert(family.clone()) => batch = batch.put(draft(family, kinds::FAMILY, place, &FamilyRow { purpose: args.purpose })?),
+            None if marked.insert(family.clone()) => {
+                let drafted = draft(family, kinds::FAMILY, place, &FamilyRow { purpose: args.purpose })?;
+                batch = batch.and(call.core.memory().put_table_row(call.view, call.kind(&kinds::FAMILY), &call.writer(), drafted, &[args.thing.clone()])?);
+            }
             None => {}
         }
         let key = rows::case_key(cohort, &case.source);
@@ -73,7 +88,7 @@ pub(crate) fn author(call: &Call, args: AuthorArgs) -> Result<Answer, Refusal> {
     let (audit, flags) = near_copy_audit(call, cohort, place, &args.thing, args.purpose, &sources)?;
     batch = batch.and(flags);
     let row = CohortRow { thing: args.thing, purpose: args.purpose, sealed: false, retired: false, cases: cut.len() as u32, servings: 0, cut_at: call.cx.at, cut_by: call.cx.actor.id, audit };
-    done(&state_of(cohort, &row), batch.put(draft(rows::cohort_key(cohort), kinds::CASES, place, &row)?))
+    done(&state_of(cohort, &row), batch.and(put_cohort(call, cohort, place, &row)?))
 }
 
 /// The most flagged pairs one cut keeps. A ceiling that bounds what one act writes, no policy.
@@ -140,7 +155,7 @@ pub(crate) fn seal(call: &Call, of: CohortRef) -> Result<Answer, Refusal> {
         return Err(Refusal::new(words::COHORT_NOT_IN_STATE, "a development cohort is shown and is not sealed"));
     }
     cohort.sealed = true;
-    put(of.cohort, row.place, &cohort)
+    put(call, of.cohort, row.place, &cohort)
 }
 
 /// Every cohort row within reach, by its id, with the place it stands at. Bounded in code.
@@ -170,7 +185,7 @@ pub(crate) fn retire(call: &Call, of: CohortRef) -> Result<Answer, Refusal> {
         return Err(Refusal::new(words::COHORT_NOT_IN_STATE, "a cohort that served nothing is not retired"));
     }
     cohort.retired = true;
-    put(of.cohort, row.place, &cohort)
+    put(call, of.cohort, row.place, &cohort)
 }
 
 /// True when the cohort's cases may be shown and measured on: development cases, and a held-out cohort that retired.

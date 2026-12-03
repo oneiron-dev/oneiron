@@ -48,6 +48,7 @@ fn share(part: u64, of: u64) -> PartsPerMillion {
 /// output equals its label.
 fn score(call: &Call, id: Id, place: Place, campaign: &CampaignRow, candidate: &VersionHash, cohort: Id) -> Result<Step<Scored>, Refusal> {
     let Scorer::Digest = campaign.scorer;
+    let goal_axes = campaign::goal_axes(call, id, campaign)?;
     let found = cases::cases_of(call, cohort)?;
     let (filler, thing) = (&campaign.target.filler, &campaign.target.thing);
     let arms = [campaign.incumbent, *candidate];
@@ -77,7 +78,7 @@ fn score(call: &Call, id: Id, place: Place, campaign: &CampaignRow, candidate: &
     }
     let mut axes = Vec::new();
     let mut unknown = Vec::new();
-    for goal_axis in &campaign.axes {
+    for goal_axis in &goal_axes {
         let pair = match goal_axis.from {
             AxisFrom::Cases => (labelled > 0).then(|| [share(passed[0], labelled), share(passed[1], labelled)]),
             AxisFrom::Run => match (measures[0].get(&goal_axis.name), measures[1].get(&goal_axis.name)) {
@@ -158,7 +159,7 @@ pub(crate) fn measure(call: &Call, args: ScoreArgs) -> Result<Answer, Refusal> {
         Step::Got(scored) => scored,
         Step::Wait(waiting) => return Ok(waiting),
     };
-    candidate.axes = scored.axes.clone();
+    candidate.axes = rows::scored(&scored.axes);
     if candidate.state == CandidateStateWord::Made {
         candidate.state = CandidateStateWord::Measured;
     }
@@ -206,7 +207,7 @@ pub(crate) fn expose(call: &Call, args: ScoreArgs) -> Result<Answer, Refusal> {
         cohort.retired = true;
     }
     let row = ExposureRow { exposure, campaign: args.candidate.campaign, candidate: args.candidate.hash, cohort: args.cohort, by: call.cx.actor.id, at: call.cx.at, scorer: stored_campaign.scorer.clone() };
-    let batch = Batch::new().put(draft(key, kinds::EXPOSURE, cohort_row.place, &row)?).put(draft(rows::cohort_key(args.cohort), kinds::CASES, cohort_row.place, &cohort)?);
+    let batch = Batch::new().put(draft(key, kinds::EXPOSURE, cohort_row.place, &row)?).and(cases::put_cohort(call, args.cohort, cohort_row.place, &cohort)?);
     done(&Exposed { exposure, servings: cohort.servings }, batch)
 }
 
@@ -231,7 +232,7 @@ pub(crate) fn confirm(call: &Call, args: ScoreArgs) -> Result<Answer, Refusal> {
     };
     let word = word_of(&scored, call.int(&keys::CONFIRM_MIN_FAMILIES));
     let verdict = rows::verdict_id(args.candidate.campaign, &args.candidate.hash, args.cohort);
-    let stored_verdict = VerdictRow { verdict, candidate: args.candidate.hash, incumbent: stored_campaign.incumbent, goal_revision: stored_campaign.goal_revision, word, axes: scored.axes, scored: scored.cases, families: scored.families, cohort: args.cohort, exposure: exposure.exposure, scorer: exposure.scorer, at: call.cx.at, voided: false, asked: None };
+    let stored_verdict = VerdictRow { verdict, candidate: args.candidate.hash, incumbent: stored_campaign.incumbent, goal_revision: stored_campaign.goal_revision, word, axes: rows::scored(&scored.axes), scored: scored.cases, families: scored.families, cohort: args.cohort, exposure: exposure.exposure, scorer: exposure.scorer, at: call.cx.at, voided: false, asked: None };
     let batch = Batch::new().put(draft(key, kinds::VERDICT, row.place, &stored_verdict)?);
     Ok(done(&Confirmed { verdict, word }, batch)?.ending_in(receipt_word(word)))
 }
@@ -279,7 +280,8 @@ pub(crate) fn void(call: &Call, of: VerdictRef) -> Result<Answer, Refusal> {
 fn shown(call: &Call, id: Id, campaign: &CampaignRow, verdict: VerdictRow) -> Result<VerdictShown, Refusal> {
     // The cases the verdict names are those still there: a case whose source was erased is one fewer.
     let cases = cases::cases_of(call, verdict.cohort)?.len() as u32;
-    Ok(VerdictShown { verdict: verdict.verdict, campaign: id, target: campaign.target.clone(), candidate: verdict.candidate, incumbent: verdict.incumbent, goal: campaign.goal.clone(), goal_revision: verdict.goal_revision, word: verdict.word, axes: verdict.axes, cases, families: verdict.families, cohort: verdict.cohort, exposure: verdict.exposure, scorer: verdict.scorer, at: verdict.at, voided: verdict.voided, scored: verdict.scored, asked: verdict.asked })
+    let axes = rows::named(&campaign::goal_axes(call, id, campaign)?, &verdict.axes);
+    Ok(VerdictShown { verdict: verdict.verdict, campaign: id, target: campaign.target.clone(), candidate: verdict.candidate, incumbent: verdict.incumbent, goal: campaign.goal.clone(), goal_revision: verdict.goal_revision, word: verdict.word, axes, cases, families: verdict.families, cohort: verdict.cohort, exposure: verdict.exposure, scorer: verdict.scorer, at: verdict.at, voided: verdict.voided, scored: verdict.scored, asked: verdict.asked })
 }
 
 /// What a target's admit reads: the verdicts of one candidate hash, or the one at a key a hearer was told. Only a
@@ -305,9 +307,23 @@ pub(crate) fn verdicts(call: &Call, ask: VerdictAsk) -> Result<Verdicts, Refusal
     }
 }
 
+fn fraction(ppm: PartsPerMillion) -> f32 {
+    ppm as f32 / MILLION as f32
+}
+
 fn vector_of(axes: &[AxisMeasured]) -> GoalVector {
-    let score = |ppm: PartsPerMillion| ppm as f32 / MILLION as f32;
-    axes.iter().map(|axis| (axis.name.clone(), AxisScore { kind: axis.kind, before: score(axis.before), after: score(axis.after) })).collect()
+    axes.iter().map(|axis| (axis.name.clone(), AxisScore { kind: axis.kind, before: fraction(axis.before), after: fraction(axis.after) })).collect()
+}
+
+/// The word an axis goes by in the ported rules when only its row is at hand: the fingerprint of its name.
+fn axis_word(axis: Id) -> String {
+    core_pack_api::base::hex::encode(axis.as_bytes())
+}
+
+/// A stored vector for the ported rules, each axis by [`axis_word`]: the question of a trade-off is asked and
+/// answered without a name.
+fn vector_of_rows(axes: &[rows::AxisScored]) -> GoalVector {
+    axes.iter().map(|axis| (axis_word(axis.axis), AxisScore { kind: axis.kind, before: fraction(axis.before), after: fraction(axis.after) })).collect()
 }
 
 /// The standing verdict "trade-off" of that id.
@@ -348,9 +364,11 @@ pub(crate) fn unsettled_tradeoffs(call: &Call, id: Id, campaign: &CampaignRow) -
 
 /// The pick's row, written from the goal: read by the goal's readers, gone with the goal.
 fn put_pick(call: &Call, place: Place, campaign: &CampaignRow, verdict: &VerdictRow, choice: VersionHash, by: PickedBy) -> Result<(Id, Batch), Refusal> {
-    let (gains, losses) = gains_and_losses(&vector_of(&verdict.axes));
+    // The question, by the axes' fingerprints: the axes the ported rule says gained and lost.
+    let (gains, losses) = gains_and_losses(&vector_of_rows(&verdict.axes));
+    let among = |words: &BTreeSet<String>| verdict.axes.iter().map(|axis| axis.axis).filter(|axis| words.contains(&axis_word(*axis))).collect::<Vec<Id>>();
     let pick = rows::pick_id(verdict.verdict, call.cx.act);
-    let row = PickRow { pick, verdict: verdict.verdict, choice, by, who: call.cx.actor.id, at: call.cx.at, gains: gains.into_iter().collect(), losses: losses.into_iter().collect(), approved: choice == verdict.candidate };
+    let row = PickRow { pick, verdict: verdict.verdict, choice, by, who: call.cx.actor.id, at: call.cx.at, gains: among(&gains), losses: among(&losses), approved: choice == verdict.candidate };
     let drafted = draft(rows::pick_key(&campaign.goal, verdict.verdict, pick), kinds::PICK, place, &row)?;
     let batch = call.core.memory().put_table_row(call.view, call.kind(&kinds::PICK), &call.writer(), drafted, &[campaign.goal.clone()])?;
     Ok((pick, batch))
@@ -382,9 +400,9 @@ pub(crate) fn tradeoff(call: &Call, of: VerdictRef) -> Result<Answer, Refusal> {
     }
     // Only a person's pick is learned: a rule's own pick and a judgment's are not carried as preferences.
     let choice_of = |pick: &PickRow| if pick.approved { TradeoffChoice::Approve } else { TradeoffChoice::Reject };
-    let learned: Vec<TradeoffRule> = picks_of(call, &campaign, None)?.iter().filter(|pick| pick.by == PickedBy::Person).map(|pick| TradeoffRule { gains: pick.gains.iter().cloned().collect(), losses: pick.losses.iter().cloned().collect(), choice: choice_of(pick) }).collect();
+    let learned: Vec<TradeoffRule> = picks_of(call, &campaign, None)?.iter().filter(|pick| pick.by == PickedBy::Person).map(|pick| TradeoffRule { gains: pick.gains.iter().map(|axis| axis_word(*axis)).collect(), losses: pick.losses.iter().map(|axis| axis_word(*axis)).collect(), choice: choice_of(pick) }).collect();
     let inputs = TradeoffInputs { authored: &[], project: &[], learned: &learned, band: None, judgment: None };
-    match plan_tradeoff(&vector_of(&verdict.axes), inputs) {
+    match plan_tradeoff(&vector_of_rows(&verdict.axes), inputs) {
         Ok(TradeoffPlan::Decided { choice, .. }) => {
             let picked = if choice == TradeoffChoice::Approve { verdict.candidate } else { verdict.incumbent };
             let (pick, batch) = put_pick(call, campaign_row.place, &campaign, &verdict, picked, PickedBy::Rule)?;

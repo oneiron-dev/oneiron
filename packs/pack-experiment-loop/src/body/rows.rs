@@ -1,10 +1,12 @@
 //! The pack's stored rows and their keys. A row holds ids, hashes, counts, states and moments; no word of a case,
-//! of a candidate or of an output. Every row is written in the stored form by name, so a field can be added later.
+//! of a candidate or of an output, and no name of an axis: an axis is kept by the fingerprint of its name
+//! ([`axis_id`]), and the names stand in ONE record of Memory's, written from the campaign. Every row is written in
+//! the stored form by name, so a field can be added later.
 //!
 //! Keys: a campaign and a cohort sit at their own id. What goes with a campaign (candidates, verdicts, picks) and
 //! with a cohort (cases, exposures) is keyed by that id's stored form, then a part that begins with `/`.
 
-use crate::forms::{AxisMeasured, CampaignStateWord, CandidateStateWord, CasePurpose, GoalAxis, MarkReason, PickedBy, Scorer, Target, VerdictWord, VersionHash};
+use crate::forms::{AxisFrom, AxisKind, AxisMeasured, CampaignStateWord, CandidateStateWord, CasePurpose, GoalAxis, MarkReason, PartsPerMillion, PickedBy, Scorer, Target, VerdictWord, VersionHash};
 use crate::kinds;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
@@ -18,6 +20,47 @@ const PURPOSE_ROW_NAMED: Purpose = Purpose::new("experiment.row_named");
 const PURPOSE_EXPOSURE: Purpose = Purpose::new("experiment.exposure");
 const PURPOSE_VERDICT: Purpose = Purpose::new("experiment.verdict");
 const PURPOSE_PICK: Purpose = Purpose::new("experiment.pick");
+const PURPOSE_AXIS_NAMED: Purpose = Purpose::new("experiment.axis_named");
+
+/// The fingerprint of an axis's name: all that a row of the pack's own keeps of it.
+pub fn axis_id(name: &str) -> Id {
+    Id::of(PURPOSE_AXIS_NAMED, &[name.as_bytes()])
+}
+
+/// One axis of the goal as the campaign pins it, in the goal's order; its name is the line of the same position in
+/// the record of the goal's axes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AxisPinned {
+    pub axis: Id,
+    pub kind: AxisKind,
+    pub from: AxisFrom,
+}
+
+/// One axis scored for the incumbent (`before`) and the candidate (`after`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AxisScored {
+    pub axis: Id,
+    pub kind: AxisKind,
+    pub before: PartsPerMillion,
+    pub after: PartsPerMillion,
+}
+
+/// The scored axes as a row keeps them.
+pub fn scored(axes: &[AxisMeasured]) -> Vec<AxisScored> {
+    axes.iter().map(|axis| AxisScored { axis: axis_id(&axis.name), kind: axis.kind, before: axis.before, after: axis.after }).collect()
+}
+
+/// The scored axes as a reader of the campaign is shown them: each with the name the goal's axes give its id.
+pub fn named(goal_axes: &[GoalAxis], scored: &[AxisScored]) -> Vec<AxisMeasured> {
+    let name_of = |axis: Id| goal_axes.iter().find(|named| axis_id(&named.name) == axis).map(|named| named.name.clone());
+    scored.iter().filter_map(|axis| name_of(axis.axis).map(|name| AxisMeasured { name, kind: axis.kind, before: axis.before, after: axis.after })).collect()
+}
+
+/// Where the record of a campaign's axes stands: keyed under the campaign, gone with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AxesNamedRow {
+    pub record: Id,
+}
 
 /// The length of an id's stored form.
 pub const ID_BYTES: usize = 33;
@@ -27,7 +70,7 @@ pub struct CampaignRow {
     pub target: Target,
     pub goal: RowKey,
     pub goal_revision: u64,
-    pub axes: Vec<GoalAxis>,
+    pub axes: Vec<AxisPinned>,
     pub incumbent: VersionHash,
     pub scorer: Scorer,
     pub axis_filler: Option<Name>,
@@ -49,7 +92,7 @@ pub struct CandidateRow {
     /// The state a prune or an invalid mark was laid over: `experiment.ready` takes the mark back to it.
     pub marked_from: Option<CandidateStateWord>,
     /// The last measure on development cases.
-    pub axes: Vec<AxisMeasured>,
+    pub axes: Vec<AxisScored>,
     pub made_at: Moment,
 }
 
@@ -113,7 +156,7 @@ pub struct VerdictRow {
     pub incumbent: VersionHash,
     pub goal_revision: u64,
     pub word: VerdictWord,
-    pub axes: Vec<AxisMeasured>,
+    pub axes: Vec<AxisScored>,
     /// The cases and the families of sources the scoring act was shown and ran.
     pub scored: u32,
     pub families: u32,
@@ -136,10 +179,10 @@ pub struct PickRow {
     /// The proved actor of the act that recorded it.
     pub who: Id,
     pub at: Moment,
-    /// The question the pick answers: the names of the axes gained and of the axes lost, and whether the candidate
-    /// was picked. A person's pick answers the same question of the same goal again.
-    pub gains: Vec<String>,
-    pub losses: Vec<String>,
+    /// The question the pick answers: the axes gained and the axes lost, each by the fingerprint of its name, and
+    /// whether the candidate was picked. A person's pick answers the same question of the same goal again.
+    pub gains: Vec<Id>,
+    pub losses: Vec<Id>,
     pub approved: bool,
 }
 
@@ -247,6 +290,11 @@ pub fn flag_key(cohort: Id, member: &RowKey, other: &RowKey) -> RowKey {
 
 pub fn exposure_key(cohort: Id, campaign: Id, candidate: &VersionHash) -> RowKey {
     under(kinds::EXPOSURE, cohort, &[EXPOSURES, &campaign.to_stored(), candidate])
+}
+
+/// The one row that says where the record of a campaign's axes stands.
+pub fn axes_named_key(campaign: Id) -> RowKey {
+    under(kinds::GOAL_AXES_AT, campaign, &[b"/axes"])
 }
 
 pub const WAITINGS: &[u8] = b"/waiting/";

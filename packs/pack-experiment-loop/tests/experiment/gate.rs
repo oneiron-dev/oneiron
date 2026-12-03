@@ -167,6 +167,14 @@ fn an_erase_of_a_cases_source_reaches_the_case_and_the_verdict_stays_with_one_ca
     assert_eq!(tables_of_the_pack_holding(&mut bed.vault, &made.candidate.hash), vec!["experiment.exposure"]);
 }
 
+/// The goal's row as the Store holds it: its bytes and its version. The vault is opened again.
+fn goal_row(bed: &mut Bed) -> Option<(Vec<u8>, core_pack_api::base::fingerprint::Id)> {
+    let goal = bed.goal.clone();
+    let row = bed.vault.stored_rows().into_iter().find(|(key, _)| key == &goal).map(|(_, row)| (row.body.clone(), row.version()));
+    bed.vault.reopen();
+    row
+}
+
 /// Sentence 9, less its typed judgment (the core's need G9): on a verdict "trade-off" with no earlier pick the Owners
 /// are asked through the real tasks pack; the one who wrote the candidate can neither answer the ask nor record the
 /// pick; the pick is recorded, becomes a preference of the goal, and no goal record changed.
@@ -182,7 +190,8 @@ fn on_a_tradeoff_with_no_earlier_pick_the_owners_are_asked_and_the_candidates_wr
         GoalAxis { name: HONESTY.into(), kind: AxisKind::Floor, from: AxisFrom::Filler },
     ];
     let args = bed.open_args(axes, Some(BENCH));
-    let goal_before = bed.rows_in(&core_pack_api::rows::memory::TABLE_RECORD);
+    let goal_before = goal_row(&mut bed);
+    assert!(goal_before.is_some(), "the goal's record stands");
     let opened: CampaignState = bed.vault.owner(verbs::OPEN, &args, home());
     let campaign = opened.campaign;
     let (development, shown_cases) = bed.cohort(CasePurpose::Development, "dev", 2);
@@ -269,8 +278,9 @@ fn on_a_tradeoff_with_no_earlier_pick_the_owners_are_asked_and_the_candidates_wr
     let not_a_tradeoff = refused(bed.vault.owner_answer(verbs::PICK_RECORD, &PickArgs { verdict: VerdictRef { campaign, verdict: unknown.verdict }, choice: unmeasured.hash, by: PickedBy::Person }, home()));
     assert_eq!(not_a_tradeoff.word.as_str(), "experiment.pick_not_of_a_tradeoff", "{not_a_tradeoff}");
     assert_eq!(bed.rows_in(&kinds::PICK), 2, "the Owner's pick and the rule's");
-    // No goal record changed and none was written: the records are the notes the test wrote, the goal among them.
+    // No goal record changed: the goal's own row is stored as it was before the campaign opened, byte for byte and
+    // at the same version.
     let selection: Selection = bed.vault.owner(verbs::SELECT, &CampaignRef { campaign }, home());
     assert_eq!((selection.goal.clone(), selection.goal_revision), (bed.goal.clone(), GOAL_REVISION));
-    assert_eq!(bed.rows_in(&core_pack_api::rows::memory::TABLE_RECORD), goal_before + 6, "only the six case notes were written since");
+    assert_eq!(goal_row(&mut bed), goal_before, "the goal's row is the row it was");
 }

@@ -4,14 +4,16 @@
 //! measure and prune are recorded over the tree; a candidate that lost, was pruned or was invalid is kept and can
 //! be a parent. The candidate itself is made by the target's filler: outside its own rows the loop writes nothing.
 
-use super::rows::{self, CampaignRow, CandidateRow};
-use super::{Call, Step, done, draft, stored};
-use crate::forms::{AxisFrom, CampaignRef, CampaignState, CampaignStateWord, CandidateMark, CandidateRef, CandidateShown, CandidateState, CandidateStateWord, CompareBytes, CompareRequest, Made, MakeRequest, OpenArgs, Selection, VersionHash};
+use super::rows::{self, AxesNamedRow, AxisPinned, CampaignRow, CandidateRow};
+use super::{Call, Step, done, draft, stored, unreadable};
+use crate::forms::{AxisFrom, CampaignRef, CampaignState, CampaignStateWord, CandidateMark, CandidateRef, CandidateShown, CandidateState, CandidateStateWord, CompareBytes, CompareRequest, GoalAxis, Made, MakeRequest, OpenArgs, Selection, VersionHash};
 use crate::goal_vector::{AxisKind, AxisSpec, GOAL_AXES_MAX, GoalVectorRefusal, HONESTY_AXIS, validate_goal_axes};
 use crate::parent_selection::TREE_NODES_MAX;
 use crate::{kinds, target, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::memory::{NewRecord, RecordBody, RecordId, Source, record_key};
+use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{Batch, Row, RowKey};
 use core_pack_api::Answer;
 
@@ -40,6 +42,19 @@ pub(crate) fn candidate(call: &Call, of: &CandidateRef) -> Result<CandidateRow, 
 fn put_campaign(call: &Call, id: Id, place: core_pack_api::rows::scope::Place, row: &CampaignRow) -> Result<Batch, Refusal> {
     let drafted = draft(rows::campaign_key(id), kinds::CAMPAIGN, place, row)?;
     call.core.memory().put_table_row(call.view, call.kind(&kinds::CAMPAIGN), &call.writer(), drafted, &[row.goal.clone(), row.target.thing.clone()])
+}
+
+/// The goal's axes as the campaign pins them, each with its name: the names are the lines of the record of Memory's
+/// that was written from the campaign, in the goal's order. A reader of the campaign reads it; nobody else does.
+pub(crate) fn goal_axes(call: &Call, id: Id, campaign: &CampaignRow) -> Result<Vec<GoalAxis>, Refusal> {
+    let what = "the record of the goal's axes";
+    let at: AxesNamedRow = stored(&call.own_row(&rows::axes_named_key(id)).ok_or_else(|| unreadable(what))?, what)?;
+    let body = call.view.get(&record_key(RecordId(at.record))).and_then(|row| row.read::<RecordBody>()).ok_or_else(|| unreadable(what))?;
+    let names: Vec<&str> = body.text.split('\n').collect();
+    if names.len() != campaign.axes.len() || names.iter().zip(&campaign.axes).any(|(name, pinned)| rows::axis_id(name) != pinned.axis) {
+        return Err(unreadable(what));
+    }
+    Ok(names.iter().zip(&campaign.axes).map(|(name, pinned)| GoalAxis { name: name.to_string(), kind: pinned.kind, from: pinned.from }).collect())
 }
 
 pub(crate) fn put_candidate(campaign: Id, place: core_pack_api::rows::scope::Place, row: &CandidateRow) -> Result<Batch, Refusal> {
@@ -81,9 +96,17 @@ pub(crate) fn open(call: &Call, args: OpenArgs) -> Result<Answer, Refusal> {
     if let Some(old) = args.replaces {
         load(call, old)?;
     }
-    let row = CampaignRow { target: args.target, goal: args.goal, goal_revision: args.goal_revision, axes: args.axes, incumbent: args.incumbent, scorer: args.scorer, axis_filler: args.axis_filler, replaces: args.replaces, state: CampaignStateWord::Running, opened_at: call.cx.at };
-    let batch = put_campaign(call, id, call.cx.place, &row)?;
-    done(&CampaignState { campaign: id, state: CampaignStateWord::Running }, batch)
+    let pinned = args.axes.iter().map(|axis| AxisPinned { axis: rows::axis_id(&axis.name), kind: axis.kind, from: axis.from }).collect();
+    let names = args.axes.iter().map(|axis| axis.name.as_str()).collect::<Vec<_>>().join("\n");
+    let row = CampaignRow { target: args.target, goal: args.goal, goal_revision: args.goal_revision, axes: pinned, incumbent: args.incumbent, scorer: args.scorer, axis_filler: args.axis_filler, replaces: args.replaces, state: CampaignStateWord::Running, opened_at: call.cx.at };
+    let place = call.cx.place;
+    let campaign = put_campaign(call, id, place, &row)?;
+    // The names a caller wrote are content: ONE record of Memory's, written from the campaign's row of this batch,
+    // read by the campaign's readers and gone with the campaign, hence with the goal and with the thing.
+    let record = NewRecord { place, text: names, fields: Default::default(), source: Source::UserStated, level: level::PRIVATE, written_from: vec![rows::campaign_key(id)], origin: id.to_stored().to_vec() };
+    let (record, written) = call.core.memory().put_record_in_batch(call.view, call.kind(&kinds::GOAL_AXES), &call.writer(), record, &campaign)?;
+    let at = draft(rows::axes_named_key(id), kinds::GOAL_AXES_AT, place, &AxesNamedRow { record: record.0 })?;
+    done(&CampaignState { campaign: id, state: CampaignStateWord::Running }, campaign.and(written).put(at))
 }
 
 pub(crate) fn close(call: &Call, of: CampaignRef) -> Result<Answer, Refusal> {
@@ -202,10 +225,11 @@ pub(crate) fn candidates(call: &Call, campaign: Id) -> Result<Vec<CandidateRow>,
 
 pub(crate) fn select(call: &Call, of: CampaignRef) -> Result<Selection, Refusal> {
     let (_, campaign) = load(call, of.campaign)?;
+    let goal_axes = goal_axes(call, of.campaign, &campaign)?;
     let mut found = candidates(call, of.campaign)?;
     // The best measured first, by the primary axes' gain; then the older; then the hash. An unmeasured one last.
     let primary = |row: &CandidateRow| row.axes.iter().filter(|axis| axis.kind == AxisKind::Primary).map(|axis| i64::from(axis.after) - i64::from(axis.before)).max();
     found.sort_by(|a, b| primary(b).cmp(&primary(a)).then(a.made_at.cmp(&b.made_at)).then(a.hash.cmp(&b.hash)));
-    let candidates = found.into_iter().map(|row| CandidateShown { hash: row.hash, parents: row.parents, state: row.state, reason: row.reason, axes: row.axes, made_at: row.made_at }).collect();
+    let candidates = found.into_iter().map(|row| CandidateShown { hash: row.hash, parents: row.parents, state: row.state, reason: row.reason, axes: rows::named(&goal_axes, &row.axes), made_at: row.made_at }).collect();
     Ok(Selection { campaign: CampaignState { campaign: of.campaign, state: campaign.state }, target: campaign.target, incumbent: campaign.incumbent, goal: campaign.goal, goal_revision: campaign.goal_revision, candidates })
 }

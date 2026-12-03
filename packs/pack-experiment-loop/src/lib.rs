@@ -42,8 +42,9 @@ use core_pack_api::base::register::Name;
 /// The pack's own name: every name it declares sits under it.
 pub const PACK: Name = Name::new("experiment");
 
-/// Its kinds of row; each sits in a plain table of its own of the same name and holds ids, hashes, counts, states
-/// and moments: no word of a case, of a candidate or of an output.
+/// Its kinds of row. All but one sit in a plain table of their own of the same name and hold ids, hashes, counts,
+/// states and moments: no word of a case, of a candidate or of an output. The one kind that holds words a caller
+/// wrote, [`GOAL_AXES`], is a record of Memory's.
 pub mod kinds {
     use core_pack_api::base::register::Name;
     /// One campaign: the target, the goal's pinned revision and axes, the incumbent's hash, its state.
@@ -57,8 +58,15 @@ pub mod kinds {
     /// One pair a cut's near-copy audit flagged for review: a case of the cut and a case of another purpose, with
     /// the counts of their score. It names both sources and goes with either.
     pub const FLAG: Name = Name::new("experiment.flag");
-    /// The one purpose of a family of sources for one thing.
+    /// The one purpose of a family of sources for one thing, and the cohort it was cut into.
     pub const FAMILY: Name = Name::new("experiment.family");
+    /// The family a source belongs to for one thing: a source has one family, whatever a later cut calls it.
+    pub const SOURCE: Name = Name::new("experiment.source");
+    /// The names of a goal's axes as one campaign pins them: a record of Memory's, written from the campaign. The
+    /// one kind of the pack that holds words a caller wrote.
+    pub const GOAL_AXES: Name = Name::new("experiment.goal_axes");
+    /// Where that record stands, keyed under its campaign: an id.
+    pub const GOAL_AXES_AT: Name = Name::new("experiment.goal_axes_at");
     /// One serving of a sealed cohort to a scoring act, written before any case is opened.
     pub const EXPOSURE: Name = Name::new("experiment.exposure");
     /// One verdict: a candidate hash against an incumbent hash on one revision of the goal.
@@ -211,6 +219,8 @@ pub mod words {
     pub const VERDICT_ALREADY_VOID: Name = Name::new("experiment.verdict_already_void");
     /// A pick names a verdict that is no trade-off, or a choice that is neither of its two hashes.
     pub const PICK_NOT_OF_A_TRADEOFF: Name = Name::new("experiment.pick_not_of_a_tradeoff");
+    /// The thing a cohort is cut for does not stand in the caller's view: not there and not shown are one answer.
+    pub const TARGET_NOT_SHOWN: Name = Name::new("experiment.target_not_shown");
 
     pub const ERRORS: &[Name] = &[
         INPUT_UNREADABLE,
@@ -238,6 +248,7 @@ pub mod words {
         CEILING_REACHED,
         VERDICT_ALREADY_VOID,
         PICK_NOT_OF_A_TRADEOFF,
+        TARGET_NOT_SHOWN,
     ];
 }
 
