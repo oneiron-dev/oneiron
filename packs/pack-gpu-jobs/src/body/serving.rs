@@ -78,6 +78,9 @@ const RETRYABLE_LAUNCH_REASONS: [Name; 1] = [words::DEVICE_BUSY];
 
 /// The core's words for a held fill it dropped because the row it was bound to changed, and for one the Owner
 /// refused. Neither is a scope's word: neither says anything of what the machine can run.
+/// The contract a pack builds against exports neither word, so they stand here as text, and the doors of
+/// `tests/gpu_jobs/held_launch.rs` are the guard: a rename in the core turns both red (a dropped launch would read
+/// as a scope's refusal again), and nothing else would say so.
 const ENVELOPE_CHANGED: &str = "gate.envelope_changed";
 const ASK_DENIED: &str = "gate.ask_denied";
 
