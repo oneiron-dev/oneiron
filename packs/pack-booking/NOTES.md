@@ -11,10 +11,10 @@ UNREACHED, for the run that opens the path once money that comes in is the core'
 
 The three numbers (on the builders' machine, `tools/crate_seconds.sh pack-booking`, 4 jobs): `cargo check`
 after a one-line edit 1.29 s; the tests 8.05 s, build and run (118 tests: 87 in the crate, 31 doors through the base
-host in one binary, which runs in 3.5 to 7 s as the shared machine's load goes); 9,206 lines of Rust in the crate
-(7,684 under `src/`, of which about 1,430 are the pure modules' own tests; 1,522 under `tests/`). The mend run
-changed 400 lines in and 175 out under `src/` (net 225: about 170 of code, about 55 of unit tests) and 355 in and
-416 out under `tests/` (net 61 fewer: the doors of the deposit left with the close of the money path).
+host in one binary, which runs in 4 to 19 s as the shared machine's load goes); 9,225 lines of Rust in the crate
+(7,697 under `src/`, of which about 1,430 are the pure modules' own tests; 1,528 under `tests/`). The mend run
+changed 415 lines in and 177 out under `src/` (net 238: about 180 of code, about 55 of unit tests) and 361 in and
+416 out under `tests/` (net 55 fewer: the doors of the deposit left with the close of the money path).
 
 Built in the first run: the declaration, the forms, the body (`src/body/`: `mod.rs` the shared parts and the solve,
 `terms.rs` the owner's terms, `moves.rs` the moves of a booking, the hearing and the work, `deposit.rs` the deposit),
