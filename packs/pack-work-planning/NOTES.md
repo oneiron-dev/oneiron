@@ -5,8 +5,8 @@
   0.46, 0.52 s.
 - `cargo test -p pack-work-planning` after a one-line edit (build and run): 2.73, 2.78, 2.81 s (an earlier set:
   3.07, 3.16, 3.23 s); the 15 doors through the base host run in 1.2 to 2.4 s, the 50 tests of the pure parts in
-  under 0.01 s (`tools/test_change.py`: 65 passed, 0 failed, 0 ignored in 1.3 s).
-- Lines of Rust: 6,231, of them 1,729 tests (`tools/check_budget.py`): 4,502 of code. Of the code about 2,060 are
+  under 0.01 s (`tools/test_change.py`: 65 passed, 0 failed, 0 ignored in 1.3 s; in 15.3 s at a load of 118).
+- Lines of Rust: 6,246, of them 1,736 tests (`tools/check_budget.py`): 4,510 of code. Of the code about 2,060 are
   the pure modules ported before this build (`PORTED.md`); this build added about 2,440 (the body 1,110, the forms
   660, the declaration and the names 395, four pure modules 280) and about 1,100 lines of tests.
 
