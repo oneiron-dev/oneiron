@@ -185,7 +185,7 @@ fn lane_preview_and_lane_get_make_no_period_and_a_period_is_made_once_at_the_fir
 #[test]
 fn the_arms_admitter_the_verdicts_author_and_the_declared_runner_cannot_confirm_a_promote_and_a_reviewer_who_is_none_of_them_can_and_the_confirm_opens_the_next_rung() {
     let (mut vault, lane) = a_lane();
-    let runner = with_powers(&mut vault, "runner", &[verbs::REVIEW_SETTLE], lane);
+    let runner = with_powers(&mut vault, "runner", &[verbs::FORECAST, verbs::REVIEW_SETTLE], lane);
     let reviewer = with_powers(&mut vault, "reviewer", &[verbs::REVIEW_SETTLE], lane);
     // Three proved actors apart: who admits, who writes the verdict, who runs; each also holds the review power.
     let admitter = with_powers(&mut vault, "admitter", &[verbs::ADMIT, verbs::REVIEW_SETTLE], lane);
@@ -195,18 +195,19 @@ fn the_arms_admitter_the_verdicts_author_and_the_declared_runner_cannot_confirm_
     let (bytes, _) = done(vault.call_as(&admitter.key, verbs::ADMIT, &admit_args(Some(Holder::person(runner.person).id)), lane), &verbs::ADMIT);
     let ArmOutcome { arm, .. } = proofs_host::decode(&bytes);
 
-    // The forecast: written down by the lead (here the Owner; who may is the Grant), once; its author is the arm's
-    // own runner; the same again answers; another is refused.
+    // The forecast: declared by the arm's own runner, read from proof, once; the same again answers; another is
+    // refused; one who holds no power, and the Owner who is not the runner, are refused.
     let forecast = ForecastArgs { arm, rung: 1, pass_per_mille: 700, contract_sha256: CONTRACT.into() };
     assert_eq!(refused(vault.call_as(&reviewer.key, verbs::FORECAST, &forecast, lane)).word, Name::new("grant.missing_power"));
-    let _: ArmOutcome = vault.owner(verbs::FORECAST, &forecast, lane);
-    let _: ArmOutcome = vault.owner(verbs::FORECAST, &forecast, lane);
+    assert_eq!(refused(vault.owner_answer(verbs::FORECAST, &forecast, lane)).word, words::FORECAST_REFUSED, "the Owner is not the runner");
+    done(vault.call_as(&runner.key, verbs::FORECAST, &forecast, lane), &verbs::FORECAST);
+    done(vault.call_as(&runner.key, verbs::FORECAST, &forecast, lane), &verbs::FORECAST);
     let other = ForecastArgs { pass_per_mille: 100, ..forecast.clone() };
-    assert_eq!(refused(vault.owner_answer(verbs::FORECAST, &other, lane)).word, words::FORECAST_REFUSED, "one forecast for a rung");
+    assert_eq!(refused(vault.call_as(&runner.key, verbs::FORECAST, &other, lane)).word, words::FORECAST_REFUSED, "one forecast for a rung");
     let written: Vec<ArmSeen> = vault.owner(verbs::ARM_LIST, &ArmListArgs::default(), lane);
-    let owner = Holder::person(vault.owner_person()).id;
     assert_eq!(written[0].row.rungs[0].forecast.map(|(chance, _)| chance), Some(700));
-    assert_eq!((written[0].row.runner, written[0].row.rungs[0].forecast_written_by), (Holder::person(runner.person).id, Some(owner)), "the author is the arm's runner; the lead wrote it down");
+    let runner_id = Holder::person(runner.person).id;
+    assert_eq!((written[0].row.runner, written[0].row.rungs[0].forecast_written_by), (runner_id, Some(runner_id)), "the author is the arm's proved runner");
 
     // The lead's verdict in one write: promote waits for its review.
     let (bytes, _) = done(vault.call_as(&judge.key, verbs::PROMOTE, &verdict(arm, 1), lane), &verbs::PROMOTE);

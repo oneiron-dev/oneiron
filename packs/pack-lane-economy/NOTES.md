@@ -64,7 +64,7 @@ case of a door has its door here (the period minted once with its digest; the la
 or waits; the seat past the cap and the interest seat that need the Owner; the lead's new idea and the full period;
 the policy edit that does not reach a begun period; the two-rule mint that commits its seed and hides it; the first
 allowance held, refused when none fits, lapsed when dormant; the second arm on a contract by supersedes; one
-forecast for a rung, the runner's, written by the lead), except: the intent key's replay (the Gate's, by the act's
+forecast for a rung, declared by the proved runner), except: the intent key's replay (the Gate's, by the act's
 id), "one vault holds one line" and "the schedule is fixed once a period is minted" (the brief drops the first and
 changes the second), the cases of who may call (Grants: the Gate's), and every case of a claim (G57). The cases of
 the mint and of the draw order are unit tests of the ported modules; they were compared by their names, and two of the
@@ -88,8 +88,8 @@ that replaces one which held a floor this period gets no second floor. The polic
 An arm's logical key (an open arm of the family that pins the contract): the same ask answers it under any act,
 another ask is a conflict; the live seat; the supersedes rules; a first allowance planned in the draw order of the
 seat's track, and `lane.no_room` with the short pool and the largest amount that fits when none fits. A rung's
-forecast is written down by the caller who holds the power (the lead) and its author is the arm's own runner, kept
-from the admit: the ask names no author. A two-rule period draws its seed at the mint, stores its commit, and hides
+forecast is declared by the arm's own runner, read from proof (the act's proved actor is the runner kept from the
+admit; the old relay let a lead write it, the second reading's line and #10437 do not): the ask names no author. A two-rule period draws its seed at the mint, stores its commit, and hides
 the seed from this pack's reads until the period has ended; a new arm's cohort stays empty, as in the old tree at
 this commit (its assignment was a later row there, and `cohort::cohort_rule` is ported for it).
 

@@ -154,14 +154,17 @@ impl LaneBody {
         Ok(answer(&outcome(id, &row), batch))
     }
 
-    /// `lane.arm.forecast`: the chance that the rung passes, written down once by a caller who holds the power (the
-    /// lane's lead), before the rung's first claim (#10437: late when a claim was EVER made at that arm and rung). Its
-    /// author is the arm's own runner: the row keeps the runner from the admit and the ask names no author. It moves
-    /// no allowance.
+    /// `lane.arm.forecast`: the chance that the rung passes, declared once by the arm's own runner (#10437: the runner
+    /// declares the chance), read from proof: the act's proved actor must be the runner fixed at the admit, and a
+    /// caller who holds the power but is not the runner is refused. Before the rung's first claim (late when a claim
+    /// was EVER made at that arm and rung). It moves no allowance.
     pub(super) fn forecast(&self, cx: &ActContext, view: &dyn View, args: ForecastArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let lane = self.lane(cx)?;
         let now = self.period_at(cx, view, &lane, cx.at, Some(core))?;
         let (key, _, mut row) = self.arm(cx, view, args.arm)?;
+        if cx.actor.id != row.runner {
+            return Err(Refusal::new(words::FORECAST_REFUSED, "the arm's declared runner declares its chance: another caller does not write it"));
+        }
         let rung = usize::from(args.rung).checked_sub(1).and_then(|at| row.rungs.get(at));
         let claimed_at_rung = rows::<ClaimRow>(view, cx, &kinds::CLAIM, lane.id).iter().any(|(_, _, claim)| claim.arm == args.arm && claim.rung == args.rung);
         let facts = ForecastFacts {

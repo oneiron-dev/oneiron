@@ -12,8 +12,9 @@ each period, and you decide which families sit and what each arm has shown.
 - Admit an arm with `lane.arm.admit`: the contract (its path and SHA-256) is fixed there and never edited. The arm
   holds one first-rung allowance from that moment. `lane.no_room` names the pool that is short and the largest
   amount that fits: admit later, or close an arm that will not run.
-- Before any compute is spent on a rung, write the runner's chance of passing with `lane.arm.forecast` (per mille).
-  It is the RUNNER's forecast: write the number the runner gave, once. It cannot be changed or written late.
+- Before any compute is spent on a rung, the arm's RUNNER declares its chance of passing with `lane.arm.forecast`
+  (per mille), once, under its own Grant: a lead who is not the runner cannot write it. It cannot be changed or
+  written late.
 - Your verdict on a rung is one write: `lane.arm.promote` (it then waits for an independent review),
   `lane.arm.hold` (once for a rung), `lane.arm.kill` (scored as a loss at once), `lane.arm.invalid` (closed
   unscored: say why). A closed rung is not rewritten; a correction is a new arm that supersedes the old one.
