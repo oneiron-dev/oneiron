@@ -18,7 +18,9 @@
   `skills::a_judgment_withdrawn_between_the_held_ask_and_the_yes_sends_no_question`. An agent's held re-ask after an
   answered ask still asks once with the evidence named
   (`skills::an_agents_held_re_ask_after_a_withdrawn_ask_is_asked_and_not_refused_for_its_named_row`, unchanged, green).
-- NOT DONE (the minutes): `core.calling_pack()` where these notes name the lack of the calling pack.
+- `core.calling_pack()` (landing 70): these notes name no lack of the calling pack. THE FILLER'S VIEW (below) is a
+  limit of whose view the filler of `skills.rank` reads with (the act's actor), which the calling pack does not answer;
+  the hearing entry is told by the core, not called by a pack. Nothing built for it.
 
 ## The fourth mend (after the fourth reading: its HIGH and MED at retire.rs 86-91, and the LOW at retire.rs 63)
 
