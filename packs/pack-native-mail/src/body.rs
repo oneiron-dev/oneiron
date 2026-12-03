@@ -21,7 +21,7 @@ pub fn body() -> NativeMail {
     NativeMail { declaration: crate::declaration() }
 }
 
-/// Why an entry stopped before it had an answer of the port's form: a refusal (the Gate's, G19 today, or this pack's
+/// Why an entry stopped before it had an answer of the port's form: a refusal (the Gate's or this pack's
 /// `nativemail.other_mailbox`), or the server's answer said no.
 enum Stop {
     Refused(Refusal),

@@ -22,7 +22,7 @@ const MANAGER: &str = "c7";
 const STATE: &str = "1f";
 /// The most ids this stand-in answers in one query page: a query asking more is clamped and the answer names the
 /// effective `limit` (by the second reader's citation of release 0.16.0 `crates/jmap/src/api/query.rs` 33-68, not read
-/// by this run). Every read is stopped at the Gate today (G19), so no gate test reaches the clamp; the scripted core
+/// by this run). No gate door asks for more than the clamp; the scripted core
 /// of the unit tests witnesses a clamped page (`a_server_that_clamps_its_query_page_makes_nothing`).
 const QUERY_AT_MOST: usize = 8;
 

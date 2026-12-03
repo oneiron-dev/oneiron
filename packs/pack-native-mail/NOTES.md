@@ -1,4 +1,23 @@
-# NOTES of `nativemail` (crate `pack-native-mail`), mend run 8, after landing 70
+# NOTES of `nativemail` (crate `pack-native-mail`), run 9, after landing 89 and with c-gate-22
+
+- RUN 9 (the rows at the bound login's destination; they need the Gate of c-gate-22, which holds a request with a kept
+  login to its own pack's rows): the pack declares TWO rows at `RequestShape::BOUND_LOGIN_DESTINATION`, `GET
+  /jmap/session` and `POST /jmap` (the session's `apiUrl` of the server's release 0.16.0, `/jmap/`, without its final
+  slash), BOTH Read: the reads go through the read door, which takes only a row sorted Read, and the make is a POST to
+  the same path with its method in the JSON body, so no row sorts it apart (G27; the make's class is its verb's,
+  `outbound_send`, one-way). A shape with no row (no login, another host, the session's download or upload path,
+  another method or path) is refused `gate.request_not_declared` and nothing of it leaves
+  (`every_shape_the_wire_builds_fits_a_row_at_the_bound_logins_destination_and_no_other_does`). A server whose
+  `apiUrl` is not `/jmap/` is refused the same way.
+- RUN 9, two faults the first door through the base host found (each red before its mend): (1) NMAIL-LOGIN-HANDLE: the
+  pack named its login by a handle derived from the host, but the core gives a kept value its own id at `secret.put`,
+  so with the login kept and bound the session read was refused `gate.secret_record_missing`; a third RISKY key,
+  `nativemail.login`, now holds the id the put answered (hex of its stored form) and every request names it; the
+  binding's account stays `server_login(host)`; empty, `provision` and `prove` send nothing. (2) The make's kind
+  declared its form's name as its table while the body writes in `nativemail.make`: the first make to reach a commit
+  was refused `gate.not_your_table`; the kind's table is the row's. Door:
+  `with_the_login_bound_each_request_fits_its_row_and_goes_to_the_bindings_destination` (the session GET and four
+  POSTs leave to the binding's host alone, the login placed by the broker; the stand-in makes ONE account).
 
 - Lines of Rust: 1,169 code (`lib` 96, `declaration` 104, `forms` 202, `body` 322, `wire` 354, `report` 91), 1,398 tests
   (`src/tests.rs` 401, `src/tests_body.rs` 557, `tests/gate/` 440); for 4,666 old lines of the brief's row (of which
@@ -52,13 +71,13 @@ names a shape, it is built to that citation and said so, line by line:
 ## The gate (the brief, section 6): each sentence, from the tests at 9f8fb615
 | # | result | need | what the named tests witness, and what they do not |
 |---|---|---|---|
-| 1 | NOT PASSED | G19, G27 | `the_gate_refuses_the_first_read_to_the_host_a_setting_names_and_nothing_leaves` witnesses the Gate's exact refusal and zero requests and accounts at the stand-in; `the_real_offerers_request_reaches_this_filler_and_g19_stops_its_first_read` the same through the REAL offerer's `identity.request`. `the_provision_reads_session_domain_and_account_then_journals_one_make` and `every_registry_call_names_the_management_account_the_session_gave` record SCRIPTED calls: no Write on the wire, no `provisioned` row. G19: the host is a Setting's value (the broker matches a literal host); G27: reads need a listed Read and every request is a POST to one path |
-| 2 | NOT PASSED | G19, G27 | at the body only: `a_provision_asked_again_under_one_key_sends_nothing_and_answers_from_the_makes_row`, `a_made_make_is_told_and_its_row_naming_no_account_is_deleted_in_that_commit`, `a_refused_make_is_told_not_made_and_a_doubt_or_a_strange_answer_tells_nothing`, `a_make_refused_as_a_whole_call_is_told_not_made_and_a_partial_failure_tells_nothing`, `an_offerer_that_already_settled_the_address_ends_the_told_outcome_done_and_the_row_goes`, `a_make_refused_because_the_account_exists_tells_nothing_and_the_row_goes` (a scripted core); `the_make_is_declared_never_sent_again` (a declared value: no make reaches the Gate's send); `a_provision_asked_again_finds_the_derived_account_and_journals_no_make` reads a preloaded scripted server; `prove_never_holds_with_no_reference_nor_on_a_server_changed_since_the_make` checks refusals and zero reads; `the_owners_server_setting_stands_after_reopen_and_ticks` only rereads a Setting. No dropped make reply, recovery tick, counted server account or recovered row. `LookUpFrame` has no body (NMAIL-LOOKUP-BODY); `identity`'s `prove` does not settle the Gate's intent (the Gate takes its CannotTell path with `look_up: false`) |
+| 1 | PART | G27 | RUN 9: `with_the_login_bound_each_request_fits_its_row_and_goes_to_the_bindings_destination`: through the base host the provision reads the session, the domain and the account and makes ONE account at the stand-in, every request under its row and the login placed; the make is sorted Read, not Send (G27). `the_real_offerers_request_reaches_this_filler_and_with_no_login_named_nothing_leaves`: through the REAL offerer, with no login named, nothing leaves. `the_provision_reads_session_domain_and_account_then_journals_one_make` and `every_registry_call_names_the_management_account_the_session_gave` record the same calls at a scripted core. |
+| 2 | NOT PASSED | G27 | run 9 reaches a make through the base host (sentence 1's door) but proves no repeat or outcome there; at the body only: `a_provision_asked_again_under_one_key_sends_nothing_and_answers_from_the_makes_row`, `a_made_make_is_told_and_its_row_naming_no_account_is_deleted_in_that_commit`, `a_refused_make_is_told_not_made_and_a_doubt_or_a_strange_answer_tells_nothing`, `a_make_refused_as_a_whole_call_is_told_not_made_and_a_partial_failure_tells_nothing`, `an_offerer_that_already_settled_the_address_ends_the_told_outcome_done_and_the_row_goes`, `a_make_refused_because_the_account_exists_tells_nothing_and_the_row_goes` (a scripted core); `the_make_is_declared_never_sent_again` (a declared value: no make reaches the Gate's send); `a_provision_asked_again_finds_the_derived_account_and_journals_no_make` reads a preloaded scripted server; `prove_never_holds_with_no_reference_nor_on_a_server_changed_since_the_make` checks refusals and zero reads; `the_owners_server_setting_stands_after_reopen_and_ticks` only rereads a Setting. No dropped make reply, recovery tick, counted server account or recovered row. `LookUpFrame` has no body (NMAIL-LOOKUP-BODY); `identity`'s `prove` does not settle the Gate's intent (the Gate takes its CannotTell path with `look_up: false`) |
 | 3 | NOT PASSED | NMAIL-VALUE-AT-ROWS, G181 | `the_pace_rows_are_values_in_the_row_form_of_delivery_pace` asserts maps and 25/100/50/10 only. `KeyValue` has no selector and `Declaration.values` is not filled; the delivery hook only Continues and the Gate refuses a hook's Ask. No 26th or degraded 11th send waits |
 | 4 | NOT PASSED | no close that keeps the mail is known; no report road; no `identity.signal` writer on `rebuild` | `release_sends_nothing_and_answers_not_offered` (a caller refusal, zero scripted calls), `no_request_this_wire_builds_destroys_or_updates` (values), the report tests (pure). No server close, bounce or stored signal is observed |
-| 5 | PART | G19 | PASSED parts: `sentence_5_with_the_server_empty_the_pack_offers_no_address_and_describe_says_so` (real Gate, stand-in offerer); `sentence_5_an_agent_is_refused_the_key_and_the_owners_change_is_in_the_list_of_changes` (the general-power refusal, one decoded Owner change row); `sentence_5_an_agent_holding_setting_set_is_refused_the_risky_key` (the actor is given only general Setting power by the test's set-up; the exact risky refusal). NOT PASSED: receipt at the configured service only, a second service seeing none |
-| 6 | NOT PASSED | G19; NMAIL-ROW-WITH-ADDRESS | `the_pack_declares_one_kind_and_keeps_no_row_while_g19_stops_the_make` checks the one kind and the pack's table prefix after an unreached provision, no erase (it reaches no make, so it says nothing of the make's row); the make's row is reached by no erase of the address (NMAIL-ROW-WITH-ADDRESS), but holds no account and goes when its outcome is told (`a_made_make_is_told_and_its_row_naming_no_account_is_deleted_in_that_commit`, scripted core); `a_member_without_the_powers_is_refused_the_entry_and_the_port` takes any refusal and has no mailbox (direct filler calls are CoreOnly, even for an Owner) |
-| 7 | NOT PASSED | G19, G27 | `the_make_frame_is_the_old_drivers_body_and_names_the_login_only_by_its_handle` checks a handle and no authorization header; `no_request_this_wire_builds_destroys_or_updates` checks frames, not the service's log. The made-up key is never bound: no custody, receipt or replay scan |
+| 5 | PART | (none since run 9) | PASSED parts: `sentence_5_with_the_server_empty_the_pack_offers_no_address_and_describe_says_so` (real Gate, stand-in offerer); `sentence_5_an_agent_is_refused_the_key_and_the_owners_change_is_in_the_list_of_changes` (the general-power refusal, one decoded Owner change row); `sentence_5_an_agent_holding_setting_set_is_refused_the_risky_key` (the actor is given only general Setting power by the test's set-up; the exact risky refusal). NOT PASSED: a door for a receipt at the configured service only and a second service seeing none is not written (the rows and the binding route it since run 9) |
+| 6 | NOT PASSED | NMAIL-ROW-WITH-ADDRESS | no erase door is written (run 9 reaches a make through the base host, not an erase); `the_pack_declares_one_kind_and_keeps_no_row_while_no_make_leaves` checks the one kind and the pack's table prefix after an unreached provision, no erase (it reaches no make, so it says nothing of the make's row); the make's row is reached by no erase of the address (NMAIL-ROW-WITH-ADDRESS), but holds no account and goes when its outcome is told (`a_made_make_is_told_and_its_row_naming_no_account_is_deleted_in_that_commit`, scripted core); `a_member_without_the_powers_is_refused_the_entry_and_the_port` takes any refusal and has no mailbox (direct filler calls are CoreOnly, even for an Owner) |
+| 7 | PART | G27 | RUN 9: the made-up key is kept and bound, and the stand-in sees it placed by the broker on every request (`with_the_login_bound_each_request_fits_its_row_and_goes_to_the_bindings_destination`); no receipt or replay scan yet. `the_make_frame_is_the_old_drivers_body_and_names_the_login_only_by_its_handle` checks a handle and no authorization header; `no_request_this_wire_builds_destroys_or_updates` checks frames, not the service's log. The made-up key is never bound: no custody, receipt or replay scan |
 
 `an_agents_provision_under_the_defaults_is_held_and_nothing_leaves` is NOT counted as a sentence's pass: the test gives
 the agent the powers and confirms the first ask through the Owner's helper; it now checks the one open ask is of the
@@ -136,9 +155,9 @@ Doors: `a_made_make_is_told_and_its_row_naming_no_account_is_deleted_in_that_com
 `an_offerer_that_already_settled_the_address_ends_the_told_outcome_done_and_the_row_goes`,
 `a_make_refused_because_the_account_exists_tells_nothing_and_the_row_goes`,
 `make_told_is_the_offerers_operation_and_form_byte_for_byte` (all at the body with a scripted core; mend run 8's four
-were red before their mends). THROUGH THE REAL OFFERER they are NOT reached: every request of this pack stops at the Gate's first
-read (G19), so no make leaves and the core tells no outcome
-(`the_real_offerers_request_reaches_this_filler_and_g19_stops_its_first_read`). The Gate's own verdict still records
+were red before their mends). THROUGH THE REAL OFFERER they are NOT reached: no door of the real offerer binds and names
+the login yet (run 9 makes a make leave through the base host with the stand-in offerer; the outcome's road through
+`make_told` is not asserted there). The Gate's own verdict still records
 a 200 as sent: NMAIL-EFFECT-ANSWER. Landing 61's rule: `make_told` is a fill inside the pack's own act, asked of
 nobody, never held; the held make of `provision` builds its request from the act's input and the server's reads
 alone (the make's row is read only to answer WITHOUT a request).
@@ -193,7 +212,7 @@ Gate's.
 - The Gate's verdict on the make follows the status, not the body: NMAIL-EFFECT-ANSWER (the outcome entry reads the
   body after the verdict and tells the offerer since mend run 7).
 - The lead's line 3 (one whole door with the real offerer: request, provision, make, outcome, `make_told`, bound and
-  proved, release, erase): NOT DONE past the provision's first read (G19); release sends nothing (no close known);
+  proved, release, erase): NOT DONE past the make (run 9 reaches it through the base host with the stand-in offerer); release sends nothing (no close known);
   the make's row of a make whose outcome never comes would stay after the erase, holding nothing of a person
   (NMAIL-ROW-WITH-ADDRESS).
 - `describe` says nothing of a derived local part (`identity`'s form has no field yet: its NAMES-GAP[native-mail]);

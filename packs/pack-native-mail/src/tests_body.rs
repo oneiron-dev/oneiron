@@ -1,4 +1,4 @@
-//! The entries as values (what the Gate cannot carry yet, G19 and G27): a scripted core answers each read as the
+//! The entries as values (what the gate doors do not reach: answers the stand-in does not give, G27): a scripted core answers each read as the
 //! server's interface does and records every request the body hands it. It proves the order of the old driver
 //! (session, domain, account, make), the no-blind-retry rule (a make only when the server holds no account; its
 //! answer is `unknown`; `prove` never reads an empty query as "not held"), the adoption of the derived mailbox only,

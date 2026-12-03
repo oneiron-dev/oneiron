@@ -59,7 +59,7 @@ fn the_forms_of_identity_provider_are_byte_for_byte_those_of_the_names_file() {
 
 /// The make's body, byte for byte as the old driver's `raw_call` sent it (`reqwest`'s `.json` writes `serde_json`'s
 /// bytes); the frame names the kept login by its handle and has no authorization header of its own. Where the
-/// broker places the key is not proved here (sentence 7: G19, G27).
+/// broker places the key is proved through the base host (`with_the_login_bound_each_request_fits_its_row_and_goes_to_the_bindings_destination`).
 #[test]
 fn the_make_frame_is_the_old_drivers_body_and_names_the_login_only_by_its_handle() {
     // The old body, but the account is the session's management account (HIGH 2) and the creation id is the request
@@ -370,7 +370,7 @@ fn provision_is_declared_one_way_and_not_reversible_work() {
 /// The inherited no-blind-retry rule (FIX 4747 of the old send) for the make, on landing 70's
 /// `Declaration::never_sent_again`: when nobody can tell what became of the make, the core sends it NOT again; the
 /// outcome entry hears it as not confirmed (a doubt) and the offerer's `prove` reads the server back. Declared only:
-/// no make reaches the Gate's send (G19).
+/// no make sent twice is proved through the Gate.
 #[test]
 fn the_make_is_declared_never_sent_again() {
     assert_eq!(crate::declaration().never_sent_again, vec![(crate::server_port::PORT, crate::server_port::MAKE)]);
