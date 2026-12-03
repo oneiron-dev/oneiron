@@ -19,6 +19,17 @@ use core_pack_api::{ActContext, ActInput, Answer, BoundEnvelope, CompiledBody, C
 use core_store::{Store, WriteHandle};
 use std::cell::{Cell, RefCell};
 
+thread_local! {
+    /// Whether this test runs the send code that waits behind the refusal (`body::send_built_to_the_real_box`): open on
+    /// the bench, which keeps that code proved for the next wave; shut by a test that proves the build as it ships.
+    pub(crate) static BENCH_SEND_OPEN: Cell<bool> = const { Cell::new(true) };
+}
+
+/// From here on this test runs the entries as the pack ships: the send is not built to the real box.
+fn as_shipped() {
+    BENCH_SEND_OPEN.with(|open| open.set(false));
+}
+
 const TEST: Purpose = Purpose::new("linkedin.bench");
 const THREAD: &str = "2-OWE4YTFhMjM";
 const WORDS: &str = "the kestrel hovers above the stubble field";
@@ -473,6 +484,7 @@ struct Bench {
 impl Bench {
     /// A store with the turn the words come from (a record of Memory's), and the member's seat named.
     fn new(site: Site) -> Bench {
+        BENCH_SEND_OPEN.with(|open| open.set(true));
         let core = TheBox::new(site);
         let settings = declaration().keys.into_iter().map(|k| (k.name, k.default)).collect();
         let kind = KindDecl::new(Name::new("linkedin.bench_turn"), TABLE_RECORD, Shape::Record);
@@ -812,3 +824,23 @@ fn a_seat_taken_back_is_unbound_at_its_key_and_a_send_and_a_pull_find_no_seat() 
 }
 
 mod run_again_and_pull;
+
+/// THE FIFTH RUN, item 1 (the outside reader's HIGH 1 to 4): as the pack ships, a send and a request to connect are
+/// refused with `linkedin.send_not_offered` BEFORE any call of the box: nothing is looked at, typed, prepared,
+/// pressed or cleared, and no journal row is written. The refusal names what the send waits for, each by its id.
+#[test]
+fn as_shipped_a_send_and_a_connect_are_refused_with_linkedin_send_not_offered_before_the_box_is_called() {
+    for (site, word, to, text) in [(Site::Shows, "send", THREAD, WORDS), (Site::ProfileConnectable, "connect", ADA.1, "")] {
+        let mut bench = Bench::new(site);
+        as_shipped();
+        let refusal = bench.run::<_, Encoded>(&verbs::ENCODE, &bench.request(word, "send 1", to, text), one(ADA.1)).unwrap_err();
+        assert_eq!(refusal.word, words::SEND_NOT_OFFERED, "{word}: {refusal:?}");
+        for need in ["NAMES-GAP[browser-automation]", "one step a try", "G74"] {
+            assert!(refusal.why.contains(need), "{word}: the refusal names {need}: {refusal:?}");
+        }
+        assert!(bench.core.calls.borrow().is_empty(), "{word}: the box was not called");
+        assert!(bench.journal().is_empty(), "{word}: nothing journalled");
+        assert_eq!((bench.typed(), bench.pressed()), (0, 0), "{word}: nothing typed or pressed");
+    }
+}
+

@@ -30,20 +30,19 @@ fn ready(vault: &mut Vault, word: &str, outside: &str) -> ActInput {
     send_frame(word, &thread, &turn)
 }
 
-/// Sentences 1, 2, 5, 6 and 7 (the session) TODAY, through the base host: the send at LinkedIn is the fill of
-/// `channels.platform.encode`, and its first step, the look at the member's seat (`browser.observe`), is a verb of
-/// ANOTHER pack called from inside a fill. The Gate judges it against every pack on the way, and the channels pack's
-/// Grant names no verb of the box: `grant.missing_power`. Nothing is pressed and nothing is journalled. Need G74 (the
-/// brief's LI-G2: a filler's entry may call declared verbs with the first caller's limits). When it lands this test
-/// is TURNED ROUND into the sentences' own (the entries' rules are proved on the bench, `src/tests_body.rs`).
+/// THE FIFTH RUN, item 1 (the outside reader's HIGH 1 to 4), through the base host: a send and a request to connect
+/// through the channels pack are refused by this filler with its own word, `linkedin.send_not_offered`, BEFORE its
+/// first call of the box (the look that came first is refused for a missing power, G74: that word is not reached).
+/// Nothing is pressed, nothing journalled, no delivery row. Sentences 1, 2, 5, 6 and 7 stay NOT PASSED behind it.
 #[test]
-fn today_a_send_through_this_filler_is_refused_at_the_look_at_the_members_seat_need_g74() {
+fn a_send_and_a_connect_through_the_base_host_are_refused_with_linkedin_send_not_offered_before_the_box_is_called() {
     for (site, word, outside) in [(Site::Shows, "send", the_box::THREAD), (Site::ProfilePending, "connect", the_box::COUNTERPARTY.1)] {
         let mut vault = vault_with(site);
         let frame = ready(&mut vault, word, outside);
         let refusal = refused(send_under(&mut vault, "one send", &frame));
         assert_eq!(refusal.word, pack_channels::words::NO_PLATFORM, "{refusal:?}");
-        assert!(refusal.why.contains("grant.missing_power"), "the fill's look at the box is refused for a missing power: {refusal:?}");
+        assert!(refusal.why.contains(pack_linkedin::words::SEND_NOT_OFFERED.as_str()), "the filler refuses with its own word: {refusal:?}");
+        assert!(!refusal.why.contains("grant.missing_power"), "no call of the box was made: {refusal:?}");
         assert_eq!(presses(&mut vault).len(), 0, "nothing pressed");
         assert!(own_rows(&mut vault).iter().all(|(key, _)| key.table != pack_linkedin::kinds::SEND), "nothing journalled");
         assert!(deliveries(&mut vault).is_empty(), "no delivery row");
@@ -55,11 +54,11 @@ fn today_a_send_through_this_filler_is_refused_at_the_look_at_the_members_seat_n
 /// and the seat's row takes the readers of its run's private record; with the core's `read` in the Grant asked, the
 /// Owner opens a seat (`browser.open`) and `linkedin.seat.set`, called by the same Owner for his own address, reads it
 /// through the real `browser.seat.read` and names it. What the real box now proves: the member's own seat is named
-/// (the step before sentences 1, 2, 4 and 5). Each sentence's send then stops where it stops with the stand-in: the
-/// fill is refused for a missing power (G74; the refusal does not name which inner call), nothing is journalled. The held press is
+/// (the step before sentences 1, 2, 4 and 5). Each sentence's send is then refused by this filler before it calls the
+/// box (`linkedin.send_not_offered`, the fifth run), nothing is journalled. The held press is
 /// NOT reached through the real Gate today; the run again after a yes or a no is proved on the bench only.
 #[test]
-fn today_with_the_real_box_the_members_own_seat_is_named_and_a_send_stops_at_a_missing_power_need_g74() {
+fn with_the_real_box_the_members_own_seat_is_named_and_a_send_is_refused_with_linkedin_send_not_offered() {
     use pack_browser_automation::forms::{OpenArgs, SeatSeen};
     let mut vault = vault_with_the_real_box();
     let _: Id = vault.owner(BIND, &(), home());
@@ -69,7 +68,8 @@ fn today_with_the_real_box_the_members_own_seat_is_named_and_a_send_stops_at_a_m
     let frame = send_frame("send", &a_thread(&mut vault, the_box::THREAD), &a_turn(&mut vault, WORDS));
     let refusal = refused(send_under(&mut vault, "one send", &frame));
     assert_eq!(refusal.word, pack_channels::words::NO_PLATFORM, "{refusal:?}");
-    assert!(refusal.why.contains("grant.missing_power"), "the fill is refused for a missing power (G74): {refusal:?}");
+    assert!(refusal.why.contains(pack_linkedin::words::SEND_NOT_OFFERED.as_str()), "refused before the box is called: {refusal:?}");
+    assert!(!refusal.why.contains("grant.missing_power"), "the box's driver is not reached: {refusal:?}");
     assert!(own_rows(&mut vault).iter().all(|(key, _)| key.table != pack_linkedin::kinds::SEND), "nothing journalled");
 }
 
@@ -168,7 +168,9 @@ fn sentence_3_the_pace_rows_of_linkedin_are_taken_by_the_key_of_the_delivery_pac
 /// at the same place, holding the pack's member powers, without that seat: their `linkedin.seat.set` naming the
 /// Owner's address and seat is refused (the address is not theirs, and the seat answers only its run), their
 /// `linkedin.seat.unset` of that address takes back nothing and tells nothing, and the Owner's mapping stands as it
-/// was. A send at another place finds no seat. (The kind's declared rule `SubjectAndOwner`: need G95.)
+/// was. A send at another place is refused before any seat is read (`linkedin.send_not_offered`, the fifth run; the
+/// seat rule under it is proved on the bench, `a_seat_taken_back_is_unbound_at_its_key_and_a_send_and_a_pull_find_no_seat`).
+/// (The kind's declared rule `SubjectAndOwner`: need G95.)
 #[test]
 fn a_member_with_the_packs_powers_at_the_same_place_names_and_takes_back_no_seat_of_another_member() {
     let mut vault = vault_with(Site::Shows);
@@ -189,7 +191,7 @@ fn a_member_with_the_packs_powers_at_the_same_place_names_and_takes_back_no_seat
     frame.place = Some(elsewhere);
     let answer = vault.host().call_with_this_machines_key(CallId::of(&[b"elsewhere"]), pack_channels::verbs::SEND, frame.encode(), elsewhere).expect("the Owner's key");
     let refusal = refused(answer);
-    assert!(refusal.word == pack_linkedin::words::NO_SEAT || refusal.why.contains(pack_linkedin::words::NO_SEAT.as_str()), "{refusal:?}");
+    assert!(refusal.why.contains(pack_linkedin::words::SEND_NOT_OFFERED.as_str()), "{refusal:?}");
     assert_eq!(presses(&mut vault).len(), 0);
 }
 
@@ -199,9 +201,10 @@ fn seat_rows(vault: &mut Vault) -> Vec<SeatRow> {
 
 /// HIGH body.rs:130 (A3): the member takes their seat back with the pack's own verb, and the row is UNBOUND at its
 /// key with its moment, not deleted: on a vault of two machines the other copy holds it unbound after the next
-/// exchange (a plain delete would not travel, and the other copy would keep the binding), and a send finds no seat.
+/// exchange (a plain delete would not travel, and the other copy would keep the binding). A send after it is refused
+/// before any seat is read (the fifth run); that a send and a pull then find no seat is proved on the bench.
 #[test]
-fn a_seat_taken_back_on_one_machine_is_unbound_on_the_other_after_an_exchange_and_a_send_finds_no_seat() {
+fn a_seat_taken_back_on_one_machine_is_unbound_on_the_other_after_an_exchange() {
     let mut vault = vault_with(Site::Shows);
     a_seat(&mut vault);
     let mut second = vault.pair_a_second_machine();
@@ -223,5 +226,5 @@ fn a_seat_taken_back_on_one_machine_is_unbound_on_the_other_after_an_exchange_an
         send_frame("send", &thread, &turn)
     };
     let refusal = refused(send_under(&mut vault, "after unset", &frame));
-    assert!(refusal.why.contains(pack_linkedin::words::NO_SEAT.as_str()), "{refusal:?}");
+    assert!(refusal.why.contains(pack_linkedin::words::SEND_NOT_OFFERED.as_str()), "{refusal:?}");
 }

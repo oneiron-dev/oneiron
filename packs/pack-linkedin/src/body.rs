@@ -40,6 +40,29 @@ pub const MAX_PULLED_MESSAGES: usize = 10_000;
 /// The most pages of one look that are walked (`Observed.next`): a ceiling that keeps the process alive, no policy.
 pub const MAX_LOOK_PAGES: usize = 1_000;
 
+/// THE SEND IS NOT BUILT TO THE REAL BOX, and this build sends nothing (the fifth run, the outside reader's HIGH 1 to
+/// 5). The code under the refusal types, looks, prepares and presses in ONE act, but an outside effect leaves only
+/// after its act is written, so on the real box the typed words are still unknown when the body checks them; the
+/// box's prepared press freezes the control, not the draft's words or its recipients; and a delivery is proved by a
+/// message at the right place, not by this press's own id. `false` in every build that ships; the pack's own bench
+/// (`cfg(test)`, no key, Setting or feature) opens it to keep the code under it proved for the next wave.
+pub(crate) fn send_built_to_the_real_box() -> bool {
+    #[cfg(test)]
+    return crate::tests_body::BENCH_SEND_OPEN.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    false
+}
+
+/// The refusal of every send and request to connect in this build, before the box is called.
+fn send_not_offered(word: &str) -> Refusal {
+    Refusal::new(
+        words::SEND_NOT_OFFERED,
+        format!(
+            "this build sends nothing at LinkedIn ({word:?}): it waits for a press the box binds to the draft's words and its recipients (NAMES-GAP[browser-automation]), for the send built as work over the box's outcomes, one step a try (an outside effect leaves only after its act is written), and for G74; nothing was looked at, typed, pressed or journalled"
+        ),
+    )
+}
+
 pub struct LinkedInBody {
     declaration: Declaration,
     pin: Pin,
@@ -262,6 +285,10 @@ enum Destination {
 
 /// The send at LinkedIn (`channels.platform.encode`).
 fn encode(cx: &ActContext, view: &dyn View, request: EncodeRequest, recipients: &[Recipient], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    // REFUSED BEFORE ANYTHING: no look, no Type, no prepare, no press, no clear, no journal row (a run again too).
+    if !send_built_to_the_real_box() {
+        return Err(send_not_offered(&request.word));
+    }
     let word = match request.word.as_str() {
         WORD_MESSAGE => SendWord::Message,
         WORD_CONNECT => SendWord::Connect,

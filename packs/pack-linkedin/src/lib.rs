@@ -115,7 +115,11 @@ pub mod words {
     pub const TEXT_NOT_SENDABLE: Name = Name::new("linkedin.text_not_sendable");
     /// A journal row is written only by this pack's own send, and over no row of another act.
     pub const NOT_OWN_JOURNAL: Name = Name::new("linkedin.not_own_journal");
-    pub const ERROR_WORDS: &[Name] = &[SESSION_ENDED, NO_SWEEPS, NO_SEAT, UNREADABLE, NO_SUCH_ENTRY, NOT_THE_MEMBERS_ADDRESS, OTHER_ACCOUNT, RECIPIENTS_NOT_MATCHED, TEXT_NOT_SENDABLE, NOT_OWN_JOURNAL];
+    /// This build sends nothing at LinkedIn: a send and a request to connect are refused before the box is called.
+    /// They wait for a press the box binds to the draft's words and recipients (NAMES-GAP[browser-automation]), for
+    /// the send built as work over the box's outcomes, one step a try, and for G74.
+    pub const SEND_NOT_OFFERED: Name = Name::new("linkedin.send_not_offered");
+    pub const ERROR_WORDS: &[Name] = &[SESSION_ENDED, NO_SWEEPS, NO_SEAT, UNREADABLE, NO_SUCH_ENTRY, NOT_THE_MEMBERS_ADDRESS, OTHER_ACCOUNT, RECIPIENTS_NOT_MATCHED, TEXT_NOT_SENDABLE, NOT_OWN_JOURNAL, SEND_NOT_OFFERED];
 }
 
 /// The purposes of the pack's fingerprints.
