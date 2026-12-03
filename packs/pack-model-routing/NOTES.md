@@ -885,6 +885,12 @@ in one binary), all pass.
   `packs/pack-typed-judgments/src/model_forms.rs`).
 
 ## The eighteenth run (a short mend run of the second reading of the seventeenth run, after landing 100): what changed and why
+The numbers, measured on the builders' machine: 23 lines of code added and 7 taken out (`src/body/walk.rs`,
+`src/role_binding.rs`), 107 lines of tests added and 12 taken out (three doors, one unit test, one unit test that
+reads one field more, a second offer of one provider in the test set-up); no old line is newly ported.
+`cargo test -p pack-model-routing`: 164 tests (89 of the crate, 75 through the base host in one binary), all pass, in
+about 27 s on a loaded machine; `cargo check -p pack-model-routing` after a touch of `src/lib.rs`: under 1 s. Files
+opened outside this folder in this run: 1 (`proofs/proofs-host/src/vault.rs`). One new need of the core: MR18-1.
 - A VOICE THAT NAMES NO PROVIDER IS HANDED ON ONLY WHERE THE HUB AND THE CALLER AGREE (the reading's HIGH; this
   replaces "the walk hands the call to the able offers of that one provider" of the seventeenth run above). The
   role's first bound offer is the first one the ROWS bind, able or not on this machine; a caller that reads
