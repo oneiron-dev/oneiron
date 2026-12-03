@@ -143,7 +143,11 @@ sent; the send reads the issue again at every call, as the old route gave no pay
    to the destination the token's binding names (proved); the code host's POST is in the request table.
 8. A second machine: a bundle and the flood row stay on one machine; nothing here is proved on two.
 9. The diagnosis in a bundle (`healer_diagnosis`) and the config snapshot: a bundle carries the note and the
-   proposed fix only (request MAKER-N2 for the hop's relation).
+   proposed fix only. The old rule checked a hop's relation against the engine's closed list of edge kinds; the
+   core has no such list any more (a pack declares its own edge kinds in Memory's edge table). So the relations
+   of a diagnosis are to be a closed list of THIS pack's own names, declared as its edge kinds, and the same
+   list is the taker's check. Not built: no hop is written here, and `feedback.take` refuses a bundle that
+   carries hops until that list stands.
 
 ## The names other packs lean on
 

@@ -3,7 +3,7 @@
 `id | the signature or behaviour | why | which sentence it blocks`
 
 MAKER-N1 | an ask whose call NAMED a row (`ActInput::binds`) is withdrawn when that row is erased; today the ask of a send held before its body ran stays open until a person answers it, and the yes then runs nothing | the Owner is asked about bytes that are gone | no sentence fails (nothing leaves: `an_issue_erased_while_its_bundles_send_waits_for_the_yes_is_not_sent_by_a_later_yes`); sentence 7 says "the batch is retired", which for a held send would be the ask closing
-MAKER-N2 | `core_pack_api` names Memory's closed list of edge relations (a predicate `is_edge_relation(&str) -> bool` or the list) | the old bundle rule checks each hop's relation against it | no sentence; until then `feedback.take` refuses a bundle that carries a diagnosis with hops, and `feedback.preview` attaches no diagnosis
+MAKER-N2 | WITHDRAWN: answered without a change of the core. There is no closed list of edge relations any more: a pack declares an edge kind of its own in Memory's edge table, and a hop's relation is then one of the pack's own names (see `NOTES.md`, what is not done, 9)
 MAKER-N3 | the receipt of a send that reads recipients says whom the Gate resolved each address to, readable by a test and by the Owner (or: a pack can make and read a contact of Memory's, need G87) | the maker is a contact by the design; today the pack keeps the address in an entity of its own and the receipt names no audience | sentence 1, the clause "the receipt's audience is the maker's contact"
 
 Known by their ids and not filed again (the brief's section 5 and the known stops of the build):

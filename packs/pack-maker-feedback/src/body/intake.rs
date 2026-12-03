@@ -69,8 +69,9 @@ pub(super) fn take(body: &FeedbackBody, cx: &ActContext, view: &dyn View, core: 
     let (how, text, mut fields) = match (args.bundle, args.encoding) {
         (Some(bytes), Some(token)) if args.note.is_none() && args.category.is_none() => {
             let encoding = BundleEncoding::from_token(&token).map_err(bundle_refused)?;
-            // A hop's relation is checked against Memory's edge names; the contract hands a pack no such list
-            // yet, so a bundle that carries hops is refused here (the stricter side).
+            // A hop's relation was a name of the old engine's closed list of edge kinds. Here it is to be one of
+            // this pack's own declared relations; none is declared until the diagnosis is built, so a bundle that
+            // carries hops is refused (the stricter side).
             let bundle = decode_bundle(encoding, &bytes, &|_| false).map_err(bundle_refused)?;
             let mut fields = BTreeMap::from([("digest".to_string(), bundle_digest(encoding, &bytes)), ("encoding".to_string(), token), ("category".to_string(), category_word(&bundle.category))]);
             if let Some(proposal) = bundle.proposal {
