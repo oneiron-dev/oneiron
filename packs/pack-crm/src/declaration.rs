@@ -48,6 +48,8 @@ pub mod leans {
     pub const MAIL_DRAFT_PUT: Name = Name::new("mail.draft.put");
     pub const MAIL_DRAFT_READ: Name = Name::new("mail.draft.read");
     pub const MAIL_MESSAGE_SEND: Name = Name::new("mail.message.send");
+    /// mail's outgoing row: heard, so an entry in mail's hands settles when mail's row ends.
+    pub const MAIL_OUTGOING: Name = Name::new("mail.outgoing");
     /// The kinds a class of evidence names as its source: a message of mail's, an event of calendar's, and the
     /// outcome of a meeting (a claim about its event whose value begins with the outcome's word).
     pub const MAIL_MESSAGE: Name = Name::new("mail.message");
@@ -73,7 +75,7 @@ pub fn declaration() -> Declaration {
     d.keys = declared_keys();
     // The entry that hears saved-query's changes; one firing for each entry (a member and a step) at its due
     // moment; one firing for each pause with a date.
-    d.hears = vec![leans::SAVEDQUERY_CHANGE];
+    d.hears = vec![leans::SAVEDQUERY_CHANGE, leans::MAIL_OUTGOING];
     d.jobs = vec![
         JobDecl::hearing(verbs::ENROL).under_power(verbs::ENROL),
         JobDecl::new(verbs::ENROL_SCAN, When::Setting(keys::ENROL_EVERY)).on_the_home_machine().may_be_taken_again(),

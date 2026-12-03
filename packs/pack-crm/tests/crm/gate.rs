@@ -30,9 +30,12 @@ fn a_launched_campaigns_due_step_waits_for_a_person_whose_own_send_leaves_exactl
     // The Owner's own send of that entry: his acts ask nobody, and mail's send under it leaves at the next ticks.
     let handed: StepSent = done_as(crm.send(campaign, person, step, CONTACT));
     assert_eq!(handed.state, EntryState::Sending, "handed to mail; not yet proved sent");
-    crm.vault.ticks(6);
+    let receipts = crm.vault.ticks(6);
     crm.answer_every_ask();
     assert_eq!(crm.sent(), 1, "exactly one message left, counted at the far side");
+    // The pack's job settles the entry from mail's own row when it hears that row ended: nobody asked for it, and
+    // the step is the program's last.
+    assert!(receipts.iter().any(|receipt| receipt.verb == verbs::ENROL && receipt.word == Some(words::SENT)), "the settle's receipt ends in crm.sent: {:?}", receipts.iter().map(|receipt| (&receipt.verb, &receipt.word)).collect::<Vec<_>>());
     let message = crm.vault.sent(0);
     // The message is read as mail (its body left encoded): the reviewed copy between the marking and the way out.
     let expected = format!("{MARKING}\n\n{STEP_WORDS}\n\nIf you would rather not hear from me again, reply STOP to {OWN_ADDRESS} and I will not write to you again.\n{POSTAL}");
@@ -43,11 +46,9 @@ fn a_launched_campaigns_due_step_waits_for_a_person_whose_own_send_leaves_exactl
     crm.vault.reopen();
     crm.vault.ticks(6);
     assert_eq!((crm.sent(), crm.vault.sends_seen()), (1, 1), "after a close, a reopen and a tick still one");
-    // The pack's job looks at the entry again and settles it from mail's own row: nobody asked for it, and the
-    // step is the program's last.
+    // The entry's later looks change nothing: it stays settled, and nothing more leaves.
     crm.vault.machine.later(1_000_000);
-    let receipts = crm.vault.ticks(8);
-    assert!(receipts.iter().any(|receipt| receipt.verb == verbs::STEP_DUE && receipt.word == Some(words::SENT)), "the settle's receipt ends in crm.sent: {:?}", receipts.iter().map(|receipt| (&receipt.verb, &receipt.word)).collect::<Vec<_>>());
+    crm.vault.ticks(8);
     let entries = crm.entries();
     assert!(entries.len() == 1 && entries[0].state == EntryState::Sent, "{entries:?}");
     // The same call again by the person: a spent entry sends nothing.
@@ -532,6 +533,27 @@ fn a_suppressed_member_gets_nothing_from_a_due_step_nor_from_a_persons_own_send_
     assert!(crm.vault.open_asks().is_empty() && crm.sent() == 0 && crm.vault.sends_seen() == 0, "a suppressed member gets nothing");
 }
 
+/// CRM-N3 by route A: the pack HEARS mail's outgoing rows. An entry a person handed to mail is settled `Sent` from
+/// mail's own row as soon as that row ends, in the ticks after the send, before the entry's first look is due (30
+/// seconds): no look is spent, and the step after it is armed from that moment.
+#[test]
+fn an_entry_in_mails_hands_is_settled_sent_when_mails_outgoing_row_is_heard_ended_before_its_first_look() {
+    let mut crm = Crm::opened();
+    let person = crm.reachable_contact("lead 7f3a", CONTACT);
+    let (campaign, step) = crm.campaign(None, 0, true);
+    crm.launch(campaign);
+    crm.enroll(campaign, person);
+    crm.vault.ticks(6);
+    let handed: StepSent = done_as(crm.send(campaign, person, step, CONTACT));
+    assert_eq!(handed.state, EntryState::Sending);
+    // Three ticks a second apart: mail's send leaves and its row ends; the hearing settles the entry.
+    let ran: Vec<_> = crm.vault.ticks(3).into_iter().map(|receipt| receipt.verb).collect();
+    assert_eq!(crm.sent(), 1, "the message left");
+    let settled = crm.entries();
+    assert!(ran.contains(&verbs::ENROL) && !ran.contains(&verbs::STEP_DUE), "the hearing, not a look: {ran:?}");
+    assert_eq!(settled.iter().map(|entry| (entry.state, entry.looks)).collect::<Vec<_>>(), vec![(EntryState::Sent, 0)], "settled from mail's row with no look spent");
+}
+
 /// A sequence of two steps with NO WAIT between them: an entry a person sent is looked at again by the pack's job
 /// while mail's row has not ended, the second step is armed only when mail's own row proves the first sent (also
 /// with a wait of 0), each leaves once, and the last step is settled with no person's call. A campaign that is
@@ -583,18 +605,16 @@ fn an_entry_in_mails_hands_is_looked_at_again_until_mails_row_ends_then_a_follow
     crm.vault.ticks(1);
     let looked = crm.entries();
     assert!(looked.len() == 1 && looked[0].state == EntryState::Sending && looked[0].looks == 1, "looked at once, not ended, not settled: {looked:?}");
-    crm.vault.ticks(6);
+    // mail's send leaves and its row ends: the hearing settles the first entry from that row (no further look);
+    // only then is the second, which has no wait, armed; it fires and waits for a person.
+    let receipts = crm.vault.ticks(6);
     crm.answer_every_ask();
     assert_eq!(crm.sent(), 1, "the first step left");
-    assert_eq!(crm.entries().len(), 1, "the second step is not armed before the first is proved sent");
-    // The next look: the first entry is settled from mail's row; the second, which has no wait, is armed and
-    // fires, and waits for a person.
-    crm.vault.machine.later(60_000);
-    let receipts = crm.vault.ticks(8);
-    assert!(receipts.iter().any(|receipt| receipt.verb == verbs::STEP_DUE && receipt.word == Some(words::SENT)), "the settle's receipt ends in crm.sent: {:?}", receipts.iter().map(|receipt| (&receipt.verb, &receipt.word)).collect::<Vec<_>>());
-    let mut states: Vec<EntryState> = crm.entries().into_iter().map(|entry| entry.state).collect();
-    states.sort_by_key(|state| *state as u8);
-    assert_eq!(states, vec![EntryState::Sent, EntryState::AwaitsSender], "the first is proved sent; the follow-up with no wait is due and waits for a person");
+    assert!(receipts.iter().any(|receipt| receipt.verb == verbs::ENROL && receipt.word == Some(words::SENT)), "the settle's receipt ends in crm.sent: {:?}", receipts.iter().map(|receipt| (&receipt.verb, &receipt.word)).collect::<Vec<_>>());
+    crm.vault.ticks(6);
+    let mut states: Vec<(EntryState, u32)> = crm.entries().into_iter().map(|entry| (entry.state, entry.looks)).collect();
+    states.sort_by_key(|(state, _)| *state as u8);
+    assert_eq!(states, vec![(EntryState::Sent, 1), (EntryState::AwaitsSender, 0)], "the first is proved sent after its one look; the follow-up with no wait is due and waits for a person");
     assert_eq!(crm.sent(), 1, "the job sent nothing of the second step");
     // The last contact of the proved send is the job's own word: it waits, and a person accepts it.
     let dossier: Dossier = crm.owner(verbs::DOSSIER, &PersonRef { person });

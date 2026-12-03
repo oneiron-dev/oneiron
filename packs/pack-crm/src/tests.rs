@@ -34,7 +34,7 @@ fn the_declaration_validates_its_pin_is_stable_and_every_name_it_uses_resolves()
     let mut unresolved: Vec<String> = decl.unresolved(&TheCore).into_iter().map(|used| used.name.as_str().to_owned()).collect();
     unresolved.sort();
     assert_eq!(unresolved, ["compliance.judge", "mail.account.list", "mail.draft.put", "mail.draft.read", "mail.message.send", "savedquery.changes"], "the only names of other packs are the verbs the body calls from inside its acts");
-    assert_eq!(decl.hears, vec![Name::new("savedquery.change")]);
+    assert_eq!(decl.hears, vec![Name::new("savedquery.change"), Name::new("mail.outgoing")]);
 }
 
 /// The classes, the undos and the guards, said truly; and sentence 9 of the gate as far as a declaration says it:

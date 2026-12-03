@@ -294,11 +294,39 @@ fn hand_to_sender(call: &Call, key: RowKey, place: Place, entry: EntryRow, named
     Ok(sent(&key, &after, batch)?.arming(verbs::STEP_DUE, key, Moment(call.now_secs().saturating_add(LOOK_AGAIN_FIRST_SECS).saturating_mul(1000))))
 }
 
+/// The hearing of the sending pack's outgoing rows (route A of CRM-N3): each entry in that pack's hands whose row
+/// is heard ENDED (sent, failed, discarded, not confirmed) is settled at once from the row as it stands. A row not
+/// ended yet changes nothing here: the next change, or the entry's next look (the fallback), settles it.
+pub(crate) fn settle_heard(call: &Call, heard: &[(Id, OutgoingState)]) -> Result<Answer, Refusal> {
+    let mut answer = Answer::default();
+    if heard.is_empty() {
+        return Ok(answer);
+    }
+    for (key, row) in call.view.scan(&kinds::TABLE_ENTRY, &[]) {
+        let Ok(entry) = row.read_in_form::<EntryRow>() else { continue };
+        let ended = entry.outgoing.filter(|_| entry.state == EntryState::Sending).and_then(|outgoing| heard.iter().find(|(id, _)| *id == outgoing)).map(|(_, state)| *state).filter(|state| matches!(after_look(*state, 0), Look::Ends(_)));
+        if let Some(state) = ended {
+            let settled = settle_from(call, RowKey::new(kinds::TABLE_ENTRY, key), row.place, entry, state)?;
+            answer.batch = std::mem::take(&mut answer.batch).and(settled.batch);
+            answer.arms.extend(settled.arms);
+            if state == OutgoingState::Sent {
+                answer = answer.ending_in(words::SENT);
+            }
+        }
+    }
+    Ok(answer)
+}
+
 /// What became of an entry the sending pack took: read from that pack's own row, never from a caller's word.
 fn settle(call: &Call, key: RowKey, place: Place, entry: EntryRow) -> Result<Answer, Refusal> {
     let outgoing = entry.outgoing.ok_or_else(|| refuse(words::NO_SUCH_ROW, "the entry names no message of the sending pack"))?;
     let head: DraftViewHead = answered!(nested(call, &leans::MAIL_DRAFT_READ, &OutgoingRef { outgoing }, Vec::new()));
-    let state = match after_look(head.state, entry.looks) {
+    settle_from(call, key, place, entry, head.state)
+}
+
+/// The entry settled from the sending pack's row's state, or looked at again later while that row has not ended.
+fn settle_from(call: &Call, key: RowKey, place: Place, entry: EntryRow, outgoing: OutgoingState) -> Result<Answer, Refusal> {
+    let state = match after_look(outgoing, entry.looks) {
         Look::Ends(state) => state,
         Look::Again(wait) => {
             let waiting = EntryRow { looks: entry.looks.saturating_add(1), ..entry };
@@ -306,7 +334,7 @@ fn settle(call: &Call, key: RowKey, place: Place, entry: EntryRow) -> Result<Ans
             return Ok(sent(&key, &waiting, batch)?.arming(verbs::STEP_DUE, key, Moment(call.now_secs().saturating_add(wait).saturating_mul(1000))));
         }
     };
-    let looks_spent = state == EntryState::Failed && matches!(head.state, OutgoingState::Drafted | OutgoingState::Sending);
+    let looks_spent = state == EntryState::Failed && matches!(outgoing, OutgoingState::Drafted | OutgoingState::Sending);
     let after = EntryRow { state, ..entry };
     let mut batch = put_entry(call, key.clone(), place, &after)?;
     let mut answer = Answer::default();
