@@ -727,8 +727,7 @@ impl At<'_> {
 
     /// One hearing call: the clip in, its words out.
     fn hear(&self, wav: &[u8]) -> Result<HeardWords, Refusal> {
-        // NAMES[model-routing]: `model.transcribe.unkept`, bound by the role the old code bound hearing by. Off the
-        // record: the Gate keeps no answer of it, so the words heard stand in no kept answer.
+        // NAMES[model-routing]: `model.transcribe.unkept` (no kept answer), bound by the role the old code bound hearing by.
         let clip = Part::Audio { media_type: WAV.to_string(), data: base64::engine::general_purpose::STANDARD.encode(wav) };
         let asked = CallAsked::of(Bind::Role(names::ROLE_HEAR.to_string()), vec![Message { role: Role::User, parts: vec![clip] }]);
         Ok(heard_words(self.call_or_refuse::<_, CallAnswered>(&names::MODEL_TRANSCRIBE_UNKEPT, &asked)?.texts()))
