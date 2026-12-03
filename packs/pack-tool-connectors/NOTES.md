@@ -156,6 +156,35 @@ Old paths are relative to the old repository. "Pure" is the module ported ahead 
 - The refresh job's verb cannot be `Callers::CoreOnly`: the core then refuses its firing (`gate.no_such_verb`); the
   body refuses a firing a body called (`calling_pack`).
 
+## The third mend run (the second reading of the second mend)
+- MED declaration.rs:112, a tool that sends is a send: a new verb `tools.call.send` (Check-in's outbound send, one way,
+  the loss a secret leaving, the exit's effect never sent again). A writing tool whose lister did not say it stays
+  inside is called under it alone; under `tools.call.write` or `tools.call.destructive` it is refused
+  `tools.wrong_class`, naming the send verb. A destructive tool, sending or not, is called under the destructive verb,
+  whose ask now names both losses (one declaration says both; it names them for every destructive call, since every
+  such call sends the caller's arguments to an outside host).
+- The port's three gaps from its first filler: a module's plan says the class of ITS batch (`ModulePlanned.class`,
+  `class_set_by`), the strictest of its requests; unsaid, the strictest the tool describes. A batch wider than the tool
+  was admitted for is refused `tools.not_admitted`; a call under any verb but the batch's is refused
+  `tools.wrong_class` naming it, before anything leaves (the brief's choice for G27, fail closed). A request shape's
+  path fits segment by segment, the rule of the core's table of outside requests (`*` one segment, a last `**` the
+  rest) with a segment `*<end>`; a trailing `*` no longer means "anything under" (TOOLS-N7 asks the core to name the
+  one rule). `ModuleReadBackAnswer::Differs` carries the names of the places that differ, bounded at 512 bytes.
+- MED listing.rs:240: the total of a paged listing is checked after each page; the first page past `manifest_bytes`
+  refuses it and no page more is asked.
+- MED reply_wire.rs:143: a server's own request inside its reply (an event stream before the answer, or anywhere in
+  a JSON body) refuses the read `tools.server_asked`; nothing is sent for it. Its twin: a tool call's unreadable reply
+  is no longer folded into "no message answers".
+- MED declaration.rs:61 (the receipt as evidence): tried as a Record of Memory's whose source is the server's row;
+  Memory refuses a source in the pack's own table (`memory.source_not_memory`), and the erase-only bind of the core's
+  landing 79 answers `memory.move_not_made` until the Gate's half lands. TOOLS-N8 filed; the receipt stays a table row
+  keyed under its server, which sentence 7's erase reaches.
+- LOW: `rate_wait` and `retry_status` each carry their own doc again; the stop door is named for what it proves.
+- The ported parts with no caller are kept, each with a line naming what it waits for.
+- Landing 70: `named_by_callers`, `calling_pack` and `never_sent_again` were already used; no note or pin waited for
+  another of its items. Landing 79: no row of this pack is put with sources (every row is a plain table row), so no
+  put again drops a source.
+
 ## Not done, each with its reason
 - The probes (`tools.qualify`): about 2,580 old lines; every probe is a request to the server (G19). The pure graders
   of the old runner are listed for another builder in this run's `PORTS.md`.
@@ -167,9 +196,10 @@ Old paths are relative to the old repository. "Pure" is the module ported ahead 
 - A tool's price on the payer's line (TOOLS-N1): a priced tool's call is refused until then; the ceiling on what a
   calling run read (G8). Both are named on the catalog and the describe (`not_enforced_yet`). The slate the Owner accepts cannot say it: grant-slate's forms hold
   no words of the caller's.
-- The qualification receipt as a Memory evidence record (it is a plain row under the server's key, erased with it).
-- An MCP session's lifecycle (`initialize`, `Mcp-Session-Id`) and a refusal sent back to a server's own request in an
-  event stream: each is a request to the server's host (G19).
+- The qualification receipt as a Memory evidence record (TOOLS-N8; it is a plain row under the server's key, erased
+  with it).
+- An MCP session's lifecycle (`initialize`, `Mcp-Session-Id`) and an answer sent back to a server's own request in
+  its reply: each is a request to the server's host (G19). Until then such a reply is refused `tools.server_asked`.
 - A slate row's mode for one tool (always ask, ask when unsure): the trial's CR-connectors-1. "Never allow" is applied.
 - The secret-shaped rule of the screen (TOOLS-N2).
 - Per-server values of the keys (above).
@@ -177,5 +207,6 @@ Old paths are relative to the old repository. "Pure" is the module ported ahead 
 ## The names other packs lean on
 The port `tools.module` with its three operations and forms, the verbs and the row forms are in this run's `NAMES.md`
 (published by the lead). A module pack declares one READ verb for each operation with `.filling(port, operation)`.
-A pack that calls `tools.call.write` or `tools.call.destructive` names the tool's row (`tool_key(server, tool)`) in
-`ActInput::binds`: the kind `tools.tool` is marked as nameable by callers.
+A pack that calls `tools.call.write`, `tools.call.send` or `tools.call.destructive` names the tool's row
+(`tool_key(server, tool)`) in `ActInput::binds`: the kind `tools.tool` is marked as nameable by callers. Which verb
+runs which tool, and what a module's plan answers for the class of its batch: `NAMES.md`, items J to N.
