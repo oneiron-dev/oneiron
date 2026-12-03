@@ -19,8 +19,19 @@ The fourth run (narrow: the carried HIGH of owed_fold.rs 112 to 117 alone) found
 back-off (a minute after the first try); the earlier red test ran 8 one-second ticks only. Its test now proves the
 fold lands. What it wrote is marked "(run 4)" below; no code changed but a comment.
 
+The fifth run (a follow-up run of the landed pack, after landing 70; built on Opus by the chief's leave of 02:25)
+named the ask's own row in the writer's held call, proved what the ask shows and what one yes serves, and said what
+another model call at the run's place does now. What it changed is marked "(run 5)" below.
+
 Built on Opus by the chief's leave of Thu 3 Dec 02:25: the pack has no wire to a provider, no send of its own, no login,
 no money guard of its own and offers no port that other packs fill.
+
+## The three numbers after the fifth run (on the builders' machine, Thu 3 Dec, load about 27)
+- Lines of Rust: 6,799 in the crate (5,582 under `src/`, unit tests in it counted; 1,217 under `tests/`). The run
+  added 7 and took 8 lines under `src/` (the binds and their comment) and added 91 and took 16 under `tests/` (75
+  net: three doors and four helpers).
+- `cargo check -p pack-context-folding` after a one-line edit of `src/lib.rs`: 0.48 s (runs 0.54, 0.46, 0.48).
+- `cargo test -p pack-context-folding`: 5.95 s with the build; 78 unit tests and 45 through the base host (4.3 s).
 
 ## The three numbers after the second mend run (on the builders' machine, Thu 3 Dec, load about 20)
 - Lines of Rust: 6,558 in the crate (5,538 under `src/`, unit tests in it counted; 1,020 under `tests/`). The run
@@ -85,7 +96,11 @@ Beside the gate:
   `a_second_ask_while_a_fold_is_in_flight_waits_and_is_owed_next_and_with_no_writer_reachable_no_epoch_lands`.
 - The list of turns held to the standing epoch (mend): `an_ask_whose_turns_do_not_begin_with_the_standing_epochs_sources_or_name_none_is_refused`.
 - The pins (mend): `a_failed_turns_line_is_a_pin_the_writer_is_asked_to_keep_and_a_summary_that_drops_it_does_not_land`.
-- The held writer's `binds` (mend): `a_held_writers_call_naming_its_turns_is_asked_and_after_an_erase_before_the_yes_sends_no_request`.
+- The held writer's `binds` (mend, run 5): `a_held_writers_call_is_asked_and_after_an_erase_before_the_yes_sends_no_request_and_answers_its_ask`,
+  `a_held_writers_call_shows_every_row_it_names_and_is_served_under_one_yes_with_no_second_ask`,
+  `a_held_writers_call_whose_asks_row_is_erased_before_the_yes_sends_no_request_and_lands_nothing`,
+  `another_model_call_at_the_place_between_the_ask_and_the_yes_where_the_fill_turn_stands_leaves_one_yes_serving`,
+  `a_held_writers_call_the_gate_ended_is_tried_again_after_the_back_off_and_the_fold_lands`.
 - The declaration's losses and undo (mend): `the_writers_money_is_the_hubs_so_no_loss_is_declared_and_fold_write_stays_undo_unstated`;
   the role preset: `a_members_call_of_fold_output_read_is_refused_for_its_power_while_the_verb_is_not_built`.
 - The packet: `a_packet_names_the_rows_it_was_read_from_and_an_erase_of_one_takes_its_words`.
@@ -126,13 +141,21 @@ Beside the gate:
   `board.frame.fold`, one piece of at most 256 turns a try (the board's bound), the next piece's start left for the
   next try; a try after a held piece starts again at the first (the board passes over a folded frame) (mend). A try
   that finds its span's epoch landed writes no second one.
-- The binds (the chief's rule of 03:45, landing 61) (mend): the writer's call names in `ActInput::binds` every turn
-  of the span (its request is made from them) and the hub's fill turn at the place (`model.fill`, keyed by the
-  place's postcard bytes, as pack-tagging names it). OWED: the ask's row (`fold.pending`) is not named: naming it is
-  refused `gate.named_row_not_seen` though the work's view gives it, also after the Gate's run c-gate-15 (mend 3,
-  tried: no ask opens) (FOLD-BINDS-ASK); its note travels in the order's bytes. (mend 3) With the hub's run
-  model-routing-12 merged, one yes serves the held call and no second ask opens (FOLD-HUB-BOUND-ROW met). Not
-  proved: a turn changed between the ask and the yes asks again. `board.frame.fold` carries row keys only: no row's content goes into it.
+- The binds (the chief's rule of 03:45, landing 61; landing 70) (mend, run 5): the writer's call names in
+  `ActInput::binds` EVERY row its request is made from: each turn of the span (its text), THE ASK'S OWN ROW
+  (`fold.pending`: its note is the request's note, carried in the order's bytes and checked against the row in the
+  same try), and the hub's fill turn at the place (`model.fill`, keyed by the place's postcard bytes, the hub's
+  section 0a). The Gate reads the turns and the ask's row through this body's view and the fill turn through the
+  hub's (the hub marks `model.fill` nameable by its callers). Proved through the base host with the real hub: the
+  ask shows the span's turns and the ask's row at the versions this body was shown, and the fill turn through the
+  hub, and ONE yes serves the call with no second ask; the ask's own row erased between the ask and the yes (an
+  erase of a turn in the hot tail it was asked on): the held call ends with it (the ask closes, no yes is left to
+  give), no request leaves, nothing lands, no ask stays in flight; a turn of the span erased with the yes given
+  before the erase is taken on: no request leaves, nothing lands, the ask is answered. NOT PROVED, and why: a turn or the ask's row CHANGED (not erased) between the ask
+  and the yes: no verb changes a turn here (the fixture has no edit verb; the log is talk's, G82), and this pack
+  never rewrites an ask in flight (a later `fold.compact` puts a new ask at a new key; the landing deletes the
+  asks). Nothing is still owed for the names: the call names every row it reads. `board.frame.fold` carries row
+  keys only, taken from the work's own bytes: no row's content goes into it, so it names none (not a twin).
 - A held writer: the try waits, ends `gate.work_entry_guarded` (declared taken again), and the next try is told the
   unkept answer is not at hand (the Gate's H2D-AT-THE-TOP): it ends `fold.writer_unreachable`. Under the Owner's row
   "reversible work never asks" the call is made in the first try. Under the default policy: NOT PASSED, H2D-AT-THE-TOP.
@@ -187,14 +210,20 @@ The spine is 1,721 lines (of them 100 are the board's forms and 100 the hub's ca
   `a_held_writers_call_the_gate_ended_is_tried_again_after_the_back_off_and_the_fold_lands` (epoch t0-t2 lands,
   no ask opens again under the Owner's row, the in-flight ask goes). What a person sees: about a minute with no
   epoch, then the fold.
-- (run 4) Under the default policy a writer's call is held for the Owner's yes, and ANY other model call at the
-  run's place (the Owner's own `model.generate`, another pack's) walks there and changes the hub's fill turn that
-  the held call names (the hub's rows: FOLD-HUB-BOUND-ROW; the hub's runs model-routing-12 and 13). The Gate then
-  ends the held call `gate.envelope_changed`, and the core's next try (after its back-off) calls the writer
-  again: a person may be asked again for the same fold.
+- (run 5, correcting run 4) ANOTHER MODEL CALL AT THE RUN'S PLACE between the ask and the yes, on the core of
+  landing 70 and the hub's marked kind: (a) where a walk ran at the place before the ask (the fill turn stands), a
+  later walk puts no turn again: the named rows stand as shown and the one yes serves the writer's call, no second
+  ask (`another_model_call_at_the_place_between_the_ask_and_the_yes_where_the_fill_turn_stands_leaves_one_yes_serving`);
+  (b) where no walk ran there before the ask, the first walk puts the fill turn, which the held call named as not
+  there: the Gate ends the held call `gate.envelope_changed`, the try ends `gate.work_entry_guarded` (declared taken
+  again), and the core tries the work again after its back-off, about a minute, and the fold lands: STILL SO
+  (`a_held_writers_call_the_gate_ended_is_tried_again_after_the_back_off_and_the_fold_lands`); a person may be asked
+  again for the same fold. Also, by the hub's section 0a (not proved by a door of this pack): a change of the
+  catalogue made on this machine puts every standing turn again and ends the held call the same way; a change made
+  on another machine of the vault ends nothing (the hub's need MR-10).
 - (mend 2) Work the core CANCELS (a Grant taken back ends a running fold): the core asks no cancelled work again, so
   the ask stays in flight and the run does not fold again (measured: Grant taken back, given again, a compact, an
-  hour: one epoch, two asks wait). FOLD-WORK-CANCELLED, filed. Meanwhile a person sees `fold.compact` answer with no
+  hour: one epoch, two asks wait). FOLD-WORK-CANCELLED, filed; NOT in landing 70: it stays filed (run 5). Meanwhile a person sees `fold.compact` answer with no
   work owed, `fold.list` with no new epoch, and `fold.window`'s raw tail and pressure grow until the run parks.
   (run 4) Corrected: work the core REFUSED after the body answered was said to be asked again at the next
   `fold.compact` (the in-flight ask's order enqueued again under its own key). That holds for work refused for
