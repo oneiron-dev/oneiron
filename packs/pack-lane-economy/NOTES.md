@@ -168,7 +168,12 @@ NOT kept, each with its reason:
   `lane.notice` Records), so the core's search does not find an arm by its title. The FAMILY's erase reaches its
   seat by the seat's key (`KindDecl::goes_with` of `project.project`) and its arms by their lineage from the seat
   (`put_table_row_in_batch` takes a standing row of the pack's own table as a source); `bind_goes_with` binds only an
-  Entity or a Record that stands, so it waits for those shapes.
+  Entity or a Record that stands, so it waits for those shapes. TRIED in the run after landing 88: an Entity of the
+  arm's contract written from the family's seat through `put_entity` (it lands through the real Gate), beside the
+  arm's row; reverted, because the arm's title then stood in two rows and the erase of the arm's row alone left it
+  in the Entity (`put_entity` and `bind_goes_with` take only rows that stand: LANE-N9). The next run's shape: the
+  arm's words in ONE row, a Record `put_record_in_batch` writes from the arm's row in the admit's batch, the row
+  keeping ids and state; it changes `ArmRow` and the output of `lane.arm.list` (a new NAMES line).
 - An arm's id is its logical key (the lane, the family, the contract it pins, the arm it supersedes): the admit's own
   rules leave one arm for each, so the same admit on two machines is one row. An arm's key is that id alone, so its
   reviews and notices go with its erase; the price is that a read of a lane's arms scans the arms' table and keeps
@@ -228,7 +233,8 @@ NOT kept, each with its reason:
 - A new-idea family's move to demand or interest on a confirmed promote (#10457, second clause): the old tree has
   the field (`graduated`) and no door that writes it, and the brief does not say who names the new track.
 - The brief's SHAPES (Entities and Records of Memory's): the kinds stay tables written with the lane's project as
-  source. The FAMILY as a source: LANE-N2 (narrowed). The ids of actors an erase of a person should scrub (the old
+  source (an Entity beside the arm's row was tried and reverted: see the choice on plain tables, need LANE-N9). The
+  FAMILY's erase is served by the seat's key and the arm's lineage from the seat. The ids of actors an erase of a person should scrub (the old
   tree did): a row keyed by the person with `goes_with(people.person)` is the route; not built.
 - A contract's digest bound to a sealed note (the old admit refused an unsealed note or a digest that disagrees with
   its sealed text): needs the owning pack's read of the note by its names.
@@ -249,7 +255,7 @@ NOT kept, each with its reason:
   they meet; the fold then counts both. The one count across machines is the Line's issuer (G57, sentence 4).
 
 ## Needs of the core
-In `CORE-CHANGE-REQUESTS.md`: LANE-N1, LANE-N2 (narrowed), LANE-N3 (narrowed), LANE-N4 (filed by the first build); LANE-N5, LANE-N6 (filed by the mend run); NAMES-GAP[gpu-jobs] (a read of where an order may land); G57, G56, G76, G193 (the brief's,
+In `CORE-CHANGE-REQUESTS.md`: LANE-N1, LANE-N2 (served for the plain tables), LANE-N3 (narrowed), LANE-N4 (filed by the first build); LANE-N5, LANE-N6 (filed by the mend run); LANE-N9 (filed by the run after landing 88); NAMES-GAP[gpu-jobs] (a read of where an order may land); G57, G56, G76, G193 (the brief's,
 not filed again). Built since the brief and used here: a job armed for one row (`When::PerArming`), a hook that
 reads its own pack's Settings and asks `run_before`, the receipt's word, an erase that reaches a row of a pack's
 own table, the Owners told to a body.
