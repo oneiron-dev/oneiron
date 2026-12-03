@@ -212,8 +212,8 @@ pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
                 // the next try.
                 Landing::Landed(written) => return Ok(Answer { output: output(&written), ..Answer::default() }.ending_in(words::LANDED).then(NextMove::TryAgainAfter { after_ms: 0, left: BOARD_STEP.to_vec() })),
                 Landing::Again(check) => failed = Some(check),
-                // The act answered the fold's asks and owed the next in its own batch.
-                Landing::GaveUp(word) => return Ok(Answer::default().then(NextMove::GiveUp { word })),
+                // The act ended the fold with its word; the try answers its asks and owes the next with that word.
+                Landing::GaveUp(word) => return give_up(word),
             },
             InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
             InnerCall::DoneNotAtHand(_) | InnerCall::Refused(_) => return give_up(words::WRITER_UNREACHABLE),
@@ -239,7 +239,7 @@ fn tries_of(call: &Call<'_>) -> u32 {
 /// on it, runs again after the Owner's yes and receives the unkept answer (an act above a held call waits at any
 /// depth, and the Gate hands an unkept answer once to the act that waits on it). A reply that fails its checks is
 /// answered `Again` up to `fold.tries`, then the fold ends `fold.kept_raw` and the raw window stays. A fold that ends
-/// unlanded answers its asks and owes the one that waited in this act's batch.
+/// unlanded answers `GaveUp(word)`, and the work's try answers its asks and owes the one that waited.
 pub(crate) fn land_fold(call: &Call<'_>, args: LandOrder) -> Result<Answer, Refusal> {
     // The core tells `run_of_act` None to an act that was held or waited and runs later (shared core page 24, item
     // 4): the land act after the Owner's yes. A run named is the work's; NEED[FOLD-LAND-RUN-AFTER-HOLD].
@@ -250,7 +250,9 @@ pub(crate) fn land_fold(call: &Call<'_>, args: LandOrder) -> Result<Answer, Refu
     let LandOrder { order, failed, number } = args;
     let failed = failed.as_deref().and_then(|name| SummaryCheck::ALL.iter().copied().find(|check| check.as_str() == name));
     let span = order.turns.get(order.from as usize..=order.through as usize).filter(|span| span.len() == order.versions.len()).ok_or_else(|| unreadable("the order's span"))?;
-    let give_up = |word| answered_and_next(call, &order, order.from, None, Answer { output: output(&Landing::GaveUp(word)), ..Answer::default() });
+    // A give-up answers with its word and leaves the asks to the work's try, which answers them with that word: an
+    // ask deleted here would withhold this act's kept answer, and every earlier attempt's, from the work's next try.
+    let give_up = |word| Ok(Answer { output: output(&Landing::GaveUp(word)), ..Answer::default() });
     let mut texts = Vec::with_capacity(span.len());
     for (turn, version) in span.iter().zip(&order.versions) {
         match call.view.get(turn) {

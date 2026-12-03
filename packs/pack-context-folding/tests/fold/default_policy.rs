@@ -80,11 +80,10 @@ fn under_the_default_policy_fold_tries_bounds_the_attempts_asked_and_no_ask_is_l
     through_back_offs(&mut vault);
     through_back_offs(&mut vault);
     assert_eq!(heard_count(&heard), 3, "three summaries asked, no fourth");
-    // The last attempt gives the fold up `fold.kept_raw` (sentence 7's word); the work's own end word is
-    // `fold.writer_unreachable` (the reading's LOW, NOT DONE: NOTES.md).
+    // The last attempt gives the fold up `fold.kept_raw` (sentence 7's word) and the work ends on it.
     let kept_raw = vault.tables_holding(b"fold.kept_raw");
     vault.reopen();
-    assert!(kept_raw.iter().any(|table| table == "gate.call (gate.call)"), "the last attempt ended fold.kept_raw: {kept_raw:?}");
+    assert!(kept_raw.iter().any(|table| table == "run.try (run.try)"), "the work ended fold.kept_raw: {kept_raw:?}");
     assert!(vault.open_asks().is_empty(), "no ask left open: {:?}", vault.open_asks());
     assert_eq!(epochs(&mut vault), 0, "nothing landed");
     assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::PENDING), 0, "the fold's ask is answered");
@@ -229,7 +228,8 @@ fn another_model_call_at_the_place_between_the_ask_and_the_yes_where_the_fill_tu
 /// A held writer's call names the hub's fill turn; the first walk at the place puts that turn while the call waits,
 /// so the Gate ends the call `gate.envelope_changed` and NO request leaves. UNDER THE DEFAULT POLICY (the Owner said
 /// yes to the land act and to the call) the land act that waited is told the call is not at hand and gives the fold
-/// up `fold.writer_unreachable`, its ask answered: nothing landed and nothing was paid. The fold lands at the agent's
+/// up `fold.writer_unreachable`; the work's next try reads that word, ends on it and answers the ask: nothing landed
+/// and nothing was paid. The fold lands at the agent's
 /// next ask ONLY under the Owner's row "reversible work never asks" (switched here with the Owner's own verb):
 /// there the new fold asks nobody and lands, and the core's later tries of the ended work send nothing more.
 #[test]
@@ -248,8 +248,10 @@ fn a_held_writers_call_the_gate_ended_sends_no_request_and_the_next_ask_lands_un
     vault.reopen();
     assert!(ended.iter().any(|table| table == "gate.receipt (gate.receipt)"), "the held call ended by its named row: {ended:?}");
     assert_eq!(heard.lock().unwrap().len(), 1, "only the Owner's own call: the yes sent no request");
-    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::PENDING), 0, "the land act gave the fold up and answered its ask");
-    assert!(!vault.tables_holding(b"fold.writer_unreachable").is_empty(), "given up by name");
+    through_back_offs(&mut vault);
+    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::PENDING), 0, "the land act gave the fold up and the work's try answered its ask");
+    let ended = vault.tables_holding(b"fold.writer_unreachable");
+    assert!(ended.iter().any(|table| table == "run.try (run.try)"), "the work ended on the land act's word: {ended:?}");
     vault.reopen();
     assert_eq!(epochs(&mut vault), 0, "nothing landed");
     assert!(vault.open_asks().is_empty(), "no ask stays open: {:?}", vault.open_asks());
