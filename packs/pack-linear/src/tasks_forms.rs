@@ -271,6 +271,16 @@ pub struct ReviseArgs {
     pub expected: Option<u32>,
 }
 
+/// What `tasks.revise` answers (NAMES[tasks]): the task, the brief's newest revision and the task's edit number
+/// after this revise, which the next revise of this pack names as `ReviseArgs::expected`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Revised {
+    pub task: Id,
+    pub revision: u32,
+    #[serde(default, deserialize_with = "tail")]
+    pub edits: u32,
+}
+
 impl ReviseArgs {
     /// A revise of the line alone, at the edit number told.
     pub fn line(task: Id, line: String, expected: u32) -> ReviseArgs {

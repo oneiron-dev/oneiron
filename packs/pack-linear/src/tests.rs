@@ -246,6 +246,81 @@ mod merge_rules {
         assert_eq!(merge::refuse_while_pending(&pending).expect_err("refused").word, crate::words::PUSH_PENDING);
         assert_eq!(merge::refuse_while_pending(&agreed(&fields("t", None))), Ok(()));
     }
+
+    /// Linear's side after a create: the fields as sent, with Linear's priority 0. The vault's side is the same with
+    /// no priority (`tasks` keeps none).
+    fn after_a_create() -> (LinkRow, Fields) {
+        let linear = Fields { priority: Some(0), ..fields("t", Some("d0")) };
+        (agreed(&linear), Fields { priority: None, ..linear })
+    }
+
+    /// One inbound change through the merge and the title's step, as the body runs them (Linear wins no title here).
+    fn pulled(link: &LinkRow, ours: &Fields, event: &str, at: u64, theirs: Fields) -> (LinkRow, ApplyHow) {
+        let change = change(event, at, theirs);
+        let inbound = merge::inbound(link, &task(), ours, 1, &change, false);
+        merge::after_title(&inbound, link, ours, &change, None).expect("a new change")
+    }
+
+    /// The second reading's MED on the mirror fields (old `task_verb/linear_store.rs` lines 131 to 145 and 219 to
+    /// 222): a change made only in Linear to a mirror field updates the link's mirror and is no clash, however often
+    /// Linear moves it; a clash is only where both sides moved the same field since the base.
+    fn a_change_made_only_in_linear_updates_the_mirror(field: Field, set: fn(Fields, &str) -> Fields) {
+        let (link, ours) = after_a_create();
+        let (first, how) = pulled(&link, &ours, "e1", 200, set(ours.clone(), "linear-1"));
+        assert_eq!((how, first.clashes.len()), (ApplyHow::Applied, 0), "{field:?}: moved in Linear alone, applied to the mirror");
+        assert_eq!(first.mirror.get(&field), Some(&field_hash(ours.value(field).as_deref())), "{field:?}: the mirror holds the vault's side it stood on");
+        let (second, how) = pulled(&first, &ours, "e2", 300, set(ours.clone(), "linear-2"));
+        assert_eq!((how, second.clashes.len()), (ApplyHow::Applied, 0), "{field:?}: moved in Linear alone again, still no clash");
+        let moved = set(ours.clone(), "the vault's own");
+        let (third, how) = pulled(&second, &moved, "e3", 400, set(ours.clone(), "linear-3"));
+        assert_eq!((how, third.clashes.iter().map(|c| c.field).collect::<Vec<_>>()), (ApplyHow::ClashKept, vec![field]), "{field:?}: both sides moved it: a clash");
+    }
+
+    #[test]
+    fn a_description_changed_only_in_linear_updates_the_mirror_and_is_no_clash() {
+        a_change_made_only_in_linear_updates_the_mirror(Field::Description, |f, v| Fields { description: Some(v.into()), ..f });
+    }
+
+    #[test]
+    fn an_assignee_changed_only_in_linear_updates_the_mirror_and_is_no_clash() {
+        a_change_made_only_in_linear_updates_the_mirror(Field::AssigneeRef, |f, v| Fields { assignee_ref: Some(v.into()), ..f });
+    }
+
+    #[test]
+    fn a_status_changed_only_in_linear_updates_the_mirror_and_is_no_clash() {
+        a_change_made_only_in_linear_updates_the_mirror(Field::Status, |f, v| Fields { status: v.into(), ..f });
+    }
+
+    /// The second reading's LOW on priority: `tasks` gives none, Linear holds 0 after a create. The vault's side of
+    /// a field it does not read is the base it last agreed on: a priority set in Linear is no clash, twice over.
+    #[test]
+    fn a_priority_set_only_in_linear_is_no_clash_while_tasks_gives_none() {
+        let (link, ours) = after_a_create();
+        let (first, how) = pulled(&link, &ours, "e1", 200, Fields { priority: Some(2), ..ours.clone() });
+        assert_eq!((how, first.clashes.len()), (ApplyHow::Applied, 0));
+        let (_, how) = pulled(&first, &ours, "e2", 300, Fields { priority: Some(3), ..ours.clone() });
+        assert_eq!(how, ApplyHow::Applied);
+        // A push of the vault's side is unchanged: the priority it does not read is no change to send.
+        assert_eq!(merge::plan_push(&first, &task(), &ours, 1), PushPlan::Unchanged);
+    }
+
+    /// The second reading's MED on the edit number: a bind, an unbind and a mapping edit keep the counts `tasks` told.
+    #[test]
+    fn a_link_made_again_keeps_the_counts_tasks_told() {
+        let told = LinkRow { changes_told: 4, told_edits: 3, ..agreed(&fields("t", None)) };
+        let kept = told.told_counts();
+        assert_eq!((kept.changes_told, kept.told_edits, kept.issue, kept.base.len()), (4, 3, None, 0));
+    }
+
+    /// The pack's own revise of the line answers the task's next edit number: it is the one the next revise names.
+    #[test]
+    fn the_edit_number_tasks_answers_to_the_packs_own_revise_is_kept() {
+        use core_pack_api::InnerCall;
+        let answered = postcard::to_allocvec(&crate::tasks_forms::Revised { task: task(), revision: 1, edits: 2 }).expect("bytes");
+        assert_eq!(crate::body::edits_after_revise(InnerCall::Done(answered), 1), Some(2));
+        let moved = core_pack_api::base::register::Refusal::new(core_pack_api::base::register::Name::new("tasks.moved_since_read"), "moved");
+        assert_eq!(crate::body::edits_after_revise(InnerCall::Refused(moved), 1), None);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

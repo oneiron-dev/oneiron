@@ -77,10 +77,14 @@ pub struct Decision {
 }
 
 pub fn decide(base: &BTreeMap<Field, Id>, task: &Fields, issue: &Fields) -> Decision {
+    decide_sides(base, &task.hashes(), &issue.hashes())
+}
+
+/// The same decision on each side's hashes (the vault's side as [`vault_side`] reads it).
+pub fn decide_sides(base: &BTreeMap<Field, Id>, task: &BTreeMap<Field, Id>, issue: &BTreeMap<Field, Id>) -> Decision {
     let mut decision = Decision::default();
     for field in Field::ALL {
-        let task_hash = field_hash(task.value(field).as_deref());
-        let issue_hash = field_hash(issue.value(field).as_deref());
+        let (task_hash, issue_hash) = (task[&field], issue[&field]);
         let base_hash = base.get(&field);
         let task_moved = base_hash != Some(&task_hash);
         let issue_moved = base_hash != Some(&issue_hash);
@@ -91,6 +95,30 @@ pub fn decide(base: &BTreeMap<Field, Id>, task: &Fields, issue: &Fields) -> Deci
         }
     }
     decision
+}
+
+/// The vault's side of each field as the merge reads it: the hash of the vault's value, but the base it last agreed
+/// on for a mirror field the vault has not moved since Linear alone changed it (the link's `mirror`), and for the
+/// priority while `tasks` gives none (an unread field: Linear's 0 after a create is no move of the vault's).
+pub fn vault_side(link: &LinkRow, task: &Fields) -> BTreeMap<Field, Id> {
+    let mut side = task.hashes();
+    let unmoved = |field: &Field, hash: &Id| link.mirror.get(field) == Some(hash) || (*field == Field::Priority && task.priority.is_none());
+    for (field, hash) in side.iter_mut() {
+        if let Some(base) = link.base.get(field).filter(|_| unmoved(field, hash)) {
+            *hash = *base;
+        }
+    }
+    side
+}
+
+/// The mirror after one inbound change: a mirror field Linear alone won holds the vault's hash it stood on; an entry
+/// the vault moved off, a clashed field and a field both sides agree on again hold none.
+fn mirrored(link: &LinkRow, task: &Fields, wins: &BTreeSet<Field>, held: &[FieldClash], base: &BTreeMap<Field, Id>) -> BTreeMap<Field, Id> {
+    let ours = task.hashes();
+    let mut mirror: BTreeMap<Field, Id> = link.mirror.iter().filter(|(field, hash)| ours.get(field) == Some(hash)).map(|(f, h)| (*f, *h)).collect();
+    mirror.extend(wins.iter().filter(|field| **field != Field::Title).map(|field| (*field, ours[field])));
+    mirror.retain(|field, hash| !held.iter().any(|c| c.field == *field) && base.get(field) != Some(hash));
+    mirror
 }
 
 /// The clashes that still block a push: the task's side still holds the value that clashed (old
@@ -159,7 +187,7 @@ pub fn inbound(link: &LinkRow, task: &Id, task_fields: &Fields, task_revision: u
         let how = if blocking(link, task_fields).is_empty() { ApplyHow::NoopEcho } else { ApplyHow::ClashKept };
         return Inbound { how, wins: BTreeSet::new(), merged: task_fields.clone(), link: None, operation };
     }
-    let mut decision = decide(&link.base, task_fields, &change.fields);
+    let mut decision = decide_sides(&link.base, &vault_side(link, task_fields), &change.fields.hashes());
     let pending = pending_resolution(link, task_fields, &change.fields);
     decision.clashes.retain(|c| !pending.contains(&c.field));
     decision.issue_wins.retain(|f| !pending.contains(f));
@@ -174,10 +202,12 @@ pub fn inbound(link: &LinkRow, task: &Id, task_fields: &Fields, task_revision: u
         ApplyHow::NoopEcho
     };
     // The linked issue's identity is the link's, never the input's: a change moves no team and no identifier.
+    let base = rebased(&link.base, &change.fields, &held);
     let updated = LinkRow {
         task_revision,
         issue_updated_at_ms: change.updated_at_ms.max(link.issue_updated_at_ms),
-        base: rebased(&link.base, &change.fields, &held),
+        mirror: mirrored(link, task_fields, &decision.issue_wins, &held, &base),
+        base,
         remote: change.fields.hashes(),
         clashes: held,
         last_operation: Some(operation),
@@ -186,6 +216,37 @@ pub fn inbound(link: &LinkRow, task: &Id, task_fields: &Fields, task_revision: u
         ..link.clone()
     };
     Inbound { how, wins: decision.issue_wins, merged, link: Some(updated), operation }
+}
+
+/// The link and the receipt's how after the body tried Linear's title through `tasks.revise` (`title`: `None` when
+/// Linear did not win the title; `Some(Some(edits))` when `tasks` revised the line and answered its edit number;
+/// `Some(None)` when it refused or held the revise: Linear's title stays a clash and the title's base stands).
+/// `None` for a replay, which changes no row.
+pub fn after_title(inbound: &Inbound, link: &LinkRow, task_fields: &Fields, change: &IssueChange, title: Option<Option<u32>>) -> Option<(LinkRow, ApplyHow)> {
+    let mut next = inbound.link.clone()?;
+    let mut how = inbound.how;
+    match title {
+        Some(Some(edits)) => next.told_edits = edits,
+        Some(None) => {
+            let field = Field::Title;
+            next.clashes.push(FieldClash { field, task_hash: field_hash(task_fields.value(field).as_deref()), issue_hash: field_hash(change.fields.value(field).as_deref()) });
+            match link.base.get(&field) {
+                Some(hash) => next.base.insert(field, *hash),
+                None => next.base.remove(&field),
+            };
+            how = ApplyHow::ClashKept;
+        }
+        None => {}
+    }
+    Some((next, how))
+}
+
+impl LinkRow {
+    /// What a bind, an unbind or a mapping edit keeps of the link that stood: the counts `tasks` told (the key of each
+    /// owed change's work, and the edit number the next revise of the line names); every other field starts again.
+    pub fn told_counts(&self) -> LinkRow {
+        LinkRow { changes_told: self.changes_told, told_edits: self.told_edits, ..LinkRow::default() }
+    }
 }
 
 /// What a push of a task should do (old `push_task`, `create_linked_issue`, `push_linked_issue`).
@@ -215,7 +276,7 @@ pub fn plan_push(link: &LinkRow, task: &Id, task_fields: &Fields, task_revision:
     }
     let stale = task_revision < link.task_revision;
     let resolving = link.clashes.iter().any(|c| field_hash(task_fields.value(c.field).as_deref()) != c.task_hash);
-    let unchanged = !resolving && task_fields.hashes() == link.base;
+    let unchanged = !resolving && vault_side(link, task_fields) == link.base;
     if stale || unchanged || link.last_operation == Some(operation) {
         return PushPlan::Unchanged;
     }

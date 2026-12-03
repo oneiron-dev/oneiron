@@ -9,7 +9,7 @@
 use crate::declaration::declaration;
 use crate::forms::*;
 use crate::merge;
-use crate::tasks_forms::{ReviseArgs, TaskSeen, TaskState, TrackerChanged, TrackerHow, TrackerTold};
+use crate::tasks_forms::{ReviseArgs, Revised, TaskSeen, TaskState, TrackerChanged, TrackerHow, TrackerTold};
 use crate::wire::{self, Mapping};
 use crate::{JOB_PULL, PACK, keys, kinds, ports, verbs, words};
 use core_pack_api::base::fingerprint::Id;
@@ -187,13 +187,12 @@ impl LinearBody {
         }
         // The link's generation only goes up (an unbind keeps the row): an old expected revision never reads as
         // current again, and a create of this generation is a new operation.
-        let changes_told = before.as_ref().map_or(0, |link| link.changes_told);
-        let generation = before.map_or(1, |link| link.mapping_revision.saturating_add(1));
+        let generation = before.as_ref().map_or(1, |link| link.mapping_revision.saturating_add(1));
         let claim = match &args.issue {
             Some(issue) => self.claim_issue(cx, view, core, &issue.issue_id, &args.task, task_row.place)?,
             None => Batch::new(),
         };
-        let link = LinkRow { task: Some(args.task), issue: args.issue, mapping_revision: generation, owed: true, changes_told, ..LinkRow::default() };
+        let link = LinkRow { task: Some(args.task), issue: args.issue, mapping_revision: generation, owed: true, ..before.as_ref().map(LinkRow::told_counts).unwrap_or_default() };
         let batch = self.put_link(cx, view, core, &args.task, task_row.place, &link)?.and(claim);
         done(&Self::state(args.task, &link), batch)
     }
@@ -267,7 +266,7 @@ impl LinearBody {
     }
 
     fn unbound(task: Id, link: &LinkRow) -> LinkRow {
-        LinkRow { task: Some(task), opted_out: true, mapping_revision: link.mapping_revision.saturating_add(1), changes_told: link.changes_told, ..LinkRow::default() }
+        LinkRow { task: Some(task), opted_out: true, mapping_revision: link.mapping_revision.saturating_add(1), ..link.told_counts() }
     }
 
     fn read_mapping(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: TaskRef) -> Result<Answer, Refusal> {
@@ -316,17 +315,17 @@ impl LinearBody {
                 self.issue_free(cx, &issue)?;
                 issue_rows = self.claim_issue(cx, view, core, &issue.issue_id, &args.task, task_row.place)?;
                 // A link with no common base: every field that differs at the next change is a clash.
-                LinkRow { task: Some(args.task), issue: Some(issue), mapping_revision: revision, changes_told: current.changes_told, ..LinkRow::default() }
+                LinkRow { task: Some(args.task), issue: Some(issue), mapping_revision: revision, ..current.told_counts() }
             }
             MappingOp::Unlink => {
                 issue_rows = self.release_issue(cx, view, core, &args.task, &current, task_row.place)?;
-                LinkRow { task: Some(args.task), opted_out: true, mapping_revision: revision, changes_told: current.changes_told, ..LinkRow::default() }
+                LinkRow { task: Some(args.task), opted_out: true, mapping_revision: revision, ..current.told_counts() }
             }
             MappingOp::Mirror => {
                 if current.issue.is_some() && !current.opted_out {
                     return Err(Refusal::new(words::ALREADY_BOUND, "the task is linked already"));
                 }
-                LinkRow { task: Some(args.task), mapping_revision: revision, owed: true, changes_told: current.changes_told, ..LinkRow::default() }
+                LinkRow { task: Some(args.task), mapping_revision: revision, owed: true, ..current.told_counts() }
             }
         };
         let mut batch = self.put_link(cx, view, core, &args.task, task_row.place, &next)?.and(issue_rows);
@@ -418,26 +417,18 @@ impl LinearBody {
         };
         let fields = Self::task_fields(&seen);
         let revision = link.task_revision;
-        let mut inbound = merge::inbound(&link, &task, &fields, revision, &change, seen_before);
-        let Some(mut next) = inbound.link.take() else { return done(&Applied { task: Some(task), how: inbound.how }, Batch::new()) };
+        let inbound = merge::inbound(&link, &task, &fields, revision, &change, seen_before);
         // The title alone is applied, through `tasks.revise` of the task's LINE at the edit number `tasks` told last
-        // (`ReviseArgs::expected`). The description, the priority, the assignee and the status are MIRROR fields: they
-        // stand in this pack's row (`remote`, and a clash while the vault's value differs) and never move the task
-        // (old `task_verb/linear_store.rs` `apply_issue_fields`: the label from the title, "Preserve ... every engine
-        // field"). An inbound status authors no end of a task and an inbound assignee sets no holder.
-        let mut how = inbound.how;
-        for field in inbound.wins.clone() {
-            let applied = field == Field::Title && self.call_tasks(cx, core, "tasks.revise", &ReviseArgs::line(task, inbound.merged.title.clone(), link.told_edits));
-            if !applied {
-                let clash = FieldClash { field, task_hash: merge::field_hash(fields.value(field).as_deref()), issue_hash: merge::field_hash(change.fields.value(field).as_deref()) };
-                next.clashes.push(clash);
-                match link.base.get(&field) {
-                    Some(hash) => next.base.insert(field, *hash),
-                    None => next.base.remove(&field),
-                };
-                how = ApplyHow::ClashKept;
-            }
-        }
+        // (`ReviseArgs::expected`); the number `tasks` answers is the next one named. The description, the priority,
+        // the assignee and the status are MIRROR fields: a change made only in Linear updates the link's mirror and
+        // never moves the task (old `task_verb/linear_store.rs` `apply_issue_fields`: the label from the title,
+        // "Preserve ... every engine field"). An inbound status authors no end of a task and an inbound assignee sets
+        // no holder.
+        let title = inbound.wins.contains(&Field::Title).then(|| {
+            let revise = ReviseArgs::line(task, inbound.merged.title.clone(), link.told_edits);
+            edits_after_revise(core.call_verb(&Name::new("tasks.revise"), &Self::tasks_input(cx, &revise)), link.told_edits)
+        });
+        let Some((next, how)) = merge::after_title(&inbound, &link, &fields, &change, title) else { return done(&Applied { task: Some(task), how: inbound.how }, Batch::new()) };
         let mut batch = self.put_link(cx, view, core, &task, row.place, &next)?;
         let event = EventRow { task, kind: EventKind::Pull, direction: Direction::IssueToTask, digest, how, at: cx.at, content: Some(content) };
         if let Some(more) = self.put_event(cx, view, core, row.place, &event)? {
@@ -450,13 +441,6 @@ impl LinearBody {
             ApplyHow::NoopEcho => words::NOOP_ECHO,
         };
         Ok(Answer { ends_in: Some(word), ..done(&Applied { task: Some(task), how }, batch)? })
-    }
-
-    /// One call of a verb of `tasks`: done is applied; a refusal (`tasks.moved_since_read`: the owner's newer edit
-    /// wins) or a held act leaves the field as a clash in the link's row, never retried here: the next
-    /// `TrackerChanged` carries the new edit number.
-    fn call_tasks<T: Serialize>(&self, cx: &ActContext, core: &dyn CoreCalls, verb: &'static str, args: &T) -> bool {
-        matches!(core.call_verb(&Name::new(verb), &Self::tasks_input(cx, args)), InnerCall::Done(_) | InnerCall::DoneNotAtHand(_))
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -700,5 +684,17 @@ impl CompiledBody for LinearBody {
 
     fn hook(&self, hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Err(no_such_entry(hook))
+    }
+}
+
+/// The task's edit number after the pack's own revise of the line: the number `tasks` answers (`Revised::edits`), the
+/// one told when the answer is not at hand, `None` when the revise was refused (`tasks.moved_since_read`: the
+/// Owner's newer edit wins) or held: Linear's title then stays a clash, never retried here (the next
+/// `TrackerChanged` carries the new edit number).
+pub(crate) fn edits_after_revise(answer: InnerCall, told: u32) -> Option<u32> {
+    match answer {
+        InnerCall::Done(bytes) => Some(postcard::from_bytes::<Revised>(&bytes).map_or(told, |revised| revised.edits)),
+        InnerCall::DoneNotAtHand(_) => Some(told),
+        _ => None,
     }
 }

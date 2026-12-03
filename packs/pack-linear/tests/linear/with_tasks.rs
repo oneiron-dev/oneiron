@@ -75,6 +75,9 @@ fn the_forms_of_tasks_this_pack_spells_are_the_real_packs_byte_for_byte() {
     let ours: pack_linear::tasks_forms::TrackerChanged = postcard::from_bytes(&bytes).expect("this pack's form");
     assert_eq!((ours.task, ours.place, ours.edits), (task, Some(home()), 7));
     assert_eq!(postcard::to_allocvec(&ours).expect("bytes"), bytes, "the port's request's bytes are the real form's");
+    let revised = pack_tasks::forms::Revised { task, revision: 2, edits: 5 };
+    let ours: pack_linear::tasks_forms::Revised = postcard::from_bytes(&postcard::to_allocvec(&revised).expect("bytes")).expect("this pack's form");
+    assert_eq!((ours.task, ours.revision, ours.edits), (task, 2, 5), "the revise's answer reads in this pack's form, its edit number too");
     let mut vault = installed_with_tasks();
     let made = a_task(&mut vault, "read me back", home());
     let seen: pack_linear::tasks_forms::TaskSeen = vault.owner(pack_tasks::verbs::GET, &TaskRef { task: made }, home());

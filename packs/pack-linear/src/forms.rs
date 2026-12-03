@@ -138,6 +138,11 @@ pub struct LinkRow {
     /// at this number and no other (0: a task never revised, or none told yet).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub told_edits: u32,
+    /// For each mirror field Linear alone changed last: the hash of the vault's value then. While the vault's value
+    /// hashes the same, the vault has not moved that field since the base (old `task_verb/linear_store.rs` read the
+    /// task's side of a mirror field from the mirror it kept).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mirror: BTreeMap<Field, Id>,
 }
 
 fn is_zero<N: Default + PartialEq>(n: &N) -> bool {
