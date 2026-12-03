@@ -215,9 +215,10 @@ fn the_reader_budget_keeps_the_critical_row_first() {
     let words = "the heron stood in the shallows of the river at dawn";
     let tokens = tiktoken_rs::o200k_base_singleton().count_ordinary(words) as u64;
     let mut served = vec![row(b"ordinary", words), row(b"critical", words), row(b"empty", "")];
-    let cut = cut_to_reader_budget(&mut served, tokens, &|row: &Served| row.key.key == b"critical");
+    let (cut, longer_than_budget) = cut_to_reader_budget(&mut served, tokens, &|row: &Served| row.key.key == b"critical");
     assert_eq!(served.iter().map(|row| row.key.key.as_slice()).collect::<Vec<_>>(), vec![b"critical".as_slice(), b"empty"], "the critical row, then a row that still fits");
     assert_eq!(cut.iter().map(|cut| (cut.key.key.as_slice(), cut.why)).collect::<Vec<_>>(), vec![(b"ordinary".as_slice(), CutWhy::ReaderBudget)]);
+    assert!(longer_than_budget.is_empty(), "the ordinary row fits the whole budget; only the room was taken: {longer_than_budget:?}");
 }
 
 /// A claim whose body does not decode is out of the scope: it is not served and fails no read, and its key is named
@@ -248,10 +249,10 @@ fn an_entity_is_served_by_its_label_and_its_long_document_is_not_counted() {
     assert_eq!(reply.rows.iter().map(|row| (row.key.clone(), row.text.as_str())).collect::<Vec<_>>(), vec![(heron.0, "the heron")], "cut: {:?}", reply.cut);
 }
 
-/// A Continue offers again, first, the rows the reader's budget cut (they were not served); a row served is passed
-/// over for good, and so is a row the budget cut on two steps running: a third step neither serves nor names it.
+/// A row longer than the reader's whole budget is cut and named once, then passed over for good: no Continue offers
+/// it again without end, and the next step serves the row not yet served.
 #[test]
-fn a_continue_offers_again_first_the_rows_the_reader_budget_cut_and_passes_over_one_cut_twice() {
+fn a_continue_passes_over_for_good_a_row_longer_than_the_whole_reader_budget() {
     let long = (RowKey::new(TABLE_ENTITY, id(b"long").to_stored().to_vec()), entity("memory.entity", &"heron ".repeat(40), &[]));
     let short = |name: &[u8]| (RowKey::new(TABLE_ENTITY, id(name).to_stored().to_vec()), entity("memory.entity", "a heron", &[]));
     let (b, c) = (short(b"b"), short(b"c"));
@@ -259,11 +260,34 @@ fn a_continue_offers_again_first_the_rows_the_reader_budget_cut_and_passes_over_
     let asked = AskArgs { rows: Some(2), reader_tokens: Some(10), ..light("heron") };
     let first = super::step::step(&cx(), &NoRows, &core, &StepArgs { handle: None, step: Step::Search(asked) }).expect("a search");
     assert_eq!(first.rows.iter().map(|row| row.key.clone()).collect::<Vec<_>>(), vec![b.0.clone()]);
+    assert!(first.cut.iter().any(|cut| cut.key == long.0 && cut.why == CutWhy::ReaderBudget), "the long row is named as cut: {:?}", first.cut);
     let next = super::step::step(&cx(), &NoRows, &core, &StepArgs { handle: first.handle, step: Step::Continue }).expect("a continue");
     assert_eq!(next.rows.iter().map(|row| row.key.clone()).collect::<Vec<_>>(), vec![c.0.clone()], "the row not yet served");
-    assert!(next.cut.iter().any(|cut| cut.key == long.0 && cut.why == CutWhy::ReaderBudget), "the row the budget cut is offered again: {:?}", next.cut);
-    let third = super::step::step(&cx(), &NoRows, &core, &StepArgs { handle: next.handle, step: Step::Continue }).expect("a continue");
-    assert!(third.rows.iter().all(|row| row.key != long.0) && third.cut.iter().all(|cut| cut.key != long.0), "cut twice, passed over: {:?}", third.cut);
+    assert!(next.cut.iter().all(|cut| cut.key != long.0), "longer than the whole budget: passed over for good: {:?}", next.cut);
+}
+
+/// Rows that fit the reader's budget and were cut only because the rows ranked above them filled it are never passed
+/// over: with the default rows (20) and a budget that holds 2 rows, the steps serve every row once, in rank order,
+/// and drop none.
+#[test]
+fn continues_serve_once_in_rank_order_every_row_the_budget_cut_for_want_of_room() {
+    let label = |n: usize| format!("heron number {}", ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty"][n]);
+    let tokenizer = tiktoken_rs::o200k_base_singleton();
+    let cost = |n: usize| tokenizer.count_ordinary(&label(n)) as u64;
+    let rows: Vec<(RowKey, Row)> = (0..20).map(|n| (RowKey::new(TABLE_ENTITY, id(label(n).as_bytes()).to_stored().to_vec()), entity("memory.entity", &label(n), &[]))).collect();
+    assert!((0..20).all(|n| cost(n) == cost(0)), "every row costs the same, so the budget holds exactly 2");
+    let core = Records::handing(BTreeMap::new(), rows.clone());
+    let asked = AskArgs { reader_tokens: Some(2 * cost(0)), ..light("heron") };
+    let mut reply = super::step::step(&cx(), &NoRows, &core, &StepArgs { handle: None, step: Step::Search(asked) }).expect("a search");
+    let mut served = Vec::new();
+    for _ in 0..=10 {
+        assert!(reply.rows.len() <= 2, "the budget holds 2 rows: {:?}", reply.rows.len());
+        assert!(crate::tests::an_older_callers_copy_of_the_reply::reads_exactly(&reply), "a caller's copy of the frozen form reads every step's reply");
+        served.extend(reply.rows.iter().map(|row| row.key.clone()));
+        reply = super::step::step(&cx(), &NoRows, &core, &StepArgs { handle: reply.handle, step: Step::Continue }).expect("a continue");
+    }
+    assert_eq!(served, rows.iter().map(|row| row.0.clone()).collect::<Vec<_>>(), "every row once, in rank order, none dropped");
+    assert!(reply.rows.is_empty(), "a step after the last serves nothing");
 }
 
 /// A reply whose every row the reader's budget cut does not say `full`: it is `degraded`, empty for
