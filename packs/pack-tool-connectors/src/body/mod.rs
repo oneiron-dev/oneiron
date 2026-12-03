@@ -40,15 +40,7 @@ impl ToolsBody {
         let mut b = ParseBounds::default();
         let set = self.setting(cx, &keys::PARSE_BOUNDS);
         let Some(map) = set.as_map() else { return b };
-        for (name, field) in [
-            ("document_bytes", &mut b.document_bytes),
-            ("schema_bytes", &mut b.schema_bytes),
-            ("manifest_bytes", &mut b.manifest_bytes),
-            ("reply_bytes", &mut b.reply_bytes),
-            ("schema_depth", &mut b.schema_depth),
-            ("ref_depth", &mut b.ref_depth),
-            ("nodes", &mut b.nodes),
-        ] {
+        for (name, field) in b.entries() {
             if let Some(n) = map.get(name).and_then(Value::as_int).and_then(|n| usize::try_from(n).ok()) {
                 *field = n;
             }

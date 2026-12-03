@@ -48,7 +48,7 @@ fn the_three_guards_are_risky_keys_at_their_strictest_and_the_parsers_bounds_are
     let bounds = key(&keys::PARSE_BOUNDS);
     assert!(bounds.set_by == SetBy::Normal);
     let map = bounds.default.as_map().expect("a map");
-    let expected = [("document_bytes", 16_777_216), ("schema_bytes", 65_536), ("manifest_bytes", 4_194_304), ("reply_bytes", 16_777_216), ("schema_depth", 128), ("ref_depth", 8), ("nodes", 20_000)];
+    let expected = [("document_bytes", 16_777_216), ("schema_bytes", 65_536), ("manifest_bytes", 4_194_304), ("reply_bytes", 16_777_216), ("schema_depth", 128), ("ref_depth", 8), ("nodes", 20_000), ("typescript_bytes", 16_384), ("typescript_depth", 32)];
     assert_eq!(map.iter().map(|(name, value)| (name.as_str(), value.as_int().expect("an Int"))).collect::<Vec<_>>(), { let mut e = expected.to_vec(); e.sort(); e });
 }
 
@@ -89,4 +89,17 @@ fn a_write_or_destructive_call_that_may_have_left_is_never_sent_again_and_a_read
     let decl = declaration();
     assert!(decl.never_sent_again.contains(&(ports::EXIT, ports::EXIT_EFFECT)));
     assert!(!decl.never_sent_again.contains(&(ports::EXIT, ports::EXIT_READ)));
+}
+
+/// The listing's bound (`manifest_bytes`) counts every field of a tool that is kept: its header names and its
+/// request shapes grow the count as its schema does (reading MED, listing.rs:203).
+#[test]
+fn the_listing_bound_counts_the_header_names_and_the_request_shapes_of_a_tool() {
+    use crate::body::listing::{Listed, listed_bytes};
+    use crate::forms::{DataClass, ToolClass};
+    let bare = Listed { name: "t".into(), description: String::new(), input_schema: serde_json::json!({}), output_schema: None, header_parameters: Vec::new(), class: ToolClass::Read, data_ceiling: DataClass::Public, price_micros: None, http: None, stays_inside: false };
+    let base = listed_bytes(&bare);
+    let headers = Listed { header_parameters: vec!["x-a".into(), "x-bb".into()], ..bare.clone() };
+    let shapes = Listed { http: Some("0123456789".into()), ..bare.clone() };
+    assert_eq!((listed_bytes(&headers), listed_bytes(&shapes)), (base + 7, base + 10));
 }

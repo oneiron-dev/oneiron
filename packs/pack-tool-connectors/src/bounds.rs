@@ -25,9 +25,9 @@ pub struct ParseBounds {
     pub signature_nesting: usize,
     /// Not a key entry yet: how deep a Discovery document's `resources` may nest.
     pub resource_depth: usize,
-    /// Not a key entry yet: the longest TypeScript rendering served; a longer one is its fallback.
+    /// `typescript_bytes`: the longest TypeScript rendering served; a longer one is its fallback.
     pub typescript_bytes: usize,
-    /// Not a key entry yet: object nesting past this renders `unknown`.
+    /// `typescript_depth`: object nesting past this renders `unknown`.
     pub typescript_depth: usize,
     /// Not a key entry yet: the most compiled size of one reserved place's pattern.
     pub pattern_bytes: usize,
@@ -72,5 +72,23 @@ impl Default for ParseBounds {
             name_bytes: 256,
             metadata_bytes: 64 * 1024,
         }
+    }
+}
+
+impl ParseBounds {
+    /// The bounds the Setting `tools.parse.bounds` names, by entry: ONE list, read by the declaration for the
+    /// key's default and by the body for the value in force.
+    pub fn entries(&mut self) -> [(&'static str, &mut usize); 9] {
+        [
+            ("document_bytes", &mut self.document_bytes),
+            ("schema_bytes", &mut self.schema_bytes),
+            ("manifest_bytes", &mut self.manifest_bytes),
+            ("reply_bytes", &mut self.reply_bytes),
+            ("schema_depth", &mut self.schema_depth),
+            ("ref_depth", &mut self.ref_depth),
+            ("nodes", &mut self.nodes),
+            ("typescript_bytes", &mut self.typescript_bytes),
+            ("typescript_depth", &mut self.typescript_depth),
+        ]
     }
 }

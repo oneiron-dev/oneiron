@@ -52,3 +52,22 @@ fn the_owners_known_bad_patterns_flag_a_tool_and_every_answer_names_the_rules_th
     assert_eq!(seen, every);
     assert!(service.seen().is_empty(), "nothing reached the server");
 }
+
+/// The two bounds of the TypeScript rendering are entries of `tools.parse.bounds` (reading MED, declaration.rs:133):
+/// their defaults are today's numbers, and a value the Owner sets is the one the describe renders under.
+#[test]
+fn the_typescript_bounds_are_entries_of_the_parse_bounds_setting_and_the_describe_renders_under_them() {
+    let declared = pack_tool_connectors::declaration().keys.into_iter().find(|key| key.name == keys::PARSE_BOUNDS).expect("the key").default;
+    let map = declared.as_map().expect("a map");
+    assert_eq!((map.get("typescript_bytes"), map.get("typescript_depth")), (Some(&Value::Int(16 * 1024)), Some(&Value::Int(32))));
+    let service = server();
+    let mut vault = open(&service);
+    let server = register(&mut vault, "notes", &[READ]).server;
+    let asked = ToolRef { server, tool: "read_note".into() };
+    let before: ToolDescribed = vault.owner(verbs::DESCRIBE, &asked, home());
+    let mut narrow = map.clone();
+    narrow.insert("typescript_bytes".into(), Value::Int(4));
+    set(&mut vault, keys::PARSE_BOUNDS, Value::Map(narrow));
+    let after: ToolDescribed = vault.owner(verbs::DESCRIBE, &asked, home());
+    assert!(before.input_typescript.contains("id") && !after.input_typescript.contains("id"), "past the bound the rendering is its fallback: {:?} then {:?}", before.input_typescript, after.input_typescript);
+}

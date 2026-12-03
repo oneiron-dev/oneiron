@@ -131,17 +131,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
 /// The Setting keys. The three that guard outside text steering an agent, a secret leaving and data with no copy
 /// are RISKY; the cadence and the parsers' bounds are NORMAL.
 fn declared_keys() -> Vec<KeyDecl> {
-    let b = ParseBounds::default();
-    let entries = [
-        ("document_bytes", b.document_bytes),
-        ("schema_bytes", b.schema_bytes),
-        ("manifest_bytes", b.manifest_bytes),
-        ("reply_bytes", b.reply_bytes),
-        ("schema_depth", b.schema_depth),
-        ("ref_depth", b.ref_depth),
-        ("nodes", b.nodes),
-    ];
-    let bounds = Value::Map(entries.iter().map(|(name, n)| (name.to_string(), Value::Int(*n as i64))).collect::<BTreeMap<_, _>>());
+    let mut b = ParseBounds::default();
+    let bounds = Value::Map(b.entries().into_iter().map(|(name, n)| (name.to_string(), Value::Int(*n as i64))).collect::<BTreeMap<_, _>>());
     vec![
         KeyDecl::new(keys::CALL_UNQUALIFIED, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter).risky(),
         KeyDecl::new(keys::DESTRUCTIVE_PREVIEW, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).risky(),

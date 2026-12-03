@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One tool as a server lists it, before the screen.
+#[derive(Clone)]
 pub(crate) struct Listed {
     pub name: String,
     pub description: String,
@@ -27,6 +28,13 @@ pub(crate) struct Listed {
     pub http: Option<String>,
     /// The lister stated that a call reaches no person and no public outside the vault.
     pub stays_inside: bool,
+}
+
+/// The bytes of one listed tool that the listing's bound counts: every field of its shape that is kept, the
+/// header names and the request shapes among them.
+pub(crate) fn listed_bytes(tool: &Listed) -> usize {
+    let schemas = tool.input_schema.to_string().len() + tool.output_schema.as_ref().map_or(0, |schema| schema.to_string().len());
+    tool.name.len() + tool.description.len() + schemas + tool.header_parameters.iter().map(String::len).sum::<usize>() + tool.http.as_ref().map_or(0, String::len)
 }
 
 pub(crate) struct Listing {
@@ -221,7 +229,7 @@ impl ToolsBody {
         }
         let bounds = self.bounds(cx);
         // The whole listing is bounded like the old declaration of one server (`manifest_bytes`).
-        let size: usize = listing.tools.iter().map(|tool| tool.name.len() + tool.description.len() + tool.input_schema.to_string().len() + tool.output_schema.as_ref().map_or(0, |schema| schema.to_string().len())).sum();
+        let size: usize = listing.tools.iter().map(listed_bytes).sum();
         if size > bounds.manifest_bytes {
             return Err(refused(format!("the listing is past manifest_bytes ({}) of the Setting {}", bounds.manifest_bytes, keys::PARSE_BOUNDS)));
         }
