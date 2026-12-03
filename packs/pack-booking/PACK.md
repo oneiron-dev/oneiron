@@ -20,6 +20,9 @@ Booking lets someone outside the vault take a host's time on the host's terms.
 - `booking.reschedule` moves the same event to another offered slot (not after its start unless
   `booking.reschedule.after_start` is on); `booking.cancel` cancels it once. An Owner in person needs no token.
 - A cancel or a new time said in `calendar` is heard: the booking follows it.
+- THE INVITATION IS CLOSED UNTIL MAIL'S DRAFT SOURCES ITS RECIPIENTS. A page may name a mail account and the name is
+  kept; no invitation is drafted, armed or sent (the word of the close: `booking.invitation_not_offered`). What the
+  next point tells is the code kept for the run that opens it. `booking.read` answers no address of the booker.
 - The invitation: where the page names a mail account, a confirm pins the booker's address and that account on the
   booking's row and arms one invitation (a job that asks, an outbound send, through `calendar.invite.send`). A move
   and a cancel, also when heard from `calendar`, send the next one. It goes to the pinned booker alone, from the

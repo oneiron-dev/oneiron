@@ -41,7 +41,7 @@ fn a_member_with_no_power_at_the_pages_place_reads_no_hold_token_or_booking_and_
     assert_eq!(refusal_word(vault.call_as(&dan.key, verbs::BOOKING_READ, &BookingRef { booking: event }, elsewhere)), pack_booking::words::NO_SUCH_BOOKING.as_str());
     assert_eq!(refusal_word(vault.call_as(&dan.key, verbs::SLOTS, &query, elsewhere)), pack_booking::words::PAGE_GONE.as_str());
     assert_eq!(refusal_word(vault.call_as(&dan.key, verbs::CANCEL, &cancel, elsewhere)), pack_booking::words::NO_SUCH_BOOKING.as_str(), "the right cancel token, at another place");
-    let still: pack_booking::forms::BookingSeen = vault.owner(verbs::BOOKING_READ, &BookingRef { booking: event }, home());
+    let still: pack_booking::forms::BookingShown = vault.owner(verbs::BOOKING_READ, &BookingRef { booking: event }, home());
     assert_eq!(still.state, pack_booking::forms::BookingState::Confirmed, "nothing was cancelled from another place");
 
     // What stands before the erase: the booking's row, three token rows and four claims name the event; the

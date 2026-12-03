@@ -221,8 +221,35 @@ pub enum BookingState {
     CancelledByHost,
 }
 
-/// The answer of `booking.read`, and the body of a `booking.booking` row: ids, states and moments, and the one
-/// address its invitation goes to.
+/// The answer of `booking.read`: ids, states and moments, and no word and no address. Its ten fields are the first
+/// ten of [`BookingSeen`], in its order, so a reader that spells those ten reads it; the booker's address and the
+/// mail account the row pins are not answered.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BookingShown {
+    pub booking: Id,
+    pub page: Id,
+    pub event_type: Id,
+    pub start_utc: u64,
+    pub end_utc: u64,
+    pub state: BookingState,
+    /// `calendar`'s revision of the event when the pack last wrote it.
+    pub revision: u32,
+    /// The hosts bound to the slot: the digest of each host's key in the event type (no name in the row).
+    pub hosts: Vec<Id>,
+    pub confirmed_at: u64,
+    /// The place the booking stands at: the page's.
+    pub place: Place,
+}
+
+impl BookingShown {
+    /// What `booking.read` answers of a booking's row.
+    pub fn of(row: &BookingSeen) -> Self {
+        Self { booking: row.booking, page: row.page, event_type: row.event_type, start_utc: row.start_utc, end_utc: row.end_utc, state: row.state, revision: row.revision, hosts: row.hosts.clone(), confirmed_at: row.confirmed_at, place: row.place }
+    }
+}
+
+/// The body of a `booking.booking` row, read by the pack alone: what [`BookingShown`] answers, and the one address
+/// and the one mail account the booking's invitation is pinned to.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BookingSeen {
     pub booking: Id,
@@ -240,8 +267,7 @@ pub struct BookingSeen {
     pub place: Place,
     /// The booker's address as said at the confirm: the ONE recipient of this booking's invitation, pinned here.
     /// The invitation's job mails this address and no other, whoever the event's attendees are by then. The row
-    /// goes with the event's erase. Not skipped when empty: this form is also the postcard answer of
-    /// `booking.read`, which writes every field.
+    /// goes with the event's erase. No verb answers it: `booking.read` answers [`BookingShown`].
     #[serde(default)]
     pub booker: String,
     /// The mail account (mail's id) the invitation leaves from, pinned at the confirm from the page's terms; none:

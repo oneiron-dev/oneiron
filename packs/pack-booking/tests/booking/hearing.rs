@@ -3,11 +3,11 @@
 
 use super::*;
 use core_pack_api::rows::memory::{BeliefState, ClaimBody};
-use pack_booking::forms::{BookingRef, BookingSeen, BookingState, CancelAsk, Cancelled};
+use pack_booking::forms::{BookingRef, BookingShown, BookingState, CancelAsk, Cancelled};
 use pack_booking::kinds;
 use pack_calendar::forms::{EventPut, EventPutOutput, EventRef, EventSeen};
 
-fn read(vault: &mut Vault, booking: Id) -> BookingSeen {
+fn read(vault: &mut Vault, booking: Id) -> BookingShown {
     vault.owner(verbs::BOOKING_READ, &BookingRef { booking }, home())
 }
 

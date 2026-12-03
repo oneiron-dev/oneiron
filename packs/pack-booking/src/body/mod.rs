@@ -46,6 +46,20 @@ pub(crate) fn offered_while_money_is_closed(terms: &EventType) -> Result<(), Ref
     if terms.deposit.is_some() && !MONEY_PATH_OPEN { Err(deposit_not_offered()) } else { Ok(()) }
 }
 
+/// THE INVITATION IS CLOSED UNTIL MAIL'S DRAFT SOURCES ITS RECIPIENTS (the need MAIL-RECIPIENT-SOURCE; the word of
+/// the close is `booking.invitation_not_offered`). The invitation hands the booker's address to mail's draft, and
+/// mail's draft takes no source for a recipient: an erase of the event would leave the address in the draft. While
+/// this is `false`, the confirm, the move, the cancel and the hearing arm no send, and the job
+/// `booking.invite.send` finds nothing and calls nothing: no draft is made. A page that names a mail account is
+/// accepted and the name is kept (the booking's row pins it); nothing is sent. The invitation's code stays in the
+/// tree behind it, unreached.
+pub(crate) const INVITATION_OPEN: bool = false;
+
+/// Whether a booking that pins the mail account `from` is sent an invitation: never while the invitation is closed.
+pub(crate) fn invitation_goes_from(from: Option<Id>) -> bool {
+    INVITATION_OPEN && from.is_some()
+}
+
 /// The body of the booking pack.
 pub struct BookingBody {
     declaration: Declaration,

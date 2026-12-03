@@ -3,7 +3,7 @@
 
 use super::*;
 use core_pack_api::rows::memory::{BeliefState, ClaimBody, TABLE_ENTITY};
-use pack_booking::forms::{BookingRef, BookingSeen, BookingState, CancelAsk, Cancelled, MoveAsk, Moved, PressOutcome};
+use pack_booking::forms::{BookingRef, BookingShown, BookingState, CancelAsk, Cancelled, MoveAsk, Moved, PressOutcome};
 use pack_booking::{kinds, words};
 use pack_calendar::forms::{EventRef, EventSeen, StatusSaid};
 use proofs_host::done;
@@ -16,7 +16,7 @@ fn event_seen(vault: &mut Vault, event: Id) -> EventSeen {
     vault.owner(pack_calendar::verbs::READ, &EventRef { event }, home())
 }
 
-fn read(vault: &mut Vault, booking: Id) -> BookingSeen {
+fn read(vault: &mut Vault, booking: Id) -> BookingShown {
     vault.owner(verbs::BOOKING_READ, &BookingRef { booking }, home())
 }
 
@@ -323,4 +323,50 @@ fn after_a_close_a_reopen_and_ticks_the_booking_stands_once_and_a_press_again_an
     assert_eq!(events(&mut vault), vec![event], "one event");
     assert_eq!(confirm(&mut vault, &page, "ada", &held, nine), first);
     assert_eq!(read(&mut vault, event).state, BookingState::Confirmed);
+}
+
+/// The move puts the event AT THE INSTANTS IT CHECKED. The host edits a booked event in calendar into a wall time
+/// in a zone one hour east of UTC, at the same instants (the booking stays as it is); a second booking stands in the
+/// next hour. The booking is then moved two hours on: the event lands at the target's instants, as a UTC instant
+/// and not as the target's wall time read in the event's zone (which would be the second booking's hour); the
+/// booking's row and the event agree, before and after the hearing; calendar's busy spans of the day are the two
+/// bookings' hours, with no second inside both.
+#[test]
+fn a_booking_whose_event_the_host_edited_into_a_wall_time_in_a_zone_is_moved_to_the_instants_the_move_checked_and_overlaps_no_other_booking() {
+    use pack_calendar::forms::{Busy, BusyQuery, EventPut, EventPutOutput, TimeKindSaid};
+    let mut vault = vault();
+    let page = published_page(&mut vault);
+    let day = tomorrow(&vault);
+    let (nine, ten, eleven) = (day + 9 * HOUR, day + 10 * HOUR, day + 11 * HOUR);
+    let first = booked(&mut vault, &page, "ada", nine).booking.expect("booked");
+    let other = booked(&mut vault, &page, "bob", ten).booking.expect("booked");
+    vault.ticks(3);
+    let seen = event_seen(&mut vault, first);
+    let real = |w: WallClock| pack_calendar::forms::WallClock { y: w.y, mo: w.mo, d: w.d, h: w.h, mi: w.mi, s: w.s };
+    // 10:00 to 11:00 on the wall of a zone at UTC+1 with no summer time: 09:00 to 10:00 UTC, the booked instants.
+    let zoned = EventPut { uid: Some(seen.uid.clone()), origin: Some(seen.origin), summary: seen.summary.clone(), description: seen.description.clone(), time_kind: TimeKindSaid::Zoned, free: seen.free, start: real(wall(ten)), end: Some(real(wall(eleven))), zone: Some("Africa/Lagos".to_owned()), rrule: None, exception_of: None, attendees: seen.attendees.clone(), meeting_link: None, evidence: Vec::new() };
+    let _: EventPutOutput = vault.owner(pack_calendar::verbs::EVENT_PUT, &zoned, home());
+    vault.ticks(3);
+    let edited = event_seen(&mut vault, first);
+    assert_eq!((edited.time_kind, edited.span_utc), (TimeKindSaid::Zoned, Some((nine, ten - 1))), "the host's edit: a wall time in a zone, at the booked instants");
+    let before = read(&mut vault, first);
+    assert_eq!((before.state, before.start_utc, before.end_utc), (BookingState::Confirmed, nine, ten), "the booking stands as it was");
+
+    let moved: Moved = vault.owner(verbs::RESCHEDULE, &move_ask(first, None, eleven), home());
+    assert_eq!(moved.outcome, PressOutcome::Done);
+    let agree = |vault: &mut Vault| {
+        let event = event_seen(vault, first);
+        let row = read(vault, first);
+        assert_eq!(event.span_utc, Some((eleven, eleven + HOUR - 1)), "the event stands at the instants the move checked");
+        assert_eq!((row.state, row.start_utc, row.end_utc, row.revision), (BookingState::Confirmed, eleven, eleven + HOUR, event.revision), "the booking's row says what the event says");
+    };
+    agree(&mut vault);
+    vault.ticks(3);
+    agree(&mut vault);
+    assert_eq!(event_seen(&mut vault, other).span_utc, Some((ten, eleven - 1)), "the other booking's event is where it was");
+    let busy: Busy = vault.owner(pack_calendar::verbs::BUSY, &BusyQuery { from_utc: day, to_utc: day + DAY - 1, zone: "UTC".to_owned(), accounts: Vec::new(), cursor: None }, home());
+    let mut spans: Vec<(u64, u64)> = busy.spans.iter().map(|span| (span.start.utc, span.end.utc)).collect();
+    spans.sort_unstable();
+    assert!(busy.next.is_none() && spans.windows(2).all(|pair| pair[0].1 < pair[1].0), "no second is busy twice: {spans:?}");
+    assert_eq!((spans.first().map(|span| span.0), spans.last().map(|span| span.1), spans.iter().map(|span| span.1 + 1 - span.0).sum::<u64>()), (Some(ten), Some(eleven + HOUR - 1), 2 * HOUR), "the two bookings' hours, side by side: {spans:?}");
 }

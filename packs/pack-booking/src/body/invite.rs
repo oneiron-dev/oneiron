@@ -1,3 +1,7 @@
+//! THE INVITATION IS CLOSED UNTIL MAIL'S DRAFT SOURCES ITS RECIPIENTS (`INVITATION_OPEN` in the body's root; the need
+//! MAIL-RECIPIENT-SOURCE): nothing arms this job, and a firing of it finds nothing and calls nothing. What follows
+//! is the invitation's code, kept in the tree for the run that opens it.
+//!
 //! The invitation: one for each booking, to the booker its row pins, from the mail account its row pins, sent by
 //! `calendar.invite.send` (calendar writes mail's draft from the event and asks mail's own send).
 //! REWRITE of the invitation step of `crates/oneiron/src/booking/lifecycle/transition.rs` and of the revised
@@ -12,7 +16,7 @@
 //! page Grant that gives leave to invite (G39), so calendar's agreement Setting decides; and the lineage of the
 //! draft's recipient (mail's draft takes no source for its recipients: `// NAMES[mail]`, `// NAMES[calendar]`).
 
-use super::{BookingBody, Call, booking_key, calendar_no_answer, done, encode, entity_key, own_firing};
+use super::{BookingBody, Call, INVITATION_OPEN, booking_key, calendar_no_answer, done, encode, entity_key, own_firing};
 use crate::calendar;
 use crate::calendar_forms::{EventRef, EventSeen, InviteArgs, StatusSaid};
 use crate::forms::{BookingSeen, BookingState};
@@ -27,8 +31,12 @@ impl BookingBody {
     /// a booker no invitation reached sends nothing.
     pub(super) fn invite_send(&self, call: &Call, input: &[u8]) -> Result<Answer, Refusal> {
         own_firing(call.cx)?;
-        let key = armed_about(input)?;
         let nothing = || Ok(done(&0u64, Batch::new()));
+        // Closed: no row is read, no verb of calendar's or mail's is called.
+        if !INVITATION_OPEN {
+            return nothing();
+        }
+        let key = armed_about(input)?;
         let Some(kept) = call.view.get(&key) else { return nothing() };
         let Ok(booking) = kept.read_in_form::<BookingSeen>() else { return nothing() };
         if key != booking_key(booking.booking) {

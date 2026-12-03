@@ -5,10 +5,10 @@
 use super::deposit::deposit_key;
 use super::terms::fresh_token;
 use crate::deposit_moves::{DepositState, host_cancel_move, visitor_cancel_move, visitor_move_refund_cap};
-use super::{BookingBody, Call, SolveAsk, booking_key, calendar_no_answer, done, encode, entity_key, full_days_shown, hold_key, host_digest, offered_while_money_is_closed, own_firing, read_row, refused, row, shown, token_digest, token_key};
+use super::{BookingBody, Call, SolveAsk, invitation_goes_from, booking_key, calendar_no_answer, done, encode, entity_key, full_days_shown, hold_key, host_digest, offered_while_money_is_closed, own_firing, read_row, refused, row, shown, token_digest, token_key};
 use crate::calendar_forms::{AttendeeSaid, EventPut, EventPutOutput, EventRef, EventSeen, OriginSaid, StatusSaid, TimeKindSaid, WallClock};
 use crate::civil_time::utc_wall_instant;
-use crate::forms::{BookingRef, BookingSeen, BookingState, CancelAsk, Cancelled, ConfirmAsk, Confirmed, DepositRow, Held, HoldAsk, HoldRow, MoveAsk, Moved, PageTerms, Pinned, PressOutcome, SlotsQuery, SlotsShown, TokenRow};
+use crate::forms::{BookingRef, BookingSeen, BookingShown, BookingState, CancelAsk, Cancelled, ConfirmAsk, Confirmed, DepositRow, Held, HoldAsk, HoldRow, MoveAsk, Moved, PageTerms, Pinned, PressOutcome, SlotsQuery, SlotsShown, TokenRow};
 use crate::hold_expiry::{is_expired, ordinary_hold_expires_at};
 use crate::slot_occurrence::{confirm_solve_window, inclusive_occurrence, offers_slot, validate_slot};
 use crate::solver::{SlotHostBinding, SolveResult, slot_duration_min};
@@ -43,10 +43,11 @@ impl BookingBody {
         Ok(done(&SlotsShown { slots, full_days: full_days_shown(&solved), flex_used: solved.flex_used, next }, Batch::new()))
     }
 
-    /// `booking.read`: one booking's state, for a caller with the power at the booking's place.
+    /// `booking.read`: one booking's state, for a caller with the power at the booking's place. The booker's address
+    /// and the mail account the row pins are not answered.
     pub(super) fn booking_read(&self, call: &Call, args: BookingRef) -> Result<Answer, Refusal> {
         let (_, booking) = read_row::<BookingSeen>(call, &booking_key(args.booking)).ok_or_else(no_such_booking)?;
-        Ok(done(&booking, Batch::new()))
+        Ok(done(&BookingShown::of(&booking), Batch::new()))
     }
 
     /// `booking.hold`: replaces this session's hold on the page with a fresh one over the slot (old
@@ -172,9 +173,9 @@ impl BookingBody {
         // shown the event its own inner call just put (`memory.source_not_shown`; the need BOOK-N2). The work is
         // keyed by the event and carries no word.
         let answer = done(&out, batch).ending_in(receipts::CONFIRMED).enqueuing(work::FACTS_STATE, &event.to_stored(), Vec::new());
-        // One invitation for each booking: its job is armed once, here, where the page names a mail account. A
-        // press again is answered from the recorded rows and arms nothing.
-        let answer = if page.invite_from.is_some() { answer.arming(jobs::INVITE_SEND, booking_key(event), call.cx.at) } else { answer };
+        // UNREACHED WHILE THE INVITATION IS CLOSED. One invitation for each booking: its job is armed once, here,
+        // where the page names a mail account. A press again is answered from the recorded rows and arms nothing.
+        let answer = if invitation_goes_from(page.invite_from) { answer.arming(jobs::INVITE_SEND, booking_key(event), call.cx.at) } else { answer };
         Ok(match answer_arms {
             Some(checkout_key) => answer.disarming(jobs::CHECKOUT_EXPIRE, checkout_key),
             None => answer,
@@ -269,7 +270,10 @@ impl BookingBody {
         if !offered {
             return Ok(done(&Moved { outcome: PressOutcome::Taken, booking: ask.booking, revision: booking.revision, alternatives: self.alternatives(call, &wide) }, Batch::new()).ending_in(receipts::TAKEN));
         }
-        let moved = EventPut { start: ask.start_wall, end: Some(ask.end_wall), ..put_of(&seen) };
+        // The event is put AT THE INSTANTS JUST CHECKED: a UTC instant, in no zone, as the confirm puts it. An event
+        // the host edited in calendar into a wall time in a zone would otherwise read the target's wall time in that
+        // zone and land at other instants than the ones the solve cleared.
+        let moved = EventPut { start: ask.start_wall, end: Some(ask.end_wall), time_kind: TimeKindSaid::Absolute, zone: None, ..put_of(&seen) };
         // The request is made from the event as `calendar.read` gave it: the call names the event's row.
         let written = calendar_write(call, &calendar::EVENT_PUT, &moved, vec![entity_key(ask.booking)])?;
         if written.event != ask.booking {
@@ -283,11 +287,11 @@ impl BookingBody {
             let moved = DepositRow { start_utc: target.start, refund_cap_minor: cap.or(deposit.refund_cap_minor), ..deposit };
             batch = batch.put(row(call, deposit_key(ask.booking), kinds::DEPOSIT, &moved)?);
         }
-        let invites = booking.invite_from.is_some();
+        let invites = invitation_goes_from(booking.invite_from);
         let after = BookingSeen { start_utc: target.start, end_utc: target.end, revision: written.revision, ..booking };
         let batch = batch.put(row(call, booking_key(ask.booking), kinds::BOOKING, &after)?);
         let moved = done(&Moved { outcome: PressOutcome::Done, booking: ask.booking, revision: written.revision, alternatives: Vec::new() }, batch).ending_in(receipts::MOVED);
-        // The booker's invitation follows the new time: the invitation's job is armed again (calendar sends the same
+        // UNREACHED WHILE THE INVITATION IS CLOSED. The booker's invitation follows the new time: the job is armed again (calendar sends the same
         // UID at the next SEQUENCE and retires the older draft that has not left). Whether one is sent is the
         // booking's own pinned account: the page's terms of today decide nothing.
         Ok(if invites { moved.arming(jobs::INVITE_SEND, booking_key(ask.booking), call.cx.at) } else { moved })
@@ -328,10 +332,10 @@ impl BookingBody {
             }
         }
         let cancelled = done(&Cancelled { booking: ask.booking, revision, refund_owed_minor }, batch).ending_in(receipts::CANCELLED);
-        // The booker's invitation is taken back: the invitation's job is armed again (calendar sends the CANCEL only
+        // UNREACHED WHILE THE INVITATION IS CLOSED. The booker's invitation is taken back: the job is armed again (calendar sends the CANCEL only
         // to a recipient mail says it sent the invitation to). The booking's own pinned account decides, so an edit
         // or an erase of the page since the confirm does not suppress the CANCEL.
-        Ok(if booking.invite_from.is_some() { cancelled.arming(jobs::INVITE_SEND, booking_key(ask.booking), call.cx.at) } else { cancelled })
+        Ok(if invitation_goes_from(booking.invite_from) { cancelled.arming(jobs::INVITE_SEND, booking_key(ask.booking), call.cx.at) } else { cancelled })
     }
 
     /// The cancel's status as a claim on the event, the newest in force: every earlier status that still stands,
@@ -355,7 +359,7 @@ impl BookingBody {
     /// again at the booking's place. A cancel said in calendar (the host's, by hand or from his calendar's own
     /// service) cancels the booking; a new time moves the booking's row. Each of the two ARMS the invitation's job
     /// for the booking (old `feed_move.rs` 7 to 16 queued the revised REQUEST): the booker is told the new time, or
-    /// that it is off. The booking's own moves are heard too and change nothing: the row already says what
+    /// that it is off (UNREACHED WHILE THE INVITATION IS CLOSED: nothing is armed). The booking's own moves are heard too and change nothing: the row already says what
     /// calendar says. An erase needs no word here: the rows go with the event.
     pub(super) fn heard(&self, call: &Call, input: &[u8]) -> Result<Answer, Refusal> {
         own_firing(call.cx)?;
@@ -397,7 +401,7 @@ impl BookingBody {
                     _ => continue,
                 }
             };
-            if after.invite_from.is_some() {
+            if invitation_goes_from(after.invite_from) {
                 told.push(booking_key(event));
             }
             let draft = Draft::in_form(booking_key(event), kinds::BOOKING, kept.place, &after).map_err(|_| super::unreadable("a row of the pack"))?;

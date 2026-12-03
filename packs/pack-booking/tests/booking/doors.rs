@@ -2,7 +2,7 @@
 
 use super::*;
 use core_pack_api::rows::memory::{ClaimBody, TABLE_ENTITY};
-use pack_booking::forms::{BookingRef, BookingSeen, BookingState, PressOutcome};
+use pack_booking::forms::{BookingRef, BookingShown, BookingState, PressOutcome};
 use pack_booking::{kinds, receipts, words};
 use pack_calendar::forms::{AttendeeSaid, EventPut, EventPutOutput, EventRef, EventSeen, OriginSaid, TimeKindSaid};
 use proofs_host::{done, refused_with_receipt};
@@ -113,7 +113,7 @@ fn two_presses_of_one_slot_by_a_holder_of_the_power_through_two_pages_the_first_
         let holding = tables_holding(&mut vault, token.as_bytes());
         assert!(holding.is_empty(), "no row of any table keeps a bearer link after the press again: {holding:?}");
     }
-    let read: BookingSeen = vault.owner(verbs::BOOKING_READ, &BookingRef { booking: event }, home());
+    let read: BookingShown = vault.owner(verbs::BOOKING_READ, &BookingRef { booking: event }, home());
     assert_eq!((read.state, read.start_utc, read.end_utc, read.page), (BookingState::Confirmed, nine, nine + HOUR, first_page.page));
 }
 
