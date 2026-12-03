@@ -257,14 +257,13 @@ pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
         nobody_waits: true,
         voice: None,
     };
-    // The chief's rule of 03:45: this call may be held, and its request is made from the span's turns, read in this
-    // try, so it names every one of them (`ActInput::binds`; one yes covers only them), and the hub's fill turn at
-    // this place, the row its walk's attempt binds its fill to. The note is the order's own bytes, copied from the
-    // ask's row when the work was enqueued. NEED[FOLD-BINDS-ASK]: naming that row too is refused
-    // `gate.named_row_not_seen` though this body's view gives it (a row of `fold.pending`, read by the readers of
-    // its sources), also after the Gate's run c-gate-15. The hub's run model-routing-12 binds every rung of a walk to
-    // the fill turn (FOLD-HUB-BOUND-ROW, met): one yes covers the walk and the fill.
-    let binds = span.iter().cloned().chain([crate::hub::fill_turn(&call.cx.place)]).collect();
+    // The chief's rule of 03:45: this call may be held, and it names in `ActInput::binds` every row its request is
+    // made from, read in this try: the span's turns, the ask's own row (`fold.pending`: its note is the request's
+    // note, and the check above read it), and the hub's fill turn at this place, the row its walk's attempts bind
+    // their fill to (the hub marks `model.fill` nameable by its callers: one yes covers the walk and the fill). The
+    // Gate reads each named row through this body's view (landing 70): a row changed or erased between the ask and
+    // the yes ends the held call, and no request leaves.
+    let binds = span.iter().chain(&order.asks).cloned().chain([crate::hub::fill_turn(&call.cx.place)]).collect();
     let answered = match call.core.call_verb(&crate::hub::GENERATE_UNKEPT, &ActInput { args: output(&asked), binds, ..ActInput::default() }.encode()) {
         InnerCall::Done(bytes) => postcard::from_bytes::<CallAnsweredHead>(&bytes).map_err(|_| unreadable("the writer's answer"))?,
         InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),

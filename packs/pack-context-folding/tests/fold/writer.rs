@@ -307,9 +307,8 @@ fn an_ask_made_in_flight_whose_turns_at_the_landed_span_are_others_is_not_folded
 /// What this proves, through the base host under the default policy: the writer's call is held for the Owner's word
 /// (asked, not refused: `gate.named_row_not_seen` would be the word of a named row the work's view does not give),
 /// and with a turn of the span erased before the yes no request leaves, no epoch lands and the ask is answered (no
-/// ask stays in flight). It passes without `ActInput::binds` too (the core drops a held act on an erase), so it does
-/// NOT prove the binds rule of 03:45; the one yes is proved by the test below, the ask row in binds is owed
-/// (FOLD-BINDS-ASK).
+/// ask stays in flight). It passes without `ActInput::binds` too (the core ends a held act on an erase of a row its
+/// body read), so it does NOT prove the binds rule of 03:45: the named rows are proved by the test below.
 #[test]
 fn a_held_writers_call_is_asked_and_after_an_erase_before_the_yes_sends_no_request_and_answers_its_ask() {
     let (mut vault, heard) = vault_with_a_writer_that_asks(Replies::Summary);
@@ -326,21 +325,100 @@ fn a_held_writers_call_is_asked_and_after_an_erase_before_the_yes_sends_no_reque
     assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::PENDING), 0, "the ask is answered: none stays in flight");
 }
 
-/// The held call names its rows (landing 61; the hub's section 0a, A CALLER HELD FIRST): the writer's call names the
-/// span's turns and the hub's fill turn at its place, so ONE yes of the Owner's carries the hub's walk and the
-/// writer's fill: the call is served once, and no second ask opens (FOLD-HUB-BOUND-ROW met by model-routing-12). NOT
-/// proved here: the ask's row in binds (FOLD-BINDS-ASK: still refused `gate.named_row_not_seen` after c-gate-15), and
-/// an epoch from the held call (the hub's answer is unkept, so the try after the yes does not land it).
+/// The pack's rows in `table`, by key.
+fn keys_in(vault: &mut Vault, table: &Name) -> Vec<core_pack_api::rows::store::RowKey> {
+    let keys = vault.stored_rows().into_iter().filter(|(_, row)| &row.kind == table).map(|(key, _)| key).collect();
+    vault.reopen();
+    keys
+}
+
+/// The rows the one open ask names, by key, with whose view froze each.
+fn named_by_the_open_ask(vault: &mut Vault) -> Vec<(core_pack_api::rows::store::RowKey, Option<Name>, bool)> {
+    let asks = vault.open_asks();
+    assert_eq!(asks.len(), 1, "one open ask: {asks:?}");
+    let mut named: Vec<_> = asks[0].named.iter().map(|row| (row.key.clone(), row.through.clone(), row.shown.is_some())).collect();
+    named.sort();
+    named
+}
+
+/// The hub's fill turn at `place`, as the hub's names page spells its key.
+fn fill_turn_at(place: &core_pack_api::rows::scope::Place) -> core_pack_api::rows::store::RowKey {
+    core_pack_api::rows::store::RowKey::new(Name::new("model.fill"), postcard::to_allocvec(place).expect("plain data"))
+}
+
+/// The Owner's own call of the hub at home (a walk at the run's place).
+fn the_owners_own_call_at_home(vault: &mut Vault) {
+    use pack_model_routing::forms as hub;
+    let request = serde_json::json!({ "from": 0, "through": 0, "pins": [], "note": "the Owner's own question" }).to_string();
+    let asked = hub::CallAsked { bind: hub::Bind::Role("compaction".into()), messages: vec![hub::Message { role: hub::Role::User, parts: vec![Part::Text { text: request, signature: None }] }], tools: Vec::new(), params: BTreeMap::new(), schema: None, deadline: None, nobody_waits: false, voice: None };
+    let _: hub::CallAnswered = vault.owner(pack_model_routing::verbs::GENERATE, &asked, home());
+}
+
+/// The held call names EVERY row its request is made from (the chief's rule of 03:45; landing 70; the hub's section
+/// 0a, A CALLER HELD FIRST), and its ask shows them: the span's turns and the ask's own row (`fold.pending`), each
+/// at the version this body's view gave, and the hub's fill turn at the place, frozen through the hub's view. ONE
+/// yes of the Owner's carries the hub's walk and the writer's fill: the call is served once and no second ask opens.
+/// NOT proved here: an epoch from the held call (the hub's answer is unkept, so the try after the yes does not land
+/// it).
 #[test]
-fn a_held_writers_call_is_served_under_one_yes_and_no_second_ask_opens() {
+fn a_held_writers_call_shows_every_row_it_names_and_is_served_under_one_yes_with_no_second_ask() {
     let (mut vault, heard) = vault_with_a_writer_that_asks(Replies::Summary);
+    // A walk at home first: the fill turn stands at the ask, so the ask shows it frozen through the hub's view.
+    the_owners_own_call_at_home(&mut vault);
     let turns = log(&mut vault, &TEXTS, home());
-    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns, note: Some(NOTE.into()) }, home());
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
     let (_, asked) = vault.ticks_and_refusals(4);
-    assert_eq!(vault.open_asks().len(), 1, "the writer's call waits for the Owner's word: {asked:?}");
+    let ask_rows = keys_in(&mut vault, &kinds::PENDING);
+    assert_eq!(ask_rows.len(), 1, "one ask in flight");
+    let named = named_by_the_open_ask(&mut vault);
+    let mut expected: Vec<_> = turns[..3].iter().chain(&ask_rows).map(|key| (key.clone(), None, true)).collect();
+    expected.push((fill_turn_at(&home()), Some(Name::new("model")), false));
+    expected.sort();
+    assert_eq!(named, expected, "the ask shows the span's turns and the ask's row at the versions shown, and the hub's fill turn: {asked:?}");
     vault.answer_the_one_open_ask();
     let (_, refusals) = vault.ticks_and_refusals(8);
-    assert_eq!(heard.lock().unwrap().len(), 1, "the one yes served the writer's call: {refusals:?}");
+    assert_eq!(heard.lock().unwrap().len(), 2, "the Owner's own call, and the one yes served the writer's call: {refusals:?}");
+    assert!(vault.open_asks().is_empty(), "no second ask opened: {:?}", vault.open_asks());
+}
+
+/// The ask's own row erased between the ask and the yes (an erase of a turn in the hot tail it was asked on takes
+/// it; no turn of the span changes): the held call, which names that row, ends with it, so the Owner's ask closes
+/// with no yes to give; no request leaves, no epoch lands, no ask stays in flight and none opens again. (Without the
+/// row in `binds` the core's rule on the rows a body read ended the call too; the name is what the ask shows.)
+#[test]
+fn a_held_writers_call_whose_asks_row_is_erased_before_the_yes_sends_no_request_and_lands_nothing() {
+    let (mut vault, heard) = vault_with_a_writer_that_asks(Replies::Summary);
+    let turns = log(&mut vault, &TEXTS, home());
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
+    let _ = vault.ticks_and_refusals(4);
+    let ask_rows = keys_in(&mut vault, &kinds::PENDING);
+    assert!(named_by_the_open_ask(&mut vault).iter().any(|(key, _, _)| key == &ask_rows[0]), "the held call names the ask's row");
+    vault.erase_confirmed(&turns[4], home());
+    let _ = vault.ticks_and_refusals(6);
+    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::PENDING), 0, "the erase took the ask's row: no ask stays in flight");
+    assert!(vault.open_asks().is_empty(), "the held call ended with its named row: no yes is left to give: {:?}", vault.open_asks());
+    let _ = vault.ticks_and_refusals(8);
+    assert!(heard.lock().unwrap().is_empty(), "no request left with the ask's row erased since the ask: {:?}", heard.lock().unwrap());
+    assert_eq!(epochs(&mut vault), 0, "no epoch");
+    assert!(vault.open_asks().is_empty(), "no ask opened again: {:?}", vault.open_asks());
+}
+
+/// Another model call at the run's place between the ask and the yes, where the fill turn already stands (a walk
+/// ran there before the ask): the walk puts no turn again, the named rows stand as shown, and the one yes serves
+/// the writer's call with no second ask. (Where no turn stood at the ask, the first walk puts it: see the test
+/// below.)
+#[test]
+fn another_model_call_at_the_place_between_the_ask_and_the_yes_where_the_fill_turn_stands_leaves_one_yes_serving() {
+    let (mut vault, heard) = vault_with_a_writer_that_asks(Replies::Summary);
+    the_owners_own_call_at_home(&mut vault);
+    let turns = log(&mut vault, &TEXTS, home());
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns, note: Some(NOTE.into()) }, home());
+    let _ = vault.ticks_and_refusals(4);
+    assert_eq!(vault.open_asks().len(), 1, "the writer's call waits for the Owner's word");
+    the_owners_own_call_at_home(&mut vault);
+    vault.answer_the_one_open_ask();
+    let (_, refusals) = vault.ticks_and_refusals(8);
+    assert_eq!(heard.lock().unwrap().len(), 3, "two calls of the Owner's own, and the writer's call under the one yes: {refusals:?}");
     assert!(vault.open_asks().is_empty(), "no second ask opened: {:?}", vault.open_asks());
 }
 
@@ -350,16 +428,13 @@ fn a_held_writers_call_is_served_under_one_yes_and_no_second_ask_opens() {
 /// and the fold lands; a `fold.compact` in between owes nothing new. The in-flight mark does not outlive the work.
 #[test]
 fn a_held_writers_call_the_gate_ended_is_tried_again_after_the_back_off_and_the_fold_lands() {
-    use pack_model_routing::forms as hub;
     let (mut vault, heard) = vault_with_a_writer_that_asks(Replies::Summary);
     let turns = log(&mut vault, &TEXTS, home());
     let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
     let _ = vault.ticks_and_refusals(4);
     assert_eq!(vault.open_asks().len(), 1, "the writer's call waits for the Owner's word");
     // The Owner's own call of the hub at home: the first walk there puts the fill turn.
-    let request = serde_json::json!({ "from": 0, "through": 0, "pins": [], "note": "the Owner's own question" }).to_string();
-    let asked = hub::CallAsked { bind: hub::Bind::Role("compaction".into()), messages: vec![hub::Message { role: hub::Role::User, parts: vec![Part::Text { text: request, signature: None }] }], tools: Vec::new(), params: BTreeMap::new(), schema: None, deadline: None, nobody_waits: false, voice: None };
-    let _: hub::CallAnswered = vault.owner(pack_model_routing::verbs::GENERATE, &asked, home());
+    the_owners_own_call_at_home(&mut vault);
     vault.answer_the_one_open_ask();
     let _ = vault.ticks_and_refusals(8);
     let (ended, refused) = (vault.tables_holding(b"gate.envelope_changed"), vault.tables_holding(b"gate.work_entry_guarded"));
