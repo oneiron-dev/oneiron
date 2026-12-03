@@ -1,0 +1,37 @@
+[package]
+name = "pack-voice"
+description = "The live spoken exchange: who holds the floor, what a cut does, what was heard. Pure parts first."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core (packs/GUIDE.md part 1). The pure modules are ported
+# from the old voice cascade (PORTED.md): values in, values out; the body calls them.
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+serde_json = { workspace = true }
+# The sound of a speech call travels as standard base64 in the hub's forms: the library the old media code read it
+# with, at the old lock file's version (the mail pack and the model wire have it).
+base64 = "=0.22.1"
+
+# The pack's tests: the pure parts and the declaration in `src/`, and the pack in a real, rooted vault through the
+# Gate under `tests/voice/` (one binary), on the set-up of `proofs-host`. Only the tests see these crates.
+[dev-dependencies]
+proofs-host = { workspace = true }
+proptest = { workspace = true }
+core-gate = { workspace = true }
+core-grant = { workspace = true }
+core-memory = { workspace = true }
+core-store = { workspace = true }
+core-pack = { workspace = true }
+core-setting = { workspace = true }
+core-vault = { workspace = true }
+pack-model-routing = { path = "../pack-model-routing" }
+pack-egress-policy = { path = "../pack-egress-policy" }
+pack-agent-voices = { path = "../pack-agent-voices" }

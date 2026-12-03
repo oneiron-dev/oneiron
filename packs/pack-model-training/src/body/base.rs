@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 
 const PURPOSE_BASE: Purpose = Purpose::new("train.base");
 
-fn manifest_key(model: &str) -> RowKey {
+pub(super) fn manifest_key(model: &str) -> RowKey {
     RowKey::by_id(kinds::TABLE_BASE, Id::of(PURPOSE_BASE, &[model.as_bytes()]))
 }
 

@@ -1,13 +1,14 @@
-//! The body: one entry per operation of `identity.provider`. It keeps no row: every answer is read from the
-//! server in the act, and the make is an effect the core journals and sends after the commit. No close is sent.
+//! The body: one entry per operation of `identity.provider`. Every answer is read from the server in the act; the
+//! make is an effect the core journals and sends after the commit, with one row per make key (`nativemail.make`)
+//! that answers a `provision` asked again and keeps what the server answered. No close is sent.
 
-use crate::forms::{AddressShape, Described, MailboxReference, MakeRead, PLATFORM_EMAIL, ProveRequest, Proved, ProvisionRequest, Provisioned, port};
+use crate::forms::{AddressShape, Described, MailboxReference, MakeRead, MakeRow, MakeTold, PLATFORM_EMAIL, ProveRequest, Proved, ProvisionRequest, Provisioned, port};
 use crate::wire::{self, Fault};
-use crate::{entries, keys, server_port};
+use crate::{entries, keys, kinds, make_row_key, server_port};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::store::View;
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, FarAnswer, HookOutcome, HookPoint, OutcomeTold, OutsideOutcome, Pin, PortCall, RequestFrame, read_input};
+use core_pack_api::rows::store::{Batch, Draft, Expected, View};
+use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, FarAnswer, HookOutcome, HookPoint, OutcomeTold, OutsideOutcome, Pin, PortAnswer, PortCall, RequestFrame, RequestKey, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -119,10 +120,10 @@ impl<'a> Session<'a> {
         Ok(Some(id))
     }
 
-    /// An effect: journalled with the act, sent after its commit.
-    fn effect(&self, operation: Name, (method, arguments): (&str, serde_json::Value)) -> Result<(), Stop> {
+    /// An effect: journalled with the act, sent after its commit; the request it was journalled as.
+    fn effect(&self, operation: Name, (method, arguments): (&str, serde_json::Value)) -> Result<RequestKey, Stop> {
         let frame = wire::call(&self.server, &self.api.path, method, arguments);
-        self.core.call_port(&PortCall::new(server_port::PORT, operation), &frame.encode(), None).journalled().map(|_| ()).map_err(Stop::Refused)
+        self.core.call_port(&PortCall::new(server_port::PORT, operation), &frame.encode(), None).journalled().map_err(Stop::Refused)
     }
 }
 
@@ -144,7 +145,9 @@ fn mailbox(platform: &Name, address: &str, identity: core_pack_api::base::finger
 /// `prove` with the reference handed back with `Unknown` (the server, the account not yet read). Only the local part
 /// this pack derives for the identity (`mail-<32 hex>`) is provisioned: another is refused before anything is read
 /// or journalled (`nativemail.name_not_derived`); the old driver also made a named one (old `stalwart.rs` 272-299).
-fn provision(declared: &Declaration, cx: &ActContext, core: &dyn CoreCalls, input: &[u8]) -> Result<Answer, Refusal> {
+/// ONCE PER MAKE KEY (the offerer's item 2): the make's row is written with the journalled make; a `provision` asked
+/// again under that key while the row stands sends nothing and answers `Unknown` from it.
+fn provision(declared: &Declaration, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, input: &[u8]) -> Result<Answer, Refusal> {
     let server = server_of(cx).ok_or_else(|| not_offered("provision"))?;
     let asked: ProvisionRequest = request_of(declared, &entries::PROVISION, cx, input)?;
     let derived = wire::derived_local_part(asked.identity);
@@ -156,7 +159,13 @@ fn provision(declared: &Declaration, cx: &ActContext, core: &dyn CoreCalls, inpu
     if asked.shape != AddressShape::OwnAddress {
         return Err(Refusal::new(port::NOT_OFFERED, "the vault's own mail server gives a mailbox of the vault's own (`own_address`) only"));
     }
-    let run = || -> Result<Provisioned, Stop> {
+    let row_key = make_row_key(asked.key);
+    if let Some(row) = view.get(&row_key) {
+        let kept: MakeRow = row.read().ok_or_else(|| Refusal::new(Name::new("identity.unreadable"), "the make's row does not read"))?;
+        return Ok(answer(&Provisioned::Unknown { reference: kept.reference }));
+    }
+    let mut batch = Batch::new();
+    let mut run = || -> Result<Provisioned, Stop> {
         let (name, domain) = mailbox(&asked.platform, &asked.address, asked.identity)?;
         let session = Session::open(core, server.clone())?;
         let domain_id = session.domain(&domain, domain_of(cx).as_deref())?;
@@ -165,12 +174,15 @@ fn provision(declared: &Declaration, cx: &ActContext, core: &dyn CoreCalls, inpu
             None => {
                 // The binding is known before the make leaves: the server of now; the account is read by `prove`.
                 let kept = reference(&server, "")?;
-                session.effect(server_port::MAKE, wire::account_make(&session.api.account, asked.key, &name, &domain_id))?;
+                let sent = session.effect(server_port::MAKE, wire::account_make(&session.api.account, asked.key, &name, &domain_id))?;
+                let row = MakeRow { act: sent.act, number: sent.number, reference: kept.clone() };
+                batch = Batch::new().expect(row_key.clone(), Expected::Absent).put(Draft::of(row_key.clone(), kinds::MAKE, cx.place, &row));
                 Ok(Provisioned::Unknown { reference: kept })
             }
         }
     };
-    finish(run(), |fault| Provisioned::Failed { reason: fault.word().into() })
+    let ran = run();
+    Ok(Answer { batch, ..finish(ran, |fault| Provisioned::Failed { reason: fault.word().into() })? })
 }
 
 /// The server and the server's id of the account, as bytes: at most 512 and no control character (old
@@ -209,17 +221,62 @@ fn prove(declared: &Declaration, cx: &ActContext, core: &dyn CoreCalls, input: &
     finish(run(), |_| Proved::CannotTell)
 }
 
-/// The make's outcome, told by the core once: the far side's answer read (`created` or not). Nothing is kept and
-/// nothing is called: `identity.signal.note` carries a delivery, a bounce, a complaint or a reply of a row, not "this
-/// make made nothing" (NAMES-GAP[channel-identity] in the notes); the address stays unknown until `prove`.
-// NAMES[channel-identity]: the offerer's published writes (`identity.signal.note`, `SignalArgs`) cannot carry it.
-fn make_outcome(declared: &Declaration, cx: &ActContext, input: &[u8]) -> Result<Answer, Refusal> {
+/// The make's outcome, told by the core once, as an act of the pack's own: the far side's answer read. Where the
+/// server's answer names this wire's creation (and so the make key) and the make's row stands for the very request
+/// the core tells of, the offerer is told (`identity.provider.make_told`, its item 6) and the row is deleted in the
+/// same commit, the read kept as the entry's answer: made, on the server's `created`; NOT made, only on its
+/// `notCreated` (the server's proof that nothing was made).
+/// A method error for the call other than `serverPartialFail` is the server's proof that nothing was made: told NOT
+/// made for the make whose row keeps this act and number. A doubt (no answer, a partial failure, an answer that names
+/// no creation of this wire) tells nothing: `make_told` has no form for a
+/// doubt (NAMES-GAP[channel-identity] in the notes) and the offerer asks `prove` again by its own job.
+fn make_outcome(declared: &Declaration, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, input: &[u8]) -> Result<Answer, Refusal> {
     let told: OutcomeTold = request_of(declared, &entries::MAKE_OUTCOME, cx, input)?;
-    let read = match told.outcome {
-        OutsideOutcome::Sent { answer: far } => FarAnswer::read(&far).map_or(MakeRead::NotCreated { reason: Fault::Unreadable.word().into() }, |far| wire::make_read(&far)),
-        OutsideOutcome::Failed { .. } | OutsideOutcome::NotConfirmed => MakeRead::NoAnswer,
+    let (key, read) = match &told.outcome {
+        OutsideOutcome::Sent { answer: far } => match FarAnswer::read(far) {
+            // The server refused the whole call (RFC 8620 3.6.2: nothing changed): the answer names no creation, so
+            // the make is the one whose row keeps this act and number.
+            Some(far) => wire::call_refused(&far).map_or_else(|| wire::make_read(&far), |word| (make_of(view, &told), MakeRead::NotCreated { reason: word })),
+            None => (None, MakeRead::NotCreated { reason: Fault::Unreadable.word().into() }),
+        },
+        OutsideOutcome::Failed { .. } | OutsideOutcome::NotConfirmed => (None, MakeRead::NoAnswer),
     };
-    Ok(answer(&read))
+    let found = key.and_then(|key| view.get(&make_row_key(key)).and_then(|was| was.read::<MakeRow>().map(|kept| (key, was, kept))));
+    let Some((key, was, _)) = found.filter(|(_, _, kept)| kept.act == told.act && kept.number == told.request) else {
+        return Ok(answer(&read));
+    };
+    let made = matches!(read, MakeRead::Created { .. });
+    let reason = match &read {
+        MakeRead::NotCreated { reason } => reason.clone(),
+        _ => String::new(),
+    };
+    // An account of the derived name EXISTS (`primaryKeyViolation`: two makes raced, or the read-back missed it): it
+    // is never told as not made; nothing is told, and the offerer's `prove` reads the account back.
+    if reason != wire::NAME_TAKEN {
+        let to = PortCall::new(port::PROVIDER, port::MAKE_TOLD).filled_by(port::OFFERER);
+        match core.call_port(&to, &postcard::to_allocvec(&MakeTold { key, made, reason }).expect("a port form is plain data"), None) {
+            // No address stands under the key at the offerer any more: its own settle proved it (or it is gone), so
+            // the offerer already knows; the outcome ends done. Any other word stays this entry's refusal.
+            PortAnswer::Refused(refusal) if refusal.word == port::NO_SUCH_ADDRESS => {}
+            PortAnswer::Refused(refusal) => return Err(refusal),
+            PortAnswer::Held(held) => return Ok(Answer::waiting_on(held)),
+            _ => {}
+        }
+    }
+    // The read is this act's answer; the row, which only stood for a make whose outcome was not known, goes in the
+    // same commit.
+    let row_key = make_row_key(key);
+    let batch = Batch::new().expect(row_key.clone(), Expected::Version(was.version())).delete(row_key);
+    Ok(Answer { batch, ..answer(&read) })
+}
+
+/// The make key of the row that stands for this request of the core's (its act and number): one row per make not
+/// told, so a few.
+fn make_of(view: &dyn View, told: &OutcomeTold) -> Option<core_pack_api::base::fingerprint::Id> {
+    view.scan(&kinds::MAKE, &[]).into_iter().find_map(|(key, row)| {
+        let kept: MakeRow = row.read()?;
+        (kept.act == told.act && kept.number == told.request).then(|| core_pack_api::base::fingerprint::Id::from_stored(&key))?
+    })
 }
 
 /// No close that keeps the mailbox is known: the old driver sent none, and no property of the server's account is
@@ -243,16 +300,16 @@ impl CompiledBody for NativeMail {
         self.declaration.pin()
     }
 
-    fn call(&self, name: &Name, cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         match name {
             n if n == &entries::DESCRIBE => {
                 let shapes = server_of(cx).map_or_else(Vec::new, |_| vec![AddressShape::OwnAddress]);
                 Ok(answer(&Described { platform: PLATFORM_EMAIL, shapes, rotates: false, price_minor: None, currency: None }))
             }
-            n if n == &entries::PROVISION => provision(&self.declaration, cx, core, input),
+            n if n == &entries::PROVISION => provision(&self.declaration, cx, view, core, input),
             n if n == &entries::PROVE => prove(&self.declaration, cx, core, input),
             n if n == &entries::RELEASE => release(cx),
-            n if n == &entries::MAKE_OUTCOME => make_outcome(&self.declaration, cx, input),
+            n if n == &entries::MAKE_OUTCOME => make_outcome(&self.declaration, cx, view, core, input),
             // What the server knows of an address is not read yet (NOTES.md, "not done").
             n if n == &entries::SIGNALS => Err(server_of(cx).map_or_else(|| not_offered("signals"), |_| Refusal::new(port::NOT_OFFERED, "signals: this provider does not read the server's delivery reports yet"))),
             other => Err(Refusal::new(Name::new("identity.no_such_entry"), format!("{other} is no entry of nativemail"))),
