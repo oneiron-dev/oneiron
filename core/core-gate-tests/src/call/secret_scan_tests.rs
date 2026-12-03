@@ -188,6 +188,8 @@ impl CompiledBody for Scribe {
             }
             ("scribe.before", "note me") => vec![HookOutcome::AddNote(format!("seen {}", aws_shaped()))],
             ("scribe.after", "enqueue me") => vec![HookOutcome::Enqueue { verb: COPY, input: aws_shaped().into_bytes() }],
+            // A key in the stored form with a byte `A` after it, which the raw read glues to the key.
+            ("scribe.after", "enqueue framed") => vec![HookOutcome::Enqueue { verb: COPY, input: framed_key() }],
             _ => vec![HookOutcome::Continue],
         })
     }
@@ -232,4 +234,21 @@ fn skill_n4_a_hooks_note_and_a_hooks_work_are_scanned_and_the_act_goes_on() {
     assert!(core_run::pack_work_queued(&gate.store.snapshot()).is_empty(), "no work is made");
     let enqueued = notes_of(&gate, "enqueued");
     assert!(enqueued.iter().any(|note| note.contains("not taken") && note.contains(AWS_ACCESS_KEY_ID.as_str())) && !enqueued.iter().any(|note| note.contains(&aws_shaped())), "{enqueued:?}");
+}
+
+/// A key-shaped text in the stored form, and after it the number 65, stored as the one byte `A`.
+fn framed_key() -> Vec<u8> {
+    core_rows::form::encode(&(aws_shaped(), 65u8)).expect("a pair encodes")
+}
+
+/// The bytes of work a hook enqueues are read as a stored body is, field by field (c-gate-18d's Gate lines): a key
+/// in a text of the stored form, with a printable byte of the next field after it, is found, and no work is made.
+#[test]
+fn skill_n4_a_key_in_a_hooks_work_written_in_the_stored_form_is_found() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed_with(&dir, scribe(), Arc::new(Scribe));
+    done(put(&mut gate, "framed", "enqueue framed", 2_100));
+    assert!(core_run::pack_work_queued(&gate.store.snapshot()).is_empty(), "no work is made");
+    let enqueued = notes_of(&gate, "framed");
+    assert!(enqueued.iter().any(|note| note.contains("not taken") && note.contains(AWS_ACCESS_KEY_ID.as_str())), "{enqueued:?}");
 }

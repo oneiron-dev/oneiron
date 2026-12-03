@@ -82,7 +82,7 @@ pub(super) fn batch_of_hooks(gate: &Gate, read: &ReadState, f: &Flight, judged: 
     let here = core_run::Here { machine: MachineId(gate.machine), copy: gate.copy, now: times.authority };
     let mut out = Batch::new();
     for work in owed {
-        if let Some(pattern) = core_secret::scan::first_pattern_in(&work.piece.key, allowed).or_else(|| core_secret::scan::first_pattern_in(&work.piece.bytes, allowed)) {
+        if let Some(pattern) = core_secret::scan::first_pattern_in(&work.piece.key, allowed).or_else(|| core_secret::scan::first_pattern_in_stored(&work.piece.bytes, allowed)) {
             notes.push(super::measurement::HookNote::of(&work.hook, format!("the hook's enqueued call was not taken: its key or bytes hold a value of the pattern {pattern}")));
             continue;
         }
