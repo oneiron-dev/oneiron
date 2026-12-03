@@ -51,7 +51,14 @@ fn under(class: ToolClass, call: CallArgs) -> PlanUnder {
     PlanUnder { call, under: class }
 }
 
+/// One cell and nothing more: `updateCells` with `start` and one row of one value.
 fn one_cell() -> CallArgs {
+    let cell = json!({ "start": { "sheetId": 0, "rowIndex": 0, "columnIndex": 0 }, "rows": [{ "values": [{ "userEnteredValue": { "stringValue": "made-up value" } }] }], "fields": "userEnteredValue" });
+    call("spreadsheets.batchUpdate", json!({ "spreadsheetId": SHEET, "requests": [{ "updateCells": cell }] }))
+}
+
+/// The clear form: `updateCells` with a range of only a sheetId clears the given fields of the whole sheet.
+fn clears_a_sheet() -> CallArgs {
     call("spreadsheets.batchUpdate", json!({ "spreadsheetId": SHEET, "requests": [{ "updateCells": { "range": { "sheetId": 0 }, "fields": "userEnteredValue" } }] }))
 }
 
@@ -246,6 +253,12 @@ fn a_batch_that_deletes_a_sheet_is_destructive_with_a_preview_that_names_the_she
     assert_eq!(preview["class"], "destructive");
     assert_eq!(preview["destructive_because"][0]["kind"], "deleteSheet");
     assert!(preview["destructive_because"][0]["as_written"].as_str().is_some_and(|written| written.contains("\"sheetId\":7001")), "the preview names the sheet: {preview}");
+    // The clear form of `updateCells` is destructive: refused under the send verb, its preview naming the range.
+    let refusal = refused(vault.owner_answer(verbs::PLAN_UNDER, &under(ToolClass::Send, clears_a_sheet()), home()));
+    assert!(refusal.word.as_str() == "tools.wrong_class" && refusal.why.contains("tools.call.destructive") && refusal.why.contains("request 0"), "{refusal:?}");
+    let clears: ModulePlanned = vault.owner(verbs::PLAN_UNDER, &under(ToolClass::Destructive, clears_a_sheet()), home());
+    let preview: Value = serde_json::from_str(&clears.preview.expect("a preview")).expect("JSON");
+    assert!(preview["destructive_because"][0]["as_written"].as_str().is_some_and(|written| written.contains("\"range\":{\"sheetId\":0}")), "the preview names the range: {preview}");
     let writes_a_cell: ModulePlanned = vault.owner(verbs::PLAN_UNDER, &under(ToolClass::Send, one_cell()), home());
     assert_eq!(writes_a_cell.class, Some(ToolClass::Send), "the same tool, and this batch is no destructive one");
     let preview: Value = serde_json::from_str(&writes_a_cell.preview.expect("a preview")).expect("JSON");

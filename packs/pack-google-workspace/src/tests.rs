@@ -274,31 +274,70 @@ fn a_request_past_the_old_wires_bounds_on_a_path_or_a_body_has_no_plan() {
     assert_eq!(plan(Tool::ValuesBatchUpdate, &large, &BOUNDS).err(), Some(NoPlan::Invalid));
 }
 
+/// One cell as `updateCells` writes it and nothing more: `start` and one row of one value.
+fn one_cell_request() -> Value {
+    json!({ "updateCells": { "start": { "sheetId": 0, "rowIndex": 0, "columnIndex": 0 }, "rows": [{ "values": [{ "userEnteredValue": { "stringValue": "made-up value" } }] }], "fields": "userEnteredValue" } })
+}
+
+fn requests(list: Value) -> Vec<Map<String, Value>> {
+    serde_json::from_value(list).expect("requests")
+}
+
 #[test]
 fn a_batch_is_as_strict_as_its_strictest_request_and_says_which_made_it_so() {
-    assert_eq!(class_of_batch(Api::Sheets, &batch_of(&["updateCells", "addSheet"])), (ToolClass::Write, vec![0, 1]));
-    assert_eq!(class_of_batch(Api::Sheets, &batch_of(&["updateCells", "deleteSheet", "addSheet"])), (ToolClass::Destructive, vec![1]));
+    assert_eq!(class_of_batch(Api::Sheets, &requests(json!([one_cell_request(), { "addSheet": {} }]))), (ToolClass::Write, vec![0, 1]));
+    assert_eq!(class_of_batch(Api::Sheets, &requests(json!([one_cell_request(), { "deleteSheet": {} }, { "addSheet": {} }]))), (ToolClass::Destructive, vec![1]));
     assert_eq!(class_of_batch(Api::Docs, &batch_of(&["insertText", "deleteContentRange", "replaceAllText"])), (ToolClass::Destructive, vec![1, 2]));
     assert_eq!(class_of_batch(Api::Slides, &batch_of(&["createSlide", "aKindNobodyKnows"])), (ToolClass::Destructive, vec![1]), "a kind the pack does not know is destructive, never a write");
     assert_eq!(class_of_batch(Api::Sheets, &[]).0, ToolClass::Destructive, "nothing known is destructive");
     // A kind of one API is not known in another.
     assert_eq!((class_of_kind(Api::Sheets, "updateCells"), class_of_kind(Api::Docs, "updateCells")), (ToolClass::Write, ToolClass::Destructive));
-    // The preview of a batch that deletes a sheet names the sheet; the preview of a batch that writes one cell
-    // says write and names no request.
-    let deletes = json!({ "spreadsheetId": "made-up-sheet-0001", "requests": [{ "updateCells": { "range": { "sheetId": 0 } } }, { "deleteSheet": { "sheetId": 7001 } }] });
+    // The preview of a batch that deletes a sheet names the sheet and why; the preview of a batch that writes one
+    // cell says send and names no request.
+    let deletes = json!({ "spreadsheetId": "made-up-sheet-0001", "requests": [one_cell_request(), { "deleteSheet": { "sheetId": 7001 } }] });
     let planned = plan(Tool::SpreadsheetBatchUpdate, &deletes, &BOUNDS).expect("a plan");
     assert_eq!((planned.class, planned.class_set_by), (Some(ToolClass::Destructive), Some(0)), "the plan answers the class this batch holds, set by the batch");
     let preview: Value = serde_json::from_str(&planned.preview.expect("a preview")).expect("JSON");
     assert_eq!((preview["class"].as_str(), preview["kinds"].clone()), (Some("destructive"), json!(["updateCells", "deleteSheet"])));
-    assert_eq!(preview["destructive_because"], json!([{ "request": 1, "kind": "deleteSheet", "as_written": "{\"deleteSheet\":{\"sheetId\":7001}}" }]));
-    let one_cell = json!({ "spreadsheetId": "made-up-sheet-0001", "requests": [{ "updateCells": { "range": { "sheetId": 0 } } }] });
+    assert_eq!(preview["destructive_because"], json!([{ "request": 1, "kind": "deleteSheet", "why": crate::batch::NOT_A_WRITE, "as_written": "{\"deleteSheet\":{\"sheetId\":7001}}" }]));
+    let one_cell = json!({ "spreadsheetId": "made-up-sheet-0001", "requests": [one_cell_request()] });
     let planned = plan(Tool::SpreadsheetBatchUpdate, &one_cell, &BOUNDS).expect("a plan");
     assert_eq!(planned.class, Some(ToolClass::Send), "a write into a file that may be shared is a send, and no more");
     let preview: Value = serde_json::from_str(&planned.preview.expect("a preview")).expect("JSON");
     assert_eq!((preview["class"].as_str(), preview.get("destructive_because")), (Some("send"), None));
-    // Strictness is the rank, not the order of the variants: a send is under a destructive batch.
-    assert!(ToolClass::Read.rank() < ToolClass::Write.rank() && ToolClass::Write.rank() < ToolClass::Send.rank() && ToolClass::Send.rank() < ToolClass::Destructive.rank());
     assert_eq!((crate::batch::planned_class(ToolClass::Write), crate::batch::planned_class(ToolClass::Destructive)), (ToolClass::Send, ToolClass::Destructive));
+}
+
+/// Every request kind whose documented effect erases or overwrites more than the cells or objects it names is
+/// destructive, with why; the clear form of `updateCells` (a range, a whole sheet) too, its preview naming the
+/// range. The write forms of the two kinds read by their fields stay writes.
+#[test]
+fn every_request_that_erases_or_overwrites_more_than_it_names_is_destructive_and_says_why() {
+    let reaches = [
+        (Api::Sheets, vec!["repeatCell", "copyPaste", "cutPaste", "pasteData", "autoFill", "sortRange", "setBasicFilter", "findReplace", "deleteDuplicates", "trimWhitespace", "randomizeRange", "textToColumns", "mergeCells", "deleteRange", "deleteDimension", "deleteSheet", "deleteNamedRange", "deleteEmbeddedObject"]),
+        (Api::Docs, vec!["replaceAllText", "deleteContentRange", "replaceNamedRangeContent", "replaceImage", "deleteTableRow", "deleteTableColumn", "deletePositionedObject", "deleteNamedRange", "deleteHeader", "deleteFooter", "deleteParagraphBullets", "mergeTableCells"]),
+        (Api::Slides, vec!["replaceAllText", "replaceAllShapesWithImage", "replaceAllShapesWithSheetsChart", "deleteObject", "deleteText", "deleteTableRow", "deleteTableColumn", "replaceImage", "refreshSheetsChart", "ungroupObjects", "mergeTableCells", "deleteParagraphBullets"]),
+    ];
+    for (api, kinds) in reaches {
+        for kind in kinds {
+            assert_eq!(crate::batch::why_destructive(api, &batch_of(&[kind])[0]), Some(crate::batch::NOT_A_WRITE), "{api:?} {kind}");
+        }
+    }
+    let why = |request: Value| crate::batch::why_destructive(Api::Sheets, &requests(json!([request]))[0]);
+    assert_eq!(why(json!({ "updateCells": { "range": { "sheetId": 0 }, "fields": "userEnteredValue" } })), Some(crate::batch::CLEARS_THE_RANGE), "a range of only a sheetId clears the whole sheet");
+    assert_eq!(why(json!({ "updateCells": { "range": { "sheetId": 0, "startRowIndex": 0, "endRowIndex": 9 }, "rows": [{ "values": [{}] }], "fields": "*" } })), Some(crate::batch::CLEARS_THE_RANGE), "rows inside a range clear the rest of it");
+    assert_eq!(why(json!({ "updateCells": { "start": { "sheetId": 0 }, "fields": "userEnteredValue" } })), Some(crate::batch::CLEARS_THE_RANGE), "no rows: no form this pack can bound");
+    assert_eq!(why(one_cell_request()), None, "start with rows changes exactly the cells it gives");
+    for fields in ["gridProperties.rowCount", "title,gridProperties", "*", ""] {
+        assert_eq!(why(json!({ "updateSheetProperties": { "properties": { "sheetId": 0 }, "fields": fields } })), Some(crate::batch::MAY_SHRINK_THE_GRID), "{fields}");
+    }
+    assert_eq!(why(json!({ "updateSheetProperties": { "properties": { "sheetId": 0, "title": "Plan" }, "fields": "title,tabColorStyle" } })), None);
+    let clears = json!({ "spreadsheetId": "made-up-sheet-0001", "requests": [{ "updateCells": { "range": { "sheetId": 0 }, "fields": "userEnteredValue" } }] });
+    let planned = plan(Tool::SpreadsheetBatchUpdate, &clears, &BOUNDS).expect("a plan");
+    assert_eq!(planned.class, Some(ToolClass::Destructive));
+    let preview: Value = serde_json::from_str(&planned.preview.expect("a preview")).expect("JSON");
+    assert_eq!(preview["destructive_because"][0]["why"], crate::batch::CLEARS_THE_RANGE);
+    assert!(preview["destructive_because"][0]["as_written"].as_str().is_some_and(|written| written.contains("\"range\":{\"sheetId\":0}")), "the preview names the range: {preview}");
 }
 
 #[test]
@@ -370,18 +409,20 @@ proptest! {
         prop_assert_eq!(plan(Tool::ChangesStartPageToken, &json!({ "driveId": id }), &BOUNDS).is_ok(), plain);
     }
 
-    /// The class of a batch fails closed: a batch is a write only when every kind in it is a known write of its API.
+    /// The class of a batch fails closed: a batch is a write only when every request in it is a known write of its
+    /// API in a form that changes only what it names.
     #[test]
     fn a_batch_is_a_write_only_when_every_kind_is_a_known_write(kinds in proptest::collection::vec(kind(), 0..12)) {
         let names: Vec<&str> = kinds.iter().map(String::as_str).collect();
         for api in [Api::Sheets, Api::Docs, Api::Slides] {
             let (class, because) = class_of_batch(api, &batch_of(&names));
-            let all_known = !names.is_empty() && names.iter().all(|kind| class_of_kind(api, kind) == ToolClass::Write);
+            let batch = batch_of(&names);
+            let all_known = !names.is_empty() && batch.iter().all(|request| crate::batch::why_destructive(api, request).is_none());
             prop_assert_eq!(class == ToolClass::Write, all_known);
             prop_assert!(class == ToolClass::Write || class == ToolClass::Destructive);
             prop_assert_eq!(crate::batch::planned_class(class) == ToolClass::Send, all_known, "a batch is a send only when every kind is a known write, else destructive");
             prop_assert!(names.is_empty() || !because.is_empty(), "the requests that made it so are named");
-            prop_assert!(because.iter().all(|at| class_of_kind(api, names[*at]) == class));
+            prop_assert!(because.iter().all(|at| crate::batch::why_destructive(api, &batch[*at]).is_some() == (class == ToolClass::Destructive)));
         }
     }
 

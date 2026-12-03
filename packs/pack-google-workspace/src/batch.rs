@@ -1,7 +1,9 @@
-//! The class of a batch of structural requests, read from the kinds of the requests it holds. The rule is the
-//! pack's own and fails closed: a batch is as strict as its strictest request; a request kind that is not in the
-//! list of plain writes below is DESTRUCTIVE, whether it removes something or is a kind this pack does not know.
-//! The core does not read a class from a body yet (its need G27).
+//! The class of a batch of structural requests, read from each request: its kind and, for the two kinds whose reach
+//! depends on their fields, those fields. The rule is the pack's own and fails closed: a batch is as strict as its
+//! strictest request; a request is a WRITE only when its kind adds, or changes only the cells, sheets or objects it
+//! names; every other request is DESTRUCTIVE, whether Google's documented effect erases or overwrites more than it
+//! names (a find-and-replace, a paste, a sort, a fill, a replace of all text or shapes, a delete) or it is a kind
+//! this pack does not know. NOTES.md lists each kind with its class and why.
 
 use crate::forms::ToolClass;
 use crate::tools::Tool;
@@ -15,22 +17,25 @@ pub enum Api {
     Slides,
 }
 
-/// The request kinds of Sheets v4 that add or change and remove nothing.
+/// The request kinds of Sheets v4 that add, or change only what they name. `updateCells` and `updateSheetProperties`
+/// are writes only in the form [`reaches_further`] lets through. Out of this list, so destructive: `repeatCell` (sets
+/// every cell of its range), `copyPaste`, `cutPaste`, `pasteData` and `autoFill` (overwrite a destination),
+/// `sortRange`, `findReplace`, `deleteDuplicates`, `trimWhitespace`, `setBasicFilter` (replaces the sheet's filter).
 const SHEETS_WRITES: &[&str] = &[
-    "addSheet", "updateCells", "appendCells", "repeatCell", "updateBorders", "updateSheetProperties", "updateSpreadsheetProperties", "updateDimensionProperties",
+    "addSheet", "updateCells", "appendCells", "updateBorders", "updateSheetProperties", "updateSpreadsheetProperties", "updateDimensionProperties",
     "insertDimension", "appendDimension", "insertRange", "addNamedRange", "updateNamedRange", "autoResizeDimensions", "addConditionalFormatRule",
-    "updateConditionalFormatRule", "setDataValidation", "setBasicFilter", "addFilterView", "updateFilterView", "addChart", "updateChartSpec", "addBanding",
-    "updateBanding", "addProtectedRange", "updateProtectedRange", "duplicateSheet", "copyPaste", "pasteData", "autoFill", "sortRange",
+    "updateConditionalFormatRule", "setDataValidation", "addFilterView", "updateFilterView", "addChart", "updateChartSpec", "addBanding",
+    "updateBanding", "addProtectedRange", "updateProtectedRange", "duplicateSheet",
 ];
 
-/// The request kinds of Docs v1 that add or change and remove nothing.
+/// The request kinds of Docs v1 that add, or change only the range or object they name.
 const DOCS_WRITES: &[&str] = &[
     "insertText", "updateTextStyle", "updateParagraphStyle", "createParagraphBullets", "insertTable", "insertTableRow", "insertTableColumn", "insertInlineImage",
     "insertPageBreak", "insertSectionBreak", "createNamedRange", "updateTableColumnProperties", "updateTableCellStyle", "updateTableRowStyle", "updateDocumentStyle",
     "updateSectionStyle", "createHeader", "createFooter", "createFootnote", "pinTableHeaderRows",
 ];
 
-/// The request kinds of Slides v1 that add or change and remove nothing.
+/// The request kinds of Slides v1 that add, or change only the object they name.
 const SLIDES_WRITES: &[&str] = &[
     "createSlide", "createShape", "createTable", "createImage", "createVideo", "createLine", "createSheetsChart", "insertText", "insertTableRows", "insertTableColumns",
     "updatePageElementTransform", "updateSlidesPosition", "updateTextStyle", "updateParagraphStyle", "updateShapeProperties", "updateImageProperties",
@@ -38,6 +43,13 @@ const SLIDES_WRITES: &[&str] = &[
     "updateTableColumnProperties", "updateTableRowProperties", "createParagraphBullets", "updatePageElementAltText", "updateSlideProperties",
     "updatePageElementsZOrder", "updateLineCategory", "duplicateObject", "groupObjects",
 ];
+
+/// Why a request of a kind that is not a write is destructive.
+pub const NOT_A_WRITE: &str = "not a kind that only adds or changes what it names, or a kind this pack does not know";
+/// Why an `updateCells` with a `range` is destructive (Sheets v4, UpdateCellsRequest).
+pub const CLEARS_THE_RANGE: &str = "updateCells with a range clears the given fields of every cell of the range its rows do not cover; a range of only a sheetId is the whole sheet";
+/// Why an `updateSheetProperties` that may set the grid is destructive.
+pub const MAY_SHRINK_THE_GRID: &str = "updateSheetProperties whose fields may set gridProperties drops the rows or columns past a smaller grid, with their cells";
 
 /// The class of one request kind: a write when the list of its API names it, else destructive.
 pub fn class_of_kind(api: Api, kind: &str) -> ToolClass {
@@ -49,17 +61,41 @@ pub fn class_of_kind(api: Api, kind: &str) -> ToolClass {
     if writes.contains(&kind) { ToolClass::Write } else { ToolClass::Destructive }
 }
 
+/// Why a Sheets request of a kind in the list of writes still reaches further than it names, by Google's documented
+/// rule for its fields; `None` when it does not. `updateCells` changes exactly the cells it gives only with `start`
+/// and `rows` and no `range`; `updateSheetProperties` only with a field mask that names no grid and no `*`.
+fn reaches_further(kind: &str, body: &Value) -> Option<&'static str> {
+    match kind {
+        "updateCells" => (body.get("range").is_some() || body.get("start").is_none() || body.get("rows").is_none()).then_some(CLEARS_THE_RANGE),
+        "updateSheetProperties" => {
+            let fields = body.get("fields").and_then(Value::as_str).unwrap_or("");
+            let names_no_grid = !fields.trim().is_empty() && fields.split(',').all(|field| !field.contains("gridProperties") && !field.contains('*'));
+            (!names_no_grid).then_some(MAY_SHRINK_THE_GRID)
+        }
+        _ => None,
+    }
+}
+
+/// Why one request is destructive, or `None` when it is a write: its kind, then its fields.
+pub fn why_destructive(api: Api, request: &Map<String, Value>) -> Option<&'static str> {
+    let kind = kind_of(request);
+    if class_of_kind(api, kind) == ToolClass::Destructive {
+        return Some(NOT_A_WRITE);
+    }
+    if api == Api::Sheets { reaches_further(kind, &request[kind]) } else { None }
+}
+
 /// The kind of one request of a batch: its one key. A request that is not one key is of no known kind.
 fn kind_of(request: &Map<String, Value>) -> &str {
     if request.len() == 1 { request.keys().next().map_or("", String::as_str) } else { "" }
 }
 
-/// The class a batch holds and the requests that made it so, by their place in the batch: every request of the
-/// strictest class found. An empty batch holds nothing known: destructive.
+/// The class a batch holds and the requests that made it so, by their place in the batch: destructive with every
+/// destructive request when it holds one, else a write with every request. An empty batch holds nothing known:
+/// destructive.
 pub fn class_of_batch(api: Api, requests: &[Map<String, Value>]) -> (ToolClass, Vec<usize>) {
-    let classes: Vec<ToolClass> = requests.iter().map(|request| class_of_kind(api, kind_of(request))).collect();
-    let strictest = classes.iter().copied().max_by_key(|class| class.rank()).unwrap_or(ToolClass::Destructive);
-    (strictest, classes.iter().enumerate().filter(|(_, class)| **class == strictest).map(|(at, _)| at).collect())
+    let destructive: Vec<usize> = requests.iter().enumerate().filter(|(_, request)| why_destructive(api, request).is_some()).map(|(at, _)| at).collect();
+    if requests.is_empty() || !destructive.is_empty() { (ToolClass::Destructive, destructive) } else { (ToolClass::Write, (0..requests.len()).collect()) }
 }
 
 /// The class `plan` answers for a batch whose requests hold `held`. The ruling: a Google file may be shared, so a
@@ -86,8 +122,8 @@ pub const fn word(class: ToolClass) -> &'static str {
 const PREVIEW_REQUEST_BYTES: usize = 512;
 
 /// The class `plan` answers for a batch, and what its preview shows: the tool, the file, that class, each request's
-/// kind in order and, for a destructive batch, each request that made it so, as written (what it names: a sheet's
-/// id, an object's id, a range), cut at [`PREVIEW_REQUEST_BYTES`].
+/// kind in order and, for a destructive batch, each request that made it so, why, and as written (what it names: a
+/// sheet's id, an object's id, a range), cut at [`PREVIEW_REQUEST_BYTES`].
 pub fn preview(tool: Tool, api: Api, field: &str, file: &str, requests: &[Map<String, Value>]) -> (ToolClass, Value) {
     let (held, because) = class_of_batch(api, requests);
     let class = planned_class(held);
@@ -104,7 +140,7 @@ pub fn preview(tool: Tool, api: Api, field: &str, file: &str, requests: &[Map<St
                     written.truncate(cut);
                     written.push_str(" (cut)");
                 }
-                json!({ "request": at, "kind": kinds[at], "as_written": written })
+                json!({ "request": at, "kind": kinds[at], "why": why_destructive(api, &requests[at]), "as_written": written })
             })
             .collect();
         preview["destructive_because"] = Value::from(made_it_so);
