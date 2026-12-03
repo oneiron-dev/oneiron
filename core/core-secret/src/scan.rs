@@ -50,7 +50,7 @@ pub const PATTERNS: &[Pattern] = &[
     Pattern { name: STRIPE_LIVE_KEY, says: "sk_live_ or rk_live_ and 24 or more letters or digits" },
     Pattern { name: PRIVATE_KEY_BLOCK, says: "a PEM block whose label holds PRIVATE KEY, from its BEGIN line through its END line" },
     Pattern { name: SENSITIVE_ASSIGNMENT, says: "a value of eight or more letters and digits assigned to a credential's name (password, token, api_key, ..._secret, ...), not a stand-in, a variable or a template" },
-    Pattern { name: RECOVERY_PHRASE, says: "12, 15, 18, 21 or 24 words of the BIP39 English list with a valid checksum, standing as their own segment or as a run of one-word segments" },
+    Pattern { name: RECOVERY_PHRASE, says: "12, 15, 18, 21 or 24 words of the BIP39 English list with a valid checksum, standing as their own segment, as a run of one-word segments, or as neighbouring words of stored bytes whatever their framing" },
 ];
 
 /// One span of a text that holds a secret, by byte offsets.
