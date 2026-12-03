@@ -175,6 +175,17 @@ impl Run {
             self.kept = Some((state.clone(), self.out.len(), self.word.clone()));
         }
     }
+
+    /// After a stop told in this part, the part starts no nested call that can be held: a part that told a stop
+    /// is ANSWERED (`NotDone` beside the stop), so a held inner act would outlive it with its input (VOICE-N3).
+    /// The work left (`what`) is refused here, and the part sent next does it. (A turn's post is not stopped: its
+    /// hold is taken as the turn written, and its input is the turn.)
+    fn holds_nothing_after_a_stop(&self, what: &str) -> Result<(), Refusal> {
+        if !self.tells_a_stop() {
+            return Ok(());
+        }
+        Err(Refusal::new(words::LEFT_FOR_THE_NEXT_PART, format!("this part told a stop, and starts no nested call that can be held after it: {what} is left for the part sent next")))
+    }
 }
 
 fn part_refused(why: impl Into<String>) -> Refusal {
@@ -454,6 +465,9 @@ impl At<'_> {
         if stopped {
             clips.extend(state.utterance.cut().map_err(sound_refused)?);
         }
+        if !clips.is_empty() {
+            run.holds_nothing_after_a_stop("the hearing of this sound (send the same sound again)")?;
+        }
         let mut told_before = std::mem::take(&mut state.final_told);
         let mut words_known = stopped;
         for clip in clips {
@@ -507,6 +521,7 @@ impl At<'_> {
         state.final_told = true;
         run.keep(state);
         state.final_told = false;
+        run.holds_nothing_after_a_stop("the reply to the words heard (send an ended sound of no bytes)")?;
         self.answer(state, &heard, run)
     }
 

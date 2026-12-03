@@ -727,7 +727,13 @@ proptest! {
             let keeps_roster = !matches!(part, PartIn::Roster);
             // A part that does not change the roster is heard by the roster of the part before it.
             let audience: Vec<Audience> = if keeps_roster { call.roster.clone() } else { audience.to_vec() };
-            let (parts, _) = call.part_heard_by(at_ms, part, &audience).expect("every part of a live call is taken");
+            let (mut parts, _) = call.part_heard_by(at_ms, part, &audience).expect("every part of a live call is taken");
+            // A part that told a stop leaves the reply to its words for the part sent next: the caller sends it.
+            if let Some(PartOut::NotDone { word, .. }) = parts.last().filter(|out| matches!(out, PartOut::NotDone { word, .. } if *word == words::LEFT_FOR_THE_NEXT_PART)) {
+                prop_assert_eq!(word, &words::LEFT_FOR_THE_NEXT_PART);
+                parts.pop();
+                parts.extend(call.part_heard_by(at_ms, PartIn::Sound { pcm: Vec::new(), stopped: true }, &audience).expect("the part sent next is taken").0);
+            }
             call.roster = audience;
             if drains {
                 plays = None;
@@ -889,13 +895,14 @@ fn a_replys_sound_is_handed_out_one_clause_a_part_and_a_join_or_a_leave_before_t
 fn a_join_told_with_a_sound_part_whose_hearing_is_refused_still_stops_the_player_and_the_part_sent_again_is_heard() {
     let joined = [Audience::Contact(id("newcomer"))];
     let mut call = Call::answering(Script::default());
-    call.script.refuses = Some(names::MODEL_TRANSCRIBE);
+    // The part that told the stop asks no hearing after it (a hearing call can be held, and a held inner act of
+    // an answered part would stand with the sound): the hearing is left for the part sent next.
     let (parts, word) = call.part_heard_by(2_000, utterance(500), &joined).expect("the stop is answered");
     let [PartOut::StopPlaying { epoch: 1, word: stop }, PartOut::NotDone { word: not_done, why }] = &parts[..] else { panic!("{parts:?}") };
-    assert_eq!((stop, not_done, word.as_ref()), (&receipt_words::CUT_ROSTER_CHANGED, &words::CALL_REFUSED, Some(&receipt_words::CUT_ROSTER_CHANGED)));
-    assert!(why.contains("model.transcribe"), "{why}");
-    // Nothing else of the part was taken: the same part sent again, once hearing is served, is heard and answered.
-    call.script.refuses = None;
+    assert_eq!((stop, not_done, word.as_ref()), (&receipt_words::CUT_ROSTER_CHANGED, &words::LEFT_FOR_THE_NEXT_PART, Some(&receipt_words::CUT_ROSTER_CHANGED)));
+    assert!(why.contains("hearing"), "{why}");
+    assert!(call.made().iter().all(|made| matches!(made, Made::Turn { .. })), "no nested call but a turn's post after the stop: {:?}", call.made());
+    // Nothing else of the part was taken: the same part sent again is heard and answered.
     let (parts, _) = call.part_heard_by(2_100, utterance(500), &joined).unwrap();
     assert_eq!(parts.first(), Some(&PartOut::Heard { text: "what is the plan".into() }));
     assert!(matches!(parts.last(), Some(PartOut::ReplyRendered { epoch: 3 })), "{parts:?}");
@@ -905,11 +912,14 @@ fn a_join_told_with_a_sound_part_whose_hearing_is_refused_still_stops_the_player
 fn a_cut_by_the_speaker_stands_when_the_reply_to_their_words_is_refused_and_an_ended_sound_of_no_bytes_asks_for_it_again_without_hearing_twice() {
     let mut call = Call::answering(Script::default());
     call.script.refuses = Some(names::MODEL_GENERATE_UNKEPT);
-    // The person speaks over the reply for 700 ms and stops: the reply is cut, the words are heard, and the
-    // model call of the next reply is refused.
+    // The person speaks over the reply for 700 ms and stops: the reply is cut, the words are heard, and the reply
+    // is left for the part sent next (a part that told a stop asks no nested call that can be held).
     let (parts, word) = call.part_heard_by(2_000, utterance(700), &[]).expect("the stop is answered");
     let [PartOut::StopPlaying { epoch: 1, word: stop }, PartOut::Heard { text }, PartOut::NotDone { word: not_done, .. }] = &parts[..] else { panic!("{parts:?}") };
-    assert_eq!((stop, text.as_str(), not_done, word), (&receipt_words::CUT_BY_SPEAKER, "what is the plan", &words::CALL_REFUSED, Some(receipt_words::CUT_BY_SPEAKER)));
+    assert_eq!((stop, text.as_str(), not_done, word), (&receipt_words::CUT_BY_SPEAKER, "what is the plan", &words::LEFT_FOR_THE_NEXT_PART, Some(receipt_words::CUT_BY_SPEAKER)));
+    // The ended sound of no bytes asks for the reply; its model call is refused, and with it the whole part.
+    let refusal = call.part_heard_by(2_050, PartIn::Sound { pcm: Vec::new(), stopped: true }, &[]).unwrap_err();
+    assert_eq!(refusal.word, words::CALL_REFUSED);
     call.script.refuses = None;
     call.script.made.borrow_mut().clear();
     let (parts, _) = call.part(2_100, PartIn::Sound { pcm: Vec::new(), stopped: true });
