@@ -129,3 +129,49 @@ fn a_campaign_closed_with_an_unconfirmed_exposure_does_not_keep_the_cohort_it_sh
     assert_eq!(confirmed.word, VerdictWord::Better, "the other campaign's verdict comes");
     assert!(bed.cohort_shown(held_out).state.retired, "the closed campaign's exposure does not keep the shared cohort sealed");
 }
+
+// ---------------------------------------------------------------------------------------------
+// F. A confirm that waits is not asked for again when a sibling is served
+// ---------------------------------------------------------------------------------------------
+
+/// Under the asking policy a new vault starts with, the job's confirm of one candidate waits for the Owner's yes
+/// to its first run. A sibling is then served the same cohort, which writes the cohort's row. The confirm that
+/// waits names its campaign, its candidate and its cases, and not the cohort's row: it stays the step it was, its
+/// ask stands, and no second ask is opened for it. The only new ask is the sibling's own first run.
+#[test]
+fn a_confirm_that_waits_for_a_yes_is_not_asked_for_again_when_a_sibling_is_served_the_same_cohort() {
+    let mut bed = bed_asking(true);
+    few_families_suffice(&mut bed, 2);
+    owner_sets(&mut bed.vault, keys::COHORT_RETIRE_AFTER, 8);
+    let campaign = bed.open();
+    let mut candidates = Vec::new();
+    for change in ["a first change", "a second change"] {
+        let fork = ForkArgs { campaign, parent: INCUMBENT, change: Some(change_row(change)) };
+        let held = held_fork_naming_the_campaign(&mut bed, &fork);
+        assert!(matches!(held, core_gate::types::CallAnswer::Held { .. }), "{held:?}");
+        bed.vault.confirm_the_one_open_ask();
+        candidates.push(CandidateRef { campaign, hash: made_hash(&[INCUMBENT], &fork.change) });
+    }
+    let (development, shown_cases) = bed.cohort(CasePurpose::Development, "dev", 2);
+    let (held_out, sealed_cases) = bed.cohort(CasePurpose::HeldOut, "held", 2);
+    for candidate in &candidates {
+        bed.passes(candidate.hash, &shown_cases);
+        bed.passes(candidate.hash, &sealed_cases);
+    }
+    bed.measured_and_ready(candidates[0], development);
+    bed.vault.tick_after(HOUR_MS);
+    bed.vault.confirm_the_one_open_ask();
+    bed.vault.tick_after(HOUR_MS);
+    let waiting = bed.vault.open_asks();
+    assert_eq!((bed.rows_in(&kinds::EXPOSURE), waiting.len()), (1, 1), "the first candidate's confirm waits for the yes to its first run");
+    // The sibling is made ready and served the same cohort by the Owner's own act: the cohort's row is written.
+    bed.measured_and_ready(candidates[1], development);
+    let served = bed.vault.owner_answer(verbs::EXPOSE, &ScoreArgs { candidate: candidates[1], cohort: held_out }, home());
+    bed.vault.done_or_confirmed(served, &verbs::EXPOSE);
+    bed.vault.tick_after(HOUR_MS);
+    bed.vault.tick_after(HOUR_MS);
+    let open = bed.vault.open_asks();
+    assert_eq!(bed.cohort_shown(held_out).state.servings, 2, "the sibling was served");
+    assert!(open.iter().any(|ask| ask.ask == waiting[0].ask), "the ask of the confirm that waits stands");
+    assert_eq!(open.len(), 2, "the confirm that waits and the sibling's own first run, and no second ask for the first: {open:?}");
+}

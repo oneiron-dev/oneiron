@@ -70,9 +70,9 @@ enum Standing {
 
 /// One step of the job: a nested call of `verb` with `args`, the rows it binds, and where its mark sits. The mark
 /// holds the fingerprint of EVERY bound row's version: a change of any of them (the campaign, the candidate
-/// measured again; for a confirm the cohort and its cases too) ends what a yes covered, and the step is tried, and
+/// measured again; for a confirm its cohort's cases too) ends what a yes covered, and the step is tried, and
 /// asked, again. A body is not told whether an act it left held still waits (the need EXP-N2), so the mark can
-/// only compare the rows: an exposure therefore binds no row that a sibling's serving writes.
+/// only compare the rows: neither an exposure nor a confirm therefore binds a row that a sibling's serving writes.
 struct StepOf<'a, A> {
     verb: Name,
     of: WaitingStep,
@@ -111,12 +111,13 @@ impl<A: serde::Serialize> StepOf<'_, A> {
 }
 
 /// The exposure or the confirm of one serving, with its mark under the cohort it serves. A confirm also names the
-/// cohort's cases this act is shown: each run it starts is bound to its case's row.
+/// cohort's cases this act is shown: each run it starts is bound to its case's row. Like an exposure, it does NOT
+/// name the cohort's row, which every sibling's serving writes: a confirm that waits for a yes stays the same step
+/// while its siblings are served, and its body judges the cohort as it stands when the yes runs it.
 fn serving_step<'a>(call: &Call, campaign: Id, place: Place, of: WaitingStep, args: &'a ScoreArgs, cohort_place: Place) -> StepOf<'a, ScoreArgs> {
     let verb = if of == WaitingStep::Expose { verbs::EXPOSE } else { verbs::CONFIRM };
     let mut binds = rows_of(args);
     if of == WaitingStep::Confirm {
-        binds.push(rows::cohort_key(args.cohort));
         binds.extend(call.own_rows(&kinds::CASE, &rows::prefix_under(args.cohort, &[rows::CASES])).into_iter().map(|(key, _)| RowKey::new(kinds::CASE, key)));
     }
     StepOf { verb, of, mark: rows::waiting_serving_key(args.cohort, campaign, &args.candidate.hash, of), mark_place: cohort_place, place, args, binds }

@@ -188,7 +188,8 @@ fn score(call: &Call, id: Id, place: Place, campaign: &CampaignRow, candidate: &
                 let mut values = [None, None];
                 for (arm, version) in arms.iter().enumerate() {
                     let request = AxisRequest { axis: goal_axis.name.clone(), subject: AxisSubject::Version { thing: thing.clone(), version: *version }, from: campaign.opened_at, until: call.cx.at };
-                    match call.fill::<_, AxisValue>(axis::PORT, axis::VALUE, axis_filler, place, &request, None)? {
+                    // The request is made from the campaign's row (its thing, its opening, its axis filler): bound to it.
+                    match call.fill::<_, AxisValue>(axis::PORT, axis::VALUE, axis_filler, place, &request, Some(&rows::campaign_key(id)))? {
                         Step::Got(answer) => {
                             answer.value.map_or(Ok(()), |value| in_range(value, axis_filler))?;
                             values[arm] = answer.value;
