@@ -102,12 +102,14 @@ fn declared_verbs() -> Vec<VerbDecl> {
         launches(verbs::LAUNCH, form::LAUNCH_ARGS),
         launches(verbs::LAUNCH_OPEN, form::PLAN_REF),
         write(verbs::TEAM_START, form::TEAM_START_ARGS, form::TEAM_STARTED, Undo::Unstated),
-        write(verbs::TEAM_VOTE, form::VOTE_ARGS, form::BALLOT_PUT, by(verbs::TEAM_VOTE)),
+        // A vote is not taken back: a first vote cannot be removed, and none is replaced once the pick stands.
+        write(verbs::TEAM_VOTE, form::VOTE_ARGS, form::BALLOT_PUT, Undo::Unstated),
         // A submission is not taken back: a later one of the same member stands in its place and the earlier record is kept.
         write(verbs::TEAM_SUBMIT, form::SUBMIT_ARGS, form::BALLOT_PUT, Undo::Unstated),
         write(verbs::TEAM_RECORD, form::RECORD_ARGS, form::RECORDED, Undo::Unstated),
         VerbDecl::read(verbs::TEAM_GET, form::TEAM_REF, form::TEAM_SEEN),
-        write(verbs::WORKFLOW_SAVE, form::WORKFLOW_SAVE_ARGS, form::WORKFLOW_SAVED, by(verbs::WORKFLOW_SAVE)),
+        // A save adds a revision and never removes one; the first revision has none before it: no way named.
+        write(verbs::WORKFLOW_SAVE, form::WORKFLOW_SAVE_ARGS, form::WORKFLOW_SAVED, Undo::Unstated),
         VerbDecl::read(verbs::WORKFLOW_GET, form::WORKFLOW_REF, form::WORKFLOW_SEEN),
         launches(verbs::WORKFLOW_RUN, form::WORKFLOW_RUN_ARGS),
     ]

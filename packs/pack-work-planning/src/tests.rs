@@ -78,3 +78,20 @@ fn only_the_wide_launchs_threshold_is_risky_and_every_default_is_todays_value() 
         ]
     );
 }
+
+/// A verb names an undo only where a verb truly brings the earlier state back. A vote is not taken back (a first
+/// vote cannot be removed, and none is replaced once the pick stands) and a saved revision is not unsaved (the first
+/// revision has none before it, and a save adds a revision, it never removes one): both name no way.
+#[test]
+fn a_verb_names_an_undo_only_where_a_verb_brings_the_earlier_state_back() {
+    let decl = declaration();
+    let undo_of = |verb: &Name| match &decl.verbs.iter().find(|decl| &decl.name == verb).expect("a verb of the pack").access {
+        core_pack_api::Access::Write { undo, .. } => undo.clone(),
+        core_pack_api::Access::Read => panic!("{verb} is a write"),
+    };
+    for verb in [verbs::TEAM_VOTE, verbs::WORKFLOW_SAVE, verbs::TEAM_SUBMIT, verbs::TEAM_RECORD, verbs::TEAM_START, verbs::APPLY, verbs::LAUNCH, verbs::LAUNCH_OPEN, verbs::WORKFLOW_RUN, verbs::WITHDRAW] {
+        assert_eq!(undo_of(&verb), core_pack_api::Undo::Unstated, "{verb} names no way back");
+    }
+    // A cut that was not applied is closed by its withdraw.
+    assert_eq!(undo_of(&verbs::CUT), core_pack_api::Undo::ByVerb { verb: verbs::WITHDRAW });
+}
