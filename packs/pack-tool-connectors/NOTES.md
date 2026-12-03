@@ -17,9 +17,10 @@ inside the vault), an API with a description file (the file is handed in and tra
 requests. A child process is named and not built.
 
 ## The fifth mend run: the pack FAILS CLOSED (the reading of the fourth mend: 11 HIGH, 25 MED, 8 LOW)
-The core's table of outside requests sorts and prices; it does not admit. A request that names a kept login the Owner
-bound leaves to that login's destination. So nothing in these notes says any more that a request "cannot leave": what
-may leave is this pack's own decision, and the pack makes NO call it cannot honour. Each refusal has a word of its own
+A pack's request leaves only under a row of its own table of outside requests, with a kept login or without, and a
+request that names a kept login leaves only to its binding's destination (the Gate's rows at the bound login's
+destination). What this pack's rows admit is a READ (the next part); every other call is this pack's own decision, and
+the pack makes NO call it cannot honour. Each refusal has a word of its own
 that says what it waits for, and each is proved with a login bound, with no request at the stand-in server.
 
 | What cannot be honoured | The refusal | Waits for | Door (through the base host) |
@@ -29,13 +30,43 @@ that says what it waits for, and each is proved with a login bound, with no requ
 | the outcome of a write, a send or a destructive call | `tools.outcome_not_taken`, naming G19; nothing is journalled, so `tools.called` is never earned | G19 with an outcome entry | the same door; `an_explicit_destructive_call_is_refused_naming_g19_before_it_is_journalled_and_nothing_leaves` |
 
 What is still made: a preview (it sends nothing), the listing request of a tool server (`tools/list`, no argument of a
-caller), and a read of a tool whose ceiling is `Header` and whose row says "always allow". That read is handed to the
-exit and, as observed through the base host with a login bound, the Gate refuses it (`gate.read_outside_not_a_read`:
-a read outside is made only under a row of the pack's requests, G19) and the server sees nothing:
-`a_header_bearing_read_under_always_allow_passes_the_packs_checks_and_with_a_login_bound_the_gate_refuses_the_read`.
-So no reply of a server is read through a door yet, and no sentence that needs one is PASSED. The slate drafts "ask when
+caller), and a read of a tool whose ceiling is `Header` and whose row says "always allow". With the server's login
+bound, each fits the pack's read row at the bound login's destination and reaches that binding's destination with the
+login placed (next part). One door reads a server's reply: `a_header_bearing_read_under_always_allow_with_a_login_bound_fits_the_read_row_and_reaches_the_bindings_destination`.
+No sentence of the gate is PASSED by it: each still needs a write, an asking mode or a binding ceiling. The slate drafts "ask when
 unsure" for a reading tool and no mode for a deleting or header-bearing one, so a tool accepted as drafted is neither
 previewed nor called until the Owner gives its row "always allow" (`slate.edit`).
+
+## The run after the landing: read rows at the bound login's destination
+In the landed build no write, send or destructive call is made; the READS a registered server's listing and read calls
+send carry the server's kept login to a host registered at run time. The table `requests` holds one row for each:
+
+| Row (host, method, path, class) | What sends it |
+| --- | --- |
+| `@bound-login-destination`, `POST`, `/**`, read | a tool server's `tools/list` (`body/listing.rs`) and a read tool's `tools/call` (`body/call.rs`): one JSON-RPC `POST` at the address's path; a module's read that plans a `POST` |
+| `@bound-login-destination`, `GET`, `/**`, read | a description file's read operation (`translate/openapi.rs`, `translate/discovery.rs`: `GET` or `HEAD` is a read) |
+| `@bound-login-destination`, `HEAD`, `/**`, read | the same |
+
+The path: the shape takes a pattern, and the server's path is the one the Owner types (`/mcp`, `/api/...`), so `/**` is
+the narrowest pattern that covers every path an address can name. The host is the core's marker
+`RequestShape::BOUND_LOGIN_DESTINATION`: a row covers only a request that names the server's kept login and goes to
+its binding's destination. A request without a login has no row (a tool server registered with no login is refused at
+the read door: `gate.read_outside_not_a_read`). A write's method (`DELETE`, `PUT`, `PATCH`) has no row; a write is
+refused by the pack first (`tools.outcome_not_taken`) before a request is made.
+
+A tool server's write `tools/call` has the SAME shape as its read (a `POST` at the same path: the JSON-RPC method is in
+the body). The table cannot tell them apart; today no write leaves because the pack refuses it first. Before the
+refusal of a write is lifted, a write to a tool server needs a row of its own class (a line for the lead).
+
+| Door (through the base host, a login bound) | Test |
+| --- | --- |
+| the rows: every row is a read at the marker; a read with the login to its destination sorts as a read; without a login, to another host, or a write's method, no row | `a_read_with_the_servers_kept_login_sorts_as_a_read_at_its_destination_and_a_write_or_a_read_without_a_login_finds_no_row` (unit) |
+| a tool server's listing fits its row and reaches the binding's destination with the login placed | `with_its_login_bound_a_tool_servers_listing_fits_the_read_row_and_reaches_the_bindings_destination` |
+| the same listing without a login has no row; nothing reaches the server | `without_a_login_a_tool_servers_listing_has_no_row_and_nothing_reaches_the_server` |
+| a header-bearing read under "always allow" is one `GET` at the admitted path, at the binding's destination, with the login and the approved header | `a_header_bearing_read_under_always_allow_with_a_login_bound_fits_the_read_row_and_reaches_the_bindings_destination` |
+| a write (an explicit delete) with the login bound is refused by the pack before anything leaves | `with_a_bound_login_a_read_under_a_ceiling_that_binds_is_refused_naming_g8_and_a_delete_naming_g19_and_no_request_reaches_the_server` |
+
+The pack stays CLOSED as it landed: `tools.mode_not_honoured`, `tools.ceiling_not_enforced`, `tools.outcome_not_taken`.
 
 The reading's HIGH lines, one by one:
 - HIGH 1 (the preview keeps the caller's argument): MENDED. The preview names each request by its method, its host and
@@ -136,7 +167,7 @@ Old paths are relative to the old repository. "Pure" is the module ported ahead 
 | The compare of two declarations (PORT) | 971 | `declaration_drift.rs` 455, `merged_schema.rs` 480, `declaration_staging.rs` 141, `body/life.rs` (`refresh`) | DONE: the refresh asks `DeclarationDrift::between` which tools in force widen. `declaration_staging.rs` is ported and not called: the old candidate's own probe run before its approval waits for the probes |
 | The probes and their receipt (PORT) | 2,582 | `qualification_receipt.rs` 186, `body/life.rs` (`attest`) | PART: the Owner's attestation and its receipt, bound to the exact tool shapes it was made for. The probes are not built (`tools.qualify` is not declared) |
 | The translator (PORT) | 2,198 | `translate.rs` 253, `translate/` 1,573 | DONE (pure) and called by a registration and a refresh |
-| The shapes of a request and of a reply (PORT) | 1,132 | `reply_wire.rs` 295, `http_call.rs` 378, `body/call.rs` 114 | DONE as far as the exit: the frames are built and the replies read; no door reaches a reply (the pack makes no call it cannot honour: G8, G19) |
+| The shapes of a request and of a reply (PORT) | 1,132 | `reply_wire.rs` 295, `http_call.rs` 378, `body/call.rs` 114 | DONE as far as the exit: the frames are built and the replies read; one door reads a reply (a header-bearing read with the login bound); every other call is refused before it is made (G8, G19) |
 | A changed issuer (PORT) | 243 | `issuer_metadata.rs` 155 | PART: the parse; no code calls it (G19, G124) |
 | A tool's shape as TypeScript (COPY) | 303 | `typescript.rs` 403 | DONE; `tools.describe` answers it |
 | Where one HTTP API call goes (COPY) | 112 | `http_operation.rs` 133 | DONE |
