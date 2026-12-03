@@ -422,9 +422,11 @@ pub trait CoreCalls {
     fn call_port(&self, call: &PortCall, request: &[u8], bound: Option<&BoundEnvelope>) -> PortAnswer;
     /// Stages large bytes for this act and answers with their hash. Staged bytes are kept only when a row of
     /// the act's batch uses them (`Batch::use_blob`, on a row that same batch puts); the hash alone opens nothing.
-    /// They wait in working memory with the act and reach the Store, sealed beside the rows, only in the commit
-    /// that pins them to their row: an act that refuses, is held or kept waiting, or whose batch uses none of
-    /// them, leaves no byte. Two bounds, each a Setting the refusal names: on one staging and on an act's sum.
+    /// Each call stages its bytes to the disk at once, sealed, and the act keeps only their hash and length in
+    /// working memory; they are kept only by the commit that pins them to their row: an act that refuses, is held
+    /// or kept waiting, or whose batch uses none of them, leaves no byte (the core takes the staged file back). A
+    /// staging the disk cannot take is refused `store.staging_not_written` and leaves nothing. Two bounds, each a
+    /// Setting the refusal names: on one staging and on an act's sum.
     /// The bytes go with the LAST row that uses them: when that row is deleted or erased, their file leaves this
     /// machine after that commit. An archived row keeps its bytes (it may be restored).
     /// It can NOT bind bytes the act did not stage itself (a hash of bytes another row keeps is refused), nor

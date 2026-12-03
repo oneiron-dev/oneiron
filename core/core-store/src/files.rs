@@ -4,7 +4,7 @@
 //! these files are the same in both.
 
 use crate::{BlobHash, words};
-use core_base::register::{Name, Refusal};
+use core_base::register::Refusal;
 use core_secret::FileKey;
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -286,10 +286,7 @@ impl StoreFiles for FolderFiles {
     }
 }
 
-/// A staging write of large bytes failed (a full disk, a folder that cannot be written) and nothing of the part is
-/// left on the disk: the act that staged it is refused and the store stays open.
-// TRIAL[fo-c-gate-20b]: a word of the Store; it belongs in `core_rows::store::words`, a seam crate this run does not hold.
-pub const STAGING_NOT_WRITTEN: Name = Name::new("store.staging_not_written");
+pub use core_rows::store::words::STAGING_NOT_WRITTEN;
 
 pub(crate) fn io(what: &str, e: std::io::Error) -> Refusal {
     Refusal::new(words::IO, format!("could not {what}: {}", e.kind()))
