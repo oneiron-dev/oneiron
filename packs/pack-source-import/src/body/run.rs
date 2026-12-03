@@ -319,7 +319,7 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
     let (place, source) = attached(act, args.source)?;
     // A source is run by the person who attached it or by an Owner, whoever else holds the verb: a run of a
     // standing source retracts what its read no longer gives. The pack's own job runs every standing source.
-    if !cx.is_own_act_of(&crate::PACK) {
+    if !act.own_job() {
         act.theirs(source.by, "the source")?;
     }
     let act = &act.at(place);
@@ -522,7 +522,7 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
 /// Called by hand (a person, a machine, another pack) it is no act of the pack's own: it reaches the sources that
 /// stand at the call's place alone.
 pub(crate) fn rescan(act: &Act) -> Result<Answer, Refusal> {
-    let own = act.cx.is_own_act_of(&crate::PACK);
+    let own = act.own_job();
     let mut out = Rescanned::default();
     let mut batch = Batch::new();
     for (key, row) in act.view.scan(&kinds::SOURCE, b"") {

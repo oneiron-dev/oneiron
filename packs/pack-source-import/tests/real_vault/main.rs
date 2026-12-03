@@ -4,6 +4,7 @@
 
 mod fixtures;
 mod gate;
+mod called_by_a_body;
 mod history;
 mod owed;
 mod readers;

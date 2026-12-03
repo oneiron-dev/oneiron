@@ -179,6 +179,12 @@ impl Act<'_> {
         self.decl.kinds.iter().find(|kind| &kind.name == name).expect("a kind this pack declares")
     }
 
+    /// The pack's own job, as the core started it: inside the pack's own act, another pack's body that calls back
+    /// into the pack chose its arguments, and is not the job.
+    pub fn own_job(&self) -> bool {
+        self.cx.is_own_act_of(&crate::PACK) && !self.core.called_by_a_body()
+    }
+
     /// The proved writer of this act and its moment, for every row the act writes.
     pub fn writer(&self) -> WriteContext {
         WriteContext { writer: self.memory().writer().unwrap_or(Writer { id: self.cx.actor.id, class: WriterClass::Outside }), at: self.cx.at }
@@ -213,8 +219,10 @@ impl Act<'_> {
 
     /// What a person handed in, attached or ran is theirs: it is taken, detached, discarded or undone by that
     /// person or by an Owner, whoever else holds the verb. The pack's own job takes nothing of a person's.
+    /// The Owner's exception is a call the Owner decided: inside an Owner's act, another pack's body calling this
+    /// verb chose its arguments, and is no Owner (core-pack-api `ActContext::actor_is_owner`).
     pub fn theirs(&self, by: Id, what: &str) -> Result<(), Refusal> {
-        if by == self.cx.actor.id || self.cx.actor_is_owner(&self.core.owners()?) {
+        if by == self.cx.actor.id || (!self.core.called_by_a_body() && self.cx.actor_is_owner(&self.core.owners()?)) {
             return Ok(());
         }
         refuse(words::NOT_THE_IMPORTERS, format!("{what} is another importer's: its importer or an Owner does this"))
