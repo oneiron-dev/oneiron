@@ -109,6 +109,8 @@ struct TheBox {
     in_inner: Cell<bool>,
     /// The box attributes the seat's own messages by the display name, not the profile address.
     own_by_name: Cell<bool>,
+    /// The box attributes no message row (no LinkedIn id, no sender): the pull reads the page's text.
+    page_text_only: Cell<bool>,
     /// From this look on (1: the first), a profile that showed its control to connect shows it pending.
     pending_from_look: Cell<Option<u32>>,
     looks: Cell<u32>,
@@ -145,6 +147,7 @@ impl TheBox {
             steps_at_hand: Cell::new(true),
             in_inner: Cell::new(false),
             own_by_name: Cell::new(false),
+            page_text_only: Cell::new(false),
             pending_from_look: Cell::new(None),
             looks: Cell::new(0),
         }
@@ -214,7 +217,8 @@ impl TheBox {
                     observed.rows.push(TheBox::link(sender, member));
                     observed.rows.push(text("10:40 AM"));
                     let from = if self.own_by_name.get() && *member == ME.1 { ME.0.to_string() } else { format!("https://www.linkedin.com/in/{member}/") };
-                    observed.rows.push(ObservedRow { item_id: Some(item.clone()), item_from: Some(from), ..text(words) });
+                    let attributed = (!self.page_text_only.get()).then(|| (item.clone(), from));
+                    observed.rows.push(ObservedRow { item_id: attributed.as_ref().map(|(item, _)| item.clone()), item_from: attributed.map(|(_, from)| from), ..text(words) });
                 }
                 let value = self.composer.borrow().clone().map(|held| if self.site.get() == Site::ComposerDiffers { format!("{held} (edited)") } else { held });
                 observed.rows.push(ObservedRow { role: "textbox".into(), name: "Write a message…".into(), target: "composer".into(), value, ..ObservedRow::default() });

@@ -174,11 +174,22 @@ pub fn normalize_message_id(message_id: &str) -> Option<String> {
 /// The messages of a conversation's page text, in page order (old `fallback_conversation_messages`). A line followed
 /// by a time label heads a turn, and the lines up to the next heading are its body; a line in no turn is a message
 /// of its own with no sender. A page that opens with its title twice and a time label skips the first. Each message's
-/// id is made from the thread, the time label and the body (old `fallback_message`: the same page gives the same ids).
+/// id is made from the thread, the sender, the time label when it is a clock time or a date (a label that drifts,
+/// `5m ago`, `today`, `yesterday`, is left out), the body and the count of equal earlier messages of the page (old
+/// `fallback_message`, with old FIX 12329's case: the recipient can write the same words). The same page gives the
+/// same ids.
 pub fn page_messages(thread: &str, page_text: &str) -> Vec<PageMessage> {
     let lines = page_text.lines().map(normalize_whitespace).filter(|line| !line.is_empty()).take(MAX_ROWS_READ).collect::<Vec<_>>();
     let mut at = usize::from(lines.len() >= 3 && lines[0] == lines[1] && looks_like_linkedin_time(&lines[2]));
     let mut messages = Vec::new();
+    let mut equal_before = std::collections::HashMap::<[String; 3], u32>::new();
+    let mut id_of = |sender: Option<&String>, label: &str, body: &str| {
+        let label = if lasting_time_label(label) { label } else { "" };
+        let count = equal_before.entry([sender.cloned().unwrap_or_default(), label.to_owned(), body.to_owned()]).or_insert(0);
+        let id = page_message_id(thread, &[sender.map_or("", String::as_str), label, body, &count.to_string()]);
+        *count += 1;
+        id
+    };
     while at < lines.len() {
         let line = &lines[at];
         if at + 2 < lines.len() && looks_like_linkedin_time(&lines[at + 1]) {
@@ -190,11 +201,11 @@ pub fn page_messages(thread: &str, page_text: &str) -> Vec<PageMessage> {
             let body = lines[at + 2..end].join(" ");
             at = end;
             if !body.is_empty() {
-                messages.push(PageMessage { sender: Some(line.clone()), id: page_message_id(thread, &[time, &body]), text: body });
+                messages.push(PageMessage { sender: Some(line.clone()), id: id_of(Some(line), time, &body), text: body });
             }
             continue;
         }
-        messages.push(PageMessage { sender: None, id: page_message_id(thread, &[line]), text: line.clone() });
+        messages.push(PageMessage { sender: None, id: id_of(None, "", line), text: line.clone() });
         at += 1;
     }
     messages
@@ -212,10 +223,14 @@ fn page_message_id(thread: &str, parts: &[&str]) -> String {
 /// a date (`Mar 4`, `March 4, 2025`).
 pub fn looks_like_linkedin_time(value: &str) -> bool {
     let lower = value.trim().to_ascii_lowercase();
-    if lower.contains(':') && (lower.ends_with("am") || lower.ends_with("pm")) {
-        return true;
-    }
-    lower == "today" || lower == "yesterday" || lower.contains(" ago") || looks_like_linkedin_date_label(&lower)
+    lasting_time_label(&lower) || lower == "today" || lower == "yesterday" || lower.contains(" ago")
+}
+
+/// Whether a time label names its moment and keeps it: a clock time or a date. `<n> ago`, `today` and `yesterday`
+/// drift as the page is read again, and an id made from one would never come back.
+fn lasting_time_label(value: &str) -> bool {
+    let lower = value.trim().to_ascii_lowercase();
+    (lower.contains(':') && (lower.ends_with("am") || lower.ends_with("pm"))) || looks_like_linkedin_date_label(&lower)
 }
 
 fn looks_like_linkedin_date_label(lower: &str) -> bool {

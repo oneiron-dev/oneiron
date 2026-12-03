@@ -199,3 +199,26 @@ fn a_cursor_off_the_page_hands_on_the_page_as_it_stands_and_the_next_pull_goes_o
     bench.core.messages.borrow_mut().push((ADA.0, ADA.1, "Or Monday?".into(), "urn:li:msg:3".into()));
     assert_eq!(pull(&mut bench, "urn:li:msg:2"), (ids(&["urn:li:msg:3"]), Some("urn:li:msg:3".to_string()), false), "the next pull hands on what came since");
 }
+
+/// MED body.rs:588 with conversation.rs:193 (the fourth reading): a page-text id holds the sender and the count of
+/// equal earlier lines of the page (old FIX 12329: the recipient can write the same words), so two equal lines of one
+/// minute from two members, pulled across two pulls, are each handed on once, and so is a second equal line.
+#[test]
+fn two_equal_lines_of_one_minute_from_two_members_are_each_handed_on_once_across_two_pulls() {
+    let mut bench = Bench::new(Site::Shows);
+    bench.core.page_text_only.set(true);
+    let pull = |bench: &mut Bench, cursor: Option<String>| -> (Vec<(String, String)>, Option<String>) {
+        let pulled: Pulled = bench.run(&verbs::PULL_PLAN, &PullRequest { identity: id("identity"), from: ME.1.into(), cursor }, Vec::new()).unwrap();
+        let page: PulledPage = postcard::from_bytes(&pulled.bytes).unwrap();
+        (page.messages.into_iter().map(|m| (m.from, m.text)).collect(), pulled.cursor)
+    };
+    let said = |from: &str, text: &str| (from.to_string(), text.to_string());
+    bench.core.messages.borrow_mut().push((ADA.0, ADA.1, "ok".into(), "urn:li:msg:2".into()));
+    let (handed, cursor) = pull(&mut bench, None);
+    assert_eq!(handed, vec![said(ADA.1, "Are you free on Thursday?"), said(ADA.1, "ok")]);
+    bench.core.messages.borrow_mut().push(("Bo Sample", "bo-sample", "ok".into(), "urn:li:msg:3".into()));
+    let (handed, cursor) = pull(&mut bench, cursor);
+    assert_eq!(handed, vec![said("bo-sample", "ok")], "Bo's equal line of the same minute is handed on once");
+    bench.core.messages.borrow_mut().push((ADA.0, ADA.1, "ok".into(), "urn:li:msg:4".into()));
+    assert_eq!(pull(&mut bench, cursor).0, vec![said(ADA.1, "ok")], "Ada's second equal line is handed on once");
+}

@@ -87,6 +87,19 @@ fn a_conversation_page_reads_as_turns_with_stable_ids() {
     assert_ne!(messages[0].id, conversation::page_messages("2-xyz", page)[0].id, "the thread is part of the id");
 }
 
+/// MED conversation.rs:193 (the fourth reading): a label that drifts is no part of an id; a clock time is; equal
+/// words from two senders, or twice from one, are two ids.
+#[test]
+fn a_page_text_id_keeps_no_drifting_label_and_tells_equal_lines_apart() {
+    let ids = |page: &str| conversation::page_messages("2-abc", page).into_iter().map(|m| m.id).collect::<Vec<_>>();
+    assert_eq!(ids("Ada Example\n5m ago\nok"), ids("Ada Example\n6m ago\nok"), "`5m ago` drifts: not in the id");
+    assert_eq!(ids("Ada Example\ntoday\nok"), ids("Ada Example\nyesterday\nok"), "`today` drifts: not in the id");
+    assert_ne!(ids("Ada Example\n10:42 AM\nok"), ids("Ada Example\n10:43 AM\nok"), "a clock time stays in the id");
+    let page = ids("Ada Example\n10:42 AM\nok\nBo Sample\n10:42 AM\nok\nAda Example\n10:42 AM\nok");
+    assert!(page[0] != page[1] && page[0] != page[2] && page[1] != page[2], "{page:?}");
+    assert_eq!(page[..2], ids("Ada Example\n10:42 AM\nok\nBo Sample\n10:42 AM\nok")[..], "a later line changes no earlier id");
+}
+
 /// FIX 8790's ids: a thread id from a conversation's address, trimmed and bounded; a message id bounded.
 #[test]
 fn ids_are_read_from_addresses_within_their_bounds() {
