@@ -20,6 +20,8 @@ use core_pack_api::rows::scope::{Window, level};
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, ReaderRule, RowKey, Shape, View};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, ChildPick, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
 use proofs_host::{Build, Vault};
+
+mod reader;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -44,6 +46,8 @@ const STATE: Name = Name::new("grove.fact.state");
 const RESTATE: Name = Name::new("grove.fact.restate");
 const PUT_TAG: Name = Name::new("grove.tag.put");
 const LINK_TREES: Name = Name::new("grove.link.put");
+/// A read: whether the act's view gives the row at a key.
+const SHOWN: Name = Name::new("grove.shown");
 
 fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
@@ -58,7 +62,10 @@ fn declaration() -> Declaration {
     d.parent_fields = vec![(TREE, "parent".to_string())];
     d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
     let writes = [PLANT, PLANT_FROM_TAG, FELL, WRITE_NOTE, BIND, BIND_TWISTED, STATE, RESTATE, PUT_TAG, LINK_TREES];
-    d.verbs = writes.into_iter().map(|name| VerbDecl::write(name, FORM, FORM, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS])).collect();
+    d.verbs = writes.iter().cloned().map(|name| VerbDecl::write(name, FORM, FORM, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS])).collect();
+    d.verbs.push(VerbDecl::read(SHOWN, FORM, FORM));
+    // A member may call every verb of the pack (the doors with a second reader, `reader.rs`).
+    d.words.role_presets = vec![core_pack_api::RolePreset { role: core_pack_api::decls::grant::roles::MEMBER, powers: writes.into_iter().chain([SHOWN]).collect() }];
     d.words.error_words = vec![UNREADABLE];
     d
 }
@@ -146,6 +153,9 @@ impl CompiledBody for GroveBody {
             let tag: String = args(input)?;
             let draft = Draft::of(RowKey::new(TAG, tag.clone().into_bytes()), TAG, cx.place, &tag);
             done(&(), memory.put_table_row(view, self.kind(&TAG), &writer(cx), draft, &[])?)
+        } else if name == &SHOWN {
+            let key: RowKey = args(input)?;
+            done(&view.get(&key).is_some(), Batch::new())
         } else if name == &LINK_TREES {
             let (from, to): (Id, Id) = args(input)?;
             let new = NewEdge { from: EntityId(from), to: EntityId(to), relation: Name::new("grove.shades"), weight: 1.0, place: cx.place, level: level::PRIVATE, written_from: Vec::new() };

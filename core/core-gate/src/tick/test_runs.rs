@@ -65,7 +65,7 @@ fn one(gate: &mut Gate, marker: &Marker, pass: &mut Pass<'_>) -> Result<bool, Re
         act: Id::of(PURPOSE_TICK, &[b"test run", &marker.key]),
         scope: ScopeValue::nothing(gate.machine, pass.times.authority),
     };
-    let facts = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times: pass.times, signer: None, large_bytes_of: &|key| read.snapshot.blobs_of_row(key), called_by: None, parent_fields: &[] };
+    let facts = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times: pass.times, signer: None, large_bytes_of: &|key| read.snapshot.blobs_of_row(key), children_in_vault: &|key, field| core_memory::children_of(&read.snapshot, key, field), called_by: None, parent_fields: &[] };
     let verdict = VerdictArgs { pack: pin.name.clone(), hash: pin.hash, passed: run.passed() };
     let input = ActInput { args: postcard::to_allocvec(&verdict).expect("a verdict encodes: plain data"), ..Default::default() }.encode();
     let answer = record(&cx, &read.snapshot, &input, &facts)?;
