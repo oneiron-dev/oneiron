@@ -92,7 +92,6 @@ impl Crm {
     pub fn reachable_contact(&mut self, origin: &str, address: &str) -> EntityId {
         let person = self.contact(origin);
         self.core_claim(person, "memory.contact.address", address, &format!("address of {origin}"));
-        self.core_claim(person, "tier", "gold", &format!("tier of {origin}"));
         let facts = pack_compliance::forms::BasisFacts { recorded: true, explicit_opt_in: true, ..Default::default() };
         let basis = pack_compliance::forms::BasisValue { channel: "email".into(), facts, legal_form: Some("corporate".into()), list_source: Some("double_opt_in".into()), publication: Some(pack_compliance::forms::PublicationFacts { published_by_receiver: true, in_course_of_business: true, no_marketing_statement_attached: true }) };
         let _: pack_compliance::forms::Claimed = self.owner(pack_compliance::verbs::BASIS_PUT, &pack_compliance::forms::BasisArgs { subject: person, basis, evidence: Vec::new() });
@@ -136,6 +135,20 @@ impl Crm {
         self.stored().into_iter().filter(|(key, _)| key.table == pack_crm::kinds::TABLE_ENTRY).filter_map(|(_, row)| row.read_in_form().ok()).collect()
     }
 
+    /// The Owner himself gives the campaign its standing admission: the import Setting at the campaign's row, set
+    /// by the core's own verb in his own act (no verb of the pack can set it).
+    pub fn admit(&mut self, campaign: Id) {
+        use core_gate::core_body::part_a::setting::{RowSlot, RowSlotValue, SET_AT_ROW};
+        let admission = RowSlotValue { at: RowSlot { key: pack_crm::keys::IMPORT_SETTLES, kind: pack_crm::kinds::CAMPAIGN, row: entity_key(campaign), person: None }, value: core_pack_api::decls::setting::Value::Bool(true) };
+        let set = self.vault.owner_answer(SET_AT_ROW, &admission, home());
+        self.vault.done_or_confirmed(set, &SET_AT_ROW);
+    }
+
+    /// The stored claims of one of the pack's kinds, after a close; the vault is opened again.
+    pub fn stored_claims(&mut self, kind: &Name) -> usize {
+        self.stored().into_iter().filter(|(key, row)| key.table == core_pack_api::rows::memory::TABLE_CLAIM && &row.kind == kind).count()
+    }
+
     /// Answers every open ask with a yes, tick by tick, until none is open: the class of each ask, in order. Before
     /// each yes nothing new has left (the count at the far side is what it was).
     pub fn answer_every_ask(&mut self) -> Vec<Name> {
@@ -169,6 +182,10 @@ pub fn ladder() -> Ladder {
         reply_routes: vec![ReplyRouteRule { code: ReplyCode::NotInterested, disposition: ReplyDisposition::Exit }, ReplyRouteRule { code: ReplyCode::PositiveLater, disposition: ReplyDisposition::Snooze }, ReplyRouteRule { code: ReplyCode::Complaint, disposition: ReplyDisposition::Suppress }],
         no_show_recovery: NoShowRecoveryRule { same_day_reschedule: true, bump_after_secs: 259_200, snooze_after_failed_bump: true },
     }
+}
+
+pub fn entity_key(id: Id) -> RowKey {
+    RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, id)
 }
 
 pub fn to(address: &str) -> Vec<Recipient> {

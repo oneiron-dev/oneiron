@@ -2,7 +2,7 @@
 //! sentence. Sentences 4 (the launcher's power taken back: need G12) and the second half of 6 (the outsider's
 //! signed link: need G24) are NOT PASSED and have no test.
 
-use crate::mail::home;
+use crate::mail::{home, refused};
 use crate::set_up::*;
 use core_pack_api::decls::checkin::classes;
 use pack_crm::forms::*;
@@ -45,4 +45,232 @@ fn a_launched_campaigns_due_step_sends_exactly_one_message_through_mails_send_ve
     let entries = crm.entries();
     assert!(entries.len() == 1 && entries[0].state == EntryState::Sent, "{entries:?}");
     let _ = words::SENT;
+}
+
+/// Sentence 1. A campaign, a member enrolled by hand, `crm.stage.advance` with an evidence row: the stage lands and
+/// names its evidence; with no evidence row it is refused with `crm.no_evidence`. And the second clause of
+/// sentence 8: erase an evidence row, and the stage that names it goes.
+#[test]
+fn a_member_enrolled_by_hand_and_crm_stage_advance_with_an_evidence_row_the_stage_lands_and_names_its_evidence_and_with_no_evidence_row_it_is_refused_with_crm_no_evidence() {
+    use pack_crm::ladder::StageEvidenceClass::MeaningfulReply;
+    let mut crm = Crm::opened();
+    let person = crm.reachable_contact("lead 7f3a", CONTACT);
+    let (campaign, _) = crm.campaign(None, 0, true);
+    assert_eq!(crm.enroll(campaign, person).state, MemberStateSeen::Enrolled);
+    let advance = |evidence| AdvanceArgs { campaign, person, to: "replied".into(), evidence_class: MeaningfulReply, evidence };
+    // No evidence row, and a row that is not there: no evidence.
+    assert_eq!(refused(crm.answer(verbs::STAGE_ADVANCE, &advance(Vec::new()))).word, words::NO_EVIDENCE);
+    assert_eq!(refused(crm.answer(verbs::STAGE_ADVANCE, &advance(vec![entity_key(id("no such row"))]))).word, words::NO_EVIDENCE);
+    assert_eq!(crm.stored_claims(&pack_crm::kinds::STAGE), 0, "a refused move wrote no stage");
+    // An evidence row the act is shown: the stage lands.
+    let evidence = entity_key(crm.contact("the reply 51c9").0);
+    let landed: StageAnswer = crm.owner(verbs::STAGE_ADVANCE, &advance(vec![evidence.clone()]));
+    assert!(landed.landed && landed.stage == "replied", "{landed:?}");
+    assert_eq!(crm.members(campaign)[0].stage.as_deref(), Some("replied"));
+    // It names its evidence: Memory's lineage of the claim holds the evidence row's key.
+    let naming = crm.vault.tables_holding(&evidence.key);
+    crm.vault.reopen();
+    assert!(naming.iter().any(|table| table.contains("lineage")), "the stage's lineage names the evidence row: {naming:?}");
+    // A stage does not go back, and a class of evidence the ladder does not name for the move earns nothing.
+    assert_eq!(refused(crm.answer(verbs::STAGE_ADVANCE, &advance(vec![evidence.clone()]))).word, words::MOVE_NOT_ALLOWED);
+    let wrong_class = AdvanceArgs { to: "met".into(), ..advance(vec![evidence.clone()]) };
+    assert_eq!(refused(crm.answer(verbs::STAGE_ADVANCE, &wrong_class)).word, words::MOVE_NOT_ALLOWED);
+    // Erase the evidence row: the stage that names it goes.
+    crm.vault.erase(&evidence);
+    assert_eq!(crm.stored_claims(&pack_crm::kinds::STAGE), 0, "the stage went with its evidence");
+    assert_eq!(crm.members(campaign)[0].stage, None);
+}
+
+/// Sentence 5. A reply "not interested" and a due step that cross: the member is exited and the step's batch is
+/// refused as stale. Twice: the reply before the entry's moment (the firing is refused, nothing is drafted), and
+/// the reply after the send was asked and before its yes (the yes runs nothing: the membership's head the send
+/// named has changed).
+#[test]
+fn a_reply_not_interested_and_a_due_step_that_cross_the_member_is_exited_and_the_step_is_refused_as_stale() {
+    use pack_crm::ladder::ReplyCode::NotInterested;
+    let mut crm = Crm::opened();
+    let reply = entity_key(crm.contact("the reply 51c9").0);
+    // The reply comes before the entry's moment.
+    let early = crm.reachable_contact("lead 7f3a", CONTACT);
+    let (campaign, _) = crm.campaign(None, 3_600, true);
+    crm.launch(campaign);
+    assert_eq!(crm.enroll(campaign, early).armed, 1);
+    let routed: Routed = crm.owner(verbs::REPLY_ROUTE, &ReplyArgs { campaign, person: early, code: NotInterested, reply: reply.clone(), occurred_at: 1 });
+    assert_eq!(routed, Routed::Exited);
+    assert_eq!(crm.members(campaign)[0].state, MemberStateSeen::Exited);
+    crm.vault.machine.later(3_600_000);
+    let (_, refusals) = crm.vault.ticks_and_refusals(6);
+    assert!(refusals.iter().any(|refusal| refusal.word == words::MEMBER_NOT_DUE), "the due step is refused as stale: {refusals:?}");
+    assert!(crm.vault.open_asks().is_empty() && crm.sent() == 0, "nothing was drafted, asked or sent");
+
+    // The reply comes after the send was asked, before its yes.
+    let late = crm.reachable_contact("lead 9c1d", "lead-9c1d@example.org");
+    let (second, _) = crm.campaign(None, 0, true);
+    crm.launch(second);
+    assert_eq!(crm.enroll(second, late).armed, 1);
+    crm.vault.ticks(6);
+    // The draft's ask is answered; the send's ask is open.
+    for _ in 0..4 {
+        let asks = crm.vault.open_asks();
+        if asks.iter().any(|ask| ask.class == classes::OUTBOUND_SEND) {
+            break;
+        }
+        crm.vault.confirm_every_open_ask();
+        crm.vault.ticks(6);
+    }
+    let asks = crm.vault.open_asks();
+    assert!(asks.len() == 1 && asks[0].class == classes::OUTBOUND_SEND, "mail's send waits for its yes: {asks:?}");
+    let routed: Routed = crm.owner(verbs::REPLY_ROUTE, &ReplyArgs { campaign: second, person: late, code: NotInterested, reply, occurred_at: 2 });
+    assert_eq!(routed, Routed::Exited);
+    // The yes, where an ask is still open, runs nothing: the head the send named is no longer the one that stood.
+    crm.vault.confirm_every_open_ask();
+    crm.vault.ticks_and_refusals(8);
+    assert_eq!((crm.sent(), crm.vault.sends_seen()), (0, 0), "a member who exited gets nothing, also from a step that was handed over before");
+}
+
+/// Sentence 7, its first clause. A second reader with no power at the campaign's place sees no member, stage or
+/// step: a member of another world with the pack's own preset there, and a person at the campaign's place who
+/// holds no power of the pack.
+#[test]
+fn a_second_reader_with_no_power_at_the_campaigns_place_sees_no_member_stage_or_step() {
+    let mut crm = Crm::opened();
+    let person = crm.reachable_contact("lead 7f3a", CONTACT);
+    let (campaign, _) = crm.campaign(None, 0, true);
+    crm.enroll(campaign, person);
+    let evidence = entity_key(crm.contact("the reply 51c9").0);
+    let _: StageAnswer = crm.owner(verbs::STAGE_ADVANCE, &AdvanceArgs { campaign, person, to: "replied".into(), evidence_class: pack_crm::ladder::StageEvidenceClass::MeaningfulReply, evidence: vec![evidence] });
+    assert_eq!(crm.members(campaign).len(), 1, "the Owner reads the member");
+    // A member of another world, with the pack's preset there: in her own place nothing of this place is there.
+    let other = crm.vault.vault_mut().let_in("a member of another world", Some(elsewhere()));
+    crm.vault.never_ask_for_reversible_work();
+    let there = |crm: &mut Crm, verb, args: &dyn erased::Args| refused(crm.vault.call(Some(other.key.clone()), verb, args.frame(), elsewhere())).word;
+    assert_eq!(there(&mut crm, verbs::MEMBERS, &MembersArgs { campaign, after: None, limit: 0 }), words::NO_SUCH_CAMPAIGN);
+    assert_eq!(there(&mut crm, verbs::CAMPAIGN_READ, &CampaignId { campaign }), words::NO_SUCH_CAMPAIGN);
+    assert_eq!(there(&mut crm, verbs::PIPELINE, &CampaignId { campaign }), words::NO_SUCH_CAMPAIGN);
+    assert_eq!(there(&mut crm, verbs::DOSSIER, &PersonRef { person }), words::NO_SUCH_ROW);
+    assert_eq!(there(&mut crm, verbs::MEMBER_EXIT, &MemberRef { campaign, person }), words::NO_SUCH_ROW);
+    // The same member at the campaign's own place, which her Grant does not reach: the Gate refuses her.
+    let here = crm.vault.call(Some(other.key.clone()), verbs::MEMBERS, (&MembersArgs { campaign, after: None, limit: 0 } as &dyn erased::Args).frame(), home());
+    assert!(refused(here).word.as_str().starts_with("grant."), "her Grant does not reach this place");
+    // A person at the campaign's place who holds no power of the pack.
+    let bare = crm.vault.vault_mut().let_in("a person with no power", None);
+    let asked = crm.vault.call(Some(bare.key.clone()), verbs::MEMBERS, (&MembersArgs { campaign, after: None, limit: 0 } as &dyn erased::Args).frame(), home());
+    assert!(refused(asked).word.as_str().starts_with("grant."), "no power, no member");
+}
+
+mod erased {
+    /// The frame of a call's arguments.
+    pub trait Args {
+        fn frame(&self) -> core_pack_api::ActInput;
+    }
+    impl<T: serde::Serialize> Args for T {
+        fn frame(&self) -> core_pack_api::ActInput {
+            core_pack_api::ActInput { args: postcard::to_allocvec(self).expect("plain data"), ..Default::default() }
+        }
+    }
+}
+
+/// Sentence 8, its first clause, and what every pack owes of an erase. Erase a person: memberships, stages, fit,
+/// cadence and last contact go in the erase's commit, and the entries with them, with the pack's body switched off.
+#[test]
+fn erase_a_person_memberships_stages_fit_cadence_last_contact_and_entries_go_with_the_packs_body_switched_off() {
+    use pack_crm::kinds;
+    let mut crm = Crm::opened();
+    let person = crm.reachable_contact("lead 7f3a", CONTACT);
+    let (campaign, _) = crm.campaign(None, 3_600, true);
+    crm.launch(campaign);
+    assert_eq!(crm.enroll(campaign, person).armed, 1);
+    let reply = entity_key(crm.contact("the reply 51c9").0);
+    let _: StageAnswer = crm.owner(verbs::STAGE_ADVANCE, &AdvanceArgs { campaign, person, to: "replied".into(), evidence_class: pack_crm::ladder::StageEvidenceClass::MeaningfulReply, evidence: vec![reply.clone()] });
+    let _: Claimed = crm.owner(verbs::FIT_SET, &FitArgs { person, profile: id("a profile"), fit: true });
+    let _: Claimed = crm.owner(verbs::CADENCE_SET, &CadenceArgs { person, every_secs: 86_400 });
+    let routed: Routed = crm.owner(verbs::REPLY_ROUTE, &ReplyArgs { campaign, person, code: pack_crm::ladder::ReplyCode::PositiveLater, reply, occurred_at: 5 });
+    assert!(matches!(routed, Routed::Paused { until: Some(_) }), "{routed:?}");
+    let dossier: Dossier = crm.owner(verbs::DOSSIER, &PersonRef { person });
+    assert!(dossier.memberships.len() == 1 && dossier.fits == vec![(id("a profile"), true)] && dossier.cadence_every_secs == Some(86_400) && dossier.last_contact.is_some(), "{dossier:?}");
+    // Where the person's rows sit before the erase: one claim of each kind at least, and one entry.
+    let of_kind = |crm: &mut Crm| [kinds::MEMBER, kinds::STAGE, kinds::FIT, kinds::CADENCE, kinds::LAST_CONTACT].map(|kind| crm.stored_claims(&kind));
+    assert!(of_kind(&mut crm).iter().all(|n| *n >= 1), "a claim of each kind stands before the erase");
+    assert_eq!(crm.entries().len(), 1);
+    let marker = person.0.to_stored();
+    let before = crm.vault.tables_holding(&marker);
+    crm.vault.reopen();
+    assert!(before.iter().any(|table| table.starts_with("crm.entry")) && before.iter().any(|table| table.starts_with("memory.claim (crm.member)")), "{before:?}");
+    // The body is switched off; the Owner erases the person.
+    crate::mail::done(crm.vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_crm::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
+    crm.vault.erase(&entity_key(person.0));
+    assert_eq!(of_kind(&mut crm), [0, 0, 0, 0, 0], "every claim of the pack about the person went");
+    assert!(crm.entries().is_empty(), "the entries went with the person");
+    let after = crm.vault.tables_holding(&marker);
+    crm.vault.reopen();
+    // What still holds the id is the core's own: Memory's marks of the erase (which keep the closed keys shut),
+    // the erase's entry, the erase's carry to other machines, and receipt lines (ids, no content).
+    assert!(!after.iter().any(|table| table.starts_with("crm.") || (table.starts_with("memory.") && !table.contains("memory.erase_mark"))), "no row of the pack and no content row of Memory still holds the person's id: {after:?}");
+}
+
+/// Sentence 2. A change "entered" from `saved-query` delivered twice gives one membership and one due send;
+/// "left" exits only a membership the query made. Through the backstop job (`crm.enrol.scan`, every 30 seconds),
+/// which reads the changes with `savedquery.changes`; the hearing of the change record itself is NOT PASSED (the
+/// Gate tells no hearer a row read by the readers of its sources). Under the Owner's standing admission at the
+/// campaign's row (`crm.import.settles`), which lets what the pack's own job states land settled.
+#[test]
+fn a_change_entered_from_saved_query_delivered_twice_gives_one_membership_and_one_due_send_and_left_exits_only_a_membership_the_query_made() {
+    use core_gate::core_body::part_a::memory::{SUPERSEDE_CLAIM, StateClaimInput, SupersedeClaimInput};
+    use pack_saved_query::forms::{EvaluateAnswer, Matcher, PutAnswer, PutArgs, SweepArgs};
+    let mut crm = Crm::opened();
+    let query: PutAnswer = crm.owner(pack_saved_query::verbs::PUT, &PutArgs { query: None, seen_version: 0, label: "gold tier".into(), entity_kind: core_memory::contact::KIND_CONTACT, filter: r#"{"op":"claim","predicate":"tier","cmp":"eq","value":"gold"}"#.into(), matcher: Matcher::Hard { expression: r#"{"op":"field","name":"city","cmp":"exists"}"#.into() } });
+    // One sweep of the query by its owner, then the backstop's next run.
+    let sweep = |crm: &mut Crm| -> EvaluateAnswer {
+        let swept = crm.owner(pack_saved_query::verbs::SWEEP, &SweepArgs { query: query.query, version: 0, after: None });
+        crm.vault.machine.later(30_000);
+        crm.vault.ticks(6);
+        swept
+    };
+    let to_silver = |crm: &mut Crm, subject, old: &core_pack_api::rows::store::RowKey, origin: &str| {
+        let (_, old) = core_pack_api::rows::memory::claim_of_key(old).expect("a claim's key");
+        let claim = StateClaimInput { kind: core_memory::shapes::KIND_CLAIM, subject, predicate: core_pack_api::base::register::Name::new("tier"), value: "silver".into(), holds: core_pack_api::rows::scope::Window::ALWAYS, source: core_pack_api::rows::memory::Source::UserStated, stake: core_pack_api::rows::memory::Stake::Ordinary, level: core_pack_api::rows::scope::level::PRIVATE, written_from: Vec::new(), origin: origin.as_bytes().to_vec() };
+        let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&SupersedeClaimInput { old, claim }).expect("plain data"), ..Default::default() };
+        let key: core_pack_api::rows::store::RowKey = done_as(crm.vault.owner_frame(SUPERSEDE_CLAIM, frame, home()));
+        key
+    };
+    // She entered the query and left it before any campaign drew from it; then a person enrols her by hand.
+    let by_hand = crm.reachable_contact("lead 9c1d", "lead-9c1d@example.org");
+    let her_tier = crm.core_claim(by_hand, "tier", "gold", "her tier");
+    assert_eq!(sweep(&mut crm).entered, 1);
+    to_silver(&mut crm, by_hand, &her_tier, "her tier, silver");
+    assert_eq!(sweep(&mut crm).left, 1);
+    let (campaign, _) = crm.campaign(Some(query.query), 3_600, true);
+    crm.enroll(campaign, by_hand);
+    crm.launch(campaign);
+    crm.admit(campaign);
+    assert_eq!(crm.entries().len(), 1, "the launch armed her first step");
+    // He enters the query: the query enrols him.
+    let by_query = crm.reachable_contact("lead 7f3a", CONTACT);
+    let his_tier = crm.core_claim(by_query, "tier", "gold", "his tier");
+    assert_eq!(sweep(&mut crm).entered, 1);
+    let members = crm.members(campaign);
+    let his = |members: &[MemberSeen]| members.iter().find(|member| member.person == by_query).cloned();
+    assert_eq!(members.len(), 2, "{members:?}");
+    assert_eq!(his(&members).map(|member| (member.state, member.by_query, member.heads)), Some((MemberStateSeen::Enrolled, Some(query.query), 1)));
+    assert_eq!(crm.entries().len(), 2, "one due send for the new member");
+    // The same change delivered again: a second row decides the pair, the standing Entered is written again in
+    // place, and the backstop reads the same epoch again at each of its runs.
+    let his_second = crm.core_claim(by_query, "tier", "gold", "his tier, stated again");
+    sweep(&mut crm);
+    sweep(&mut crm);
+    let members = crm.members(campaign);
+    assert_eq!((members.len(), his(&members).map(|member| member.heads)), (2, Some(1)), "one membership");
+    assert_eq!((crm.entries().len(), crm.stored_claims(&pack_crm::kinds::MEMBER)), (2, 2), "one due send, and no head written again");
+    // He leaves the query: the membership the query made is exited. Her membership, which a person made, stands,
+    // though the query holds a Left of hers (of an entry this pack never took).
+    to_silver(&mut crm, by_query, &his_tier, "his tier, silver");
+    to_silver(&mut crm, by_query, &his_second, "his tier, silver again");
+    assert_eq!(sweep(&mut crm).left, 1);
+    let members = crm.members(campaign);
+    assert_eq!(his(&members).map(|member| member.state), Some(MemberStateSeen::Exited), "left exits the membership the query made");
+    assert_eq!(members.iter().find(|member| member.person == by_hand).map(|member| (member.state, member.by_query)), Some((MemberStateSeen::Enrolled, None)), "and only that one: a membership a person made stands");
+    // His due step, at its moment: refused as stale, nothing sent.
+    crm.vault.machine.later(3_600_000);
+    let (_, refusals) = crm.vault.ticks_and_refusals(6);
+    assert!(refusals.iter().any(|refusal| refusal.word == words::MEMBER_NOT_DUE), "{refusals:?}");
 }

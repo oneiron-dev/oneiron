@@ -17,7 +17,7 @@
 use super::rows;
 use super::{Call, campaign, member, refuse, send};
 use crate::declaration::leans;
-use crate::forms::leans::{Cause, Change, Transition};
+use crate::forms::leans::{Cause, Change, ChangesArgs, Transition};
 use crate::forms::{CampaignState, ChannelArg, MemberStateSeen, MemberStored, ProgramStored};
 use crate::member_fold::{IntakeSource, MemberState, QueryTransition, Reconciled, reconcile_intake};
 use crate::step_rules::{Lifecycle, SavedQueryIntake, intake_open};
@@ -25,43 +25,99 @@ use crate::{kinds, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, TABLE_ENTITY, claim_of_key};
-use core_pack_api::{Answer, HeardChanges, HeardHow, armed_about};
+use core_pack_api::{ActInput, Answer, HeardChanges, HeardHow, InnerCall, armed_about};
+use std::collections::BTreeMap;
 
-/// The words of a refusal of Memory's that one change of a stretch passes over: the row is not there for this
-/// act, its key is shut, or a person's own word stands in the way. The stretch goes on.
+/// The words of a refusal of Memory's that one change passes over: the row is not there for this act, its key is
+/// shut, or a person's own word stands in the way. The run goes on.
 const PASSED_OVER: &[&str] = &["memory.not_shown", "memory.row_erased", "memory.id_taken", "memory.row_exists", "memory.model_over_person", "memory.source_not_shown"];
 
-/// Every program the act's view gives that draws from `query`.
-fn programs_of(call: &Call, query: Id) -> Vec<ProgramStored> {
+/// The most pages of one query's changes one run reads: a ceiling that keeps the process alive, no policy.
+pub const CHANGE_PAGES_CEILING: usize = 1_024;
+/// The rows `savedquery.changes` gives for a limit of 0, as its page publishes it.
+const SAVEDQUERY_PAGE_ROWS: usize = 4_096;
+
+/// Every program the act's view gives that draws from a saved query (from `only`, where one is named).
+fn programs(call: &Call, only: Option<Id>) -> Vec<ProgramStored> {
     let filter = Filter { kinds: vec![kinds::PROGRAM], ..Filter::default() };
     let rows = call.core.memory().read_rows(call.view, &TABLE_ENTITY, &filter, 0);
-    rows.into_iter().filter_map(|seen| rows::entity::<ProgramStored>(call, &kinds::PROGRAM, Id::from_stored(&seen.key.key)?)).map(|(_, _, program)| program).filter(|program| program.query == Some(query)).collect()
+    rows.into_iter().filter_map(|seen| rows::entity::<ProgramStored>(call, &kinds::PROGRAM, Id::from_stored(&seen.key.key)?)).map(|(_, _, program)| program).filter(|program| program.query.is_some() && (only.is_none() || program.query == only)).collect()
 }
 
-/// `crm.enrol`: one stretch of heard changes.
+/// `crm.enrol`: one stretch of heard changes. Each heard change says only WHICH query moved: what moved is read
+/// through `saved-query`'s own read verb, as the backstop reads it.
 pub(crate) fn enrol(call: &Call, input: &[u8]) -> Result<Answer, Refusal> {
     let heard = HeardChanges::read(input)?;
+    let mut queries: Vec<Id> = heard.changes.iter().filter(|change| change.kind == leans::SAVEDQUERY_CHANGE && matches!(change.how, HeardHow::Written | HeardHow::Changed)).filter_map(|change| call.view.get(&change.key)?.read_in_form::<Change>().ok()).map(|told| told.query).collect();
+    queries.sort();
+    queries.dedup();
     let mut answer = Answer::default();
-    for change in heard.changes.iter().filter(|change| change.kind == leans::SAVEDQUERY_CHANGE && matches!(change.how, HeardHow::Written | HeardHow::Changed)) {
-        let Some(told) = call.view.get(&change.key).and_then(|row| row.read_in_form::<Change>().ok()) else { continue };
-        for program in programs_of(call, told.query) {
-            answer = match apply(call, &told, &program, answer.clone()) {
-                Ok(after) => after,
-                Err(refusal) if PASSED_OVER.contains(&refusal.word.as_str()) => answer,
-                Err(refusal) => return Err(refusal),
-            };
+    for program in queries.into_iter().flat_map(|query| programs(call, Some(query))) {
+        answer = take(call, &program, answer)?;
+    }
+    Ok(answer)
+}
+
+/// `crm.enrol.scan`: the backstop. Every program that draws from a saved query takes that query's changes.
+pub(crate) fn scan(call: &Call) -> Result<Answer, Refusal> {
+    let mut answer = Answer::default();
+    for program in programs(call, None) {
+        answer = take(call, &program, answer)?;
+    }
+    Ok(answer)
+}
+
+/// One program takes its query's changes as they stand: read whole through `saved-query`'s read verb, at the
+/// campaign's place. For each person at most ONE change is applied in a run: the Left that ends the entry the
+/// membership carries, else the Entered of the epoch that stands open (an Entered with no Left). An epoch is an
+/// opaque id: nothing here orders two epochs.
+fn take(call: &Call, program: &ProgramStored, mut answer: Answer) -> Result<Answer, Refusal> {
+    let (Some(query), Ok((campaign_row, _, stored))) = (program.query, campaign::load(call, program.campaign)) else { return Ok(answer) };
+    // An intake is taken only while the campaign is launched (`intake_open`).
+    let lifecycle = if stored.state == CampaignState::Launched { Lifecycle::Active } else { Lifecycle::Paused };
+    if !intake_open(lifecycle, lifecycle, Some(SavedQueryIntake { active: true, judged_by_hand: false })) {
+        return Ok(answer);
+    }
+    let (mut told, mut after) = (Vec::<Change>::new(), None);
+    for page in 0.. {
+        if page >= CHANGE_PAGES_CEILING {
+            return Err(refuse(words::INPUT_UNREADABLE, "one saved query holds more pages of changes than CHANGE_PAGES_CEILING (1,024)"));
         }
+        // The pack's own job names the place of the campaign's row it read in this act.
+        let place = call.own_act().then_some(campaign_row.place);
+        let frame = ActInput { place, args: postcard::to_allocvec(&ChangesArgs { query, entity: None, after, limit: 0 }).expect("plain data"), ..ActInput::default() };
+        // A query that is not shown, or a read that is not at hand: this program takes nothing in this run.
+        let InnerCall::Done(bytes) = call.core.call_verb(&leans::SAVEDQUERY_CHANGES, &frame.encode()) else { return Ok(answer) };
+        let rows: Vec<Change> = postcard::from_bytes(&bytes).map_err(|_| refuse(words::ANSWER_UNREADABLE, "the answer of savedquery.changes does not read as the form its pack publishes"))?;
+        after = rows.last().map(|change| (change.entity, change.epoch, change.id));
+        let full = rows.len() >= SAVEDQUERY_PAGE_ROWS;
+        told.extend(rows);
+        if !full {
+            break;
+        }
+    }
+    let mut by_person: BTreeMap<Id, Vec<&Change>> = BTreeMap::new();
+    for change in &told {
+        by_person.entry(change.entity).or_default().push(change);
+    }
+    for (entity, changes) in by_person {
+        let carried = member::of(call, EntityId(entity), program.campaign)?.and_then(|member| member.effective.value.derivation.as_ref().map(|derivation| derivation.epoch));
+        let left = |epoch: Id| changes.iter().find(|change| change.transition == Transition::Left && change.epoch == epoch);
+        let ends_the_carried = carried.and_then(left);
+        let open = changes.iter().find(|change| change.transition == Transition::Entered && left(change.epoch).is_none());
+        let Some(change) = ends_the_carried.or(open) else { continue };
+        answer = match apply(call, change, program, answer.clone()) {
+            Ok(after) => after,
+            Err(refusal) if PASSED_OVER.contains(&refusal.word.as_str()) => answer,
+            Err(refusal) => return Err(refusal),
+        };
     }
     Ok(answer)
 }
 
 /// One change for one program: the membership it makes, and the first step it makes due.
 fn apply(call: &Call, told: &Change, program: &ProgramStored, mut answer: Answer) -> Result<Answer, Refusal> {
-    let Ok((campaign_row, _, stored)) = campaign::load(call, program.campaign) else { return Ok(answer) };
-    let lifecycle = if stored.state == CampaignState::Launched { Lifecycle::Active } else { Lifecycle::Paused };
-    if !intake_open(lifecycle, lifecycle, Some(SavedQueryIntake { active: true, judged_by_hand: false })) {
-        return Ok(answer);
-    }
+    let Ok((campaign_row, _, _)) = campaign::load(call, program.campaign) else { return Ok(answer) };
     let person = EntityId(told.entity);
     let Ok((_, shown)): Result<(_, EntityBody), _> = rows::person(call, person) else { return Ok(answer) };
     let before = member::of(call, person, program.campaign)?;

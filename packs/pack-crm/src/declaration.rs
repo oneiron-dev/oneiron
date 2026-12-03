@@ -4,8 +4,8 @@ use crate::forms::names as form;
 use crate::{PACK, effects, keys, kinds, purposes, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK, STANDING_GRANT_WORK};
-use core_pack_api::decls::schedule::{JobDecl, When};
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, Value};
+use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
+use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::store::{DocumentForm, KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
@@ -27,6 +27,8 @@ pub mod defaults {
     pub const STEP_SUBJECT_MAX_BYTES: i64 = 600;
     /// `judgments.rs`: the rows of one page of a read over claims.
     pub const MEMBERS_PAGE_SIZE: i64 = 256;
+    /// The brief's `crm.enrol.every_secs`: the backstop cadence of the enrolment job, 30 seconds.
+    pub const ENROL_EVERY_MS: u64 = 30_000;
 }
 
 /// The names of the packs' verbs and kinds this pack calls or hears, as their own pages publish them.
@@ -35,6 +37,8 @@ pub mod leans {
     /// `saved-query`'s change record: an Entered or a Left of one entity for one query.
     pub const SAVEDQUERY_CHANGE: Name = Name::new("savedquery.change");
     /// `compliance`'s read verb: one verdict for each receiver.
+    /// `saved-query`'s read of a query's changes, in key order (by entity, then by epoch).
+    pub const SAVEDQUERY_CHANGES: Name = Name::new("savedquery.changes");
     pub const COMPLIANCE_JUDGE: Name = Name::new("compliance.judge");
     pub const MAIL_ACCOUNT_LIST: Name = Name::new("mail.account.list");
     pub const MAIL_DRAFT_PUT: Name = Name::new("mail.draft.put");
@@ -61,6 +65,7 @@ pub fn declaration() -> Declaration {
     d.hears = vec![leans::SAVEDQUERY_CHANGE];
     d.jobs = vec![
         JobDecl::hearing(verbs::ENROL).under_power(verbs::ENROL),
+        JobDecl::new(verbs::ENROL_SCAN, When::Setting(keys::ENROL_EVERY)).on_the_home_machine().may_be_taken_again(),
         JobDecl::new(verbs::STEP_DUE, When::PerArming).at_its_subject().under_power(verbs::STEP_DUE),
         JobDecl::new(verbs::MEMBER_WAKE, When::PerArming).at_its_subject().under_power(verbs::MEMBER_WAKE),
     ];
@@ -73,8 +78,8 @@ pub fn declaration() -> Declaration {
     // The work no person starts: the hearing, the wake of a pause, the firing of a due entry. And the verbs of
     // other packs a step's send calls from inside its act: the Gate asks every holder on the way of a nested call
     // for the verb's power, the pack among them.
-    let of_others = [leans::COMPLIANCE_JUDGE, leans::MAIL_ACCOUNT_LIST, leans::MAIL_DRAFT_PUT, leans::MAIL_DRAFT_READ, leans::MAIL_DRAFT_DISCARD, leans::MAIL_MESSAGE_SEND];
-    d.grant_asked = GrantAsked { powers: [verbs::ENROL, verbs::MEMBER_WAKE, verbs::STEP_DUE, core_pack_api::decls::grant::powers::READ].into_iter().chain(of_others).collect() };
+    let of_others = [leans::SAVEDQUERY_CHANGES, leans::COMPLIANCE_JUDGE, leans::MAIL_ACCOUNT_LIST, leans::MAIL_DRAFT_PUT, leans::MAIL_DRAFT_READ, leans::MAIL_DRAFT_DISCARD, leans::MAIL_MESSAGE_SEND];
+    d.grant_asked = GrantAsked { powers: [verbs::ENROL, verbs::ENROL_SCAN, verbs::MEMBER_WAKE, verbs::STEP_DUE, core_pack_api::decls::grant::powers::READ].into_iter().chain(of_others).collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -146,6 +151,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // only the pack's own firing (`cx.is_own_act_of`), and no role's preset holds the power.
         VerbDecl::write(verbs::STEP_DUE, form::CORE_FRAME, form::STEP_SENT, REVERSIBLE_WORK, Undo::Unstated, &[effects::ROWS, effects::HANDED_TO_SENDER]),
         core_only(verbs::ENROL),
+        // The backstop's job: it reads saved-query's changes and writes memberships and entries. Nothing leaves.
+        VerbDecl::write(verbs::ENROL_SCAN, form::CORE_FRAME, form::NOTHING, REVERSIBLE_WORK, Undo::Unstated, &[effects::ROWS]),
         // The wake of a dated pause: the same, by the pack's own firing alone.
         VerbDecl::write(verbs::MEMBER_WAKE, form::CORE_FRAME, form::NOTHING, REVERSIBLE_WORK, Undo::Unstated, &[effects::ROWS]),
     ]
@@ -163,6 +170,10 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::STEP_ARM_MAX_BYTES, STEP_ARM_MAX_BYTES),
         int(keys::STEP_SUBJECT_MAX_BYTES, STEP_SUBJECT_MAX_BYTES),
         int(keys::MEMBERS_PAGE_SIZE, MEMBERS_PAGE_SIZE),
+        {
+            let every = Trigger::Every { period_ms: ENROL_EVERY_MS, first: None }.to_value();
+            KeyDecl::new(keys::ENROL_EVERY, every.clone(), every, CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![verbs::ENROL_SCAN], waits_cleared: Vec::new() })
+        },
         // The Owner's standing admission at one campaign's row, declared exactly as the core's helper does: off,
         // risky, set only by the Owner's own act. With it a membership the pack's own job states from that
         // campaign's saved query lands settled; without it such a claim waits for a person (`crm.proposal.accept`).

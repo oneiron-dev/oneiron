@@ -115,11 +115,13 @@ impl CompiledBody for CrmBody {
         let call = Call { declaration: &self.0, cx, view, core };
         // The entries only the core calls read the core's own frame. A firing's verb answers the pack's own act
         // alone: a person who names it is told there is no such entry.
-        if (name == &verbs::STEP_DUE || name == &verbs::MEMBER_WAKE) && !call.own_act() {
+        if (name == &verbs::STEP_DUE || name == &verbs::MEMBER_WAKE || name == &verbs::ENROL_SCAN) && !call.own_act() {
             return Err(refuse(words::NO_SUCH_ENTRY, format!("{name} is the pack's own firing")));
         }
         if name == &verbs::ENROL {
             return hear::enrol(&call, input);
+        } else if name == &verbs::ENROL_SCAN {
+            return hear::scan(&call);
         } else if name == &verbs::STEP_DUE {
             return send::due(&call, input);
         } else if name == &verbs::MEMBER_WAKE {

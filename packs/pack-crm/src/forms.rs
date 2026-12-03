@@ -553,6 +553,15 @@ pub mod leans {
         pub decided_by: Vec<(RowKey, u8, Place)>,
     }
 
+    /// `savedquery.changes`: one page of a query's changes, after the entity, the epoch and the id of the last read.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ChangesArgs {
+        pub query: Id,
+        pub entity: Option<Id>,
+        pub after: Option<(Id, Id, Id)>,
+        pub limit: u32,
+    }
+
     // --- compliance: the judge ---
     #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]

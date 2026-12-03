@@ -99,6 +99,9 @@ pub mod verbs {
     pub const STEP_DUE: Name = Name::new("crm.step.due");
     /// The entry that hears `savedquery.change`: only the core calls it.
     pub const ENROL: Name = Name::new("crm.enrol");
+    /// The backstop of the hearing: a job on a cadence that reads the changes of every program's saved query
+    /// through `saved-query`'s own read verb.
+    pub const ENROL_SCAN: Name = Name::new("crm.enrol.scan");
     /// The job armed for one pause with a date: only the core calls it.
     pub const MEMBER_WAKE: Name = Name::new("crm.member.wake");
 }
@@ -116,6 +119,8 @@ pub mod keys {
     pub const STEP_ARM_MAX_BYTES: Name = Name::new("crm.step.arm_max_bytes");
     pub const STEP_SUBJECT_MAX_BYTES: Name = Name::new("crm.step.subject_max_bytes");
     pub const MEMBERS_PAGE_SIZE: Name = Name::new("crm.members.page_size");
+    /// The cadence of the enrolment's backstop job.
+    pub const ENROL_EVERY: Name = Name::new("crm.enrol.every");
 }
 
 /// Its effects: its rows change (unguarded); a step's words leave the vault by the sending pack's verb (guarded).
