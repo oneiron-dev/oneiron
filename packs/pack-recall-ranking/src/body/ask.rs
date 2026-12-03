@@ -96,12 +96,13 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     }
     // A step's rows already served are read again to be passed over: the read stays under the same ceiling.
     let passed_over = skip.map(|s| s.0).unwrap_or_default();
-    let limit = fusion_fetch_limit(scoped_word_read_limit(rows_wanted.saturating_add(passed_over.len()), keys.list_depth), keys.list_depth);
+    let read_wanted = rows_wanted.saturating_add(passed_over.len());
+    let limit = fusion_fetch_limit(scoped_word_read_limit(read_wanted, keys.list_depth), keys.list_depth);
 
     // (2) The first reads: words, then the vector, each asked again doubled while the kinds asked for left too few.
     let question = args.question.trim();
     if !question.is_empty() {
-        let hits = read_until_enough(core, view, Query { words: Some(question.to_owned()), limit, ..Query::default() }, rows_wanted, (&asked_kinds, &wants), &mut gated, (Read::Words, &mut why));
+        let hits = read_until_enough(core, view, Query { words: Some(question.to_owned()), limit, ..Query::default() }, read_wanted, (&asked_kinds, &wants), &mut gated, (Read::Words, &mut why));
         reads.push(ReadMade { read: Read::Words, hits: hits.len() as u32 });
         for (row, score) in hits {
             found.entry(row.0).or_insert(Candidate { row: row.1, words: 0.0, vector: 0.0, time: 0.0 }).words = score;
@@ -109,7 +110,7 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     }
     if let Some(vector) = &args.vector {
         let query = Query { vector: Some(vector.clone()), vector_space: args.vector_space, limit, ..Query::default() };
-        let hits = read_until_enough(core, view, query, rows_wanted, (&asked_kinds, &wants), &mut gated, (Read::Vector, &mut why));
+        let hits = read_until_enough(core, view, query, read_wanted, (&asked_kinds, &wants), &mut gated, (Read::Vector, &mut why));
         reads.push(ReadMade { read: Read::Vector, hits: hits.len() as u32 });
         for (row, score) in hits {
             found.entry(row.0).or_insert(Candidate { row: row.1, words: 0.0, vector: 0.0, time: 0.0 }).vector = score;

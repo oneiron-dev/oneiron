@@ -286,3 +286,17 @@ fn messages_of_one_turn_do_not_fill_the_word_read() {
     assert_eq!(*core.searches.borrow(), vec![80, 160], "asked again: 80 hits held one result");
     assert!(reply.rows.iter().any(|row| row.key == record.0), "the later row is read and served: {:?}", reply.rows.iter().map(|row| &row.key).collect::<Vec<_>>());
 }
+
+/// A Continue with kinds asked reads on until it holds the rows it passes over AND the rows asked: a first read that
+/// holds the rows asked but not those too is asked again, so the step serves the rows asked while more stood.
+#[test]
+fn a_continue_with_kinds_asked_reads_past_the_rows_it_passes_over() {
+    let kept = |n: u32, kind: &'static str| (RowKey::new(TABLE_RECORD, n.to_be_bytes().to_vec()), Row::new(Name::new(kind), place(), stamp(NOW_MS - 1_000), Vec::new()));
+    let hits: Vec<(RowKey, Row)> = (0..300_u32).map(|n| kept(n, if n < 80 && n % 5 != 0 { "x.other" } else { "x.kept" })).collect();
+    let core = Records::handing(BTreeMap::new(), hits);
+    let asked = AskArgs { rows: Some(10), kinds: vec![Name::new("x.kept")], reader_tokens: Some(0), ..light("heron") };
+    let first = super::step::step(&cx(), &NoRows, &core, &StepArgs { handle: None, step: Step::Search(asked) }).expect("a search");
+    assert_eq!(first.rows.len(), 10);
+    let next = super::step::step(&cx(), &NoRows, &core, &StepArgs { handle: first.handle, step: Step::Continue }).expect("a continue");
+    assert_eq!(next.rows.len(), 10, "ten rows more, though the first read held 16 of the kind");
+}
