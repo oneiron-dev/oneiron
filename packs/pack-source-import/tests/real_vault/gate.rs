@@ -244,8 +244,8 @@ fn an_archive_with_a_link_entry_is_refused_with_import_unsafe_archive_and_nothin
 /// Sentence 9. What a history says is rows and nothing else: the task is words of a turn in the document's row;
 /// the send is a tool call, which lands as one inert row of the import's own (the turn and the tool's name, no
 /// argument), is counted in the run's answer and goes with its document's erase. The pack declares no work and no
-/// request, hears nothing, and a run starts nothing. NOT proved here: "nothing is armed and nothing leaves" with a
-/// task pack or a mail pack installed beside the import (none is installed in this test).
+/// request, hears nothing, and a run starts nothing. "Nothing is armed and nothing leaves" with a task pack and a
+/// mail pack installed beside the import is the next test but one of this file.
 #[test]
 fn a_task_and_a_send_found_in_an_imported_history_are_rows_and_nothing_else_no_job_is_armed_and_nothing_leaves() {
     let log = [

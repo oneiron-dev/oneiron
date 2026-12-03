@@ -1,13 +1,14 @@
 # pack-source-import: notes after the first mend run
 
-Three numbers (by hand, JOBS=4, on the builders' machine shared with other builders; measured three times in the
-mend run, three checks each time, the last on the last code commit): check after a one-line edit 0.48 to 0.54 s at
+Three numbers (by hand, JOBS=4, on the builders' machine shared with other builders; measured four times in the
+mend run, three checks each time, the last on the last code commit): check after a one-line edit 0.48 to 0.58 s at
 load 7 to 19 and 0.81 to 1.13 s at load 83 (the first check after a longer pause 1.1 to 1.7 s); tests, build and
-run, 3.3 to 3.9 s at load 7 to 19 (run again 2.3 to 2.7 s) and 10.6 s at load 83 (run again 8.0 s); lines of Rust
-12,351 (2,691 of them in test files). Of these the pure modules ported ahead of the first build are about 7,800
-lines (`PORTED.md` says which old file each stands for); the first build added 2,094 lines of code and 1,087 of
-tests; the mend run added 393 lines of code (113 taken out) and 631 of tests (57 taken out). 85 tests: 52 in `src/`
-and 33 through the Gate in ONE binary (`tests/real_vault/`).
+run, 3.1 to 3.9 s at load 7 to 19 (run again 1.6 to 2.7 s) and 10.6 s at load 83 (run again 8.0 s); the first build
+of the two packs the tests name as dev-dependencies (the mail pack, the task pack) 35 s, once; lines of Rust 12,395
+(2,735 of them in test files). Of these the pure modules ported ahead of the first build are about 7,800 lines
+(`PORTED.md` says which old file each stands for); the first build added 2,094 lines of code and 1,087 of tests;
+the mend run added 393 lines of code (113 taken out) and 675 of tests (57 taken out). 86 tests: 52 in `src/` and 34
+through the Gate in ONE binary (`tests/real_vault/`).
 
 ## The first mend run (after a second reader's 43 lines)
 What changed, by the rule each mend carries:
@@ -64,7 +65,7 @@ and an inner act commits by itself.
 | 6 | `import.audience.apply` by an agent asks the owner of the rows before any row is shown to more people | NOT PASSED: SI-CLASS (a class of the pack's own for Check-in) and G120; the verb is not declared | none |
 | 7 | the batch is undone: its rows are archived, what was learnt is withdrawn, nothing is erased; an erase of one landed row removes its `import.item` but keeps the hash, so that it does not land again | PART. The undo, the archive and "nothing is erased" proved, over several batches too (an undo after an erase keeps the fence; batches undone in order walk back; an undone retraction: `tests/real_vault/history.rs`); "what was learnt is withdrawn" NOT PASSED (no claim is drawn from an import in this build: it waits with sentence 4); the erase is BUILT THE OTHER WAY ROUND and proved: the hash goes with the document and the item's row stays (see "What stays after an erase") | the_batch_is_undone_its_rows_are_archived_and_nothing_is_erased_and_after_an_erase_of_one_landed_row_its_item_does_not_land_again |
 | 8 | an archive with a link entry is refused with `import.unsafe_archive` and nothing is written outside the import's own folder | PASSED, for an enclosed link and for a link whose name leaves the archive (the pack writes no file at all: an archive is read in memory, entry by entry, after the check) | an_archive_with_a_link_entry_is_refused_with_import_unsafe_archive_and_nothing_is_written |
-| 9 | a task and a send found in an imported history are rows and nothing else: no job is armed and nothing leaves | PART. Proved: the task is words of a turn in the document's row; the send (a tool call) is ONE inert row of the import's own (`import.found_call`: the turn and the tool's name, no argument), counted in the run's answer, gone with its document's erase; no act of the pack and no mail follows the import; the pack declares no work, no request, nothing it hears and no operation that leaves. NOT proved: "nothing is armed and nothing leaves" with a task pack or a mail pack installed beside the import | a_task_and_a_send_found_in_an_imported_history_are_rows_and_nothing_else_no_job_is_armed_and_nothing_leaves |
+| 9 | a task and a send found in an imported history are rows and nothing else: no job is armed and nothing leaves | PASSED. The task is words of a turn in the document's row; the send (a tool call) is ONE inert row of the import's own (`import.found_call`: the turn and the tool's name, no argument), counted in the run's answer, gone with its document's erase. With the task pack and the mail pack installed beside the import: no task is made, no job of the task pack is armed, no act of the mail pack but its own fetch follows, and no row of a kind of theirs holds a word of the history. The pack declares no work, no request, nothing it hears and no operation that leaves. Limit: no mail service stands behind the mail pack in that test; a send would show as an act of the mail pack, and none follows | a_task_and_a_send_found_in_an_imported_history_are_rows_and_nothing_else_no_job_is_armed_and_nothing_leaves; with_a_task_pack_and_a_mail_pack_installed_a_task_and_a_send_found_in_a_history_make_no_task_arm_no_job_and_send_nothing |
 
 The four every pack owes. Installed and used with no step by hand: every test installs with the core's verb and one
 tick. Close, reopen and tick with the same result once: sentence 2's test. A second reader who must not see:
