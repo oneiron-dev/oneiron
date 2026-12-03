@@ -128,7 +128,8 @@ impl WireBody {
 
     /// The check before a request is built: the kind and codec this wire carries, a host its table declares. A
     /// request this wire cannot carry ends the call (`unsupported`); a host it has no row for is a route refused
-    /// (it hands on; need G19 for a host known only at run time).
+    /// (it hands on). A row at the bound login's destination names no host here: the wires that have only such rows
+    /// (System One, ComfyUI) are not served through the body yet (MW-1).
     fn admit(&self, request: &SlotRequest) -> Result<String, SlotAnswer> {
         if !kinds(self.wire).contains(&request.kind) {
             return Err(failed(FailureClass::Unsupported, "kind"));
