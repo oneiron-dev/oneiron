@@ -669,3 +669,24 @@ fn with_fold_tries_zero_no_writers_call_is_made_and_the_fold_ends_kept_raw() {
     assert!(tables.iter().any(|table| table == "run.work (run.work)"), "the work ended fold.kept_raw: {tables:?}");
     assert_eq!(crate::set_up::asks_and_notes_left(&mut vault), 0, "the ask is answered");
 }
+
+/// Sentence 1 with a known epoch (the outside reading's HIGH 10): the window names it by its key and by the version
+/// the store holds; with `fold.mode` switched off AFTER it landed, the raw window: no epoch, no stub, so no
+/// summary, and every turn raw.
+#[test]
+fn after_an_epoch_landed_the_window_names_its_stored_version_and_with_fold_mode_off_answers_the_raw_window_and_no_summary() {
+    use core_pack_api::decls::setting::Value;
+    use pack_context_folding::forms::Mode;
+    let mut vault = vault_with_a_writer(Replies::Summary);
+    let turns = log(&mut vault, &TEXTS, home());
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
+    vault.ticks(6);
+    let epoch = window_of(&mut vault, &turns).epoch.expect("the epoch landed");
+    let stored = vault.stored_rows();
+    vault.reopen();
+    let (_, row) = stored.iter().find(|(key, _)| key == &epoch.key).expect("the epoch is stored");
+    assert_eq!(epoch.version, row.version(), "the window names the version the store holds");
+    proofs_host::done(vault.set(None, pack_context_folding::keys::MODE, Value::Text("off".into())), &core_gate::core_body::part_a::setting::SET);
+    let off = window_of(&mut vault, &turns);
+    assert_eq!((off.mode, off.epoch.clone(), off.stubs.len(), off.raw_from, off.raw.clone()), (Mode::Off, None, 0, 0, vec![0, 1, 2, 3, 4]), "the raw window: {off:?}");
+}
