@@ -366,9 +366,11 @@ pub struct OkfWritten {
 
 // ---- the port `import.source` (a pack that fills it declares one entry for each operation) ----
 
-/// `describe`: no argument.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DescribeAsked {}
+/// `describe`: the source that is being attached (see [`ListAsked::source`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DescribeAsked {
+    pub source: Id,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Described {
@@ -383,9 +385,13 @@ pub struct Described {
 }
 
 /// `list`: items from a cursor (`None`: from the start).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListAsked {
     pub cursor: Option<Vec<u8>>,
+    /// The import's id of the attached source this request is for (what `import.source.attach` answered): a
+    /// filler that holds more than one folder or drive tells them apart by it, in a row of its own. Two sources
+    /// of one filler at one place are two streams, not one stream landed twice.
+    pub source: Id,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -409,6 +415,8 @@ pub struct Listed {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadAsked {
     pub id: String,
+    /// The attached source the item is read for (see [`ListAsked::source`]).
+    pub source: Id,
 }
 
 /// What an item is.

@@ -22,6 +22,9 @@ const LIST: Name = Name::new("drive-stand-in.list");
 const READ: Name = Name::new("drive-stand-in.read");
 const EFFECT: Name = Name::new("drive-stand-in.rows");
 const UNREADABLE: Name = Name::new("drive-stand-in.unreadable");
+/// Which folder of the drive an attached source of the import reads: a row keyed by the import's id of the source.
+const FOLDER: Name = Name::new("drive-stand-in.folder");
+const SELECT: Name = Name::new("drive-stand-in.select");
 const UNREACHABLE: &str = "~unreachable";
 const ONE_SHOT: &str = "~one-shot";
 /// A page of the list holds this many items, so that two files are two pages.
@@ -32,11 +35,12 @@ struct Drive(Declaration);
 fn drive() -> (Declaration, Drive) {
     let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
-    d.kinds = vec![KindDecl::new(FILE, FILE, Shape::Table), KindDecl::new(READS, READS, Shape::Table)];
+    d.kinds = vec![KindDecl::new(FILE, FILE, Shape::Table), KindDecl::new(READS, READS, Shape::Table), KindDecl::new(FOLDER, FOLDER, Shape::Table)];
     d.effects = vec![EffectDecl { name: EFFECT, guarded: false }];
     let nothing = Name::new("drive-stand-in.form.nothing");
     d.verbs = vec![
         VerbDecl::write(PUT, nothing.clone(), nothing.clone(), classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT]),
+        VerbDecl::write(SELECT, nothing.clone(), nothing.clone(), classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT]),
         VerbDecl::read(COUNT, nothing.clone(), nothing),
         VerbDecl::read(DESCRIBE, form::DESCRIBE_ASKED, form::DESCRIBED).filling(port::SOURCE, port::DESCRIBE),
         VerbDecl::read(LIST, form::LIST_ASKED, form::LISTED).filling(port::SOURCE, port::LIST),
@@ -45,7 +49,7 @@ fn drive() -> (Declaration, Drive) {
     d.ports_filled = vec![port::SOURCE];
     d.grant_asked.powers = [DESCRIBE, LIST, READ].into_iter().collect();
     d.words.error_words = vec![UNREADABLE];
-    d.words.role_presets = vec![RolePreset { role: core_pack_api::decls::grant::roles::MEMBER, powers: vec![PUT, COUNT] }];
+    d.words.role_presets = vec![RolePreset { role: core_pack_api::decls::grant::roles::MEMBER, powers: vec![PUT, COUNT, SELECT] }];
     (d.clone(), Drive(d))
 }
 
@@ -71,6 +75,16 @@ impl CompiledBody for Drive {
                 None => Batch::new().delete(key),
             });
         }
+        if name == &SELECT {
+            // `(source, folder)`: the attached source of the import reads the files under `folder/`.
+            let (source, folder): (core_pack_api::base::fingerprint::Id, String) = postcard::from_bytes(&args).map_err(|_| unreadable())?;
+            return answer(Vec::new(), Batch::new().put(Draft::of(RowKey::by_id(FOLDER, source), FOLDER, cx.place, &folder)));
+        }
+        // The files an attached source reads: every file, or the files of the folder selected for that source.
+        let files_of = |source: core_pack_api::base::fingerprint::Id| -> Vec<(String, String)> {
+            let folder = view.get(&RowKey::by_id(FOLDER, source)).and_then(|row| row.read::<String>());
+            files().into_iter().filter(|(id, _)| folder.as_ref().is_none_or(|folder| id.starts_with(&format!("{folder}/")))).collect()
+        };
         if name == &COUNT {
             return answer(encode(&count), Batch::new());
         }
@@ -84,14 +98,14 @@ impl CompiledBody for Drive {
             let from = asked.cursor.and_then(|cursor| postcard::from_bytes::<u32>(&cursor).ok()).unwrap_or(0) as usize;
             // A file named `~unreachable` stands for a part of the drive that could not be listed: it is not an
             // item, and while it is there the list says it is not complete.
-            let (cut_off, all): (Vec<_>, Vec<_>) = files().into_iter().partition(|(id, _)| id == UNREACHABLE);
+            let (cut_off, all): (Vec<_>, Vec<_>) = files_of(asked.source).into_iter().partition(|(id, _)| id == UNREACHABLE);
             let items = all.iter().skip(from).take(PAGE).map(|(id, text)| ItemListed { id: id.clone(), hash: file_hash(text.as_bytes()) }).collect();
             let next = (from + PAGE < all.len()).then(|| postcard::to_allocvec(&((from + PAGE) as u32)).expect("plain data"));
             return answer(encode(&Listed { items, next, complete: cut_off.is_empty() }), Batch::new());
         }
         if name == &READ {
             let asked: ReadAsked = postcard::from_bytes(&args).map_err(|_| unreadable())?;
-            let (_, text) = files().into_iter().find(|(id, _)| id == &asked.id).ok_or_else(unreadable)?;
+            let (_, text) = files_of(asked.source).into_iter().find(|(id, _)| id == &asked.id).ok_or_else(unreadable)?;
             // A file whose name starts with `shared-` is one the drive shares with a reader it names.
             let readers = if asked.id.starts_with("shared-") { vec!["a-reader-of-the-drive@example.com".to_owned()] } else { Vec::new() };
             // A file whose name starts with `misfiled-` is answered under another item's id.
@@ -278,4 +292,24 @@ fn a_read_that_answers_under_another_items_id_is_left_out_as_unreadable_and_its_
     assert_eq!(ran.counts, Counts { seen: 2, landed: 1, left_out: 1, ..Counts::default() });
     assert_eq!(ran.left_out.iter().map(|left| left.why).collect::<Vec<_>>(), [pack_source_import::forms::LeftOutWhy::Unreadable]);
     assert_eq!(crate::fixtures::stored_documents(&mut vault), ["ledger.txt"]);
+}
+
+/// Two sources of one filler at one place are two streams: each request of the port carries the import's id of
+/// the attached source, so a filler that holds two folders hands each source its own folder's files, and neither
+/// lands the other's.
+#[test]
+fn two_attached_sources_of_one_filler_are_told_apart_by_the_source_each_request_names_and_each_lands_its_own_files() {
+    let (declaration, body) = drive();
+    let mut vault = installed_with(declaration, body);
+    put(&mut vault, "north/ledger.txt", Some("The curlew ledger of the north shore."));
+    put(&mut vault, "south/minutes.txt", Some("Minutes of the south shore committee."));
+    let (north, south) = (attach(&mut vault, Adapter::Filler(PACK), true), attach(&mut vault, Adapter::Filler(PACK), true));
+    let _: () = vault.owner(SELECT, &(north, "north".to_owned()), home());
+    let _: () = vault.owner(SELECT, &(south, "south".to_owned()), home());
+    let run = |vault: &mut proofs_host::Vault, source| -> Ran { vault.owner(verbs::RUN, &Run { source, upload: None, file_stem: None }, home()) };
+    let (of_north, of_south) = (run(&mut vault, north), run(&mut vault, south));
+    assert_eq!((of_north.counts, of_south.counts), (Counts { seen: 1, landed: 1, ..Counts::default() }, Counts { seen: 1, landed: 1, ..Counts::default() }), "each source lands its own folder's one file");
+    let title = |vault: &mut proofs_host::Vault, batch| documents_of(vault, batch).into_iter().map(|id| document(vault, id).title).collect::<Vec<_>>();
+    assert_eq!((title(&mut vault, of_north.batch), title(&mut vault, of_south.batch)), (vec!["north/ledger.txt".to_owned()], vec!["south/minutes.txt".to_owned()]));
+    assert_eq!(crate::fixtures::stored_documents(&mut vault).len(), 2, "no file landed under both sources");
 }

@@ -83,7 +83,7 @@ fn from_filler(act: &Act, pack: &core_pack_api::base::register::Name, source: Id
         if page == LIST_PAGES_CEILING {
             return refuse(words::OVER_CEILING, format!("a source's list has at most {LIST_PAGES_CEILING} pages in one run"));
         }
-        let listed: Listed = match ask(act, pack, port::LIST, encode(&ListAsked { cursor }))? {
+        let listed: Listed = match ask(act, pack, port::LIST, encode(&ListAsked { cursor, source }))? {
             Ok(listed) => listed,
             Err(held) => return Ok(FromFiller::Held(held)),
         };
@@ -107,7 +107,7 @@ fn from_filler(act: &Act, pack: &core_pack_api::base::register::Name, source: Id
                 gathered.unread.push(item.id);
                 continue;
             }
-            let read: ItemRead = match ask(act, pack, port::READ, encode(&ReadAsked { id: item.id.clone() }))? {
+            let read: ItemRead = match ask(act, pack, port::READ, encode(&ReadAsked { id: item.id.clone(), source }))? {
                 Ok(read) => read,
                 Err(held) => return Ok(FromFiller::Held(held)),
             };

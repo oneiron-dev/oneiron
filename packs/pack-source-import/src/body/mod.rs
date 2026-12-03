@@ -277,16 +277,16 @@ impl Act<'_> {
     /// A shipped adapter is attached as it is named. A filler is asked to describe itself first: a pack that does
     /// not fill the port is no adapter, and a source that cannot stay attached is not attached as standing.
     fn source_attach(&self, args: Attach) -> Result<Answer, Refusal> {
+        let source = Id::of(purposes::SOURCE, &[&self.cx.act.to_stored()]);
         match &args.adapter {
             Adapter::Shipped(Format::Pdf) => return refuse(words::PDF_NOT_CARRIED, "this build carries no reader of a PDF (it waits for a PDF leaf with a bound on each decoded stream)"),
             Adapter::Shipped(_) => {}
-            Adapter::Filler(pack) => match run::ask::<Described>(self, pack, port::DESCRIBE, encode(&DescribeAsked {}))? {
+            Adapter::Filler(pack) => match run::ask::<Described>(self, pack, port::DESCRIBE, encode(&DescribeAsked { source }))? {
                 Err(held) => return Ok(Answer::waiting_on(held)),
                 Ok(described) if args.standing && !described.can_stay_attached => return refuse(words::CANNOT_STAY_ATTACHED, format!("the source of the pack {pack} says it cannot stay attached: attach it for one run")),
                 Ok(_) => {}
             },
         }
-        let source = Id::of(purposes::SOURCE, &[&self.cx.act.to_stored()]);
         let row = SourceRow { adapter: args.adapter, standing: args.standing, state: SourceState::Attached, by: self.cx.actor.id };
         done(&SourceStated { source, state: row.state }, Batch::new().put(self.row(RowKey::by_id(kinds::SOURCE, source), kinds::SOURCE, &row)?))
     }
