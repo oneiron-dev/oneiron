@@ -49,7 +49,7 @@ pub fn set(vault: &mut Vault, key: Name, value: Value) {
 }
 
 /// The Owner names the pack that fills the scope and lets the machine run work.
-fn serving(vault: &mut Vault) {
+pub(super) fn serving(vault: &mut Vault) {
     set(vault, keys::SCOPE_FILLED_BY, Value::Text(FILLER.into()));
     set(vault, keys::MACHINE_EXECUTION, Value::Name(Name::new("on")));
 }
@@ -73,7 +73,7 @@ fn placed(vault: &mut Vault) -> Id {
 }
 
 /// `n` passes of both loops: the clock moves past their cadence each time.
-fn passes(vault: &mut Vault, n: usize) {
+pub(super) fn passes(vault: &mut Vault, n: usize) {
     for _ in 0..n {
         let report = vault.tick_after(31_000);
         assert!(report.refused.is_empty(), "a pass of the loops is not refused: {:?}", report.refused);
@@ -92,7 +92,7 @@ fn stored<T: Serialize + DeserializeOwned>(vault: &mut Vault, table: &Name) -> V
 }
 
 /// What the scope's filler keeps: one row for each key it was asked to launch.
-fn runs(vault: &mut Vault) -> Vec<Run> {
+pub(super) fn runs(vault: &mut Vault) -> Vec<Run> {
     let rows = vault.rows_of::<Run>(&RUN);
     vault.reopen();
     rows

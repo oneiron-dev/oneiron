@@ -76,6 +76,11 @@ pub(super) fn launch_not_asked(placement: &PlacementRow, n: u16, now: Moment) ->
 /// or a machine that changed, and is the attempt's cause as it is.
 const RETRYABLE_LAUNCH_REASONS: [Name; 1] = [words::DEVICE_BUSY];
 
+/// The core's words for a held fill it dropped because the row it was bound to changed, and for one the Owner
+/// refused. Neither is a scope's word: neither says anything of what the machine can run.
+const ENVELOPE_CHANGED: &str = "gate.envelope_changed";
+const ASK_DENIED: &str = "gate.ask_denied";
+
 fn refused_launch(reason: &Name) -> Name {
     if RETRYABLE_LAUNCH_REASONS.contains(reason) { words::NEVER_STARTED } else { reason.clone() }
 }
@@ -136,7 +141,9 @@ fn launched(call: &Call, id: Id, n: u16, placement: &PlacementRow, filler: &Name
         };
         // Most of the launch is the pin, read from the workload's row: the call is bound to that row as this pass
         // read it. A held launch whose workload was withdrawn, pinned again or erased before the Owner's yes starts
-        // nothing: the next pass asks again for the row as it then stands. The contract's envelope names ONE row.
+        // nothing and writes no attempt (the core's word `gate.envelope_changed` says nothing of the machine's
+        // scope): the next pass asks again for the row as it then stands. The Owner's no to a held launch
+        // (`gate.ask_denied`) ends the attempt as stopped by his word. The contract's envelope names ONE row.
         // The order's row (its request, its cutoff) is written once, and the core ends a held fill of an erased
         // order by itself; the placement's row is written once as well.
         match call.ask_port::<_, ScopeState>(ports::SCOPE, ports::SCOPE_LAUNCH, filler, &ask, Some(&RowKey::by_id(kinds::WORKLOAD, order.workload))) {
@@ -144,6 +151,8 @@ fn launched(call: &Call, id: Id, n: u16, placement: &PlacementRow, filler: &Name
             Err(PortAnswer::Held(held)) => return Ok(Err(Answer::waiting_on(held))),
             // The launch was done before and its answer is not at hand: the loop's look-up settles it.
             Err(PortAnswer::DoneNotAtHand(_)) => attempt,
+            Err(PortAnswer::Refused(refusal)) if refusal.word.as_str() == ENVELOPE_CHANGED => return Err(refusal),
+            Err(PortAnswer::Refused(refusal)) if refusal.word.as_str() == ASK_DENIED => AttemptRow { phase: AttemptPhase::Ended, end: Some(ended_at_zero(words::STOPPED)), ..attempt },
             Err(PortAnswer::Refused(refusal)) => AttemptRow { phase: AttemptPhase::Ended, end: Some(ended_at_zero(refused_launch(&blocker::of_scope_refusal(&refusal.word)))), ..attempt },
             Err(other) => return not_answered(other).map(Err),
         }
