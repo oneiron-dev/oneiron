@@ -28,10 +28,6 @@ pub(crate) struct Act<'a> {
     pub core: &'a dyn CoreCalls,
 }
 
-pub(crate) fn refuse(word: Name, why: impl Into<String>) -> Refusal {
-    Refusal::new(word, why)
-}
-
 pub(crate) fn encode<T: Serialize>(form: &T) -> Vec<u8> {
     postcard::to_allocvec(form).expect("a form of the pack encodes: plain data")
 }
@@ -72,12 +68,12 @@ impl<'a> Act<'a> {
     /// A bound that is a key's value: the refusal names the key.
     pub fn fits(&self, what: &str, size: usize, key: &Name) -> Result<(), Refusal> {
         let most = self.setting(key);
-        if i64::try_from(size).is_ok_and(|size| size <= most) { Ok(()) } else { Err(refuse(words::INPUT_TOO_LARGE, format!("{what} is {size}, over the key {key} ({most})"))) }
+        if i64::try_from(size).is_ok_and(|size| size <= most) { Ok(()) } else { Err(Refusal::new(words::INPUT_TOO_LARGE, format!("{what} is {size}, over the key {key} ({most})"))) }
     }
 
     /// A ceiling in code: the refusal names it.
     pub fn under(&self, what: &str, size: usize, ceiling: usize) -> Result<(), Refusal> {
-        if size <= ceiling { Ok(()) } else { Err(refuse(words::INPUT_TOO_LARGE, format!("{what} is {size}, over the ceiling of {ceiling}"))) }
+        if size <= ceiling { Ok(()) } else { Err(Refusal::new(words::INPUT_TOO_LARGE, format!("{what} is {size}, over the ceiling of {ceiling}"))) }
     }
 
     /// The proved writer of the act, for Memory's moves.
@@ -88,7 +84,7 @@ impl<'a> Act<'a> {
 
     /// A row of one of the pack's own tables, in the stored form by name.
     pub fn draft<T: Serialize>(&self, key: RowKey, kind: &Name, place: core_pack_api::rows::scope::Place, row: &T) -> Result<Draft, Refusal> {
-        Draft::in_form(key, kind.clone(), place, row).map_err(|_| refuse(words::ROW_UNREADABLE, format!("a row of {kind} does not write as its form")))
+        Draft::in_form(key, kind.clone(), place, row).map_err(|_| Refusal::new(words::ROW_UNREADABLE, format!("a row of {kind} does not write as its form")))
     }
 
     /// A nested call of another pack's verb at the act's place, naming the rows the request is made from.
@@ -104,7 +100,7 @@ impl<'a> Act<'a> {
 
     fn nested_frame<T: DeserializeOwned>(&self, verb: &Name, frame: ActInput) -> Result<Nested<T>, Refusal> {
         match self.core.call_verb(verb, &frame.encode()) {
-            InnerCall::Done(bytes) => postcard::from_bytes(&bytes).map(Nested::Done).map_err(|_| refuse(words::ROW_UNREADABLE, format!("the answer of {verb} does not read as its published form"))),
+            InnerCall::Done(bytes) => postcard::from_bytes(&bytes).map(Nested::Done).map_err(|_| Refusal::new(words::ROW_UNREADABLE, format!("the answer of {verb} does not read as its published form"))),
             InnerCall::Held(held) => Ok(Nested::Held(held)),
             InnerCall::DoneNotAtHand(_) => Ok(Nested::DoneBefore),
             InnerCall::Refused(refusal) => Err(refusal),
@@ -131,7 +127,7 @@ impl Act<'_> {
     pub fn task_seen(&self, task: Id) -> Result<Nested<crate::forms::tasks::TaskSeenHead>, Refusal> {
         let frame = ActInput { args: encode(&crate::forms::tasks::TaskRef { task }), ..ActInput::default() };
         match self.core.call_verb(&crate::leans_on::TASKS_GET, &frame.encode()) {
-            InnerCall::Done(bytes) => postcard::take_from_bytes(&bytes).map(|(head, _)| Nested::Done(head)).map_err(|_| refuse(words::ROW_UNREADABLE, "the answer of tasks.get does not read as its published form")),
+            InnerCall::Done(bytes) => postcard::take_from_bytes(&bytes).map(|(head, _)| Nested::Done(head)).map_err(|_| Refusal::new(words::ROW_UNREADABLE, "the answer of tasks.get does not read as its published form")),
             InnerCall::Held(held) => Ok(Nested::Held(held)),
             InnerCall::DoneNotAtHand(_) => Ok(Nested::DoneBefore),
             InnerCall::Refused(refusal) => Err(refusal),
@@ -154,8 +150,8 @@ impl PlanBody {
     }
 
     fn args<T: DeserializeOwned>(&self, verb: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
-        let decl = self.declaration.verbs.iter().find(|decl| &decl.name == verb).ok_or_else(|| refuse(words::NO_SUCH_ENTRY, format!("the work-planning pack has no verb {verb}")))?;
-        postcard::from_bytes(&read_input(decl, &cx.place, input)?.args).map_err(|_| refuse(words::INPUT_UNREADABLE, format!("the arguments of {verb} do not read as its input form")))
+        let decl = self.declaration.verbs.iter().find(|decl| &decl.name == verb).ok_or_else(|| Refusal::new(words::NO_SUCH_ENTRY, format!("the work-planning pack has no verb {verb}")))?;
+        postcard::from_bytes(&read_input(decl, &cx.place, input)?.args).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, format!("the arguments of {verb} do not read as its input form")))
     }
 }
 
@@ -189,12 +185,12 @@ impl CompiledBody for PlanBody {
             n if n == &verbs::WORKFLOW_SAVE => act.workflow_save(self.args(n, cx, input)?),
             n if n == &verbs::WORKFLOW_GET => act.workflow_get(self.args(n, cx, input)?),
             n if n == &verbs::WORKFLOW_RUN => act.workflow_run(self.args(n, cx, input)?),
-            _ => Err(refuse(words::NO_SUCH_ENTRY, format!("the work-planning pack has no entry {name}"))),
+            _ => Err(Refusal::new(words::NO_SUCH_ENTRY, format!("the work-planning pack has no entry {name}"))),
         }
     }
 
     /// The pack declares no hook.
     fn hook(&self, name: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
-        Err(refuse(words::NO_SUCH_ENTRY, format!("the work-planning pack has no hook {name}")))
+        Err(Refusal::new(words::NO_SUCH_ENTRY, format!("the work-planning pack has no hook {name}")))
     }
 }

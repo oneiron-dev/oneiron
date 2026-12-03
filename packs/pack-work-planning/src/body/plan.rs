@@ -1,7 +1,7 @@
 //! The cut and its tasks: `plan.cut`, `plan.withdraw`, `plan.apply`, `plan.get`. A plan is one record of
 //! Memory's, written once; where it stands is read from the rows written from it (a mark, a launch).
 
-use super::{Act, Nested, done, encode, refuse};
+use super::{Act, Nested, done, encode};
 use crate::cut::{CutRefusal, order_of_a_cut};
 use crate::forms::{self, Applied, ChildSeen, Cut, CutArgs, LaunchRow, LaunchSeen, MarkRow, PlanRecord, PlanRef, PlanSeen, PlanState, TaskSpec, Withdrawn};
 use crate::team_shape::{CoordinationPattern, TeamShape};
@@ -45,15 +45,15 @@ pub(crate) fn task_key(task: Id) -> RowKey {
 
 fn refused(refusal: CutRefusal) -> Refusal {
     match refusal {
-        CutRefusal::Empty => refuse(words::INPUT_UNREADABLE, "a cut has at least one task"),
-        CutRefusal::OverCeiling { what, ceiling } => refuse(words::INPUT_TOO_LARGE, format!("{what} are over the ceiling of {ceiling}")),
-        CutRefusal::BadKey(place) => refuse(words::INPUT_UNREADABLE, format!("task {place} of the cut has a blank key, or one over {} bytes", ceilings::KEY_BYTES)),
-        CutRefusal::KeyTwice(key) => refuse(words::UNKNOWN_KEY, format!("two tasks of the cut have the key {key:?}: a key names one task")),
+        CutRefusal::Empty => Refusal::new(words::INPUT_UNREADABLE, "a cut has at least one task"),
+        CutRefusal::OverCeiling { what, ceiling } => Refusal::new(words::INPUT_TOO_LARGE, format!("{what} are over the ceiling of {ceiling}")),
+        CutRefusal::BadKey(place) => Refusal::new(words::INPUT_UNREADABLE, format!("task {place} of the cut has a blank key, or one over {} bytes", ceilings::KEY_BYTES)),
+        CutRefusal::KeyTwice(key) => Refusal::new(words::UNKNOWN_KEY, format!("two tasks of the cut have the key {key:?}: a key names one task")),
         // A task that waits on itself is a ring of one.
-        CutRefusal::WaitsOnItself(key) => refuse(words::CYCLE, format!("the task {key:?} waits on itself")),
-        CutRefusal::KeyRepeated { of, waits_on } => refuse(words::INPUT_UNREADABLE, format!("the task {of:?} names {waits_on:?} twice in what it waits on")),
-        CutRefusal::UnknownKey { of, waits_on } => refuse(words::UNKNOWN_KEY, format!("the task {of:?} waits on {waits_on:?}, and no task of the cut has that key")),
-        CutRefusal::Ring(key) => refuse(words::CYCLE, format!("the tasks of the cut wait on each other in a ring through {key:?}")),
+        CutRefusal::WaitsOnItself(key) => Refusal::new(words::CYCLE, format!("the task {key:?} waits on itself")),
+        CutRefusal::KeyRepeated { of, waits_on } => Refusal::new(words::INPUT_UNREADABLE, format!("the task {of:?} names {waits_on:?} twice in what it waits on")),
+        CutRefusal::UnknownKey { of, waits_on } => Refusal::new(words::UNKNOWN_KEY, format!("the task {of:?} waits on {waits_on:?}, and no task of the cut has that key")),
+        CutRefusal::Ring(key) => Refusal::new(words::CYCLE, format!("the tasks of the cut wait on each other in a ring through {key:?}")),
     }
 }
 
@@ -77,7 +77,7 @@ impl Act<'_> {
     /// `plan.cut`: checks the cut and stores it as one record at the call's place. Nothing else is written.
     pub fn cut(&self, args: CutArgs) -> Result<Answer, Refusal> {
         if args.title.trim().is_empty() {
-            return Err(refuse(words::INPUT_UNREADABLE, "a plan has a title"));
+            return Err(Refusal::new(words::INPUT_UNREADABLE, "a plan has a title"));
         }
         self.fits("the plan's title", args.title.len(), &keys::LINE_BYTES_MAX)?;
         self.under("the rows a cut is written from", args.written_from.len(), ceilings::SOURCES)?;
@@ -86,11 +86,11 @@ impl Act<'_> {
         self.fits("the models of a plan's choices", args.choices.models.len(), &keys::SHAPE_MODELS_MAX)?;
         let shape = if args.choices.shape.trim().is_empty() { Some(TeamShape::SOLO) } else { shape_of(&args.choices.shape) };
         if !shape.is_some_and(|shape| shape.width == args.choices.width.max(1) && shape.pattern.admits_width(shape.width)) {
-            return Err(refuse(words::INPUT_UNREADABLE, format!("the shape {:?} at the width {} is no shape a team can run", args.choices.shape, args.choices.width)));
+            return Err(Refusal::new(words::INPUT_UNREADABLE, format!("the shape {:?} at the width {} is no shape a team can run", args.choices.shape, args.choices.width)));
         }
         for spec in &args.specs {
             if spec.line.trim().is_empty() {
-                return Err(refuse(words::INPUT_UNREADABLE, format!("the task {:?} has no line", spec.key)));
+                return Err(Refusal::new(words::INPUT_UNREADABLE, format!("the task {:?} has no line", spec.key)));
             }
             self.fits("a task's line", spec.line.len(), &keys::LINE_BYTES_MAX)?;
             self.under("a task's line (the tasks pack's own ceiling)", spec.line.len(), ceilings::TASK_LINE_BYTES)?;
@@ -149,8 +149,8 @@ impl Act<'_> {
     /// this act's reader answers as one that does not exist.
     pub(crate) fn load_plan(&self, plan: Id) -> Result<Loaded, Refusal> {
         let key = plan_key(plan);
-        let row = self.core.memory().read_row(self.view, &key).filter(|row| row.kind == kinds::PLAN && row.place.is_inside(&self.cx.place)).ok_or_else(|| refuse(words::NO_SUCH_PLAN, "no plan with that id at this place"))?;
-        let unreadable = || refuse(words::ROW_UNREADABLE, "the plan's record does not read as a cut");
+        let row = self.core.memory().read_row(self.view, &key).filter(|row| row.kind == kinds::PLAN && row.place.is_inside(&self.cx.place)).ok_or_else(|| Refusal::new(words::NO_SUCH_PLAN, "no plan with that id at this place"))?;
+        let unreadable = || Refusal::new(words::ROW_UNREADABLE, "the plan's record does not read as a cut");
         let body = row.read::<RecordBody>().ok_or_else(unreadable)?;
         let bytes = body.fields.get(FIELD_CUT).and_then(|text| hex::decode_vec(text)).ok_or_else(unreadable)?;
         let record: PlanRecord = postcard::from_bytes(&bytes).map_err(|_| unreadable())?;
@@ -191,10 +191,10 @@ impl Act<'_> {
     /// made from the plan's key and their MAKER, so a second maker would make every task a second time.
     pub(crate) fn planner_at_the_plans_place(&self, plan: &Loaded) -> Result<(), Refusal> {
         if plan.by != self.me() {
-            return Err(refuse(words::NOT_THE_PLANNER, "the plan was cut by someone else: its tasks and its children are made by the one who cut it"));
+            return Err(Refusal::new(words::NOT_THE_PLANNER, "the plan was cut by someone else: its tasks and its children are made by the one who cut it"));
         }
         if plan.place != self.cx.place {
-            return Err(refuse(words::NOT_AT_THE_PLANS_PLACE, "the plan stands at a place inside this one: call at the plan's own place, where its tasks are made"));
+            return Err(Refusal::new(words::NOT_AT_THE_PLANS_PLACE, "the plan stands at a place inside this one: call at the plan's own place, where its tasks are made"));
         }
         Ok(())
     }
@@ -204,7 +204,7 @@ impl Act<'_> {
         let plan = self.load_plan(args.plan)?;
         self.planner_at_the_plans_place(&plan)?;
         if self.applied(&plan).is_some() {
-            return Err(refuse(words::PLAN_APPLIED, "the plan was applied: cancel its tasks with tasks.cancel"));
+            return Err(Refusal::new(words::PLAN_APPLIED, "the plan was applied: cancel its tasks with tasks.cancel"));
         }
         let batch = if self.mark(&plan, PlanState::Withdrawn).is_some() { Batch::new() } else { self.put_mark(&plan, PlanState::Withdrawn, Vec::new())? };
         Ok(done(&Withdrawn { plan: plan.plan }, batch)?.ending_in(receipts::WITHDRAWN))
@@ -224,7 +224,7 @@ impl Act<'_> {
             return Ok(done(&Applied { plan: plan.plan, tasks, made: 0 }, Batch::new())?.ending_in(receipts::APPLIED));
         }
         if self.mark(&plan, PlanState::Withdrawn).is_some() {
-            return Err(refuse(words::PLAN_WITHDRAWN, "the plan was withdrawn: cut it again"));
+            return Err(Refusal::new(words::PLAN_WITHDRAWN, "the plan was withdrawn: cut it again"));
         }
         let specs = &plan.record.specs;
         let place_of: BTreeMap<&str, usize> = specs.iter().enumerate().map(|(place, spec)| (spec.key.as_str(), place)).collect();
@@ -261,7 +261,7 @@ impl Act<'_> {
                     tasks[place] = Some(created.task);
                 }
                 Nested::Held(held) => return Ok(Answer::waiting_on(held)),
-                Nested::DoneBefore => return Err(refuse(words::TASK_NOT_AT_HAND, format!("the task {:?} was made before and its answer is withheld: a row it was made from is gone", spec.key))),
+                Nested::DoneBefore => return Err(Refusal::new(words::TASK_NOT_AT_HAND, format!("the task {:?} was made before and its answer is withheld: a row it was made from is gone", spec.key))),
             }
         }
         let tasks: Vec<Id> = tasks.into_iter().flatten().collect();
@@ -292,8 +292,8 @@ impl Act<'_> {
         let from_the_plan = self.core.memory().sources_of(self.view, &task_key(task)).is_some_and(|sources| sources.shown.contains(&plan.key));
         match (the_cuts, from_the_plan) {
             (true, true) => Ok(None),
-            (false, _) => Err(refuse(words::TASK_NOT_THE_PLANS, format!("a task stands under the plan's key for {key:?} and its fields are not the ones the cut describes: the apply stops"))),
-            (true, false) => Err(refuse(words::TASK_NOT_THE_PLANS, format!("a task stands under the plan's key for {key:?} and is not written from the plan: the apply stops"))),
+            (false, _) => Err(Refusal::new(words::TASK_NOT_THE_PLANS, format!("a task stands under the plan's key for {key:?} and its fields are not the ones the cut describes: the apply stops"))),
+            (true, false) => Err(Refusal::new(words::TASK_NOT_THE_PLANS, format!("a task stands under the plan's key for {key:?} and is not written from the plan: the apply stops"))),
         }
     }
 

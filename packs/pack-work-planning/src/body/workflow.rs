@@ -2,7 +2,7 @@
 //! Memory's: its label is its name and its document holds every revision, one line each. A run is the planner's
 //! three verbs in order: a cut whose tasks each wait on the one before, its apply, its launch.
 
-use super::{Act, Nested, done, encode, refuse};
+use super::{Act, Nested, done, encode};
 use crate::forms::{Applied, Choices, Cut, CutArgs, LaunchArgs, Launched, PlanRef, TaskSpec, WorkflowDoc, WorkflowRef, WorkflowRunArgs, WorkflowSaveArgs, WorkflowSaved, WorkflowSeen};
 use crate::{ceilings, keys, kinds, purposes, receipts, verbs, words};
 use core_pack_api::Answer;
@@ -36,8 +36,8 @@ fn document(revisions: &[WorkflowDoc]) -> String {
 
 impl Act<'_> {
     fn load_workflow(&self, workflow: Id) -> Result<Saved, Refusal> {
-        let none = || refuse(words::NO_SUCH_WORKFLOW, "no workflow with that id at this place");
-        let unreadable = || refuse(words::ROW_UNREADABLE, "the workflow's rows do not read as its form");
+        let none = || Refusal::new(words::NO_SUCH_WORKFLOW, "no workflow with that id at this place");
+        let unreadable = || Refusal::new(words::ROW_UNREADABLE, "the workflow's rows do not read as its form");
         let row = self.view.get(&workflow_key(workflow)).filter(|row| row.kind == kinds::WORKFLOW && row.place.is_inside(&self.cx.place)).ok_or_else(none)?;
         let body = row.read::<EntityBody>().ok_or_else(unreadable)?;
         let origin = body.fields.get(FIELD_ORIGIN).and_then(|text| hex::decode_vec(text)).ok_or_else(unreadable)?;
@@ -52,18 +52,18 @@ impl Act<'_> {
     pub fn workflow_save(&self, args: WorkflowSaveArgs) -> Result<Answer, Refusal> {
         self.fits("the workflow's name", args.name.len(), &keys::LINE_BYTES_MAX)?;
         self.under("the definitions of one workflow", args.definitions.len(), ceilings::DEFINITIONS)?;
-        let unreadable = |why: &str| refuse(words::INPUT_UNREADABLE, why);
+        let unreadable = |why: &str| Refusal::new(words::INPUT_UNREADABLE, why);
         let (origin, mut revisions, next) = match (args.workflow, args.forked_from) {
             (Some(workflow), None) => {
                 let saved = self.load_workflow(workflow)?;
                 // An edit writes the workflow's row again at the call's place: one found from a place around it
                 // would be moved there, so the edit is called at the workflow's own place.
                 if saved.place != self.cx.place {
-                    return Err(refuse(words::NOT_AT_THE_WORKFLOWS_PLACE, "the workflow stands at a place inside this one: edit it at its own place"));
+                    return Err(Refusal::new(words::NOT_AT_THE_WORKFLOWS_PLACE, "the workflow stands at a place inside this one: edit it at its own place"));
                 }
                 let newest = u32::try_from(saved.revisions.len()).unwrap_or(u32::MAX);
                 if args.expected_revision != newest {
-                    return Err(refuse(words::WORKFLOW_REVISION_CHANGED, format!("the workflow stands at revision {newest}, and the edit is of revision {}", args.expected_revision)));
+                    return Err(Refusal::new(words::WORKFLOW_REVISION_CHANGED, format!("the workflow stands at revision {newest}, and the edit is of revision {}", args.expected_revision)));
                 }
                 let forked_from = saved.revisions.first().and_then(|first| first.forked_from);
                 (saved.origin, saved.revisions, WorkflowDoc { name: args.name, definitions: args.definitions, forked_from })
@@ -76,7 +76,7 @@ impl Act<'_> {
                             return Err(unreadable("a fork starts as its source stands: it names no definitions"));
                         }
                         let mut source_stands = self.load_workflow(source)?;
-                        let newest = source_stands.revisions.pop().ok_or_else(|| refuse(words::NO_SUCH_WORKFLOW, "the source has no revision"))?;
+                        let newest = source_stands.revisions.pop().ok_or_else(|| Refusal::new(words::NO_SUCH_WORKFLOW, "the source has no revision"))?;
                         WorkflowDoc { name: if args.name.trim().is_empty() { newest.name } else { args.name }, definitions: newest.definitions, forked_from }
                     }
                     None => WorkflowDoc { name: args.name, definitions: args.definitions, forked_from: None },
@@ -109,7 +109,7 @@ impl Act<'_> {
         let new = NewEntity { fields: BTreeMap::from([(FIELD_ORIGIN.to_owned(), hex::encode(&origin))]), origin, place: self.cx.place, label: name, level: level::PRIVATE, document: Some(document(&revisions)), source, written_from: Vec::new() };
         let (EntityId(workflow), batch) = self.core.memory().put_entity(self.view, self.kind(&kinds::WORKFLOW), &writer, new)?;
         if args.workflow.is_some_and(|asked| asked != workflow) {
-            return Err(refuse(words::ROW_UNREADABLE, "the workflow's origin does not name it"));
+            return Err(Refusal::new(words::ROW_UNREADABLE, "the workflow's origin does not name it"));
         }
         Ok(done(&WorkflowSaved { workflow, revision }, batch)?.ending_in(receipts::SAVED))
     }
@@ -119,7 +119,7 @@ impl Act<'_> {
         let newest = u32::try_from(saved.revisions.len()).unwrap_or(u32::MAX);
         let revision = if asked == 0 { newest } else { asked };
         if revision == 0 || revision > newest {
-            return Err(refuse(words::NO_SUCH_WORKFLOW, format!("the workflow has no revision {revision}")));
+            return Err(Refusal::new(words::NO_SUCH_WORKFLOW, format!("the workflow has no revision {revision}")));
         }
         Ok((saved, revision))
     }
@@ -137,12 +137,12 @@ impl Act<'_> {
     /// each later step once the step before it has its result (a step with no result starts nothing after it).
     pub fn workflow_run(&self, args: WorkflowRunArgs) -> Result<Answer, Refusal> {
         if args.line.trim().is_empty() {
-            return Err(refuse(words::INPUT_UNREADABLE, "a run of a workflow has the one line of its work"));
+            return Err(Refusal::new(words::INPUT_UNREADABLE, "a run of a workflow has the one line of its work"));
         }
         // A run names the revision it runs. "The newest" would be resolved again when a held run goes on, and a
         // revision saved in between would hand other steps to tasks already made.
         if args.revision == 0 {
-            return Err(refuse(words::INPUT_UNREADABLE, "a run names the revision it runs: read the workflow and name the revision"));
+            return Err(Refusal::new(words::INPUT_UNREADABLE, "a run names the revision it runs: read the workflow and name the revision"));
         }
         let (saved, revision) = self.revision_of(args.workflow, args.revision)?;
         let WorkflowDoc { name, definitions: steps, .. } = &saved.revisions[revision as usize - 1];
@@ -168,7 +168,7 @@ impl Act<'_> {
         let plan = match self.nested::<_, Cut>(&verbs::CUT, &cut, binds.clone())? {
             Nested::Done(cut) => cut.plan,
             Nested::Held(held) => return Ok(Answer::waiting_on(held)),
-            Nested::DoneBefore => return Err(refuse(words::TASK_NOT_AT_HAND, "the run's plan was cut before and its answer is withheld")),
+            Nested::DoneBefore => return Err(Refusal::new(words::TASK_NOT_AT_HAND, "the run's plan was cut before and its answer is withheld")),
         };
         match self.nested::<_, Applied>(&verbs::APPLY, &PlanRef { plan }, binds.clone())? {
             Nested::Held(held) => return Ok(Answer::waiting_on(held)),
@@ -178,7 +178,7 @@ impl Act<'_> {
         match self.nested_paid::<_, Launched>(&verbs::LAUNCH, &LaunchArgs { plan, need: args.need }, binds, args.payer, args.quote)? {
             Nested::Done(launched) => Ok(done(&launched, Batch::new())?.ending_in(receipts::LAUNCHED)),
             Nested::Held(held) => Ok(Answer::waiting_on(held)),
-            Nested::DoneBefore => Err(refuse(words::TASK_NOT_AT_HAND, "the run was launched before and its answer is withheld")),
+            Nested::DoneBefore => Err(Refusal::new(words::TASK_NOT_AT_HAND, "the run was launched before and its answer is withheld")),
         }
     }
 }

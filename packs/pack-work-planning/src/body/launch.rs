@@ -4,7 +4,7 @@
 //! and the task's local key, so the same launch sent again starts nothing twice.
 
 use super::plan::{Loaded, launch_children_key, launch_key, task_key};
-use super::{Act, Nested, done, refuse};
+use super::{Act, Nested, done};
 use crate::forecast::{AgentNode, CapView, Forecast, ForecastItem, LineTerms, state_forecast};
 use crate::forms::{self, ChildSeen, ForecastArgs, ForecastSeen, LaunchArgs, LaunchRow, Launched, PlanRef};
 use crate::spend::{ExpectedSpend, SpendBasis};
@@ -34,7 +34,7 @@ impl Act<'_> {
             })
             .collect();
         let wide_above = u64::try_from(self.setting(&keys::WIDE_ABOVE)).unwrap_or(0);
-        state_forecast(&items, unit, terms, wide_above, self.cx.at.0).map_err(|_| refuse(words::INPUT_TOO_LARGE, format!("the forecast has more than {} parts", crate::forecast::FORECAST_PARTS_MAX)))
+        state_forecast(&items, unit, terms, wide_above, self.cx.at.0).map_err(|_| Refusal::new(words::INPUT_TOO_LARGE, format!("the forecast has more than {} parts", crate::forecast::FORECAST_PARTS_MAX)))
     }
 
     /// `plan.forecast`: the runs, the tasks, the expected spend, the part with no price, the cap and what is left
@@ -66,7 +66,7 @@ impl Act<'_> {
     /// whose choices hold more (models, a team's shape and width, a budget asked) cannot be started as reviewed
     /// yet, and a cut that froze no need has none to start a child for.
     fn as_reviewed<'p>(&self, plan: &'p Loaded) -> Result<&'p Name, Refusal> {
-        let not = |why: &str| refuse(words::LAUNCH_NOT_AS_REVIEWED, format!("the launch would not start what was reviewed: {why}"));
+        let not = |why: &str| Refusal::new(words::LAUNCH_NOT_AS_REVIEWED, format!("the launch would not start what was reviewed: {why}"));
         let choices = &plan.record.choices;
         if !(choices.shape.trim().is_empty() || choices.shape.trim().eq_ignore_ascii_case("solo")) || choices.width > 1 {
             return Err(not("the cut chose a team's shape, and a launch starts no team yet"));
@@ -83,7 +83,7 @@ impl Act<'_> {
     pub fn launch_open(&self, args: PlanRef) -> Result<Answer, Refusal> {
         let plan = self.load_plan(args.plan)?;
         self.planner_at_the_plans_place(&plan)?;
-        self.applied(&plan).ok_or_else(|| refuse(words::PLAN_NOT_APPLIED, "the plan's tasks are not made yet: apply it first"))?;
+        self.applied(&plan).ok_or_else(|| Refusal::new(words::PLAN_NOT_APPLIED, "the plan's tasks are not made yet: apply it first"))?;
         let launch = Id::of(purposes::LAUNCH, &[&plan.plan.to_stored()]);
         let key = launch_key(plan.plan, launch);
         let opened = |wide: bool| Launched { launch, children: Vec::new(), wide, waiting: 0, withheld: 0, plan: plan.plan };
@@ -104,16 +104,16 @@ impl Act<'_> {
     pub fn launch(&self, args: LaunchArgs) -> Result<Answer, Refusal> {
         let plan = self.load_plan(args.plan)?;
         self.planner_at_the_plans_place(&plan)?;
-        let tasks = self.applied(&plan).ok_or_else(|| refuse(words::PLAN_NOT_APPLIED, "the plan's tasks are not made yet: apply it first"))?;
+        let tasks = self.applied(&plan).ok_or_else(|| Refusal::new(words::PLAN_NOT_APPLIED, "the plan's tasks are not made yet: apply it first"))?;
         // The need is the one the cut froze: the caller's is compared with it, never taken in its place.
         let need = self.as_reviewed(&plan)?;
         if need != &args.need {
-            return Err(refuse(words::LAUNCH_NOT_AS_REVIEWED, format!("the launch names the need {} and the cut froze {need}", args.need)));
+            return Err(Refusal::new(words::LAUNCH_NOT_AS_REVIEWED, format!("the launch names the need {} and the cut froze {need}", args.need)));
         }
         let opened = match self.nested::<_, Launched>(&verbs::LAUNCH_OPEN, &PlanRef { plan: plan.plan }, vec![plan.key.clone()])? {
             Nested::Done(opened) => opened,
             Nested::Held(held) => return Ok(Answer::waiting_on(held)),
-            Nested::DoneBefore => return Err(refuse(words::TASK_NOT_AT_HAND, "the launch was opened before and its answer is withheld")),
+            Nested::DoneBefore => return Err(Refusal::new(words::TASK_NOT_AT_HAND, "the launch was opened before and its answer is withheld")),
         };
         let started = self.started(&plan);
         let (mut children, mut new, mut waiting, mut withheld) = (Vec::new(), Vec::new(), 0u32, 0u32);

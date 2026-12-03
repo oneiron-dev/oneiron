@@ -3,7 +3,7 @@
 //! What finished teams showed is not read yet (the record of an outcome is another pack's), so no candidate has
 //! runs of its own; a pattern skill the pack `skills` admits is not read either.
 
-use super::{Act, done, refuse};
+use super::{Act, done};
 use crate::forms::{ShapeArgs, ShapeSeen, Shapes};
 use crate::learned_rates::{ReadNumbers, measured_rate};
 use crate::patterns::shipped_candidates;
@@ -24,7 +24,7 @@ impl Act<'_> {
         // The old planner card's door: more models than the bound are refused, never cut.
         self.fits("the models of one ask", args.models.len(), &keys::SHAPE_MODELS_MAX)?;
         let need = SpawnNeed::new(args.need, args.type_node);
-        let unfit = |refusal: crate::spawn_need::PlanRefusal| refuse(words::INPUT_UNREADABLE, format!("the need is refused by the planner: {}", refusal.reason()));
+        let unfit = |refusal: crate::spawn_need::PlanRefusal| Refusal::new(words::INPUT_UNREADABLE, format!("the need is refused by the planner: {}", refusal.reason()));
         need.validate().map_err(unfit)?;
         let mut models = args.models;
         models.sort();

@@ -3,7 +3,7 @@
 //! takes them. The count and the pick are read from the rows, which meet as a set.
 
 use super::plan::task_key;
-use super::{Act, done, encode, refuse};
+use super::{Act, done, encode};
 use crate::forms::{BallotPut, BallotRow, BallotSeen, BallotSort, RecordArgs, Recorded, RefereeTerms, SubmitArgs, TeamRef, TeamRow, TeamSeen, TeamStartArgs, TeamStarted, VoteArgs};
 use crate::market::{MarketMode, MarketRefusal, Member, Shares, Submission, close_market, shares_of, spend_share};
 use crate::team_observations::tally_choices;
@@ -52,9 +52,9 @@ fn ballot_id(team: Id, sort: BallotSort, own: &[&[u8]]) -> Id {
 
 impl Act<'_> {
     fn load_team(&self, task: Id, team: Id) -> Result<Team, Refusal> {
-        let none = || refuse(words::NO_SUCH_TEAM, "no team with that id on that task at this place");
+        let none = || Refusal::new(words::NO_SUCH_TEAM, "no team with that id on that task at this place");
         let found = self.view.get(&team_key(task, team)).filter(|row| row.kind == kinds::TEAM && row.place.is_inside(&self.cx.place)).ok_or_else(none)?;
-        let row = found.read_in_form::<TeamRow>().map_err(|_| refuse(words::ROW_UNREADABLE, "the team's row does not read as its form"))?;
+        let row = found.read_in_form::<TeamRow>().map_err(|_| Refusal::new(words::ROW_UNREADABLE, "the team's row does not read as its form"))?;
         if row.task != task || row.team != team {
             return Err(none());
         }
@@ -96,7 +96,7 @@ impl Act<'_> {
     /// `plan.team.start`: the team and, for a market, its referee, fixed now. The setter is the proved caller and
     /// the time is the act's: the input names neither. A start on the same terms answers the team that stands.
     pub fn team_start(&self, args: TeamStartArgs) -> Result<Answer, Refusal> {
-        let malformed = |why: String| refuse(words::TEAM_MALFORMED, why);
+        let malformed = |why: String| Refusal::new(words::TEAM_MALFORMED, why);
         let pattern = CoordinationPattern::from_token(&args.pattern).filter(|pattern| pattern.is_team()).ok_or_else(|| malformed(format!("{:?} is no shape of a team", args.pattern)))?;
         self.under("the members of one team", args.members.len(), ceilings::MEMBERS)?;
         let width = u32::try_from(args.members.len()).unwrap_or(u32::MAX);
@@ -125,7 +125,7 @@ impl Act<'_> {
         // No act names the run it belongs to (the core's need G76), so nothing proves that the caller IS the run it
         // names: a lead's run is never written on the caller's word.
         if args.lead_run.is_some() {
-            return Err(refuse(words::LEAD_RUN_NOT_PROVED, "the start names a lead's run, and no act proves the run it belongs to: start the team as its proved lead, with no run"));
+            return Err(Refusal::new(words::LEAD_RUN_NOT_PROVED, "the start names a lead's run, and no act proves the run it belongs to: start the team as its proved lead, with no run"));
         }
         if let Some(held) = self.task_stands(args.task)? {
             return Ok(Answer::waiting_on(held));
@@ -135,7 +135,7 @@ impl Act<'_> {
         // They stand where the task stands, so that the team is found from the task's own project: a start called
         // from a place around the task's is refused.
         if self.core.memory().read_row(self.view, &task).is_none_or(|row| row.place != place) {
-            return Err(refuse(words::NOT_AT_THE_TASKS_PLACE, "the task stands at a place inside this one: start its team at the task's own place"));
+            return Err(Refusal::new(words::NOT_AT_THE_TASKS_PLACE, "the task stands at a place inside this one: start its team at the task's own place"));
         }
         // The lead is the proved actor, who holds the lead's power here. One lead has one team on a task: the
         // team's id is made from the task and its lead, never from the terms handed in.
@@ -143,12 +143,12 @@ impl Act<'_> {
         let team = Id::of(purposes::TEAM, &[&args.task.to_stored(), &lead.to_stored()]);
         let key = team_key(args.task, team);
         if let Some(stands) = self.view.get(&key) {
-            let stands = stands.read_in_form::<TeamRow>().map_err(|_| refuse(words::ROW_UNREADABLE, "the team's row does not read as its form"))?;
+            let stands = stands.read_in_form::<TeamRow>().map_err(|_| Refusal::new(words::ROW_UNREADABLE, "the team's row does not read as its form"))?;
             // The same terms again answer the team that stands (its shares stay as they were cut); other terms are refused.
             return if (stands.pattern.as_str(), &stands.members, &stands.referee) == (pattern.as_str(), &args.members, &args.referee) {
                 Ok(done(&TeamStarted { team, already_stood: true }, Batch::new())?.ending_in(receipts::TEAM_STARTED))
             } else {
-                Err(refuse(words::TEAM_TERMS_CHANGED, "this lead's team on the task stands with other terms: one lead has one team on a task"))
+                Err(Refusal::new(words::TEAM_TERMS_CHANGED, "this lead's team on the task stands with other terms: one lead has one team on a task"))
             };
         }
         // A market's shares are cut now, from the pool and the bounty share in force now, and kept in the team's row.
@@ -165,11 +165,11 @@ impl Act<'_> {
     fn open_team_of_a_member(&self, task: Id, team: Id, or_its_lead: bool) -> Result<Team, Refusal> {
         let team = self.load_team(task, team)?;
         if !team.row.members.contains(&self.me()) && !(or_its_lead && team.row.lead == self.me()) {
-            return Err(refuse(words::NOT_OF_THE_TEAM, "the caller is no member of the team"));
+            return Err(Refusal::new(words::NOT_OF_THE_TEAM, "the caller is no member of the team"));
         }
         let finished = if team.row.referee.is_some() { BallotSort::Settled } else { BallotSort::Pick };
         if self.ballots(&team).iter().any(|ballot| ballot.row.sort == finished) {
-            return Err(refuse(words::TEAM_FINISHED, "the team has its pick, or its market is closed"));
+            return Err(Refusal::new(words::TEAM_FINISHED, "the team has its pick, or its market is closed"));
         }
         Ok(team)
     }
@@ -179,10 +179,10 @@ impl Act<'_> {
     pub fn team_vote(&self, args: VoteArgs) -> Result<Answer, Refusal> {
         let team = self.open_team_of_a_member(args.task, args.team, true)?;
         if team.row.pattern != CoordinationPattern::Vote.as_str() {
-            return Err(refuse(words::TEAM_MALFORMED, "a vote is taken in a team of the shape vote"));
+            return Err(Refusal::new(words::TEAM_MALFORMED, "a vote is taken in a team of the shape vote"));
         }
         if !team.row.members.contains(&args.choice) {
-            return Err(refuse(words::NOT_OF_THE_TEAM, "the member voted for is no member of the team"));
+            return Err(Refusal::new(words::NOT_OF_THE_TEAM, "the member voted for is no member of the team"));
         }
         let me = self.me().to_stored();
         let ballot = ballot_id(team.row.team, BallotSort::Vote, &[&me]);
@@ -200,10 +200,10 @@ impl Act<'_> {
         // receipt, never stated (the old engine's fix 10660). Neither is handed to a body yet (need PLAN-N4), so a
         // stated one is refused and none is stored: a member's word is no provenance.
         if !args.harness.is_empty() || !args.model.is_empty() {
-            return Err(refuse(words::PROVENANCE_NOT_PROVED, "a submission states no harness and no model: they are read from the seat's own rows, which nothing hands this pack yet"));
+            return Err(Refusal::new(words::PROVENANCE_NOT_PROVED, "a submission states no harness and no model: they are read from the seat's own rows, which nothing hands this pack yet"));
         }
         if args.result.trim().is_empty() {
-            return Err(refuse(words::INPUT_UNREADABLE, "a submission has a result"));
+            return Err(Refusal::new(words::INPUT_UNREADABLE, "a submission has a result"));
         }
         self.fits("a submission's result", args.result.len(), &keys::BRIEF_BYTES_MAX)?;
         let me = self.me().to_stored();
@@ -250,7 +250,7 @@ impl Act<'_> {
 
     fn lead_record(&self, team: &Team, ballots: &[Ballot], args: RecordArgs) -> Result<Answer, Refusal> {
         if team.row.lead != self.me() {
-            return Err(refuse(words::NOT_OF_THE_TEAM, "only the team's lead records its pick"));
+            return Err(Refusal::new(words::NOT_OF_THE_TEAM, "only the team's lead records its pick"));
         }
         let count = count_of(team, ballots);
         if let Some(stands) = ballots.iter().find(|ballot| ballot.row.sort == BallotSort::Pick) {
@@ -258,14 +258,14 @@ impl Act<'_> {
             return if args.pick.is_none_or(|pick| pick == stands.row.member) {
                 Ok(done(&Recorded { team: team.row.team, pick: Some(stands.row.member), votes: votes_for(&count, stands.row.member), archived: 0, closed: true }, Batch::new())?.ending_in(receipts::FINISHED))
             } else {
-                Err(refuse(words::TEAM_FINISHED, "the team has its pick"))
+                Err(Refusal::new(words::TEAM_FINISHED, "the team has its pick"))
             };
         }
         let pick = match args.pick {
             Some(pick) if team.row.members.contains(&pick) => pick,
-            Some(_) => return Err(refuse(words::NOT_OF_THE_TEAM, "the member picked is no member of the team")),
+            Some(_) => return Err(Refusal::new(words::NOT_OF_THE_TEAM, "the member picked is no member of the team")),
             // The most votes of a tally that is known; of members with the same count, the one whose id sorts first.
-            None => count.as_ref().and_then(|count| count.iter().max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0))).map(|(member, _)| *member)).ok_or_else(|| refuse(words::NOTHING_TO_PICK, "a member has not voted yet, so the tally is unknown, and the record names no pick"))?,
+            None => count.as_ref().and_then(|count| count.iter().max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0))).map(|(member, _)| *member)).ok_or_else(|| Refusal::new(words::NOTHING_TO_PICK, "a member has not voted yet, so the tally is unknown, and the record names no pick"))?,
         };
         let ballot = ballot_id(team.row.team, BallotSort::Pick, &[]);
         let row = BallotRow { task: team.row.task, team: team.row.team, ballot, sort: BallotSort::Pick, member: pick, record: None, harness: String::new(), model: String::new(), bid: None, score: None, charged: None };
@@ -290,7 +290,7 @@ impl Act<'_> {
             // The close (the old market's): the lead's record that names nobody settles the award once, on the
             // best refereed candidate or on nobody. Sent again it answers the row that stands and writes nothing.
             if me != team.row.lead {
-                return Err(refuse(words::NOT_OF_THE_TEAM, "only the team's lead closes its market; a verdict or an override names one member"));
+                return Err(Refusal::new(words::NOT_OF_THE_TEAM, "only the team's lead closes its market; a verdict or an override names one member"));
             }
             if let Some(stands) = settled {
                 return Ok(done(&recorded(winner_of(stands), true), Batch::new())?.ending_in(receipts::FINISHED));
@@ -302,15 +302,15 @@ impl Act<'_> {
         };
         // A settled row stands: no verdict and no override after the close moves a winner already told.
         if settled.is_some() {
-            return Err(refuse(words::TEAM_FINISHED, "the market is closed"));
+            return Err(Refusal::new(words::TEAM_FINISHED, "the market is closed"));
         }
         if !team.row.members.contains(&member) {
-            return Err(refuse(words::NOT_OF_THE_TEAM, "a market's verdict or override names one member of the team"));
+            return Err(Refusal::new(words::NOT_OF_THE_TEAM, "a market's verdict or override names one member of the team"));
         }
         if me != terms.referee {
             // An override: the lead's or an Owner's. It is logged beside the referee's result; the award follows the referee.
             if me != team.row.lead && !self.cx.actor_is_owner(&self.core.owners()?) {
-                return Err(refuse(words::NOT_OF_THE_TEAM, "a market's score comes from its referee; an override is the lead's or an Owner's"));
+                return Err(Refusal::new(words::NOT_OF_THE_TEAM, "a market's score comes from its referee; an override is the lead's or an Owner's"));
             }
             let by = me.to_stored();
             let ballot = ballot_id(team.row.team, BallotSort::Override, &[&by]);
@@ -319,13 +319,13 @@ impl Act<'_> {
         }
         // Only the referee fixed before the work scores a market: its own identity, and the digest pinned at the start.
         if args.digest.as_deref() != Some(terms.digest.as_str()) {
-            return Err(refuse(words::TEAM_MALFORMED, "the verdict's digest is not the one fixed at the team's start"));
+            return Err(Refusal::new(words::TEAM_MALFORMED, "the verdict's digest is not the one fixed at the team's start"));
         }
         // A verdict names the exact candidate it scored: a late score never attaches to another submission of the member.
         let candidate = args.candidate.and_then(|named| ballots.iter().find(|ballot| ballot.row.sort == BallotSort::Submission && ballot.row.ballot == named && ballot.row.member == member));
-        let candidate = candidate.ok_or_else(|| refuse(words::NOTHING_TO_PICK, "the verdict names no submission of that member: it names the exact candidate it scored"))?;
+        let candidate = candidate.ok_or_else(|| Refusal::new(words::NOTHING_TO_PICK, "the verdict names no submission of that member: it names the exact candidate it scored"))?;
         let (Some(run), Some(record)) = (args.run, candidate.row.record) else {
-            return Err(refuse(words::VERDICT_NOT_PROVED, "a verdict names the referee's sealed run that scored the candidate"));
+            return Err(Refusal::new(words::VERDICT_NOT_PROVED, "a verdict names the referee's sealed run that scored the candidate"));
         };
         let (score, charged) = self.proved_by_the_sealed_run(run, record)?;
         // The member's share is the one cut at the team's start; every verdict so far is charged to it.
@@ -333,8 +333,8 @@ impl Act<'_> {
         let standing = Member { member: member.to_hex(), active: true, protected: false, share: team.row.share, earned: 0, spent };
         match spend_share(false, Some(&standing), charged) {
             Ok(_) => {}
-            Err(MarketRefusal::ShareSpent(short)) => return Err(refuse(words::MARKET_SHARE_SPENT, format!("the member's share has {} left and the verdict charges {}", short.left, short.asked))),
-            Err(_) => return Err(refuse(words::NOT_OF_THE_TEAM, "the member is not in the market")),
+            Err(MarketRefusal::ShareSpent(short)) => return Err(Refusal::new(words::MARKET_SHARE_SPENT, format!("the member's share has {} left and the verdict charges {}", short.left, short.asked))),
+            Err(_) => return Err(Refusal::new(words::NOT_OF_THE_TEAM, "the member is not in the market")),
         }
         // One verdict for each candidate and sealed run: the same verdict sent again meets its own row.
         let (of, by_run) = (candidate.row.ballot.to_stored(), run.to_stored());
@@ -351,7 +351,7 @@ impl Act<'_> {
     /// the published read of a run (`dispatch.ended`) carries neither its result nor its metered units (need
     /// PLAN-N4). Until it does every verdict is refused: the caller's own score and charge are never taken.
     fn proved_by_the_sealed_run(&self, _run: Id, _candidate: Id) -> Result<(u32, u64), Refusal> {
-        Err(refuse(words::VERDICT_NOT_PROVED, "nothing hands this pack what the referee's sealed run proved (its score, its metered units): the verdict's own numbers are not taken"))
+        Err(Refusal::new(words::VERDICT_NOT_PROVED, "nothing hands this pack what the referee's sealed run proved (its score, its metered units): the verdict's own numbers are not taken"))
     }
 
     /// `plan.team.get`: the team, its ballots, the count and the pick.
