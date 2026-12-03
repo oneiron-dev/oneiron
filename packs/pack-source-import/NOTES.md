@@ -1,4 +1,26 @@
-# pack-source-import: notes after the fourth mend run
+# pack-source-import: notes after the fifth mend run
+
+## The fifth mend run (on the landed pack, after the core's landing 87)
+The merge of `rebuild` was a fast-forward (the pack had landed); it turned no test red (53 in `src/`, 41 through
+the Gate). Each piece below was seen red first.
+1. THE LINEAGE: a landed document is WRITTEN FROM its source's row (`written_from: vec![source_key(source)]`), so
+   it is read where that row is read. Not from the file handed in: a run takes that by a plain delete, and a kept
+   file is written from its documents (the other way would ring).
+2. AN ERASE OF A SOURCE TAKES WHAT IT BROUGHT: the source's kind declares `erased_with` its items (keyed under
+   it), its documents and its kept files; a kept file is written from its source (way 1) or from its source and
+   its documents (way 2). Door: an_erase_of_a_source_with_the_body_switched_off_takes_every_document_item_and_
+   kept_file_it_brought (red before: the document's words outlived the erase). Sentences 1 and 5 keep their
+   states (PART; NOT PASSED on G120); their text now says the erase takes what the source brought.
+3. SI-EDGE: not used. The design has no edge of a document to its source or to its conversation; its one edge, a
+   note's link to another note, is not built in this run (see NOT done).
+4. THE SLACK CUT keeps every shared entry a left-out conversation was read from (`users.json`, a list naming a
+   left-out conversation), so the kept file decodes again (pure test a_kept_slack_export_is_cut_to_what_no_given_
+   conversation_alone_was_read_from_and_decodes_again, red before: `users.json` and `channels.json` left the cut).
+   PACK.md and the `Ran::upload_kept` doc say a Slack export is cut too.
+5. SI-ENTITY-FROM-OWN-ROW is marked answered; SI-EDGE is marked landed and not yet used.
+Measured on the builders' machine (JOBS=4, load 15 to 33): check after a one-line edit 5.8 s under load, 0.6 s
+again; the tests this change reaches 95 (53 in `src/`, 42 through the Gate in ONE binary), run 2.0 s; lines of Rust
+12,965 (3,299 of them in test files); this run added 53 lines of code (29 taken out) and 39 of tests (10 taken out).
 
 ## The fourth mend run (one piece: the Slack export's way (1))
 The heavy line on `run.rs` (a kept file taken by the erase of any landed document) for the Slack export: the
@@ -20,14 +42,19 @@ taken out). The merge of the core's landings 81 and 82 turned no test red.
 - WHICH WAY EACH FORMAT KEEPS A FILE. Way (1), a format whose entries stand apart: the text-folder zip and the
   Slack export. A run that keeps one REPLACES it with a zip of the entries no given item was read from, copied as
   stored (`adapters::left_out_archive`; nothing is inflated): no landed document's words are in it, its row is
-  written from no document, and an erase of a landed document reaches none of it (`Ran::upload_erased_with` is 0).
+  written from no document (from its source alone), and an erase of a landed document reaches none of it
+  (`Ran::upload_erased_with` is 0).
   An item erased here is not in it either, so such a file is kept, not refused. The upload row is deleted and put
   again in the same batch: a put again of a row keeps the large bytes it used. A text folder's item is the entry of
   its own name. A Slack conversation is read from several entries: the decoder returns them (`SlackWorkspace::
   read_from`, carried as `Gathered::read_from`): `users.json` (the names its words and members stand under), the
   list that names it (`channels.json`, `groups.json`, `mpims.json` or `dms.json`) and each day file that gave it a
-  kept message. So with a channel given, `users.json` and `channels.json` LEAVE the cut (a landed document needs
-  them), and `dms.json` and the folder of a left-out direct message STAY. A day file that gave a given conversation
+  kept message. Since the fifth mend run an entry leaves the cut only when GIVEN conversations alone were read from
+  it: `users.json` and a list that also names a left-out conversation STAY, so the kept file decodes again and
+  gives every left-out conversation (the second reader's line: the cut dropped `users.json`, and the kept export
+  no longer read). A day file of a given conversation and a list naming only given ones leave. What stays of a
+  shared list is whole: a member's name a landed document also shows stays in it, as the left-out conversation's
+  own, and the erase of that document does not reach it. A day file that gave a given conversation
   a kept message AND holds a message the decoder counted and did not keep (a join line, an attachment, a line that
   does not read) is woven (`SlackWorkspace::woven`): then the WHOLE file stays on way (2), since one kept row
   cannot hold that day's unlanded bytes apart from its landed ones (a second kept part would be a second upload
@@ -47,7 +74,8 @@ taken out). The merge of the core's landings 81 and 82 turned no test red.
   documents and draws no claim (sentence 4 waits on extraction). Its documents have no settled or proposed state
   to admit, so nothing is declared. When sentence 4 is built, the admission is declared per source row and an
   undo still withdraws what was learnt, settled or not (sentence 7, G6).
-- Memory's half of SI-ENTITY-FROM-OWN-ROW landed (81); the Gate's half waits. Nothing is built round it.
+- SI-ENTITY-FROM-OWN-ROW is answered (landing 87): a landed document is written from its source's row (the fifth
+  mend run, below).
 - Checked and left as written: one item's refused put still refuses the whole run (no refusal of one item's put
   could be produced through the base host).
 
@@ -91,11 +119,13 @@ through the Gate), run 2.0 s; the first build after the core's landings 98 s, on
   rows it was built from: the need SI-PORT-PROVENANCE; nothing is built round it.
 - `import.tools.land` (Bool, default off, normal): a tool call found in a history lands as a row
   (`import.found_call`) only under it. Off, the call is counted in the run's answer and no row of it is written.
-- ERASING A SOURCE ERASES NOTHING IT BROUGHT. The row `import.source` is a row of ids and a state; no document,
-  item, kept file or found call names it as its source (an Entity cannot be written from a row of a pack's own
-  table: the need SI-ENTITY-FROM-OWN-ROW). Until that need lands, what a source brought is erased document by
-  document (each erase takes the document's own rows and a kept file written from it), or batch by batch after
-  `import.read` names the documents.
+- ERASING A SOURCE ERASES WHAT IT BROUGHT (since the fifth mend run). A landed document is WRITTEN FROM its
+  source's row (`import.source`, a row of the pack's own table at the same place): it is read where that row is
+  read, and the source's erase takes it with its landed hash and its found calls (`erased_with`). The source's
+  kind declares `erased_with` its items (keyed under it), its documents and its kept files; a kept file is written
+  from its source as well (way (1)) or from its source and its documents (way (2)). Never from the file handed in:
+  a run takes that by a plain delete, and a kept file is written from its documents (the other way would ring).
+  A batch row (ids and counts, no word) is not taken.
 - Checked and left as they are: every other put again of a row of the pack's (`import.landed`, `import.item`,
   `import.batch`, `import.source`) names no source and never did; the body makes no call that may be held.
 
@@ -156,13 +186,13 @@ and an inner act commits by itself.
 ## The gate (the brief, section 6)
 | # | sentence | state | test, or the need |
 |---|----------|-------|-------------------|
-| 1 | a folder of text files is imported into a private place: each file is one row; a second run lands nothing | PART. Proved for a folder handed in as a zip archive: each file one row, a second run nothing, and as far as a PLACE makes it private (imported at the importer's own desk, a second member at another desk of the same study is given nothing; every stored row holding a word of it stands at that desk). NOT proved: private to the importer among two members of ONE place (need SI-OWN-ROWS), the document's lineage to its source (need SI-ENTITY-FROM-OWN-ROW), and a folder on a disk (the brief's section 5, NEW) An erase of the SOURCE erases nothing it brought (the second mend run, above): SI-ENTITY-FROM-OWN-ROW. | a_folder_of_text_files_is_imported_into_a_private_place_each_file_is_one_row_and_a_second_run_lands_nothing |
+| 1 | a folder of text files is imported into a private place: each file is one row; a second run lands nothing | PART. Proved for a folder handed in as a zip archive: each file one row, a second run nothing, and as far as a PLACE makes it private (imported at the importer's own desk, a second member at another desk of the same study is given nothing; every stored row holding a word of it stands at that desk). Since the fifth mend run each document is written from its source's row, and an erase of the SOURCE takes every document, item and kept file it brought (an_erase_of_a_source_with_the_body_switched_off_takes_every_document_item_and_kept_file_it_brought). NOT proved: private to the importer among two members of ONE place (need SI-OWN-ROWS), and a folder on a disk (the brief's section 5, NEW). | a_folder_of_text_files_is_imported_into_a_private_place_each_file_is_one_row_and_a_second_run_lands_nothing, an_erase_of_a_source_with_the_body_switched_off_takes_every_document_item_and_kept_file_it_brought |
 | 2 | one file changed, one removed, one made unreadable: one new version, one retraction, the unreadable one alone; the same after a close, a reopen and a tick; nothing twice | PART. Proved for a rescan by a second archive of the same standing source, at the store (the removed file's document: a read refused, its archive mark stored, its row still stored), before and after the close, the reopen and the ticks. The job's own rescan is proved for a source a test pack fills: one changed, one removed, one the filler can no longer read (left alone), the same after a close, a reopen and a firing (the_rescan_job_leaves_one_new_version_one_retraction_and_the_item_its_filler_can_no_longer_read_alone). NOT proved: a folder on a disk (the brief's NEW) | one_file_is_changed_one_removed_and_one_made_unreadable_the_rescan_leaves_one_new_version_one_retraction_and_the_unreadable_one_alone_and_after_a_close_a_reopen_and_a_tick_the_same_holds_and_nothing_landed_twice |
 | 3 | a history with two speakers and old dates lands as turns that carry the stated speaker and time, while the stamp names the importer | PART. Proved into the pack's own document: its turns are read back with the source's speaker and time, the stamp names the importer and its moment is the moment of the run's receipt. NOT proved as turns of `talk` (rows with a stated speaker and time): `talk` is not built, and G51 | a_history_with_two_speakers_and_old_dates_lands_as_a_document_whose_turns_carry_the_stated_speaker_and_time_while_the_stamp_names_the_importer |
 | 4 | extraction proposes from the batch: one answer accepts all, one receipt names them, a declined claim does not come back | NOT PASSED: G6 (one answer for a named list); `import.review.settle` is not declared; and `claim-extraction`'s sweep does not hear `import.document` yet | none |
-| 5 | a source that names its readers: a mapped person reads, an unmapped one is a contact and reads nothing, a member who is neither reads no row | NOT PASSED: G120 (a place with a roster made from a mapping the owner confirmed). What holds today: an item whose source names its readers is left out with its reason and is never landed for everyone (an_item_whose_source_names_its_readers_is_left_out_with_its_reason_and_is_never_landed_for_everyone_at_the_place) Since the second mend run a filler that says it names its readers and hands an item with none has that item left out too (an_item_with_no_readers_from_a_filler_that_says_it_names_its_readers_is_left_out_and_none_lands_for_the_place); an erase of the source reaches nothing it brought (SI-ENTITY-FROM-OWN-ROW), and an item of the port names no place and no rows it came from (SI-PORT-PROVENANCE). | none |
+| 5 | a source that names its readers: a mapped person reads, an unmapped one is a contact and reads nothing, a member who is neither reads no row | NOT PASSED: G120 (a place with a roster made from a mapping the owner confirmed). What holds today: an item whose source names its readers is left out with its reason and is never landed for everyone (an_item_whose_source_names_its_readers_is_left_out_with_its_reason_and_is_never_landed_for_everyone_at_the_place) Since the second mend run a filler that says it names its readers and hands an item with none has that item left out too (an_item_with_no_readers_from_a_filler_that_says_it_names_its_readers_is_left_out_and_none_lands_for_the_place); an erase of the source takes every document, item and kept file it brought (an_erase_of_a_source_with_the_body_switched_off_takes_every_document_item_and_kept_file_it_brought), and an item of the port names no place and no rows it came from (SI-PORT-PROVENANCE). | none |
 | 6 | `import.audience.apply` by an agent asks the owner of the rows before any row is shown to more people | NOT PASSED: SI-CLASS (a class of the pack's own for Check-in) and G120; the verb is not declared | none |
-| 7 | the batch is undone: its rows are archived, what was learnt is withdrawn, nothing is erased; an erase of one landed row removes its `import.item` but keeps the hash, so that it does not land again | PART. The undo, the archive and "nothing is erased" proved, over several batches too (an undo after an erase keeps the fence; batches undone in order walk back; an undone retraction: `tests/real_vault/history.rs`); "what was learnt is withdrawn" NOT PASSED (no claim is drawn from an import in this build: it waits with sentence 4); the erase is BUILT THE OTHER WAY ROUND and proved: the hash goes with the document and the item's row stays (see "What stays after an erase") The erase now also takes a kept file written from the erased document (way 2, a history: a_history_whose_tool_calls_did_not_land_keeps_its_file_and_an_erase_of_its_document_takes_the_file_and_every_byte_of_it); a folder's kept file is cut to its left-out entries and outlives the erase (a_kept_folder_holds_its_left_out_entries_alone_and_an_erase_of_a_landed_document_with_the_body_switched_off_leaves_every_byte_of_them). A Slack export is cut the same way by the entries each conversation was read from (a_kept_slack_export_is_cut_to_the_entries_no_given_conversation_was_read_from_unless_one_of_them_is_woven); through the base host none of its conversations lands yet (G120), and its kept file outlives an erase at its place (a_kept_slack_export_whose_conversations_name_their_readers_is_written_from_no_document_and_an_erase_at_its_place_leaves_every_byte_of_it). | the_batch_is_undone_its_rows_are_archived_and_nothing_is_erased_and_after_an_erase_of_one_landed_row_its_item_does_not_land_again |
+| 7 | the batch is undone: its rows are archived, what was learnt is withdrawn, nothing is erased; an erase of one landed row removes its `import.item` but keeps the hash, so that it does not land again | PART. The undo, the archive and "nothing is erased" proved, over several batches too (an undo after an erase keeps the fence; batches undone in order walk back; an undone retraction: `tests/real_vault/history.rs`); "what was learnt is withdrawn" NOT PASSED (no claim is drawn from an import in this build: it waits with sentence 4); the erase is BUILT THE OTHER WAY ROUND and proved: the hash goes with the document and the item's row stays (see "What stays after an erase") The erase now also takes a kept file written from the erased document (way 2, a history: a_history_whose_tool_calls_did_not_land_keeps_its_file_and_an_erase_of_its_document_takes_the_file_and_every_byte_of_it); a folder's kept file is cut to its left-out entries and outlives the erase (a_kept_folder_holds_its_left_out_entries_alone_and_an_erase_of_a_landed_document_with_the_body_switched_off_leaves_every_byte_of_them). A Slack export is cut the same way by the entries each conversation was read from (a_kept_slack_export_is_cut_to_what_no_given_conversation_alone_was_read_from_and_decodes_again); through the base host none of its conversations lands yet (G120), and its kept file outlives an erase at its place (a_kept_slack_export_whose_conversations_name_their_readers_is_written_from_no_document_and_an_erase_at_its_place_leaves_every_byte_of_it). | the_batch_is_undone_its_rows_are_archived_and_nothing_is_erased_and_after_an_erase_of_one_landed_row_its_item_does_not_land_again |
 | 8 | an archive with a link entry is refused with `import.unsafe_archive` and nothing is written outside the import's own folder | PASSED, for an enclosed link and for a link whose name leaves the archive (the pack writes no file at all: an archive is read in memory, entry by entry, after the check) | an_archive_with_a_link_entry_is_refused_with_import_unsafe_archive_and_nothing_is_written |
 | 9 | a task and a send found in an imported history are rows and nothing else: no job is armed and nothing leaves | PASSED. The task is words of a turn in the document's row; the send (a tool call) is ONE inert row of the import's own (`import.found_call`: the turn and the tool's name, no argument), counted in the run's answer, gone with its document's erase. With the task pack and the mail pack installed beside the import: no task is made, no job of the task pack is armed, no act of the mail pack but its own fetch follows, and no row of a kind of theirs holds a word of the history. The pack declares no work, no request, nothing it hears and no operation that leaves. Limit: no mail service stands behind the mail pack in that test; a send would show as an act of the mail pack, and none follows THE SENTENCE'S WORDS MEAN THE DEFAULT, `import.tools.land` OFF: the send is counted and is no row at all, no job is armed and nothing leaves (with_import_tools_land_off_a_send_found_in_an_imported_history_is_counted_and_is_no_row_no_job_is_armed_and_nothing_leaves). With the key ON the send is one inert row: the two tests named here set it on. | a_task_and_a_send_found_in_an_imported_history_are_rows_and_nothing_else_no_job_is_armed_and_nothing_leaves; with_a_task_pack_and_a_mail_pack_installed_a_task_and_a_send_found_in_a_history_make_no_task_arm_no_job_and_send_nothing |
 
@@ -238,7 +268,10 @@ so a resumed session's log lands the copied lines again inside its own document.
   every byte of it (proved with the body switched off for a history, by a search of every stored row and of the
   large bytes). A file handed in AGAIN after an erase holds the erased words until its run or its discard: a run
   cuts it (way 1) or never keeps it (way 2).
-- An erase of a SOURCE's row takes that row alone: nothing it brought (see the second mend run).
+- An erase of a SOURCE's row takes what it brought (since the fifth mend run): every document landed from it
+  (written from it) with its landed row and its found calls, every item row (keyed under it) and every file a run
+  kept from it (written from it). The batch rows stay: ids, counts and moments. Proved with the body switched off
+  (an_erase_of_a_source_with_the_body_switched_off_takes_every_document_item_and_kept_file_it_brought).
 - ON TWO MACHINES: the kind `import.upload` stays on the machine the file was handed to (a run's taking of it and
   a discard are plain deletes, which do not travel), so no other machine holds its bytes or gives them back after
   an erase of the document it became. Proved on two machines
@@ -289,8 +322,7 @@ sorted, so such an id is not the old engine's. Neither is reached by a format th
   what `describe` tells the person who attaches; no decision reads it (the item's own `readers` do; since the second mend run the source's row keeps it and an item with no reader
   from such a source is left out). A dry run of
   a filler's source does not read items, so it counts such an item as one that would land.
-- A document's lineage to its source: SI-ENTITY-FROM-OWN-ROW. Private to the importer among members of one place:
-  SI-OWN-ROWS.
+- Private to the importer among members of one place: SI-OWN-ROWS.
 - One refused item must not hold up its siblings (old `N/folder_source/reconcile.rs`). On the READ side this
   holds now: a filler's own refusal of one item's read leaves that item out as unreadable and the others land. On
   the WRITE side a put that Memory refuses for a reason other than an erased or hidden key still refuses the whole
@@ -321,7 +353,10 @@ sorted, so such an id is not the old engine's. Neither is reached by a format th
   of an import needs the review of its batch; the remaining layouts were not read against the old registry in this
   run, so none is landed in part.
 - An adapter written in the vault (through `skills` and `sandbox-runner`): not built in this run.
-- A note's links as links: SI-EDGE.
+- A note's links as links: the core's move landed (87, SI-EDGE) and is NOT USED in this build (the fifth mend run
+  had no time for it). The brief's design has no edge of a document to its source (a source is a plain row, no
+  entity, and the lineage already ties them) or to its conversation (a conversation is one document); its one
+  edge is a note's `[[link]]` to another note of the same folder (old `S/present_links.rs`).
 - "Above `import.archive.entries_ask` the import asks and then goes on": a body cannot ask in the middle of its act;
   the run refuses and names the key.
 - A run in pages as owed work with a try: a run is one act and one batch, bounded by the upload's ceiling.

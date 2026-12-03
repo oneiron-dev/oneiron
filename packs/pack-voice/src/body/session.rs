@@ -175,6 +175,17 @@ impl Run {
             self.kept = Some((state.clone(), self.out.len(), self.word.clone()));
         }
     }
+
+    /// After a stop told in this part, the part starts no nested call that can be held: a part that told a stop
+    /// is ANSWERED (`NotDone` beside the stop), so a held inner act would outlive it with its input (VOICE-N3).
+    /// The work left (`what`) is refused here, and the part sent next does it. (A turn's post is not stopped: its
+    /// hold is taken as the turn written, and its input is the turn.)
+    fn holds_nothing_after_a_stop(&self, what: &str) -> Result<(), Refusal> {
+        if !self.tells_a_stop() {
+            return Ok(());
+        }
+        Err(Refusal::new(words::LEFT_FOR_THE_NEXT_PART, format!("this part told a stop, and starts no nested call that can be held after it: {what} is left for the part sent next")))
+    }
 }
 
 fn part_refused(why: impl Into<String>) -> Refusal {
@@ -293,7 +304,9 @@ impl At<'_> {
         let batch = if state.floor.is_ended() && state.owed.is_empty() {
             batch.delete(key)
         } else {
-            let row = CallRow { session: state.session, sequence: state.sequence, digest: digest_of(&bytes), started: state.started, turns_owed: !state.owed.is_empty() };
+            // Only an ENDED call is marked as owing turns: a live call owes the person's turn for the whole length
+            // of every reply, and a row so marked would outlive a caller who left mid-reply.
+            let row = CallRow { session: state.session, sequence: state.sequence, digest: digest_of(&bytes), started: state.started, turns_owed: state.floor.is_ended() && !state.owed.is_empty() };
             batch.put(Draft::in_form(key, kinds::CALL, self.cx.place, &row).map_err(|_| part_refused("the call's row does not encode"))?)
         };
         let answer = Answer { batch, ..done(&SessionParts { state: bytes, parts: run.out }) };
@@ -366,6 +379,11 @@ impl At<'_> {
         let kept: CallRow = row.read_in_form().map_err(|_| not_the_state_handed_out())?;
         if kept.session != state.session || kept.sequence != state.sequence || kept.digest != digest_of(bytes) {
             return Err(not_the_state_handed_out());
+        }
+        // A call no part touched for the ceiling is gone, as the sweep of a start takes it: it is not resumed. An
+        // ended call that owes turns waits for its `HangUp` again however long it takes.
+        if !kept.turns_owed && !call_is_live(row.stamp.when, self.cx.at) {
+            return Err(Refusal::new(words::CALL_ENDED, "no part of this call came for longer than a live call waits: it has ended; start a new one"));
         }
         Ok((state, Expected::Version(row.version())))
     }
@@ -447,6 +465,9 @@ impl At<'_> {
         if stopped {
             clips.extend(state.utterance.cut().map_err(sound_refused)?);
         }
+        if !clips.is_empty() {
+            run.holds_nothing_after_a_stop("the hearing of this sound (send the same sound again)")?;
+        }
         let mut told_before = std::mem::take(&mut state.final_told);
         let mut words_known = stopped;
         for clip in clips {
@@ -500,6 +521,7 @@ impl At<'_> {
         state.final_told = true;
         run.keep(state);
         state.final_told = false;
+        run.holds_nothing_after_a_stop("the reply to the words heard (send an ended sound of no bytes)")?;
         self.answer(state, &heard, run)
     }
 
@@ -591,7 +613,14 @@ impl At<'_> {
             let rest = &written[judged_to..];
             let mut sentence = &rest[..first_sentence(rest)];
             if !sentence.trim().is_empty() {
-                match self.may_be_said(sentence)? {
+                // A refusal of the verdict on a LATER sentence stops the reply there, as a verdict stop: the
+                // sentences that passed stand, and only a refusal on the first refuses the part (which would hear,
+                // and pay for, the reply again).
+                let verdict = match self.may_be_said(sentence) {
+                    Err(refusal) if refusal.word == words::CALL_REFUSED && !pending.is_empty() => Judged::Stop,
+                    verdict => verdict?,
+                };
+                match verdict {
                     Judged::Deliver => {}
                     Judged::NoRuleCanStand => sentence = rest,
                     Judged::Stop => {

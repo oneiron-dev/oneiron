@@ -15,7 +15,8 @@ use crate::slate_forms as slate;
 use crate::{kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::memory::{NewRecord, Source, WriteContext, Writer, WriterClass};
+use core_pack_api::rows::scope::{Moment, Place, level};
 use core_pack_api::rows::store::{Batch, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, HeldAct, InnerCall};
 use std::collections::{BTreeMap, BTreeSet};
@@ -395,13 +396,28 @@ impl ToolsBody {
         let before = super::qualification(view, args.server).map(|q| q.shapes).unwrap_or_default();
         let mut shapes: BTreeSet<Id> = tools.iter().filter(|t| t.state != ToolState::Dropped).map(|t| t.staged.as_ref().map_or(t.hash, |shape| shape.hash)).collect();
         shapes.extend(tools.iter().filter(|t| t.state == ToolState::Admitted && before.contains(&t.hash)).map(|t| t.hash));
+        // TOOLS-N8: the receipt kept as evidence is a Record of Memory's written FROM the server's row this batch
+        // puts: the server row's readers read it, and an erase of that row takes it by its lineage.
+        let evidence = NewRecord {
+            place: at.place,
+            text: format!("{} {} {} {}", receipt.suite, receipt.report_hash, receipt.protocol_revision, super::hex(&row.declaration_hash)),
+            fields: Default::default(),
+            source: Source::UserStated,
+            level: level::PUBLIC,
+            written_from: vec![server_key(args.server)],
+            origin: [args.server.to_stored().as_slice(), row.declaration_hash.as_bytes(), &cx.at.0.to_be_bytes()].concat(),
+        };
         let kept = QualificationRow { suite: receipt.suite, report_hash: receipt.report_hash, revision: receipt.protocol_revision, declaration_hash: row.declaration_hash, qualified_at_ms: cx.at.0, shapes: shapes.into_iter().collect() };
         row.qualified_for = Some(row.declaration_hash);
         if row.state == ServerState::Stamped {
             row.state = ServerState::Active;
         }
         let batch = Batch::new().put(put(server_key(args.server), kinds::SERVER, at.place, &row)?).put(put(qualification_key(args.server), kinds::QUALIFICATION, at.place, &kept)?);
-        Ok(Answer { output: encode(&server_answer(args.server, &row, &tools)), batch, ..Answer::default() }.ending_in(words::OWNER_ATTESTED))
+        let kind = self.0.kinds.iter().find(|kind| kind.name == kinds::EVIDENCE).expect("the pack declares its evidence kind");
+        let memory = core.memory();
+        let writer = WriteContext { writer: memory.writer().unwrap_or(Writer { id: cx.actor.id, class: WriterClass::Human }), at: cx.at };
+        let (_, written) = memory.put_record_in_batch(view, kind, &writer, evidence, &batch)?;
+        Ok(Answer { output: encode(&server_answer(args.server, &row, &tools)), batch: batch.and(written), ..Answer::default() }.ending_in(words::OWNER_ATTESTED))
     }
 
     /// Switches a server off, or removes it: nothing of it is called, and nothing already journalled leaves. Its

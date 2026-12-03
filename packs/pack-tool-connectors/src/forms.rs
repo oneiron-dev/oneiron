@@ -319,7 +319,7 @@ pub struct CallReply {
 /// How far a writing call has come.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CallState {
-    /// The request waits to leave after the act's commit.
+    /// The request would wait for the act's commit. Kept for G19's wiring: no call is journalled now.
     Journalled,
     /// Nothing left: the answer names what the call would do.
     Previewed,

@@ -807,11 +807,10 @@ fn a_restored_copy_holds_the_lanes_rows_as_they_stood_and_reopens_no_job() {
     assert_eq!(stored(&mut vault, &kinds::NOTICE).len(), 1, "the first machine's job still fires");
 }
 
-/// TODAY (need LANE-N4), a pin and no sentence of the gate: a lane cannot be used on a paired second machine. The
-/// project's revisions and its card reach a machine that holds a full copy; its state in force (the rows of
-/// `project.in_force`, where the core reads a project's link) is not there, and a verb called there at the lane's
-/// place ends `project.unknown_project`, while the same call is done on the first machine. When the core carries or
-/// folds that state this test fails: turn it round (the same read answered on both machines).
+/// Need LANE-N4, turned round (the pin's name keeps the condition it held before): the project's revisions and its
+/// card reach a machine that holds a full copy, and that machine folds the state in force (the rows of
+/// `project.in_force`, where the core reads a project's link) for itself, so the same call at the lane's place is
+/// done on both machines.
 #[test]
 fn today_a_lane_is_unknown_on_a_paired_machine_because_the_projects_state_in_force_is_not_there() {
     let (mut vault, lane) = a_lane();
@@ -824,9 +823,8 @@ fn today_a_lane_is_unknown_on_a_paired_machine_because_the_projects_state_in_for
     assert!(revisions >= 2 && in_force >= 2, "the first machine holds the root's and the lane's project: {revisions} revisions, {in_force} in force");
     assert_eq!(rows_of(&mut second, "project.revision"), revisions, "every revision of the projects reached the second machine");
     assert_eq!(rows_of(&mut second, "project.card"), rows_of(&mut vault, "project.card"), "and the card");
-    assert_eq!(rows_of(&mut second, "project.in_force"), 0, "TODAY: no project's state in force is on the second machine");
+    assert_eq!(rows_of(&mut second, "project.in_force"), in_force, "the second machine folded every project's state in force");
     assert!(rows_of(&mut second, "setting.value") > 0, "the lane's Settings arrived");
-    let there = refused(second.call_as(&lead.key, verbs::GET, &Nothing {}, lane));
-    assert_eq!(there.word, Name::new("project.unknown_project"), "TODAY: {there:?}");
+    done(second.call_as(&lead.key, verbs::GET, &Nothing {}, lane), &verbs::GET);
     done(vault.call_as(&lead.key, verbs::GET, &Nothing {}, lane), &verbs::GET);
 }

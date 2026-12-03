@@ -258,8 +258,9 @@ pub fn retry_held(read: &ReadState) -> Result<Vec<FoldStep>, Refusal> {
 /// changed and the views rewritten. `from` is the first place in the fold's order whose verdict
 /// may change; a real fold restarts there from a checkpoint of every part, the trial folds the
 /// whole log (see NOTES-G4, "the cost of folding again").
-#[allow(dead_code)] // a seam for commit.rs, open.rs, call.rs, tick.rs and receive.rs (next wave)
-pub(crate) fn refold(read: &ReadState, from: usize) -> Result<FoldStep, Refusal> {
+/// `receive` calls it once the projects a peer sent are folded (need LANE-N4, GRANT-ROW): an act judged before its
+/// project was known here (a Grant at a project's place) is judged again on it.
+pub fn refold(read: &ReadState, from: usize) -> Result<FoldStep, Refusal> {
     let cx = FoldContext::of(read);
     let mut work = Work::new(&read.snapshot);
     // TRIAL[gate-g4-12]: the trial keeps no state per act, so it folds from the first act whatever `from` says.
@@ -1455,23 +1456,18 @@ fn people_rows(view: &dyn View, before: &Folded, after: &Folded) -> Batch {
     batch
 }
 
+/// What Project's fold is handed from the fold of the log: People, the Owners and the rooting.
+/// Project's judgement of the root project's first seal reads People's first admission (the act by
+/// which the rooting admitted the first person, and the key that signed it).
+pub fn project_handed(after: &Folded) -> core_project::Handed<'_> {
+    core_project::Handed::new(&after.people, after.owners().iter().copied(), after.rooted).with_rooting(after.rooting(), after.people.first_admission())
+}
+
 /// Project's state in force is a row of this machine, made with the Owners and the rooting handed
-/// in: it is made again when either changes (Project's notes, TRIAL[project-13]). A project whose
-/// refresh refuses keeps its row.
+/// in: it is made again when either changes (Project's notes, TRIAL[project-13]), parents first and
+/// only where the fold differs from the row (`core_project::moves::fold_unfolded`).
 fn project_rows(view: &dyn View, after: &Folded) -> Batch {
-    // Project's judgement of the root project's first seal reads People's first admission (the
-    // act by which the rooting admitted the first person, and the key that signed it).
-    let handed = core_project::Handed::new(&after.people, after.owners().iter().copied(), after.rooted)
-        .with_rooting(after.rooting(), after.people.first_admission());
-    let mut projects: BTreeSet<core_project::ProjectId> = core_project::read::links(view).into_keys().collect();
-    projects.extend(core_project::read::root_project(view));
-    let mut batch = Batch::new();
-    for p in projects {
-        if let Ok(b) = core_project::moves::refresh(view, p, &handed) {
-            batch = batch.and(b);
-        }
-    }
-    batch
+    core_project::moves::fold_unfolded(view, &project_handed(after))
 }
 
 

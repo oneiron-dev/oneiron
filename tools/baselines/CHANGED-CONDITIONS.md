@@ -471,3 +471,7 @@ another hash under them is refused at install, for a removed pack too.
 - core-gate `call::tests::the_verbs_that_need_the_gates_hands_are_routed`: 22 routes, not 21: the admission of one
   agent inside a person's own act (`pack.admit_agent_of_act`, need ADEF-NEW-6) is signed by the Gate's hands with
   that person's key, as the pack tap's admission is with the installer's.
+- pack-lane-economy `today_a_lane_is_unknown_on_a_paired_machine_because_the_projects_state_in_force_is_not_there`:
+  turned round as its doc line asked (need LANE-N4): a machine that holds a full copy folds the projects' state in
+  force for itself, so it holds as many rows of `project.in_force` as the first machine and the lead's read at the
+  lane's place is done on both machines.

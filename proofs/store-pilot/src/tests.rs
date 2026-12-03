@@ -259,3 +259,41 @@ fn pf_1_a_state_older_than_a_change_of_the_kinds_gives_no_place() {
     ];
     run(&calls).unwrap_or_else(|e| panic!("{e}"));
 }
+
+// ---------------------------------------------------------------------------------------------
+// Need G3 in the model: a blob staged again while a row uses it is held until a commit binds it.
+// The landing run of the fan-out found the model without that hold (a random case, shrunk to the
+// four calls below): the Store kept the file after the commit that dropped the last use, as its
+// `stage_blob` says ("until a commit binds them or `unstage_blob` takes them back, no commit
+// removes their file"); the model had removed it.
+// ---------------------------------------------------------------------------------------------
+
+/// The shrunk sequence: staged, bound, staged again while in use, then the last use dropped by a
+/// proved commit that binds nothing. The file stays: the second staging still holds it.
+fn staged_again_then_the_last_use_dropped() -> Vec<Call> {
+    vec![
+        Call::StageBlob { blob: 0 },
+        Call::Apply(change(vec![OpPlan::UseBlob { blob: 0 }])),
+        Call::StageBlob { blob: 0 },
+        Call::ApplyProved(change(vec![OpPlan::DropBlob { blob: 0 }, put(2, 2, 1), OpPlan::Owe { work: 1, key: 0 }])),
+    ]
+}
+
+#[test]
+fn a_blob_staged_again_while_in_use_keeps_its_file_after_its_last_use_is_dropped() {
+    run(&staged_again_then_the_last_use_dropped()).unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// The held file is no erased content kept for good: the scrub removes it (the pilot compares the
+/// files the scrub names with the model's and then finds the file gone), and a use after the scrub
+/// is refused until the bytes are staged again. An open removes it likewise.
+#[test]
+fn the_scrub_and_an_open_remove_a_staged_file_whose_last_use_was_dropped() {
+    let refused_after_the_scrub = Call::Apply(change(vec![OpPlan::UseBlob { blob: 0 }]));
+    let mut scrubbed = staged_again_then_the_last_use_dropped();
+    scrubbed.extend([Call::Scrub, refused_after_the_scrub, Call::StageBlob { blob: 0 }, Call::Apply(change(vec![OpPlan::UseBlob { blob: 0 }]))]);
+    run(&scrubbed).unwrap_or_else(|e| panic!("scrub: {e}"));
+    let mut opened = staged_again_then_the_last_use_dropped();
+    opened.push(Call::Reopen { wrong_stamp_first: false });
+    run(&opened).unwrap_or_else(|e| panic!("open: {e}"));
+}

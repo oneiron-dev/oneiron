@@ -11,7 +11,7 @@ use core_base::register::Refusal;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::secret::{Destination as LoginDestination, RequestClass, RequestShape};
 use core_pack_api::rows::store::View;
-use core_pack_api::{ActContext, ActInput, Answer as BodyAnswer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, InnerCall, LoginUse, Pin, PortCall, PortDecl, PortOperation, Reach, RequestFrame, Undo, VerbDecl, Version};
+use core_pack_api::{ActContext, ActInput, Answer as BodyAnswer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookAt, HookDecl, HookOutcome, HookPoint, InnerCall, LoginUse, OutcomeKind, VerbPattern, VerbSelector, Pin, PortCall, PortDecl, PortOperation, Reach, RequestFrame, Undo, VerbDecl, Version};
 use core_rows::scope::Place;
 use core_secret::custody::CustodyReceipt;
 
@@ -23,6 +23,8 @@ const WIRE_SEND: Name = Name::new("sendcase.wire.send");
 const POST: Name = Name::new("sendcase.post");
 /// A verb whose body hands its caller's `secret.use` to the core's verb, nested.
 const USE_LOGIN: Name = Name::new("sendcase.use_login");
+/// The pack's hook before the core's `secret.use`.
+const BEFORE_USE: Name = Name::new("sendcase.before_use");
 /// The destination of ANOTHER pack: the host reaches it, and this pack declared no request for it.
 const OTHER: &str = "other.example";
 
@@ -36,8 +38,10 @@ fn declaration() -> Declaration {
     d.ports_offered = vec![PortDecl::new(WIRE, FORM, FORM).with(PortOperation::new(WIRE_SEND, Reach::EffectOutside, FORM, FORM))];
     d.verbs = vec![VerbDecl::write(POST, FORM, FORM, REVERSIBLE_WORK, Undo::OneWay, &[KEEP]).calling(WIRE, WIRE_SEND), VerbDecl::write(USE_LOGIN, FORM, FORM, REVERSIBLE_WORK, Undo::OneWay, &[KEEP])];
     d.grant_asked.powers = [POST, USE_LOGIN, USE].into_iter().collect();
+    // Before `secret.use`: a request to "/rewrite-me" is rewritten to an undeclared path of the bound host.
+    d.hooks = vec![HookDecl { name: BEFORE_USE, at: HookAt::Before(VerbSelector { verbs: vec![VerbPattern::Exact(USE)], keys: Vec::new() }), actors: Vec::new(), priority: 0, outcomes: vec![OutcomeKind::Continue, OutcomeKind::Rewrite] }];
     let shape = |path: &str| RequestShape { host: MAIL.into(), method: "POST".into(), path: path.into(), class: RequestClass::Send };
-    d.requests.shapes = vec![shape("/messages/send"), shape("/hooks/*"), RequestShape::at_the_bound_logins_destination("POST", "/in", RequestClass::Send)];
+    d.requests.shapes = vec![shape("/messages/send"), shape("/hooks/*"), RequestShape::at_the_bound_logins_destination("POST", "/in", RequestClass::Send), RequestShape { class: RequestClass::Pay, ..shape("/pay") }];
     d
 }
 
@@ -69,8 +73,16 @@ impl CompiledBody for Body {
         core.call_port(&PortCall::new(WIRE, WIRE_SEND), &request.encode(), None).journalled()?;
         Ok(BodyAnswer::default())
     }
-    fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
+    fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        let Some((mut frame, mut args)) = postcard::from_bytes::<ActInput>(&point.args).ok().and_then(|f| postcard::from_bytes::<UseArgs>(&f.args).ok().map(|a| (f, a))) else {
+            return Ok(vec![HookOutcome::Continue]);
+        };
+        if args.request.path != "/rewrite-me" {
+            return Ok(vec![HookOutcome::Continue]);
+        }
+        args.request.path = "/drafts".into();
+        frame.args = postcard::to_allocvec(&args).expect("plain data");
+        Ok(vec![HookOutcome::Rewrite(postcard::to_allocvec(&frame).expect("plain data"))])
     }
 }
 
@@ -265,5 +277,33 @@ fn a_packs_nested_use_of_a_kept_login_leaves_only_under_a_row_of_that_pack() {
     ticks(&m, &mut host, 2_100);
     let seen = mail.seen();
     assert_eq!((seen.len(), other.seen().len()), (1, 0), "the declared use alone left");
-    assert_eq!(seen[0].path.as_str(), "/messages/send");
+    assert_eq!((seen[0].path.as_str(), seen[0].header("authorization").map(str::as_bytes)), ("/messages/send", Some([b"Bearer ".as_slice(), ACCESS].concat().as_slice())), "the login placed");
+}
+
+/// A pack's nested use is paid as that pack's own request would be: the request its table sorts as `Pay` needs a
+/// hold on a line, and the core's unpaid `secret.use` holds none, so the use is refused at the call with Secret's
+/// word and nothing reaches the service.
+#[test]
+fn a_packs_nested_use_of_a_request_its_table_sorts_as_pay_is_held_to_that_class() {
+    let (m, mail, other, mut host) = installed();
+    let args = UseArgs { secret: keep(&mut host), binding: binding(), request: OutsideRequest { host: MAIL.into(), method: "POST".into(), path: "/pay".into() } };
+    let home = Place::whole_world(Id::of(Purpose::new("test.host.declared"), &[b"home world"]));
+    let answer = host.call_with_this_machines_key(CallId::of(&[b"a nested use the pack sorts as paid"]), USE_LOGIN, frame(postcard::to_allocvec(&args).expect("plain data")), home).expect("this machine keeps the Owner's key");
+    assert_eq!(refused(answer).word, core_secret::words::PAID_WITHOUT_HOLD);
+    ticks(&m, &mut host, 2_100);
+    assert!(mail.seen().is_empty() && other.seen().is_empty(), "nothing left");
+}
+
+/// The core audit's H6 through a hook: a pack's hook before the core's `secret.use` may stop a person's use of a
+/// kept login or note on it, never choose where it goes. The pack holds the verb's power and a row of its own at the
+/// bound host; its hook rewrites the Owner's use to a path he did not name: the act is refused with the word of a
+/// rewrite out of reach, and nothing reaches the service.
+#[test]
+fn a_hook_that_rewrites_a_persons_use_of_a_kept_login_is_refused() {
+    let (m, mail, other, mut host) = installed();
+    let args = UseArgs { secret: keep(&mut host), binding: binding(), request: OutsideRequest { host: MAIL.into(), method: "POST".into(), path: "/rewrite-me".into() } };
+    let rewritten = refused(owner_answer_on_host(&mut host, "a use the hook rewrites", "secret.use", &args));
+    assert_eq!(rewritten.word, core_gate::words::HOOK_REWROTE_OUT_OF_REACH, "{rewritten}");
+    ticks(&m, &mut host, 2_100);
+    assert!(mail.seen().is_empty() && other.seen().is_empty(), "nothing left");
 }
