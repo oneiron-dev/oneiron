@@ -55,7 +55,7 @@ fn check_shape(kind: &KindDecl, table: &Name, fits: bool) -> Result<(), Refusal>
     }
 }
 
-fn no_such_row() -> Refusal {
+pub(crate) fn no_such_row() -> Refusal {
     Refusal::new(words::NO_SUCH_ROW, "no such row")
 }
 
@@ -745,6 +745,20 @@ pub fn delete_with(view: &dyn View, kinds: &Register<KindDecl>, cx: &WriteContex
 }
 
 fn delete_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, cx: &WriteContext, key: &RowKey, cause: DeleteCause) -> Result<(EraseStatement, Batch), Refusal> {
+    delete_tree(view, kinds, cx, key, cause, &[], |_, _| Ok(Batch::new()))
+}
+
+/// [`delete_by`] that also takes the rows `also` (children the caller's pick takes with it, need TASK-DEL), each
+/// with what goes with it, and joins `more`, made with the same index upkeep on the statement taken.
+pub(crate) fn delete_tree<'v>(
+    view: &'v dyn View,
+    kinds: Option<&Register<KindDecl>>,
+    cx: &WriteContext,
+    key: &RowKey,
+    cause: DeleteCause,
+    also: &[RowKey],
+    more: impl FnOnce(&mut Upkeep<'v>, &EraseStatement) -> Result<Batch, Refusal>,
+) -> Result<(EraseStatement, Batch), Refusal> {
     asked_for_content(kinds, key)?;
     let from = presence(view, key).ok_or_else(no_such_row)?;
     if from == PS::Deleted || from.is_erase() {
@@ -754,6 +768,10 @@ fn delete_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, cx: &WriteCont
     let by_retention = cause == DeleteCause::Retention;
     // What goes with it: its parts and what its kind declares, and theirs; a delete follows no other lineage.
     let mut statement = erase_statement_met(view, kinds, key, Walk::Delete).0;
+    for row in also {
+        PRESENCE_LIFE.go(presence(view, row).ok_or_else(no_such_row)?, PM::Delete, PS::Deleted)?;
+        join_reach(&mut statement, erase_statement_met(view, kinds, row, Walk::Delete).0);
+    }
     statement.reach.retain(|r| r.key == *key || mark_of(view, &r.key).is_none_or(|m| !m.keeps_out()));
     let parts: Vec<RowKey> = statement.keys().into_iter().skip(1).collect();
     let mut ix = Upkeep::new(view);
@@ -767,7 +785,17 @@ fn delete_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, cx: &WriteCont
         let gone: BTreeSet<RowKey> = std::iter::once(key.clone()).chain(parts).collect();
         batch = batch.and(seal_derived(view, &mut ix, &gone, SealCause::SourceDropped)?);
     }
-    Ok((statement, batch.and(ix.finish())))
+    let more = more(&mut ix, &statement)?;
+    Ok((statement, batch.and(more).and(ix.finish())))
+}
+
+/// Adds to `statement` every row `other` reaches that it does not name yet.
+fn join_reach(statement: &mut EraseStatement, other: EraseStatement) {
+    for reached in other.reach {
+        if !statement.reach.iter().any(|r| r.key == reached.key) {
+            statement.reach.push(reached);
+        }
+    }
 }
 
 /// A retention rule drops a row: a delete, and what was derived from it is sealed in the same commit.
@@ -876,18 +904,41 @@ pub fn erase_taken_with(view: &dyn View, kinds: &Register<KindDecl>, cx: &WriteC
 }
 
 fn erase_taken_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, cx: &WriteContext, key: &RowKey) -> Result<(EraseStatement, Batch), Refusal> {
+    erase_tree(view, kinds, cx, key, &[], |_, _| Ok(Batch::new()))
+}
+
+/// [`erase_taken_by`] that also takes the rows `also` (children the caller's pick takes with it, need TASK-DEL)
+/// into the one case, each with what its erase reaches, and joins `more`, made with the same index upkeep on the
+/// statement taken.
+pub(crate) fn erase_tree<'v>(
+    view: &'v dyn View,
+    kinds: Option<&Register<KindDecl>>,
+    cx: &WriteContext,
+    key: &RowKey,
+    also: &[RowKey],
+    more: impl FnOnce(&mut Upkeep<'v>, &EraseStatement) -> Result<Batch, Refusal>,
+) -> Result<(EraseStatement, Batch), Refusal> {
     asked_for_content(kinds, key)?;
-    let from = presence(view, key).ok_or_else(no_such_row)?;
-    if from.is_erase() {
-        return Err(Refusal::new(words::ERASE_BEGUN, "the erase of this row has already begun"));
-    }
-    PRESENCE_LIFE.go(from, PM::EraseBegin, PS::EraseBegun)?;
+    let begun = |row: &RowKey| -> Result<(), Refusal> {
+        let from = presence(view, row).ok_or_else(no_such_row)?;
+        if from.is_erase() {
+            return Err(Refusal::new(words::ERASE_BEGUN, "the erase of this row has already begun"));
+        }
+        PRESENCE_LIFE.go(from, PM::EraseBegin, PS::EraseBegun).map(|_| ())
+    };
+    begun(key)?;
     PRESENCE_LIFE.go(PS::EraseBegun, PM::Purge, PS::ErasedSweepOwed)?;
-    let statement = erase_statement_met(view, kinds, key, Walk::Erase(DERIVED_ON_ERASE)).0;
+    let mut statement = erase_statement_met(view, kinds, key, Walk::Erase(DERIVED_ON_ERASE)).0;
+    for row in also {
+        begun(row)?;
+        join_reach(&mut statement, erase_statement_met(view, kinds, row, Walk::Erase(DERIVED_ON_ERASE)).0);
+    }
     let case = EraseCase { reach: statement.keys(), ..EraseCase::default() };
     // Two erases of one row built on one moment: the second is refused as stale, never applied over the first.
     let mark_as_read = mark_row(view, key).map_or(Expected::Absent, |row| Expected::Version(row.version()));
-    Ok((statement, Batch::new().expect(mark_key(key), mark_as_read).and(purge_batch(view, cx, key, &case))))
+    let mut ix = Upkeep::new(view);
+    let more = more(&mut ix, &statement)?;
+    Ok((statement, Batch::new().expect(mark_key(key), mark_as_read).and(purge_batch_in(view, cx, key, &case, ix)).and(more)))
 }
 
 /// The purge of an erase begun by [`erase_begin`], tried again at `open` and `tick` until it
@@ -909,12 +960,20 @@ pub fn purge(view: &dyn View, cx: &WriteContext, asked: &RowKey) -> Result<Batch
 /// permanent mark, the sweep job owed, and the marker that lets Replica carry the erase on
 /// (ME-3, ME-5, ME-8).
 fn purge_batch(view: &dyn View, cx: &WriteContext, asked: &RowKey, case: &EraseCase) -> Batch {
+    purge_batch_in(view, cx, asked, case, Upkeep::new(view))
+}
+
+/// [`purge_batch`] whose index upkeep `ix` may already hold the changes of rows written in the same commit.
+fn purge_batch_in(view: &dyn View, cx: &WriteContext, asked: &RowKey, case: &EraseCase, mut ix: Upkeep<'_>) -> Batch {
     let mut batch = world_of(view, asked).map_or_else(Batch::new, |world| erase_marks_by_key_once(view, world));
-    let mut ix = Upkeep::new(view);
     for k in &case.reach {
         let detail = (k == asked).then(|| case.clone());
         let mark = Mark::Erased { at: cx.at, case: asked.clone(), stage: PS::ErasedSweepOwed, detail, kind: None };
         batch = batch.and(remove_row(view, &mut ix, k, &mark));
+        // The erase-only binds to this row go with it (need TASK-ABOUT-READ).
+        for (bind, _) in view.scan(&crate::TABLE_GOES_WITH, &key_bytes(k)) {
+            batch = batch.delete(RowKey::new(crate::TABLE_GOES_WITH, bind));
+        }
     }
     reindex_entities_losing_edits(view, &mut ix, &case.reach);
     // TRIAL[memory-7]: the sweep job is a marker; Memory sits below Schedule and cannot write its due row or a Run.
