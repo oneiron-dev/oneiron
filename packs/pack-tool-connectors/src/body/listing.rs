@@ -87,6 +87,18 @@ pub(crate) fn with_login(frame: RequestFrame, server: Id, login: Option<Id>) -> 
     RequestFrame { login, ..frame }
 }
 
+/// True when a module's planned request is one its tool described at admission: the same host and method, and
+/// the path itself or, for a shape that ends in `*`, a path under it.
+pub(crate) fn planned_within(shapes: &[ModuleRequestShape], host: &str, method: &str, path: &str) -> bool {
+    shapes.iter().any(|shape| {
+        let path_fits = match shape.path.strip_suffix('*') {
+            Some(under) => path.starts_with(under),
+            None => path == shape.path,
+        };
+        shape.host.eq_ignore_ascii_case(host) && shape.method.eq_ignore_ascii_case(method) && path_fits
+    })
+}
+
 /// A tool's hash: everything the screen saw of it, framed.
 pub(crate) fn shape_hash(name: &str, shape: &ToolShape) -> Id {
     let seen = (name, &shape.description, &shape.input_schema, &shape.output_schema, &shape.header_parameters, shape.class, shape.data_ceiling, shape.price_micros, &shape.http);
@@ -128,7 +140,9 @@ impl ToolsBody {
                         class: t.class,
                         data_ceiling: t.data_ceiling,
                         price_micros: t.price_micros,
-                        http: None,
+                        // Where a call of the tool may go is a part of what is admitted (and of the tool's hash):
+                        // a planned request is held to these shapes.
+                        http: Some(serde_json::to_string(&t.requests).expect("plain data")),
                     })
                     .collect();
                 Ok(Listing { revision: described.revision, tools })
@@ -326,5 +340,29 @@ mod hash_tests {
         assert_eq!(hashes.len(), changed.len() + 2);
         // The hash a shape carries is not part of what is hashed.
         assert_eq!(shape_hash("t", &ToolShape { hash: shape_hash("t", &base), ..base.clone() }), shape_hash("t", &base));
+    }
+}
+
+#[cfg(test)]
+mod shape_tests {
+    use super::*;
+
+    /// A planned request is within a tool's admitted shapes by its host, its method and its path: the path itself,
+    /// or a path under a shape that ends in `*`. Another host, another method or a path beside it is outside.
+    #[test]
+    fn a_planned_request_is_held_to_the_host_the_method_and_the_path_the_tool_described() {
+        let shape = |path: &str| ModuleRequestShape { host: "api.example".into(), method: "GET".into(), path: path.into() };
+        let shapes = [shape("/v1/notes/*"), shape("/v1/me")];
+        for (host, method, path, within) in [
+            ("api.example", "GET", "/v1/notes/7", true),
+            ("API.example", "get", "/v1/me", true),
+            ("api.example", "GET", "/v1/me/keys", false),
+            ("api.example", "DELETE", "/v1/notes/7", false),
+            ("other.example", "GET", "/v1/notes/7", false),
+            ("api.example", "GET", "/v1/note", false),
+        ] {
+            assert_eq!(planned_within(&shapes, host, method, path), within, "{method} {host}{path}");
+        }
+        assert!(!planned_within(&[], "api.example", "GET", "/v1/me"), "a tool that described no shape plans no request");
     }
 }

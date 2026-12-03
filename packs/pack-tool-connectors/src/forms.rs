@@ -105,7 +105,8 @@ pub struct ToolRow {
     pub data_ceiling: DataClass,
     /// The tool's stated price for one call, in millionths of the line's unit.
     pub price_micros: Option<u64>,
-    /// Where one call of it goes (an HTTP operation as JSON text), for a described API.
+    /// Where one call of it goes, as JSON text: the HTTP operation of a described API's tool; the request shapes
+    /// a module's tool described (a list of `{host, method, path}`), to which its planned requests are held.
     pub http: Option<String>,
     /// The hash of everything above: what the screen saw.
     pub hash: Id,

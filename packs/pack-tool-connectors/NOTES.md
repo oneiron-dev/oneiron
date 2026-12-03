@@ -6,7 +6,7 @@
   the body) and about 790 lines of tests. Budget 40,000.
 - `cargo check -p pack-tool-connectors` after a one-line edit: 0.58, 0.58, 0.70 s (three runs on the builders' machine,
   while other builds ran). Budget 10 s.
-- `cargo test -p pack-tool-connectors`: 3.8, 4.3, 8.5 s (measured with 79 tests; the crate now has 80: 66 in the crate,
+- `cargo test -p pack-tool-connectors`: 3.8, 4.3, 8.5 s (measured with 79 tests; the crate now has 81: 67 in the crate,
   14 through the base host in one binary). The doors alone run in 0.4 to 0.9 s once built.
 
 ## What it is
@@ -99,6 +99,8 @@ Old paths are relative to the old repository. "Pure" is the module ported ahead 
 - The refusal of a listing that does not translate carries the translator's reason, which may name an operation of
   the file the caller handed in.
 
+- A module's plan is held to what was admitted: the request shapes a module's tool described are kept in the tool's
+  row (and its hash), and a planned request outside them is refused `tools.not_admitted` before the Gate is asked.
 - A server's id is made from the act that registers it, not from its name: the core keeps a key shut that an erase
   closed, so an id made from the name would keep an erased server's name from being registered again. A name is one
   server at one place; over a removed or switched-off server a registration starts again under the same id.

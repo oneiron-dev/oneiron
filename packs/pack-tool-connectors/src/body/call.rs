@@ -5,7 +5,7 @@
 //! tool's class; a destructive tool is previewed first. Only then is a request made.
 
 use super::life::stale;
-use super::listing::{endpoint_parts, json_rpc_frame, with_login};
+use super::listing::{endpoint_parts, json_rpc_frame, planned_within, with_login};
 use super::{ToolsBody, encode, refuse, server_row, tool_row};
 use crate::forms::*;
 use crate::http_call::{HttpAnswer, ToolReply, http_call_request, read_http_answer, request_headers};
@@ -82,6 +82,12 @@ impl ToolsBody {
                 if planned.requests.len() > MOST_REQUESTS_OF_ONE_CALL {
                     return Err(unreadable(format!("the module planned more than {MOST_REQUESTS_OF_ONE_CALL} requests for one call")));
                 }
+                // What was admitted is the tool with the request shapes it described: a plan is a wish of the
+                // module's, and a request outside those shapes is not made.
+                let shapes: Vec<ModuleRequestShape> = tool.http.as_deref().and_then(|text| serde_json::from_str(text).ok()).unwrap_or_default();
+                if let Some(outside) = planned.requests.iter().find(|r| !planned_within(&shapes, &r.host, &r.method, &r.path)) {
+                    return Err(not_admitted(format!("the module planned a {} request that the tool's admitted request shapes do not cover", outside.method)));
+                }
                 planned.requests.into_iter().map(|r| RequestFrame { host: r.host, method: r.method, path: r.path, query: r.query, headers: r.headers, body: r.body, ..RequestFrame::default() }).collect()
             }
             Transport::ChildProcess => return Err(refuse(words::TRANSPORT_NOT_BUILT, "a server that is a child process waits for the runner of fenced programs")),
@@ -104,7 +110,7 @@ impl ToolsBody {
                 match read_http_answer(far.status, far.header("retry-after"), &far.body, false, cx.at.0 / 1000, &bounds) {
                     HttpAnswer::Replied(tool) => tool,
                     // A 429 is classed with its wait and is not sent again by the pack.
-                    HttpAnswer::RateRefused { retry_after_secs } => return Err(refuse(words::REPLY_UNREADABLE, format!("the server refused for its rate; it names a wait of {} s", retry_after_secs.unwrap_or(0)))),
+                    HttpAnswer::RateRefused { retry_after_secs } => return Err(refuse(words::RATE_REFUSED, format!("the server refused for its rate; it names a wait of {} s", retry_after_secs.unwrap_or(0)))),
                     HttpAnswer::Ambiguous(word) => return Err(refuse(words::REPLY_UNREADABLE, word)),
                 }
             };
