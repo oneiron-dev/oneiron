@@ -171,10 +171,6 @@ fn declared_keys() -> Vec<KeyDecl> {
             let every = Trigger::Every { period_ms: ENROL_EVERY_MS, first: None }.to_value();
             KeyDecl::new(keys::ENROL_EVERY, every.clone(), every, CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![verbs::ENROL_SCAN], waits_cleared: Vec::new() })
         },
-        // The Owner's standing admission at one campaign's row, declared exactly as the core's helper does: off,
-        // risky, set only by the Owner's own act. With it a membership the pack's own job states from that
-        // campaign's saved query lands settled; without it such a claim waits for a person (`crm.proposal.accept`).
-        core_pack_api::decls::setting::import_settles_key(keys::IMPORT_SETTLES, &[kinds::CAMPAIGN]),
         // On, a step's copy is reviewed by a person before its first send.
         KeyDecl::new(keys::COPY_REVIEW, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter),
     ]

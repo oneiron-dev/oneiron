@@ -135,13 +135,17 @@ impl Crm {
         self.stored().into_iter().filter(|(key, _)| key.table == pack_crm::kinds::TABLE_ENTRY).filter_map(|(_, row)| row.read_in_form().ok()).collect()
     }
 
-    /// The Owner himself gives the campaign its standing admission: the import Setting at the campaign's row, set
-    /// by the core's own verb in his own act (no verb of the pack can set it).
-    pub fn admit(&mut self, campaign: Id) {
-        use core_gate::core_body::part_a::setting::{RowSlot, RowSlotValue, SET_AT_ROW};
-        let admission = RowSlotValue { at: RowSlot { key: pack_crm::keys::IMPORT_SETTLES, kind: pack_crm::kinds::CAMPAIGN, row: entity_key(campaign), person: None }, value: core_pack_api::decls::setting::Value::Bool(true) };
-        let set = self.vault.owner_answer(SET_AT_ROW, &admission, home());
-        self.vault.done_or_confirmed(set, &SET_AT_ROW);
+    /// The claims of one of the pack's kinds that wait for a person's approval: each with its subject and id.
+    pub fn waiting(&mut self, kind: &Name) -> Vec<(EntityId, core_pack_api::rows::memory::ClaimId)> {
+        use core_pack_api::rows::memory::{ApprovalState, ClaimBody, TABLE_CLAIM, claim_of_key};
+        self.stored().into_iter().filter(|(key, row)| key.table == TABLE_CLAIM && &row.kind == kind && row.read::<ClaimBody>().is_some_and(|claim| claim.approval == ApprovalState::Proposed)).filter_map(|(key, _)| claim_of_key(&key)).collect()
+    }
+
+    /// The Owner accepts the one claim of `kind` that waits about `person`.
+    pub fn accept_the_one_waiting(&mut self, kind: &Name, person: EntityId) {
+        let waiting: Vec<_> = self.waiting(kind).into_iter().filter(|(subject, _)| *subject == person).collect();
+        assert_eq!(waiting.len(), 1, "one claim of {kind} waits about that person: {waiting:?}");
+        let _: Claimed = self.owner(verbs::PROPOSAL_ACCEPT, &ProposalRef { person, claim: waiting[0].1 });
     }
 
     /// The stored claims of one of the pack's kinds, after a close; the vault is opened again.

@@ -208,14 +208,15 @@ fn erase_a_person_memberships_stages_fit_cadence_last_contact_and_entries_go_wit
     assert!(!after.iter().any(|table| table.starts_with("crm.") || (table.starts_with("memory.") && !table.contains("memory.erase_mark"))), "no row of the pack and no content row of Memory still holds the person's id: {after:?}");
 }
 
-/// Sentence 2. A change "entered" from `saved-query` delivered twice gives one membership and one due send;
-/// "left" exits only a membership the query made. Through the backstop job (`crm.enrol.scan`, every 30 seconds),
-/// which reads the changes with `savedquery.changes`; the hearing of the change record itself is NOT PASSED (the
-/// Gate tells no hearer a row read by the readers of its sources). Under the Owner's standing admission at the
-/// campaign's row (`crm.import.settles`), which lets what the pack's own job states land settled.
+/// Sentence 2 is NOT PASSED as written (CRM-N2: what the pack's own job states is held for a person; CHID-N4: the
+/// change record is not heard). What stands, through the backstop job (`crm.enrol.scan`, every 30 seconds, reading
+/// `savedquery.changes`): a change "entered" read at every run proposes ONE membership; accepted by a person it is
+/// one membership and one due send; "left" proposes the exit of a membership the query made and of no other; a
+/// second entry into the query is a new entry into the campaign.
 #[test]
-fn a_change_entered_from_saved_query_delivered_twice_gives_one_membership_and_one_due_send_and_left_exits_only_a_membership_the_query_made() {
+fn what_the_backstop_reads_of_saved_query_waits_for_a_person_and_accepted_an_entered_is_one_membership_and_one_due_send_and_a_left_exits_only_a_membership_the_query_made() {
     use core_gate::core_body::part_a::memory::{SUPERSEDE_CLAIM, StateClaimInput, SupersedeClaimInput};
+    use pack_crm::kinds::MEMBER;
     use pack_saved_query::forms::{EvaluateAnswer, Matcher, PutAnswer, PutArgs, SweepArgs};
     let mut crm = Crm::opened();
     let query: PutAnswer = crm.owner(pack_saved_query::verbs::PUT, &PutArgs { query: None, seen_version: 0, label: "gold tier".into(), entity_kind: core_memory::contact::KIND_CONTACT, filter: r#"{"op":"claim","predicate":"tier","cmp":"eq","value":"gold"}"#.into(), matcher: Matcher::Hard { expression: r#"{"op":"field","name":"city","cmp":"exists"}"#.into() } });
@@ -242,30 +243,33 @@ fn a_change_entered_from_saved_query_delivered_twice_gives_one_membership_and_on
     let (campaign, _) = crm.campaign(Some(query.query), 3_600, true);
     crm.enroll(campaign, by_hand);
     crm.launch(campaign);
-    crm.admit(campaign);
     assert_eq!(crm.entries().len(), 1, "the launch armed her first step");
-    // He enters the query: the query enrols him.
+    // He enters the query: the backstop proposes his membership, and reads the same change at every later run.
     let by_query = crm.reachable_contact("lead 7f3a", CONTACT);
     let his_tier = crm.core_claim(by_query, "tier", "gold", "his tier");
     assert_eq!(sweep(&mut crm).entered, 1);
-    let members = crm.members(campaign);
-    let his = |members: &[MemberSeen]| members.iter().find(|member| member.person == by_query).cloned();
-    assert_eq!(members.len(), 2, "{members:?}");
-    assert_eq!(his(&members).map(|member| (member.state, member.by_query, member.heads)), Some((MemberStateSeen::Enrolled, Some(query.query), 1)));
-    assert_eq!(crm.entries().len(), 2, "one due send for the new member");
-    // The same change delivered again: a second row decides the pair, the standing Entered is written again in
-    // place, and the backstop reads the same epoch again at each of its runs.
     let his_second = crm.core_claim(by_query, "tier", "gold", "his tier, stated again");
     sweep(&mut crm);
     sweep(&mut crm);
+    assert_eq!((crm.waiting(&MEMBER).len(), crm.stored_claims(&MEMBER)), (1, 2), "one head waits, however often the change is read");
+    assert_eq!((crm.members(campaign).len(), crm.entries().len()), (1, 1), "nothing is built on a head that waits: no member, no due send");
+    // A person accepts: one membership, one due send.
+    crm.accept_the_one_waiting(&MEMBER, by_query);
+    let his = |members: &[MemberSeen]| members.iter().find(|member| member.person == by_query).cloned();
     let members = crm.members(campaign);
-    assert_eq!((members.len(), his(&members).map(|member| member.heads)), (2, Some(1)), "one membership");
-    assert_eq!((crm.entries().len(), crm.stored_claims(&pack_crm::kinds::MEMBER)), (2, 2), "one due send, and no head written again");
-    // He leaves the query: the membership the query made is exited. Her membership, which a person made, stands,
-    // though the query holds a Left of hers (of an entry this pack never took).
+    assert_eq!(members.len(), 2, "{members:?}");
+    assert_eq!(his(&members).map(|member| (member.state, member.by_query, member.heads)), Some((MemberStateSeen::Enrolled, Some(query.query), 1)));
+    assert_eq!(crm.entries().len(), 2, "one due send for the new member");
+    sweep(&mut crm);
+    assert_eq!((crm.entries().len(), crm.stored_claims(&MEMBER), crm.waiting(&MEMBER).len()), (2, 2, 0), "the same change read again after the accept writes nothing");
+    // He leaves the query: the exit of the membership the query made is proposed, and accepted. Her membership,
+    // which a person made, has no exit proposed, though the query holds a Left of hers (of an entry never taken).
     to_silver(&mut crm, by_query, &his_tier, "his tier, silver");
     to_silver(&mut crm, by_query, &his_second, "his tier, silver again");
     assert_eq!(sweep(&mut crm).left, 1);
+    let waiting = crm.waiting(&MEMBER);
+    assert!(waiting.len() == 1 && waiting[0].0 == by_query, "one exit waits, his: {waiting:?}");
+    crm.accept_the_one_waiting(&MEMBER, by_query);
     let members = crm.members(campaign);
     assert_eq!(his(&members).map(|member| member.state), Some(MemberStateSeen::Exited), "left exits the membership the query made");
     assert_eq!(members.iter().find(|member| member.person == by_hand).map(|member| (member.state, member.by_query)), Some((MemberStateSeen::Enrolled, None)), "and only that one: a membership a person made stands");
@@ -277,10 +281,44 @@ fn a_change_entered_from_saved_query_delivered_twice_gives_one_membership_and_on
     crm.core_claim(by_query, "tier", "gold", "his tier, gold once more");
     assert_eq!(sweep(&mut crm).entered, 1);
     sweep(&mut crm);
+    crm.accept_the_one_waiting(&MEMBER, by_query);
     let members = crm.members(campaign);
-    assert_eq!(his(&members).map(|member| (member.state, member.heads)), Some((MemberStateSeen::Enrolled, 1)), "a newer entered enrols again");
+    assert_eq!(his(&members).map(|member| (member.state, member.heads)), Some((MemberStateSeen::Enrolled, 1)), "a newer entered, accepted, enrols again");
     let his_entries = crm.entries().into_iter().filter(|entry| entry.person == by_query).count();
     assert_eq!(his_entries, 2, "one entry for each of his two entries into the campaign, and no more however often the backstop runs");
+}
+
+/// An enrolment the job proposed is accepted only while its entry into the query still stands: a person who
+/// accepts after the query's "left" is refused, and nothing is enrolled.
+#[test]
+fn an_enrolment_proposed_from_an_entry_into_the_query_that_has_ended_since_is_not_accepted() {
+    use core_gate::core_body::part_a::memory::{SUPERSEDE_CLAIM, StateClaimInput, SupersedeClaimInput};
+    use pack_crm::kinds::MEMBER;
+    use pack_saved_query::forms::{EvaluateAnswer, Matcher, PutAnswer, PutArgs, SweepArgs};
+    let mut crm = Crm::opened();
+    let query: PutAnswer = crm.owner(pack_saved_query::verbs::PUT, &PutArgs { query: None, seen_version: 0, label: "gold tier".into(), entity_kind: core_memory::contact::KIND_CONTACT, filter: r#"{"op":"claim","predicate":"tier","cmp":"eq","value":"gold"}"#.into(), matcher: Matcher::Hard { expression: r#"{"op":"field","name":"city","cmp":"exists"}"#.into() } });
+    let (campaign, _) = crm.campaign(Some(query.query), 3_600, true);
+    crm.launch(campaign);
+    let person = crm.reachable_contact("lead 7f3a", CONTACT);
+    let tier = crm.core_claim(person, "tier", "gold", "his tier");
+    let sweep = |crm: &mut Crm| -> EvaluateAnswer {
+        let swept = crm.owner(pack_saved_query::verbs::SWEEP, &SweepArgs { query: query.query, version: 0, after: None });
+        crm.vault.machine.later(30_000);
+        crm.vault.ticks(6);
+        swept
+    };
+    assert_eq!(sweep(&mut crm).entered, 1);
+    let waiting = crm.waiting(&MEMBER);
+    assert_eq!(waiting.len(), 1);
+    // He leaves the query before anyone accepted.
+    let (_, old) = core_pack_api::rows::memory::claim_of_key(&tier).expect("a claim's key");
+    let claim = StateClaimInput { kind: core_memory::shapes::KIND_CLAIM, subject: person, predicate: core_pack_api::base::register::Name::new("tier"), value: "silver".into(), holds: core_pack_api::rows::scope::Window::ALWAYS, source: core_pack_api::rows::memory::Source::UserStated, stake: core_pack_api::rows::memory::Stake::Ordinary, level: core_pack_api::rows::scope::level::PRIVATE, written_from: Vec::new(), origin: b"his tier, silver".to_vec() };
+    let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&SupersedeClaimInput { old, claim }).expect("plain data"), ..Default::default() };
+    let _: core_pack_api::rows::store::RowKey = done_as(crm.vault.owner_frame(SUPERSEDE_CLAIM, frame, home()));
+    assert_eq!(sweep(&mut crm).left, 1);
+    let late = crm.answer(verbs::PROPOSAL_ACCEPT, &ProposalRef { person, claim: waiting[0].1 });
+    assert_eq!(refused(late).word, words::MEMBER_NOT_DUE, "the entry into the query has ended: the enrolment is not accepted");
+    assert!(crm.members(campaign).is_empty() && crm.entries().is_empty(), "no member and no due send");
 }
 
 /// One entry is one send, also when a person and the pack's own job both reach for it: a person's own send of a
@@ -366,7 +404,7 @@ fn a_suppressed_member_gets_nothing_from_a_due_step_nor_from_a_persons_own_send_
 
 /// A sequence of two steps: the second is armed only when mail's own row proves the first sent, and each leaves
 /// once. A campaign that is paused sends nothing; resumed, its due entry is armed again. The last contact the
-/// pack's own job states lands settled under the Owner's admission at the campaign.
+/// pack's own job states waits for a person.
 #[test]
 fn the_second_step_of_a_program_is_armed_when_mails_row_proves_the_first_sent_and_a_paused_campaign_sends_nothing() {
     let mut crm = Crm::opened();
@@ -384,7 +422,6 @@ fn the_second_step_of_a_program_is_armed_when_mails_row_proves_the_first_sent_an
     let stale = crm.answer(verbs::CAMPAIGN_PUT, &CampaignPut { campaign: Some(campaign), seen_version: made.version, name: "a stale edit".into(), ladder: None, guide: None, brief: None, postal_address: None, marking: None });
     assert_eq!(refused(stale).word, words::STALE_VERSION, "a put names the version its caller read");
     let launched = crm.launch(campaign);
-    crm.admit(campaign);
     // Paused before the member's step is due: the firing is refused and nothing is drafted.
     let paused: CampaignAnswer = crm.owner(verbs::CAMPAIGN_PAUSE, &CampaignRef { campaign, seen_version: launched.version });
     assert_eq!(paused.state, CampaignState::Paused);
@@ -407,42 +444,16 @@ fn the_second_step_of_a_program_is_armed_when_mails_row_proves_the_first_sent_an
     let mut states: Vec<EntryState> = crm.entries().into_iter().map(|entry| entry.state).collect();
     states.sort_by_key(|state| *state as u8);
     assert_eq!(states, vec![EntryState::Sending, EntryState::Sent], "the first is proved sent; the second is in mail's hands");
+    // The last contact of the proved send is the job's own word: it waits, and a person accepts it.
+    let dossier: Dossier = crm.owner(verbs::DOSSIER, &PersonRef { person });
+    assert!(dossier.last_contact.is_none(), "nothing is shown of a claim that waits");
+    crm.accept_the_one_waiting(&pack_crm::kinds::LAST_CONTACT, person);
     let dossier: Dossier = crm.owner(verbs::DOSSIER, &PersonRef { person });
     assert!(dossier.last_contact.is_some_and(|contact| contact.medium == "email"), "the last contact is the proved send");
 }
 
-/// With no admission of the Owner at the campaign, what the pack's own job states is its own word and waits: the
-/// query's "entered" makes no member and no due send until a person accepts it (`crm.proposal.accept`); accepted,
-/// the member is enrolled and due the first step.
-#[test]
-fn with_no_admission_at_the_campaign_an_enrolment_by_the_query_waits_for_a_person_and_accepted_it_is_due_its_first_step() {
-    use core_pack_api::rows::memory::{ApprovalState, ClaimBody, TABLE_CLAIM, claim_of_key};
-    use pack_saved_query::forms::{EvaluateAnswer, Matcher, PutAnswer, PutArgs, SweepArgs};
-    let mut crm = Crm::opened();
-    let query: PutAnswer = crm.owner(pack_saved_query::verbs::PUT, &PutArgs { query: None, seen_version: 0, label: "gold tier".into(), entity_kind: core_memory::contact::KIND_CONTACT, filter: r#"{"op":"claim","predicate":"tier","cmp":"eq","value":"gold"}"#.into(), matcher: Matcher::Hard { expression: r#"{"op":"field","name":"city","cmp":"exists"}"#.into() } });
-    let (campaign, _) = crm.campaign(Some(query.query), 3_600, true);
-    crm.launch(campaign);
-    let person = crm.reachable_contact("lead 7f3a", CONTACT);
-    crm.core_claim(person, "tier", "gold", "his tier");
-    let swept: EvaluateAnswer = crm.owner(pack_saved_query::verbs::SWEEP, &SweepArgs { query: query.query, version: 0, after: None });
-    assert_eq!(swept.entered, 1);
-    crm.vault.machine.later(30_000);
-    crm.vault.ticks(6);
-    assert!(crm.members(campaign).is_empty() && crm.entries().is_empty(), "nothing is built on a head that waits");
-    let waiting: Vec<_> = crm.stored().into_iter().filter(|(key, row)| key.table == TABLE_CLAIM && row.kind == pack_crm::kinds::MEMBER).filter_map(|(key, row)| Some((claim_of_key(&key)?.1, row.read::<ClaimBody>()?.approval))).collect();
-    assert!(waiting.len() == 1 && waiting[0].1 == ApprovalState::Proposed, "one head, held for approval: {waiting:?}");
-    // The backstop reads the same change again at its next runs: the head that waits is not stated twice.
-    crm.vault.machine.later(30_000);
-    crm.vault.ticks(6);
-    assert_eq!(crm.stored_claims(&pack_crm::kinds::MEMBER), 1);
-    let _: Claimed = crm.owner(verbs::PROPOSAL_ACCEPT, &ProposalRef { person, claim: waiting[0].0 });
-    let members = crm.members(campaign);
-    assert!(members.len() == 1 && members[0].state == MemberStateSeen::Enrolled && members[0].by_query == Some(query.query), "{members:?}");
-    assert_eq!(crm.entries().len(), 1, "accepted, the member is due the first step");
-}
-
 /// A pause with a date, set by a person: at that date the pack's own job states "enrolled" again, and Memory holds
-/// that word beside the person's own (a job's word never replaces what a person stated, admission or not). The
+/// that word for a person (a job's word never replaces what a person stated). The
 /// member stays paused and gets nothing until a person accepts; a pause without a date is proposed nothing.
 #[test]
 fn at_the_date_of_a_persons_pause_the_job_proposes_the_wake_and_a_person_accepts_it() {
@@ -452,7 +463,6 @@ fn at_the_date_of_a_persons_pause_the_job_proposes_the_wake_and_a_person_accepts
     let open_ended = crm.reachable_contact("lead 9c1d", "lead-9c1d@example.org");
     let (campaign, _) = crm.campaign(None, 600, true);
     crm.launch(campaign);
-    crm.admit(campaign);
     assert_eq!((crm.enroll(campaign, dated).armed, crm.enroll(campaign, open_ended).armed), (1, 1));
     let until = crm.vault.now() / 1_000 + 3_600;
     let paused: MemberAnswer = crm.owner(verbs::MEMBER_PAUSE, &MemberPause { campaign, person: dated, until: Some(until), new_trigger: false });

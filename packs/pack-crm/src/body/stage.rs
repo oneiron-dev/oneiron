@@ -11,7 +11,7 @@
 //!   referral, a record, an exit or a stop in every campaign.
 
 use super::rows::{self, Head};
-use super::{Call, campaign, done, member, refuse, send};
+use super::{Call, campaign, done, hear, member, refuse, send};
 use crate::forms::{AdvanceArgs, AttestArgs, CadenceArgs, CadenceStored, CampaignState, Claimed, FitArgs, FitStored, LastContact, MemberStateSeen, MemberStored, ProposalRef, ReplyArgs, Routed, StageAnswer, StageStored};
 use crate::ladder::{Ladder, StageEvidenceClass, StageKey, stage_index, transition_rule};
 use crate::member_fold::MemberState;
@@ -173,8 +173,15 @@ pub(crate) fn accept(call: &Call, named: ProposalRef) -> Result<Answer, Refusal>
     // An accepted membership head stands in the place of the heads it was worked out from; it lifts no stop.
     let others = member::replaced_by(call, named.person, named.claim).ok_or_else(|| refuse(words::MEMBER_NOT_DUE, "the membership is suppressed: an accept lifts no stop"))?;
     let answer = done(&Claimed { claim: named.claim }, rows::withdraw(call, &others)?.and(batch))?;
-    // An accepted enrolment into a launched campaign is due its first step, as one that landed settled is.
     let accepted = rows::claims::<MemberStored>(call, &kinds::MEMBER, named.person).into_iter().find(|head| head.id == named.claim).ok_or_else(gone)?;
+    // An enrolment the job proposed from a saved query's "entered" is accepted only while that entry into the
+    // query still stands: `saved-query` is asked again, and a Left of the same epoch since refuses the accept.
+    if let (MemberStateSeen::Enrolled, Some((query, epoch))) = (accepted.value.state, accepted.value.derivation) {
+        if hear::epoch_has_left(call, query, named.person, epoch)? {
+            return Err(refuse(words::MEMBER_NOT_DUE, "the entry into the saved query this enrolment was proposed from has ended since"));
+        }
+    }
+    // An accepted enrolment into a launched campaign is due its first step.
     let launched = campaign::load(call, accepted.value.campaign).ok().filter(|(_, _, stored)| stored.state == CampaignState::Launched);
     match launched {
         Some((row, _, _)) if accepted.value.state == MemberStateSeen::Enrolled => Ok(send::arm_first(call, answer, row.place, accepted.value.campaign, named.person, accepted.value.enrollment)?.0),

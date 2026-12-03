@@ -10,7 +10,7 @@
 //! - an intake by hand enrols a person who is not a member and changes nothing of a paused, exited or suppressed
 //!   membership but its channels (`reconcile_intake`); a suppression holds against every later intake (CRM-I4);
 //! - a stop is written for every campaign the person is a member of.
-//! A head that waits for a person's approval (what an agent stated) is read and not built on.
+//! A head that waits for a person's approval (what the pack's own job stated) is read and not built on.
 
 use super::rows::{self, Head};
 use super::{Call, campaign, done, refuse, send};
@@ -90,8 +90,8 @@ pub(crate) fn of(call: &Call, person: EntityId, campaign: Id) -> Result<Option<M
 }
 
 /// Writes one head in the place of those folded: one is stated, and every head read is withdrawn where the new
-/// one is believed at once. A head that waits for a person (the pack's own job with no admission at the campaign)
-/// takes nothing away: the heads before stand until a person accepts it (`crm.proposal.accept`).
+/// one is believed at once. A head that waits for a person (what the pack's own job states) takes nothing away:
+/// the heads before stand until a person accepts it (`crm.proposal.accept`).
 pub(crate) fn write(call: &Call, person: EntityId, level: u8, place: Place, before: Option<&Member>, stored: &MemberStored, tag: &[u8]) -> Result<(ClaimId, RowKey, Batch), Refusal> {
     write_told(call, person, level, place, before, stored, tag).map(|(id, key, batch, _)| (id, key, batch))
 }
@@ -103,7 +103,7 @@ pub(crate) fn write_told(call: &Call, person: EntityId, level: u8, place: Place,
     // written at the place of the oldest head it folds. An act judged at a narrower place cannot write there, and
     // is refused by the Gate rather than moving the membership into its own place.
     let place = before.map_or(place, |member| member.head().place);
-    let (id, stated, landed) = rows::state(call, &kinds::MEMBER, person, place, level, stored, call.claim_sources(stored.campaign), origin)?;
+    let (id, stated, landed) = rows::state(call, &kinds::MEMBER, person, place, level, stored, Vec::new(), origin)?;
     let withdrawn = match before {
         Some(member) if landed => rows::withdraw(call, &member.heads)?,
         _ => Batch::new(),

@@ -243,7 +243,7 @@ fn settle(call: &Call, key: RowKey, place: Place, entry: EntryRow) -> Result<Ans
         let contact = LastContact { at: call.now_secs(), medium: crate::step_rules::EMAIL_CHANNEL.to_owned(), evidence_class: None };
         let before = rows::claims::<LastContact>(call, &kinds::LAST_CONTACT, after.person);
         let origin = rows::origin(&[b"contact", &after.person.0.to_stored(), &call.cx.act.to_stored()]);
-        let (_, stated, landed) = rows::state(call, &kinds::LAST_CONTACT, after.person, place, shown.level, &contact, call.claim_sources(after.campaign), origin)?;
+        let (_, stated, landed) = rows::state(call, &kinds::LAST_CONTACT, after.person, place, shown.level, &contact, Vec::new(), origin)?;
         batch = batch.and(if landed { rows::withdraw(call, &before)?.and(stated) } else { stated });
         let next = campaign::program(call, after.campaign).and_then(|program| program.steps.iter().skip_while(|id| **id != after.step).nth(1).copied());
         let member = member::of(call, after.person, after.campaign)?.filter(|member| member.state() == MemberState::Enrolled);

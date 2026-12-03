@@ -39,9 +39,9 @@ fn the_declaration_validates_its_pin_is_stable_and_every_name_it_uses_resolves()
 
 /// The classes, the undos and the guards, said truly; and sentence 9 of the gate as far as a declaration says it:
 /// no verb of the pack moves money, no key and no sealed format of the pack holds a secret, the one guarded
-/// effect is the send by a person, and the one risky key is the Owner's standing admission.
+/// effect is the send by a person, and no key of the pack admits what its own job states.
 #[test]
-fn a_send_is_an_outbound_send_that_is_never_taken_back_the_jobs_ask_nobody_and_only_the_admission_is_risky() {
+fn a_send_is_an_outbound_send_that_is_never_taken_back_the_jobs_ask_nobody_and_no_key_admits_the_jobs_own_word() {
     let decl = declaration();
     let of = |verb: &Name| decl.verbs.iter().find(|declared| &declared.name == verb).expect("declared").clone();
     let write = |verb: &Name| match of(verb).access {
@@ -67,10 +67,10 @@ fn a_send_is_an_outbound_send_that_is_never_taken_back_the_jobs_ask_nobody_and_o
     for verb in [verbs::STEP_SEND, verbs::CAMPAIGN_LAUNCH, verbs::STEP_DUE, verbs::ENROL_SCAN, verbs::MEMBER_WAKE, verbs::ENROL] {
         assert!(!preset.contains(&&verb), "{verb} is in no role's preset");
     }
-    // Sentence 9: no request leaves by this pack, no port, no sealed format; one risky key, the admission.
+    // Sentence 9: no request leaves by this pack, no port, no sealed format.
     assert!(decl.requests.shapes.is_empty() && decl.ports_offered.is_empty() && decl.ports_filled.is_empty() && decl.sealed_formats.is_empty());
-    let risky: Vec<&Name> = decl.keys.iter().filter(|key| core_pack_api::decls::setting::is_import_settles_key(key)).map(|key| &key.name).collect();
-    assert_eq!(risky, vec![&keys::IMPORT_SETTLES]);
+    assert!(!decl.keys.iter().any(core_pack_api::decls::setting::is_import_settles_key), "no key of the pack admits a claim of its own job");
+    assert!(decl.keys.iter().any(|key| key.name == keys::COPY_REVIEW));
     // The words: a receipt word is no error word, and every claim kind is a Claim of Memory's.
     assert!(words::RECEIPT_WORDS.iter().all(|word| !words::ERROR_WORDS.contains(word)));
     assert!(kinds::CLAIMS.iter().all(|kind| decl.kinds.iter().any(|declared| &declared.name == kind && declared.shape == core_pack_api::rows::store::Shape::Claim)));

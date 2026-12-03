@@ -11,8 +11,8 @@
 //! - a change whose cause is the reader's reach (Scope) is never applied by itself: an Entered enrols nobody and
 //!   a Left pauses the member with no date, for a person to look at. (The old fix 9661 held such a change only
 //!   when the declared-and-granted half of the scope moved; the heard record does not say which half moved.)
-//! What this job states is the pack's own word, not a person's: Memory holds it for approval unless the Owner's
-//! standing admission stands at the campaign's row (`crm.import.settles`).
+//! What this job states is the pack's own word, not a person's: Memory holds it for approval, and nothing is
+//! built on it (no member, no due send) until a person accepts it (`crm.proposal.accept`).
 
 use super::rows;
 use super::{Call, campaign, member, refuse, send};
@@ -67,6 +67,32 @@ pub(crate) fn scan(call: &Call) -> Result<Answer, Refusal> {
     Ok(answer)
 }
 
+/// One page-wise read of a query's changes through `saved-query`'s own read verb, for one person or for all.
+/// `None`: the query is not shown to this act, or the read is not at hand.
+fn changes_of(call: &Call, query: Id, entity: Option<Id>, place: Option<core_pack_api::rows::scope::Place>) -> Result<Option<Vec<Change>>, Refusal> {
+    let (mut told, mut after) = (Vec::<Change>::new(), None);
+    for page in 0.. {
+        if page >= CHANGE_PAGES_CEILING {
+            return Err(refuse(words::INPUT_UNREADABLE, "one saved query holds more pages of changes than CHANGE_PAGES_CEILING (1,024)"));
+        }
+        let frame = ActInput { place, args: postcard::to_allocvec(&ChangesArgs { query, entity, after, limit: 0 }).expect("plain data"), ..ActInput::default() };
+        let InnerCall::Done(bytes) = call.core.call_verb(&leans::SAVEDQUERY_CHANGES, &frame.encode()) else { return Ok(None) };
+        let rows: Vec<Change> = postcard::from_bytes(&bytes).map_err(|_| refuse(words::ANSWER_UNREADABLE, "the answer of savedquery.changes does not read as the form its pack publishes"))?;
+        after = rows.last().map(|change| (change.entity, change.epoch, change.id));
+        let full = rows.len() >= SAVEDQUERY_PAGE_ROWS;
+        told.extend(rows);
+        if !full {
+            break;
+        }
+    }
+    Ok(Some(told))
+}
+
+/// True when `saved-query` shows a Left of `epoch` for this person, or does not show the query at all.
+pub(crate) fn epoch_has_left(call: &Call, query: Id, person: EntityId, epoch: Id) -> Result<bool, Refusal> {
+    Ok(changes_of(call, query, Some(person.0), None)?.is_none_or(|told| told.iter().any(|change| change.epoch == epoch && change.transition == Transition::Left)))
+}
+
 /// One program takes its query's changes as they stand: read whole through `saved-query`'s read verb, at the
 /// campaign's place. For each person at most ONE change is applied in a run: the Left that ends the entry the
 /// membership carries, else the Entered of the epoch that stands open (an Entered with no Left). An epoch is an
@@ -78,24 +104,9 @@ fn take(call: &Call, program: &ProgramStored, mut answer: Answer) -> Result<Answ
     if !intake_open(lifecycle, lifecycle, Some(SavedQueryIntake { active: true, judged_by_hand: false })) {
         return Ok(answer);
     }
-    let (mut told, mut after) = (Vec::<Change>::new(), None);
-    for page in 0.. {
-        if page >= CHANGE_PAGES_CEILING {
-            return Err(refuse(words::INPUT_UNREADABLE, "one saved query holds more pages of changes than CHANGE_PAGES_CEILING (1,024)"));
-        }
-        // The pack's own job names the place of the campaign's row it read in this act.
-        let place = call.own_act().then_some(campaign_row.place);
-        let frame = ActInput { place, args: postcard::to_allocvec(&ChangesArgs { query, entity: None, after, limit: 0 }).expect("plain data"), ..ActInput::default() };
-        // A query that is not shown, or a read that is not at hand: this program takes nothing in this run.
-        let InnerCall::Done(bytes) = call.core.call_verb(&leans::SAVEDQUERY_CHANGES, &frame.encode()) else { return Ok(answer) };
-        let rows: Vec<Change> = postcard::from_bytes(&bytes).map_err(|_| refuse(words::ANSWER_UNREADABLE, "the answer of savedquery.changes does not read as the form its pack publishes"))?;
-        after = rows.last().map(|change| (change.entity, change.epoch, change.id));
-        let full = rows.len() >= SAVEDQUERY_PAGE_ROWS;
-        told.extend(rows);
-        if !full {
-            break;
-        }
-    }
+    // The pack's own job names the place of the campaign's row it read in this act. A query that is not shown,
+    // or a read that is not at hand: this program takes nothing in this run.
+    let Some(told) = changes_of(call, query, None, call.own_act().then_some(campaign_row.place))? else { return Ok(answer) };
     let mut by_person: BTreeMap<Id, Vec<&Change>> = BTreeMap::new();
     for change in &told {
         by_person.entry(change.entity).or_default().push(change);

@@ -59,21 +59,17 @@ impl Call<'_> {
     }
 
     /// The source label a claim of this act carries, by the class of its proved writer (Memory refuses a label
-    /// that is not the writer's): a person's own statement where a human made the act, an inference where an
-    /// agent did, and an import where the pack's own job writes (it lands settled only under the Owner's standing
-    /// admission at the campaign, `crm.import.settles`; else it waits for a person).
+    /// that is not the writer's): a person's own statement where a human made the act; an inference where an
+    /// agent did. The pack's own job writes as a writer outside the vault's people, from whom Memory takes only
+    /// "a tool's output" or "an import": its claims are labelled a tool's output, which no admission approves at
+    /// birth, so that what the job derives always waits for a person (`crm.proposal.accept`). Nothing is
+    /// labelled an import.
     pub fn source(&self) -> Source {
         match self.writer().writer.class {
             WriterClass::Human => Source::UserStated,
             WriterClass::Agent => Source::Inferred,
-            _ => Source::Imported,
+            _ => Source::ToolOutput,
         }
-    }
-
-    /// The sources a claim of this act names: the campaign alone where the pack's own job writes (the row the
-    /// Owner's admission stands at), none where a person or an agent states it.
-    pub fn claim_sources(&self, campaign: core_pack_api::base::fingerprint::Id) -> Vec<core_pack_api::rows::store::RowKey> {
-        if self.own_act() { vec![rows::entity_key(campaign)] } else { Vec::new() }
     }
 
     /// The act's moment in UNIX seconds.
