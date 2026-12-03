@@ -39,13 +39,15 @@ fn by_name(gate: &mut Gate, name: &str, verb: &str, t: crate::Times) -> Catalogu
     done_as(call(gate, me, name, verb, &PACK, vault_place(), t))
 }
 
-/// Installs `walknote` and lifts the candidate's hold: the pack is active and its verbs run.
+/// Installs `walknote`: the Owner's hold of code is off by default, so the pack is active at once, its answer warns
+/// that its own tests have not passed yet, and a lift of the hold after it finds nothing held.
 pub(super) fn install_walknote(gate: &mut Gate) {
     let me = owner(gate);
     let installed: CatalogueAnswer = done_as(call_raw(gate, me, "install", "pack.install", test_pack::declaration().encode(), vault_place(), at(7_100)));
-    assert_eq!(installed.row.map(|r| r.state), Some(PackState::Candidate), "a pack that carries code lands as a candidate");
+    assert_eq!(installed.row.map(|r| r.state), Some(PackState::Active), "code an install brings runs at once");
+    assert_eq!(installed.warnings, vec![core_decls::pack::warnings::CODE_NOT_TESTED_YET]);
     let lifted = by_name(gate, "lift", "pack.lift_hold", at(7_110));
-    assert_eq!(lifted.row.map(|r| r.state), Some(PackState::Active));
+    assert_eq!(lifted.warnings, vec![core_decls::pack::warnings::NOTHING_WAS_HELD]);
 }
 
 pub(super) fn write_note(gate: &mut Gate, name: &str, text: &str, t: crate::Times) -> crate::CallAnswer {
@@ -132,6 +134,8 @@ fn item_10_a_candidate_is_made_active_by_the_verdict_of_its_test_run() {
     let f = Folders::new();
     let mut gate = start_a_with_walknote(&f);
     let me = owner(&gate);
+    // The test is about the hold: the Owner turns Pack's Setting on first (it is off by default).
+    done(call(&mut gate, me, "hold code until tested", "setting.set", &core_decls::setting::SlotValue { key: core_decls::pack::keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS, place: core_setting::SettingPlace::Vault, value: core_decls::setting::Value::Bool(true) }, vault_place(), at(7_050)));
     let installed: CatalogueAnswer = done_as(call_raw(&mut gate, me, "install", "pack.install", test_pack::declaration().encode(), vault_place(), at(7_100)));
     assert_eq!(installed.row.map(|r| r.state), Some(PackState::Candidate));
     let wrong = VerdictArgs { pack: PACK, hash: test_pack::paid_declaration().content_hash(), passed: true };
@@ -144,6 +148,7 @@ fn item_10_a_candidate_is_made_active_by_the_verdict_of_its_test_run() {
     let g = Folders::new();
     let mut other = start_a_with_walknote(&g);
     let me = owner(&other);
+    done(call(&mut other, me, "hold code until tested", "setting.set", &core_decls::setting::SlotValue { key: core_decls::pack::keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS, place: core_setting::SettingPlace::Vault, value: core_decls::setting::Value::Bool(true) }, vault_place(), at(7_050)));
     done(call_raw(&mut other, me, "install", "pack.install", test_pack::declaration().encode(), vault_place(), at(7_100)));
     let failed = VerdictArgs { passed: false, ..verdict };
     let tested: CatalogueAnswer = done_as(call(&mut other, me, "failed verdict", RECORD_VERDICT.as_str(), &failed, vault_place(), at(7_120)));

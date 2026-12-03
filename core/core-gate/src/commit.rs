@@ -52,12 +52,15 @@ mod check;
 mod hook;
 mod receipt;
 #[cfg(test)]
-mod place_tests;
-#[cfg(test)]
 mod tests;
 
 pub use call_key::KeptCall;
-pub(crate) use call_key::{find_call, request_digest, same_request};
+#[cfg(feature = "opened_for_its_tests")]
+#[doc(hidden)]
+pub use call_key::find_call;
+#[cfg(not(feature = "opened_for_its_tests"))]
+pub(crate) use call_key::find_call;
+pub(crate) use call_key::{request_digest, same_request};
 #[allow(unused_imports)]
 pub(crate) use check::check_batch;
 pub(crate) use check::{Within, check_side_rows_over};
@@ -134,10 +137,12 @@ pub(crate) fn commit(gate: &mut Gate, plan: CommitPlan) -> Result<CommitDone, Re
     land(gate, plan, times, None)
 }
 
+opened! {
 /// Applies a plan with the two clocks handed in (a test; a host with no clock port that read its
 /// clock just before).
-pub(crate) fn commit_at(gate: &mut Gate, plan: CommitPlan, times: Times) -> Result<CommitDone, Refusal> {
+pub fn commit_at(gate: &mut Gate, plan: CommitPlan, times: Times) -> Result<CommitDone, Refusal> {
     land(gate, plan, times, None)
+}
 }
 
 /// [`commit`], and the key of the call is written for `request` ([`request_digest`] of the request
@@ -435,10 +440,7 @@ const SETTING: Name = Name::new("setting");
 pub(crate) fn relax_store(gate: &mut Gate) {
     let view = gate.store.snapshot();
     let keys = &gate.tables.keys;
-    let off = |key: &Name| {
-        let in_force = keys.get(key).map(|_| core_setting::value_in_force(&view, keys, key, &core_setting::ReadAt::vault()));
-        matches!(in_force, Some(Ok(f)) if f.value == core_decls::setting::Value::Bool(false))
-    };
+    let off = |key: &Name| crate::tables::value_at_vault(&view, keys, key) == Some(core_decls::setting::Value::Bool(false));
     let relaxed = core_store::Relaxed {
         second_reader: false,
         stale_change: off(&core_store::KEY_REFUSE_A_STALE_CHANGE),

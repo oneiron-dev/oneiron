@@ -43,7 +43,8 @@ pub enum FrozenActor {
 }
 
 impl FrozenActor {
-    pub(crate) fn freeze(actor: &ProvedActor) -> FrozenActor {
+    opened! {
+    pub fn freeze(actor: &ProvedActor) -> FrozenActor {
         match actor {
             ProvedActor::Person(p) => FrozenActor::Person(*p),
             ProvedActor::Machine(m) => FrozenActor::Machine(m.0),
@@ -54,8 +55,10 @@ impl FrozenActor {
             ProvedActor::Invitee { proved, invitation, kind } => FrozenActor::Invitee { proved: *proved, invitation: *invitation, kind: *kind },
         }
     }
+    }
 
-    pub(crate) fn thaw(&self) -> ProvedActor {
+    opened! {
+    pub fn thaw(&self) -> ProvedActor {
         match self {
             FrozenActor::Person(p) => ProvedActor::Person(*p),
             FrozenActor::Machine(m) => ProvedActor::Machine(core_machine::MachineId(*m)),
@@ -69,6 +72,7 @@ impl FrozenActor {
             },
             FrozenActor::Invitee { proved, invitation, kind } => ProvedActor::Invitee { proved: *proved, invitation: *invitation, kind: *kind },
         }
+    }
     }
 }
 
@@ -108,9 +112,10 @@ pub enum FrozenOrigin {
     CalledBy { act: Box<FrozenOrigin>, pack: Name },
     /// A held act whose call (a person's, or a body's of another pack) named rows of the CALLED pack's own kinds that
     /// it declares nameable by its callers (`Declaration::named_by_callers`, need MR-11): the act as one of the cases
-    /// above keeps it, the called pack, and each such row as the CALLED verb's view gave it at the ask (`None`: absent
-    /// from the vault then; a row the vault holds and that view does not give is refused at the ask), sorted by key.
-    /// The yes runs the act only while each still stands so (an absent one still absent from the vault), and an act
+    /// above keeps it, the called pack, and each such row as the CALLED verb's view gave it at the ask (`None`: that
+    /// view gave none, absent from the vault or not given alike), sorted by key.
+    /// The yes runs the act only while each still stands so in that view (an absent one still not given: one put and
+    /// taken away between the ask and the yes has no version to tell, and passes), and an act
     /// below it bound to one goes under the yes ([`Cover`]). A case of its own, the last, written only when the call
     /// named such a row.
     CalleeRows { act: Box<FrozenOrigin>, pack: Name, rows: Vec<(RowKey, Option<Id>)> },
@@ -118,13 +123,12 @@ pub enum FrozenOrigin {
 
 /// The called pack's side of a held call's named rows (need MR-11): the pack, the tables of its kinds it declares
 /// nameable by its callers, whether a row of its other kinds is refused (a body of ANOTHER pack made the call), the
-/// called verb's own view and the vault.
+/// called verb's own view.
 pub(crate) struct CalleeSight<'a> {
     pub pack: Name,
     pub nameable: Vec<Name>,
     pub others_refused: bool,
     pub view: &'a dyn View,
-    pub vault: &'a dyn View,
 }
 
 /// The called pack of a held call, the tables of its kinds its callers may name (`Declaration::named_by_callers`,
@@ -142,7 +146,8 @@ pub(crate) fn callee_of(gate: &Gate, owner: &Name, by_pack: Option<&Name>) -> Op
 }
 
 impl FrozenOrigin {
-    pub(crate) fn freeze(origin: &Origin) -> FrozenOrigin {
+    opened! {
+    pub fn freeze(origin: &Origin) -> FrozenOrigin {
         let act = match origin {
             Origin::Job { pack, job, work } => FrozenOrigin::Job { pack: pack.clone(), job: job.clone(), work: *work },
             Origin::Nested { outer, chain, fills: None, in_fill: 0, audience, .. } if audience.is_empty() => FrozenOrigin::Nested { outer: *outer, chain: chain.clone() },
@@ -163,8 +168,10 @@ impl FrozenOrigin {
             _ => act,
         }
     }
+    }
 
-    pub(crate) fn thaw(&self) -> Origin {
+    opened! {
+    pub fn thaw(&self) -> Origin {
         match self {
             FrozenOrigin::Host => Origin::Host,
             FrozenOrigin::Job { pack, job, work } => Origin::Job { pack: pack.clone(), job: job.clone(), work: *work },
@@ -188,6 +195,7 @@ impl FrozenOrigin {
             },
             FrozenOrigin::NamedRows { act, .. } | FrozenOrigin::CalledBy { act, .. } | FrozenOrigin::CalleeRows { act, .. } => act.thaw(),
         }
+    }
     }
 
     /// The held act's origin with the pack whose body made the call, when one did.
@@ -213,9 +221,9 @@ impl FrozenOrigin {
     /// ask tells the caller nothing of a row it cannot read. `core_verb_by_no_pack`: the held verb is the core's own
     /// and no pack's body called it, so no view is the caller's but the whole vault's: a call that names rows is
     /// refused (`pack.input_frame`), whatever the rows are. `callee`: a row of the CALLED pack's own kind, when a body
-    /// of another pack made the call (need MR-11), is frozen through the called verb's view instead, and refused
-    /// (`gate.named_row_not_nameable`) when its kind is not declared nameable by the pack's callers or when the vault
-    /// holds it and that view does not give it.
+    /// of another pack made the call (need MR-11), is frozen through the called verb's view instead (a row that view
+    /// does not give as an absent one, whether the vault holds it or not), and refused (`gate.named_row_not_nameable`)
+    /// when its kind is not declared nameable by the pack's callers.
     pub(crate) fn naming(self, input: &[u8], view: &dyn View, core_verb_by_no_pack: bool, callee: Option<CalleeSight<'_>>) -> Result<FrozenOrigin, Refusal> {
         let mut named = postcard::from_bytes::<core_pack_api::ActInput>(input).map(|frame| frame.binds).unwrap_or_default();
         if !named.is_empty() && core_verb_by_no_pack {
@@ -238,11 +246,8 @@ impl FrozenOrigin {
             if !callee.nameable.contains(&row.table) {
                 return Err(Refusal::new(super::words::NAMED_ROW_NOT_NAMEABLE, format!("the call names a row of {}, a kind {} does not declare nameable by its callers", row.table, callee.pack)));
             }
-            let given = callee.view.get(&row).map(|stands| stands.version());
-            if given.is_none() && callee.vault.get(&row).is_some() {
-                return Err(Refusal::new(super::words::NAMED_ROW_NOT_NAMEABLE, format!("the call names a row of {} that the view of the verb of {} it calls does not give", row.table, callee.pack)));
-            }
-            rows.push((row, given));
+            // A row that view does not give is frozen as absent, whether the vault holds it or not: no tell.
+            rows.push((row.clone(), callee.view.get(&row).map(|stands| stands.version())));
         }
         Ok(FrozenOrigin::CalleeRows { act: Box::new(act), pack: callee.pack, rows })
     }
@@ -250,13 +255,13 @@ impl FrozenOrigin {
     /// True while every row the held act's call named stands as it was given at the ask: a row read through the
     /// caller's view, through the caller's view now (`Judged::callers_view` of the resumed act; a row the caller
     /// cannot read counts as not there at both ends), and a row of the called pack's nameable kind, through the
-    /// called verb's view now (`Judged::view`), one absent at the ask still absent from the `vault`. True when the
-    /// call named none.
-    pub(crate) fn named_rows_stand(&self, caller: &dyn View, callee: &dyn View, vault: &dyn View) -> bool {
+    /// called verb's view now (`Judged::view`), one absent at the ask still not given by it. True when the call named
+    /// none.
+    pub(crate) fn named_rows_stand(&self, caller: &dyn View, callee: &dyn View) -> bool {
         let callers = self.named_rows().iter().all(|(row, given)| caller.get(row).map(|stands| stands.version()) == *given);
         let theirs = |(row, given): &(RowKey, Option<Id>)| match given {
             Some(version) => callee.get(row).is_some_and(|stands| stands.version() == *version),
-            None => vault.get(row).is_none(),
+            None => callee.get(row).is_none(),
         };
         callers && self.callee_rows().is_none_or(|(_, rows)| rows.iter().all(theirs))
     }
@@ -545,7 +550,7 @@ pub(super) fn hold_act(gate: &mut Gate, read: &ReadState, f: &Flight, judged: &J
     let by_pack = f.from_outer.by_pack.as_ref();
     let core_verb_by_no_pack = judged.owner == core_pack::CORE && by_pack.is_none();
     let callees_view = judged.view(read);
-    let callee = callee_of(gate, &judged.owner, by_pack).map(|(pack, nameable, others_refused)| CalleeSight { pack, nameable, others_refused, view: &callees_view, vault: &read.snapshot });
+    let callee = callee_of(gate, &judged.owner, by_pack).map(|(pack, nameable, others_refused)| CalleeSight { pack, nameable, others_refused, view: &callees_view });
     let origin = match FrozenOrigin::freeze(&f.origin).calling(by_pack).naming(&f.input, &judged.callers_view(read, by_pack), core_verb_by_no_pack, callee) {
         Ok(origin) => origin,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
@@ -570,6 +575,9 @@ pub(super) fn hold_act(gate: &mut Gate, read: &ReadState, f: &Flight, judged: &J
         Ok(opened) => opened,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
     };
+    if let Some(r) = super::refused_for_a_packs_input(read, f) {
+        return refuse(gate, f, Some(judged), r, Stage::Judging, times);
+    }
     let row = HeldAct {
         id: facts.held,
         call: f.call,

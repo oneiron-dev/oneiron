@@ -294,12 +294,17 @@ fn home() -> Place {
 /// `open` on the folder, as a host does it: the vault is made by the first open (start A, the
 /// Owner's key) and found by a later one. The build carries the pack; it is inert until installed.
 fn open(dir: &tempfile::TempDir, t: Times, ports: Ports) -> Gate {
+    open_carrying(dir, t, ports, vec![Arc::new(Body)])
+}
+
+/// [`open`] with a build that carries `bodies`.
+fn open_carrying(dir: &tempfile::TempDir, t: Times, ports: Ports, bodies: Vec<Arc<dyn CompiledBody + Send + Sync>>) -> Gate {
     let keystore = Keystore::open(&dir.path().join("keys")).expect("the keystore opens");
     let args = OpenArgs {
         store: StoreAt::Folder(dir.path().join("vault")),
         keystore,
         compiled: vec![declaration()],
-        bodies: vec![Arc::new(Body)],
+        bodies,
         ports,
         start: Start::OwnersKey,
         first_person: "Ann".to_string(),
@@ -349,13 +354,20 @@ fn installed(dir: &tempfile::TempDir) -> Gate {
 /// The pack installed and nothing else: a candidate, its test run owed.
 fn candidate(dir: &tempfile::TempDir, ports: Ports) -> Gate {
     let mut gate = open(dir, at(1_000), ports);
+    // These tests are about code held until its verdict: the Owner turns Pack's hold on (it is off by default).
+    done(call(&mut gate, "hold code until tested", "setting.set", &core_decls::setting::SlotValue { key: core_decls::pack::keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS, place: core_setting::SettingPlace::Vault, value: core_decls::setting::Value::Bool(true) }, crate::open::vault_place(), at(1_050)));
+    install_declaration(gate)
+}
+
+fn install_declaration(mut gate: Gate) -> Gate {
     let frame = ActInput { args: declaration().encode(), ..ActInput::default() };
     done(call_framed(&mut gate, "install", &Name::new("pack.install"), frame, crate::open::vault_place(), at(1_100)));
     gate
 }
 
 fn installed_with(dir: &tempfile::TempDir, ports: Ports) -> Gate {
-    let mut gate = candidate(dir, ports);
+    // The hold is off: the code is in force at once, and its test run is still owed.
+    let mut gate = install_declaration(open(dir, at(1_000), ports));
     // Nothing by hand (card T13): the tick runs the candidate's owed test run and records its verdict.
     let report = gate.tick(at(1_110), TickBudget::default());
     assert!(report.refused.is_empty(), "{:?}", report.refused);
@@ -391,6 +403,8 @@ fn g1_1_an_installed_pack_runs_its_job_at_the_first_tick_under_its_own_power() {
     assert!(gate.store.snapshot().get(&due_key().row_key()).is_some(), "the job's first due row is in the commit that put the pack in force");
     assert!(!receipts(&gate).iter().any(|r| r.verb.as_str() == "pack.lift_hold"), "nobody lifted a hold: the tick ran the owed test run");
     assert!(gate.store.markers(&core_pack::WORK_TEST_RUN).is_empty(), "and the mark of the owed test run is cleared");
+    let row = catalogue_row(&gate);
+    assert_eq!(row.verdict.map(|v| (v.hash, v.passed)), Some((declaration().content_hash(), true)), "the tick recorded the verdict of the code in force");
 
     let report = gate.tick(at(2_000), TickBudget::default());
     assert!(report.refused.is_empty(), "{:?}", report.refused);
@@ -398,6 +412,69 @@ fn g1_1_an_installed_pack_runs_its_job_at_the_first_tick_under_its_own_power() {
     let fired: Vec<Receipt> = receipts(&gate).into_iter().filter(|r| r.verb == SWEEP && r.actor == pack).collect();
     assert!(!fired.is_empty(), "the firing is the pack's own act");
     assert!(fired.iter().all(|r| r.under.contains(&own[0].0.id.0)), "under the pack's own Grant: {fired:?}");
+}
+
+/// Card T13, PK-2: code in force with the hold off, upgraded before its first tick. The tick tests the hash IN FORCE
+/// first and records its verdict; the pack's one mark stays, owed to the upgrade beside it, whose body this build does
+/// not carry (it waits for a machine that has it).
+#[test]
+fn t13_the_tick_tests_the_code_in_force_before_the_upgrade_beside_it() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = install_declaration(open(&dir, at(1_000), Ports::default()));
+    let mut later = declaration();
+    later.version = Version::new(1, 1, 0);
+    done(call_framed(&mut gate, "upgrade", &Name::new("pack.upgrade"), ActInput { args: later.encode(), ..ActInput::default() }, crate::open::vault_place(), at(1_105)));
+    for ms in [1_110, 1_120] {
+        let report = gate.tick(at(ms), TickBudget::default());
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+    }
+    let row = catalogue_row(&gate);
+    assert_eq!(row.verdict.map(|v| (v.hash, v.passed)), Some((declaration().content_hash(), true)), "the code in force was tested");
+    assert_eq!(row.upgrade.map(|u| (u.pin, u.verdict)), Some((later.pin(), None)), "the upgrade still waits for its run");
+    assert_eq!(gate.store.markers(&core_pack::WORK_TEST_RUN).len(), 1, "the mark stays for the upgrade's run");
+}
+
+/// The gatecase body under another pin: a build that carries the body of that version only.
+struct BodyOf(Pin);
+
+impl CompiledBody for BodyOf {
+    fn pin(&self) -> Pin {
+        self.0.clone()
+    }
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        Body.call(name, cx, view, input, core)
+    }
+    fn hook(&self, hook: &Name, cx: &ActContext, view: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Body.hook(hook, cx, view, point)
+    }
+}
+
+/// Card T13, PK-2: the tick runs the first OWED pin whose body this build carries. The code in force owes its run on a
+/// build that carries only the upgrade's body: the upgrade is run and the mark stays for the code in force. On a build
+/// that carries both, the next tick runs the code in force, and no mark is left.
+#[test]
+fn t13_an_owed_run_whose_body_is_elsewhere_starves_no_run_behind_it() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut later = declaration();
+    later.version = Version::new(1, 1, 0);
+    let mut gate = install_declaration(open_carrying(&dir, at(1_000), Ports::default(), vec![Arc::new(BodyOf(later.pin()))]));
+    done(call_framed(&mut gate, "upgrade", &Name::new("pack.upgrade"), ActInput { args: later.encode(), ..ActInput::default() }, crate::open::vault_place(), at(1_105)));
+    for ms in [1_110, 1_120] {
+        let report = gate.tick(at(ms), TickBudget::default());
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+    }
+    let row = catalogue_row(&gate);
+    assert_eq!(row.upgrade.and_then(|u| u.verdict).map(|v| (v.hash, v.passed)), Some((later.content_hash(), true)), "the upgrade was run");
+    assert_eq!(row.verdict, None, "the code in force waits for a build that carries its body");
+    assert_eq!(gate.store.markers(&core_pack::WORK_TEST_RUN).len(), 1, "and its mark stays");
+    drop(gate);
+
+    let mut gate = open_carrying(&dir, at(1_200), Ports::default(), vec![Arc::new(Body), Arc::new(BodyOf(later.pin()))]);
+    let report = gate.tick(at(1_210), TickBudget::default());
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    let row = catalogue_row(&gate);
+    assert_eq!(row.verdict.map(|v| (v.hash, v.passed)), Some((declaration().content_hash(), true)), "the code in force was run");
+    assert!(gate.store.markers(&core_pack::WORK_TEST_RUN).is_empty(), "no owed pin is left, and the mark is gone");
 }
 
 /// G1 case 1, the other side: the pack's Grant is live. Taken back by the Owner before the tick,

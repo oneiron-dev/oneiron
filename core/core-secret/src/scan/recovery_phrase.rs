@@ -147,21 +147,95 @@ pub(super) fn recovery_phrases(text: &str) -> Vec<(usize, usize)> {
     out
 }
 
+/// The letters of one run as the finder keeps them: its length, its first and its last eight letters.
+#[derive(Default)]
+struct Run {
+    len: usize,
+    first: [u8; MAX_LIST_WORD_LEN],
+    last: [u8; MAX_LIST_WORD_LEN],
+}
+
+impl Run {
+    fn push(&mut self, letter: u8) {
+        if self.len < MAX_LIST_WORD_LEN {
+            self.first[self.len] = letter;
+        }
+        self.last.copy_within(1.., 0);
+        self.last[MAX_LIST_WORD_LEN - 1] = letter;
+        self.len += 1;
+    }
+    /// The run's list words of `k` letters for `k` from 3 to 8: `at_start` its first `k`, else its last `k`.
+    fn edge_words(&self, at_start: bool) -> impl Iterator<Item = u16> + '_ {
+        (3..=MAX_LIST_WORD_LEN.min(self.len.saturating_sub(1))).filter_map(move |k| {
+            let word = if at_start { &self.first[..k] } else { &self.last[MAX_LIST_WORD_LEN - k..] };
+            list_word_index(std::str::from_utf8(word).ok()?)
+        })
+    }
+}
+
+/// The framing-blind finder (the reading of c-gate-18b, HIGH and MED 1): whether `bytes` hold a recovery phrase,
+/// whatever framing stands around and between its words, read in one pass, each byte once. A word is a maximal run
+/// of ASCII lowercase letters; two words are neighbours when 1 to 3 other bytes stand between them (a blank, a
+/// length byte of any width, `","`); a phrase is 12, 15, 18, 21 or 24 neighbouring list words whose checksum holds.
+/// The phrase's first word may stand at the END of its run and its last word at the START of its run, so a letter
+/// glued to the phrase's outer edge (a length byte, the field before or after it) hides nothing. Nothing else is
+/// read: no segment, no framing, no position.
+pub(super) fn phrase_in_bytes(bytes: impl IntoIterator<Item = u8>) -> bool {
+    // The list words of whole runs since the last break, and words at a run's end that may head a phrase before
+    // `chain[at..]`.
+    let (mut chain, mut heads): (Vec<u16>, Vec<(usize, u16)>) = (Vec::new(), Vec::new());
+    let (mut run, mut gap) = (Run::default(), usize::MAX);
+    for byte in bytes.into_iter().chain(std::iter::once(b' ')) {
+        if byte.is_ascii_lowercase() {
+            run.push(byte);
+            continue;
+        }
+        if run.len > 0 {
+            if gap > 3 {
+                chain.clear();
+                heads.clear();
+            }
+            let whole = (run.len <= MAX_LIST_WORD_LEN).then(|| std::str::from_utf8(&run.first[..run.len]).ok().and_then(list_word_index)).flatten();
+            for end in whole.into_iter().chain(run.edge_words(true)) {
+                let tail = |from: usize| chain[from..].iter().copied().chain(std::iter::once(end));
+                let from_chain = PHRASE_WORDS.iter().filter_map(|len| chain.len().checked_sub(len - 1)).map(|from| tail(from).collect::<Vec<_>>());
+                let from_heads = heads.iter().filter(|(at, _)| PHRASE_WORDS.contains(&(chain.len() - at + 2))).map(|&(at, head)| std::iter::once(head).chain(tail(at)).collect());
+                if from_chain.chain(from_heads).any(|words: Vec<u16>| phrase(&words)) {
+                    return true;
+                }
+            }
+            match whole {
+                Some(word) => chain.push(word),
+                None => {
+                    chain.clear();
+                    heads.clear();
+                }
+            }
+            heads.extend(run.edge_words(false).map(|head| (chain.len(), head)));
+            heads.retain(|(at, _)| chain.len() - at < PHRASE_WORDS[4] - 1);
+            (run, gap) = (Run::default(), 0);
+        }
+        gap = gap.saturating_add(1);
+    }
+    false
+}
+
+/// The phrase of `entropy` by BIP39: the entropy, then the first bits of its SHA-256, read eleven bits a word. For
+/// the tests of the scan, which make each phrase they need so that none stands in their text.
+#[cfg(test)]
+pub(crate) fn phrase_of(entropy: &[u8]) -> String {
+    let check = Sha256::digest(entropy);
+    let bits = entropy.len() * 8 + entropy.len() / 4;
+    let bit = |i: usize| {
+        let byte = if i < entropy.len() * 8 { entropy[i / 8] } else { check[(i - entropy.len() * 8) / 8] };
+        usize::from(byte >> (7 - i % 8) & 1)
+    };
+    (0..bits / 11).map(|w| WORDS[(0..11).fold(0, |n, b| n << 1 | bit(w * 11 + b))]).collect::<Vec<_>>().join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The phrase of `entropy` by BIP39: the entropy, then the first bits of its SHA-256, read
-    /// eleven bits a word.
-    fn phrase_of(entropy: &[u8]) -> String {
-        let check = Sha256::digest(entropy);
-        let bits = entropy.len() * 8 + entropy.len() / 4;
-        let bit = |i: usize| {
-            let byte = if i < entropy.len() * 8 { entropy[i / 8] } else { check[(i - entropy.len() * 8) / 8] };
-            usize::from(byte >> (7 - i % 8) & 1)
-        };
-        (0..bits / 11).map(|w| WORDS[(0..11).fold(0, |n, b| n << 1 | bit(w * 11 + b))]).collect::<Vec<_>>().join(" ")
-    }
 
     /// BIP39's public reference vectors (entropy all zero bits, all one bits), made here from their
     /// entropy: test data, no wallet.
