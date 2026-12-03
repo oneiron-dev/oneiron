@@ -777,12 +777,33 @@ fn fold_arrived_projects(gate: &mut Gate, cx: &Receiving, units: &[Unit], report
     if !units.iter().any(project_row) {
         return;
     }
-    let batch = core_project::moves::fold_unfolded(&gate.store.snapshot(), &core_gate_read::fold::project_handed(&gate.folded));
+    let batch = core_project::moves::fold_unfolded(&gate.store.snapshot(), &fold::project_handed(&gate.folded));
     if batch.is_empty() {
         return;
     }
     match crate::commit::commit_at(gate, plan(header(cx), ReceiptEnd::Received, batch, Vec::new(), Vec::new()), cx.times) {
         Ok(done) => report.receipts.push(done.receipt),
+        Err(refusal) => return report.refused.push(refusal),
+    }
+    // GRANT-ROW: an act judged before its project stood here (a Grant at a project's place, given before this
+    // machine held the place) is judged again on the projects now in force: the log is folded again, its verdicts
+    // and the views of the fold (Grant's rows) written in a commit of their own.
+    let step = match fold::refold(&gate.read_state(cx.times), 0) {
+        Ok(step) => step,
+        Err(refusal) => return report.refused.push(refusal),
+    };
+    let mut next = step.next;
+    if step.batch.is_empty() {
+        next.store_seq = gate.folded.store_seq;
+        gate.folded = next;
+        return;
+    }
+    match crate::commit::commit_at(gate, plan(header(cx), ReceiptEnd::Received, step.batch, Vec::new(), Vec::new()), cx.times) {
+        Ok(done) => {
+            next.store_seq = done.committed.seq;
+            gate.folded = next;
+            report.receipts.push(done.receipt);
+        }
         Err(refusal) => report.refused.push(refusal),
     }
 }

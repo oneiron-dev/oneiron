@@ -258,8 +258,9 @@ pub fn retry_held(read: &ReadState) -> Result<Vec<FoldStep>, Refusal> {
 /// changed and the views rewritten. `from` is the first place in the fold's order whose verdict
 /// may change; a real fold restarts there from a checkpoint of every part, the trial folds the
 /// whole log (see NOTES-G4, "the cost of folding again").
-#[allow(dead_code)] // a seam for commit.rs, open.rs, call.rs, tick.rs and receive.rs (next wave)
-pub(crate) fn refold(read: &ReadState, from: usize) -> Result<FoldStep, Refusal> {
+/// `receive` calls it once the projects a peer sent are folded (need LANE-N4, GRANT-ROW): an act judged before its
+/// project was known here (a Grant at a project's place) is judged again on it.
+pub fn refold(read: &ReadState, from: usize) -> Result<FoldStep, Refusal> {
     let cx = FoldContext::of(read);
     let mut work = Work::new(&read.snapshot);
     // TRIAL[gate-g4-12]: the trial keeps no state per act, so it folds from the first act whatever `from` says.
