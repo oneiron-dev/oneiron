@@ -2,8 +2,9 @@
 //! host's network leads a name to each, and the pack `sendcase` declares requests for ONE of them. Its verb sends
 //! what its caller names (the fault of a body whose destination is data), with a kept login or without.
 //! - A request without a login leaves only under a row of the pack's requests.
-//! - A request with a login leaves only to the destination its binding names.
-//! - A pack still declares every request whose shape it knows: the row is what sorts the use.
+//! - A request with a login leaves only under a row of the pack's requests too (the core audit's H6), and only to
+//!   the destination its binding names.
+//! - A row at the bound login's destination (a host known only at run time) covers a request with that login alone.
 
 use super::*;
 use core_base::register::Refusal;
@@ -23,8 +24,9 @@ const POST: Name = Name::new("sendcase.post");
 /// The destination of ANOTHER pack: the host reaches it, and this pack declared no request for it.
 const OTHER: &str = "other.example";
 
-/// The pack: one effect outside, one verb that calls it, and two declared requests at the mail service alone:
-/// `POST /messages/send`, and `POST /hooks/` with one more segment.
+/// The pack: one effect outside, one verb that calls it, two declared requests at the mail service alone
+/// (`POST /messages/send`, and `POST /hooks/` with one more segment), and `POST /in` at the destination of the kept
+/// login the request names, whichever host that is.
 fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, Version::new(1, 0, 0));
     d.body = BodyForm::Compiled;
@@ -32,7 +34,7 @@ fn declaration() -> Declaration {
     d.ports_offered = vec![PortDecl::new(WIRE, FORM, FORM).with(PortOperation::new(WIRE_SEND, Reach::EffectOutside, FORM, FORM))];
     d.verbs = vec![VerbDecl::write(POST, FORM, FORM, REVERSIBLE_WORK, Undo::OneWay, &[KEEP]).calling(WIRE, WIRE_SEND)];
     let shape = |path: &str| RequestShape { host: MAIL.into(), method: "POST".into(), path: path.into(), class: RequestClass::Send };
-    d.requests.shapes = vec![shape("/messages/send"), shape("/hooks/*")];
+    d.requests.shapes = vec![shape("/messages/send"), shape("/hooks/*"), RequestShape::at_the_bound_logins_destination("POST", "/in", RequestClass::Send)];
     d
 }
 
@@ -142,52 +144,89 @@ fn an_effect_whose_request_names_a_host_the_pack_did_not_declare_does_not_leave(
     host.close();
 }
 
-/// A request WITH a login leaves only to the destination its binding names. The login is bound to the mail
-/// service. Sent to the other service under that binding, and sent there under a binding the value does not have,
-/// the request is refused before the send with Secret's word and the other service sees nothing. To the mail
-/// service it leaves with the login placed, also for a shape the pack did not declare: the binding is its fence.
+/// A request WITH a login leaves only under a row of the pack's requests, and only to the destination its binding
+/// names (the core audit's H6). The login is bound to the mail service. A shape the pack did not declare at that
+/// destination, and the login sent to the other service, are refused at the call with the word of the door, which
+/// names the request no row covers. Sent to the other service under a binding the value does not have (the row at
+/// the bound login's destination covers it), the request is refused before the send with Secret's word. The other
+/// service sees nothing; the declared shape leaves to the mail service with the login placed.
 #[test]
 fn an_effect_that_names_a_login_leaves_only_to_the_destination_its_binding_names() {
     let (m, mail, other, mut host) = installed();
     let (login, account) = keep_bound_to_mail(&mut host);
-    journalled(post(&mut host, "the login sent elsewhere", OTHER, "POST", "/in", Some((login, account, MAIL.to_string()))));
+    let undeclared = refused(post(&mut host, "an undeclared shape at the bound destination", MAIL, "POST", "/drafts", Some((login, account, MAIL.to_string()))));
+    assert_eq!(undeclared.word, core_gate::effect::words::REQUEST_NOT_DECLARED, "{undeclared}");
+    assert!(undeclared.why.contains("POST mail.example/drafts") && undeclared.why.contains("sendcase"), "the refusal names the missing row and whose table was read: {undeclared}");
+    assert_eq!(refused(post(&mut host, "the login sent elsewhere", OTHER, "POST", "/in", Some((login, account, MAIL.to_string())))).word, core_gate::effect::words::REQUEST_NOT_DECLARED);
     journalled(post(&mut host, "a binding the value does not have", OTHER, "POST", "/in", Some((login, account, OTHER.to_string()))));
     ticks(&m, &mut host, 2_100);
     assert!(other.seen().is_empty() && mail.seen().is_empty(), "nothing left: {:?} {:?}", other.seen().len(), mail.seen().len());
 
     m.at(3_000);
-    journalled(post(&mut host, "an undeclared shape at the bound destination", MAIL, "POST", "/drafts", Some((login, account, MAIL.to_string()))));
+    journalled(post(&mut host, "the declared shape at the bound destination", MAIL, "POST", "/messages/send", Some((login, account, MAIL.to_string()))));
     ticks(&m, &mut host, 3_100);
     let seen = mail.seen();
     assert_eq!((seen.len(), other.seen().len()), (1, 0), "sent once, to the destination of the binding");
-    assert_eq!((seen[0].path.as_str(), seen[0].header("authorization").map(str::as_bytes)), ("/drafts", Some([b"Bearer ".as_slice(), ACCESS].concat().as_slice())));
+    assert_eq!((seen[0].path.as_str(), seen[0].header("authorization").map(str::as_bytes)), ("/messages/send", Some([b"Bearer ".as_slice(), ACCESS].concat().as_slice())));
     host.close();
-    let mut words: Vec<Name> = intents(&m).into_iter().filter_map(|intent| match intent.outcome {
+    let words: Vec<Name> = intents(&m).into_iter().filter_map(|intent| match intent.outcome {
         Some(IntentOutcome::Failed { before_send: true, word, .. }) => Some(word),
         _ => None,
     }).collect();
-    words.sort();
-    assert_eq!(words, [core_secret::words::BINDING_NOT_ON_RECORD, core_secret::words::WRONG_DESTINATION], "each refused before the send, with Secret's word");
+    assert_eq!(words, [core_secret::words::BINDING_NOT_ON_RECORD], "refused before the send, with Secret's word");
     assert!(!m.a_stored_row_holds(ACCESS), "no row holds the login");
 }
 
-/// A pack still declares every request whose shape it knows: the row is what sorts a use. Of two requests that
-/// leave under one login, the one the pack declared is recorded as the class its row names, and the one it did
-/// not declare as no class at all.
+/// A pack declares every request it sends with a login: the row is what lets it leave and what sorts it. Of two
+/// requests under one login, the one the pack declared leaves and is recorded as the class its row names; the one
+/// it did not declare is refused at the call and nothing of it leaves (the core audit's H6).
 #[test]
 fn a_request_the_pack_declared_is_sorted_by_its_row_and_an_undeclared_one_by_none() {
     let (m, mail, _other, mut host) = installed();
     let (login, account) = keep_bound_to_mail(&mut host);
     let with_login = || Some((login, account, MAIL.to_string()));
     journalled(post(&mut host, "declared", MAIL, "POST", "/messages/send", with_login()));
-    journalled(post(&mut host, "not declared", MAIL, "POST", "/drafts", with_login()));
+    assert_eq!(refused(post(&mut host, "not declared", MAIL, "POST", "/drafts", with_login())).word, core_gate::effect::words::REQUEST_NOT_DECLARED);
     ticks(&m, &mut host, 2_100);
-    assert_eq!(mail.seen().len(), 2, "both left for the bound destination");
+    assert_eq!(mail.seen().len(), 1, "the declared request alone left");
     host.close();
-    let mut sorted: Vec<(String, Option<RequestClass>)> = intents(&m).into_iter().filter_map(|intent| match intent.used {
+    let sorted: Vec<(String, Option<RequestClass>)> = intents(&m).into_iter().filter_map(|intent| match intent.used {
         Some(CustodyReceipt::Used { path, class, .. }) => Some((path, class)),
         _ => None,
     }).collect();
-    sorted.sort_by(|a, b| a.0.cmp(&b.0));
-    assert_eq!(sorted, [("/drafts".to_string(), None), ("/messages/send".to_string(), Some(RequestClass::Send))]);
+    assert_eq!(sorted, [("/messages/send".to_string(), Some(RequestClass::Send))]);
+}
+
+/// The Owner keeps a login for the pack's verb bound to a host the pack names only at run time (here the other
+/// service, as a mail server a person types in).
+fn keep_bound_to_other(host: &mut Host) -> (Id, Id) {
+    let account = Id::of(Purpose::new("test.host.declared"), &[b"the account at a server named at run time"]);
+    let bindings = vec![Binding { account, destination: Destination { host: OTHER.into(), subdomains: false }, purpose: POST }];
+    let (kept, _) = owner_call(host, "put at run time", "secret.put", &PutArgs { bindings, placement: Placement::BearerHeader, paid: false, value: ACCESS.to_vec() });
+    (postcard::from_bytes::<PutDone>(&kept).expect("the put's answer").secret.0, account)
+}
+
+/// A host known only at run time: the pack's row `POST /in` names no host, only the bound login's destination. With
+/// the login bound to that host the request leaves there, the login placed, sorted by that row. The same shape
+/// without a login, another method under the login, and the login of the mail service sent there, are refused at
+/// the call: the row covers only a request that carries the login, to its binding's destination.
+#[test]
+fn a_row_at_the_bound_logins_destination_covers_only_a_request_with_that_login_to_that_destination() {
+    let (m, mail, other, mut host) = installed();
+    let (login, account) = keep_bound_to_other(&mut host);
+    let (to_mail, mail_account) = keep_bound_to_mail(&mut host);
+    for (name, method, login) in [("no login", "POST", None), ("another method", "PUT", Some((login, account, OTHER.to_string()))), ("the mail service's login", "POST", Some((to_mail, mail_account, MAIL.to_string())))] {
+        assert_eq!(refused(post(&mut host, name, OTHER, method, "/in", login)).word, core_gate::effect::words::REQUEST_NOT_DECLARED, "{name}");
+    }
+    journalled(post(&mut host, "the login's own destination", OTHER, "POST", "/in", Some((login, account, OTHER.to_string()))));
+    ticks(&m, &mut host, 2_100);
+    let seen = other.seen();
+    assert_eq!((seen.len(), mail.seen().len()), (1, 0), "sent once, to the login's destination");
+    assert_eq!(seen[0].header("authorization").map(str::as_bytes), Some([b"Bearer ".as_slice(), ACCESS].concat().as_slice()));
+    host.close();
+    let sorted: Vec<Option<RequestClass>> = intents(&m).into_iter().filter_map(|intent| match intent.used {
+        Some(CustodyReceipt::Used { class, .. }) => Some(class),
+        _ => None,
+    }).collect();
+    assert_eq!(sorted, [Some(RequestClass::Send)], "sorted by the row at the bound login's destination");
 }

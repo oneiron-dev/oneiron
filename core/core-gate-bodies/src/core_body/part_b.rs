@@ -355,6 +355,7 @@ pub(crate) mod testing {
                 large_bytes_of: &|_| Vec::new(),
                 called_by: None,
                 parent_fields: &[],
+                children_in_vault: &|_, _| Vec::new(),
             }
         }
         pub fn cx(&self, actor: PersonId, act: &str) -> ActContext {

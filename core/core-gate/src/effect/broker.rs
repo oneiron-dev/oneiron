@@ -99,20 +99,20 @@ fn asked_of(frame: &RequestFrame) -> BrokerRequest {
     BrokerRequest { host: frame.host.clone(), method: frame.method.clone(), path: frame.path.clone() }
 }
 
-/// At the door of an effect outside, and again at each use (`admission`), for a PACK's request: a request without
-/// a login leaves only under a row of the pack's requests; a request with a login leaves only to the destination
-/// its binding names; a pack still declares every request whose shape it knows.
+/// At the door of an effect outside, and again at each use (`admission`), for a PACK's request: it leaves only under
+/// a row of the pack's own requests (host, method, path), with a kept login or without (the core audit's H6); a
+/// request with a login leaves, besides, only to the destination its binding names (Secret's admission). A row at
+/// the bound login's destination covers only a request that names a login and goes to its destination.
 /// So a body cannot send what its view gave to a destination its pack did not declare, another pack's among them.
-/// The path of a request without a login is plain, as Secret asks of a login's use, so that a row's pattern covers
-/// the path the far side reads. Three requests are not held to the table, and no other:
-/// - one that names a kept login: Secret's admission holds it to the destination of the binding the Owner made,
-///   and sorts it by the pack's table when a row covers it (core-secret's `CHOICE[C73]`: an unlisted shape passes);
-/// - one of a verb of the core's own: the use of a kept login, held the same way;
+/// The path is plain, as Secret asks of a login's use, so that a row's pattern covers the path the far side reads.
+/// A request through another pack's port is judged by the filler's rows: the fill runs as the filler's act.
+/// Two requests are not held to the table, and no other:
+/// - one of a verb of the core's own: the use of a kept login, held to the binding the Owner made;
 /// - one that is not in the contract's form: it names no destination, and its wire request carries none (`wire_of`).
 pub(crate) fn declared(tables: &core_pack::Tables, verb: &Name, frame: &RequestFrame) -> Result<(), Refusal> {
-    use core_secret::broker::{Classified, classify};
+    use core_secret::broker::{Classified, classify_for};
     let pack = tables.verbs.owner_of(verb);
-    if frame.login.is_some() || pack == Some(&core_pack::CORE) {
+    if pack == Some(&core_pack::CORE) {
         return Ok(());
     }
     let asked = asked_of(frame);
@@ -120,22 +120,24 @@ pub(crate) fn declared(tables: &core_pack::Tables, verb: &Name, frame: &RequestF
     if !core_secret::broker::plain_path(&asked.path) {
         return Err(Refusal::new(core_secret::words::PATH_NOT_PLAIN, format!("{verb} asked for a path that is not plain (an escape, a dot segment, an empty segment or a fragment): the pack's table cannot sort it")));
     }
-    match classify(&table_of(tables, verb), &asked) {
+    let login = frame.login.as_ref().map(|l| &l.destination);
+    match classify_for(&table_of(tables, verb), &asked, login) {
         Classified::Listed(_) => Ok(()),
-        Classified::Unlisted => Err(Refusal::new(words::REQUEST_NOT_DECLARED, format!("{verb} asked for {} {}{}, and no row of the declared requests of {} covers it: a request without a login leaves only under a row of its own pack's table (`requests`: host, method, path)", asked.method, asked.host, asked.path, pack.map_or("a pack that is not in force".to_string(), |pack| format!("the pack {pack}"))))),
+        Classified::Unlisted => Err(Refusal::new(words::REQUEST_NOT_DECLARED, format!("{verb} asked for {} {}{}{}, and no row of the declared requests of {} covers it: a request leaves only under a row of its own pack's table (`requests`: host, method, path), with a kept login or without; a host known only at run time is the row's `RequestShape::BOUND_LOGIN_DESTINATION`", asked.method, asked.host, asked.path, if login.is_some() { " under a kept login" } else { "" }, pack.map_or("a pack that is not in force".to_string(), |pack| format!("the pack {pack}"))))),
     }
 }
 
 /// At the read door: a request that travels as a read outside is one the pack's own table of request classes
-/// sorts as a read, the same sorting the broker uses for a login's use. The reach comes from the declared
+/// sorts as a read, the same sorting the broker uses for a login's use (a row at the bound login's destination
+/// sorts a read that names that login). The reach comes from the declared
 /// operation, but the method and the path are the body's: a request of another class, or one no row of the table
 /// covers, does not leave as a read (it would change the far side with no intent and no guard on a repeat).
 pub(super) fn sorted_as_a_read(gate: &Gate, verb: &Name, request: &[u8]) -> Result<(), Refusal> {
-    use core_secret::broker::{Classified, RequestClass, classify};
+    use core_secret::broker::{Classified, RequestClass, classify_for};
     let not_a_read = |why: String| Err(Refusal::new(words::READ_NOT_A_READ, format!("{why}; a request that changes the far side goes through an operation declared as an effect outside")));
     let Some(frame) = RequestFrame::read(request) else { return not_a_read("the request is not in the contract's form, so no row of the pack's table of request classes covers it".into()) };
     let asked = asked_of(&frame);
-    match classify(&table_of(&gate.tables, verb), &asked) {
+    match classify_for(&table_of(&gate.tables, verb), &asked, frame.login.as_ref().map(|l| &l.destination)) {
         Classified::Listed(RequestClass::Read) => Ok(()),
         Classified::Listed(class) => not_a_read(format!("the pack's table of request classes sorts {} {}{} as {class:?}, not as a read", asked.method, asked.host, asked.path)),
         Classified::Unlisted => not_a_read(format!("no row of the pack's table of request classes covers {} {}{}", asked.method, asked.host, asked.path)),

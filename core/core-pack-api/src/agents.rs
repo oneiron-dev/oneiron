@@ -27,6 +27,25 @@ pub const AGENTS_BROUGHT: Name = Name::new("pack.agents_brought");
 /// [`AdmitAgentArgs`]. Output: the admitted agent's `decls::people::PersonId`.
 pub const ADMIT_AGENT: Name = Name::new("pack.admit_agent");
 
+/// The core's verb by which a pack's body admits ONE agent made from a definition a person saved after the install
+/// (need ADEF-NEW-6), inside that person's OWN act of a verb of the pack: a call through the Gate's door, not a job,
+/// an entry that hears or a hook. Input: [`AdmitOfActArgs`]. Output: the admitted agent's `decls::people::PersonId`.
+/// The Gate signs the admission and the give with the key of the person whose act it is, as the core's invite would;
+/// the act's ask shows the arguments (digest, label, Grant). It can NOT: run for a caller who may not add an agent
+/// member today (`people.invite`), give a power past what the caller holds at the vault, admit an agent named outside
+/// the pack's own name, admit the same agent and digest twice (`pack.agent_admitted_already`), or sign any other act.
+pub const ADMIT_AGENT_OF_ACT: Name = Name::new("pack.admit_agent_of_act");
+
+/// The input of [`ADMIT_AGENT_OF_ACT`]: the agent by its name under the pack's own name, the digest of the version it
+/// is made from, the label people see, and the Grant it is admitted with (powers at the vault).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdmitOfActArgs {
+    pub agent: Name,
+    pub digest: ContentHash,
+    pub label: String,
+    pub grant: GrantAsked,
+}
+
 /// One agent a pack brings (`Declaration::agents`).
 /// It can NOT: let the agent in by standing in a declaration (the pack's body admits it, under the Owner's act
 /// that installed the declaration), or reach beyond the powers of `grant`.

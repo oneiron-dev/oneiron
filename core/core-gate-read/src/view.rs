@@ -119,7 +119,9 @@ pub fn erase_word_seen(readers: &[Reader], pack: &Name, kind: Option<&Name>, pla
 }
 
 pub struct NarrowedView {
-    base: Snapshot,
+    /// The store as this act reads it: as it stood at the act's start, and after each inner act of this act committed
+    /// ([`NarrowedView::see_own_inner_commit`]).
+    base: RefCell<Snapshot>,
     tables: Arc<Tables>,
     body: BodyOf,
     /// The caller first, then each of the audience. Never empty.
@@ -226,7 +228,7 @@ impl NarrowedView {
         let mut readers = vec![caller];
         readers.extend(audience);
         NarrowedView {
-            base: read.snapshot.clone().shown(),
+            base: RefCell::new(read.snapshot.clone().shown()),
             tables: read.tables.clone(),
             body,
             readers,
@@ -271,9 +273,18 @@ impl NarrowedView {
     }
 
     /// The act's whole shown view, before any narrowing: for the Gate's own judgement (Memory's side rows of a
-    /// plain row), never handed to a body.
-    pub fn whole(&self) -> &Snapshot {
-        &self.base
+    /// plain row), never handed to a body. A copy of the store as this act reads it now (its maps are shared).
+    pub fn whole(&self) -> Snapshot {
+        self.base.borrow().clone()
+    }
+
+    /// Needs BOOK-N2 and EXP-N1: an inner act of THIS act (a verb it called, a port it filled) committed, and the
+    /// store as that commit left it is `now`; from here the view reads it, so the body is shown the rows its own inner
+    /// act just wrote, through the same narrowing (the readers, the body's kinds, every reader rule). Only the Gate
+    /// calls it, right after that commit, while the act holds the Gate: no other commit lands in between.
+    /// It can NOT show a row the act's readers may not read, nor a row of a commit that is not this act's own.
+    pub fn see_own_inner_commit(&self, now: Snapshot) {
+        *self.base.borrow_mut() = now.shown();
     }
 
     /// Whose body this view was made for.
@@ -313,12 +324,12 @@ impl NarrowedView {
         let mut out: BTreeMap<Id, Shown> = BTreeMap::new();
         let mut proved = true;
         for s in self.served.borrow().values() {
-            let row = self.base.get(&s.key);
+            let row = self.base.borrow().get(&s.key);
             proved &= row.is_some();
-            let level = row.map_or(level::SEALED, |row| level_of(&self.base, &s.key, &row));
+            let level = row.map_or(level::SEALED, |row| level_of(&*self.base.borrow(), &s.key, &row));
             let id = shown_id(&s.key);
             out.insert(id, Shown { row: id, place: s.place, written: s.written, level });
-            if let Some(lineage) = core_memory::lineage_of(&self.base, &s.key) {
+            if let Some(lineage) = core_memory::lineage_of(&*self.base.borrow(), &s.key) {
                 for (source, mark) in &lineage.sources {
                     let id = shown_id(source);
                     let shown = match mark {
@@ -374,7 +385,7 @@ impl NarrowedView {
     /// Memory's rule for a row of a plain table whose kind declares its readers (`core_memory::plain_row_shown_to`),
     /// called with each reader's own value, never one met into one.
     fn plain_row_admits(&self, kind: &core_rows::store::KindDecl, key: &RowKey, row: &Row) -> bool {
-        core_memory::plain_row_shown_to(&self.base, kind, key, row, &self.values_for_row(key, row))
+        core_memory::plain_row_shown_to(&*self.base.borrow(), kind, key, row, &self.values_for_row(key, row))
     }
 
     /// The erase's word at a key an erase closed, for a row of `pack`'s: told only where EVERY reader of the act could
@@ -412,19 +423,19 @@ impl NarrowedView {
         if CONTENT.contains(t) {
             let scope = reader.value_over(&self.worlds_of_row(reader, key, row));
             // Each reader is judged alone, with that reader's own value: so the writer of a sealed row opens it.
-            return core_memory::read_row_by_one_reader(&self.base, &scope, key).is_some();
+            return core_memory::read_row_by_one_reader(&*self.base.borrow(), &scope, key).is_some();
         }
         if *t == core_memory::shapes::TABLE_DOCUMENT {
             let Some(entity) = core_memory::keys::entity_of_document_key(key) else { return false };
             let scope = reader.value_over(&self.worlds_of_document(reader, entity));
-            return core_memory::read_document_by_one_reader(&self.base, &scope, entity).is_some();
+            return core_memory::read_document_by_one_reader(&*self.base.borrow(), &scope, entity).is_some();
         }
         if *t == core_memory::shapes::TABLE_LINEAGE || *t == core_memory::shapes::TABLE_MARK || *t == core_memory::shapes::TABLE_ARCHIVED {
             let Some(about) = core_memory::keys::row_of_side_key(key) else { return false };
             if !(CONTENT.contains(&about.table) || about.table == core_memory::shapes::TABLE_DOCUMENT) {
                 return false;
             }
-            let Some(about_row) = self.base.get(&about) else { return false };
+            let Some(about_row) = self.base.borrow().get(&about) else { return false };
             return self.memory_admits(reader, &about, &about_row);
         }
         if t.is_under(&INDEX_PREFIX) && INDEX_TABLES.contains(t) {
@@ -439,7 +450,7 @@ impl NarrowedView {
             // snapshot: a lineage that stopped reading leaves the row's sources unproved, the scoped read admits no
             // one to such a row, and so no entry of it is given either (the rule of Memory's scoped search).
             let lineage_reads_now = core_memory::index::entry_of(key, row)
-                .is_none_or(|of| !matches!(core_memory::lineage_held(&self.base, &of.row), core_memory::Held::Unreadable));
+                .is_none_or(|of| !matches!(core_memory::lineage_held(&*self.base.borrow(), &of.row), core_memory::Held::Unreadable));
             return lineage_reads_now && core_memory::index::entry_admitted(&reader.value_over(&worlds), key, row);
         }
         false
@@ -449,7 +460,7 @@ impl NarrowedView {
         let mut worlds = BTreeSet::new();
         if reader.over_every_world() {
             worlds.insert(row.place.world);
-            add_source_worlds(&self.base, key, &mut worlds);
+            add_source_worlds(&*self.base.borrow(), key, &mut worlds);
         }
         worlds
     }
@@ -458,13 +469,13 @@ impl NarrowedView {
         let mut worlds = BTreeSet::new();
         if reader.over_every_world() {
             let ekey = RowKey::by_id(core_rows::memory::TABLE_ENTITY, entity.0);
-            if let Some(row) = self.base.get(&ekey) {
+            if let Some(row) = self.base.borrow().get(&ekey) {
                 worlds.insert(row.place.world);
-                add_source_worlds(&self.base, &ekey, &mut worlds);
+                add_source_worlds(&*self.base.borrow(), &ekey, &mut worlds);
             }
-            for (k, edit) in self.base.scan(&core_memory::shapes::TABLE_DOCUMENT, &entity.0.to_stored()) {
+            for (k, edit) in self.base.borrow().scan(&core_memory::shapes::TABLE_DOCUMENT, &entity.0.to_stored()) {
                 worlds.insert(edit.place.world);
-                add_source_worlds(&self.base, &RowKey::new(core_memory::shapes::TABLE_DOCUMENT, k), &mut worlds);
+                add_source_worlds(&*self.base.borrow(), &RowKey::new(core_memory::shapes::TABLE_DOCUMENT, k), &mut worlds);
             }
         }
         worlds
@@ -473,7 +484,7 @@ impl NarrowedView {
 
 impl View for NarrowedView {
     fn get(&self, key: &RowKey) -> Option<Row> {
-        let row = self.base.get(key)?;
+        let row = self.base.borrow().get(key)?;
         if !self.gives(key, &row) {
             return None;
         }
@@ -484,6 +495,7 @@ impl View for NarrowedView {
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
         let out: Vec<(Vec<u8>, Row)> = self
             .base
+            .borrow()
             .scan(table, prefix)
             .into_iter()
             .filter(|(k, row)| self.gives(&RowKey::new(table.clone(), k.clone()), row))
@@ -501,7 +513,7 @@ impl View for NarrowedView {
     fn scan_range(&self, table: &Name, from: &[u8], to: Option<&[u8]>, limit: usize) -> Vec<(Vec<u8>, Row)> {
         let (mut out, mut cursor, mut window) = (Vec::new(), from.to_vec(), limit);
         while out.len() < limit {
-            let rows = self.base.scan_range(table, &cursor, to, window);
+            let rows = self.base.borrow().scan_range(table, &cursor, to, window);
             let ended = rows.len() < window;
             if let Some((last, _)) = rows.last() {
                 cursor = [last.as_slice(), &[0]].concat();
@@ -520,7 +532,7 @@ impl View for NarrowedView {
     }
 
     fn seq(&self) -> u64 {
-        self.base.seq()
+        self.base.borrow().seq()
     }
 }
 
