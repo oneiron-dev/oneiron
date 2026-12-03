@@ -13,6 +13,8 @@ mod assignment;
 mod on_put;
 mod recovery_phrase;
 mod wordlist;
+#[cfg(test)]
+mod phrase_layouts;
 
 pub use on_put::{KEY_SCAN_ALLOWS_PATTERN, SCAN_ALLOWS_NO_PATTERN, SCAN_WINDOW_BYTES, SCAN_WINDOW_OVERLAP_BYTES, allowed_pattern_in_force, first_pattern_in, first_pattern_in_stored, refused_for_pattern, scan_allows_pattern_key};
 
@@ -50,7 +52,7 @@ pub const PATTERNS: &[Pattern] = &[
     Pattern { name: STRIPE_LIVE_KEY, says: "sk_live_ or rk_live_ and 24 or more letters or digits" },
     Pattern { name: PRIVATE_KEY_BLOCK, says: "a PEM block whose label holds PRIVATE KEY, from its BEGIN line through its END line" },
     Pattern { name: SENSITIVE_ASSIGNMENT, says: "a value of eight or more letters and digits assigned to a credential's name (password, token, api_key, ..._secret, ...), not a stand-in, a variable or a template" },
-    Pattern { name: RECOVERY_PHRASE, says: "12, 15, 18, 21 or 24 words of the BIP39 English list with a valid checksum, standing as their own segment, as a run of one-word segments, or as neighbouring words of stored bytes whatever their framing" },
+    Pattern { name: RECOVERY_PHRASE, says: "12, 15, 18, 21 or 24 words of the BIP39 English list with a valid checksum, any case, in a run of list words whose gaps (at most 6 bytes) are all of one kind: the whole run, or its first or last words with at most 2 more; letters glued to the run's edges are read past. Not promised: a phrase cut across rows, encoded, or spelled with gaps of more than one kind. A 12-word list is refused as often as its checksum holds (1 in 16)" },
 ];
 
 /// One span of a text that holds a secret, by byte offsets.
@@ -175,7 +177,10 @@ fn private_key_blocks(text: &str, cut: bool) -> Vec<Found> {
 pub fn find(text: &str) -> Vec<Found> {
     // A provider key inside a private key block is part of the block.
     let mut out: Vec<Found> = Vec::new();
-    for f in spans(text, false) {
+    let mut all = spans(text, false);
+    all.extend(recovery_phrase::recovery_phrases(text).into_iter().map(|(start, end)| Found { start, end, pattern: RECOVERY_PHRASE }));
+    all.sort_by_key(|f| f.start);
+    for f in all {
         if out.last().is_some_and(|last| f.start < last.end) {
             continue;
         }
@@ -184,11 +189,11 @@ pub fn find(text: &str) -> Vec<Found> {
     out
 }
 
-/// Every span of `text` that matches a pattern, sorted by start, a span inside or across another kept (the scan of
-/// a put lets one pattern through and must still see another inside it). `cut`: see [`private_key_blocks`].
+/// Every span of `text` that matches a pattern other than a recovery phrase (read once over the whole content, not
+/// by window), sorted by start, a span inside or across another kept (the scan of a put lets one pattern through and
+/// must still see another inside it). `cut`: see [`private_key_blocks`].
 fn spans(text: &str, cut: bool) -> Vec<Found> {
     let mut found = private_key_blocks(text, cut);
-    found.extend(recovery_phrase::recovery_phrases(text).into_iter().map(|(start, end)| Found { start, end, pattern: RECOVERY_PHRASE }));
     let bytes = text.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
