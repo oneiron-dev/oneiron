@@ -81,7 +81,7 @@ impl Act<'_> {
     // him when the roster can be read: TASK-ROSTER).
     pub fn revise(&self, args: ReviseArgs) -> Result<Answer, Refusal> {
         let task = self.load(args.task)?;
-        self.owner_only(&task)?;
+        self.owner_or_tracker(&task)?;
         if matches!(task.meta.role, Role::Ask | Role::Checkin) {
             return Err(refuse(words::NOT_IN_THAT_STATE, "an ask's words are its form and a check-in has no brief: neither is revised"));
         }
@@ -139,6 +139,26 @@ impl Act<'_> {
     // task's owner. CHOICE[S3-Q2]: answer A also lets the project's lead; the lead is no value a body can read yet.
     fn owner_only(&self, task: &Loaded) -> Result<(), Refusal> {
         if task.standing.owner == Some(self.me()) { Ok(()) } else { Err(refuse(words::NOT_OWNER, "only the task's owner makes this move")) }
+    }
+
+    /// `tasks.revise` and `tasks.cancel`: the task's owner, or the BODY of the one pack the risky key
+    /// `tasks.tracker.filler` names, as the Gate proved it (`calling_pack`; section 2, "a change from outside": a
+    /// title, a description, a priority or a cancel from the tracker). No other pack's body, and nobody through the
+    /// door. A tracker never finishes a task: `tasks.finish` keeps its holder's check.
+    fn owner_or_tracker(&self, task: &Loaded) -> Result<(), Refusal> {
+        let by_the_tracker = self.core.calling_pack().is_some_and(|caller| self.tracker_filler() == Some(caller));
+        if task.standing.owner == Some(self.me()) || by_the_tracker {
+            return Ok(());
+        }
+        Err(refuse(words::NOT_OWNER, format!("only the task's owner, or the body of the pack the key {} names, makes this move", keys::TRACKER_FILLER)))
+    }
+
+    /// The pack the risky key `tasks.tracker.filler` names; `None` while it names none.
+    pub(super) fn tracker_filler(&self) -> Option<Name> {
+        match self.cx.settings.get(&keys::TRACKER_FILLER) {
+            Some(Value::Text(name)) if !name.is_empty() => Name::parse(name).ok(),
+            _ => None,
+        }
     }
 
     fn holder_only(&self, task: &Loaded) -> Result<Holder, Refusal> {
@@ -461,7 +481,7 @@ impl Act<'_> {
     pub fn cancel(&self, verb: &Name, args: NoteArgs, forced: bool) -> Result<Answer, Refusal> {
         let task = self.load(args.task)?;
         if !forced {
-            self.owner_only(&task)?;
+            self.owner_or_tracker(&task)?;
         }
         if task.state.is_end() {
             return Err(refuse(words::NOT_IN_THAT_STATE, format!("the task reads as {}, and {verb} is no move from there", task.state.word())));

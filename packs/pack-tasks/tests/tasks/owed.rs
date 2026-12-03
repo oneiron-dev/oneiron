@@ -486,3 +486,46 @@ fn a_pack_that_hears_tasks_report_learns_of_a_give_back_and_reads_the_live_try_w
     assert_eq!((after.attempt, after.state), (None, TaskState::Assigned), "told of the give-back, it read that no try stands: {after:?}");
     assert!(after.times > told.times, "the give-back was told");
 }
+
+/// THE TRACKER'S MOVES (TRACKER-MOVES, asked by the pack `linear`; the core's `calling_pack`): the BODY of the one
+/// pack the risky key `tasks.tracker.filler` names revises and cancels a task it does not own; with the key not set,
+/// or naming another pack, that same body is refused with the pack's word, and through the door a caller who is not
+/// the task's owner is refused as before.
+#[test]
+fn the_body_of_the_pack_the_filler_key_names_revises_and_cancels_a_task_and_no_other_pack_or_caller_does() {
+    use core_gate::types::CallAnswer;
+    use core_pack_api::decls::setting::Value;
+    use pack_tasks::forms::{Moved, NoteArgs, ReviseArgs, Revised};
+    use pack_tasks::words;
+    use super::tracker_filler::{CANCEL_TASK, PACK as TRACKER, REVISE_TASK};
+    let mut tasks = Tasks::open_with_a_tracker();
+    let bea = tasks.member("Bea", Some(project()));
+    let task = tasks.create(Some(&bea), &CreateArgs::line("mirror the roadmap"));
+    let cancel = NoteArgs { task, text: "closed in the tracker".into() };
+    let revise = ReviseArgs { task, line: Some("mirror the roadmap, second draft".into()), objective: None, intent: None, limits: None, read_first: None, done_means: None, ask_when: None, priority: Some(2) };
+    let name_the_filler = |tasks: &mut Tasks, name: &str| match tasks.vault.set(None, pack_tasks::keys::TRACKER_FILLER, Value::Text(name.into())) {
+        CallAnswer::Done { .. } => {}
+        CallAnswer::Held { .. } => drop(tasks.vault.confirm_the_one_open_ask()),
+        other => panic!("the Owner names the tracker's filler: {other:?}"),
+    };
+    let not_owner = |tasks: &mut Tasks, verb: core_pack_api::base::register::Name, cancelling: bool| {
+        let refusal = if cancelling { tasks.refused(None, verb.clone(), &cancel) } else { tasks.refused(None, verb.clone(), &revise) };
+        assert_eq!(refusal.word, words::NOT_OWNER, "{verb}: {}", refusal.why);
+    };
+    // The key names no pack: the tracker's body is taken for no one.
+    not_owner(&mut tasks, CANCEL_TASK, true);
+    not_owner(&mut tasks, REVISE_TASK, false);
+    // The key names another pack: the tracker's body is that of a pack the key does not name.
+    name_the_filler(&mut tasks, "linear");
+    not_owner(&mut tasks, CANCEL_TASK, true);
+    not_owner(&mut tasks, REVISE_TASK, false);
+    name_the_filler(&mut tasks, TRACKER.as_str());
+    // Through the door the Owner of the vault, who is not the task's owner, is refused as before.
+    not_owner(&mut tasks, pack_tasks::verbs::CANCEL, true);
+    not_owner(&mut tasks, pack_tasks::verbs::REVISE, false);
+    // The body of the pack the key names: both moves are taken.
+    let revised: Revised = tasks.done(None, REVISE_TASK, &revise);
+    assert_eq!(tasks.get(None, revised.task).line, "mirror the roadmap, second draft");
+    let cancelled: Moved = tasks.done(None, CANCEL_TASK, &cancel);
+    assert_eq!((cancelled.task, cancelled.state), (task, TaskState::Cancelled));
+}
