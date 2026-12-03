@@ -69,10 +69,11 @@ fn a_hold_token_of_another_session_finds_no_hold() {
     assert!(events(&mut vault).is_empty());
 }
 
-/// `calendar` says what instants a wall time is: a confirm whose wall says another time than the held slot is
-/// refused, the event it put is taken back, and no row of a booking is written.
+/// The wall times a press says are checked against the slot BEFORE anything is written: a confirm whose wall says
+/// another time than the held slot is refused and NO event is written (none is put and then taken back); a move
+/// whose wall says another time than its target is refused and the event keeps its revision.
 #[test]
-fn a_wall_time_that_is_not_the_held_slot_is_refused_and_leaves_no_booking() {
+fn a_confirm_or_a_move_whose_wall_time_is_not_its_slot_is_refused_before_any_event_is_written() {
     let mut vault = vault();
     let page = published_page(&mut vault);
     let nine = tomorrow(&vault) + 9 * HOUR;
@@ -80,13 +81,100 @@ fn a_wall_time_that_is_not_the_held_slot_is_refused_and_leaves_no_booking() {
     let wrong = ConfirmAsk { start_wall: wall(nine + 2 * HOUR), end_wall: wall(nine + 3 * HOUR), ..confirm_ask(&page, "ada", &held, nine) };
     assert_eq!(refusal_word(vault.owner_answer(verbs::CONFIRM, &wrong, home())), words::INVALID_REQUEST.as_str());
     assert_eq!(own_rows(&mut vault).iter().filter(|(_, row)| row.kind == kinds::BOOKING || row.kind == kinds::TOKEN).count(), 0, "no booking and no token");
-    for event in events(&mut vault) {
-        assert_eq!(event_seen(&mut vault, event).status, StatusSaid::Cancelled, "an event put at the wrong time is taken back");
-    }
+    assert_eq!(events(&mut vault), Vec::<Id>::new(), "no event was written for the refused confirm");
+    // A date that does not exist is no slot either.
+    let never = ConfirmAsk { start_wall: WallClock { mo: 2, d: 30, ..wall(nine) }, ..confirm_ask(&page, "ada", &held, nine) };
+    assert_eq!(refusal_word(vault.owner_answer(verbs::CONFIRM, &never, home())), words::INVALID_REQUEST.as_str());
+    assert_eq!(events(&mut vault), Vec::<Id>::new());
     // The hold still stands: the right wall confirms it.
     let right = confirm(&mut vault, &page, "ada", &held, nine);
     assert_eq!(right.outcome, PressOutcome::Done);
-    assert_eq!(event_seen(&mut vault, right.booking.expect("booked")).span_utc, Some((nine, nine + HOUR - 1)));
+    let event = right.booking.expect("booked");
+    assert_eq!(event_seen(&mut vault, event).span_utc, Some((nine, nine + HOUR - 1)));
+    // A move whose wall is not its target: refused, and the event was not put again.
+    let before = event_seen(&mut vault, event);
+    let one = nine + 4 * HOUR;
+    let wrong = MoveAsk { start_wall: wall(one + HOUR), end_wall: wall(one + 2 * HOUR), ..move_ask(event, right.move_token.as_deref(), one) };
+    assert_eq!(refusal_word(vault.owner_answer(verbs::RESCHEDULE, &wrong, home())), words::INVALID_REQUEST.as_str());
+    let after = event_seen(&mut vault, event);
+    assert_eq!((after.revision, after.span_utc, after.status), (before.revision, before.span_utc, StatusSaid::Confirmed), "the event was not written by the refused move");
+    assert_eq!(events(&mut vault), vec![event]);
+}
+
+/// A press again of a confirmed hold is answered what the confirm RECORDED, found by the hold token's digest: the
+/// first revision although a move raised the event's since, and also after the sweep deleted the hold's own row.
+#[test]
+fn a_press_again_is_answered_the_revision_the_confirm_recorded_after_a_move_and_after_its_hold_was_swept() {
+    let mut vault = vault();
+    let page = published_page(&mut vault);
+    let day = tomorrow(&vault);
+    let nine = day + 9 * HOUR;
+    let held = hold(&mut vault, &page, "ada", nine);
+    let first = confirm(&mut vault, &page, "ada", &held, nine);
+    let event = first.booking.expect("booked");
+    let moved: Moved = vault.owner(verbs::RESCHEDULE, &move_ask(event, first.move_token.as_deref(), day + 13 * HOUR), home());
+    assert!(moved.revision > first.revision, "the move raised the revision");
+    assert_eq!(confirm(&mut vault, &page, "ada", &held, nine), first, "the recorded first answer, not today's revision");
+    // The sweep (once an hour) deletes the hold's row; the press again is still answered.
+    vault.tick_after(3_600_000);
+    vault.ticks(3);
+    assert_eq!(own_rows(&mut vault).iter().filter(|(_, row)| row.kind == kinds::HOLD).count(), 0, "the hold's row is swept");
+    assert_eq!(confirm(&mut vault, &page, "ada", &held, nine), first, "answered after its hold is swept");
+    assert_eq!(events(&mut vault), vec![event], "and no second event");
+}
+
+/// The published cards are pinned: an edit of an offered event type, or of the page, opens nothing until the page
+/// is published again, and a hold of a type that left the page is not confirmed.
+#[test]
+fn an_edit_of_an_offered_event_type_or_of_a_published_page_opens_nothing_until_a_new_publish_and_a_hold_of_a_type_taken_off_the_page_is_not_confirmed() {
+    let mut vault = vault();
+    let page = published_page(&mut vault);
+    let day = tomorrow(&vault);
+    let nine = day + 9 * HOUR;
+    let held = hold(&mut vault, &page, "ada", nine);
+    // The type's terms change after the publish: the hold taken under the old terms is not confirmed, and nothing new is held.
+    let mut longer = terms("intro");
+    longer.min_notice_secs = 60;
+    assert_eq!(event_type(&mut vault, &longer), page.event_type, "the same event type, edited");
+    assert_eq!(refusal_word(vault.owner_answer(verbs::CONFIRM, &confirm_ask(&page, "ada", &held, nine), home())), words::INVALID_EVENT_TYPE.as_str(), "a confirm rechecks the type's version");
+    assert_eq!(refusal_word(vault.owner_answer(verbs::HOLD, &hold_ask(&page, "bob", nine + HOUR), home())), words::INVALID_EVENT_TYPE.as_str());
+    assert!(events(&mut vault).is_empty(), "no event was written");
+    // Published again (a new token): the type is offered as it stands now.
+    let again: Published = vault.owner(verbs::PAGE_PUBLISH, &PageRef { page: page.page }, home());
+    let fresh = Page { page: page.page, token: again.page_token, event_type: page.event_type };
+    let held = hold(&mut vault, &fresh, "bob", nine + HOUR);
+    // The page is edited: another type takes the place of the first. The page opens nothing until its new publish.
+    let other = event_type(&mut vault, &terms("other-hour"));
+    let _: PageStored = vault.owner(verbs::PAGE_PUT, &PagePut { terms: PageTerms { key: "office-hours".to_owned(), display_name: "Office hours".to_owned(), event_types: vec![other], invite_from: None } }, home());
+    assert_eq!(refusal_word(vault.owner_answer(verbs::CONFIRM, &confirm_ask(&fresh, "bob", &held, nine + HOUR), home())), words::PAGE_GONE.as_str(), "an edited page needs a new publish");
+    let last: Published = vault.owner(verbs::PAGE_PUBLISH, &PageRef { page: page.page }, home());
+    let last = Page { page: page.page, token: last.page_token, event_type: page.event_type };
+    assert_eq!(refusal_word(vault.owner_answer(verbs::CONFIRM, &confirm_ask(&last, "bob", &held, nine + HOUR), home())), words::INVALID_EVENT_TYPE.as_str(), "the held type is no longer on the page");
+    assert!(events(&mut vault).is_empty(), "no event was written");
+}
+
+/// A move solves the hosts the booking was CONFIRMED with, all of them: once one of them left the event type, the
+/// booking is not moved onto the hosts that remain.
+#[test]
+fn a_booking_bound_to_two_hosts_is_not_moved_once_one_of_them_left_its_event_type() {
+    let mut vault = vault();
+    let mut both = terms("pair-hour");
+    both.routing = RoutingMode::Both;
+    let second = HostHours { host_ref: "host-b".to_owned(), ..both.hosts[0].clone() };
+    both.hosts.push(second);
+    let pair_type = event_type(&mut vault, &both);
+    let page = publish(&mut vault, "pair-door", pair_type);
+    let day = tomorrow(&vault);
+    let first = booked(&mut vault, &page, "ada", day + 9 * HOUR);
+    let event = first.booking.expect("booked");
+    assert_eq!(read(&mut vault, event).hosts.len(), 2, "bound to both hosts");
+    let mut one = both.clone();
+    one.hosts.truncate(1);
+    one.routing = RoutingMode::Either;
+    assert_eq!(event_type(&mut vault, &one), pair_type);
+    let before = event_seen(&mut vault, event).revision;
+    assert_eq!(refusal_word(vault.owner_answer(verbs::RESCHEDULE, &move_ask(event, first.move_token.as_deref(), day + 13 * HOUR), home())), words::NOT_MOVABLE.as_str());
+    assert_eq!((event_seen(&mut vault, event).revision, read(&mut vault, event).start_utc), (before, day + 9 * HOUR), "nothing moved");
 }
 
 /// One logical cancel, one increment, however many presses; the slot is back in the offer; the status in force is
@@ -209,18 +297,6 @@ fn an_unpublished_page_opens_nothing_and_its_old_token_stays_dead() {
     assert_eq!(refusal_word(vault.owner_answer(verbs::HOLD, &hold_ask(&page, "ada", day + 9 * HOUR), home())), words::PAGE_GONE.as_str(), "the old token");
     let fresh = Page { page: page.page, token: again.page_token, event_type: page.event_type };
     hold(&mut vault, &fresh, "ada", day + 9 * HOUR);
-}
-
-/// An event type with a deposit is not published while no pack fills the port `booking.payment`.
-#[test]
-fn an_event_type_with_a_deposit_is_not_published_while_no_pack_fills_the_payment_port() {
-    use pack_booking::deposit_terms::{DepositRefundRule, DepositTerms};
-    let mut vault = vault();
-    let mut paid = terms("paid-hour");
-    paid.deposit = Some(DepositTerms { amount_minor: 5_000, currency: "eur".to_owned(), refund: DepositRefundRule { full_refund_notice_secs: 86_400, late_cancel_refund_percent: 50 } });
-    let paid_type = event_type(&mut vault, &paid);
-    let stored: PageStored = vault.owner(verbs::PAGE_PUT, &PagePut { terms: PageTerms { key: "paid-door".to_owned(), display_name: "Paid".to_owned(), event_types: vec![paid_type], invite_from: None } }, home());
-    assert_eq!(refusal_word(vault.owner_answer(verbs::PAGE_PUBLISH, &PageRef { page: stored.page }, home())), words::DEPOSIT_NOT_PAID.as_str());
 }
 
 /// Close, reopen and tick: the same result, once.

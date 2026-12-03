@@ -54,7 +54,7 @@ fn yes_to_every_ask(vault: &mut Vault) -> Vec<String> {
 
 /// The brief's sentence 2, its clause "exactly one invitation leaves", as far as a test vault reaches: the confirm
 /// of a booking whose page names a mail account arms ONE invitation; it asks (an outbound send); after the yes,
-/// calendar writes ONE draft of mail's from the event, to the booker the event names, and asks mail's own send; a
+/// calendar writes ONE draft of mail's from the event, to the booker the booking's row pins, and asks mail's own send; a
 /// press again and a close, a reopen and ticks add none; a move sends the same UID at the next SEQUENCE; a cancel
 /// asks the CANCEL, which calendar sends only where mail says the invitation left (here: nowhere). NOT PASSED: "leaves, counted at a service": mail's send
 /// ends `gate.not_available_here` (no mail service in a pack's test vault, as calendar reports it: CAL4-C-STAND-IN);
@@ -127,4 +127,49 @@ fn under_calendars_default_agreement_setting_the_invitation_is_refused_and_write
     let ended = yes_to_every_ask(&mut vault);
     assert_eq!(ended, vec!["calendar.no_agreement".to_owned(), "booking.calendar_no_answer".to_owned()], "calendar refuses the invitation by its own word, and the job ends with it");
     assert_eq!((invitations(&mut vault).len(), drafts(&mut vault)), (0, 0), "no invitation and no draft");
+}
+
+/// The invitation is bound to the booking: a move and a cancel HEARD from calendar each reach it; it goes to the
+/// booker the confirm pinned and to nobody else, although the event names a second attendee since; it leaves from
+/// the account the confirm pinned, although the page names none since, and that edit does not suppress the CANCEL.
+/// As far as a test vault reaches: what is counted is calendar's row of the invitation and mail's draft, and the
+/// CANCEL is the one calendar judges (`calendar.not_invited`: no REQUEST left, with no mail service here).
+#[test]
+fn a_move_and_a_cancel_heard_from_calendar_each_reach_the_invitation_which_goes_to_the_pinned_booker_alone_from_the_pinned_account_although_an_attendee_was_added_and_the_page_edited_since() {
+    let (mut vault, account) = vault_with_mail();
+    let off = vault.set(None, pack_calendar::keys::INVITE_REQUIRES_AGREEMENT, Value::Bool(false));
+    vault.done_or_confirmed(off, &Name::new("setting.set"));
+    vault.never_ask_for_reversible_work();
+    let page = inviting_page(&mut vault, account);
+    let day = tomorrow(&vault);
+    let event = booked(&mut vault, &page, "ada", day + 9 * HOUR).booking.expect("booked");
+    vault.ticks(3);
+    assert_eq!(yes_to_every_ask(&mut vault), vec!["gate.not_available_here".to_owned()]);
+    let first = invitations(&mut vault);
+    assert!(first.len() == 1 && first[0].sequence == 0, "the first invitation: {first:?}");
+    let read: pack_booking::forms::BookingSeen = vault.owner(verbs::BOOKING_READ, &pack_booking::forms::BookingRef { booking: event }, home());
+    assert_eq!((read.booker.as_str(), read.invite_from), (BOOKER, Some(account)), "the booking's row pins its recipient and its account");
+
+    // The page is edited: it names no mail account any more.
+    let edited = PageTerms { key: "invite-door".to_owned(), display_name: "Office hours".to_owned(), event_types: vec![page.event_type], invite_from: None };
+    let _: PageStored = vault.owner(verbs::PAGE_PUT, &PagePut { terms: edited }, home());
+    // The host moves the event IN CALENDAR and adds an attendee there.
+    let seen: pack_calendar::forms::EventSeen = vault.owner(pack_calendar::verbs::READ, &pack_calendar::forms::EventRef { event }, home());
+    let real = |w: WallClock| pack_calendar::forms::WallClock { y: w.y, mo: w.mo, d: w.d, h: w.h, mi: w.mi, s: w.s };
+    let two = day + 14 * HOUR;
+    let mut attendees = seen.attendees.clone();
+    attendees.push(pack_calendar::forms::AttendeeSaid { who: "added-later@example.com".to_owned(), role: "req-participant".to_owned(), partstat: "needs-action".to_owned() });
+    let moved = pack_calendar::forms::EventPut { uid: Some(seen.uid.clone()), origin: Some(seen.origin), summary: seen.summary.clone(), description: seen.description.clone(), time_kind: seen.time_kind, free: seen.free, start: real(wall(two)), end: Some(real(wall(two + HOUR))), zone: None, rrule: None, exception_of: None, attendees, meeting_link: None, evidence: Vec::new() };
+    let _: pack_calendar::forms::EventPutOutput = vault.owner(pack_calendar::verbs::EVENT_PUT, &moved, home());
+    vault.ticks(3);
+    assert_eq!(yes_to_every_ask(&mut vault), vec!["gate.not_available_here".to_owned()], "the heard move asks the revised invitation");
+    let after = invitations(&mut vault);
+    assert!(after.len() == 1 && after[0].sequence == 1 && !after[0].cancel && after[0].mail_account == account, "the next SEQUENCE, from the pinned account: {after:?}");
+    let draft: pack_mail::forms::DraftView = vault.owner(pack_mail::verbs::DRAFT_READ, &pack_mail::forms::OutgoingRef { outgoing: after[0].outgoing }, home());
+    assert_eq!(draft.recipients.iter().map(|recipient| recipient.address.as_str()).collect::<Vec<_>>(), vec![BOOKER], "to the pinned booker alone: the added attendee is mailed nothing");
+
+    // The host cancels IN CALENDAR: heard, the CANCEL is what calendar judges.
+    let _: pack_calendar::forms::EventPutOutput = vault.owner(pack_calendar::verbs::EVENT_CANCEL, &pack_calendar::forms::EventRef { event }, home());
+    vault.ticks(3);
+    assert_eq!(yes_to_every_ask(&mut vault), vec!["calendar.not_invited".to_owned()], "the heard cancel asks the CANCEL, the page's edit notwithstanding");
 }

@@ -49,7 +49,15 @@ pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
     d.kinds = declared_kinds();
-    d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }, EffectDecl { name: effects::SHOWN_TO_PUBLIC, guarded: true }];
+    // The rows; a page shown to whoever holds its token (guarded); the invitation's job armed by a press (not
+    // guarded: the armed job is the send and asks at its own firing); the invitation handed to calendar's send
+    // (guarded).
+    d.effects = vec![
+        EffectDecl { name: effects::ROWS, guarded: false },
+        EffectDecl { name: effects::SHOWN_TO_PUBLIC, guarded: true },
+        EffectDecl { name: effects::INVITATION_ARMED, guarded: false },
+        EffectDecl { name: effects::SENT_OUTSIDE, guarded: true },
+    ];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     d.jobs = vec![
@@ -130,23 +138,33 @@ fn declared_kinds() -> Vec<KindDecl> {
 /// The verbs.
 fn declared_verbs() -> Vec<VerbDecl> {
     let fx = [effects::ROWS];
+    // A press that arms the invitation's job says so: the rows, and the send it arms.
+    let arming = [effects::ROWS, effects::INVITATION_ARMED];
     let write = |name: Name, input, output, undo| VerbDecl::write(name, input, output, REVERSIBLE_WORK, undo, &fx);
+    let press = |name: Name, input, output, undo| VerbDecl::write(name, input, output, REVERSIBLE_WORK, undo, &arming);
+    // An answer that carries a bearer link (the page's token, a hold's, a booking's cancel and move tokens) is
+    // kept nowhere: a press again is answered by the body, from digests.
+    let unkept = |verb: VerbDecl| VerbDecl { answer_not_kept: true, ..verb };
     vec![
         VerbDecl::read(verbs::SLOTS, form::SLOTS_QUERY, form::SLOTS_SHOWN),
         VerbDecl::read(verbs::BOOKING_READ, form::BOOKING_REF, form::BOOKING_SEEN),
-        // A hold lapses by itself, and a new hold of the session replaces it: the verb undoes its own earlier call.
-        write(verbs::HOLD, form::HOLD_ASK, form::HELD, Undo::ByVerb { verb: verbs::HOLD }),
-        write(verbs::CONFIRM, form::CONFIRM_ASK, form::CONFIRMED, Undo::ByVerb { verb: verbs::CANCEL }).calling(payment::PORT, payment::READ),
-        write(verbs::RESCHEDULE, form::MOVE_ASK, form::MOVED, Undo::ByVerb { verb: verbs::RESCHEDULE }),
-        write(verbs::CANCEL, form::CANCEL_ASK, form::CANCELLED, Undo::OneWay),
-        write(verbs::EVENT_TYPE_PUT, form::EVENT_TYPE_PUT, form::EVENT_TYPE_STORED, Undo::ByVerb { verb: verbs::EVENT_TYPE_PUT }),
-        write(verbs::PAGE_PUT, form::PAGE_PUT, form::PAGE_STORED, Undo::ByVerb { verb: verbs::PAGE_PUT }),
+        // A hold lapses by itself and a new hold of the session replaces it; no verb releases one: no undo is said.
+        unkept(write(verbs::HOLD, form::HOLD_ASK, form::HELD, Undo::Unstated)),
+        unkept(press(verbs::CONFIRM, form::CONFIRM_ASK, form::CONFIRMED, Undo::ByVerb { verb: verbs::CANCEL }).calling(payment::PORT, payment::READ)),
+        press(verbs::RESCHEDULE, form::MOVE_ASK, form::MOVED, Undo::ByVerb { verb: verbs::RESCHEDULE }),
+        press(verbs::CANCEL, form::CANCEL_ASK, form::CANCELLED, Undo::OneWay),
+        // A put replaces the terms whole and answers no earlier terms: nothing here restores them, so no undo is said.
+        write(verbs::EVENT_TYPE_PUT, form::EVENT_TYPE_PUT, form::EVENT_TYPE_STORED, Undo::Unstated),
+        write(verbs::PAGE_PUT, form::PAGE_PUT, form::PAGE_STORED, Undo::Unstated),
         // Publishing shows derived offers to anyone who holds the page's token: a send, and a guarded effect
         // (`checkin.class.outbound_send` until a class for "open to the public" stands, G90).
-        VerbDecl::write(verbs::PAGE_PUBLISH, form::PAGE_REF, form::PUBLISHED, OUTBOUND_SEND, Undo::ByVerb { verb: verbs::PAGE_UNPUBLISH }, &[effects::ROWS, effects::SHOWN_TO_PUBLIC]),
+        unkept(VerbDecl::write(verbs::PAGE_PUBLISH, form::PAGE_REF, form::PUBLISHED, OUTBOUND_SEND, Undo::ByVerb { verb: verbs::PAGE_UNPUBLISH }, &[effects::ROWS, effects::SHOWN_TO_PUBLIC])),
         write(verbs::PAGE_UNPUBLISH, form::PAGE_REF, form::PAGE_STORED, Undo::ByVerb { verb: verbs::PAGE_PUBLISH }),
-        // An Owner in person names the pack that moves a deposit's money; a second naming replaces the first.
-        write(verbs::PAYMENT_FILLER_SET, form::FILLER, form::FILLER, Undo::ByVerb { verb: verbs::PAYMENT_FILLER_SET }),
+        // CLOSED UNTIL G58 (it answers `booking.deposit_not_offered`). An Owner in person names the pack that moves
+        // a deposit's money.
+        write(verbs::PAYMENT_FILLER_SET, form::FILLER, form::FILLER, Undo::Unstated),
+        // CLOSED UNTIL G58 (the checkout, the Owner's return and the two jobs of the deposit: the first two answer
+        // `booking.deposit_not_offered`, the jobs find nothing). The declarations stand for the code kept in the tree.
         // The checkout opens an authorisation at the far side; the lease's job lets it go.
         write(verbs::CHECKOUT_OPEN, form::CHECKOUT_ASK, form::CHECKOUT_OPENED, Undo::Unstated).calling(payment::PORT, payment::OPEN),
         // The Owner's return of a deposit: the act that owes money back (billing, as the brief declares it); the
@@ -161,14 +179,14 @@ fn declared_verbs() -> Vec<VerbDecl> {
             .calling(payment::PORT, payment::REFUND)
             .calling(payment::PORT, payment::FIND_REFUNDS),
         write(jobs::CHECKOUT_EXPIRE, form::CORE_FRAME, form::COUNT, Undo::Unstated).calling(payment::PORT, payment::READ).calling(payment::PORT, payment::VOID),
-        // The invitation's job: an outbound send of calendar's, one-way; the body refuses any call but the pack's
-        // own firing. It writes no row itself: `booking.rows` stands because a write must name an effect
-        // (`pack.write_without_effect`); what leaves is calendar's and mail's own declared effects.
-        VerbDecl::write(jobs::INVITE_SEND, form::CORE_FRAME, form::COUNT, OUTBOUND_SEND, Undo::OneWay, &fx),
+        // The invitation's job: an outbound send, one-way; the body refuses any call but the pack's own firing. It
+        // writes no row itself: what it does is hand the booking's invitation to calendar's send.
+        VerbDecl::write(jobs::INVITE_SEND, form::CORE_FRAME, form::COUNT, OUTBOUND_SEND, Undo::OneWay, &[effects::ROWS, effects::SENT_OUTSIDE]),
         // The sweep's verb: the body refuses any call but the pack's own firing.
         write(jobs::HOLD_SWEEP, form::CORE_FRAME, form::COUNT, Undo::Unstated),
         // The entry that hears, and the entry of the pack's work: only the core calls them.
-        VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(jobs::HEARD, form::CORE_FRAME, form::COUNT, STANDING_GRANT_WORK, Undo::Unstated, &fx) },
+        // A move or a cancel heard from calendar arms the invitation's job as a press does.
+        VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(jobs::HEARD, form::CORE_FRAME, form::COUNT, STANDING_GRANT_WORK, Undo::Unstated, &arming) },
         VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(work::FACTS_STATE, form::CORE_FRAME, form::COUNT, STANDING_GRANT_WORK, Undo::Unstated, &fx) },
     ]
 }

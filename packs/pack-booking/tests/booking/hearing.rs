@@ -20,7 +20,8 @@ fn status_in_force(vault: &mut Vault, event: Id) -> Vec<String> {
 }
 
 /// The state half of sentence 6: a host's cancel heard from `calendar` and a visitor's cancel, in both orders,
-/// give ONE cancel. NOT in it: the owed amount (the deposit's moves are not built).
+/// give ONE cancel. In the second order the host ALSO cancels in calendar after the visitor did, and that cancel
+/// is heard. NOT PASSED in it: the owed amount (THE MONEY PATH IS CLOSED UNTIL G58).
 #[test]
 fn a_hosts_cancel_heard_from_calendar_and_a_visitors_cancel_in_both_orders_give_one_cancel() {
     let mut vault = vault();
@@ -50,6 +51,11 @@ fn a_hosts_cancel_heard_from_calendar_and_a_visitors_cancel_in_both_orders_give_
     let before = own_rows(&mut vault);
     vault.ticks(3);
     assert_eq!(own_rows(&mut vault), before, "the hearing of the pack's own cancel writes nothing");
+    // Then the host's own cancel of the same event, said in calendar with calendar's verb (whatever calendar answers
+    // for an event that is cancelled already), and heard: still the visitor's one cancel, and nothing written.
+    let _ = vault.owner_answer(pack_calendar::verbs::EVENT_CANCEL, &EventRef { event: other }, home());
+    vault.ticks(3);
+    assert_eq!(own_rows(&mut vault), before, "the host's cancel after the visitor's writes nothing");
     assert_eq!(read(&mut vault, other).state, BookingState::CancelledByVisitor);
     assert_eq!(status_in_force(&mut vault, other), vec!["cancelled;visitor".to_owned()]);
 }

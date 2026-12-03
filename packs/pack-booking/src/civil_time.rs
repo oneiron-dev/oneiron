@@ -103,6 +103,27 @@ pub const fn week_of(days: i64) -> i64 {
     (days + EPOCH_WEEKDAY_OFFSET).div_euclid(DAYS_PER_WEEK as i64)
 }
 
+/// The instant of a date and time said ON THE UTC WALL, in UNIX seconds: `None` for a date or a time that does not
+/// exist (a 30th of February, a 25th hour) or lies before the epoch. The one wall a date is turned into an instant
+/// on with no zone data (a press's wall times are checked against its slot before anything is written).
+#[must_use]
+pub fn utc_wall_instant(year: i32, month: u8, day: u8, hour: u8, minute: u8, second: u8) -> Option<u64> {
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let month_days = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    if !(1..=12).contains(&month) || day == 0 || day > month_days[usize::from(month) - 1] || hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    // Hinnant's `days_from_civil`.
+    let shifted_year = i64::from(year) - i64::from(month <= 2);
+    let era = shifted_year.div_euclid(400);
+    let year_of_era = shifted_year - era * 400;
+    let shifted_month = (i64::from(month) + 9) % 12;
+    let day_of_year = (153 * shifted_month + 2) / 5 + i64::from(day) - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = u64::try_from(era * 146_097 + day_of_era - 719_468).ok()?;
+    days.checked_mul(SECONDS_PER_DAY)?.checked_add(u64::from(hour) * 3_600 + u64::from(minute) * 60 + u64::from(second))
+}
+
 /// The day `utc` falls on in `zone`, as days since `1970-01-01` on that zone's wall.
 ///
 /// # Errors

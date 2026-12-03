@@ -221,7 +221,8 @@ pub enum BookingState {
     CancelledByHost,
 }
 
-/// The answer of `booking.read`, and the body of a `booking.booking` row: ids, states and moments, no word.
+/// The answer of `booking.read`, and the body of a `booking.booking` row: ids, states and moments, and the one
+/// address its invitation goes to.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BookingSeen {
     pub booking: Id,
@@ -237,6 +238,16 @@ pub struct BookingSeen {
     pub confirmed_at: u64,
     /// The place the booking stands at: the page's.
     pub place: Place,
+    /// The booker's address as said at the confirm: the ONE recipient of this booking's invitation, pinned here.
+    /// The invitation's job mails this address and no other, whoever the event's attendees are by then. The row
+    /// goes with the event's erase. Not skipped when empty: this form is also the postcard answer of
+    /// `booking.read`, which writes every field.
+    #[serde(default)]
+    pub booker: String,
+    /// The mail account (mail's id) the invitation leaves from, pinned at the confirm from the page's terms; none:
+    /// no invitation is sent for this booking. A later edit or erase of the page changes nothing here.
+    #[serde(default)]
+    pub invite_from: Option<Id>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -430,12 +441,25 @@ pub struct RefundsFound {
 // ---------------------------------------------------------------------------------------------
 
 /// `booking.page_state`, keyed `<page stored id>/published`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageStateRow {
     pub published: bool,
     /// The digest of the page's token; `None` once taken back.
     pub token_digest: Option<Id>,
     pub changed_at: u64,
+    /// What the publish showed: the page's own row and the row of each event type it offered, each at the version
+    /// the publish read. A press is served only while each still stands at that version: an edit of the page or of
+    /// an offered type needs a new publish.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned: Vec<Pinned>,
+}
+
+/// One row a publish showed, at the version it read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pinned {
+    /// The id of the page's or the event type's Entity.
+    pub row: Id,
+    pub version: Id,
 }
 
 /// `booking.hold`, keyed `<page stored id>/hold/<session stored id>`: one hold for each session on a page.
@@ -455,6 +479,10 @@ pub struct HoldRow {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TokenRow {
     pub digest: Id,
+    /// On the `hold` row alone: `calendar`'s revision of the event as the confirm recorded it. A press again of
+    /// the same hold token is answered this revision, whatever moved the event since.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub first_revision: u32,
 }
 
 /// `booking.payment_filler`, keyed `filler`: the pack that fills `booking.payment` for the vault.
@@ -490,4 +518,8 @@ pub struct DepositRow {
 
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }

@@ -2,6 +2,9 @@
 //! kept. It offers slots, holds one, confirms it as an event of `calendar`, moves it and cancels it. The terms are
 //! one row, the event type; the solver, the life of a booking and the deposit rule all read it.
 //!
+//! THE MONEY PATH IS CLOSED UNTIL G58: a paid event type is refused with `booking.deposit_not_offered` before any
+//! operation of the port `booking.payment` is called. The deposit's code stays in the tree, unreached.
+//!
 //! Every name the pack declares is a constant here. [`declaration`] is the data the core carries it by; [`body`]
 //! is the compiled body. `PORTED.md` says which old file each pure module stands for.
 
@@ -61,7 +64,8 @@ pub mod kinds {
     /// A claim on `calendar`'s event: the page's id, 64 lowercase hex.
     pub const SOURCE_PAGE: Name = Name::new("booking.source_page");
     /// One booking's state for the pack's own reads: the slot, the host, the event type's and the page's ids, the
-    /// state. Ids, states and moments, no word. Keyed `<event stored id>/booking`; it goes with the event.
+    /// state, and what its invitation is bound to (the booker's address and the mail account, pinned at the
+    /// confirm). Keyed `<event stored id>/booking`; it goes with the event.
     pub const BOOKING: Name = Name::new("booking.booking");
     /// A hold of one slot for one session: the slot, the digest of its token, when it lapses. Keyed
     /// `<page stored id>/hold/<session stored id>`; it goes with the page.
@@ -118,8 +122,9 @@ pub mod jobs {
     pub const CHECKOUT_EXPIRE: Name = Name::new("booking.checkout.expire");
     /// Does what is owed on a deposit (capture, void, refund) and looks up what is unknown.
     pub const DEPOSIT_SETTLE: Name = Name::new("booking.deposit.settle");
-    /// Armed for one booking at its confirm, where its page names a mail account: one invitation to its booker
-    /// through `calendar.invite.send`.
+    /// Armed for one booking at its confirm, its move and its cancel, also when either is heard from `calendar`,
+    /// where the booking's row pins a mail account: the invitation to the booker the row pins, through
+    /// `calendar.invite.send`.
     pub const INVITE_SEND: Name = Name::new("booking.invite.send");
 
 }
@@ -176,8 +181,7 @@ pub mod calendar {
     pub const EVENT_PUT: Name = Name::new("calendar.event.put");
     /// `calendar.event.cancel`: in `EventRef`, out `EventPutOutput`.
     pub const EVENT_CANCEL: Name = Name::new("calendar.event.cancel");
-    /// NOT CALLED in this version (the invitation is not built): `calendar.invite.send`: in `InviteArgs`, the
-    /// recipients in the frame; out `InviteOutput`.
+    /// `calendar.invite.send`: in `InviteArgs`, the recipients in the frame; out `InviteOutput`.
     pub const INVITE_SEND: Name = Name::new("calendar.invite.send");
     /// The word `calendar.invite.send` refuses a CANCEL with when mail says no invitation to the recipient left.
     pub const NOT_INVITED: Name = Name::new("calendar.not_invited");
@@ -224,8 +228,11 @@ pub mod keys {
 pub mod effects {
     use core_pack_api::base::register::Name;
     pub const ROWS: Name = Name::new("booking.rows");
-    /// NOT DECLARED in this version: an invitation, a cancel notice.
+    /// Guarded: the invitation's job hands a booking's invitation (a REQUEST or a CANCEL) to `calendar.invite.send`.
     pub const SENT_OUTSIDE: Name = Name::new("booking.sent_outside");
+    /// A confirm, a move, a cancel or a heard change of calendar's ARMS the invitation's job for a booking. Not
+    /// guarded: the armed job is the send, and it asks at its own firing.
+    pub const INVITATION_ARMED: Name = Name::new("booking.invitation_armed");
     /// Guarded: money moved through the port (an authorisation opened or let go, a capture, a refund).
     pub const PAYMENT: Name = Name::new("booking.payment_moved");
     /// Guarded: derived offers shown to anyone who holds the page's token.
@@ -279,6 +286,11 @@ pub mod words {
     pub const REFUND_OVER_PAID: Name = Name::new("booking.refund_over_paid");
     /// A job's verb called by anyone but the pack's own firing.
     pub const JOB_ONLY: Name = Name::new("booking.job_only");
+    /// THE MONEY PATH IS CLOSED UNTIL G58: an event type that asks a price or a deposit is not offered. A page that
+    /// offers one is refused at its put and at its publish, a press on one is refused, and the checkout, the
+    /// Owner's return and the naming of a payment filler answer this word, before any operation of
+    /// `booking.payment` is called.
+    pub const DEPOSIT_NOT_OFFERED: Name = Name::new("booking.deposit_not_offered");
     pub const ALL: &[Name] = &[
         PAGE_GONE,
         SLOT_TAKEN,
@@ -294,6 +306,7 @@ pub mod words {
         DEPOSIT_NOT_PAID,
         PAYMENT_UNKNOWN,
         JOB_ONLY,
+        DEPOSIT_NOT_OFFERED,
     ];
 }
 

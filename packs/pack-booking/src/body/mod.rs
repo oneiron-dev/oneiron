@@ -10,7 +10,7 @@ use crate::calendar_forms::{Busy, BusyQuery};
 use crate::civil_time::{UTC, UtcWall};
 use crate::constraint::InclusiveUtcWindow;
 use crate::event_type::EventType;
-use crate::forms::{BookingSeen, BookingState, CapShown, FullDayShown, HoldRow, PageStateRow, PageTerms, SlotShown};
+use crate::forms::{BookingSeen, BookingState, CapShown, FullDayShown, HoldRow, PageStateRow, PageTerms, Pinned, SlotShown};
 use crate::refusal::BookingRefusal;
 use crate::solver::{BookingCapKind, MeetingCaps, RankedSlot, SolveRequest, SolveResult, count_bookings, plan_solve, solve_slots};
 use crate::solver_stages::PREFERRED_RANK;
@@ -29,6 +29,22 @@ use serde::de::DeserializeOwned;
 const BUSY_PAGES_CEILING: usize = 256;
 /// The most event types one page offers: a ceiling in code.
 pub(crate) const PAGE_EVENT_TYPES_CEILING: usize = 1_024;
+
+/// THE MONEY PATH IS CLOSED UNTIL G58 (money that comes in is not yet the core's to account for). While this is
+/// `false`, an event type that asks a deposit is refused wherever it would be offered or pressed, the checkout,
+/// the Owner's return and the naming of a filler answer `booking.deposit_not_offered`, and the two jobs of the
+/// deposit find nothing: no operation of the port `booking.payment` is called. The deposit's code stays in the
+/// tree behind it, unreached.
+pub(crate) const MONEY_PATH_OPEN: bool = false;
+
+pub(crate) fn deposit_not_offered() -> Refusal {
+    Refusal::new(words::DEPOSIT_NOT_OFFERED, "an event type that asks a price or a deposit is not offered: the money path is closed until money that comes in is the core's to account for (G58)")
+}
+
+/// A paid event type is not offered while the money path is closed.
+pub(crate) fn offered_while_money_is_closed(terms: &EventType) -> Result<(), Refusal> {
+    if terms.deposit.is_some() && !MONEY_PATH_OPEN { Err(deposit_not_offered()) } else { Ok(()) }
+}
 
 /// The body of the booking pack.
 pub struct BookingBody {
@@ -104,13 +120,24 @@ impl BookingBody {
     /// The page a visitor's press names, proved by its token: the page's row stands at the call's own place, it
     /// is published, and the token's digest is the one its row keeps. Every other case is ONE word,
     /// `booking.page_gone`: a press cannot tell a page that is not there from one it does not open.
-    pub(crate) fn open_page(&self, call: &Call, page: Id, token: &str) -> Result<PageTerms, Refusal> {
+    ///
+    /// The page opens only as it was PUBLISHED: its own row must stand at the version the publish read (an edit of
+    /// a published page needs a new publish, guarded as the first). The answer carries what the publish pinned,
+    /// for the check of the offered event type ([`BookingBody::stands_as_pinned`]).
+    pub(crate) fn open_page(&self, call: &Call, page: Id, token: &str) -> Result<(PageTerms, Vec<Pinned>), Refusal> {
         let gone = || Refusal::new(words::PAGE_GONE, "no published page opens for this press");
         let state = call.view.get(&page_state_key(page)).filter(|row| row.place == call.cx.place).and_then(|row| row.read_in_form::<PageStateRow>().ok()).ok_or_else(gone)?;
-        if !state.published || state.token_digest != Some(token_digest(token)) {
+        if !state.published || state.token_digest != Some(token_digest(token)) || !self.stands_as_pinned(call, &state.pinned, page) {
             return Err(gone());
         }
-        self.page_terms(call, page).ok_or_else(gone)
+        let terms = self.page_terms(call, page).ok_or_else(gone)?;
+        Ok((terms, state.pinned))
+    }
+
+    /// Whether the Entity `id` (a page, an event type) stands at the version a publish pinned for it.
+    pub(crate) fn stands_as_pinned(&self, call: &Call, pinned: &[Pinned], id: Id) -> bool {
+        let now = call.view.get(&entity_key(id)).map(|row| row.version());
+        pinned.iter().find(|pin| pin.row == id).is_some_and(|pin| now == Some(pin.version))
     }
 
     /// A page's terms, for a caller the view shows the page to at the call's place.

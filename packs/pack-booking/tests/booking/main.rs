@@ -9,6 +9,8 @@ mod invite;
 mod moves;
 mod readers;
 mod real_calendar;
+// The far side's own acts (authorise, the mood, the ledger) stand for the run that opens the money path (G58).
+#[allow(dead_code)]
 mod teller;
 
 use core_gate::types::CallAnswer;

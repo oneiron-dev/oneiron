@@ -18,6 +18,8 @@ use pack_booking::forms::names as form;
 use pack_booking::forms::{PaymentCapture, PaymentOpen, PaymentRef, PaymentRefund, PaymentSeen, PaymentState, RefundSeen, RefundsFound};
 use pack_booking::payment;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 pub const PACK: Name = Name::new("teller");
 pub const PAYMENT: Name = Name::new("teller.payment");
@@ -65,6 +67,8 @@ impl Ledger {
 
 pub struct Teller {
     declaration: Declaration,
+    /// Every call of this body, whatever the operation: the count a door of the close reads.
+    calls: Arc<AtomicU32>,
 }
 
 pub fn declaration() -> Declaration {
@@ -90,8 +94,8 @@ pub fn declaration() -> Declaration {
     d
 }
 
-pub fn body() -> Teller {
-    Teller { declaration: declaration() }
+pub fn body(calls: Arc<AtomicU32>) -> Teller {
+    Teller { declaration: declaration(), calls }
 }
 
 fn key_of(reference: Id) -> RowKey {
@@ -114,6 +118,7 @@ impl CompiledBody for Teller {
     }
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
         let ledger = |reference: Id| view.get(&key_of(reference)).and_then(|row| row.read::<Ledger>());
         let put = |reference: Id, ledger: &Ledger| Batch::new().put(Draft::of(key_of(reference), PAYMENT, cx.place, ledger));
         let not_there = |reference: Id| PaymentSeen { reference, state: PaymentState::NotThere, authorised_minor: 0, captured_minor: 0, refunded_minor: 0, currency: String::new() };

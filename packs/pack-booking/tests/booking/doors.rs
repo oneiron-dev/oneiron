@@ -2,11 +2,7 @@
 
 use super::*;
 use core_pack_api::rows::memory::{ClaimBody, TABLE_ENTITY};
-use pack_booking::civil_time::UtcWall;
-use pack_booking::constraint::InclusiveUtcWindow;
 use pack_booking::forms::{BookingRef, BookingSeen, BookingState, PressOutcome};
-use pack_booking::solver::{BookingCounts, MeetingCaps, SolveRequest, plan_solve, solve_slots};
-use pack_booking::span::Span;
 use pack_booking::{kinds, receipts, words};
 use pack_calendar::forms::{AttendeeSaid, EventPut, EventPutOutput, EventRef, EventSeen, OriginSaid, TimeKindSaid};
 use proofs_host::{done, refused_with_receipt};
@@ -34,37 +30,36 @@ fn busy_hour(vault: &mut Vault, uid: &str, start_utc: u64) -> Id {
     put.event
 }
 
-/// The oracle: the ported solver called directly with the same hours and the busy spans handed in.
-fn oracle(vault: &Vault, day: u64, busy: &[Span]) -> Vec<u64> {
-    let terms = terms("intro");
-    let request = SolveRequest { event_type: "intro".into(), window: InclusiveUtcWindow { start: day, end: day + DAY - 1 }, constraint: None, visitor_tz: "UTC".into(), duration_min: None };
-    let now = vault.now() / 1_000;
-    let plan = plan_solve(&terms, &request, now, None, MeetingCaps::Bind, 8, &UtcWall).expect("the terms solve").expect("the window is bookable");
-    let solved = solve_slots(&plan, &request, now, &[("host-a".to_owned(), busy.to_vec())], &BookingCounts::default(), &[], &UtcWall).expect("the oracle solves");
-    solved.slots.iter().map(|slot| slot.start_utc).collect()
-}
-
-/// Sentence 1. NOT in it: a zone other than UTC (BOOK-N1).
+/// Sentence 1, as far as it is proved: the slots are compared with slots COMPUTED BY HAND for fixed hours and busy
+/// spans (one host, every day 09:00 to 17:00 UTC, hours on the hour). NOT PASSED in it: parity with the frozen
+/// outputs of the old solver over routing and a zone other than UTC (BOOK-N1).
 #[test]
-fn a_published_page_with_one_event_type_booking_slots_gives_the_same_slots_as_the_oracle_for_the_same_hours_and_busy_spans_and_offers_no_time_at_which_the_host_is_busy() {
+fn a_published_page_with_one_event_type_booking_slots_gives_the_slots_computed_by_hand_for_fixed_hours_and_busy_spans_and_offers_no_time_at_which_the_host_is_busy() {
     let mut vault = vault();
     let page = published_page(&mut vault);
     let day = tomorrow(&vault);
-    let ten = day + 10 * HOUR;
+    let hours = |list: &[u64]| list.iter().map(|hour| day + hour * HOUR).collect::<Vec<_>>();
     let free = slots(&mut vault, &page, day, day + DAY - 1);
-    assert_eq!(starts(&free.slots), oracle(&vault, day, &[]), "with nothing busy: the oracle's slots");
-    assert_eq!(starts(&free.slots), (9..17).map(|hour| day + hour * HOUR).collect::<Vec<_>>(), "09:00 to 17:00, on the hour");
-    busy_hour(&mut vault, "dentist-1@example.com", ten);
+    assert_eq!(starts(&free.slots), hours(&[9, 10, 11, 12, 13, 14, 15, 16]), "nothing busy: 09:00 to 17:00, on the hour");
+    // Busy 10:00 to 11:00: exactly that hour goes.
+    busy_hour(&mut vault, "dentist-1@example.com", day + 10 * HOUR);
     let offered = slots(&mut vault, &page, day, day + DAY - 1);
-    assert_eq!(starts(&offered.slots), oracle(&vault, day, &[Span { start: ten, end: ten + HOUR }]), "with the busy hour: the oracle's slots for the same busy span");
-    assert!(offered.slots.iter().all(|slot| slot.end_utc <= ten || slot.start_utc >= ten + HOUR), "no slot at which the host is busy: {:?}", offered.slots);
-    assert_eq!(offered.slots.len(), free.slots.len() - 1, "exactly the busy hour went");
+    assert_eq!(starts(&offered.slots), hours(&[9, 11, 12, 13, 14, 15, 16]), "busy 10:00 to 11:00");
+    // Busy 12:30 to 13:30 as well: it cuts into two hours, and both go.
+    busy_hour(&mut vault, "dentist-2@example.com", day + 12 * HOUR + HOUR / 2);
+    let offered = slots(&mut vault, &page, day, day + DAY - 1);
+    assert_eq!(starts(&offered.slots), hours(&[9, 11, 14, 15, 16]), "busy 10:00 to 11:00 and 12:30 to 13:30");
+    let busy = [(day + 10 * HOUR, day + 11 * HOUR), (day + 12 * HOUR + HOUR / 2, day + 13 * HOUR + HOUR / 2)];
+    assert!(offered.slots.iter().all(|slot| busy.iter().all(|(from, to)| slot.end_utc <= *from || slot.start_utc >= *to)), "no slot at which the host is busy: {:?}", offered.slots);
 }
 
-/// Sentence 2, but its invitation and its "one commit": the event commits in `calendar`'s own inner act (the known
-/// limit LADOPT-N5), and no invitation is built in this version.
+/// Sentence 2, as far as it is proved. The two presses are calls of a HOLDER OF THE VERB'S POWER (the Owner in
+/// person) through two pages, one after the other, and the press again is a NEW call that re-presents the hold
+/// token. NOT PASSED in it: two VISITORS admitted by the page's token (G24: no door admits a press that proves a
+/// token); a replay of the same call id; the "one commit" (the event commits in `calendar`'s own inner act, the
+/// known limit LADOPT-N5, and the claims at the next tick, BOOK-N2). The invitation has its own doors (`invite.rs`).
 #[test]
-fn two_visitors_press_one_slot_the_first_confirm_writes_the_event_the_claims_and_the_tokens_the_second_gets_taken_with_other_slots_and_nothing_written_a_replayed_press_gets_the_first_answer_and_the_same_links() {
+fn two_presses_of_one_slot_by_a_holder_of_the_power_through_two_pages_the_first_confirm_writes_the_event_and_the_token_digests_the_second_gets_taken_with_other_slots_and_nothing_written_a_press_again_gets_the_recorded_answer_and_the_same_links_and_no_row_of_any_table_keeps_a_link() {
     let mut vault = vault();
     let first_page = published_page(&mut vault);
     // A second page that offers the same event type: holds are a page's own, so two visitors can hold one slot of
@@ -93,12 +88,10 @@ fn two_visitors_press_one_slot_the_first_confirm_writes_the_event_the_claims_and
     }
     assert_eq!(rows.iter().filter(|(_, row)| row.kind == kinds::BOOKING).count(), 1);
     assert_eq!(rows.iter().filter(|(_, row)| row.kind == kinds::TOKEN).count(), 3, "the digests of the cancel, the move and the hold token");
-    // The scan can see a token where one is kept: the Gate keeps the confirm's answer for a press again.
-    let kept = tables_holding(&mut vault, cancel_token.as_bytes());
-    assert!(!kept.is_empty() && kept.iter().all(|table| table.starts_with("gate.")), "the cancel token is in the Gate's kept answer and nowhere else: {kept:?}");
-    for token in [&cancel_token, &move_token, &ada.hold_token, &first_page.token] {
-        let holding: Vec<String> = tables_holding(&mut vault, token.as_bytes()).into_iter().filter(|table| table.contains("booking.")).collect();
-        assert!(holding.is_empty(), "no row of the pack keeps a token: {holding:?}");
+    // The answers that carry a bearer link are kept nowhere: NO row of ANY table holds one, the Gate's included.
+    for token in [&cancel_token, &move_token, &ada.hold_token, &bob.hold_token, &first_page.token, &second_page.token] {
+        let holding = tables_holding(&mut vault, token.as_bytes());
+        assert!(holding.is_empty(), "no row of any table keeps a bearer link: {holding:?}");
     }
 
     // The second visitor: taken, with other slots, and nothing written.
@@ -112,18 +105,23 @@ fn two_visitors_press_one_slot_the_first_confirm_writes_the_event_the_claims_and
     let events = scan(&mut vault).into_iter().filter(|(key, row)| key.table == TABLE_ENTITY && row.kind == pack_calendar::kinds::EVENT).count();
     assert_eq!(events, 1, "one event for one slot");
 
-    // The first press again: the first answer and the same links, and nothing written.
+    // The first press again: the recorded answer and the same links, and nothing written.
     let again = confirm(&mut vault, &first_page, "ada", &ada, nine);
     assert_eq!(again, first);
     assert_eq!(own_rows(&mut vault), before, "the press again wrote nothing");
+    for token in [&cancel_token, &move_token, &ada.hold_token] {
+        let holding = tables_holding(&mut vault, token.as_bytes());
+        assert!(holding.is_empty(), "no row of any table keeps a bearer link after the press again: {holding:?}");
+    }
     let read: BookingSeen = vault.owner(verbs::BOOKING_READ, &BookingRef { booking: event }, home());
     assert_eq!((read.state, read.start_utc, read.end_utc, read.page), (BookingState::Confirmed, nine, nine + HOUR, first_page.page));
 }
 
-/// Sentence 3, but "a good one leaves a receipt that names the door": no door for a press that proves a token is
-/// built (G24), so the press is a call of a holder of the verb's power and its receipt names that caller.
+/// Sentence 3, as far as it is proved: the presses are calls of a HOLDER OF THE VERB'S POWER who presents a forged
+/// page token, and the read of slots is that holder's. NOT PASSED in it: the same at a VISITOR's door, and "a good
+/// one leaves a receipt that names the door" (G24: no door admits a press that proves a token; G36).
 #[test]
-fn a_press_with_a_forged_token_writes_nothing_and_leaves_a_refusals_receipt_and_a_visitors_read_has_no_field_of_an_event() {
+fn a_press_by_a_holder_of_the_power_with_a_forged_page_token_writes_nothing_and_leaves_a_refusals_receipt_and_a_read_of_slots_has_no_field_of_an_event() {
     let mut vault = vault();
     let page = published_page(&mut vault);
     let day = tomorrow(&vault);

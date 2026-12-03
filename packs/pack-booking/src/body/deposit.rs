@@ -1,3 +1,7 @@
+//! THE MONEY PATH IS CLOSED UNTIL G58: every entry of this file answers `booking.deposit_not_offered` or finds
+//! nothing BEFORE any operation of the port is called (`MONEY_PATH_OPEN`); what follows each closed door is kept
+//! for the run that opens the path, and is unreached today.
+//!
 //! The deposit: the checkout, the settle job and the lease's expiry, through the port `booking.payment`.
 //! PORTED FROM `crates/oneiron/src/booking/lifecycle/deposit.rs` and `deposit/settle.rs` @ fc850abbb26 (the rules;
 //! the old private list of due work, its fence and its eight tries are the job's cadence and the row's state).
@@ -6,7 +10,7 @@
 //! UP at the next firing (`read`, `find_refunds`) and never asked again blindly; what goes back is never above
 //! what the far side says came in less what it says went back; the terms frozen at checkout are the terms kept.
 
-use super::{BookingBody, Call, done, encode, hold_key, own_firing, read_row, refused, row, token_digest, unreadable};
+use super::{BookingBody, Call, MONEY_PATH_OPEN, deposit_not_offered, done, encode, hold_key, own_firing, read_row, refused, row, token_digest, unreadable};
 use crate::deposit_moves::{DepositLedger, DepositState, OwnerReturn, owner_return};
 use crate::forms::{CheckoutAsk, CheckoutOpened, DepositReturnAsk, DepositReturned, DepositRow, Filler, FillerRow, HoldRow, PaymentCapture, PaymentOpen, PaymentRef, PaymentRefund, PaymentSeen, PaymentState, RefundsFound};
 use crate::hold_expiry::{CheckoutLeaseFacts, checkout_hold_expires_at, is_expired};
@@ -85,6 +89,9 @@ impl BookingBody {
 
     /// `booking.payment.filler.set`: an Owner in person names the one pack that fills the port.
     pub(super) fn payment_filler_set(&self, call: &Call, args: Filler) -> Result<Answer, Refusal> {
+        if !MONEY_PATH_OPEN {
+            return Err(deposit_not_offered());
+        }
         let owners = call.core.owners()?;
         let in_person = call.core.memory().writer().map(|writer| writer.class) == Some(WriterClass::Human) && call.cx.actor_is_owner(&owners) && !call.core.called_by_a_body();
         if !in_person {
@@ -104,6 +111,9 @@ impl BookingBody {
     /// `booking.checkout.open`: opens the payment of the session's held slot at the far side and extends the hold
     /// to the lease's end. The same hold opens the same payment: its reference is made from the hold's token.
     pub(super) fn checkout_open(&self, call: &Call, ask: CheckoutAsk) -> Result<Answer, Refusal> {
+        if !MONEY_PATH_OPEN {
+            return Err(deposit_not_offered());
+        }
         self.open_page(call, ask.page, &ask.page_token)?;
         let gone = || Refusal::new(words::HOLD_GONE, "no live hold of this session answers this token");
         let hold_at = hold_key(ask.page, ask.session);
@@ -163,6 +173,9 @@ impl BookingBody {
     /// `booking.deposit.retry_secs`.
     pub(super) fn checkout_expire(&self, call: &Call, input: &[u8]) -> Result<Answer, Refusal> {
         own_firing(call.cx)?;
+        if !MONEY_PATH_OPEN {
+            return Ok(done(&0u64, Batch::new()));
+        }
         let key = armed_about(input)?;
         let Some(kept) = call.view.get(&key) else { return Ok(done(&0u64, Batch::new())) };
         let Ok(deposit) = kept.read_in_form::<DepositRow>() else { return Ok(done(&0u64, Batch::new())) };
@@ -202,6 +215,9 @@ impl BookingBody {
     /// refund, the rest is owed at once; asked again, it moves nothing. What came in and what went back are what
     /// the far side says NOW, never the row alone. The money moves in the settle job, looked up first.
     pub(super) fn deposit_return(&self, call: &Call, ask: DepositReturnAsk) -> Result<Answer, Refusal> {
+        if !MONEY_PATH_OPEN {
+            return Err(deposit_not_offered());
+        }
         let key = deposit_key(ask.booking);
         let (_, deposit) = read_row::<DepositRow>(call, &key).ok_or_else(|| Refusal::new(words::NO_SUCH_BOOKING, "no deposit of that booking is shown at the call's place"))?;
         // This pack's amounts are in all: `RefundDue` and `Refunded` count from the first refund on.
@@ -235,6 +251,9 @@ impl BookingBody {
     /// refund), each looked up at the far side first.
     pub(super) fn deposit_settle(&self, call: &Call) -> Result<Answer, Refusal> {
         own_firing(call.cx)?;
+        if !MONEY_PATH_OPEN {
+            return Ok(done(&0u64, Batch::new()));
+        }
         let mut batch = Batch::new();
         let mut settled: u64 = 0;
         for (key, kept) in call.view.scan(&kinds::DEPOSIT, b"") {
