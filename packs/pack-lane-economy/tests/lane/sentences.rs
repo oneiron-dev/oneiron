@@ -178,8 +178,13 @@ fn the_arms_admitter_the_verdicts_author_and_the_declared_runner_cannot_confirm_
     let (mut vault, lane) = a_lane();
     let runner = with_powers(&mut vault, "runner", &[verbs::REVIEW_SETTLE], lane);
     let reviewer = with_powers(&mut vault, "reviewer", &[verbs::REVIEW_SETTLE], lane);
+    // Three proved actors apart: who admits, who writes the verdict, who runs; each also holds the review power.
+    let admitter = with_powers(&mut vault, "admitter", &[verbs::ADMIT, verbs::REVIEW_SETTLE], lane);
+    let judge = with_powers(&mut vault, "judge", &[verbs::PROMOTE, verbs::REVIEW_SETTLE], lane);
     set_at(&mut vault, lane, keys::FORECAST_SCORE_AFTER, Value::Int(1));
-    let arm = an_arm(&mut vault, lane, Some(Holder::person(runner.person).id));
+    let _: SeatOutcome = vault.owner(verbs::SEAT, &SeatArgs { family: family(1), track: Track::Demand }, lane);
+    let (bytes, _) = done(vault.call_as(&admitter.key, verbs::ADMIT, &admit_args(Some(Holder::person(runner.person).id)), lane), &verbs::ADMIT);
+    let ArmOutcome { arm, .. } = proofs_host::decode(&bytes);
 
     // The forecast: written down by the lead (here the Owner; who may is the Grant), once; its author is the arm's
     // own runner; the same again answers; another is refused.
@@ -195,12 +200,16 @@ fn the_arms_admitter_the_verdicts_author_and_the_declared_runner_cannot_confirm_
     assert_eq!((written[0].row.runner, written[0].row.rungs[0].forecast_written_by), (Holder::person(runner.person).id, Some(owner)), "the author is the arm's runner; the lead wrote it down");
 
     // The lead's verdict in one write: promote waits for its review.
-    let promoted: ArmOutcome = vault.owner(verbs::PROMOTE, &verdict(arm, 1), lane);
+    let (bytes, _) = done(vault.call_as(&judge.key, verbs::PROMOTE, &verdict(arm, 1), lane), &verbs::PROMOTE);
+    let promoted: ArmOutcome = proofs_host::decode(&bytes);
     assert_eq!((promoted.rung, promoted.rung_state.clone()), (1, RungState::AwaitingReview));
     let confirm = ReviewArgs { arm, rung: 1, verdict: ReviewVerdict::Confirmed, verdict_revision: 1, evidence_sha256: EVIDENCE.into() };
-    // The admitter and the verdict's author is the Owner: not even he confirms his own promote.
-    assert_eq!(refused(vault.owner_answer(verbs::REVIEW_SETTLE, &confirm, lane)).word, words::REVIEWER_NOT_INDEPENDENT);
-    assert_eq!(refused(vault.call_as(&runner.key, verbs::REVIEW_SETTLE, &confirm, lane)).word, words::REVIEWER_NOT_INDEPENDENT);
+    // Each of the three is refused, with what it is.
+    for (who, what) in [(&admitter, "the arm's admitter"), (&judge, "the verdict's author"), (&runner, "the declared runner")] {
+        let not = refused(vault.call_as(&who.key, verbs::REVIEW_SETTLE, &confirm, lane));
+        assert_eq!(not.word, words::REVIEWER_NOT_INDEPENDENT);
+        assert!(not.why.starts_with(what), "the refusal says why: {}", not.why);
+    }
     // A review of another verdict than the one that stands is refused.
     let stale = ReviewArgs { verdict_revision: 0, ..confirm.clone() };
     assert_eq!(refused(vault.call_as(&reviewer.key, verbs::REVIEW_SETTLE, &stale, lane)).word, words::RUNG_STATE);

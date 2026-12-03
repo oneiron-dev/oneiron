@@ -232,10 +232,12 @@ impl LaneBody {
         })
     }
 
-    /// `lane.review.settle`: an independent check of a rung that awaits review. Not by the arm's admitter, the
-    /// verdict's author or the declared runner; a confirm opens the next rung (or the arm succeeds) and sends nothing.
-    // NEED G76: "not by" is checked here on the proved actor's id. The declared runner under a second credential,
-    // a lead of the lane (a Grant this body cannot read) and the reserver of a claim (no claim is built) are not checked.
+    /// `lane.review.settle`: an independent check of a rung that awaits review. Who reviews is not who leads, read
+    /// from proof (the ruling): not the lane's lead (the project's own read of its seats), the arm's admitter, the
+    /// verdict's author or the declared runner, each refused with what it is; a confirm opens the next rung (or the
+    /// arm succeeds) and sends nothing.
+    // NEED G76: "not by" is checked on the proved actor's id; the runner under a second credential is the core's.
+    // The one who reserved a claim is added where claims exist (G57).
     pub(super) fn review_settle(&self, cx: &ActContext, view: &dyn View, args: ReviewArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let lane = self.lane(cx)?;
         let now = self.period_at(cx, view, &lane, cx.at, Some(core))?;
@@ -244,8 +246,14 @@ impl LaneBody {
         }
         let (key, _, mut row) = self.arm(cx, view, args.arm)?;
         let Some(rung) = usize::from(args.rung).checked_sub(1).and_then(|at| row.rungs.get(at)) else { return Err(refused(ArmRefused::RungNotOpened)) };
-        if [Some(row.admitted_by), rung.verdict_by, Some(row.runner)].contains(&Some(cx.actor.id)) {
-            return Err(Refusal::new(words::REVIEWER_NOT_INDEPENDENT, "the arm's admitter, the verdict's author and the declared runner do not review the rung"));
+        let lead = match lead_of_project(cx, core)? {
+            LeadRead::Read(lead) => lead,
+            LeadRead::Held(held) => return Ok(Answer::waiting_on(held)),
+        };
+        let me = Some(cx.actor.id);
+        let not_independent = [(lead, "the lane's lead"), (Some(row.admitted_by), "the arm's admitter"), (rung.verdict_by, "the verdict's author"), (Some(row.runner), "the declared runner")];
+        if let Some((_, who)) = not_independent.iter().find(|(id, _)| *id == me) {
+            return Err(Refusal::new(words::REVIEWER_NOT_INDEPENDENT, format!("{who} does not review the rung: an independent reviewer does")));
         }
         // The review names the verdict it read: a verdict written since is another one.
         if args.verdict_revision != rung.verdict_revision {
@@ -314,5 +322,36 @@ impl LaneBody {
             })
         });
         Ok(answer(&forecast_scores(forecasts, lane.policy.forecast_score_after), Batch::new()))
+    }
+}
+
+/// The lead of the act's project as the project's own read of its seats gives it, or the read that waits.
+enum LeadRead {
+    Read(Option<Id>),
+    Held(core_pack_api::HeldAct),
+}
+
+/// The part of `project.read_seats`'s answer this pack reads: `Option<Seats { lead, board, members, parents }>`.
+#[derive(serde::Deserialize)]
+struct SeatsRead {
+    lead: Option<Id>,
+    _board: Vec<Id>,
+    _members: Vec<Id>,
+    _parents: Vec<Id>,
+}
+
+/// The lane's lead, read through `project.read_seats` at the lane's project. A read that is refused refuses the
+/// review: who leads is not guessed.
+fn lead_of_project(cx: &ActContext, core: &dyn CoreCalls) -> Result<LeadRead, Refusal> {
+    let core_pack_api::rows::scope::Axis::One(project) = cx.place.project else { return Ok(LeadRead::Read(None)) };
+    let frame = core_pack_api::ActInput { args: postcard::to_allocvec(&project).expect("an id encodes"), ..Default::default() };
+    match core.call_verb(&crate::PROJECT_READ_SEATS, &frame.encode()) {
+        core_pack_api::InnerCall::Done(output) => {
+            let seats: Option<SeatsRead> = postcard::from_bytes(&output).map_err(|_| unreadable("the project's seats"))?;
+            Ok(LeadRead::Read(seats.and_then(|seats| seats.lead)))
+        }
+        core_pack_api::InnerCall::Held(held) => Ok(LeadRead::Held(held)),
+        core_pack_api::InnerCall::Refused(refusal) => Err(refusal),
+        core_pack_api::InnerCall::DoneNotAtHand(_) => Err(Refusal::new(words::REVIEWER_NOT_INDEPENDENT, "the lane's lead could not be read: the review is not settled")),
     }
 }
