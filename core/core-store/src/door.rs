@@ -69,6 +69,9 @@ pub struct WriteHandle {
     witness: Option<CommitWitnessKey>,
     /// The constraints of the store the Gate found relaxed (none, until it hands some in).
     relaxed: Relaxed,
+    /// The large bytes staged and neither bound by a commit nor taken back since (S71's second reading, HIGH): an
+    /// open act may still bind them, so no commit removes their file when it drops their last use.
+    open_stagings: BTreeSet<BlobHash>,
 }
 
 /// Which rows a [`Snapshot`] shows (ST-7).
@@ -215,7 +218,7 @@ impl View for Snapshot {
 impl Store {
     fn over(engine: Box<dyn Engine>, state: State, next_record: u64) -> (Store, WriteHandle) {
         let inner = Arc::new(Inner { state: Mutex::new(state), engine });
-        (Store { inner: inner.clone() }, WriteHandle { inner, next_record, witness: None, relaxed: Relaxed::default() })
+        (Store { inner: inner.clone() }, WriteHandle { inner, next_record, witness: None, relaxed: Relaxed::default(), open_stagings: BTreeSet::new() })
     }
 
     /// Opens a store that lives only as long as the process. Gives the store and its one write
@@ -568,8 +571,13 @@ impl WriteHandle {
         inner.engine.seam().reached(CommitStep::Checked)?;
         let seq = built.next.seq;
         let bodies = if prove { bodies_put(&change.ops, &built.next) } else { BTreeSet::new() };
+        for op in &change.ops {
+            if let Op::UseBlob { hash } | Op::UseBlobFor { hash, .. } = op {
+                self.open_stagings.remove(hash);
+            }
+        }
         self.commit(&Record::Commit { seq, ops: change.ops, any_token: self.relaxed.token_used_twice }, built.next)?;
-        for hash in &built.freed {
+        for hash in built.freed.iter().filter(|hash| !self.open_stagings.contains(*hash)) {
             // A file that cannot be removed now is removed by the sweep of the next open.
             let _ = inner.engine.remove_blob(hash);
         }
@@ -687,7 +695,8 @@ impl WriteHandle {
 
     /// Keeps large bytes beside the rows, sealed with the file key, before the commit that uses
     /// them ([`crate::Op::UseBlob`]). Bytes already kept are not written again. Bytes staged for
-    /// a commit that never lands are removed at the next open.
+    /// a commit that never lands are removed at the next open. Until a commit binds them or
+    /// [`Self::unstage_blob`] takes them back, no commit removes their file.
     pub fn stage_blob(&mut self, bytes: &[u8]) -> Result<BlobHash, Refusal> {
         let hash = BlobHash::of(bytes);
         // A stopped store answers no retry as kept: its last write of these bytes may not be durable.
@@ -695,6 +704,8 @@ impl WriteHandle {
         if !self.inner.engine.has_blob(&hash) {
             self.inner.engine.stage_blob(&hash, bytes)?;
         }
+        // Held also when a row already uses these bytes: an inner act may drop that row before this one binds them.
+        self.open_stagings.insert(hash);
         Ok(hash)
     }
 
@@ -702,6 +713,7 @@ impl WriteHandle {
     /// A stopped store removes nothing: the record of the commit that failed may be in the journal, and the next
     /// open then reads it back with its row's use of these bytes; that open removes what no row uses.
     pub fn unstage_blob(&mut self, hash: &BlobHash) -> Result<(), Refusal> {
+        self.open_stagings.remove(hash);
         self.inner.engine.seam().alive()?;
         if hold(&self.inner.state).blob_uses.contains_key(hash) {
             return Ok(());

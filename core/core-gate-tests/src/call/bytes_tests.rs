@@ -48,10 +48,11 @@ pub(crate) fn keeper(pack: &'static str) -> Declaration {
     d.grant_asked.powers.insert(core_decls::grant::powers::WORK);
     // Its body may call this verb of its own (`staged_on_disk_tests`).
     d.grant_asked.powers.insert(of(pack, "stage_and_refuse"));
+    d.grant_asked.powers.insert(of(pack, "drop"));
     d.effects = vec![EffectDecl { name: of(pack, "keep"), guarded: false }];
     let form = of(pack, "form");
     let work = |item: &str| VerbDecl::write(of(pack, item), form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of(pack, item) }, &[of(pack, "keep")]);
-    d.verbs = vec![work("keep"), work("stage_only"), work("stage_and_refuse"), work("claim"), work("use_elsewhere"), work("drop"), work("replace"), work("keep_scan"), work("keep_by_core"), work("echo"), work("draw_and_refuse"), work("copy_scan"), work("keep_parts"), VerbDecl::read(of(pack, "read_scan"), form.clone(), form.clone()), VerbDecl::read(of(pack, "read"), form.clone(), form.clone())];
+    d.verbs = vec![work("keep"), work("stage_only"), work("stage_and_refuse"), work("claim"), work("use_elsewhere"), work("drop"), work("replace"), work("keep_scan"), work("keep_by_core"), work("echo"), work("draw_and_refuse"), work("copy_scan"), work("keep_parts"), work("move"), VerbDecl::read(of(pack, "read_scan"), form.clone(), form.clone()), VerbDecl::read(of(pack, "read"), form.clone(), form.clone())];
     d
 }
 

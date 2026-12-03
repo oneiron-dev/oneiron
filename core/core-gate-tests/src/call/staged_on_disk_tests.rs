@@ -50,6 +50,17 @@ impl CompiledBody for Looker {
                 }
                 Ok(Answer { output: self.look(&ask.bytes), batch: file(hash), ..Answer::default() })
             }
+            // Stages the bytes the file `of` uses, has a verb of its own drop that file, then keeps the bytes as its own.
+            "shelf.move" => {
+                let hash = core.stage_blob(&ask.bytes)?;
+                let old = Ask { name: ask.of.clone().ok_or_else(bad)?, ..Ask::default() };
+                let frame = ActInput { args: postcard::to_allocvec(&old).map_err(|_| bad())?, ..ActInput::default() };
+                match core.call_verb(&Name::new("shelf.drop"), &frame.encode()) {
+                    InnerCall::Done(_) => {}
+                    other => return Err(Refusal::new(Name::new("shelf.inner_not_done"), format!("{other:?}"))),
+                }
+                Ok(Answer { batch: file(hash), ..Answer::default() })
+            }
             // Stages `from` parts of `len` bytes each, made here one at a time, and binds them all to one row.
             "shelf.stage_only" => {
                 let mut batch = Batch::new().put(Draft::of(key.clone(), Name::new("shelf.file"), cx.place, &(BlobHash::of(b""), ask.len)));
@@ -96,6 +107,21 @@ fn g3_an_inner_act_that_ends_refused_leaves_the_part_its_outer_act_staged() {
     assert_eq!(seen, vec![1, 0], "after the inner act's refusal the outer act's part is still a sealed file");
     let read = Ask { from: 0, len: bytes.len() as u64, ..named("shared") };
     assert_eq!(done(call(&mut gate, "read it back", "shelf.read", &read, home(), at(2_100))).0, bytes);
+}
+
+/// S71's second reading, HIGH: a part an open act staged keeps its file while an inner act's commit drops the last
+/// row that used the same bytes, and the outer commit binds it. The body stages the bytes of a file that stands, an
+/// inner act deletes that file, and the outer act keeps the bytes under a new name, which reads them back whole.
+#[test]
+fn g3_an_inner_act_that_drops_the_last_use_leaves_the_part_its_outer_act_staged() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed_with_looker(&dir);
+    let bytes = b"a recording moved from one file to another".repeat(200);
+    done(call(&mut gate, "keep the old file", "shelf.keep", &Ask { bytes: bytes.clone(), ..named("old") }, home(), at(2_000)));
+    done(call(&mut gate, "move it", "shelf.move", &Ask { bytes: bytes.clone(), of: Some("old".into()), ..named("new") }, home(), at(2_100)));
+    assert_eq!(gate.store.blob_uses(&BlobHash::of(&bytes)), 1, "the new file alone uses the bytes");
+    let read = Ask { from: 0, len: bytes.len() as u64, ..named("new") };
+    assert_eq!(done(call(&mut gate, "read it back", "shelf.read", &read, home(), at(2_200))).0, bytes);
 }
 
 fn home() -> core_rows::scope::Place {
