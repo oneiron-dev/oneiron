@@ -142,3 +142,8 @@ pub fn derived(vault: &mut Vault, origin: &str, text: &str, source: &RowKey) -> 
     let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&new).expect("plain data"), ..ActInput::default() };
     decode(&done(vault.call(None, PUT_RECORD, frame, home()), &PUT_RECORD).0)
 }
+
+/// `recall.capture.runs` set on by the Owner (it is off by default until `recall.prune` exists).
+pub fn capture_runs(vault: &mut Vault) {
+    proofs_host::done(vault.set(None, pack_recall_ranking::keys::CAPTURE_RUNS, core_pack_api::decls::setting::Value::Bool(true)), &core_gate::core_body::part_a::setting::SET);
+}
