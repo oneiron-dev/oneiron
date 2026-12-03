@@ -113,7 +113,7 @@ pub fn valid_public_page_url(url: &str, page_token: &str) -> bool {
     let Some(hex) = page_token.strip_prefix("bkp_") else {
         return false;
     };
-    if hex.len() != 32 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()) {
+    if !core_pack_api::base::hex::is_lower_hex(hex, Some(32)) {
         return false;
     }
     url.strip_prefix("https://").and_then(|rest| rest.split_once('/')).is_some_and(|(host, path)| {
@@ -166,8 +166,20 @@ mod tests {
     use crate::civil_time::test_zones::TestZones;
     use crate::solver::RankedSlot;
 
-    const TOKEN: &str = "bkp_0123456789abcdef0123456789abcdef";
-    const URL: &str = "https://book.example.com/p/bkp_0123456789abcdef0123456789abcdef";
+    /// A page token of today's shape, made from a seed that says it is a test's: no literal in this file is
+    /// shaped like a link someone could hold.
+    fn token() -> String {
+        let seed = core_pack_api::base::fingerprint::Id::of(crate::purposes::REF, &[b"stand-in-page-token-0001"]);
+        format!("bkp_{}", &seed.to_hex()[..32])
+    }
+
+    fn url_at(face: &str) -> String {
+        format!("{face}{}", token())
+    }
+
+    fn url() -> String {
+        url_at("https://book.example.com/p/")
+    }
 
     fn mask() -> SlotMask {
         SlotMask {
@@ -182,27 +194,29 @@ mod tests {
 
     #[test]
     fn a_link_names_the_offered_slot_in_both_zones_and_parses_back_to_it() {
-        let links = snippet_links(&mask(), &[32_400], "Test/Plus9", TOKEN, URL, 128, &TestZones).unwrap();
+        let links = snippet_links(&mask(), &[32_400], "Test/Plus9", &token(), &url(), 128, &TestZones).unwrap();
         assert_eq!(links[0].label, "1970-01-01 18:00 Test/Plus9 (1970-01-01 09:00 UTC)");
-        let selection = snippet_selection_from_url(&links[0].href, TOKEN, &TestZones).unwrap();
+        let selection = snippet_selection_from_url(&links[0].href, &token(), &TestZones).unwrap();
         assert_eq!(selection, SnippetSelection { event_type: "intro call".to_owned(), start_utc: 32_400, end_utc: 34_200, visitor_tz: "Test/Plus9".to_owned() });
     }
 
     #[test]
     fn a_selection_off_the_mask_repeated_or_over_the_page_size_is_refused() {
-        assert!(snippet_links(&mask(), &[0], "UTC", TOKEN, URL, 128, &TestZones).is_err());
-        assert!(snippet_links(&mask(), &[32_400, 32_400], "UTC", TOKEN, URL, 128, &TestZones).is_err());
-        assert!(snippet_links(&mask(), &[32_400], "UTC", TOKEN, URL, 0, &TestZones).is_err());
-        assert!(snippet_links(&mask(), &[32_400], "Nowhere/Else", TOKEN, URL, 128, &TestZones).is_err());
+        let (token, url) = (token(), url());
+        assert!(snippet_links(&mask(), &[0], "UTC", &token, &url, 128, &TestZones).is_err());
+        assert!(snippet_links(&mask(), &[32_400, 32_400], "UTC", &token, &url, 128, &TestZones).is_err());
+        assert!(snippet_links(&mask(), &[32_400], "UTC", &token, &url, 0, &TestZones).is_err());
+        assert!(snippet_links(&mask(), &[32_400], "Nowhere/Else", &token, &url, 128, &TestZones).is_err());
     }
 
     #[test]
     fn only_the_pages_own_https_face_is_a_public_page_address() {
-        assert!(valid_public_page_url(URL, TOKEN));
-        assert!(!valid_public_page_url("http://book.example.com/p/bkp_0123456789abcdef0123456789abcdef", TOKEN));
-        assert!(!valid_public_page_url("https://localhost/p/bkp_0123456789abcdef0123456789abcdef", TOKEN));
-        assert!(!valid_public_page_url("https://book.example.com/public/booking/bkp_0123456789abcdef0123456789abcdef", TOKEN));
-        assert!(!valid_public_page_url(URL, "bkp_0123456789ABCDEF0123456789abcdef"));
+        let token = token();
+        assert!(valid_public_page_url(&url(), &token));
+        assert!(!valid_public_page_url(&url_at("http://book.example.com/p/"), &token));
+        assert!(!valid_public_page_url(&url_at("https://localhost/p/"), &token));
+        assert!(!valid_public_page_url(&url_at("https://book.example.com/public/booking/"), &token));
+        assert!(!valid_public_page_url(&url(), &token.to_ascii_uppercase().replacen("BKP_", "bkp_", 1)));
     }
 
     #[test]

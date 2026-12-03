@@ -80,3 +80,27 @@ fn a_new_time_heard_from_calendar_moves_the_bookings_row() {
     let free = offered(&mut vault, &page, day);
     assert!(free.contains(&nine) && !free.contains(&two), "the old hour is free and the new one is not: {free:?}");
 }
+
+/// A cancel said in `calendar` and NOT HEARD YET is the first cancel: a visitor's press on his cancel token before
+/// the hearing records the host's cancel, cancels nothing a second time in calendar, and the hearing after it
+/// writes nothing.
+#[test]
+fn a_visitors_cancel_pressed_after_the_hosts_cancel_in_calendar_and_before_its_hearing_records_the_hosts_one_cancel() {
+    let mut vault = vault();
+    let page = published_page(&mut vault);
+    let nine = tomorrow(&vault) + 9 * HOUR;
+    let first = booked(&mut vault, &page, "ada", nine);
+    vault.ticks(2);
+    let event = first.booking.expect("booked");
+    let host: EventPutOutput = vault.owner(pack_calendar::verbs::EVENT_CANCEL, &EventRef { event }, home());
+    assert_eq!(read(&mut vault, event).state, BookingState::Confirmed, "not heard yet");
+    let pressed: Cancelled = vault.owner(verbs::CANCEL, &CancelAsk { booking: event, token: first.cancel_token.clone() }, home());
+    assert_eq!(pressed.revision, host.revision, "calendar's event was not cancelled a second time");
+    assert_eq!(read(&mut vault, event).state, BookingState::CancelledByHost, "the first cancel is the host's");
+    let seen: EventSeen = vault.owner(pack_calendar::verbs::READ, &EventRef { event }, home());
+    assert_eq!(seen.revision, host.revision);
+    let before = own_rows(&mut vault);
+    vault.ticks(3);
+    assert_eq!(own_rows(&mut vault), before, "the hearing after it writes nothing");
+    assert_eq!(status_in_force(&mut vault, event), vec!["cancelled;host".to_owned()]);
+}

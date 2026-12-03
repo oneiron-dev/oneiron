@@ -297,9 +297,16 @@ impl BookingBody {
             });
             return Ok(done(&Cancelled { booking: ask.booking, revision: booking.revision, refund_owed_minor: owed }, Batch::new()).ending_in(receipts::CANCELLED));
         }
-        let written = calendar_write(call, &calendar::EVENT_CANCEL, &EventRef { event: ask.booking }, vec![entity_key(ask.booking)])?;
-        let (state, said) = if by_owner { (BookingState::CancelledByHost, "cancelled;host") } else { (BookingState::CancelledByVisitor, "cancelled;visitor") };
-        let after = BookingSeen { state, revision: written.revision, ..booking.clone() };
+        // A cancel already SAID IN CALENDAR and not heard yet (the pack's row still says confirmed) is the host's, the
+        // first one: this press records it as the hearing would and cancels nothing a second time, whoever presses.
+        let seen = self.event_seen(call, ask.booking)?;
+        let (state, said, revision) = if seen.status == StatusSaid::Cancelled {
+            (BookingState::CancelledByHost, "cancelled;host", seen.revision)
+        } else {
+            let written = calendar_write(call, &calendar::EVENT_CANCEL, &EventRef { event: ask.booking }, vec![entity_key(ask.booking)])?;
+            if by_owner { (BookingState::CancelledByHost, "cancelled;host", written.revision) } else { (BookingState::CancelledByVisitor, "cancelled;visitor", written.revision) }
+        };
+        let after = BookingSeen { state, revision, ..booking.clone() };
         let mut batch = self.cancel_status(call, call.cx.place, ask.booking, said)?.put(row(call, booking_key(ask.booking), kinds::BOOKING, &after)?);
         // The cancel token is the visitor's: its refund follows the deposit's frozen terms, decided in the
         // cancel's own commit. A host's cancel before the start owes the deposit back whole.
@@ -313,7 +320,7 @@ impl BookingBody {
                 batch = batch.put(row(call, deposit_key(ask.booking), kinds::DEPOSIT, &DepositRow { state: next, ..deposit })?);
             }
         }
-        let cancelled = done(&Cancelled { booking: ask.booking, revision: written.revision, refund_owed_minor }, batch).ending_in(receipts::CANCELLED);
+        let cancelled = done(&Cancelled { booking: ask.booking, revision, refund_owed_minor }, batch).ending_in(receipts::CANCELLED);
         // The booker's invitation is taken back: the invitation's job is armed again (calendar sends the CANCEL only
         // to a recipient mail says it sent the invitation to). The booking's own pinned account decides, so an edit
         // or an erase of the page since the confirm does not suppress the CANCEL.
