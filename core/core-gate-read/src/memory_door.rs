@@ -44,6 +44,25 @@ impl NarrowedView {
 }
 
 impl ActMemory<'_> {
+    /// Need C-7: Memory's supersede of a claim of the calling pack's own claim kind (`CoreCalls::supersede_own_claim`),
+    /// over the act's own view and the act's proved writer.
+    pub fn supersede_own_claim(&self, kind: &KindDecl, cx: &WriteContext, old: &RowKey, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
+        self.kept(core_memory::supersede_claim_shown(self.0, &|key| self.shown(key), self.own_kind(kind)?, &self.proved(cx), old, new), |(_, batch)| batch)
+    }
+    /// Need TASK-DEL: [`MemoryCalls::delete_own_kind`] of an entity whose kind names its parent in `field` (the calling
+    /// pack's `Declaration::parent_fields`), with the caller's pick for its children. It can NOT reach more than
+    /// `delete_own_kind` can: every row a cascade takes and every child a promote writes again is judged as that row.
+    pub fn delete_own_kind_picked(&self, cx: &WriteContext, key: &RowKey, field: &str, pick: Option<core_memory::ChildPick>) -> Result<Batch, Refusal> {
+        let deleted = core_memory::delete_of_own_kind_with_children(SideRows(self.0.whole()), &|key| self.shown(key), &|kind| self.own_kind_named(kind), &self.0.tables().kinds, &self.proved(cx), key, field, pick);
+        self.kept(deleted, |batch| batch)
+    }
+    /// Need TASK-ABOUT-READ: an erase-only bind of an entity or a Record of the calling pack's own kind to rows the
+    /// act's readers are shown (`core_memory::bind_goes_with`). It can NOT narrow or widen a reader, nor name a row
+    /// the act's view does not give.
+    pub fn bind_goes_with(&self, entity: &RowKey, rows: &[RowKey]) -> Result<Batch, Refusal> {
+        let bound = core_memory::bind_goes_with(SideRows(self.0.whole()), &|key| self.shown(key), &|kind| self.own_kind_named(kind), entity, rows);
+        self.kept(bound, |batch| batch)
+    }
     /// The view the Gate made for the act: for the Gate's own reads on the body's behalf, never handed to the body
     /// under another type than the one it already holds.
     pub fn act_view(&self) -> &NarrowedView {

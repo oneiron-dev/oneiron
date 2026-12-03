@@ -212,9 +212,10 @@ impl MadeByMemory {
     }
 
     /// True for a table whose rows enter only by a move of Memory's: a claim and an edge carry their approval,
-    /// their belief and their writer's class, which the move sets and a draft by hand would choose.
+    /// their belief and their writer's class, which the move sets and a draft by hand would choose; an erase-only
+    /// bind (need TASK-ABOUT-READ) is judged by the move against the act's view, which a draft by hand passes by.
     pub fn only_by_a_move(table: &Name) -> bool {
-        [core_rows::memory::TABLE_CLAIM, core_rows::memory::TABLE_EDGE].contains(table)
+        [core_rows::memory::TABLE_CLAIM, core_rows::memory::TABLE_EDGE, core_memory::TABLE_GOES_WITH].contains(table)
     }
 }
 

@@ -568,6 +568,26 @@ impl CoreCalls for GateCalls<'_> {
     fn memory(&self) -> &dyn core_rows::memory::MemoryCalls {
         &self.header.memory
     }
+    fn supersede_own_claim(&self, _view: &dyn View, kind: &core_rows::store::KindDecl, cx: &core_rows::memory::WriteContext, old: &RowKey, new: core_rows::memory::NewClaim) -> Result<(core_rows::memory::ClaimId, Batch), Refusal> {
+        self.header.memory.supersede_own_claim(kind, cx, old, new)
+    }
+    /// Need TASK-DEL: the field comes from the CALLING pack's own `Declaration::parent_fields` for the row's kind; a
+    /// kind it does not name there is deleted as `delete_own_kind` deletes it, and the pick is not read.
+    fn delete_own_kind_picked(&self, view: &dyn View, cx: &core_rows::memory::WriteContext, key: &RowKey, pick: Option<core_pack_api::ChildPick>) -> Result<Batch, Refusal> {
+        let kind = self.header.memory.act_view().whole().get(key).map(|row| row.kind);
+        let field = {
+            let gate = self.gate.try_borrow().map_err(|_| Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"))?;
+            gate.compiled.iter().filter(|d| d.name == self.pack).flat_map(|d| d.parent_fields.iter()).find(|(named, _)| Some(named) == kind.as_ref()).map(|(_, field)| field.clone())
+        };
+        match field {
+            Some(field) => self.header.memory.delete_own_kind_picked(cx, key, &field, pick),
+            None => core_rows::memory::MemoryCalls::delete_own_kind(&self.header.memory, view, cx, key),
+        }
+    }
+    /// Need TASK-ABOUT-READ: Memory's bind over the act's own view (`ActMemory::bind_goes_with`).
+    fn bind_goes_with(&self, _view: &dyn View, entity: &RowKey, rows: &[RowKey]) -> Result<Batch, Refusal> {
+        self.header.memory.bind_goes_with(entity, rows)
+    }
 
     // Need G4: Run's own word for failed work of the CALLING pack that an enqueue would not ask again here.
     fn work_not_asked_again(&self, kind: &Name, key: &[u8]) -> Option<Name> {
