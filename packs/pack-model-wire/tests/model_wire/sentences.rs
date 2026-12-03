@@ -109,7 +109,10 @@ fn a_chat_request_its_codec_builds_reaches_the_send_unheld_and_is_refused_for_mw
     assert!(vault.open_asks().is_empty(), "the filler's entry is not held: no ask waits for the Owner");
     vault.reopen();
     let (receipts, refusals) = vault.ticks_and_refusals(3);
-    assert!(receipts.is_empty() && refusals.is_empty(), "a refused act left no work behind");
+    // The core may keep its own one-machine bookkeeping of a refused act that called a port (the act's random seed, kept
+    // for a try of the same call) and end it at a tick: such a tick changes no row and holds no act.
+    let left: Vec<_> = receipts.iter().filter(|r| !(r.verb == Name::new("gate.tick") && r.changed.is_empty() && r.acts.is_empty())).collect();
+    assert!(left.is_empty() && refusals.is_empty(), "a refused act left no work behind: {left:?}");
     assert!(service.seen().is_empty(), "the service saw no request, before the close and after the reopen");
     vault.close();
     assert!(!vault.machine.a_stored_row_holds(b"the-request-words-41c7"), "no row keeps the request's words");

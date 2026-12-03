@@ -715,6 +715,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "core-gate-tests"
+version = "0.0.1"
+dependencies = [
+ "core-base",
+ "core-checkin",
+ "core-decls",
+ "core-gate",
+ "core-gate-bodies",
+ "core-gate-read",
+ "core-grant",
+ "core-line",
+ "core-machine",
+ "core-memory",
+ "core-pack",
+ "core-pack-api",
+ "core-people",
+ "core-project",
+ "core-replica",
+ "core-rows",
+ "core-run",
+ "core-schedule",
+ "core-scope",
+ "core-secret",
+ "core-setting",
+ "core-store",
+ "core-vault",
+ "postcard",
+ "proofs-harness",
+ "serde",
+ "tempfile",
+]
+
+[[package]]
 name = "core-grant"
 version = "0.0.1"
 dependencies = [
@@ -930,6 +963,7 @@ dependencies = [
  "leaf-crypto",
  "postcard",
  "rand_core 0.10.1",
+ "rmpv",
  "serde",
  "sha2 0.11.0",
  "tempfile",
@@ -3454,6 +3488,30 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "pack-linkedin"
+version = "0.0.1"
+dependencies = [
+ "core-checkin",
+ "core-gate",
+ "core-memory",
+ "core-pack",
+ "core-pack-api",
+ "core-store",
+ "core-vault",
+ "pack-browser-automation",
+ "pack-channel-identity",
+ "pack-channels",
+ "pack-delivery-policy",
+ "pack-notes",
+ "pack-vault-views",
+ "pack-web-access",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
 ]
 
 [[package]]

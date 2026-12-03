@@ -19,6 +19,25 @@
 //! between the modules are the items of [`types`] and the `pub(crate)` functions each module's
 //! head lists. `types.rs`, `words.rs`, `kinds.rs`, `life.rs` and this file are the lead's.
 
+/// Declares an item that core-gate-tests reaches: `pub` (hidden from the docs) when the feature
+/// `opened_for_its_tests` is on, `pub(crate)` otherwise. Only core-gate-tests turns the feature on, in its
+/// dev-dependency line, and tools/lint_boundaries.py (rule j) refuses it and these items' names anywhere else, so a host,
+/// a proof or a pack (its tests too) never reaches the commit door, the core's own commit, a call with an origin of its
+/// choosing or the judged state. The item compiles to the same code either way. One-line items and the fields of `Gate`
+/// are written twice under the two exclusive `cfg`s instead.
+macro_rules! opened {
+    ($(#[$meta:meta])* pub $($item:tt)*) => {
+        #[cfg(feature = "opened_for_its_tests")]
+        $(#[$meta])*
+        #[doc(hidden)]
+        pub $($item)*
+
+        #[cfg(not(feature = "opened_for_its_tests"))]
+        $(#[$meta])*
+        pub(crate) $($item)*
+    };
+}
+
 pub mod kinds;
 pub mod life;
 pub mod host; // the answer of a call, the ports of a host and its clock
@@ -77,14 +96,43 @@ use std::sync::Arc;
 /// Build it with [`Gate::open`] (in tests of one module: [`Gate::from_parts`]); the fields
 /// below the first block have defaults there.
 pub struct Gate {
+    #[cfg(feature = "opened_for_its_tests")]
+    #[doc(hidden)]
+    pub store: core_store::Store,
+    #[cfg(not(feature = "opened_for_its_tests"))]
     pub(crate) store: core_store::Store,
     pub(crate) writer: commit::Writer,
+    #[cfg(feature = "opened_for_its_tests")]
+    #[doc(hidden)]
+    pub keystore: core_secret::Keystore,
+    #[cfg(not(feature = "opened_for_its_tests"))]
     pub(crate) keystore: core_secret::Keystore,
+    #[cfg(feature = "opened_for_its_tests")]
+    #[doc(hidden)]
+    pub folded: folded::Folded,
+    #[cfg(not(feature = "opened_for_its_tests"))]
     pub(crate) folded: folded::Folded,
+    #[cfg(feature = "opened_for_its_tests")]
+    #[doc(hidden)]
+    pub tables: Arc<core_pack::Tables>,
+    #[cfg(not(feature = "opened_for_its_tests"))]
     pub(crate) tables: Arc<core_pack::Tables>,
+    #[cfg(feature = "opened_for_its_tests")]
+    #[doc(hidden)]
+    pub verbs: Arc<verbs::VerbTable>,
+    #[cfg(not(feature = "opened_for_its_tests"))]
     pub(crate) verbs: Arc<verbs::VerbTable>,
+    #[cfg(feature = "opened_for_its_tests")]
+    /// The machine's id when it has a profile; before that the storage id of this copy.
+    #[doc(hidden)]
+    pub machine: core_base::fingerprint::Id,
+    #[cfg(not(feature = "opened_for_its_tests"))]
     /// The machine's id when it has a profile; before that the storage id of this copy.
     pub(crate) machine: core_base::fingerprint::Id,
+    #[cfg(feature = "opened_for_its_tests")]
+    #[doc(hidden)]
+    pub copy: core_rows::replica::CopyState,
+    #[cfg(not(feature = "opened_for_its_tests"))]
     pub(crate) copy: core_rows::replica::CopyState,
     pub(crate) ports: Ports,
     /// The short-lived values the broker bought for logins that renew themselves: memory of this open Gate only.
@@ -103,9 +151,21 @@ pub struct Gate {
     pub(crate) boot: core_base::fingerprint::Id,
     /// The places whose public rows anyone may be shown (no notion says which they are: scope-7).
     pub(crate) public_places: Vec<core_rows::scope::Place>,
+    #[cfg(feature = "opened_for_its_tests")]
+    /// The key this machine signs with: the owner's key in start A, our host's key in start B,
+    /// the machine's own key once it has a profile. `None` in start C.
+    #[doc(hidden)]
+    pub signing_key: Option<core_secret::KeyHandle>,
+    #[cfg(not(feature = "opened_for_its_tests"))]
     /// The key this machine signs with: the owner's key in start A, our host's key in start B,
     /// the machine's own key once it has a profile. `None` in start C.
     pub(crate) signing_key: Option<core_secret::KeyHandle>,
+    #[cfg(feature = "opened_for_its_tests")]
+    /// How many calls inside calls are running now (`call::run_nested`): a body's call of a verb or of a port's
+    /// filler. Memory of this open Gate only.
+    #[doc(hidden)]
+    pub nested: u8,
+    #[cfg(not(feature = "opened_for_its_tests"))]
     /// How many calls inside calls are running now (`call::run_nested`): a body's call of a verb or of a port's
     /// filler. Memory of this open Gate only.
     pub(crate) nested: u8,
@@ -159,9 +219,10 @@ impl Gate {
         }
     }
 
+    opened! {
     /// One read state at this moment: the newest snapshot with the folded state that belongs to
     /// it. Every judgement of one step reads this one value.
-    pub(crate) fn read_state(&self, times: Times) -> ReadState {
+    pub fn read_state(&self, times: Times) -> ReadState {
         ReadState {
             snapshot: self.store.snapshot(),
             folded: self.folded.clone(),
@@ -171,6 +232,7 @@ impl Gate {
             machine: self.machine,
             times,
         }
+    }
     }
 
     /// VA-4: whether this vault serves a request or ordinary background work, read from its end row as it stands.
@@ -201,11 +263,8 @@ impl Gate {
 /// The purpose of the boot number.
 pub const PURPOSE_BOOT: core_base::fingerprint::Purpose = core_base::fingerprint::Purpose::new("gate.boot");
 
-/// The walk through the Gate's four entries, end to end (the ten things a bare node can do, and
-/// the GA invariants across entries). Tests only.
+/// Two helpers of the walk (in core-gate-tests) that tests staying here also use. Tests only.
 #[cfg(test)]
 mod walk;
 
-/// Gate G1: the four cases of the joins, through the four entries on a vault in a folder.
-#[cfg(test)]
-mod g1;
+
