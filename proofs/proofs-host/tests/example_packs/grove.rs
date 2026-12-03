@@ -22,6 +22,7 @@ use core_pack_api::{ActContext, ActInput, Answer, BodyForm, ChildPick, CompiledB
 use proofs_host::{Build, Vault};
 
 mod inner_commit;
+mod inner_outcome;
 mod reader;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -49,6 +50,11 @@ const PUT_TAG: Name = Name::new("grove.tag.put");
 const LINK_TREES: Name = Name::new("grove.link.put");
 /// Plants a tree by an inner act of `grove.plant`, then states a fact about it in the same act (needs BOOK-N2, EXP-N1).
 const PLANT_THEN_STATE: Name = Name::new("grove.plant_then_state");
+/// An outbound send (it asks every time): puts the tag `sent`.
+const SEND_TAG: Name = Name::new("grove.tag.send");
+/// Sends by an inner act of `grove.tag.send` and puts the tag `told-before` when a run again finds that send by
+/// `inner_outcome` before anything else, `told-now` when its own call did it (needs BOOK-N3, MR-12).
+const SEND_THEN_TELL: Name = Name::new("grove.send_then_tell");
 /// A read: whether the act's view gives the row at a key.
 const SHOWN: Name = Name::new("grove.shown");
 
@@ -64,13 +70,14 @@ fn declaration() -> Declaration {
     ];
     d.parent_fields = vec![(TREE, "parent".to_string())];
     d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
-    let writes = [PLANT, PLANT_FROM_TAG, FELL, WRITE_NOTE, BIND, BIND_TWISTED, STATE, RESTATE, PUT_TAG, LINK_TREES, PLANT_THEN_STATE];
+    let writes = [PLANT, PLANT_FROM_TAG, FELL, WRITE_NOTE, BIND, BIND_TWISTED, STATE, RESTATE, PUT_TAG, LINK_TREES, PLANT_THEN_STATE, SEND_THEN_TELL];
     d.verbs = writes.iter().cloned().map(|name| VerbDecl::write(name, FORM, FORM, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS])).collect();
     d.verbs.push(VerbDecl::read(SHOWN, FORM, FORM));
     // The pack is on the way of its nested call of its own plant: it asks for that verb's power.
-    d.grant_asked = core_pack_api::GrantAsked { powers: [PLANT].into_iter().collect() };
+    d.verbs.push(VerbDecl::write(SEND_TAG, FORM, FORM, classes::OUTBOUND_SEND, Undo::OneWay, &[ROWS]));
+    d.grant_asked = core_pack_api::GrantAsked { powers: [PLANT, SEND_TAG].into_iter().collect() };
     // A member may call every verb of the pack (the doors with a second reader, `reader.rs`).
-    d.words.role_presets = vec![core_pack_api::RolePreset { role: core_pack_api::decls::grant::roles::MEMBER, powers: writes.into_iter().chain([SHOWN]).collect() }];
+    d.words.role_presets = vec![core_pack_api::RolePreset { role: core_pack_api::decls::grant::roles::MEMBER, powers: writes.into_iter().chain([SHOWN, SEND_TAG]).collect() }];
     d.words.error_words = vec![UNREADABLE];
     d
 }
@@ -169,6 +176,27 @@ impl CompiledBody for GroveBody {
             let seen = view.get(&tree_key(planted)).is_some();
             let (ClaimId(id), batch) = memory.state_claim(view, self.kind(&FACT), &writer(cx), fact(cx, planted, "young".to_string()))?;
             done(&(planted, seen, id), batch)
+        } else if name == &SEND_TAG || name == &SEND_THEN_TELL {
+            use core_pack_api::InnerCall;
+            let tell = |told: &str| -> Result<Answer, Refusal> {
+                let draft = Draft::of(RowKey::new(TAG, told.as_bytes().to_vec()), TAG, cx.place, &told.to_string());
+                done(&(), memory.put_table_row(view, self.kind(&TAG), &writer(cx), draft, &[])?)
+            };
+            if name == &SEND_TAG {
+                return tell("sent");
+            }
+            let inner = ActInput { args: postcard::to_allocvec(&()).expect("plain data"), ..ActInput::default() }.encode();
+            match core.inner_outcome(&SEND_TAG, &inner) {
+                Some(InnerCall::Done(_) | InnerCall::DoneNotAtHand(_)) => return tell("told-before"),
+                Some(InnerCall::Held(held)) => return Ok(Answer::waiting_on(held)),
+                Some(InnerCall::Refused(refusal)) => return Err(refusal),
+                None => {}
+            }
+            match core.call_verb(&SEND_TAG, &inner) {
+                InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => tell("told-now"),
+                InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
+                InnerCall::Refused(refusal) => Err(refusal),
+            }
         } else if name == &SHOWN {
             let key: RowKey = args(input)?;
             done(&view.get(&key).is_some(), Batch::new())

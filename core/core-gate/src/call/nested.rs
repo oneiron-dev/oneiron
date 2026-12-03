@@ -231,9 +231,54 @@ impl<'g> GateCalls<'g> {
     }
 
     fn inner_call(&self, verb: &Name, input: &[u8]) -> CallId {
-        let n = self.next.get();
-        self.next.set(n.saturating_add(1));
-        CallId::of(&[&self.slot_base(input)[..], &n.to_le_bytes()[..], verb.as_str().as_bytes()])
+        let call = self.next_inner_call(verb, input);
+        self.next.set(self.next.get().saturating_add(1));
+        call
+    }
+
+    /// The id the next inner call of `verb` with `input` takes ([`Self::inner_call`]), taking no number.
+    fn next_inner_call(&self, verb: &Name, input: &[u8]) -> CallId {
+        CallId::of(&[&self.slot_base(input)[..], &self.next.get().to_le_bytes()[..], verb.as_str().as_bytes()])
+    }
+
+    /// Needs BOOK-N3 and MR-12: the outcome of the inner act the next `call_verb` of `verb` with `input` would find
+    /// (`CoreCalls::inner_outcome`), read from the act's kept call; it starts nothing and takes no number. An answer
+    /// made from served rows is handed only where `call_verb` hands it on a run again: the inner act this act waited on.
+    fn inner_outcome_read(&self, verb: &Name, input: &[u8]) -> Result<Option<InnerCall>, Refusal> {
+        if let Some(refusal) = self.stopped.borrow().clone() {
+            return Err(refusal);
+        }
+        let (input, _) = self.placed(verb, input)?;
+        let call = self.next_inner_call(verb, &input);
+        let held = crate::judge::held_of(call);
+        if let Some((dropped, refusal)) = &self.dropped
+            && *dropped == held
+        {
+            return Ok(Some(self.inner_refused(refusal.clone())));
+        }
+        let gate = self.gate.try_borrow().map_err(|_| Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"))?;
+        let now = gate.store.snapshot();
+        let Some(kept) = crate::commit::find_call(&now, &call) else { return Ok(None) };
+        use crate::types::ReceiptEnd;
+        match kept.end {
+            ReceiptEnd::Held => return Ok(Some(InnerCall::Held(HeldAct(held.0)))),
+            ReceiptEnd::Refused | ReceiptEnd::Dropped => {
+                let word = crate::commit::read_receipt(&now, &kept.receipt).and_then(|receipt| receipt.word).unwrap_or(super::words::KEPT_RECEIPT_MISSING);
+                return Ok(Some(InnerCall::Refused(Refusal::new(word, format!("the inner act of {verb} this act started ended refused")))));
+            }
+            _ => {}
+        }
+        Ok(Some(match (&self.handed, kept.answer) {
+            (Some((handed_held, handed)), _) if *handed_held == held => {
+                let read = handed.inner_read();
+                self.read_bytes.set(self.read_bytes.get() || read.read_bytes);
+                self.read_inside.borrow_mut().push(read);
+                InnerCall::Done(handed.answer.clone())
+            }
+            (_, None) => InnerCall::DoneNotAtHand(core_pack_api::AnswerNotAtHand::NotKept),
+            (_, Some(answer)) if super::read_measurement(&now, &call).is_none_or(|m| m.served.is_empty()) => InnerCall::Done(answer),
+            (_, Some(_)) => InnerCall::DoneNotAtHand(core_pack_api::AnswerNotAtHand::Withheld),
+        }))
     }
 
     /// The stable slot of a fill: the outer act, the port operation, and the number of this body's call of that
@@ -749,6 +794,10 @@ impl CoreCalls for GateCalls<'_> {
     // Need MR-8 of the fan-out: the fill this act already started, read and never started.
     fn fill_outcome(&self, call: &PortCall) -> Option<PortAnswer> {
         self.fill_outcome_read(call).unwrap_or_else(|refusal| Some(PortAnswer::Refused(refusal)))
+    }
+
+    fn inner_outcome(&self, verb: &Name, input: &[u8]) -> Option<InnerCall> {
+        self.inner_outcome_read(verb, input).unwrap_or_else(|refusal| Some(InnerCall::Refused(refusal)))
     }
 
     // Needs HEALTH-RANDOM and ESIGN-LINK: the n-th draw of the act's seed, for this pack.
