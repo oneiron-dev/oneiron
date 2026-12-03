@@ -1,14 +1,15 @@
 # The work-planning pack (`plan`): notes of its first build
 
-## The three numbers (on the builders' machine, while other builds ran: load 6 to 22)
-- `cargo check -p pack-work-planning` after a one-line edit, two sets of three runs: 0.43, 0.45, 0.51 s and 1.30,
-  0.46, 0.52 s.
+## The three numbers (on the builders' machine, while other builds ran: load 6 to 28)
+- `cargo check -p pack-work-planning` after a one-line edit, three sets of three runs: 0.43, 0.45, 0.51 s; 1.30,
+  0.46, 0.52 s; after the merge of the ported modules 1.65, 0.55, 0.55 s.
 - `cargo test -p pack-work-planning` after a one-line edit (build and run): 2.73, 2.78, 2.81 s (an earlier set:
-  3.07, 3.16, 3.23 s); the 15 doors through the base host run in 1.2 to 2.4 s, the 50 tests of the pure parts in
-  under 0.01 s (`tools/test_change.py`: 65 passed, 0 failed, 0 ignored in 1.3 s; in 15.3 s at a load of 118).
-- Lines of Rust: 6,246, of them 1,736 tests (`tools/check_budget.py`): 4,510 of code. Of the code about 2,060 are
-  the pure modules ported before this build (`PORTED.md`); this build added about 2,440 (the body 1,110, the forms
-  660, the declaration and the names 395, four pure modules 280) and about 1,100 lines of tests.
+  3.07, 3.16, 3.23 s); the 15 doors through the base host run in 1.2 to 2.4 s, the 58 tests of the pure parts in
+  under 0.01 s (`tools/test_change.py`: 73 passed, 0 failed, 0 ignored in 2.1 s).
+- Lines of Rust: 6,668, of them 1,856 tests (`tools/check_budget.py`): 4,812 of code. About 2,060 of the code are
+  the pure modules ported before this build (`PORTED.md`), about 360 the two modules of the ports run that worked
+  beside it (`src/compose.rs`, most of `src/market.rs`), and about 2,390 this build's (the body 1,120, the forms
+  660, the declaration and the names 395, its pure modules 215), with about 1,070 lines of its tests.
 
 ## The gate, sentence by sentence (the brief's section 6)
 
@@ -69,7 +70,7 @@ the shapes, the withdraw and the keys' bounds.
 | `src/cut.rs` (96) | `crates/oneiron/src/wave_orchestration.rs` 398-446, 578-645 of 653 | every check in its order (a task list that is not empty; keys not blank and each once; task by task in key order: itself, unknown, repeated; no ring); Kahn's order with the frontier in key order. New: two ceilings (4,096 tasks, 256 keys waited on), no policy |
 | `src/body/plan.rs` (257) | `wave_orchestration.rs` (the apply, 653), `task_verb/wave_port.rs` (1,241), `task_verb/fanout_batch.rs` (381), plan mode: `note/plan_doc.rs` (682), `note/plan_doc/settlement.rs` (129), `note/plan_markup.rs` (222) | nothing is written before the cut is whole; an apply sent again makes no duplicate task; a changed text is another plan. NOT carried: the review row, the verdict's own decision, a span's anchor in the plan's text (comments are another pack's threads) |
 | `src/body/launch.rs` (89), with `src/forecast.rs`, `src/spend.rs` | AD `planner_live/intent.rs` (791), `intent/` (915), `team_launch.rs` (508), `team_launch/` (111), `launch.rs` (620), `team_stamp.rs` (64); TM `spawn_intent.rs` (329), `doors/` (260), `run_binding.rs` (285); as cases `task_verb/consult_fanout_admission.rs` (799), `consult_fanout_types.rs` (125), `fanout_check.rs` (54) | the counts and the expected spend are stated before anything is made; the threshold only marks; the same launch sent again starts nothing twice. The reserved intent and the table of held launches go: the Gate holds the act |
-| `src/body/team.rs` (343), `src/market.rs` (90) | TM `run.rs` (374), `ballot.rs` (104), `receipt.rs` (721), `owner_outcome.rs` (294), `market.rs` (509) | a start names a shape of a team and members each once; a referee only for a market, fixed at the start; a vote in a vote team from a member or the lead, the voter proved; the tally is complete or unknown; shares are equal parts of the pool beside the bounty, the bounty keeps the remainders, both cut once at the start (a later change of the bounty key moves nothing); the share is the limit of a charge; only the fixed digest scores; ties go to the earlier submission. Ported as tested folds that no verb calls yet: the halving round and the close (a bounty pays the first passed submission). NOT carried: the islands and the peek price; the receipt of a team's run and an owner's anchored outcome (another pack records outcomes) |
+| `src/body/team.rs` (365), `src/market.rs` (225, most of it by the ports run) | TM `run.rs` (374), `ballot.rs` (104), `receipt.rs` (721), `owner_outcome.rs` (294), `market.rs` (509) | a start names a shape of a team and members each once; a referee only for a market, fixed at the start; a vote in a vote team from a member or the lead, the voter proved; the tally is complete or unknown; shares are equal parts of the pool beside the bounty, the bounty keeps the remainders, both cut once at the start (a later change of the bounty key moves nothing); the share is the limit of a charge; only the fixed digest scores; ties go to the earlier submission. The charge to a share (`spend_share`) and the award (`close_market`, the best refereed submission) are the folds the ports run brought, called by the body. Ported and not called yet: `referee_scores` (a list of verdicts, all or nothing), `halving_round`, the bounty's close. NOT carried: the islands and the peek price; the receipt of a team's run and an owner's anchored outcome (another pack records outcomes) |
 | `src/body/workflow.rs` (160) | AD `workflow.rs` (503), `workflow_record.rs` (637), `crates/oneiron/src/agent_def/workflow.rs` (168), `crates/oneiron-store/src/workflow_definition.rs` (98), `crates/oneiron/src/store/workflow_definition.rs` (61) | a name and at least one step; an edit of exactly the revision read; fork lineage set once; a fork starts as its source; steps run in order. every step is an agent definition that stands (asked of the real pack `agent-definitions` through `agentdef.get`). NOT carried: only the vault's Owner saves (the brief gives the power to the verb) |
 | `src/body/shape.rs` (47), `src/patterns.rs` (46) | TM `planner_card_door.rs` (295), `crates/oneiron/src/skill_hub/bootstrap.rs` 100-136 | more models than the bound are refused; a shipped pattern's line is its prior on the types it names |
 | `src/estimate_rank.rs` (55) | `crates/oneiron-base/src/learning_ranking.rs` (33), the Beta arm of `learning_estimate.rs`, TM `choice_learning.rs` 157-204 | mean plus bonus over the set's own runs, ties by key. Ported and tested; no verb calls it yet |
@@ -90,8 +91,8 @@ with the old file: `team_shape` (whole), `tally_choices` (the old `observed_tall
 - From `agent-definitions`: `agent_def/workflow.rs` (168): taken, the saved workflow above.
 - From `tasks`, by the lead's ruling: `task_verb/compose.rs` (460): its three bounds are keys with today's values
   (`plan.cut.line_bytes_max` 2,000, `plan.cut.brief_bytes_max` 8,000, `plan.cut.read_first_max` 16). LEFT: the
-  model's draft of a brief from one line (`draft_schema`, `draft_input`, `brief_from_draft`, `kept_lines`, `cut`):
-  no code of this build calls a model.
+  model's call. The draft's pure parts (`draft_schema`, `draft_input`, `brief_from_draft`, `kept_lines`, `cut`)
+  are ported in `src/compose.rs` by the ports run and wait for that call.
 - The list "taken by work-planning" in the brief of `tasks`: TAKEN AS CASES: `task_verb/wave_port.rs` (a cut becomes
   tasks through the tasks pack's own verb), `fanout_batch.rs` (the children of one cut are admitted in one fixed
   order), `fanout_check.rs` (the threshold marks the check: `plan.wide_above`), `consult_fanout_admission.rs` and
@@ -122,15 +123,18 @@ AN ERASE OF A PLAN TAKES THE TASKS MADE FROM IT (they are written from it), with
   modules are ported and tested; `plan.shape` ranks the solo seats and the five shipped shapes at their priors and
   gives no candidate runs of its own, because no outcome of a team is read yet.
 - The planner's own model run: the ladder's pick among the top quotes (AD `planner.rs` 772-928) and the brief
-  written from one line (`compose.rs`). A paid call is MW-1; a free one was not built in this run.
+  written from one line. The composer's pure parts are in `src/compose.rs` (the ports run: the instruction, the
+  schema, the model's input, the brief a draft describes); no verb calls them: the call of a model through the hub
+  is not built (a paid call is MW-1; a free one waits for a next run), and the reply is JSON, which this crate
+  has no reader for yet (the ports run's line for the lead).
 - The live evidence of the planner (AD `planner_live.rs`, `root_plan.rs`, `leader_planner.rs`, `leader_starter.rs`,
   `skill_default.rs`): reads of `skills`, `agent-definitions` and of settled spend, which are names pages or the
   core's. A seat's model list comes from the caller of `plan.shape`.
 - The forecast reads no receipt of like work: every run is stated at the labelled prior (8,000 units). The fold of
   a calibration is ported (`spend`) and not fed. The line's cap and what is left come from the caller: PLAN-N2.
-- A market's other modes: the halving round and the bounty's close are ported as folds (`src/market.rs`) and not
-  wired into a verb (a round needs a row that says it was run, and a verdict a "passed" mark); the islands and
-  the peek are not ported.
+- A market's other modes: the halving round and the bounty's close are ported as folds (`src/market.rs`, by the
+  ports run) and not wired into a verb (a round needs a row that says it was run, a verdict a "passed" mark, and
+  the terms a mode); the islands and the peek are not ported.
 - The harness and the model of a submission are the member's own statement: the intent of pull request 10660 (read
   them from the seat's own receipt) waits for G76.
 - The units a verdict charges to a member's share are the referee's own statement (the proved referee, the fixed
