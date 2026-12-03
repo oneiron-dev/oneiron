@@ -70,9 +70,14 @@ fn declared_kinds() -> Vec<KindDecl> {
     // A file handed in is read by a run on the machine it was handed to. Its taking by a run and its discard are
     // plain deletes, which no other machine would hear of: the kind stays on one machine, so that after an erase
     // of the document it became no other machine holds its bytes or gives them back. A file a run KEEPS (it holds
-    // bytes the run did not land) is written from every document landed from it: an erase of any of them takes it.
+    // bytes the run did not land) is written from its source and from every document landed from it: an erase of
+    // any of them takes it.
     let upload = plain(kinds::UPLOAD).stays_on_one_machine("a file handed in is read by a run on the machine it was handed to, and its removal is not carried");
-    vec![document, plain(kinds::LANDED), plain(kinds::FOUND_CALL), upload, plain(kinds::SOURCE), plain(kinds::BATCH), plain(kinds::ITEM)]
+    // The erase of a source takes what it brought: its items (keyed under it), and the documents and kept files
+    // written from it, each with what goes with it (a document's landed hash and found calls).
+    let mut source = plain(kinds::SOURCE);
+    source.erased_with = vec![kinds::ITEM, kinds::DOCUMENT, kinds::UPLOAD];
+    vec![document, plain(kinds::LANDED), plain(kinds::FOUND_CALL), upload, source, plain(kinds::BATCH), plain(kinds::ITEM)]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
