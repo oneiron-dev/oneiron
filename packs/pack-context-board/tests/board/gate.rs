@@ -246,7 +246,7 @@ fn after_a_fold_the_frame_row_holds_no_served_word_and_the_read_and_a_repeat_of_
     let again = refused(vault.owner_answer(verbs::FRAME_BUILD, &of_turn, home()));
     assert_eq!(again.word.as_str(), "board.beyond_fold", "a repeat of the build for a folded step builds nothing: {again}");
     assert!(!in_the_frame_row(&mut vault, b"water the beds") && !in_the_frame_row(&mut vault, b"a later note"), "and the folded row was not written again");
-    // Memory's lineage of a row only grows: the folded row still goes with every row its build was served.
+    // The fold's put again names every row its build was served as its sources: the folded row still goes with each.
     vault.erase(&seeds, home());
     assert_eq!(rows_in(&mut vault, &kinds::FRAME), 0, "a folded frame is taken by the erase of a row it once served");
 }

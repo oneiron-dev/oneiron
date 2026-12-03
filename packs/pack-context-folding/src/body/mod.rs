@@ -91,6 +91,7 @@ impl CompiledBody for FoldBody {
             "fold.packet.put" => packet::packet_put(&call, args(&bytes, "the packet's arguments")?),
             "fold.idle.note" => idle::note(&call, args(&bytes, "the idle note's arguments")?),
             "fold.compact" => owed_fold::compact(&call, args(&bytes, "the ask's arguments")?),
+            "fold.land" => owed_fold::land_fold(&call, args(&bytes, "the landing's order")?),
             "fold.describe" => ledger_rows::describe(&call, args(&bytes, "the description's arguments")?),
             "fold.section.fill" => section::fill(&call, args(&bytes, "the section's request")?),
             _ => Err(Refusal::new(words::NO_SUCH_ENTRY, format!("{name} is declared and not built in this version"))),

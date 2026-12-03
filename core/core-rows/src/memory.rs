@@ -653,3 +653,14 @@ mod tests {
         assert_ne!(asked, Query { vector_space: None, ..asked.clone() }, "two queries of one vector in two spaces are two questions");
     }
 }
+
+/// What a delete or an erase of an entity with children does with them (need TASK-DEL). One definition, named by
+/// `core-memory` and `core-pack-api` alike.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChildPick {
+    /// The whole subtree goes with it, in the same commit: each row below is in the statement, judged as its own.
+    Cascade,
+    /// Each child's parent becomes the deleted one's parent, or none: the children are written again, not taken.
+    /// Only a parent of the same kind that stands and that the caller is shown is handed them.
+    Promote,
+}

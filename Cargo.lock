@@ -3362,6 +3362,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-hubs"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "flate2",
+ "pack-agent-definitions",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "url",
+ "zip",
+]
+
+[[package]]
 name = "pack-lens"
 version = "0.0.1"
 dependencies = [

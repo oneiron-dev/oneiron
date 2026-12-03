@@ -5,6 +5,7 @@
 //! set-up's kind (waits for the pack talk).
 
 mod board;
+mod default_policy;
 mod gate;
 mod idle;
 mod owed;
