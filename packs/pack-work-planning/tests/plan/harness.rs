@@ -21,11 +21,6 @@ pub fn project() -> Place {
     Place::whole_world(Id::of(Purpose::new("plan.tests"), &[b"project"]))
 }
 
-/// Another place of the vault, where a second reader holds a member's role.
-pub fn elsewhere() -> Place {
-    Place::whole_world(Id::of(Purpose::new("plan.tests"), &[b"elsewhere"]))
-}
-
 /// The need the tests' plans freeze for their children.
 pub fn need() -> Name {
     Name::new("dispatch.need.work")

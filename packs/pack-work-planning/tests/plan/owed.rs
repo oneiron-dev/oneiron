@@ -250,11 +250,12 @@ fn a_withdrawn_plan_is_not_applied_an_applied_plan_is_not_withdrawn_and_a_cut_ov
 }
 
 #[test]
-fn a_plan_cut_at_a_project_is_read_from_the_world_around_it_applied_only_at_its_own_place_and_erased_with_the_project() {
+fn a_plan_cut_at_a_project_is_read_from_the_world_around_it_applied_only_at_its_own_place_and_erased_with_the_project_with_its_launch_rows() {
     let mut plans = Plans::open();
     let inner = plans.vault.start_project("the orchard", project().world);
     assert!(inner.is_inside(&project()) && inner != project(), "a project sits inside its world");
-    let cut = cut_of("orchard relocation", None, vec![spec("build", "dig the trenches", &[])]);
+    let mut cut = cut_of("orchard relocation", None, vec![spec("build", "dig the trenches", &[])]);
+    cut.specs[0].definition = Some(definition("first"));
     let made: forms::Cut = plans.vault.owner(verbs::CUT, &cut, inner);
     // Read from the world around it: the plan is there, at its own place.
     let seen = plans.plan(None, made.plan);
@@ -266,7 +267,11 @@ fn a_plan_cut_at_a_project_is_read_from_the_world_around_it_applied_only_at_its_
     let applied: forms::Applied = plans.vault.owner(verbs::APPLY, &forms::PlanRef { plan: made.plan }, inner);
     let task: pack_tasks::forms::TaskSeen = plans.vault.owner(pack_tasks::verbs::GET, &pack_tasks::forms::TaskRef { task: applied.tasks[0] }, inner);
     assert_eq!((applied.made, task.line.as_str()), (1, "dig the trenches"), "the task stands at the plan's own place");
-    // Sentence 9, the project's half: the plan is written from the project's own row and goes with its erase.
+    // Sentence 9, the project's half: the plan is written from the project's own row and goes with its erase, with
+    // its mark and the rows of its launch, which stand at the project before the erase.
+    let launched: Launched = proofs_host::decode(&done(plans.answer(None, verbs::LAUNCH, &LaunchArgs { plan: made.plan, need: Name::new("dispatch.need.work") }, inner), &verbs::LAUNCH).0);
+    let launch_rows: Vec<_> = plans.stored().into_iter().filter(|(_, row)| row.kind.as_str() == "plan.launch_row").map(|(_, row)| row.place).collect();
+    assert_eq!((launched.children.len(), launch_rows, plans.rows_of("plan.mark")), (1, vec![inner, inner], 1), "the launch's own row and the row of its child stand at the project");
     let core_pack_api::rows::scope::Axis::One(project_id) = inner.project else { panic!("a started project's place names it") };
     assert!(plans.holding(b"orchard relocation").contains(&"memory.record (plan.plan)".to_owned()));
     plans.vault.erase(&core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, project_id), inner);

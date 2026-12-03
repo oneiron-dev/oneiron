@@ -3,12 +3,13 @@
 //! PASSED and have no test: the notes name the needs.
 
 use super::dispatch_fixture::{self, Switch};
-use super::harness::{Member, Plans, cut_of, definition, elsewhere, need, project, spec, task_row};
+use super::harness::{Member, Plans, cut_of, definition, need, project, spec, task_row};
 use core_gate::types::CallAnswer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::store::{Row, RowKey};
 use pack_tasks::forms::Role;
 use pack_work_planning::forms::{BallotPut, BallotSort, ForecastArgs, ForecastSeen, LaunchArgs, Launched, PlanRef, PlanState, RecordArgs, Recorded, RefereeTerms, SubmitArgs, TeamRef, TeamSeen, TeamStartArgs, TeamStarted, VoteArgs};
 use pack_work_planning::{caller_key_of_a_task, keys, verbs, words};
@@ -45,13 +46,17 @@ fn a_cut_of_a_goal_into_five_tasks_is_applied_through_tasks_create_each_waiting_
     assert_eq!(plans.rows_of("tasks.task"), 6);
     let seen = plans.plan(None, plan);
     assert_eq!((seen.state, &seen.tasks, &seen.specs, seen.goal), (PlanState::Applied, &applied.tasks, &specs, Some(goal)));
-    // A ring and a missing key: refused in the pack's word, and no row of the pack is written.
-    let before = pack_rows(&mut plans);
-    let ring = plans.refused(None, verbs::CUT, &cut_of("a ring", None, vec![spec("a", "one", &["b"]), spec("b", "two", &["a"])]));
+    // A ring and a missing key: refused in the pack's word, and NOTHING is written: every stored row but the Gate's
+    // own record of the refused calls (its tables `gate.*`) stands as it stood, key for key and byte for byte.
+    let snapshot = |plans: &mut Plans| -> Vec<(RowKey, Row)> { plans.stored().into_iter().filter(|(key, _)| !key.table.as_str().starts_with("gate.")).collect() };
+    let before = snapshot(&mut plans);
+    let ring = plans.refused(None, verbs::CUT, &cut_of("a ring", Some(goal), vec![spec("a", "one", &["b"]), spec("b", "two", &["a"])]));
     assert_eq!(ring.word, words::CYCLE, "{}", ring.why);
-    let missing = plans.refused(None, verbs::CUT, &cut_of("a gap", None, vec![spec("a", "one", &["zz"])]));
+    let missing = plans.refused(None, verbs::CUT, &cut_of("a gap", Some(goal), vec![spec("a", "one", &["zz"])]));
     assert_eq!(missing.word, words::UNKNOWN_KEY, "{}", missing.why);
-    assert_eq!(pack_rows(&mut plans), before);
+    let after = snapshot(&mut plans);
+    assert_eq!(after.len(), before.len(), "a refused cut writes no row: no plan, no task, nothing else");
+    assert!(after == before, "every row stands as it stood");
 }
 
 /// Sentence 2, as far as a test can stop a process: the apply meets what its first two inner acts left (the tasks
@@ -242,34 +247,50 @@ fn a_markets_referee_is_fixed_at_the_start_a_score_no_sealed_run_of_that_referee
     assert_eq!(plans.refused(Some(&ann), verbs::TEAM_RECORD, &RecordArgs { task, team, pick: Some(ann.id), score: Some(1_000), charged: None, digest: None, candidate: None, run: None }).word, words::NOT_OF_THE_TEAM);
 }
 
-/// Sentence 8.
+/// Sentence 8, at PROJECTS: two sibling projects in one world. The plan, its launch, the team, its ballot and a
+/// workflow stand at the first. A reader whose only Grant is at the second, and one with no Grant, get none of
+/// them from any read of the pack: where the reader holds the read (the sibling project) every read answers as
+/// if the row were not there; at the project itself, and at the world around both, the Gate refuses for the
+/// missing Grant before the body runs. A member of the first project reads them all.
 #[test]
 fn a_second_reader_with_no_grant_at_the_project_gets_no_plan_launch_team_or_ballot_from_any_read_of_the_pack() {
     let mut plans = Plans::open();
+    let (orchard, vineyard) = (plans.vault.start_project("the orchard", project().world), plans.vault.start_project("the vineyard", project().world));
+    assert!(orchard != vineyard && orchard.is_inside(&project()) && vineyard.is_inside(&project()) && !orchard.is_inside(&vineyard), "two sibling projects of one world");
     let (ann, bo, cy) = (plans.team_member("Ann"), plans.team_member("Bo"), plans.team_member("Cy"));
     let mut specs = vec![spec("build", "dig the trenches", &[])];
     specs[0].definition = Some(definition("first"));
-    let plan = plans.cut(None, &cut_of("orchard relocation", None, specs));
-    plans.apply(None, plan);
-    let _: Launched = plans.done(None, verbs::LAUNCH, &LaunchArgs { plan, need: need() });
-    let task = plans.task(None, "name the new variety", Role::Task);
-    let team = team_of(&mut plans, task, "vote", &[&ann, &bo, &cy], None).team;
-    let _: BallotPut = plans.done(Some(&ann), verbs::TEAM_VOTE, &VoteArgs { task, team, choice: bo.id });
-    // The rows are there for one who may read them.
-    assert_eq!((plans.plan(Some(&ann), plan).launches.len(), team_seen(&mut plans, task, team).ballots.len()), (1, 1));
-    // One with the pack's powers at another place, and one with no Grant at all.
-    let elsewhere_reader = plans.member("Eve", Some(elsewhere()));
-    let no_grant = plans.member("Fay", None);
+    let plan = plans.vault.owner::<_, pack_work_planning::forms::Cut>(verbs::CUT, &cut_of("orchard relocation", None, specs), orchard).plan;
+    let _: pack_work_planning::forms::Applied = plans.vault.owner(verbs::APPLY, &PlanRef { plan }, orchard);
+    let _: Launched = proofs_host::decode(&proofs_host::done(plans.answer(None, verbs::LAUNCH, &LaunchArgs { plan, need: need() }, orchard), &verbs::LAUNCH).0);
+    let task = plans.vault.owner::<_, pack_tasks::forms::Created>(pack_tasks::verbs::CREATE, &pack_tasks::forms::CreateArgs::line("name the new variety"), orchard).task;
+    let team = plans.vault.owner::<_, TeamStarted>(verbs::TEAM_START, &TeamStartArgs { task, pattern: "vote".into(), lead_run: None, members: vec![ann.id, bo.id, cy.id], referee: None }, orchard).team;
+    let _: BallotPut = proofs_host::decode(&proofs_host::done(plans.answer(Some(&ann), verbs::TEAM_VOTE, &VoteArgs { task, team, choice: bo.id }, orchard), &verbs::TEAM_VOTE).0);
+    let draft = plans.saved_definition_at("Drafter", orchard);
+    let workflow = plans.vault.owner::<_, pack_work_planning::forms::WorkflowSaved>(verbs::WORKFLOW_SAVE, &pack_work_planning::forms::WorkflowSaveArgs { workflow: None, expected_revision: 0, name: "the almanac chain".into(), definitions: vec![draft], forked_from: None }, orchard).workflow;
     let forecast = ForecastArgs { plan, unit: "tokens".into(), cap: None, left: None };
-    // With the power, in another place: every read answers as if the row were not there.
-    assert_eq!(refused(plans.answer(Some(&elsewhere_reader), verbs::GET, &PlanRef { plan }, elsewhere())).word, words::NO_SUCH_PLAN);
-    assert_eq!(refused(plans.answer(Some(&elsewhere_reader), verbs::FORECAST, &forecast, elsewhere())).word, words::NO_SUCH_PLAN);
-    assert_eq!(refused(plans.answer(Some(&elsewhere_reader), verbs::TEAM_GET, &TeamRef { task, team }, elsewhere())).word, words::NO_SUCH_TEAM);
-    // At the project, without the power: the Gate refuses before the body runs.
-    for reader in [&elsewhere_reader, &no_grant] {
-        for answer in [plans.answer(Some(reader), verbs::GET, &PlanRef { plan }, project()), plans.answer(Some(reader), verbs::FORECAST, &forecast, project()), plans.answer(Some(reader), verbs::TEAM_GET, &TeamRef { task, team }, project())] {
-            let refusal = refused(answer);
-            assert!(!refusal.word.is_under(&pack_work_planning::PACK), "refused by the Gate, not answered by the body: {} ({})", refusal.word, refusal.why);
+    let workflow_ref = pack_work_planning::forms::WorkflowRef { workflow, revision: 0 };
+    // The rows are there for a member of the project: the authorized reads.
+    let seen: pack_work_planning::forms::PlanSeen = proofs_host::decode(&proofs_host::done(plans.answer(Some(&ann), verbs::GET, &PlanRef { plan }, orchard), &verbs::GET).0);
+    let team_read: TeamSeen = proofs_host::decode(&proofs_host::done(plans.answer(Some(&ann), verbs::TEAM_GET, &TeamRef { task, team }, orchard), &verbs::TEAM_GET).0);
+    let quote: ForecastSeen = proofs_host::decode(&proofs_host::done(plans.answer(Some(&ann), verbs::FORECAST, &forecast, orchard), &verbs::FORECAST).0);
+    let chain: pack_work_planning::forms::WorkflowSeen = proofs_host::decode(&proofs_host::done(plans.answer(Some(&ann), verbs::WORKFLOW_GET, &workflow_ref, orchard), &verbs::WORKFLOW_GET).0);
+    assert_eq!((seen.launches.len(), seen.launches[0].children.len(), team_read.ballots.len(), quote.runs, chain.name.as_str()), (1, 1, 1, 1, "the almanac chain"));
+    // The second reader: a member of the sibling project, and of nothing else. And one with no Grant at all.
+    let sibling_reader = plans.member("Eve", Some(vineyard));
+    let no_grant = plans.member("Fay", None);
+    // Where she holds the pack's reads, at her own project, every read answers as if the row were not there.
+    assert_eq!(refused(plans.answer(Some(&sibling_reader), verbs::GET, &PlanRef { plan }, vineyard)).word, words::NO_SUCH_PLAN);
+    assert_eq!(refused(plans.answer(Some(&sibling_reader), verbs::FORECAST, &forecast, vineyard)).word, words::NO_SUCH_PLAN);
+    assert_eq!(refused(plans.answer(Some(&sibling_reader), verbs::TEAM_GET, &TeamRef { task, team }, vineyard)).word, words::NO_SUCH_TEAM);
+    assert_eq!(refused(plans.answer(Some(&sibling_reader), verbs::WORKFLOW_GET, &workflow_ref, vineyard)).word, words::NO_SUCH_WORKFLOW);
+    // At the project itself and at the world around both: no Grant gives the read there, and the Gate says so.
+    for reader in [&sibling_reader, &no_grant] {
+        for place in [orchard, project()] {
+            for answer in [plans.answer(Some(reader), verbs::GET, &PlanRef { plan }, place), plans.answer(Some(reader), verbs::FORECAST, &forecast, place), plans.answer(Some(reader), verbs::TEAM_GET, &TeamRef { task, team }, place), plans.answer(Some(reader), verbs::WORKFLOW_GET, &workflow_ref, place)] {
+                let refusal = refused(answer);
+                assert_eq!(refusal.word.as_str(), "grant.missing_power", "refused by the Gate for the missing Grant, not answered by the body: {}", refusal.why);
+            }
         }
     }
 }
