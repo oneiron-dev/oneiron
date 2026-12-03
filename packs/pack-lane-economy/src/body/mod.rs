@@ -165,7 +165,9 @@ impl LaneBody {
         let proposal = view.get(&proposal_key(lane.id, index)).filter(|row| row.place == cx.place).and_then(|row| row.read_in_form::<ProposalRow>().ok());
         let division = division::divide_period(lane.id, index, &lane.policy, &seats, &tallies, proposal.as_ref().map(|p| p.ceilings.as_slice()))
             .map_err(|refused| Refusal::new(words::DIVISION_REFUSED, format!("the period was not divided: {refused:?}")))?;
-        let digest = Id::of_record(purposes::PERIOD_DIGEST, &division).map_err(|_| unreadable("the division's fields"))?;
+        // The digest names the whole economic snapshot (old `gpu_line/mint.rs`): the bounds, the tallies' cutoff (the
+        // window they were read in) and the division; never the seed.
+        let digest = Id::of_record(purposes::PERIOD_DIGEST, &(start, end, window, &division)).map_err(|_| unreadable("the division's fields"))?;
         // A two-rule period draws its seed at the mint (a write: `core` is at hand); a preview shows none. The commit
         // is stored beside it, and this pack's reads withhold the seed until the period has ended.
         let cohort_seed = match core {
