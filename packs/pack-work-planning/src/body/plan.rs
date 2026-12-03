@@ -10,7 +10,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::hex;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{NewRecord, RecordBody, RecordId, Source, TABLE_ENTITY, WriterClass, record_key};
-use core_pack_api::rows::scope::{Moment, Place, level};
+use core_pack_api::rows::scope::{Axis, Moment, Place, level};
 use core_pack_api::rows::store::{Batch, RowKey};
 use std::collections::BTreeMap;
 
@@ -88,6 +88,13 @@ impl Act<'_> {
                 return Ok(Answer::waiting_on(held));
             }
             written_from.insert(0, task_key(goal));
+        }
+        // A plan cut at a project is written from the project's own row too: it goes with the project's erase.
+        if let Axis::One(project) = self.cx.place.project {
+            let key = RowKey::by_id(TABLE_ENTITY, project);
+            if self.view.get(&key).is_some() {
+                written_from.push(key);
+            }
         }
         written_from.sort();
         written_from.dedup();

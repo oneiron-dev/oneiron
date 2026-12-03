@@ -229,3 +229,32 @@ fn a_withdrawn_plan_is_not_applied_an_applied_plan_is_not_withdrawn_and_a_cut_ov
     assert_eq!(plans.refused(Some(&bea), verbs::CUT, &stranger).word.as_str(), "tasks.no_such_task");
     assert_eq!(plans.rows_of("plan.plan"), before);
 }
+
+#[test]
+fn a_plan_cut_at_a_project_is_read_from_the_world_around_it_applied_only_at_its_own_place_and_erased_with_the_project() {
+    let mut plans = Plans::open();
+    let inner = plans.vault.start_project("the orchard", project().world);
+    assert!(inner.is_inside(&project()) && inner != project(), "a project sits inside its world");
+    let cut = cut_of("orchard relocation", None, vec![spec("build", "dig the trenches", &[])]);
+    let made: forms::Cut = plans.vault.owner(verbs::CUT, &cut, inner);
+    // Read from the world around it: the plan is there, at its own place.
+    let seen = plans.plan(None, made.plan);
+    assert_eq!((seen.place, seen.state), (inner, PlanState::Cut));
+    // Applied from the world around it: refused, so that no task lands outside the plan's place.
+    let refusal = proofs_host::refused(plans.vault.owner_answer(verbs::APPLY, &forms::PlanRef { plan: made.plan }, project()));
+    assert_eq!(refusal.word, words::NOT_AT_THE_PLANS_PLACE, "{}", refusal.why);
+    assert_eq!(plans.rows_of("tasks.task"), 0);
+    let applied: forms::Applied = plans.vault.owner(verbs::APPLY, &forms::PlanRef { plan: made.plan }, inner);
+    let task: pack_tasks::forms::TaskSeen = plans.vault.owner(pack_tasks::verbs::GET, &pack_tasks::forms::TaskRef { task: applied.tasks[0] }, inner);
+    assert_eq!((applied.made, task.line.as_str()), (1, "dig the trenches"), "the task stands at the plan's own place");
+    // Sentence 9, the project's half: the plan is written from the project's own row and goes with its erase.
+    let core_pack_api::rows::scope::Axis::One(project_id) = inner.project else { panic!("a started project's place names it") };
+    assert!(plans.holding(b"orchard relocation").contains(&"memory.record (plan.plan)".to_owned()));
+    plans.vault.erase(&core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, project_id), inner);
+    let left: Vec<String> = plans.stored().into_iter().filter(|(key, row)| key.table.as_str().starts_with("plan.") || row.kind.as_str().starts_with("plan.")).map(|(key, row)| format!("{} ({})", key.table, row.kind)).collect();
+    assert!(left.is_empty(), "rows of the pack left after the project's erase: {left:?}");
+    for words in [&b"orchard relocation"[..], b"dig the trenches"] {
+        let holding = plans.holding(words);
+        assert!(holding.is_empty(), "rows that still hold the erased project's plan: {holding:?}");
+    }
+}

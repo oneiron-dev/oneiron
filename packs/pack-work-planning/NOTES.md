@@ -2,8 +2,8 @@
 
 ## The three numbers (on the builders' machine, three runs each, while other builds ran: load 14 to 22)
 - `cargo check -p pack-work-planning` after a one-line edit: 0.43, 0.45, 0.51 s.
-- `cargo test -p pack-work-planning` after a one-line edit (build and run): 3.07, 3.16, 3.23 s; the 14 doors
-  through the base host run in 1.6 to 2.3 s, the 47 tests of the pure parts in under 0.01 s.
+- `cargo test -p pack-work-planning` after a one-line edit (build and run): 3.07, 3.16, 3.23 s; the 15 doors
+  through the base host run in 1.6 to 2.4 s, the 47 tests of the pure parts in under 0.01 s.
 - Lines of Rust: 6,002, of them 1,627 tests (`tools/check_budget.py`): 4,375 of code. Of the code about 2,060 are
   the pure modules ported before this build (`PORTED.md`); this build added about 2,320 (the body 1,063, the forms
   646, the declaration and the names 390, four pure modules 240) and about 1,000 lines of tests.
@@ -21,7 +21,7 @@
 | 6 | A vote by three members gives three ballots, one count and one pick; the losers' results are archived and still read | PASSED | `gate::a_vote_by_three_members_gives_three_ballots_one_count_and_one_pick_and_the_losers_submissions_are_archived_and_still_read` |
 | 7 | A market's referee is fixed before any member is spawned; a score that does not come from that referee's own run does not count; an override is logged beside it and the award does not move; a member whose share is spent is refused and nothing is written | PASSED IN PART | `gate::a_markets_referee_is_fixed_at_the_start_a_score_from_anyone_else_does_not_count_an_override_is_logged_beside_it_and_moves_no_award_and_a_member_whose_share_is_spent_is_refused_and_nothing_is_written`. Not proved: "before any member is spawned" as an order (the spawn is `agent-dispatch`'s: waits for that pack), and "the referee's own RUN": the referee is the proved caller's identity and the digest fixed at the start; which run an act belongs to waits for G76 |
 | 8 | A second reader with no Grant at the project gets no plan, launch, team or ballot from any read of the pack | PASSED | `gate::a_second_reader_with_no_grant_at_the_project_gets_no_plan_launch_team_or_ballot_from_any_read_of_the_pack` (with the power in another place: "not there"; at the project without it: refused by the Gate) |
-| 9 | Erasing the goal's task or project erases the plan and its launch rows; erasing a task erases its team with its ballots. The declaration has no verb that leaves the Store, and the pack mints no project and gives no Grant | PASSED IN PART | `gate::erasing_the_goals_task_erases_the_plan_and_its_launch_rows_and_erasing_a_task_erases_its_team_with_its_ballots` and `tests::the_declaration_has_no_verb_that_leaves_the_store_and_calls_nothing_that_mints_a_project_or_gives_a_grant`. The erase of a PROJECT is not tried (the set-up has no erase of a place) |
+| 9 | Erasing the goal's task or project erases the plan and its launch rows; erasing a task erases its team with its ballots. The declaration has no verb that leaves the Store, and the pack mints no project and gives no Grant | PASSED | `gate::erasing_the_goals_task_erases_the_plan_and_its_launch_rows_and_erasing_a_task_erases_its_team_with_its_ballots`; the project's half in `owed::a_plan_cut_at_a_project_is_read_from_the_world_around_it_applied_only_at_its_own_place_and_erased_with_the_project` (a plan cut at a project names the project's own row as a source: without that line the plan stays, tried); the last clause in `tests::the_declaration_has_no_verb_that_leaves_the_store_and_calls_nothing_that_mints_a_project_or_gives_a_grant` |
 
 Beside the gate: `owed::an_agents_plan_is_stored_only_after_the_owners_yes_and_its_apply_makes_each_task_once_and_every_ask_below_it_names_the_plans_row`
 (plan mode; it also proves through the base host that a nested call that is held names in `ActInput::binds` the row
@@ -31,8 +31,8 @@ its request is made from), `owed::after_a_close_a_reopen_and_a_tick_a_plan_reads
 the shapes, the withdraw and the keys' bounds.
 
 ## How it is built
-- A PLAN is one record of Memory's (`plan.plan`), written once at the call's place from the goal's task and the rows
-  the cut names. Its id is made from who cut it and by which act, never from its words. Where it stands is read
+- A PLAN is one record of Memory's (`plan.plan`), written once at the call's place from the goal's task, the
+  project's own row (when it is cut at a project) and the rows the cut names. Its id is made from who cut it and by which act, never from its words. Where it stands is read
   from rows written from it: a mark (`plan.mark`: applied with the tasks' ids, withdrawn) and a launch row for each
   launch (`plan.launch_row`). The rows meet as a set: launched says more than applied, applied more than withdrawn.
 - AN APPLY makes the tasks through nested `tasks.create`, blockers first and the smaller key first (the old wave's
@@ -126,7 +126,7 @@ AN ERASE OF A PLAN TAKES THE TASKS MADE FROM IT (they are written from it), with
   folder was not at hand, so no file is shipped; the table that binds the five patterns is (`src/patterns.rs`).
 - The keys `plan.result_in_shared_room` and `plan.pattern.line_bytes_max` of the brief: no code of this pack posts
   a result or reads a pattern file's line from a skill row, so neither is declared.
-- No test with a second machine. No erase of a project.
+- No test with a second machine.
 
 ## The names other packs lean on
 None leans on this pack. Its verbs, forms, kinds, keys and words are in `src/lib.rs` and `src/forms.rs`.
