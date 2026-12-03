@@ -85,7 +85,9 @@ and the count of equal earlier messages of the page (old FIX 12329: the recipien
 lines of one minute from two members, or twice from one, are two ids. Labels KEPT in an id: a clock time (`10:42 AM`)
 and a date (`Mar 4`, `March 4, 2025`). Labels LEFT OUT (they drift as the page is read again): `<n> ago`, `today`,
 `yesterday`. A message whose label turns from a clock time into a date gets a new id: its cursor is lost and its page
-handed on again (above).
+handed on again (above). The count is of the page as it stands (the same page gives the same ids), so an equal earlier
+line that scrolls off the page shifts the count of the copies after it: their ids change in the same way. LinkedIn's
+own ids (BA-1, where the box attributes the rows) have neither limit.
 
 Where it differs from its brief, and why:
 - KINDS: the brief said "no kind". It has two plain tables: `linkedin.seat` (ids: which seat a member's LinkedIn
