@@ -48,8 +48,13 @@ pub struct PeriodRow {
     pub end: Moment,
     /// The policy as it stood at the mint, the seats, the pools and each rule's table.
     pub division: PeriodDivision,
-    /// The fingerprint of `division`: a replay of the same rows gives the same digest.
+    /// The fingerprint of `division`: a replay of the same rows gives the same digest. It covers neither the seed
+    /// nor its commit.
     pub digest: Id,
+    /// A two-rule period only: the commit of the seed its arms take their places by, stored at the mint.
+    pub cohort_seed_commit: Option<Id>,
+    /// The seed itself. A read of this pack shows it only once the period has ended.
+    pub cohort_seed: Option<[u8; 32]>,
 }
 
 /// `lane.seat`: a family's seat. One row for each lane and family; an unseat sets `terms.lapsed_from_period`.

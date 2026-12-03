@@ -10,7 +10,7 @@ use core_pack_api::decls::setting::{SettingPlace, Value};
 use core_pack_api::rows::scope::{Axis, Place};
 use core_pack_api::rows::store::RowKey;
 use pack_lane_economy::arm::{ArmState, InvalidReason, ReviewVerdict, RungEnd, RungState};
-use pack_lane_economy::forms::{InvalidArgs, ProposeArgs, Proposed, AdmitArgs, ArmListArgs, ArmOutcome, ArmSeen, FamilyRef, ForecastArgs, LaneSeen, Nothing, NoticeAbout, PeriodSeen, ReviewArgs, SeatArgs, SeatOutcome, VerdictArgs};
+use pack_lane_economy::forms::{InvalidArgs, PeriodRow, ProposeArgs, Proposed, AdmitArgs, ArmListArgs, ArmOutcome, ArmSeen, FamilyRef, ForecastArgs, LaneSeen, Nothing, NoticeAbout, PeriodSeen, ReviewArgs, SeatArgs, SeatOutcome, VerdictArgs};
 use pack_lane_economy::policy::{RuleRef, ShareRule, Track};
 use pack_lane_economy::room::{Draw, DrawSource};
 use pack_lane_economy::forecast_score::ForecastScoreRow;
@@ -127,6 +127,7 @@ fn lane_preview_and_lane_get_make_no_period_and_a_period_is_made_once_at_the_fir
     let period = minted.period.expect("the first write minted the period");
     assert_eq!((period.index, period.row.digest), (preview.index, preview.row.digest), "the period is the one the preview showed: the same rows give the same digest");
     assert_eq!(seat.from_period, period.index, "a late floor: the seat is funded from the period it was asked in");
+    assert_eq!((period.row.cohort_seed_commit, period.row.cohort_seed), (None, None), "a period of one rule draws no seed");
     assert_eq!(minted.seats[0].terms.late_floor, Some((period.index, 2_000)));
     // The same ask again answers the seat; a second write in the period mints nothing more.
     let replay: SeatOutcome = vault.owner(verbs::SEAT, &SeatArgs { family: family(1), track: Track::Demand }, lane);
@@ -443,4 +444,32 @@ fn an_arm_holds_its_first_allowance_from_its_admit_and_an_admit_that_does_not_fi
     let fits: ArmOutcome = vault.owner(verbs::ADMIT, &third, lane);
     assert_eq!(fits.arm_state, ArmState::Open);
     assert_eq!(stored(&mut vault, &kinds::ARM).len(), 3);
+}
+
+/// The division's rule for two rules in force: the market pool is halved, and the period's seed is drawn at its
+/// mint; its commit is stored, and the seed is hidden from a read until the period has ended.
+#[test]
+fn a_period_of_two_rules_stores_the_commit_of_its_seed_and_a_read_shows_the_seed_only_once_the_period_has_ended() {
+    let (mut vault, lane) = a_lane();
+    set_at(&mut vault, lane, keys::RULE, Value::List(vec![Value::Name(Name::new("payoff")), Value::Name(Name::new("even"))]));
+    let preview: PeriodSeen = vault.owner(verbs::PREVIEW, &Nothing {}, lane);
+    assert_eq!((preview.row.cohort_seed_commit, preview.row.cohort_seed), (None, None), "a preview draws nothing");
+    let _: SeatOutcome = vault.owner(verbs::SEAT, &SeatArgs { family: family(1), track: Track::Demand }, lane);
+    let during: LaneSeen = vault.owner(verbs::GET, &Nothing {}, lane);
+    let period = during.period.expect("the minted period");
+    let tables = &period.row.division.tables;
+    assert_eq!(tables.len(), 2);
+    assert_eq!(tables[0].pool_secs + tables[1].pool_secs + period.row.division.split_remainder, period.row.division.market_pool, "the market pool is halved between the two rules");
+    let commit = period.row.cohort_seed_commit.expect("the commit of the seed is stored at the mint");
+    assert_eq!(period.row.cohort_seed, None, "the seed is hidden while the period runs");
+    // The stored row holds the seed the commit was made of.
+    let stored_period: Vec<PeriodRow> = vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::PERIOD).map(|(_, row)| row.read_in_form::<PeriodRow>().expect("the stored form")).collect();
+    vault.reopen();
+    let seed = stored_period[0].cohort_seed.expect("the seed is kept in the period's row");
+    assert_eq!(pack_lane_economy::cohort::cohort_seed_commit(&seed), commit);
+    // Once the period has ended a read shows it, and it is the seed of the commit.
+    vault.tick_after(DAY_MS);
+    let after: LaneSeen = vault.owner(verbs::GET, &Nothing {}, lane);
+    let ended = after.period.expect("the period, still the newest: a read mints none");
+    assert_eq!((ended.index, ended.row.cohort_seed), (period.index, Some(seed)));
 }

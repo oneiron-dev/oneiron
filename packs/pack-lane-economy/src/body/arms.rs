@@ -13,7 +13,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, Row, RowKey, View};
-use core_pack_api::{ActContext, Answer, armed_about};
+use core_pack_api::{ActContext, Answer, CoreCalls, armed_about};
 
 /// A review and a notice are keyed under their arm (`<arm>/<part>`): an erase of the arm takes them.
 fn review_key(arm: Id, rung: u8) -> RowKey {
@@ -56,9 +56,9 @@ impl LaneBody {
 
     /// `lane.arm.admit`: the contract is fixed here, and the arm holds its first allowance from now (a re-run of
     /// a closed arm's contract holds none). The arm's id is the act's: the same act again answers the same arm.
-    pub(super) fn admit(&self, cx: &ActContext, view: &dyn View, args: AdmitArgs) -> Result<Answer, Refusal> {
+    pub(super) fn admit(&self, cx: &ActContext, view: &dyn View, args: AdmitArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let lane = self.lane(cx)?;
-        let now = self.period_at(cx, view, &lane, cx.at)?;
+        let now = self.period_at(cx, view, &lane, cx.at, Some(core))?;
         let ask = AdmitAsk {
             lane: lane.id,
             family: args.family,
@@ -152,9 +152,9 @@ impl LaneBody {
 
     /// `lane.arm.forecast`: the chance that the rung passes, by the arm's own runner, once, before the rung's
     /// first claim (#10437: late when a claim was EVER made at that arm and rung). It moves no allowance.
-    pub(super) fn forecast(&self, cx: &ActContext, view: &dyn View, args: ForecastArgs) -> Result<Answer, Refusal> {
+    pub(super) fn forecast(&self, cx: &ActContext, view: &dyn View, args: ForecastArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let lane = self.lane(cx)?;
-        let now = self.period_at(cx, view, &lane, cx.at)?;
+        let now = self.period_at(cx, view, &lane, cx.at, Some(core))?;
         let (key, stored, mut row) = self.arm(cx, view, args.arm)?;
         if cx.actor.id != row.runner {
             return Err(Refusal::new(words::FORECAST_REFUSED, "a rung's forecast is written by the arm's own runner"));
@@ -197,9 +197,9 @@ impl LaneBody {
 
     /// `lane.arm.kill`, `.hold`, `.invalid`, `.promote`: the lead's verdict on the arm's current rung, in one write.
     /// A promote waits for its review, and the job that says the review is overdue is armed for the arm.
-    pub(super) fn verdict(&self, cx: &ActContext, view: &dyn View, args: VerdictArgs, decision: Decision) -> Result<Answer, Refusal> {
+    pub(super) fn verdict(&self, cx: &ActContext, view: &dyn View, args: VerdictArgs, decision: Decision, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let lane = self.lane(cx)?;
-        let now = self.period_at(cx, view, &lane, cx.at)?;
+        let now = self.period_at(cx, view, &lane, cx.at, Some(core))?;
         arm::check_verdict_shape(&decision, usize::try_from(args.numbers).unwrap_or(usize::MAX), &args.text, args.names_result).map_err(refused)?;
         let (key, stored, mut row) = self.arm(cx, view, args.arm)?;
         let Some(rung) = usize::from(args.rung).checked_sub(1).and_then(|at| row.rungs.get(at)).filter(|_| usize::from(args.rung) == row.rungs.len()) else {
@@ -227,9 +227,9 @@ impl LaneBody {
     /// verdict's author or the declared runner; a confirm opens the next rung (or the arm succeeds) and sends nothing.
     // NEED G76: "not by" is checked here on the proved actor's id. The declared runner under a second credential,
     // a lead of the lane (a Grant this body cannot read) and the reserver of a claim (no claim is built) are not checked.
-    pub(super) fn review_settle(&self, cx: &ActContext, view: &dyn View, args: ReviewArgs) -> Result<Answer, Refusal> {
+    pub(super) fn review_settle(&self, cx: &ActContext, view: &dyn View, args: ReviewArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let lane = self.lane(cx)?;
-        let now = self.period_at(cx, view, &lane, cx.at)?;
+        let now = self.period_at(cx, view, &lane, cx.at, Some(core))?;
         if !arm::is_sha256_hex(&args.evidence_sha256) {
             return Err(refused(ArmRefused::VerdictShape));
         }

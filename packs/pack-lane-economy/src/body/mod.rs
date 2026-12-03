@@ -125,8 +125,9 @@ impl LaneBody {
 
     /// The period that holds `at`, as the rows give it: the newest minted period while it has not ended, else the
     /// division of the next one under the policy in force (made once, at the first write inside it: `mint` holds
-    /// that write, and a read drops it). The same rows and the same moment give the same period.
-    pub(crate) fn period_at(&self, cx: &ActContext, view: &dyn View, lane: &Lane, at: Moment) -> Result<PeriodNow, Refusal> {
+    /// that write, and a read drops it). The same rows and the same moment give the same division; a write hands
+    /// `core` in, a read hands `None`.
+    pub(crate) fn period_at(&self, cx: &ActContext, view: &dyn View, lane: &Lane, at: Moment, core: Option<&dyn CoreCalls>) -> Result<PeriodNow, Refusal> {
         let newest = rows::<PeriodRow>(view, cx, &kinds::PERIOD, lane.id).pop().and_then(|(key, _, row)| Some((index_of(&key)?, row)));
         if let Some((index, row)) = newest.clone().filter(|(_, row)| at < row.end) {
             return Ok(PeriodNow { index, row, mint: Batch::new(), minted: true });
@@ -150,7 +151,13 @@ impl LaneBody {
         let division = division::divide_period(lane.id, index, &lane.policy, &seats, &tallies, proposal.as_ref().map(|p| p.ceilings.as_slice()))
             .map_err(|refused| Refusal::new(words::DIVISION_REFUSED, format!("the period was not divided: {refused:?}")))?;
         let digest = Id::of_record(purposes::PERIOD_DIGEST, &division).map_err(|_| unreadable("the division's fields"))?;
-        let row = PeriodRow { start, end, division, digest };
+        // A two-rule period draws its seed at the mint (a write: `core` is at hand); a preview shows none. The commit
+        // is stored beside it, and this pack's reads withhold the seed until the period has ended.
+        let cohort_seed = match core {
+            Some(core) if lane.policy.rules.len() == 2 => Some(core.act_random()?),
+            _ => None,
+        };
+        let row = PeriodRow { start, end, division, digest, cohort_seed_commit: cohort_seed.as_ref().map(crate::cohort::cohort_seed_commit), cohort_seed };
         let key = period_key(lane.id, index);
         let mint = Batch::new().expect(key.clone(), Expected::Absent).put(draft(key, &kinds::PERIOD, cx, &row));
         Ok(PeriodNow { index, row, mint, minted: false })
@@ -161,7 +168,13 @@ impl LaneBody {
     /// `lane.get`: the lane at the call's place. It mints nothing.
     fn get(&self, cx: &ActContext, view: &dyn View) -> Result<Answer, Refusal> {
         let lane = self.lane(cx)?;
-        let period = rows::<PeriodRow>(view, cx, &kinds::PERIOD, lane.id).pop().and_then(|(key, _, row)| Some(PeriodSeen { index: index_of(&key)?, row, minted: true }));
+        let period = rows::<PeriodRow>(view, cx, &kinds::PERIOD, lane.id).pop().and_then(|(key, _, mut row)| {
+            // The seed of a two-rule period is withheld until the period has ended.
+            if cx.at < row.end {
+                row.cohort_seed = None;
+            }
+            Some(PeriodSeen { index: index_of(&key)?, row, minted: true })
+        });
         let seen = LaneSeen {
             lane: lane.id,
             period,
@@ -175,9 +188,9 @@ impl LaneBody {
     /// `lane.preview`: the NEXT period as the rows and the keys would divide it now. It writes nothing.
     fn preview(&self, cx: &ActContext, view: &dyn View) -> Result<Answer, Refusal> {
         let lane = self.lane(cx)?;
-        let now = self.period_at(cx, view, &lane, cx.at)?;
+        let now = self.period_at(cx, view, &lane, cx.at, None)?;
         // With the current period minted, the next one is the period that holds its end.
-        let next = if now.minted { self.period_at(cx, view, &lane, now.row.end)? } else { now };
+        let next = if now.minted { self.period_at(cx, view, &lane, now.row.end, None)? } else { now };
         Ok(answer(&PeriodSeen { index: next.index, row: next.row, minted: false }, Batch::new()))
     }
 
@@ -188,7 +201,7 @@ impl LaneBody {
     /// reserve while one is left, and a new idea takes a free slot of the new-idea pool or is refused.
     fn seat(&self, cx: &ActContext, view: &dyn View, args: SeatArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let lane = self.lane(cx)?;
-        let now = self.period_at(cx, view, &lane, cx.at)?;
+        let now = self.period_at(cx, view, &lane, cx.at, Some(core))?;
         // A lead's cap and a seat's floor are the policy in force: the minted period's. An edit applies from the next mint.
         let (period, next) = (&now.row.division, now.index.checked_add(1).ok_or_else(|| policy_refused(keys::PERIOD.as_str()))?);
         let seats = rows::<SeatRow>(view, cx, &kinds::SEAT, lane.id);
@@ -250,9 +263,9 @@ impl LaneBody {
     }
 
     /// `lane.family.unseat`: the seat is funded for the last time in the period that stands.
-    fn unseat(&self, cx: &ActContext, view: &dyn View, args: FamilyRef) -> Result<Answer, Refusal> {
+    fn unseat(&self, cx: &ActContext, view: &dyn View, args: FamilyRef, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let lane = self.lane(cx)?;
-        let now = self.period_at(cx, view, &lane, cx.at)?;
+        let now = self.period_at(cx, view, &lane, cx.at, Some(core))?;
         let key = seat_key(lane.id, args.family);
         let (row, mut seat) = read_row::<SeatRow>(view, cx, &key).ok_or_else(|| Refusal::new(words::NO_SUCH_SEAT, "the family holds no seat on this lane"))?;
         let next = now.index.saturating_add(1);
@@ -266,12 +279,12 @@ impl LaneBody {
 
     /// `lane.plan.propose`: the ceilings of the families for the next period (#10524). One standing proposal for
     /// each lane and period; a later one replaces it. The mint checks it, and else falls back to the rule's own.
-    fn propose(&self, cx: &ActContext, view: &dyn View, args: ProposeArgs) -> Result<Answer, Refusal> {
+    fn propose(&self, cx: &ActContext, view: &dyn View, args: ProposeArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let lane = self.lane(cx)?;
         if args.ceilings.len() > PROPOSAL_CEILING {
             return Err(unreadable(&format!("a proposal of more than {PROPOSAL_CEILING} families")));
         }
-        let now = self.period_at(cx, view, &lane, cx.at)?;
+        let now = self.period_at(cx, view, &lane, cx.at, Some(core))?;
         let period = now.index.saturating_add(1);
         let key = proposal_key(lane.id, period);
         let batch = now.mint.put(draft(key, &kinds::PROPOSAL, cx, &ProposalRow { period, ceilings: args.ceilings, by: cx.actor.id }));
@@ -322,18 +335,18 @@ impl CompiledBody for LaneBody {
             n if n == &verbs::ARM_LIST => self.arm_list(cx, view, self.args(n, cx, input)?),
             n if n == &verbs::FORECAST_SCORE => self.args::<crate::forms::Nothing>(n, cx, input).and_then(|_| self.forecast_score(cx, view)),
             n if n == &verbs::SEAT => self.seat(cx, view, self.args(n, cx, input)?, core),
-            n if n == &verbs::UNSEAT => self.unseat(cx, view, self.args(n, cx, input)?),
-            n if n == &verbs::PROPOSE => self.propose(cx, view, self.args(n, cx, input)?),
-            n if n == &verbs::ADMIT => self.admit(cx, view, self.args(n, cx, input)?),
-            n if n == &verbs::FORECAST => self.forecast(cx, view, self.args(n, cx, input)?),
-            n if n == &verbs::KILL => self.verdict(cx, view, self.args(n, cx, input)?, crate::arm::Decision::Kill),
-            n if n == &verbs::HOLD => self.verdict(cx, view, self.args(n, cx, input)?, crate::arm::Decision::Hold),
-            n if n == &verbs::PROMOTE => self.verdict(cx, view, self.args(n, cx, input)?, crate::arm::Decision::Promote),
+            n if n == &verbs::UNSEAT => self.unseat(cx, view, self.args(n, cx, input)?, core),
+            n if n == &verbs::PROPOSE => self.propose(cx, view, self.args(n, cx, input)?, core),
+            n if n == &verbs::ADMIT => self.admit(cx, view, self.args(n, cx, input)?, core),
+            n if n == &verbs::FORECAST => self.forecast(cx, view, self.args(n, cx, input)?, core),
+            n if n == &verbs::KILL => self.verdict(cx, view, self.args(n, cx, input)?, crate::arm::Decision::Kill, core),
+            n if n == &verbs::HOLD => self.verdict(cx, view, self.args(n, cx, input)?, crate::arm::Decision::Hold, core),
+            n if n == &verbs::PROMOTE => self.verdict(cx, view, self.args(n, cx, input)?, crate::arm::Decision::Promote, core),
             n if n == &verbs::INVALID => {
                 let args: crate::forms::InvalidArgs = self.args(n, cx, input)?;
-                self.verdict(cx, view, args.verdict, crate::arm::Decision::Invalid(args.reason))
+                self.verdict(cx, view, args.verdict, crate::arm::Decision::Invalid(args.reason), core)
             }
-            n if n == &verbs::REVIEW_SETTLE => self.review_settle(cx, view, self.args(n, cx, input)?),
+            n if n == &verbs::REVIEW_SETTLE => self.review_settle(cx, view, self.args(n, cx, input)?, core),
             n if n == &jobs::REVIEW_OVERDUE => self.review_overdue(cx, view, input),
             other => Err(no_such_entry(other)),
         }
