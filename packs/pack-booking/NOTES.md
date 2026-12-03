@@ -109,7 +109,12 @@ reader (sentence 8's test); an erase with the body switched off (the same test).
   yes. A no to the put leaves no event and no booking
   (`readers::a_confirm_by_a_caller_for_whom_calendars_put_asks_waits_on_it_and_after_the_yes_books_once_on_its_event_and_after_a_no_leaves_none`;
   run red before: the press ended refused `booking.calendar_no_answer`). The move and the cancel ask the same at
-  their write's place (after the same reads); NO DOOR proves a held move or a held cancel yet. Left: a resumed
+  their write's place (after the same reads); their write's answer, made from the event's row, is handed as done
+  and not at hand, so the move reads the event's revision again and the cancel takes the one it read
+  (`readers::a_move_by_a_caller_for_whom_calendars_put_asks_waits_on_it_and_after_the_yes_moves_the_same_event_once`,
+  `readers::a_cancel_by_a_caller_for_whom_calendars_cancel_asks_waits_on_it_and_after_the_yes_cancels_once_as_the_visitors`;
+  both run red before: `booking.calendar_no_answer`). A confirm's put of a new event is handed its answer; were it
+  held back, the confirm would end refused (it cannot name the event otherwise). Left: a resumed
   confirm whose slot binds no host any more (an event put at the place while it waited) is refused
   `booking.slot_taken` and the event its put wrote stands.
 - MEMORY REFUSES AN ORIGIN THAT HOLDS THE ROW'S OWN WORDS. The entities' origins are fingerprints of what they are
