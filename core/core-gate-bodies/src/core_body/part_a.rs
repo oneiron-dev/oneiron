@@ -415,6 +415,7 @@ pub(crate) mod testing {
                 large_bytes_of: &*self.large_bytes_of,
                 parent_fields: &[],
                 called_by: None,
+                children_in_vault: &|_, _| Vec::new(),
             }
         }
 
