@@ -60,7 +60,7 @@ of seconds of this pack stands in for that line.
 | 5 | an unknown end: the hold stays; a late receipt charges it; the Owner's write-off | NOT PASSED | G57 |
 | 6 | the admitter, the verdict's author, the reserver, the declared runner (also under a second credential) and a lead cannot confirm a promote; a reviewer who is none of them can; the confirm opens the next rung and publishes nothing | NOT PASSED as a whole | G76, LANE-N5, G57. Proved with three distinct proved actors, each refused with what it is (`the arm's admitter`, `the verdict's author`, `the declared runner`), an independent reviewer confirms, the next rung opens, the pack declares no port and no request: `the_arms_admitter_the_verdicts_author_and_the_declared_runner_cannot_confirm_a_promote_and_a_reviewer_who_is_none_of_them_can_and_the_confirm_opens_the_next_rung`. The lane's LEAD is refused by the body (read through `project.read_seats`), but no door can seat a lead (LANE-N5). The runner under a second credential is G76; the one who reserved a claim is added where claims exist (G57). |
 | 7 | after a close and a reopen one tick releases a claim whose order did not start, once; `lane.preview` and `lane.get` make no period | NOT PASSED as a whole | First half: G57. Second half PASSED: `lane_preview_and_lane_get_make_no_period_and_a_period_is_made_once_at_the_first_write_inside_it`. The same promise of a job (close, reopen, one tick, once) is proved for the job this build has: `after_a_close_and_a_reopen_one_tick_writes_the_notice_of_an_overdue_review_once`. |
-| 8 | a member with no role on the lane reads no period, arm or claim of it; an erase of a family reaches its seats, arms, claims and reviews | NOT PASSED as a whole | First half PASSED: `a_member_with_no_role_on_the_lane_reads_no_period_and_no_arm_of_it`. Second half for the LANE'S PROJECT PASSED: `an_erase_of_the_lanes_project_takes_every_row_of_the_lane_with_the_packs_body_switched_off` (every row is written through Memory's `put_table_row` naming the lane's project; a scan of every stored row after the erase, body off). For the FAMILY: need LANE-N2 as narrowed (the family's project is not shown at the lane's place; a seat row is no source). The kinds keep the table shape: the Entity and Record shapes of section 2 are NOT DONE. |
+| 8 | a member with no role on the lane reads no period, arm or claim of it; an erase of a family reaches its seats, arms, claims and reviews | NOT PASSED as a whole | First half PASSED: `a_member_with_no_role_on_the_lane_reads_no_period_and_no_arm_of_it`. Second half for the LANE'S PROJECT PASSED: `an_erase_of_the_lanes_project_takes_every_row_of_the_lane_with_the_packs_body_switched_off`. For the FAMILY, its seats and arms PASSED: `an_erase_of_a_seated_familys_project_takes_its_seat_with_the_packs_body_switched_off` (the seat is keyed `<family>/<lane>` and its kind goes with `project.project`) and `an_erase_of_a_seated_familys_project_takes_its_arms_and_their_words_with_the_packs_body_switched_off` (every write of an arm names the seat as a source; the arm's reviews, notices and claims go with the arm by their keys); a review under a family's erase is not tried in its own door. NOT DONE: the brief's Entity and Record shapes (section 2); the period row keeps the ids of seated families until the lane's project is erased (the brief: erased with the lane's project). |
 | 9 | the losses: no hold on a line of money on the owner's machines; the Owner takes an offer back by one Setting and his next order runs | NOT PASSED as a whole | Money: G57 (nothing of this build takes any hold; the pack declares no money effect). The owner locked out: PASSED in the test of sentence 3 (the vault's list emptied, his next order on that machine is placed). The take-back: the Owner removes the offer from `lane.managed_offers` at the vault, then from the lane's `lane.offers`. |
 
 The pure parts, as properties (`src/tests.rs`): no sequence of asks for room overdraws a pool; the same seats and
@@ -165,8 +165,10 @@ NOT kept, each with its reason:
   written through Memory's `put_table_row` naming the lane's project (an Entity of Memory's) as its source, so the
   Owner's erase of the lane's project takes them all with the body switched off (proved by a scan of every stored
   row). NOT DONE: the brief's shapes (`lane.period`, `lane.arm`, `lane.claim` Entities; `lane.seat`, `lane.review`,
-  `lane.notice` Records), so the core's search does not find an arm by its title; and the FAMILY as a source (need
-  LANE-N2, narrowed: its project is not shown at the lane's place, and a row of a pack's table is no source).
+  `lane.notice` Records), so the core's search does not find an arm by its title. The FAMILY's erase reaches its
+  seat by the seat's key (`KindDecl::goes_with` of `project.project`) and its arms by their lineage from the seat
+  (`put_table_row_in_batch` takes a standing row of the pack's own table as a source); `bind_goes_with` binds only an
+  Entity or a Record that stands, so it waits for those shapes.
 - An arm's id is its logical key (the lane, the family, the contract it pins, the arm it supersedes): the admit's own
   rules leave one arm for each, so the same admit on two machines is one row. An arm's key is that id alone, so its
   reviews and notices go with its erase; the price is that a read of a lane's arms scans the arms' table and keeps
@@ -200,9 +202,11 @@ NOT kept, each with its reason:
 - The Owner's erase of an arm's row takes the row (its title, contract path, runner model, ledger ids, card digest,
   each rung's verdict with its text, numbers, result and evidence digests) and, by `erased_with`, its reviews, its
   notices and (when built) its claims: all are keyed `<arm>/<part>`. Proved by a scan for the title, body off.
-- The erase of a FAMILY's project reaches none of the lane's rows about it (need LANE-N2, narrowed). Until then the
-  arm's and the seat's rows keep the ids of the actors who admitted, judged, reviewed and seated (the old code
-  scrubbed them on a person's erase: NOT DONE).
+- The erase of a FAMILY's project takes its seat on every lane (the seat's kind goes with `project.project`, keyed
+  `<family>/<lane>`) and, by their lineage from the seat, the family's arms with their reviews, notices and claims.
+  It does not reach the period rows, which keep the ids of the seated families until the lane's project is erased.
+  The arm's and the seat's rows keep the ids of the actors who admitted, judged, reviewed and seated (the old code
+  scrubbed them on a person's erase: NOT DONE, need LANE-N8).
 - What stays while the lane stands: `lane.period` (the policy, ids of families and seats, seconds, a two-rule
   period's seed of random bytes, stored in clear until its end: need LANE-N6), `lane.seat` (ids, a track, the actor
   who seated, the seats it replaced in the period), `lane.proposal` (ids and seconds).
