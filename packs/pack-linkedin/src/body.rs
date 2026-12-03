@@ -578,18 +578,13 @@ fn pull_plan(request: PullRequest, view: &dyn View, cx: &ActContext, core: &dyn 
         let other_member = |from: &str| page.members.iter().any(|(_, other)| other.eq_ignore_ascii_case(from));
         attributed.into_iter().filter(|(_, from)| other_member(from)).map(|(message, from)| PulledMessage { id: message.id, from, text: message.text }).collect()
     };
-    // THE CURSOR: what stands up to its LAST copy on the page was handed on before and is skipped (two equal lines of
-    // one minute share one page-text id). A cursor the page does not show hands on nothing and stays: what it would
-    // hand on may have been handed on before, and `channels.land` does not take an id twice yet. `more` is then
-    // false: the form has no word for "not known", and a pull that says `more` would only meet the same cursor
-    // again. The cursor moves only over what is handed on; a page cut at the ceiling says so (`more`).
-    let start = match &request.cursor {
-        None => 0,
-        Some(cursor) => match seen.iter().rposition(|message| &message.id == cursor) {
-            Some(at) => at + 1,
-            None => return answer(&Pulled { bytes: encode_form(&PulledPage { thread, messages: Vec::new() }), cursor: request.cursor, more: false }, Batch::new()),
-        },
-    };
+    // THE CURSOR is the last message handed on (old LC/inbox_sync.rs: a message is handed on once BY ITS ID, not by
+    // its place on the page): what stands up to it is skipped. A pull never stalls in silence: a cursor the page
+    // does not show (its message deleted, more new messages than one look shows) hands on the page as it stands and
+    // moves the cursor to its last id; `channels.land` drops by its id what was handed on before (until it stands, a
+    // lost cursor hands a page again: NOTES.md). `Pulled` has no word for a lost cursor (NAMES-GAP[channels]). The
+    // cursor moves only over what is handed on; a page cut at the ceiling says so (`more`).
+    let start = request.cursor.as_ref().and_then(|cursor| seen.iter().rposition(|message| &message.id == cursor)).map_or(0, |at| at + 1);
     let more = seen.len().saturating_sub(start) > MAX_PULLED_MESSAGES;
     let messages: Vec<PulledMessage> = seen.into_iter().skip(start).take(MAX_PULLED_MESSAGES).collect();
     let cursor = messages.last().map(|message| message.id.clone()).or(request.cursor);

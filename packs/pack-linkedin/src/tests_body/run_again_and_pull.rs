@@ -181,19 +181,21 @@ fn a_pull_takes_linkedins_own_ids_and_a_display_name_two_members_share_names_nob
     assert_eq!((index.get("ada example"), index.get("bo sample")), (Some(&None), Some(&Some("bo-sample".to_string()))));
 }
 
-/// LOW body.rs:562 (the third mend's reading): the cursor is found by its LAST copy on the page (two equal lines of
-/// one minute share one page-text id), and a cursor the page does not show hands on nothing and stays: a message
-/// handed on before is never handed on again. `more` is then false: the form has no word for "not known".
+/// HIGH body.rs:590 (the fourth reading): a pull never stalls in silence. A cursor the page does not show (its
+/// message deleted, more new messages than one look shows) hands on the page as it stands and moves the cursor to the
+/// page's last id; the next pull hands on what came since. What is handed on twice is `channels.land`'s to drop by
+/// its id.
 #[test]
-fn a_pull_finds_its_cursor_by_its_last_copy_and_a_cursor_off_the_page_hands_on_nothing() {
+fn a_cursor_off_the_page_hands_on_the_page_as_it_stands_and_the_next_pull_goes_on() {
     let mut bench = Bench::new(Site::Shows);
     let pull = |bench: &mut Bench, cursor: &str| -> (Vec<String>, Option<String>, bool) {
         let pulled: Pulled = bench.run(&verbs::PULL_PLAN, &PullRequest { identity: id("identity"), from: ME.1.into(), cursor: Some(cursor.to_owned()) }, Vec::new()).unwrap();
         let page: PulledPage = postcard::from_bytes(&pulled.bytes).unwrap();
         (page.messages.into_iter().map(|m| m.id).collect(), pulled.cursor, pulled.more)
     };
-    bench.core.messages.borrow_mut().push((ADA.0, ADA.1, "Are you free on Thursday?".into(), "urn:li:msg:1".into()));
     bench.core.messages.borrow_mut().push((ADA.0, ADA.1, "And Friday?".into(), "urn:li:msg:2".into()));
-    assert_eq!(pull(&mut bench, "urn:li:msg:1"), (vec!["urn:li:msg:2".to_string()], Some("urn:li:msg:2".to_string()), false), "the second copy of the cursor is not handed on");
-    assert_eq!(pull(&mut bench, "urn:li:msg:gone"), (Vec::new(), Some("urn:li:msg:gone".to_string()), false), "a cursor off the page hands on nothing and stays");
+    let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+    assert_eq!(pull(&mut bench, "urn:li:msg:gone"), (ids(&["urn:li:msg:1", "urn:li:msg:2"]), Some("urn:li:msg:2".to_string()), false), "a cursor off the page hands on the page and moves");
+    bench.core.messages.borrow_mut().push((ADA.0, ADA.1, "Or Monday?".into(), "urn:li:msg:3".into()));
+    assert_eq!(pull(&mut bench, "urn:li:msg:2"), (ids(&["urn:li:msg:3"]), Some("urn:li:msg:3".to_string()), false), "the next pull hands on what came since");
 }
