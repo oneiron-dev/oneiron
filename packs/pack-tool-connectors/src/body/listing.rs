@@ -65,14 +65,21 @@ pub(crate) struct Listing {
     pub tools: Vec<Listed>,
 }
 
-/// The host and the path of an endpoint: an `http` or `https` address with a host and no login in it.
+/// The host and the path of an endpoint: an `https` address with a host, the default port and no login in it. A
+/// request names its host alone (`RequestFrame` carries no scheme and no port: the base host's route for the host
+/// decides both), so an address that names another scheme or port is refused, never sent somewhere else.
 pub(crate) fn endpoint_parts(endpoint: &str) -> Result<(String, String), Refusal> {
-    let bad = || refuse(words::INPUT_UNREADABLE, "the server's address is not an http or https address with a host and no login in it");
+    let bad = || refuse(words::INPUT_UNREADABLE, "the server's address is not an https address with a host, the default port and no login in it (a request names no scheme and no port)");
     let url = url::Url::parse(endpoint).map_err(|_| bad())?;
-    if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() {
+    if url.scheme() != "https" || url.port().is_some() || !url.username().is_empty() || url.password().is_some() {
         return Err(bad());
     }
     Ok((url.host_str().ok_or_else(bad)?.to_owned(), url.path().to_owned()))
+}
+
+/// The query pairs of an endpoint as the Owner typed it: they travel with every request to it.
+fn endpoint_query(endpoint: &str) -> Vec<(String, String)> {
+    url::Url::parse(endpoint).map(|url| url.query_pairs().map(|(name, value)| (name.into_owned(), value.into_owned())).collect()).unwrap_or_default()
 }
 
 /// One POST of a JSON-RPC message to a tool server (old `connector_call_host/json_wire.rs`): the content type, what
@@ -82,7 +89,7 @@ pub(crate) fn json_rpc_frame(endpoint: &str, revision: &str, message: &Value) ->
     crate::qualification_receipt::validate_protocol_revision(revision).map_err(|why| refuse(words::INPUT_UNREADABLE, why))?;
     let mut headers: Vec<(String, String)> = reply_wire::json_post_headers(None).into_iter().map(|(name, value)| (name.to_owned(), value)).collect();
     headers.push(("mcp-protocol-version".to_owned(), revision.to_owned()));
-    Ok(RequestFrame { host, method: "POST".into(), path, headers, body: serde_json::to_vec(message).expect("a JSON value encodes"), ..RequestFrame::default() })
+    Ok(RequestFrame { host, method: "POST".into(), path, query: endpoint_query(endpoint), headers, body: serde_json::to_vec(message).expect("a JSON value encodes"), ..RequestFrame::default() })
 }
 
 /// The tools of a tool server's answer to `tools/list`: for each its name, description, `inputSchema`,
@@ -350,6 +357,18 @@ pub(crate) fn with_shape(tool: ToolRow, shape: ToolShape) -> ToolRow {
 
 #[cfg(test)]
 mod tests {
+
+    /// A tool server's frame keeps the endpoint's query; an address the frame cannot carry (another scheme, an
+    /// explicit port) is refused, not sent to the host's default route (reading MED, listing.rs:36).
+    #[test]
+    fn a_tool_servers_frame_keeps_the_endpoints_query_and_an_address_it_cannot_carry_is_refused() {
+        let frame = json_rpc_frame("https://tools.example/mcp?tenant=t1", "2025-06-18", &json!({})).expect("a frame");
+        assert_eq!((frame.host.as_str(), frame.path.as_str(), frame.query.clone()), ("tools.example", "/mcp", vec![("tenant".to_owned(), "t1".to_owned())]));
+        for endpoint in ["http://tools.example/mcp", "https://tools.example:8443/mcp", "https://user@tools.example/mcp"] {
+            assert!(endpoint_parts(endpoint).is_err(), "{endpoint}");
+        }
+    }
+
     use super::*;
 
     /// A tool server's answer to `tools/list` (the protocol's own shape: `result.tools[]` with `name`,
