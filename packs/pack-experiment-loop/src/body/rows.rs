@@ -69,7 +69,11 @@ pub const ID_BYTES: usize = 33;
 pub struct CampaignRow {
     pub target: Target,
     pub goal: RowKey,
+    /// The revision of the goal as its caller names it: what a verdict is said for.
     pub goal_revision: u64,
+    /// The version of the goal's own row as the opening act was shown it: the pin. A goal whose row is another row
+    /// now has moved, whatever number a caller gives it.
+    pub goal_version: Id,
     pub axes: Vec<AxisPinned>,
     pub incumbent: VersionHash,
     pub scorer: Scorer,
@@ -221,10 +225,11 @@ pub fn row_named(key: &RowKey) -> Id {
     Id::of(PURPOSE_ROW_NAMED, &[&bytes_of(key)])
 }
 
-/// One campaign for a thing, a goal's revision, an incumbent and the campaign it replaces: the same rows give the
-/// same id, so an open said twice is one campaign.
-pub fn campaign_id(target: &Target, goal: &RowKey, goal_revision: u64, incumbent: &VersionHash, replaces: Option<Id>) -> Id {
-    Id::of(PURPOSE_CAMPAIGN, &[&bytes_of(target), &bytes_of(goal), &goal_revision.to_be_bytes(), incumbent, &bytes_of(&replaces)])
+/// One campaign for a thing, a goal's revision and the goal's row as it stands, an incumbent and the campaign it
+/// replaces: the same rows give the same id, so an open said twice is one campaign, and an open on a goal that
+/// moved is another.
+pub fn campaign_id(target: &Target, goal: &RowKey, goal_revision: u64, goal_version: Id, incumbent: &VersionHash, replaces: Option<Id>) -> Id {
+    Id::of(PURPOSE_CAMPAIGN, &[&bytes_of(target), &bytes_of(goal), &goal_revision.to_be_bytes(), &goal_version.to_stored(), incumbent, &bytes_of(&replaces)])
 }
 
 /// A cohort is cut by one act: a repeat of the act names the same cohort.

@@ -188,6 +188,7 @@ pub(crate) fn measure(call: &Call, args: ScoreArgs) -> Result<Answer, Refusal> {
     if matches!(candidate.state, CandidateStateWord::Pruned | CandidateStateWord::Invalid) {
         return Err(Refusal::new(words::CANDIDATE_NOT_IN_STATE, "a pruned or an invalid candidate is not measured; experiment.ready takes it back"));
     }
+    campaign::pin_stands(call, &stored_campaign)?;
     let (_, cohort) = cohort_for(call, args.cohort, &stored_campaign)?;
     if !cases::is_shown(&cohort) {
         return Err(Refusal::new(words::COHORT_NOT_IN_STATE, "a measure runs on development cases; a held-out cohort is served by experiment.expose and experiment.confirm"));
@@ -232,6 +233,8 @@ pub(crate) fn expose(call: &Call, args: ScoreArgs) -> Result<Answer, Refusal> {
     if candidate.state != CandidateStateWord::Ready {
         return Err(Refusal::new(words::CANDIDATE_NOT_IN_STATE, "only a ready candidate is exposed: experiment.measure, then experiment.ready"));
     }
+    // No cohort is spent on a goal that moved.
+    campaign::pin_stands(call, &stored_campaign)?;
     if cut_by_the_writer(&cohort, &candidate) {
         return Err(Refusal::new(words::WRITER_MAY_NOT_SCORE, "the candidate's writer cut this cohort: a candidate is not served on cases its writer chose"));
     }
@@ -258,6 +261,8 @@ pub(crate) fn confirm(call: &Call, args: ScoreArgs) -> Result<Answer, Refusal> {
         let standing: VerdictRow = stored(&standing, "the verdict's row")?;
         return done(&Confirmed { verdict: standing.verdict, word: standing.word }, Batch::new());
     }
+    // A NEW verdict is said for the goal the campaign pinned: rechecked here, before any sealed case is read.
+    campaign::pin_stands(call, &stored_campaign)?;
     // A NEW verdict is for a candidate that is still ready: one pruned or marked invalid since its exposure gets
     // none (a verdict that stands was answered above, as it is).
     if candidate.state != CandidateStateWord::Ready {
@@ -475,6 +480,7 @@ pub(crate) fn pick(call: &Call, args: PickArgs) -> Result<Answer, Refusal> {
     // The candidate's writer does not settle its trade-off, as she does not score it.
     not_by_the_writer(call, &campaign::candidate(call, &crate::forms::CandidateRef { campaign: args.verdict.campaign, hash: verdict.candidate })?)?;
     let not_settled = |why: &str| Refusal::new(words::PICK_NOT_SETTLED, why.to_string());
+    campaign::pin_stands(call, &campaign)?;
     let ask = verdict.asked.ok_or_else(|| not_settled("no ask of this verdict stands: experiment.tradeoff asks, and the answer of one asked is the pick"))?;
     let AskStands::Picked { choice, by } = settlement_of(call, campaign_row.place, ask, &verdict)? else { return Err(not_settled("the verdict's ask is not settled with a pick")) };
     if args.choice != choice || args.by != PickedBy::Person {
@@ -498,6 +504,8 @@ pub(crate) fn tradeoff(call: &Call, of: VerdictRef) -> Result<Answer, Refusal> {
     if let Some(standing) = picks_of(call, &campaign, Some(verdict.verdict))?.first() {
         return done(&TradeoffSettled::Picked { pick: standing.pick, choice: standing.choice, by: standing.by }, Batch::new());
     }
+    // A pick is recorded, and an ask made, only for the goal the campaign pinned.
+    campaign::pin_stands(call, &campaign)?;
     if let Some(ask) = verdict.asked {
         return match settlement_of(call, campaign_row.place, ask, &verdict)? {
             AskStands::Open => done(&TradeoffSettled::Asked { ask }, Batch::new()),

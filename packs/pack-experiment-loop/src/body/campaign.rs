@@ -85,12 +85,36 @@ fn check_axes(args: &OpenArgs) -> Result<(), Refusal> {
     })
 }
 
+/// The goal's row as this act is shown it: its version is the campaign's pin.
+fn goal_version(call: &Call, goal: &RowKey) -> Option<Id> {
+    call.view.get(goal).map(|row| row.version())
+}
+
+/// The campaign's pin still stands: the goal's row is the row the opening act was shown. A goal that moved, went
+/// or is not shown to this act is refused the same way (old `gate/decision/commit.rs`: "goal definition moved
+/// while the scorer was thinking"; old `gate/tradeoff/ladder.rs`: "tradeoff goal changed before the pick").
+pub(crate) fn pin_stands(call: &Call, campaign: &CampaignRow) -> Result<(), Refusal> {
+    if goal_version(call, &campaign.goal) != Some(campaign.goal_version) {
+        return Err(Refusal::new(words::GOAL_MOVED, "the goal's row is no longer the row this campaign pinned: experiment.open pins the goal as it stands, in a campaign of its own"));
+    }
+    Ok(())
+}
+
 pub(crate) fn open(call: &Call, args: OpenArgs) -> Result<Answer, Refusal> {
     check_axes(&args)?;
-    let id = rows::campaign_id(&args.target, &args.goal, args.goal_revision, &args.incumbent, args.replaces);
+    // The pin is the goal's own: the row as the caller is shown it. One answer for a goal that does not stand and
+    // for one that is not shown.
+    let goal_version = goal_version(call, &args.goal).ok_or_else(|| Refusal::new(words::GOAL_NOT_SHOWN, "the goal this campaign is opened on does not stand at a place the caller reads"))?;
+    let id = rows::campaign_id(&args.target, &args.goal, args.goal_revision, goal_version, &args.incumbent, args.replaces);
+    let pinned: Vec<AxisPinned> = args.axes.iter().map(|axis| AxisPinned { axis: rows::axis_id(&axis.name), kind: axis.kind, from: axis.from }).collect();
     if let Some(row) = call.own_row(&rows::campaign_key(id)) {
         // The same campaign said again: it stands as it is. A closed one is taken up by a new open that names it.
-        let state = stored::<CampaignRow>(&row, "the campaign's row")?.state;
+        // The same rows with another policy are no "same campaign": refused, never answered as the one that stands.
+        let standing = stored::<CampaignRow>(&row, "the campaign's row")?;
+        if (&standing.axes, &standing.scorer, &standing.axis_filler) != (&pinned, &args.scorer, &args.axis_filler) {
+            return Err(Refusal::new(words::CAMPAIGN_PINNED_OTHERWISE, "a campaign of this target, goal and incumbent stands with other axes, another scorer or another axis filler: close it and open one that replaces it"));
+        }
+        let state = standing.state;
         return match state {
             CampaignStateWord::Running => done(&CampaignState { campaign: id, state }, Batch::new()),
             CampaignStateWord::Closed => Err(Refusal::new(words::CAMPAIGN_CLOSED, "this campaign is closed; open one with `replaces` naming it")),
@@ -99,9 +123,8 @@ pub(crate) fn open(call: &Call, args: OpenArgs) -> Result<Answer, Refusal> {
     if let Some(old) = args.replaces {
         load(call, old)?;
     }
-    let pinned = args.axes.iter().map(|axis| AxisPinned { axis: rows::axis_id(&axis.name), kind: axis.kind, from: axis.from }).collect();
     let names = args.axes.iter().map(|axis| axis.name.as_str()).collect::<Vec<_>>().join("\n");
-    let row = CampaignRow { target: args.target, goal: args.goal, goal_revision: args.goal_revision, axes: pinned, incumbent: args.incumbent, scorer: args.scorer, axis_filler: args.axis_filler, replaces: args.replaces, state: CampaignStateWord::Running, opened_at: call.cx.at };
+    let row = CampaignRow { target: args.target, goal: args.goal, goal_revision: args.goal_revision, goal_version, axes: pinned, incumbent: args.incumbent, scorer: args.scorer, axis_filler: args.axis_filler, replaces: args.replaces, state: CampaignStateWord::Running, opened_at: call.cx.at };
     let place = call.cx.place;
     let campaign = put_campaign(call, id, place, &row)?;
     // The names a caller wrote are content: ONE record of Memory's, written from the campaign's row of this batch,

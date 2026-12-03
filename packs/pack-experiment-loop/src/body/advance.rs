@@ -101,6 +101,10 @@ fn pass(call: &Call, only: Option<&BTreeSet<Id>>) -> Result<Answer, Refusal> {
         if stored_campaign.state != CampaignStateWord::Running || only.is_some_and(|only| !only.contains(&id)) {
             continue;
         }
+        // A campaign whose goal moved is served nothing: every step of it would be refused, at every firing.
+        if campaign::pin_stands(call, &stored_campaign).is_err() {
+            continue;
+        }
         advanced.campaigns += 1;
         let mut worked = false;
         for candidate in campaign::candidates(call, id)? {

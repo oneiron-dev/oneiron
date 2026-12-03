@@ -378,3 +378,42 @@ fn the_ask_of_a_tradeoff_that_already_stands_is_found_again_and_no_second_ask_is
     let settled: TradeoffSettled = bed.vault.owner(verbs::TRADEOFF, &of, home());
     assert_eq!((settled, asks(&mut bed)), (TradeoffSettled::Asked { ask: standing.ask }, 1), "the ask that stood is the verdict's ask, and no second one was made");
 }
+
+// ---------------------------------------------------------------------------------------------
+// E. The goal's pin is the goal's
+// ---------------------------------------------------------------------------------------------
+
+/// A campaign pins the goal's row as the caller is shown it. Once the goal moved, nothing is confirmed against the
+/// pin (old `gate/decision/commit.rs`: "goal definition moved while the scorer was thinking"), and a campaign
+/// opened then is another campaign, on the goal as it stands. The same open with another policy is refused.
+#[test]
+fn a_campaign_pins_the_goals_row_as_it_stands_and_no_verdict_is_written_once_the_goal_moved() {
+    let mut bed = bed();
+    few_families_suffice(&mut bed, 2);
+    // The goal is a row that can change: a task of the role Goal, of the real tasks pack.
+    let goal: pack_tasks::forms::Created = bed.vault.owner(pack_tasks::verbs::CREATE, &pack_tasks::forms::CreateArgs { role: pack_tasks::forms::Role::Goal, ..pack_tasks::forms::CreateArgs::line("answer well") }, home());
+    bed.goal = RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, goal.task);
+    let made = bed.ready_candidate("a change");
+    // The same open said again is the same campaign; with another policy it is refused, not answered as that one.
+    let again: CampaignState = bed.vault.owner(verbs::OPEN, &bed.open_args(quality(), None), home());
+    assert_eq!(again.campaign, made.campaign);
+    let other_axes = vec![GoalAxis { name: "another-axis".into(), kind: AxisKind::Primary, from: AxisFrom::Cases }];
+    let other_policy = refused(bed.vault.owner_answer(verbs::OPEN, &bed.open_args(other_axes, None), home()));
+    assert_eq!(other_policy.word.as_str(), "experiment.campaign_pinned_otherwise", "{other_policy}");
+    owner_confirming(&mut bed.vault, verbs::EXPOSE, &made.serving(), home());
+    // The goal is revised between the exposure and the confirm: its row is another row now.
+    let revise = pack_tasks::forms::ReviseArgs { task: goal.task, line: Some("answer briefly".into()), objective: None, intent: None, limits: None, read_first: None, done_means: None, ask_when: None, priority: None };
+    proofs_host::done(bed.vault.owner_answer(pack_tasks::verbs::REVISE, &revise, home()), &pack_tasks::verbs::REVISE);
+    let moved = refused(bed.vault.owner_answer(verbs::CONFIRM, &made.serving(), home()));
+    assert_eq!(moved.word.as_str(), "experiment.goal_moved", "{moved}");
+    assert_eq!((bed.rows_in(&kinds::VERDICT), bed.source_reads(&[INCUMBENT, made.candidate.hash], &made.sealed_cases)), (0, 0), "no verdict against the moved goal, and no sealed case read for one");
+    // The job's firing writes none either. A campaign opened now pins the goal as it stands: another campaign.
+    bed.vault.tick_after(HOUR_MS);
+    assert_eq!(bed.rows_in(&kinds::VERDICT), 0);
+    let reopened: CampaignState = bed.vault.owner(verbs::OPEN, &bed.open_args(quality(), None), home());
+    assert_ne!(reopened.campaign, made.campaign, "the goal as it stands is pinned by a campaign of its own");
+    // A goal that does not stand is no goal to pin.
+    let nowhere = core_pack_api::rows::memory::record_key(core_pack_api::rows::memory::RecordId(core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("experiment.goal_test"), &[b"no goal"])));
+    let absent = refused(bed.vault.owner_answer(verbs::OPEN, &OpenArgs { goal: nowhere, ..bed.open_args(quality(), None) }, home()));
+    assert_eq!(absent.word.as_str(), "experiment.goal_not_shown", "{absent}");
+}

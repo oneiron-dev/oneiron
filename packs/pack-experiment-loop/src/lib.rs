@@ -240,6 +240,13 @@ pub mod words {
     /// No settled ask stands behind a pick, or the call names another choice or another settler than the
     /// settlement's: a pick is taken from the settlement of the verdict's ask.
     pub const PICK_NOT_SETTLED: Name = Name::new("experiment.pick_not_settled");
+    /// The goal a campaign is opened on does not stand in the caller's view: not there and not shown are one answer.
+    pub const GOAL_NOT_SHOWN: Name = Name::new("experiment.goal_not_shown");
+    /// The goal's row is no longer the row the campaign pinned: nothing is measured, confirmed or picked against a
+    /// goal that moved. A campaign opened now pins the goal as it stands.
+    pub const GOAL_MOVED: Name = Name::new("experiment.goal_moved");
+    /// A campaign of this target, goal and incumbent stands with other axes, another scorer or another axis filler.
+    pub const CAMPAIGN_PINNED_OTHERWISE: Name = Name::new("experiment.campaign_pinned_otherwise");
     /// The thing a cohort is cut for does not stand in the caller's view: not there and not shown are one answer.
     pub const TARGET_NOT_SHOWN: Name = Name::new("experiment.target_not_shown");
 
@@ -271,6 +278,9 @@ pub mod words {
         VERDICT_ALREADY_VOID,
         PICK_NOT_OF_A_TRADEOFF,
         PICK_NOT_SETTLED,
+        GOAL_NOT_SHOWN,
+        GOAL_MOVED,
+        CAMPAIGN_PINNED_OTHERWISE,
         TARGET_NOT_SHOWN,
         SOURCE_HAS_ANOTHER_FAMILY,
         FAMILY_ALREADY_CUT,
