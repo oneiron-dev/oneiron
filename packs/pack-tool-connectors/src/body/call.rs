@@ -116,6 +116,10 @@ impl ToolsBody {
             }
             Transport::ChildProcess => return Err(refuse(words::TRANSPORT_NOT_BUILT, "a server that is a child process waits for the runner of fenced programs")),
         };
+        // A call is at least one request: a plan of none would answer "called" with nothing sent.
+        if frames.is_empty() {
+            return Err(unreadable("the call was planned as no request".into()));
+        }
         let frames: Vec<RequestFrame> = frames.into_iter().map(|frame| with_login(frame, args.server, server.login)).collect();
         if class == ToolClass::Read {
             // A reading tool: each request is answered inside the act; the last answer is the tool's reply.

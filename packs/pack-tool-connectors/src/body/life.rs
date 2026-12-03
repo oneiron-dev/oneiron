@@ -162,16 +162,14 @@ impl ToolsBody {
         let listing = self.list(cx, core, server, args.login, &args.transport, None, &args.revision, &args.document)?;
         let revision = listing.revision.clone();
         let tools = self.screen(cx, listing, &BTreeMap::new())?;
-        // Old pull request 8893: a listing whose every tool trips is refused whole.
-        if tools.iter().all(|tool| tool.state == ToolState::Flagged) {
-            return Err(refuse(words::LISTING_REFUSED, "every tool of the listing tripped the screen (or it lists none)").into());
-        }
+        all_flagged(&tools)?;
         let mut row = ServerRow { name: args.name, transport: args.transport, revision: revision.clone(), state: ServerState::Pending, declaration_hash: declaration_hash(&revision, &tools), qualified_for: None, slate: None, slate_waiting: None, login: args.login };
         let tools = self.propose(core, server, &mut row, tools, Vec::new())?;
         // A registration over a removed or disabled server starts again: what the old listing left goes.
         let mut batch = Batch::new().delete(qualification_key(server));
+        let listed: BTreeSet<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
         for (key, _, old) in tool_rows(cx, view, server) {
-            if !tools.iter().any(|tool| tool.name == old.name) {
+            if !listed.contains(old.name.as_str()) {
                 batch = batch.delete(key);
             }
         }
@@ -194,8 +192,11 @@ impl ToolsBody {
     /// slate's draft, called from a pack's own job, is held for an ask of its own, and a job that asks at every
     /// cadence is an ask the Owner did not order. The difference is drafted by the next `tools.refresh` of a person.
     pub(super) fn refresh_due(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, input: &[u8]) -> Result<Answer, Refusal> {
-        // "This act is my own job's" is the core's answer, never the input's: a call by hand is refused.
-        if !cx.is_own_act_of(&crate::PACK) {
+        // "This act is my own job's" is the core's answer, never the input's: a call by hand is refused. The first
+        // holder of the chain is not proof that the core started it (a filler the job calls could call it back
+        // under that holder): a job's firing is called by no body (`calling_pack`). A job's verb cannot be
+        // `Callers::CoreOnly`: the core runs no job of such an entry (`gate.no_such_verb`).
+        if !cx.is_own_act_of(&crate::PACK) || core.calling_pack().is_some() {
             return Err(refuse(words::NO_SUCH_ENTRY, format!("{} is the pack's own job; call {}", verbs::REFRESH_DUE, verbs::REFRESH)));
         }
         let about = core_pack_api::armed_about(input)?;
@@ -243,9 +244,7 @@ impl ToolsBody {
     /// `drafts`: a person's call drafts the slate's difference for what waits; the pack's own job does not.
     pub(super) fn refresh(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: RefreshArgs, drafts: bool) -> Result<Answer, Stop> {
         let (at, mut row) = server_row(cx, view, args.server)?;
-        if row.state == ServerState::Removed {
-            return Err(refuse(words::NO_SUCH_SERVER, "the server is removed").into());
-        }
+        switched_on(&row)?;
         let stored = tool_rows(cx, view, args.server);
         let binds: Vec<RowKey> = std::iter::once(server_key(args.server)).chain(stored.iter().map(|(key, _, _)| key.clone())).collect();
         let mut old: BTreeMap<String, ToolRow> = stored.into_iter().map(|(_, _, tool)| (tool.name.clone(), tool)).collect();
@@ -255,6 +254,9 @@ impl ToolsBody {
         }
         let lifted = old.values().filter_map(|tool| tool.lifted_for.map(|hash| (tool.name.clone(), hash))).collect();
         let screened = self.screen(cx, listing, &lifted)?;
+        // Old pull request 8893, as at the registration: a listing whose every tool trips is refused whole, before
+        // anything of it is compared or kept.
+        all_flagged(&screened)?;
         // The compare of the two declarations (old `connector_key/manifest_drift.rs`): of the tools in force, which
         // does the new listing widen. A declaration that does not resolve for the compare asks again for all.
         let bounds = self.bounds(cx);
@@ -317,9 +319,7 @@ impl ToolsBody {
     pub(super) fn admit(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: AdmitArgs) -> Result<Answer, Stop> {
         let (at, mut row) = server_row(cx, view, args.server)?;
         let not_accepted = |why: &str| refuse(words::SLATE_NOT_ACCEPTED, format!("the slate named is not the accepted slate of this server: {why}"));
-        if matches!(row.state, ServerState::Removed | ServerState::Disabled) {
-            return Err(refuse(words::NOT_ADMITTED, "the server is switched off or removed").into());
-        }
+        switched_on(&row)?;
         // Only the slate this pack drafted LAST for the server admits: it names the shapes as they stand (every
         // change of a shape drafts again or ends the wait). The slate accepted before names older shapes: taking
         // it again would bring a wider shape into force that the Owner never said yes to.
@@ -338,6 +338,7 @@ impl ToolsBody {
     pub(super) fn admit_flagged(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: AdmitFlaggedArgs) -> Result<Answer, Stop> {
         owner_only(cx, core, "admits a tool the screen kept out")?;
         let (at, mut row) = server_row(cx, view, args.server)?;
+        switched_on(&row)?;
         let (_, _, tool) = tool_row(cx, view, args.server, &args.tool)?;
         if tool.state != ToolState::Flagged {
             return Err(refuse(words::NOT_FLAGGED, "the screen did not keep this tool out").into());
@@ -405,6 +406,23 @@ impl ToolsBody {
         let tools: Vec<ToolRow> = stored.into_iter().map(|(_, _, tool)| tool).collect();
         Ok(Answer { output: encode(&server_answer(args.server, &row, &tools)), batch, ..Answer::default() }.disarming(verbs::REFRESH_DUE, server_key(args.server)))
     }
+}
+
+/// Old pull request 8893: a listing whose every tool trips (or that lists none) is refused whole.
+fn all_flagged(tools: &[ToolRow]) -> Result<(), Refusal> {
+    if tools.iter().all(|tool| tool.state == ToolState::Flagged) {
+        return Err(refuse(words::LISTING_REFUSED, "every tool of the listing tripped the screen (or it lists none)"));
+    }
+    Ok(())
+}
+
+/// A server that is switched off or removed is listed, lifted and admitted no more (as `tools.admit`): nothing of
+/// it is called, and no text of it is published.
+fn switched_on(row: &ServerRow) -> Result<(), Refusal> {
+    if matches!(row.state, ServerState::Removed | ServerState::Disabled) {
+        return Err(refuse(words::NOT_ADMITTED, "the server is switched off or removed"));
+    }
+    Ok(())
 }
 
 /// The refusal of a hash that is not the current one: its text ends in the current hash.
