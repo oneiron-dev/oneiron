@@ -102,6 +102,65 @@ fn an_apply_whose_first_two_tasks_stand_and_a_launch_stopped_after_its_first_spa
     assert_eq!((seen.state, seen.launches.len()), (PlanState::Launched, 1), "the plan has one launch");
 }
 
+/// The Owner's yes to every open ask, until this many rows of a table stand (an ask is then still open) or no ask is open.
+fn yes_until(plans: &mut Plans, table: &str, rows: usize) {
+    for _ in 0..12 {
+        if plans.rows_of(table) >= rows || plans.vault.open_asks().is_empty() {
+            return;
+        }
+        plans.vault.confirm_every_open_ask();
+    }
+    panic!("the asks end");
+}
+
+/// Sentence 2, a stop inside one act: an agent's apply waits for the Owner at each task and its launch at each
+/// child, so the process is closed while the apply has made two of three tasks, and again while the launch has
+/// started one of two children. After a reopen and a tick each act goes on from where it stood and makes only the
+/// rest; the same acts sent again make nothing.
+#[test]
+fn an_apply_and_a_launch_closed_while_the_one_act_is_half_done_go_on_after_a_reopen_and_a_tick_and_make_only_the_rest() {
+    let mut plans = Plans::open();
+    let agent = plans.vault.let_in_agent("Planner", None);
+    let powers: Vec<Name> = verbs::WRITES.iter().cloned().chain([dispatch_fixture::SPAWN]).collect();
+    plans.vault.give(Holder::person(agent.person), Some(core_pack_api::decls::grant::roles::MEMBER), &powers, core_pack_api::decls::grant::Reach::At(project()));
+    let planner = Member { id: agent.person.into(), key: agent.key };
+    let mut cut = cut_of("orchard relocation", None, vec![spec("build", "dig the trenches", &[]), spec("docs", "draw the map", &[]), spec("ship", "plant the saplings", &[])]);
+    cut.specs[0].definition = Some(definition("first"));
+    cut.specs[2].definition = Some(definition("second"));
+    let held = |answer: CallAnswer| assert!(matches!(answer, CallAnswer::Held { .. }), "an agent's write waits for the Owner: {answer:?}");
+    held(plans.answer(Some(&planner), verbs::CUT, &cut, project()));
+    plans.vault.confirm_the_one_open_ask();
+    let stored: Vec<Id> = plans.stored().iter().filter(|(_, row)| row.kind.as_str() == "plan.plan").filter_map(|(key, _)| Id::from_stored(&key.key)).collect();
+    let [plan] = stored.as_slice() else { panic!("one plan stands: {stored:?}") };
+    let (apply, launch) = (PlanRef { plan: *plan }, LaunchArgs { plan: *plan, need: need() });
+    // The apply, closed in its middle: two tasks stand and the third waits for a yes.
+    held(plans.answer(Some(&planner), verbs::APPLY, &apply, project()));
+    yes_until(&mut plans, "tasks.task", 2);
+    plans.vault.reopen();
+    plans.vault.ticks(1);
+    assert_eq!((plans.rows_of("tasks.task"), plans.rows_of("plan.mark"), plans.vault.open_asks().len()), (2, 0, 1), "the apply stands half done after the reopen, and waits");
+    yes_until(&mut plans, "tasks.task", usize::MAX);
+    let applied = plans.plan(None, *plan);
+    assert_eq!((applied.state, applied.tasks.len(), plans.rows_of("tasks.task")), (PlanState::Applied, 3, 3), "the apply went on and made the one task left");
+    // The launch, closed after its first spawn: one child stands and the second waits for a yes.
+    held(plans.answer(Some(&planner), verbs::LAUNCH, &launch, project()));
+    yes_until(&mut plans, "dispatch.run", 1);
+    plans.vault.reopen();
+    plans.vault.ticks(1);
+    assert_eq!((plans.rows_of("dispatch.run"), plans.vault.open_asks().len()), (1, 1), "the launch stands after its first spawn, and waits");
+    yes_until(&mut plans, "dispatch.run", usize::MAX);
+    let launched = plans.plan(None, *plan);
+    assert_eq!((launched.launches.len(), launched.launches[0].children.iter().map(|child| child.task).collect::<Vec<_>>(), plans.rows_of("dispatch.run")), (1, vec![applied.tasks[0], applied.tasks[2]], 2), "the launch went on and started the one child left");
+    // The same acts sent again make nothing.
+    let rows = (plans.rows_of("tasks.task"), plans.rows_of("dispatch.run"), plans.rows_of("plan.launch_row"), plans.rows_of("plan.mark"));
+    for again in [plans.answer(Some(&planner), verbs::APPLY, &apply, project()), plans.answer(Some(&planner), verbs::LAUNCH, &launch, project())] {
+        if matches!(again, CallAnswer::Held { .. }) {
+            yes_until(&mut plans, "tasks.task", usize::MAX);
+        }
+    }
+    assert_eq!((plans.rows_of("tasks.task"), plans.rows_of("dispatch.run"), plans.rows_of("plan.launch_row"), plans.rows_of("plan.mark")), rows, "no task and no child exists twice");
+}
+
 /// Sentence 5, its second half, and the mark a launch above the key carries (the check itself waits for G90).
 #[test]
 fn a_members_write_of_plan_wide_above_is_refused_and_the_owners_lands_and_a_launch_above_it_is_marked_wide() {
