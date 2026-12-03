@@ -27,7 +27,7 @@ mod tests;
 pub use body::AgentDefinitionsBody;
 /// The keys of a definition's rows, for a caller that names them in `ActInput::binds` (the core's landings 61 and
 /// 70): the state row (on or off, retired, the newest version), a version's entity and a version's form row.
-pub use body::{agent_name, form_key, state_key, version_key};
+pub use body::{admitted_agent_id, agent_name, form_key, state_key, version_key};
 pub use declaration::{DEFAULT_SEAT, VERSION, declaration};
 
 use core_pack_api::base::fingerprint::Purpose;

@@ -12,7 +12,7 @@ use core_pack_api::rows::store::RowKey;
 use core_pack_api::{AdmitOfActArgs, ContentHash, GrantAsked};
 use core_vault::log::log_place;
 use pack_agent_definitions::forms::{AdmitArgs, Admitted, Definition, MadeAs, MadeFromArgs, MadeSeen, SaveArgs, Saved, SeatOf, SeatOfArgs, SwitchArgs, Switched};
-use pack_agent_definitions::{agent_name, form_key, state_key, verbs, version_key, words};
+use pack_agent_definitions::{admitted_agent_id, agent_name, form_key, state_key, verbs, version_key, words};
 use std::collections::BTreeSet;
 
 /// A definition saved at the vault's own place, where the core's invite path lets the Owner add an agent member.
@@ -50,6 +50,7 @@ fn an_owners_own_admit_makes_one_agent_from_a_saved_version_with_its_bound_once(
     let args = AdmitArgs { definition: saved.made.definition, version: saved.made.version };
     let admitted: Admitted = vault.owner(verbs::ADMIT, &args, log_place());
     assert_eq!(agents(&mut vault), vec![admitted.agent], "one agent is in");
+    assert_eq!(admitted_agent_id(&heron_admission(saved.made.definition)).0, admitted.agent, "the id the body names when the core's answer is not at hand is the one the core admitted");
     assert_eq!(admitted.digest, heron_admission(saved.made.definition).digest, "the version's digest");
     let bound: BTreeSet<Name> = heron_counter().bound.verbs.into_iter().collect();
     assert_eq!(powers_of(&mut vault, admitted.agent), bound, "its Grant is the version's bound");
@@ -132,4 +133,25 @@ fn the_published_keys_name_the_rows_a_save_writes_and_a_switch_changes_the_state
     assert!(!off.on);
     let after = body_at(&mut vault, &state).expect("the state row still stands");
     assert_ne!(after, on, "the switch wrote the row at the published key");
+}
+
+/// A definition set off while a person's admit is held: the state row the held call named changed, so the yes does
+/// not apply the admission, and the act run again is refused by the definition's state (`agentdef.off`): nobody is
+/// let in and no `made` row is written. The body asks the core's outcome of its admission BEFORE that refusal, so an
+/// admission the core HAD applied would keep its row; no base-host path applies a person's held admission today
+/// (`gate.no_key_here` at the yes: need ADMIT-HELD-KEY).
+#[test]
+fn a_definition_set_off_during_a_held_admit_lets_nobody_in_and_writes_no_made_row() {
+    let mut vault = Vault::installed_hosted();
+    let saved = save_at_the_vault(&mut vault, heron_counter());
+    let bob = vault.let_in_by_account("Bob", Some(log_place()));
+    vault.give(Holder::person(bob), None, &[verbs::ADMIT, verbs::GET, powers::INVITE, Name::new("notes.note.put"), Name::new("notes.note.list")], Reach::Vault);
+    let answer = vault.signed_in(bob, verbs::ADMIT, &AdmitArgs { definition: saved.made.definition, version: saved.made.version }, log_place());
+    assert!(matches!(answer, core_gate::types::CallAnswer::Held { .. }), "{answer:?}");
+    let off: Switched = vault.owner(verbs::SET_OFF, &SwitchArgs { definition: saved.made.definition }, log_place());
+    assert!(!off.on);
+    let (_, refused) = vault.confirm_every_open_ask();
+    assert_eq!(refused.iter().map(|r| r.word.clone()).collect::<Vec<_>>(), vec![words::OFF], "the admission not applied is refused by the state");
+    let made: Vec<MadeSeen> = vault.owner(verbs::MADE_FROM, &MadeFromArgs { definition: saved.made.definition }, log_place());
+    assert_eq!((agents(&mut vault).len(), made.len()), (0, 0), "no agent is in, and no made row stands for one");
 }

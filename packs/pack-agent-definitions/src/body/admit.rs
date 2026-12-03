@@ -17,30 +17,39 @@ impl AgentDefinitionsBody {
     /// its Grant (the core refuses a power the caller does not hold at the vault, before any ask), and writes the
     /// `made` row that names the version and the giver. A second admit of the same version is the core's
     /// `pack.agent_admitted_already` and writes nothing.
+    /// After a hold the core's outcome of the admission is asked FIRST: an admission the core applied (its answer at
+    /// hand or not) gets its `made` row whatever happened to the definition since, and the answer says when the
+    /// definition was set off or retired meanwhile; only an admission not yet applied is refused by the state.
     pub(super) fn admit(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: AdmitArgs) -> Result<Answer, Refusal> {
         let (state, _) = state_to_write(view, cx, &args.definition)?;
-        if state.retired {
-            return Err(Refusal::new(words::RETIRED, "the definition is retired: nothing new is made from it"));
-        }
-        if !state.on {
-            return Err(Refusal::new(words::OFF, "the definition is off: nothing is made from it until it is switched on (agentdef.set_on)"));
-        }
+        let stopped = if state.retired { Some(words::RETIRED) } else if !state.on { Some(words::OFF) } else { None };
         let from = VersionRef { definition: args.definition, version: args.version };
         let (definition, _) = self.version_of(view, cx, core.memory(), &from)?;
         let asked = admission_of(&from, &definition)?;
         // The rows the request is made from, named so the yes of a held admission covers them at the revision shown.
         let binds = vec![state_key(&args.definition), version_key(&from), form_key(&from)];
         let input = ActInput { args: encoded(&asked), binds, ..ActInput::default() }.encode();
-        let agent: PersonId = match core.call_verb(&ADMIT_AGENT_OF_ACT, &input) {
+        let call = match core.inner_outcome(&ADMIT_AGENT_OF_ACT, &input) {
+            Some(started @ (InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) | InnerCall::Held(_))) => started,
+            Some(InnerCall::Refused(_)) | None => {
+                match stopped {
+                    Some(word) if word == words::RETIRED => return Err(Refusal::new(word, "the definition is retired: nothing new is made from it")),
+                    Some(word) => return Err(Refusal::new(word, "the definition is off: nothing is made from it until it is switched on (agentdef.set_on)")),
+                    None => core.call_verb(&ADMIT_AGENT_OF_ACT, &input),
+                }
+            }
+        };
+        let agent: PersonId = match call {
             InnerCall::Done(output) => postcard::from_bytes(&output).map_err(|_| Refusal::new(words::STORED_UNREADABLE, "the core's admission did not answer a person"))?,
+            // Applied, its answer not at hand: the core names the agent by the pack, its name and the digest.
+            InnerCall::DoneNotAtHand(_) => admitted_agent_id(&asked),
             InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
-            InnerCall::DoneNotAtHand(_) => return Err(Refusal::new(words::NOT_BUILT, "the core's admission was done, its answer is not at hand")),
             InnerCall::Refused(refusal) => return Err(refusal),
         };
         let made = MadeSeen { from, made: agent.0, made_as: MadeAs::Resident, by: cx.actor.id, at: cx.at };
         let row = Draft::in_form(made_key(&args.definition, &agent.0), kinds::MADE, cx.place, &made)
             .map_err(|_| Refusal::new(words::STORED_UNREADABLE, "a row of the pack does not encode in its stored form"))?;
-        let out = Admitted { agent: agent.0, from, digest: asked.digest };
+        let out = Admitted { agent: agent.0, from, digest: asked.digest, definition_stopped: stopped };
         Ok(Answer { output: encoded(&out), batch: Batch::new().put(row), ..Answer::default() }.ending_in(receipt_words::ADMITTED))
     }
 }
@@ -64,6 +73,12 @@ pub(crate) fn admission_of(from: &VersionRef, definition: &Definition) -> Result
 /// The agent made from a definition, under the pack's own name: one name per definition, one agent per version's digest.
 pub fn agent_name(definition: &Id) -> Name {
     Name::parse(&format!("{PACK}.def_{}", definition.to_hex())).expect("a pack name, a dot and hex digits make a name")
+}
+
+/// The id the core gives the agent it admits for `asked` (`pack.admit_agent_of_act`): made of the pack's name, the
+/// agent's name and the version's digest, so the `made` row of an admission whose answer is not at hand names it.
+pub fn admitted_agent_id(asked: &AdmitOfActArgs) -> PersonId {
+    PersonId::of(&[PACK.as_str().as_bytes(), asked.agent.as_str().as_bytes(), &asked.digest.0])
 }
 
 /// The key of a `made` row: the definition's id first (`made_from` reads by it), then the agent's.

@@ -6,7 +6,7 @@ mod admit;
 mod read;
 mod write;
 
-pub use admit::agent_name;
+pub use admit::{admitted_agent_id, agent_name};
 
 use crate::declaration::declaration;
 use crate::forms::{Bound, DialValue, SkillRef, VersionRef, version_origin};

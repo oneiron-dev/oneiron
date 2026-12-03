@@ -159,6 +159,9 @@ pub struct Admitted {
     pub agent: Id,
     pub from: VersionRef,
     pub digest: ContentHash,
+    /// `agentdef.off` or `agentdef.retired` when the definition was set off or retired while the admission was held:
+    /// the core applied it at the yes, so the agent is in and its `made` row stands. An answer, never stored.
+    pub definition_stopped: Option<Name>,
 }
 
 /// `agentdef.get`: one version (`None`: the newest) of one definition at the call's place.
