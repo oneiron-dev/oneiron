@@ -1,6 +1,32 @@
-# pack-gpu-jobs: notes (the fan-out, Wed 2 and Thu 3 Dec 2026; the first build, three mend runs and four short runs)
+# pack-gpu-jobs: notes (the fan-out, Wed 2 and Thu 3 Dec 2026; the first build, three mend runs and eight short runs)
 
-Three numbers, measured at the end of the seventh run on the builders' machine (load 12 to 17): `cargo check -p
+Three numbers, measured at the end of the eleventh run on the builders' machine: `cargo check -p pack-gpu-jobs`
+after a warm one-line edit **1.2 s** (one measurement, load 50 to 60) | the pack's tests **28.9 s** by
+`tools/test_change.py` (one run at load about 19: build 0.2 s, run 28.7 s; 63 unit tests and ONE binary of 76 doors
+through the base host; a 77th door was added after that measurement) | **8,200** lines of Rust, 3,625 of them tests
+(the budget tool's count of 8,179 and 3,604 before the 77th door, plus its 21 lines; the run added 80 lines of code
+and 292 of tests).
+
+The numbers before it: three numbers, measured at the end of the tenth run on the builders' machine (load about 19): `cargo check -p
+pack-gpu-jobs` after a warm edit **0.7 s** (one measurement) | the pack's tests **19.8 s** by
+`tools/test_change.py` (one run: build 0.2 s, run 19.6 s; 62 unit tests and ONE binary of 68 doors through the base
+host) | **7,828** lines of Rust, 3,333 of them tests (the budget tool's count; the run added 27 lines of code and
+188 of tests).
+
+The numbers before it: three numbers, measured at the end of the ninth run on the builders' machine (load about 27): `cargo check -p
+pack-gpu-jobs` after a warm one-line edit **0.8 s** (one measurement) | the pack's tests **34.6 s** by
+`tools/test_change.py` (one run: build 3.5 s, run 31.1 s; 62 unit tests and ONE binary of 62 doors through the base
+host, the door with the 257 MiB output most of it) | **7,613** lines of Rust, 3,145 of them tests (the budget
+tool's count).
+
+The numbers before it: three numbers, measured at the end of the eighth run on the builders' machine (load about 40): `cargo check -p
+pack-gpu-jobs` after a warm one-line edit **7.5 s** (one measurement under that load; 0.5 s at load 12 to 17 in the
+run before) | `cargo test -p pack-gpu-jobs` **18.9 s** by `tools/test_change.py` under that load (one run; 62 unit
+tests and ONE binary of 59 doors through the base host; the doors alone 6.7 to 8.4 s in four runs of `cargo test`;
+with the sixtieth door, the 257 MiB output, the doors take about 35 s) | **7,412** lines of Rust, 3,047 of them
+tests (the budget tool's count before the output in stretches, which adds about 90 lines of code and 50 of tests).
+
+The numbers before it: three numbers, measured at the end of the seventh run on the builders' machine (load 12 to 17): `cargo check -p
 pack-gpu-jobs` after a warm one-line edit **0.5 s** (one measurement) | `cargo test -p pack-gpu-jobs` **2.1 s** by
 `tools/test_change.py` (one run; 62 unit tests and ONE binary of 57 doors through the base host; the doors alone
 1.8 to 2.0 s in three runs) | **7,304** lines of Rust, 2,972 of them tests (the budget tool's count).
@@ -33,8 +59,333 @@ the work; both branches are merged here, and no `todo!()` is left. Their unit te
 module files. Before the merges the doors were run against throwaway bodies (never committed) to find the faults
 of the pack's own body, and then against the real bodies as those branches stood.
 
-No core file was changed. `CORE-CHANGE-REQUESTS.md` holds one request of the mend run (GPU-N1); every other need
-this pack met is one its brief lists by its id (below).
+No core file was changed. `CORE-CHANGE-REQUESTS.md` holds the requests GPU-N1 and GPU-N2 of the mend runs, GPU-N3
+of the tenth run (an envelope of more than one row), GPU-N4 of the eleventh (whether a held fill still waits) and GPU-N5 of the fourteenth (the request a kept fill was started with); every other need this pack met is one its brief lists by its
+id (below).
+
+## The fourteenth run (Thu 3 Dec 2026): a create that left is judged by what it was asked with
+
+A mend run on the second reading of the thirteenth run: one HIGH (money), one MED, two LOW.
+
+**The HIGH, as checked in the code.** The reading says the rent that runs again after the Owner's yes is handed the
+KEPT terms of its first run and finds them stale past `gpu.quote.valid_ms`. That is not how the core answers: the
+provider's quote entry only reads, and a fill whose entry only reads leaves no kept fill (the contract's
+`CoreCalls::fill_outcome`), so the quote is READ AGAIN on that run. With a provider whose terms are fresh, a yes
+eleven minutes late left the box standing (tried through the base host). The loss the reading describes is real
+all the same whenever the quote read again differs from the one the create was asked by: the provider's price
+moved, the Owner changed `gpu.rent.keep_output_ms`, or a provider hands on terms it keeps. The rent then refused
+its own box (`gpu.quote_short`, `gpu.amount_not_the_quote` or `gpu.quote_stale`), wrote it with its let-go owed,
+and the loop took it down unused with the whole amount spent. The rule now (`src/body/renting.rs`, `wanted` and
+`quoted`, the flag `left`): a create that left is judged by what it was asked with. The provider rented by the
+terms it was handed for the amount the frame held, so the time check and the comparison of the amount are skipped;
+only a check that says the box is NOT WANTED writes the let-go owed (the order gone or closed, another box for the
+attempt, the attempt taken, the account no longer named for the line). Door, red before (let-go owed, one request
+down): `held_create::a_held_create_that_left_on_a_slow_yes_after_its_quote_moved_has_its_box_with_no_let_go_owed_and_no_request_takes_it_down`.
+The same fault elsewhere: `rent` is the only body that reads a kept fill before its own checks.
+
+**The MED is NOT DONE: need GPU-N5.** The row of a create that left after a hold takes its end from the quote of
+the run that reads the answer, later than the end the provider was asked with by the time the yes took. The asked
+end is not at hand there: the core tells no request of a kept fill, the quote is read again, the provider's answer
+(`RentState`) carries no end, and nothing of a run that waits is applied, so no row can be written before the ask.
+What this means until the core gives it: such a row overstates the box's life by the Owner's delay. The provider
+still ends the box at the asked end by itself. A box written up is written lost at the first look-up that says it
+is not there; a box whose create's outcome is not known is asked again for that delay longer than it need be, and
+the rule of the row's end (`may_be_let_go`) waits that much longer.
+No door: one that asked for the equal end would be red.
+
+**The two LOW.** The two words of the core in `serving.rs` stay text (the contract exports neither) and now say
+that the `held_launch` doors are their guard. The stand-in provider's create that asks is declared an outbound
+send, one way (it was declared a delete to make the core ask).
+
+## The eleventh run (Thu 3 Dec 2026): a mark stands for one wait; a create that left is taken; a let-go deletes
+
+A mend run on the second reading of the tenth run, by the ruling on each line. Every door named here was red on the
+code before its mend.
+
+**The mark of a held request stands for ONE wait** (`src/body/placing.rs`, `boxes_looked_up`). The mark
+(`gpu.box_down`) was read as standing until the box's row was written, and its moment `at` nowhere. Two faults of
+that one rule: on the provider's word `gpu.rent_delete_failed` the loop sent a request at every pass while a mark
+stood (held, each left one more ask: four asks after three passes in the door); and after the Owner's no, an ask he
+never answers, or a request that left on his yes and did not take with no word from the provider, the mark stood
+for good and the box was never asked to go again. The rule now: the mark stands for the wait of
+`gpu.rent.down_again_after_ms` counted from `at`. So long the loop sends NOTHING, on the word as well; past it ONE
+new request is sent, and a held one writes its mark over the old one in the same batch. Doors
+(`tests/gpu_jobs/box_marks.rs`): `the_word_that_a_delete_failed_sends_nothing_while_the_mark_of_a_held_down_stands_and_the_owners_yes_sends_one_request`,
+`a_held_down_the_owner_said_no_to_is_asked_again_once_after_the_marks_wait_and_not_before`,
+`a_held_down_that_left_on_the_owners_yes_and_did_not_take_is_asked_again_once_after_the_marks_wait_with_the_providers_word_or_without`,
+`a_held_down_the_owner_never_answers_is_asked_again_once_in_each_wait_of_the_mark_and_never_inside_one`. The door of
+one ask through four passes (`money.rs`) now runs inside the mark's wait.
+
+What this costs, said plainly: the core ends no ask by a wait of its own, and the loop cannot tell an ask the
+Owner has not answered yet from one he refused (it keeps a held request without waiting on it, and
+`CoreCalls::fill_outcome` tells only of a fill THIS act started). So an ask he leaves unanswered gains ONE new ask
+in each wait of the mark, never more, and never one inside a wait; a yes to several of them sends as many requests
+for the one box (a provider takes a second delete of a box as gone or not there). The need GPU-N4 asks the core for
+what would close this; one line for the lead.
+
+**A create that left is always taken** (`src/body/renting.rs`, `rent` and `wanted`). MONEY: the held create of
+`gpu.box.rent` was bound to the order's own row, which is written once, so a cancel between the ask and the Owner's
+yes did not end it; and the rent that waited ran its own checks again BEFORE it took the create's answer, so a
+closed order, emptied accounts, a moved quote or a second rent refused it with no `gpu.box` row and the hold given
+back: a box billed that no row knew. Two changes. (1) The create is bound to the order's `gpu.open` row instead:
+the ONE row that a cancel, any other close and the order's erase take away (the order's row changes with none of
+them but the erase), so a yes to a create whose order closed sends nothing. (2) `rent` reads
+`CoreCalls::fill_outcome` of its create first. A create that left is taken whatever the checks say by then: the
+box has its row, the rent ends done, the amount held is spent on the box that was made; a box the checks no longer
+want is written with its let-go owed, and the placing loop takes it down after the word on its create. Doors
+(`tests/gpu_jobs/held_create.rs`):
+`a_held_create_whose_order_was_cancelled_between_the_ask_and_the_owners_yes_is_not_sent_and_the_rent_ends_refused`,
+`a_held_create_that_left_on_the_owners_yes_has_its_box_row_though_the_rents_own_checks_refuse_by_then_and_the_loop_lets_the_box_go`
+(the accounts emptied between the ask and the yes: a change no row carries). Not proved by a door of its own: two
+held rents of one attempt (the second takes its create, finds the first's box standing and is written with its
+let-go owed, by the same path). The row of a box taken this way names the moment of the rent's second run as its
+end and no rate: the end and the terms the create was asked with are not at hand there.
+
+**A dropped or refused held launch is no missing scope** (`src/body/serving.rs`, `launched`). The core's word
+`gate.envelope_changed` (the workload's row changed before the Owner's yes) writes no attempt: the next pass
+launches and asks again. The Owner's no (`gate.ask_denied`) ends the attempt at zero seconds as `gpu.stopped`, the
+pack's word for an end by a person's word, which the after rule never tries again. Both were written
+`gpu.no_scope`, and a withdraw closed a placed order. Doors (`tests/gpu_jobs/held_launch.rs`):
+`a_held_launch_the_core_dropped_for_a_changed_row_ends_no_attempt_and_the_order_stays_placed_and_the_next_pass_asks_again`,
+`a_held_launch_the_owner_said_no_to_ends_its_attempt_stopped_by_his_word_and_not_for_a_missing_scope`.
+
+**Both let-gos are of the class of deleting items** (`src/declaration.rs`). `gpu.box.let_go` and
+`gpu.unknown_box.let_go` send the delete of a rented machine and its disk; they were declared reversible work. A
+provider's own entry that takes a box down is one way and of the class of deleting items, so the Owner's one yes
+to a member's let-go did not cover the request it sends. The door of the one yes
+(`money::a_members_let_go_whose_frame_names_the_boxs_row_is_one_ask_and_one_down_under_the_owners_one_yes`) now runs
+against the stand-in whose entry is declared so; the stand-in shaped to fit is gone.
+
+**A port call that names a row it is not shown is refused** (`src/body/mod.rs`, `Call::call_of`): it was sent
+unbound. New word `gpu.port_row_not_shown`. Door: `body::tests::a_port_call_that_names_a_row_the_act_is_not_shown_is_refused_and_does_not_reach_the_core`.
+
+**The twin looked for in the serving loop, and found safe.** `serving::launched` also runs its own branches (a
+cancel, the start window, the machine's switch, the pin, the fit) before the launch's call when a pass runs again
+after a held launch. A held launch that LEFT on the Owner's yes after a cancel therefore starts a workload under an
+attempt that the same pass ends as stopped. Nothing is left running: the serving pass stops every running key
+whose attempt is settled and has the scope forget it. The door
+`held_launch::a_held_launch_that_left_on_the_owners_yes_after_a_cancel_is_stopped_at_the_scope_and_forgotten_and_the_order_ends_cancelled`
+pins that rule (it was green before it was written: a pin, not a mend). The other branches (the switch turned off,
+the pin, the fit) end the attempt the same way and are stopped by the same sweep; they have no door of their own.
+What stays untrue for at most one pass: the attempt's row says zero seconds while the workload ran until the stop.
+
+Not done in this run: the decider's `choose` still names no row (a door needs a decider stand-in whose entry
+asks, and none exists yet); `tests/gpu_jobs/gate.rs` is still 865 lines (the new doors went into three files of
+their own, and `money.rs` went from 914 to 879 lines).
+
+## The tenth run (Thu 3 Dec 2026): every call that may be held names the row it is made from
+
+A short mend run for the twins the ninth run named. The rule: a call that may be held names the row whose content
+goes into its request. The ninth run bound a box's `gpu.rent.down`; this run binds the other calls of the two ports,
+through one helper (`body::Call::call_of`, which `ask` and `ask_port` use): a bound envelope of ONE row at the
+version the act read, or none where no row's content goes into the request.
+
+| the call | the row it names | why that row |
+|---|---|---|
+| `gpu.unknown_box.let_go`: `gpu.rent.down` | `gpu.unknown_box` | the account and the provider's name of the box are read from it; a report rewrites it |
+| `gpu.box.quote`, `gpu.box.rent`: `gpu.rent.quote`, `gpu.rent.up` | `gpu.order` | the order's request and cutoff make the ask, the terms and the end |
+| the serving loop: `gpu.scope.launch` | `gpu.workload` | most of the launch is the pin; a withdraw or a pin again rewrites the row |
+| the serving loop: `signal`, `stop`, `output`, `look_up` of an attempt; `stop` and `forget` of a settled key | `gpu.attempt` | each names the attempt's key, read from that row; both loops and the Owner's write-off rewrite it |
+| the serving loop: `look_up` of a placement past its window | `gpu.placement` | the key is read from it |
+| the placing loop: `gpu.rent.look_up` of a box | `gpu.box` | as the box's `gpu.rent.down` |
+| `stop` and `forget` of a key no placement knows; `describe`; the decider's `choose` | none | the key is the scope's own word in this pass; no row's content goes into the request |
+
+What was learned on the way, each seen in a door and not read from a page:
+- The Owner's OWN call is never held, whatever the filler's entry declares: a held fill needs a caller who is asked
+  (a member, a job). The doors of a person's verb therefore call as a member the Owner gave the verb's power.
+- The core ends a held fill of an ERASED order by itself, bound or not. The order's row is written once (`place`),
+  so its erase is the one change that reaches it: the binding of the rent's calls follows the rule, and no door can
+  tell it from the unbound call. The door of the rent pins the sentence (an erased order makes no box, the rent that
+  waited ends `gpu.no_such_order`) and says so in its comment.
+- A launch is made from THREE rows (the workload's pin, the order, the placement) and the contract's envelope names
+  one (need GPU-N3, below). The launch names the workload's row, the one a verb rewrites; the order's and the
+  placement's rows are written once and go by the order's erase, which the core covers as said.
+- One yes covers a bound fill below it only when the entry is of the held act's own class AND the caller's frame
+  names the row (`ActInput::binds`). A member's `gpu.box.let_go` whose frame names the box's row is one ask and one
+  request; with no row named a second ask stands (and sends nothing unasked).
+
+Doors, each run red before and green after (the log of the red runs is in the run's hand-in):
+- `money::a_held_down_of_an_unknown_box_whose_row_changed_between_the_ask_and_the_owners_yes_ends_envelope_changed_and_nothing_is_sent`
+  (a whole report writes the box gone between the ask and the yes; unbound, the request was sent);
+- `gate::a_held_launch_whose_workloads_row_changed_between_the_ask_and_the_owners_yes_ends_envelope_changed_and_starts_nothing`
+  (a withdraw between the ask and the yes; unbound, the launch was sent);
+- `gate::a_held_signal_whose_attempts_row_changed_between_the_ask_and_the_owners_yes_ends_envelope_changed_and_is_not_sent`
+  (four signals held, the attempt ends at its maximum, then the yes; unbound, the four were sent to a workload that
+  had ended). ONE door for the four calls that name the attempt's row: the stop, the fetch of an output and the
+  forget go through the same helper and have no door of their own;
+- `money::a_members_let_go_whose_frame_names_the_boxs_row_is_one_ask_and_one_down_under_the_owners_one_yes` (the
+  ruling on a person's let-go: it stays bound; red when the frame names no row, a second ask stands then);
+- `money::a_held_down_whose_box_the_owner_then_lets_go_himself_ends_envelope_changed_at_his_yes_and_one_request_was_sent`
+  (the edge of the mark: an ask can stand with no mark; green before as well, it proves the ninth run's rule that
+  every act which writes a box's row takes the mark away);
+- `held_create::a_held_create_of_a_box_whose_order_was_erased_between_the_ask_and_the_owners_yes_is_not_sent` (green
+  unbound as well, as said above).
+
+NOT proved by a door: the binding of `gpu.rent.quote` (a stand-in's read entry is not held), and of the stop, the
+fetch and the forget (one door, by the ruling).
+
+The mark after the Owner's yes (the line the eighth and ninth runs left open): NOT closed, and the core's new
+`CoreCalls::inner_outcome` does not close it. It tells an act of an inner VERB that the SAME act started before a
+hold; `CoreCalls::fill_outcome` tells the same of a port fill. The loop's held request is a fill that an EARLIER
+pass started (each firing is an act of its own), and the pass does not wait on it, so that one held request does
+not stop the whole pass. Neither call hands a later pass the answer. The mark therefore still stays after the yes
+until a look-up says gone or the port's word says the delete failed. The pack's notes, pins and needs name no
+MR-12, and nothing was built on it.
+
+Left for a next run: a held launch has no mark as a box's held request has, so while its ask stands a later pass
+may ask again (each a new ask; none sends anything unasked). Not counted by a door in this run.
+
+Found, seen and NOT mended (it wants a ruling): ONE standing ask for a box does not hold on the port's word
+`gpu.rent_delete_failed`. With a mark standing and the provider saying that word, every pass sends another request,
+each held as well and bound to the same unwritten row: in a throwaway run (not committed) one ask became two and
+three in two passes, and the Owner's yes to all sent three requests. The loop cannot tell "the marked request still
+waits" from "it left and failed", since it is not handed the answer of a held request (the open line above). A
+request to take a box down is safe to repeat, so what it costs is asks, not money.
+
+## The ninth run (Thu 3 Dec 2026): the Down is bound to the box's row; the held mark is a row of its own
+
+A short mend run for one line the eighth run left open. Two rules met. The first: a call that may be held names
+every row whose content goes into its request. Every field of the loop's `gpu.rent.down` is read from the box's row
+(`account`, `resource`, `up_told`), its fill may be held for an ask (a filler's entry that asks), and its call named
+no row: a yes that came after the box's row had changed still sent the request. The second: the act that is told
+"held" marked that same row (`LettingGo`, the moment, `down_held`), so a call bound to the row would have ended
+refused at every yes, by the mark itself.
+
+The mend, by the ruling: the mark is a row of its own, the new kind `gpu.box_down`, keyed `<box id>/` beside the
+box and written where the box's row stands (`forms::BoxDownRow { at }`, `renting::down_held`). The kind `gpu.box`
+declares it erased with the box (`kinds::OF_A_BOX`, the mechanism an order's six kinds use). The call of
+`gpu.rent.down` is bound to the box's row at the version the act read (`renting::taken_down`, a bound envelope of
+one row), for the loop and for a person's `gpu.box.let_go` alike. The act that is told "held" does not write the
+box's row and expects it as read. The placing loop reads a box with a mark as letting go, whatever its row's state
+says: it sends no request after the wait, sends one at once on the word `gpu.rent_delete_failed`, and leaves the
+box's row unwritten while the provider shows the box. Every act that writes a box's row takes the mark away in the
+same batch (`renting::down_mark_gone`: the loop, a person's let-go, a report that lands a create): the held request
+leaves no more once that row is written, and a mark left behind would stop the loop's next request for nothing.
+The field `down_held` of the row `gpu.box` is gone; `downs` and `down_at` stay on the box's row and are written only
+by an act whose request was answered.
+
+Doors (`tests/gpu_jobs/money.rs`), each red with its part of the mend taken out:
+- `a_held_down_whose_boxs_row_changed_between_the_ask_and_the_owners_yes_ends_envelope_changed_and_nothing_is_sent`
+  (the provider ends the box by itself, the look-up writes it gone, then the yes: the held request is dropped with
+  `gate.envelope_changed` and the provider counts no request; with the call unbound the request was sent);
+- `a_down_held_for_an_ask_stands_as_one_ask_for_its_box_through_four_waits_and_the_owners_yes_sends_it_once` (the
+  eighth run's door, now reading the mark's row and the version of the box's row, which must stand unwritten from
+  the ask to the yes; with the mark written on the box's row it is red);
+- `an_erase_of_a_box_takes_the_mark_of_its_held_down_with_it` (a scan of every stored row of the pack's kinds whose
+  key begins with the box's id, the pack switched off; without the declared link the mark's row is left).
+
+What this changes for a person's let-go: its `gpu.rent.down` is bound to the box's row too. When the filler's entry
+asks and the Owner's yes to the let-go did not carry the box's row, the core may ask once more for the bound
+request; a caller that names the box's row in its frame's bound rows gets one ask (proved by a door of the tenth run).
+
+What was left, and is mended by the tenth run (above): the same shape in three other calls. `gpu.unknown_box.let_go` reads its request from the row `gpu.unknown_box` and names no row; `gpu.box.rent`
+and `gpu.box.quote` read the order's request from the row `gpu.order` and name no row; the serving loop's calls of
+`gpu.scope` read the order's and the workload's rows and name none. What the eighth run said of the mark stands:
+the loop is not handed the answer of a held request, so after the yes the mark stays until a look-up says gone or
+the port's word says the delete failed.
+
+## The eighth run (Thu 3 Dec 2026): the loop's look-up names the box's place; one standing ask per box
+
+A short mend run after the second reading of the filler of `gpu.rent` through its door with this pack's real loop,
+and after the ruling on a held request, and the lift of the output's ceiling. Three lines mended.
+
+**1. The look-up named no place (heavy).** Checked in the code first, and it was this pack's fault. The placing loop
+is a job at the vault's level. Its two look-ups (`src/body/placing.rs`: the one of a create told "not confirmed" and
+the one of every other box) were built by `Call::ask_port`, which names no place, so the fill was judged at the
+loop's own place. The vault's level contains no place of the world, and a provider keeps its account and its own row
+of a box at such a place: a real filler found no account and refused before any read. The loop dropped the refusal
+(`let Ok(told) = .. else { continue }`). So in a real vault no asked box was written up, no box that was letting go
+was written gone, and a failed delete was never asked again, neither on the word nor after the wait. The request to
+take a box down did name the place (the seventh run): only the reads were wrong.
+
+The mend: `Call::port_beside` (`src/body/mod.rs`) builds a call of a port for the thing whose row it is handed, and
+names the place where that row stands when the act is the pack's own; `taken_down` and both look-ups use it. Every
+call of `gpu.rent` by the loop for a box now goes to the box's own place. The call sites, each looked at:
+- `placing.rs`, the look-up of a `CreateNotKnown` box: CHANGED (names the box's place).
+- `placing.rs`, the look-up of every other box: CHANGED.
+- `renting.rs` `taken_down` (the loop's first request, its request on the word, its request after the wait; a
+  person's `gpu.box.let_go`): named the place for the loop already; now through the same helper. A person's call is
+  judged where it was made, as before.
+- `renting.rs` `quoted` (`gpu.rent.quote`) and `rent` (`gpu.rent.up`): a person's own acts (`gpu.box.quote`,
+  `gpu.box.rent`), judged where they are called; no loop calls them. Not changed.
+- `renting.rs` `let_go_unknown` (`gpu.rent.down` for an unknown box): the Owner's own act. Not changed.
+- The calls of `gpu.scope` by the serving loop (`serving.rs`) and of `gpu.decide` by the placing loop name no place.
+  They are about a machine or a choice, not about a box, and this run did not change them. Whether a filler of
+  `gpu.scope` keeps rows at a place of the world, and would then be missed the same way, was NOT checked in this
+  run: one line for the lead.
+
+Door, red with the place taken out: the test provider (`tests/gpu_jobs/rent_filler.rs`) now answers a look-up and a
+request to take a box down only when the fill is judged at a place that contains its row of the box, and refuses
+`rent-stand-in.no_account_here` otherwise, as a real filler does.
+`money::the_loops_look_up_names_the_boxs_place_so_a_provider_that_answers_only_where_its_account_stands_is_reached_and_the_box_is_settled`:
+asked, up, letting go, the word of a failed delete, the second request, gone. Without the place eight doors are red
+(the two of this run and six older doors of the look-up), each because the box stays `Asked`.
+
+**2. One standing ask per box (middle; the ruling).** A request to take a box down whose fill is held for an ask was
+written as a request that went out (`downs` counted, `down_at` set). With the box still shown, the loop sent another
+after each wait; each was held as well, and the ask the Owner had not answered gained a twin at every wait. Measured
+by the door before the mend: five open asks after four waits.
+
+The mend (the ninth run moved the mark off the box's row into a row of its own, above; what follows is how the
+eighth run left it): the row `gpu.box` gains `down_held: bool` at its end (left out when false). A held request marks the row
+(`renting::down_held`), is NOT counted in `downs` (it did not go out; when it runs later on the Owner's yes the
+row still does not count it, since the loop is not handed its answer) and keeps its moment. While the row is marked
+the loop sends no request after the wait. It still sends one on the port's word `gpu.rent_delete_failed`, which
+proves that an earlier request ran; a person's own `gpu.box.let_go` still asks. The mark goes when a request is
+answered (`renting::down_sent`) or the look-up says the box is gone. Door, red before:
+`money::a_down_held_for_an_ask_stands_as_one_ask_for_its_box_through_four_passes_of_its_marks_wait_and_the_owners_yes_sends_it_once`
+(named so since the eleventh run, which lets the mark stand for one wait only)
+(a provider whose entry that takes a box down asks: `rent_filler::provider_whose_down_asks`).
+
+What the mark cannot tell, and what follows: the loop keeps a held request without waiting on it (a waiting loop
+would place nothing for the whole vault), so it is never handed that request's answer. After the Owner's yes the
+request runs; the loop learns of it only from the look-up: `Gone` settles the box, the word of a failed delete sends
+another. A provider that still shows the box up after the yes and never gives the word is NOT asked again by the
+loop, since the mark still stands: a person's let-go asks, and the box ends at the end its provider enforces by
+itself. A refused ask leaves the box the same way. One line for the lead. (MENDED in the eleventh run: the mark
+stands for one wait, and the loop then asks again once.)
+
+**The rule of landing 61, checked.** A request to take a box down may be held, and every field of it (`key`,
+`account`, `resource`, `up_told`) is read from the box's row. Its call names NO row: `call_port` is handed no bound
+envelope. It was not changed in this run, because the two rules meet: a fill bound to the box's row ends refused
+once that row changes, and the ruling above writes the mark on that same row in the act that was told "held". To
+name the row, the mark has to lie in a row of its own beside the box. One line for the lead, who rules.
+
+**3. An output comes home in stretches (the ceiling is lifted).** `OUTPUT_BYTES_CEILING` (256 MiB) is gone. It was
+written for a bound on an act's staged sum, which the core no longer has; one staging takes 64 MiB at most. Read in
+the code first: the loop staged an output with ONE staging of its whole length, so by the core's bound on one staging
+an output between 64 and 256 MiB could not be staged either (read, not run: no door had bytes that large).
+`brought_home` (`src/body/serving.rs`) now asks the scope for stretches of at most 64 MiB (`OUTPUT_STRETCH_BYTES`;
+`ScopeOutputAsk` had `from` and `len` already), checks each stretch's length, stages each by itself, counts the hash
+of the whole over the stretches with the running file hash of the contract's base and compares it with the stated
+hash once all are home: one stretch at a time is in working memory. The STORED row `gpu.output` (`OutputStored`)
+keeps the parts' hashes at its end, left out for an output in one part, and uses every part; the form the read verbs
+answer (`OutputRow`) is unchanged, since a part's hash opens nothing. `gpu.output.read` reads across the parts
+(`orders::read_across`); a stretch past the end is refused with the core's own word, as before. Door, red with the
+old ceiling put back (no output came home):
+`gate::an_output_above_256_mib_comes_home_whole_in_stretches_and_a_read_across_two_of_them_answers_its_bytes`
+(257 MiB, five stretches, a read across the first two, the last bytes, a stretch past the end). It takes about 30 s
+on the builders' machine, most of it the scope's test stand-in making and hashing the bytes: the one door of the
+pack that is not cheap. The stand-in makes such an output when asked (`scope_filler::generated`), since a row cannot
+hold it.
+
+What is not built of it: a staging the core refuses (a full disk: `store.staging_not_written`) is handed on as it
+is, so the pass ends refused and what EARLIER passes brought home stands; outputs that came home earlier in the SAME
+pass are fetched again at the next pass. No door proves the full disk (a test cannot fill one). An output that is
+fetched in several passes is not built either: the whole output comes home in one act or not at all. For a filler of
+`gpu.scope`: `gpu.scope.output` is now asked in stretches and must answer exactly `len` bytes from `from`.
+
+**Owed, not started (no minutes left).** The gap a hooking pack named: its hook before the placing verbs sees the
+order's words and not where the order may land. Owed: either a read verb that answers the offers an order may land
+on, or a list of offers to leave out in the order's args that the placing keeps. Nothing between the choice and the
+send may be held, so the chosen machine is not told to a hook.
+
+**The later landings, checked once.** A put again replaces a row's sources: no row of this pack is put with a
+source (no draft names one), so no put again drops one. No pin or note of this pack waited for the pack tap, a
+caller's named rows or a resumed inner act's answer; need GPU-N1's first half is as it was. No test row holds text
+shaped like a key or a token (the doors are green under the scan on every save).
+
+Lines of Rust of this run: 146 added and 54 taken out in `src/`, 129 added and 5 taken out in the tests.
 
 ## The seventh run (Thu 3 Dec 2026): a delete that was never asked again
 
@@ -76,10 +427,9 @@ Three doors, each red before its mend and green after:
 `money::a_box_that_is_letting_go_and_that_its_provider_stopped_with_its_disk_kept_is_not_written_lost_and_is_asked_to_go_again_after_the_wait`
 (red with the twin's arm taken out: the box was written lost).
 
-Not proved by a door: a request whose fill is HELD for an ask and that is asked again after the wait (the stand-in's
-entry asks nothing). By the rule above a second ask is then held beside the first, one for each wait, for as long as
-the provider shows the box: one line for the lead. Not built: a bound on the requests (the ruling: nothing is
-settled by a count of tries).
+A request whose fill is HELD for an ask: by the rule of this run a second ask was held beside the first, one for
+each wait. The eighth run mends it (one standing ask per box, above). Not built: a bound on the requests (the
+ruling: nothing is settled by a count of tries).
 
 Lines of Rust of this run: 68 added and 18 taken out in `src/`, 80 added in the tests.
 
@@ -294,10 +644,10 @@ three light ones; two forms of the port `gpu.rent` were added for its filler.
   answered the standing order, as before (the door of the caller's key).
 - THE LET-GO RULE'S DOC says what its last arm does: once the end a box was asked with has passed it is let go
   whatever its attempt does, because its provider ended it at that moment by itself. The rule did not change.
-- LEFT, a light line of the reading: a let-go by the loop whose fill is HELD for an ask writes the box letting go and
-  does not ask again; if that ask is then refused the box is only looked up and stays up until the end its provider
-  enforces by itself (`ends_at`), so the cost is bounded. No door proves the held case: it needs a provider's
-  stand-in whose `down` asks, and the lead's word on whether a refused ask should put the box back to `Up`.
+- A let-go by the loop whose fill is HELD for an ask writes the box letting go and marks its row (the eighth run:
+  one standing ask per box, with its door and a provider's stand-in whose `down` asks). LEFT: if that ask is refused
+  the box is only looked up and stays up until the end its provider enforces by itself (`ends_at`), so the cost is
+  bounded; whether a refused ask should put the box back to `Up` is the lead's word.
 - THE PORT `gpu.rent` GAINED TWO FIELDS, each the last of its form and left out of the bytes when absent, so a filler
   built against the forms of before still reads and is still read: `RentUp.terms` (the terms `gpu.rent.quote`
   answered, handed on by `gpu.box.rent` in the same act; the filler rents by them and refuses with the port's new
@@ -321,12 +671,11 @@ three light ones; two forms of the port `gpu.rent` were added for its filler.
 A second reader found four heavy, ten middle and eight light lines. What this run changed, and what it did not:
 
 - AN OUTPUT IS OWED UNTIL IT IS HOME. A fetch that did not answer (held, refused, done with no answer at hand, failed
-  in passing, or above the 256 MiB one act brings home) writes no row: the attempt has no end, the order does not
+  in passing) writes no row: the attempt has no end, the order does not
   close, and the scope is not told to forget the payload; the next pass asks again. Only bytes of another length or
   hash are `gpu.output_mismatch` for good. A stop that answers an end writes no end either: the look-up of the next
-  pass brings the outputs home first. Door: `gate::an_output_whose_fetch_does_not_answer_...`. NOT BUILT: an output
-  above 256 MiB is owed for ever and its order stays placed (need GPU-N2: large bytes are staged whole, so an output
-  cannot come home in stretches); its bytes stay on the machine, which is not told to forget them.
+  pass brings the outputs home first. Door: `gate::an_output_whose_fetch_does_not_answer_...`. SINCE THE EIGHTH RUN
+  an output of any length comes home, in stretches of 64 MiB (above); the 256 MiB of this line is gone.
 - AN UNCONFIRMED ATTEMPT IS LOOKED UP AT EVERY PASS until the scope can tell; a look-up that errs changes nothing.
   The after rule runs for an attempt that was unconfirmed and ended after all. A launch whose answer is not known
   stays `Asked` through its start window and is then unconfirmed: it never ends as `gpu.never_started` on one "not
@@ -404,8 +753,8 @@ the mends taken out: exactly the six new doors of the first commit failed).
   says so, and that is final; any other refusal proves nothing and the output stays owed); a recorded cancel (the end
   the scope told is written though an output is owed, and the order closes as cancelled); the Owner's write-off, for
   an attempt that ended at its scope and whose output is owed for `gpu.write_off.wait_ms` (the row keeps
-  `output_owed_since`; the end keeps what the scope measured, with the cause `gpu.written_off`). An output above the
-  256 MiB one act brings home stays owed until need GPU-N2 and has the same two ways out. Doors:
+  `output_owed_since`; the end keeps what the scope measured, with the cause `gpu.written_off`). (An output above
+  256 MiB stayed owed until the eighth run, which brings it home in stretches.) Doors:
   `gate::a_cancel_of_an_order_whose_output_is_owed_ends_the_attempt_and_closes_the_order_and_the_scope_may_then_forget`,
   `gate::an_output_whose_payload_is_gone_for_good_ends_the_wait_with_its_word_and_an_output_owed_past_the_wait_is_written_off_by_the_owner`.
 - A LOOK-UP THAT ERRS HAS A BOUND. After it has erred for longer than the window the attempt is unconfirmed, with
@@ -462,7 +811,7 @@ NOT DONE in this run:
 ## What the pack is
 
 Which machine runs a work order, and when. `src/lib.rs` holds every name. `src/forms.rs`: the rows, the verbs' forms
-and the forms of the three ports. `src/declaration.rs`: eleven kinds, sixteen verbs (two of them the loops), the
+and the forms of the three ports. `src/declaration.rs`: thirteen kinds, sixteen verbs (two of them the loops), the
 Setting keys (seven risky), three ports. `src/body/`: `orders.rs` (pin, withdraw, place, cancel, the reads, the
 drain's clear), `placing.rs` (the placing loop), `serving.rs` (the serving loop with its launch and its stop, the
 write-off), `renting.rs` (the quote, the rent and the let-go of a box).
@@ -538,6 +887,11 @@ Eight more doors, of rules the brief and the old tests keep, all passing: `gate:
 `money::a_box_whose_delete_the_provider_refused_and_still_shows_up_is_asked_to_go_again_after_the_wait_and_not_before_and_gone_settles_it`,
 `money::a_look_up_that_says_the_last_delete_failed_and_a_persons_own_let_go_each_ask_a_box_that_is_letting_go_again_at_once`,
 `money::a_box_that_is_letting_go_and_that_its_provider_stopped_with_its_disk_kept_is_not_written_lost_and_is_asked_to_go_again_after_the_wait`.
+Three more of the eighth run: `gate::an_output_above_256_mib_comes_home_whole_in_stretches_and_a_read_across_two_of_them_answers_its_bytes`,
+`money::the_loops_look_up_names_the_boxs_place_so_a_provider_that_answers_only_where_its_account_stands_is_reached_and_the_box_is_settled`,
+`money::a_down_held_for_an_ask_stands_as_one_ask_for_its_box_through_four_passes_of_its_marks_wait_and_the_owners_yes_sends_it_once`
+(named so since the eleventh run, which lets the mark stand for one wait only).
+The table's results are unchanged by the eighth run.
 
 The four every pack owes: installed and used with no step by hand (door 1); close, reopen and tick with the same
 result once (door 3); a second reader who must not see does not see, tried in another place with the power and in
@@ -552,6 +906,7 @@ the order's place without it (door 5); an erase reaches everything with the body
 | G4 (gpu-1, gpu-2): a try cannot ask, send or wait on a held act yet | sentence 3's journal entry; an attempt is not a try of the core's work |
 | G21 (gpu-6), G103 (gpu-7) | sentence 7: what a box cost, and a paid request on the hold of its work; the bill of a box is not settled by this pack; the amount of a rent whose create was told not sent is not given back |
 | G210 (gpu-15) | sentence 9: `off` at the vault and `on` for one machine |
+| GPU-N3 (filed by the tenth run; the core's open line CHAN-R9): an envelope of more than one row | no sentence; a launch names the workload's row and leaves the order's and the placement's unnamed |
 
 ## Old lines, and what stands for them
 
@@ -594,12 +949,15 @@ An erase of an order takes the order and its rows of the six kinds, with the byt
   repeats a word of it.
 - `gpu.offer`: a machine's facts, no content; made again at every pass.
 - `gpu.box`: ids, a state, a rate and moments, no content; it stays so that a box that still bills is not forgotten.
+  The erase of a box's own row takes the mark of its held request to take it down (`gpu.box_down`: a moment).
 - `gpu.unknown_box`: ids, the provider's own name of a box and its status word, no content of the vault; it stays
   so that a box that may bill is not forgotten.
 - A write's answer the Gate keeps: ids, states and counts only. An output's bytes are answered by a read.
 
 ## Not built, and why
 
+- The offers an order may land on for a hooking pack, a request to take a box down that names the box's row, and an
+  output fetched over several passes: each is said in "The eighth run" above, with what a next run builds.
 - A device's sharing: the form of a machine's device has no field for how its holder shares it, for how many may
   claim it, for a device that is withheld, or for memory it shares with the host. A held device is read as held
   alone, as the old placing side read it; the old serving side's finer rule (a shared claim beside shared holders up

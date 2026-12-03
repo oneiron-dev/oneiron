@@ -26,6 +26,9 @@ pub const REPRICED: &str = "repriced-class";
 /// A box the provider refuses to take down, by the provider's name of it.
 pub const KEPT_BY_THE_PROVIDER: &str = "box-the-provider-keeps";
 pub const DELETE_REFUSED: Name = Name::new("rent-stand-in.delete_refused");
+/// The provider answers for a box only where its rows of the account stand, as a real provider does: an account
+/// is connected at a place of the world, and a fill judged at the vault's level finds none.
+pub const NO_ACCOUNT_HERE: Name = Name::new("rent-stand-in.no_account_here");
 /// A box whose first delete the provider refuses and counts, and whose next it takes, by the provider's name of it.
 pub const DELETE_REFUSED_ONCE: &str = "box-whose-first-delete-is-refused";
 /// A box whose delete the provider takes and that it still shows afterwards, by the provider's name of it.
@@ -78,7 +81,7 @@ pub const CORE_TELLS: Name = Name::new("rent-stand-in.core_tells");
 pub const SWEEP_SHOWS: Name = Name::new("rent-stand-in.sweep_shows");
 const REPORTS: Name = Name::new("rent-stand-in.report");
 
-fn entry(last: &str) -> Name {
+pub fn entry(last: &str) -> Name {
     Name::parse(&format!("{PROVIDER}.{last}")).expect("a name under the pack's own")
 }
 
@@ -89,6 +92,23 @@ pub fn provider(ends_box: bool) -> (Declaration, Provider) {
 
 /// A provider whose create is told `word` (`None`: the core has told nothing yet; a test says it with `core_tells`).
 pub fn provider_told(ends_box: bool, word: Option<bool>) -> (Declaration, Provider) {
+    provider_of(ends_box, word, None, false)
+}
+
+/// A provider whose entry that takes a box down ASKS (it deletes, one way): a call of it from a job is held for
+/// the Owner's yes.
+pub fn provider_whose_down_asks() -> (Declaration, Provider) {
+    provider_of(true, Some(true), Some(classes::DELETE_ITEMS), false)
+}
+
+/// A provider whose entry that makes a box ASKS, by the rule a provider's own create asks by: a create is a
+/// request that leaves the vault and cannot be taken back, an outbound send, one way, which asks every time unless
+/// a row of the Owner's says otherwise. A rent's call of it is held for the Owner's yes.
+pub fn provider_whose_up_asks() -> (Declaration, Provider) {
+    provider_of(true, Some(true), None, true)
+}
+
+fn provider_of(ends_box: bool, word: Option<bool>, down_asks: Option<Name>, up_asks: bool) -> (Declaration, Provider) {
     let mut d = Declaration::new(Name::new(PROVIDER), Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
     d.kinds = vec![KindDecl::new(BOXES, BOXES, Shape::Table), KindDecl::new(REPORTS, REPORTS, Shape::Table)];
@@ -96,16 +116,21 @@ pub fn provider_told(ends_box: bool, word: Option<bool>) -> (Declaration, Provid
     d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
     let read = |last: &str, operation: Name, request: Name, answer: Name| VerbDecl::read(entry(last), request, answer).filling(ports::RENT, operation);
     let write = |last: &str, operation: Name, request: Name| VerbDecl::write(entry(last), request, form::RENT_STATE, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]).filling(ports::RENT, operation);
+    let down = match down_asks {
+        Some(class) => VerbDecl::write(entry("down"), form::RENT_DOWN, form::RENT_STATE, class, Undo::OneWay, &[ROWS]).filling(ports::RENT, ports::RENT_DOWN),
+        None => write("down", ports::RENT_DOWN, form::RENT_DOWN),
+    };
+    let up = if up_asks { VerbDecl::write(entry("up"), form::RENT_UP, form::RENT_STATE, classes::OUTBOUND_SEND, Undo::OneWay, &[ROWS]).filling(ports::RENT, ports::RENT_UP) } else { write("up", ports::RENT_UP, form::RENT_UP) };
     let becomes = VerbDecl::write(BECOMES, form::RENT_STATE, form::RENT_STATE, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]);
     let core_tells = VerbDecl::write(CORE_TELLS, form::UP_TOLD, form::NOTHING, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]);
     let tell = VerbDecl::write(TELL, form::NOTHING, form::NOTHING, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]).calling(ports::RENT, ports::RENT_UP_TOLD).calling(ports::RENT, ports::RENT_REPORT);
     let cadence = Trigger::Every { period_ms: 30_000, first: None }.to_value();
     d.keys = vec![KeyDecl::new(TELL_EVERY, cadence.clone(), cadence, CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![TELL], waits_cleared: Vec::new() })];
     d.jobs = vec![JobDecl::new(TELL, When::Setting(TELL_EVERY)).may_be_taken_again().under_power(TELL)];
-    d.verbs = vec![sweep_shows, core_tells, tell, becomes, read("quote", ports::RENT_QUOTE, form::RENT_QUOTE_ASK, form::RENT_TERMS), write("up", ports::RENT_UP, form::RENT_UP), write("down", ports::RENT_DOWN, form::RENT_DOWN), read("look_up", ports::RENT_LOOK_UP, form::RENT_LOOK_UP, form::RENT_STATE)];
+    d.verbs = vec![sweep_shows, core_tells, tell, becomes, read("quote", ports::RENT_QUOTE, form::RENT_QUOTE_ASK, form::RENT_TERMS), up, down, read("look_up", ports::RENT_LOOK_UP, form::RENT_LOOK_UP, form::RENT_STATE)];
     d.ports_filled = vec![ports::RENT];
     d.grant_asked.powers = ["quote", "up", "down", "look_up", "tell"].into_iter().map(entry).collect();
-    d.words.error_words = vec![UNREADABLE, DELETE_REFUSED];
+    d.words.error_words = vec![UNREADABLE, DELETE_REFUSED, NO_ACCOUNT_HERE];
     (d.clone(), Provider { declaration: d, ends_box, word })
 }
 
@@ -131,6 +156,11 @@ impl CompiledBody for Provider {
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let kept = |key: &RowKey| view.get(key).and_then(|row| row.read::<Asked>());
+        // A fill for a box whose row stands outside the place it is judged at is refused before any read.
+        let here = |key: &RowKey| match view.get(key) {
+            Some(row) if !row.place.is_inside(&cx.place) => Err(Refusal::new(NO_ACCOUNT_HERE, "the provider has no account at the place this fill is judged at")),
+            _ => Ok(()),
+        };
         if name == &TELL {
             // The provider's own act: every word not handed on yet is handed to the offerer, at the box's place.
             let mut batch = Batch::new();
@@ -187,6 +217,7 @@ impl CompiledBody for Provider {
                 return Ok(answer(&RentState::Refused { word: DELETE_REFUSED }));
             }
             let key = RowKey::by_id(BOXES, down.key);
+            here(&key)?;
             let before = kept(&key).unwrap_or_default();
             let row_resource = down.resource.clone();
             let row = Draft::of(key, BOXES, cx.place, &Asked { downs: before.downs + 1, down_told: down.up_told, down_resource: down.resource, ..before });
@@ -205,6 +236,7 @@ impl CompiledBody for Provider {
             return Ok(Answer { batch: Batch::new().put(Draft::of(key, BOXES, place, &Asked { told: Some(state.clone()), ..before })), ..answer(&state) });
         }
         let look: RentLookUp = read(input)?;
+        here(&RowKey::by_id(BOXES, look.key))?;
         Ok(answer(&kept(&RowKey::by_id(BOXES, look.key)).map_or(RentState::NotThere, |asked| asked.told.unwrap_or(RentState::Asked))))
     }
 

@@ -3,7 +3,7 @@
 use crate::forms::names as form;
 use crate::{PACK, effects, jobs, keys, kinds, ports, purposes, verbs, words};
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK};
+use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, OUTBOUND_SEND, REVERSIBLE_WORK};
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, Loss, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, Shape};
@@ -73,13 +73,14 @@ pub fn declaration() -> Declaration {
     d
 }
 
-/// The kinds: each a plain table of its own name, none indexed. An order's erase reaches its six kinds.
+/// The kinds: each a plain table of its own name, none indexed. An order's erase reaches its six kinds, and a
+/// box's erase the row of its held request to take it down.
 fn declared_kinds() -> Vec<KindDecl> {
     kinds::ALL
         .iter()
         .cloned()
         .map(|name| {
-            let erased_with = if name == kinds::ORDER { kinds::OF_AN_ORDER.to_vec() } else { Vec::new() };
+            let erased_with = if name == kinds::ORDER { kinds::OF_AN_ORDER } else if name == kinds::BOX { kinds::OF_A_BOX } else { &[] }.to_vec();
             KindDecl { erased_with, ..KindDecl::new(name.clone(), name, Shape::Table) }
         })
         .collect()
@@ -129,11 +130,14 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let mut rent = rent_port(write(verbs::BOX_RENT, form::RENT_ARGS, form::BOX_OUTCOME, by(verbs::BOX_LET_GO), &[effects::ROWS, effects::RENT]), &[ports::RENT_QUOTE, ports::RENT_UP]);
     rent.losses = vec![Loss::MoneyLeaving];
     rent.money = Some(MoneyOut { quote: Quote::Input { unit: UNIT_OF_PAYER }, payer: PayerLine::Input });
-    // An output held only on the box goes with it.
-    let mut let_go = rent_port(write(verbs::BOX_LET_GO, form::BOX_REF, form::BOX_OUTCOME, Undo::OneWay, &[effects::ROWS, effects::RENT]), &[ports::RENT_DOWN]);
+    // An output held only on the box goes with it. Both let-gos send the delete of a rented machine and its disk:
+    // they are of the class of deleting items, as a provider's own entry that takes a box down is, so the Owner's
+    // one yes to a let-go covers the request it sends.
+    let deletes = |name: Name, output: Name| VerbDecl::write(name, form::BOX_REF, output, DELETE_ITEMS, Undo::OneWay, &[effects::ROWS, effects::RENT]);
+    let mut let_go = rent_port(deletes(verbs::BOX_LET_GO, form::BOX_OUTCOME), &[ports::RENT_DOWN]);
     let_go.losses = vec![Loss::DataWithNoCopy];
     // A box no row knows may hold the only copy of what ran on it: the same loss, asked the same way. In no preset.
-    let mut let_go_unknown = rent_port(write(verbs::UNKNOWN_BOX_LET_GO, form::BOX_REF, form::UNKNOWN_BOX, Undo::OneWay, &[effects::ROWS, effects::RENT]), &[ports::RENT_DOWN]);
+    let mut let_go_unknown = rent_port(deletes(verbs::UNKNOWN_BOX_LET_GO, form::UNKNOWN_BOX), &[ports::RENT_DOWN]);
     let_go_unknown.losses = vec![Loss::DataWithNoCopy];
     // A pass leaves states and placements that the next pass reads: no verb takes a pass back.
     // It lets a box go when the rule of `gpu.box.let_go` allows it: a box nobody lets go costs until someone looks.

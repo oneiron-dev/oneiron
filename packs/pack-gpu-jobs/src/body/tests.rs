@@ -2,15 +2,15 @@
 //! the store applies it over what another act committed since.
 
 use super::orders::output_key;
-use super::{GpuBody, numbered, part};
+use super::{Call, GpuBody, numbered, part};
 use crate::forms::{AttemptPhase, AttemptRow, Decision, End, Limits, NETWORK_NONE, OpenRow, OrderClass, OrderRow, OrderState, OrderStateRow, OutputRow, PlacementRow, Request, Wait, Wishes};
-use crate::{PACK, declaration, jobs, kinds, words};
+use crate::{PACK, declaration, jobs, kinds, ports, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::pack_holder;
 use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
 use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, Change, Draft, RowKey, Stamp, View, Want};
-use core_pack_api::{ActContext, ActInput, Answer, BoundEnvelope, CompiledBody, CoreCalls, InnerCall, PortAnswer, PortCall};
+use core_pack_api::{ActContext, ActInput, Answer, BoundEnvelope, CompiledBody, CoreCalls, InnerCall, PortAnswer, PortCall, read_input};
 use core_store::{Store, WriteHandle};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -98,4 +98,24 @@ fn a_placing_pass_built_from_an_attempt_row_the_serving_pass_ended_meanwhile_is_
     let next = placing_pass(&now, place, 1_030_000);
     assert!(!next.batch.wants.iter().any(|want| matches!(want, Want::Put(draft) if draft.key.table == kinds::ATTEMPT)));
     applied(&mut write, next.batch, 4).expect("the next pass lands");
+}
+
+/// A call of a port that names the row its request was made from is BOUND to that row, or it is not sent. With the
+/// row not in the act's view the call went out unbound, silently: a held fill of it would have left on the Owner's
+/// yes whatever became of the row. The core of this test answers every call that reaches it with its own word.
+#[test]
+fn a_port_call_that_names_a_row_the_act_is_not_shown_is_refused_and_does_not_reach_the_core() {
+    let (store, _write) = Store::open_in_memory();
+    let (view, place, actor) = (store.snapshot(), Place::whole_world(id("home")), pack_holder(&PACK));
+    let cx = ActContext { actor, for_whom: actor, place, settings: BTreeMap::new(), at: Moment(1), act: id("an act"), scope: ScopeValue::nothing(actor.id, Moment(1)) };
+    let declared = declaration();
+    let entry = declared.verbs.iter().find(|verb| verb.name == jobs::LOOP_PLACE).expect("the loop's entry");
+    let call = Call { cx: &cx, view: &view, core: &NoCalls, input: read_input(entry, &place, &ActInput::default().encode()).expect("an empty frame"), own: true };
+    let down = PortCall::new(ports::RENT, ports::RENT_DOWN).filled_by(Name::new("a-provider"));
+    let word = |answer: PortAnswer| match answer {
+        PortAnswer::Refused(refusal) => refusal.word,
+        other => panic!("refused: {other:?}"),
+    };
+    assert_eq!(word(call.call_of(&down, &[], Some(&RowKey::by_id(kinds::BOX, id("a box no row holds"))))), words::PORT_ROW_NOT_SHOWN, "the call names a row the view does not show: refused here, and the core is not called");
+    assert_eq!(word(call.call_of(&down, &[], None)), words::NO_SUCH_ENTRY, "a call that names no row reaches the core");
 }

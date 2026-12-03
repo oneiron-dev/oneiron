@@ -18,6 +18,8 @@ postcard = { workspace = true }
 # The pack's tests: the declaration and the pure parts on their own (`src/tests.rs`), and the pack in a real,
 # rooted vault through the base host (`tests/`), with a small pack in the tests' folder that fills the ports.
 [dev-dependencies]
+# A door says the Owner's no to an ask: the reply's own forms.
+core-checkin = { workspace = true }
 core-gate = { workspace = true }
 core-grant = { workspace = true }
 # The money doors open a line and read it back: Line's own forms.
