@@ -128,3 +128,22 @@ fn a_confirm_by_a_caller_for_whom_calendars_put_asks_is_not_waited_on_it_ends_re
     // The hold still stands: the Owner, who is not asked, confirms it.
     assert_eq!(confirm(&mut vault, &page, "ada", &held, nine).outcome, PressOutcome::Done);
 }
+
+/// The erase of a page takes its published state (the token's digest and what the publish pinned) and its holds,
+/// and the page's token then opens nothing.
+#[test]
+fn the_erase_of_a_page_takes_its_published_state_and_its_holds_and_its_token_opens_nothing() {
+    let mut vault = vault();
+    let page = published_page(&mut vault);
+    let day = tomorrow(&vault);
+    hold(&mut vault, &page, "ada", day + 9 * HOUR);
+    let under = |vault: &mut Vault| -> Vec<String> { own_rows(vault).into_iter().filter(|(key, _)| key.key.starts_with(&page.page.to_stored())).map(|(_, row)| row.kind.as_str().to_owned()).collect() };
+    let before = under(&mut vault);
+    for kind in [pack_booking::kinds::PAGE_STATE, pack_booking::kinds::HOLD] {
+        assert!(before.contains(&kind.as_str().to_owned()), "a row of {kind} stands under the page: {before:?}");
+    }
+    vault.erase(&RowKey::by_id(TABLE_ENTITY, page.page), home());
+    assert_eq!(under(&mut vault), Vec::<String>::new(), "the erase of the page took its state and its holds");
+    let query = SlotsQuery { page: page.page, page_token: page.token.clone(), event_type: page.event_type, from_utc: day, to_utc: day + DAY - 1, visitor_zone: "UTC".to_owned(), duration_min: None, cursor: None };
+    assert_eq!(refusal_word(vault.owner_answer(verbs::SLOTS, &query, home())), pack_booking::words::PAGE_GONE.as_str());
+}

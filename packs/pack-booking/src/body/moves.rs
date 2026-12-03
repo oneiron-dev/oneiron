@@ -179,9 +179,9 @@ impl BookingBody {
     }
 
     /// The work `booking.facts.state`: the booking's facts as claims on `calendar`'s event, written from the
-    /// event, at the booking's place. The booker is read from the event itself (its one attendee): no row of the
-    /// pack's own tables and no work row keeps an address. A booking cancelled before the try keeps the status
-    /// its cancel stated.
+    /// event, at the booking's place. The booker is the one the booking's row pins (it goes with the event, as the
+    /// claim does); the work's own row keeps no address. A booking cancelled before the try keeps the status its
+    /// cancel stated.
     pub(super) fn facts_state(&self, call: &Call, input: &[u8]) -> Result<Answer, Refusal> {
         own_firing(call.cx)?;
         let tried = WorkTry::read(input)?;
@@ -191,18 +191,22 @@ impl BookingBody {
         let Ok(booking) = kept.read_in_form::<BookingSeen>() else { return Ok(done(&0u64, Batch::new())) };
         // The place is the row's own, as the view gives it: never a field of its body.
         let place = kept.place;
-        let seen: EventSeen = match call.core.call_verb(&calendar::READ, &ActInput { place: Some(place), args: encode(&EventRef { event }), ..ActInput::default() }.encode()) {
-            InnerCall::Done(bytes) => postcard::from_bytes(&bytes).map_err(|_| calendar_no_answer("the answer of calendar.read does not read"))?,
+        // The event must still stand at the booking's place: calendar's own word says when it does not, and then
+        // nothing is stated.
+        match call.core.call_verb(&calendar::READ, &ActInput { place: Some(place), args: encode(&EventRef { event }), ..ActInput::default() }.encode()) {
+            InnerCall::Done(_) => {}
             InnerCall::Refused(refusal) if refusal.word.as_str().starts_with("calendar.") => return Ok(done(&0u64, Batch::new())),
             _ => return Err(calendar_no_answer("calendar.read gave no answer about a booked event")),
-        };
+        }
         let writer = call.writer()?;
         let mut facts = vec![(kinds::EVENT_TYPE_REF, booking.event_type.to_hex()), (kinds::SOURCE_PAGE, booking.page.to_hex())];
         if booking.state == BookingState::Confirmed {
             facts.push((kinds::STATUS, "confirmed".to_owned()));
         }
-        if let Some(booker) = seen.attendees.first() {
-            facts.push((kinds::BOOKER, booker.who.clone()));
+        // The booker is the one the confirm pinned on the booking's row, never whoever stands first among the
+        // event's attendees by the time of this try.
+        if !booking.booker.is_empty() {
+            facts.push((kinds::BOOKER, booking.booker.clone()));
         }
         let mut batch = Batch::new();
         let mut stated: u64 = 0;

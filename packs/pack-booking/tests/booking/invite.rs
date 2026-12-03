@@ -133,11 +133,12 @@ fn under_calendars_default_agreement_setting_the_invitation_is_refused_and_write
 
 /// The invitation is bound to the booking: a move and a cancel HEARD from calendar each reach it; it goes to the
 /// booker the confirm pinned and to nobody else, although the event names a second attendee since; it leaves from
-/// the account the confirm pinned, although the page names none since, and that edit does not suppress the CANCEL.
+/// the account the confirm pinned, although the page names none since; neither that edit nor the erase of the page
+/// after it suppresses the CANCEL.
 /// As far as a test vault reaches: what is counted is calendar's row of the invitation and mail's draft, and the
 /// CANCEL is the one calendar judges (`calendar.not_invited`: no REQUEST left, with no mail service here).
 #[test]
-fn a_move_and_a_cancel_heard_from_calendar_each_reach_the_invitation_which_goes_to_the_pinned_booker_alone_from_the_pinned_account_although_an_attendee_was_added_and_the_page_edited_since() {
+fn a_move_and_a_cancel_heard_from_calendar_each_reach_the_invitation_which_goes_to_the_pinned_booker_alone_from_the_pinned_account_although_an_attendee_was_added_and_the_page_edited_and_then_erased_since() {
     let (mut vault, account) = vault_with_mail();
     let off = vault.set(None, pack_calendar::keys::INVITE_REQUIRES_AGREEMENT, Value::Bool(false));
     vault.done_or_confirmed(off, &Name::new("setting.set"));
@@ -170,8 +171,9 @@ fn a_move_and_a_cancel_heard_from_calendar_each_reach_the_invitation_which_goes_
     let draft: pack_mail::forms::DraftView = vault.owner(pack_mail::verbs::DRAFT_READ, &pack_mail::forms::OutgoingRef { outgoing: after[0].outgoing }, home());
     assert_eq!(draft.recipients.iter().map(|recipient| recipient.address.as_str()).collect::<Vec<_>>(), vec![BOOKER], "to the pinned booker alone: the added attendee is mailed nothing");
 
-    // The host cancels IN CALENDAR: heard, the CANCEL is what calendar judges.
+    // The page is ERASED. Then the host cancels IN CALENDAR: heard, the CANCEL is what calendar judges.
+    vault.erase(&RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, page.page), home());
     let _: pack_calendar::forms::EventPutOutput = vault.owner(pack_calendar::verbs::EVENT_CANCEL, &pack_calendar::forms::EventRef { event }, home());
     vault.ticks(3);
-    assert_eq!(yes_to_every_ask(&mut vault), vec!["calendar.not_invited".to_owned()], "the heard cancel asks the CANCEL, the page's edit notwithstanding");
+    assert_eq!(yes_to_every_ask(&mut vault), vec!["calendar.not_invited".to_owned()], "the heard cancel asks the CANCEL, the page's edit and its erase notwithstanding");
 }

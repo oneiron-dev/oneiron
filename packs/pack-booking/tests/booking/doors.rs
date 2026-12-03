@@ -172,3 +172,23 @@ fn a_daily_cap_fills_its_day_and_a_long_window_is_answered_in_pages() {
     assert_eq!((second.slots.len(), second.next), (32, None));
     assert!(first.slots.last().expect("a slot").start_utc < second.slots[0].start_utc, "the pages go on in the solver's order");
 }
+
+/// The claim `booking.booker` states the booker the confirm pinned, although another attendee stands FIRST on the
+/// event by the time the pack's work states the facts.
+#[test]
+fn the_booker_claim_states_the_pinned_booker_although_another_attendee_stands_first_on_the_event_when_the_facts_are_stated() {
+    let mut vault = vault();
+    let page = published_page(&mut vault);
+    let nine = tomorrow(&vault) + 9 * HOUR;
+    let event = booked(&mut vault, &page, "ada", nine).booking.expect("booked");
+    // Before the tick that states the facts: the host puts the event again with another attendee in front.
+    let seen: EventSeen = vault.owner(pack_calendar::verbs::READ, &EventRef { event }, home());
+    let mut attendees = vec![AttendeeSaid { who: "put-in-front@example.com".to_owned(), role: "req-participant".to_owned(), partstat: "needs-action".to_owned() }];
+    attendees.extend(seen.attendees.clone());
+    let again = EventPut { uid: Some(seen.uid.clone()), origin: Some(seen.origin), summary: seen.summary.clone(), description: seen.description.clone(), time_kind: seen.time_kind, free: seen.free, start: seen.start, end: seen.end, zone: None, rrule: None, exception_of: None, attendees, meeting_link: None, evidence: Vec::new() };
+    let put: EventPutOutput = vault.owner(pack_calendar::verbs::EVENT_PUT, &again, home());
+    assert_eq!(put.event, event);
+    vault.ticks(3);
+    let bookers: Vec<String> = own_rows(&mut vault).iter().filter_map(|(_, row)| row.read::<ClaimBody>()).filter(|claim| claim.subject.0 == event && claim.predicate == kinds::BOOKER).map(|claim| claim.value).collect();
+    assert_eq!(bookers, vec![BOOKER.to_owned()]);
+}
