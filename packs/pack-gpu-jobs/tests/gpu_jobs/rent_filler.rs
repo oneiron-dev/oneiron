@@ -101,8 +101,9 @@ pub fn provider_whose_down_asks() -> (Declaration, Provider) {
     provider_of(true, Some(true), Some(classes::DELETE_ITEMS), false)
 }
 
-/// A provider whose entry that makes a box ASKS (declared one way, in a class that asks): a rent's call of it is
-/// held for the Owner's yes.
+/// A provider whose entry that makes a box ASKS, by the rule a provider's own create asks by: a create is a
+/// request that leaves the vault and cannot be taken back, an outbound send, one way, which asks every time unless
+/// a row of the Owner's says otherwise. A rent's call of it is held for the Owner's yes.
 pub fn provider_whose_up_asks() -> (Declaration, Provider) {
     provider_of(true, Some(true), None, true)
 }
@@ -119,7 +120,7 @@ fn provider_of(ends_box: bool, word: Option<bool>, down_asks: Option<Name>, up_a
         Some(class) => VerbDecl::write(entry("down"), form::RENT_DOWN, form::RENT_STATE, class, Undo::OneWay, &[ROWS]).filling(ports::RENT, ports::RENT_DOWN),
         None => write("down", ports::RENT_DOWN, form::RENT_DOWN),
     };
-    let up = if up_asks { VerbDecl::write(entry("up"), form::RENT_UP, form::RENT_STATE, classes::DELETE_ITEMS, Undo::OneWay, &[ROWS]).filling(ports::RENT, ports::RENT_UP) } else { write("up", ports::RENT_UP, form::RENT_UP) };
+    let up = if up_asks { VerbDecl::write(entry("up"), form::RENT_UP, form::RENT_STATE, classes::OUTBOUND_SEND, Undo::OneWay, &[ROWS]).filling(ports::RENT, ports::RENT_UP) } else { write("up", ports::RENT_UP, form::RENT_UP) };
     let becomes = VerbDecl::write(BECOMES, form::RENT_STATE, form::RENT_STATE, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]);
     let core_tells = VerbDecl::write(CORE_TELLS, form::UP_TOLD, form::NOTHING, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]);
     let tell = VerbDecl::write(TELL, form::NOTHING, form::NOTHING, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]).calling(ports::RENT, ports::RENT_UP_TOLD).calling(ports::RENT, ports::RENT_REPORT);
