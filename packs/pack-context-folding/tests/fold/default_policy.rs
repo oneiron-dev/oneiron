@@ -22,6 +22,22 @@ fn through_back_offs(vault: &mut Vault) {
     }
 }
 
+/// The ids of the asks open now, added to `seen`.
+fn look(vault: &mut Vault, seen: &mut std::collections::BTreeSet<String>) {
+    seen.extend(vault.open_asks().iter().map(|ask| format!("{:?}", ask.ask)));
+}
+
+/// [`through_back_offs`], reading the open asks after every tick.
+fn through_back_offs_looking(vault: &mut Vault, seen: &mut std::collections::BTreeSet<String>) {
+    for _ in 0..6 {
+        vault.machine.later(3_600_000);
+        for _ in 0..3 {
+            let _ = vault.ticks_and_refusals(1);
+            look(vault, seen);
+        }
+    }
+}
+
 fn heard_count(heard: &Heard) -> usize {
     heard.lock().unwrap().len()
 }
@@ -36,22 +52,31 @@ fn under_the_default_policy_a_retry_after_a_failed_check_asks_twice_an_attempt_a
     let (mut vault, heard) = vault_with_a_writer_that_asks(Replies::TooShortOnce);
     let turns = log(&mut vault, &TEXTS, home());
     let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns, note: Some(NOTE.into()) }, home());
-    let _ = vault.ticks_and_refusals(4);
-    let mut asked = 0;
+    // (the readings' LOW) Every ask the Gate opens is seen: the open asks are read after EVERY tick, so an ask that
+    // opens and closes between two checks is counted too.
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..4 {
+        let _ = vault.ticks_and_refusals(1);
+        look(&mut vault, &mut seen);
+    }
+    let mut asked_before_landing = 0;
     for attempt in 1..=2 {
-        through_back_offs(&mut vault);
+        through_back_offs_looking(&mut vault, &mut seen);
         assert_eq!(vault.open_asks().len(), 1, "attempt {attempt}: one ask open through the back-offs: {:?}", vault.open_asks());
         yes_to_the_land_act(&mut vault);
+        look(&mut vault, &mut seen);
         assert_eq!(vault.open_asks().len(), 1, "attempt {attempt}: its paid call waits");
-        through_back_offs(&mut vault);
+        through_back_offs_looking(&mut vault, &mut seen);
         assert_eq!(vault.open_asks().len(), 1, "attempt {attempt}: no new ask while its paid call waits: {:?}", vault.open_asks());
         vault.answer_the_one_open_ask();
-        asked += 2;
-        through_back_offs(&mut vault);
+        if attempt == 2 {
+            asked_before_landing = seen.len();
+        }
+        through_back_offs_looking(&mut vault, &mut seen);
         assert_eq!(heard_count(&heard), attempt, "attempt {attempt}: one paid request, its answer received");
     }
     through_back_offs(&mut vault);
-    assert_eq!((asked, heard_count(&heard)), (4, 2), "two asks an attempt; the paid requests are the attempts answered");
+    assert_eq!((asked_before_landing, heard_count(&heard)), (4, 2), "four distinct asks opened, two an attempt; the paid requests are the attempts answered");
     assert_eq!(epochs(&mut vault), 1, "attempt 2's summary landed");
     assert_eq!(crate::set_up::asks_and_notes_left(&mut vault), 0, "no ask in flight");
     // The owed board fold of the folded frames is held for the Owner's word (the board's G10): its yes sends nothing.
