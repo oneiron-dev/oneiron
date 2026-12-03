@@ -12,7 +12,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::{WriteContext, Writer, WriterClass};
+use core_pack_api::rows::memory::{Source, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::store::{Batch, KindDecl, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, FarAnswer, HookOutcome, HookPoint, InputRead, LookUpVerdict, Pin, read_input};
 use serde::Serialize;
@@ -226,6 +226,18 @@ fn is_human(cx: &ActContext, core: &dyn CoreCalls) -> bool {
 fn write_context(cx: &ActContext, core: &dyn CoreCalls) -> WriteContext {
     let class = if cx.actor.kind == HolderKind::Person { WriterClass::Human } else { WriterClass::Agent };
     WriteContext { writer: core.memory().writer().unwrap_or(Writer { id: cx.actor.id, class }), at: cx.at }
+}
+
+/// The label of a record's words, by its proved writer (the core's rule: the label follows the writer). What the
+/// caller states in its own words (`stated`) is a person's statement or an agent's output; what the pack saw at
+/// the page is observed by either. Any other writer (another pack's own work, a machine) brings a tool's output.
+fn source_of(writer: &WriteContext, stated: bool) -> Source {
+    match (writer.writer.class, stated) {
+        (WriterClass::Human, true) => Source::UserStated,
+        (WriterClass::Agent, true) => Source::Generated,
+        (WriterClass::Human | WriterClass::Agent, false) => Source::Observed,
+        _ => Source::ToolOutput,
+    }
 }
 
 fn decode<T: DeserializeOwned>(verb: &Name, args: &[u8]) -> Result<T, Refusal> {

@@ -335,11 +335,12 @@ impl DerefMut for Vault {
 
 impl Vault {
     /// A vault of a new machine whose network leads the driver's name to the stand-in, with the pack `browser`
-    /// compiled in, and beside it the pack `web` whose port it fills. Nothing is installed yet.
+    /// compiled in, and beside it the pack `web` whose port it fills and the two stand-in callers of
+    /// `seat_caller`. Nothing is installed yet.
     pub fn open() -> Vault {
         let guest = Guest::at_the_account_page();
         let service = Service::start(routes(&guest));
-        let build = Build::default().with_pack(pack_web_access::declaration(), pack_web_access::body()).with_pack(pack_vault_views::declaration(), pack_vault_views::body()).with_pack(declaration(), body()).reaching(HOST, &service);
+        let build = Build::default().with_pack(pack_web_access::declaration(), pack_web_access::body()).with_pack(pack_vault_views::declaration(), pack_vault_views::body()).with_pack(declaration(), body()).with_pack(crate::seat_caller::declaration(), crate::seat_caller::body()).with_pack(crate::seat_caller::blind_declaration(), crate::seat_caller::blind_body()).reaching(HOST, &service);
         Vault { vault: proofs_host::Vault::open(build), service, guest }
     }
 

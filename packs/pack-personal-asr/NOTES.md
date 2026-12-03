@@ -2,13 +2,16 @@
 
 The first mend run (Thu 3 Dec 2026, on the second reading of the first build at 30faf02c) changed what the lines marked
 MENDED below say; everything else stands as the first build wrote it. The second mend run (Thu 3 Dec 2026, on the second reading of the
-first mend run at 876e7bd4) changed the lines marked MENDED-2.
+first mend run at 876e7bd4) changed the lines marked MENDED-2. The third mend run (Thu 3 Dec 2026, after the merge of landing 74, which
+brings landing 70: a held call's named rows read through the caller's view) changed the lines marked MENDED-3.
 
 Measured on the builders' machine, shared with other builders, at the mend run's last commit:
 - `cargo check -p pack-personal-asr` after a one-line edit and `cargo test -p pack-personal-asr`: 0.54 s and 6.56 s
   by `tools/crate_seconds.sh` (MENDED: measured again; the workspace's check 0.62 s); `tools/test_change.py`: build 0.2 s, run 6.3 s with the machine loaded (load 71).
   33 tests at 7963c072 (MENDED-2): 9 of the pure parts and the declaration, 24 doors through the base host;
   `tools/test_change.py`: build 0.2 s, run 1.6 s (load 6.7).
+  MENDED-3: 34 tests at the third mend run's last commit: 9 of the pure parts and the declaration, 25 doors through the
+  base host; the run added 3 lines of code and 26 of tests.
 - Lines of Rust: 3,543 (2,193 code, 1,350 tests); the mend run added 137 and took out 58 lines of code, added 206 and
   took out 28 of tests. Of the code, 495 lines are forms of other packs spelled again (`slot_forms.rs`, the hub's;
   `gpu_forms.rs`, gpu-jobs'): a pack names no other pack's crate, and a test compares them byte for byte with the real
@@ -28,7 +31,7 @@ No old code: the brief's section 3 is the list of cases (a recipe read as DATA; 
 | 6 | `asr.adapter.back` puts the earlier version in force in one act; the next transcription names it | PASSED for the pack's side (both tests above); the runtime is the stand-in pack (ASR-N1) | the s5 and s1 tests |
 | 7 | An erase of the person takes every clip, label, vocabulary line, run and adapter with their bytes, with the body switched off | PART. Every row of this pack (clips, labels, runs, adapters) and every use of their large bytes by this pack: PASSED, with the body switched off, by a scan of every row and every file of large bytes. The vocabulary is kept nowhere. The adapter's bytes that gpu-jobs keeps as the order's output do NOT go with the person: NOT PASSED (a need of gpu-jobs; pinned as today in the second test, which turns round when gpu-jobs takes them) | `gate::s7_an_erase_of_the_person_takes_every_clip_label_and_their_bytes_...`, `tuning::s7_an_erase_of_the_person_takes_their_runs_and_adapters_...` |
 | 8 | The vocabulary holds only names from rows the person is shown | PASSED: a name at a facet the member does not reach is a hotword for the Owner and not for the member | `gate::s8_the_vocabulary_holds_only_names_from_rows_the_person_is_shown` |
-| 9 | A teacher label is made at a route on this machine or not at all, unless the Owner set `asr.teacher.outside`; with none, clips wait unlabelled and the pack says so | PASSED as far as the core attests a route (G35: the hub's locality is read from the provider's row). An outside teacher gets NO request while the key is off; a teacher on this machine bound after it is the one asked; under the key the outside one labels. MENDED: the key is FalseIsStricter (false refuses). The clip is not named in `binds` (ASR-N4; the door is pinned as today's) | `tuning::s9_a_teacher_label_is_made_at_a_route_on_this_machine_or_not_at_all_...` |
+| 9 | A teacher label is made at a route on this machine or not at all, unless the Owner set `asr.teacher.outside`; with none, clips wait unlabelled and the pack says so | PASSED as far as the core attests a route (G35: the hub's locality is read from the provider's row). An outside teacher gets NO request while the key is off; a teacher on this machine bound after it is the one asked; under the key the outside one labels. MENDED: the key is FalseIsStricter (false refuses). MENDED-3 (the rule of landing 61, ASR-N4 met by landing 70): the teacher's attempt names the clip whose bytes it carries in `binds`; the ask shows the clip as the job's own view gave it, and a clip dropped while the attempt waits for the yes goes to no teacher (before the mend it did: one request). The teacher's fill is still asked a second time (lead line ASR-ASKS; naming the hub's fill turn does not cover a direct attempt's fill) | `tuning::s9_a_teacher_label_is_made_at_a_route_on_this_machine_or_not_at_all_...` (asserts the clip on the ask), `tuning::s9_a_clip_dropped_while_the_teachers_attempt_is_held_is_sent_to_no_teacher` |
 
 The four every pack owes: installed and used with no step by hand (`gate::installed_with_the_hub_and_used_with_no_step_by_hand`);
 closed, reopened and ticked, the same rows once (`gate::closed_reopened_and_ticked_the_clips_and_labels_stand_once`);
