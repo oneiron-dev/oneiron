@@ -91,10 +91,11 @@ fn with_a_refresh_cadence_set_the_packs_own_job_lists_a_server_again_and_a_tool_
     use core_pack_api::decls::setting::Value;
     let service = server();
     let mut vault = with_module(&service);
-    let set = vault.set(None, pack_tool_connectors::keys::REFRESH_EVERY_S, Value::Int(60));
-    done_or_held_and_confirmed(&mut vault, set);
+    // The cadence is set AFTER the registration: it takes hold at the server's next move, here the admission.
     let registered: ServerAnswer = vault.owner(verbs::REGISTER, &module_server(), home());
     let server = registered.server;
+    let set = vault.set(None, pack_tool_connectors::keys::REFRESH_EVERY_S, Value::Int(60));
+    done_or_held_and_confirmed(&mut vault, set);
     accept_and_admit(&mut vault, server, registered.slate_waiting.expect("a slate waits"));
     let firings = |report: core_gate::tick::TickReport| report.receipts.iter().filter(|receipt| receipt.verb == verbs::REFRESH_DUE && receipt.actor.kind == HolderKind::Pack).count();
     assert_eq!(firings(vault.tick_after(30_000)), 0, "not before its cadence");

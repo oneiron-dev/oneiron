@@ -167,7 +167,6 @@ impl ToolsBody {
         }
         let mut row = ServerRow { name: args.name, transport: args.transport, revision: revision.clone(), state: ServerState::Pending, declaration_hash: declaration_hash(&revision, &tools), qualified_for: None, slate: None, slate_waiting: None, login: args.login };
         let tools = self.propose(core, server, &mut row, tools, Vec::new())?;
-        let due = self.next_listing(cx, &row);
         // A registration over a removed or disabled server starts again: what the old listing left goes.
         let mut batch = Batch::new().delete(qualification_key(server));
         for (key, _, old) in tool_rows(cx, view, server) {
@@ -175,11 +174,7 @@ impl ToolsBody {
                 batch = batch.delete(key);
             }
         }
-        let answer = self.answer(cx, server, &row, tools, batch)?;
-        Ok(match due {
-            Some(due) => answer.arming(verbs::REFRESH_DUE, server_key(server), due),
-            None => answer,
-        })
+        Ok(self.answer(cx, server, &row, tools, batch)?)
     }
 
     /// When the pack's own job lists this server again: after `tools.refresh.every_s`, for a server whose listing
@@ -213,7 +208,10 @@ impl ToolsBody {
         Ok(listed.arming(verbs::REFRESH_DUE, about, due))
     }
 
-    /// The batch and the answer of a write about a server: its row, each tool's row, the counts, the word.
+    /// The batch and the answer of a write about a server: its row, each tool's row, the counts, the word. Each
+    /// such move also arms the job for the server's next listing (arming again replaces the time), so a cadence
+    /// set after the registration takes hold at the server's next move, and a cadence set to 0 ends at the next
+    /// firing.
     fn answer(&self, cx: &ActContext, server: Id, row: &ServerRow, tools: Vec<ToolRow>, mut batch: Batch) -> Result<Answer, Refusal> {
         batch = batch.put(put(server_key(server), kinds::SERVER, cx, row)?);
         for tool in &tools {
@@ -229,7 +227,11 @@ impl ToolsBody {
         } else {
             words::REGISTERED
         };
-        Ok(Answer { output: encode(&answer), batch, ..Answer::default() }.ending_in(word))
+        let answer = Answer { output: encode(&answer), batch, ..Answer::default() }.ending_in(word);
+        Ok(match self.next_listing(cx, row) {
+            Some(due) => answer.arming(verbs::REFRESH_DUE, server_key(server), due),
+            None => answer,
+        })
     }
 
     /// Lists a server again at its pinned revision, screens again and compares. A new tool and a wider shape

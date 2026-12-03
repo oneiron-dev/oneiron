@@ -92,7 +92,9 @@ Old paths are relative to the old repository. "Pure" is the module ported ahead 
 - A tool's text is kept from every reader but the Owner while the screen's finding stands and is not lifted, whatever
   the tool's state: a flagged tool the server lists no more is `Dropped` and still not shown.
 - The pack's own job (`tools.refresh.due`) stages what it finds and drafts no slate: `slate.diff` called from a pack's
-  own job is held for an ask of its own. A person's `tools.refresh` drafts what waits.
+  own job is held for an ask of its own. A person's `tools.refresh` drafts what waits. The job is armed at each move
+  of a person about the server (a registration, a refresh, an admission), so a cadence set later takes hold at the
+  server's next move, not at the moment the key is set; it is armed on ONE machine, where that move ran.
 - The keys sit at the vault. The brief names "vault, server" for three of them: a value at a row is kept on the
   machine where it was set and is never signed, which is a weaker guard than the brief's mark RISKY asks; not built,
   one line for the lead.
