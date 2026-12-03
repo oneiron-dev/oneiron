@@ -120,7 +120,7 @@ impl LaneBody {
                         Some(SpendRow::Hold { arm, family: row.family, hold, arm_open: ended.is_none() })
                     })
                     .collect();
-                let terms: Vec<SeatTerms> = seats.iter().map(|(_, _, seat)| seat.terms.clone()).collect();
+                let terms: Vec<SeatTerms> = seats.iter().flat_map(|(_, _, seat)| seat.in_room()).collect();
                 let room = PeriodRoom::fold(period, &terms, &holds);
                 let secs = period.policy.first_rung_secs();
                 let draws = plan_draws(&room, &DrawAsk { arm: id, family: args.family, track: seat.track, purpose: DrawPurpose::FirstAllowanceHold, secs }).map_err(|no_room| {

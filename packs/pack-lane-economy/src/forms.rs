@@ -63,6 +63,20 @@ pub struct SeatRow {
     pub terms: SeatTerms,
     /// Who seated the family, by the act's proved actor.
     pub seated_by: Id,
+    /// The seats this one replaced that took a late floor or a new-idea slot in a period: a period's late
+    /// allocations stand by their ORIGINAL seat and source, whatever the family's seat is now (old
+    /// `gpu_line/doors.rs`, a new seat `replaces` the last). Only those of the period of the replacement are kept.
+    /// Always written (the row is also a field of `lane.get`'s output, a positional form); a row stored before it
+    /// reads it empty.
+    #[serde(default)]
+    pub replaced: Vec<SeatTerms>,
+}
+
+impl SeatRow {
+    /// Every seat whose late allocations the room of a period counts: this one and those it replaced.
+    pub fn in_room(&self) -> impl Iterator<Item = SeatTerms> + '_ {
+        std::iter::once(self.terms.clone()).chain(self.replaced.iter().cloned())
+    }
 }
 
 /// `lane.proposal`: the proposed ceilings for one period (#10524).

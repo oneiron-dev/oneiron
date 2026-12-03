@@ -391,6 +391,30 @@ fn the_lead_seats_a_family_inside_the_seat_keys_and_a_seat_beyond_them_is_the_ow
     assert_eq!(after.seats.iter().find(|row| row.terms.family == family(2)).expect("the seat").terms, before);
 }
 
+/// The port's rule of the old door (a new seat `replaces` the last and the replaced one is kept): a family seated
+/// late on demand takes the reserve's floor; unseated and seated again as a new idea in the same period, its row keeps
+/// the replaced seat, so the room counts both and the reserve's floor is not given a second time.
+#[test]
+fn a_family_seated_again_on_another_track_inside_a_period_keeps_its_earlier_late_floor_and_nothing_is_given_twice() {
+    let (mut vault, lane) = a_lane();
+    set_at(&mut vault, lane, keys::NEW_IDEA_SLOTS, Value::Int(1));
+    let late_floor = |vault: &mut Vault, n: u8| {
+        let seen: LaneSeen = vault.owner(verbs::GET, &Nothing {}, lane);
+        seen.seats.iter().find(|row| row.terms.family == family(n)).expect("the seat").terms.late_floor
+    };
+    let _: SeatOutcome = vault.owner(verbs::SEAT, &SeatArgs { family: family(1), track: Track::Demand }, lane);
+    let first = late_floor(&mut vault, 1).expect("a late demand seat takes the reserve's floor");
+    let _: SeatOutcome = vault.owner(verbs::UNSEAT, &FamilyRef { family: family(1) }, lane);
+    let _: SeatOutcome = vault.owner(verbs::SEAT, &SeatArgs { family: family(1), track: Track::NewIdea }, lane);
+    let seen: LaneSeen = vault.owner(verbs::GET, &Nothing {}, lane);
+    let row = seen.seats.iter().find(|row| row.terms.family == family(1)).expect("the seat");
+    assert_eq!((row.terms.track, row.replaced.len()), (Track::NewIdea, 1), "the new seat keeps the one it replaced");
+    assert_eq!(row.replaced[0].late_floor, Some(first), "the earlier floor stands by its original seat and source");
+    // The reserve gave its one floor: another family seated late on demand gets none.
+    let _: SeatOutcome = vault.owner(verbs::SEAT, &SeatArgs { family: family(2), track: Track::Demand }, lane);
+    assert_eq!(late_floor(&mut vault, 2), None, "the reserve's floor is not given twice");
+}
+
 /// #10524 through the door: one standing proposal for a lane and period, a later one replaces it, and the mint of
 /// that period divides the market pool by it under the rule `proposed`.
 #[test]

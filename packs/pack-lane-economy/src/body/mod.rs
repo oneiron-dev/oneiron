@@ -227,6 +227,8 @@ impl LaneBody {
         let stored = seats.iter().find(|(k, _, _)| k == &key);
         let seat = Id::of(purposes::SEAT, &[lane.id.as_bytes(), args.family.as_bytes()]);
         let others: Vec<SeatTerms> = seats.iter().filter(|(k, _, _)| k != &key).map(|(_, _, row)| row.terms.clone()).collect();
+        // A new seat keeps the seats it replaces that took a late floor or slot in this period: the room counts them.
+        let mut replaced: Vec<SeatTerms> = stored.map(|(_, _, row)| row.replaced.clone()).unwrap_or_default();
         let terms = match stored {
             // The seat's logical key is its family: the same ask answers the seat already made; another track is refused.
             Some((_, _, row)) if live(&row.terms, period.policy.new_idea_periods, now.index) => {
@@ -238,7 +240,9 @@ impl LaneBody {
             // An unseat of this period taken back: the seat's terms stand as they were.
             Some((_, _, row)) if row.terms.lapsed_from_period == Some(next) && row.terms.asked_track() == args.track => SeatTerms { lapsed_from_period: None, ..row.terms.clone() },
             _ => {
-                let all: Vec<SeatTerms> = seats.iter().map(|(_, _, row)| row.terms.clone()).collect();
+                replaced.extend(stored.map(|(_, _, row)| row.terms.clone()));
+                replaced.retain(|earlier| earlier.late_floor_in(now.index).is_some());
+                let all: Vec<SeatTerms> = seats.iter().flat_map(|(_, _, row)| row.in_room()).collect();
                 let room = PeriodRoom::fold(period, &all, &[]);
                 let floor = period.floor_secs();
                 let late_floor = if args.track == Track::NewIdea {
@@ -247,8 +251,9 @@ impl LaneBody {
                     }
                     Some((now.index, floor))
                 } else if room.holds_floor(&args.family) {
-                    // A seat that replaces one which held a floor this period gets no second floor in it: it keeps that one.
-                    stored.and_then(|(_, _, row)| row.terms.late_floor).filter(|(taken_in, _)| *taken_in == now.index)
+                    // A seat that replaces one which held a floor this period gets no second floor in it: the family keeps
+                    // that one, counted by the seat that took it (kept in `replaced`).
+                    None
                 } else if room.reserve_left(period.policy.side_of(args.track)) < floor {
                     None
                 } else {
@@ -276,7 +281,7 @@ impl LaneBody {
         let all: Vec<SeatTerms> = others.iter().cloned().chain([terms.clone()]).collect();
         lane.policy.check(Moment(0), division::seat_counts(&lane.policy, &all, terms.effective_from_period.max(next))).map_err(|refused| policy_refused(refused.key()))?;
         let from_period = terms.first_funded_period();
-        let batch = now.mint.and(self.put(core, view, cx, key, &kinds::SEAT, &SeatRow { terms, seated_by: cx.actor.id }, &lane_sources(&lane))?);
+        let batch = now.mint.and(self.put(core, view, cx, key, &kinds::SEAT, &SeatRow { terms, seated_by: cx.actor.id, replaced }, &lane_sources(&lane))?);
         Ok(answer(&SeatOutcome { seat, from_period }, batch))
     }
 
