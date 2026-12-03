@@ -265,8 +265,13 @@ impl BookingBody {
         let over = |window| SolveAsk { page: booking.page, event_type: booking.event_type, terms: &bound, window, visitor_zone: &ask.visitor_zone, duration_min: slot_duration_min(target), own_session: None, except_booking: Some(ask.booking), own_event: None };
         // A move that waited on its held put is resumed after the yes and asks what became of it where the first run
         // made it: after the same solve's calls, before it judges that solve (the event sits at the target now).
-        // Handed the put that ran, it neither answers `taken` nor puts again.
-        let started = |call: &Call| call.core.inner_outcome(&calendar::EVENT_PUT, &request).map(|outcome| put_answer(&calendar::EVENT_PUT, outcome)).transpose();
+        // Handed the put that ran, it neither answers `taken` nor puts again. The put's answer was made from the
+        // event's row, so the core may hold it back (done, not at hand): the put is done, and the event's revision is
+        // read again.
+        let started = |call: &Call| match call.core.inner_outcome(&calendar::EVENT_PUT, &request) {
+            Some(InnerCall::DoneNotAtHand(_)) => self.event_seen(call, ask.booking).map(|now| Some(Ok(EventPutOutput { event: ask.booking, revision: now.revision, created: false }))),
+            outcome => outcome.map(|outcome| put_answer(&calendar::EVENT_PUT, outcome)).transpose(),
+        };
         let wide = self.solve(call, &over(confirm_solve_window(target, pad).map_err(refused)?))?;
         let mut resumed = started(call)?;
         let mut offered = offers_slot(&wide.slots, target);
@@ -330,6 +335,8 @@ impl BookingBody {
         let request = ActInput { args: encode(&EventRef { event: ask.booking }), binds: vec![entity_key(ask.booking)], ..ActInput::default() }.encode();
         let resumed = match call.core.inner_outcome(&calendar::EVENT_CANCEL, &request) {
             None => None,
+            // Done, its answer held back (it was made from the event's row): the event read above is the cancelled one.
+            Some(InnerCall::DoneNotAtHand(_)) => Some(EventPutOutput { event: ask.booking, revision: seen.revision, created: false }),
             Some(outcome) => match put_answer(&calendar::EVENT_CANCEL, outcome)? {
                 Ok(written) => Some(written),
                 Err(held) => return Ok(Answer::waiting_on(held)),

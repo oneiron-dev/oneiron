@@ -156,6 +156,65 @@ fn a_confirm_by_a_caller_for_whom_calendars_put_asks_waits_on_it_and_after_the_y
     assert_eq!(bookings(&mut vault), 1, "no booking for it");
 }
 
+/// A move by a caller for whom `calendar.event.put` asks waits on the held put the same way: after the yes to the move
+/// and the yes to its put, the booking stands once at the new hour on the same event, and the hour it left is offered
+/// again.
+#[test]
+fn a_move_by_a_caller_for_whom_calendars_put_asks_waits_on_it_and_after_the_yes_moves_the_same_event_once() {
+    use core_gate::types::CallAnswer;
+    let mut vault = vault();
+    let page = published_page(&mut vault);
+    let day = tomorrow(&vault);
+    let (nine, ten) = (day + 9 * HOUR, day + 10 * HOUR);
+    let first = booked(&mut vault, &page, "ada", nine);
+    let event = first.booking.expect("booked");
+    let front = vault.let_in("Front desk", None);
+    let powers = [verbs::RESCHEDULE, core_pack_api::decls::grant::powers::READ, pack_calendar::verbs::BUSY, pack_calendar::verbs::READ, pack_calendar::verbs::EVENT_PUT];
+    vault.give(Holder::person(front.person), None, &powers, Reach::At(home()));
+    let ask = pack_booking::forms::MoveAsk { booking: event, token: first.move_token.clone(), start_utc: ten, end_utc: ten + HOUR, visitor_zone: "UTC".to_owned(), start_wall: wall(ten), end_wall: wall(ten + HOUR) };
+    let answer = vault.call_as(&front.key, verbs::RESCHEDULE, &ask, home());
+    assert!(matches!(answer, CallAnswer::Held { .. }), "a caller with no role is asked: {answer:?}");
+    let (_, refusals) = vault.confirm_every_open_ask();
+    assert!(refusals.is_empty(), "the move does not end refused: it waits on the held put: {refusals:?}");
+    assert_eq!(vault.open_asks().len(), 1, "the put's own ask is open");
+    let (receipts, refusals) = vault.confirm_every_open_ask();
+    assert!(refusals.is_empty(), "the resumed move is done: {refusals:?}");
+    assert_eq!(receipts.iter().filter(|receipt| receipt.verb == verbs::RESCHEDULE && receipt.word == Some(pack_booking::receipts::MOVED)).count(), 1, "moved once, not answered taken: {receipts:?}");
+    let shown: pack_booking::forms::BookingShown = vault.owner(verbs::BOOKING_READ, &pack_booking::forms::BookingRef { booking: event }, home());
+    assert_eq!((shown.start_utc, shown.state), (ten, pack_booking::forms::BookingState::Confirmed), "the same event, at the new hour");
+    assert_eq!(scan(&mut vault).iter().filter(|(key, row)| key.table == TABLE_ENTITY && row.kind == pack_calendar::kinds::EVENT).count(), 1, "one event");
+    let offered = starts(&slots(&mut vault, &page, day, day + DAY - 1).slots);
+    assert!(offered.contains(&nine) && !offered.contains(&ten), "the hour it left is offered again: {offered:?}");
+}
+
+/// A cancel by a caller for whom `calendar.event.cancel` asks waits on it the same way: after the two yeses the booking
+/// is cancelled once, as the visitor's (the token's) cancel, not taken for the host's because the event reads
+/// cancelled now, and the hour is offered again.
+#[test]
+fn a_cancel_by_a_caller_for_whom_calendars_cancel_asks_waits_on_it_and_after_the_yes_cancels_once_as_the_visitors() {
+    use core_gate::types::CallAnswer;
+    let mut vault = vault();
+    let page = published_page(&mut vault);
+    let day = tomorrow(&vault);
+    let nine = day + 9 * HOUR;
+    let first = booked(&mut vault, &page, "ada", nine);
+    let event = first.booking.expect("booked");
+    let front = vault.let_in("Front desk", None);
+    let powers = [verbs::CANCEL, core_pack_api::decls::grant::powers::READ, pack_calendar::verbs::READ, pack_calendar::verbs::EVENT_CANCEL];
+    vault.give(Holder::person(front.person), None, &powers, Reach::At(home()));
+    let answer = vault.call_as(&front.key, verbs::CANCEL, &pack_booking::forms::CancelAsk { booking: event, token: first.cancel_token.clone() }, home());
+    assert!(matches!(answer, CallAnswer::Held { .. }), "a caller with no role is asked: {answer:?}");
+    let (_, refusals) = vault.confirm_every_open_ask();
+    assert!(refusals.is_empty(), "the cancel waits on calendar's held cancel: {refusals:?}");
+    assert_eq!(vault.open_asks().len(), 1, "calendar's cancel's own ask is open");
+    let (receipts, refusals) = vault.confirm_every_open_ask();
+    assert!(refusals.is_empty(), "the resumed cancel is done: {refusals:?}");
+    assert_eq!(receipts.iter().filter(|receipt| receipt.verb == verbs::CANCEL && receipt.word == Some(pack_booking::receipts::CANCELLED)).count(), 1, "cancelled once: {receipts:?}");
+    let shown: pack_booking::forms::BookingShown = vault.owner(verbs::BOOKING_READ, &pack_booking::forms::BookingRef { booking: event }, home());
+    assert_eq!(shown.state, pack_booking::forms::BookingState::CancelledByVisitor, "the token's cancel, not taken for the host's");
+    assert!(starts(&slots(&mut vault, &page, day, day + DAY - 1).slots).contains(&nine), "the hour is offered again");
+}
+
 /// The erase of a page takes its published state (the token's digest and what the publish pinned) and its holds,
 /// and the page's token then opens nothing.
 #[test]
