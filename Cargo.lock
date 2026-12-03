@@ -3004,6 +3004,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-booking"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "pack-calendar",
+ "pack-mail",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pack-browser-automation"
 version = "0.0.1"
 dependencies = [
@@ -3709,7 +3726,9 @@ dependencies = [
  "core-grant",
  "core-memory",
  "core-pack-api",
+ "core-secret",
  "core-setting",
+ "core-vault",
  "pack-channel-identity",
  "postcard",
  "proofs-host",

@@ -1,4 +1,4 @@
-//! The entries as values (what the Gate cannot carry yet, G19 and G27): a scripted core answers each read as the
+//! The entries as values (what the gate doors do not reach: answers the stand-in does not give, G27): a scripted core answers each read as the
 //! server's interface does and records every request the body hands it. It proves the order of the old driver
 //! (session, domain, account, make), the no-blind-retry rule (a make only when the server holds no account; its
 //! answer is `unknown`; `prove` never reads an empty query as "not held"), the adoption of the derived mailbox only,
@@ -19,6 +19,11 @@ use std::cell::RefCell;
 const SERVER: &str = "mail.example.test";
 /// The management account of the signed-in login, as the server's session names it: not `0`.
 const MANAGER: &str = "c7";
+
+/// The server's kept login as `nativemail.login` holds it: the hex of a made-up id's stored form.
+fn login_text() -> String {
+    core_pack_api::base::hex::encode(&id("server-login").to_stored())
+}
 
 fn id(text: &str) -> Id {
     Id::of(Purpose::new("nativemail.test"), &[text.as_bytes()])
@@ -153,7 +158,7 @@ fn run_with<T: serde::Serialize, A: serde::de::DeserializeOwned>(core: &Scripted
 
 fn call_set<T: serde::Serialize>(server: &str, core: &Scripted, entry: Name, request: &T, more: &[(Name, &str)]) -> Result<core_pack_api::Answer, Refusal> {
     let owner = Holder { kind: HolderKind::Person, id: id("owner") };
-    let settings: SettingsInForce = [(keys::SERVER, Value::Text(server.into()))].into_iter().chain(more.iter().map(|(k, v)| (k.clone(), Value::Text(v.to_string())))).collect();
+    let settings: SettingsInForce = [(keys::SERVER, Value::Text(server.into())), (keys::LOGIN, Value::Text(login_text()))].into_iter().chain(more.iter().map(|(k, v)| (k.clone(), Value::Text(v.to_string())))).collect();
     let place = Place::whole_world(id("home"));
     let cx = ActContext { actor: owner, for_whom: owner, place, settings, at: Moment(1), act: id("act"), scope: ScopeValue::nothing(owner.id, Moment(1)) };
     let input = ActInput { args: postcard::to_allocvec(request).unwrap(), ..ActInput::default() };
@@ -404,7 +409,7 @@ fn call_kept<T: serde::Serialize>(core: &Scripted, view: &Kept, entry: Name, req
 /// The entry with rows kept between calls: its answer (its batch applied) or its refusal.
 fn try_kept<T: serde::Serialize>(core: &Scripted, view: &Kept, entry: Name, request: &T) -> Result<core_pack_api::Answer, Refusal> {
     let owner = Holder { kind: HolderKind::Person, id: id("owner") };
-    let settings: SettingsInForce = [(keys::SERVER, Value::Text(SERVER.into()))].into_iter().collect();
+    let settings: SettingsInForce = [(keys::SERVER, Value::Text(SERVER.into())), (keys::LOGIN, Value::Text(login_text()))].into_iter().collect();
     let cx = ActContext { actor: owner, for_whom: owner, place: Place::whole_world(id("home")), settings, at: Moment(1), act: id("act"), scope: ScopeValue::nothing(owner.id, Moment(1)) };
     let input = ActInput { args: postcard::to_allocvec(request).unwrap(), ..ActInput::default() };
     let answer = body().call(&entry, &cx, view, &postcard::to_allocvec(&input).unwrap(), core)?;
@@ -461,51 +466,63 @@ fn a_provision_asked_again_under_one_key_sends_nothing_and_answers_from_the_make
 }
 
 /// Item 1 (not made, doubt): the server's `notCreated` for this wire's creation is told as NOT made with its word,
-/// and the row goes in that commit; no answer, an answer naming no creation of this wire, and an answer for another
-/// request of the core's tell nothing and keep the row as it was.
+/// and the row goes in that commit. No answer, a failure and an answer naming no creation of this wire tell nothing,
+/// and the row goes all the same (a told doubt never leaves it for good); an answer for another request of the
+/// core's tells nothing and keeps this request's row.
 #[test]
-fn a_refused_make_is_told_not_made_and_a_doubt_or_a_strange_answer_tells_nothing() {
+fn a_refused_make_is_told_not_made_and_a_doubt_tells_nothing_and_the_row_goes() {
     let creation = crate::wire::creation_id(id("request-1"));
-    let (core, view) = (scripted(None), Kept::default());
-    call_kept(&core, &view, entries::PROVISION, &provision(&derived()));
-    let row = || view.get(&crate::make_row_key(id("request-1"))).map(|was| was.read::<MakeRow>().unwrap());
-    let first = row();
+    let row_key = crate::make_row_key(id("request-1"));
+    let provisioned = || {
+        let (core, view) = (scripted(None), Kept::default());
+        call_kept(&core, &view, entries::PROVISION, &provision(&derived()));
+        assert!(view.get(&row_key).is_some(), "the make's row stands until an outcome is told");
+        (core, view)
+    };
     let doubts = [
         core_pack_api::OutcomeTold { outcome: core_pack_api::OutsideOutcome::NotConfirmed, ..outcome(json!({})) },
         core_pack_api::OutcomeTold { outcome: core_pack_api::OutsideOutcome::Failed { word: Name::new("gate.outside_failed") }, ..outcome(json!({})) },
         outcome(json!({ "accountId": MANAGER, "created": { "mailbox": { "id": "a9" } } })),
-        core_pack_api::OutcomeTold { request: 1, ..outcome(json!({ "accountId": MANAGER, "notCreated": { &creation: { "type": "forbidden" } } })) },
     ];
     for doubt in doubts {
+        let (core, view) = provisioned();
         call_kept(&core, &view, entries::MAKE_OUTCOME, &doubt);
+        assert!(core.told.borrow().is_empty(), "a doubt tells nothing: {doubt:?}");
+        assert!(view.get(&row_key).is_none(), "a told doubt leaves no row: {doubt:?}");
     }
-    assert!(core.told.borrow().is_empty() && first.is_some() && row() == first, "a doubt tells nothing and gives nothing up");
+    let (core, view) = provisioned();
+    let first = view.get(&row_key).map(|was| was.read::<MakeRow>().unwrap());
+    call_kept(&core, &view, entries::MAKE_OUTCOME, &core_pack_api::OutcomeTold { request: 1, ..outcome(json!({ "accountId": MANAGER, "notCreated": { &creation: { "type": "forbidden" } } })) });
+    assert!(core.told.borrow().is_empty() && view.get(&row_key).map(|was| was.read::<MakeRow>().unwrap()) == first, "another request's outcome leaves this row as it was");
     call_kept(&core, &view, entries::MAKE_OUTCOME, &outcome(json!({ "accountId": MANAGER, "notCreated": { &creation: { "type": "invalidProperties" } } })));
     assert_eq!(told_to_offerer(&core), vec![pack_channel_identity::forms::MakeTold { key: id("request-1"), made: false, reason: "invalidProperties".into() }]);
-    assert!(row().is_none(), "the row is deleted in the commit that tells");
+    assert!(view.get(&row_key).is_none(), "the row is deleted in the commit that tells");
     assert_eq!(methods(&core).iter().filter(|(op, _)| op == &server_port::MAKE).count(), 1);
 }
 
 /// Line 2 of mend run 8: the server refused the WHOLE make with a method-level error for this wire's call (RFC 8620
 /// 3.6.2: with the one exception of `serverPartialFail`, a method that answers an error changed nothing). The answer
 /// names no creation; the make this call carried is found by the act and number its row keeps and told NOT made with
-/// the server's word, and the row goes. A partial failure, an error for another request, or a status that is no
-/// success stays a doubt: nothing told, the row kept.
+/// the server's word, and the row goes. A partial failure or a status that is no success is a doubt: nothing told,
+/// the row goes; an error for another request tells nothing and keeps this request's row.
 #[test]
 fn a_make_refused_as_a_whole_call_is_told_not_made_and_a_partial_failure_tells_nothing() {
-    let (core, view) = (scripted(None), Kept::default());
-    call_kept(&core, &view, entries::PROVISION, &provision(&derived()));
     let row_key = crate::make_row_key(id("request-1"));
+    let provisioned = || {
+        let (core, view) = (scripted(None), Kept::default());
+        call_kept(&core, &view, entries::PROVISION, &provision(&derived()));
+        (core, view)
+    };
     let error = |kind: &str| core_pack_api::OutcomeTold { outcome: core_pack_api::OutsideOutcome::Sent { answer: reply("error", json!({ "type": kind })).encode() }, ..outcome(json!({})) };
-    let doubts = [
-        error("serverPartialFail"),
-        core_pack_api::OutcomeTold { request: 1, ..error("forbidden") },
-        core_pack_api::OutcomeTold { outcome: core_pack_api::OutsideOutcome::Sent { answer: FarAnswer { status: 503, ..FarAnswer::default() }.encode() }, ..outcome(json!({})) },
-    ];
+    let doubts = [error("serverPartialFail"), core_pack_api::OutcomeTold { outcome: core_pack_api::OutsideOutcome::Sent { answer: FarAnswer { status: 503, ..FarAnswer::default() }.encode() }, ..outcome(json!({})) }];
     for doubt in doubts {
+        let (core, view) = provisioned();
         call_kept(&core, &view, entries::MAKE_OUTCOME, &doubt);
+        assert!(core.told.borrow().is_empty() && view.get(&row_key).is_none(), "a doubt tells nothing and its row goes: {doubt:?}");
     }
-    assert!(core.told.borrow().is_empty() && view.get(&row_key).is_some(), "a doubt tells nothing and keeps the row");
+    let (core, view) = provisioned();
+    call_kept(&core, &view, entries::MAKE_OUTCOME, &core_pack_api::OutcomeTold { request: 1, ..error("forbidden") });
+    assert!(core.told.borrow().is_empty() && view.get(&row_key).is_some(), "another request's error leaves this row");
     let read: MakeRead = postcard::from_bytes(&call_kept(&core, &view, entries::MAKE_OUTCOME, &error("forbidden")).output).unwrap();
     assert_eq!(read, MakeRead::NotCreated { reason: "forbidden".into() });
     assert_eq!(told_to_offerer(&core), vec![pack_channel_identity::forms::MakeTold { key: id("request-1"), made: false, reason: "forbidden".into() }]);

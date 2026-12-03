@@ -15,7 +15,7 @@
 
 ## Known by the brief's ids (not filed again)
 
-- G19 | a request whose host is a row made at admission, with an outcome entry of the pack for its effect | sentences 1, 3, 8, 9. The core's request table sorts and prices, it does not admit: a request naming a kept login the Owner bound leaves. So the PACK refuses: every write, send and destructive call ends `tools.outcome_not_taken` before it is journalled, until an outcome entry can take what became of it
+- G19 | a request whose host is a row made at admission, with an outcome entry of the pack for its effect | sentences 1, 3, 8, 9. The pack's table now holds READ rows at the bound login's destination (the Gate's marker `RequestShape::BOUND_LOGIN_DESTINATION`); a tool server's write is a `POST` of the same shape as its read, so the table cannot keep it apart. So the PACK refuses: every write, send and destructive call ends `tools.outcome_not_taken` before it is journalled, until an outcome entry can take what became of it
 - G6 | one answer for a named list of core writes | sentences 1 and 3: the slate's one yes does not run `tools.admit`; a second call admits what the accepted slate names
 - G92 | the preview of a held call rendered by the body over the caller's view | sentence 1 (the delete's preview names what it would delete)
 - G8 | a server as an outside party with a ceiling on the class of data it is shown | sentence 8 (a call from a run that read a row above the tool's ceiling). Until then the PACK refuses every call of a tool whose ceiling would bind (below `Header`): `tools.ceiling_not_enforced`

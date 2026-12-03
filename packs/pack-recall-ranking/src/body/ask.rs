@@ -5,25 +5,24 @@
 
 use super::{Keys, refused, render};
 use crate::effort_plan::{EffortProfile, plan_reads};
-use crate::empty_reply::{EmptyReason, check_rows_distinct, empty_hint, empty_reason};
+use crate::empty_reply::{DroppedFor, EmptyReason, check_rows_distinct, empty_hint, empty_reason};
 use crate::evidence_floors::{ANOMALOUS_REPEAT_RUN, AbstainQuestion, MIN_VECTOR_SCORE_GAP_RATIO, RawScore, ScoreSource, SpaceEvidence, reply_abstains};
 use crate::forms::{AskArgs, Clock, Cut, CutWhy, Empty, Mark, ModelStage, Part, Read, ReadMade, Reply, Served, Signal, Why};
 use crate::match_rank::{MatchRow, ScorePart, matched_by_question, rank_unmatched_below_matches};
 use crate::reply_presentation::{AskedEffort, CALL_DEADLINE_MS, DEFAULT_DEADLINE_MS, reply_form_from_name, resolve_effort_and_deadline};
 use crate::time_score::{ALPHA_BASE, ALPHA_RANGE, ALPHA_TAU_SECS, AnchorClock, DEFAULT_SIGMA_SECS, RECENCY_DECAY_TAU_SECS, RowClocks, TEMPORAL_FLOOR, TimeScoring, fusion_fetch_limit, proximity_weights, scoped_word_read_limit, score_by_time, sort_time_scores};
 use crate::budget_cut::select_critical_first;
-use crate::turn_fold::{AskedKinds, FoldMode, Folded, MESSAGE, TURN, fold_messages_into_turns};
+use crate::turn_fold::{AskedKinds, FoldMode, Folded, MESSAGE, TURN, fold_messages_into_turns, rows_holding_distinct_results};
 use crate::words;
 use crate::blend_signals::recency;
 use crate::linear_blend::{candidates_from_ranked_lists, linear_log_blend};
-use core_pack_api::base::Id;
 use core_pack_api::base::register::Refusal;
 use crate::claim_decay::access_factor;
-use core_pack_api::rows::memory::{ApprovalState, BeliefState, ClaimBody, EntityBody, EntityId, Filter, Query, RecordBody, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD};
+use core_pack_api::rows::memory::{ApprovalState, BeliefState, ClaimBody, EntityBody, Filter, Query, RecordBody, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::scope::{Moment, Window};
 use core_pack_api::rows::store::{Row, RowKey, View};
 use core_pack_api::{ActContext, CoreCalls};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Ceilings of the code on what a caller hands in (rule 5: they keep the process alive; they are no policy).
 pub const QUESTION_BYTES_AT_MOST: usize = 1 << 20;
@@ -38,8 +37,10 @@ pub const PER_SCAN_CAP_FACTOR: usize = 4;
 /// window that holds more is read this far, in key order, and the reply says so.
 pub const TIME_READ_ROWS_AT_MOST: usize = 8_192;
 
-/// What a step hands down: the rows already served, to be passed over.
-pub struct Skip(pub usize);
+/// What a step hands down: the rows already served and the rows longer than the reader's whole budget, passed over by
+/// key. A row the budget cut for want of room was not served: it is offered again, in its place, before the rows not
+/// yet ranked so high.
+pub struct Skip(pub BTreeSet<RowKey>);
 
 /// One candidate as the blend sees it.
 struct Candidate {
@@ -50,6 +51,12 @@ struct Candidate {
 }
 
 pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArgs, skip: Option<Skip>) -> Result<Reply, Refusal> {
+    ask_with_rows_past_budget(cx, view, core, args, skip).map(|(reply, _)| reply)
+}
+
+/// The ask, and the rows of its `cut` each longer than the reader's WHOLE budget: no later step under that budget
+/// can serve them. A row cut only because the rows ranked above it filled the budget is not among them.
+pub(super) fn ask_with_rows_past_budget(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArgs, skip: Option<Skip>) -> Result<(Reply, BTreeSet<RowKey>), Refusal> {
     check_ceilings(args)?;
     let keys = Keys::read(&cx.settings);
     let asked = match &args.effort {
@@ -60,16 +67,16 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
         None => None,
         Some(word) => Some(reply_form_from_name(word).ok_or_else(|| refused(words::UNKNOWN_FORM, format!("no form is named {word:?}: {}", crate::reply_presentation::REPLY_FORM_NAMES.join(", "))))?),
     };
-    // The deadline is resolved and a zero refused, but it cannot cut the plan: a body has no read of the time its
-    // act has spent and may read no clock (RANK-N2). The plan is short enough today that it runs whole.
-    // The deadline keys are not declared until a body can read the time its act spent (RANK-N2): today's values
-    // stand.
-    let (effort, _deadline) = resolve_effort_and_deadline(asked, args.deadline_ms, keys.effort_default, CALL_DEADLINE_MS, DEFAULT_DEADLINE_MS)
+    // The deadline is resolved and a zero refused; it cuts the plan by the time the act has spent
+    // (`CoreCalls::act_spent_micros`, whole milliseconds): past it, no read after the first is made and the reply is
+    // `partial`. The core gives an act no deadline of its own, so a deadline shorter than the first read is met only
+    // after it (RANK-N2's other half). The deadline keys are not declared yet: today's values stand in code.
+    let (effort, deadline) = resolve_effort_and_deadline(asked, args.deadline_ms, keys.effort_default, CALL_DEADLINE_MS, DEFAULT_DEADLINE_MS)
         .map_err(|_| refused(words::INPUT_REFUSED, "a deadline of 0 ms: no read could answer by it; name 1 ms or more, or none for the default"))?;
     // `recall.reader_budget` is `none`: no ranked search, no run, whatever number the caller names (the Owner's
     // Setting says skip). Else the caller's number wins over the Setting's.
     let Some(tokens) = keys.reader_tokens(args.reader.as_deref()).map(|budget| args.reader_tokens.unwrap_or(budget)) else {
-        return Ok(Reply { mark: Mark::Skipped, why: vec![Why::SkippedByProfile], effort: effort.name().into(), empty: Some(empty_of(EmptyReason::SkippedByReader)), ..Reply::default() });
+        return Ok((Reply { mark: Mark::Skipped, why: vec![Why::SkippedByProfile], effort: effort.name().into(), empty: Some(empty_of(EmptyReason::SkippedByReader, None)), ..Reply::default() }, BTreeSet::new()));
     };
     // The caller's rows under the ceiling of the code (old `MAX_SEARCH_LIMIT`, or the list depth where deeper): 0 (no
     // cut) and a number past it serve at most the ceiling, and a reply that meets it says so.
@@ -84,8 +91,8 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     let mut why = Vec::new();
     let mut reads = Vec::new();
     let mut found: BTreeMap<RowKey, Candidate> = BTreeMap::new();
-    // The claims the status gate kept out of every read, each with its reason (`status_cut`).
-    let mut gated: BTreeMap<RowKey, CutWhy> = BTreeMap::new();
+    // The claims the status gate kept out of every read, each with its reason (`status_gate`).
+    let mut gated: BTreeMap<RowKey, Gated> = BTreeMap::new();
     // The kinds asked (old `memory/recall/selection.rs`): a list that names turns and not messages also reads
     // messages, to come back as their turns.
     let asked_kinds = AskedKinds::new((!args.kinds.is_empty()).then(|| args.kinds.iter().map(|kind| kind.as_str().to_owned()).collect()));
@@ -95,20 +102,24 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
         filter_kinds.push(core_pack_api::base::register::Name::new(MESSAGE));
     }
     // A step's rows already served are read again to be passed over: the read stays under the same ceiling.
-    let limit = fusion_fetch_limit(scoped_word_read_limit(rows_wanted.saturating_add(skip.as_ref().map_or(0, |s| s.0)), keys.list_depth), keys.list_depth);
+    let passed_over = skip.map(|s| s.0).unwrap_or_default();
+    let read_wanted = rows_wanted.saturating_add(passed_over.len());
+    let limit = fusion_fetch_limit(scoped_word_read_limit(read_wanted, keys.list_depth), keys.list_depth);
 
     // (2) The first reads: words, then the vector, each asked again doubled while the kinds asked for left too few.
     let question = args.question.trim();
     if !question.is_empty() {
-        let hits = read_until_enough(core, view, Query { words: Some(question.to_owned()), limit, ..Query::default() }, rows_wanted, &wants, &mut gated, (Read::Words, &mut why));
+        let hits = read_until_enough(core, view, Query { words: Some(question.to_owned()), limit, ..Query::default() }, read_wanted, (&asked_kinds, &wants), &mut gated, (Read::Words, &mut why));
         reads.push(ReadMade { read: Read::Words, hits: hits.len() as u32 });
         for (row, score) in hits {
             found.entry(row.0).or_insert(Candidate { row: row.1, words: 0.0, vector: 0.0, time: 0.0 }).words = score;
         }
     }
-    if let Some(vector) = &args.vector {
+    if let Some(vector) = &args.vector
+        && (reads.is_empty() || !past_deadline(core, deadline, &mut why))
+    {
         let query = Query { vector: Some(vector.clone()), vector_space: args.vector_space, limit, ..Query::default() };
-        let hits = read_until_enough(core, view, query, rows_wanted, &wants, &mut gated, (Read::Vector, &mut why));
+        let hits = read_until_enough(core, view, query, read_wanted, (&asked_kinds, &wants), &mut gated, (Read::Vector, &mut why));
         reads.push(ReadMade { read: Read::Vector, hits: hits.len() as u32 });
         for (row, score) in hits {
             found.entry(row.0).or_insert(Candidate { row: row.1, words: 0.0, vector: 0.0, time: 0.0 }).vector = score;
@@ -117,7 +128,9 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     // (3) The read by time. The learned clock is the core's `Filter::written`; a claim's occurred clock is not a
     // read of the core yet (G11), nor is the effort's anchor of now on either clock.
     let mut time_is_question = false;
+    let cut_by_deadline = !reads.is_empty() && past_deadline(core, deadline, &mut why);
     match (&args.window, plan.now_anchor) {
+        (Some(window), _) if window.clock == Clock::Learned && cut_by_deadline => {}
         (Some(window), _) if window.clock == Clock::Learned => {
             time_is_question = true;
             let hits = read_by_learned_time(core, view, window.from_ms, window.until_ms, cx.at.0, &filter_kinds, &wants, limit, &mut gated, &mut why);
@@ -158,10 +171,10 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     let abstain_question = AbstainQuestion { text: (!question.is_empty()).then_some(question), has_vector: args.vector.is_some(), space: &space, anomalous_repeat_run: ANOMALOUS_REPEAT_RUN, min_gap_ratio: MIN_VECTOR_SCORE_GAP_RATIO };
     let kinds_of: HashMap<&RowKey, &str> = found.iter().map(|(key, c)| (key, c.row.kind.as_str())).collect();
     if reply_abstains(&candidates, &raw_scores, &SpaceEvidence::default(), abstain_question, &keys.floors, |key| kinds_of.get(key).copied()) {
-        let cut = gated.into_iter().map(|(key, why)| Cut { key, why }).collect();
+        let cut = cut_of_the_gate(gated);
         // A ceiling a read met is named after the reason of the mark.
         let why = std::iter::once(Why::NoEvidence).chain(why.into_iter().filter(|why| matches!(why, Why::ReadCeiling { .. }))).collect();
-        return Ok(Reply { mark: Mark::Abstained, why, effort: effort.name().into(), reads, cut, run: None, empty: Some(empty_of(EmptyReason::BelowThreshold)), ..Reply::default() });
+        return Ok((Reply { mark: Mark::Abstained, why, effort: effort.name().into(), reads, cut, run: None, empty: Some(empty_of(EmptyReason::BelowThreshold, None)), ..Reply::default() }, BTreeSet::new()));
     }
     let mut withheld = 0_u32;
     found.retain(|_, c| {
@@ -183,8 +196,8 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
         let row = &found[input.id].row;
         let learned = row.stamp.when.0 / 1000;
         input.recency = recency(now_secs, learned, keys.half_life_days(row.kind.as_str()));
-        // The read-side decay of a claim, once, after the blend: closed is zero; a body that does not decode is
-        // a row out of the scope that fails no read (#10363), so it keeps the neutral factor.
+        // The read-side decay of a claim, once, after the blend: closed is zero (a claim whose body does not decode
+        // never comes this far: the status gate withheld it).
         if input.id.table == TABLE_CLAIM
             && let Some(claim) = row.read::<ClaimBody>()
         {
@@ -210,30 +223,57 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     let keys_in_order: Vec<&RowKey> = order.iter().map(|m| &ranked[m.row].0).collect();
     check_rows_distinct(keys_in_order.iter()).map_err(|_| refused(words::INPUT_REFUSED, "a row was ranked twice"))?;
 
-    // (7) The cut to the rows asked (after those a step already served), and the reply.
+    // (7) The cut to the rows asked (passing over those a step already served), and the reply.
     let considered = order.len();
-    let pass_over = skip.map_or(0, |s| s.0);
     let mut served = Vec::new();
-    let mut cut: Vec<Cut> = gated.into_iter().map(|(key, why)| Cut { key, why }).collect();
-    for (place, m) in order.iter().enumerate().skip(pass_over) {
+    let mut cut = cut_of_the_gate(gated);
+    for m in order.iter() {
         let (key, c, signals, _) = &ranked[m.row];
-        if place - pass_over >= rows_wanted && rows_wanted != 0 {
+        if passed_over.contains(key) {
+            continue;
+        }
+        if served.len() >= rows_wanted && rows_wanted != 0 {
             cut.push(Cut { key: key.clone(), why: CutWhy::Rows });
             continue;
         }
         served.push(served_row(core, view, key, c, *signals, m));
     }
-    // The reader's budget in o200k_base tokens (0: no cut), critical rows offered first.
+    // The reader's budget in o200k_base tokens (0: no cut), critical rows offered first. A budget that cut every
+    // row served none of those that matched: the reply is `degraded`, empty for `filter_matched_none` with the ported
+    // hint for a budget cut, and names each row in `cut`; the frozen form has no Why value of its own for it.
+    let mut dropped = None;
+    let mut past_budget = BTreeSet::new();
     if tokens != 0 {
-        cut.extend(cut_to_reader_budget(&mut served, tokens, &is_critical));
+        let (budget_cut, longer_than_budget) = cut_to_reader_budget(&mut served, tokens, &is_critical);
+        past_budget = longer_than_budget;
+        if served.is_empty() && !budget_cut.is_empty() {
+            dropped = Some(DroppedFor::TokenBudget);
+        }
+        cut.extend(budget_cut);
     }
-    if rows_lowered && considered >= pass_over.saturating_add(rows_wanted) {
+    if rows_lowered && considered >= passed_over.len().saturating_add(rows_wanted) {
         why.push(Why::RowsCeiling { at_most: rows_wanted as u32 });
     }
-    let empty = empty_reason(!served.is_empty(), None, considered).map(empty_of);
-    let mark = if why.is_empty() { Mark::Full } else { Mark::Degraded };
+    let empty = empty_reason(!served.is_empty(), None, considered).map(|reason| empty_of(reason, dropped));
+    let mark = match () {
+        _ if why.iter().any(|why| matches!(why, Why::Deadline { .. })) => Mark::Partial,
+        _ if why.is_empty() && dropped.is_none() => Mark::Full,
+        _ => Mark::Degraded,
+    };
     let text = form.map(|form| render::rows_in_form(form, &served)).transpose()?;
-    Ok(Reply { mark, why, effort: effort.name().into(), rows: served, cut, withheld_by_floor: withheld, empty, reads, run: None, text, handle: None })
+    Ok((Reply { mark, why, effort: effort.name().into(), rows: served, cut, withheld_by_floor: withheld, empty, reads, run: None, text, handle: None }, past_budget))
+}
+
+/// Whether the act has spent its deadline, in the whole milliseconds the core measures; the first time, the reply
+/// names it. A core that measures no time of an act cuts nothing.
+fn past_deadline(core: &dyn CoreCalls, deadline: Option<u64>, why: &mut Vec<Why>) -> bool {
+    let Some(deadline_ms) = deadline else { return false };
+    let past = core.act_spent_micros().is_ok_and(|spent| spent / 1_000 >= deadline_ms);
+    let named = Why::Deadline { deadline_ms };
+    if past && !why.contains(&named) {
+        why.push(named);
+    }
+    past
 }
 
 fn check_ceilings(args: &AskArgs) -> Result<(), Refusal> {
@@ -253,19 +293,19 @@ fn check_ceilings(args: &AskArgs) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// One index read, asked again with twice the limit while it came back full and the kinds asked for left fewer
-/// rows than wanted (the old word read's rule: it asks again, doubled, until enough). Rows of other kinds are
-/// passed over before they count, so they never fill the list (#10363); so are the claims the status gate keeps out,
-/// which go to `gated` with their reason.
+/// One index read, asked again with twice the limit while it came back full and held fewer distinct results than
+/// wanted (the old word read's rule: it asks again, doubled, until enough). Rows of other kinds are passed over
+/// before they count, so they never fill the list (#10363); so are the claims the status gate keeps out, which go to
+/// `gated`. Messages count as the turns they fold into (`holds_enough`).
 /// It stops at the fold cap (its first limit times `PER_SCAN_CAP_FACTOR`); stopped there still short, it names the
 /// ceiling in `why`.
-fn read_until_enough(core: &dyn CoreCalls, view: &dyn View, mut query: Query, wanted: usize, wants: &dyn Fn(&Row) -> bool, gated: &mut BTreeMap<RowKey, CutWhy>, (read, why): (Read, &mut Vec<Why>)) -> Vec<((RowKey, Row), f32)> {
+fn read_until_enough(core: &dyn CoreCalls, view: &dyn View, mut query: Query, wanted: usize, (asked, wants): (&AskedKinds, &dyn Fn(&Row) -> bool), gated: &mut BTreeMap<RowKey, Gated>, (read, why): (Read, &mut Vec<Why>)) -> Vec<((RowKey, Row), f32)> {
     let fold_cap = query.limit.saturating_mul(PER_SCAN_CAP_FACTOR);
     loop {
         let found = core.memory().plain_search(view, &query);
         let full = query.limit != 0 && found.len() >= query.limit;
         let kept: Vec<((RowKey, Row), f32)> = found.into_iter().filter(|f| wants(&f.row)).filter(|f| passes_status_gate(&f.hit.row, &f.row, gated)).map(|f| ((f.hit.row, f.row), f.hit.score)).collect();
-        if !full || kept.len() >= wanted {
+        if !full || holds_enough(&kept, wanted, asked) {
             return kept;
         }
         if query.limit >= fold_cap {
@@ -276,12 +316,40 @@ fn read_until_enough(core: &dyn CoreCalls, view: &dyn View, mut query: Query, wa
     }
 }
 
+/// Whether a read's rows hold `wanted` distinct results once its messages fold into their turns, each message's
+/// turn taken from its field `turn` as `fold_into_turns` folds it (old `pipeline/execution/channels/text.rs` 501 to
+/// 505 and 555 to 566: "several messages of one turn would otherwise fill it and keep later conversations out").
+fn holds_enough(kept: &[((RowKey, Row), f32)], wanted: usize, asked: &AskedKinds) -> bool {
+    let mut ids: HashMap<RowKey, usize> = HashMap::new();
+    let mut id_of = |key: &RowKey| {
+        let next = ids.len();
+        *ids.entry(key.clone()).or_insert(next)
+    };
+    let mut folds: HashMap<usize, Folded<usize>> = HashMap::new();
+    let rows: Vec<usize> = kept
+        .iter()
+        .map(|((key, row), _)| {
+            let at = id_of(key);
+            if row.kind.as_str() == MESSAGE {
+                let fold = match turn_of(key, row).filter(|_| asked.admits(TURN)) {
+                    Some(turn) => Folded::Turn(id_of(&turn)),
+                    None if asked.fold_mode() == FoldMode::TurnsOnly => Folded::Dropped,
+                    None => Folded::Itself,
+                };
+                folds.insert(at, fold);
+            }
+            at
+        })
+        .collect();
+    rows_holding_distinct_results(&rows, wanted, |at| folds.get(at).copied().unwrap_or(Folded::Itself)).is_some()
+}
+
 /// The rows of Memory's three content tables written inside the window on the learned clock, scored as the old read
 /// by time scores them: `alpha × proximity + (1 − alpha) × recency`, alpha by the age of the window's end
 /// (`proximity_weights`), ties by the distance from the window's middle, then by key; the best `limit` are kept.
 /// Each table is read up to `TIME_READ_ROWS_AT_MOST` rows in key order (a read ordered by time, nearest first, is
 /// not a read of the core: G11); a table that fills it names the ceiling in `why`.
-fn read_by_learned_time(core: &dyn CoreCalls, view: &dyn View, from_ms: Option<u64>, until_ms: Option<u64>, now_ms: u64, kinds: &[core_pack_api::base::register::Name], wants: &dyn Fn(&Row) -> bool, limit: usize, gated: &mut BTreeMap<RowKey, CutWhy>, why: &mut Vec<Why>) -> Vec<(RowKey, Row, f32)> {
+fn read_by_learned_time(core: &dyn CoreCalls, view: &dyn View, from_ms: Option<u64>, until_ms: Option<u64>, now_ms: u64, kinds: &[core_pack_api::base::register::Name], wants: &dyn Fn(&Row) -> bool, limit: usize, gated: &mut BTreeMap<RowKey, Gated>, why: &mut Vec<Why>) -> Vec<(RowKey, Row, f32)> {
     let filter = Filter { kinds: kinds.to_vec(), inside: None, written: Window { from: from_ms.map(Moment), until: until_ms.map(Moment) } };
     let now = now_ms / 1000;
     let anchor = (from_ms.unwrap_or(0) / 1000, until_ms.map_or(now, |until| until / 1000));
@@ -306,35 +374,56 @@ fn read_by_learned_time(core: &dyn CoreCalls, view: &dyn View, from_ms: Option<u
     scores.into_iter().filter_map(|scored| rows.remove(&scored.row).map(|row| (scored.row, row, scored.score))).collect()
 }
 
+/// What the status gate makes of a claim it keeps out.
+#[derive(Clone, Copy)]
+pub(super) enum Gated {
+    /// Not served; its key goes to `cut` with this reason.
+    Cut(CutWhy),
+    /// Its body does not decode: not served, named nowhere and not counted in the reply (the frozen form has no
+    /// field for it), and no read fails.
+    Unreadable,
+}
+
 /// The status gate (old `crates/oneiron/src/pipeline/filters.rs` 23 to 156 and `claim/source_trust.rs`
 /// `claim_surfaceable`): a claim the vault no longer believes (replaced or withdrawn) or has not approved is never
-/// served. It is judged as each read hands it in, before any floor, blend or limit, so it takes no row's place; its
-/// key goes to `cut` with its reason. A row that is no claim passes, and so does a claim body that does not decode
-/// (a row out of the scope fails no read, #10363).
-pub(super) fn status_cut(key: &RowKey, row: &Row) -> Option<CutWhy> {
+/// served. It is judged as each read hands it in, before any floor, blend or limit, so it takes no row's place. A
+/// claim whose body does not decode is kept out too, fail-closed as the old gate (`filters.rs` 26 to 28): a row out
+/// of the scope fails no read (#10363) and is not served. A row that is no claim passes (`None`).
+pub(super) fn status_gate(key: &RowKey, row: &Row) -> Option<Gated> {
     if key.table != TABLE_CLAIM {
         return None;
     }
-    let claim = row.read::<ClaimBody>()?;
+    let Some(claim) = row.read::<ClaimBody>() else { return Some(Gated::Unreadable) };
     match (claim.belief, claim.approval) {
-        (BeliefState::Replaced, _) => Some(CutWhy::Replaced),
-        (BeliefState::Withdrawn, _) => Some(CutWhy::Withdrawn),
+        (BeliefState::Replaced, _) => Some(Gated::Cut(CutWhy::Replaced)),
+        (BeliefState::Withdrawn, _) => Some(Gated::Cut(CutWhy::Withdrawn)),
         (BeliefState::Believed, ApprovalState::Approved) => None,
-        (BeliefState::Believed, _) => Some(CutWhy::NotApproved),
+        (BeliefState::Believed, _) => Some(Gated::Cut(CutWhy::NotApproved)),
     }
 }
 
-fn passes_status_gate(key: &RowKey, row: &Row, gated: &mut BTreeMap<RowKey, CutWhy>) -> bool {
-    let Some(why) = status_cut(key, row) else { return true };
-    gated.insert(key.clone(), why);
+fn passes_status_gate(key: &RowKey, row: &Row, gated: &mut BTreeMap<RowKey, Gated>) -> bool {
+    let Some(gate) = status_gate(key, row) else { return true };
+    gated.insert(key.clone(), gate);
     false
+}
+
+/// The keys the status gate names in `cut`, with their reasons; a claim it withheld unread is named nowhere.
+pub(super) fn cut_of_the_gate(gated: BTreeMap<RowKey, Gated>) -> Vec<Cut> {
+    gated
+        .into_iter()
+        .filter_map(|(key, gate)| match gate {
+            Gated::Cut(why) => Some(Cut { key, why }),
+            Gated::Unreadable => None,
+        })
+        .collect()
 }
 
 /// A message hit folds into its turn (old `crates/oneiron/src/pipeline/execution/channels/turn_fold.rs`, by
 /// `turn_fold`): the turn takes the message's place with the better score on each read; one reply never holds both. A
 /// message whose turn the reader is not given, or the kinds asked do not admit, stands as itself; when the kinds asked
 /// name turns and not messages, it comes back as its turn or not at all.
-fn fold_into_turns(core: &dyn CoreCalls, view: &dyn View, found: &mut BTreeMap<RowKey, Candidate>, asked: &AskedKinds, gated: &mut BTreeMap<RowKey, CutWhy>) {
+fn fold_into_turns(core: &dyn CoreCalls, view: &dyn View, found: &mut BTreeMap<RowKey, Candidate>, asked: &AskedKinds, gated: &mut BTreeMap<RowKey, Gated>) {
     let mut keys: Vec<RowKey> = found.keys().cloned().collect();
     let mut place: HashMap<RowKey, usize> = keys.iter().cloned().enumerate().map(|(index, key)| (key, index)).collect();
     let mut turns: HashMap<usize, Row> = HashMap::new();
@@ -395,12 +484,7 @@ fn fold_into_turns(core: &dyn CoreCalls, view: &dyn View, found: &mut BTreeMap<R
 /// The turn of a message: its field `turn`, the turn's key bytes in lowercase hex (NAMES[talk]).
 fn turn_of(key: &RowKey, row: &Row) -> Option<RowKey> {
     let fields = if key.table == TABLE_ENTITY { row.read::<EntityBody>()?.fields } else { row.read::<RecordBody>()?.fields };
-    let hex = fields.get("turn")?;
-    if hex.len() % 2 != 0 {
-        return None;
-    }
-    let bytes = (0..hex.len()).step_by(2).map(|at| hex.get(at..at + 2).and_then(|pair| u8::from_str_radix(pair, 16).ok())).collect::<Option<Vec<u8>>>()?;
-    Some(RowKey::new(TABLE_ENTITY, bytes))
+    Some(RowKey::new(TABLE_ENTITY, core_pack_api::base::hex::decode_vec(fields.get("turn")?)?))
 }
 
 /// Whether a served row is critical, offered first to the reader's budget (old `pipeline/criticality.rs`, FIX 9760:
@@ -413,21 +497,24 @@ fn is_critical(_row: &Served) -> bool {
 /// Cuts the served rows to the reader's budget in o200k_base tokens of their words (the old count,
 /// `oneiron-base/src/tokenizer.rs`): critical rows are offered first, then the rest, each in order; a row past what
 /// is left goes to `cut` and a later, shorter row may still fit (`budget_cut::select_critical_first`). The kept
-/// rows keep their order.
-pub(super) fn cut_to_reader_budget(served: &mut Vec<Served>, tokens: u64, critical: &dyn Fn(&Served) -> bool) -> Vec<Cut> {
+/// rows keep their order. It also returns the cut rows each longer than the whole budget on its own.
+pub(super) fn cut_to_reader_budget(served: &mut Vec<Served>, tokens: u64, critical: &dyn Fn(&Served) -> bool) -> (Vec<Cut>, BTreeSet<RowKey>) {
     let before: Vec<RowKey> = served.iter().map(|row| row.key.clone()).collect();
     let tokenizer = tiktoken_rs::o200k_base_singleton();
     let mut left = tokens;
+    let mut longer_than_budget = BTreeSet::new();
     select_critical_first(served, critical, |row| {
         let cost = tokenizer.count_ordinary(&row.text) as u64;
         let fits = cost <= left;
         if fits {
             left -= cost;
+        } else if cost > tokens {
+            longer_than_budget.insert(row.key.clone());
         }
         fits
     });
     let kept: HashSet<&RowKey> = served.iter().map(|row| &row.key).collect();
-    before.into_iter().filter(|key| !kept.contains(key)).map(|key| Cut { key, why: CutWhy::ReaderBudget }).collect()
+    (before.into_iter().filter(|key| !kept.contains(key)).map(|key| Cut { key, why: CutWhy::ReaderBudget }).collect(), longer_than_budget)
 }
 
 /// A served row: its key, version, kind, place, sources and words as the reader is given them.
@@ -451,12 +538,14 @@ fn served_row(core: &dyn CoreCalls, view: &dyn View, key: &RowKey, c: &Candidate
         sources_not_shown: sources.not_shown as u32,
         score: m.score,
         parts,
-        text: words_of(core, view, key, &c.row),
+        text: words_of(key, &c.row),
     }
 }
 
-/// The words of a row of Memory's content tables, as the view gives them.
-fn words_of(core: &dyn CoreCalls, view: &dyn View, key: &RowKey, row: &Row) -> String {
+/// The words of a row of Memory's content tables, as the view gives them. An entity is served and counted by its
+/// label, its summary rung: a search over documents shows summaries, never expanded source text (the PORT rule of
+/// `document_ladder`); its document is left to a read of its own.
+fn words_of(key: &RowKey, row: &Row) -> String {
     if key.table == TABLE_RECORD {
         return row.read::<RecordBody>().map(|r| r.text).unwrap_or_default();
     }
@@ -464,14 +553,12 @@ fn words_of(core: &dyn CoreCalls, view: &dyn View, key: &RowKey, row: &Row) -> S
         return row.read::<ClaimBody>().map(|c| format!("{} {}", c.predicate, c.value)).unwrap_or_default();
     }
     if key.table == TABLE_ENTITY {
-        let label = row.read::<EntityBody>().map(|e| e.label).unwrap_or_default();
-        let document = Id::from_stored(&key.key).and_then(|id| core.memory().read_document(view, EntityId(id))).unwrap_or_default();
-        return if document.is_empty() { label } else { format!("{label}\n{document}") };
+        return row.read::<EntityBody>().map(|e| e.label).unwrap_or_default();
     }
     String::new()
 }
 
-fn empty_of(reason: EmptyReason) -> Empty {
+fn empty_of(reason: EmptyReason, dropped: Option<DroppedFor>) -> Empty {
     let name = match reason {
         EmptyReason::FilterMatchedNone => "filter_matched_none",
         EmptyReason::NoData => "no_data",
@@ -479,5 +566,5 @@ fn empty_of(reason: EmptyReason) -> Empty {
         EmptyReason::BelowThreshold => "below_threshold",
         EmptyReason::SkippedByReader => "skipped_by_reader",
     };
-    Empty { reason: name.into(), hint: empty_hint(reason, None).into() }
+    Empty { reason: name.into(), hint: empty_hint(reason, dropped).into() }
 }

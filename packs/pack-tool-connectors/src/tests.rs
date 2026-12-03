@@ -184,3 +184,26 @@ fn a_read_back_that_differs_is_carried_bounded() {
     assert!(text.len() <= READ_BACK_DIFFERS_BYTES && text.len() >= READ_BACK_DIFFERS_BYTES - 1, "{}", text.len());
     assert_eq!(ModuleReadBackAnswer::Differs("Sheet1!A1:B2".into()).bounded(), ModuleReadBackAnswer::Differs("Sheet1!A1:B2".into()));
 }
+
+/// The reads a registered server's listing and read calls send carry the server's kept login to a host known only
+/// at run time: the table holds one READ row at the bound login's destination for each read method, at `/**`, and
+/// no other row. Sorted by the core's own rule, a read that names the login and goes to its binding's destination
+/// is a read; the same read without a login, or to another host, and a write's method with the login, find no row.
+#[test]
+fn a_read_with_the_servers_kept_login_sorts_as_a_read_at_its_destination_and_a_write_or_a_read_without_a_login_finds_no_row() {
+    use core_pack_api::decls::secret::{Destination, RequestClass, RequestShape};
+    use core_secret::broker::{Classified, OutsideRequest, classify_for};
+    let table = declaration().requests;
+    assert_eq!(table.shapes.len(), crate::declaration::READ_METHODS.len());
+    assert!(table.shapes.iter().all(|row| row.host == RequestShape::BOUND_LOGIN_DESTINATION && row.path == "/**" && row.class == RequestClass::Read), "{:?}", table.shapes);
+    let bound = Destination { host: "tools.example".into(), subdomains: false };
+    let asked = |method: &str, host: &str| OutsideRequest { host: host.into(), method: method.into(), path: "/api/read_note/n1".into() };
+    for method in crate::declaration::READ_METHODS {
+        assert_eq!(classify_for(&table, &asked(method, "tools.example"), Some(&bound)), Classified::Listed(RequestClass::Read), "{method}");
+        assert_eq!(classify_for(&table, &asked(method, "tools.example"), None), Classified::Unlisted, "{method} without a login");
+        assert_eq!(classify_for(&table, &asked(method, "other.example"), Some(&bound)), Classified::Unlisted, "{method} to another host");
+    }
+    for method in ["DELETE", "PUT", "PATCH"] {
+        assert_eq!(classify_for(&table, &asked(method, "tools.example"), Some(&bound)), Classified::Unlisted, "{method} has no row");
+    }
+}

@@ -33,7 +33,7 @@ pub use body::{
     AnswerNotAtHand, HeardChange, HeardChanges, HeardHow, HeldAct, HookEnd, HookOutcome, HookPoint, InnerCall, InputRead, LineRead, MoneyRead, OutcomeTold, OutsideOutcome, Recipient,
     RecipientRole, SettingsInForce, TestRun, armed_about, check_outcomes, read_input,
 };
-pub use agents::{ADMIT_AGENT, AGENTS_BROUGHT, AdmitAgentArgs, AgentBrought, AgentOnScreen};
+pub use agents::{ADMIT_AGENT, ADMIT_AGENT_OF_ACT, AGENTS_BROUGHT, AdmitAgentArgs, AdmitOfActArgs, AgentBrought, AgentOnScreen};
 pub use setting_read::{SettingOrigin, SigningAct};
 pub use outside::{FarAnswer, LoginUse, LookUpFrame, LookUpVerdict, PortAnswer, RequestFrame, RequestKey};
 pub use declaration::{
@@ -70,6 +70,8 @@ pub mod words {
     pub const NO_ACT_RANDOM: Name = Name::new("pack.no_act_random");
     /// The core a body was handed measures no time of its act: no steady clock was handed in, or a stand-in.
     pub const NO_ACT_TIME: Name = Name::new("pack.no_act_time");
+    /// The core a body was handed keeps no outcome of an inner call for it (a stand-in of a test; the Gate keeps them).
+    pub const NO_INNER_OUTCOME: Name = Name::new("pack.no_inner_outcome");
     /// Every word above, for the build's check that no word is declared twice.
-    pub const ALL: &[Name] = &[HOOK_OUTCOME_NOT_ALLOWED, DECLARATION_UNREADABLE, INPUT_FRAME, NO_SETTLE_ENTRY, PORT_ANSWERED_OTHERWISE, NO_SETTING_AT_ROW, OWNERS_NOT_TOLD, NO_ACT_RANDOM, NO_ACT_TIME];
+    pub const ALL: &[Name] = &[HOOK_OUTCOME_NOT_ALLOWED, DECLARATION_UNREADABLE, INPUT_FRAME, NO_SETTLE_ENTRY, PORT_ANSWERED_OTHERWISE, NO_SETTING_AT_ROW, OWNERS_NOT_TOLD, NO_ACT_RANDOM, NO_ACT_TIME, NO_INNER_OUTCOME];
 }

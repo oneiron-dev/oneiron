@@ -79,7 +79,13 @@ impl LaneBody {
     pub(crate) fn put<T: Serialize>(&self, core: &dyn CoreCalls, view: &dyn View, cx: &ActContext, key: RowKey, kind: &Name, row: &T, sources: &[RowKey]) -> Result<Batch, Refusal> {
         let decl = self.declaration.kinds.iter().find(|k| &k.name == kind).expect("a kind this pack declares");
         let writer = core.memory().writer().unwrap_or(Writer { id: cx.actor.id, class: WriterClass::Agent });
-        core.memory().put_table_row(view, decl, &WriteContext { writer, at: cx.at }, draft(key, kind, cx, row), sources)
+        let (memory, write) = (core.memory(), WriteContext { writer, at: cx.at });
+        // A source that is a row of the pack's own table (an arm's seat) stands: Memory takes it in a batch of its own.
+        if sources.iter().all(|source| source.table == TABLE_ENTITY) {
+            memory.put_table_row(view, decl, &write, draft(key, kind, cx, row), sources)
+        } else {
+            memory.put_table_row_in_batch(view, decl, &write, draft(key, kind, cx, row), sources, &Batch::new())
+        }
     }
 
     /// The lane at the act's place: the keys in force there as one policy. No lane where `lane.allowance` or
@@ -530,11 +536,17 @@ pub(crate) fn lane_source(cx: &ActContext) -> Option<RowKey> {
 /// What the lane's rows are written from: the lane's project. Its erase takes every row of the lane with the pack's
 /// body switched off; an arm's reviews and notices go with the arm's own erase by their keys.
 // NEED LANE-N2 (narrowed to this): a row at the lane's place cannot name its FAMILY as a source: the family's
-// project entity is not shown to an act at the lane's place (`memory.source_not_shown`), and a row of the pack's own
-// table, the seat, is no source (`memory.source_not_memory`). The family's own erase does not reach its seat, arms,
-// forecasts, verdicts and reviews in a lane until then.
+// project entity is not shown to an act at the lane's place (`memory.source_not_shown`). The seat goes with the
+// family's erase by its key (`seat_key`); the family's arms, forecasts, verdicts and reviews do not yet.
 pub(crate) fn lane_sources(lane: &Lane) -> [RowKey; 1] {
     [lane.source.clone()]
+}
+
+/// What an arm's row is written from: the lane's project and its family's seat on the lane. A put again replaces a
+/// row's sources, so every write of the arm names both: the family's erase takes the seat by its key, and the seat's
+/// erase takes the arm by its lineage, and with it the arm's reviews, notices and claims by their keys.
+pub(crate) fn arm_sources(lane: &Lane, family: Id) -> [RowKey; 2] {
+    [lane.source.clone(), seat_key(lane.id, family)]
 }
 
 /// A key of the pack's own tables under its lane: `<lane>/<part>`.
@@ -555,8 +567,10 @@ fn proposal_key(lane: Id, period: u32) -> RowKey {
     under(&kinds::PROPOSAL, lane, &period.to_be_bytes())
 }
 
+/// A seat is keyed `<family>/<lane>`: its kind goes with the project kind (`declaration`), so the erase of the family's
+/// project takes the seat by its key with the pack's body switched off (need LANE-N2 for a seat).
 fn seat_key(lane: Id, family: Id) -> RowKey {
-    under(&kinds::SEAT, lane, &family.to_stored())
+    RowKey::new(kinds::SEAT, [family.to_stored().as_slice(), b"/", lane.to_stored().as_slice()].concat())
 }
 
 /// An arm's key is its stored id alone: its reviews, notices and claims are keyed `<arm>/<part>` and go with its erase.
@@ -567,8 +581,9 @@ pub(crate) fn arm_key(arm: Id) -> RowKey {
 /// The rows of one kind of one lane, in key order: those the act's view gives AT THE CALL'S PLACE (a caller at the
 /// vault's level reads no lane's rows through a lane of another place).
 pub(crate) fn rows<T: Serialize + DeserializeOwned>(view: &dyn View, cx: &ActContext, kind: &Name, lane: Id) -> Result<Vec<(RowKey, Row, T)>, Refusal> {
-    // A period, a seat and a proposal are keyed under their lane; an arm and the rows under it by the arm, and the place tells the lane.
-    let prefix = if [kinds::PERIOD, kinds::SEAT, kinds::PROPOSAL].contains(kind) { [lane.to_stored().as_slice(), b"/"].concat() } else { Vec::new() };
+    // A period and a proposal are keyed under their lane; a seat by its family, an arm and the rows under it by the
+    // arm: for those the place tells the lane.
+    let prefix = if [kinds::PERIOD, kinds::PROPOSAL].contains(kind) { [lane.to_stored().as_slice(), b"/"].concat() } else { Vec::new() };
     let found: Vec<(RowKey, Row, Option<T>)> = view
         .scan(kind, &prefix)
         .into_iter()

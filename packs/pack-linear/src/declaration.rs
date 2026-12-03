@@ -55,11 +55,10 @@ pub fn declaration() -> Declaration {
         error_words: words::ERROR_WORDS.to_vec(),
         role_presets: role_presets(),
     };
-    // NAMES[tasks]: the verbs of `tasks` that an inbound change calls (its names, section 2: "a change from
-    // outside is a call of these verbs ... under the caller's own Grant").
-    // No `tasks.finish`: a tracker's status never authors a completion or a result (old `task_verb/linear_store.rs`
-    // lines 219 to 222).
-    let tasks = ["tasks.get", "tasks.assign", "tasks.reassign", "tasks.cancel", "tasks.revise"].map(Name::new);
+    // NAMES[tasks]: the verbs of `tasks` this pack calls: the read, and the revise of a task's line from an inbound
+    // title. No move: an inbound assignee sets no holder and an inbound status ends no task (old
+    // `task_verb/linear_store.rs` 137, 219 to 222); `tasks` refuses the tracker's body every other verb.
+    let tasks = ["tasks.get", "tasks.revise"].map(Name::new);
     // The core's read power: a nested `tasks.get` has this pack in its chain of readers, so the pack reads the task
     // itself (core-gate's call, the readers of a nested act; the guide's mistake 11: the job's power is not narrowed).
     let read = core_pack_api::decls::grant::powers::READ;

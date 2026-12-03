@@ -18,6 +18,9 @@ use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, Hoo
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 1, 0);
 
+/// The core's kind of a project's entity: a family is a project, and its seat goes with that project's erase.
+const PROJECT_KIND: Name = Name::new("project.project");
+
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
@@ -60,6 +63,10 @@ pub fn declaration() -> Declaration {
         .map(|mut kind| {
             if kind.name == kinds::ARM {
                 kind.erased_with = vec![kinds::REVIEW, kinds::NOTICE, kinds::CLAIM];
+            }
+            // A seat is keyed by its family's project: the erase of that project takes it (the brief: erased with the family).
+            if kind.name == kinds::SEAT {
+                kind = kind.goes_with(&[PROJECT_KIND]);
             }
             kind
         })

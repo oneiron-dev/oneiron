@@ -19,6 +19,7 @@ fn close_reopen_and_tick_give_the_same_result_once() {
     let mut vault = opened();
     record(&mut vault, "r2", "a heron by the river");
     record(&mut vault, "r3", "the river in flood");
+    capture_runs(&mut vault);
     let before = ask(&mut vault, &light("heron river"));
     vault.close();
     vault.reopen();
@@ -27,7 +28,7 @@ fn close_reopen_and_tick_give_the_same_result_once() {
     let keys = |reply: &pack_recall_ranking::forms::Reply| reply.rows.iter().map(|row| (row.key.clone(), row.version)).collect::<Vec<_>>();
     assert_eq!(keys(&before), keys(&again), "the same rows at the same versions, in the same order");
     assert_eq!(before.rows.len(), 2);
-    assert_eq!((before.run, again.run), (None, None), "no run id is answered until run rows exist (RANK-N1)");
+    assert!(before.run.is_some() && again.run.is_some() && before.run != again.run, "each ask its own run: {:?} {:?}", before.run, again.run);
 }
 
 #[test]

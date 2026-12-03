@@ -2,7 +2,7 @@
 //! job that says a review is overdue, and the two reads over arms. The rules are `crate::arm`'s; this module reads
 //! the rows they need and writes what they answer.
 
-use super::{LaneBody, answer, arm_key, lane_source, lane_sources, live, read_row, rows, unreadable};
+use super::{LaneBody, answer, arm_key, arm_sources, lane_source, lane_sources, live, read_row, rows, unreadable};
 use crate::arm::{self, AdmitAsk, AdmitPlan, ArmRefused, ArmState, Decision, FamilyArm, ForecastAsk, ForecastFacts, HoldEndCause, ReviewVerdict, RungEnd, RungMove, RungState};
 use crate::division::SeatTerms;
 use crate::room::{AllowanceHold, DrawAsk, DrawPurpose, PeriodRoom, SpendRow, plan_draws};
@@ -150,7 +150,7 @@ impl LaneBody {
             rungs: vec![open_rung()],
         };
         let key = arm_key(id);
-        let batch = now.mint.and(self.put(core, view, cx, key, &kinds::ARM, &row, &lane_sources(&lane))?);
+        let batch = now.mint.and(self.put(core, view, cx, key, &kinds::ARM, &row, &arm_sources(&lane, row.family))?);
         Ok(answer(&outcome(id, &row), batch))
     }
 
@@ -181,7 +181,7 @@ impl LaneBody {
         }
         row.rungs[usize::from(args.rung) - 1].forecast = Some((args.pass_per_mille, cx.at));
         row.rungs[usize::from(args.rung) - 1].forecast_written_by = Some(cx.actor.id);
-        let batch = now.mint.and(self.put(core, view, cx, key, &kinds::ARM, &row, &lane_sources(&lane))?);
+        let batch = now.mint.and(self.put(core, view, cx, key, &kinds::ARM, &row, &arm_sources(&lane, row.family))?);
         Ok(answer(&outcome(args.arm, &row), batch))
     }
 
@@ -236,7 +236,7 @@ impl LaneBody {
             None
         };
         row.rungs[at].review_due = due;
-        let batch = now.mint.and(self.put(core, view, cx, key.clone(), &kinds::ARM, &row, &lane_sources(&lane))?);
+        let batch = now.mint.and(self.put(core, view, cx, key.clone(), &kinds::ARM, &row, &arm_sources(&lane, row.family))?);
         let answered = answer(&outcome(args.arm, &row), batch);
         Ok(match due {
             Some(due) => answered.arming(jobs::REVIEW_OVERDUE, key, due),
@@ -277,7 +277,7 @@ impl LaneBody {
         let review = ReviewRow { arm: args.arm, rung: args.rung, verdict: args.verdict.clone(), verdict_revision: args.verdict_revision, evidence_sha256: args.evidence_sha256, by: cx.actor.id, at: cx.at };
         let batch = now
             .mint
-            .and(self.put(core, view, cx, key.clone(), &kinds::ARM, &row, &lane_sources(&lane))?)
+            .and(self.put(core, view, cx, key.clone(), &kinds::ARM, &row, &arm_sources(&lane, row.family))?)
             .and(self.put(core, view, cx, review_key(args.arm, args.rung, cx.actor.id), &kinds::REVIEW, &review, &lane_sources(&lane))?);
         let answered = answer(&outcome(args.arm, &row), batch);
         // An unresolved review leaves the rung waiting, and the overdue job armed.

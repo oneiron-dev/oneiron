@@ -1,0 +1,34 @@
+[package]
+name = "pack-booking"
+description = "Booking: on what terms someone outside may take a host's time, and how those terms are kept: the offer of slots, the hold, the confirm, the move, the cancel."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core. `serde_json` reads the constraint the parse model
+# answers, as the old constraint parser did (its one outside crate for parsing).
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+core-gate = { workspace = true }
+core-pack = { workspace = true }
+core-vault = { workspace = true }
+proofs-host = { workspace = true }
+# The real pack `calendar` (landed), for the tests alone: its forms are compared byte for byte with this crate's
+# copies of them, and the gate's doors run with it installed beside this pack.
+pack-calendar = { path = "../pack-calendar" }
+# The real pack `mail` (landed), for the invitation's door: calendar's invitation is a draft of mail's.
+pack-mail = { path = "../pack-mail" }
+proptest = { workspace = true }
+
+[[test]]
+name = "booking"
+path = "tests/booking/main.rs"
