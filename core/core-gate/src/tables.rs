@@ -241,20 +241,20 @@ fn invitation_lasts_key() -> KeyDecl {
 }
 
 /// The default bound on one staging of large bytes: 64 MiB.
-// TRIAL[cw2-g3-bounds]: neither the design nor today's engine gives a bound on large bytes in a body's hands (the design's 8 MiB is where a body moves to the file tier, not a limit), and the Store has none; built: 64 MiB for one staging and 256 MiB for an act, both Settings.
+// TRIAL[cw2-g3-bounds]: neither the design nor today's engine gives a bound on large bytes in a body's hands (the design's 8 MiB is where a body moves to the file tier, not a limit), and the Store has none; built: 64 MiB for one staging, as the working memory it takes; an act's sum has none unless a Setting sets one.
 pub const LARGE_BYTES_ONE_DEFAULT: i64 = 64 * 1024 * 1024;
-/// The default bound on what one act's body stages in all: 256 MiB.
-pub const LARGE_BYTES_ACT_DEFAULT: i64 = 256 * 1024 * 1024;
 
-/// The two bounds on large bytes in a body's hands: the smaller is the stricter. They refuse work, and name what
-/// they stand before: staged bytes wait in this machine's working memory until the act's commit.
+/// The two bounds on large bytes in a body's hands: the smaller is the stricter. One staging is held in this
+/// machine's working memory while it is sealed to the disk, so its bound refuses work by default and names that. What
+/// one act stages in all waits on the disk, part by part: its key's default is the absent value, no bound, and a
+/// Setting may set one (disk space is the only limit until then).
 pub(crate) fn large_bytes_keys() -> [KeyDecl; 2] {
-    use core_decls::setting::{Carrier, WorkBound};
-    let key = |name: Name, default: i64| {
-        let carrier = Carrier::ProofOrFact { what: "bytes a body stages wait in this machine's working memory until its act's commit; the bound is what one act may hold there".into() };
-        KeyDecl::new(name, Value::Int(default), Value::Int(1), CompareRule::SmallerIsStricter).at(&[PlaceKind::Vault, PlaceKind::Machine]).refuses_work(WorkBound::Cap, Some(carrier))
-    };
-    [key(keys::LARGE_BYTES_ONE_MAX, LARGE_BYTES_ONE_DEFAULT), key(keys::LARGE_BYTES_ACT_MAX, LARGE_BYTES_ACT_DEFAULT)]
+    use core_decls::setting::{AbsentEnd, Carrier, ValueType, WorkBound};
+    let carrier = Carrier::ProofOrFact { what: "one staging of large bytes is held in this machine's working memory while it is sealed to the disk; the bound is what one staging may hold there".into() };
+    let at = [PlaceKind::Vault, PlaceKind::Machine];
+    let one = KeyDecl::new(keys::LARGE_BYTES_ONE_MAX, Value::Int(LARGE_BYTES_ONE_DEFAULT), Value::Int(1), CompareRule::SmallerIsStricter).at(&at).refuses_work(WorkBound::Cap, Some(carrier));
+    let act = KeyDecl::new(keys::LARGE_BYTES_ACT_MAX, Value::Absent, Value::Int(1), CompareRule::SmallerIsStricter).absent(AbsentEnd::Loosest, ValueType::Int).at(&at);
+    [one, act]
 }
 
 /// The rules the core's notions supply for keys they own (Setting's seam 2), handed to the table of keys beside the

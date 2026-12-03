@@ -1170,7 +1170,13 @@ fn go_on(gate: &mut Gate, f: Flight, times: Times, asked: &mut Vec<AskedToRead>)
     // the same work, again under the same call, and that next run finds the inner act. So their held inner acts
     // stand: the act that waits for them is the next telling, and the Owner's yes is not spent for nothing.
     let told_again_by_the_core = f.heard.is_some() || matches!(f.origin, Origin::Work { .. });
+    // Need G3: the parts this act's body staged are removed at its end, done, held or refused; a part a row of its
+    // commit uses stays, and so does one an act this act runs inside staged first (`Gate::staged_parts`).
+    let staged_before = gate.staged_parts.len();
     let answer = to_the_end(gate, f, times, asked);
+    for part in gate.staged_parts.split_off(staged_before) {
+        commit::unstage_blob(gate, &part);
+    }
     let told = gate.told_held.remove(&call) && !told_again_by_the_core;
     let ended_refused = match &answer {
         CallAnswer::Held { .. } | CallAnswer::Done { .. } => false,
@@ -1398,9 +1404,9 @@ pub(crate) struct BodyOut {
     asked: Vec<AskedToRead>,
     /// What the Gate does once the commit landed (a ticket spent against its proof).
     after: hands::After,
-    /// The large bytes a pack's body staged (need G3), by hash. They wait here, in working memory, and reach the
-    /// Store only for a use of the act's batch, right before its commit: an act that is refused, held or kept
-    /// waiting, or whose batch uses none of them, leaves no byte of them anywhere.
+    /// The parts a pack's body staged (need G3), by hash. Their bytes are in the Store's staging, sealed; the commit
+    /// binds those its batch uses, and an act that is refused, held or kept waiting, or whose batch uses none of
+    /// them, leaves no byte of them anywhere once it ends (`go_on`).
     staged: nested::Staged,
     /// The body, or an inner act of it, read large bytes (need G3): the act keeps no answer, whatever its verb says.
     read_bytes: bool,
@@ -1607,13 +1613,13 @@ pub(super) fn refused_for_a_packs_input(read: &ReadState, f: &Flight) -> Option<
 /// bytes a row of the batch uses, the key and bytes of each piece of work it enqueues and what a try leaves for the
 /// next (Run keeps them in rows), and the answer the act keeps or hands to the act that waits; each read as a stored
 /// body is. It answers a pattern's name and which put held it (a row's table and place in the batch, a blob's hash).
-fn first_secret_pattern_of_put(allowed: Option<&Name>, batch: &Batch, used: &[(core_rows::store::BlobHash, Vec<u8>)], work: &[core_pack_api::EnqueueWork], left: Option<&[u8]>, kept_answer: Option<&[u8]>) -> Option<(Name, String)> {
+fn first_secret_pattern_of_put(allowed: Option<&Name>, batch: &Batch, used: &[(core_rows::store::BlobHash, nested::StagedPart)], work: &[core_pack_api::EnqueueWork], left: Option<&[u8]>, kept_answer: Option<&[u8]>) -> Option<(Name, String)> {
     let first = |content: &[u8], put: &dyn Fn() -> String| core_secret::scan::first_pattern_in_stored(content, allowed).map(|pattern| (pattern, put()));
     let rows = batch.wants.iter().enumerate().filter_map(|(n, want)| match want {
         core_rows::store::Want::Put(d) => first(&d.key.key, &|| format!("the key of row {n} of the batch, in {}", d.key.table)).or_else(|| first(&d.body, &|| format!("the body of row {n} of the batch, in {}", d.key.table))),
         _ => None,
     });
-    let blobs = used.iter().filter_map(|(hash, bytes)| first(bytes, &|| format!("the staged bytes {}", hash.to_hex())));
+    let blobs = used.iter().filter_map(|(hash, part)| part.pattern_other_than(allowed).map(|pattern| (pattern, format!("the staged bytes {}", hash.to_hex()))));
     let work = work.iter().enumerate().filter_map(|(n, w)| first(&w.key, &|| format!("the key of work {n}, of {}", w.kind)).or_else(|| first(&w.bytes, &|| format!("the bytes of work {n}, of {}", w.kind))));
     let left = left.and_then(|left| first(left, &|| "what the try leaves for its next try".into()));
     let kept = kept_answer.and_then(|answer| first(answer, &|| "the answer the act keeps for a repeat of its call or hands on".into()));
@@ -1652,8 +1658,8 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
         let r = Refusal::new(words::LARGE_BYTES_USE_REFUSED, format!("{} binds large bytes to a row of {} that its act did not stage", judged.verb.name, u.key.table));
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
-    // The bytes the batch uses, each once; what was staged and is not used is dropped here.
-    let used: Vec<(core_rows::store::BlobHash, Vec<u8>)> = out.staged.into_iter().filter(|(hash, _)| out.batch.uses.iter().any(|u| u.hash == *hash)).collect();
+    // The parts the batch uses, each once; what was staged and is not used is removed at the act's end (`go_on`).
+    let used: Vec<(core_rows::store::BlobHash, nested::StagedPart)> = out.staged.into_iter().filter(|(hash, _)| out.batch.uses.iter().any(|u| u.hash == *hash)).collect();
     // TRIAL[gate-g3-13]: the audience's rows are known only now; Scope's rule and the route are judged over what the view served.
     // SC26: bound over what the view proved; a served row or a source that cannot be found is shown to nobody, the Owner included.
     if let Err(r) = judged.audience.bind_sources(&out.sources, times.authority) {
@@ -1810,23 +1816,14 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
         arrived = told.acknowledge.clone();
     }
     let plan = CommitPlan { header, end, word: ends_in, batch, arrived, acts: out.acts, clear: f.clear.clone(), keep_answer };
-    // Need G3: the used bytes reach the Store now, sealed beside the rows, and the commit pins each to its row. A
-    // commit that does not land takes them back; a stop between the two leaves a file no row uses, which the
-    // Store removes at the next open. Nothing was promised before the commit: the act had no answer yet.
-    for (n, (_, bytes)) in used.iter().enumerate() {
-        if let Err(r) = commit::stage_blob(gate, bytes) {
-            used[..n].iter().for_each(|(hash, _)| commit::unstage_blob(gate, hash));
-            return refuse(gate, f, Some(judged), r, Stage::Write, times);
-        }
-    }
+    // Need G3: the used parts lie in the Store's staging, sealed beside the rows, and the commit pins each to its
+    // row as it lies: no part is read back or joined to another. A commit that does not land binds none; the act's
+    // end removes them (`go_on`), and a stop before that leaves files no row uses, which the Store's next open removes.
     let committed = if read_only && !f.went_on_before() {
         commit::commit_at(gate, plan.clone(), times)
     } else {
         commit::commit_call_at(gate, plan.clone(), times, f.request)
     };
-    if committed.is_err() {
-        used.iter().for_each(|(hash, _)| commit::unstage_blob(gate, hash));
-    }
     match committed {
         Ok(done) => {
             after_commit(gate, &done, times);
