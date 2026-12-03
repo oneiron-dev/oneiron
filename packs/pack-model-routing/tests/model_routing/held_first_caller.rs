@@ -164,3 +164,27 @@ fn a_callers_verb_held_first_at_the_depth_a_pack_calls_is_served_after_two_yeses
     let applied = |verb: &Name| receipts.iter().filter(|stored| stored.verb == *verb && stored.end == ReceiptEnd::Applied).count();
     assert_eq!((applied(&caller::ASK), applied(&verbs::GENERATE), applied(&verbs::ATTEMPT_FREE)), (1, 1, 1), "the caller's verb, the call and its one attempt applied once each");
 }
+
+// An ATTEMPT OF A CALLER'S OWN under a caller held first, where the place's turn stands: the guest's `model.bind`
+// (asked, and done under its yes) put the turn, and the guest's `model.attempt.free` names it. The attempt's fill is
+// bound to that very turn, the row the ask carried: the one yes of the attempt carries its fill, with no second ask.
+#[test]
+fn an_attempt_of_a_caller_held_first_made_after_a_bind_names_the_places_turn_and_its_one_yes_carries_the_fill() {
+    use pack_model_routing::forms::{AttemptAsked, CallKind, OffersAsked};
+    let mut vault = vault_with(&[offered("filler-a", serves)]);
+    let guest = vault.let_in("guest-a", None);
+    vault.give(Holder::person(guest.person), None, &[verbs::BIND, verbs::ATTEMPT_FREE], Reach::Vault);
+    let bound = vault.call_as(&guest.key, verbs::BIND, &OffersAsked { bind: chat().bind, kind: CallKind::Generate }, home());
+    assert!(matches!(bound, CallAnswer::Held { .. }), "the bind waits for its ask: {bound:?}");
+    vault.answer_the_one_open_ask();
+    let (_, refusals) = vault.ticks_and_refusals(8);
+    assert!(refusals.is_empty() && vault.open_asks().is_empty(), "the bind is done under its yes: {refusals:?}");
+    let asked = AttemptAsked { offer: offer_of("filler-a"), kind: CallKind::Generate, call: chat(), ends_when_held: false };
+    let answer = vault.call(Some(guest.key), verbs::ATTEMPT_FREE, naming_the_turn(&asked, home()), home());
+    assert!(matches!(answer, CallAnswer::Held { .. }), "the attempt waits for its ask: {answer:?}");
+    assert_eq!(vault.open_asks().len(), 1, "one ask: the attempt");
+    vault.answer_the_one_open_ask();
+    let (_, refusals) = vault.ticks_and_refusals(8);
+    assert!(refusals.is_empty() && vault.open_asks().is_empty(), "no second ask, nothing refused: {refusals:?}");
+    assert_eq!(requests_at(&mut vault, "filler-a"), 1, "one request, under the one yes");
+}
