@@ -469,8 +469,8 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
     // Way (1), for a format whose entries stand apart: the kept file is REPLACED by an archive of the entries no
     // item came from. The bytes of what landed are not kept a second time, so it is written from no document (from
     // its source alone) and no erase of one reaches it; an item erased here is not in it either.
-    // A Slack export's items are read from several entries each (`Gathered::read_from`): the entries any given
-    // item was read from leave the file, `users.json` and a conversation's list among them.
+    // A Slack export's items are read from several entries each (`Gathered::read_from`): the entries only given
+    // items were read from leave the file; `users.json` and a list a left-out conversation needs stay.
     let cut = match (&source.adapter, args.upload) {
         (Adapter::Shipped(format), Some(handed)) if holds_unlanded && adapters::cut_by_entry(*format) => adapters::entries_read(&gathered).map(|read| (handed, read)),
         _ => None,

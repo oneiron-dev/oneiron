@@ -8,9 +8,11 @@ fills (a drive). It lands as evidence at the place its source stands at, never a
   `import.plan` says first what a run would do and writes nothing. A file is handed in at the place of the source
   that reads it. A run takes the file only when everything in it landed; when an item was left out, or a history
   held bytes that do not land (a tool call's arguments, an attachment), the file stays (the run says so) until
-  `import.upload.discard`, which destroys it for good. A folder of text files is cut: what stays is a zip of the
-  left-out entries alone, which no erase of a landed document reaches. Any other kept file goes with the erase of
-  ANY document landed from it, the bytes that never landed too: the run says how many documents that is. A file that cannot be kept is
+  `import.upload.discard`, which destroys it for good. A folder of text files and a Slack export are cut: what
+  stays is a zip of the left-out entries (with the lists a left-out conversation needs), which no erase of a landed
+  document reaches; a Slack export with a day file that mixes landed and unlanded bytes is kept whole, as any other
+  kept file, which goes with the erase of ANY document landed from it, the bytes that never landed too: the run
+  says how many documents that is. A file that cannot be kept is
   taken with such bytes only when the run's input says so (`lose_unlanded`); else the run is refused.
 - A Member holds `import.run` and `import.read`. A file, a source and a batch are their importer's: another person
   runs, takes, detaches, discards or undoes them only as an Owner.

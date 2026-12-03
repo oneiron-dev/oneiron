@@ -27,8 +27,12 @@ taken out). The merge of the core's landings 81 and 82 turned no test red.
   its own name. A Slack conversation is read from several entries: the decoder returns them (`SlackWorkspace::
   read_from`, carried as `Gathered::read_from`): `users.json` (the names its words and members stand under), the
   list that names it (`channels.json`, `groups.json`, `mpims.json` or `dms.json`) and each day file that gave it a
-  kept message. So with a channel given, `users.json` and `channels.json` LEAVE the cut (a landed document needs
-  them), and `dms.json` and the folder of a left-out direct message STAY. A day file that gave a given conversation
+  kept message. Since the fifth mend run an entry leaves the cut only when GIVEN conversations alone were read from
+  it: `users.json` and a list that also names a left-out conversation STAY, so the kept file decodes again and
+  gives every left-out conversation (the second reader's line: the cut dropped `users.json`, and the kept export
+  no longer read). A day file of a given conversation and a list naming only given ones leave. What stays of a
+  shared list is whole: a member's name a landed document also shows stays in it, as the left-out conversation's
+  own, and the erase of that document does not reach it. A day file that gave a given conversation
   a kept message AND holds a message the decoder counted and did not keep (a join line, an attachment, a line that
   does not read) is woven (`SlackWorkspace::woven`): then the WHOLE file stays on way (2), since one kept row
   cannot hold that day's unlanded bytes apart from its landed ones (a second kept part would be a second upload

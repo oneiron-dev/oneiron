@@ -125,32 +125,35 @@ fn a_slack_export_is_one_document_of_turns_for_each_conversation_with_each_speak
     assert_eq!(gather(Format::SlackExport, &zip_of(&files[1..]), None, &BOUNDS).expect_err("no users.json").word, words::EXPORT_UNREADABLE);
 }
 
-/// A kept Slack export is cut by entry (way 1): the entries a given conversation was read from (its day files,
-/// `users.json` with the names its words stand under, the list that names it) leave the kept file; a left-out
-/// direct message keeps its folder and its list whole, with no word of the given channel. A day file of the given
+/// A kept Slack export is cut by entry (way 1): the entries ONLY a given conversation was read from (its day files,
+/// a list that names no other conversation) leave the kept file. A shared entry that a conversation left out was
+/// also read from (`users.json`, `channels.json` naming a left-out channel, `dms.json`) stays, so the kept file
+/// decodes again and gives every left-out conversation, with no word of the given one. A day file of the given
 /// channel that also holds a message the decoder counted and did not keep is woven: the whole file stays on way (2).
 #[test]
-fn a_kept_slack_export_is_cut_to_the_entries_no_given_conversation_was_read_from_unless_one_of_them_is_woven() {
+fn a_kept_slack_export_is_cut_to_what_no_given_conversation_alone_was_read_from_and_decodes_again() {
     let channel_day = r#"[{"type": "message", "user": "U0", "text": "eleven grey herons on the weir", "ts": "1761955300.000100"}]"#;
     let files = [
         ("users.json", r#"[{"id": "U0", "team_id": "T1", "name": "warden", "profile": {"display_name": "warden"}}, {"id": "U1", "team_id": "T1", "name": "ringer", "profile": {"display_name": "ringer"}}]"#),
-        ("channels.json", r#"[{"id": "C1", "name": "general", "members": ["U0", "U1"]}]"#),
+        ("channels.json", r#"[{"id": "C1", "name": "general", "members": ["U0", "U1"]}, {"id": "C2", "name": "harbour", "members": ["U1"]}]"#),
         ("dms.json", r#"[{"id": "D1", "members": ["U0", "U1"]}]"#),
         ("general/2026-11-01.json", channel_day),
+        ("harbour/2026-11-01.json", r#"[{"type": "message", "user": "U1", "text": "two seals off the harbour wall", "ts": "1761955500.000300"}]"#),
         ("D1/2026-11-01.json", r#"[{"type": "message", "user": "U1", "text": "the kittiwake tally stays between us", "ts": "1761955400.000200"}]"#),
     ];
     let export = |files: &[(&str, &str)]| zip_of(&files.iter().map(|(name, text)| ((*name).to_owned(), text.as_bytes().to_vec())).collect::<Vec<_>>());
     let given_channel = |zip: &[u8]| {
         let mut gathered = gather(Format::SlackExport, zip, Some("Example"), &BOUNDS).expect("gathered");
         gathered.items.retain(|given| given.own_id == "T1:C1");
-        assert_eq!(gathered.items.len(), 1, "the channel is given; the direct message is not");
+        assert_eq!(gathered.items.len(), 1, "the channel is given; the other channel and the direct message are not");
         gathered
     };
     let zip = export(&files);
     let gathered = given_channel(&zip);
     let read = entries_read(&gathered).expect("no entry the channel was read from is woven");
-    assert_eq!(read, ["channels.json", "general/2026-11-01.json", "users.json"].into_iter().collect(), "the channel's day file and the lists its words need");
-    let mut kept = zip::ZipArchive::new(Cursor::new(left_out_archive(&zip, &read).expect("cut"))).expect("the cut archive reads");
+    assert_eq!(read, ["general/2026-11-01.json"].into_iter().collect(), "the channel's day file alone: every list is shared with a left-out conversation");
+    let cut = left_out_archive(&zip, &read).expect("cut");
+    let mut kept = zip::ZipArchive::new(Cursor::new(cut.clone())).expect("the cut archive reads");
     let mut entries = Vec::new();
     for at in 0..kept.len() {
         let mut entry = kept.by_index(at).expect("entry");
@@ -158,8 +161,13 @@ fn a_kept_slack_export_is_cut_to_the_entries_no_given_conversation_was_read_from
         std::io::Read::read_to_string(&mut entry, &mut text).expect("text");
         entries.push((entry.name().to_owned(), text));
     }
-    assert_eq!(entries.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["dms.json", "D1/2026-11-01.json"], "the left-out direct message alone");
-    assert!(entries.iter().any(|(_, text)| text.contains("kittiwake tally")) && !entries.iter().any(|(_, text)| text.contains("herons") || text.contains("warden")), "no word of the channel stays: {entries:?}");
+    let names: Vec<&str> = entries.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["users.json", "channels.json", "dms.json", "harbour/2026-11-01.json", "D1/2026-11-01.json"], "the shared lists and the left-out conversations");
+    assert!(!entries.iter().any(|(_, text)| text.contains("herons")), "no word of the given channel stays: {entries:?}");
+    // The kept file is read again: the left-out conversations come back from it whole.
+    let again = gather(Format::SlackExport, &cut, Some("Example"), &BOUNDS).expect("the cut export decodes again");
+    let text_of = |id: &str| again.items.iter().find(|given| given.own_id == id).map(|given| given.text.clone()).unwrap_or_default();
+    assert!(text_of("T1:C2").contains("two seals") && text_of("T1:D1").contains("kittiwake tally"), "the left-out conversations read again: {:?}", again.items.iter().map(|given| &given.own_id).collect::<Vec<_>>());
     // A join line beside the landed message: the decoder counts it and keeps nothing of it, so the day is woven.
     let joined = r#"[{"type": "message", "user": "U0", "text": "eleven grey herons on the weir", "ts": "1761955300.000100"}, {"type": "message", "subtype": "channel_join", "user": "U1", "text": "ringer joined", "ts": "1761955350.000100"}]"#;
     let mut woven = files;
