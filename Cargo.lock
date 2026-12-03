@@ -3938,6 +3938,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-source-import"
+version = "0.0.1"
+dependencies = [
+ "chrono",
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "pack-mail",
+ "pack-tasks",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "zip",
+]
+
+[[package]]
 name = "pack-span-summary"
 version = "0.0.1"
 dependencies = [
