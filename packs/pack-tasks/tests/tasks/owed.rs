@@ -494,7 +494,8 @@ fn a_pack_that_hears_tasks_report_learns_of_a_give_back_and_reads_the_live_try_w
 /// one the task has moved past (the owner edited in between), it is refused `tasks.moved_since_read` and the owner's
 /// edit stands; with the number the request told after the owner's edit it lands and bumps the number. An objective,
 /// a priority or another part of the brief from the tracker is refused `tasks.not_owner`, naming the mirror fields.
-/// It ENDS NOTHING: a task, a habit, a goal and an ask are refused at `tasks.cancel` and at `tasks.cancel.force`
+/// It ASSIGNS, REASSIGNS, REDOES, ASKS AND WITHDRAWS NOTHING, even on a task or an ask its actor owns (one allow-list
+/// in the body: revise and the reads). It ENDS NOTHING: a task, a habit, a goal and an ask are refused at `tasks.cancel` and at `tasks.cancel.force`
 /// (its Grant holds that power), and `tasks.finish` of a task its actor holds is refused. With the key not set, or
 /// naming another pack, that same body is refused; through the door a caller who is not the task's owner is refused
 /// as before; the owner's revise in the first form of `ReviseArgs` (before `expected`) still calls.
