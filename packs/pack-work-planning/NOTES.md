@@ -4,11 +4,11 @@
 After the second mend (load 56 to 104):
 - `cargo check -p pack-work-planning` after a one-line edit, three runs: 1.39, 1.03, 0.91 s.
 - `cargo test -p pack-work-planning` after a one-line edit (build and run), two runs: 16.5, 15.1 s at a load
-  near 100; the 34 doors through the base host run in 3.4 to 12.1 s as the load moves, the 72 tests of the pure
-  parts in under 0.05 s (`tools/test_change.py`: 106 passed, 0 failed, 0 ignored; build 2.6 s, run 5.1 s, 7.7 s in
-  all at a load of 55).
-- Lines of Rust: 8,393 in the crate. The second mend added 119 and took out 64 lines of code (the body, the
-  forms, the declaration, the names) and added 242 and took out 91 lines of tests.
+  near 100; the 35 doors through the base host run in 3.4 to 12.1 s as the load moves, the 72 tests of the pure
+  parts in under 0.05 s (`tools/test_change.py`: 107 passed, 0 failed, 0 ignored; run 5.6 s, 5.9 s in all at a
+  load of 39).
+- Lines of Rust: 8,415 in the crate. The second mend added 124 and took out 67 lines of code (the body, the
+  forms, the declaration, the names) and added 262 and took out 91 lines of tests.
 
 After the first mend (load 22 to 42): check 0.81 to 6.76 s; tests 6.23 to 7.79 s; 8,187 lines (the mend added 553
 and took out 198 lines of code, 622 and 115 of tests; the second ports run brought 657).
@@ -73,6 +73,8 @@ the forms sent to other packs byte for byte, the saved workflow, the shapes, the
   submission alone. A task that already reads as done keeps its result and the pick lands beside it; a picked
   member who handed in nothing leaves no result to name. A market's close writes no result (not built).
   `reading::a_leads_pick_is_written_as_the_tasks_result_naming_the_picked_submission_and_a_lead_who_does_not_hold_the_task_is_refused_and_writes_no_pick`.
+- EVERY OVERRIDE of a market is kept: its row is keyed by its act, so a lead's second override stands beside the
+  first (`reading::a_leads_second_override_of_a_market_is_logged_beside_the_first`).
 - THE FROZEN CUT at a launch: another need, a cut that froze none, models and a team's shape are refused
   (`plan.launch_not_as_reviewed`, one door for each case); the budget is the plan's cap above.
 
@@ -134,7 +136,7 @@ the forms sent to other packs byte for byte, the saved workflow, the shapes, the
   lead. A ballot is a row written from the task: a vote for each voter, a submission (its words are a record,
   `plan.submission`; in a team that is no market an earlier one of the same member is archived when a later one
   stands; in a market each is a candidate of its own), one pick; in a market one verdict for each candidate and
-  sealed run, an override for each overrider, and one settled row at the close. The count and the award are read
+  sealed run, an override for each act of an overrider, and one settled row at the close. The count and the award are read
   from the rows.
 - NO ROW OF ANOTHER PACK IS READ FOR ITS CONTENT: a goal and a team's task are asked of the tasks pack through
   `tasks.get` (the head of its answer is read: whether a task is ready, and the fields an adopted task was made
@@ -256,7 +258,7 @@ AN ERASE OF A PLAN TAKES THE TASKS MADE FROM IT (they are written from it), with
   forecast from settled spend and in the unit of the line that pays (25; `ForecastSeen::unpriced` still counts
   every part, and the plan's cap is compared in the forecast's unit), the seed files (33), a solo run's outcome
   (35), the planner's own paid call at `plan.cut` (36), the ported modules no verb calls yet, which stay exported
-  (38), an override's key that keeps only the lead's last override (the reading's first LOW).
+  (38).
 
 ## The names other packs lean on
 None leans on this pack. Its verbs, forms, kinds, keys and words are in `src/lib.rs` and `src/forms.rs`.
