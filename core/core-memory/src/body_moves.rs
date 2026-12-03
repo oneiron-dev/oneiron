@@ -245,6 +245,23 @@ pub fn withdraw_claim_shown(view: &dyn View, shown: IsShown<'_>, cx: &WriteConte
     crate::moves::withdraw_claim(view, cx, subject, id)
 }
 
+/// Need C-7: supersedes the believed claim at `old` ([`crate::supersede_claim`]) with `new`, for a body: the old claim
+/// must be one the reader is SHOWN, of `kind`, about `new.subject`; else the one answer `memory.not_shown`. The new
+/// claim is checked as [`state_claim_from_shown`] checks one (its subject and sources shown, its key not taken), names
+/// the old (`ClaimBody::supersedes`), and closes the old as replaced (`replaced_by`) once it is believed. It can NOT
+/// reach a claim of another kind or one the reader is not shown, nor change a word of the old claim; a model's claim
+/// never replaces what a person stated (ME-2). Whether `kind` is the pack's own is the door's to refuse.
+pub fn supersede_claim_shown(view: &dyn View, shown: IsShown<'_>, kind: &KindDecl, cx: &WriteContext, old: &RowKey, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
+    let of_kind = view.get(old).is_some_and(|row| row.kind == kind.name);
+    let (subject, id) = claim_of_key(old).filter(|(subject, _)| of_kind && shown(old) && *subject == new.subject).ok_or_else(claim_not_shown)?;
+    sources_shown(&new.written_from, shown)?;
+    if !shown(&entity_key(subject)) {
+        return Err(not_shown());
+    }
+    taken_unless_given(view, SideRows(view), shown, &|_, _| true, &claim_key(subject, claim_id(subject, &new.predicate, &new.origin)))?;
+    crate::moves::supersede_claim(view, kind, cx, id, new)
+}
+
 /// How the readers stand to the rows that the row at `row` names as its sources (`Lineage::written_from`, the keys
 /// its writer handed in): shown, standing and withheld, or gone. `side` is the Gate's whole view; of what is read
 /// through it (the row, its lineage, and whether each source stands) the body is answered three counts and no
