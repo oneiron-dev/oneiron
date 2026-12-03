@@ -469,6 +469,24 @@ pub fn refresh(view: &dyn View, project: ProjectId, handed: &Handed) -> Result<B
     Ok(refresh_with(view, project, &[], handed)?.1)
 }
 
+/// The state in force of every project this machine holds and has not folded as it stands (its row
+/// missing, or stale since revisions arrived from a peer), folded here: the row stays on one machine
+/// and each machine folds its own (need LANE-N4). A project waits while a parent it names is held here
+/// unfolded, since its fold reads the board seated through that parent: the Gate commits the batch and
+/// calls again until it is empty, one level of the tree each time. It writes `project.in_force` alone;
+/// it reaches no revision, no card and no row of another part.
+pub fn fold_unfolded(view: &dyn View, handed: &Handed) -> Batch {
+    let unfolded: BTreeSet<ProjectId> = crate::read::held_projects(view).into_iter().filter(|p| read_in_force(view, *p).is_none()).collect();
+    let mut batch = Batch::new();
+    for p in &unfolded {
+        let waits = history(view, *p).iter().flat_map(|r| r.body.seats.parents.iter()).any(|q| q != p && unfolded.contains(q));
+        if !waits && let Ok(b) = refresh(view, *p, handed) {
+            batch = batch.and(b);
+        }
+    }
+    batch
+}
+
 fn refresh_with(view: &dyn View, project: ProjectId, extra: &[SignedRevision], handed: &Handed) -> Result<(Option<InForce>, Batch), Refusal> {
     let mut held = history(view, project);
     held.extend(extra.iter().cloned());

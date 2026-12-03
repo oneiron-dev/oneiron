@@ -93,6 +93,16 @@ pub fn links(view: &dyn View) -> Links {
         .collect()
 }
 
+/// Every project this view holds a revision of, and the root: the projects whose state in force a
+/// machine folds for itself. The row of it never travels, so a project whose revisions arrived from a
+/// peer is here before its row is folded (need LANE-N4).
+pub fn held_projects(view: &dyn View) -> BTreeSet<ProjectId> {
+    let mut held: BTreeSet<ProjectId> =
+        view.scan(&TABLE_REVISION, b"").into_iter().filter_map(|(key, _)| key.get(..33).and_then(Id::from_stored).map(ProjectId)).collect();
+    held.extend(root_project(view));
+    held
+}
+
 /// The chain of parents of `project` (Scope's value, handed to Setting and Grant): every ancestor
 /// once with its distance. Refused for a cycle and for a parent this machine cannot read.
 pub fn parent_chain(view: &dyn View, project: ProjectId) -> Result<ParentChain, Refusal> {
