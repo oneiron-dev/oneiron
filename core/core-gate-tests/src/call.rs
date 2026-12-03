@@ -54,6 +54,8 @@ mod act_seed_tests;
 #[cfg(test)]
 pub(crate) mod bytes_tests;
 #[cfg(test)]
+mod staged_on_disk_tests;
+#[cfg(test)]
 mod fill_tests;
 #[cfg(test)]
 mod hook_enqueue_tests;
@@ -68,4 +70,4 @@ mod hook_rewrite_tests;
 #[cfg(test)]
 mod logged_read_tests;
 #[cfg(test)]
-mod secret_scan_tests;
+pub(crate) mod secret_scan_tests;

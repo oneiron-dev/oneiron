@@ -16,11 +16,11 @@ use std::sync::Arc;
 use core_secret::scan::{AWS_ACCESS_KEY_ID, GITHUB_TOKEN, KEY_SCAN_ALLOWS_PATTERN, RECOVERY_PHRASE};
 use core_secret::words::CONTENT_HOLDS_A_SECRET;
 
-fn aws_shaped() -> String {
+pub(crate) fn aws_shaped() -> String {
     format!("AKIA{}", "Q".repeat(16))
 }
 
-fn github_shaped() -> String {
+pub(crate) fn github_shaped() -> String {
     format!("ghp_{}", "Q".repeat(36))
 }
 
