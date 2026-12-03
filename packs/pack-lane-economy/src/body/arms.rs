@@ -2,7 +2,7 @@
 //! job that says a review is overdue, and the two reads over arms. The rules are `crate::arm`'s; this module reads
 //! the rows they need and writes what they answer.
 
-use super::{Lane, LaneBody, answer, arm_key, draft, expecting, live, read_row, rows, unreadable};
+use super::{LaneBody, answer, arm_key, draft, expecting, live, read_row, rows, unreadable};
 use crate::arm::{self, AdmitAsk, AdmitPlan, ArmRefused, ArmState, Decision, FamilyArm, ForecastAsk, ForecastFacts, HoldEndCause, ReviewVerdict, RungEnd, RungMove, RungState};
 use crate::division::SeatTerms;
 use crate::room::{AllowanceHold, DrawAsk, DrawPurpose, PeriodRoom, SpendRow, plan_draws};
@@ -179,7 +179,7 @@ impl LaneBody {
     }
 
     /// What a verdict or a review moved, written on the arm's row.
-    fn moved(cx: &ActContext, lane: &Lane, row: &mut ArmRow, rung: u8, mv: &RungMove) {
+    fn moved(cx: &ActContext, last_rung: u8, row: &mut ArmRow, rung: u8, mv: &RungMove) {
         let at = usize::from(rung) - 1;
         row.rungs[at].state = mv.rung_state.clone();
         row.rungs[at].holds = mv.holds;
@@ -190,7 +190,7 @@ impl LaneBody {
         if mv.ends_first_allowance {
             row.first_allowance_ended = arm::hold_end_by_write(row.first_allowance.is_some(), row.first_allowance_ended, cx.at, HoldEndCause::RungClosed).or(row.first_allowance_ended);
         }
-        if mv.opens_next_rung && row.rungs.len() < lane.policy.rung_caps_secs.len() {
+        if mv.opens_next_rung && row.rungs.len() < usize::from(last_rung) {
             row.rungs.push(open_rung());
         }
     }
@@ -206,7 +206,9 @@ impl LaneBody {
             return Err(refused(ArmRefused::RungState));
         };
         let mv = arm::verdict_move(row.state == ArmState::Open, args.rung, &rung.state, rung.holds, &decision).map_err(refused)?;
-        Self::moved(cx, &lane, &mut row, args.rung, &mv);
+        // The rungs an arm may climb are the minted period's.
+        let last_rung = u8::try_from(now.row.division.policy.rung_caps_secs.len()).unwrap_or(u8::MAX);
+        Self::moved(cx, last_rung, &mut row, args.rung, &mv);
         let at = usize::from(args.rung) - 1;
         row.rungs[at].verdict_by = Some(cx.actor.id);
         row.rungs[at].verdict_at = Some(cx.at);
@@ -242,7 +244,7 @@ impl LaneBody {
         }
         let last_rung = u8::try_from(now.row.division.policy.rung_caps_secs.len()).unwrap_or(u8::MAX);
         let mv = arm::review_move(row.state == ArmState::Open, args.rung, last_rung, &rung.state, rung.holds, &args.verdict).map_err(refused)?;
-        Self::moved(cx, &lane, &mut row, args.rung, &mv);
+        Self::moved(cx, last_rung, &mut row, args.rung, &mv);
         let review = ReviewRow { arm: args.arm, rung: args.rung, verdict: args.verdict.clone(), verdict_revision: args.verdict_revision, evidence_sha256: args.evidence_sha256, by: cx.actor.id, at: cx.at };
         let batch = expecting(now.mint.put(draft(key.clone(), &kinds::ARM, cx, &row)), key.clone(), Some(&stored)).put(draft(review_key(args.arm, args.rung), &kinds::REVIEW, cx, &review));
         let answered = answer(&outcome(args.arm, &row), batch);

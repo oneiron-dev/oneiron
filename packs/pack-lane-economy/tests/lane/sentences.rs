@@ -2,7 +2,6 @@
 //! as the sentence or the part of it that it proves, and the four every pack owes.
 
 use core_gate::core_body::part_a::setting::SlotValue;
-use core_gate::types::CallAnswer;
 use core_grant::Reach;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
@@ -204,12 +203,15 @@ fn a_member_with_no_role_on_the_lane_reads_no_period_and_no_arm_of_it() {
     assert_eq!(seen[0].arm, arm, "the arm is there for a reader who may read it");
     // A member of the lane's project with no power of the pack (it has no role preset).
     let member = vault.let_in("member", Some(lane));
-    assert!(matches!(vault.call_as(&member.key, verbs::GET, &Nothing {}, lane), CallAnswer::Refused { .. }));
-    assert!(matches!(vault.call_as(&member.key, verbs::ARM_LIST, &ArmListArgs::default(), lane), CallAnswer::Refused { .. }));
+    let no_power = Name::new("grant.missing_power");
+    assert_eq!(refused(vault.call_as(&member.key, verbs::GET, &Nothing {}, lane)).word, no_power);
+    assert_eq!(refused(vault.call_as(&member.key, verbs::ARM_LIST, &ArmListArgs::default(), lane)).word, no_power);
+    assert_eq!(refused(vault.call_as(&member.key, verbs::PREVIEW, &Nothing {}, lane)).word, no_power);
     // A person with the reading powers in ANOTHER project: refused at the lane, and no lane's row where they stand.
     let elsewhere = vault.start_project("another project", world());
     let reader = with_powers(&mut vault, "reader", &[verbs::GET, verbs::ARM_LIST, verbs::PREVIEW], elsewhere);
-    assert!(matches!(vault.call_as(&reader.key, verbs::ARM_LIST, &ArmListArgs::default(), lane), CallAnswer::Refused { .. }));
+    let out_of_reach = refused(vault.call_as(&reader.key, verbs::ARM_LIST, &ArmListArgs::default(), lane));
+    assert!(out_of_reach.word.as_str().starts_with("grant."), "the Gate refuses a Grant that does not reach the lane: {out_of_reach:?}");
     assert_eq!(refused(vault.call_as(&reader.key, verbs::ARM_LIST, &ArmListArgs::default(), elsewhere)).word, words::NO_LANE, "no lane where no allowance is set");
     // Even with a lane of their own there, they read none of the first lane's arms.
     make_it_a_lane(&mut vault, elsewhere);
