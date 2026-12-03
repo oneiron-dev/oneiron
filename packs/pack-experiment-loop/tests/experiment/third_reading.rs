@@ -132,3 +132,25 @@ fn three_candidates_waiting_on_one_cohort_are_exposed_under_three_asks_and_no_as
     assert!(refusals.is_empty(), "{refusals:?}");
     assert_eq!((bed.rows_in(&kinds::EXPOSURE), bed.cohort_shown(held_out).state.servings), (3, 3), "each yes exposed its candidate, whatever its siblings' servings wrote");
 }
+
+// ---------------------------------------------------------------------------------------------
+// C. A held run is not paid for a candidate that was marked invalid while it waited
+// ---------------------------------------------------------------------------------------------
+
+/// Each run of the filler in the job's confirm is held for the Owner's yes. The candidate is marked invalid while
+/// the first run waits: under the yes no run is made and no verdict is said, so nothing is paid for a candidate
+/// that gets none. (The door passed before any change of this run, and it passes with the candidate's row left
+/// out of the rows the confirm names: the confirm is run again under the yes and refuses a candidate that is no
+/// longer ready before it asks the filler for anything.)
+#[test]
+fn a_candidate_marked_invalid_while_a_run_of_the_filler_is_held_is_not_run_under_the_yes() {
+    let mut bed = bed_asking(true);
+    let (candidate, _, sealed_cases) = crate::owed::a_ready_candidate_the_job_was_fired_for(&mut bed);
+    bed.vault.confirm_the_one_open_ask();
+    bed.vault.tick_after(HOUR_MS);
+    assert_eq!((bed.rows_in(&kinds::EXPOSURE), bed.vault.open_asks().len()), (1, 1), "the confirm's first run waits for the Owner's yes");
+    owner_confirming(&mut bed.vault, verbs::MARK_INVALID, &CandidateMark { candidate, reason: MarkReason::Withdrawn }, home());
+    let _ = bed.vault.confirm_every_open_ask();
+    let runs: u64 = [INCUMBENT, candidate.hash].iter().map(|version| sealed_cases.iter().map(|case| bed.runs(version, case)).sum::<u64>()).sum();
+    assert_eq!((runs, bed.rows_in(&kinds::VERDICT)), (0, 0), "no run of the filler was made under the yes, and no verdict said");
+}
