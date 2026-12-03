@@ -133,8 +133,9 @@ macro_rules! answered {
 }
 
 /// `crm.step.due`: the firing of one armed entry. It sends nothing and calls no verb that drafts or sends: it
-/// runs under the pack's own Grant, and a send runs for a person whose power the Gate judges. A due entry of a launched campaign is written as waiting for a person's
-/// `crm.step.send`; an entry a person's send handed over is settled from the sending pack's own row.
+/// runs under the pack's own Grant, and a send runs for a person whose power the Gate judges. A due entry of a
+/// launched campaign is written as waiting for a person's `crm.step.send`; an entry a person's send handed over
+/// is settled from the sending pack's own row.
 pub(crate) fn due(call: &Call, input: &[u8]) -> Result<Answer, Refusal> {
     let key = armed_about(input)?;
     let (place, entry) = read_entry(call, &key).ok_or_else(|| refuse(words::NO_SUCH_ROW, "the entry this firing is about is gone"))?;
