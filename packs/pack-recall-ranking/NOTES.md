@@ -1,4 +1,4 @@
-# pack-recall-ranking (`recall`): notes of the first build and its first mend run (3 Dec 2026)
+# pack-recall-ranking (`recall`): notes of the first build and its two mend runs (3 Dec 2026)
 
 Ranked search: `recall.ask` answers a question with the rows of the vault that bear on it, best first, and says what
 was left out and why; `recall.step` is one step of an agent's own loop over the same ranking. Both are READS: the
@@ -8,7 +8,10 @@ pack keeps no row, holds no state between acts, calls no model and sends nothing
   declaration 102, lib 49, `linear_blend` 136, `claim_decay` 71), on top of the pre-port's 2,923 lines of pure
   modules; 556 lines of tests added. The mend run of 3 Dec 2026: 212 lines of code added and 130 taken out (net
   82: the status gate, the turn fold, the cut to the reader's budget, the ceilings, the `json` form; the profile and
-  deadline keys out), 346 lines of tests added and 25 taken out.
+  deadline keys out), 346 lines of tests added and 25 taken out. The second mend run of 3 Dec 2026 (the closing
+  reading's four MED and four LOW lines): about 160 lines of code added and 80 taken out in `src/body` and `forms.rs`
+  (the fail-closed status gate, an entity served by its label, a Continue that offers budget cuts again, the budget's
+  Why, the distinct-turn stop test, the bounded list depth, the core's hex), 120 lines of tests added.
 - `cargo check -p pack-recall-ranking` after a one-line edit: 0.38 s; `cargo check --workspace` after one: 0.48 s;
   `cargo test -p pack-recall-ranking` after one (build and run): 1.91 s, for 114 tests (92 unit tests, 22 doors
   through the base host); 6,728 lines of Rust in the crate (`tools/crate_seconds.sh`, on the builders' machine, 3
@@ -26,7 +29,7 @@ pack keeps no row, holds no state between acts, calls no model and sends nothing
 |---|---|---|---|
 | 1 | light effort: rows in order with key, version, sources, place, mark `full`; nothing found is an empty list with its mark | NOT PASSED, G11 (the occurred clock of a claim): every part holds but the mark. With no window the light plan adds the anchor of now on either clock; neither half is read (the learned half needs a read nearest now first and would serve the rows it finds, as the old one did), so the reply is `degraded` naming G11. A window on the learned clock is read and that reply is `full` | `gate::s1_recall_ask_at_light_effort_returns_the_rows_that_bear_on_a_question_in_order_and_today_names_g11` (a derived record with its source among the rows), `gate::a_window_on_the_learned_clock_serves_the_rows_written_in_it_marked_full` |
 | 2 | a row a second reader may not read does not appear; their scores, counts, order equal a vault without it | PASSED (also for a named audience) | `gate::s2_a_row_a_second_reader_may_not_read_does_not_appear_and_her_scores_counts_and_order_equal_a_vault_without_it`, `gate::s2_a_row_a_named_audience_may_not_read_is_not_served_to_the_caller_who_named_her` |
-| 3 | a time search narrowed by kind widens until the eligible row is found; a claim that does not decode fails no read | NOT PASSED, G11 (the window on a claim's occurred clock; the widening by rounds is not built over the learned clock alone) | none |
+| 3 | a time search narrowed by kind widens until the eligible row is found; a claim that does not decode fails no read | NOT PASSED, G11 (the window on a claim's occurred clock; the widening by rounds is not built over the learned clock alone). The second half holds against a stand-in of the core (a real vault through the base host holds no claim whose body does not decode): such a claim is not served, raises no error and is named nowhere | `body::stand_in_tests::a_claim_whose_body_does_not_decode_is_not_served_named_or_refused` (a stand-in, not the base host) |
 | 4 | a deadline of 1 ms returns `partial` naming the deadline; `recall.reader_budget` = `none` returns `skipped`, no run row, no run id | NOT PASSED: the first half needs RANK-N2 (a body cannot read the time its act spent); in the second, `skipped` holds, but "no run row, no run id" holds for EVERY reply until run rows exist (RANK-N1), so the skip does not prove it. The test pins what stands, and that `none` wins over a caller's number | `gate::pin_of_s4_recall_reader_budget_set_to_none_returns_skipped_and_reads_nothing` (a pin, not a pass), `reads::reader_budget_none_wins_over_a_callers_number` |
 | 5 | after close, reopen, tick: one run row per ask, no word in it; prune drops only old run rows | NOT PASSED, RANK-N1 (no run row can be written after a read) | none |
 | 6 | an erase of a served row seals that reply's run row; `recall.explain` shows it to nobody | NOT PASSED, RANK-N1 | none |
@@ -59,7 +62,12 @@ kept first by the reader's budget.
    names `ReadCeiling`. The list depth is `recall.fusion.list_depth`. The caller's rows have the ceiling of the old
    `MAX_SEARCH_LIMIT` (`scoped_word_read_limit`: 0 and a number past 1,000 serve at most 1,000, named
    `RowsCeiling`). The status gate (old `filters.rs`, `claim_surfaceable`) keeps out of every read a claim replaced,
-   withdrawn or not approved, before it counts: it goes to `cut` with its reason.
+   withdrawn or not approved, before it counts: it goes to `cut` with its reason. A claim whose body does not decode
+   is kept out too, fail-closed as the old gate: not served, no error, its key named nowhere, counted in
+   `withheld_unreadable` (also in a drill). A read stops asking again when it holds enough DISTINCT RESULTS once its
+   messages fold into their turns (`turn_fold::rows_holding_distinct_results`, each message's turn from its field
+   `turn`, old `text.rs` 501 to 505), counting the rows a step passes over as wanted too. The list depth past 1,000
+   leaves today's 80 (it would lift the ceiling of every read).
 4. A window on the learned clock: `read_rows` with `Filter::written` and the kinds asked for, each row scored as the
    old read by time scores it (`alpha × proximity + (1 − alpha) × recency`, alpha by the age of the window's end),
    the best at the list's depth kept. Each table is read up to 8,192 rows (old `MAX_TEMPORAL_SEEK_BUFFER`) in key
@@ -81,11 +89,15 @@ kept first by the reader's budget.
    Rows the question did not match go below those it did (FIX 22182). Each row once (`check_rows_distinct`).
 7. The cut to the rows asked (the rest named in `cut`), each served row with its key, version, kind, place, sources
    (`sources_of`: shown keys and a count of the rest), score, the parts of its score and its words as the view gives
-   them (a record's text; a claim's predicate and value; an entity's label and its document by `read_document`).
+   them (a record's text; a claim's predicate and value; an entity's LABEL, its summary rung: a search over documents
+   shows summaries, never expanded source text, so its document is left to a read of its own until the ladder is
+   wired).
    Then the cut to the reader's budget in o200k_base tokens of the rows' words (`reader_tokens`, else
    `recall.reader_budget`, whose `none` wins; 0 is no cut): critical rows offered first
    (`budget_cut::select_critical_first`), a row past what is left goes to `cut` (`ReaderBudget`). No row is critical
-   until the core can say which (RANK-N3).
+   until the core can say which (RANK-N3). A budget that cut every row: `Why::ReaderBudget`, so `degraded`, and the
+   ported hint for a budget cut on the empty reply. A `Continue` passes over the rows SERVED (the handle keeps their
+   keys) and offers the rows the budget cut again, first, in their place.
    Text in `txt`, `md` or `json`; the other five forms are refused as not written by this build. `run` is None until
    run rows exist (RANK-N1).
 - The mark: `full` when every read of the plan was made; `degraded` when one was not (G11 time, NEW walk), a model
@@ -100,8 +112,8 @@ kept first by the reader's budget.
 | The linear-log blend (PORT, whole) | `oneiron-retrieval/src/fusion.rs` lines 40 to 175, 226 to 300, 340 to 430 (about 310), the seed weights of `retrieval_telemetry.rs` (19); cases `fusion/tests.rs` 1 to 158 | 136 |
 | The read-side decay of a claim (PORT, whole) | `claim/decay.rs` 175, the constants of `oneiron-verb-wire/src/claim/decay.rs` (60) and `aging_profiles.rs` 49 to 61, `predicate_root` (6), the reaction weight (5) | 71 |
 | `recall.step` (PORT, partial) | `pipeline/retrieval_loop.rs` 585 | 65 |
-| The status gate (PORT, the mend run) | `pipeline/filters.rs` lines 23 to 156 and `claim/source_trust.rs` `claim_surfaceable` (about 140) | 22 (`status_cut`, `passes_status_gate`) |
-| The turn fold and the reader's budget, wired (the mend run) | the callers in `pipeline/execution/channels/text.rs` and `pipeline/budget.rs` of the two pre-ported modules; `serialize/token_budget.rs` | about 90 (`fold_into_turns`, `turn_of`, `cut_to_reader_budget`) |
+| The status gate (PORT, the mend runs) | `pipeline/filters.rs` lines 23 to 156 and `claim/source_trust.rs` `claim_surfaceable` (about 140) | 40 (`status_gate`, `passes_status_gate`, `cut_of_the_gate`) |
+| The turn fold and the reader's budget, wired (the mend runs) | the callers in `pipeline/execution/channels/text.rs` (with its distinct-turn stop, 501 to 505 and 555 to 566) and `pipeline/budget.rs` of the two pre-ported modules; `serialize/token_budget.rs`; `context_pack/empty_pack.rs` 92 to 101 | about 115 (`fold_into_turns`, `holds_enough`, `turn_of`, `cut_to_reader_budget`) |
 | The `json` form (PORT) | `serialize/json_format.rs` 41 | 16 |
 | Pure modules (the pre-port, `PORTED.md`) | about 4,250 | 2,923 |
 A clean count of the old lines behind the body is not possible: it runs the rules of the pure modules over the core's
@@ -110,7 +122,7 @@ reads, and the old files it stands for are only partly carried (the rest is list
 ## What stays after an erase
 Nothing of the pack's: it keeps no row and no state, and a read keeps no answer. The erase test scans every stored
 row for the erased row's words, after the pack was switched off. A `recall.step` handle is the caller's own data (it
-holds the caller's question and a count); it is never stored by the pack.
+holds the caller's question and the keys of the rows served to it); it is never stored by the pack.
 
 ## NOT done, each with its reason
 - Run rows, `recall.explain`, `recall.run.record`, `recall.run.drop`, `recall.outcome.put` and `.retract`,
@@ -149,9 +161,6 @@ holds the caller's question and a count); it is never stored by the pack.
   share rules), the per-kind caps, the capability budget and the document ladder (`Step::Expand`) are ported and not
   called (`PORTED.md` names what each waits for).
 - Five of the eight reply forms (toon, yaml, three provider forms): refused as not written by this build.
-- A claim body that does not decode passes the status gate (a row out of the scope fails no read, #10363); the old
-  gate dropped it, fail-closed. Kept as the first build had it: a row whose words the reader cannot be given is
-  served with no words.
 - The keys `recall.floor` for the one measured profile (0.15 and 0.25): which space it is was not found in this run.
 - `RankingNumbers::shipped()` (the anomalous repeat run 32, the gap ratio 0.1) are read as constants, not keys yet.
 - `PACK.md` and the skill "tune ranked search": not written.

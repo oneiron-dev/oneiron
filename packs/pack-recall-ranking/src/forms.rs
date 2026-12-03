@@ -111,9 +111,6 @@ pub struct Reply {
     pub cut: Vec<Cut>,
     /// How many rows a floor withheld as no evidence (counted, never named).
     pub withheld_by_floor: u32,
-    /// How many claims the status gate withheld because their body does not decode (counted, never named: a row
-    /// whose body the reader's reply cannot read is named nowhere).
-    pub withheld_unreadable: u32,
     /// Nothing served: the reason and its hint.
     pub empty: Option<Empty>,
     /// Each read made, with how many hits it gave the reader.
@@ -124,6 +121,9 @@ pub struct Reply {
     pub text: Option<String>,
     /// `recall.step`: the handle to hand the next step; `None` from `recall.ask` and after `Step::Stop`.
     pub handle: Option<Vec<u8>>,
+    /// How many claims the status gate withheld because their body does not decode (counted, never named: a row
+    /// whose body the reader's reply cannot read is named nowhere). Added at the end of the form.
+    pub withheld_unreadable: u32,
 }
 
 /// The quality mark of a reply.
