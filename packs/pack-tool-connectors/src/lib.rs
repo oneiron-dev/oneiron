@@ -112,7 +112,7 @@ pub mod ports {
     pub const MODULE_DESCRIBE: Name = Name::new("tools.module.describe");
     /// One call of one tool, as the requests that make it.
     pub const MODULE_PLAN: Name = Name::new("tools.module.plan");
-    /// The check after a write: what became of it.
+    /// The check after a write: what became of it. WAITS FOR its caller: an outcome entry of the exit's effect.
     pub const MODULE_READ_BACK: Name = Name::new("tools.module.read_back");
     /// The host's transport: a request to a server leaves through it.
     pub const EXIT: Name = Name::new("tools.exit");

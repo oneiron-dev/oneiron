@@ -1,4 +1,5 @@
 // PORTED FROM crates/oneiron/src/connector_key/lifecycle/manifest_ops.rs @ fc850abbb26
+// WAITS FOR its caller: the probes (`tools.qualify` and its runner), which need a request that leaves (G19).
 //! The pure rules of staging a server's declaration (old lines 111-147, 176-215, 498-535): which drift a new
 //! declaration makes against what the server holds, that a staged declaration is whole and within its bound, that
 //! a probe listing declares what the candidate declares, and the form of a report hash. Reading and writing the

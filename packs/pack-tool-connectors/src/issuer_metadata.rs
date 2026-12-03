@@ -1,4 +1,5 @@
 // PORTED FROM crates/oneiron-server/src/connector_call_host/issuer_watch.rs @ fc850abbb26
+// WAITS FOR its caller: G124 (the issuer's binding) and TOOLS-N5 (a far answer that hands the 401 challenge), and G19.
 //! The parse of a changed issuer, the read left out: at a send the server refused with HTTP 401 and a `Bearer`
 //! challenge, the server's own protected-resource metadata (RFC 9728) is read at the well-known URL derived from
 //! the installed endpoint, never the URL the challenge names, so the read stays on the server's origin; with no

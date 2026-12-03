@@ -59,6 +59,9 @@ pub fn declaration() -> Declaration {
 /// The kinds: three tables of the pack's own. A server's tools and its receipt are keyed under its stored id and
 /// go with its delete and its erase.
 // CHOICE[tables]: a server and a tool are plain tables because their state changes in place; the design says "record".
+// NEED[TOOLS-N8]: the receipt is a table of the pack's until a Record of Memory's can go with a server row's erase:
+// `put_record` refuses a source in the pack's own table (`memory.source_not_memory`), and the erase-only bind
+// `bind_goes_with` of the core's landing 79 answers `memory.move_not_made` until the Gate's half lands.
 fn declared_kinds() -> Vec<KindDecl> {
     let table = |name: Name| KindDecl::new(name.clone(), name, Shape::Table);
     vec![KindDecl { erased_with: vec![kinds::TOOL, kinds::QUALIFICATION], ..table(kinds::SERVER) }, table(kinds::TOOL), table(kinds::QUALIFICATION)]
