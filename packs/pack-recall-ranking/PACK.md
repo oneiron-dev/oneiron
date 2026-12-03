@@ -15,12 +15,14 @@ Ranked search: the rows of the vault that bear on a question, best first, and wh
   gives the rows as text. A search by time reads at most 8,192 rows of each table, in key order: in a window that
   holds more, the rows past them are dropped by key, not by nearness (the newest may be among them), and the reply
   names the ceiling. The reply is cut to the reader's budget in tokens (`reader_tokens`, else `recall.reader_budget`;
-  0 is no cut); a row past it is named in `cut`, and a `continue` offers it again first. A reply whose every row the
-  budget cut is `degraded` and says so. When the vault's budget is `none`, no number of yours searches.
+  0 is no cut); a row past it is named in `cut`, and a `continue` offers it again first, once (cut again, it is
+  passed over). A reply whose every row the budget cut is `degraded`, empty for `filter_matched_none` with a hint to
+  raise the budget. When the vault's budget is `none`, no number of yours searches.
 - An entity is served by its label; its document is a read of its own.
 - A claim the vault replaced, withdrew or has not approved is never served: it is named in `cut` with its reason. A
-  claim whose body does not decode is not served either: it is only counted (`withheld_unreadable`).
+  claim whose body does not decode is not served either, and is named nowhere.
 - A message found by its words comes back as its turn.
-- Each ask that is not skipped names its `run`; the vault keeps one run row for it (which act, and when; no word of
-  the question or of a row). A `deadline_ms` cuts the plan by the time the ask has spent: the reply is then
+- With `recall.capture.runs` on (off by default until run rows are pruned), each ask that is not skipped names its
+  `run`, and the machine that ranked keeps one run row for it (which act, and when; no word of the question or of a
+  row). A run may have no row: the core can land an ask without its later work. A `deadline_ms` cuts the plan by the time the ask has spent: the reply is then
   `partial` and says so.
