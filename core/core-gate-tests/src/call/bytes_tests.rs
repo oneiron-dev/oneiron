@@ -31,7 +31,7 @@ pub(crate) struct Ask {
     pub(crate) len: u64,
 }
 
-fn home() -> Place {
+pub(crate) fn home() -> Place {
     Place::whole_world(Id::of(Purpose::new("test.gate.bytes"), &[b"home world"]))
 }
 
@@ -46,10 +46,14 @@ pub(crate) fn keeper(pack: &'static str) -> Declaration {
     d.kinds = vec![KindDecl::new(of(pack, "file"), of(pack, "file"), Shape::Table), scan_kind(pack)];
     d.grant_asked.powers.insert(core_decls::grant::powers::READ);
     d.grant_asked.powers.insert(core_decls::grant::powers::WORK);
+    // Its body may call this verb of its own (`staged_on_disk_tests`).
+    d.grant_asked.powers.insert(of(pack, "stage_and_refuse"));
+    d.grant_asked.powers.insert(of(pack, "drop"));
+    d.grant_asked.powers.insert(of(pack, "keep"));
     d.effects = vec![EffectDecl { name: of(pack, "keep"), guarded: false }];
     let form = of(pack, "form");
     let work = |item: &str| VerbDecl::write(of(pack, item), form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of(pack, item) }, &[of(pack, "keep")]);
-    d.verbs = vec![work("keep"), work("stage_only"), work("stage_and_refuse"), work("claim"), work("use_elsewhere"), work("drop"), work("replace"), work("keep_scan"), work("keep_by_core"), work("echo"), work("draw_and_refuse"), work("copy_scan"), VerbDecl::read(of(pack, "read_scan"), form.clone(), form.clone()), VerbDecl::read(of(pack, "read"), form.clone(), form.clone())];
+    d.verbs = vec![work("keep"), work("stage_only"), work("stage_and_refuse"), work("claim"), work("use_elsewhere"), work("drop"), work("replace"), work("keep_scan"), work("keep_by_core"), work("echo"), work("draw_and_refuse"), work("copy_scan"), work("keep_parts"), work("move"), work("keep_through"), VerbDecl::read(of(pack, "read_scan"), form.clone(), form.clone()), VerbDecl::read(of(pack, "read"), form.clone(), form.clone())];
     d
 }
 
@@ -81,6 +85,14 @@ impl CompiledBody for Keeper {
             "keep" => {
                 let hash = core.stage_blob(&ask.bytes)?;
                 Ok(Answer { output: hash.0.to_vec(), batch: Batch::new().put(file(hash)).use_blob(key, hash), ..Answer::default() })
+            }
+            // `from` parts of `len` bytes each, made here one at a time, staged, and all bound to the file's row.
+            "keep_parts" => {
+                let mut batch = Batch::new().put(file(BlobHash::of(b"")));
+                for n in 0..ask.from {
+                    batch = batch.use_blob(key.clone(), core.stage_blob(&vec![n as u8; usize::try_from(ask.len).map_err(|_| bad())?])?);
+                }
+                Ok(Answer { batch, ..Answer::default() })
             }
             // Staged, and no row of the batch uses them.
             "stage_only" => {
@@ -155,11 +167,16 @@ impl CompiledBody for Keeper {
 }
 
 fn open(dir: &tempfile::TempDir, t: Times) -> Gate {
+    open_with(dir, t, vec![Arc::new(Keeper("shelf")), Arc::new(Keeper("bin"))])
+}
+
+/// The vault of [`open`], with other bodies for the two packs.
+pub(crate) fn open_with(dir: &tempfile::TempDir, t: Times, bodies: Vec<Arc<dyn CompiledBody + Send + Sync>>) -> Gate {
     let args = OpenArgs {
         store: StoreAt::Folder(dir.path().join("vault")),
         keystore: Keystore::open(&dir.path().join("keys")).expect("the keystore opens"),
         compiled: vec![keeper("shelf"), keeper("bin")],
-        bodies: vec![Arc::new(Keeper("shelf")), Arc::new(Keeper("bin"))],
+        bodies,
         ports: Ports::default(),
         start: Start::OwnersKey,
         first_person: "Owner".to_string(),
@@ -171,7 +188,11 @@ fn open(dir: &tempfile::TempDir, t: Times) -> Gate {
 }
 
 pub(crate) fn installed(dir: &tempfile::TempDir) -> Gate {
-    let mut gate = open(dir, at(1_000));
+    install(open(dir, at(1_000)))
+}
+
+/// Installs the two packs in `gate` and brings them into force by the tick's own test run.
+pub(crate) fn install(mut gate: Gate) -> Gate {
     for (n, decl) in [keeper("shelf"), keeper("bin")].into_iter().enumerate() {
         let frame = ActInput { args: decl.encode(), ..ActInput::default() };
         done(call_framed(&mut gate, &format!("install {}", decl.name), &Name::new("pack.install"), frame, vault_place(), at(1_100 + n as u64)));
@@ -201,7 +222,7 @@ fn stretch(gate: &mut Gate, id: &str, pack: &str, name: &str, from: u64, len: u6
 }
 
 /// Every file under the vault's folder: its name and its bytes.
-fn files_under(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+pub(crate) fn files_under(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(dir).expect("a folder of the vault").flatten() {
         let path = entry.path();

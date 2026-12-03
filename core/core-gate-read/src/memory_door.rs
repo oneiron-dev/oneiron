@@ -17,7 +17,7 @@ use core_base::register::{Name, Refusal};
 use core_memory::read::{Filter, Found, Seen};
 use core_memory::shapes::TABLE_DOCUMENT;
 use core_memory::{SideRows, narrowed, words};
-use core_rows::memory::{ClaimId, EntityId, MemoryCalls, NewClaim, NewEntity, NewRecord, Query, RecordId, SourcesOf, SourcesSeen, WriteContext, Writer, WriterClass};
+use core_rows::memory::{ClaimId, EntityId, MemoryCalls, NewClaim, NewEdge, NewEntity, NewRecord, Query, RecordId, SourcesOf, SourcesSeen, WriteContext, Writer, WriterClass};
 use core_rows::store::{Batch, Draft, KindDecl, ReaderRule, Row, RowKey, View};
 
 /// Memory's moves for the body of one act, over the view the Gate made for it, with what the Gate read of the act
@@ -44,6 +44,25 @@ impl NarrowedView {
 }
 
 impl ActMemory<'_> {
+    /// Need C-7: Memory's supersede of a claim of the calling pack's own claim kind (`CoreCalls::supersede_own_claim`),
+    /// over the act's own view and the act's proved writer.
+    pub fn supersede_own_claim(&self, kind: &KindDecl, cx: &WriteContext, old: &RowKey, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
+        self.kept(core_memory::supersede_claim_shown(self.0, &|key| self.shown(key), self.own_kind(kind)?, &self.proved(cx), old, new), |(_, batch)| batch)
+    }
+    /// Need TASK-DEL: [`MemoryCalls::delete_own_kind`] of an entity whose kind names its parent in `field` (the calling
+    /// pack's `Declaration::parent_fields`), with the caller's pick for its children. It can NOT reach more than
+    /// `delete_own_kind` can: every row a cascade takes and every child a promote writes again is judged as that row.
+    pub fn delete_own_kind_picked(&self, cx: &WriteContext, key: &RowKey, field: &str, pick: Option<core_memory::ChildPick>) -> Result<Batch, Refusal> {
+        let deleted = core_memory::delete_of_own_kind_with_children(SideRows(self.0.whole()), &|key| self.shown(key), &|kind| self.own_kind_named(kind), &self.0.tables().kinds, &self.proved(cx), key, field, pick);
+        self.kept(deleted, |batch| batch)
+    }
+    /// Need TASK-ABOUT-READ: an erase-only bind of an entity or a Record of the calling pack's own kind to rows the
+    /// act's readers are shown (`core_memory::bind_goes_with`). It can NOT narrow or widen a reader, nor name a row
+    /// the act's view does not give.
+    pub fn bind_goes_with(&self, entity: &RowKey, rows: &[RowKey]) -> Result<Batch, Refusal> {
+        let bound = core_memory::bind_goes_with(SideRows(self.0.whole()), &|key| self.shown(key), &|kind| self.own_kind_named(kind), entity, rows);
+        self.kept(bound, |batch| batch)
+    }
     /// The view the Gate made for the act: for the Gate's own reads on the body's behalf, never handed to the body
     /// under another type than the one it already holds.
     pub fn act_view(&self) -> &NarrowedView {
@@ -161,7 +180,12 @@ impl MemoryCalls for ActMemory<'_> {
         let kind = self.own_kind(kind)?;
         self.document_shown(kind, &new)?;
         let claims = claims.into_iter().map(|(kind, claim)| Ok((self.own_kind(kind)?, claim))).collect::<Result<Vec<_>, Refusal>>()?;
-        self.kept(core_memory::put_entity_with_claims_admitted(self.0, SideRows(self.0.whole()), &|key| self.shown(key), &|kind, place| self.erase_word_seen(kind, place), &|key| self.import_admitted(key), kind, &self.proved(cx), new, claims), |(_, _, batch)| batch)
+        // A source in the pack's own plain table is taken as `put_table_row_in_batch` takes one that stands (need
+        // SI-ENTITY-FROM-OWN-ROW), never of a kind read by its subject and the Owner.
+        let kinds = &self.0.tables().kinds;
+        let own = |name: &Name| self.own_kind_named(name) && kinds.get(name).is_some_and(|kind| kind.readers != ReaderRule::SubjectAndOwner);
+        let sees_reading = |place: &core_rows::scope::Place, at, band| self.0.sees_reading(place, at, band);
+        self.kept(core_memory::put_entity_with_claims_from_own_rows(self.0, SideRows(self.0.whole()), &|key| self.shown(key), &|kind, place| self.erase_word_seen(kind, place), &sees_reading, &own, &|key| self.import_admitted(key), kind, &self.proved(cx), new, claims), |(_, _, batch)| batch)
     }
     fn state_claim(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
         self.kept(core_memory::state_claim_from_shown_for(self.0, SideRows(self.0.whole()), &|key| self.shown(key), &|kind, place| self.erase_word_seen(kind, place), &|key| self.import_admitted(key), self.own_kind(kind)?, &self.proved(cx), new), |(_, batch)| batch)
@@ -198,6 +222,18 @@ impl MemoryCalls for ActMemory<'_> {
             self.0.keep_handed(batch);
         }
         self.kept(answered, |(_, batch)| batch)
+    }
+    /// Need SI-EDGE: over the act's own view, the ends read as [`Self::put_table_row_in_batch`] reads a source; the
+    /// handed batch is kept beside the answer the same way.
+    fn put_edge_in_batch(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewEdge, batch: &Batch) -> Result<Batch, Refusal> {
+        let kinds = &self.0.tables().kinds;
+        let own = |name: &Name| self.own_kind_named(name) && kinds.get(name).is_some_and(|kind| kind.readers != ReaderRule::SubjectAndOwner);
+        let sees_reading = |place: &core_rows::scope::Place, at, band| self.0.sees_reading(place, at, band);
+        let answered = core_memory::put_edge_in_batch(self.0, SideRows(self.0.whole()), &|key| self.shown(key), &sees_reading, &own, self.own_kind(kind)?, &self.proved(cx), new, batch);
+        if answered.is_ok() {
+            self.0.keep_handed(batch);
+        }
+        self.kept(answered, |batch| batch)
     }
     /// Over the whole view, for a row of the calling pack's kinds that the act's own view gives, whoever wrote it.
     fn delete_own_kind(&self, _handed: &dyn View, cx: &WriteContext, key: &RowKey) -> Result<Batch, Refusal> {

@@ -11,6 +11,7 @@ pub(crate) mod bench;
 mod ga_across_entries;
 mod bytes_on_two_machines;
 mod pack_work_on_two_machines;
+mod pack_work_about_an_erased_row;
 mod hear_on_two_machines;
 
 mod item_01_made_and_opened;
