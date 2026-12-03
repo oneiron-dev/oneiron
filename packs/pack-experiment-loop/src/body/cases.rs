@@ -115,7 +115,7 @@ pub(crate) fn author(call: &Call, args: AuthorArgs) -> Result<Answer, Refusal> {
     }
     let (audit, flags) = near_copy_audit(call, cohort, place, &args.thing, args.purpose, &sources)?;
     batch = batch.and(flags);
-    let row = CohortRow { thing: args.thing, purpose: args.purpose, sealed: false, retired: false, cases: sources.len() as u32, servings: 0, cut_at: call.cx.at, cut_by: call.cx.actor.id, audit };
+    let row = CohortRow { thing: args.thing, purpose: args.purpose, sealed: false, retired: false, cases: sources.len() as u32, servings: 0, cut_at: call.cx.at, cut_by: call.cx.actor.id, audit, retired_at: None, retired_by: None };
     done(&state_of(cohort, &row), batch.and(put_cohort(call, cohort, place, &row)?))
 }
 
@@ -229,11 +229,22 @@ pub(crate) fn retire(call: &Call, of: CohortRef) -> Result<Answer, Refusal> {
     if cohort.servings == 0 {
         return Err(Refusal::new(words::COHORT_NOT_IN_STATE, "a cohort that served nothing is not retired"));
     }
+    // The first retirement stands: said again, the cohort is answered as it is and nothing is written over it.
+    if cohort.retired {
+        return done(&state_of(of.cohort, &cohort), Batch::new());
+    }
     if outstanding(call, of.cohort)? > 0 {
         return Err(Refusal::new(words::COHORT_NOT_IN_STATE, "a scoring this cohort was served for has no verdict yet: experiment.confirm first, then it retires"));
     }
-    cohort.retired = true;
+    retire_now(call, &mut cohort);
     put(call, of.cohort, row.place, &cohort)
+}
+
+/// Marks a cohort retired with the receipt of this, its first, retirement.
+pub(crate) fn retire_now(call: &Call, cohort: &mut CohortRow) {
+    cohort.retired = true;
+    cohort.retired_at = Some(call.cx.at);
+    cohort.retired_by = Some(call.cx.actor.id);
 }
 
 /// True when the cohort's cases may be shown and measured on: development cases, and a held-out cohort that retired.

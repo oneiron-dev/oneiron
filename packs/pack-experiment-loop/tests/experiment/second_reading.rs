@@ -534,3 +534,30 @@ fn a_held_fork_that_names_the_campaigns_row_is_asked_once_and_makes_nothing_unde
     let _ = bed.vault.ticks_and_refusals(8);
     assert_eq!((bed.rows_in(&kinds::CANDIDATE), bed.rows_in(&BENCH_VERSION)), (1, 1), "the yes covered the campaign as it stood at the ask: the filler made nothing after it changed");
 }
+
+// ---------------------------------------------------------------------------------------------
+// H. Lines below the heavy ones
+// ---------------------------------------------------------------------------------------------
+
+/// The first retirement of a cohort stands: its moment and who retired it are kept, and a retirement said again
+/// writes nothing over them (old `eval_set/cohort.rs`: a retired cohort is answered as it is).
+#[test]
+fn the_first_retirement_of_a_cohort_stands_and_a_retirement_said_again_writes_nothing() {
+    let mut bed = bed();
+    few_families_suffice(&mut bed, 2);
+    let made = bed.ready_candidate("a change");
+    owner_confirming(&mut bed.vault, verbs::EXPOSE, &made.serving(), home());
+    let _: Confirmed = bed.vault.owner(verbs::CONFIRM, &made.serving(), home());
+    let cohort_row = |bed: &mut Bed| {
+        let key = RowKey::by_id(kinds::CASES, made.held_out);
+        let row = bed.vault.stored_rows().into_iter().find(|(stored, _)| stored == &key).map(|(_, row)| row.version());
+        bed.vault.reopen();
+        row
+    };
+    let retired = cohort_row(&mut bed);
+    assert!(bed.cohort_shown(made.held_out).state.retired, "the verdict that settled its one serving retired it");
+    bed.vault.tick_after(1_000);
+    let again = bed.vault.owner_answer(verbs::CASES_RETIRE, &CohortRef { cohort: made.held_out }, home());
+    bed.vault.done_or_confirmed(again, &verbs::CASES_RETIRE);
+    assert_eq!(cohort_row(&mut bed), retired, "the row of the first retirement is the row that stands");
+}

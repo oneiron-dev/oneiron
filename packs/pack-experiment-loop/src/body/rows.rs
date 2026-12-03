@@ -111,6 +111,12 @@ pub struct CohortRow {
     pub cut_by: Id,
     /// The near-copy audit the cut committed with: counts and the method, no text and no shingle.
     pub audit: crate::forms::CutAudit,
+    /// The FIRST retirement: its moment and the proved actor of the act that retired it (the confirm that settled
+    /// its last outstanding scoring, or a retirement by hand). Written once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired_at: Option<Moment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired_by: Option<Id>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

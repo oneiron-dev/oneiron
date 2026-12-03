@@ -152,6 +152,10 @@ fn score(call: &Call, id: Id, place: Place, campaign: &CampaignRow, candidate: &
 /// `gate/decision/commit.rs`: "an unknown primary axis is carried as a tie, so a vector with no gain on its known
 /// axes still rejects"). Then, with an unknown axis or below `min_families` families, nothing better is said: the
 /// verdict is unknown.
+// CHOICE[exp-unknown-axis]: stricter than the old code on purpose. The old ruling deferred on an unknown PRIMARY
+// axis ("the full vector's non-regression is not established"); here ANY axis with no value defers, a floor and a
+// cost too: a floor nobody measured cannot be said not to have fallen. Proved by the property below `tests.rs` and
+// by the unmeasured floor of the gate's sentence 9.
 pub(crate) fn word_of(scored: &Scored, min_families: u64) -> VerdictWord {
     let tied = scored.unknown.iter().map(|(name, kind)| (name.clone(), AxisScore { kind: *kind, before: 0.0, after: 0.0 }));
     let vector: GoalVector = vector_of(&scored.axes).into_iter().chain(tied).collect();
@@ -284,7 +288,7 @@ pub(crate) fn confirm(call: &Call, args: ScoreArgs) -> Result<Answer, Refusal> {
     // This verdict settles one outstanding scoring. A held-out cohort that had its servings and has no other one
     // outstanding retires to development now: from here on its cases are shown.
     if cases::served_out(call, &cohort) && !cohort.retired && cases::outstanding(call, args.cohort)? <= 1 {
-        cohort.retired = true;
+        cases::retire_now(call, &mut cohort);
         batch = batch.and(cases::put_cohort(call, args.cohort, cohort_row.place, &cohort)?);
     }
     Ok(done(&Confirmed { verdict, word }, batch)?.ending_in(receipt_word(word)))
