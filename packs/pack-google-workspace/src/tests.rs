@@ -77,6 +77,7 @@ fn the_declaration_declares_three_entries_three_keys_and_no_row() {
     assert_eq!(d.verbs.len(), 3);
     assert!(d.verbs.iter().all(|verb| !verb.is_write() && verb.fills.is_some() && d.grant_asked.powers.contains(&verb.name)), "three reads, each an entry of the port, each power asked for the pack itself");
     assert_eq!(d.words.receipt_words, crate::words::RECEIPT_WORDS.to_vec());
+    assert_eq!(d.files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), vec!["PACK.md", "SETUP.md"]);
     assert_eq!(d.keys.iter().map(|key| key.name.clone()).collect::<Vec<_>>(), vec![keys::BATCH_REQUESTS, keys::SHEETS_RANGES, keys::DRIVE_PAGE_SIZE]);
     assert_eq!(d.requests.shapes.len(), rows::ALL.len());
     let hosts: std::collections::BTreeSet<&str> = d.requests.shapes.iter().map(|shape| shape.host.as_str()).collect();
@@ -343,6 +344,12 @@ fn a_read_back_that_matches_is_taken_and_one_that_differs_is_said_and_never_not_
     assert!(matches!(read_back(&call(Tool::FileGet, sample(Tool::FileGet)), 200, b"{}"), ReadBack::NotKnown(_)));
 }
 
+/// A cell a RAW write holds and Sheets answers back unformatted as it is: text that is not empty, a whole number,
+/// a boolean.
+fn written_cell() -> impl Strategy<Value = Value> {
+    prop_oneof!["[a-z]{1,6}".prop_map(Value::from), (-1000i64..1000).prop_map(Value::from), any::<bool>().prop_map(Value::from)]
+}
+
 fn kind() -> impl Strategy<Value = String> {
     prop_oneof![Just("updateCells".to_owned()), Just("addSheet".to_owned()), Just("deleteSheet".to_owned()), Just("insertText".to_owned()), Just("createSlide".to_owned()), "[a-zA-Z]{1,24}"]
 }
@@ -387,6 +394,22 @@ proptest! {
             prop_assert!(answer != ModuleReadBackAnswer::NotThere);
             prop_assert!(!matches!(&answer, ModuleReadBackAnswer::Differs(places) if places.len() > crate::forms::READ_BACK_DIFFERS_BYTES));
         }
+    }
+
+    /// A RAW batch read back unformatted as it was written matches; with one cell changed it differs, at that cell,
+    /// and the text holds no cell's content.
+    #[test]
+    fn a_read_back_as_written_matches_and_one_changed_cell_differs_at_its_place(grid in proptest::collection::vec(proptest::collection::vec(written_cell(), 1..5), 1..5), row in 0usize..5, column in 0usize..5) {
+        let arguments = json!({ "spreadsheetId": "made-up-sheet-0001", "valueInputOption": "RAW", "responseValueRenderOption": "UNFORMATTED_VALUE", "data": [{ "range": "Sheet1!A1:E5", "values": grid }] });
+        let call = Call::parse(Tool::ValuesBatchUpdate, &arguments, &BOUNDS).expect("a call");
+        let reply = |values: &Vec<Vec<Value>>| serde_json::to_vec(&json!({ "valueRanges": [{ "range": "Sheet1!A1:E5", "majorDimension": "ROWS", "values": values }] })).expect("JSON");
+        prop_assert_eq!(read_back(&call, 200, &reply(&grid)), ReadBack::Matches);
+        let (row, column) = (row % grid.len(), column % grid[row % grid.len()].len());
+        let mut changed = grid.clone();
+        changed[row][column] = Value::from("CHANGED-BY-ANOTHER-HAND");
+        let differs = read_back(&call, 200, &reply(&changed));
+        prop_assert_eq!(&differs, &ReadBack::Differs(format!("range 0, row {row}, column {column} does not read as written")));
+        prop_assert_eq!(differs.word(), crate::words::READ_BACK_DIFFERS);
     }
 
     /// A batch above the Setting has no plan, at every bound; a batch within it has one.

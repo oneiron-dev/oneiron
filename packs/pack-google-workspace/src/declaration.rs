@@ -11,6 +11,9 @@ pub const VERSION: Version = Version::new(0, 1, 0);
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
+/// The setup skill: how the module is brought into use through the pack `tools`.
+pub const SETUP_TEXT: &[u8] = include_bytes!("../SETUP.md");
+
 /// Today's values of the bounds the old connector held as constants (old `workspace_connector/requests.rs`
 /// `MAX_REQUESTS`, `sheets/tools.rs` `MAX_RANGES`, `drive.rs` `MAX_PAGE_SIZE`). Each is the vendor's own bound or
 /// the old connector's: a default with its reason, which the Owner may change.
@@ -39,7 +42,7 @@ pub fn declaration() -> Declaration {
     let int = |name: Name, value: i64| KeyDecl::new(name, Value::Int(value), Value::Int(value), CompareRule::NotComparable);
     d.keys = vec![int(keys::BATCH_REQUESTS, defaults::BATCH_REQUESTS), int(keys::SHEETS_RANGES, defaults::SHEETS_RANGES), int(keys::DRIVE_PAGE_SIZE, defaults::DRIVE_PAGE_SIZE)];
     d.words = Words { error_words: words::ERROR_WORDS.to_vec(), receipt_words: words::RECEIPT_WORDS.to_vec(), ..Words::default() };
-    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT), FileDecl::of("SETUP.md", SETUP_TEXT)];
     d.requests = crate::wire::requests();
     d
 }
