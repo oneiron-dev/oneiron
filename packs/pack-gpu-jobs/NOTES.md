@@ -60,8 +60,40 @@ module files. Before the merges the doors were run against throwaway bodies (nev
 of the pack's own body, and then against the real bodies as those branches stood.
 
 No core file was changed. `CORE-CHANGE-REQUESTS.md` holds the requests GPU-N1 and GPU-N2 of the mend runs, GPU-N3
-of the tenth run (an envelope of more than one row) and GPU-N4 of the eleventh (whether a held fill still waits); every other need this pack met is one its brief lists by its
+of the tenth run (an envelope of more than one row), GPU-N4 of the eleventh (whether a held fill still waits) and GPU-N5 of the fourteenth (the request a kept fill was started with); every other need this pack met is one its brief lists by its
 id (below).
+
+## The fourteenth run (Thu 3 Dec 2026): a create that left is judged by what it was asked with
+
+A mend run on the second reading of the thirteenth run: one HIGH (money), one MED, two LOW.
+
+**The HIGH, as checked in the code.** The reading says the rent that runs again after the Owner's yes is handed the
+KEPT terms of its first run and finds them stale past `gpu.quote.valid_ms`. That is not how the core answers: the
+provider's quote entry only reads, and a fill whose entry only reads leaves no kept fill (the contract's
+`CoreCalls::fill_outcome`), so the quote is READ AGAIN on that run. With a provider whose terms are fresh, a yes
+eleven minutes late left the box standing (tried through the base host). The loss the reading describes is real
+all the same whenever the quote read again differs from the one the create was asked by: the provider's price
+moved, the Owner changed `gpu.rent.keep_output_ms`, or a provider hands on terms it keeps. The rent then refused
+its own box (`gpu.quote_short`, `gpu.amount_not_the_quote` or `gpu.quote_stale`), wrote it with its let-go owed,
+and the loop took it down unused with the whole amount spent. The rule now (`src/body/renting.rs`, `wanted` and
+`quoted`, the flag `left`): a create that left is judged by what it was asked with. The provider rented by the
+terms it was handed for the amount the frame held, so the time check and the comparison of the amount are skipped;
+only a check that says the box is NOT WANTED writes the let-go owed (the order gone or closed, another box for the
+attempt, the attempt taken, the account no longer named for the line). Door, red before (let-go owed, one request
+down): `held_create::a_held_create_that_left_on_a_slow_yes_after_its_quote_moved_has_its_box_with_no_let_go_owed_and_no_request_takes_it_down`.
+The same fault elsewhere: `rent` is the only body that reads a kept fill before its own checks.
+
+**The MED is NOT DONE: need GPU-N5.** The row of a create that left after a hold takes its end from the quote of
+the run that reads the answer, later than the end the provider was asked with by the time the yes took. The asked
+end is not at hand there: the core tells no request of a kept fill, the quote is read again, the provider's answer
+(`RentState`) carries no end, and nothing of a run that waits is applied, so no row can be written before the ask.
+What this means until the core gives it: such a row overstates the box's life by the Owner's delay; the provider
+still ends the box at the asked end by itself, and a look-up that then says the box is not there settles the row.
+No door: one that asked for the equal end would be red.
+
+**The two LOW.** The two words of the core in `serving.rs` stay text (the contract exports neither) and now say
+that the `held_launch` doors are their guard. The stand-in provider's create that asks is declared an outbound
+send, one way (it was declared a delete to make the core ask).
 
 ## The eleventh run (Thu 3 Dec 2026): a mark stands for one wait; a create that left is taken; a let-go deletes
 
