@@ -240,9 +240,10 @@ Beside the gate:
   every turn the ask was made on (the note may quote any of them): an erase takes it, a redaction seals it for the
   Owner. After a redaction of a span turn while the paid call waits: no request, no epoch, no flight row, and the
   Owner's next `fold.compact` owes the fold again and is asked (run red: no ask opened, the sealed ask stayed in
-  flight). FOLD-SEALED-ASK-DELETE is withdrawn (CORE-CHANGE-REQUESTS.md). The pack's deletes stay plain deletes:
-  Memory's own-kind delete drafts a delete mark the Gate lets no pack write (NEED FOLD-OWN-ROW-DELETE), so a deleted
-  row's lineage row stays (keys only, no word).
+  flight). FOLD-SEALED-ASK-DELETE is withdrawn (CORE-CHANGE-REQUESTS.md). (run 12) The pack's deletes (an unmark, a mark folded
+  into a stub, an ask and its note) go by Memory's delete of the pack's own row (`MemoryCalls::delete_own_kind`), so a
+  deleted row's lineage row goes with it (FOLD-OWN-ROW-DELETE answered; door
+  `an_unmark_takes_the_marks_row_and_its_lineage_row_through_memorys_delete`, run red: the lineage row stayed).
 - (run 8) A LANDED EPOCH IS KNOWN BY ITS ASK. The stub records the ask whose fold landed it (`StubRow::ask`, at the end
   of the stored form); a try finds its own landing by that ask and by its exact source prefix, never by a span alone.
   A land act finds another order's epoch over any turn of its span and gives up `fold.stale_request` before the
