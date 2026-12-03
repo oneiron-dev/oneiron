@@ -613,7 +613,14 @@ impl At<'_> {
             let rest = &written[judged_to..];
             let mut sentence = &rest[..first_sentence(rest)];
             if !sentence.trim().is_empty() {
-                match self.may_be_said(sentence)? {
+                // A refusal of the verdict on a LATER sentence stops the reply there, as a verdict stop: the
+                // sentences that passed stand, and only a refusal on the first refuses the part (which would hear,
+                // and pay for, the reply again).
+                let verdict = match self.may_be_said(sentence) {
+                    Err(refusal) if refusal.word == words::CALL_REFUSED && !pending.is_empty() => Judged::Stop,
+                    verdict => verdict?,
+                };
+                match verdict {
                     Judged::Deliver => {}
                     Judged::NoRuleCanStand => sentence = rest,
                     Judged::Stop => {

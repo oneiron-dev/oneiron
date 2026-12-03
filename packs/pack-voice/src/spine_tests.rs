@@ -51,6 +51,8 @@ struct Script {
     talk: bool,
     /// The pack `egress-policy` is installed, and stops a clause that holds this word.
     stops: Option<&'static str>,
+    /// The pack `egress-policy` refuses to judge a sentence that holds this word.
+    judge_refuses: Option<&'static str>,
     /// The pack `agent-voices` is installed and hands out this id; an empty id: it has no voice it may hand out.
     voice: Option<&'static str>,
     /// The pack `recall-ranking` is installed and answers this mark and text.
@@ -76,7 +78,7 @@ struct Script {
 
 impl Default for Script {
     fn default() -> Script {
-        Script { heard: vec!["what is the plan"], reply: "The first sentence is here. The second one follows it.", finish: Finish::Stop, talk: true, stops: None, voice: None, recall: None, speech_held: false, not_at_hand: None, refuses: None, speaks: vec![("offer", "provider")], served: "offer", hears: std::cell::Cell::new(0), made: RefCell::new(Vec::new()), once: RefCell::new(Vec::new()), named: RefCell::new(Vec::new()) }
+        Script { heard: vec!["what is the plan"], reply: "The first sentence is here. The second one follows it.", finish: Finish::Stop, talk: true, stops: None, judge_refuses: None, voice: None, recall: None, speech_held: false, not_at_hand: None, refuses: None, speaks: vec![("offer", "provider")], served: "offer", hears: std::cell::Cell::new(0), made: RefCell::new(Vec::new()), once: RefCell::new(Vec::new()), named: RefCell::new(Vec::new()) }
     }
 }
 
@@ -142,7 +144,10 @@ impl CoreCalls for Script {
             let Some(stops) = self.stops else { return absent(verb) };
             let asked: JudgeArgs = postcard::from_bytes(&args).unwrap();
             let deliver = !asked.text.contains(stops);
-            made.push(Made::Judge { text: asked.text });
+            made.push(Made::Judge { text: asked.text.clone() });
+            if self.judge_refuses.is_some_and(|word| asked.text.contains(word)) {
+                return InnerCall::Refused(Refusal::new(Name::new("egress.source_required"), "a rule routes to help and `about` is absent"));
+            }
             done(&Verdict { word: Name::new(if deliver { "egress.passed" } else { "egress.stopped" }), rule: None, deliver, matched: Vec::new(), not_judged: Vec::new(), help: None })
         } else if verb == &names::TALK_TURN_POST {
             if !self.talk {

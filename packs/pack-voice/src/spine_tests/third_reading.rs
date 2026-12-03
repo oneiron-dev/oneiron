@@ -102,3 +102,18 @@ fn a_call_left_while_a_reply_played_is_not_resumed_after_the_ceiling_and_loses_i
     call.state = left;
     assert_eq!(call.one_part(2_000, PartIn::Drained { epoch: 1 }, &[]).map_err(|refusal| refusal.word), Err(words::CALL_ENDED));
 }
+
+// A refusal of the verdict on a later sentence of a reply stops the reply there, as a verdict stop: the sentences
+// before it are spoken, and the part that heard the person is done (sent again, it would hear and pay again).
+#[test]
+fn a_refused_verdict_on_a_later_sentence_keeps_the_sentences_before_it_and_stops_the_reply_there() {
+    let mut call = Call::started(Script { stops: Some("never in this reply"), judge_refuses: Some("second"), ..Script::default() });
+    let (parts, word) = call.part_heard_by(1_000, utterance(500), &[]).expect("the part that heard the person is done");
+    assert!(matches!(parts.first(), Some(PartOut::Heard { .. })) && matches!(parts.last(), Some(PartOut::StopPlaying { epoch: 1, word }) if *word == receipt_words::CUT_BY_VERDICT), "{parts:?}");
+    assert_eq!(word, Some(receipt_words::CUT_BY_VERDICT));
+    let spoken: String = call.made().into_iter().filter_map(|made| if let Made::Speak { text, .. } = made { Some(text) } else { None }).collect();
+    assert_eq!(spoken, FIRST, "the sentence before the refused one is spoken, and nothing of it or after it");
+    // A refusal on the FIRST sentence refuses the part.
+    let mut call = Call::started(Script { stops: Some("never in this reply"), judge_refuses: Some("first"), ..Script::default() });
+    assert_eq!(call.part_heard_by(1_000, utterance(500), &[]).unwrap_err().word, words::CALL_REFUSED);
+}
