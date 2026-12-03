@@ -633,6 +633,11 @@ pub fn reject_claim(view: &dyn View, subject: EntityId, id: ClaimId) -> Result<B
 
 /// Puts an edge between two entities that are there.
 pub fn put_edge(view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewEdge) -> Result<Batch, Refusal> {
+    put_edge_read(view, kind, cx, new, &|from| lineage_for(view, from))
+}
+
+/// [`put_edge`] with the lineage of the sources made by `read` (`crate::put_edge_in_batch`).
+pub(crate) fn put_edge_read(view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewEdge, read: &dyn Fn(&[RowKey]) -> Result<Lineage, Refusal>) -> Result<Batch, Refusal> {
     check_shape(kind, &TABLE_EDGE, kind.shape == Shape::Table)?;
     writes_content(cx.writer.class)?;
     if !new.weight.is_finite() {
@@ -643,7 +648,7 @@ pub fn put_edge(view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewEdg
     }
     let key = edge_key(new.from, new.to, &new.relation);
     refuse_if_there(view, &key)?;
-    let lineage = lineage_for(view, &new.written_from)?;
+    let lineage = read(&new.written_from)?;
     let state = birth(&lineage)?;
     let body = EdgeBody { from: new.from, to: new.to, relation: new.relation, weight: new.weight, level: new.level, writer: cx.writer };
     let mut batch = Batch::new().expect(key.clone(), Expected::Absent).put(crate::stored::draft(key.clone(), kind.name.clone(), new.place, &body));

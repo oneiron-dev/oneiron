@@ -156,6 +156,26 @@ pub fn put_entity_with_claims_from_own_rows(view: &dyn View, side: SideRows<'_>,
     crate::body_moves::entity_with_claims(view, side, Some(side), shown, could_see, admits, kind, cx, new, claims, &|from| lineage_read(&reading, from, &plain))
 }
 
+/// [`crate::put_edge`] for an edge between two entities of the calling pack's own kinds that the SAME batch puts, or
+/// that stand and `shown` gives (need SI-EDGE: a note's link to another note, imported with both). The edge is written
+/// FROM both ends (and `new.written_from`), each read as [`put_table_row_in_batch_judged`] reads a source, so only a
+/// reader of both ends reads the edge, and an erase of either end takes it. Refused `memory.source_not_shown`: an end
+/// that is no entity of a kind `own_kind` holds, or one `batch` does not put and `shown` does not give; every other
+/// refusal is a source's of [`put_table_row_in_batch_judged`], or `put_edge`'s. It can NOT reach: a row the reader is
+/// not shown, an entity of another pack's kind, a looser reading of an end than `batch` writes.
+#[allow(clippy::too_many_arguments)]
+pub fn put_edge_in_batch(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, sees_reading: SeesReading<'_>, own_kind: &dyn Fn(&Name) -> bool, kind: &KindDecl, cx: &WriteContext, mut new: crate::NewEdge, batch: &Batch) -> Result<Batch, Refusal> {
+    let key = crate::edge_key(new.from, new.to, &new.relation);
+    let ends = [crate::entity_key(new.from), crate::entity_key(new.to)];
+    new.written_from = ends.iter().chain(&new.written_from).cloned().collect::<BTreeSet<RowKey>>().into_iter().collect();
+    let (reading, in_batch, plain) = read_in_batch(view, side, shown, sees_reading, own_kind, cx, &key, &new.written_from, batch)?;
+    let given = |source: &RowKey| in_batch.contains(source) || shown(source);
+    if !new.written_from.iter().all(given) || !ends.iter().all(|end| reading.get(end).is_some_and(|row| own_kind(&row.kind))) {
+        return Err(not_shown());
+    }
+    crate::moves::put_edge_read(&reading, kind, cx, new, &|from| lineage_read(&reading, from, &plain))
+}
+
 /// The reading of the sources of the row at `row` that `batch` puts beside it or that stand in the pack's own plain
 /// table ([`put_table_row_in_batch_judged`] says what it takes and refuses): the reading, the sources `batch` puts,
 /// and the plain sources.

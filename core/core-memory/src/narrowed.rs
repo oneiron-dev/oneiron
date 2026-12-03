@@ -369,6 +369,15 @@ impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
     fn put_table_row_in_batch(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, row: core_rows::store::Draft, written_from: &[RowKey], batch: &core_rows::store::Batch) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
         self.table_row(view, kind, cx, row, written_from, Some(batch))
     }
+    /// An edge of this door's pack's kind between two entities of its kinds, read as `put_table_row_in_batch` reads a source.
+    fn put_edge_in_batch(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewEdge, batch: &core_rows::store::Batch) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
+        let (side, pack) = self.side.as_ref().ok_or_else(side_rows_not_handed)?;
+        if !kind.name.is_under(pack) {
+            return Err(core_base::register::Refusal::new(crate::words::WRONG_SHAPE, format!("the kind {} is not a kind of the pack {pack}, and this door was made for that pack", kind.name)));
+        }
+        let sees_reading = |place: &Place, at: Moment, band: u8| opened(&self.reader).is_some_and(|scope| core_scope::ScopeValueRules::admits(scope, place, at, band));
+        crate::source_in_batch::put_edge_in_batch(view, *side, &|key| self.gives(view, side.0, key), &sees_reading, &|kind| kind.is_under(pack), kind, cx, new, batch)
+    }
     fn accept_claim(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, subject: crate::EntityId, id: crate::ClaimId) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
         crate::body_moves::accept_claim_shown(view, &|key| self.shows(view, key), kind, cx, subject, id)
     }
