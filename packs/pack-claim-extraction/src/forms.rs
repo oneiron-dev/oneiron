@@ -324,6 +324,10 @@ pub struct OwedRow {
     /// still SAYS what was read (an edit by `memory.edit_document` moves no version).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scored_from: Vec<TextRead>,
+    /// Written by an earlier build (when its recheck last looked at the row); no longer written or read, and kept so
+    /// that a row which holds it still reads in its canonical form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_at: Option<Moment>,
 }
 
 /// The body of the `extract.recheck_at` row: the owed key the sweep's last stretch looked at last (its next stretch

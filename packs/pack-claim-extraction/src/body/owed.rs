@@ -257,7 +257,7 @@ impl ExtractBody {
         features.extend(Self::sieve_flags(rules, &texts));
         // Each message of a turn is tied to its turn by a row naming the turn only (written once).
         let ties: Vec<(RowKey, Place)> = texts.iter().filter(|t| row.kind == theirs::TALK_TURN && &t.text_row != source).map(|t| (turn_of_key(&t.text_row), row.place)).collect();
-        let new = OwedRow { source: SourceAt { key: source.clone(), version }, score, features, scored_at: cx.at, read: None, scored_from };
+        let new = OwedRow { source: SourceAt { key: source.clone(), version }, score, features, scored_at: cx.at, read: None, scored_from, checked_at: None };
         let tied = TurnOf { turn: source.clone() };
         let key = owed_key(source, &new.scored_from);
         // A row of this source at another key (scored from other text rows) goes: one row a source.
