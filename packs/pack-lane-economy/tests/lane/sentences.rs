@@ -10,7 +10,7 @@ use core_pack_api::decls::setting::{SettingPlace, Value};
 use core_pack_api::rows::scope::{Axis, Place};
 use core_pack_api::rows::store::RowKey;
 use pack_lane_economy::arm::{ArmState, InvalidReason, ReviewVerdict, RungEnd, RungState};
-use pack_lane_economy::forms::{InvalidArgs, OutputDigest, PeriodRow, ProposeArgs, Proposed, AdmitArgs, ArmListArgs, ArmOutcome, ArmSeen, FamilyRef, ForecastArgs, LaneSeen, Nothing, NoticeAbout, PeriodSeen, ReviewArgs, SeatArgs, SeatOutcome, VerdictArgs};
+use pack_lane_economy::forms::{SeatRow, InvalidArgs, OutputDigest, PeriodRow, ProposeArgs, Proposed, AdmitArgs, ArmListArgs, ArmOutcome, ArmSeen, FamilyRef, ForecastArgs, LaneSeen, Nothing, NoticeAbout, PeriodSeen, ReviewArgs, SeatArgs, SeatOutcome, VerdictArgs};
 use pack_lane_economy::policy::{RuleRef, ShareRule, Track};
 use pack_lane_economy::room::{Draw, DrawSource};
 use pack_lane_economy::forecast_score::ForecastScoreRow;
@@ -31,6 +31,8 @@ fn world() -> Id {
 thread_local! {
     /// The families this test started as projects, by number (each test runs on a thread of its own).
     static FAMILIES: std::cell::RefCell<std::collections::BTreeMap<u8, Id>> = Default::default();
+    /// The place of each family's project, by number: where the Owner's erase of that project is judged.
+    static FAMILY_PLACES: std::cell::RefCell<std::collections::BTreeMap<u8, Place>> = Default::default();
 }
 
 /// Family `n`: the project started for it in this test, or a bare id that names no project (a family the test
@@ -41,8 +43,10 @@ fn family(n: u8) -> Id {
 
 /// The Owner starts family `n` as a project of its own: what the lane writes about the family names that project.
 fn start_family(vault: &mut Vault, n: u8) -> Id {
-    let Axis::One(project) = vault.start_project(&format!("family {n}"), world()).project else { panic!("a family is a project") };
+    let place = vault.start_project(&format!("family {n}"), world());
+    let Axis::One(project) = place.project else { panic!("a family is a project") };
     FAMILIES.with(|families| families.borrow_mut().insert(n, project));
+    FAMILY_PLACES.with(|places| places.borrow_mut().insert(n, place));
     project
 }
 
@@ -352,6 +356,25 @@ fn an_erase_of_an_arm_takes_its_row_its_review_and_its_notice_with_the_packs_bod
     switch(&mut vault, core_pack::verbs::SWITCH_ON);
     assert_eq!(refused(vault.owner_answer(verbs::ADMIT, &admit_args(None), lane)).word, Name::new("memory.row_erased"));
     assert!(stored(&mut vault, &kinds::ARM).is_empty(), "the erased arm does not come back");
+}
+
+/// Sentence 8, its second half, for a FAMILY: the Owner's erase of a seated family's project, with the pack's body
+/// switched off, takes the family's seat on the lane (its kind goes with the project's, keyed by the family): a scan
+/// of every stored row finds no seat of the family. The seat of another family stays.
+#[test]
+fn an_erase_of_a_seated_familys_project_takes_its_seat_with_the_packs_body_switched_off() {
+    let (mut vault, lane) = a_lane();
+    let _: SeatOutcome = vault.owner(verbs::SEAT, &SeatArgs { family: family(1), track: Track::Demand }, lane);
+    let _: SeatOutcome = vault.owner(verbs::SEAT, &SeatArgs { family: family(2), track: Track::Demand }, lane);
+    let seated = |vault: &mut Vault| -> Vec<Id> { stored_rows_of(vault, &kinds::SEAT).iter().map(|(_, row)| row.read_in_form::<SeatRow>().expect("a seat's row").terms.family).collect() };
+    let (mut before, mut both) = (seated(&mut vault), vec![family(1), family(2)]);
+    (before.sort(), both.sort());
+    assert_eq!(before, both, "one seat of each family stands before the erase");
+
+    done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_lane_economy::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
+    let place = FAMILY_PLACES.with(|places| places.borrow()[&1]);
+    vault.erase(&RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, family(1)), place);
+    assert_eq!(seated(&mut vault), vec![family(2)], "a scan of every stored seat finds no seat of the erased family, and the other family's seat stays");
 }
 
 /// Sentence 8, its second half, for the lane's project: the Owner's erase of the lane's project, with the pack's
