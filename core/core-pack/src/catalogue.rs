@@ -26,6 +26,11 @@ pub const WORK_REBUILD_VERB_TABLE: Name = Name::new("pack.rebuild_verb_table");
 /// is, at a tick, and records the verdict for the candidate's hash (`record_verdict`). The marker's key is the pack's
 /// name; the hash is read from its catalogue row when the work is done, so a later candidate is the one tested.
 pub const WORK_TEST_RUN: Name = Name::new("pack.test_run");
+/// CF-13's own memory: one row per pack name and version, holding the first hash that stood under them (came into
+/// force, or the row moved on from it), written in the commit that makes it stand. No removal, forget, replace,
+/// upgrade or reinstall deletes or changes it: it outlives the catalogue row. Every door that brings a hash in reads it.
+pub const TABLE_VERSION_HASH: Name = Name::new("pack.version_hash");
+pub const KIND_VERSION_HASH: Name = Name::new("pack.version_hash");
 /// The kind of the owner's signed act that installs or upgrades a pack and names its hash (PK-7).
 pub const ACT_INSTALL: Name = Name::new("pack.install");
 
@@ -513,6 +518,17 @@ pub fn read_catalogue(view: &dyn View) -> (Vec<CatalogueRow>, Vec<RowKey>) {
     (rows, unreadable)
 }
 
+/// The key of CF-13's row of `pack` at `version` ([`TABLE_VERSION_HASH`]).
+fn version_hash_key(pack: &Name, version: Version) -> RowKey {
+    RowKey::new(TABLE_VERSION_HASH, format!("{pack}@{version}").as_bytes())
+}
+
+/// The versions and hashes that stood in `row`: every pin it moved on from and every hash that was in force.
+fn stood(row: &CatalogueRow) -> BTreeSet<(Version, ContentHash)> {
+    let in_force = row.in_force.iter().filter_map(|h| row.declaration(h).ok().map(|d| (d.version, *h)));
+    row.choice.saw.iter().map(|p| (p.version, p.hash)).chain(in_force).collect()
+}
+
 pub(crate) fn need_row(view: &dyn View, pack: &Name) -> Result<(Row, CatalogueRow), Refusal> {
     read_row(view, pack)?.ok_or_else(|| Refusal::new(words::NOT_INSTALLED, format!("the pack {pack} is not installed in this vault")))
 }
@@ -529,6 +545,12 @@ pub(crate) fn write(found: Option<&Row>, row: &mut CatalogueRow, place: Place, r
     let key = row_key(row.name());
     let is = found.map_or(Expected::Absent, |r| Expected::Version(r.version()));
     let mut batch = Batch::new().expect(key.clone(), is).put(Draft::of(key, KIND_CATALOGUE, place, row));
+    // CF-13: a version and hash that first stand in this write are remembered in their own row (the doors refused any
+    // other hash under that version, so a row put again holds the same hash).
+    let before = found.and_then(|r| read_body(&r.body)).map(|r| stood(&r)).unwrap_or_default();
+    for (version, hash) in stood(row).difference(&before) {
+        batch = batch.put(Draft::of(version_hash_key(row.name(), *version), KIND_VERSION_HASH, place, hash));
+    }
     if rebuild {
         batch = batch.owe(WORK_REBUILD_VERB_TABLE, row.name().as_str().as_bytes());
     }
@@ -642,9 +664,7 @@ pub fn install_given(view: &dyn View, decl: &Declaration, hold_code: bool, place
     validate(decl)?;
     let to = if decl.body.carries_code() && hold_code { S::Candidate } else { S::Active };
     let found = read_row(view, &decl.name)?;
-    if let Some((_, row)) = &found {
-        one_hash_per_version(row, decl, None)?;
-    }
+    one_hash_per_version(view, found.as_ref().map(|f| &f.1), decl, None)?;
     match found {
         None => {
             let to = PACK_LIFE.go(S::Absent, M::Install, to)?;
@@ -671,20 +691,29 @@ pub fn install_given(view: &dyn View, decl: &Declaration, hold_code: bool, place
 }
 
 /// CF-13, the ONE check of every door that brings a hash under a name and version (install, replace, upgrade, accept
-/// of an upgrade): a name and version keep the first hash they stood for in `row`, through removals, reinstalls,
-/// candidates and upgrades. They stood for every pin the row saw, every hash that was in force, the row's pin and the
-/// upgrade beside it. `replaced` is the one pin the door replaces in place (`pack.replace`'s candidate, an upgrade a
-/// newer one supersedes): it is free to change while it never stood (the row never moved on from it and it never came
-/// into force). Another hash under them is refused; it reaches no row.
-fn one_hash_per_version(row: &CatalogueRow, decl: &Declaration, replaced: Option<&Pin>) -> Result<(), Refusal> {
+/// of an upgrade): a name and version keep the first hash that stood under them. It reads CF-13's own row
+/// ([`TABLE_VERSION_HASH`]), which no removal, forget or replace touches, and the catalogue `row` when there is one:
+/// every pin the row saw, every hash that was in force, the row's pin and the upgrade beside it. `replaced` is the one
+/// pin the door replaces in place (`pack.replace`'s candidate, an upgrade a newer one supersedes): it is free to change
+/// while it never stood (the row never moved on from it and it never came into force). Another hash under them is
+/// refused; it reaches no row.
+fn one_hash_per_version(view: &dyn View, row: Option<&CatalogueRow>, decl: &Declaration, replaced: Option<&Pin>) -> Result<(), Refusal> {
     let hash = decl.content_hash();
-    let stood = |p: &&Pin| Some(*p) != replaced || row.choice.saw.contains(*p) || row.in_force.contains(&p.hash);
-    let pins = row.choice.saw.iter().chain([&row.choice.pin]).chain(row.upgrade.as_ref().map(|u| &u.pin)).filter(stood).map(|p| (p.version, p.hash));
-    let in_force = row.in_force.iter().filter_map(|h| row.declaration(h).ok().map(|d| (d.version, *h)));
-    if pins.chain(in_force).any(|(version, h)| version == decl.version && h != hash) {
+    let remembered = match view.get(&version_hash_key(&decl.name, decl.version)) {
+        None => None,
+        Some(r) => Some(r.read::<ContentHash>().ok_or_else(|| {
+            Refusal::new(words::ROW_UNREADABLE, format!("the row of {} {} that keeps its hash cannot be read", decl.name, decl.version))
+        })?),
+    };
+    let in_row = row.is_some_and(|row| {
+        let counts = |p: &&Pin| Some(*p) != replaced || row.choice.saw.contains(*p) || row.in_force.contains(&p.hash);
+        let pins = row.choice.saw.iter().chain([&row.choice.pin]).chain(row.upgrade.as_ref().map(|u| &u.pin)).filter(counts).map(|p| (p.version, p.hash));
+        pins.chain(stood(row)).any(|(version, h)| version == decl.version && h != hash)
+    });
+    if in_row || remembered.is_some_and(|h| h != hash) {
         return Err(Refusal::new(
             words::ALREADY_INSTALLED,
-            format!("{} {} stands for another hash in this vault ({:?}); a changed pack installs under a new version", decl.name, decl.version, row.state),
+            format!("{} {} stands for another hash in this vault; a changed pack installs under a new version", decl.name, decl.version),
         ));
     }
     Ok(())
@@ -775,7 +804,7 @@ fn replace_judged(view: &dyn View, decl: &Declaration, live: impl FnOnce(&Catalo
         return Ok((old, Batch::new()));
     }
     PACK_LIFE.go(old.state, M::Replace, S::Candidate)?;
-    one_hash_per_version(&old, decl, Some(&old.choice.pin))?;
+    one_hash_per_version(view, Some(&old), decl, Some(&old.choice.pin))?;
     let live = live(&old)?;
     let mut row = new_row(decl, PinChoice { pin: decl.pin(), saw: old.choice.saw.clone() }, old.held.clone(), S::Candidate);
     (row.came_with, row.in_force) = (old.came_with.clone(), old.in_force.clone());
@@ -811,7 +840,7 @@ fn upgrade_judged(view: &dyn View, new: &Declaration, live: impl FnOnce(&Catalog
         ));
     }
     PACK_LIFE.go(row.state, M::Upgrade, S::Active)?;
-    one_hash_per_version(&row, new, row.upgrade.as_ref().map(|u| &u.pin))?;
+    one_hash_per_version(view, Some(&row), new, row.upgrade.as_ref().map(|u| &u.pin))?;
     let wider = widening(&old, new);
     if let Some(up) = row.upgrade.clone() {
         let live = live(&row)?;
@@ -841,7 +870,7 @@ pub fn accept_upgrade_given(view: &dyn View, pack: &Name, ask_settled: bool, hol
         return Err(Refusal::new(words::UPGRADE_WAITS, format!("the upgrade of {pack} asks for more powers, and the ask is not answered")));
     }
     let decl = row.declaration(&up.pin.hash)?;
-    one_hash_per_version(&row, &decl, None)?;
+    one_hash_per_version(view, Some(&row), &decl, None)?;
     let carries_code = decl.body.carries_code();
     if carries_code && hold_code && !up.verdict.is_some_and(|v| v.passed && v.hash == up.pin.hash) {
         return Err(Refusal::new(words::UPGRADE_WAITS, format!("the upgrade of {pack} carries code and its test has not passed")));
@@ -1019,6 +1048,8 @@ mod given_tests;
 mod hold_tests;
 #[cfg(test)]
 mod one_hash_tests;
+#[cfg(test)]
+mod version_hash_row_tests;
 #[cfg(test)]
 mod kept_kinds_tests;
 #[cfg(test)]
