@@ -33,8 +33,8 @@ Built on Opus by the chief's leave of Thu 3 Dec 02:25: the pack has no wire to a
 no money guard of its own and offers no port that other packs fill.
 
 ## The three numbers after the sixth run (on the builders' machine, Thu 3 Dec, load about 35)
-- Lines of Rust: 6,918 in the crate (5,646 under `src/`; 1,272 under `tests/`). The run added 88 lines of code and
-  took out 24 (the land act, its two forms, its declaration), and 80 lines of tests for 25 taken out. No old line is
+- Lines of Rust: 6,937 in the crate (5,646 under `src/`; 1,291 under `tests/`). The run added 88 lines of code and
+  took out 24 (the land act, its two forms, its declaration), and 99 lines of tests for 25 taken out. No old line is
   ported anew: the land act is the work's body moved, not new rules.
 - `cargo check -p pack-context-folding` after a warm one-line edit: 0.5 s. Its tests (`tools/test_change.py`): build
   7.2 s, run 12.2 s; 124 passed in 19.4 s.
@@ -173,7 +173,8 @@ Beside the gate:
   Owner's row "reversible work never asks" nobody is asked. One ask for one fold is a need: FOLD-ONE-ASK.
 - The binds (the chief's rule of 03:45, landing 61; landing 70) (mend, run 5, run 6): the writer's call names in
   `ActInput::binds` EVERY row its request is shaped by: (run 6) every turn of the span READ, the turns past the cut
-  too (the budget the request carries is the share of all of them; before run 6 only the cut span was named), THE
+  too (the budget the request carries is the share of all of them; before run 6 only the cut span was named:
+  `a_held_writers_call_names_the_turns_past_the_cut_its_budget_was_read_from`), THE
   ASK'S OWN ROW (`fold.pending`: the request carries its note from the order's bytes; the act checks the row is
   there, not its note: no path rewrites an ask in flight, so the two cannot differ), and the hub's fill turn at the
   place (`model.fill`, keyed by the place's postcard bytes, the hub's section 0a). The stubs the act reads to number
