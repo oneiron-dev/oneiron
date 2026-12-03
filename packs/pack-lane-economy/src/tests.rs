@@ -28,7 +28,7 @@ fn the_preset_names_only_declared_keys_and_its_values_pass_the_policys_check() {
     let text = std::str::from_utf8(crate::declaration::PRESET).expect("the preset is text");
     // The file is read here as lines of `"key": value` inside its "values" object: no JSON reader is brought for it.
     let values = text.split("\"values\": {").nth(1).and_then(|rest| rest.split('}').next()).expect("the values object");
-    let mut named = 0;
+    let mut read: std::collections::BTreeMap<&str, &str> = std::collections::BTreeMap::new();
     for line in values.lines().map(str::trim).filter(|line| !line.is_empty()) {
         let (key, value) = line.trim_end_matches(',').split_once(": ").expect("a key and its value");
         let key = key.trim_matches('"');
@@ -36,18 +36,24 @@ fn the_preset_names_only_declared_keys_and_its_values_pass_the_policys_check() {
         let fits = match &decl.default {
             Value::Int(_) => value.parse::<i64>().is_ok(),
             Value::Bool(_) => value.parse::<bool>().is_ok(),
-            Value::List(_) => value.starts_with('[') && value.ends_with(']'),
+            // A list of this pack's keys in the preset holds whole numbers: each is read.
+            Value::List(_) => value.strip_prefix('[').and_then(|v| v.strip_suffix(']')).is_some_and(|items| items.split(',').all(|n| n.trim().parse::<u64>().is_ok())),
             Value::Name(_) => value.starts_with('"'),
             _ => false,
         };
         assert!(fits, "{key}: {value} is of the key's type");
-        named += 1;
+        read.insert(key, value.trim_end_matches(','));
     }
-    assert_eq!(named, 13);
+    assert_eq!(read.len(), 13);
+    // The policy is made of the values READ, and checked as the mint checks it.
+    let int = |key: &str| read[key].parse::<u64>().expect("a whole number");
+    let int32 = |key: &str| u32::try_from(int(key)).expect("a small number");
     let mut policy = crate::policy::tests::policy();
-    (policy.period_secs, policy.allowance_secs, policy.rung_caps_secs) = (1_209_600, 345_600, vec![1_800, 10_800, 172_800]);
-    (policy.pinned_per_mille, policy.floor_arms, policy.seat_cap, policy.reserve_floors, policy.new_idea_slots, policy.window_periods) = (333, 2, 6, 1, 4, 3);
-    let seats = crate::policy::SeatCounts { pinned: 2, unpinned: 6, new_ideas: 4 };
+    (policy.period_secs, policy.allowance_secs) = (int("lane.period"), int("lane.allowance"));
+    policy.rung_caps_secs = read["lane.rungs"].trim_matches(['[', ']']).split(',').map(|n| n.trim().parse().expect("a cap")).collect();
+    (policy.pinned_per_mille, policy.floor_arms, policy.seat_cap) = (int32("lane.pinned"), int32("lane.floor.arms"), int32("lane.seat_cap"));
+    (policy.reserve_floors, policy.new_idea_slots, policy.window_periods) = (int32("lane.reserve"), int32("lane.new_idea.slots"), int32("lane.window_periods"));
+    let seats = crate::policy::SeatCounts { pinned: 2, unpinned: u64::from(policy.seat_cap), new_ideas: u64::from(policy.new_idea_slots) };
     assert_eq!(policy.check(core_pack_api::rows::scope::Moment(0), seats), Ok(()));
 }
 
