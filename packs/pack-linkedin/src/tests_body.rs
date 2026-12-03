@@ -477,7 +477,8 @@ impl Bench {
         Ok(answer)
     }
 
-    /// The last act run again by the Gate (after a yes): the same act, the same frame.
+    /// The last act run again by the Gate (after the Owner's yes or no on its held inner call): the same act, the same
+    /// frame, its inner calls numbered from 0 again.
     fn again<T: serde::Serialize>(&mut self, entry: &Name, args: &T, recipients: Vec<Recipient>) -> Result<Encoded, Refusal> {
         self.acts -= 1;
         self.act(entry, args, recipients).map(|answer| postcard::from_bytes(&answer.output).expect("the entry answers its form"))
