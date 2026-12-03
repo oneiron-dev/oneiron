@@ -11,7 +11,7 @@
 //!
 //! Two verbs of this file are the core's own beside Pack's seven: [`RECORD_VERDICT`], the verdict
 //! of the core's test run on a candidate, on an upgrade beside the pin, or on code that came into force with
-//! Pack's Setting [`HOLD_CODE`] off (its default), recorded by a holder of its power (PK-2); and [`GIVE_GRANT`], the
+//! Pack's Setting [`HOLD_CODE_UNTIL_ITS_TESTS_PASS`] off (its default), recorded by a holder of its power (PK-2); and [`GIVE_GRANT`], the
 //! pack's own Grant for its jobs and hooks, exactly the powers its declaration asks
 //! (`grant_asked`), given at install or later, shown by `grant.show` and taken back by
 //! `grant.take_back` like any other (DESIGN.md 4.3 item 13).
@@ -23,15 +23,13 @@
 use super::{answer, args, frame_args, read_answer};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_decls::grant::powers;
+use core_decls::pack::keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS;
 use core_pack::verbs as pv;
 use core_pack_api::{ActContext, Declaration, Pin, PlaceFrom, VerbDecl};
 use core_pack::{BodyHere, CarriedGive, CatalogueRow, Here, PackState, Verdict, Widening};
 use core_base::register::{Name, Refusal};
 use core_rows::store::{Batch, RowKey, View, Want};
 use serde::{Deserialize, Serialize};
-
-/// Pack's Setting: whether code an install or an upgrade brings waits as a candidate until its own tests pass.
-pub const HOLD_CODE: Name = core_decls::pack::keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS;
 
 pub const LIST_CATALOGUE: Name = Name::new("pack.list_catalogue");
 pub const LIST_VERBS: Name = Name::new("pack.list_verbs");
@@ -388,9 +386,9 @@ struct Moved {
     warnings: Vec<Name>,
 }
 
-/// The value in force at the vault of Pack's Setting [`HOLD_CODE`]; an unreadable value reads on.
+/// The value in force at the vault of Pack's Setting [`HOLD_CODE_UNTIL_ITS_TESTS_PASS`]; an unreadable value reads on.
 fn hold_code(view: &dyn View, facts: &CoreFacts<'_>) -> Result<bool, Refusal> {
-    let value = core_setting::value_in_force(view, &facts.tables.keys, &HOLD_CODE, &core_setting::ReadAt::vault())?.value;
+    let value = core_setting::value_in_force(view, &facts.tables.keys, &HOLD_CODE_UNTIL_ITS_TESTS_PASS, &core_setting::ReadAt::vault())?.value;
     Ok(value != core_decls::setting::Value::Bool(false))
 }
 
@@ -682,7 +680,7 @@ mod tests {
 
     /// The Owner turns Pack's hold of code on, through `setting.set` like any Setting of the vault.
     fn hold_on(b: &mut Bench, owner: core_decls::grant::Holder) {
-        let on = core_decls::setting::SlotValue { key: HOLD_CODE, place: core_setting::SettingPlace::Vault, value: core_decls::setting::Value::Bool(true) };
+        let on = core_decls::setting::SlotValue { key: HOLD_CODE_UNTIL_ITS_TESTS_PASS, place: core_setting::SettingPlace::Vault, value: core_decls::setting::Value::Bool(true) };
         b.call(&super::super::setting::SET, owner, world(), &on).expect("the Owner turns the hold on");
     }
 
@@ -765,7 +763,7 @@ mod tests {
         let owner = b.person("owner", PersonKind::Human);
         let member = b.person("member", PersonKind::Human);
         b.owner(owner);
-        let on = core_decls::setting::SlotValue { key: HOLD_CODE, place: core_setting::SettingPlace::Vault, value: core_decls::setting::Value::Bool(true) };
+        let on = core_decls::setting::SlotValue { key: HOLD_CODE_UNTIL_ITS_TESTS_PASS, place: core_setting::SettingPlace::Vault, value: core_decls::setting::Value::Bool(true) };
         assert_eq!(b.call(&super::super::setting::SET, member, world(), &on).unwrap_err().word, core_setting::words::RISKY_NEEDS_OWNER);
         hold_on(&mut b, owner);
     }
@@ -776,7 +774,7 @@ mod tests {
         let mut b = Bench::new();
         let owner = b.person("owner", PersonKind::Human);
         b.owner(owner);
-        let slot = core_setting::value_row_key(&HOLD_CODE, &core_setting::SettingPlace::Vault);
+        let slot = core_setting::value_row_key(&HOLD_CODE_UNTIL_ITS_TESTS_PASS, &core_setting::SettingPlace::Vault);
         b.apply(owner.id, Batch::new().put(core_rows::store::Draft::new(slot, core_setting::KIND_VALUE, world(), vec![0xff, 0x00, 0xfe]))).unwrap();
         let tasks = asking("tasks", "tasks.task", BodyForm::Compiled);
         let installed: CatalogueAnswer = output(&b.call_raw(&pv::INSTALL, owner, world(), tasks.encode()).unwrap());
