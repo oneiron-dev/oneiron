@@ -239,6 +239,13 @@ impl CompiledBody for IdentityBody {
             }
             return run.settle(core_pack_api::armed_about(input)?);
         }
+        // The entry that hears: the core's own frame, and only as the pack's own act (it reads at the vault's level).
+        if name == &verbs::HEARD {
+            if !cx.is_own_act_of(&crate::PACK) {
+                return Err(refuse(words::NO_SUCH_ENTRY, format!("{name} is the pack's own entry: no call by hand reaches it")));
+            }
+            return run.heard(input);
+        }
         let verb = self.0.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| refuse(words::NO_SUCH_ENTRY, format!("the identity pack has no entry {name}")))?;
         let args = read_input(verb, &cx.place, input)?.args;
         match name {

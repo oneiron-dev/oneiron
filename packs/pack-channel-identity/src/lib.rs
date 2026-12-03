@@ -14,6 +14,7 @@ pub mod assignment;
 mod body;
 mod declaration;
 pub mod forms;
+pub mod heard;
 pub mod passport;
 pub mod rule_rows;
 pub mod selection;
@@ -77,6 +78,9 @@ pub mod verbs {
     pub const RELEASE: Name = Name::new("identity.release");
     /// The job armed for one requested address: it asks the provider's `prove` and settles the row.
     pub const SETTLE: Name = Name::new("identity.settle");
+    /// The entry that hears: the job, and the verb of the same name that only the core calls. It is told the
+    /// deliveries of `channels` ([`crate::heard::DELIVERY`]) and writes one signal for each that proves one.
+    pub const HEARD: Name = Name::new("identity.heard");
     /// The entry that fills [`crate::port::SIGNAL_TOLD`]: the address's own provider tells a signal it saw.
     pub const SIGNAL: Name = Name::new("identity.signal.note");
     /// The entry that fills [`crate::port::MAKE_TOLD`]: a provider's own act tells what became of a make.

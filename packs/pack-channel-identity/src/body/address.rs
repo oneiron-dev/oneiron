@@ -7,14 +7,14 @@ use crate::address_life::{AddressLife, AddressShape, AddressState, AddressStep, 
 use crate::assignment::{AssignmentRefusal, KeyHolder, check_claim, holds_key};
 use crate::forms::{AddressRef, AddressRow, BindArgs, Changed, Described, MakeTold, ProveRequest, Proved, ProvisionRequest, Provisioned, ReleaseRequest, Released, RequestArgs, ReserveArgs, SignalArgs, SignalNoted, SignalRow, StateSeen, TextRow};
 use crate::selection::Face;
-use crate::{keys, kinds, port, verbs, words};
+use crate::{heard, keys, kinds, port, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{EntityId, Writer, WriterClass, read_entity};
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey};
-use core_pack_api::{ActInput, Answer, InnerCall, PortAnswer, PortCall};
+use core_pack_api::{ActInput, Answer, HeardChanges, InnerCall, PortAnswer, PortCall};
 
 /// A step that is not on the address's table: a hold of an account a person bound is not offered
 /// (the vault neither mints nor holds back what it does not own); any other is no step from this state.
@@ -592,6 +592,25 @@ impl Run<'_> {
         }
         let draft = Draft::in_form(key, kinds::SIGNAL, address.place, &SignalRow { sort: args.sort, at: self.cx.at }).map_err(|_| unreadable("the signal row"))?;
         done(&SignalNoted { standing: self.standing(args.identity, Some(args.sort)) }, Answer { batch: Batch::new().put(draft), ..Answer::default() })
+    }
+
+    /// The entry that hears (`identity.heard`): for each delivery of `channels` it is told of, one signal of the
+    /// sort the delivery's state proves, for the address that spoke, at that address's place. The evidence is the
+    /// row itself, read through this act's own view: a row that is gone, does not read, proves nothing yet or
+    /// names no address of this vault writes nothing. One signal of a sort per delivery row: told again, the same row.
+    pub(super) fn heard(&self, input: &[u8]) -> Result<Answer, Refusal> {
+        let mut batch = Batch::new();
+        for change in HeardChanges::read(input)?.changes.iter().filter(|change| change.kind == heard::DELIVERY) {
+            let Some(delivery) = self.view.get(&change.key).and_then(|row| row.read_in_form::<heard::Delivery>().ok()) else { continue };
+            // The entry runs at the vault's level as the pack's own act: the address is read wherever it stands.
+            let address = self.view.get(&address_key(delivery.identity)).filter(|row| row.read_in_form::<AddressRow>().is_ok());
+            let (Some(sort), Some(address)) = (delivery.signal(), address) else { continue };
+            let key = signal_key(delivery.identity, sort, &change.key);
+            if self.view.get(&key).is_none() {
+                batch = batch.put(Draft::in_form(key, kinds::SIGNAL, address.place, &SignalRow { sort, at: self.cx.at }).map_err(|_| unreadable("the signal row"))?);
+            }
+        }
+        Ok(Answer { batch, ..Answer::default() })
     }
 }
 
