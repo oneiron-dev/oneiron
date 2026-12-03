@@ -1,0 +1,150 @@
+//! The declaration of the tools pack: everything the core carries it by. Data only.
+
+use crate::bounds::ParseBounds;
+use crate::{PACK, effects, form_names as form, keys, kinds, ports, purposes, verbs, words};
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, REVERSIBLE_WORK, STANDING_GRANT_WORK};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value};
+use core_pack_api::rows::store::{KindDecl, Shape};
+use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
+use std::collections::BTreeMap;
+
+pub const VERSION: Version = Version::new(0, 1, 0);
+
+/// The text for models that says what the pack is for.
+pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
+/// The screen's phrase lists, one phrase a line (old vault policy: `hiddenInstructions`, `parameterInjection`).
+pub const HIDDEN_INSTRUCTIONS: &str = include_str!("../phrases/hidden_instructions.txt");
+pub const PARAMETER_INJECTION: &str = include_str!("../phrases/parameter_injection.txt");
+
+/// The pack's declaration.
+pub fn declaration() -> Declaration {
+    let mut d = Declaration::new(PACK, VERSION);
+    d.body = BodyForm::Compiled;
+    d.kinds = declared_kinds();
+    d.effects = vec![EffectDecl { name: effects::SERVER_ROWS, guarded: false }, EffectDecl { name: effects::CALL, guarded: false }];
+    d.verbs = declared_verbs();
+    d.keys = declared_keys();
+    d.ports_offered = vec![module_port(), exit_port()];
+    d.words = Words {
+        purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(),
+        receipt_words: words::RECEIPT_WORDS.to_vec(),
+        error_words: words::ERROR_WORDS.to_vec(),
+        role_presets: role_presets(),
+    };
+    // The work no person starts: the entry at which the core tells the outcome of a call that left.
+    d.grant_asked = GrantAsked { powers: [verbs::CALL_SETTLE].into_iter().collect() };
+    d.files = vec![
+        FileDecl::of("PACK.md", PACK_TEXT),
+        FileDecl::of("phrases/hidden_instructions.txt", HIDDEN_INSTRUCTIONS.as_bytes()),
+        FileDecl::of("phrases/parameter_injection.txt", PARAMETER_INJECTION.as_bytes()),
+    ];
+    // The table of outside requests holds no row: a server's host is known only when the Owner types it, and a
+    // request to a host no row names does not leave (the brief's need G19).
+    d
+}
+
+/// The kinds: three tables of the pack's own. A server's tools and its receipt are keyed under its stored id and
+/// go with its delete and its erase.
+// CHOICE[tables]: a server and a tool are plain tables because their state changes in place; the design says "record".
+fn declared_kinds() -> Vec<KindDecl> {
+    let table = |name: Name| KindDecl::new(name.clone(), name, Shape::Table);
+    vec![KindDecl { erased_with: vec![kinds::TOOL, kinds::QUALIFICATION], ..table(kinds::SERVER) }, table(kinds::TOOL), table(kinds::QUALIFICATION)]
+}
+
+/// The port a module pack fills: three operations inside the vault.
+fn module_port() -> PortDecl {
+    PortDecl::new(ports::MODULE, form::MODULE_PLAN, form::MODULE_PLANNED)
+        .with(PortOperation::new(ports::MODULE_DESCRIBE, Reach::Inside, form::MODULE_DESCRIBE, form::MODULE_DESCRIBED))
+        .with(PortOperation::new(ports::MODULE_PLAN, Reach::Inside, form::MODULE_PLAN, form::MODULE_PLANNED))
+        .with(PortOperation::new(ports::MODULE_READ_BACK, Reach::Inside, form::MODULE_READ_BACK, form::MODULE_READ_BACK_ANSWER))
+}
+
+/// The port a request to a server leaves through: a reading call answers inside the act; a writing call leaves
+/// after the commit and its outcome is told.
+fn exit_port() -> PortDecl {
+    PortDecl::new(ports::EXIT, form::REQUEST_FRAME, form::FAR_ANSWER)
+        .with(PortOperation::new(ports::EXIT_READ, Reach::ReadOutside, form::REQUEST_FRAME, form::FAR_ANSWER))
+        .with(PortOperation::new(ports::EXIT_EFFECT, Reach::EffectOutside, form::REQUEST_FRAME, form::FAR_ANSWER))
+}
+
+/// The verbs. Every one acts at the call's place.
+fn declared_verbs() -> Vec<VerbDecl> {
+    let rows = &[effects::SERVER_ROWS];
+    let write = |name: Name, input: Name, output: Name, undo: Undo| VerbDecl::write(name, input, output, REVERSIBLE_WORK, undo, rows);
+    let by = |verb: Name| Undo::ByVerb { verb };
+    // A registration lists (a module answers inside the vault; a description file is handed in), resolves and
+    // screens tool by tool, and drafts the slate. What it wrote is taken back by `tools.remove`.
+    let mut register = write(verbs::REGISTER, form::REGISTER_ARGS, form::SERVER_ANSWER, by(verbs::REMOVE)).calling(ports::MODULE, ports::MODULE_DESCRIBE);
+    register.losses = vec![Loss::SecretLeaving];
+    let admit = write(verbs::ADMIT, form::ADMIT_ARGS, form::SERVER_ANSWER, by(verbs::DISABLE));
+    // Outside text reaches a reader that the screen would have kept it from.
+    let mut admit_flagged = write(verbs::ADMIT_FLAGGED, form::ADMIT_FLAGGED_ARGS, form::TOOL_ANSWER, by(verbs::DISABLE));
+    admit_flagged.losses = vec![Loss::SecretLeaving];
+    // An attestation is taken back by nothing here: a changed declaration ends it, a new one replaces it.
+    let attest = write(verbs::ATTEST, form::ATTEST_ARGS, form::SERVER_ANSWER, Undo::Unstated);
+    let refresh = write(verbs::REFRESH, form::REFRESH_ARGS, form::SERVER_ANSWER, Undo::Unstated).calling(ports::MODULE, ports::MODULE_DESCRIBE);
+    // Neither restores what the other changed: a disabled server is switched on by a new registration's slate.
+    let disable = write(verbs::DISABLE, form::SERVER_REF, form::SERVER_ANSWER, Undo::Unstated);
+    let remove = write(verbs::REMOVE, form::SERVER_REF, form::SERVER_ANSWER, Undo::Unstated);
+    // CHOICE[call-class]: the three call verbs. A reading tool is a read: its answer arrives inside the act and is
+    // not kept. A writing tool leaves as an effect; what the server did cannot be taken back from here.
+    let call_read = VerbDecl::read(verbs::CALL_READ, form::CALL_ARGS, form::CALL_REPLY).calling(ports::EXIT, ports::EXIT_READ).calling(ports::MODULE, ports::MODULE_PLAN);
+    let leaving = |verb: VerbDecl| {
+        let mut verb = verb.calling(ports::EXIT, ports::EXIT_EFFECT).calling(ports::MODULE, ports::MODULE_PLAN);
+        verb.on_outcome = Some(verbs::CALL_SETTLE);
+        verb
+    };
+    let call_write = leaving(VerbDecl::write(verbs::CALL_WRITE, form::CALL_ARGS, form::CALL_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &[effects::CALL]));
+    let mut call_destructive = leaving(VerbDecl::write(verbs::CALL_DESTRUCTIVE, form::CALL_ARGS, form::CALL_ANSWER, DELETE_ITEMS, Undo::OneWay, &[effects::CALL]));
+    call_destructive.losses = vec![Loss::DataWithNoCopy];
+    let settle = VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(verbs::CALL_SETTLE, form::OUTCOME_TOLD, form::NOTHING, STANDING_GRANT_WORK, Undo::OneWay, rows) }.calling(ports::MODULE, ports::MODULE_READ_BACK);
+    vec![
+        register,
+        admit,
+        admit_flagged,
+        attest,
+        refresh,
+        disable,
+        remove,
+        call_read,
+        call_write,
+        call_destructive,
+        settle,
+        VerbDecl::read(verbs::CATALOG, form::CATALOG_ARGS, form::CATALOG),
+        VerbDecl::read(verbs::DESCRIBE, form::TOOL_REF, form::TOOL_DESCRIBED),
+    ]
+}
+
+/// The Setting keys. The three that guard outside text steering an agent, a secret leaving and data with no copy
+/// are RISKY; the cadence and the parsers' bounds are NORMAL.
+fn declared_keys() -> Vec<KeyDecl> {
+    let b = ParseBounds::default();
+    let entries = [
+        ("document_bytes", b.document_bytes),
+        ("schema_bytes", b.schema_bytes),
+        ("manifest_bytes", b.manifest_bytes),
+        ("reply_bytes", b.reply_bytes),
+        ("schema_depth", b.schema_depth),
+        ("ref_depth", b.ref_depth),
+        ("nodes", b.nodes),
+    ];
+    let bounds = Value::Map(entries.iter().map(|(name, n)| (name.to_string(), Value::Int(*n as i64))).collect::<BTreeMap<_, _>>());
+    vec![
+        KeyDecl::new(keys::CALL_UNQUALIFIED, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter).risky(),
+        KeyDecl::new(keys::DESTRUCTIVE_PREVIEW, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).risky(),
+        KeyDecl::new(keys::SCREEN_ON, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).risky(),
+        KeyDecl::new(keys::REFRESH_EVERY_S, Value::Int(0), Value::Int(0), CompareRule::NotComparable),
+        KeyDecl::new(keys::PARSE_BOUNDS, bounds.clone(), bounds, CompareRule::NotComparable),
+    ]
+}
+
+/// Who may do what by default: a member reads the catalog and calls; an admin also registers, refreshes and
+/// switches off. Attesting and admitting a flagged tool are the Owner's own acts (the body checks).
+fn role_presets() -> Vec<RolePreset> {
+    use core_pack_api::decls::grant::roles::{ADMIN, MEMBER};
+    use verbs::*;
+    let member = vec![CATALOG, DESCRIBE, CALL_READ, CALL_WRITE, CALL_DESTRUCTIVE];
+    let admin: Vec<Name> = member.iter().cloned().chain([REGISTER, ADMIT, REFRESH, DISABLE, REMOVE]).collect();
+    vec![RolePreset { role: ADMIN, powers: admin }, RolePreset { role: MEMBER, powers: member }]
+}

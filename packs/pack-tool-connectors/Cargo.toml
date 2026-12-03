@@ -28,3 +28,8 @@ icu_normalizer = { version = "2.2", default-features = false, features = ["compi
 unicode-script = "0.5"
 http = "1"
 httpdate = "1"
+
+[dev-dependencies]
+core-pack = { workspace = true }
+proofs-host = { workspace = true }
+proptest = { workspace = true }

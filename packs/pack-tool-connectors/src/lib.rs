@@ -1,8 +1,22 @@
-//! Tool connectors. The pure parts, ported ahead of the declaration and the body (see `PORTED.md`).
+//! The **tools** pack: tools that somebody else declares (a tool server, an API with a description file, a typed
+//! module of a named platform) become things an agent of the vault can call.
+//!
+//! The one decision it hides: what of a server's own description is believed. A server is a row with a life
+//! (`pending`, `stamped`, `active`, `disabled`, `removed`); each of its tools is a row as the screen resolved it,
+//! with the hash of exactly that; a call names the hash it was planned against and is refused when the row has
+//! moved on. The direction is outward only.
+//!
+//! A host adds the pack with two calls: [`declaration`] and [`body`]. Where to look: [`kinds`], [`verbs`], [`keys`],
+//! [`ports`] and [`words`] are every name the pack declares; `declaration.rs` is the declaration item by item;
+//! `forms.rs` is every input, output, row and port form; `body/` is one module per group of verbs; the other
+//! modules are the pure parts (`PORTED.md` lists them with the old files they stand for).
 
+mod body;
 pub mod bounds;
+mod declaration;
 pub mod declaration_drift;
 pub mod declaration_staging;
+pub mod forms;
 pub mod http_call;
 pub mod http_operation;
 pub mod issuer_metadata;
@@ -13,3 +27,194 @@ pub mod screening;
 pub mod tool_schema;
 pub mod translate;
 pub mod typescript;
+
+#[cfg(test)]
+mod tests;
+
+pub use body::{ToolsBody, server_id, server_key, tool_key};
+pub use declaration::{PACK_TEXT, VERSION, declaration};
+
+use core_pack_api::base::register::Name;
+
+/// The pack's own name: every name it declares sits under it.
+pub const PACK: Name = Name::new("tools");
+
+/// The compiled body a host adds beside [`declaration`].
+pub fn body() -> ToolsBody {
+    ToolsBody::new()
+}
+
+/// Its kinds of row. Each is a table of the pack's own, named as the kind.
+pub mod kinds {
+    use core_pack_api::base::register::Name;
+    /// One server: its transport, the pinned revision of its protocol, its state, the hash of its declaration as
+    /// screened. Key: the server's id ([`crate::server_key`]).
+    pub const SERVER: Name = Name::new("tools.server");
+    /// One tool as resolved and screened. Key: the server's stored id, then `/tool/`, then the hex of the name's
+    /// fingerprint ([`crate::tool_key`]). It goes with its server.
+    pub const TOOL: Name = Name::new("tools.tool");
+    /// The receipt of the Owner's attestation, or of a run of the probes: hashes, a revision, a moment. Key: the
+    /// server's stored id, then `/qualification`. It goes with its server.
+    pub const QUALIFICATION: Name = Name::new("tools.qualification");
+}
+
+/// Its verbs. A verb's name is also the power its caller needs.
+pub mod verbs {
+    use core_pack_api::base::register::Name;
+    pub const REGISTER: Name = Name::new("tools.register");
+    pub const ADMIT: Name = Name::new("tools.admit");
+    pub const ADMIT_FLAGGED: Name = Name::new("tools.admit_flagged");
+    pub const ATTEST: Name = Name::new("tools.attest");
+    pub const REFRESH: Name = Name::new("tools.refresh");
+    // CHOICE[call-class]: one verb for each class a slate can give, until a verb's class can be read from a row (G27).
+    pub const CALL_READ: Name = Name::new("tools.call.read");
+    pub const CALL_WRITE: Name = Name::new("tools.call.write");
+    pub const CALL_DESTRUCTIVE: Name = Name::new("tools.call.destructive");
+    /// The entry at which the core tells the outcome of a call that left as an effect. Only the core calls it.
+    pub const CALL_SETTLE: Name = Name::new("tools.call.settle");
+    pub const DISABLE: Name = Name::new("tools.disable");
+    pub const REMOVE: Name = Name::new("tools.remove");
+    pub const CATALOG: Name = Name::new("tools.catalog");
+    pub const DESCRIBE: Name = Name::new("tools.describe");
+}
+
+/// Its Settings.
+pub mod keys {
+    use core_pack_api::base::register::Name;
+    /// RISKY. False: a server is called only after its probes passed or the Owner attested it.
+    pub const CALL_UNQUALIFIED: Name = Name::new("tools.call.unqualified");
+    /// RISKY. True: a destructive tool shows what it would do and runs only on an explicit call.
+    pub const DESTRUCTIVE_PREVIEW: Name = Name::new("tools.destructive.preview");
+    /// RISKY. True: a server's text reaches no reader before the screen.
+    pub const SCREEN_ON: Name = Name::new("tools.screen.on");
+    /// NORMAL. Seconds between two listings of a server; 0: only when asked.
+    pub const REFRESH_EVERY_S: Name = Name::new("tools.refresh.every_s");
+    /// NORMAL. The bounds of the parsers, by name ([`crate::bounds::ParseBounds`]).
+    pub const PARSE_BOUNDS: Name = Name::new("tools.parse.bounds");
+}
+
+/// The ports: the one it offers to module packs, the one a request leaves the vault through, and the names of its
+/// forms.
+pub mod ports {
+    use core_pack_api::base::register::Name;
+    /// A typed module of a named platform: a pack fills it, named by the server's row.
+    pub const MODULE: Name = Name::new("tools.module");
+    /// The module's tools with their shapes, classes and request shapes.
+    pub const MODULE_DESCRIBE: Name = Name::new("tools.module.describe");
+    /// One call of one tool, as the requests that make it.
+    pub const MODULE_PLAN: Name = Name::new("tools.module.plan");
+    /// The check after a write: what became of it.
+    pub const MODULE_READ_BACK: Name = Name::new("tools.module.read_back");
+    /// The host's transport: a request to a server leaves through it.
+    pub const EXIT: Name = Name::new("tools.exit");
+    /// A call of a reading tool: the answer arrives inside the act.
+    pub const EXIT_READ: Name = Name::new("tools.exit.read");
+    /// A call of a writing or destructive tool: it leaves after the act's commit and its outcome is told.
+    pub const EXIT_EFFECT: Name = Name::new("tools.exit.effect");
+}
+
+/// The names of the forms (`forms.rs` holds the types).
+pub mod form_names {
+    use core_pack_api::base::register::Name;
+    pub const NOTHING: Name = Name::new("tools.form.nothing");
+    pub const REGISTER_ARGS: Name = Name::new("tools.form.register_args");
+    pub const SERVER_REF: Name = Name::new("tools.form.server_ref");
+    pub const SERVER_ANSWER: Name = Name::new("tools.form.server_answer");
+    pub const ADMIT_ARGS: Name = Name::new("tools.form.admit_args");
+    pub const ADMIT_FLAGGED_ARGS: Name = Name::new("tools.form.admit_flagged_args");
+    pub const TOOL_ANSWER: Name = Name::new("tools.form.tool_answer");
+    pub const ATTEST_ARGS: Name = Name::new("tools.form.attest_args");
+    pub const REFRESH_ARGS: Name = Name::new("tools.form.refresh_args");
+    pub const CALL_ARGS: Name = Name::new("tools.form.call_args");
+    pub const CALL_REPLY: Name = Name::new("tools.form.call_reply");
+    pub const CALL_ANSWER: Name = Name::new("tools.form.call_answer");
+    pub const OUTCOME_TOLD: Name = Name::new("tools.form.outcome_told");
+    pub const CATALOG_ARGS: Name = Name::new("tools.form.catalog_args");
+    pub const CATALOG: Name = Name::new("tools.form.catalog");
+    pub const TOOL_REF: Name = Name::new("tools.form.tool_ref");
+    pub const TOOL_DESCRIBED: Name = Name::new("tools.form.tool_described");
+    pub const MODULE_DESCRIBE: Name = Name::new("tools.form.module_describe");
+    pub const MODULE_DESCRIBED: Name = Name::new("tools.form.module_described");
+    pub const MODULE_PLAN: Name = Name::new("tools.form.module_plan");
+    pub const MODULE_PLANNED: Name = Name::new("tools.form.module_planned");
+    pub const MODULE_READ_BACK: Name = Name::new("tools.form.module_read_back");
+    pub const MODULE_READ_BACK_ANSWER: Name = Name::new("tools.form.module_read_back_answer");
+    pub const REQUEST_FRAME: Name = Name::new("tools.form.request_frame");
+    pub const FAR_ANSWER: Name = Name::new("tools.form.far_answer");
+}
+
+/// Its effects, by declared name.
+pub mod effects {
+    use core_pack_api::base::register::Name;
+    /// The rows of a server, its tools and its receipt.
+    pub const SERVER_ROWS: Name = Name::new("tools.server_rows");
+    /// The call of a tool that changes something at the server.
+    pub const CALL: Name = Name::new("tools.call");
+}
+
+/// The purposes of its fingerprints.
+pub mod purposes {
+    use core_pack_api::base::fingerprint::Purpose;
+    /// A server's id: the place it was registered at and its name.
+    pub const SERVER: Purpose = Purpose::new("tools.server_id");
+    /// The part of a tool's key that stands for its name.
+    pub const TOOL_NAME: Purpose = Purpose::new("tools.tool_name");
+    /// A tool's hash: everything the screen saw of it.
+    pub const TOOL_HASH: Purpose = Purpose::new("tools.tool_hash");
+    /// A server's declaration hash: its revision and the hashes of its tools.
+    pub const DECLARATION: Purpose = Purpose::new("tools.declaration_hash");
+    pub const ALL: [Purpose; 4] = [SERVER, TOOL_NAME, TOOL_HASH, DECLARATION];
+}
+
+/// The words its acts end in, and the words its refusals name.
+pub mod words {
+    use core_pack_api::base::register::Name;
+    pub const REGISTERED: Name = Name::new("tools.registered");
+    pub const FLAGGED: Name = Name::new("tools.flagged");
+    pub const ADMITTED: Name = Name::new("tools.admitted");
+    pub const OWNER_ATTESTED: Name = Name::new("tools.owner_attested");
+    pub const STAGED: Name = Name::new("tools.staged");
+    pub const CALLED: Name = Name::new("tools.called");
+    pub const RECEIPT_WORDS: [Name; 6] = [REGISTERED, FLAGGED, ADMITTED, OWNER_ATTESTED, STAGED, CALLED];
+
+    /// The server is not active, its tool is not admitted, or neither the probes nor the Owner vouched for it
+    /// (the Setting `tools.call.unqualified` lets a call through without).
+    pub const NOT_ADMITTED: Name = Name::new("tools.not_admitted");
+    /// The call names another hash than the tool's row holds: the text names the current one.
+    pub const STALE_HASH: Name = Name::new("tools.stale_hash");
+    /// A schema that does not resolve cannot be built into a call; it is never lifted.
+    pub const UNRESOLVED_SCHEMA: Name = Name::new("tools.unresolved_schema");
+    pub const INPUT_UNREADABLE: Name = Name::new("tools.input_unreadable");
+    pub const NO_SUCH_SERVER: Name = Name::new("tools.no_such_server");
+    pub const NO_SUCH_TOOL: Name = Name::new("tools.no_such_tool");
+    pub const NO_SUCH_ENTRY: Name = Name::new("tools.no_such_entry");
+    /// The tool's row gives another class than the verb called: the text names the verb to call.
+    pub const WRONG_CLASS: Name = Name::new("tools.wrong_class");
+    /// Only the Owner, by his own call, attests a server or admits a flagged tool.
+    pub const OWNER_ONLY: Name = Name::new("tools.owner_only");
+    /// The whole listing is refused: a name listed twice, every tool tripped, a document that does not translate.
+    pub const LISTING_REFUSED: Name = Name::new("tools.listing_refused");
+    /// The transport is named and not built (a child process waits for the runner of fenced programs).
+    pub const TRANSPORT_NOT_BUILT: Name = Name::new("tools.transport_not_built");
+    /// The slate named is not the accepted slate of this server.
+    pub const SLATE_NOT_ACCEPTED: Name = Name::new("tools.slate_not_accepted");
+    /// A destructive tool was called without `explicit`, while `tools.destructive.preview` is on.
+    pub const PREVIEW_FIRST: Name = Name::new("tools.preview_first");
+    /// The server answered in a way that is no tool reply.
+    pub const REPLY_UNREADABLE: Name = Name::new("tools.reply_unreadable");
+    pub const ERROR_WORDS: [Name; 13] = [
+        NOT_ADMITTED,
+        STALE_HASH,
+        UNRESOLVED_SCHEMA,
+        INPUT_UNREADABLE,
+        NO_SUCH_SERVER,
+        NO_SUCH_TOOL,
+        NO_SUCH_ENTRY,
+        WRONG_CLASS,
+        OWNER_ONLY,
+        LISTING_REFUSED,
+        TRANSPORT_NOT_BUILT,
+        SLATE_NOT_ACCEPTED,
+        PREVIEW_FIRST,
+    ];
+}

@@ -3899,12 +3899,15 @@ dependencies = [
 name = "pack-tool-connectors"
 version = "0.0.1"
 dependencies = [
+ "core-pack",
  "core-pack-api",
  "http",
  "httpdate",
  "icu_normalizer",
  "jsonschema",
  "postcard",
+ "proofs-host",
+ "proptest",
  "regex",
  "serde",
  "serde_json",
