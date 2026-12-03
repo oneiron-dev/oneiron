@@ -7,7 +7,7 @@ export is cut by entry (way 1) where no entry a given conversation was read from
 way (2) (see "Which way each format keeps a file" below). The reading's door with a LANDED channel ran red at its
 premise (landed 0, left out 2: both conversations `ReadersNotKept`) and waits on G120. Measured on the builders'
 machine (JOBS=4, load 29 to 41): check after a one-line edit 1.05 s, 1.15 s; the tests this change reaches 94 (53 in
-`src/`, 41 through the Gate in ONE binary), run 3.2 s; lines of Rust 12,912 (2,947 in `tests/` and the test modules of `src/`); this run
+`src/`, 41 through the Gate in ONE binary), run 3.2 s; lines of Rust 12,912 (3,270 of them in test files); this run
 added 56 lines of code (7 taken out) and 75 of tests (2 taken out). No ported rule changed: the decoder's refusals
 and bounds are as they were; it only records what it read.
 
