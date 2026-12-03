@@ -3464,6 +3464,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-lane-economy"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "pack-gpu-jobs",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "pack-lens"
 version = "0.0.1"
 dependencies = [
@@ -3919,6 +3935,27 @@ dependencies = [
  "serde",
  "serde_json",
  "url",
+]
+
+[[package]]
+name = "pack-source-import"
+version = "0.0.1"
+dependencies = [
+ "chrono",
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "pack-mail",
+ "pack-tasks",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "zip",
 ]
 
 [[package]]
