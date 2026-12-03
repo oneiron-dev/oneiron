@@ -172,6 +172,7 @@ pub(crate) fn server_answer(server: Id, row: &ServerRow, tools: &[ToolRow]) -> S
         dropped: count(ToolState::Dropped),
         slate_waiting: row.slate_waiting,
         rules_not_run: tools.iter().flat_map(|tool| tool.rules_not_run.iter().cloned()).collect::<std::collections::BTreeSet<_>>().into_iter().collect(),
+        skipped: 0,
     }
 }
 

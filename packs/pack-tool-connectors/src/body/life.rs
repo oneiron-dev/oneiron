@@ -160,7 +160,7 @@ impl ToolsBody {
             None => super::new_server_id(cx),
         };
         let listing = self.list(cx, core, server, args.login, &args.transport, None, &args.revision, &args.document)?;
-        let revision = listing.revision.clone();
+        let (revision, skipped) = (listing.revision.clone(), listing.skipped);
         let tools = self.screen(cx, listing, &BTreeMap::new())?;
         all_flagged(&tools)?;
         let mut row = ServerRow { name: args.name, transport: args.transport, revision: revision.clone(), state: ServerState::Pending, declaration_hash: declaration_hash(&revision, &tools), qualified_for: None, slate: None, slate_waiting: None, login: args.login };
@@ -174,7 +174,7 @@ impl ToolsBody {
             }
         }
         // A name is one server at one place: a server of this name stands at exactly the act's place.
-        Ok(self.answer(cx, cx.place, server, &row, tools, batch)?)
+        Ok(self.answer(cx, cx.place, server, &row, tools, batch, skipped)?)
     }
 
     /// When the pack's own job lists this server again: after `tools.refresh.every_s`, for a server whose listing
@@ -216,12 +216,12 @@ impl ToolsBody {
     /// set after the registration takes hold at the server's next move, and a cadence set to 0 ends at the next
     /// firing. `at`: the place the server was registered at. Every row of a server is changed there, whatever
     /// place inside it or containing it the act was called at: a caller of that place keeps reading its server.
-    fn answer(&self, cx: &ActContext, at: Place, server: Id, row: &ServerRow, tools: Vec<ToolRow>, mut batch: Batch) -> Result<Answer, Refusal> {
+    fn answer(&self, cx: &ActContext, at: Place, server: Id, row: &ServerRow, tools: Vec<ToolRow>, mut batch: Batch, skipped: u32) -> Result<Answer, Refusal> {
         batch = batch.put(put(server_key(server), kinds::SERVER, at, row)?);
         for tool in &tools {
             batch = batch.put(put(tool_key(server, &tool.name), kinds::TOOL, at, tool)?);
         }
-        let answer = server_answer(server, row, &tools);
+        let answer = ServerAnswer { skipped, ..server_answer(server, row, &tools) };
         let word = if row.slate_waiting.is_some() && row.slate.is_some() {
             words::STAGED
         } else if answer.flagged > 0 {
@@ -249,6 +249,7 @@ impl ToolsBody {
         let binds: Vec<RowKey> = std::iter::once(server_key(args.server)).chain(stored.iter().map(|(key, _, _)| key.clone())).collect();
         let mut old: BTreeMap<String, ToolRow> = stored.into_iter().map(|(_, _, tool)| (tool.name.clone(), tool)).collect();
         let listing = self.list(cx, core, args.server, row.login, &row.transport, Some(&row.revision), &row.revision, &args.document)?;
+        let skipped = listing.skipped;
         if listing.revision != row.revision {
             return Err(refuse(words::LISTING_REFUSED, "the revision of the protocol changed: that is a new registration").into());
         }
@@ -318,7 +319,7 @@ impl ToolsBody {
             // The slate that waited was drafted from the listing before this one: it admits nothing any more.
             row.slate_waiting = None;
         }
-        Ok(self.answer(cx, at.place, args.server, &row, tools, Batch::new())?)
+        Ok(self.answer(cx, at.place, args.server, &row, tools, Batch::new(), skipped)?)
     }
 
     /// Admits what the accepted slate of this server names. Nothing of the input is believed but the two ids.
@@ -335,7 +336,7 @@ impl ToolsBody {
         let tools = self.in_force_by(core, args.server, args.slate, tool_rows(cx, view, args.server).into_iter().map(|(_, _, tool)| tool).collect())?;
         (row.slate, row.slate_waiting) = (Some(args.slate), None);
         row.state = if row.qualified_for == Some(row.declaration_hash) { ServerState::Active } else { ServerState::Stamped };
-        Ok(self.answer(cx, at.place, args.server, &row, tools, Batch::new())?)
+        Ok(self.answer(cx, at.place, args.server, &row, tools, Batch::new(), 0)?)
     }
 
     /// The Owner admits a tool the screen kept out, exactly as he saw it (old pull requests 8903 and 8916): the
@@ -361,7 +362,7 @@ impl ToolsBody {
         let tools = self.propose(core, args.server, &mut row, tools, binds)?;
         let lifted = tools.iter().find(|t| t.name == lifted.name).cloned().unwrap_or(lifted);
         let output = encode(&ToolAnswer { server: args.server, hash: lifted.hash, state: lifted.state });
-        let answer = self.answer(cx, at.place, args.server, &row, tools, Batch::new())?;
+        let answer = self.answer(cx, at.place, args.server, &row, tools, Batch::new(), 0)?;
         Ok(Answer { output, ..answer }.ending_in(words::STAGED))
     }
 

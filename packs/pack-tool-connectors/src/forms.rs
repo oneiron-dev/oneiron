@@ -218,6 +218,9 @@ pub struct ServerAnswer {
     /// The rules of the screen that did not run on some tool of the server (`ToolRow::rules_not_run`, all tools
     /// together): no tool is clean of them.
     pub rules_not_run: Vec<String>,
+    /// How many operations of the description file the translator made no tool for, at this listing (0 for any
+    /// other move): a count, never their text.
+    pub skipped: u32,
 }
 
 /// The input of `tools.admit`: the accepted slate of this server, by its id.

@@ -63,6 +63,9 @@ pub(crate) fn list_pages(mut page: impl FnMut(u64, Value) -> Result<(Vec<Listed>
 pub(crate) struct Listing {
     pub revision: String,
     pub tools: Vec<Listed>,
+    /// How many operations of a description file the translator left out (a method no tool is made for, media
+    /// alone): a count, never their text, which the screen did not read.
+    pub skipped: u32,
 }
 
 /// The host and the path of an endpoint: an `https` address with a host, the default port and no login in it. A
@@ -208,7 +211,7 @@ impl ToolsBody {
                         stays_inside: t.sends_outward == Some(false),
                     })
                     .collect();
-                Ok(Listing { revision: described.revision, tools })
+                Ok(Listing { revision: described.revision, tools, skipped: 0 })
             }
             Transport::Described { endpoint } => {
                 endpoint_parts(endpoint)?;
@@ -230,7 +233,7 @@ impl ToolsBody {
                         stays_inside: false,
                     })
                     .collect();
-                Ok(Listing { revision: translation.revision, tools })
+                Ok(Listing { revision: translation.revision, tools, skipped: u32::try_from(translation.skipped.len()).unwrap_or(u32::MAX) })
             }
             Transport::Requests { endpoint } => {
                 let revision = pinned.unwrap_or(asked_revision);
@@ -243,7 +246,7 @@ impl ToolsBody {
                     }
                     Ok(read_tool_server_listing(far.header("content-type"), &far.body, number, &bounds).map_err(refused)?)
                 })?;
-                Ok(Listing { revision: revision.to_owned(), tools })
+                Ok(Listing { revision: revision.to_owned(), tools, skipped: 0 })
             }
             Transport::ChildProcess => Err(refuse(words::TRANSPORT_NOT_BUILT, "a server that is a child process waits for the runner of fenced programs").into()),
         }
