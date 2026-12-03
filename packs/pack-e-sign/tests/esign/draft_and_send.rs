@@ -240,3 +240,33 @@ fn a_request_sent_on_one_copy_and_edited_as_a_draft_on_another_is_not_discarded_
     let voided: RequestState = vault.owner(verbs::VOID, &VoidArgs { request, reason: "sent on one copy, edited on another".to_string() }, home());
     assert_eq!(voided.status, Status::Voided, "the sender ends it by a void");
 }
+
+/// The owner's ruling on staged bytes: an act's staged sum has no bound, so the pack keeps none of its own. An
+/// item longer than the old ceiling of 256 MiB is drafted, frozen whole and read across the parts it is kept in.
+#[test]
+fn an_item_longer_than_the_old_ceiling_of_256_mib_is_frozen_whole_and_read_across_its_parts() {
+    const PART: usize = 64 << 20;
+    let mut vault = vault();
+    let signer = vault.let_in("signer-a", Some(home()));
+    let document = document(&vault, false, &[("signer-a", &signer)], 3_600);
+    // One byte past the old ceiling, and no two parts alike: each part begins with its own number.
+    let mut bytes = vec![0u8; (256 << 20) + 1];
+    for (number, part) in bytes.chunks_mut(PART).enumerate() {
+        part[0] = b'0' + number as u8;
+    }
+    bytes[..5].copy_from_slice(b"%PDF-");
+    let (len, whole) = (bytes.len() as u64, BlobHash::of(&bytes).0);
+    let drafted: RequestState = vault.owner(verbs::DRAFT, &DraftArgs { document, originals: vec![Original::Pdf(bytes)] }, home());
+    let request = drafted.request;
+    let (answer, _) = done(vault.owner_answer(verbs::SEND, &RequestRef { request }, home()), &verbs::SEND);
+    assert_eq!(proofs_host::decode::<RequestState>(&answer).status, Status::Pending, "the request is sent with its item frozen");
+    let seen = shown(&mut vault, request);
+    assert_eq!(seen.document.items, [EsignItem { sha256: whole, len }], "the item is named whole: its own hash and its whole length");
+    let mut read = |from: u64, len: u64| -> Vec<u8> { done(vault.call_as(&signer.key, verbs::ITEM_READ, &ItemRange { request, item: 0, from, len }, home()), &verbs::ITEM_READ).0 };
+    // A stretch over the end of the first part, and the last two bytes: the fifth part holds one byte.
+    assert_eq!(read(PART as u64 - 2, 4), [0, 0, b'1', 0], "a stretch is read across two parts");
+    assert_eq!(read(len - 2, 2), [0, b'4'], "the last part is the one byte past the old ceiling");
+    let key = [request.to_stored().as_slice(), b"/item/", &0u32.to_be_bytes()].concat();
+    let rows: Vec<ItemRow> = vault.stored_rows().into_iter().filter(|(row, _)| row.table == kinds::ITEM && row.key == key).filter_map(|(_, row)| row.read_in_form().ok()).collect();
+    assert_eq!((rows[0].hash, rows[0].len, rows[0].parts.len()), (whole, len, 5), "the item's row names the whole and its five parts");
+}

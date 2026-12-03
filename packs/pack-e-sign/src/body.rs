@@ -21,8 +21,47 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The most bytes one frozen item is taken with: a ceiling in code (the old engine's bound on a PDF, 256 MiB).
-pub const ORIGINAL_BYTES_AT_MOST: usize = 256 << 20;
+/// The most bytes of one staged part of what a row keeps: the core's bound on one staging as it ships (64 MiB).
+/// A vault that sets that bound lower hears the core's own refusal, which names its Setting. The sum has no bound
+/// of this pack's: an item and a sealed copy of any length are kept whole, part by part.
+pub const PART_BYTES: usize = 64 << 20;
+
+/// Stages the bytes a row keeps: in one staging while they fit one part, else part by part. Answers the hash of
+/// the whole and the hash of each part (none where the whole is the one part).
+fn stage_kept(core: &dyn CoreCalls, bytes: &[u8]) -> Result<([u8; 32], Vec<[u8; 32]>), Refusal> {
+    if bytes.len() <= PART_BYTES {
+        return Ok((core.stage_blob(bytes)?.0, Vec::new()));
+    }
+    let parts = bytes.chunks(PART_BYTES).map(|part| Ok(core.stage_blob(part)?.0)).collect::<Result<Vec<_>, Refusal>>()?;
+    Ok((BlobHash::of(bytes).0, parts))
+}
+
+/// `batch` with every staged part of the bytes bound to the row at `key`, which the same batch puts.
+fn bind_kept(batch: Batch, key: &RowKey, hash: [u8; 32], parts: &[[u8; 32]]) -> Batch {
+    let whole = [hash];
+    let staged = if parts.is_empty() { &whole[..] } else { parts };
+    staged.iter().fold(batch, |batch, part| batch.use_blob(key.clone(), BlobHash(*part)))
+}
+
+/// A stretch of the bytes the row at `key` keeps, read across its parts. A stretch that ends past the end is the
+/// core's to refuse: the last part is asked for what is left of it.
+fn read_kept(core: &dyn CoreCalls, view: &dyn View, key: &RowKey, hash: [u8; 32], parts: &[[u8; 32]], range: ByteRange) -> Result<Vec<u8>, Refusal> {
+    if parts.is_empty() {
+        return core.read_blob(view, key, &BlobHash(hash), range);
+    }
+    let (part, last) = (PART_BYTES as u64, parts.len() - 1);
+    let (mut bytes, mut at, end) = (Vec::new(), range.from, range.from.saturating_add(range.len));
+    for (number, hash) in parts.iter().enumerate() {
+        let starts = number as u64 * part;
+        let ends = if number == last { u64::MAX } else { starts + part };
+        if at < ends && at < end {
+            let len = end.min(ends) - at;
+            bytes.extend(core.read_blob(view, key, &BlobHash(*hash), ByteRange { from: at - starts, len })?);
+            at += len;
+        }
+    }
+    Ok(bytes)
+}
 
 pub struct EsignBody {
     declaration: Declaration,
@@ -430,7 +469,7 @@ impl EsignBody {
     fn original(&self, view: &dyn View, core: &dyn CoreCalls, request: &Loaded, item: u32) -> Result<Vec<u8>, Refusal> {
         let key = item_key(request.id, item);
         let kept = view.get(&key).and_then(|row| row.read_in_form::<ItemRow>().ok()).ok_or_else(|| refusal(words::VERSION_CHANGED, "a frozen item of the request is gone"))?;
-        core.read_blob(view, &key, &BlobHash(kept.hash), ByteRange { from: 0, len: kept.len })
+        read_kept(core, view, &key, kept.hash, &kept.parts, ByteRange { from: 0, len: kept.len })
     }
 
     /// A field on a page its item's PDF lacks is refused before anything is written, so that a sent request never
@@ -463,9 +502,6 @@ impl EsignBody {
         if !args.document.items.is_empty() {
             return Err(refusal(words::REQUEST_INVALID, "a draft names no item: its items are made from the bytes handed in"));
         }
-        if args.originals.iter().any(|original| matches!(original, Original::Pdf(bytes) if bytes.len() > ORIGINAL_BYTES_AT_MOST)) {
-            return Err(refusal(words::CEILING, format!("a frozen item holds at most {ORIGINAL_BYTES_AT_MOST} bytes")));
-        }
         // A PDF is taken as it is and never decoded here; a template is written by this pack, the same bytes every
         // time, and its unsafe content is refused by the template's own rules.
         let originals = args.originals.into_iter().map(|original| match original {
@@ -493,10 +529,11 @@ impl EsignBody {
         let mut batch = loaded.put_event(cx, view, core, self.event_kind(), EsignEvent::Drafted { document }, Batch::new())?;
         let id = loaded.id;
         for (item, bytes) in originals.iter().enumerate() {
-            let hash = core.stage_blob(bytes)?;
+            // The item is kept whole, whatever its length: staged part by part, each part bound to the item's row.
+            let (hash, parts) = stage_kept(core, bytes)?;
             let key = item_key(id, item as u32);
-            let kept = ItemRow { hash: hash.0, len: bytes.len() as u64 };
-            batch = batch.put(Draft::in_form(key.clone(), kinds::ITEM, cx.place, &kept).map_err(|_| unreadable("an item's row"))?).use_blob(key, hash);
+            let kept = ItemRow { hash, len: bytes.len() as u64, parts };
+            batch = bind_kept(batch.put(Draft::in_form(key.clone(), kinds::ITEM, cx.place, &kept).map_err(|_| unreadable("an item's row"))?), &key, hash, &kept.parts);
         }
         loaded.done(batch)
     }
@@ -718,7 +755,7 @@ impl EsignBody {
         let hash = core.stage_blob(&png)?;
         let image_ref = Id::of(purposes::SIGNATURE_IMAGE, &[&request.id.to_stored(), args.recipient.as_bytes(), &hash.0]).to_hex();
         let key = image_key(request.id, &args.recipient, &image_ref).ok_or_else(|| unreadable("the image's reference"))?;
-        let kept = ItemRow { hash: hash.0, len: png.len() as u64 };
+        let kept = ItemRow { hash: hash.0, len: png.len() as u64, parts: Vec::new() };
         let batch = Batch::new().put(Draft::in_form(key.clone(), kinds::SIGNATURE_IMAGE, request.place, &kept).map_err(|_| unreadable("an image's row"))?).use_blob(key, hash);
         Ok(Answer { output: encode(&SignaturePut { image_ref }), batch, ..Answer::default() })
     }
@@ -775,7 +812,7 @@ impl EsignBody {
             let Some(kept) = kept.filter(|kept| request.row.frozen.get(item as usize) == Some(&kept.hash)) else {
                 return Ok(Answer::default().then(NextMove::GiveUp { word: words::VERSION_CHANGED }));
             };
-            let original = core.read_blob(view, &key, &BlobHash(kept.hash), ByteRange { from: 0, len: kept.len })?;
+            let original = read_kept(core, view, &key, kept.hash, &kept.parts, ByteRange { from: 0, len: kept.len })?;
             let mut fields = Vec::new();
             for field in fields_of.remove(&item).unwrap_or_default() {
                 let Some(saved) = request.state.signatures.get(&field.id) else { continue };
@@ -826,11 +863,12 @@ impl EsignBody {
             if !checked.self_verify_ok || !coherent(&sealed, &checked, profile) {
                 return again(None);
             }
-            let hash = core.stage_blob(&sealed.bytes)?;
-            let row = SealedRow { item, event, hash: hash.0, len: sealed.bytes.len() as u64, achieved: sealed.achieved, rejected };
+            // A sealed copy is longer than its item: it is kept in parts as the item is.
+            let (hash, parts) = stage_kept(core, &sealed.bytes)?;
+            let row = SealedRow { item, event, hash, len: sealed.bytes.len() as u64, achieved: sealed.achieved, rejected, parts };
             let key = sealed_key(id, item, event);
-            batch = batch.expect(key.clone(), Expected::Absent).put(Draft::in_form(key.clone(), kinds::SEALED, request.place, &row).map_err(|_| unreadable("a sealed copy's row"))?).use_blob(key, hash);
-            hashes.push(hash.0);
+            batch = bind_kept(batch.expect(key.clone(), Expected::Absent).put(Draft::in_form(key.clone(), kinds::SEALED, request.place, &row).map_err(|_| unreadable("a sealed copy's row"))?), &key, hash, &row.parts);
+            hashes.push(hash);
             profiles.push(encode(&(sealed.requested, sealed.achieved, sealed.degraded)));
         }
         let batch = request.append(cx, view, core, self.event_kind(), EsignEvent::Sealed { rejected, item_sha256: hashes, item_profiles: profiles }, batch)?;
@@ -913,7 +951,7 @@ impl EsignBody {
     fn verify(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ItemRef) -> Result<Answer, Refusal> {
         let (key, row) = self.sealed_row(cx, view, core, args.request, args.item, args.event)?;
         let filler = self.sealer(cx).ok_or_else(|| refusal(words::NO_SEALER_HERE, format!("no pack fills the port here: the Setting {} names none", keys::SEALER)))?;
-        let pdf = core.read_blob(view, &key, &BlobHash(row.hash), ByteRange { from: 0, len: row.len })?;
+        let pdf = read_kept(core, view, &key, row.hash, &row.parts, ByteRange { from: 0, len: row.len })?;
         let to = PortCall::new(port::SEAL, port::VERIFY).filled_by(filler);
         let answer = core.call_port(&to, &encode(&VerifyRequest { pdf }), None).answered().map_err(no_sealer)?;
         decode::<VerifyAnswer>(&answer, "the sealer's answer")?;
@@ -925,12 +963,12 @@ impl EsignBody {
         let key = item_key(Loaded::read_over_a_fork(cx, view, core, args.request)?.id, args.item);
         let row = view.get(&key).ok_or_else(|| refusal(words::NO_SUCH_REQUEST, "the request holds no such item"))?;
         let kept: ItemRow = row.read_in_form().map_err(|_| unreadable("an item's row"))?;
-        Ok(Answer { output: core.read_blob(view, &key, &BlobHash(kept.hash), ByteRange { from: args.from, len: args.len })?, ..Answer::default() })
+        Ok(Answer { output: read_kept(core, view, &key, kept.hash, &kept.parts, ByteRange { from: args.from, len: args.len })?, ..Answer::default() })
     }
 
     fn read_sealed(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SealedRange) -> Result<Answer, Refusal> {
         let (key, row) = self.sealed_row(cx, view, core, args.request, args.item, args.event)?;
-        Ok(Answer { output: core.read_blob(view, &key, &BlobHash(row.hash), ByteRange { from: args.from, len: args.len })?, ..Answer::default() })
+        Ok(Answer { output: read_kept(core, view, &key, row.hash, &row.parts, ByteRange { from: args.from, len: args.len })?, ..Answer::default() })
     }
 }
 

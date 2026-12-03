@@ -290,8 +290,13 @@ pub struct EventRef {
 /// The stored row of one frozen item (kind `esign.item`); the row uses the item's bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemRow {
+    /// The hash of the whole bytes.
     pub hash: [u8; 32],
     pub len: u64,
+    /// The hash of each staged part, in order, where the bytes are kept in more than one (every part but the last
+    /// is one full part long); empty where the whole is one part, whose hash is `hash`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<[u8; 32]>,
 }
 
 /// The stored row of one sealed copy (kind `esign.sealed`); the row uses the sealed bytes.
@@ -303,4 +308,7 @@ pub struct SealedRow {
     pub len: u64,
     pub achieved: SealProfile,
     pub rejected: bool,
+    /// The sealed bytes' staged parts, as an item's row names its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<[u8; 32]>,
 }
