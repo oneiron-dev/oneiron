@@ -1,4 +1,12 @@
-# pack-hubs: notes of the first build and of its first mend
+# pack-hubs: notes of the first build and of its two mends
+
+After the second mend: `cargo check -p pack-hubs` after a one-line edit 0.48 s (with the workspace 0.64 s);
+`cargo test -p pack-hubs`, build and run after such an edit, 4.60 s (63 unit tests, 31 doors through the base
+host; the run alone 2.0 s). Lines of Rust: 5,889 (code 3,497, tests 2,392). One run of
+`tools/crate_seconds.sh pack-hubs` on the builders' machine while other builds ran (load 8). The second mend
+added 4 lines of code and 14 of tests; the old lines its one mend stands for: `skill_hub/package_work.rs` (33).
+Files opened outside the crate in the second mend: about 40. The numbers of the runs before it:
+
 
 `cargo check -p pack-hubs` after a one-line edit: 0.38 to 0.45 s (five runs, each the median of three; with the
 workspace 0.48 to 0.57 s). `cargo test -p pack-hubs`, build and run after such an edit: 3.0 to 3.5 s; the run
