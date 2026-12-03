@@ -1,14 +1,14 @@
 //! The verbs a person or another pack calls: pin and withdraw a workload, place and cancel an order, and the reads.
 
 use super::{Call, answer, encode, numbered, part, parted, refuse};
-use crate::forms::{CallerKey, CancelArgs, CancelRow, DrainClearRow, MachineRef, MachineSeen, NETWORK_NONE, OfferRow, OpenRow, OrderFound, OrderListed, OrderOutcome, OrderRef, OrderRow, OrderSeen, OrderState, OrderStateRow, OutputAsk, OutputRow, OutputsSeen, PlaceArgs, Wait, WorkloadPin, WorkloadRef, WorkloadRow, WorkloadSeen};
+use crate::forms::{CallerKey, CancelArgs, CancelRow, DrainClearRow, MachineRef, MachineSeen, NETWORK_NONE, OfferRow, OpenRow, OrderFound, OrderListed, OrderOutcome, OrderRef, OrderRow, OrderSeen, OrderState, OrderStateRow, OutputAsk, OutputRow, OutputStored, OutputsSeen, PlaceArgs, Wait, WorkloadPin, WorkloadRef, WorkloadRow, WorkloadSeen};
 use crate::pin::{PinBounds, check_pin_shape, check_request_shape, digest, request_within};
 use crate::{kinds, purposes, verbs, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::{Batch, ByteRange, Expected, RowKey};
+use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, Expected, RowKey};
 use std::collections::BTreeMap;
 
 /// A workload's id: its pin's digest at the place it is pinned at. The same pin at two places is two workloads,
@@ -212,7 +212,7 @@ pub(super) fn machine_list(call: &Call) -> Result<Answer, Refusal> {
 /// The outputs of an order that have a row, cut to the place of the call: the attempt's number, the name, the row.
 fn outputs_of(call: &Call, order: Id) -> Vec<(u16, String, OutputRow)> {
     let prefix = part(kinds::OUTPUT, order, &[]).key;
-    let rows = call.rows::<OutputRow>(&kinds::OUTPUT, &prefix).into_iter();
+    let rows = call.rows::<OutputStored>(&kinds::OUTPUT, &prefix).into_iter().map(|(key, row)| (key, row.seen()));
     rows.filter_map(|(key, row)| {
         let (n, name) = parted(&key)?.1.split_at_checked(2)?;
         Some((u16::from_be_bytes(n.try_into().ok()?), String::from_utf8(name.strip_prefix(b"/")?.to_vec()).ok()?, row))
@@ -226,13 +226,32 @@ pub(super) fn output_read(call: &Call) -> Result<Answer, Refusal> {
     order(call, ask.order)?;
     let Some(name) = ask.name else { return Ok(answer(&OutputsSeen { outputs: outputs_of(call, ask.order), bytes: Vec::new() })) };
     let key = output_key(ask.order, ask.n, &name);
-    let row: OutputRow = call.row(&key).ok_or_else(|| refuse(words::NO_SUCH_ATTEMPT, "the attempt returned no output of this name"))?;
+    let stored: OutputStored = call.row(&key).ok_or_else(|| refuse(words::NO_SUCH_ATTEMPT, "the attempt returned no output of this name"))?;
+    let (parts, row) = (stored.stretches.clone(), stored.seen());
     if let Some(word) = &row.refused {
         return Err(refuse(word.clone(), "this output did not come home: its payload is gone from the machine, or its bytes did not match what the machine stated"));
     }
     // A stretch that ends past the output's end is refused by the core; the row answered beside the bytes holds the length.
-    let bytes = call.core.read_blob(call.view, &key, &row.hash, ByteRange { from: ask.from, len: ask.len })?;
+    let bytes = if parts.is_empty() { call.core.read_blob(call.view, &key, &row.hash, ByteRange { from: ask.from, len: ask.len })? } else { read_across(call, &key, &parts, ask.from, ask.len)? };
     Ok(answer(&OutputsSeen { outputs: vec![(ask.n, name, row)], bytes }))
+}
+
+/// A stretch of an output that came home in several staged parts, each but the last of the serving loop's stretch
+/// length. A stretch that ends past the output's end reaches the last part past ITS end, and the core refuses it
+/// with its own word, as for an output in one part.
+fn read_across(call: &Call, key: &RowKey, parts: &[BlobHash], from: u64, len: u64) -> Result<Vec<u8>, Refusal> {
+    let (size, end) = (super::serving::OUTPUT_STRETCH_BYTES, from.saturating_add(len));
+    let (mut at, mut bytes) = (from, Vec::new());
+    loop {
+        let index = ((at / size) as usize).min(parts.len() - 1);
+        let start = index as u64 * size;
+        let part_end = if index + 1 == parts.len() { end } else { end.min(start + size) };
+        bytes.extend(call.core.read_blob(call.view, key, &parts[index], ByteRange { from: at - start, len: part_end - at })?);
+        at = part_end;
+        if at >= end {
+            return Ok(bytes);
+        }
+    }
 }
 
 /// The key of an output: the order, the attempt's number, `/`, the output's name.

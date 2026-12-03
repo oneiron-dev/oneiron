@@ -49,7 +49,7 @@ pub fn set(vault: &mut Vault, key: Name, value: Value) {
 }
 
 /// The Owner names the pack that fills the scope and lets the machine run work.
-fn serving(vault: &mut Vault) {
+pub(super) fn serving(vault: &mut Vault) {
     set(vault, keys::SCOPE_FILLED_BY, Value::Text(FILLER.into()));
     set(vault, keys::MACHINE_EXECUTION, Value::Name(Name::new("on")));
 }
@@ -73,7 +73,7 @@ fn placed(vault: &mut Vault) -> Id {
 }
 
 /// `n` passes of both loops: the clock moves past their cadence each time.
-fn passes(vault: &mut Vault, n: usize) {
+pub(super) fn passes(vault: &mut Vault, n: usize) {
     for _ in 0..n {
         let report = vault.tick_after(31_000);
         assert!(report.refused.is_empty(), "a pass of the loops is not refused: {:?}", report.refused);
@@ -92,7 +92,7 @@ fn stored<T: Serialize + DeserializeOwned>(vault: &mut Vault, table: &Name) -> V
 }
 
 /// What the scope's filler keeps: one row for each key it was asked to launch.
-fn runs(vault: &mut Vault) -> Vec<Run> {
+pub(super) fn runs(vault: &mut Vault) -> Vec<Run> {
     let rows = vault.rows_of::<Run>(&RUN);
     vault.reopen();
     rows
@@ -782,4 +782,84 @@ fn the_named_read_answers_one_outputs_stretch_with_its_row_alone_and_refuses_a_s
     assert_eq!(refused(past).word.as_str(), "gate.range_past_the_end", "a stretch that ends past the output's end is refused with the core's word");
     assert_eq!(refused(vault.owner_answer(verbs::OUTPUT_READ, &OutputAsk { name: Some("no-such.bin".into()), ..ask(0, 1) }, home())).word, words::NO_SUCH_ATTEMPT, "an output with no row is answered with its word");
     assert_eq!(refused(vault.owner_answer(verbs::OUTPUT_READ, &ask(0, 1), elsewhere())).word, words::NO_SUCH_ORDER, "an output the call is not shown is answered as not there");
+}
+
+/// An output above what one staging takes came home with ONE staging of its whole length, and above 256 MiB it was
+/// owed for ever. It comes home whole in stretches of 64 MiB, each staged by itself, and a read across two of them
+/// answers its bytes.
+#[test]
+fn an_output_above_256_mib_comes_home_whole_in_stretches_and_a_read_across_two_of_them_answers_its_bytes() {
+    const LEN: u64 = 257 * 1024 * 1024;
+    const STRETCH: u64 = 64 * 1024 * 1024;
+    let mut vault = vault();
+    serving(&mut vault);
+    let WorkloadRef { workload } = vault.owner(verbs::WORKLOAD_PIN, &pin(NETWORK_NONE), home());
+    let OrderOutcome { order, .. } = vault.owner(verbs::ORDER_PLACE, &order_of(workload), home());
+    passes(&mut vault, 3);
+    let key = seen(&mut vault, order).placements[0].1.key;
+    done(vault.owner_answer(FINISH, &Finish { key, exit: 0, occupied_ms: 1_000, outputs: vec![("model.bin".into(), scope_filler::generated(LEN))] }, vault_place()), &FINISH);
+    passes(&mut vault, 3);
+    let read = seen(&mut vault, order);
+    assert_eq!(read.outputs.iter().map(|(_, name, row)| (name.as_str(), row.bytes, row.refused.clone())).collect::<Vec<_>>(), vec![("model.bin", LEN, None)], "the output is home whole");
+    let stored = vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::OUTPUT).filter_map(|(_, row)| row.read_in_form::<pack_gpu_jobs::forms::OutputStored>().ok()).map(|row| row.stretches.len()).collect::<Vec<_>>();
+    vault.reopen();
+    assert_eq!(stored, vec![5], "in five stretches of at most 64 MiB, each staged by itself");
+    assert_eq!(read.state.state, OrderState::Done, "and its order is done");
+    let ask = |from: u64, len: u64| OutputAsk { order, n: 1, name: Some("model.bin".into()), from, len };
+    let across: OutputsSeen = vault.owner(verbs::OUTPUT_READ, &ask(STRETCH - 3, 7), home());
+    assert_eq!(across.bytes, scope_filler::pattern(STRETCH - 3, 7), "a stretch across the first two parts");
+    let last: OutputsSeen = vault.owner(verbs::OUTPUT_READ, &ask(LEN - 5, 5), home());
+    assert_eq!(last.bytes, scope_filler::pattern(LEN - 5, 5), "the output's last bytes");
+    assert_eq!(refused(vault.owner_answer(verbs::OUTPUT_READ, &ask(LEN - 5, 6), home())).word.as_str(), "gate.range_past_the_end", "a stretch past the output's end is refused with the core's word");
+}
+
+/// Most of a launch is the pin, read from the workload's row, and a launch may be held: the serving loop's call
+/// names that row at the version the pass read. A workload the Owner withdrew between the ask and his yes is not
+/// started by that yes: it was a yes to the row as it stood, and nothing reaches the scope for a row he was not shown.
+#[test]
+fn a_held_launch_whose_workloads_row_changed_between_the_ask_and_the_owners_yes_ends_envelope_changed_and_starts_nothing() {
+    let (filler, filler_body) = scope_filler::filler_whose_launch_asks();
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(filler.clone(), filler_body));
+    vault.install(&declaration());
+    vault.install(&filler);
+    serving(&mut vault);
+    let asks_before = vault.open_asks().len();
+    let WorkloadRef { workload } = vault.owner(verbs::WORKLOAD_PIN, &pin(NETWORK_NONE), home());
+    let _: OrderOutcome = vault.owner(verbs::ORDER_PLACE, &order_of(workload), home());
+    passes(&mut vault, 2);
+    assert!(vault.open_asks().len() > asks_before && runs(&mut vault).is_empty(), "the scope's entry asks: the launch is held and nothing started");
+    let _: WorkloadRef = vault.owner(verbs::WORKLOAD_WITHDRAW, &WorkloadRef { workload }, home());
+    let (receipts, refused) = vault.confirm_every_open_ask();
+    let ended: Vec<String> = receipts.iter().filter_map(|receipt| Some(format!("{} {}", receipt.verb, receipt.word.as_ref()?))).collect();
+    assert!(refused.is_empty(), "{refused:?}");
+    assert!(ended.contains(&format!("{FILLER}.launch gate.envelope_changed")), "the yes to a row that changed drops the held launch: {ended:?}");
+    assert!(runs(&mut vault).is_empty(), "no launch reached the scope");
+}
+
+/// A signal, a stop, a fetch of an output and the forget of a settled key each name the attempt's key, read from
+/// the attempt's row, and each may be held: the serving loop's call names that row at the version the pass read.
+/// Here every signal is held. The attempt ends at its maximum before the Owner answers: his yes sends no signal to
+/// a workload whose attempt he was not shown as it then stood.
+#[test]
+fn a_held_signal_whose_attempts_row_changed_between_the_ask_and_the_owners_yes_ends_envelope_changed_and_is_not_sent() {
+    let (filler, filler_body) = scope_filler::filler_whose_signal_asks();
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(filler.clone(), filler_body));
+    vault.install(&declaration());
+    vault.install(&filler);
+    serving(&mut vault);
+    let asks_before = vault.open_asks().len();
+    let WorkloadRef { workload } = vault.owner(verbs::WORKLOAD_PIN, &pin(NETWORK_NONE), home());
+    let outcome: OrderOutcome = vault.owner(verbs::ORDER_PLACE, &PlaceArgs { cutoff_ms: Some(300_000), ..order_of(workload) }, home());
+    passes(&mut vault, 14);
+    let held = vault.open_asks().len() - asks_before;
+    let [run] = runs(&mut vault).try_into().expect("one workload was launched");
+    assert!(held >= 1 && run.signals.is_empty(), "the scope's entry asks: every signal is held ({held}), and none reached the workload");
+    let read = seen(&mut vault, outcome.order);
+    assert_eq!(read.attempts.iter().map(|(_, attempt)| attempt.end.as_ref().map(|end| end.cause.clone())).collect::<Vec<_>>(), vec![Some(words::TIME_LIMIT)], "the attempt ended at its maximum meanwhile");
+    let (receipts, refused) = vault.confirm_every_open_ask();
+    assert!(refused.is_empty(), "{refused:?}");
+    let ended: Vec<String> = receipts.iter().filter_map(|receipt| Some(format!("{} {}", receipt.verb, receipt.word.as_ref()?))).collect();
+    assert_eq!(ended, vec![format!("{FILLER}.signal gate.envelope_changed"); held], "each yes to a row that changed drops its held signal");
+    let [run] = runs(&mut vault).try_into().expect("one workload was launched");
+    assert!(run.signals.is_empty(), "no signal reached the workload: {:?}", run.signals);
 }
