@@ -883,3 +883,37 @@ in one binary), all pass.
   `proofs/proofs-host/src/vault.rs`, `proofs/proofs-host/src/lib.rs`,
   `proofs/proofs-host/tests/example_packs/labels.rs`, two files of `packs/pack-call-volume/src/` and
   `packs/pack-typed-judgments/src/model_forms.rs`).
+
+## The eighteenth run (a short mend run of the second reading of the seventeenth run, after landing 100): what changed and why
+- A VOICE THAT NAMES NO PROVIDER IS HANDED ON ONLY WHERE THE HUB AND THE CALLER AGREE (the reading's HIGH; this
+  replaces "the walk hands the call to the able offers of that one provider" of the seventeenth run above). The
+  role's first bound offer is the first one the ROWS bind, able or not on this machine; a caller that reads
+  `model.offers` checks the first offer that CAN BE ASKED. With a role [A1 paid by use, B1, A2] the two differ: the
+  caller saw B first and sent B's voice with no provider, and the walk took it as A's, passed B1 and handed B's voice
+  id and the words to speak to A2. Now the walk hands such a voice on only when the provider of the role's first
+  bound offer (`Bound::first_provider`) is also the provider of the first able offer of the kept binding, and only
+  to the able offers of that provider; where they differ the call ends `model.voice_not_served` with NOTHING sent.
+  The test set-up gains a second offer of one provider. Door, red before (the call was served by A2):
+  `voice::a_voice_that_names_no_provider_never_reaches_a_second_offer_of_the_first_bound_offers_provider_when_the_first_offer_that_can_be_asked_is_another_providers`.
+  The other half, pinned: `voice::a_voice_that_names_no_provider_is_served_by_the_next_offer_of_the_same_provider_when_the_roles_first_bound_offer_is_paid_by_use`
+  (the role [A1 paid by use, A2, B1]: A2 serves, B1 is asked nothing). The same fault was looked for elsewhere: the
+  walk is the one place that picks an offer for a voice; an attempt a caller makes itself names its offer, and a
+  voice written with a provider is held against that offer's provider there.
+- EXACTLY WHEN A VOICE THAT NAMES NO PROVIDER IS REFUSED NOW (the reading's first MED; nothing more is built for it):
+  1. the role's first bound offer is ANOTHER PROVIDER'S than the first offer that can be asked: `model.voice_not_served`,
+     nothing sent to any offer. This is the case of a role whose first listed offer is paid by use (every such offer
+     is passed over today), rests, is not ready here, is retired or is marked as an outside agent, while the next
+     offer that can be asked is another provider's. It holds also where a caller checked that the first able offer
+     is its voice's provider: a bare voice does not tell the hub so. In a real vault a paid offer that leads the
+     role for speaking silences every bare voice this way;
+  2. the binding does not say whose the role's first bound offer is (the role lists an offer with no row before
+     it, or the binding was kept from before the field): `model.voice_not_served`, nothing sent;
+  3. the two agree, every able offer of that provider was asked and failed, and another provider's able offer was
+     not asked because of the voice: `model.voice_not_served`, with the last failure in its text.
+  NOT refused with that word: no offer of the role can be asked at all (the call ends as any call no offer served,
+  with the word of a rest and its moment), and the first bound offer cannot serve while the next able offer is of
+  the SAME provider (that offer serves).
+  A CALLER THAT WANTS NO REFUSAL OF THIS KIND WRITES `<provider>/<voice>`: the walk then asks the able offers of the
+  named provider wherever they stand in the role. The voice pack holds the provider of each voice it binds and
+  writes bare ids today; its change waits for the next wave and must land with this branch.
+
