@@ -129,3 +129,33 @@ pub fn call_args(server: Id, tool: &ToolSeen, explicit: bool) -> CallArgs {
 pub fn in_force(vault: &mut Vault, name: &str, ops: &[Op]) -> Id {
     in_force_from(vault, name, document(ops))
 }
+
+/// A made-up login: never a real token.
+pub const KEPT: &[u8] = b"stand-in-token-0001";
+
+/// A server in force whose requests name a KEPT LOGIN. It is registered once to learn its id; the Owner keeps the
+/// login with the core's own verb, bound to that id at the server's host for the four call verbs; the server is
+/// switched off and registered again under the same name (the same id) with the login's handle; its slate is
+/// accepted with every tool's row under `mode` (`None`: as drafted) and it is attested.
+pub fn in_force_with_a_bound_login(vault: &mut Vault, name: &str, ops: &[Op], mode: Option<slate::Mode>) -> Id {
+    use core_gate::core_body::part_b::secret::{PutArgs, PutDone};
+    use core_secret::broker::{Binding, Destination, Placement};
+    let server = register(vault, name, ops).server;
+    let bindings = [verbs::CALL_READ, verbs::CALL_WRITE, verbs::CALL_SEND, verbs::CALL_DESTRUCTIVE].map(|purpose| Binding { account: server, destination: Destination { host: HOST.into(), subdomains: false }, purpose }).to_vec();
+    let kept: PutDone = vault.owner(core_pack_api::base::register::Name::new("secret.put"), &PutArgs { bindings, placement: Placement::BearerHeader, paid: false, value: KEPT.to_vec() }, core_vault::log::log_place());
+    let _: ServerAnswer = vault.owner(verbs::DISABLE, &ServerRef { server }, home());
+    let registered: ServerAnswer = vault.owner(verbs::REGISTER, &RegisterArgs { login: Some(kept.secret.0), ..register_args(name, ops) }, home());
+    assert_eq!(registered.server, server, "a registration over a switched-off server keeps its id");
+    accept_under(vault, server, registered.slate_waiting.expect("a slate waits"), mode);
+    let attested: ServerAnswer = vault.owner(verbs::ATTEST, &AttestArgs { server, declaration_hash: registered.declaration_hash }, home());
+    assert_eq!(attested.state, ServerState::Active);
+    server
+}
+
+/// The Owner sets a key of this pack at the vault.
+pub fn set_key(vault: &mut Vault, key: core_pack_api::base::register::Name, value: core_pack_api::decls::setting::Value) {
+    vault.reopen();
+    let set = vault.set(None, key, value);
+    vault.done_or_confirmed(set, &core_gate::core_body::part_a::setting::SET);
+    vault.reopen();
+}

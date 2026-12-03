@@ -2,9 +2,11 @@
 //! pack beside this one and a server's description file; `sentences` holds one test per sentence of the gate that
 //! the core as it is lets through, each named as the sentence or as the half of it that is proved; `module_port`
 //! is the port `tools.module` with a pack that fills it; `slate_names` compares the slate forms spelled here with
-//! the slate pack's own.
+//! the slate pack's own; `fail_closed` holds the doors of what the pack refuses because it cannot honour it yet (an
+//! asking mode, a data ceiling, a write's outcome), with a bound login, and the doors of the class rule and the screen.
 
 mod data_ceiling;
+mod fail_closed;
 mod harness;
 mod module_port;
 mod qualification;

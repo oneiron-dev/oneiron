@@ -3997,6 +3997,7 @@ dependencies = [
  "core-grant",
  "core-pack",
  "core-pack-api",
+ "core-secret",
  "core-setting",
  "core-vault",
  "http",
