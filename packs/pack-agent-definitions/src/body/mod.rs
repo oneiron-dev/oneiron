@@ -129,7 +129,9 @@ impl CompiledBody for AgentDefinitionsBody {
             self.switch(name, cx, view, memory, self.args_of(name, cx, input)?)
         } else if name == &verbs::ADMIT {
             let _: crate::forms::AdmitArgs = self.args_of(name, cx, input)?;
-            Err(not_built("an admit is People's invitation of an agent with its Grants; a body's nested people.invite, people.accept and grant.give are not available (the core's need G6-15)"))
+            // The core's pack tap admits only an agent the declaration in force brings, named by the Owner's install;
+            // a definition a person saves after the install is brought by no declaration (the core's page 24).
+            Err(not_built("an admit makes an agent from a definition a person saved after the install; the core's tap admits only the agents a pack's declaration brings (any other is refused pack.agent_not_tapped), and this pack brings none: a person's own admit act for one agent is the core's need ADEF-NEW-6"))
         } else if name == &verbs::GET {
             self.get(cx, view, memory, self.args_of(name, cx, input)?)
         } else if name == &verbs::LIST {
