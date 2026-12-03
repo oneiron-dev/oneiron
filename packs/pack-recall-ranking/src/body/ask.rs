@@ -12,7 +12,7 @@ use crate::match_rank::{MatchRow, ScorePart, matched_by_question, rank_unmatched
 use crate::reply_presentation::{AskedEffort, CALL_DEADLINE_MS, DEFAULT_DEADLINE_MS, reply_form_from_name, resolve_effort_and_deadline};
 use crate::time_score::{ALPHA_BASE, ALPHA_RANGE, ALPHA_TAU_SECS, AnchorClock, DEFAULT_SIGMA_SECS, RECENCY_DECAY_TAU_SECS, RowClocks, TEMPORAL_FLOOR, TimeScoring, fusion_fetch_limit, proximity_weights, scoped_word_read_limit, score_by_time, sort_time_scores};
 use crate::budget_cut::select_critical_first;
-use crate::turn_fold::{AskedKinds, FoldMode, Folded, MESSAGE, TURN, fold_messages_into_turns};
+use crate::turn_fold::{AskedKinds, FoldMode, Folded, MESSAGE, TURN, fold_messages_into_turns, rows_holding_distinct_results};
 use crate::words;
 use crate::blend_signals::recency;
 use crate::linear_blend::{candidates_from_ranked_lists, linear_log_blend};
@@ -101,7 +101,7 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     // (2) The first reads: words, then the vector, each asked again doubled while the kinds asked for left too few.
     let question = args.question.trim();
     if !question.is_empty() {
-        let hits = read_until_enough(core, view, Query { words: Some(question.to_owned()), limit, ..Query::default() }, rows_wanted, &wants, &mut gated, (Read::Words, &mut why));
+        let hits = read_until_enough(core, view, Query { words: Some(question.to_owned()), limit, ..Query::default() }, rows_wanted, (&asked_kinds, &wants), &mut gated, (Read::Words, &mut why));
         reads.push(ReadMade { read: Read::Words, hits: hits.len() as u32 });
         for (row, score) in hits {
             found.entry(row.0).or_insert(Candidate { row: row.1, words: 0.0, vector: 0.0, time: 0.0 }).words = score;
@@ -109,7 +109,7 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     }
     if let Some(vector) = &args.vector {
         let query = Query { vector: Some(vector.clone()), vector_space: args.vector_space, limit, ..Query::default() };
-        let hits = read_until_enough(core, view, query, rows_wanted, &wants, &mut gated, (Read::Vector, &mut why));
+        let hits = read_until_enough(core, view, query, rows_wanted, (&asked_kinds, &wants), &mut gated, (Read::Vector, &mut why));
         reads.push(ReadMade { read: Read::Vector, hits: hits.len() as u32 });
         for (row, score) in hits {
             found.entry(row.0).or_insert(Candidate { row: row.1, words: 0.0, vector: 0.0, time: 0.0 }).vector = score;
@@ -263,19 +263,19 @@ fn check_ceilings(args: &AskArgs) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// One index read, asked again with twice the limit while it came back full and the kinds asked for left fewer
-/// rows than wanted (the old word read's rule: it asks again, doubled, until enough). Rows of other kinds are
-/// passed over before they count, so they never fill the list (#10363); so are the claims the status gate keeps out,
-/// which go to `gated` with their reason.
+/// One index read, asked again with twice the limit while it came back full and held fewer distinct results than
+/// wanted (the old word read's rule: it asks again, doubled, until enough). Rows of other kinds are passed over
+/// before they count, so they never fill the list (#10363); so are the claims the status gate keeps out, which go to
+/// `gated`. Messages count as the turns they fold into (`holds_enough`).
 /// It stops at the fold cap (its first limit times `PER_SCAN_CAP_FACTOR`); stopped there still short, it names the
 /// ceiling in `why`.
-fn read_until_enough(core: &dyn CoreCalls, view: &dyn View, mut query: Query, wanted: usize, wants: &dyn Fn(&Row) -> bool, gated: &mut BTreeMap<RowKey, Gated>, (read, why): (Read, &mut Vec<Why>)) -> Vec<((RowKey, Row), f32)> {
+fn read_until_enough(core: &dyn CoreCalls, view: &dyn View, mut query: Query, wanted: usize, (asked, wants): (&AskedKinds, &dyn Fn(&Row) -> bool), gated: &mut BTreeMap<RowKey, Gated>, (read, why): (Read, &mut Vec<Why>)) -> Vec<((RowKey, Row), f32)> {
     let fold_cap = query.limit.saturating_mul(PER_SCAN_CAP_FACTOR);
     loop {
         let found = core.memory().plain_search(view, &query);
         let full = query.limit != 0 && found.len() >= query.limit;
         let kept: Vec<((RowKey, Row), f32)> = found.into_iter().filter(|f| wants(&f.row)).filter(|f| passes_status_gate(&f.hit.row, &f.row, gated)).map(|f| ((f.hit.row, f.row), f.hit.score)).collect();
-        if !full || kept.len() >= wanted {
+        if !full || holds_enough(&kept, wanted, asked) {
             return kept;
         }
         if query.limit >= fold_cap {
@@ -284,6 +284,34 @@ fn read_until_enough(core: &dyn CoreCalls, view: &dyn View, mut query: Query, wa
         }
         query.limit = query.limit.saturating_mul(2).min(fold_cap);
     }
+}
+
+/// Whether a read's rows hold `wanted` distinct results once its messages fold into their turns, each message's
+/// turn taken from its field `turn` as `fold_into_turns` folds it (old `pipeline/execution/channels/text.rs` 501 to
+/// 505 and 555 to 566: "several messages of one turn would otherwise fill it and keep later conversations out").
+fn holds_enough(kept: &[((RowKey, Row), f32)], wanted: usize, asked: &AskedKinds) -> bool {
+    let mut ids: HashMap<RowKey, usize> = HashMap::new();
+    let mut id_of = |key: &RowKey| {
+        let next = ids.len();
+        *ids.entry(key.clone()).or_insert(next)
+    };
+    let mut folds: HashMap<usize, Folded<usize>> = HashMap::new();
+    let rows: Vec<usize> = kept
+        .iter()
+        .map(|((key, row), _)| {
+            let at = id_of(key);
+            if row.kind.as_str() == MESSAGE {
+                let fold = match turn_of(key, row).filter(|_| asked.admits(TURN)) {
+                    Some(turn) => Folded::Turn(id_of(&turn)),
+                    None if asked.fold_mode() == FoldMode::TurnsOnly => Folded::Dropped,
+                    None => Folded::Itself,
+                };
+                folds.insert(at, fold);
+            }
+            at
+        })
+        .collect();
+    rows_holding_distinct_results(&rows, wanted, |at| folds.get(at).copied().unwrap_or(Folded::Itself)).is_some()
 }
 
 /// The rows of Memory's three content tables written inside the window on the learned clock, scored as the old read
