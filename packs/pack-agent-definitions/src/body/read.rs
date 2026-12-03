@@ -64,9 +64,9 @@ impl AgentDefinitionsBody {
     }
 
     /// Which definition, version, state and seat an agent runs from: read from the `made` row that names it at the
-    /// call's place. No verb writes a `made` row yet (the admit: ADEF-NEW-6; a spawn is `agent-dispatch`'s), so today it
-    /// answers `agentdef.no_such_agent`. The rows are keyed by the definition first: a look-up by the agent reads the
-    /// table at the place until the writer of `made` rows adds a key by the agent.
+    /// call's place (the admit writes one for a resident; a spawn's is `agent-dispatch`'s); none answers
+    /// `agentdef.no_such_agent`. The rows are keyed by the definition first, then the agent: a look-up by the agent
+    /// reads the table at the place.
     pub(super) fn seat_of(&self, cx: &ActContext, view: &dyn View, args: SeatOfArgs) -> Result<Answer, Refusal> {
         let made = own_rows::<MadeSeen>(view, cx, &kinds::MADE, b"")
             .find(|m| m.made == args.agent)

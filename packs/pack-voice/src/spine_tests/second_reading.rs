@@ -95,18 +95,24 @@ fn voice_sessions_lists_the_callers_own_calls_whose_row_is_live_and_a_row_older_
 }
 
 // The Gate ends a held inner act with an outer act that ends REFUSED (the door through the Gate under `tests/`).
-// A part that told a stop is ANSWERED, so it ends DONE, with `NotDone` for the work a held call broke off: by the
-// Gate's rule the held inner act of an act that ends done stands, with its input, at an ask it is resumed for
-// nobody. The body has no call that drops it (VOICE-N3): this door turns round when it has.
+// A part that told a stop is ANSWERED, so it ends DONE, and the held inner act of an act that ends done would
+// stand, with its input, at an ask it is resumed for nobody. So a part that told a stop asks no nested call that
+// can be held after it: the reply is left for the part sent next, which tells no stop, and a hold there ends it
+// refused, so that the Gate ends the held act with it.
 #[test]
-fn today_a_part_that_told_a_stop_and_then_met_a_held_speech_call_ends_done_with_not_done_and_drops_no_held_inner_act() {
+fn a_part_that_told_a_stop_asks_no_nested_call_that_can_be_held_after_it_and_a_hold_in_the_part_sent_next_ends_that_part_refused() {
     let mut call = Call::answering(Script::default());
     call.script.speech_held = true;
     let (parts, word) = call.part_heard_by(2_000, utterance(700), &[]).expect("the stop is answered: the act ends done");
     let [PartOut::StopPlaying { epoch: 1, .. }, PartOut::Heard { .. }, PartOut::NotDone { word: not_done, why }] = &parts[..] else { panic!("{parts:?}") };
-    assert_eq!((not_done, word), (&words::INNER_ACT_HELD, Some(receipt_words::CUT_BY_SPEAKER)));
-    assert!(why.contains("model.speak"), "{why}");
-    assert!(matches!(call.made().last(), Some(Made::Speak { .. })), "the held speech call is the last nested call: nothing drops it");
+    assert_eq!((not_done, word), (&words::LEFT_FOR_THE_NEXT_PART, Some(receipt_words::CUT_BY_SPEAKER)));
+    assert!(why.contains("reply"), "{why}");
+    let made = call.made();
+    let after_the_stop = &made[made.iter().position(|made| matches!(made, Made::Hear { .. })).expect("the sound was heard before the stop") + 1..];
+    assert!(after_the_stop.iter().all(|made| matches!(made, Made::Turn { .. })), "no nested call but a turn's post after the stop: {made:?}");
+    let refusal = call.part_heard_by(2_050, PartIn::Sound { pcm: Vec::new(), stopped: true }, &[]).unwrap_err();
+    assert_eq!(refusal.word, words::INNER_ACT_HELD, "the part sent next told no stop, and a hold ends it refused");
+    assert!(matches!(call.made().last(), Some(Made::Speak { .. })), "{:?}", call.made());
 }
 
 // An answer that is not at hand: the act ran again and finds a nested call done before, whose answer is kept

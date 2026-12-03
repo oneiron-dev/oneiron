@@ -14,6 +14,27 @@ fn read(g: &mut Gate, call: &str, request: &[u8]) -> Result<Vec<u8>, Refusal> {
     read_outside(g, &header(call, MAIL_SEND, Origin::Host), None, &operation, 0, request, false, times(100))
 }
 
+/// Need BROWSER-N6, the run-again guard of a marked read: it is known by its port, operation and request, not by its
+/// number in the run. Run again, a body that makes one read more before the marked one finds it left and it does not
+/// leave a second time; a marked read of another request that never left leaves, at the number the first one had.
+#[test]
+fn a_marked_read_leaves_once_for_its_act_whatever_its_number_in_a_run_again() {
+    let script = Script::new();
+    let mut g = gate(&script);
+    let operation = PortCall::new(SMTP, Name::new("mail.smtp.status"));
+    let read_marked = |g: &mut Gate, number: u16, body: &[u8]| {
+        read_outside(g, &header("act", MAIL_SEND, Origin::Host), None, &operation, number, &frame_of("GET", "/status", Vec::new(), body), true, times(100))
+    };
+    read_marked(&mut g, 0, b"").expect("the marked read leaves once");
+    let again = read_marked(&mut g, 1, b"").expect_err("run again with one read more before it");
+    assert_eq!((again.word, script.sends()), (words::SEND_NOT_CONFIRMED, 1), "not sent a second time");
+    read_marked(&mut g, 0, b"another request").expect("a marked read that never left leaves, at the first one's number");
+    assert_eq!(script.sends(), 2);
+    // Its number was taken by the first read: it is recorded all the same, so a third run does not send it again.
+    let third = read_marked(&mut g, 0, b"another request").expect_err("run again a third time");
+    assert_eq!((third.word, script.sends()), (words::SEND_NOT_CONFIRMED, 2), "the second marked read left once");
+}
+
 /// The reach of a port call comes from the declared operation, but the method and the path are the body's. A
 /// request the pack's own table of request classes sorts as a send, one no row covers, and bytes that are no frame
 /// do not travel as a read outside: nothing leaves and no leaving is recorded. A request sorted as a read leaves.

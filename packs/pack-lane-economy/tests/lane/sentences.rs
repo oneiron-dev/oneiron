@@ -10,7 +10,7 @@ use core_pack_api::decls::setting::{SettingPlace, Value};
 use core_pack_api::rows::scope::{Axis, Place};
 use core_pack_api::rows::store::RowKey;
 use pack_lane_economy::arm::{ArmState, InvalidReason, ReviewVerdict, RungEnd, RungState};
-use pack_lane_economy::forms::{InvalidArgs, OutputDigest, PeriodRow, ProposeArgs, Proposed, AdmitArgs, ArmListArgs, ArmOutcome, ArmSeen, FamilyRef, ForecastArgs, LaneSeen, Nothing, NoticeAbout, PeriodSeen, ReviewArgs, SeatArgs, SeatOutcome, VerdictArgs};
+use pack_lane_economy::forms::{SeatRow, InvalidArgs, OutputDigest, PeriodRow, ProposeArgs, Proposed, AdmitArgs, ArmListArgs, ArmOutcome, ArmSeen, FamilyRef, ForecastArgs, LaneSeen, Nothing, NoticeAbout, PeriodSeen, ReviewArgs, SeatArgs, SeatOutcome, VerdictArgs};
 use pack_lane_economy::policy::{RuleRef, ShareRule, Track};
 use pack_lane_economy::room::{Draw, DrawSource};
 use pack_lane_economy::forecast_score::ForecastScoreRow;
@@ -31,6 +31,8 @@ fn world() -> Id {
 thread_local! {
     /// The families this test started as projects, by number (each test runs on a thread of its own).
     static FAMILIES: std::cell::RefCell<std::collections::BTreeMap<u8, Id>> = Default::default();
+    /// The place of each family's project, by number: where the Owner's erase of that project is judged.
+    static FAMILY_PLACES: std::cell::RefCell<std::collections::BTreeMap<u8, Place>> = Default::default();
 }
 
 /// Family `n`: the project started for it in this test, or a bare id that names no project (a family the test
@@ -41,8 +43,10 @@ fn family(n: u8) -> Id {
 
 /// The Owner starts family `n` as a project of its own: what the lane writes about the family names that project.
 fn start_family(vault: &mut Vault, n: u8) -> Id {
-    let Axis::One(project) = vault.start_project(&format!("family {n}"), world()).project else { panic!("a family is a project") };
+    let place = vault.start_project(&format!("family {n}"), world());
+    let Axis::One(project) = place.project else { panic!("a family is a project") };
     FAMILIES.with(|families| families.borrow_mut().insert(n, project));
+    FAMILY_PLACES.with(|places| places.borrow_mut().insert(n, place));
     project
 }
 
@@ -352,6 +356,53 @@ fn an_erase_of_an_arm_takes_its_row_its_review_and_its_notice_with_the_packs_bod
     switch(&mut vault, core_pack::verbs::SWITCH_ON);
     assert_eq!(refused(vault.owner_answer(verbs::ADMIT, &admit_args(None), lane)).word, Name::new("memory.row_erased"));
     assert!(stored(&mut vault, &kinds::ARM).is_empty(), "the erased arm does not come back");
+}
+
+/// Sentence 8, its second half, for a FAMILY: the Owner's erase of a seated family's project, with the pack's body
+/// switched off, takes the family's seat on the lane (its kind goes with the project's, keyed by the family): a scan
+/// of every stored row finds no seat of the family. The seat of another family stays.
+#[test]
+fn an_erase_of_a_seated_familys_project_takes_its_seat_with_the_packs_body_switched_off() {
+    let (mut vault, lane) = a_lane();
+    let _: SeatOutcome = vault.owner(verbs::SEAT, &SeatArgs { family: family(1), track: Track::Demand }, lane);
+    let _: SeatOutcome = vault.owner(verbs::SEAT, &SeatArgs { family: family(2), track: Track::Demand }, lane);
+    let seated = |vault: &mut Vault| -> Vec<Id> { stored_rows_of(vault, &kinds::SEAT).iter().map(|(_, row)| row.read_in_form::<SeatRow>().expect("a seat's row").terms.family).collect() };
+    let (mut before, mut both) = (seated(&mut vault), vec![family(1), family(2)]);
+    (before.sort(), both.sort());
+    assert_eq!(before, both, "one seat of each family stands before the erase");
+
+    done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_lane_economy::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
+    let place = FAMILY_PLACES.with(|places| places.borrow()[&1]);
+    vault.erase(&RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, family(1)), place);
+    assert_eq!(seated(&mut vault), vec![family(2)], "a scan of every stored seat finds no seat of the erased family, and the other family's seat stays");
+}
+
+/// Sentence 8, its second half, for a FAMILY's arms: the Owner's erase of a seated family's project, with the pack's
+/// body switched off, takes the family's arm (written from its seat), its review and its notice, and the arm's words:
+/// a scan of every stored row finds no arm, review or notice and not the arm's title.
+#[test]
+fn an_erase_of_a_seated_familys_project_takes_its_arms_and_their_words_with_the_packs_body_switched_off() {
+    let (mut vault, lane) = a_lane();
+    let reviewer = with_powers(&mut vault, "reviewer", &[verbs::REVIEW_SETTLE], lane);
+    let arm = an_arm(&mut vault, lane, None);
+    let _: ArmOutcome = vault.owner(verbs::PROMOTE, &verdict(arm, 1), lane);
+    vault.tick_after(8 * DAY_MS);
+    vault.ticks(2);
+    let unresolved = ReviewArgs { arm, rung: 1, verdict: ReviewVerdict::Unresolved, verdict_revision: 1, evidence_sha256: EVIDENCE.into() };
+    done(vault.call_as(&reviewer.key, verbs::REVIEW_SETTLE, &unresolved, lane), &verbs::REVIEW_SETTLE);
+    assert!(vault.tables_holding(TITLE.as_bytes()).iter().any(|table| table.starts_with("lane.arm")), "the title stands in the arm's row before the erase");
+    vault.reopen();
+    assert_eq!((stored(&mut vault, &kinds::REVIEW).len(), stored(&mut vault, &kinds::NOTICE).len()), (1, 1), "one review and one notice stand before the erase");
+
+    done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_lane_economy::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
+    let place = FAMILY_PLACES.with(|places| places.borrow()[&1]);
+    vault.erase(&RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, family(1)), place);
+    let holding = vault.tables_holding(TITLE.as_bytes());
+    vault.reopen();
+    assert!(holding.is_empty(), "no stored row holds the arm's title after the family's erase: {holding:?}");
+    for kind in [kinds::ARM, kinds::REVIEW, kinds::NOTICE] {
+        assert!(stored(&mut vault, &kind).is_empty(), "no row of {kind} of the erased family stays");
+    }
 }
 
 /// Sentence 8, its second half, for the lane's project: the Owner's erase of the lane's project, with the pack's
@@ -756,13 +807,13 @@ fn a_restored_copy_holds_the_lanes_rows_as_they_stood_and_reopens_no_job() {
     assert_eq!(stored(&mut vault, &kinds::NOTICE).len(), 1, "the first machine's job still fires");
 }
 
-/// TODAY (need LANE-N4), a pin and no sentence of the gate: a lane cannot be used on a paired second machine. The
-/// project's revisions and its card reach a machine that holds a full copy; its state in force (the rows of
-/// `project.in_force`, where the core reads a project's link) is not there, and a verb called there at the lane's
-/// place ends `project.unknown_project`, while the same call is done on the first machine. When the core carries or
-/// folds that state this test fails: turn it round (the same read answered on both machines).
+/// Need LANE-N4, met by the core: a lane the Owner started on the first machine is known on a paired machine that
+/// holds a full copy. The project's revisions and its card reach that machine, it folds the state in force (the rows
+/// of `project.in_force`, where the core reads a project's link) for itself, and a lane verb at the lane's place is
+/// done there as on the first machine: a member's read. The rows of `grant.grant` (a view of the Grant fold that
+/// stays on one machine) are the same count on both.
 #[test]
-fn today_a_lane_is_unknown_on_a_paired_machine_because_the_projects_state_in_force_is_not_there() {
+fn a_lane_started_on_the_first_machine_is_known_on_a_paired_machine_with_a_full_copy_and_its_verbs_are_done_there() {
     let (mut vault, lane) = a_lane();
     let lead = with_powers(&mut vault, "lead", &[verbs::GET], lane);
     let mut second = vault.pair_a_second_machine();
@@ -773,9 +824,10 @@ fn today_a_lane_is_unknown_on_a_paired_machine_because_the_projects_state_in_for
     assert!(revisions >= 2 && in_force >= 2, "the first machine holds the root's and the lane's project: {revisions} revisions, {in_force} in force");
     assert_eq!(rows_of(&mut second, "project.revision"), revisions, "every revision of the projects reached the second machine");
     assert_eq!(rows_of(&mut second, "project.card"), rows_of(&mut vault, "project.card"), "and the card");
-    assert_eq!(rows_of(&mut second, "project.in_force"), 0, "TODAY: no project's state in force is on the second machine");
+    assert_eq!(rows_of(&mut second, "project.in_force"), in_force, "the second machine folded every project's state in force");
     assert!(rows_of(&mut second, "setting.value") > 0, "the lane's Settings arrived");
-    let there = refused(second.call_as(&lead.key, verbs::GET, &Nothing {}, lane));
-    assert_eq!(there.word, Name::new("project.unknown_project"), "TODAY: {there:?}");
+    let grants = rows_of(&mut vault, "grant.grant");
+    assert_eq!(rows_of(&mut second, "grant.grant"), grants, "one row for each Grant the first machine holds");
+    done(second.call_as(&lead.key, verbs::GET, &Nothing {}, lane), &verbs::GET);
     done(vault.call_as(&lead.key, verbs::GET, &Nothing {}, lane), &verbs::GET);
 }

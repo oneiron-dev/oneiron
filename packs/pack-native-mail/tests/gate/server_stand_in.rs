@@ -22,7 +22,7 @@ const MANAGER: &str = "c7";
 const STATE: &str = "1f";
 /// The most ids this stand-in answers in one query page: a query asking more is clamped and the answer names the
 /// effective `limit` (by the second reader's citation of release 0.16.0 `crates/jmap/src/api/query.rs` 33-68, not read
-/// by this run). Every read is stopped at the Gate today (G19), so no gate test reaches the clamp; the scripted core
+/// by this run). No gate door asks for more than the clamp; the scripted core
 /// of the unit tests witnesses a clamped page (`a_server_that_clamps_its_query_page_makes_nothing`).
 const QUERY_AT_MOST: usize = 8;
 
@@ -38,6 +38,16 @@ fn projected(object: Value, properties: &Value) -> Value {
 }
 
 pub fn start(accounts: Arc<Mutex<Accounts>>) -> Service {
+    start_with(accounts, false)
+}
+
+/// The same server, except that the answer to a make that it carried out is lost on the way back: the connection
+/// closes with no byte written (sentence 2, a make whose answer never arrives).
+pub fn start_losing_the_makes_answer(accounts: Arc<Mutex<Accounts>>) -> Service {
+    start_with(accounts, true)
+}
+
+fn start_with(accounts: Arc<Mutex<Accounts>>, lose_the_makes_answer: bool) -> Service {
     let bearer = |seen: &Seen| seen.headers.iter().any(|(n, v)| n.eq_ignore_ascii_case("authorization") && v == &format!("Bearer {KEY}"));
     // Upstream `crates/http/src/request.rs` 193, 253-257: the well-known path answers a redirect to the session.
     let well_known = |_: &Seen| Answer::as_written("HTTP/1.1 307 Temporary Redirect\r\nLocation: /jmap/session\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
@@ -123,6 +133,9 @@ pub fn start(accounts: Arc<Mutex<Accounts>>) -> Service {
                 } else {
                     let id = format!("a{}", held.0.len() + 1);
                     held.0.push((id.clone(), name.to_string(), domain_id.to_string()));
+                    if lose_the_makes_answer {
+                        return Answer::as_written(Vec::new());
+                    }
                     json!({"accountId": MANAGER, "created": {creation: {"id": id}}})
                 }
             }

@@ -29,8 +29,8 @@ pub(crate) struct UploadRow {
     pub len: u64,
     pub hash: BlobHash,
     pub by: Id,
-    /// The documents landed from the file while a run kept it: the row is written from each of them, so an erase
-    /// of any takes the file. Ids alone.
+    /// The documents landed from the file while a run kept it: the row is written from each of them (and from its
+    /// source), so an erase of any takes the file. Ids alone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub written_from: Vec<Id>,
 }
@@ -135,6 +135,11 @@ pub(crate) fn landed_key(document: Id) -> RowKey {
 
 pub(crate) fn document_key(id: Id) -> RowKey {
     RowKey::by_id(TABLE_ENTITY, id)
+}
+
+/// The key of a source's row.
+pub(crate) fn source_key(source: Id) -> RowKey {
+    RowKey::by_id(kinds::SOURCE, source)
 }
 
 /// The key of an item: its source first, so that one source's items are one prefix.
@@ -324,12 +329,12 @@ impl Act<'_> {
             },
         }
         let row = SourceRow { adapter: args.adapter, standing: args.standing, state: SourceState::Attached, by: self.cx.actor.id, names_its_readers };
-        done(&SourceStated { source, state: row.state }, Batch::new().put(self.row(RowKey::by_id(kinds::SOURCE, source), kinds::SOURCE, &row)?))
+        done(&SourceStated { source, state: row.state }, Batch::new().put(self.row(source_key(source), kinds::SOURCE, &row)?))
     }
 
     /// A detach keeps every row the source brought; a run of a detached source is refused.
     fn source_detach(&self, args: SourceNamed) -> Result<Answer, Refusal> {
-        let key = RowKey::by_id(kinds::SOURCE, args.source);
+        let key = source_key(args.source);
         let Some((place, mut row)) = self.placed::<SourceRow>(&key) else { return refuse(words::NO_SUCH_SOURCE, "no source with that id at this place") };
         self.theirs(row.by, "the source")?;
         row.state = SourceState::Detached;

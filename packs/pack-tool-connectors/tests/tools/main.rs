@@ -4,7 +4,9 @@
 //! is the port `tools.module` with a pack that fills it; `slate_names` compares the slate forms spelled here with
 //! the slate pack's own; `fail_closed` holds the doors of what the pack refuses because it cannot honour it yet (an
 //! asking mode, a data ceiling, a write's outcome), with a bound login, and the doors of the class rule and the screen.
+//! `bound_login_rows` holds the doors of the pack's read rows at the bound login's destination.
 
+mod bound_login_rows;
 mod data_ceiling;
 mod fail_closed;
 mod harness;

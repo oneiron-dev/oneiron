@@ -382,9 +382,10 @@ impl CompiledBody for WatcherBody {
 
 /// What `outcome-attribution` leans on: a pack that lists `skills.load` in what it hears is told the Record of a
 /// load and reads the run, the hash and line or whole body from its one field, under its own Grant. The rows of
-/// where a version stands and the row a load is looked up by are listed too, and nothing of them is told.
+/// where a version stands and the row a load is looked up by are listed too; they are read by the readers of their
+/// version, and this hearer's Grant reads the version, so it is told of them as well (it finds no load in them).
 #[test]
-fn a_pack_that_hears_skills_load_is_told_the_record_of_a_load_and_reads_its_run_and_hash_and_is_told_no_row_beside_a_version() {
+fn a_pack_that_hears_skills_load_is_told_the_record_of_a_load_and_reads_its_run_and_hash_and_the_rows_its_grant_reads() {
     use pack_skills::forms::{LoadArgs, Loaded, Saved};
     let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(watcher(), WatcherBody(watcher())));
     vault.install(&declaration());
@@ -395,5 +396,13 @@ fn a_pack_that_hears_skills_load_is_told_the_record_of_a_load_and_reads_its_run_
     vault.ticks(8);
     let told: Vec<(Name, Option<(Id, String, bool)>)> = vault.rows_of(&WATCHER_SEEN);
     vault.reopen();
-    assert_eq!(told, [(Name::new("skills.load"), Some((monday, saved.hash, true)))], "the load's Record is told and read; no state row, no lookup row");
+    assert_eq!(
+        told,
+        [
+            (Name::new("skills.load"), Some((monday, saved.hash, true))),
+            (Name::new("skills.load_row"), None),
+            (Name::new("skills.state"), None)
+        ],
+        "the load's Record is told and read; the lookup and state rows its Grant reads by their version are told, with no load in them"
+    );
 }

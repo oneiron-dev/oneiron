@@ -689,6 +689,7 @@ fn flush(gate: &mut Gate, run: &mut Option<RowRun>, cx: &Receiving, report: &mut
             report.receipts.push(done.receipt);
             after_commit(gate, cx, thens, report);
             move_holds_of_arrived_intents(gate, cx, &units, report);
+            fold_arrived_projects(gate, cx, &units, report);
         }
         // The run is refused whole (GA-6): each unit is taken again alone, so one that cannot
         // land does not keep the others out.
@@ -765,6 +766,45 @@ fn move_holds_of_arrived_intents(gate: &mut Gate, cx: &Receiving, units: &[Unit]
             Err(r) if r.word == core_line::words::NOT_THE_ISSUER => {}
             Err(r) => report.refused.push(r),
         }
+    }
+}
+
+/// A project's revision or the root's marker arrived: Project's state in force stays on one machine,
+/// so this machine folds its own in a commit of its own (need LANE-N4), every project whose row is
+/// not what a fold gives now, parents first (`core_project::moves::fold_unfolded`).
+fn fold_arrived_projects(gate: &mut Gate, cx: &Receiving, units: &[Unit], report: &mut ReceiveReport) {
+    let project_row = |u: &Unit| matches!(u, Unit::Row(c) if c.key.table == core_project::TABLE_REVISION || c.key.table == core_project::TABLE_ROOT);
+    if !units.iter().any(project_row) {
+        return;
+    }
+    let batch = core_project::moves::fold_unfolded(&gate.store.snapshot(), &fold::project_handed(&gate.folded));
+    if batch.is_empty() {
+        return;
+    }
+    match crate::commit::commit_at(gate, plan(header(cx), ReceiptEnd::Received, batch, Vec::new(), Vec::new()), cx.times) {
+        Ok(done) => report.receipts.push(done.receipt),
+        Err(refusal) => return report.refused.push(refusal),
+    }
+    // GRANT-ROW: an act judged before its project stood here (a Grant at a project's place, given before this
+    // machine held the place) is judged again on the projects now in force: the log is folded again, its verdicts
+    // and the views of the fold (Grant's rows) written in a commit of their own.
+    let step = match fold::refold(&gate.read_state(cx.times), 0) {
+        Ok(step) => step,
+        Err(refusal) => return report.refused.push(refusal),
+    };
+    let mut next = step.next;
+    if step.batch.is_empty() {
+        next.store_seq = gate.folded.store_seq;
+        gate.folded = next;
+        return;
+    }
+    match crate::commit::commit_at(gate, plan(header(cx), ReceiptEnd::Received, step.batch, Vec::new(), Vec::new()), cx.times) {
+        Ok(done) => {
+            next.store_seq = done.committed.seq;
+            gate.folded = next;
+            report.receipts.push(done.receipt);
+        }
+        Err(refusal) => report.refused.push(refusal),
     }
 }
 

@@ -125,6 +125,11 @@ pub struct Window {
     /// Folds appended back at the end of the log: the fold and the step after which its raw turns come again.
     pub unfolded: Vec<(u64, u64)>,
     pub pressure: Pressure,
+    /// Every turn of the caller's list this reader reads raw, by its place in the list, in order: the turns no
+    /// standing epoch covers that the reader is shown, the holes before the last covered turn too (an earlier epoch
+    /// gone or not shown while a later one stands: old `compaction/conversation/log/read_plan.rs`). A turn the reader
+    /// is not shown is in no list. Added at the end of the form.
+    pub raw: Vec<u64>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -242,10 +247,10 @@ pub struct WriteOrder {
     pub versions: Vec<Id>,
     /// Whose kept frames of the folded turns the owed `board.frame.fold` folds: the one the ask was for.
     pub reader: Option<Id>,
-    /// The asks this fold answers: the landing deletes these and no ask made while it was in flight.
+    /// The asks this fold answers: the landing deletes these and no ask made while it was in flight. The asks' note
+    /// is no part of the order: the land act reads it through each live ask's note row (the work's bytes travel and
+    /// carry keys and versions only).
     pub asks: Vec<RowKey>,
-    /// The asks' note as it stood when the work was enqueued: every try's request is made from the order alone.
-    pub note: Option<String>,
 }
 
 /// The answer of `fold.write`: `fold.landed` with the epoch's key, or `fold.kept_raw` with none.

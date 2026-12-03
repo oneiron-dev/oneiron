@@ -461,3 +461,21 @@ another hash under them is refused at install, for a removed pack too.
   a put again of a plain row REPLACES its sources (need CHID-N8): the summary the write at 40 named is no source of
   the card written again from the note alone; before, "no source is shed". A source named again still keeps the
   highest band any write read it at.
+- host-node `outside::declared_request::an_effect_that_names_a_login_leaves_only_to_the_destination_its_binding_names`:
+  a pack's request that names a kept login leaves only under a row of the pack's own requests (the core audit's H6):
+  an undeclared shape at the bound destination, and the login sent to another host, are refused at the call with
+  `gate.request_not_declared`; before, the binding alone fenced it and the undeclared shape left.
+- host-node `outside::declared_request::a_request_the_pack_declared_is_sorted_by_its_row_and_an_undeclared_one_by_none`:
+  the undeclared request under a login is refused at the call and nothing of it leaves (the core audit's H6); before,
+  it left and its receipt named no class. The name is kept as the rule asks.
+- core-gate `call::tests::the_verbs_that_need_the_gates_hands_are_routed`: 22 routes, not 21: the admission of one
+  agent inside a person's own act (`pack.admit_agent_of_act`, need ADEF-NEW-6) is signed by the Gate's hands with
+  that person's key, as the pack tap's admission is with the installer's.
+- pack-lane-economy `today_a_lane_is_unknown_on_a_paired_machine_because_the_projects_state_in_force_is_not_there`:
+  turned round as its doc line asked (need LANE-N4): a machine that holds a full copy folds the projects' state in
+  force for itself, so it holds as many rows of `project.in_force` as the first machine and the lead's read at the
+  lane's place is done on both machines.
+- proofs-host `example_packs::heard_plain_table::a_row_of_another_packs_plain_table_read_by_anyone_in_the_place_is_told_once_to_the_pack_that_hears_it`:
+  the library's card (a plain row read by the readers of its sources) is now told to the hearing pack and read, beside
+  the shelf, because the pack may read its page (need CHID-N4 = CRM-N1); before, a kind with that rule was told to no
+  hearer. The name is kept as the rule asks.

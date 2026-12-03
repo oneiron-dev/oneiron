@@ -2,13 +2,13 @@
 //! holds the thousands of rows that meet them (a door there would loop hundreds of puts).
 
 use super::ask::{PER_SCAN_CAP_FACTOR, TIME_READ_ROWS_AT_MOST, ask};
-use crate::forms::{AskArgs, Clock, Read, Signal, TimeWindow, Why};
+use crate::forms::{AskArgs, Clock, CutWhy, Mark, Read, Signal, Step, StepArgs, TimeWindow, Why};
 use crate::turn_fold::{MESSAGE, TURN};
 use crate::time_score::MAX_SEARCH_LIMIT;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::Holder;
-use core_pack_api::rows::memory::{EntityBody, Filter, Found, Hit, MemoryCalls, NewRecord, Query, RecordId, Seen, TABLE_ENTITY, TABLE_RECORD, WriteContext};
+use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, Found, Hit, MemoryCalls, NewRecord, Query, RecordId, Seen, SourcesOf, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD, WriteContext};
 use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
 use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, KindDecl, Row, RowKey, Stamp, View};
 use core_pack_api::{ActContext, BoundEnvelope, CoreCalls, HeldAct, InnerCall, PortAnswer, PortCall};
@@ -41,10 +41,15 @@ impl View for NoRows {
 }
 
 /// A core whose Memory hands out `hits` in order (each a hit of any question, inside any window) and reads the
-/// rows of `given` by key; it keeps the limit of every read it is asked.
+/// rows of `given` by key; it keeps the limit of every read it is asked. Every row has `sources` as its sources,
+/// and every entity `document` as its document.
 struct Records {
     hits: Vec<(RowKey, Row)>,
     given: BTreeMap<RowKey, Row>,
+    sources: Vec<RowKey>,
+    document: Option<String>,
+    /// The time the act has spent, in microseconds; `None`: this core measures none.
+    spent: Option<u64>,
     searches: RefCell<Vec<usize>>,
     reads: RefCell<Vec<usize>>,
 }
@@ -63,7 +68,7 @@ impl Records {
         Records::handing(BTreeMap::new(), (0..records).map(record).collect())
     }
     fn handing(given: BTreeMap<RowKey, Row>, hits: Vec<(RowKey, Row)>) -> Records {
-        Records { hits, given, searches: RefCell::new(Vec::new()), reads: RefCell::new(Vec::new()) }
+        Records { hits, given, sources: Vec::new(), document: None, spent: None, searches: RefCell::new(Vec::new()), reads: RefCell::new(Vec::new()) }
     }
     fn first(&self, limit: usize) -> impl Iterator<Item = (usize, &(RowKey, Row))> {
         self.hits.iter().enumerate().take(if limit == 0 { usize::MAX } else { limit })
@@ -86,6 +91,12 @@ impl MemoryCalls for Records {
         }
         self.reads.borrow_mut().push(limit);
         self.first(limit).map(|(_, (key, row))| Seen { key: key.clone(), row: row.clone() }).collect()
+    }
+    fn read_document(&self, _view: &dyn View, _entity: EntityId) -> Option<String> {
+        self.document.clone()
+    }
+    fn sources_of(&self, _view: &dyn View, _row: &RowKey) -> Option<SourcesOf> {
+        Some(SourcesOf { shown: self.sources.clone(), not_shown: 0 })
     }
     fn plain_search(&self, _view: &dyn View, query: &Query) -> Vec<Found> {
         self.searches.borrow_mut().push(query.limit);
@@ -112,6 +123,9 @@ impl CoreCalls for Records {
     }
     fn memory(&self) -> &dyn MemoryCalls {
         self
+    }
+    fn act_spent_micros(&self) -> Result<u64, Refusal> {
+        self.spent.ok_or_else(not_made)
     }
 }
 
@@ -176,7 +190,7 @@ fn entity(kind: &'static str, label: &str, fields: &[(&str, String)]) -> Row {
 fn a_message_hit_folds_into_its_turn() {
     let turn_key = RowKey::new(TABLE_ENTITY, id(b"a turn").to_stored().to_vec());
     let message_key = RowKey::new(TABLE_ENTITY, id(b"a message").to_stored().to_vec());
-    let hex: String = turn_key.key.iter().map(|byte| format!("{byte:02x}")).collect();
+    let hex = core_pack_api::base::hex::encode(&turn_key.key);
     let message = (message_key.clone(), entity(MESSAGE, "a heron by the river", &[("turn", hex)]));
     let given = BTreeMap::from([(turn_key.clone(), entity(TURN, "the turn of the heron", &[]))]);
     let served = |reply: &crate::forms::Reply| reply.rows.iter().map(|row| row.key.clone()).collect::<Vec<_>>();
@@ -201,7 +215,151 @@ fn the_reader_budget_keeps_the_critical_row_first() {
     let words = "the heron stood in the shallows of the river at dawn";
     let tokens = tiktoken_rs::o200k_base_singleton().count_ordinary(words) as u64;
     let mut served = vec![row(b"ordinary", words), row(b"critical", words), row(b"empty", "")];
-    let cut = cut_to_reader_budget(&mut served, tokens, &|row: &Served| row.key.key == b"critical");
+    let (cut, longer_than_budget) = cut_to_reader_budget(&mut served, tokens, &|row: &Served| row.key.key == b"critical");
     assert_eq!(served.iter().map(|row| row.key.key.as_slice()).collect::<Vec<_>>(), vec![b"critical".as_slice(), b"empty"], "the critical row, then a row that still fits");
     assert_eq!(cut.iter().map(|cut| (cut.key.key.as_slice(), cut.why)).collect::<Vec<_>>(), vec![(b"ordinary".as_slice(), CutWhy::ReaderBudget)]);
+    assert!(longer_than_budget.is_empty(), "the ordinary row fits the whole budget; only the room was taken: {longer_than_budget:?}");
+}
+
+/// A claim whose body does not decode is out of the scope: it is not served and fails no read, and its key is named
+/// nowhere (the old gate of `pipeline/filters.rs` 26 to 28 drops it, fail-closed); a drill to it as a source, the same.
+#[test]
+fn a_claim_whose_body_does_not_decode_is_not_served_named_or_refused() {
+    let unreadable = (RowKey::new(TABLE_CLAIM, b"unreadable".to_vec()), Row::new(Name::new("memory.claim"), place(), stamp(NOW_MS - 1_000), Vec::new()));
+    let record = Records::of(1).hits[0].clone();
+    let core = Records::handing(BTreeMap::from([unreadable.clone()]), vec![unreadable.clone(), record.clone()]);
+    let reply = ask(&cx(), &NoRows, &core, &light("heron"), None).expect("no read fails");
+    assert_eq!(reply.rows.iter().map(|row| row.key.clone()).collect::<Vec<_>>(), vec![record.0.clone()], "the record alone is served");
+    assert!(reply.cut.iter().all(|cut| cut.key != unreadable.0), "and the claim is named nowhere: {:?}", reply.cut);
+    assert!(crate::tests::an_older_callers_copy_of_the_reply::reads_exactly(&reply), "and not counted in the frozen form");
+    let core = Records { sources: vec![unreadable.0.clone()], ..Records::handing(BTreeMap::from([unreadable.clone()]), vec![record]) };
+    let first = super::step::step(&cx(), &NoRows, &core, &StepArgs { handle: None, step: Step::Search(light("heron")) }).expect("a search");
+    let drill = super::step::step(&cx(), &NoRows, &core, &StepArgs { handle: first.handle, step: Step::Drill { row: first.rows[0].key.clone() } }).expect("a drill fails no read");
+    assert!(drill.rows.is_empty() && drill.cut.is_empty(), "a drill serves and names no unreadable source: {:?}", drill.cut);
+    assert!(crate::tests::an_older_callers_copy_of_the_reply::reads_exactly(&drill));
+}
+
+/// An entity is served and counted by its label, its summary rung (the PORT rule: a search over documents shows
+/// summaries, never expanded source text): a document longer than the reader's budget does not keep it out.
+#[test]
+fn an_entity_is_served_by_its_label_and_its_long_document_is_not_counted() {
+    let heron = (RowKey::new(TABLE_ENTITY, id(b"heron").to_stored().to_vec()), entity("memory.entity", "the heron", &[]));
+    let core = Records { document: Some("the heron stood in the shallows ".repeat(2_000)), ..Records::handing(BTreeMap::new(), vec![heron.clone()]) };
+    let reply = ask(&cx(), &NoRows, &core, &light("heron"), None).expect("answered");
+    assert_eq!(reply.rows.iter().map(|row| (row.key.clone(), row.text.as_str())).collect::<Vec<_>>(), vec![(heron.0, "the heron")], "cut: {:?}", reply.cut);
+}
+
+/// A row longer than the reader's whole budget is cut and named once, then passed over for good: no Continue offers
+/// it again without end, and the next step serves the row not yet served.
+#[test]
+fn a_continue_passes_over_for_good_a_row_longer_than_the_whole_reader_budget() {
+    let long = (RowKey::new(TABLE_ENTITY, id(b"long").to_stored().to_vec()), entity("memory.entity", &"heron ".repeat(40), &[]));
+    let short = |name: &[u8]| (RowKey::new(TABLE_ENTITY, id(name).to_stored().to_vec()), entity("memory.entity", "a heron", &[]));
+    let (b, c) = (short(b"b"), short(b"c"));
+    let core = Records::handing(BTreeMap::new(), vec![long.clone(), b.clone(), c.clone()]);
+    let asked = AskArgs { rows: Some(2), reader_tokens: Some(10), ..light("heron") };
+    let first = super::step::step(&cx(), &NoRows, &core, &StepArgs { handle: None, step: Step::Search(asked) }).expect("a search");
+    assert_eq!(first.rows.iter().map(|row| row.key.clone()).collect::<Vec<_>>(), vec![b.0.clone()]);
+    assert!(first.cut.iter().any(|cut| cut.key == long.0 && cut.why == CutWhy::ReaderBudget), "the long row is named as cut: {:?}", first.cut);
+    let next = super::step::step(&cx(), &NoRows, &core, &StepArgs { handle: first.handle, step: Step::Continue }).expect("a continue");
+    assert_eq!(next.rows.iter().map(|row| row.key.clone()).collect::<Vec<_>>(), vec![c.0.clone()], "the row not yet served");
+    assert!(next.cut.iter().all(|cut| cut.key != long.0), "longer than the whole budget: passed over for good: {:?}", next.cut);
+}
+
+/// Rows that fit the reader's budget and were cut only because the rows ranked above them filled it are never passed
+/// over: with the default rows (20) and a budget that holds 2 rows, the steps serve every row once, in rank order,
+/// and drop none.
+#[test]
+fn continues_serve_once_in_rank_order_every_row_the_budget_cut_for_want_of_room() {
+    let label = |n: usize| format!("heron number {}", ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty"][n]);
+    let tokenizer = tiktoken_rs::o200k_base_singleton();
+    let cost = |n: usize| tokenizer.count_ordinary(&label(n)) as u64;
+    let rows: Vec<(RowKey, Row)> = (0..20).map(|n| (RowKey::new(TABLE_ENTITY, id(label(n).as_bytes()).to_stored().to_vec()), entity("memory.entity", &label(n), &[]))).collect();
+    assert!((0..20).all(|n| cost(n) == cost(0)), "every row costs the same, so the budget holds exactly 2");
+    let core = Records::handing(BTreeMap::new(), rows.clone());
+    let asked = AskArgs { reader_tokens: Some(2 * cost(0)), ..light("heron") };
+    let mut reply = super::step::step(&cx(), &NoRows, &core, &StepArgs { handle: None, step: Step::Search(asked) }).expect("a search");
+    let mut served = Vec::new();
+    for _ in 0..=10 {
+        assert!(reply.rows.len() <= 2, "the budget holds 2 rows: {:?}", reply.rows.len());
+        assert!(crate::tests::an_older_callers_copy_of_the_reply::reads_exactly(&reply), "a caller's copy of the frozen form reads every step's reply");
+        served.extend(reply.rows.iter().map(|row| row.key.clone()));
+        reply = super::step::step(&cx(), &NoRows, &core, &StepArgs { handle: reply.handle, step: Step::Continue }).expect("a continue");
+    }
+    assert_eq!(served, rows.iter().map(|row| row.0.clone()).collect::<Vec<_>>(), "every row once, in rank order, none dropped");
+    assert!(reply.rows.is_empty(), "a step after the last serves nothing");
+}
+
+/// A reply whose every row the reader's budget cut does not say `full`: it is `degraded`, empty for
+/// `filter_matched_none` with the ported hint for a budget cut, names each row in `cut`, and uses no Why value the
+/// frozen reply form lacks: an eleven-field copy of the form reads it exactly.
+#[test]
+fn a_reply_whose_every_row_the_budget_cut_is_degraded_in_the_frozen_form() {
+    let core = Records::handing(BTreeMap::new(), vec![(RowKey::new(TABLE_ENTITY, id(b"heron").to_stored().to_vec()), entity("memory.entity", "the heron stood in the shallows", &[]))]);
+    let reply = ask(&cx(), &NoRows, &core, &AskArgs { reader_tokens: Some(1), ..light("heron") }, None).expect("answered");
+    assert!(reply.rows.is_empty() && reply.cut.iter().all(|cut| cut.why == CutWhy::ReaderBudget) && !reply.cut.is_empty(), "{:?}", reply.cut);
+    assert_eq!(reply.mark, Mark::Degraded);
+    let empty = reply.empty.as_ref().expect("an empty reply says why");
+    assert_eq!(empty.reason, "filter_matched_none");
+    assert!(empty.hint.starts_with("Raise budget.token_budget"), "{empty:?}");
+    assert!(crate::tests::an_older_callers_copy_of_the_reply::reads_exactly(&reply), "the frozen form reads it: {:?}", reply.why);
+}
+
+/// The word read asks again, doubled, until it holds enough distinct RESULTS once its messages fold into their
+/// turns (old `pipeline/execution/channels/text.rs` 501 to 505 and 555 to 566): message hits of one turn do not fill
+/// it and keep later rows out.
+#[test]
+fn messages_of_one_turn_do_not_fill_the_word_read() {
+    let turn_key = RowKey::new(TABLE_ENTITY, id(b"a turn").to_stored().to_vec());
+    let hex = core_pack_api::base::hex::encode(&turn_key.key);
+    let mut hits: Vec<(RowKey, Row)> = (0..100_u32).map(|n| (RowKey::new(TABLE_ENTITY, id(&n.to_be_bytes()).to_stored().to_vec()), entity(MESSAGE, "a heron", &[("turn", hex.clone())]))).collect();
+    let record = Records::of(1).hits[0].clone();
+    hits.push(record.clone());
+    let core = Records::handing(BTreeMap::from([(turn_key.clone(), entity(TURN, "the turn", &[]))]), hits);
+    let reply = ask(&cx(), &NoRows, &core, &light("heron"), None).expect("answered");
+    assert_eq!(*core.searches.borrow(), vec![80, 160], "asked again: 80 hits held one result");
+    assert!(reply.rows.iter().any(|row| row.key == record.0), "the later row is read and served: {:?}", reply.rows.iter().map(|row| &row.key).collect::<Vec<_>>());
+}
+
+/// A Continue with kinds asked reads on until it holds the rows it passes over AND the rows asked: a first read that
+/// holds the rows asked but not those too is asked again, so the step serves the rows asked while more stood.
+#[test]
+fn a_continue_with_kinds_asked_reads_past_the_rows_it_passes_over() {
+    let kept = |n: u32, kind: &'static str| (RowKey::new(TABLE_RECORD, n.to_be_bytes().to_vec()), Row::new(Name::new(kind), place(), stamp(NOW_MS - 1_000), Vec::new()));
+    let hits: Vec<(RowKey, Row)> = (0..300_u32).map(|n| kept(n, if n < 80 && n % 5 != 0 { "x.other" } else { "x.kept" })).collect();
+    let core = Records::handing(BTreeMap::new(), hits);
+    let asked = AskArgs { rows: Some(10), kinds: vec![Name::new("x.kept")], reader_tokens: Some(0), ..light("heron") };
+    let first = super::step::step(&cx(), &NoRows, &core, &StepArgs { handle: None, step: Step::Search(asked) }).expect("a search");
+    assert_eq!(first.rows.len(), 10);
+    let next = super::step::step(&cx(), &NoRows, &core, &StepArgs { handle: first.handle, step: Step::Continue }).expect("a continue");
+    assert_eq!(next.rows.len(), 10, "ten rows more, though the first read held 16 of the kind");
+}
+
+/// A message's field `turn` is its turn's key in LOWERCASE hex (NAMES[talk]): text in another case names no turn,
+/// and the message stands as itself.
+#[test]
+fn a_turn_named_in_upper_case_hex_is_no_turn() {
+    let turn_key = RowKey::new(TABLE_ENTITY, id(b"a turn").to_stored().to_vec());
+    let message_key = RowKey::new(TABLE_ENTITY, id(b"a message").to_stored().to_vec());
+    let upper = core_pack_api::base::hex::encode(&turn_key.key).to_uppercase();
+    let core = Records::handing(BTreeMap::from([(turn_key, entity(TURN, "the turn", &[]))]), vec![(message_key.clone(), entity(MESSAGE, "a heron", &[("turn", upper)]))]);
+    let reply = ask(&cx(), &NoRows, &core, &light("heron"), None).expect("answered");
+    assert_eq!(reply.rows.iter().map(|row| row.key.clone()).collect::<Vec<_>>(), vec![message_key]);
+}
+
+/// The plan is cut by the time the act has spent (`CoreCalls::act_spent_micros`): past the deadline, no read after
+/// the first is made, and the reply is `partial`, naming the deadline, not an error; before it, every read is made.
+#[test]
+fn a_plan_past_its_deadline_makes_no_more_reads_and_is_partial() {
+    let asked = AskArgs { vector: Some(vec![1.0, 0.0]), window: Some(TimeWindow { from_ms: None, until_ms: None, clock: Clock::Learned }), deadline_ms: Some(1), ..light("heron") };
+    let core = Records { spent: Some(5_000), ..Records::of(3) };
+    let reply = ask(&cx(), &NoRows, &core, &asked, None).expect("not an error");
+    assert_eq!(reply.mark, Mark::Partial);
+    assert!(reply.why.contains(&Why::Deadline { deadline_ms: 1 }), "{:?}", reply.why);
+    assert_eq!(reply.reads.iter().map(|made| made.read).collect::<Vec<_>>(), vec![Read::Words], "the first read only");
+    assert_eq!(reply.rows.len(), 3, "the rows ranked by then are served");
+    let core = Records { spent: Some(0), ..Records::of(3) };
+    let reply = ask(&cx(), &NoRows, &core, &asked, None).expect("answered");
+    assert_eq!(reply.reads.iter().map(|made| made.read).collect::<Vec<_>>(), vec![Read::Words, Read::Vector, Read::Time], "before the deadline, every read");
+    assert!(!reply.why.iter().any(|why| matches!(why, Why::Deadline { .. })), "{:?}", reply.why);
 }

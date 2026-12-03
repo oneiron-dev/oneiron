@@ -60,7 +60,7 @@ use core_base::register::{Name, Refusal};
 use core_rows::store::{Batch, Expected, View};
 use rows::{intent_draft, request_digest};
 
-pub(crate) use broker::{clean_request, declared};
+pub(crate) use broker::{clean_request, declared, declared_by};
 #[cfg(feature = "opened_for_its_tests")]
 #[doc(hidden)]
 pub use read::read_outside;
@@ -254,6 +254,9 @@ pub struct JournalFacts {
     pub reads_recipients: bool,
     /// The pack that sends (the owner of the verb): its pin in force is recorded on the intent.
     pub pack: Option<Name>,
+    /// The pack whose act called a verb of the core's own that sends (`secret.use` nested): its rows sort the
+    /// request at the call and again at each send (the core audit's H6).
+    pub called_by: Option<Name>,
 }
 }
 
@@ -343,6 +346,7 @@ pub(crate) fn journal_with(
             not_here_reported: false,
             written: times.recording,
             told: facts.told.clone(),
+            called_by: facts.called_by.clone(),
             operation: request.operation.clone(),
             bound: request.bound.as_ref().map(Bound::of),
             look_up: request.look_up,

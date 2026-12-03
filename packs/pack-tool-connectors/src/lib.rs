@@ -57,6 +57,10 @@ pub mod kinds {
     /// The receipt of the Owner's attestation, or of a run of the probes: hashes, a revision, a moment. Key: the
     /// server's stored id, then `/qualification`. It goes with its server.
     pub const QUALIFICATION: Name = Name::new("tools.qualification");
+    /// The Owner's attestation kept as evidence: a Record of Memory's written FROM the server's row by `tools.attest`
+    /// (the receipt's suite, report hash, revision and declaration hash as its text). Read by the server row's readers,
+    /// and an erase of the server's row takes it by its lineage.
+    pub const EVIDENCE: Name = Name::new("tools.qualification_evidence");
 }
 
 /// Its verbs. A verb's name is also the power its caller needs.
@@ -118,7 +122,8 @@ pub mod ports {
     pub const EXIT: Name = Name::new("tools.exit");
     /// A call of a reading tool: the answer arrives inside the act.
     pub const EXIT_READ: Name = Name::new("tools.exit.read");
-    /// A call of a writing or destructive tool: it leaves after the act's commit and its outcome is told.
+    /// A call of a writing or destructive tool. Declared for the outcome entry the brief's G19 names; no call is made
+    /// through it now: such a call is refused `tools.outcome_not_taken` before its plan is asked.
     pub const EXIT_EFFECT: Name = Name::new("tools.exit.effect");
 }
 

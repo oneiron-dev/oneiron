@@ -231,9 +231,56 @@ impl<'g> GateCalls<'g> {
     }
 
     fn inner_call(&self, verb: &Name, input: &[u8]) -> CallId {
-        let n = self.next.get();
-        self.next.set(n.saturating_add(1));
-        CallId::of(&[&self.slot_base(input)[..], &n.to_le_bytes()[..], verb.as_str().as_bytes()])
+        let call = self.next_inner_call(verb, input);
+        self.next.set(self.next.get().saturating_add(1));
+        call
+    }
+
+    /// The id the next inner call of `verb` with `input` takes ([`Self::inner_call`]), taking no number.
+    fn next_inner_call(&self, verb: &Name, input: &[u8]) -> CallId {
+        CallId::of(&[&self.slot_base(input)[..], &self.next.get().to_le_bytes()[..], verb.as_str().as_bytes()])
+    }
+
+    /// Needs BOOK-N3 and MR-12: the outcome of the inner act the next `call_verb` of `verb` with `input` would find
+    /// (`CoreCalls::inner_outcome`), read from the act's kept call; it starts nothing and takes no number. An answer
+    /// made from served rows is handed only where `call_verb` hands it on a run again: the inner act this act waited on.
+    fn inner_outcome_read(&self, verb: &Name, input: &[u8]) -> Result<Option<InnerCall>, Refusal> {
+        if let Some(refusal) = self.stopped.borrow().clone() {
+            return Err(refusal);
+        }
+        let (input, _) = self.placed(verb, input)?;
+        let call = self.next_inner_call(verb, &input);
+        let held = crate::judge::held_of(call);
+        if let Some((dropped, refusal)) = &self.dropped
+            && *dropped == held
+        {
+            return Ok(Some(self.inner_refused(refusal.clone())));
+        }
+        let gate = self.gate.try_borrow().map_err(|_| Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"))?;
+        let now = gate.store.snapshot();
+        let Some(kept) = crate::commit::find_call(&now, &call) else { return Ok(None) };
+        use crate::types::ReceiptEnd;
+        match kept.end {
+            ReceiptEnd::Held => return Ok(Some(InnerCall::Held(HeldAct(held.0)))),
+            ReceiptEnd::Refused | ReceiptEnd::Dropped => {
+                let word = crate::commit::read_receipt(&now, &kept.receipt).and_then(|receipt| receipt.word).unwrap_or(super::words::KEPT_RECEIPT_MISSING);
+                return Ok(Some(InnerCall::Refused(Refusal::new(word, format!("the inner act of {verb} this act started ended refused")))));
+            }
+            _ => {}
+        }
+        // The answer handed over at the resume is given only where the kept call keeps none, as `call_verb` and
+        // `fill_outcome` give it: a kept answer is judged by today's rule below.
+        Ok(Some(match (&self.handed, kept.answer) {
+            (Some((handed_held, handed)), None) if *handed_held == held => {
+                let read = handed.inner_read();
+                self.read_bytes.set(self.read_bytes.get() || read.read_bytes);
+                self.read_inside.borrow_mut().push(read);
+                InnerCall::Done(handed.answer.clone())
+            }
+            (_, None) => InnerCall::DoneNotAtHand(core_pack_api::AnswerNotAtHand::NotKept),
+            (_, Some(answer)) if super::read_measurement(&now, &call).is_none_or(|m| m.served.is_empty()) => InnerCall::Done(answer),
+            (_, Some(_)) => InnerCall::DoneNotAtHand(core_pack_api::AnswerNotAtHand::Withheld),
+        }))
     }
 
     /// The stable slot of a fill: the outer act, the port operation, and the number of this body's call of that
@@ -400,7 +447,13 @@ impl<'g> GateCalls<'g> {
             Ok(origin) => origin,
             Err(refusal) => return InnerCall::Refused(refusal),
         };
-        match run_nested(&mut gate, req, origin, self.of_first, from_outer, self.times) {
+        let ran = run_nested(&mut gate, req, origin, self.of_first, from_outer, self.times);
+        // Needs BOOK-N2 and EXP-N1: the inner act committed, so this act's view reads the store as that commit left it
+        // and the body is shown the rows its own inner act just wrote, through the same narrowing.
+        if matches!(ran.0, CallAnswer::Done { .. }) {
+            self.header.memory.act_view().see_own_inner_commit(gate.store.snapshot());
+        }
+        match ran {
             // The inner act this act waited on ran, and its verb keeps no answer: the answer written for this one
             // hand-over is given to this same call, in this run alone.
             // What it was made from goes to this act's bind, kept answer and later calls, as for an inner act of this run.
@@ -507,7 +560,7 @@ impl<'g> GateCalls<'g> {
         let machine = self.gate.try_borrow().map_err(|_| Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"))?.machine;
         let view = self.header.memory.act_view();
         let chain = match place.project {
-            core_rows::scope::Axis::One(project) => core_project::parent_chain(view.whole(), core_project::ProjectId(project)).unwrap_or_default(),
+            core_rows::scope::Axis::One(project) => core_project::parent_chain(&view.whole(), core_project::ProjectId(project)).unwrap_or_default(),
             core_rows::scope::Axis::Whole => core_scope::ParentChain::alone(*place),
         };
         let person = self.for_whom.or(self.chain.first().copied()).and_then(|h| h.person_id());
@@ -709,7 +762,7 @@ impl CoreCalls for GateCalls<'_> {
     // Need TAG-N4 of the fan-out: the calling pack's own key at a place inside the place this act was judged at.
     fn setting_at(&self, key: &Name, place: &Place) -> Result<core_decls::setting::Value, Refusal> {
         let (view, at) = self.setting_reader(place)?;
-        Ok(core_setting::value_at_place(view.whole(), &view.tables().keys, &self.pack, key, &self.place, place, &at)?.value)
+        Ok(core_setting::value_at_place(&view.whole(), &view.tables().keys, &self.pack, key, &self.place, place, &at)?.value)
     }
 
     // Need SHARE-PERSON-KEY of the fan-out: one person's value of the calling pack's own key. The pack's own act is
@@ -722,7 +775,7 @@ impl CoreCalls for GateCalls<'_> {
             Some(first) => core_setting::PersonReader::ByHand { actor: first.id, for_whom: self.for_whom.map_or(first.id, |h| h.id) },
             None => return Err(Refusal::new(core_setting::words::ANOTHER_PERSONS_VALUE, "an act with no proved caller reads no person's value")),
         };
-        Ok(core_setting::value_of_person(view.whole(), &view.tables().keys, &self.pack, key, person, reader, &at)?.value)
+        Ok(core_setting::value_of_person(&view.whole(), &view.tables().keys, &self.pack, key, person, reader, &at)?.value)
     }
 
     // Needs AV-3, C-4 and OPS-MARK-READ of the fan-out: the value with the signed acts that set it, each named from
@@ -731,9 +784,9 @@ impl CoreCalls for GateCalls<'_> {
     fn setting_origin(&self, key: &Name) -> Result<core_pack_api::SettingOrigin, Refusal> {
         let (view, at) = self.setting_reader(&self.place)?;
         let gate = self.gate.try_borrow().map_err(|_| Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"))?;
-        let origin = core_setting::value_with_origin(view.whole(), &gate.folded.setting, &view.tables().keys, &self.pack, key, &at, gate.folded.rooted)?;
+        let origin = core_setting::value_with_origin(&view.whole(), &gate.folded.setting, &view.tables().keys, &self.pack, key, &at, gate.folded.rooted)?;
         let named = |act: &core_base::fingerprint::Id| {
-            let signed = core_vault::log::act(view.whole(), &core_vault::ActId(*act))?;
+            let signed = core_vault::log::act(&view.whole(), &core_vault::ActId(*act))?;
             let who = signed.body.actor.or_else(|| gate.folded.people.person_of_key(&signed.body.signer).map(Into::into))?;
             Some(core_pack_api::SigningAct { act: *act, at: signed.body.at, who: Holder::person(who) })
         };
@@ -743,6 +796,10 @@ impl CoreCalls for GateCalls<'_> {
     // Need MR-8 of the fan-out: the fill this act already started, read and never started.
     fn fill_outcome(&self, call: &PortCall) -> Option<PortAnswer> {
         self.fill_outcome_read(call).unwrap_or_else(|refusal| Some(PortAnswer::Refused(refusal)))
+    }
+
+    fn inner_outcome(&self, verb: &Name, input: &[u8]) -> Option<InnerCall> {
+        self.inner_outcome_read(verb, input).unwrap_or_else(|refusal| Some(InnerCall::Refused(refusal)))
     }
 
     // Needs HEALTH-RANDOM and ESIGN-LINK: the n-th draw of the act's seed, for this pack.

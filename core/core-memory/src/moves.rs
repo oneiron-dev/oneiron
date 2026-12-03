@@ -517,15 +517,16 @@ pub(crate) fn admits_none(_: &RowKey) -> bool {
 /// States a claim about an entity. Approved at birth or held for approval by
 /// [`approval_at_birth`]; held as well when it disagrees with a person's word (ARCH-0040).
 pub fn state_claim(view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
-    state_claim_admitted(view, kind, cx, new, &admits_none, &BTreeSet::new())
+    state_claim_admitted(view, kind, cx, new, &admits_none, &BTreeSet::new(), true)
 }
 
 /// [`state_claim`] under the import Setting: an ordinary claim labelled imported whose every source is admitted
 /// (`admits`) is approved at birth ([`crate::belief::approval_at_birth_admitted`]). `accounts` as for
 /// [`claim_batch_for_new_subject`].
-pub(crate) fn state_claim_admitted(view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewClaim, admits: AdmitsImport<'_>, accounts: &BTreeSet<RowKey>) -> Result<(ClaimId, Batch), Refusal> {
+/// `about_entity`: false for a claim about a record (need CHAN-R3), whose subject is no entity that stands.
+pub(crate) fn state_claim_admitted(view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewClaim, admits: AdmitsImport<'_>, accounts: &BTreeSet<RowKey>, about_entity: bool) -> Result<(ClaimId, Batch), Refusal> {
     let mut ix = Upkeep::new(view);
-    let (id, _, batch) = claim_batch(view, &mut ix, kind, cx, new, None, true, admits, accounts)?;
+    let (id, _, batch) = claim_batch(view, &mut ix, kind, cx, new, None, about_entity, admits, accounts)?;
     Ok((id, batch.and(ix.finish())))
 }
 

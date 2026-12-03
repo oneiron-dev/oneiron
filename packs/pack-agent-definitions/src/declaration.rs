@@ -4,6 +4,7 @@ use crate::forms::names as form;
 use crate::{EFFECT_ROWS, HUB_TAKER, HUB_TAKER_TAKE, PACK, keys, kinds, powers, purposes, receipt_words, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
+use core_pack_api::decls::grant::powers::INVITE;
 use core_pack_api::decls::grant::roles::{ADMIN, DELEGATE, MEMBER};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
@@ -37,7 +38,10 @@ pub fn declaration() -> Declaration {
     d.ports_filled = vec![HUB_TAKER];
     // The filler's entry runs under a power the pack asks for itself, as every filler's does (the guide, part 3,
     // "THE FILLER"); every other verb runs for its caller.
-    d.grant_asked.powers = [verbs::TAKE_FETCHED].into_iter().collect();
+    // The admit's nested `pack.admit_agent_of_act` is judged with this pack as a holder on the way, under
+    // `people.invite`: the pack's Grant must reach it, as the core's own example pack's does. It is a ceiling on the
+    // caller's act, never a power of the pack's own act (the core refuses the admission in an act the pack started).
+    d.grant_asked.powers = [verbs::TAKE_FETCHED, INVITE].into_iter().collect();
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -81,8 +85,11 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // One-way: nothing brings a retired definition back (old `agent_def/doors.rs` has no un-retire; Memory's restore
     // of an archive brings the versions back, not the state row's mark), so save and set_on refuse it for ever.
     let retire = work(verbs::RETIRE, form::SWITCH_ARGS, form::SWITCHED, Undo::OneWay, powers::SAVE);
-    // People's invitation of an agent: withdrawn before the accept, removed after it; neither is a verb of this pack.
-    let mut admit = VerbDecl::write(verbs::ADMIT, form::ADMIT_ARGS, form::ADMITTED, classes::MEMBER_ADD, Undo::Unstated, &fx);
+    // The admit's own act writes the `made` row; the member add is the core's `pack.admit_agent_of_act` inside it,
+    // judged under `people.invite` and asked with the version's digest, label and Grant. Declared as the outer
+    // act's own work so a person is asked once, by the core's ask, not twice. Undone by People's put-out, not a verb
+    // of this pack.
+    let mut admit = VerbDecl::write(verbs::ADMIT, form::ADMIT_ARGS, form::ADMITTED, classes::REVERSIBLE_WORK, Undo::Unstated, &fx);
     admit.power = powers::ADMIT;
     // Called at the project it admits into: an act stays where it was judged (the chief's five rules, 4).
     admit.shows_to = ShownTo::Input { people: true, contacts: false };

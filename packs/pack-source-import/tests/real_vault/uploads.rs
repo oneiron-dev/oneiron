@@ -137,6 +137,27 @@ fn a_kept_folder_holds_its_left_out_entries_alone_and_an_erase_of_a_landed_docum
     nothing_holds(&mut vault, &[b"reeds", b"heron.md"]);
 }
 
+/// The erase of a source takes what it brought. With the body switched off, the erase of a folder source takes
+/// the document it landed (with its landed hash), its item rows and the file a run kept (the left-out entry): no
+/// row and no large bytes hold a word of any of them. A document is written from its source's row.
+#[test]
+fn an_erase_of_a_source_with_the_body_switched_off_takes_every_document_item_and_kept_file_it_brought() {
+    let mut vault = installed();
+    let source = folder(&mut vault, false);
+    let mixed = zip_of(&[("heron.md", b"A heron stands in the reeds.\n"), ("otter-weir.txt", b"\xff\xfe kittiwake tally \xc3")], &[]);
+    let handed = upload(&mut vault, &mixed);
+    let ran: Ran = vault.owner(verbs::RUN, &Run { source, upload: Some(handed), file_stem: None, lose_unlanded: false }, home());
+    assert_eq!((ran.counts.landed, ran.counts.left_out, ran.upload_kept), (1, 1, true));
+
+    switch(&mut vault, core_pack::verbs::SWITCH_OFF);
+    vault.erase(&RowKey::by_id(kinds::SOURCE, source), home());
+    nothing_holds(&mut vault, &[b"reeds", b"heron.md", b"kittiwake tally"]);
+    let brought = [kinds::DOCUMENT, kinds::LANDED, kinds::ITEM, kinds::UPLOAD];
+    let left: Vec<_> = vault.stored_rows().into_iter().filter(|(_, row)| brought.contains(&row.kind)).map(|(_, row)| row.kind).collect();
+    vault.reopen();
+    assert!(left.is_empty(), "rows the source brought outlive its erase: {left:?}");
+}
+
 /// A Slack export kept by a run: its conversations name their readers, so in this build each is left out
 /// `ReadersNotKept` (no door keeps a source's readers yet: G120) and the kept file is written from no document. The
 /// cut by entry gives no landed item, so every entry stays whole; with the body switched off, the erase of a

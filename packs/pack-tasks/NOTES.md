@@ -20,7 +20,9 @@ about 9 to 18. The ELEVENTH run, on the landed pack (the tracker's body reaches 
 children's pick written down as waiting on the Gate), added 12 lines of code and took out 15, and 41 lines of tests
 (6 out); `tools/test_change.py`: 76 tests (37 and 39) pass; `cargo check -p pack-tasks` after a one-line edit 3.98 s
 while ten other crates built beside it; the ten crates that name this one pass unchanged (573 tests), on the
-builders' machine.
+builders' machine. The TWELFTH run, on the landed pack after the core's pick passed through the Gate, declared the
+parent field (1 line of code, 2 of comment) and walked the children of sentence 6 through the base host (67 lines of
+tests, 4 out); `tools/test_change.py`: build 1.3 s and run 2.3 s (77 tests: 37 and 40), on the builders' machine.
 
 The tasks pack: a piece of work kept as a promise. One row with a role (task, goal, milestone, habit, check-in,
 ask), the facts of who owns it, who it is assigned to and who holds it, its results, and its questions to people. A
@@ -41,7 +43,7 @@ declared verb runs.
 | 3 | An ask to two people under "first" settles once at the first answer; a later word is kept and changes nothing; after a close, a reopen and a tick past "until" there is still one settlement | PASSED on one machine: the one settlement is its stored row, written once, and no read works it out again (the stored row is the same bytes after the later word, the reopen and the tick). On two machines, PASSED where the settlement one machine wrote reached the other (a word given there later changes nothing; its cutoff writes nothing) and where words only meet at the exchange (answered and not yet settled on both, until one act settles). NOT PASSED, need TASK-ONE-SETTLER: two machines that have NOT met and each settle the same ask each write the row, and one of the two readings then changes | `gate::an_ask_to_two_people_under_first_settles_once_at_the_first_answer_a_later_word_is_kept_and_changes_nothing_and_after_a_reopen_and_a_tick_past_until_there_is_still_one_settlement`, `two_machines::a_settlement_that_arrived_is_the_state_a_word_given_later_on_the_other_machine_changes_nothing_and_words_that_only_meet_leave_the_ask_answered_and_not_yet_settled_until_one_act_settles_it` |
 | 4 | An ask nobody answers settles once by the asker's `default` at the first tick past "until", also when the vault was closed at that moment; a second tick writes nothing | PASSED: the settlement is written by the pack's own armed job with no ask. It is the pack's own act, not "the asker's own act": the mode such an act meets is G10. The set clock of the test set-up moves only with a tick, so "closed at that moment" is a close and a reopen before the first tick past "until" | `gate::an_ask_nobody_answers_settles_once_by_the_askers_default_at_the_first_tick_past_until_also_when_the_vault_was_closed_at_that_moment_and_a_second_tick_writes_nothing` |
 | 5 | A reader with no Grant at the project sees neither the task nor its ask in `tasks.list`, `tasks.tree` or the rows given to `board.section` | PASSED. Passed for the list, the tree and `tasks.get`, and for the board against the board pack itself (a dev-dependency since the fifth run): its frame, with this pack named as the filler (`BuildArgs::filler`), built AT the project for a reader NAMED on both rows who holds the board's power to peek (GIVEN BY HAND) and no read at the project, holds no line, no count and no word of either; the control is the same reader once he is a member: both rows. His frame is a `board.frame.peek` (the build's assembly, nothing kept): a kept frame is a write the Gate holds for the Owner's word when its writer has no role at the place. The member who owns both rows is shown them by `board.frame.build` | `gate::a_reader_with_no_grant_at_the_project_sees_neither_the_task_nor_its_ask_in_list_or_tree`, `gate::a_reader_with_no_grant_at_the_project_is_given_no_row_of_the_task_or_its_ask_by_the_boards_section` |
-| 6 | Memory's delete of a task with "cascade" removes its children, facts, results, reports, answers and settlement; with "promote" the children stay under its parent | PART. PASSED for the task's facts, results and reports and an ask's answers and settlement. NOT PASSED for the children (TASK-DEL-GATE): TASK-DEL's Memory half has landed (core-memory's `ChildPick` Cascade and Promote, `Declaration::parent_fields`), the Gate's half not. Through the base host the core's `memory.delete` takes the row's key alone, so no pick can be given, and the Gate does not make the contract's `delete_own_kind_picked` (`memory.move_not_made`); with `parent_fields: [(tasks.task, "parent")]` declared (tried in the eleventh run, NOT KEPT) a leaf went at once, a parent's plain delete went with no pick asked, and its child stayed naming the parent that was gone. The pack declares no `parent_fields` until a pick passes through the base host | `gate::memorys_delete_of_a_task_removes_its_facts_results_and_reports_and_of_an_ask_its_answers_and_settlement` |
+| 6 | Memory's delete of a task with "cascade" removes its children, facts, results, reports, answers and settlement; with "promote" the children stay under its parent | PASSED. The pack declares `parent_fields: [(tasks.task, "parent")]` (the parent's id in hex, `Meta::fields`), and through the base host the core's `memory.delete` and `memory.erase` take the person's pick (`memory.delete_picked`, `memory.erase_picked`): a leaf goes at once with no pick and no reason asked (a delete is one act; an erase asks only its own confirm), a parent asked with no pick is refused `memory.children_need_a_pick` and stands with its subtree, `promote` hands the children to the parent's parent (or the top), as `tasks.get` names them, and `cascade` takes the subtree and nothing beside it. A task's facts, results and reports, and an ask's answers and settlement go with it | `gate::a_leaf_task_goes_at_once_a_parent_needs_the_pick_promote_hands_its_children_up_and_cascade_takes_the_subtree`, `gate::memorys_delete_of_a_task_removes_its_facts_results_and_reports_and_of_an_ask_its_answers_and_settlement` |
 | 7 | Two Assigned facts that name different people close the task, and the refusal names the task and both assignees | PASSED, both ways: two paired machines that had not met (the fork names both, no move but the owner's goes on, and the owner's `reassign` writes on the fork and resolves it), and a second assignment refused before it commits on one machine | `gate::two_assigned_facts_that_name_different_people_close_the_task_and_the_refusal_names_the_task_and_both_assignees`, `gate::a_second_assignment_to_a_different_person_is_refused_and_the_refusal_names_the_task_and_both_assignees` |
 | 8 | With the key at its default, `tasks.ask` whose text asks for a password is refused and names the key; a Member cannot switch the key, the Owner can, and the switch leaves a row in the list of changes | PASSED. The member is first given the power to set Settings and changes a normal key, so the refusal is the risky mark's (`setting.risky_needs_owner`), not a missing power | `gate::with_the_key_at_its_default_an_ask_whose_text_asks_for_a_password_is_refused_and_names_the_key_a_member_cannot_switch_the_key_and_the_owner_can` |
 | 9 | A whole-vault archive and restore brings back a settled ask with its answers and its settlement | PASSED, by what the pack's OWN READS answer on the restored vault: `tasks.get` and the ask's read give the state, the asker, the form, how it settled and both words with their writers and which counted, the same as before the archive; `tasks.list` gives it as settled. Read by members with their own keys on the device (the restored copy keeps no key of the Owner's) | `gate::a_whole_vault_archive_and_restore_brings_back_a_settled_ask_with_its_answers_and_its_settlement` |
@@ -118,9 +120,12 @@ words with the body switched off. What does stay:
   with the body switched off (`bound_to_a_row::an_ask_about_a_person_goes_with_that_persons_erase_with_the_body_switched_off_and_an_ask_about_no_one_stands`,
   `bound_to_a_row::a_task_made_from_a_row_goes_with_that_rows_erase_and_a_source_not_shown_or_over_the_ceiling_is_refused_with_nothing_written`).
   A delete of the row takes nothing (a delete keeps what was derived).
-- A CHILD of an erased task (an ask asked for it, a habit's check-ins, a milestone's tasks) is a task of its own and
-  stays, with a parent that is gone; a tree shows it at the top. The pick "cascade or promote" is TASK-DEL-GATE (TASK-DEL's Memory half landed; the Gate's half not). So an ask
-  asked FOR a task bound to a row stays after that row's erase, unless it is bound to the row itself.
+- A CHILD of a task (an ask asked for it, a habit's check-ins, a milestone's tasks): a delete or an erase OF the
+  task takes the person's pick (sentence 6): `cascade`, the child goes with it; `promote`, it stands under the
+  task's parent; no pick, the delete or erase is refused. A task that goes with ANOTHER row's erase (bound to it,
+  made from it) is not asked a pick: its children stay as tasks of their own, with a parent that is gone, and a
+  tree shows them at the top (not walked by a test). So an ask asked FOR a task bound to a row stays after that
+  row's erase, unless it is bound to the row itself.
 - The core's own rows that hold the erased id (receipt lines, marks): ruled as intended, an id is a fingerprint.
 - A write of this pack answers ids, counts and states, never text, so the answer the Gate keeps holds no word.
 
@@ -234,7 +239,11 @@ words with the body switched off. What does stay:
   waits for a power over one's own rows (G82). `tasks.answer` is refused to all but those asked, and the owner's
   moves to all but the owner (`CHOICE[TASK-G5]`).
 - The five group powers of the design are not declared: a power is a verb's own name.
-- The children of sentence 6 (above).
+- A `promote` hands each child to the parent's parent as the core writes it: the pack is not asked, so a milestone
+  promoted out from under a goal leaves its tasks under the goal, a shape `tasks.create` refuses
+  (`tree::may_be_child_of`); `tasks.get`, `tasks.list` and `tasks.tree` read it as it stands (TASK-PROMOTE-SHAPE).
+- A person who holds only `memory.delete_own` is refused a delete of their own parent task with the word that
+  names the picks, and the core has no picked form of that verb (TASK-DEL-OWN-PICK).
 - `tasks.cancel` leaves the task's open asks open, with their cutoffs armed: the old moves left them too
   (`TV/query_facade/cancel_effect.rs` stops a task's live tries and writes the Cancelled fact, nothing else), and the
   lead ruled to leave what the old code left. Each such ask settles by its own rule or its asker's default.
@@ -268,6 +277,11 @@ Every verb acts at the call's place; its power is its own name; postcard, fields
   from sets its reach): ask those who are shown that person, as the Owners are (TASK-ABOUT-READ). `origin` (the
   thread a task was made from) stays an id that binds nothing: a caller that wants the task to go with its thread
   names the thread's row in `written_from` too.
+- The parent field (since the twelfth run): `parent_fields: [(tasks.task, "parent")]`, the parent's id in hex.
+  A caller's delete or erase of a task that has children names a pick: `memory.delete_picked` or
+  `memory.erase_picked` with `(RowKey, Option<ChildPick>)` (`Cascade` or `Promote`); a pack's body calls
+  `CoreCalls::delete_own_kind_picked`. With no pick, `memory.delete` and `memory.erase` of a parent are refused
+  `memory.children_need_a_pick` (a leaf goes as before). The pick is judged over every child in the vault.
 - Kinds others hear: `tasks.task` (an Entity of Memory's; its key is the task's id), `tasks.fact` (`FactRow`),
   `tasks.result` (`ResultRow`) and, since the seventh run, `tasks.report` (`ReportRow`: progress, a block and a
   GIVE-BACK of a try), plain tables keyed by the task's 33 stored bytes, `/`, the row's own 33 bytes, in the stored

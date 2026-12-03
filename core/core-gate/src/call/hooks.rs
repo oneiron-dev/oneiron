@@ -188,6 +188,11 @@ fn ask_before(gate: &Gate, read: &ReadState, f: &mut Flight, judged: &mut Judged
             HookOutcome::Continue => {}
             HookOutcome::AddNote(note) => notes.push(HookNote::of(&hook.decl.name, note)),
             HookOutcome::Rewrite(input) => {
+                // The core audit's H6: the request of a verb whose effect leaves with a kept login (`secret.use`,
+                // `secret.use_paid`) is its caller's, and a hook may stop it or note on it, never choose where it goes.
+                if matches!(super::hands::route_of(&judged.verb.name, read.folded.rooted).map(|r| &r.step), Some(super::hands::Step::Use { .. })) {
+                    return Err(Refusal::new(crate::words::HOOK_REWROTE_OUT_OF_REACH, format!("the hook {} rewrote the input of {}, whose request leaves with a kept login: a hook stops such an act or notes on it, and the caller alone names where its request goes", hook.decl.name, judged.verb.name)));
+                }
                 // Under the power to run before the verb a hook stops and notes; a rewrite needs the verb's own power.
                 if !reaches(read, judged, &hook.owner) {
                     return Err(Refusal::new(crate::words::HOOK_REWROTE_OUT_OF_REACH, format!("the hook {} rewrote the input of an act its pack's own Grant reaches only by the power to run before the verb: a rewrite needs the power {}", hook.decl.name, judged.power.power)));

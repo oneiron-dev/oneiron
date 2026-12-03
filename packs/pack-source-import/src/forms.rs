@@ -194,7 +194,8 @@ pub struct Ran {
     pub complete: bool,
     /// True when the run read an upload and did NOT take it: an item of it was left out, so the file handed in,
     /// the last copy of those bytes, stays until its importer discards it (`import.upload.discard`). A folder of
-    /// text files is cut by entry (way 1): what stays is an archive of the left-out entries alone.
+    /// text files and a Slack export are cut by entry (way 1): what stays is an archive of the left-out entries and
+    /// the shared entries a left-out conversation needs; a Slack day file that is woven keeps the whole file.
     pub upload_kept: bool,
     /// What the decoder of a history saw and did not land, by kind: counted here, never dropped unseen.
     pub not_landed: NotLanded,

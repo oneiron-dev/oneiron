@@ -59,3 +59,17 @@ fn a_record_of_a_packs_kind_in_memorys_own_table_is_still_its_writers_to_delete(
     vault.done_or_confirmed(answer, &DELETE_OWN);
     assert!(!stands(&mut vault, &key), "the member's own page is deleted through the core's verb");
 }
+
+/// Need FOLD-OWN-ROW-DELETE: a pack's own verb takes a row of its own plain table away through Memory's move
+/// (`MemoryCalls::delete_own_kind`). The move answers the delete with its delete mark, a row of Memory's table; the
+/// Gate takes the mark as Memory's own making, as for Memory's delete of a content row, and the row is gone.
+#[test]
+fn a_packs_own_plain_row_goes_by_memorys_delete_with_its_mark() {
+    let mut vault = vault();
+    let bob = vault.let_in("Bob", Some(home()));
+    let _: () = vault.done_by(Some(bob.key.clone()), verbs::PUT_SHELF, &BareArgs { key: b"rule".to_vec(), note: "in force".into() }, home());
+    let shelf = RowKey::new(kinds::SHELF, b"rule".to_vec());
+    assert!(stands(&mut vault, &shelf), "the member's row of the pack's own table is there");
+    let _: () = vault.done_by(Some(bob.key), verbs::DROP_SHELF_BY_MEMORY, &BareArgs { key: b"rule".to_vec(), note: String::new() }, home());
+    assert!(!stands(&mut vault, &shelf), "Memory's delete through the pack's verb removes it");
+}

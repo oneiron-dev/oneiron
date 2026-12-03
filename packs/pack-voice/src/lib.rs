@@ -159,10 +159,14 @@ pub mod words {
     /// `voice.transcripts.keep` is off for the call, and nothing of such a call may be kept anywhere; the hub's
     /// hearing and speaking calls keep their answers, so the call does not hear and does not speak.
     pub const KEEPING_OFF_NOT_SERVED: Name = Name::new("voice.keeping_off_not_served");
+    /// A part that told a stop starts no nested call that can be held (an act that told a stop is answered, and a
+    /// held inner act would outlive it with its input): the hearing or the reply left is done by the part sent
+    /// next, the same sound again or, for words already heard, an ended sound of no bytes.
+    pub const LEFT_FOR_THE_NEXT_PART: Name = Name::new("voice.left_for_the_next_part");
 
     pub const ALL: &[Name] = &[
         INPUT_UNREADABLE, NO_SUCH_ENTRY, TEXT_EMPTY, NOT_STARTED, STATE_UNREADABLE, CALL_ENDED, SETTING_REFUSED, SOUND_REFUSED,
-        PART_REFUSED, CALL_REFUSED, ANSWER_NOT_AT_HAND, INNER_ACT_HELD, KEEPING_OFF_NOT_SERVED, VOICE_NOT_BOUND,
+        PART_REFUSED, CALL_REFUSED, ANSWER_NOT_AT_HAND, INNER_ACT_HELD, KEEPING_OFF_NOT_SERVED, VOICE_NOT_BOUND, LEFT_FOR_THE_NEXT_PART,
     ];
 }
 

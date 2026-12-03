@@ -4,8 +4,9 @@
 //! force; the tool is admitted; the hash named is the current one; that exact shape is vouched for; it states no
 //! price (none can be held yet); the mode it was accepted under is one the pack can honour; the verb is the one of
 //! the tool's class; a destructive tool is previewed first. Then the pack FAILS CLOSED on what it cannot honour: a
-//! call of a tool whose data ceiling would bind is refused (G8), and so is every write, send and destructive call,
-//! whose outcome no entry can take yet (G19). Only a read of a tool whose ceiling does not bind makes a request.
+//! call of a tool whose data ceiling would bind is refused (G8), and so is every call of a tool ADMITTED as a write,
+//! a send or a destructive tool, under any verb and for a module before its plan is asked, whose outcome no entry can
+//! take yet (G19). Only a read of a tool admitted as Read whose ceiling does not bind makes a request.
 
 use super::life::stale;
 use super::listing::{endpoint_parts, json_rpc_frame, planned_within, with_login};
@@ -64,6 +65,13 @@ impl ToolsBody {
         // A tool that sends is a send: called under the send verb alone (old open-world guard). A module's batch
         // says its own class, so its check waits for the plan; every other tool's class is its row's.
         let described = called_as(tool.class, tool.stays_inside);
+        // FAIL CLOSED ON THE ADMITTED CLASS (the ruling on the second reading's MED): a module's tool admitted as
+        // anything but Read is refused for its outcome (G19) under every verb, BEFORE its plan is asked. A plan
+        // may lower its batch to Read; that does not make the tool a read, and the caller's arguments reach no
+        // module.
+        if matches!(server.transport, Transport::Module { .. }) && described != ToolClass::Read {
+            return Err(outcome_not_taken(described));
+        }
         if !matches!(server.transport, Transport::Module { .. }) && described != class {
             return Err(wrong_class(described, None));
         }
@@ -158,12 +166,13 @@ impl ToolsBody {
             let would_send = frames.iter().zip(&admitted_paths).enumerate().map(|(i, (frame, path))| format!("{} {}{}{}", frame.method, frame.host, path, marked(i))).collect();
             return Ok(Answer { output: encode(&CallAnswer { call: cx.act, state: CallState::Previewed, would_send }), ..Answer::default() });
         }
-        // FAIL CLOSED, before anything that could leave. A write, a send or a destructive call leaves after the
+        // FAIL CLOSED, before anything that could leave. A write, a send or a destructive call would leave after the
         // act's commit, and what became of it (delivered, refused, unknown, deferred, a 429) must come back as the
         // tool's result: no outcome entry of the pack can take it yet. Nothing is journalled, so `tools.called` is
         // never earned before a delivery.
-        if class != ToolClass::Read {
-            return Err(refuse(words::OUTCOME_NOT_TAKEN, format!("a {class:?} call's outcome cannot be taken yet: it waits for a request whose host is a row made at admission, with its outcome entry (the brief's G19); nothing is journalled and nothing leaves")));
+        // Keyed on the ADMITTED class, not the verb's: past the checks above, the verb's class is the tool's.
+        if described != ToolClass::Read {
+            return Err(outcome_not_taken(described));
         }
         // The tool's data ceiling, for every call that is left (and for a write again once its outcome is taken): what a calling run read is seen
         // by the Gate alone, and the Gate binds no route of a server to a ceiling yet (the brief's G8).
@@ -204,6 +213,11 @@ impl ToolsBody {
 /// The verb a call of this class comes under.
 pub(super) fn verb_of(class: ToolClass) -> Name {
     match class { ToolClass::Read => verbs::CALL_READ, ToolClass::Write => verbs::CALL_WRITE, ToolClass::Send => verbs::CALL_SEND, ToolClass::Destructive => verbs::CALL_DESTRUCTIVE }
+}
+
+/// `tools.outcome_not_taken` (G19): no outcome entry of the pack can take a call of this class yet.
+fn outcome_not_taken(class: ToolClass) -> Refusal {
+    refuse(words::OUTCOME_NOT_TAKEN, format!("a {class:?} call's outcome cannot be taken yet: it waits for a request whose host is a row made at admission, with its outcome entry (the brief's G19); nothing is planned, nothing is journalled and nothing leaves"))
 }
 
 /// `tools.wrong_class`, naming the verb to call and, for a module's batch, the request that set its class.

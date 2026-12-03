@@ -4,6 +4,7 @@ use crate::bounds::ParseBounds;
 use crate::{PACK, effects, form_names as form, keys, kinds, ports, purposes, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, OUTBOUND_SEND, REVERSIBLE_WORK};
+use core_pack_api::decls::secret::{RequestClass, RequestShape};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::decls::schedule::{JobDecl, When};
@@ -51,22 +52,34 @@ pub fn declaration() -> Declaration {
         FileDecl::of("phrases/hidden_instructions.txt", HIDDEN_INSTRUCTIONS.as_bytes()),
         FileDecl::of("phrases/parameter_injection.txt", PARAMETER_INJECTION.as_bytes()),
     ];
-    // The table of outside requests holds no row: a server's host is known only when the Owner types it (the
-    // brief's need G19). That table sorts and prices, it does not admit: a request that names a kept login the
-    // Owner bound leaves to that binding's destination. What may leave is therefore this body's own decision
-    // (`body/call.rs`): it refuses every call it cannot honour before a request is made.
+    d.requests.shapes = read_rows_at_the_bound_logins_destination();
     d
 }
 
-/// The kinds: three tables of the pack's own. A server's tools and its receipt are keyed under its stored id and
-/// go with its delete and its erase.
+/// The methods of the reads a registered server's listing and read calls send through `tools.exit.read`: a tool
+/// server's `tools/list` and `tools/call` are each one JSON-RPC `POST` (`body/listing.rs`), and a description file's
+/// read is a `GET` or a `HEAD` (`translate/openapi.rs`, `translate/discovery.rs`).
+pub const READ_METHODS: [&str; 3] = ["POST", "GET", "HEAD"];
+
+/// The pack's rows of outside requests: one READ row for each method of [`READ_METHODS`] at the bound login's
+/// destination. A server's host and path are known only when the Owner types its address, so the host is the
+/// core's marker for the destination of the server's kept login and the path is `/**`, the narrowest pattern that
+/// covers every path an address can name. Such a row covers only a request that names the server's kept login and
+/// goes to its binding's destination; a request without a login has no row. A write, a send or a destructive
+/// request has no row: the body refuses each before a request is made (`body/call.rs`).
+fn read_rows_at_the_bound_logins_destination() -> Vec<RequestShape> {
+    READ_METHODS.iter().map(|method| RequestShape::at_the_bound_logins_destination(method, "/**", RequestClass::Read)).collect()
+}
+
+/// The kinds: three tables of the pack's own and one Record of Memory's. A server's tools and its receipt are keyed
+/// under its stored id and go with its delete and its erase; the evidence Record is written from the server's row
+/// in the batch of the Owner's attest and goes with that row's erase by its lineage (TOOLS-N8, no `goes_with`).
 // CHOICE[tables]: a server and a tool are plain tables because their state changes in place; the design says "record".
-// NEED[TOOLS-N8]: the receipt is a table of the pack's until a Record of Memory's can go with a server row's erase:
-// `put_record` refuses a source in the pack's own table (`memory.source_not_memory`), and the erase-only bind
-// `bind_goes_with` of the core's landing 79 answers `memory.move_not_made` until the Gate's half lands.
+// The receipt's table row stays: it is what the call reads for the shapes in force, and it changes in place.
 fn declared_kinds() -> Vec<KindDecl> {
     let table = |name: Name| KindDecl::new(name.clone(), name, Shape::Table);
-    vec![KindDecl { erased_with: vec![kinds::TOOL, kinds::QUALIFICATION], ..table(kinds::SERVER) }, table(kinds::TOOL), table(kinds::QUALIFICATION)]
+    let evidence = KindDecl::new(kinds::EVIDENCE, core_pack_api::rows::memory::TABLE_RECORD, Shape::Record);
+    vec![KindDecl { erased_with: vec![kinds::TOOL, kinds::QUALIFICATION], ..table(kinds::SERVER) }, table(kinds::TOOL), table(kinds::QUALIFICATION), evidence]
 }
 
 /// The port a module pack fills: three operations inside the vault.
@@ -77,8 +90,8 @@ fn module_port() -> PortDecl {
         .with(PortOperation::new(ports::MODULE_READ_BACK, Reach::Inside, form::MODULE_READ_BACK, form::MODULE_READ_BACK_ANSWER))
 }
 
-/// The port a request to a server leaves through: a reading call answers inside the act; a writing call leaves
-/// after the commit and its outcome is told.
+/// The port a request to a server would leave through: a reading call answers inside the act; a writing call is
+/// refused `tools.outcome_not_taken` before its plan (its operation is declared for G19's outcome entry).
 fn exit_port() -> PortDecl {
     PortDecl::new(ports::EXIT, form::REQUEST_FRAME, form::FAR_ANSWER)
         .with(PortOperation::new(ports::EXIT_READ, Reach::ReadOutside, form::REQUEST_FRAME, form::FAR_ANSWER))
@@ -110,7 +123,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let disable = write(verbs::DISABLE, form::SERVER_REF, form::SERVER_ANSWER, Undo::Unstated);
     let remove = write(verbs::REMOVE, form::SERVER_REF, form::SERVER_ANSWER, Undo::Unstated);
     // CHOICE[call-class]: the three call verbs. A reading tool is a read: its answer arrives inside the act and is
-    // not kept. A writing tool leaves as an effect; what the server did cannot be taken back from here.
+    // not kept. A writing tool is declared as an effect (refused before its plan until G19); what a server did
+    // cannot be taken back from here.
     let call_read = VerbDecl::read(verbs::CALL_READ, form::CALL_ARGS, form::CALL_REPLY).calling(ports::EXIT, ports::EXIT_READ).calling(ports::MODULE, ports::MODULE_PLAN);
     let leaving = |verb: VerbDecl| verb.calling(ports::EXIT, ports::EXIT_EFFECT).calling(ports::MODULE, ports::MODULE_PLAN);
     let call_write = leaving(VerbDecl::write(verbs::CALL_WRITE, form::CALL_ARGS, form::CALL_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &[effects::CALL]));
