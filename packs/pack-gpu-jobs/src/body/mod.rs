@@ -147,9 +147,27 @@ impl Call<'_> {
 
     /// One call of a port's operation that a pack fills, read as the operation's answer form.
     pub fn ask_port<Q: Serialize, A: DeserializeOwned>(&self, port: Name, operation: Name, filler: &Name, request: &Q) -> Result<A, PortAnswer> {
-        match self.core.call_port(&PortCall::new(port, operation).filled_by(filler.clone()), &encode(request), None) {
+        self.ask(&PortCall::new(port, operation).filled_by(filler.clone()), request)
+    }
+
+    /// The same for a call already built (one that names a place).
+    pub fn ask<Q: Serialize, A: DeserializeOwned>(&self, port: &PortCall, request: &Q) -> Result<A, PortAnswer> {
+        match self.core.call_port(port, &encode(request), None) {
             PortAnswer::Answered(bytes) => postcard::from_bytes(&bytes).map_err(|_| PortAnswer::Refused(refuse(words::PORT_ANSWER_UNREADABLE, "the filler's answer does not read as the port's form"))),
             other => Err(other),
+        }
+    }
+
+    /// A call of a port's operation about the thing whose row stands at `beside`. Only the pack's own act names a
+    /// place for the fill: a loop is judged at the vault's level, which contains no place of the world, and a filler
+    /// keeps its account and its own row of the thing at such a place, so a fill judged at the vault's level finds
+    /// neither. The loop names the place where the row stands, read through its view in this act. A person's call is
+    /// judged where it was made.
+    pub fn port_beside(&self, port: Name, operation: Name, filler: &Name, beside: &RowKey) -> PortCall {
+        let call = PortCall::new(port, operation).filled_by(filler.clone());
+        match self.view.get(beside) {
+            Some(stands) if self.own => call.at(stands.place),
+            _ => call,
         }
     }
 

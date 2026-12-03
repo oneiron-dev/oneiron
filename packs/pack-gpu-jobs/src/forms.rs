@@ -479,6 +479,11 @@ pub struct BoxRow {
     /// The moment of the last such request: the wait of `gpu.rent.down_again_after_ms` counts from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub down_at: Option<Moment>,
+    /// A request to take the box down is HELD for an ask and has not gone out. While it is marked the placing loop
+    /// sends no request after the wait: one ask stands for a box. The mark goes when a request was answered or the
+    /// box is gone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub down_held: bool,
 }
 
 fn is_zero(count: &u32) -> bool {

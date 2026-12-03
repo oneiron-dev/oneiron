@@ -104,7 +104,7 @@ pub(super) fn rent(call: &Call) -> Result<Answer, Refusal> {
         Err(other) => return not_answered(other),
     };
     // CHOICE[GQ-3]: a box goes with its job: it is for one attempt, and is let go after it.
-    let row = BoxRow { provider: args.provider, account: args.account, line: *line, order: args.order, n: args.n, state, resource, machine, ends_at: quoted.ends_at, keep_until: None, rate: terms.rate, quote: quoted.amount, hold: None, up_told: None, let_go_owed: false, rented_at: Some(call.cx.at), downs: 0, down_at: None };
+    let row = BoxRow { provider: args.provider, account: args.account, line: *line, order: args.order, n: args.n, state, resource, machine, ends_at: quoted.ends_at, keep_until: None, rate: terms.rate, quote: quoted.amount, hold: None, up_told: None, let_go_owed: false, rented_at: Some(call.cx.at), downs: 0, down_at: None, down_held: false };
     let batch = Batch::new().put(call.draft(RowKey::by_id(kinds::BOX, box_id), &row)?);
     Ok(Answer { batch, ..answer(&BoxOutcome { box_id, state, ends_at: quoted.ends_at }) })
 }
@@ -125,15 +125,10 @@ pub(super) fn may_be_let_go(call: &Call, row: &BoxRow) -> bool {
 }
 
 /// One request to the box's provider to take it down, through the port: the state the answer leaves the box in.
-/// Only the pack's own act names a place for the fill: the placing loop, judged at the vault's level, names the
-/// place where the box's row stands, read through its view in this act (the provider keeps its own row of the box
-/// there). A person's let-go is judged where it was called.
+/// The loop's request names the place where the box's row stands (`Call::port_beside`); a person's let-go is judged
+/// where it was called.
 pub(super) fn taken_down(call: &Call, box_id: Id, row: &BoxRow) -> Result<BoxState, PortAnswer> {
-    let down = PortCall::new(ports::RENT, ports::RENT_DOWN).filled_by(row.provider.clone());
-    let down = match call.view.get(&RowKey::by_id(kinds::BOX, box_id)) {
-        Some(stands) if call.own => down.at(stands.place),
-        _ => down,
-    };
+    let down = call.port_beside(ports::RENT, ports::RENT_DOWN, &row.provider, &RowKey::by_id(kinds::BOX, box_id));
     match call.core.call_port(&down, &encode(&RentDown { key: box_id, account: row.account, resource: row.resource.clone(), up_told: row.up_told }), None) {
         PortAnswer::Answered(bytes) if matches!(postcard::from_bytes::<RentState>(&bytes), Ok(RentState::Gone { .. } | RentState::NotThere)) => Ok(BoxState::Gone),
         // The request was made and its outcome is not known: the look-up of a later pass settles the box.
@@ -142,10 +137,18 @@ pub(super) fn taken_down(call: &Call, box_id: Id, row: &BoxRow) -> Result<BoxSta
     }
 }
 
-/// The row of a box after one request to take it down went out: the state the answer leaves it in, the request
-/// counted and its moment kept. The loop's requests and a person's are counted alike; the count settles nothing.
+/// The row of a box after one request to take it down went out and was answered: the state the answer leaves it
+/// in, the request counted and its moment kept, and no held request stands for it any more. The loop's requests and
+/// a person's are counted alike; the count settles nothing.
 pub(super) fn down_sent(row: &BoxRow, state: BoxState, now: Moment) -> BoxRow {
-    BoxRow { state, let_go_owed: false, downs: row.downs.saturating_add(1), down_at: Some(now), ..row.clone() }
+    BoxRow { state, let_go_owed: false, downs: row.downs.saturating_add(1), down_at: Some(now), down_held: false, ..row.clone() }
+}
+
+/// The row of a box whose request to take it down is HELD for an ask: the box is letting go, the request did not go
+/// out and is not counted, and the row is marked. ONE ask stands for a box: while the mark stands the placing loop
+/// sends no request after the wait (each would be held as well, and the ask would gain a twin at every wait).
+pub(super) fn down_held(row: &BoxRow, now: Moment) -> BoxRow {
+    BoxRow { state: BoxState::LettingGo, let_go_owed: false, down_at: Some(now), down_held: true, ..row.clone() }
 }
 
 /// `gpu.box.let_go`: a box is not let go before the outputs of its attempt are held in the vault or the kept

@@ -218,6 +218,9 @@ fn boxes_looked_up(call: &Call, batch: &mut Batch, now: Moment) -> Result<(), Re
         }
         let row_key = RowKey::by_id(kinds::BOX, box_id);
         let owed = row.let_go_owed || (row.state != BoxState::LettingGo && super::renting::may_be_let_go(call, &row));
+        // Every call of the port for a box names the place where the box's row stands, as the request to take it
+        // down does: its provider keeps the account and its own row of the box there.
+        let look_up = call.port_beside(ports::RENT, ports::RENT_LOOK_UP, &row.provider, &row_key);
         let after = match row.up_told {
             // The word on the create has not come: no request to take the box down is sent and no look-up is read,
             // since "gone" or "not there" before the create left is no proof, and the create could leave afterwards.
@@ -227,7 +230,7 @@ fn boxes_looked_up(call: &Call, batch: &mut Batch, now: Moment) -> Result<(), Re
             // with the word left out, so that it answers on what it shows and never "gone" by silence. A box it shows
             // is up and its create was sent: the next pass sends an owed let-go. Any other answer tells nothing, and
             // the box stays for the Owner's write-off after the wait.
-            None if row.state == BoxState::CreateNotKnown => match call.ask_port::<_, RentState>(ports::RENT, ports::RENT_LOOK_UP, &row.provider, &RentLookUp { key: box_id, account: row.account, up_told: None }) {
+            None if row.state == BoxState::CreateNotKnown => match call.ask::<_, RentState>(&look_up, &RentLookUp { key: box_id, account: row.account, up_told: None }) {
                 Ok(RentState::Up { resource, machine, .. }) => BoxRow { state: BoxState::Up, resource: Some(resource), machine, up_told: Some(true), let_go_owed: owed, ..row.clone() },
                 _ => BoxRow { let_go_owed: owed, ..row.clone() },
             },
@@ -241,33 +244,37 @@ fn boxes_looked_up(call: &Call, batch: &mut Batch, now: Moment) -> Result<(), Re
                 // The word came late: the box is asked for, as it was before the silence was written.
                 let row = BoxRow { state: if matches!(row.state, BoxState::UpNotTold | BoxState::CreateNotKnown) { BoxState::Asked } else { row.state }, ..row.clone() };
                 // One request to take the box down, counted on its row. A fill held for an ask leaves the box letting
-                // go; a request that could not be made changes nothing, and the next pass looks again.
+                // go and marked (`down_held`), not counted; a request that could not be made changes nothing, and
+                // the next pass looks again.
                 let down = |row: &BoxRow| match super::renting::taken_down(call, box_id, row) {
                     Ok(state) => Some(super::renting::down_sent(row, state, now)),
-                    Err(core_pack_api::PortAnswer::Held(_)) => Some(super::renting::down_sent(row, BoxState::LettingGo, now)),
+                    Err(core_pack_api::PortAnswer::Held(_)) => Some(super::renting::down_held(row, now)),
                     Err(_) => None,
                 };
                 if owed && row.state != BoxState::LettingGo {
                     let Some(sent) = down(&row) else { continue };
                     sent
                 } else {
-                    let Ok(told) = call.ask_port::<_, RentState>(ports::RENT, ports::RENT_LOOK_UP, &row.provider, &RentLookUp { key: box_id, account: row.account, up_told: row.up_told }) else { continue };
+                    let Ok(told) = call.ask::<_, RentState>(&look_up, &RentLookUp { key: box_id, account: row.account, up_told: row.up_told }) else { continue };
                     // A box that is letting go and that its provider still has is asked to go AGAIN: at once on the
                     // provider's word that its last delete failed; after the wait of the Setting, counted from the
                     // last request, when it shows the box up or stopped with its disk kept (a delete may still run
-                    // inside that wait). Each request is counted on the row and goes as the first went. No count of
-                    // requests settles the box: only the provider's "gone" does.
+                    // inside that wait), and no request of the box is held for an ask. Each request is counted on the
+                    // row and goes as the first went. No count of requests settles the box: only the provider's "gone"
+                    // does.
                     let letting_go = row.state == BoxState::LettingGo;
                     let wait_ms = call.setting_int(&keys::RENT_DOWN_AGAIN_AFTER_MS, crate::declaration::defaults::RENT_DOWN_AGAIN_AFTER_MS);
                     let waited = row.down_at.is_none_or(|at| now.0 >= at.0.saturating_add(wait_ms));
                     match told {
                         RentState::Up { resource, machine, .. } if row.state == BoxState::Asked => BoxRow { state: BoxState::Up, resource: Some(resource), machine, ..row },
-                        RentState::Gone { .. } => BoxRow { state: BoxState::Gone, ..row },
+                        RentState::Gone { .. } => BoxRow { state: BoxState::Gone, down_held: false, ..row },
                         RentState::Refused { word } if letting_go && word == words::RENT_DELETE_FAILED => match down(&row) {
                             Some(sent) => sent,
                             None => continue,
                         },
-                        RentState::Up { .. } | RentState::TakenAway if letting_go && !waited => row,
+                        // ONE standing ask for a box: while a held request is marked, no request goes out after the
+                        // wait (the word above still sends one: it proves that an earlier request ran).
+                        RentState::Up { .. } | RentState::TakenAway if letting_go && (!waited || row.down_held) => row,
                         RentState::Up { .. } | RentState::TakenAway if letting_go => match down(&row) {
                             Some(sent) => sent,
                             None => continue,
