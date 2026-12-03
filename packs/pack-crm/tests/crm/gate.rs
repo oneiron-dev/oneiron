@@ -440,3 +440,43 @@ fn with_no_admission_at_the_campaign_an_enrolment_by_the_query_waits_for_a_perso
     assert!(members.len() == 1 && members[0].state == MemberStateSeen::Enrolled && members[0].by_query == Some(query.query), "{members:?}");
     assert_eq!(crm.entries().len(), 1, "accepted, the member is due the first step");
 }
+
+/// A pause with a date, set by a person: at that date the pack's own job states "enrolled" again, and Memory holds
+/// that word beside the person's own (a job's word never replaces what a person stated, admission or not). The
+/// member stays paused and gets nothing until a person accepts; a pause without a date is proposed nothing.
+#[test]
+fn at_the_date_of_a_persons_pause_the_job_proposes_the_wake_and_a_person_accepts_it() {
+    use core_pack_api::rows::memory::{ApprovalState, ClaimBody, TABLE_CLAIM, claim_of_key};
+    let mut crm = Crm::opened();
+    let dated = crm.reachable_contact("lead 7f3a", CONTACT);
+    let open_ended = crm.reachable_contact("lead 9c1d", "lead-9c1d@example.org");
+    let (campaign, _) = crm.campaign(None, 600, true);
+    crm.launch(campaign);
+    crm.admit(campaign);
+    assert_eq!((crm.enroll(campaign, dated).armed, crm.enroll(campaign, open_ended).armed), (1, 1));
+    let until = crm.vault.now() / 1_000 + 3_600;
+    let paused: MemberAnswer = crm.owner(verbs::MEMBER_PAUSE, &MemberPause { campaign, person: dated, until: Some(until), new_trigger: false });
+    assert_eq!(paused.state, MemberStateSeen::Paused { until: Some(until), new_trigger: false });
+    let _: MemberAnswer = crm.owner(verbs::MEMBER_PAUSE, &MemberPause { campaign, person: open_ended, until: None, new_trigger: true });
+    // Their first steps come due while both are paused: refused, nothing drafted.
+    crm.vault.machine.later(600_000);
+    let (_, refusals) = crm.vault.ticks_and_refusals(6);
+    assert_eq!(refusals.iter().filter(|refusal| refusal.word == words::MEMBER_NOT_DUE).count(), 2, "{refusals:?}");
+    let state_of = |crm: &mut Crm, person| crm.members(campaign).into_iter().find(|member| member.person == person).map(|member| member.state);
+    let waiting = |crm: &mut Crm| -> Vec<(core_pack_api::rows::memory::EntityId, core_pack_api::rows::memory::ClaimId)> { crm.stored().into_iter().filter(|(key, row)| key.table == TABLE_CLAIM && row.kind == pack_crm::kinds::MEMBER && row.read::<ClaimBody>().is_some_and(|claim| claim.approval == ApprovalState::Proposed)).filter_map(|(key, _)| claim_of_key(&key)).collect() };
+    assert!(waiting(&mut crm).is_empty(), "before the date nothing is proposed");
+    // The date comes: the job's "enrolled" waits beside the person's pause; the pause stands.
+    crm.vault.machine.later(3_600_000);
+    crm.vault.ticks_and_refusals(6);
+    let proposed = waiting(&mut crm);
+    assert!(proposed.len() == 1 && proposed[0].0 == dated, "one wake is proposed, the dated one: {proposed:?}");
+    assert!(matches!(state_of(&mut crm, dated), Some(MemberStateSeen::Paused { .. })), "a job's word does not replace a person's");
+    // A person accepts: enrolled again, and the step that was refused while paused is armed again and handed over.
+    let _: Claimed = crm.owner(verbs::PROPOSAL_ACCEPT, &ProposalRef { person: dated, claim: proposed[0].1 });
+    assert_eq!(state_of(&mut crm, dated), Some(MemberStateSeen::Enrolled));
+    assert!(matches!(state_of(&mut crm, open_ended), Some(MemberStateSeen::Paused { until: None, new_trigger: true })));
+    crm.vault.ticks(6);
+    crm.answer_every_ask();
+    assert_eq!(crm.sent(), 1, "the woken member's step left once; the member still paused got nothing");
+    assert_eq!(crm.vault.sent(0).to, vec![CONTACT.to_string()]);
+}

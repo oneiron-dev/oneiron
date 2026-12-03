@@ -109,9 +109,16 @@ for each of four packs); a close, a reopen and more ticks with the same result o
 
 About 11,150 old lines ported or rewritten stand behind 4,154 new ones.
 
-The second reading of the port is still owed: the twelve ported modules were not read against the old files in this
-build. Changed in them here: nothing (their signatures fitted; the stored forms and the conversions are
-`forms::MemberStored` and `body/member.rs`).
+A second reading of the port: `member_fold` was read again in this build against `K/enrollment/reconcile.rs`, line
+by line: the fold, its order of states, the merge of channels and the intake rule are the old file's. One rule of
+that file had been dropped by the body and is mended: a replacement head is written at the place of the oldest head
+it replaces (the old `keep_isolation_stamps`: a replacement never moves who may read the membership). One is not
+carried: the second derivation a head kept for a foreign query's exit that landed only as a record (FIX 9664,
+`Reconciliation::recorded_exit`). Here a Left is taken only when its epoch is the one the membership carries, so a
+foreign exit never reaches the intake rule and the head's derivation is never taken by one; the exit itself stays
+in `saved-query`'s rows. The other eleven ported modules were NOT read against their old files in this build; none
+of them was changed (their signatures fitted; the stored forms and the conversions are `forms::MemberStored` and
+`body/member.rs`).
 
 ## What stays after an erase, and why
 
@@ -157,8 +164,13 @@ build. Changed in them here: nothing (their signatures fitted; the stored forms 
   connected account gets nothing (`crm.member_not_due`). `identity.pin` of `channel-identity` is not called: the
   sender that stays is the member's own channel row.
 - `crm.copy_review` at one campaign (G80): the key is read at the vault alone.
-- `crm.member.wake` enrols the member again; it asks `saved-query` for no fresh judgment. NOT PROVED through the base
-  host (no door fires it).
+- A PAUSE A PERSON SET IS NOT ENDED BY THE PACK'S OWN JOB. At the date of the pause `crm.member.wake` states
+  "enrolled" again, and Memory holds a job's word beside a person's own whatever the admission says: the member
+  stays paused until a person accepts the wake (`crm.proposal.accept`), and then the step refused meanwhile is armed
+  again (`at_the_date_of_a_persons_pause_the_job_proposes_the_wake_and_a_person_accepts_it`). The same holds for a
+  saved query's change over a membership whose head a person stated last (a Left over a member a person paused, a
+  re-entry over a member a person exited): it waits beside the person's word. The wake asks `saved-query` for no
+  fresh judgment.
 - A marking a law asks for inside the subject line: the campaign's `marking` is a first line of the body.
 - An agent's own role preset ("all but the launch"): not declared; the member's and the admin's presets stand.
 - Two machines: nothing is proved on a second machine. The admission (`crm.import.settles`) is kept on the machine

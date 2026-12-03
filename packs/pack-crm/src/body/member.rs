@@ -69,7 +69,8 @@ impl Member {
     pub fn state(&self) -> MemberState {
         self.effective.value.state
     }
-    /// The head a send names: the one that stands where one stands, else the first in key order.
+    /// The oldest head (the first in the order of the claims' ids): the head a send names, and the one whose
+    /// place a replacement keeps.
     pub fn head(&self) -> &Head<MemberStored> {
         &self.heads[0]
     }
@@ -98,6 +99,10 @@ pub(crate) fn write(call: &Call, person: EntityId, level: u8, place: Place, befo
 /// [`write`], and whether the new head is believed at once (false: it waits for a person, and nothing is built on it).
 pub(crate) fn write_told(call: &Call, person: EntityId, level: u8, place: Place, before: Option<&Member>, stored: &MemberStored, tag: &[u8]) -> Result<(ClaimId, RowKey, Batch, bool), Refusal> {
     let origin = rows::origin(&[b"member", &stored.campaign.to_stored(), &person.0.to_stored(), tag]);
+    // A replacement never moves who may read the membership it replaces (the old `keep_isolation_stamps`): it is
+    // written at the place of the oldest head it folds. An act judged at a narrower place cannot write there, and
+    // is refused by the Gate rather than moving the membership into its own place.
+    let place = before.map_or(place, |member| member.head().place);
     let (id, stated, landed) = rows::state(call, &kinds::MEMBER, person, place, level, stored, call.claim_sources(stored.campaign), origin)?;
     let withdrawn = match before {
         Some(member) if landed => rows::withdraw(call, &member.heads)?,
