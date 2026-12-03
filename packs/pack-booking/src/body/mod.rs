@@ -15,7 +15,7 @@ use crate::refusal::BookingRefusal;
 use crate::solver::{BookingCapKind, MeetingCaps, RankedSlot, SolveRequest, SolveResult, count_bookings, plan_solve, solve_slots};
 use crate::solver_stages::PREFERRED_RANK;
 use crate::span::{Span, normalize, overlaps};
-use crate::{PACK, calendar, declaration, jobs, keys, kinds, purposes, verbs, words, work};
+use crate::{PACK, calendar, declaration, jobs, keys, kinds, purposes, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{EntityId, TABLE_ENTITY, WriteContext};
@@ -99,6 +99,9 @@ pub(crate) struct SolveAsk<'a> {
     pub own_session: Option<Id>,
     /// The booking whose own row does not block it (a move of that booking).
     pub except_booking: Option<Id>,
+    /// The span of the event this act's own put wrote before a hold: not busy for it (a confirm resumed after
+    /// the yes to its held put asks only which hosts the slot binds).
+    pub own_event: Option<Span>,
 }
 
 impl BookingBody {
@@ -193,6 +196,7 @@ impl BookingBody {
         };
         let bookings: Vec<BookingSeen> = self.confirmed_bookings(call).into_iter().filter(|booking| Some(booking.booking) != ask.except_booking).collect();
         let place_busy = self.busy(call, plan.busy_read_span)?;
+        let place_busy = match ask.own_event { Some(own) => crate::span::subtract(place_busy, vec![own]), None => place_busy };
         let mut busy_by_host = Vec::with_capacity(plan.event_type.hosts.len());
         for host in &plan.event_type.hosts {
             let mut busy = place_busy.clone();
@@ -293,7 +297,6 @@ impl CompiledBody for BookingBody {
             n if n == &jobs::DEPOSIT_SETTLE => self.deposit_settle(&call),
             n if n == &jobs::INVITE_SEND => self.invite_send(&call, input),
             n if n == &jobs::HOLD_SWEEP => self.hold_sweep(&call),
-            n if n == &work::FACTS_STATE => self.facts_state(&call, input),
             n if n == &jobs::HEARD => self.heard(&call, input),
             other => Err(no_such_entry(other)),
         }
