@@ -1,8 +1,8 @@
 # pack-maker-feedback: notes of the first build and of its first mend
 
 After the first mend: `cargo check -p pack-maker-feedback` after a one-line edit 0.64 to 0.70 s (three runs, the
-machine's load at 25); its tests 13.7 s, build and run (68 unit tests and 26 doors through the base host, whose run
-alone takes 11.6 to 12.1 s); 6,076 lines of Rust in the crate, of which the mend added about 45 that are not
+machine's load at 25); its tests 13.7 to 14.7 s, build and run (69 unit tests and 26 doors through the base host, whose run
+alone takes 11.6 to 12.5 s); 6,076 lines of Rust in the crate, of which the mend added about 45 that are not
 tests and about 185 of tests. The first build's numbers follow.
 
 `cargo check -p pack-maker-feedback` after a one-line edit: 0.59 to 0.85 s (with the workspace 0.84 to 1.04 s).
@@ -53,7 +53,9 @@ its safe side: turn it round when the core gives a host read from a row),
 `owed::an_erase_of_a_settled_interview_leaves_no_word_and_no_state_of_its_send`,
 `owed::a_member_of_another_world_does_not_read_a_bundle_and_a_member_of_its_world_does`,
 `owed::a_maker_unbound_is_bound_again_and_a_send_waits_while_no_address_stands`,
-`owed::the_copied_forms_of_self_heal_and_hubs_are_those_packs_own_bytes`. The four every pack owes: installed and
+`owed::the_copied_forms_of_self_heal_and_hubs_are_those_packs_own_bytes`,
+`body::filter::tests::the_copied_form_of_the_hubs_call_is_the_hubs_own_bytes_and_names` (the hub's call form spelt
+again in the filter, read by the hub's own crate). The four every pack owes: installed and
 used with no step by hand (every test: `pack.install` and one tick); close, reopen and tick with the same result
 once (sentences 1 and 4); a second reader who must not see (the two `owed` tests and the interview's); an erase
 with the body switched off (sentence 7).

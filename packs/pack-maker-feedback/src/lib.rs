@@ -60,7 +60,7 @@ pub mod kinds {
     // CHOICE[maker-5]: the design keeps the address on Memory's contact; as built no pack reads or writes a contact
     // (need G87), so the binding is an entity of this pack's kind whose origin is the maker's id.
     pub const MAKER: Name = Name::new("feedback.maker");
-    /// The inbox's flood window of one hour: a start and counts by a keyed bucket of the sender's address. No
+    /// The inbox's flood window of one hour: a start and counts by a keyed bucket of each sender (the act's proved caller). No
     /// address and no word; it is replaced when its hour is over.
     pub const FLOOD: Name = Name::new("feedback.flood");
 
