@@ -5,7 +5,7 @@
 
 use super::{Keys, refused, render};
 use crate::effort_plan::{EffortProfile, plan_reads};
-use crate::empty_reply::{EmptyReason, check_rows_distinct, empty_hint, empty_reason};
+use crate::empty_reply::{DroppedFor, EmptyReason, check_rows_distinct, empty_hint, empty_reason};
 use crate::evidence_floors::{ANOMALOUS_REPEAT_RUN, AbstainQuestion, MIN_VECTOR_SCORE_GAP_RATIO, RawScore, ScoreSource, SpaceEvidence, reply_abstains};
 use crate::forms::{AskArgs, Clock, Cut, CutWhy, Empty, Mark, ModelStage, Part, Read, ReadMade, Reply, Served, Signal, Why};
 use crate::match_rank::{MatchRow, ScorePart, matched_by_question, rank_unmatched_below_matches};
@@ -69,7 +69,7 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     // `recall.reader_budget` is `none`: no ranked search, no run, whatever number the caller names (the Owner's
     // Setting says skip). Else the caller's number wins over the Setting's.
     let Some(tokens) = keys.reader_tokens(args.reader.as_deref()).map(|budget| args.reader_tokens.unwrap_or(budget)) else {
-        return Ok(Reply { mark: Mark::Skipped, why: vec![Why::SkippedByProfile], effort: effort.name().into(), empty: Some(empty_of(EmptyReason::SkippedByReader)), ..Reply::default() });
+        return Ok(Reply { mark: Mark::Skipped, why: vec![Why::SkippedByProfile], effort: effort.name().into(), empty: Some(empty_of(EmptyReason::SkippedByReader, None)), ..Reply::default() });
     };
     // The caller's rows under the ceiling of the code (old `MAX_SEARCH_LIMIT`, or the list depth where deeper): 0 (no
     // cut) and a number past it serve at most the ceiling, and a reply that meets it says so.
@@ -162,7 +162,7 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
         let (cut, withheld_unreadable) = cut_of_the_gate(gated);
         // A ceiling a read met is named after the reason of the mark.
         let why = std::iter::once(Why::NoEvidence).chain(why.into_iter().filter(|why| matches!(why, Why::ReadCeiling { .. }))).collect();
-        return Ok(Reply { mark: Mark::Abstained, why, effort: effort.name().into(), reads, cut, withheld_unreadable, run: None, empty: Some(empty_of(EmptyReason::BelowThreshold)), ..Reply::default() });
+        return Ok(Reply { mark: Mark::Abstained, why, effort: effort.name().into(), reads, cut, withheld_unreadable, run: None, empty: Some(empty_of(EmptyReason::BelowThreshold, None)), ..Reply::default() });
     }
     let mut withheld = 0_u32;
     found.retain(|_, c| {
@@ -226,14 +226,21 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
         }
         served.push(served_row(core, view, key, c, *signals, m));
     }
-    // The reader's budget in o200k_base tokens (0: no cut), critical rows offered first.
+    // The reader's budget in o200k_base tokens (0: no cut), critical rows offered first. A budget that cut every
+    // row served none of those that matched: the reply says so, with the ported hint for a budget cut.
+    let mut dropped = None;
     if tokens != 0 {
-        cut.extend(cut_to_reader_budget(&mut served, tokens, &is_critical));
+        let budget_cut = cut_to_reader_budget(&mut served, tokens, &is_critical);
+        if served.is_empty() && !budget_cut.is_empty() {
+            why.push(Why::ReaderBudget { tokens });
+            dropped = Some(DroppedFor::TokenBudget);
+        }
+        cut.extend(budget_cut);
     }
     if rows_lowered && considered >= passed_over.len().saturating_add(rows_wanted) {
         why.push(Why::RowsCeiling { at_most: rows_wanted as u32 });
     }
-    let empty = empty_reason(!served.is_empty(), None, considered).map(empty_of);
+    let empty = empty_reason(!served.is_empty(), None, considered).map(|reason| empty_of(reason, dropped));
     let mark = if why.is_empty() { Mark::Full } else { Mark::Degraded };
     let text = form.map(|form| render::rows_in_form(form, &served)).transpose()?;
     Ok(Reply { mark, why, effort: effort.name().into(), rows: served, cut, withheld_by_floor: withheld, withheld_unreadable, empty, reads, run: None, text, handle: None })
@@ -499,7 +506,7 @@ fn words_of(key: &RowKey, row: &Row) -> String {
     String::new()
 }
 
-fn empty_of(reason: EmptyReason) -> Empty {
+fn empty_of(reason: EmptyReason, dropped: Option<DroppedFor>) -> Empty {
     let name = match reason {
         EmptyReason::FilterMatchedNone => "filter_matched_none",
         EmptyReason::NoData => "no_data",
@@ -507,5 +514,5 @@ fn empty_of(reason: EmptyReason) -> Empty {
         EmptyReason::BelowThreshold => "below_threshold",
         EmptyReason::SkippedByReader => "skipped_by_reader",
     };
-    Empty { reason: name.into(), hint: empty_hint(reason, None).into() }
+    Empty { reason: name.into(), hint: empty_hint(reason, dropped).into() }
 }
