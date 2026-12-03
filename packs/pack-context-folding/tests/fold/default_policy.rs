@@ -354,7 +354,7 @@ fn a_turn_of_the_span_redacted_between_the_ask_and_the_yes_sends_no_request_land
 
 /// The same state, with an ERASE of a span turn while the paid call waits: no request, no epoch, no flight row, and
 /// no row of the vault (the core's tables too: the held request, a handed answer, queued work) holds anything of the
-/// turn or of the note made on it.
+/// turn or of the note made on it, both between the erase and the yes and after the yes.
 #[test]
 fn a_turn_of_the_span_erased_while_the_paid_call_waits_leaves_no_row_of_the_fold_holding_it_and_no_flight() {
     let (mut vault, heard) = vault_with_a_writer_that_asks(Replies::Summary);
@@ -363,6 +363,11 @@ fn a_turn_of_the_span_erased_while_the_paid_call_waits_leaves_no_row_of_the_fold
     let _ = vault.ticks_and_refusals(4);
     yes_to_the_land_act(&mut vault);
     vault.erase(&turns[1], home());
+    for value in [TEXTS[1], NOTE] {
+        let tables = vault.tables_holding(value.as_bytes());
+        vault.reopen();
+        assert!(tables.is_empty(), "no row of the vault holds {value:?} while the paid call waits for its yes: {tables:?}");
+    }
     let _ = vault.confirm_every_open_ask();
     let _ = vault.ticks_and_refusals(8);
     through_back_offs(&mut vault);
@@ -372,7 +377,7 @@ fn a_turn_of_the_span_erased_while_the_paid_call_waits_leaves_no_row_of_the_fold
     for value in [TEXTS[1], NOTE] {
         let tables = vault.tables_holding(value.as_bytes());
         vault.reopen();
-        assert!(tables.is_empty(), "no row of the vault holds {value:?} while the paid call waits: {tables:?}");
+        assert!(tables.is_empty(), "no row of the vault holds {value:?} after the yes: {tables:?}");
     }
 }
 
