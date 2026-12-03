@@ -111,6 +111,23 @@ pub struct ToolRow {
     pub finding: Option<String>,
     /// The hash the Owner lifted the screen for (`tools.admit_flagged`): it admits exactly that shape.
     pub lifted_for: Option<Id>,
+    /// A wider shape the server lists now, kept beside the shape in force until a slate's yes admits it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staged: Option<ToolShape>,
+}
+
+/// One shape of a tool: everything the screen saw of it, and the hash of that.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolShape {
+    pub description: String,
+    pub input_schema: String,
+    pub output_schema: Option<String>,
+    pub header_parameters: Vec<String>,
+    pub class: ToolClass,
+    pub data_ceiling: DataClass,
+    pub price_micros: Option<u64>,
+    pub http: Option<String>,
+    pub hash: Id,
 }
 
 /// The row of one qualification: the Owner's attestation, or a run of the probes.
@@ -295,6 +312,8 @@ pub struct ToolDescribed {
     pub hash: Id,
     pub class: ToolClass,
     pub state: ToolState,
+    /// The tool's own description. For a flagged tool only the Owner's own call is answered.
+    pub description: String,
     /// The arguments, as a TypeScript type.
     pub input_typescript: String,
     pub output_typescript: Option<String>,

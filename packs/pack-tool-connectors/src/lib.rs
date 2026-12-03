@@ -24,6 +24,7 @@ pub mod merged_schema;
 pub mod qualification_receipt;
 pub mod reply_wire;
 pub mod screening;
+pub mod slate_forms;
 pub mod tool_schema;
 pub mod translate;
 pub mod typescript;
@@ -70,8 +71,6 @@ pub mod verbs {
     pub const CALL_READ: Name = Name::new("tools.call.read");
     pub const CALL_WRITE: Name = Name::new("tools.call.write");
     pub const CALL_DESTRUCTIVE: Name = Name::new("tools.call.destructive");
-    /// The entry at which the core tells the outcome of a call that left as an effect. Only the core calls it.
-    pub const CALL_SETTLE: Name = Name::new("tools.call.settle");
     pub const DISABLE: Name = Name::new("tools.disable");
     pub const REMOVE: Name = Name::new("tools.remove");
     pub const CATALOG: Name = Name::new("tools.catalog");
@@ -128,7 +127,6 @@ pub mod form_names {
     pub const CALL_ARGS: Name = Name::new("tools.form.call_args");
     pub const CALL_REPLY: Name = Name::new("tools.form.call_reply");
     pub const CALL_ANSWER: Name = Name::new("tools.form.call_answer");
-    pub const OUTCOME_TOLD: Name = Name::new("tools.form.outcome_told");
     pub const CATALOG_ARGS: Name = Name::new("tools.form.catalog_args");
     pub const CATALOG: Name = Name::new("tools.form.catalog");
     pub const TOOL_REF: Name = Name::new("tools.form.tool_ref");
@@ -198,11 +196,13 @@ pub mod words {
     pub const TRANSPORT_NOT_BUILT: Name = Name::new("tools.transport_not_built");
     /// The slate named is not the accepted slate of this server.
     pub const SLATE_NOT_ACCEPTED: Name = Name::new("tools.slate_not_accepted");
-    /// A destructive tool was called without `explicit`, while `tools.destructive.preview` is on.
-    pub const PREVIEW_FIRST: Name = Name::new("tools.preview_first");
+    /// A server of that name stands at this place.
+    pub const ALREADY_REGISTERED: Name = Name::new("tools.already_registered");
+    /// `tools.admit_flagged` names a tool the screen did not keep out.
+    pub const NOT_FLAGGED: Name = Name::new("tools.not_flagged");
     /// The server answered in a way that is no tool reply.
     pub const REPLY_UNREADABLE: Name = Name::new("tools.reply_unreadable");
-    pub const ERROR_WORDS: [Name; 13] = [
+    pub const ERROR_WORDS: [Name; 15] = [
         NOT_ADMITTED,
         STALE_HASH,
         UNRESOLVED_SCHEMA,
@@ -215,6 +215,8 @@ pub mod words {
         LISTING_REFUSED,
         TRANSPORT_NOT_BUILT,
         SLATE_NOT_ACCEPTED,
-        PREVIEW_FIRST,
+        ALREADY_REGISTERED,
+        NOT_FLAGGED,
+        REPLY_UNREADABLE,
     ];
 }

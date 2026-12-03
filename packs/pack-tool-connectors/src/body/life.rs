@@ -1,0 +1,291 @@
+//! The life of a server: registered and screened, its slate drafted, admitted by the slate's yes, attested,
+//! listed again and compared, switched off, removed.
+//!
+//! The states and moves follow the design's table (old `connector_key/lifecycle/`): `Pending` until a slate is
+//! accepted, `Stamped` with a slate and no receipt, `Active` with both; a wider shape waits beside the shape in
+//! force and the tools in force go on running (old `lifecycle/manifest_ops.rs`: a staged candidate leaves the
+//! status and the receipt as they are unless the protocol revision changed).
+
+use super::listing::{declaration_hash, shape_of, with_shape};
+use super::{ToolsBody, encode, owner_only, put, qualification_key, read, refuse, server_answer, server_key, server_row, tool_key, tool_row, tool_rows};
+use crate::declaration_drift::schema_narrows;
+use crate::forms::*;
+use crate::qualification_receipt::{OWNER_ATTESTED_QUALIFICATION_SUITE, QualificationReceipt};
+use crate::slate_forms as slate;
+use crate::{kinds, server_id, verbs, words};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::store::{Batch, RowKey, View};
+use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, HeldAct, InnerCall};
+use std::collections::BTreeMap;
+
+/// The slate's thing for one tool: its newest shape, exactly as the screen saw it.
+// NAMES[grant-slate]: `Thing`, field by field.
+fn thing(tool: &ToolRow) -> slate::Thing {
+    let shape = tool.staged.clone().unwrap_or_else(|| shape_of(tool));
+    slate::Thing {
+        name: tool.name.clone(),
+        data_class: shape.data_ceiling,
+        header_parameters: shape.header_parameters,
+        read_only: shape.class == ToolClass::Read,
+        destroys: shape.class == ToolClass::Destructive,
+        spends: shape.price_micros.is_some(),
+        sends_outward: false,
+        admitted_by_hand: tool.lifted_for == Some(shape.hash),
+        shape: shape.hash,
+    }
+}
+
+/// True when `next` asks for the same or less than `old`: no wider class, ceiling, price or header, the same
+/// place of the call, and an input schema that narrows (the compare's rule: only a widening asks again).
+fn narrows(old: &ToolRow, next: &ToolRow) -> bool {
+    let schema = |text: &str| serde_json::from_str::<serde_json::Value>(text).ok();
+    next.class <= old.class
+        && next.data_ceiling <= old.data_ceiling
+        && next.price_micros.unwrap_or(0) <= old.price_micros.unwrap_or(0)
+        && next.header_parameters.iter().all(|header| old.header_parameters.contains(header))
+        && next.http == old.http
+        && schema_narrows(schema(&old.input_schema).as_ref(), schema(&next.input_schema).as_ref())
+}
+
+impl ToolsBody {
+    /// Drafts the slate for the tools that are in force or wait (a flagged or dropped tool is in no slate), or
+    /// the difference to the accepted one. Answers the held act when the slate's own act waits.
+    // NAMES[grant-slate]: `slate.draft` and `slate.diff`, their inputs and answers.
+    fn propose(&self, core: &dyn CoreCalls, server: Id, row: &mut ServerRow, tools: &[ToolRow], binds: Vec<RowKey>) -> Result<Option<HeldAct>, Refusal> {
+        let things: Vec<slate::Thing> = tools.iter().filter(|tool| matches!(tool.state, ToolState::Staged | ToolState::Admitted)).map(thing).collect();
+        if things.is_empty() {
+            row.slate_waiting = None;
+            return Ok(None);
+        }
+        let description = slate::Description { actor: server, kind: slate::ActorKind::ToolServer, things, elicitation: false, powers: Vec::new() };
+        // Every row whose content goes into the request is named: a yes to a held draft is a yes to those rows.
+        let frame = |args: Vec<u8>| ActInput { args, binds, ..ActInput::default() }.encode();
+        let call = match row.slate {
+            Some(from) => core.call_verb(&slate::DIFF, &frame(encode(&slate::DiffArgs { from, description }))),
+            None => core.call_verb(&slate::DRAFT, &frame(encode(&slate::DraftArgs { description }))),
+        };
+        match call {
+            InnerCall::Done(bytes) if row.slate.is_some() => {
+                let answer: slate::DiffAnswer = read(&bytes, "the slate's answer")?;
+                // A difference that reaches no further is accepted as it stands: nothing waits for a yes.
+                if answer.state == slate::SlateState::Accepted {
+                    (row.slate, row.slate_waiting) = (Some(answer.slate), None);
+                } else {
+                    row.slate_waiting = Some(answer.slate);
+                }
+            }
+            InnerCall::Done(bytes) => row.slate_waiting = Some(read::<slate::SlateAnswer>(&bytes, "the slate's answer")?.slate),
+            InnerCall::Held(held) => return Ok(Some(held)),
+            // This act ran before and its draft was applied then: the row keeps the slate it names.
+            InnerCall::DoneNotAtHand(_) => {}
+            InnerCall::Refused(refusal) => return Err(refusal),
+        }
+        Ok(None)
+    }
+
+    /// Lists, resolves and screens a server tool by tool, and drafts the slate of the clean tools.
+    pub(super) fn register(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: RegisterArgs) -> Result<Answer, Refusal> {
+        if args.name.is_empty() || args.name.len() > 128 {
+            return Err(refuse(words::INPUT_UNREADABLE, "a server's name is 1 to 128 bytes"));
+        }
+        let server = server_id(&cx.place, &args.name);
+        let earlier = server_row(cx, view, server).ok();
+        if earlier.as_ref().is_some_and(|(_, row)| !matches!(row.state, ServerState::Removed | ServerState::Disabled)) || (earlier.is_none() && view.get(&server_key(server)).is_some()) {
+            return Err(refuse(words::ALREADY_REGISTERED, format!("a server of that name is registered here: {} it first, or {} it", verbs::REMOVE, verbs::REFRESH)));
+        }
+        let listing = self.list(cx, core, &args.transport, None, &args.revision, &args.document)?;
+        let revision = listing.revision.clone();
+        let tools = self.screen(cx, listing, &BTreeMap::new())?;
+        // Old pull request 8893: a listing whose every tool trips is refused whole.
+        if tools.iter().all(|tool| tool.state == ToolState::Flagged) {
+            return Err(refuse(words::LISTING_REFUSED, "every tool of the listing tripped the screen (or it lists none)"));
+        }
+        let mut row = ServerRow { name: args.name, transport: args.transport, revision: revision.clone(), state: ServerState::Pending, declaration_hash: declaration_hash(&revision, &tools), qualified_for: None, slate: None, slate_waiting: None };
+        if let Some(held) = self.propose(core, server, &mut row, &tools, Vec::new())? {
+            return Ok(Answer::waiting_on(held));
+        }
+        // A registration over a removed or disabled server starts again: what the old listing left goes.
+        let mut batch = Batch::new().delete(qualification_key(server));
+        for (key, _, old) in tool_rows(cx, view, server) {
+            if !tools.iter().any(|tool| tool.name == old.name) {
+                batch = batch.delete(key);
+            }
+        }
+        self.answer(cx, server, &row, tools, batch)
+    }
+
+    /// The batch and the answer of a write about a server: its row, each tool's row, the counts, the word.
+    fn answer(&self, cx: &ActContext, server: Id, row: &ServerRow, tools: Vec<ToolRow>, mut batch: Batch) -> Result<Answer, Refusal> {
+        batch = batch.put(put(server_key(server), kinds::SERVER, cx, row)?);
+        for tool in &tools {
+            batch = batch.put(put(tool_key(server, &tool.name), kinds::TOOL, cx, tool)?);
+        }
+        let answer = server_answer(server, row, &tools);
+        let word = if row.slate_waiting.is_some() && row.slate.is_some() {
+            words::STAGED
+        } else if answer.flagged > 0 {
+            words::FLAGGED
+        } else if row.slate.is_some() {
+            words::ADMITTED
+        } else {
+            words::REGISTERED
+        };
+        Ok(Answer { output: encode(&answer), batch, ..Answer::default() }.ending_in(word))
+    }
+
+    /// Lists a server again at its pinned revision, screens again and compares. A new tool and a wider shape
+    /// wait for a slate's yes while the tools in force go on; the same or less changes in place; a tool listed
+    /// no more is dropped; a tool in force that now trips is kept out (old pull request 8893).
+    pub(super) fn refresh(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: RefreshArgs) -> Result<Answer, Refusal> {
+        let (_, mut row) = server_row(cx, view, args.server)?;
+        if row.state == ServerState::Removed {
+            return Err(refuse(words::NO_SUCH_SERVER, "the server is removed"));
+        }
+        let stored = tool_rows(cx, view, args.server);
+        let binds: Vec<RowKey> = std::iter::once(server_key(args.server)).chain(stored.iter().map(|(key, _, _)| key.clone())).collect();
+        let mut old: BTreeMap<String, ToolRow> = stored.into_iter().map(|(_, _, tool)| (tool.name.clone(), tool)).collect();
+        let listing = self.list(cx, core, &row.transport, Some(&row.revision), &row.revision, &args.document)?;
+        if listing.revision != row.revision {
+            return Err(refuse(words::LISTING_REFUSED, "the revision of the protocol changed: that is a new registration"));
+        }
+        let lifted = old.values().filter_map(|tool| tool.lifted_for.map(|hash| (tool.name.clone(), hash))).collect();
+        let mut changed = false;
+        let mut tools = Vec::new();
+        for next in self.screen(cx, listing, &lifted)? {
+            let tool = match old.remove(&next.name) {
+                Some(was) if was.hash == next.hash && was.state != ToolState::Dropped => {
+                    changed |= was.staged.is_some();
+                    ToolRow { staged: None, ..was }
+                }
+                Some(was) if was.state == ToolState::Admitted && next.state != ToolState::Flagged => {
+                    changed |= was.staged.as_ref().is_none_or(|staged| staged.hash != next.hash);
+                    if narrows(&was, &next) { ToolRow { state: ToolState::Admitted, ..next } } else { ToolRow { staged: Some(shape_of(&next)), ..was } }
+                }
+                _ => {
+                    changed = true;
+                    next
+                }
+            };
+            tools.push(tool);
+        }
+        for (_, gone) in old {
+            changed |= gone.state != ToolState::Dropped;
+            tools.push(ToolRow { state: ToolState::Dropped, staged: None, ..gone });
+        }
+        row.declaration_hash = declaration_hash(&row.revision, &tools);
+        if changed && let Some(held) = self.propose(core, args.server, &mut row, &tools, binds)? {
+            return Ok(Answer::waiting_on(held));
+        }
+        self.answer(cx, args.server, &row, tools, Batch::new())
+    }
+
+    /// Admits what the accepted slate of this server names: a staged tool comes into force, a wider shape
+    /// replaces the one in force. The slate is read through grant-slate's own read verb; nothing of the input is
+    /// believed but the two ids.
+    // NAMES[grant-slate]: `slate.read`, `SlateSeen` and its rows.
+    pub(super) fn admit(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: AdmitArgs) -> Result<Answer, Refusal> {
+        let (_, mut row) = server_row(cx, view, args.server)?;
+        let not_accepted = |why: &str| refuse(words::SLATE_NOT_ACCEPTED, format!("the slate named is not the accepted slate of this server: {why}"));
+        if matches!(row.state, ServerState::Removed | ServerState::Disabled) {
+            return Err(refuse(words::NOT_ADMITTED, "the server is switched off or removed"));
+        }
+        // Only the slate this pack drafted last for the server admits: an older one names older shapes.
+        if row.slate_waiting != Some(args.slate) && row.slate != Some(args.slate) {
+            return Err(not_accepted("it is not the slate drafted last for it"));
+        }
+        let input = ActInput { args: encode(&slate::ReadArgs::Slate { slate: args.slate }), ..ActInput::default() }.encode();
+        let seen: slate::ReadAnswer = match core.call_verb(&slate::READ, &input) {
+            InnerCall::Done(bytes) => read(&bytes, "the slate as read")?,
+            InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
+            InnerCall::DoneNotAtHand(_) => return Err(not_accepted("its rows are not at hand")),
+            InnerCall::Refused(refusal) => return Err(refusal),
+        };
+        let slate::ReadAnswer::Slates(slates) = seen;
+        let accepted = |s: &slate::SlateSeen| s.slate == args.slate && s.actor == args.server && s.kind == slate::ActorKind::ToolServer && s.state == slate::SlateState::Accepted && s.words == slate::WordsState::Read;
+        let slate = slates.into_iter().find(accepted).ok_or_else(|| not_accepted("it is not accepted, or it is another actor's"))?;
+        let modes: BTreeMap<&str, Option<slate::Mode>> = slate.rows.iter().filter_map(|r| if let slate::Subject::Thing(name) = &r.subject { Some((name.as_str(), r.mode)) } else { None }).collect();
+        let tools = tool_rows(cx, view, args.server)
+            .into_iter()
+            .map(|(_, _, tool)| match modes.get(tool.name.as_str()) {
+                // A row that says never allow keeps its tool out of force.
+                Some(Some(slate::Mode::NeverAllow)) if matches!(tool.state, ToolState::Admitted | ToolState::Staged) => ToolRow { state: ToolState::Staged, staged: None, ..tool },
+                Some(_) if tool.state == ToolState::Staged => ToolRow { state: ToolState::Admitted, ..tool },
+                Some(_) if tool.state == ToolState::Admitted && tool.staged.is_some() => {
+                    let shape = tool.staged.clone().expect("checked");
+                    with_shape(tool, shape)
+                }
+                _ => tool,
+            })
+            .collect::<Vec<_>>();
+        (row.slate, row.slate_waiting) = (Some(args.slate), None);
+        row.state = if row.qualified_for.is_some() { ServerState::Active } else { ServerState::Stamped };
+        self.answer(cx, args.server, &row, tools, Batch::new())
+    }
+
+    /// The Owner admits a tool the screen kept out, exactly as he saw it (old pull requests 8903 and 8916): the
+    /// lift is bound to the tool's hash, and a changed tool is screened again. A schema that does not resolve and
+    /// the text bound are never lifted.
+    pub(super) fn admit_flagged(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: AdmitFlaggedArgs) -> Result<Answer, Refusal> {
+        owner_only(cx, core, "admits a tool the screen kept out")?;
+        let (_, mut row) = server_row(cx, view, args.server)?;
+        let (key, _, tool) = tool_row(cx, view, args.server, &args.tool)?;
+        if tool.state != ToolState::Flagged {
+            return Err(refuse(words::NOT_FLAGGED, "the screen did not keep this tool out"));
+        }
+        if tool.hash != args.hash {
+            return Err(stale(&tool.hash));
+        }
+        if !tool.finding.as_deref().is_some_and(crate::screening::may_be_lifted) {
+            return Err(refuse(words::UNRESOLVED_SCHEMA, "a schema that does not resolve cannot be built into a call, and the text bound is not lifted"));
+        }
+        let lifted = ToolRow { state: ToolState::Staged, lifted_for: Some(tool.hash), ..tool };
+        let mut tools: Vec<ToolRow> = tool_rows(cx, view, args.server).into_iter().map(|(_, _, t)| if t.name == lifted.name { lifted.clone() } else { t }).collect();
+        let binds = std::iter::once(server_key(args.server)).chain(tools.iter().map(|t| tool_key(args.server, &t.name))).collect();
+        if let Some(held) = self.propose(core, args.server, &mut row, &tools, binds)? {
+            return Ok(Answer::waiting_on(held));
+        }
+        tools.retain(|t| t.name == lifted.name);
+        let batch = Batch::new().put(put(server_key(args.server), kinds::SERVER, cx, &row)?).put(put(key, kinds::TOOL, cx, &lifted)?);
+        Ok(Answer { output: encode(&ToolAnswer { server: args.server, hash: lifted.hash, state: lifted.state }), batch, ..Answer::default() }.ending_in(words::STAGED))
+    }
+
+    /// The Owner vouches for a server's declaration as it stands: the receipt names his suite, the revision and
+    /// the hash it was made for (old `connector_key/qualification/receipt.rs`).
+    pub(super) fn attest(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: AttestArgs) -> Result<Answer, Refusal> {
+        owner_only(cx, core, "attests a server")?;
+        let (_, mut row) = server_row(cx, view, args.server)?;
+        if row.state == ServerState::Removed {
+            return Err(refuse(words::NO_SUCH_SERVER, "the server is removed"));
+        }
+        if row.declaration_hash != args.declaration_hash {
+            return Err(stale(&row.declaration_hash));
+        }
+        let report_hash = super::hex(&Id::of(crate::purposes::DECLARATION, &[b"owner_attested", &cx.actor.id.to_stored(), row.declaration_hash.as_bytes()]));
+        let receipt = QualificationReceipt::owner_attested(report_hash, row.revision.clone(), *row.declaration_hash.as_bytes(), cx.at.0 / 1000).map_err(|why| refuse(words::INPUT_UNREADABLE, why))?;
+        receipt.validate_as(OWNER_ATTESTED_QUALIFICATION_SUITE).map_err(|why| refuse(words::INPUT_UNREADABLE, why))?;
+        let kept = QualificationRow { suite: receipt.suite, report_hash: receipt.report_hash, revision: receipt.protocol_revision, declaration_hash: row.declaration_hash, qualified_at_ms: cx.at.0 };
+        row.qualified_for = Some(row.declaration_hash);
+        if row.state == ServerState::Stamped {
+            row.state = ServerState::Active;
+        }
+        let tools: Vec<ToolRow> = tool_rows(cx, view, args.server).into_iter().map(|(_, _, tool)| tool).collect();
+        let batch = Batch::new().put(put(server_key(args.server), kinds::SERVER, cx, &row)?).put(put(qualification_key(args.server), kinds::QUALIFICATION, cx, &kept)?);
+        Ok(Answer { output: encode(&server_answer(args.server, &row, &tools)), batch, ..Answer::default() }.ending_in(words::OWNER_ATTESTED))
+    }
+
+    /// Switches a server off, or removes it: nothing of it is called. Its rows stay for the record.
+    pub(super) fn switch_off(&self, cx: &ActContext, view: &dyn View, args: ServerRef, remove: bool) -> Result<Answer, Refusal> {
+        let (_, mut row) = server_row(cx, view, args.server)?;
+        row.state = if remove { ServerState::Removed } else { ServerState::Disabled };
+        row.slate_waiting = None;
+        let tools: Vec<ToolRow> = tool_rows(cx, view, args.server).into_iter().map(|(_, _, tool)| tool).collect();
+        let batch = Batch::new().put(put(server_key(args.server), kinds::SERVER, cx, &row)?);
+        Ok(Answer { output: encode(&server_answer(args.server, &row, &tools)), batch, ..Answer::default() })
+    }
+}
+
+/// The refusal of a hash that is not the current one: its text ends in the current hash.
+pub(super) fn stale(current: &Id) -> Refusal {
+    refuse(words::STALE_HASH, format!("the hash named is not the current one; current: {}", super::hex(current)))
+}

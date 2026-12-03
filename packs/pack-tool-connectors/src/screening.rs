@@ -164,6 +164,34 @@ impl Screen<'_> {
     }
 }
 
+/// The fixed words of the screen's rules, as [`screen_tool`] ends a finding in them.
+pub const RULES: [&str; 8] = [
+    "secret-shaped string",
+    "known-bad pattern",
+    "parameter-description injection",
+    "manifest text bound exceeded",
+    "zero-width or RTL deception",
+    "mixed-script homoglyph deception",
+    "compatibility homoglyph deception",
+    "hidden instructions",
+];
+
+/// What a finding of a schema that does not resolve is called: no rule of the screen tripped, the schema did.
+pub const UNRESOLVED: &str = "unresolved schema";
+
+/// The rule a finding names, as one fixed word: the finding's own text may hold a place inside the tool's schema,
+/// which is the server's text. A finding that ends in no rule is the schema's (it did not resolve, or it is past
+/// a bound).
+pub fn rule_of(finding: &str) -> &'static str {
+    RULES.iter().copied().find(|rule| finding.ends_with(rule)).unwrap_or(UNRESOLVED)
+}
+
+/// True when the Owner may lift this rule for one tool (old pull requests 8903 and 8916): every rule but the text
+/// bound; a schema that does not resolve is no rule and cannot be built into a call.
+pub fn may_be_lifted(rule: &str) -> bool {
+    rule != UNRESOLVED && rule != "manifest text bound exceeded"
+}
+
 fn contains_any(lower: &str, phrases: &[String]) -> bool {
     phrases.iter().any(|phrase| lower.contains(&phrase.to_lowercase()))
 }

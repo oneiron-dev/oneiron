@@ -1,0 +1,240 @@
+//! A server's listing, from each transport, as one list of tools; the screen of one tool; the hashes.
+
+use super::{ToolsBody, encode, refuse};
+use crate::bounds::ParseBounds;
+use crate::declaration::{HIDDEN_INSTRUCTIONS, PARAMETER_INJECTION};
+use crate::forms::*;
+use crate::screening::{ListedTool, ScreenPhrases, may_be_lifted, rule_of, screen_tool};
+use crate::tool_schema::ResolvedToolSchema;
+use crate::{keys, ports, purposes, reply_wire, translate, words};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Refusal;
+use core_pack_api::{ActContext, CoreCalls, FarAnswer, PortCall, RequestFrame};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// One tool as a server lists it, before the screen.
+pub(crate) struct Listed {
+    pub name: String,
+    pub description: String,
+    pub input_schema: Value,
+    pub output_schema: Option<Value>,
+    pub header_parameters: Vec<String>,
+    pub class: ToolClass,
+    pub data_ceiling: DataClass,
+    pub price_micros: Option<u64>,
+    pub http: Option<String>,
+}
+
+pub(crate) struct Listing {
+    pub revision: String,
+    pub tools: Vec<Listed>,
+}
+
+/// The host and the path of an endpoint: an `https` address with a host and no login in it.
+pub(crate) fn endpoint_parts(endpoint: &str) -> Result<(String, String), Refusal> {
+    let bad = || refuse(words::INPUT_UNREADABLE, "the server's address is not an https address with a host and no login in it");
+    let url = url::Url::parse(endpoint).map_err(|_| bad())?;
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return Err(bad());
+    }
+    Ok((url.host_str().ok_or_else(bad)?.to_owned(), url.path().to_owned()))
+}
+
+/// One POST of a JSON-RPC message to a tool server (old `connector_call_host/json_wire.rs`): the content type, what
+/// is accepted, and the pinned revision of the protocol.
+pub(crate) fn json_rpc_frame(endpoint: &str, revision: &str, message: &Value) -> Result<RequestFrame, Refusal> {
+    let (host, path) = endpoint_parts(endpoint)?;
+    let mut headers: Vec<(String, String)> = reply_wire::json_post_headers(None).into_iter().map(|(name, value)| (name.to_owned(), value)).collect();
+    headers.push(("mcp-protocol-version".to_owned(), revision.to_owned()));
+    Ok(RequestFrame { host, method: "POST".into(), path, headers, body: serde_json::to_vec(message).expect("a JSON value encodes"), ..RequestFrame::default() })
+}
+
+/// The tools of a tool server's answer to `tools/list`: for each its name, description, `inputSchema`,
+/// `outputSchema` and the hints of its `annotations`. A tool that says it only reads is a read; one that says it
+/// does not destroy is a write; any other may destroy. What the server says of itself is believed only as far as
+/// the slate's yes admits it.
+pub(crate) fn read_tool_server_listing(content_type: Option<&str>, body: &[u8], bounds: &ParseBounds) -> Result<Vec<Listed>, String> {
+    let (message, _) = reply_wire::read_reply(content_type, body, 1, bounds).map_err(|_| "the listing does not read".to_owned())?.ok_or("no message answers the listing request")?;
+    let tools = message.pointer("/result/tools").and_then(Value::as_array).ok_or("the listing holds no list of tools")?;
+    tools
+        .iter()
+        .map(|tool| {
+            let text = |name: &str| tool.get(name).and_then(Value::as_str).unwrap_or_default().to_owned();
+            let hint = |name: &str| tool.pointer(&format!("/annotations/{name}")).and_then(Value::as_bool);
+            let class = if hint("readOnlyHint") == Some(true) { ToolClass::Read } else if hint("destructiveHint") == Some(false) { ToolClass::Write } else { ToolClass::Destructive };
+            Ok(Listed {
+                name: text("name"),
+                description: text("description"),
+                input_schema: tool.get("inputSchema").cloned().unwrap_or(Value::Null),
+                output_schema: tool.get("outputSchema").cloned(),
+                header_parameters: Vec::new(),
+                class,
+                data_ceiling: DataClass::Public,
+                price_micros: None,
+                http: None,
+            })
+        })
+        .collect()
+}
+
+/// A tool's hash: everything the screen saw of it, framed.
+pub(crate) fn shape_hash(name: &str, shape: &ToolShape) -> Id {
+    let seen = (name, &shape.description, &shape.input_schema, &shape.output_schema, &shape.header_parameters, shape.class, shape.data_ceiling, shape.price_micros, &shape.http);
+    Id::of(purposes::TOOL_HASH, &[&encode(&seen)])
+}
+
+/// The hash of a server's declaration: its revision and, by name, the hash of the newest shape of every tool it
+/// lists.
+pub(crate) fn declaration_hash(revision: &str, tools: &[ToolRow]) -> Id {
+    let listed: BTreeMap<&str, Id> = tools.iter().filter(|tool| tool.state != ToolState::Dropped).map(|tool| (tool.name.as_str(), tool.staged.as_ref().map_or(tool.hash, |staged| staged.hash))).collect();
+    Id::of(purposes::DECLARATION, &[&encode(&(revision, listed))])
+}
+
+fn lines(text: &str) -> Vec<String> {
+    text.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect()
+}
+
+impl ToolsBody {
+    /// Lists a server's tools. A module answers inside the vault; a description file is handed in and translated;
+    /// a tool server is asked by a request, which leaves only when a row of the pack's requests names its host.
+    pub(crate) fn list(&self, cx: &ActContext, core: &dyn CoreCalls, transport: &Transport, pinned: Option<&str>, asked_revision: &str, document: &[u8]) -> Result<Listing, Refusal> {
+        let bounds = self.bounds(cx);
+        let refused = |why: String| refuse(words::LISTING_REFUSED, why);
+        match transport {
+            Transport::Module { pack } => {
+                let request = encode(&ModuleDescribe { pinned_revision: pinned.map(str::to_owned) });
+                let answer = core.call_port(&PortCall::new(ports::MODULE, ports::MODULE_DESCRIBE).filled_by(pack.clone()), &request, None).answered()?;
+                let described: ModuleDescribed = postcard::from_bytes(&answer).map_err(|_| refused("the module's answer does not read as its form".into()))?;
+                let tools = described
+                    .tools
+                    .into_iter()
+                    .map(|t| Listed {
+                        name: t.name,
+                        description: t.description,
+                        // A schema whose text is no JSON reads as no schema: the tool is kept out as unresolved.
+                        input_schema: serde_json::from_str(&t.input_schema).unwrap_or(Value::Null),
+                        output_schema: t.output_schema.and_then(|text| serde_json::from_str(&text).ok()),
+                        header_parameters: t.header_parameters,
+                        class: t.class,
+                        data_ceiling: t.data_ceiling,
+                        price_micros: t.price_micros,
+                        http: None,
+                    })
+                    .collect();
+                Ok(Listing { revision: described.revision, tools })
+            }
+            Transport::Described { endpoint } => {
+                endpoint_parts(endpoint)?;
+                let translation = translate::translate(document, endpoint, &bounds).map_err(refused)?;
+                let tools = translation
+                    .tools
+                    .into_iter()
+                    .map(|t| Listed {
+                        name: t.name,
+                        description: t.description,
+                        input_schema: t.input_schema,
+                        output_schema: t.output_schema,
+                        header_parameters: Vec::new(),
+                        class: if t.read_only { ToolClass::Read } else if t.destructive { ToolClass::Destructive } else { ToolClass::Write },
+                        data_ceiling: DataClass::Public,
+                        price_micros: None,
+                        http: Some(serde_json::to_string(&t.http).expect("an operation encodes")),
+                    })
+                    .collect();
+                Ok(Listing { revision: translation.revision, tools })
+            }
+            Transport::Requests { endpoint } => {
+                let revision = pinned.unwrap_or(asked_revision);
+                let frame = json_rpc_frame(endpoint, revision, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))?;
+                let answer = core.call_port(&PortCall::new(ports::EXIT, ports::EXIT_READ), &frame.encode(), None).answered()?;
+                let far = FarAnswer::read(&answer).ok_or_else(|| refused("the server's answer does not read".into()))?;
+                if far.status != 200 {
+                    return Err(refused(format!("the server answered the listing request with status {}", far.status)));
+                }
+                let tools = read_tool_server_listing(far.header("content-type"), &far.body, &bounds).map_err(refused)?;
+                Ok(Listing { revision: revision.to_owned(), tools })
+            }
+            Transport::ChildProcess => Err(refuse(words::TRANSPORT_NOT_BUILT, "a server that is a child process waits for the runner of fenced programs")),
+        }
+    }
+
+    /// Screens a listing tool by tool (old pull request 8859): a clean tool waits for a slate (`Staged`), a tool
+    /// that trips is `Flagged` with the rule's name. Only a fault of the whole listing refuses it all: a name
+    /// listed twice, a name that is empty or over 128 bytes, a revision that is no revision. `lifted` holds, by
+    /// name, the hash the Owner lifted the screen for: exactly that shape stays lifted.
+    pub(crate) fn screen(&self, cx: &ActContext, listing: Listing, lifted: &BTreeMap<String, Id>) -> Result<Vec<ToolRow>, Refusal> {
+        let refused = |why: String| refuse(words::LISTING_REFUSED, why);
+        crate::qualification_receipt::validate_protocol_revision(&listing.revision).map_err(|_| refused("the revision is not 1 to 128 bytes of letters, digits, '.', '-' and '_'".into()))?;
+        let mut names = BTreeSet::new();
+        for tool in &listing.tools {
+            if tool.name.is_empty() || tool.name.len() > 128 {
+                return Err(refused("a listed tool's name is empty or over 128 bytes".into()));
+            }
+            if !names.insert(tool.name.as_str()) {
+                return Err(refused("a tool's name is listed twice: which of the two is meant cannot be told".into()));
+            }
+        }
+        let bounds = self.bounds(cx);
+        let phrases = ScreenPhrases { hidden_instructions: lines(HIDDEN_INSTRUCTIONS), parameter_injection: lines(PARAMETER_INJECTION), known_bad_patterns: Vec::new() };
+        let screen_on = self.switch(cx, &keys::SCREEN_ON);
+        // The secret-shaped scan is the core's and a body cannot call it yet (the pack's need TOOLS-N2).
+        let no_secret_scan = |_: &str| false;
+        let canonical = |schema: &ResolvedToolSchema| serde_json::to_string(schema.canonical()).expect("a JSON value encodes");
+        let screened = |tool: &ListedTool| if screen_on { screen_tool(tool, &phrases, &bounds, &no_secret_scan) } else { ResolvedToolSchema::parse(&tool.input_schema, &bounds) };
+        Ok(listing
+            .tools
+            .into_iter()
+            .map(|listed| {
+                let tool = ListedTool { name: listed.name.clone(), description: listed.description.clone(), input_schema: listed.input_schema };
+                let (input_schema, finding) = match screened(&tool) {
+                    Ok(resolved) => (canonical(&resolved), None),
+                    // A tool that trips keeps its resolved schema, when it has one, for the Owner's look.
+                    Err(finding) => (ResolvedToolSchema::parse(&tool.input_schema, &bounds).map(|resolved| canonical(&resolved)).unwrap_or_default(), Some(rule_of(&finding).to_owned())),
+                };
+                // The output schema only types the reply: one that does not pass the same screen is dropped.
+                let output_schema = listed.output_schema.and_then(|schema| screened(&ListedTool { name: tool.name.clone(), description: String::new(), input_schema: schema }).ok()).map(|resolved| canonical(&resolved));
+                let shape = ToolShape { description: listed.description, input_schema, output_schema, header_parameters: listed.header_parameters, class: listed.class, data_ceiling: listed.data_ceiling, price_micros: listed.price_micros, http: listed.http, hash: Id::of(purposes::TOOL_HASH, &[]) };
+                let hash = shape_hash(&listed.name, &shape);
+                let lifted_for = lifted.get(&listed.name).copied().filter(|lifted| *lifted == hash && finding.as_deref().is_some_and(may_be_lifted));
+                let state = if finding.is_some() && lifted_for.is_none() { ToolState::Flagged } else { ToolState::Staged };
+                ToolRow {
+                    name: listed.name,
+                    description: shape.description,
+                    input_schema: shape.input_schema,
+                    output_schema: shape.output_schema,
+                    header_parameters: shape.header_parameters,
+                    class: shape.class,
+                    data_ceiling: shape.data_ceiling,
+                    price_micros: shape.price_micros,
+                    http: shape.http,
+                    hash,
+                    state,
+                    finding,
+                    lifted_for,
+                    staged: None,
+                }
+            })
+            .collect())
+    }
+}
+
+/// The shape of a tool's row.
+pub(crate) fn shape_of(tool: &ToolRow) -> ToolShape {
+    ToolShape {
+        description: tool.description.clone(),
+        input_schema: tool.input_schema.clone(),
+        output_schema: tool.output_schema.clone(),
+        header_parameters: tool.header_parameters.clone(),
+        class: tool.class,
+        data_ceiling: tool.data_ceiling,
+        price_micros: tool.price_micros,
+        http: tool.http.clone(),
+        hash: tool.hash,
+    }
+}
+
+/// A tool's row with this shape in force.
+pub(crate) fn with_shape(tool: ToolRow, shape: ToolShape) -> ToolRow {
+    ToolRow { description: shape.description, input_schema: shape.input_schema, output_schema: shape.output_schema, header_parameters: shape.header_parameters, class: shape.class, data_ceiling: shape.data_ceiling, price_micros: shape.price_micros, http: shape.http, hash: shape.hash, staged: None, ..tool }
+}

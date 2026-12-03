@@ -1,18 +1,59 @@
-//! The body of the tools pack: one module per group of verbs.
+//! The body of the tools pack: `life` (a server from its registration to its removal), `call` (the three call
+//! verbs), and here the dispatch, the rows' readers and the two reads.
 
-use crate::{declaration, kinds, purposes, words};
+mod call;
+mod life;
+mod listing;
+
+use crate::bounds::ParseBounds;
+use crate::forms::*;
+use crate::{PACK, declaration, keys, kinds, purposes, typescript, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::{RowKey, View};
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin};
+use core_pack_api::rows::store::{Draft, Row, RowKey, View};
+use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
-/// The compiled body: it holds the declaration it was built with, to read a verb's line by name.
+/// The compiled body: it holds the declaration it was built with, to read a verb's line and a key's default.
 pub struct ToolsBody(Declaration);
 
 impl ToolsBody {
     pub fn new() -> ToolsBody {
         ToolsBody(declaration())
+    }
+
+    /// A Setting in force for this act; the declared default when the act carries none.
+    fn setting(&self, cx: &ActContext, key: &Name) -> Value {
+        let declared = || self.0.keys.iter().find(|decl| &decl.name == key).map(|decl| decl.default.clone());
+        cx.settings.get(key).cloned().or_else(declared).expect("a key the body reads is a key the pack declares")
+    }
+
+    fn switch(&self, cx: &ActContext, key: &Name) -> bool {
+        self.setting(cx, key).as_bool().expect("the key is a Bool")
+    }
+
+    /// The parsers' bounds: today's numbers, each replaced by the entry of `tools.parse.bounds` that names it.
+    fn bounds(&self, cx: &ActContext) -> ParseBounds {
+        let mut b = ParseBounds::default();
+        let set = self.setting(cx, &keys::PARSE_BOUNDS);
+        let Some(map) = set.as_map() else { return b };
+        for (name, field) in [
+            ("document_bytes", &mut b.document_bytes),
+            ("schema_bytes", &mut b.schema_bytes),
+            ("manifest_bytes", &mut b.manifest_bytes),
+            ("reply_bytes", &mut b.reply_bytes),
+            ("schema_depth", &mut b.schema_depth),
+            ("ref_depth", &mut b.ref_depth),
+            ("nodes", &mut b.nodes),
+        ] {
+            if let Some(n) = map.get(name).and_then(Value::as_int).and_then(|n| usize::try_from(n).ok()) {
+                *field = n;
+            }
+        }
+        b
     }
 }
 
@@ -34,13 +75,140 @@ pub fn server_key(server: Id) -> RowKey {
     RowKey::by_id(kinds::SERVER, server)
 }
 
+fn under(server: Id, part: &[u8]) -> Vec<u8> {
+    [server.to_stored().as_slice(), part].concat()
+}
+
+fn hex(id: &Id) -> String {
+    id.as_bytes().iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// The key of one tool's row: the server's stored id, `/tool/`, the hex of the name's fingerprint.
 pub fn tool_key(server: Id, tool: &str) -> RowKey {
     let name = Id::of(purposes::TOOL_NAME, &[tool.as_bytes()]);
-    let mut key = server.to_stored().to_vec();
-    key.extend_from_slice(b"/tool/");
-    key.extend(name.as_bytes().iter().flat_map(|byte| [b"0123456789abcdef"[(byte >> 4) as usize], b"0123456789abcdef"[(byte & 15) as usize]]));
-    RowKey::new(kinds::TOOL, key)
+    RowKey::new(kinds::TOOL, under(server, format!("/tool/{}", hex(&name)).as_bytes()))
+}
+
+/// The key of a server's qualification receipt.
+pub(crate) fn qualification_key(server: Id) -> RowKey {
+    RowKey::new(kinds::QUALIFICATION, under(server, b"/qualification"))
+}
+
+pub(crate) fn refuse(word: Name, text: impl Into<String>) -> Refusal {
+    Refusal::new(word, text.into())
+}
+
+pub(crate) fn read<T: DeserializeOwned>(bytes: &[u8], what: &str) -> Result<T, Refusal> {
+    postcard::from_bytes(bytes).map_err(|_| refuse(words::INPUT_UNREADABLE, format!("{what} does not read as its form")))
+}
+
+pub(crate) fn encode<T: Serialize>(value: &T) -> Vec<u8> {
+    postcard::to_allocvec(value).expect("plain data")
+}
+
+pub(crate) fn put<T: Serialize>(key: RowKey, kind: Name, cx: &ActContext, row: &T) -> Result<Draft, Refusal> {
+    Draft::in_form(key, kind, cx.place, row).map_err(|_| refuse(words::INPUT_UNREADABLE, "a row does not encode in its stored form"))
+}
+
+/// A server's row as this act may see it. The view gives a pack's own table whole, so the body cuts to the call's
+/// place itself: a row out of reach answers as a row that is not there.
+pub(crate) fn server_row(cx: &ActContext, view: &dyn View, server: Id) -> Result<(Row, ServerRow), Refusal> {
+    let gone = || refuse(words::NO_SUCH_SERVER, "no server of that id is registered at this place");
+    let row = view.get(&server_key(server)).filter(|row| row.kind == kinds::SERVER && row.place.is_inside(&cx.place)).ok_or_else(gone)?;
+    let read = row.read_in_form::<ServerRow>().map_err(|_| gone())?;
+    Ok((row, read))
+}
+
+/// Every tool row of a server that this act may see, in the order of their keys.
+pub(crate) fn tool_rows(cx: &ActContext, view: &dyn View, server: Id) -> Vec<(RowKey, Row, ToolRow)> {
+    view.scan(&kinds::TOOL, &under(server, b"/tool/"))
+        .into_iter()
+        .filter(|(_, row)| row.kind == kinds::TOOL && row.place.is_inside(&cx.place))
+        .filter_map(|(key, row)| row.read_in_form::<ToolRow>().ok().map(|tool| (RowKey::new(kinds::TOOL, key), row, tool)))
+        .collect()
+}
+
+pub(crate) fn tool_row(cx: &ActContext, view: &dyn View, server: Id, tool: &str) -> Result<(RowKey, Row, ToolRow), Refusal> {
+    let gone = || refuse(words::NO_SUCH_TOOL, "the server has no tool of that name at this place");
+    let key = tool_key(server, tool);
+    let row = view.get(&key).filter(|row| row.kind == kinds::TOOL && row.place.is_inside(&cx.place)).ok_or_else(gone)?;
+    let read = row.read_in_form::<ToolRow>().map_err(|_| gone())?;
+    Ok((key, row, read))
+}
+
+/// "Owner only" is both checks: the proved actor is an owner, and no body made the call.
+pub(crate) fn owner_only(cx: &ActContext, core: &dyn CoreCalls, what: &str) -> Result<(), Refusal> {
+    if cx.actor_is_owner(&core.owners()?) && !core.called_by_a_body() {
+        return Ok(());
+    }
+    Err(refuse(words::OWNER_ONLY, format!("only the Owner, by his own call, {what}")))
+}
+
+/// The counts a write about a server answers.
+pub(crate) fn server_answer(server: Id, row: &ServerRow, tools: &[ToolRow]) -> ServerAnswer {
+    let count = |state: ToolState| tools.iter().filter(|tool| tool.state == state).count() as u32;
+    ServerAnswer {
+        server,
+        state: row.state,
+        declaration_hash: row.declaration_hash,
+        admitted: count(ToolState::Admitted),
+        staged: count(ToolState::Staged) + tools.iter().filter(|tool| tool.state == ToolState::Admitted && tool.staged.is_some()).count() as u32,
+        flagged: count(ToolState::Flagged),
+        dropped: count(ToolState::Dropped),
+        slate_waiting: row.slate_waiting,
+    }
+}
+
+impl ToolsBody {
+    /// The servers and tools shown at the call's place. A flagged tool shows its name, its hash and the rule
+    /// that tripped: its description stays in its row.
+    fn catalog(&self, cx: &ActContext, view: &dyn View, asked: CatalogArgs) -> Catalog {
+        let mut catalog = Catalog { servers: Vec::new(), tools: Vec::new() };
+        for (key, row) in view.scan(&kinds::SERVER, &[]) {
+            let Ok(stored) = <[u8; 33]>::try_from(key.as_slice()) else { continue };
+            let Some(server) = Id::from_stored(&stored) else { continue };
+            if !row.place.is_inside(&cx.place) || asked.server.is_some_and(|asked| asked != server) {
+                continue;
+            }
+            let Ok(s) = row.read_in_form::<ServerRow>() else { continue };
+            catalog.servers.push(ServerSeen {
+                server,
+                name: s.name,
+                transport: s.transport,
+                revision: s.revision,
+                state: s.state,
+                declaration_hash: s.declaration_hash,
+                qualified: s.qualified_for.is_some(),
+                slate: s.slate,
+                slate_waiting: s.slate_waiting,
+            });
+            for (_, _, t) in tool_rows(cx, view, server) {
+                let description = if t.state == ToolState::Flagged { String::new() } else { t.description };
+                catalog.tools.push(ToolSeen { server, name: t.name, description, class: t.class, data_ceiling: t.data_ceiling, price_micros: t.price_micros, hash: t.hash, state: t.state, finding: t.finding });
+            }
+        }
+        catalog
+    }
+
+    /// The typed shape of one tool. A flagged tool is described to the Owner's own call only: he must see what he
+    /// admits, and no other reader is shown text the screen kept out.
+    fn describe(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, asked: ToolRef) -> Result<ToolDescribed, Refusal> {
+        server_row(cx, view, asked.server)?;
+        let (_, _, tool) = tool_row(cx, view, asked.server, &asked.tool)?;
+        if tool.state == ToolState::Flagged && owner_only(cx, core, "").is_err() {
+            return Err(refuse(words::NOT_ADMITTED, format!("the screen kept this tool out ({}); the Owner may admit it with {}", tool.finding.as_deref().unwrap_or("flagged"), verbs::ADMIT_FLAGGED)));
+        }
+        let bounds = self.bounds(cx);
+        let schema = |text: &str| serde_json::from_str::<serde_json::Value>(text).ok();
+        Ok(ToolDescribed {
+            hash: tool.hash,
+            class: tool.class,
+            state: tool.state,
+            description: tool.description,
+            input_typescript: schema(&tool.input_schema).map(|s| typescript::input_typescript(&s, &bounds)).unwrap_or_default(),
+            output_typescript: tool.output_schema.as_deref().and_then(schema).map(|s| typescript::output_typescript(&s, &bounds)),
+        })
+    }
 }
 
 impl CompiledBody for ToolsBody {
@@ -48,8 +216,36 @@ impl CompiledBody for ToolsBody {
         self.0.pin()
     }
 
-    fn call(&self, name: &Name, _cx: &ActContext, _view: &dyn View, _input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        Err(Refusal::new(words::NO_SUCH_ENTRY, format!("the tools pack has no verb {name}")))
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let verb = self.0.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| refuse(words::NO_SUCH_ENTRY, format!("the pack {PACK} has no verb {name}")))?;
+        let args = read_input(verb, &cx.place, input)?.args;
+        let output = |bytes: Vec<u8>| Ok(Answer { output: bytes, ..Answer::default() });
+        if name == &verbs::CATALOG {
+            return output(encode(&self.catalog(cx, view, read(&args, "the catalog's question")?)));
+        }
+        if name == &verbs::DESCRIBE {
+            return output(encode(&self.describe(cx, view, core, read(&args, "the tool asked for")?)?));
+        }
+        if name == &verbs::REGISTER {
+            return self.register(cx, view, core, read(&args, "the registration")?);
+        }
+        if name == &verbs::REFRESH {
+            return self.refresh(cx, view, core, read(&args, "the refresh")?);
+        }
+        if name == &verbs::ADMIT {
+            return self.admit(cx, view, core, read(&args, "the admission")?);
+        }
+        if name == &verbs::ADMIT_FLAGGED {
+            return self.admit_flagged(cx, view, core, read(&args, "the admission of a flagged tool")?);
+        }
+        if name == &verbs::ATTEST {
+            return self.attest(cx, view, core, read(&args, "the attestation")?);
+        }
+        if name == &verbs::DISABLE || name == &verbs::REMOVE {
+            return self.switch_off(cx, view, read(&args, "the server")?, name == &verbs::REMOVE);
+        }
+        let class = if name == &verbs::CALL_READ { ToolClass::Read } else if name == &verbs::CALL_WRITE { ToolClass::Write } else { ToolClass::Destructive };
+        self.call_tool(cx, view, core, read(&args, "the call")?, class)
     }
 
     fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {

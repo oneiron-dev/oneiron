@@ -3,10 +3,10 @@
 use crate::bounds::ParseBounds;
 use crate::{PACK, effects, form_names as form, keys, kinds, ports, purposes, verbs, words};
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, REVERSIBLE_WORK, STANDING_GRANT_WORK};
+use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, REVERSIBLE_WORK};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value};
 use core_pack_api::rows::store::{KindDecl, Shape};
-use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
+use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 use std::collections::BTreeMap;
 
 pub const VERSION: Version = Version::new(0, 1, 0);
@@ -32,8 +32,7 @@ pub fn declaration() -> Declaration {
         error_words: words::ERROR_WORDS.to_vec(),
         role_presets: role_presets(),
     };
-    // The work no person starts: the entry at which the core tells the outcome of a call that left.
-    d.grant_asked = GrantAsked { powers: [verbs::CALL_SETTLE].into_iter().collect() };
+    // No work of its own: the pack asks for no Grant.
     d.files = vec![
         FileDecl::of("PACK.md", PACK_TEXT),
         FileDecl::of("phrases/hidden_instructions.txt", HIDDEN_INSTRUCTIONS.as_bytes()),
@@ -75,7 +74,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let by = |verb: Name| Undo::ByVerb { verb };
     // A registration lists (a module answers inside the vault; a description file is handed in), resolves and
     // screens tool by tool, and drafts the slate. What it wrote is taken back by `tools.remove`.
-    let mut register = write(verbs::REGISTER, form::REGISTER_ARGS, form::SERVER_ANSWER, by(verbs::REMOVE)).calling(ports::MODULE, ports::MODULE_DESCRIBE);
+    let mut register = write(verbs::REGISTER, form::REGISTER_ARGS, form::SERVER_ANSWER, by(verbs::REMOVE)).calling(ports::MODULE, ports::MODULE_DESCRIBE).calling(ports::EXIT, ports::EXIT_READ);
     register.losses = vec![Loss::SecretLeaving];
     let admit = write(verbs::ADMIT, form::ADMIT_ARGS, form::SERVER_ANSWER, by(verbs::DISABLE));
     // Outside text reaches a reader that the screen would have kept it from.
@@ -83,22 +82,17 @@ fn declared_verbs() -> Vec<VerbDecl> {
     admit_flagged.losses = vec![Loss::SecretLeaving];
     // An attestation is taken back by nothing here: a changed declaration ends it, a new one replaces it.
     let attest = write(verbs::ATTEST, form::ATTEST_ARGS, form::SERVER_ANSWER, Undo::Unstated);
-    let refresh = write(verbs::REFRESH, form::REFRESH_ARGS, form::SERVER_ANSWER, Undo::Unstated).calling(ports::MODULE, ports::MODULE_DESCRIBE);
+    let refresh = write(verbs::REFRESH, form::REFRESH_ARGS, form::SERVER_ANSWER, Undo::Unstated).calling(ports::MODULE, ports::MODULE_DESCRIBE).calling(ports::EXIT, ports::EXIT_READ);
     // Neither restores what the other changed: a disabled server is switched on by a new registration's slate.
     let disable = write(verbs::DISABLE, form::SERVER_REF, form::SERVER_ANSWER, Undo::Unstated);
     let remove = write(verbs::REMOVE, form::SERVER_REF, form::SERVER_ANSWER, Undo::Unstated);
     // CHOICE[call-class]: the three call verbs. A reading tool is a read: its answer arrives inside the act and is
     // not kept. A writing tool leaves as an effect; what the server did cannot be taken back from here.
     let call_read = VerbDecl::read(verbs::CALL_READ, form::CALL_ARGS, form::CALL_REPLY).calling(ports::EXIT, ports::EXIT_READ).calling(ports::MODULE, ports::MODULE_PLAN);
-    let leaving = |verb: VerbDecl| {
-        let mut verb = verb.calling(ports::EXIT, ports::EXIT_EFFECT).calling(ports::MODULE, ports::MODULE_PLAN);
-        verb.on_outcome = Some(verbs::CALL_SETTLE);
-        verb
-    };
+    let leaving = |verb: VerbDecl| verb.calling(ports::EXIT, ports::EXIT_EFFECT).calling(ports::MODULE, ports::MODULE_PLAN);
     let call_write = leaving(VerbDecl::write(verbs::CALL_WRITE, form::CALL_ARGS, form::CALL_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &[effects::CALL]));
     let mut call_destructive = leaving(VerbDecl::write(verbs::CALL_DESTRUCTIVE, form::CALL_ARGS, form::CALL_ANSWER, DELETE_ITEMS, Undo::OneWay, &[effects::CALL]));
     call_destructive.losses = vec![Loss::DataWithNoCopy];
-    let settle = VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(verbs::CALL_SETTLE, form::OUTCOME_TOLD, form::NOTHING, STANDING_GRANT_WORK, Undo::OneWay, rows) }.calling(ports::MODULE, ports::MODULE_READ_BACK);
     vec![
         register,
         admit,
@@ -110,7 +104,6 @@ fn declared_verbs() -> Vec<VerbDecl> {
         call_read,
         call_write,
         call_destructive,
-        settle,
         VerbDecl::read(verbs::CATALOG, form::CATALOG_ARGS, form::CATALOG),
         VerbDecl::read(verbs::DESCRIBE, form::TOOL_REF, form::TOOL_DESCRIBED),
     ]

@@ -1,0 +1,113 @@
+//! The three call verbs: what is checked before a request is made, the request of each transport, and the reply.
+//!
+//! The order of the checks is the order a caller is told in: the server and the tool are there; the server is in
+//! force and vouched for; the tool is admitted; the hash named is the current one; the verb is the one of the
+//! tool's class; a destructive tool is previewed first. Only then is a request made.
+
+use super::life::stale;
+use super::listing::{endpoint_parts, json_rpc_frame};
+use super::{ToolsBody, encode, refuse, server_row, tool_row};
+use crate::forms::*;
+use crate::http_call::{HttpAnswer, ToolReply, http_call_request, read_http_answer, request_headers};
+use crate::http_operation::HttpOperation;
+use crate::{keys, ports, reply_wire, verbs, words};
+use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::store::View;
+use core_pack_api::{ActContext, Answer, BoundEnvelope, CoreCalls, FarAnswer, PortAnswer, PortCall, RequestFrame};
+use serde_json::{Value, json};
+
+fn reply(tool: ToolReply) -> CallReply {
+    let text = |value: &Value| serde_json::to_string(value).expect("a JSON value encodes");
+    CallReply { content: text(&tool.content), structured_content: tool.structured_content.as_ref().map(text), is_error: tool.is_error || tool.rpc_error.is_some() }
+}
+
+impl ToolsBody {
+    pub(super) fn call_tool(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: CallArgs, class: ToolClass) -> Result<Answer, Refusal> {
+        let (_, server) = server_row(cx, view, args.server)?;
+        let (tool_key, stored, tool) = tool_row(cx, view, args.server, &args.tool)?;
+        let not_admitted = |why: String| refuse(words::NOT_ADMITTED, why);
+        if !matches!(server.state, ServerState::Stamped | ServerState::Active) {
+            return Err(not_admitted("the server has no accepted slate, or it is switched off".into()));
+        }
+        if server.qualified_for.is_none() && !self.switch(cx, &keys::CALL_UNQUALIFIED) {
+            return Err(not_admitted(format!("neither the probes nor the Owner vouched for this server ({}); the Setting {} lets a call through without", verbs::ATTEST, keys::CALL_UNQUALIFIED)));
+        }
+        if tool.state != ToolState::Admitted {
+            return Err(not_admitted("the tool is not admitted by an accepted slate".into()));
+        }
+        if tool.hash != args.hash {
+            return Err(stale(&tool.hash));
+        }
+        if tool.class != class {
+            let verb = [verbs::CALL_READ, verbs::CALL_WRITE, verbs::CALL_DESTRUCTIVE][tool.class as usize].clone();
+            return Err(refuse(words::WRONG_CLASS, format!("this tool is called with {verb}")));
+        }
+        // A destructive tool runs on an explicit call. What it would do is shown by the ask of the explicit call,
+        // which names the tool's row; a preview in the body's own words waits for the core (the brief's G92).
+        if class == ToolClass::Destructive && !args.explicit && self.switch(cx, &keys::DESTRUCTIVE_PREVIEW) {
+            return Ok(Answer { output: encode(&CallAnswer { call: cx.act, state: CallState::Previewed }), ..Answer::default() });
+        }
+        let bounds = self.bounds(cx);
+        let unreadable = |why: String| refuse(words::INPUT_UNREADABLE, why);
+        // The requests of this one call, by transport. The repeat-safe key is the act's id.
+        let key = super::hex(&cx.act);
+        let frames: Vec<RequestFrame> = match &server.transport {
+            Transport::Described { endpoint } => {
+                let operation: HttpOperation = tool.http.as_deref().and_then(|text| serde_json::from_str(text).ok()).ok_or_else(|| unreadable("the tool's row names no operation".into()))?;
+                let request = http_call_request(endpoint, &operation, args.arguments.as_bytes(), &bounds).map_err(unreadable)?;
+                let url = url::Url::parse(&request.url).map_err(|_| unreadable("the call's address does not read".into()))?;
+                let (host, _) = endpoint_parts(endpoint)?;
+                let mut headers = request_headers(&[], &operation, Some(&key)).ok_or_else(|| unreadable("a header of the call is not a header".into()))?;
+                if request.body.is_some() {
+                    headers.push(("content-type".into(), "application/json".into()));
+                }
+                let query = url.query_pairs().map(|(name, value)| (name.into_owned(), value.into_owned())).collect();
+                vec![RequestFrame { host, method: request.method.as_str().into(), path: url.path().to_owned(), query, headers, body: request.body.unwrap_or_default(), ..RequestFrame::default() }]
+            }
+            Transport::Requests { endpoint } => {
+                let arguments: Value = serde_json::from_str(&args.arguments).map_err(|_| unreadable("the call's arguments are not JSON".into()))?;
+                vec![json_rpc_frame(endpoint, &server.revision, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool.name, "arguments": arguments}}))?]
+            }
+            Transport::Module { pack } => {
+                let plan = encode(&ModulePlan { tool: tool.name.clone(), arguments: args.arguments.clone(), repeat_safe_key: cx.act });
+                let planned = match core.call_port(&PortCall::new(ports::MODULE, ports::MODULE_PLAN).filled_by(pack.clone()), &plan, None) {
+                    PortAnswer::Held(held) => return Ok(Answer::waiting_on(held)),
+                    other => other.answered()?,
+                };
+                let planned: ModulePlanned = postcard::from_bytes(&planned).map_err(|_| unreadable("the module's plan does not read as its form".into()))?;
+                planned.requests.into_iter().map(|r| RequestFrame { host: r.host, method: r.method, path: r.path, query: r.query, headers: r.headers, body: r.body, ..RequestFrame::default() }).collect()
+            }
+            Transport::ChildProcess => return Err(refuse(words::TRANSPORT_NOT_BUILT, "a server that is a child process waits for the runner of fenced programs")),
+        };
+        if class == ToolClass::Read {
+            // A reading tool: each request is answered inside the act; the last answer is the tool's reply.
+            let mut last = None;
+            for frame in &frames {
+                let answer = core.call_port(&PortCall::new(ports::EXIT, ports::EXIT_READ), &frame.encode(), None).answered()?;
+                last = Some(FarAnswer::read(&answer).ok_or_else(|| refuse(words::REPLY_UNREADABLE, "the server's answer does not read"))?);
+            }
+            let far = last.ok_or_else(|| refuse(words::REPLY_UNREADABLE, "the call was planned as no request"))?;
+            let read = if matches!(server.transport, Transport::Requests { .. }) {
+                // A tool server answers a JSON body or an event stream: the one message that answers the call.
+                reply_wire::retry_status(far.status).map_err(|(_, word)| refuse(words::REPLY_UNREADABLE, word))?;
+                let (message, _) = reply_wire::read_reply(far.header("content-type"), &far.body, 1, &bounds).ok().flatten().ok_or_else(|| refuse(words::REPLY_UNREADABLE, "no message answers the call"))?;
+                reply_wire::tool_result(message).ok_or_else(|| refuse(words::REPLY_UNREADABLE, "the message is no tool reply"))?
+            } else {
+                match read_http_answer(far.status, far.header("retry-after"), &far.body, false, cx.at.0 / 1000, &bounds) {
+                    HttpAnswer::Replied(tool) => tool,
+                    // A 429 is classed with its wait and is not sent again by the pack.
+                    HttpAnswer::RateRefused { retry_after_secs } => return Err(refuse(words::REPLY_UNREADABLE, format!("the server refused for its rate; it names a wait of {} s", retry_after_secs.unwrap_or(0)))),
+                    HttpAnswer::Ambiguous(word) => return Err(refuse(words::REPLY_UNREADABLE, word)),
+                }
+            };
+            return Ok(Answer { output: encode(&reply(read)), ..Answer::default() });
+        }
+        // A writing tool: each request is journalled with the act and leaves after its commit, bound to the
+        // tool's row as it was read: a row changed since is a changed envelope and nothing leaves.
+        let bound = BoundEnvelope::of_row(tool_key, stored.version(), args.server);
+        for frame in &frames {
+            core.call_port(&PortCall::new(ports::EXIT, ports::EXIT_EFFECT), &frame.encode(), Some(&bound)).journalled()?;
+        }
+        Ok(Answer { output: encode(&CallAnswer { call: cx.act, state: CallState::Journalled }), ..Answer::default() }.ending_in(words::CALLED))
+    }
+}
