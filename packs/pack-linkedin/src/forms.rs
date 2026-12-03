@@ -197,6 +197,10 @@ pub mod browser {
     pub const SEAT_ENDED: &str = "browser.seat_ended";
     /// The state of a step of `browser.act` the driver told made: the only state that proves a typed text applied.
     pub const ACTED: &str = "browser.acted";
+    /// The state of a step prepared and not pressed (a press that was refused or ran out stays so).
+    pub const PREPARED: &str = "browser.prepared";
+    /// The state of a step the driver told not made: nothing went.
+    pub const NOT_MADE: &str = "browser.not_made";
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -524,6 +528,9 @@ pub enum SendState {
     /// Nothing was pressed: what the word asks for already stands (a request to connect to someone pending or
     /// connected).
     AlreadyStands,
+    /// The press was asked, and the box tells nothing of its step on the run again (no answer at hand, or the step is
+    /// unknown to it): the outcome is not known, nothing is pressed again, and a person looks.
+    NotKnown { reason: String },
 }
 
 /// The input of `linkedin.journal.put`: the journal row of one send, under the send's key, written from the turn.

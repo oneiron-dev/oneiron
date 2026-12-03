@@ -274,13 +274,12 @@ fn encode(cx: &ActContext, view: &dyn View, request: EncodeRequest, recipients: 
         return Err(Refusal::new(words::NO_SWEEPS, format!("this send names {} people in one act; LinkedIn restricts an account that writes to many people at a machine's pace, and {} is off: the Owner turns it on", recipients.len(), keys::SWEEPS)));
     }
     // ONE SEND UNDER ONE KEY: another act under a journalled key answers from the row and presses nothing.
-    // ON A RUN AGAIN THE OUTCOME IS READ FIRST: the same act run again (after the yes of a held inner call) whose
-    // journal says its press was asked looks at, types and judges nothing anew: it asks that same press again.
+    // ON A RUN AGAIN WHOSE ROW HOLDS THE PREPARED STEP NO PRESS IS ASKED, EVER: what became of it is read (`settle`).
     if let Some((row, _)) = own_row::<SendRow>(cx, view, &send_key(&request.key)) {
         match (row.act == cx.act, &row.state, row.press) {
             (true, SendState::Asked, Some(prepared)) => {
                 let binds = vec![request.source.clone(), seat_key(&cx.for_whom.id, &row.identity)];
-                return press(core, &request, row, prepared, &binds);
+                return settle(core, &request, row, prepared, &binds);
             }
             (true, SendState::Asked, None) => {}
             _ => return answer(&repeat_answer(&row), Batch::new()),
@@ -405,10 +404,9 @@ fn encode(cx: &ActContext, view: &dyn View, request: EncodeRequest, recipients: 
     }
 }
 
-/// The press of the prepared step, named in the frame with the rows of `binds`. A run again of the act asks it with
-/// the same frame: the Gate answers it from the kept answer of that inner act (GA-3; landing 70 hands a resumed
-/// inner act's answer to the act that waited) and nothing is pressed a second time. "Not pressed" is never written
-/// here: the press was asked. The outcome is the read-back's (`lookup`), below the ids seen before the first look.
+/// The press of the prepared step, named in the frame with the rows of `binds`; asked ONCE, by the run that prepared
+/// it. "Not pressed" is never written here: the press was asked. The outcome is the read-back's (`lookup`), below the
+/// ids seen before the first look.
 fn press(core: &dyn CoreCalls, request: &EncodeRequest, mut row: SendRow, prepared: Id, binds: &[RowKey]) -> Result<Answer, Refusal> {
     let mut press_binds = binds.to_vec();
     press_binds.push(record_key(RecordId(prepared)));
@@ -420,6 +418,30 @@ fn press(core: &dyn CoreCalls, request: &EncodeRequest, mut row: SendRow, prepar
     row.state = SendState::Pressed;
     let _ = put_journal(core, request, &row, binds);
     answer(&Encoded::Leaving, Batch::new())
+}
+
+/// A RUN AGAIN of the act whose journal holds the prepared step (after the Owner's yes or no on the held press). The
+/// Gate names an inner call by the outer act, ITS NUMBER IN THE RUN (from 0 at every run) and the verb (core-gate
+/// `call/nested.rs`): a press asked here would be a NEW inner act, asked anew, so after a yes a send that went would
+/// be asked again, and after a no a yes would send what the Owner refused. No press is asked: what became of the step
+/// is read from the box's own record (`browser.step.list`) and nothing else. Prepared still: the ask was refused or ran
+/// out, nothing went (and no verb of the box gives the step up: NOTES.md). Not made: nothing went. Any other state:
+/// the press went, `Leaving`. No answer at hand, or a step the box does not know: not known, and a person looks.
+fn settle(core: &dyn CoreCalls, request: &EncodeRequest, mut row: SendRow, prepared: Id, binds: &[RowKey]) -> Result<Answer, Refusal> {
+    let seat = row.seat;
+    let state = match inner::<_, Steps>(core, &browser::STEP_LIST, &SeatRef { seat }, Vec::new()) {
+        Ok(Some(steps)) => steps.steps.into_iter().find(|seen| seen.step == prepared).map(|seen| seen.state),
+        _ => None,
+    };
+    let (state, encoded) = match state.as_ref().map(Name::as_str) {
+        Some(browser::PREPARED) => return not_pressed(core, request, row, binds, seat, None, "press_not_approved"),
+        Some(browser::NOT_MADE) => return not_pressed(core, request, row, binds, seat, None, "press_not_made"),
+        Some(_) => (SendState::Pressed, Encoded::Leaving),
+        None => (SendState::NotKnown { reason: "step_not_told".into() }, Encoded::Unknown),
+    };
+    row.state = state;
+    let _ = put_journal(core, request, &row, binds);
+    answer(&encoded, Batch::new())
 }
 
 /// Nothing is pressed: the journal says why (an end it knows), the words are cleared from the message box where the
@@ -454,7 +476,7 @@ fn step_acted(core: &dyn CoreCalls, seat: Id, step: Id) -> bool {
 /// What a repeat of a journalled send answers: it presses nothing.
 fn repeat_answer(row: &SendRow) -> Encoded {
     match &row.state {
-        SendState::Asked => Encoded::Unknown,
+        SendState::Asked | SendState::NotKnown { .. } => Encoded::Unknown,
         SendState::NotPressed { reason } => Encoded::Failed { reason: reason.clone() },
         SendState::Pressed => Encoded::Leaving,
         SendState::AlreadyStands => Encoded::Failed { reason: "already_stands".into() },
@@ -493,7 +515,7 @@ fn lookup(cx: &ActContext, view: &dyn View, request: LookupRequest, core: &dyn C
         SendState::NotPressed { reason } => {
             return answer(&LookedUp::Refused { reason: reason.clone() }, Batch::new());
         }
-        SendState::Asked => return answer(&LookedUp::CannotTell, Batch::new()),
+        SendState::Asked | SendState::NotKnown { .. } => return answer(&LookedUp::CannotTell, Batch::new()),
         SendState::Pressed => {}
     }
     // The whole look, every page; a person who holds the seat: wait for them; anything else: cannot tell.

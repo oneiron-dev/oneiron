@@ -59,6 +59,9 @@ enum Site {
     PressIsHeld,
 }
 
+/// An inner call as the Gate names it: (outer act, number in the run, verb).
+type InnerName = (Id, u64, Name);
+
 struct TheBox {
     site: Cell<Site>,
     store: Store,
@@ -87,9 +90,21 @@ struct TheBox {
     pages: Cell<bool>,
     /// The Gate holds the press for an ask (beside `Site::PressIsHeld`, on any page).
     holds_press: Cell<bool>,
-    /// The frame of the held press until the Owner's yes; then each applied press's kept answer by its frame (GA-3).
-    held_press: RefCell<Option<Vec<u8>>>,
-    kept: RefCell<Vec<(Vec<u8>, Vec<u8>)>>,
+    /// THE GATE'S NAME OF AN INNER CALL (core-gate `call/nested.rs`): the outer act, the call's number in the run
+    /// (from 0 at every run) and the verb. The act that runs now, and the number of its next inner call.
+    run_act: Cell<Id>,
+    run_calls: Cell<u64>,
+    /// The held press (its name and frame) until the Owner's yes or no; the kept answer of each applied press and the
+    /// name of each refused one, BY THE NAME: a press asked under another name is a new act, asked anew.
+    held_press: RefCell<Option<(InnerName, Vec<u8>)>>,
+    kept: RefCell<Vec<(InnerName, Vec<u8>)>>,
+    refused: RefCell<Vec<InnerName>>,
+    /// How many presses the Gate asked the Owner.
+    asks: Cell<u32>,
+    /// Each prepared step and the state the box's own record gives it.
+    steps: RefCell<Vec<(Id, &'static str)>>,
+    /// The step list answers (false: its answer is not at hand).
+    steps_at_hand: Cell<bool>,
     /// A body of this pack made the call that runs now (the pack's own inner act).
     in_inner: Cell<bool>,
     /// The box attributes the seat's own messages by the display name, not the profile address.
@@ -120,8 +135,14 @@ impl TheBox {
             swallows: Cell::new(false),
             pages: Cell::new(false),
             holds_press: Cell::new(false),
+            run_act: Cell::new(id("no act")),
+            run_calls: Cell::new(0),
             held_press: RefCell::default(),
             kept: RefCell::default(),
+            refused: RefCell::default(),
+            asks: Cell::new(0),
+            steps: RefCell::default(),
+            steps_at_hand: Cell::new(true),
             in_inner: Cell::new(false),
             own_by_name: Cell::new(false),
             pending_from_look: Cell::new(None),
@@ -135,15 +156,22 @@ impl TheBox {
         self.write.borrow_mut().apply(Change::from_batch(batch, &stamp)).expect("the batch lands over the view it was made from");
     }
 
-    /// The Owner's yes on the held press: the Gate applies it ONCE and keeps its answer for the act that waited.
+    /// The Owner's yes on the held press, if one is held: the Gate applies it ONCE and keeps its answer under its
+    /// name for the act that waited. A yes with nothing held presses nothing.
     fn yes(&self) {
-        let frame = self.held_press.borrow_mut().take().expect("a press is held");
+        let Some((name, frame)) = self.held_press.borrow_mut().take() else { return };
         self.holds_press.set(false);
         if self.site.get() == Site::PressIsHeld {
             self.site.set(Site::Shows);
         }
-        let InnerCall::Done(answer) = self.call_verb(&browser::PRESS_SEND, &frame) else { panic!("the press applies") };
-        self.kept.borrow_mut().push((frame, answer));
+        let InnerCall::Done(answer) = self.apply_press(&frame) else { panic!("the press applies") };
+        self.kept.borrow_mut().push((name, answer));
+    }
+
+    /// The Owner's no on the held press: the Gate drops it; that name is answered refused to the act that waited.
+    fn no(&self) {
+        let (name, _) = self.held_press.borrow_mut().take().expect("a press is held");
+        self.refused.borrow_mut().push(name);
     }
 
     fn calls_of(&self, verb: &Name) -> Vec<Vec<RowKey>> {
@@ -197,10 +225,43 @@ impl TheBox {
     }
 }
 
+impl TheBox {
+    /// The box's press of a prepared step (pack-browser-automation `src/body/page.rs`): a step is pressed once; a
+    /// step that is not prepared (pressed already, or never prepared) is refused `browser.no_such_step`.
+    fn apply_press(&self, input: &[u8]) -> InnerCall {
+        let frame: ActInput = postcard::from_bytes(input).expect("the press's frame reads");
+        let PressStep { seat, step } = postcard::from_bytes(&frame.args).unwrap();
+        let started = |seat: Id, step: Id, state: &'static str| InnerCall::Done(postcard::to_allocvec(&StepStarted { step, seat, sequence: 1, state: Name::new(state) }).unwrap());
+        let mut steps = self.steps.borrow_mut();
+        let Some(entry) = steps.iter_mut().find(|(prepared, state)| *prepared == step && *state == browser::PREPARED) else {
+            return InnerCall::Refused(Refusal::new(Name::new("browser.no_such_step"), "no prepared step of the seat with that id, or pressed already"));
+        };
+        entry.1 = "browser.unknown";
+        drop(steps);
+        let journalled = self.store.snapshot().scan(&kinds::SEND, &[]).iter().any(|(_, row)| row.read_in_form::<SendRow>().is_ok_and(|row| row.state == SendState::Asked));
+        self.journal_at_press.borrow_mut().push(journalled);
+        self.presses.borrow_mut().push(step);
+        // Send sends what the message box holds; a press of the target's control makes the request pending.
+        match self.site.get() {
+            Site::ProfileConnectable => self.site.set(Site::ProfilePending),
+            _ if self.swallows.get() => *self.composer.borrow_mut() = None,
+            _ => {
+                if let Some(words) = self.composer.borrow_mut().take() {
+                    let n = self.messages.borrow().len() + 1;
+                    self.messages.borrow_mut().push((ME.0, ME.1, words, format!("urn:li:msg:{n}")));
+                }
+            }
+        }
+        started(seat, step, "browser.unknown")
+    }
+}
+
 impl CoreCalls for TheBox {
     fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {
         let frame: ActInput = postcard::from_bytes(input).expect("the inner call's frame reads");
         self.calls.borrow_mut().push((verb.clone(), frame.binds.clone()));
+        let name: InnerName = (self.run_act.get(), self.run_calls.get(), verb.clone());
+        self.run_calls.set(self.run_calls.get() + 1);
         let done = |value: &dyn erased::Encode| InnerCall::Done(value.encode());
         let started = |seat: Id, step: Id, state: &'static str| InnerCall::Done(postcard::to_allocvec(&StepStarted { step, seat, sequence: 1, state: Name::new(state) }).unwrap());
         if verb == &verbs::JOURNAL_PUT {
@@ -278,10 +339,15 @@ impl CoreCalls for TheBox {
         }
         if verb == &browser::STEP_LIST {
             let SeatRef { seat } = postcard::from_bytes(&frame.args).unwrap();
-            let steps = self.type_state.get().map(|state| StepSeen {
-                step: id("typed"),
+            if !self.steps_at_hand.get() {
+                return InnerCall::DoneNotAtHand(core_pack_api::AnswerNotAtHand::NotKept);
+            }
+            let typed = self.type_state.get().map(|state| (id("typed"), browser::ACT, state));
+            let pressed = self.steps.borrow().iter().map(|(step, state)| (*step, browser::PRESS_SEND, *state)).collect::<Vec<_>>();
+            let steps = typed.into_iter().chain(pressed).map(|(step, verb, state)| StepSeen {
+                step,
                 sequence: 1,
-                verb: browser::ACT,
+                verb,
                 class: None,
                 origin: None,
                 control: None,
@@ -294,38 +360,30 @@ impl CoreCalls for TheBox {
                 flagged: None,
             });
             let _ = seat;
-            return done(&Steps { steps: steps.into_iter().collect() });
+            return done(&Steps { steps: steps.collect() });
         }
         if verb == &browser::PRESS_PREPARE {
             let PressArgs { seat, target } = postcard::from_bytes(&frame.args).unwrap();
             self.prepared.borrow_mut().push(target);
-            return started(seat, id(&format!("prepared {}", self.prepared.borrow().len())), "browser.prepared");
+            let step = id(&format!("prepared {}", self.prepared.borrow().len()));
+            self.steps.borrow_mut().push((step, browser::PREPARED));
+            return started(seat, step, "browser.prepared");
         }
         assert_eq!(verb, &browser::PRESS_SEND, "the body calls the identity read, the box's look, act, step list, prepare and press, and its own journal");
-        let PressStep { seat, step } = postcard::from_bytes(&frame.args).unwrap();
+        let PressStep { step, .. } = postcard::from_bytes(&frame.args).unwrap();
         assert!(frame.binds.contains(&record_key(RecordId(step))), "the press names its prepared step in the frame");
-        if let Some((_, kept)) = self.kept.borrow().iter().find(|(frame, _)| frame.as_slice() == input) {
+        if let Some((_, kept)) = self.kept.borrow().iter().find(|(kept, _)| kept == &name) {
             return InnerCall::Done(kept.clone());
         }
+        if self.refused.borrow().contains(&name) {
+            return InnerCall::Refused(Refusal::new(Name::new("gate.refused"), "the Owner said no"));
+        }
         if self.site.get() == Site::PressIsHeld || self.holds_press.get() {
-            *self.held_press.borrow_mut() = Some(input.to_vec());
+            self.asks.set(self.asks.get() + 1);
+            *self.held_press.borrow_mut() = Some((name, input.to_vec()));
             return InnerCall::Held(HeldAct(id("held press")));
         }
-        let journalled = self.store.snapshot().scan(&kinds::SEND, &[]).iter().any(|(_, row)| row.read_in_form::<SendRow>().is_ok_and(|row| row.state == SendState::Asked));
-        self.journal_at_press.borrow_mut().push(journalled);
-        self.presses.borrow_mut().push(step);
-        // Send sends what the message box holds; a press of the target's control makes the request pending.
-        match self.site.get() {
-            Site::ProfileConnectable => self.site.set(Site::ProfilePending),
-            _ if self.swallows.get() => *self.composer.borrow_mut() = None,
-            _ => {
-                if let Some(words) = self.composer.borrow_mut().take() {
-                    let n = self.messages.borrow().len() + 1;
-                    self.messages.borrow_mut().push((ME.0, ME.1, words, format!("urn:li:msg:{n}")));
-                }
-            }
-        }
-        started(seat, step, "browser.unknown")
+        self.apply_press(input)
     }
     fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
         Err(Refusal::new(words::NO_SUCH_ENTRY, "no bytes here"))
@@ -412,6 +470,8 @@ impl Bench {
         self.acts += 1;
         let cx = ActContext { actor: owner(), for_whom: owner(), place: home(), settings: self.settings.clone(), at: Moment(10 + self.acts), act: id(&format!("act {}", self.acts)), scope: ScopeValue::nothing(owner().id, Moment(10)) };
         let input = ActInput { args: postcard::to_allocvec(args).unwrap(), recipients, ..ActInput::default() }.encode();
+        self.core.run_act.set(cx.act);
+        self.core.run_calls.set(0);
         let answer = body().call(entry, &cx, &self.core.store.snapshot(), &input, &self.core)?;
         self.core.apply(answer.batch.clone(), cx.at);
         Ok(answer)
@@ -676,107 +736,6 @@ fn a_request_to_connect_to_a_pending_member_presses_nothing_and_reports_already_
     assert_eq!(looked, LookedUp::Refused { reason: "already_stands".into() });
 }
 
-/// A press the Gate holds for an ask: the send waits on it; its journal stands committed (`Asked`), so that the same
-/// act after the yes goes on and any other act under the key presses nothing.
-#[test]
-fn a_held_press_makes_the_send_wait_on_it_with_its_journal_committed() {
-    let mut bench = Bench::new(Site::PressIsHeld);
-    let answer = bench.act(&verbs::ENCODE, &bench.request("send", "send 1", THREAD, WORDS), one(ADA.1)).unwrap();
-    assert_eq!(answer.waits_on, Some(HeldAct(id("held press"))));
-    assert_eq!(bench.journal().iter().map(|row| row.state.clone()).collect::<Vec<_>>(), vec![SendState::Asked]);
-    assert_eq!((bench.send("send 1").unwrap(), bench.pressed()), (Encoded::Unknown, 0), "another act under the key: not confirmed, no press");
-}
-
-/// HIGH body.rs:263 (the second mend's reading): after the Owner's yes on a held press the Gate applies the press
-/// and runs the send again under the SAME act. ON A RUN AGAIN THE OUTCOME IS READ FIRST: it looks at, types and
-/// judges nothing anew, asks the same press (its kept answer), journals Pressed with the ids seen BEFORE the press,
-/// and answers Leaving; ONE message went, the look-up answers Taken, and another act under the key presses nothing.
-#[test]
-fn after_the_yes_on_a_held_press_the_run_again_reads_the_outcome_first_and_one_message_goes() {
-    let mut bench = Bench::new(Site::PressIsHeld);
-    let request = bench.request("send", "send 1", THREAD, WORDS);
-    assert_eq!(bench.act(&verbs::ENCODE, &request, one(ADA.1)).unwrap().waits_on, Some(HeldAct(id("held press"))));
-    let asked = bench.journal();
-    assert_eq!((asked.len(), &asked[0].state, asked[0].press.is_some()), (1, &SendState::Asked, true), "the journal says the press is asked before it is asked");
-    bench.core.yes();
-    bench.core.calls.borrow_mut().clear();
-    let encoded = bench.again(&verbs::ENCODE, &request, one(ADA.1)).unwrap();
-    let called: Vec<Name> = bench.core.calls.borrow().iter().map(|(verb, _)| verb.clone()).collect();
-    assert_eq!(called, vec![browser::PRESS_SEND, verbs::JOURNAL_PUT], "no look, no Type, no prepare: the same press (its kept answer), then the journal");
-    assert_eq!((encoded, bench.pressed(), bench.core.messages.borrow().len()), (Encoded::Leaving, 1, 2), "ONE message went");
-    let sent = bench.journal();
-    assert_eq!((sent.len(), &sent[0].state, &sent[0].before), (1, &SendState::Pressed, &asked[0].before), "the journal says sent, with the ids seen before the press");
-    let ask = LookupRequest { identity: id("identity"), key: id("send 1") };
-    assert_eq!(bench.run::<_, LookedUp>(&verbs::LOOKUP, &ask, Vec::new()).unwrap(), LookedUp::Taken { service_id: "urn:li:msg:2".into() });
-    assert_eq!((bench.send("send 1").unwrap(), bench.pressed()), (Encoded::Leaving, 1), "a second call under the same key presses nothing");
-}
-
-/// The twin of HIGH body.rs:263 for a request to connect: after the yes the run again does not read the target's
-/// control anew (it shows pending now) and answers the press it asked, not "already pending".
-#[test]
-fn after_the_yes_on_a_held_connect_the_run_again_answers_the_press_not_already_pending() {
-    let mut bench = Bench::new(Site::ProfileConnectable);
-    bench.core.holds_press.set(true);
-    let request = bench.request("connect", "connect 1", ADA.1, "");
-    assert!(bench.act(&verbs::ENCODE, &request, one(ADA.1)).unwrap().waits_on.is_some());
-    bench.core.yes();
-    assert_eq!((bench.again(&verbs::ENCODE, &request, one(ADA.1)).unwrap(), bench.pressed()), (Encoded::Leaving, 1));
-    let ask = LookupRequest { identity: id("identity"), key: id("connect 1") };
-    assert_eq!(bench.run::<_, LookedUp>(&verbs::LOOKUP, &ask, Vec::new()).unwrap(), LookedUp::Taken { service_id: format!("connect:{}", ADA.1) });
-}
-
-/// MED body.rs:160 (the second mend's reading): the journal is written only by this pack's own body (`encode`;
-/// `CoreCalls::calling_pack`) and never over the row of another act. A holder of the power who calls
-/// `linkedin.journal.put` from outside neither pre-writes a send's key nor writes a `Pressed` row a look-up takes.
-#[test]
-fn the_journal_is_written_only_by_the_packs_own_send_and_never_over_another_acts_row() {
-    let mut bench = Bench::new(Site::Shows);
-    let row = |state: SendState| SendRow { act: id("a forger's act"), word: SendWord::Message, identity: id("identity"), seat: id("seat"), from: id("x"), thread: id("x"), words: id("x"), before: Vec::new(), press: None, state };
-    let put = |row: SendRow, turn: &RowKey| JournalPut { key: id("send 1"), source: turn.clone(), row };
-    let turn = bench.turn.clone();
-    let from_outside = bench.act(&verbs::JOURNAL_PUT, &put(row(SendState::Pressed), &turn), Vec::new()).unwrap_err();
-    assert_eq!((from_outside.word, bench.journal().len()), (words::NOT_OWN_JOURNAL, 0), "a put from outside is refused");
-    assert_eq!((bench.send("send 1").unwrap(), bench.pressed()), (Encoded::Leaving, 1), "the send under the key goes");
-    bench.core.in_inner.set(true);
-    let over = bench.act(&verbs::JOURNAL_PUT, &put(row(SendState::NotPressed { reason: "forged".into() }), &turn), Vec::new());
-    bench.core.in_inner.set(false);
-    assert_eq!((over.unwrap_err().word, &bench.journal()[0].state), (words::NOT_OWN_JOURNAL, &SendState::Pressed), "no put over another act's row");
-}
-
-/// MED conversation.rs:150 (the second mend's reading): the pull hands on only messages whose sender is the profile
-/// key of another member the conversation shows; the seat's own message, which the box attributed by the display
-/// name, is not handed on as someone else's.
-#[test]
-fn a_pull_hands_on_no_message_whose_sender_is_not_another_members_profile_key() {
-    let mut bench = Bench::new(Site::Shows);
-    assert_eq!(bench.send("send 1").unwrap(), Encoded::Leaving);
-    bench.core.own_by_name.set(true);
-    let pulled: Pulled = bench.run(&verbs::PULL_PLAN, &PullRequest { identity: id("identity"), from: ME.1.into(), cursor: None }, Vec::new()).unwrap();
-    let page: PulledPage = postcard::from_bytes(&pulled.bytes).unwrap();
-    assert_eq!(page.messages.iter().map(|m| (m.id.as_str(), m.from.as_str())).collect::<Vec<_>>(), vec![("urn:li:msg:1", ADA.1)]);
-}
-
-/// HALF MED body.rs:281 and LOW body.rs:508 (the second mend's reading): a pull skips what stands up to its cursor;
-/// a page cut at the ceiling answers `more` and its cursor at the last message handed on, and the next pull goes on.
-#[test]
-fn a_pull_skips_up_to_its_cursor_and_a_page_past_the_ceiling_says_more() {
-    let mut bench = Bench::new(Site::Shows);
-    let pull = |bench: &mut Bench, cursor: Option<&str>| -> (Vec<String>, Option<String>, bool) {
-        let pulled: Pulled = bench.run(&verbs::PULL_PLAN, &PullRequest { identity: id("identity"), from: ME.1.into(), cursor: cursor.map(str::to_owned) }, Vec::new()).unwrap();
-        let page: PulledPage = postcard::from_bytes(&pulled.bytes).unwrap();
-        (page.messages.into_iter().map(|m| m.id).collect(), pulled.cursor, pulled.more)
-    };
-    bench.core.messages.borrow_mut().push((ADA.0, ADA.1, "And Friday?".into(), "urn:li:msg:2".into()));
-    assert_eq!(pull(&mut bench, Some("urn:li:msg:1")), (vec!["urn:li:msg:2".to_string()], Some("urn:li:msg:2".to_string()), false));
-    assert_eq!(pull(&mut bench, Some("urn:li:msg:2")), (Vec::new(), Some("urn:li:msg:2".to_string()), false), "nothing new: nothing handed on again");
-    let past = body::MAX_PULLED_MESSAGES + 1;
-    bench.core.messages.borrow_mut().extend((3..=past + 1).map(|n| (ADA.0, ADA.1, format!("line {n}"), format!("urn:li:msg:{n}"))));
-    let (ids, cursor, more) = pull(&mut bench, Some("urn:li:msg:1"));
-    assert_eq!((ids.len(), cursor.as_deref(), more), (body::MAX_PULLED_MESSAGES, Some(format!("urn:li:msg:{}", body::MAX_PULLED_MESSAGES + 1).as_str()), true));
-    let (ids, _, more) = pull(&mut bench, cursor.as_deref());
-    assert_eq!((ids, more), (vec![format!("urn:li:msg:{}", past + 1)], false), "the next pull goes on from the cut");
-}
-
 /// LOW body.rs:342 (the second mend's reading): the words are trimmed once, as the old plan did, and the trimmed
 /// words are typed and read back: whitespace the page drops at their ends no longer ends the send.
 #[test]
@@ -813,40 +772,6 @@ fn with_sweeps_off_a_send_to_a_list_of_people_is_refused_naming_the_key_and_with
     assert_eq!((encoded, bench.pressed()), (Encoded::Leaving, 1));
 }
 
-/// Sentence 4's filler half, and HIGH body.rs:282 (D): the pull hands on ONLY the messages of other members (id,
-/// profile key, words): no row of the look, no value of the message box, nothing of a row the box marked secret;
-/// decoded, one event per message of another member; the same page gives the same events.
-#[test]
-fn a_pull_hands_on_only_the_messages_of_other_members_and_they_decode_the_same_twice() {
-    let mut bench = Bench::new(Site::Shows);
-    *bench.core.composer.borrow_mut() = Some("a draft not sent".into());
-    let pulled: Pulled = bench.run(&verbs::PULL_PLAN, &PullRequest { identity: id("identity"), from: ME.1.into(), cursor: None }, Vec::new()).unwrap();
-    assert_eq!(pulled.cursor.as_deref(), Some("urn:li:msg:1"), "the cursor is the id of the last message handed on: LinkedIn's own, not the member's own turn after it");
-    let page: PulledPage = postcard::from_bytes(&pulled.bytes).expect("the pulled bytes are the allowlist's form");
-    assert_eq!(page.messages.iter().map(|m| (m.from.as_str(), m.text.as_str())).collect::<Vec<_>>(), vec![(ADA.1, "Are you free on Thursday?")]);
-    for kept_out in [A_SECRET, "a draft not sent", "Search", "linkedin.com", ME.1] {
-        assert!(!pulled.bytes.windows(kept_out.len()).any(|w| w == kept_out.as_bytes()), "{kept_out} is not handed on");
-    }
-    let request = DecodeRequest { identity: id("identity"), bytes: pulled.bytes };
-    let decoded: Decoded = bench.run(&verbs::DECODE, &request, Vec::new()).unwrap();
-    assert_eq!(decoded.events.iter().map(|e| (e.thread.as_str(), e.from.as_str(), e.text.as_str())).collect::<Vec<_>>(), vec![(THREAD, ADA.1, "Are you free on Thursday?")], "the seat's own turn is no event");
-    let again: Decoded = bench.run(&verbs::DECODE, &request, Vec::new()).unwrap();
-    assert_eq!(decoded.events.iter().map(|e| &e.id).collect::<Vec<_>>(), again.events.iter().map(|e| &e.id).collect::<Vec<_>>());
-}
-
-/// The reading's MED body.rs:292 and :296: the pull takes LinkedIn's own ids where the box attributes the rows; where
-/// it reads the page's text, a display name that two members of the conversation share binds no message to either.
-#[test]
-fn a_pull_takes_linkedins_own_ids_and_a_display_name_two_members_share_names_nobody() {
-    let mut bench = Bench::new(Site::Shows);
-    let pulled: Pulled = bench.run(&verbs::PULL_PLAN, &PullRequest { identity: id("identity"), from: ME.1.into(), cursor: None }, Vec::new()).unwrap();
-    let page: PulledPage = postcard::from_bytes(&pulled.bytes).unwrap();
-    assert_eq!(page.messages.iter().map(|m| (m.id.as_str(), m.from.as_str())).collect::<Vec<_>>(), vec![("urn:li:msg:1", ADA.1)]);
-    let members = vec![("Ada Example".to_string(), "ada-example".to_string()), ("Ada Example".to_string(), "ada-example-2".to_string()), ("Bo Sample".to_string(), "bo-sample".to_string())];
-    let index = body::member_index(&members);
-    assert_eq!((index.get("ada example"), index.get("bo sample")), (Some(&None), Some(&Some("bo-sample".to_string()))));
-}
-
 /// HIGH body.rs:130 (A3), the entry's half: a seat taken back is UNBOUND at the same key with its moment (a put,
 /// which travels), not deleted; a send and a pull for it are refused as for no seat. Two machines: `tests/`.
 #[test]
@@ -860,3 +785,5 @@ fn a_seat_taken_back_is_unbound_at_its_key_and_a_send_and_a_pull_find_no_seat() 
     assert_eq!(bench.act(&verbs::PULL_PLAN, &PullRequest { identity: id("identity"), from: ME.1.into(), cursor: None }, Vec::new()).unwrap_err().word, words::NO_SEAT);
     assert_eq!((bench.typed(), bench.pressed()), (0, 0));
 }
+
+mod run_again_and_pull;
