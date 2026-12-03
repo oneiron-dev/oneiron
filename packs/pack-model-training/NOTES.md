@@ -1,4 +1,4 @@
-# pack-model-training: notes of the first build, its three mend runs and five follow-up runs on the landed pack
+# pack-model-training: notes of the first build, its three mend runs and six follow-up runs on the landed pack
 
 The three numbers (on the builders' machine, `tools/crate_seconds.sh pack-model-training`, after the second mend run,
 while other builders compiled): SEE `HAND-IN.md` of the run for the seconds; about 3,800 lines of Rust in the crate.
@@ -17,7 +17,7 @@ the cancel and the discard, and the reads. `train.test`, `train.bind` and `train
 | # | Sentence (short) | State | Test, or why not |
 | --- | --- | --- | --- |
 | 1 | twenty rows, twenty sources, no shared item or source, others left out while off | PASSED | `gate::a_set_cut_from_twenty_rows_names_twenty_sources_its_parts_share_no_item_and_no_source_and_a_source_of_others_is_left_out_while_off` (reads the stored large bytes: EVERY one of the twenty lines is in the one stored part whose hash the run pins for its source's side; the member's words in none while off; one switched-on family lets in that source alone; two rows derived from ONE real source through the core's `memory.put_record` sit with it in the one part their family's side names). It does not read the parts' `written_from` lists: the source keys are proved by the side each line lands on |
-| 2 | a run through an order of `gpu-jobs`: only the training hash handed; a wrong file hash or a flipped probe ends in `train.custody_failed` | NOT PASSED | on ANY real model it waits for GPU-N2 as well: `train.base.keep_file`, and with it `train.start` on a real base, is refused above 256 MiB a file (see the second follow-up run); waits for the pack's own replay of the pinned probes (needs a serve of a checkpoint by its pin with token and logit reads: `local-inference`) and for the entry that hears the order's end (not declared; TRAIN-N2 is withdrawn). Against the real `gpu-jobs` (landed): one order under the run's key, the same arguments answered that order, a stopped start placed later from the stored workload, every form byte for byte with the crate (`gpu::*`); the workload names the recipe's files as its outputs, and they come home kept through a full serve on a stand-in of the trainer's scope (`gpu::a_local_order_of_an_adapter_recipe_names_the_adapters_files_as_its_outputs_not_the_bases`, `gpu::an_adapter_recipes_order_served_to_its_end_comes_home_with_the_adapters_files_kept`); the base is kept by the pack and checked before a dispatch (`base::*`); the report covers exactly the pack's pinned probes (`take::a_probe_report_with_a_probe_the_pack_did_not_pin_fails_the_custody_and_keeps_nothing`); only the recipe's load files are admitted (`take::a_returned_file_the_recipe_does_not_write_fails_the_custody_and_keeps_nothing`). Proved in part, on the outside path: a wrong file hash, a flipped probe and an end for another spec end in `train.custody_failed` (`take::a_returned_file_with_one_wrong_hash_ends_the_run_in_train_custody_failed_and_keeps_nothing`, `take::a_flipped_probe_or_an_end_for_another_spec_fails_the_custody_and_keeps_nothing`); the trainer's workload names its outputs and the base and never the held-out part (`tests::the_trainers_workload_names_its_outputs_and_the_base_and_never_the_held_out_part`). A custody that holds ends `KeptUnproved`, never `Returned` |
+| 2 | a run through an order of `gpu-jobs`: only the training hash handed; a wrong file hash or a flipped probe ends in `train.custody_failed` | NOT PASSED | a real base is kept now, in parts of 64 MiB (the sixth follow-up run, the owner's ruling S71); a RETURNED file above 64 MiB is still staged whole by the take (the sixth follow-up run, NOT DONE); waits for the pack's own replay of the pinned probes (needs a serve of a checkpoint by its pin with token and logit reads: `local-inference`) and for the entry that hears the order's end (not declared; TRAIN-N2 is withdrawn). Against the real `gpu-jobs` (landed): one order under the run's key, the same arguments answered that order, a stopped start placed later from the stored workload, every form byte for byte with the crate (`gpu::*`); the workload names the recipe's files as its outputs, and they come home kept through a full serve on a stand-in of the trainer's scope (`gpu::a_local_order_of_an_adapter_recipe_names_the_adapters_files_as_its_outputs_not_the_bases`, `gpu::an_adapter_recipes_order_served_to_its_end_comes_home_with_the_adapters_files_kept`); the base is kept by the pack and checked before a dispatch (`base::*`); the report covers exactly the pack's pinned probes (`take::a_probe_report_with_a_probe_the_pack_did_not_pin_fails_the_custody_and_keeps_nothing`); only the recipe's load files are admitted (`take::a_returned_file_the_recipe_does_not_write_fails_the_custody_and_keeps_nothing`). Proved in part, on the outside path: a wrong file hash, a flipped probe and an end for another spec end in `train.custody_failed` (`take::a_returned_file_with_one_wrong_hash_ends_the_run_in_train_custody_failed_and_keeps_nothing`, `take::a_flipped_probe_or_an_end_for_another_spec_fails_the_custody_and_keeps_nothing`); the trainer's workload names its outputs and the base and never the held-out part (`tests::the_trainers_workload_names_its_outputs_and_the_base_and_never_the_held_out_part`). A custody that holds ends `KeptUnproved`, never `Returned` |
 | 3 | `train.test` writes `train.score`; an overlap is `train.overlap` and cannot be bound | NOT PASSED | `train.test` is not built (the scorer's order waits for `gpu-jobs`); the overlap rule is a property, `tests::an_overlap_is_never_bound` |
 | 4 | an Owner's `train.bind` sets `model.roles` with no ask; a member is refused | NOT PASSED | TRAIN-N1: the forms landed (LANDING 31) and the pack tap landed (LANDING 70), but the tap admits agents only; a body's nested `setting.set` of `model.roles` (a key that travels) is still `gate.no_key_here` (the fifth follow-up run) |
 | 5 | closed between "binding" and the nested set; settled at the next read; unbind only while the seat names this result | NOT PASSED | TRAIN-N1, as sentence 4; the rules are pure and proved: `tests::a_bind_settles_from_the_seat_and_an_unbind_puts_back_only_while_the_seat_names_it` |
@@ -234,9 +234,8 @@ erase with the body switched off is not tried yet).
   starter before the yes, and the yes still places one order behind the given-up run (the start's resume is then
   refused `train.wrong_state`). The second follow-up run cancels that order in the start's resume (below); the bind
   itself stays owed until those needs land.
-- `train.base.keep_file` is bounded by the take's ceiling `FILE_BYTES_MAX` (256 MiB), checked on the pin and on the
-  bytes before a byte is hashed: `train.too_large`, nothing kept
-  (`base::a_base_file_pinned_above_the_ceiling_is_refused_train_too_large_and_keeps_nothing`). The old rule
+- (Gone in the sixth follow-up run: `train.base.keep_file` is no longer bounded by the take's ceiling; it stages a
+  file in parts of 64 MiB.) The old rule
   (`custody/stream.rs` lines 49 to 95) read each file through a reader bounded by its pinned length and held none
   whole, with no maximum; stretches across acts wait for the core's staging in parts (GPU-N2).
 
@@ -265,7 +264,7 @@ erase with the body switched off is not tried yet).
 - THE RULE OF AN OPEN ATTEMPT, now with a test of its own: while an attempt of the run's order is open, gpu-jobs only
   records the stop; the run stays dispatching with one CANCEL row; after the attempt has ended a later give-up ends
   the run (`gpu::a_give_up_while_an_attempt_of_the_runs_order_is_open_records_the_stop_and_a_later_give_up_ends_the_run`).
-- THE CEILING OF A BASE FILE STAYS. `train.base.keep_file` refuses a file above 256 MiB (`train.too_large`): one act
+- (Superseded by the sixth follow-up run: the ceiling of a base file is gone.) THE CEILING OF A BASE FILE STAYS. `train.base.keep_file` refuses a file above 256 MiB (`train.too_large`): one act
   cannot take gigabytes. A real base weights file is about 1 GB for a 0.5B model in bf16, and shards are 2 to 5 GB.
   So `train.base.keep_file`, and with it `train.start` on ANY real base, waits for the core's staging of large bytes
   in parts (GPU-N2), and the gate's sentence 2 cannot pass on a real model until then.
@@ -329,6 +328,25 @@ erase with the body switched off is not tried yet).
 - `core.act_random()` and `core.calling_pack()`: the notes name no lack either answers; neither is used. (A line for
   the lead: `train.pin_dispatch` and `train.mark_discarding` are reached "from train.start / train.discard alone" and
   check `called_by_a_body()`, which any pack's body answers true; `calling_pack() == Some(PACK)` would narrow them.)
+
+## The sixth follow-up run on the landed pack (the owner's ruling S71: staging in parts)
+- THE CEILING OF A BASE FILE IS GONE. `train.base.keep_file` checks the whole file against its pin, then stages it in
+  parts of at most `PART_BYTES` (64 MiB, the core's default bound on one staging), one staging call each, all used by
+  the file's own row; the row keeps the parts' hashes in order (`(kind, pin, parts)`; a row kept before holds
+  `(kind, pin)` and stands as one part under the pin's hash). The commit binds the parts as they lie. A disk that
+  cannot take a part is the core's `store.staging_not_written`, passed on; the pack adds no word and no ceiling.
+  Before a start every part of every file of the base stands under its row (`base::file_stands`).
+  `base::a_base_file_above_256_mib_is_kept_whole_in_parts_and_a_start_on_it_runs` (seen red before: `train.too_large`):
+  a base file of 256 MiB and one byte, made of a repeated stretch in the test, is kept, its manifest is kept and
+  `train.start` on it runs to `Ordered`. The file travels through the base host whole as the act's input (the base
+  host has no input in parts), so the test holds it in working memory; it takes about 53 seconds on the builders'
+  machine, most of it reading each part back whole to see that it stands.
+- TRAIN-N3 is answered by the core (S71): each staging is sealed to the disk at once and the act keeps only hashes.
+- NOT DONE, the twin in the take: `take::checked` still stages a RETURNED file in one call, so a returned file above
+  64 MiB is refused by the core's bound on one staging, and the take keeps `FILE_BYTES_MAX` (256 MiB) as the bound on
+  the outside's bytes it holds whole while it hashes them (`take.rs` lines 19, 46, 146, 201). The next run stages it
+  with `stage_in_parts`, binds each part to the result's row, and turns the take's ceiling round with a test.
+- The money path is untouched: nothing in how a run is paid, placed or bound changed.
 
 ## Names other packs lean on
 `NAMES.md` in the builder's folder: the verbs with their forms, the port `train.compute` with its three operations, the
