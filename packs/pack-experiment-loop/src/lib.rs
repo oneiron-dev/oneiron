@@ -237,6 +237,9 @@ pub mod words {
     /// The caller cut this cohort or wrote a candidate for its thing: what a cut's audit computed across the seal
     /// is an assessor's to read.
     pub const AUDIT_IS_THE_ASSESSORS: Name = Name::new("experiment.audit_is_the_assessors");
+    /// No settled ask stands behind a pick, or the call names another choice or another settler than the
+    /// settlement's: a pick is taken from the settlement of the verdict's ask.
+    pub const PICK_NOT_SETTLED: Name = Name::new("experiment.pick_not_settled");
     /// The thing a cohort is cut for does not stand in the caller's view: not there and not shown are one answer.
     pub const TARGET_NOT_SHOWN: Name = Name::new("experiment.target_not_shown");
 
@@ -267,6 +270,7 @@ pub mod words {
         CEILING_REACHED,
         VERDICT_ALREADY_VOID,
         PICK_NOT_OF_A_TRADEOFF,
+        PICK_NOT_SETTLED,
         TARGET_NOT_SHOWN,
         SOURCE_HAS_ANOTHER_FAMILY,
         FAMILY_ALREADY_CUT,

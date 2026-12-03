@@ -93,7 +93,14 @@ fn the_names_of_a_goals_axes_stand_in_one_record_of_memorys_and_in_no_table_of_t
     owner_confirming(&mut bed.vault, verbs::EXPOSE, &serving, home());
     let confirmed: Confirmed = bed.vault.owner(verbs::CONFIRM, &serving, home());
     assert_eq!(confirmed.word, VerdictWord::Tradeoff);
-    let _: Picked = bed.vault.owner(verbs::PICK_RECORD, &PickArgs { verdict: VerdictRef { campaign, verdict: confirmed.verdict }, choice: slower.hash, by: PickedBy::Person }, home());
+    // The Owners are asked, the Owner answers for the candidate, and the trade-off records the pick from it.
+    let of = VerdictRef { campaign, verdict: confirmed.verdict };
+    owner_confirming(&mut bed.vault, verbs::TRADEOFF, &of, home());
+    let asked: TradeoffSettled = bed.vault.owner(verbs::TRADEOFF, &of, home());
+    let TradeoffSettled::Asked { ask } = asked else { panic!("the Owners are asked: {asked:?}") };
+    let _: pack_tasks::forms::Answered = bed.vault.owner(pack_tasks::verbs::ANSWER, &pack_tasks::forms::AnswerArgs { ask, option: "candidate".into(), evidence: Vec::new() }, home());
+    let picked: TradeoffSettled = bed.vault.owner(verbs::TRADEOFF, &of, home());
+    assert!(matches!(picked, TradeoffSettled::Picked { by: PickedBy::Person, .. }), "{picked:?}");
     let [verdict] = bed.verdicts(slower).try_into().expect("one verdict");
     assert_eq!(verdict.axes.iter().map(|axis| axis.name.as_str()).collect::<Vec<_>>(), vec![FIDELITY, THRIFT]);
     assert_eq!((bed.rows_in(&kinds::CANDIDATE), bed.rows_in(&kinds::VERDICT), bed.rows_in(&kinds::PICK)), (1, 1, 1));
@@ -296,4 +303,78 @@ fn a_new_verdict_is_refused_for_a_candidate_that_is_no_longer_ready_and_a_standi
     let _: CandidateState = bed.vault.owner(verbs::PRUNE, &CandidateMark { candidate: made.candidate, reason: MarkReason::Withdrawn }, home());
     let again: Confirmed = bed.vault.owner(verbs::CONFIRM, &made.serving(), home());
     assert_eq!((again, bed.rows_in(&kinds::VERDICT)), (first, 1));
+}
+
+// ---------------------------------------------------------------------------------------------
+// D. A trade-off is settled by its real settlement
+// ---------------------------------------------------------------------------------------------
+
+/// A campaign with one verdict "trade-off" (slower and better), a later cohort for a second one, and no pick.
+fn a_tradeoff(bed: &mut Bed) -> (pack_experiment_loop::forms::VerdictRef, CandidateRef) {
+    few_families_suffice(bed, 2);
+    let axes = vec![GoalAxis { name: QUALITY.into(), kind: AxisKind::Primary, from: AxisFrom::Cases }, GoalAxis { name: SPEED.into(), kind: AxisKind::Cost, from: AxisFrom::Run }];
+    let opened: CampaignState = bed.vault.owner(verbs::OPEN, &bed.open_args(axes, None), home());
+    let candidate = bed.fork(opened.campaign, INCUMBENT, "slower and better");
+    let (development, shown_cases) = bed.cohort(CasePurpose::Development, "dev", 2);
+    let (held_out, sealed_cases) = bed.cohort(CasePurpose::HeldOut, "held", 2);
+    let every_case = [shown_cases, sealed_cases].concat();
+    bed.teaches(INCUMBENT, &every_case, false, 800_000);
+    bed.teaches(candidate.hash, &every_case, true, 600_000);
+    bed.measured_and_ready(candidate, development);
+    let serving = ScoreArgs { candidate, cohort: held_out };
+    owner_confirming(&mut bed.vault, verbs::EXPOSE, &serving, home());
+    let confirmed: Confirmed = bed.vault.owner(verbs::CONFIRM, &serving, home());
+    assert_eq!(confirmed.word, VerdictWord::Tradeoff);
+    (VerdictRef { campaign: opened.campaign, verdict: confirmed.verdict }, candidate)
+}
+
+/// The pick of a trade-off is the settlement of its ask, read from the pack that holds the ask: the branch and
+/// who settled it come from there. A caller who names a choice with no settlement behind it, or another choice
+/// than the settlement's, records nothing.
+#[test]
+fn a_pick_is_taken_from_the_settlement_of_the_verdicts_ask_and_no_caller_names_a_choice_of_their_own() {
+    let mut bed = bed();
+    let (of, candidate) = a_tradeoff(&mut bed);
+    let pick = |choice| PickArgs { verdict: of, choice, by: PickedBy::Person };
+    // No ask was made, so nothing is settled: the Owner's own word for the candidate is no pick.
+    let unasked = refused(bed.vault.owner_answer(verbs::PICK_RECORD, &pick(candidate.hash), home()));
+    assert_eq!(unasked.word.as_str(), "experiment.pick_not_settled", "{unasked}");
+    owner_confirming(&mut bed.vault, verbs::TRADEOFF, &of, home());
+    let asked: TradeoffSettled = bed.vault.owner(verbs::TRADEOFF, &of, home());
+    let TradeoffSettled::Asked { ask } = asked else { panic!("the Owners are asked: {asked:?}") };
+    let unanswered = refused(bed.vault.owner_answer(verbs::PICK_RECORD, &pick(candidate.hash), home()));
+    assert_eq!(unanswered.word.as_str(), "experiment.pick_not_settled", "an ask nobody answered is no pick: {unanswered}");
+    // The Owner answers the ask for the INCUMBENT. A call that names the candidate, or a judgment as the settler,
+    // records nothing; the trade-off reads the settlement and records the incumbent, as a person's pick.
+    let answered: pack_tasks::forms::Answered = bed.vault.owner(pack_tasks::verbs::ANSWER, &pack_tasks::forms::AnswerArgs { ask, option: "incumbent".into(), evidence: Vec::new() }, home());
+    assert!(answered.counted);
+    let other_choice = refused(bed.vault.owner_answer(verbs::PICK_RECORD, &pick(candidate.hash), home()));
+    assert_eq!(other_choice.word.as_str(), "experiment.pick_not_settled", "{other_choice}");
+    let other_settler = refused(bed.vault.owner_answer(verbs::PICK_RECORD, &PickArgs { verdict: of, choice: INCUMBENT, by: PickedBy::Judgment }, home()));
+    assert_eq!(other_settler.word.as_str(), "experiment.pick_not_settled", "{other_settler}");
+    assert_eq!(bed.rows_in(&kinds::PICK), 0, "nothing was recorded on a caller's word");
+    let settled: TradeoffSettled = bed.vault.owner(verbs::TRADEOFF, &of, home());
+    assert!(matches!(settled, TradeoffSettled::Picked { choice, by: PickedBy::Person, .. } if choice == INCUMBENT), "the settlement is the pick: {settled:?}");
+    assert_eq!(bed.rows_in(&kinds::PICK), 1);
+}
+
+/// The ask of a verdict is made once. An ask that stands for the verdict (the same question to the same people)
+/// is found by a read before any ask is made: a fresh call after a lost commit meets it and asks nothing more.
+#[test]
+fn the_ask_of_a_tradeoff_that_already_stands_is_found_again_and_no_second_ask_is_made() {
+    let mut bed = bed();
+    let (of, _) = a_tradeoff(&mut bed);
+    // The ask as the pack makes it stands already, and the verdict's row does not name it: what a commit of the
+    // ask followed by a lost commit of the trade-off leaves.
+    let owner = bed.vault.owner_person();
+    let spec = pack_experiment_loop::tasks_forms::tradeoff_ask(of.verdict, vec![owner.into()]);
+    let standing: pack_tasks::forms::Asked = bed.vault.owner(pack_tasks::verbs::ASK, &pack_experiment_loop::tasks_forms::AskArgs { task: None, spec }, home());
+    let asks = |bed: &mut Bed| -> usize {
+        let listed: pack_tasks::forms::TasksSeen = bed.vault.owner(pack_tasks::verbs::LIST, &pack_tasks::forms::ListArgs { role: Some(pack_tasks::forms::Role::Ask), ..Default::default() }, home());
+        listed.tasks.len()
+    };
+    assert_eq!(asks(&mut bed), 1);
+    owner_confirming(&mut bed.vault, verbs::TRADEOFF, &of, home());
+    let settled: TradeoffSettled = bed.vault.owner(verbs::TRADEOFF, &of, home());
+    assert_eq!((settled, asks(&mut bed)), (TradeoffSettled::Asked { ask: standing.ask }, 1), "the ask that stood is the verdict's ask, and no second one was made");
 }
