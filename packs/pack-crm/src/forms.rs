@@ -399,8 +399,6 @@ pub enum EntryState {
     Failed,
     /// Nobody could confirm the send; it is not sent again.
     NotConfirmed,
-    /// The member was not due (suppressed, exited, paused), or the campaign was not launched.
-    Skipped,
 }
 
 /// What `crm.step.send` answers.

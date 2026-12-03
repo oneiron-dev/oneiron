@@ -110,7 +110,6 @@ pub mod verbs {
 pub mod keys {
     use core_pack_api::base::register::Name;
     pub const REPLY_SNOOZE_SECS: Name = Name::new("crm.reply.snooze_secs");
-    pub const NO_SHOW_BUMP_AFTER_SECS: Name = Name::new("crm.no_show.bump_after_secs");
     /// The Owner's standing admission at one campaign's row: what the pack's own job states of that campaign's
     /// members lands settled. Risky, off; only the Owner's own act sets it (the core's import Setting).
     pub const IMPORT_SETTLES: Name = Name::new("crm.import.settles");

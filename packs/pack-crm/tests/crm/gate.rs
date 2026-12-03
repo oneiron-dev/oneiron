@@ -274,3 +274,58 @@ fn a_change_entered_from_saved_query_delivered_twice_gives_one_membership_and_on
     let (_, refusals) = crm.vault.ticks_and_refusals(6);
     assert!(refusals.iter().any(|refusal| refusal.word == words::MEMBER_NOT_DUE), "{refusals:?}");
 }
+
+/// One entry is one send, also when a person and the pack's own job both reach for it: a person's own send of a
+/// step whose entry is armed for later leaves one message, and the firing at the entry's moment sends nothing.
+/// A frame that names another address than the member's own is refused before anything is drafted.
+#[test]
+fn a_persons_own_send_of_an_armed_entry_and_the_firing_at_its_moment_leave_one_message() {
+    let mut crm = Crm::opened();
+    let person = crm.reachable_contact("lead 7f3a", CONTACT);
+    let (campaign, step) = crm.campaign(None, 3_600, true);
+    crm.launch(campaign);
+    assert_eq!(crm.enroll(campaign, person).armed, 1);
+    let frame = |address: &str| core_pack_api::ActInput { args: postcard::to_allocvec(&StepSendArgs { campaign, person, step }).expect("plain data"), recipients: to(address), ..Default::default() };
+    assert_eq!(refused(crm.vault.owner_frame(verbs::STEP_SEND, frame("someone-else@example.org"), home())).word, words::RECIPIENT_MISMATCH);
+    assert_eq!(crm.sent(), 0);
+    // The Owner's own send: his acts ask nobody, and mail's send under it leaves at the next ticks.
+    let handed: StepSent = done_as(crm.vault.owner_frame(verbs::STEP_SEND, frame(CONTACT), home()));
+    assert_eq!(handed.state, EntryState::Sending, "handed to mail; not yet proved sent");
+    crm.vault.ticks(6);
+    crm.answer_every_ask();
+    assert_eq!(crm.sent(), 1);
+    // The entry's own moment comes: the firing finds the entry in mail's hands, settles it, and sends nothing.
+    crm.vault.machine.later(3_600_000);
+    crm.vault.ticks(6);
+    crm.answer_every_ask();
+    assert_eq!((crm.sent(), crm.vault.sends_seen()), (1, 1), "one entry is one send");
+    // The same call again by the person: nothing is sent, and the entry reads as mail's own row has it.
+    let again: StepSent = done_as(crm.vault.owner_frame(verbs::STEP_SEND, frame(CONTACT), home()));
+    crm.vault.ticks(6);
+    assert_eq!((again.state, crm.sent()), (EntryState::Sent, 1));
+}
+
+/// A step whose copy no person marked as reviewed, and a receiver `compliance.judge` asks about, are refused at
+/// the hand-over: nothing is drafted at mail, nothing is asked, nothing leaves.
+#[test]
+fn a_copy_that_is_not_reviewed_and_a_receiver_compliance_asks_about_are_refused_before_anything_is_drafted() {
+    let mut crm = Crm::opened();
+    // The copy is not reviewed, and `crm.copy_review` is on by default.
+    let person = crm.reachable_contact("lead 7f3a", CONTACT);
+    let (unreviewed, _) = crm.campaign(None, 0, false);
+    crm.launch(unreviewed);
+    assert_eq!(crm.enroll(unreviewed, person).armed, 1);
+    let (_, refusals) = crm.vault.ticks_and_refusals(6);
+    assert!(refusals.iter().any(|refusal| refusal.word == words::COPY_NOT_REVIEWED), "{refusals:?}");
+    // A contact with an address and no recorded basis for contact: the judge asks.
+    let bare = crm.contact("lead 9c1d");
+    crm.core_claim(bare, "memory.contact.address", "lead-9c1d@example.org", "address of lead 9c1d");
+    let (reviewed, _) = crm.campaign(None, 0, true);
+    crm.launch(reviewed);
+    assert_eq!(crm.enroll(reviewed, bare).armed, 1);
+    let (_, refusals) = crm.vault.ticks_and_refusals(6);
+    assert!(refusals.iter().any(|refusal| refusal.word == words::COMPLIANCE_ASKS), "{refusals:?}");
+    assert!(crm.vault.open_asks().is_empty() && crm.sent() == 0, "nothing was asked and nothing left");
+    let outgoing = crm.stored().into_iter().filter(|(key, _)| key.table.as_str().starts_with("mail.outgoing")).count();
+    assert_eq!(outgoing, 0, "no draft of mail's was written");
+}

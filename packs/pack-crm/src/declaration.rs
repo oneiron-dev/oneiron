@@ -19,8 +19,6 @@ pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 pub mod defaults {
     /// `presets/setting_keys.rs`: a "later" pauses a member for 60 days.
     pub const REPLY_SNOOZE_SECS: i64 = 5_184_000;
-    /// `stage/ladder.rs`: the wait after a no-show before the next step, three days.
-    pub const NO_SHOW_BUMP_AFTER_SECS: i64 = 259_200;
     /// `enrollment/program.rs` lines 225 to 234: the bounds of a step's channel name, arm label and mail subject.
     pub const STEP_CHANNEL_MAX_BYTES: i64 = 512;
     pub const STEP_ARM_MAX_BYTES: i64 = 64;
@@ -43,7 +41,6 @@ pub mod leans {
     pub const MAIL_ACCOUNT_LIST: Name = Name::new("mail.account.list");
     pub const MAIL_DRAFT_PUT: Name = Name::new("mail.draft.put");
     pub const MAIL_DRAFT_READ: Name = Name::new("mail.draft.read");
-    pub const MAIL_DRAFT_DISCARD: Name = Name::new("mail.draft.discard");
     pub const MAIL_MESSAGE_SEND: Name = Name::new("mail.message.send");
     /// The core's predicate of the claim that an address reaches a contact: where a member's address is read.
     pub const CONTACT_ADDRESS: Name = Name::new("memory.contact.address");
@@ -78,7 +75,7 @@ pub fn declaration() -> Declaration {
     // The work no person starts: the hearing, the wake of a pause, the firing of a due entry. And the verbs of
     // other packs a step's send calls from inside its act: the Gate asks every holder on the way of a nested call
     // for the verb's power, the pack among them.
-    let of_others = [leans::SAVEDQUERY_CHANGES, leans::COMPLIANCE_JUDGE, leans::MAIL_ACCOUNT_LIST, leans::MAIL_DRAFT_PUT, leans::MAIL_DRAFT_READ, leans::MAIL_DRAFT_DISCARD, leans::MAIL_MESSAGE_SEND];
+    let of_others = [leans::SAVEDQUERY_CHANGES, leans::COMPLIANCE_JUDGE, leans::MAIL_ACCOUNT_LIST, leans::MAIL_DRAFT_PUT, leans::MAIL_DRAFT_READ, leans::MAIL_MESSAGE_SEND];
     d.grant_asked = GrantAsked { powers: [verbs::ENROL, verbs::ENROL_SCAN, verbs::MEMBER_WAKE, verbs::STEP_DUE, core_pack_api::decls::grant::powers::READ].into_iter().chain(of_others).collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
@@ -165,7 +162,6 @@ fn declared_keys() -> Vec<KeyDecl> {
     let int = |name: Name, value: i64| KeyDecl::new(name, Value::Int(value), Value::Int(value), CompareRule::NotComparable);
     vec![
         int(keys::REPLY_SNOOZE_SECS, REPLY_SNOOZE_SECS),
-        int(keys::NO_SHOW_BUMP_AFTER_SECS, NO_SHOW_BUMP_AFTER_SECS),
         int(keys::STEP_CHANNEL_MAX_BYTES, STEP_CHANNEL_MAX_BYTES),
         int(keys::STEP_ARM_MAX_BYTES, STEP_ARM_MAX_BYTES),
         int(keys::STEP_SUBJECT_MAX_BYTES, STEP_SUBJECT_MAX_BYTES),
