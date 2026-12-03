@@ -248,10 +248,10 @@ fn an_entity_is_served_by_its_label_and_its_long_document_is_not_counted() {
     assert_eq!(reply.rows.iter().map(|row| (row.key.clone(), row.text.as_str())).collect::<Vec<_>>(), vec![(heron.0, "the heron")], "cut: {:?}", reply.cut);
 }
 
-/// A Continue offers again, first, the rows the reader's budget cut (they were not served); only a row served is
-/// passed over for good.
+/// A Continue offers again, first, the rows the reader's budget cut (they were not served); a row served is passed
+/// over for good, and so is a row the budget cut on two steps running: a third step neither serves nor names it.
 #[test]
-fn a_continue_offers_again_first_the_rows_the_reader_budget_cut() {
+fn a_continue_offers_again_first_the_rows_the_reader_budget_cut_and_passes_over_one_cut_twice() {
     let long = (RowKey::new(TABLE_ENTITY, id(b"long").to_stored().to_vec()), entity("memory.entity", &"heron ".repeat(40), &[]));
     let short = |name: &[u8]| (RowKey::new(TABLE_ENTITY, id(name).to_stored().to_vec()), entity("memory.entity", "a heron", &[]));
     let (b, c) = (short(b"b"), short(b"c"));
@@ -262,6 +262,8 @@ fn a_continue_offers_again_first_the_rows_the_reader_budget_cut() {
     let next = super::step::step(&cx(), &NoRows, &core, &StepArgs { handle: first.handle, step: Step::Continue }).expect("a continue");
     assert_eq!(next.rows.iter().map(|row| row.key.clone()).collect::<Vec<_>>(), vec![c.0.clone()], "the row not yet served");
     assert!(next.cut.iter().any(|cut| cut.key == long.0 && cut.why == CutWhy::ReaderBudget), "the row the budget cut is offered again: {:?}", next.cut);
+    let third = super::step::step(&cx(), &NoRows, &core, &StepArgs { handle: next.handle, step: Step::Continue }).expect("a continue");
+    assert!(third.rows.iter().all(|row| row.key != long.0) && third.cut.iter().all(|cut| cut.key != long.0), "cut twice, passed over: {:?}", third.cut);
 }
 
 /// A reply whose every row the reader's budget cut does not say `full`: it is `degraded`, empty for
