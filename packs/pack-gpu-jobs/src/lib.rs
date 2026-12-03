@@ -339,6 +339,8 @@ pub mod words {
     pub const DRAIN_NOT_CLEARABLE: Name = Name::new("gpu.drain_not_clearable");
     /// The answer of a port's filler does not read as the port's form.
     pub const PORT_ANSWER_UNREADABLE: Name = Name::new("gpu.port_answer_unreadable");
+    /// A call of a port names the row its request was made from, and this act is not shown that row: nothing is sent.
+    pub const PORT_ROW_NOT_SHOWN: Name = Name::new("gpu.port_row_not_shown");
 
     pub const ALL: &[Name] = &[
         INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_WORKLOAD, NO_SUCH_ORDER, NO_SUCH_ATTEMPT, NO_SUCH_BOX, NO_SUCH_MACHINE,
@@ -348,7 +350,7 @@ pub mod words {
         RESUMABLE_ONLY, WARM_INPUT_ABSENT, AFTER_ORDER, CAP_FULL, RETRY_NOT_BEFORE, ATTEMPT_OPEN, ATTEMPT_UNCONFIRMED, WAIT_OVER,
         NO_ACCOUNT, BOX_HAS_NO_END, NOT_THE_ORDERS_LINE, BOX_STANDS, QUOTE_SHORT, AMOUNT_NOT_THE_QUOTE, QUOTE_STALE, RENT_TERMS_CHANGED, RENT_LABEL_MALFORMED, RENT_DELETE_FAILED, KEY_OF_ANOTHER_ORDER, NO_ORDER_UNDER_KEY, OUTPUTS_NOT_HELD, WRITE_OFF_TOO_EARLY, NEVER_STARTED,
         START_WINDOW_PASSED, LOST, EXITED, MEMORY_LIMIT, DISK_LIMIT, TIME_LIMIT, STOPPED, REVOKED, OUTPUT_MISMATCH, OUTPUT_GONE, WRITTEN_OFF,
-        DRAIN_NOT_CLEARABLE, PORT_ANSWER_UNREADABLE,
+        DRAIN_NOT_CLEARABLE, PORT_ANSWER_UNREADABLE, PORT_ROW_NOT_SHOWN,
     ];
 }
 
