@@ -108,15 +108,17 @@ pub mod verbs {
 /// Its jobs, each also a write verb of the same name.
 pub mod jobs {
     use core_pack_api::base::register::Name;
-    /// Deletes lapsed holds, at `booking.hold.sweep_every_secs`.
+    /// Deletes lapsed holds, at `booking.hold.sweep_every`.
     pub const HOLD_SWEEP: Name = Name::new("booking.hold.sweep");
-    /// NOT DECLARED in this version, with the two below. Armed for one checkout at its lease's end: voids an
+    /// The entry that hears `calendar`'s changes of an event that carries a booking: a cancel said in calendar, a
+    /// new time.
+    pub const HEARD: Name = Name::new("booking.heard");
+    /// NOT DECLARED in this version, with the next. Armed for one checkout at its lease's end: voids an
     /// authorisation that was not confirmed.
     pub const CHECKOUT_EXPIRE: Name = Name::new("booking.checkout.expire");
     /// Does what is owed on a deposit (capture, void, refund) and looks up what is unknown.
     pub const DEPOSIT_SETTLE: Name = Name::new("booking.deposit.settle");
-    /// The entry that hears `calendar`'s changes of an event that carries a booking.
-    pub const HEARD: Name = Name::new("booking.heard");
+
 }
 
 /// Its kinds of work, each also a write verb of the same name that only the core calls.
@@ -162,6 +164,10 @@ pub mod calendar {
     pub const INVITE_SEND: Name = Name::new("calendar.invite.send");
     /// `calendar.read`: in `EventRef`, out `EventSeen`.
     pub const READ: Name = Name::new("calendar.read");
+    /// Heard: `<confirmed|cancelled>;<basis>;<UNIX seconds>`, a claim on the event.
+    pub const STATUS: Name = Name::new("calendar.status");
+    /// Heard: the wall time as said, a claim on the event.
+    pub const WALL_TIME: Name = Name::new("calendar.wall_time");
 }
 
 /// Its Setting keys, each with today's number from the old code.

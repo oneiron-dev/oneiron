@@ -3,6 +3,7 @@
 //! sentence. Every test runs with the REAL pack `calendar` installed beside this one.
 
 mod doors;
+mod hearing;
 mod moves;
 mod readers;
 mod real_calendar;

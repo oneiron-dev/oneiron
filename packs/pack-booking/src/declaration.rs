@@ -44,14 +44,20 @@ pub fn declaration() -> Declaration {
     d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }, EffectDecl { name: effects::SHOWN_TO_PUBLIC, guarded: true }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
-    d.jobs = vec![JobDecl::new(jobs::HOLD_SWEEP, When::Setting(keys::HOLD_SWEEP_EVERY)).on_the_home_machine().may_be_taken_again().under_power(jobs::HOLD_SWEEP)];
+    d.jobs = vec![
+        JobDecl::new(jobs::HOLD_SWEEP, When::Setting(keys::HOLD_SWEEP_EVERY)).on_the_home_machine().may_be_taken_again().under_power(jobs::HOLD_SWEEP),
+        JobDecl::hearing(jobs::HEARD).under_power(jobs::HEARD),
+    ];
+    // What `calendar` says of an event that carries a booking: the event itself, a status (a cancel said in
+    // calendar, with its basis), a new wall time. Only changes after the install are told.
+    d.hears = vec![calendar::EVENT, calendar::STATUS, calendar::WALL_TIME];
     d.work = vec![WorkDecl::new(work::FACTS_STATE)];
     d.ports_offered = vec![payment_port()];
     // The Grant it asks for itself: its sweep and its work, with the read and the work that show them their
     // rows, and the four verbs of `calendar` its body calls inside a caller's act (every holder on the way of a
     // nested call holds the called verb's power). Nothing that sends.
     d.grant_asked = GrantAsked {
-        powers: [jobs::HOLD_SWEEP, work::FACTS_STATE, powers::READ, powers::WORK, calendar::BUSY, calendar::READ, calendar::EVENT_PUT, calendar::EVENT_CANCEL].into_iter().collect(),
+        powers: [jobs::HOLD_SWEEP, jobs::HEARD, work::FACTS_STATE, powers::READ, powers::WORK, calendar::BUSY, calendar::READ, calendar::EVENT_PUT, calendar::EVENT_CANCEL].into_iter().collect(),
     };
     d.words = Words {
         purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(),
@@ -125,7 +131,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::PAGE_UNPUBLISH, form::PAGE_REF, form::PAGE_STORED, Undo::ByVerb { verb: verbs::PAGE_PUBLISH }),
         // The sweep's verb: the body refuses any call but the pack's own firing.
         write(jobs::HOLD_SWEEP, form::CORE_FRAME, form::COUNT, Undo::Unstated),
-        // The entry of the pack's work: only the core calls it.
+        // The entry that hears, and the entry of the pack's work: only the core calls them.
+        VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(jobs::HEARD, form::CORE_FRAME, form::COUNT, STANDING_GRANT_WORK, Undo::Unstated, &fx) },
         VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(work::FACTS_STATE, form::CORE_FRAME, form::COUNT, STANDING_GRANT_WORK, Undo::Unstated, &fx) },
     ]
 }

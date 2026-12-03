@@ -14,10 +14,10 @@ use crate::event_type::EventType;
 use crate::{calendar, keys, kinds, purposes, receipts, words, work};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{BeliefState, ClaimBody, ClaimId, EntityId, Filter, NewClaim, Source, Stake, TABLE_CLAIM, WriteContext, WriterClass};
+use core_pack_api::rows::memory::{BeliefState, ClaimBody, ClaimId, EntityId, Filter, NewClaim, Source, Stake, TABLE_CLAIM, WriteContext, WriterClass, claim_of_key};
 use core_pack_api::rows::scope::{Place, Window, level};
-use core_pack_api::rows::store::Batch;
-use core_pack_api::{ActInput, Answer, InnerCall, WorkTry};
+use core_pack_api::rows::store::{Batch, Draft};
+use core_pack_api::{ActInput, Answer, HeardChanges, HeardHow, InnerCall, WorkTry};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -260,22 +260,67 @@ impl BookingBody {
         }
         let written: EventPutOutput = calendar_call(call, &calendar::EVENT_CANCEL, &EventRef { event: ask.booking })?;
         let (state, said) = if by_owner { (BookingState::CancelledByHost, "cancelled;host") } else { (BookingState::CancelledByVisitor, "cancelled;visitor") };
+        let after = BookingSeen { state, revision: written.revision, ..booking };
+        let batch = self.cancel_status(call, call.cx.place, ask.booking, said)?.put(row(call, booking_key(ask.booking), kinds::BOOKING, &after)?);
+        Ok(done(&Cancelled { booking: ask.booking, revision: written.revision, refund_owed_minor: 0 }, batch).ending_in(receipts::CANCELLED))
+    }
+
+    /// The cancel's status as a claim on the event, the newest in force: every earlier status that still stands,
+    /// approved or waiting for approval (the pack's own work states a machine's claim, which lands proposed), is
+    /// withdrawn in the same batch, so none is left to be accepted after the cancel.
+    fn cancel_status(&self, call: &Call, place: Place, event: Id, said: &str) -> Result<Batch, Refusal> {
         let writer = call.writer()?;
-        // The status in force is the newest claim: the earlier ones are withdrawn in the same batch.
         let origin = [call.cx.act.to_stored().as_slice(), b"/", kinds::STATUS.as_str().as_bytes()].concat();
-        let mut batch = self.state_fact(call, &writer, call.cx.place, ask.booking, kinds::STATUS, said.to_owned(), origin)?;
+        let mut batch = self.state_fact(call, &writer, place, event, kinds::STATUS, said.to_owned(), origin)?;
         let filter = Filter { kinds: vec![kinds::STATUS], ..Filter::default() };
-        for earlier in call.core.memory().read_rows_after(call.view, &TABLE_CLAIM, &filter, &ask.booking.to_stored(), None, 0) {
-            // Every earlier status that still stands, approved or waiting for approval (the pack's own work
-            // states a machine's claim, which lands proposed): none is left to be accepted after the cancel.
-            let stands = earlier.row.read::<ClaimBody>().is_some_and(|claim| claim.subject == EntityId(ask.booking) && claim.belief == BeliefState::Believed);
+        for earlier in call.core.memory().read_rows_after(call.view, &TABLE_CLAIM, &filter, &event.to_stored(), None, 0) {
+            let stands = earlier.row.read::<ClaimBody>().is_some_and(|claim| claim.subject == EntityId(event) && claim.belief == BeliefState::Believed);
             if stands {
                 batch = batch.and(call.core.memory().withdraw_claim(call.view, &writer, &earlier.key)?);
             }
         }
-        let after = BookingSeen { state, revision: written.revision, ..booking };
-        batch = batch.put(row(call, booking_key(ask.booking), kinds::BOOKING, &after)?);
-        Ok(done(&Cancelled { booking: ask.booking, revision: written.revision, refund_owed_minor: 0 }, batch).ending_in(receipts::CANCELLED))
+        Ok(batch)
+    }
+
+    /// The entry that hears `calendar`: for each heard event that carries a confirmed booking, the event is read
+    /// again at the booking's place. A cancel said in calendar (the host's, by hand or from his calendar's own
+    /// service) cancels the booking; a new time moves the booking's row. The booking's own moves are heard too and
+    /// change nothing: the row already says what calendar says. An erase needs no word here: the rows go with the
+    /// event.
+    pub(super) fn heard(&self, call: &Call, input: &[u8]) -> Result<Answer, Refusal> {
+        own_firing(call.cx)?;
+        let heard = HeardChanges::read(input)?;
+        let mut events: Vec<Id> = Vec::new();
+        for change in heard.changes.iter().filter(|change| !matches!(change.how, HeardHow::Erased | HeardHow::Archived)) {
+            let event = if change.kind == calendar::EVENT { Id::from_stored(&change.key.key) } else { claim_of_key(&change.key).map(|(EntityId(event), _)| event) };
+            events.extend(event.filter(|event| !events.contains(event)));
+        }
+        let mut batch = Batch::new();
+        let mut changed: u64 = 0;
+        for event in events {
+            let Some(kept) = call.view.get(&booking_key(event)) else { continue };
+            let Some(booking) = kept.read_in_form::<BookingSeen>().ok().filter(|booking| booking.state == BookingState::Confirmed) else { continue };
+            let seen: EventSeen = match call.core.call_verb(&calendar::READ, &ActInput { place: Some(kept.place), args: encode(&EventRef { event }), ..ActInput::default() }.encode()) {
+                InnerCall::Done(bytes) => postcard::from_bytes(&bytes).map_err(|_| calendar_no_answer("the answer of calendar.read does not read"))?,
+                // Calendar's own word: the event is not there at that place. Its erase takes the rows.
+                InnerCall::Refused(refusal) if refusal.word.as_str().starts_with("calendar.") => continue,
+                // No answer confirms nothing: the stretch is refused and told again.
+                _ => return Err(calendar_no_answer("calendar.read gave no answer about a heard event that carries a booking")),
+            };
+            let after = if seen.status == StatusSaid::Cancelled {
+                batch = batch.and(self.cancel_status(call, kept.place, event, "cancelled;host")?);
+                BookingSeen { state: BookingState::CancelledByHost, revision: seen.revision, ..booking }
+            } else {
+                match seen.span_utc {
+                    Some((first, last)) if (first, last.saturating_add(1)) != (booking.start_utc, booking.end_utc) => BookingSeen { start_utc: first, end_utc: last.saturating_add(1), revision: seen.revision, ..booking },
+                    _ => continue,
+                }
+            };
+            let draft = Draft::in_form(booking_key(event), kinds::BOOKING, kept.place, &after).map_err(|_| super::unreadable("a row of the pack"))?;
+            batch = batch.put(draft);
+            changed += 1;
+        }
+        Ok(done(&changed, batch))
     }
 
     /// The job `booking.hold.sweep`: deletes lapsed holds. A hold that became a booking goes at its own end too.

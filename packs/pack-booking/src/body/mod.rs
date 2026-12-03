@@ -244,6 +244,7 @@ impl CompiledBody for BookingBody {
             n if n == &verbs::PAGE_UNPUBLISH => self.page_unpublish(&call, self.args(n, cx, input)?),
             n if n == &jobs::HOLD_SWEEP => self.hold_sweep(&call),
             n if n == &work::FACTS_STATE => self.facts_state(&call, input),
+            n if n == &jobs::HEARD => self.heard(&call, input),
             other => Err(no_such_entry(other)),
         }
     }
