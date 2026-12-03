@@ -6,11 +6,24 @@ draft takes no source for a recipient, so an erase of the event leaves the addre
 allow a sourced recipient: the confirm, the move, the cancel and the hearing arm no send; the job
 `booking.invite.send` finds nothing and calls nothing; no draft is made and `calendar.invite.send` is never called
 (`invite::while_the_invitation_is_closed_...` counts it: none). A page that names a mail account
-(`PageTerms::invite_from`) is accepted and the name is kept, pinned on the booking's row; nothing is sent. The
-invitation's code (`body/invite.rs`, the arming lines in `body/moves.rs`) stays in the tree behind
-`INVITATION_OPEN`, unreached, and its declarations stand for it. Every sentence below that tells of an invitation
-sent tells of that kept code: its invitation part is NOT PASSED with MAIL-RECIPIENT-SOURCE. The word is declared and
-no verb of this version refuses with it (the page is accepted). `booking.read` answers `BookingShown` (the first
+(`PageTerms::invite_from`) is REFUSED at its put and at its publish with `booking.invitation_not_offered`, before
+anything is written, as a paid event type is: the host is told that no invitation goes, and the name is not kept
+(`invite::while_the_invitation_is_closed_a_page_that_names_a_mail_account_is_refused_at_its_put_...`; measured
+before the third mend: the put was accepted). The publish's check covers a page an earlier version kept with a
+name; no door of this version can write one, so the publish's refusal has no door of its own. While closed the
+Grant asks none of the invitation's powers (the pack's job `booking.invite.send`, `calendar.invite.send`, mail's six
+verbs), the job and its verb are not declared, and no verb declares `booking.invitation_armed` or
+`booking.sent_outside` (`src/tests.rs`, `while_the_invitation_is_closed_the_grant_asks_none_of_its_powers_...`;
+red before the mend). The invitation's code (`body/invite.rs`, the arming lines in `body/moves.rs`, the declaration's
+lines under `if INVITATION_OPEN`) stays in the tree behind `INVITATION_OPEN`, unreached. Every sentence below that
+tells of an invitation sent tells of that kept code: its invitation part is NOT PASSED with MAIL-RECIPIENT-SOURCE.
+WHOSE NEED MAIL-RECIPIENT-SOURCE IS: mail's AND the core's. The booker's address reaches `calendar.invite.send` only
+in the frame, as the core's `Recipient` (core-pack-api, `body.rs`: a role and an address, no source); calendar's
+`InviteArgs` carries no recipient. So mail's `DraftArgs` taking a source for each recipient (mail's names) is not
+enough alone: calendar cannot hand a source on that it is never given. The core's `Recipient` must carry the row the
+address was read from (filed as RECIPIENT-SOURCE in `CORE-CHANGE-REQUESTS.md`), or calendar must take the caller's
+`binds` as the sources of its recipients (calendar's choice, in its names). The pack names the booking's row in
+`binds` already (`body/invite.rs`). `booking.read` answers `BookingShown` (the first
 ten fields of the row's form: ids, states and moments): never the booker's address, never the pinned account; the
 address stands on the booking's own row alone, which goes with the event's erase. A move puts the event at the
 instants it checked (a UTC instant, in no zone), whatever time kind the host gave the event in calendar since
@@ -18,6 +31,11 @@ instants it checked (a UTC instant, in no zone), whatever time kind the host gav
 A booked event the host made a SERIES in calendar (a rule on it) is not moved by a press: `booking.not_movable`,
 nothing written (`moves::a_booked_event_the_host_made_a_series_in_calendar_...`; measured before the mend: the move
 went through and the series stood on another booking's hour the next day). The host moves his series in calendar.
+Nor is it CANCELLED by a press, the visitor's token or the host's: `calendar.event.cancel` ends the whole event,
+rule and all, and calendar's names offer no cancel of one occurrence, so `booking.cancel` answers
+`booking.not_movable` and writes nothing (`moves::a_booked_event_the_host_made_a_series_in_calendar_is_not_cancelled_...`;
+measured before the third mend: the visitor's press answered `booking.cancelled` and ended every later occurrence
+of the host's series). The host cancels his series in calendar.
 
 THE MONEY PATH IS CLOSED UNTIL G58. A paid event type (one whose terms ask a deposit) is refused with
 `booking.deposit_not_offered` at the page's put and at its publish, and wherever a press would reach one;
@@ -58,7 +76,7 @@ kept nowhere; and the doors that proved less than their names, renamed or made t
 | 3 | PASSED IN PART | `doors::a_press_by_a_holder_of_the_power_with_a_forged_page_token_writes_nothing_and_leaves_a_refusals_receipt_and_a_read_of_slots_has_no_field_of_an_event`. NOT PASSED: the same at a VISITOR's door, and "a good one leaves a receipt that names the door" (G24, G36: no door admits a press that proves a token; a press is a call of a holder of the verb's power). |
 | 4 | NOT PASSED with G58 (CLOSED) | THE MONEY PATH IS CLOSED. The close itself: `deposits::a_page_that_offers_a_paid_event_type_is_refused_at_its_put_and_at_its_publish_with_deposit_not_offered_a_type_that_turns_paid_after_the_publish_is_not_offered_and_the_payment_filler_is_never_called`. |
 | 5 | NOT PASSED with G58 (CLOSED) | The close: `deposits::the_checkout_the_owners_return_and_the_naming_of_a_filler_answer_deposit_not_offered_the_deposits_settle_job_fires_and_writes_nothing_and_the_payment_filler_is_never_called`. |
-| 6 | The state: PASSED. The amounts: NOT PASSED with G58 (CLOSED) | `hearing::a_hosts_cancel_heard_from_calendar_and_a_visitors_cancel_in_both_orders_give_one_cancel`: the host's cancel said in calendar and heard, then the visitor's; and the visitor's first, then the host's own cancel said in calendar and heard: one cancel each way, nothing written by the second. NOT PASSED: "one owed amount", and "an echo of the owner's own cancel owes nothing" (#10364: the echo is an import of calendar's from a far calendar; no door here makes one). |
+| 6 | The state: PASSED. The amounts: NOT PASSED with G58 (CLOSED) | `hearing::a_hosts_cancel_heard_from_calendar_and_a_visitors_cancel_in_both_orders_give_one_cancel`: the host's cancel said in calendar and heard, then the visitor's; and the visitor's first, then the host's own cancel said in calendar and heard: one cancel each way, nothing written by the second. A booked event the host made a series is cancelled by no press (`moves::a_booked_event_the_host_made_a_series_in_calendar_is_not_cancelled_by_a_press_and_nothing_is_written`). NOT PASSED: "one owed amount", and "an echo of the owner's own cancel owes nothing" (#10364: the echo is an import of calendar's from a far calendar; no door here makes one). |
 | 7 | NOT PASSED: not built | The waitlist (two kinds, three verbs, one job; the reading's line 24). It needs G24 and G39 for the claim link. |
 | 8 | PASSED IN PART | `readers::a_member_with_no_power_at_the_pages_place_reads_no_hold_token_or_booking_and_the_erase_of_the_event_takes_its_claims_its_booking_row_with_the_pinned_recipient_and_its_tokens`: no power in the place; the powers in another place; the erase with the body switched off, proved by a scan of every stored row for the booker's address (the booking's row now holds it: it goes with the event) and the event's id. NOT PASSED: the deposit's row and "the erase is refused with a named Setting while a refund is owed" (G58, CLOSED; then BOOK-N4); "in the erase's commit" is the core's erase. |
 | 9 | PASSED IN PART | A secret leaving: no row of ANY table keeps a link (the door of sentence 2 scans every table for the page's, the holds', the cancel and the move token, the Gate's tables included: `answer_not_kept` on publish, hold and confirm). NOT PASSED: "a refund holds on the deposit's line before the port call" (G58, CLOSED); "no payment key" (no payment is made: CLOSED); "with the page's line empty `booking.constraint.parse` makes no model call" (the verb is not built; G153, MW-1); "a lapsed hold is the only row lost at a hand-over" (G107, no second machine tried). |
