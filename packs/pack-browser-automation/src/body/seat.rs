@@ -5,7 +5,7 @@
 //! lock and lease (the run's claim), the start of the guest (the runner's port), the notification rows (the ask
 //! is to be an item of the pack `vault-views`; today its reason is a record of the run).
 
-use super::{BrowserBody, agent_has, done, is_human, not_held_by_another, seat_key, seat_row, step_state_prefix, write_context};
+use super::{BrowserBody, agent_has, done, is_human, not_held_by_another, seat_key, seat_row, source_of, step_state_prefix, write_context};
 use crate::declaration::defaults::{ENGINE_FULL, ENGINE_LIGHT};
 use crate::effect_class::EFFECT_CLASSES;
 use crate::forms::views::ActivityAddArgs;
@@ -15,7 +15,7 @@ use crate::press::strictness;
 use crate::{keys, kinds, purposes, verbs, views, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{Filter, NewRecord, RecordBody, RecordId, Source, TABLE_RECORD, WriterClass, record_key};
+use core_pack_api::rows::memory::{Filter, NewRecord, RecordBody, RecordId, TABLE_RECORD, record_key};
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, View};
@@ -59,8 +59,9 @@ pub(super) fn open(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &
     let engine = args.engine.or(first).filter(|engine| [ENGINE_LIGHT, ENGINE_FULL].contains(&engine.as_str()));
     let engine = engine.ok_or_else(|| Refusal::new(words::INPUT_UNREADABLE, "a browser seat starts on the engine `light` or `full`"))?;
     let fields = BTreeMap::from([("verb".to_string(), verbs::OPEN.as_str().to_string()), ("engine".to_string(), engine.as_str().to_string())]);
-    let run = NewRecord { place: cx.place, text: "a browser seat was opened".into(), fields, source: Source::Observed, level: level::PRIVATE, written_from: Vec::new(), origin: cx.act.to_stored().to_vec() };
-    let (RecordId(seat), batch) = core.memory().put_record(view, body.kind(&kinds::STEP), &write_context(cx, core), run)?;
+    let writer = write_context(cx, core);
+    let run = NewRecord { place: cx.place, text: "a browser seat was opened".into(), fields, source: source_of(&writer, false), level: level::PRIVATE, written_from: Vec::new(), origin: cx.act.to_stored().to_vec() };
+    let (RecordId(seat), batch) = core.memory().put_record(view, body.kind(&kinds::STEP), &writer, run)?;
     let for_whom = (cx.for_whom.id != cx.actor.id).then_some(cx.for_whom.id);
     let row = SeatRow { engine, holder: SeatHolder::Agent, state: words::OPENED, opener: cx.actor.id, for_whom, opened_at: cx.at, asked_at: None, taken_at: None, signed_in: Vec::new(), handed_back_at: None };
     let seat_put = put_seat(body, cx, view, core, seat, cx.place, Expected::Absent, &row, &batch)?;
@@ -103,10 +104,10 @@ pub(super) fn offer(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: 
         return Err(Refusal::new(words::TOO_LARGE, format!("the reason of a takeover is one line of at most {REASON_BYTES_AT_MOST} bytes")));
     }
     let fields = BTreeMap::from([("verb".to_string(), verbs::TAKEOVER_OFFER.as_str().to_string())]);
-    // The reason is the caller's own words: a person's are stated, an agent's are generated.
+    // The reason is the caller's own words: a person's are stated, an agent's are generated, a pack's own work's
+    // are a tool's output.
     let writer = write_context(cx, core);
-    let source = if writer.writer.class == WriterClass::Human { Source::UserStated } else { Source::Generated };
-    let reason = NewRecord { place: stored.place, text: args.reason, fields, source, level: level::PRIVATE, written_from: vec![record_key(RecordId(args.seat))], origin: cx.act.to_stored().to_vec() };
+    let reason = NewRecord { place: stored.place, text: args.reason, fields, source: source_of(&writer, true), level: level::PRIVATE, written_from: vec![record_key(RecordId(args.seat))], origin: cx.act.to_stored().to_vec() };
     let (RecordId(reason), batch) = core.memory().put_record(view, body.kind(&kinds::STEP), &writer, reason)?;
     (row.state, row.holder, row.asked_at) = (words::NEEDS_PERSON, SeatHolder::Awaited, Some(cx.at));
     // The ask is shown to the Owners by a piece of the pack's own work: the same seat and moment is one piece.
@@ -241,8 +242,9 @@ pub(super) fn site_action_put(body: &BrowserBody, cx: &ActContext, view: &dyn Vi
     if cx.actor_is_owner(&core.owners().unwrap_or_default()) && !core.called_by_a_body() {
         fields.insert(LISTED_BY.to_string(), BY_OWNER.to_string());
     }
-    let new = NewRecord { place: cx.place, text: format!("{control} at {origin}"), fields, source: Source::UserStated, level: level::PRIVATE, written_from: Vec::new(), origin: cx.act.to_stored().to_vec() };
-    let (RecordId(action), batch) = core.memory().put_record(view, body.kind(&kinds::SITE_ACTION), &write_context(cx, core), new)?;
+    let writer = write_context(cx, core);
+    let new = NewRecord { place: cx.place, text: format!("{control} at {origin}"), fields, source: source_of(&writer, true), level: level::PRIVATE, written_from: Vec::new(), origin: cx.act.to_stored().to_vec() };
+    let (RecordId(action), batch) = core.memory().put_record(view, body.kind(&kinds::SITE_ACTION), &writer, new)?;
     done(&SiteActionPut { action }, batch)
 }
 
