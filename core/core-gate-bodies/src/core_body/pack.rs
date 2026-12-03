@@ -757,6 +757,58 @@ mod tests {
         assert!(output::<CatalogueAnswer>(&b.call(&RECORD_VERDICT, core, world(), &passed).unwrap()).warnings.is_empty(), "a passing verdict warns of nothing");
     }
 
+    /// The hold is the Owner's (risky): a person who is not the Owner and holds no Grant naming the key is refused
+    /// setting it, with the word that names what would let it through; the Owner sets it.
+    #[test]
+    fn a_person_who_is_not_the_owner_and_holds_no_grant_naming_the_hold_is_refused_setting_it() {
+        let mut b = Bench::new();
+        let owner = b.person("owner", PersonKind::Human);
+        let member = b.person("member", PersonKind::Human);
+        b.owner(owner);
+        let on = core_decls::setting::SlotValue { key: HOLD_CODE, place: core_setting::SettingPlace::Vault, value: core_decls::setting::Value::Bool(true) };
+        assert_eq!(b.call(&super::super::setting::SET, member, world(), &on).unwrap_err().word, core_setting::words::RISKY_NEEDS_OWNER);
+        hold_on(&mut b, owner);
+    }
+
+    /// An unreadable value of the hold reads ON: code an install brings then waits as a candidate, with no warning.
+    #[test]
+    fn an_unreadable_value_of_the_hold_reads_on_and_code_lands_as_a_candidate() {
+        let mut b = Bench::new();
+        let owner = b.person("owner", PersonKind::Human);
+        b.owner(owner);
+        let slot = core_setting::value_row_key(&HOLD_CODE, &core_setting::SettingPlace::Vault);
+        b.apply(owner.id, Batch::new().put(core_rows::store::Draft::new(slot, core_setting::KIND_VALUE, world(), vec![0xff, 0x00, 0xfe]))).unwrap();
+        let tasks = asking("tasks", "tasks.task", BodyForm::Compiled);
+        let installed: CatalogueAnswer = output(&b.call_raw(&pv::INSTALL, owner, world(), tasks.encode()).unwrap());
+        assert_eq!((installed.row.map(|r| r.state), installed.warnings), (Some(PackState::Candidate), vec![]));
+    }
+
+    /// A nested install (a pack's body calling `pack.install`, `called_by` set) reads the Owner's value of the hold, as
+    /// an install by a person's own hand does: with the hold on, its code waits as a candidate.
+    #[test]
+    fn a_nested_install_reads_the_owners_value_of_the_hold() {
+        let mut b = Bench::new();
+        let owner = b.person("owner", PersonKind::Human);
+        b.owner(owner);
+        hold_on(&mut b, owner);
+        let tasks = asking("tasks", "tasks.task", BodyForm::Compiled);
+        let caller = Name::new("scouts");
+        let facts = crate::types::CoreFacts { called_by: Some(&caller), ..b.facts() };
+        let decl = pack_verb(&pv::INSTALL);
+        let frame = core_pack_api::ActInput { place: (decl.place == core_pack_api::PlaceFrom::Input).then_some(world()), args: tasks.encode(), ..Default::default() };
+        let cx = ActContext {
+            actor: owner,
+            for_whom: owner,
+            place: world(),
+            settings: [(core_grant::KEY_ROLE_TABLE, core_grant::default_role_table())].into_iter().collect(),
+            at: core_rows::scope::Moment(100),
+            act: super::super::testing::id("nested install"),
+            scope: b.scope_the_gate_hands(&owner, &world()),
+        };
+        let answer: CatalogueAnswer = output(&install(&cx, &b.store.snapshot(), &frame.encode(), &facts).expect("the nested install goes"));
+        assert_eq!((answer.row.map(|r| r.state), answer.warnings), (Some(PackState::Candidate), vec![]));
+    }
+
     /// Card T13 and the second reader's finding on the install's give: the pack's own Grant is given
     /// in the commit that brings the pack into force, as far as the one who makes the move may give by
     /// `grant.give`; the give is an effect of its own that the Gate can ask for; what is beyond is
