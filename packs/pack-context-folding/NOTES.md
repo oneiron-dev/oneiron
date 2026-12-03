@@ -41,10 +41,10 @@ no money guard of its own and offers no port that other packs fill.
 
 ## The three numbers after the eighth run (on the builders' machine, Thu 3 Dec)
 - Rust lines this run: src +201 -68 (owed_fold.rs +118 -39, window.rs +35 -21, mod.rs +19, the rest small); tests
-  +198 -43 (seven new doors). No old file is ported anew: the window's plan is the pre-ported `log_coverage.rs`
+  +238 -54 (seven new doors, two doors made stronger, the retry door's ask count read from the Gate). No old file is ported anew: the window's plan is the pre-ported `log_coverage.rs`
   (old `compaction/conversation/log/read_plan.rs`), now reached.
 - `cargo check -p pack-context-folding` after a warm one-line edit of `src/lib.rs`: 0.59 s (runs 0.59, 0.57, 0.61).
-  `tools/test_change.py`: 134 passed, 0 failed in 5.9 s (the fold binary 5.7 s; load about 15).
+  `tools/test_change.py`: 134 passed, 0 failed in 6.2 s (the fold binary 6.0 s; load about 17).
 
 ## The three numbers after the seventh run (on the builders' machine, Thu 3 Dec)
 - Rust lines this run: src +44 -25 (owed_fold.rs); tests +379 -236 (the default-policy doors moved to
@@ -373,8 +373,9 @@ The spine is 1,721 lines (of them 100 are the board's forms and 100 the hub's ca
 - MED 11, 12, 14, 15, 16, 17 (tests that prove less): 12 is answered in part (the redaction door now makes the
   Owner's next compact); 14's erase receipt, 11's frame refusal under the default policy, 15's unchanged bytes,
   16's loop door and 17 are not reached.
-- The second reading's LOWs of the seventh run (a door that reaches the body's caller guard; the doors for a
-  NO to each ask; `asked` counted from the Gate): not reached.
+- The second reading's LOWs of the seventh run: `asked` is now counted from the Gate (the open asks read after every
+  tick, run 8); a door that reaches the body's caller guard and the doors for a NO to each ask: not reached.
+- The outside reading's LOWs: 36 (person-shaped fixture names) mended in run 8; 32, 34, 35 not reached.
 
 ## Declared class and undo, where a reader may ask
 - `fold.stub.put` names `fold.unfold` as its undo (the brief's): the unfold brings the original back into the window,
