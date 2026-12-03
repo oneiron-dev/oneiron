@@ -1,15 +1,17 @@
 //! A wallet's recovery phrase in a write (BIP39, the English list).
-// PORTED FROM crates/oneiron/src/batch/secret_scan/shapes.rs (`mnemonic`, `segment_break`,
-// `list_word_index`, `phrase`) and shapes/phrase_run.rs: the rule is kept, the stream around it is
-// not (a write reaches the scan whole).
+// PORTED FROM crates/oneiron/src/batch/secret_scan/shapes.rs (`mnemonic`, `list_word_index`, `phrase`) in the old
+// repository: the list and the checksum are kept; the reader is the one reader of c-gate-18e.
 //
-// The rule: an exact count of list words (12, 15, 18, 21 or 24) whose last word carries a valid
-// BIP39 checksum, standing as its own segment. Text splits into segments at line breaks, clause and
-// sentence stops, commas, quotes, brackets and `=`. A phrase is one segment of only list words
-// (`words: a b c ...`, a quoted value), or a run of one-word segments (`1. a` `2. b` ..., `a, b,
-// c`, a JSON array), where a segment of only digits (a number of a list) does not break the run
-// and one more list word on either edge is a label. A run of list words inside a sentence is prose,
-// and a run with a wrong checksum is no wallet.
+// THE CONTRACT (a guard, not a proof). One reader over bytes (a stored body as it is, and each decoded string):
+// ASCII letter runs, case folded, are words; the bytes between two words are a GAP, whose class is its bytes with
+// each run of ASCII digits read as one 0 and each byte that is neither printable ASCII nor a blank read as one
+// framing byte; a gap of more than 6 bytes, or one that holds a non-ASCII letter, breaks. A UNIFORM RUN is a maximal
+// sequence of list words whose gaps have one class. Its first word may carry letters before it (a length byte that
+// is a letter, a field's last letters: the longest list word that ends them; a list word that starts with a capital
+// or follows a byte of framing is also read without its first letter), its last word letters after it (the longest list word that starts them). A PHRASE is the whole
+// run when its length is 12, 15, 18, 21 or 24 and the checksum holds, or a window of such a length at either end of
+// the run that leaves at most 2 of its words outside. Not promised: a phrase cut in pieces across rows, encoded, or
+// spelled with gaps of more than one class.
 
 use super::wordlist::WORDS;
 use sha2::{Digest, Sha256};
@@ -18,10 +20,6 @@ use sha2::{Digest, Sha256};
 const PHRASE_WORDS: [usize; 5] = [12, 15, 18, 21, 24];
 /// The longest word on the BIP39 English list.
 const MAX_LIST_WORD_LEN: usize = 8;
-
-fn segment_break(ch: char) -> bool {
-    matches!(ch, '\n' | '\r' | ':' | ';' | ',' | '.' | '!' | '?' | '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | '=' | '|')
-}
 
 fn list_word_index(word: &str) -> Option<u16> {
     if word.len() > MAX_LIST_WORD_LEN {
@@ -57,167 +55,194 @@ fn phrase(indices: &[u16]) -> bool {
     holds
 }
 
-/// One word of a segment: its list index and its byte span.
-type Word = (u16, usize, usize);
+/// A gap longer than this breaks a run.
+const MAX_GAP_BYTES: usize = 6;
+/// A run longer than this holds no window of the contract (24 words and 2 outside).
+const LONGEST_READ_RUN: usize = PHRASE_WORDS[4] + 2;
 
-/// One segment: its words when every word is a list word and nothing but blanks stands between
-/// them; `None` when it holds anything else. `numbering` marks a segment of digits and blanks only.
-struct Segment {
-    words: Option<Vec<Word>>,
-    numbering: bool,
+fn list_word_of(letters: &[u8]) -> Option<u16> {
+    std::str::from_utf8(letters).ok().and_then(list_word_index)
 }
 
-fn segment(text: &str, start: usize) -> Segment {
-    let mut words = Vec::new();
-    let (mut pure, mut digits) = (true, false);
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b.is_ascii_alphabetic() {
-            let from = i;
-            while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
-                i += 1;
-            }
-            match list_word_index(&text[from..i]) {
-                Some(index) => words.push((index, start + from, start + i)),
-                None => pure = false,
-            }
+/// One word: its span and its readings as a list word, each with the span it covers.
+#[derive(Clone, Copy)]
+struct Word {
+    /// Its letters are a list word.
+    whole: Option<u16>,
+    /// As a run's first word: the whole word (and the list word after its first letter when that may be a length
+    /// byte), or else the longest list word that ends its letters.
+    first: [Option<(u16, usize)>; 2],
+    /// As a run's last word: the whole word, or else the longest list word that starts its letters.
+    last: Option<(u16, usize)>,
+}
+
+/// The letters of the word being read: the first and the last [`MAX_LIST_WORD_LEN`], case folded.
+#[derive(Default)]
+struct Letters {
+    start: usize,
+    len: usize,
+    /// Its first letter may be a length byte: a capital, or a letter right after a byte of framing.
+    may_lead: bool,
+    head: [u8; MAX_LIST_WORD_LEN],
+    tail: [u8; MAX_LIST_WORD_LEN],
+}
+
+impl Letters {
+    fn push(&mut self, byte: u8, at: usize, before: Option<u8>) {
+        if self.len == 0 {
+            (self.start, self.may_lead) = (at, byte.is_ascii_uppercase() || before.is_some_and(|b| framing(b) == 0));
+        }
+        let lower = byte.to_ascii_lowercase();
+        if let Some(slot) = self.head.get_mut(self.len) {
+            *slot = lower;
+        }
+        self.tail.copy_within(1.., 0);
+        self.tail[MAX_LIST_WORD_LEN - 1] = lower;
+        self.len += 1;
+    }
+
+    fn word(&self, end: usize) -> Word {
+        let kept = self.len.min(MAX_LIST_WORD_LEN);
+        let (head, tail) = (&self.head[..kept], &self.tail[MAX_LIST_WORD_LEN - kept..]);
+        let whole = (self.len <= MAX_LIST_WORD_LEN).then(|| list_word_of(head)).flatten();
+        let ending = |k: usize| list_word_of(&tail[kept - k..]).map(|i| (i, end - k));
+        let first = match whole {
+            Some(i) => [Some((i, self.start)), (self.may_lead && kept > 3).then(|| ending(kept - 1)).flatten()],
+            None => [(3..=kept).rev().find_map(ending), None],
+        };
+        let last = whole.map(|i| (i, end)).or_else(|| (3..=kept).rev().find_map(|k| list_word_of(&head[..k]).map(|i| (i, self.start + k))));
+        Word { whole, first, last }
+    }
+}
+
+/// A byte of a gap as its class reads it: an ASCII digit as 0, printable ASCII and a blank as itself, any other byte
+/// (a length, a tag of the stored form, a byte of a non-ASCII sign) as 0x00, framing.
+fn framing(byte: u8) -> u8 {
+    match byte {
+        b'0'..=b'9' => b'0',
+        b'\t' | b'\n' | b'\r' | b' '..=b'~' => byte,
+        _ => 0,
+    }
+}
+
+/// A gap's class, or `None` when it breaks a run.
+type Class = ([u8; MAX_GAP_BYTES], usize);
+
+fn class_of(gap: &[u8], len: usize) -> Option<Class> {
+    if len > MAX_GAP_BYTES {
+        return None;
+    }
+    let mut class = ([0_u8; MAX_GAP_BYTES], 0);
+    for (i, &byte) in gap[..len].iter().enumerate() {
+        let letter = byte >= 0x80 && (2..=4).find_map(|k| gap[..len].get(i..i + k).and_then(|s| std::str::from_utf8(s).ok())).is_some_and(|s| s.chars().all(char::is_alphabetic));
+        if letter {
+            return None;
+        }
+        if byte.is_ascii_digit() && i > 0 && gap[i - 1].is_ascii_digit() {
             continue;
         }
-        if b.is_ascii_digit() {
-            digits = true;
-        } else if !matches!(b, b' ' | b'\t') {
-            pure = false;
-        }
-        i += 1;
+        class.0[class.1] = framing(byte);
+        class.1 += 1;
     }
-    let numbering = digits && pure && words.is_empty();
-    Segment { words: (pure && !digits).then_some(words), numbering }
+    Some(class)
 }
 
-/// The span of the first phrase-long window of `words` that is a phrase.
-fn phrase_in(words: &[Word]) -> Option<(usize, usize)> {
-    for len in PHRASE_WORDS.iter().rev() {
-        for window in words.windows(*len) {
-            let indices: Vec<u16> = window.iter().map(|w| w.0).collect();
-            if phrase(&indices) {
-                return Some((window[0].1, window[len - 1].2));
-            }
-        }
-    }
-    None
+/// The uniform run being read.
+#[derive(Default)]
+struct Run {
+    words: Vec<Word>,
+    class: Option<Class>,
+    /// It grew past [`LONGEST_READ_RUN`]: a list, no phrase.
+    long: bool,
 }
 
-/// Every recovery phrase of `text`, as byte spans, in order.
-pub(super) fn recovery_phrases(text: &str) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
-    // A run of one-word segments: its words, in order.
-    let mut run: Vec<Word> = Vec::new();
-    let close_run = |run: &mut Vec<Word>, out: &mut Vec<(usize, usize)>| {
-        if run.len() >= PHRASE_WORDS[0] && run.len() <= PHRASE_WORDS[4] + 2 {
-            out.extend(phrase_in(run));
+impl Run {
+    fn push(&mut self, word: Word) {
+        if self.words.len() >= LONGEST_READ_RUN {
+            (self.long, self.words) = (true, Vec::new());
         }
-        run.clear();
-    };
-    let mut start = 0;
-    for (at, ch) in text.char_indices().chain(std::iter::once((text.len(), '\n'))) {
-        if !segment_break(ch) {
-            continue;
-        }
-        let seg = segment(&text[start..at], start);
-        start = at + ch.len_utf8();
-        match seg.words {
-            // A segment of only list words, a phrase's length: a phrase standing alone.
-            Some(words) if words.len() > 1 => {
-                close_run(&mut run, &mut out);
-                if PHRASE_WORDS.contains(&words.len()) && phrase(&words.iter().map(|w| w.0).collect::<Vec<_>>()) {
-                    out.push((words[0].1, words[words.len() - 1].2));
+        self.words.push(word);
+    }
+
+    /// Ends the run and adds its phrase to `out`: the whole run, or a window at one end that leaves at most 2 words.
+    fn close(&mut self, out: &mut Vec<(usize, usize)>) {
+        let (words, long) = (std::mem::take(&mut self.words), std::mem::take(&mut self.long));
+        self.class = None;
+        let n = words.len();
+        for p in PHRASE_WORDS.into_iter().rev().filter(|&p| !long && p <= n && n - p <= 2) {
+            for at in [0, n - p] {
+                let (from, to) = (&words[at], &words[at + p - 1]);
+                // A word inside the run reads as its whole word only.
+                let firsts = if at == 0 { from.first } else { [from.first[0].filter(|_| from.whole.is_some()), None] };
+                let last = if at + p == n { to.last } else { to.last.filter(|_| to.whole.is_some()) };
+                let middle: Option<Vec<u16>> = words[at + 1..at + p - 1].iter().map(|w| w.whole).collect();
+                let (Some((last, end)), Some(middle)) = (last, middle) else { continue };
+                for (first, start) in firsts.into_iter().flatten() {
+                    let indices: Vec<u16> = std::iter::once(first).chain(middle.iter().copied()).chain(std::iter::once(last)).collect();
+                    if phrase(&indices) {
+                        out.push((start, end));
+                        return;
+                    }
                 }
             }
-            Some(words) if words.len() == 1 => run.push(words[0]),
-            // Blanks or a number between the words of a run: the run goes on.
-            Some(_) => {}
-            None if seg.numbering => {}
-            None => close_run(&mut run, &mut out),
         }
     }
-    close_run(&mut run, &mut out);
+}
+
+/// THE ONE READER: every recovery phrase of `bytes` by the contract (the head of this file), as byte spans, in order.
+/// It takes each byte once and keeps a gap of at most 7 bytes, a word's first and last 8 letters and a run of at most
+/// 26 words. It reads nothing but the bytes it is handed.
+pub(super) fn phrase_spans(bytes: impl IntoIterator<Item = u8>) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let (mut run, mut letters) = (Run::default(), Letters::default());
+    let (mut gap, mut gap_len) = ([0_u8; MAX_GAP_BYTES + 1], 0_usize);
+    let (mut at, mut before) = (0, None);
+    for byte in bytes.into_iter().chain(std::iter::once(b' ')) {
+        if byte.is_ascii_alphabetic() {
+            letters.push(byte, at, before);
+        } else {
+            if letters.len > 0 {
+                let word = letters.word(at);
+                let class = class_of(&gap, gap_len);
+                let joins = word.last.is_some() && class.is_some();
+                if joins && !run.words.is_empty() && run.class.is_none_or(|k| Some(k) == class) {
+                    run.push(word);
+                    run.class = class;
+                } else {
+                    // A word of another class starts a new run with the last word of this one.
+                    let shared = run.words.last().copied().filter(|_| joins);
+                    run.close(&mut out);
+                    if let Some(shared) = shared {
+                        run.words = vec![shared, word];
+                        run.class = class;
+                    } else if word.first[0].is_some() {
+                        run.words.push(word);
+                    }
+                }
+                // Letters after a list word end the run there; the list word ending them may start the next.
+                if word.whole.is_none() && (run.words.len() > 1 || run.long) {
+                    run.close(&mut out);
+                    if word.first[0].is_some() {
+                        run.words.push(word);
+                    }
+                }
+                (letters, gap_len) = (Letters::default(), 0);
+            }
+            if let Some(slot) = gap.get_mut(gap_len) {
+                *slot = byte;
+            }
+            gap_len += 1;
+        }
+        (at, before) = (at + 1, Some(byte));
+    }
+    run.close(&mut out);
     out.sort_unstable();
     out
 }
 
-/// The letters of one run as the finder keeps them: its length, its first and its last eight letters.
-#[derive(Default)]
-struct Run {
-    len: usize,
-    first: [u8; MAX_LIST_WORD_LEN],
-    last: [u8; MAX_LIST_WORD_LEN],
-}
-
-impl Run {
-    fn push(&mut self, letter: u8) {
-        if self.len < MAX_LIST_WORD_LEN {
-            self.first[self.len] = letter;
-        }
-        self.last.copy_within(1.., 0);
-        self.last[MAX_LIST_WORD_LEN - 1] = letter;
-        self.len += 1;
-    }
-    /// The run's list words of `k` letters for `k` from 3 to 8: `at_start` its first `k`, else its last `k`.
-    fn edge_words(&self, at_start: bool) -> impl Iterator<Item = u16> + '_ {
-        (3..=MAX_LIST_WORD_LEN.min(self.len.saturating_sub(1))).filter_map(move |k| {
-            let word = if at_start { &self.first[..k] } else { &self.last[MAX_LIST_WORD_LEN - k..] };
-            list_word_index(std::str::from_utf8(word).ok()?)
-        })
-    }
-}
-
-/// The framing-blind finder (the reading of c-gate-18b, HIGH and MED 1): whether `bytes` hold a recovery phrase,
-/// whatever framing stands around and between its words, read in one pass, each byte once. A word is a maximal run
-/// of ASCII lowercase letters; two words are neighbours when 1 to 3 other bytes stand between them (a blank, a
-/// length byte of any width, `","`); a phrase is 12, 15, 18, 21 or 24 neighbouring list words whose checksum holds.
-/// The phrase's first word may stand at the END of its run and its last word at the START of its run, so a letter
-/// glued to the phrase's outer edge (a length byte, the field before or after it) hides nothing. Nothing else is
-/// read: no segment, no framing, no position.
-pub(super) fn phrase_in_bytes(bytes: impl IntoIterator<Item = u8>) -> bool {
-    // The list words of whole runs since the last break, and words at a run's end that may head a phrase before
-    // `chain[at..]`.
-    let (mut chain, mut heads): (Vec<u16>, Vec<(usize, u16)>) = (Vec::new(), Vec::new());
-    let (mut run, mut gap) = (Run::default(), usize::MAX);
-    for byte in bytes.into_iter().chain(std::iter::once(b' ')) {
-        if byte.is_ascii_lowercase() {
-            run.push(byte);
-            continue;
-        }
-        if run.len > 0 {
-            if gap > 3 {
-                chain.clear();
-                heads.clear();
-            }
-            let whole = (run.len <= MAX_LIST_WORD_LEN).then(|| std::str::from_utf8(&run.first[..run.len]).ok().and_then(list_word_index)).flatten();
-            for end in whole.into_iter().chain(run.edge_words(true)) {
-                let tail = |from: usize| chain[from..].iter().copied().chain(std::iter::once(end));
-                let from_chain = PHRASE_WORDS.iter().filter_map(|len| chain.len().checked_sub(len - 1)).map(|from| tail(from).collect::<Vec<_>>());
-                let from_heads = heads.iter().filter(|(at, _)| PHRASE_WORDS.contains(&(chain.len() - at + 2))).map(|&(at, head)| std::iter::once(head).chain(tail(at)).collect());
-                if from_chain.chain(from_heads).any(|words: Vec<u16>| phrase(&words)) {
-                    return true;
-                }
-            }
-            match whole {
-                Some(word) => chain.push(word),
-                None => {
-                    chain.clear();
-                    heads.clear();
-                }
-            }
-            heads.extend(run.edge_words(false).map(|head| (chain.len(), head)));
-            heads.retain(|(at, _)| chain.len() - at < PHRASE_WORDS[4] - 1);
-            (run, gap) = (Run::default(), 0);
-        }
-        gap = gap.saturating_add(1);
-    }
-    false
+/// Every recovery phrase of `text`, as byte spans, in order: [`phrase_spans`] over its bytes.
+pub(super) fn recovery_phrases(text: &str) -> Vec<(usize, usize)> {
+    phrase_spans(text.bytes())
 }
 
 /// The phrase of `entropy` by BIP39: the entropy, then the first bits of its SHA-256, read eleven bits a word. For
@@ -272,8 +297,9 @@ mod tests {
         let numbered: String = words.iter().enumerate().map(|(i, w)| format!("{}. {w}\n", i + 1)).collect();
         assert_eq!(found(&numbered).len(), 1, "a numbered list");
         assert_eq!(found(&format!("seed, {}", words.join(", "))), [words.join(", ")], "a list word as a label on the edge of a run");
-        // Prose, a wrong checksum, a phrase too short: nothing.
-        assert!(found(&format!("I said {v12} to them")).is_empty(), "a run inside a sentence is prose");
+        // A run of exactly a phrase inside a sentence is named (the contract of c-gate-18e); a wrong checksum, a
+        // phrase too short: nothing.
+        assert_eq!(found(&format!("I said {v12} to them")), [v12.as_str()], "a uniform run of a phrase's length");
         assert!(found(&v12.replace("about", "abandon")).is_empty(), "a wrong checksum is no wallet");
         assert!(found(&words[..11].join(" ")).is_empty());
     }
