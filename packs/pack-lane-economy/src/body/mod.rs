@@ -515,8 +515,10 @@ pub(crate) fn read_row<T: Serialize + DeserializeOwned>(view: &dyn View, cx: &Ac
 /// What the lane's settled claims and scored rungs say (#10457: the cost is the charges of settled claims).
 fn settled(view: &dyn View, cx: &ActContext, lane: Id) -> (Vec<SettledClaim>, Vec<ScoredRung>) {
     let arms = rows::<ArmRow>(view, cx, &kinds::ARM, lane);
+    // The arms by their key, once: each claim looks its arm up.
+    let by_key: std::collections::BTreeMap<&RowKey, &ArmRow> = arms.iter().map(|(key, _, row)| (key, row)).collect();
     let invalid = |arm: Id, rung: u8| {
-        arms.iter().any(|(key, _, row)| key == &arm_key(arm) && matches!(row.rungs.get(usize::from(rung.saturating_sub(1))).map(|r| &r.state), Some(RungState::Closed(RungEnd::Invalid(_)))))
+        by_key.get(&arm_key(arm)).is_some_and(|row| matches!(row.rungs.get(usize::from(rung.saturating_sub(1))).map(|r| &r.state), Some(RungState::Closed(RungEnd::Invalid(_)))))
     };
     let claims = rows::<ClaimRow>(view, cx, &kinds::CLAIM, lane)
         .into_iter()

@@ -303,18 +303,23 @@ impl LaneBody {
         Ok(answer(&1u32, batch).ending_in(receipts::REVIEW_OVERDUE))
     }
 
-    /// `lane.arm.list`: the arms of the lane, of one family or open only when asked, each with its reviews.
+    /// `lane.arm.list`: the arms of the lane, of one family or open only when asked, each with its reviews, newest
+    /// admitted first (the old read's order). The reviews are grouped by arm once.
     pub(super) fn arm_list(&self, cx: &ActContext, view: &dyn View, args: ArmListArgs) -> Result<Answer, Refusal> {
         let lane = self.lane(cx)?;
-        let reviews = rows::<ReviewRow>(view, cx, &kinds::REVIEW, lane.id);
-        let seen: Vec<ArmSeen> = rows::<ArmRow>(view, cx, &kinds::ARM, lane.id)
+        let mut reviews: std::collections::BTreeMap<Id, Vec<ReviewRow>> = std::collections::BTreeMap::new();
+        for (_, _, review) in rows::<ReviewRow>(view, cx, &kinds::REVIEW, lane.id) {
+            reviews.entry(review.arm).or_default().push(review);
+        }
+        let mut seen: Vec<ArmSeen> = rows::<ArmRow>(view, cx, &kinds::ARM, lane.id)
             .into_iter()
             .filter(|(_, _, row)| args.family.is_none_or(|family| family == row.family) && (!args.open_only || row.state == ArmState::Open))
             .filter_map(|(key, _, row)| {
                 let arm = key.key.last_chunk::<33>().and_then(|stored| Id::from_stored(stored))?;
-                Some(ArmSeen { arm, row, reviews: reviews.iter().filter(|(_, _, review)| review.arm == arm).map(|(_, _, review)| review.clone()).collect() })
+                Some(ArmSeen { arm, reviews: reviews.remove(&arm).unwrap_or_default(), row })
             })
             .collect();
+        seen.sort_by(|a, b| b.row.admitted_at.cmp(&a.row.admitted_at).then(b.arm.cmp(&a.arm)));
         Ok(answer(&seen, Batch::new()))
     }
 

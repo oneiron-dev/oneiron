@@ -472,8 +472,9 @@ fn the_leads_verdict_is_one_write_a_hold_keeps_the_rung_open_once_a_kill_scores_
     assert_eq!(refused(vault.owner_answer(verbs::KILL, &VerdictArgs { result: None, ..on_second.clone() }, lane)).word, words::ARM_SHAPE);
     assert_eq!(refused(vault.owner_answer(verbs::KILL, &VerdictArgs { units: vec![family(9)], ..on_second.clone() }, lane)).word, words::ARM_SHAPE);
     let invalid: ArmOutcome = vault.owner(verbs::INVALID, &invalid_on(on_second.clone()), lane);
-    let kept: Vec<ArmSeen> = vault.owner(verbs::ARM_LIST, &ArmListArgs::default(), lane);
-    let kept = kept.iter().find(|seen| seen.arm == second.arm).expect("the arm");
+    let listed: Vec<ArmSeen> = vault.owner(verbs::ARM_LIST, &ArmListArgs::default(), lane);
+    assert_eq!(listed.iter().map(|seen| seen.arm).collect::<Vec<_>>(), [second.arm, rerun.arm, first], "the newest admitted arm first");
+    let kept = &listed[0];
     assert_eq!(kept.row.rungs[0].verdict.as_ref(), Some(&on_second), "the verdict's result, numbers, text and evidence are kept");
     assert_eq!((invalid.rung_state, invalid.arm_state), (RungState::Closed(RungEnd::Invalid(InvalidReason::CouldNotMeasure)), ArmState::Invalid));
     let arms: Vec<ArmSeen> = vault.owner(verbs::ARM_LIST, &ArmListArgs::default(), lane);
