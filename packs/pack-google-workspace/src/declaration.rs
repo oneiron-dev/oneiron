@@ -38,7 +38,7 @@ pub fn declaration() -> Declaration {
     d.grant_asked = GrantAsked { powers: [entries::DESCRIBE, entries::PLAN, entries::READ_BACK].into_iter().collect() };
     let int = |name: Name, value: i64| KeyDecl::new(name, Value::Int(value), Value::Int(value), CompareRule::NotComparable);
     d.keys = vec![int(keys::BATCH_REQUESTS, defaults::BATCH_REQUESTS), int(keys::SHEETS_RANGES, defaults::SHEETS_RANGES), int(keys::DRIVE_PAGE_SIZE, defaults::DRIVE_PAGE_SIZE)];
-    d.words = Words { error_words: words::ERROR_WORDS.to_vec(), ..Words::default() };
+    d.words = Words { error_words: words::ERROR_WORDS.to_vec(), receipt_words: words::RECEIPT_WORDS.to_vec(), ..Words::default() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d.requests = crate::wire::requests();
     d

@@ -58,6 +58,7 @@ fn the_declaration_declares_three_entries_three_keys_and_no_row() {
     assert!(d.kinds.is_empty() && d.jobs.is_empty() && d.hooks.is_empty() && d.hears.is_empty() && d.ports_offered.is_empty(), "a pure wire");
     assert_eq!(d.verbs.len(), 3);
     assert!(d.verbs.iter().all(|verb| !verb.is_write() && verb.fills.is_some() && d.grant_asked.powers.contains(&verb.name)), "three reads, each an entry of the port, each power asked for the pack itself");
+    assert_eq!(d.words.receipt_words, crate::words::RECEIPT_WORDS.to_vec());
     assert_eq!(d.keys.iter().map(|key| key.name.clone()).collect::<Vec<_>>(), vec![keys::BATCH_REQUESTS, keys::SHEETS_RANGES, keys::DRIVE_PAGE_SIZE]);
     assert_eq!(d.requests.shapes.len(), rows::ALL.len());
     let hosts: std::collections::BTreeSet<&str> = d.requests.shapes.iter().map(|shape| shape.host.as_str()).collect();
@@ -198,6 +199,25 @@ fn the_old_files_refusals_are_kept() {
     // A target revision merges into the latest one: it is sent, and it pins nothing for the read back.
     let merged = json!({ "documentId": "made-up-doc-0001", "requests": [{ "insertText": {} }], "writeControl": { "targetRevisionId": "made-up-revision-7" } });
     assert!(matches!(Call::parse(Tool::DocumentBatchUpdate, &merged, &BOUNDS), Ok(Call::DocumentBatchUpdate { pinned: None, write_control: Some(_), .. })));
+}
+
+#[test]
+fn a_request_past_the_old_wires_bounds_on_a_path_or_a_body_has_no_plan() {
+    // 40 ranges of 500 bytes are within every count, and past the 16 KiB a path with its query may be.
+    let long: Vec<String> = (0..40).map(|n| format!("{n:0>500}")).collect();
+    assert_eq!(plan(Tool::ValuesBatchGet, &json!({ "spreadsheetId": "made-up-sheet-0001", "ranges": long }), &BOUNDS).err(), Some(NoPlan::Invalid));
+    // A range of 513 bytes is past the longest A1 range; a file id of 129 bytes past the longest id; a pinned
+    // revision of 257 bytes past the longest revision; a page token of 257 bytes past the longest token.
+    assert_eq!(plan(Tool::ValuesBatchGet, &json!({ "spreadsheetId": "made-up-sheet-0001", "ranges": ["A".repeat(513)] }), &BOUNDS).err(), Some(NoPlan::Invalid));
+    assert!(plan(Tool::ValuesBatchGet, &json!({ "spreadsheetId": "made-up-sheet-0001", "ranges": ["A".repeat(512)] }), &BOUNDS).is_ok());
+    assert_eq!(plan(Tool::FileGet, &json!({ "fileId": "f".repeat(129) }), &BOUNDS).err(), Some(NoPlan::Invalid));
+    assert!(plan(Tool::FileGet, &json!({ "fileId": "f".repeat(128) }), &BOUNDS).is_ok());
+    let pinned = |bytes: usize| json!({ "presentationId": "made-up-deck-0001", "requests": [{ "createSlide": {} }], "writeControl": { "requiredRevisionId": "r".repeat(bytes) } });
+    assert_eq!((plan(Tool::PresentationBatchUpdate, &pinned(257), &BOUNDS).err(), plan(Tool::PresentationBatchUpdate, &pinned(256), &BOUNDS).is_ok()), (Some(NoPlan::Invalid), true));
+    assert_eq!(plan(Tool::ChangesList, &json!({ "pageToken": "7".repeat(257) }), &BOUNDS).err(), Some(NoPlan::Invalid));
+    // A body past 8 MiB.
+    let large = json!({ "spreadsheetId": "made-up-sheet-0001", "valueInputOption": "RAW", "data": [{ "range": "A1", "values": [["x".repeat((8 << 20) + 1)]] }] });
+    assert_eq!(plan(Tool::ValuesBatchUpdate, &large, &BOUNDS).err(), Some(NoPlan::Invalid));
 }
 
 #[test]

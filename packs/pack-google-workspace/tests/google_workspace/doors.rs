@@ -169,7 +169,7 @@ fn a_batch_that_deletes_a_sheet_is_destructive_with_a_preview_that_names_the_she
 /// back's answer settles it. The offerer's side (the batch sent once, the receipt, the reopened vault) waits for
 /// the offerer's outcome, which its page says is not built.
 #[test]
-fn a_write_is_planned_as_one_batch_and_one_read_back_and_the_read_back_says_taken_or_cannot_tell() {
+fn a_write_is_planned_as_one_batch_and_one_read_back_and_the_read_back_says_matches_differs_or_not_known() {
     let service = google::start();
     let mut vault = vault_reaching(&service);
     let wrote = |cell: &str| json!({ "spreadsheetId": SHEET, "valueInputOption": "RAW", "responseValueRenderOption": "UNFORMATTED_VALUE", "data": [{ "range": "Sheet1!A1:B2", "values": [[cell, "b"], ["c", "d"]] }] });
@@ -186,6 +186,11 @@ fn a_write_is_planned_as_one_batch_and_one_read_back_and_the_read_back_says_take
     let lost: ModuleReadBackAnswer = vault.owner(verbs::READ_BACK, &ModuleReadBack { status: 503, reply: Vec::new(), ..read_back(CELL) }, home());
     assert_eq!(lost, ModuleReadBackAnswer::CannotTell, "a read back that was not answered is not known, never failed");
     assert_eq!(service.seen().len(), 1, "the one read; no batch left, and the pack made no request of its own");
+    // The port's answer has no "differs": the entry's own receipt says which of the three it was, once each here.
+    for word in [words::READ_BACK_MATCHES, words::READ_BACK_DIFFERS, words::READ_BACK_NOT_KNOWN] {
+        let receipts = vault.tables_holding(word.as_str().as_bytes()).into_iter().filter(|table| table.starts_with("gate.receipt ")).count();
+        assert_eq!(receipts, 1, "one receipt ends in {word}");
+    }
 }
 
 /// The wall: an entry of the module is reached through the port alone. A person who calls it by hand is refused,

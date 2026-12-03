@@ -10,6 +10,7 @@
 
 use crate::forms::ModuleReadBackAnswer;
 use crate::plan::{Call, ValuesBatchUpdate};
+use core_pack_api::base::register::Name;
 use serde_json::{Map, Value};
 
 /// What a read back says of its batch. The texts name places (a range, a request, an id), never a cell's content.
@@ -21,6 +22,15 @@ pub enum ReadBack {
 }
 
 impl ReadBack {
+    /// The word the entry's own receipt ends in: the one place the pack says "differs" apart from "not known".
+    pub fn word(&self) -> Name {
+        match self {
+            ReadBack::Matches => crate::words::READ_BACK_MATCHES,
+            ReadBack::Differs(_) => crate::words::READ_BACK_DIFFERS,
+            ReadBack::NotKnown(_) => crate::words::READ_BACK_NOT_KNOWN,
+        }
+    }
+
     /// The outcome as the port's answer.
     // NAMES[tool-connectors]: `ModuleReadBackAnswer` has no variant for "differs" and carries no text.
     pub fn answer(&self) -> ModuleReadBackAnswer {

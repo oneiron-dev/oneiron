@@ -85,7 +85,8 @@ impl CompiledBody for GoogleBody {
             let (tool, arguments) = tool_and_arguments(&asked.tool, &asked.arguments)?;
             // The batch already left under the bounds of its own act: a Setting changed since does not unsettle it.
             let call = crate::plan::Call::parse(tool, &arguments, &Bounds::OF_A_BATCH_THAT_LEFT).map_err(|no_plan| refusal(tool, no_plan))?;
-            answer(&crate::read_back::read_back(&call, asked.status, &asked.reply).answer())
+            let proved = crate::read_back::read_back(&call, asked.status, &asked.reply);
+            Ok(answer(&proved.answer())?.ending_in(proved.word()))
         }
     }
 

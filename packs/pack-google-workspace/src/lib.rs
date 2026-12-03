@@ -91,4 +91,11 @@ pub mod words {
     /// The frame of an entry does not read as the port's form.
     pub const INPUT_UNREADABLE: Name = Name::new("google.input_unreadable");
     pub const ERROR_WORDS: [Name; 4] = [ARGUMENTS_INVALID, NO_SUCH_TOOL, ABOVE_SETTING, INPUT_UNREADABLE];
+    /// The word the receipt of `google.read_back` ends in: the read back proves every request of the batch.
+    pub const READ_BACK_MATCHES: Name = Name::new("google.read_back_matches");
+    /// The read back disproves a request of the batch. The port's answer is "cannot tell"; this word says more.
+    pub const READ_BACK_DIFFERS: Name = Name::new("google.read_back_differs");
+    /// The read back proves nothing either way: not known, never failed.
+    pub const READ_BACK_NOT_KNOWN: Name = Name::new("google.read_back_not_known");
+    pub const RECEIPT_WORDS: [Name; 3] = [READ_BACK_MATCHES, READ_BACK_DIFFERS, READ_BACK_NOT_KNOWN];
 }
