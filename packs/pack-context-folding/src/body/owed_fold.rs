@@ -176,9 +176,11 @@ fn tokens(text: &str) -> u64 {
 /// (core-pack-api's `NextMove`: waiting ends the try `gate.work_entry_guarded`), and an unkept answer is handed to no
 /// try. So the writer's paid call is made by the pack's own act `fold.land`, which this try calls with the order:
 /// that act waits on the writer's call when it is held, receives its unkept answer after the Owner's yes, and lands
-/// the epoch with the stub of its span in its own batch. Held, this try ends guarded and the core tries it again
-/// after its back-off: the next try makes the same request and finds the same act, and its kept answer (the
-/// landing's keys and word, no word of the summary).
+/// the epoch with the stub of its span in its own batch. EVERY try walks the chain of attempts from the first:
+/// attempt 1 is `fold.land` with no failed check, and each kept `Again(check)` calls attempt k+1 with that check, in
+/// the same try, up to `fold.tries` and never past it. Attempt k's request and its place among this try's calls are
+/// the same in every try, so a held or done attempt is found again (the core names an inner act of a work by the
+/// work, the request and its number among the try's calls): a try after a guarded one asks nothing new.
 pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
     let tried = WorkTry::read(input)?;
     let order: WriteOrder = postcard::from_bytes(&tried.bytes).map_err(|_| unreadable("the order of the fold"))?;
@@ -199,22 +201,32 @@ pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
         let folded = usize::try_from(through - order.from).map_or(span.len(), |last| last.saturating_add(1)).min(span.len());
         return board_fold(call, &order, &span[..folded], board_from.unwrap_or(0));
     }
-    // A retry names the check the try before failed (old `engine_executor/compaction_host.rs`) and its own number;
-    // a first attempt is number 1 whatever the try's, so a try after a guarded one makes the same request.
-    let failed = tried.left.as_deref().and_then(|left| SummaryCheck::ALL.iter().copied().find(|check| check.as_str().as_bytes() == left));
-    let land = LandOrder { order: order.clone(), failed: failed.map(|check| check.as_str().to_owned()), number: if failed.is_some() { tried.number } else { 1 } };
-    match call.core.call_verb(&verbs::LAND, &ActInput { args: output(&land), ..ActInput::default() }.encode()) {
-        InnerCall::Done(bytes) => match postcard::from_bytes::<Landing>(&bytes).map_err(|_| unreadable("the landing"))? {
-            // CHOICE[FOLD-12]: the folded turns' frames are folded by one owed call after the epoch's own commit: the
-            // next try.
-            Landing::Landed(written) => Ok(Answer { output: output(&written), ..Answer::default() }.ending_in(words::LANDED).then(NextMove::TryAgainAfter { after_ms: 0, left: BOARD_STEP.to_vec() })),
-            Landing::Again(check) => Ok(Answer::default().then(NextMove::TryAgainAfter { after_ms: 0, left: check.into_bytes() })),
-            // The act answered the fold's asks and owed the next in its own batch.
-            Landing::GaveUp(word) => Ok(Answer::default().then(NextMove::GiveUp { word })),
-        },
-        InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
-        InnerCall::DoneNotAtHand(_) | InnerCall::Refused(_) => give_up(words::WRITER_UNREACHABLE),
+    // A retry names the check the attempt before failed (old `engine_executor/compaction_host.rs`) and the
+    // ATTEMPT's number, never the try's.
+    let mut failed = None;
+    for number in 1..=tries_of(call).max(1) {
+        let land = LandOrder { order: order.clone(), failed: failed.take(), number };
+        match call.core.call_verb(&verbs::LAND, &ActInput { args: output(&land), ..ActInput::default() }.encode()) {
+            InnerCall::Done(bytes) => match postcard::from_bytes::<Landing>(&bytes).map_err(|_| unreadable("the landing"))? {
+                // CHOICE[FOLD-12]: the folded turns' frames are folded by one owed call after the epoch's own commit:
+                // the next try.
+                Landing::Landed(written) => return Ok(Answer { output: output(&written), ..Answer::default() }.ending_in(words::LANDED).then(NextMove::TryAgainAfter { after_ms: 0, left: BOARD_STEP.to_vec() })),
+                Landing::Again(check) => failed = Some(check),
+                // The act answered the fold's asks and owed the next in its own batch.
+                Landing::GaveUp(word) => return Ok(Answer::default().then(NextMove::GiveUp { word })),
+            },
+            InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
+            InnerCall::DoneNotAtHand(_) | InnerCall::Refused(_) => return give_up(words::WRITER_UNREACHABLE),
+        }
     }
+    // The last attempt answers `GaveUp(fold.kept_raw)`, never `Again`; a `fold.tries` lowered between two attempts
+    // ends the walk here, with no attempt past it asked.
+    give_up(words::KEPT_RAW)
+}
+
+/// `fold.tries`, the attempts one fold makes (the pack's default where the Setting is unset).
+fn tries_of(call: &Call<'_>) -> u32 {
+    match call.cx.settings.get(&keys::TRIES) { Some(Value::Int(tries)) => u32::try_from(*tries).unwrap_or(0), _ => crate::declaration::TRIES as u32 }
 }
 
 /// `fold.land`, the act of the pack's own work `fold.write` (no other caller: its power is in no role, and the body
@@ -267,7 +279,7 @@ pub(crate) fn land_fold(call: &Call<'_>, args: LandOrder) -> Result<Answer, Refu
     let order = WriteOrder { through: order.from + kept as u64 - 1, versions: order.versions[..kept].to_vec(), ..order.clone() };
     let steps: Vec<(u64, &str)> = (order.from..).zip(texts.iter().map(String::as_str)).collect();
     let span_tokens: u64 = steps.iter().map(|(step, text)| summary_checks::step_input_tokens(*step, text, tokens)).sum();
-    let tries = match call.cx.settings.get(&keys::TRIES) { Some(Value::Int(tries)) => u32::try_from(*tries).unwrap_or(0), _ => crate::declaration::TRIES as u32 };
+    let tries = tries_of(call);
     // A retry's request names the check the try before failed and its number: an inner call is named by its caller
     // and the request, so a retry with the same request would find the earlier call again instead of asking anew.
     // The agent's note of its asks to fold goes to the writer (old `driver/request.rs`), as the order holds it.
