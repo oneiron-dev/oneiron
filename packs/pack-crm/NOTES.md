@@ -201,7 +201,7 @@ Expect findings there.
 - A send REFUSED at mail's call (`InnerCall::Refused`) refuses the person's `crm.step.send` at once with
   `crm.sender_refused`, naming mail's word and why; the entry is not written (it stays due or waiting for a person,
   and a person who holds mail's send may send it). "The entry says so" is NOT DONE: written `Failed`, the entry
-  would be spent for every other sender and mail's word would be lost from the answer (a line for the lead).
+  would be spent for every other sender and mail's word would be lost from the answer (a word on it is asked).
 - `crm.last_contact.at` is the moment of the settle (the stretch in which the pack heard mail's row ended), not the
   moment mail sent: the pack reads only the first fields of mail's row, and `settled_at` is not among them yet.
   CRM-N7 stays open until a next run reads it.
