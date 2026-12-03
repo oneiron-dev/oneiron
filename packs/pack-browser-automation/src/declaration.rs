@@ -49,6 +49,11 @@ pub fn declaration() -> Declaration {
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     d.ports_offered = vec![driver_port()];
+    // NEVER SENT AGAIN (the pack's need BROWSER-N6, in the core since its landing 70): the driver carries out an act
+    // id at most once for a seat (`forms::driver::DriverAct::act`), so a click, a typed line or a press whose end
+    // nobody can tell is sent by nobody a second time; the act ends not confirmed and the step waits flagged for the
+    // Owner. Listed here, by the port's offerer, so that a pack that calls these verbs declares nothing.
+    d.never_sent_again = vec![(ports::DRIVER, ports::DRIVER_ACT), (ports::DRIVER, ports::DRIVER_PRESS)];
     d.ports_filled = vec![web::RENDER];
     d.words = Words { purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(), receipt_words: words::RECEIPT_WORDS.to_vec(), error_words: words::ERROR_WORDS.to_vec(), role_presets: role_presets() };
     // The Grant the pack asks for itself: its three entries only the core calls, the read of the rows they settle

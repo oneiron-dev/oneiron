@@ -199,7 +199,10 @@ pub mod words {
     /// Not known, seen: a flagged step an Owner closed by handing back the guest they had taken. Its outcome
     /// stays unknown, it waits for no answer and is never sent again; its flag keeps the word of why.
     pub const UNKNOWN_SEEN: Name = Name::new("browser.unknown_seen");
-    pub const RECEIPT_WORDS: &[Name] = &[OPENED, NEEDS_PERSON, TAKEN_OVER, RELEASED, ENDED, PREPARED, UNKNOWN, ACTED, PRESSED, NOT_MADE, RECEIPT_OF_ANOTHER_ACT, UNKNOWN_SEEN];
+    /// A step whose act was sent once and that nobody could confirm: the core sends it to nobody again, and the
+    /// step stays unknown, flagged for the Owner with this word.
+    pub const NOT_CONFIRMED: Name = Name::new("browser.not_confirmed");
+    pub const RECEIPT_WORDS: &[Name] = &[OPENED, NEEDS_PERSON, TAKEN_OVER, RELEASED, ENDED, PREPARED, UNKNOWN, ACTED, PRESSED, NOT_MADE, RECEIPT_OF_ANOTHER_ACT, UNKNOWN_SEEN, NOT_CONFIRMED];
 
     /// The target is a classed control: the text names its class and the press verb of that class.
     pub const USE_PRESS_VERB: Name = Name::new("browser.use_press_verb");
