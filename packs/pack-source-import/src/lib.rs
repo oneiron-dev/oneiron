@@ -4,7 +4,11 @@
 //!
 //! A host adds the pack with two calls: [`declaration`] (the data the core carries it by) and [`body`] (the compiled
 //! body). Every name the pack declares is a constant of this file. The decoders and parsers are the pure modules
-//! below (values in, values out; `PORTED.md` says which old file each stands for); the body calls them.
+//! below (values in, values out; `PORTED.md` says which old file each stands for). The body calls the history
+//! decoders, the archive check, the note's front matter, the transcript, provider and documents readers and the OKF
+//! form. NOT called by the body yet, kept with their cases for the build that lands them: `speech_steps` (a
+//! recording's steps wait for the model ports), `normalized::exports` (the nine export layouts that are not wired)
+//! and the screen events' normaliser (`normalized::ag_ui`).
 
 pub mod archive_precheck;
 pub mod history;
