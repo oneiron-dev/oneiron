@@ -282,6 +282,7 @@ fn continues_serve_once_in_rank_order_every_row_the_budget_cut_for_want_of_room(
     let mut served = Vec::new();
     for _ in 0..=10 {
         assert!(reply.rows.len() <= 2, "the budget holds 2 rows: {:?}", reply.rows.len());
+        assert!(crate::tests::an_older_callers_copy_of_the_reply::reads_exactly(&reply), "a caller's copy of the frozen form reads every step's reply");
         served.extend(reply.rows.iter().map(|row| row.key.clone()));
         reply = super::step::step(&cx(), &NoRows, &core, &StepArgs { handle: reply.handle, step: Step::Continue }).expect("a continue");
     }
