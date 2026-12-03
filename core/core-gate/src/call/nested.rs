@@ -39,7 +39,8 @@ use std::cell::{Cell, RefCell};
 
 /// The most calls inside calls that run at one moment: a body's call of a verb, or of a port's filler.
 // TRIAL[gate-g6-13]: the design sets no bound on calls inside calls; without one, two packs that call each other, or a filler that calls the port it fills, recurse until the stack ends. Built: a bound of eight calls inside calls, counted by the Gate where they start (`run_nested`); the holders on the way do not count them, since a pack that is on the way twice is one holder.
-pub(crate) const MAX_NESTED: u8 = 8;
+#[doc(hidden)]
+pub const MAX_NESTED: u8 = 8;
 
 /// The large bytes one body staged, by hash, waiting in working memory for its act's commit (need G3).
 pub(crate) type Staged = std::collections::BTreeMap<BlobHash, Vec<u8>>;

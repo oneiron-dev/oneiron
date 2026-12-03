@@ -18,7 +18,8 @@ use core_rows::store::{Batch, View};
 use core_vault::ActId;
 
 /// An invitation's end.
-pub(crate) const JOB_INVITATION_END: Name = Name::new("people.invitation_end");
+#[doc(hidden)]
+pub const JOB_INVITATION_END: Name = Name::new("people.invitation_end");
 /// The end of the wait of a way back in by sign-in.
 pub(crate) const JOB_WAY_BACK_LANDING: Name = Name::new("people.way_back_landing");
 

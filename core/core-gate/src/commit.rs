@@ -52,12 +52,12 @@ mod check;
 mod hook;
 mod receipt;
 #[cfg(test)]
-mod place_tests;
-#[cfg(test)]
 mod tests;
 
 pub use call_key::KeptCall;
-pub(crate) use call_key::{find_call, request_digest, same_request};
+#[doc(hidden)]
+pub use call_key::find_call;
+pub(crate) use call_key::{request_digest, same_request};
 #[allow(unused_imports)]
 pub(crate) use check::check_batch;
 pub(crate) use check::{Within, check_side_rows_over};
@@ -136,7 +136,8 @@ pub(crate) fn commit(gate: &mut Gate, plan: CommitPlan) -> Result<CommitDone, Re
 
 /// Applies a plan with the two clocks handed in (a test; a host with no clock port that read its
 /// clock just before).
-pub(crate) fn commit_at(gate: &mut Gate, plan: CommitPlan, times: Times) -> Result<CommitDone, Refusal> {
+#[doc(hidden)]
+pub fn commit_at(gate: &mut Gate, plan: CommitPlan, times: Times) -> Result<CommitDone, Refusal> {
     land(gate, plan, times, None)
 }
 

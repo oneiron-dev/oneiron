@@ -43,7 +43,8 @@ pub enum FrozenActor {
 }
 
 impl FrozenActor {
-    pub(crate) fn freeze(actor: &ProvedActor) -> FrozenActor {
+    #[doc(hidden)]
+    pub fn freeze(actor: &ProvedActor) -> FrozenActor {
         match actor {
             ProvedActor::Person(p) => FrozenActor::Person(*p),
             ProvedActor::Machine(m) => FrozenActor::Machine(m.0),
@@ -55,7 +56,8 @@ impl FrozenActor {
         }
     }
 
-    pub(crate) fn thaw(&self) -> ProvedActor {
+    #[doc(hidden)]
+    pub fn thaw(&self) -> ProvedActor {
         match self {
             FrozenActor::Person(p) => ProvedActor::Person(*p),
             FrozenActor::Machine(m) => ProvedActor::Machine(core_machine::MachineId(*m)),
@@ -142,7 +144,8 @@ pub(crate) fn callee_of(gate: &Gate, owner: &Name, by_pack: Option<&Name>) -> Op
 }
 
 impl FrozenOrigin {
-    pub(crate) fn freeze(origin: &Origin) -> FrozenOrigin {
+    #[doc(hidden)]
+    pub fn freeze(origin: &Origin) -> FrozenOrigin {
         let act = match origin {
             Origin::Job { pack, job, work } => FrozenOrigin::Job { pack: pack.clone(), job: job.clone(), work: *work },
             Origin::Nested { outer, chain, fills: None, in_fill: 0, audience, .. } if audience.is_empty() => FrozenOrigin::Nested { outer: *outer, chain: chain.clone() },
@@ -164,7 +167,8 @@ impl FrozenOrigin {
         }
     }
 
-    pub(crate) fn thaw(&self) -> Origin {
+    #[doc(hidden)]
+    pub fn thaw(&self) -> Origin {
         match self {
             FrozenOrigin::Host => Origin::Host,
             FrozenOrigin::Job { pack, job, work } => Origin::Job { pack: pack.clone(), job: job.clone(), work: *work },

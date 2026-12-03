@@ -55,7 +55,8 @@ fn enc<T: Serialize>(value: &T) -> Vec<u8> {
 }
 
 /// The key of a call already made, when this view holds one for `call`.
-pub(crate) fn find_call(view: &dyn View, call: &CallId) -> Option<KeptCall> {
+#[doc(hidden)]
+pub fn find_call(view: &dyn View, call: &CallId) -> Option<KeptCall> {
     view.get(&call_key(call))?.read()
 }
 

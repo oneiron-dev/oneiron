@@ -33,7 +33,8 @@ use core_rows::store::KindDecl;
 /// not yet adopted": this machine freezes from that commit on); the image goes to the host after
 /// the commit, as an archive does (`After::ForHost(handed.image.to_bytes())`).
 // TRIAL[gate-jb-3]: no notion says which key seals the hand-over's image nor how the new home gets it: Secret's `FileKey` never leaves its keystore and Secret has no door that wraps a file key for another machine's public key, so the image is sealed under this copy's file key and the new home cannot open it to adopt.
-pub(crate) fn hand_over_step(gate: &mut Gate, read: &ReadState, cx: &ActContext, input: &[u8]) -> Result<(CoreAnswer, HandedOver), Refusal> {
+#[doc(hidden)]
+pub fn hand_over_step(gate: &mut Gate, read: &ReadState, cx: &ActContext, input: &[u8]) -> Result<(CoreAnswer, HandedOver), Refusal> {
     let a: HandOverArgs = args(&HAND_OVER_HOME, input)?;
     let kinds: Vec<KindDecl> = read.tables.kinds.iter().map(|d| d.what.clone()).collect();
     let me = MachineId(read.machine);

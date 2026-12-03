@@ -56,9 +56,9 @@ impl Gate {
 /// the device's key (over the challenge and the invitation), then in a rooted vault the prepare
 /// step, the device's signature of the body as its key's first act, and the land; with no root the
 /// land at once.
-#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn accept_on_own_proof(
+#[doc(hidden)]
+pub fn accept_on_own_proof(
     gate: &mut Gate,
     keys: &core_secret::Keystore,
     key: &core_secret::KeyHandle,

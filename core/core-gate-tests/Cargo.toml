@@ -1,0 +1,43 @@
+[package]
+name = "core-gate-tests"
+description = "The Gate's tests through its four entries on a vault in a folder (G1, the walk and the joins), cut from core-gate so its library is not built a second time for them. Test equipment: holds no library code."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.order]
+layer = "gate"
+row = 24
+
+[dev-dependencies]
+core-base = { workspace = true }
+core-checkin = { workspace = true }
+core-decls = { workspace = true }
+core-gate = { workspace = true }
+core-gate-bodies = { workspace = true }
+core-gate-read = { workspace = true }
+core-grant = { workspace = true }
+core-line = { workspace = true }
+core-machine = { workspace = true }
+core-memory = { workspace = true }
+core-pack = { workspace = true }
+core-pack-api = { workspace = true }
+core-people = { workspace = true }
+core-project = { workspace = true }
+core-replica = { workspace = true }
+core-rows = { workspace = true }
+core-run = { workspace = true }
+core-schedule = { workspace = true }
+core-scope = { workspace = true }
+core-secret = { workspace = true }
+core-setting = { workspace = true }
+core-store = { workspace = true }
+core-vault = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+proofs-harness = { workspace = true }
+tempfile = { workspace = true }
+
+# The doc tests: none here (the library holds no item), so no empty doc-test run after every change.
+[lib]
+doctest = false

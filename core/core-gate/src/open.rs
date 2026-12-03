@@ -324,7 +324,8 @@ pub const FORMAT_STAMP: &str = "oneiron core trial, core 0.0.1";
 /// The one place of the vault's own rows: the first commit's rows, the rooting's, the views of the
 /// fold. No notion makes the first world, and Scope has no place for the whole vault.
 // TRIAL[gate-g6-4]: no notion makes the world of the first place (the second design makes it from the nonce); every row of the first commit sits at Vault's log place, the place G4's views and part B's bodies already use (TRIAL[gate-g4-10]).
-pub(crate) fn vault_place() -> Place {
+#[doc(hidden)]
+pub fn vault_place() -> Place {
     core_vault::log::log_place()
 }
 
@@ -427,7 +428,8 @@ pub(crate) fn local_batch(view: &dyn View, row: &LocalRow) -> Batch {
 }
 
 /// The plan of one of `open`'s own commits: no Grant, no signed act passed to the door.
-pub(crate) fn plan_of(call: CallId, verb: Name, actor: Holder, origin: Origin, end: ReceiptEnd, batch: Batch) -> CommitPlan {
+#[doc(hidden)]
+pub fn plan_of(call: CallId, verb: Name, actor: Holder, origin: Origin, end: ReceiptEnd, batch: Batch) -> CommitPlan {
     CommitPlan {
         header: ActHeader { call, verb, actor, for_whom: actor, place: vault_place(), under: Vec::new(), origin, proved: None },
         end,

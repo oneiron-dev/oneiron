@@ -77,15 +77,22 @@ use std::sync::Arc;
 /// Build it with [`Gate::open`] (in tests of one module: [`Gate::from_parts`]); the fields
 /// below the first block have defaults there.
 pub struct Gate {
-    pub(crate) store: core_store::Store,
+    #[doc(hidden)]
+    pub store: core_store::Store,
     pub(crate) writer: commit::Writer,
-    pub(crate) keystore: core_secret::Keystore,
-    pub(crate) folded: folded::Folded,
-    pub(crate) tables: Arc<core_pack::Tables>,
-    pub(crate) verbs: Arc<verbs::VerbTable>,
+    #[doc(hidden)]
+    pub keystore: core_secret::Keystore,
+    #[doc(hidden)]
+    pub folded: folded::Folded,
+    #[doc(hidden)]
+    pub tables: Arc<core_pack::Tables>,
+    #[doc(hidden)]
+    pub verbs: Arc<verbs::VerbTable>,
     /// The machine's id when it has a profile; before that the storage id of this copy.
-    pub(crate) machine: core_base::fingerprint::Id,
-    pub(crate) copy: core_rows::replica::CopyState,
+    #[doc(hidden)]
+    pub machine: core_base::fingerprint::Id,
+    #[doc(hidden)]
+    pub copy: core_rows::replica::CopyState,
     pub(crate) ports: Ports,
     /// The short-lived values the broker bought for logins that renew themselves: memory of this open Gate only.
     pub(crate) renewed: effect::renewal::ShortLived,
@@ -105,10 +112,12 @@ pub struct Gate {
     pub(crate) public_places: Vec<core_rows::scope::Place>,
     /// The key this machine signs with: the owner's key in start A, our host's key in start B,
     /// the machine's own key once it has a profile. `None` in start C.
-    pub(crate) signing_key: Option<core_secret::KeyHandle>,
+    #[doc(hidden)]
+    pub signing_key: Option<core_secret::KeyHandle>,
     /// How many calls inside calls are running now (`call::run_nested`): a body's call of a verb or of a port's
     /// filler. Memory of this open Gate only.
-    pub(crate) nested: u8,
+    #[doc(hidden)]
+    pub nested: u8,
     /// What the inner act that just ended read, on its way up to the body that called it (`call::run_nested`
     /// takes it at once). Memory of this open Gate only.
     pub(crate) read_inside: Option<call::InnerRead>,
@@ -161,7 +170,8 @@ impl Gate {
 
     /// One read state at this moment: the newest snapshot with the folded state that belongs to
     /// it. Every judgement of one step reads this one value.
-    pub(crate) fn read_state(&self, times: Times) -> ReadState {
+    #[doc(hidden)]
+    pub fn read_state(&self, times: Times) -> ReadState {
         ReadState {
             snapshot: self.store.snapshot(),
             folded: self.folded.clone(),
@@ -201,11 +211,8 @@ impl Gate {
 /// The purpose of the boot number.
 pub const PURPOSE_BOOT: core_base::fingerprint::Purpose = core_base::fingerprint::Purpose::new("gate.boot");
 
-/// The walk through the Gate's four entries, end to end (the ten things a bare node can do, and
-/// the GA invariants across entries). Tests only.
+/// Two helpers of the walk (in core-gate-tests) that tests staying here also use. Tests only.
 #[cfg(test)]
 mod walk;
 
-/// Gate G1: the four cases of the joins, through the four entries on a vault in a folder.
-#[cfg(test)]
-mod g1;
+

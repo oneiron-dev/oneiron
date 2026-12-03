@@ -41,36 +41,20 @@ mod hands;
 pub(crate) mod heard;
 mod held;
 mod hooks;
-pub(crate) mod invitee;
-mod measurement;
-mod nested;
+#[doc(hidden)]
+pub mod invitee;
+#[doc(hidden)]
+pub mod measurement;
+#[doc(hidden)]
+pub mod nested;
 pub(crate) mod sign;
-mod waiting;
+#[doc(hidden)]
+pub mod waiting;
 mod work;
 #[cfg(test)]
 mod bound_fill_tests;
 #[cfg(test)]
-mod secret_scan_tests;
-#[cfg(test)]
-mod act_seed_tests;
-#[cfg(test)]
 mod read_rows_tests;
-#[cfg(test)]
-pub(crate) mod bytes_tests;
-#[cfg(test)]
-mod fill_tests;
-#[cfg(test)]
-mod hook_enqueue_tests;
-#[cfg(test)]
-mod hook_reach_tests;
-#[cfg(test)]
-mod hook_rewrite_tests;
-#[cfg(test)]
-mod hook_own_tests;
-#[cfg(test)]
-mod hook_narrower_tests;
-#[cfg(test)]
-mod logged_read_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -539,7 +523,8 @@ enum Stage {
 
 /// One act, whoever started it: a host's call, a due job (`Origin::Job`, from `tick`), a call of
 /// one pack's body into another pack's verb (`Origin::Nested`).
-pub(crate) fn run(gate: &mut Gate, req: CallReq, origin: Origin, times: Times) -> CallAnswer {
+#[doc(hidden)]
+pub fn run(gate: &mut Gate, req: CallReq, origin: Origin, times: Times) -> CallAnswer {
     run_step(gate, req, origin, times).0
 }
 
@@ -786,7 +771,8 @@ fn job_is_the_packs(read: &ReadState, row: &VerbRow, pack: &Name, job: &Name) ->
 /// (`Origin::Nested::fills`, which only `nested::GateCalls` makes after the caller's verb was found to declare the
 /// operation) and by nothing else: not by its name from a host, a job or a body's `call_verb`, and not by the
 /// telling of an outcome. A verb that fills nothing is not reached by a port call.
-pub(crate) fn callers_admit(verb: &core_pack_api::VerbDecl, owner: &Name, origin: &Origin) -> Result<(), Refusal> {
+#[doc(hidden)]
+pub fn callers_admit(verb: &core_pack_api::VerbDecl, owner: &Name, origin: &Origin) -> Result<(), Refusal> {
     callers_admit_at(verb, owner, origin, false, false)
 }
 
@@ -2000,7 +1986,8 @@ fn after_commit(gate: &mut Gate, done: &CommitDone, times: Times) {
 /// A held act whose ask settled with a go: the act goes on from "go" (GA-4: admitted at most
 /// once, for the exact effect that was asked about; the answer is spent in the act's commit).
 #[cfg_attr(not(test), allow(dead_code, reason = "the fixed seam; tick resumes through resume_held_clearing"))]
-pub(crate) fn resume_held(gate: &mut Gate, held: HeldId, times: Times) -> CallAnswer {
+#[doc(hidden)]
+pub fn resume_held(gate: &mut Gate, held: HeldId, times: Times) -> CallAnswer {
     resume_held_clearing(gate, held, Vec::new(), times)
 }
 
@@ -2120,7 +2107,8 @@ fn resume_held_asked(gate: &mut Gate, held: HeldId, clear: Vec<Marker>, times: T
 /// the act that was proved and called, judged again on today's state (its Grant is live; it asks
 /// nobody again). The commit that ends it removes its row and clears `clear` (the tick's marker).
 /// With what the body said its try was asked to read, as [`run_step`].
-pub(crate) fn run_again(gate: &mut Gate, inner: HeldId, clear: Vec<Marker>, times: Times) -> (CallAnswer, Vec<AskedToRead>) {
+#[doc(hidden)]
+pub fn run_again(gate: &mut Gate, inner: HeldId, clear: Vec<Marker>, times: Times) -> (CallAnswer, Vec<AskedToRead>) {
     let mut asked = Vec::new();
     let read = gate.read_state(times);
     if let Err(r) = vault_serves(&read) {
