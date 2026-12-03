@@ -146,6 +146,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::PAYMENT_FILLER_SET, form::FILLER, form::FILLER, Undo::ByVerb { verb: verbs::PAYMENT_FILLER_SET }),
         // The checkout opens an authorisation at the far side; the lease's job lets it go.
         write(verbs::CHECKOUT_OPEN, form::CHECKOUT_ASK, form::CHECKOUT_OPENED, Undo::Unstated).calling(payment::PORT, payment::OPEN),
+        // The Owner's return of a deposit: it moves the deposit's row, the settle job moves the money. Money that
+        // went back does not come back: one-way. In no preset but the Owner's (the design's choice 3).
+        write(verbs::DEPOSIT_RETURN, form::DEPOSIT_RETURN_ASK, form::DEPOSIT_RETURNED, Undo::OneWay).calling(payment::PORT, payment::READ),
         // The two jobs of the deposit: the body refuses any call but the pack's own firing.
         write(jobs::DEPOSIT_SETTLE, form::CORE_FRAME, form::COUNT, Undo::Unstated)
             .calling(payment::PORT, payment::READ)

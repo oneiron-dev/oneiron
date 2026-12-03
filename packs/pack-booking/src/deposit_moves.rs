@@ -212,7 +212,8 @@ pub fn held_of(ledger: &DepositLedger) -> Option<(HeldDepositKind, u64)> {
 }
 
 /// What the owner's return changed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum OwnerReturn {
     /// Nothing: the whole return is owed or made, or only a hand refund pays the rest.
     Nothing,

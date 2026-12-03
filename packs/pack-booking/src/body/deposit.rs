@@ -7,8 +7,8 @@
 //! what the far side says came in less what it says went back; the terms frozen at checkout are the terms kept.
 
 use super::{BookingBody, Call, done, encode, hold_key, own_firing, read_row, refused, row, token_digest, unreadable};
-use crate::deposit_moves::DepositState;
-use crate::forms::{CheckoutAsk, CheckoutOpened, DepositRow, Filler, FillerRow, HoldRow, PaymentCapture, PaymentOpen, PaymentRef, PaymentRefund, PaymentSeen, PaymentState, RefundsFound};
+use crate::deposit_moves::{DepositLedger, DepositState, OwnerReturn, owner_return};
+use crate::forms::{CheckoutAsk, CheckoutOpened, DepositReturnAsk, DepositReturned, DepositRow, Filler, FillerRow, HoldRow, PaymentCapture, PaymentOpen, PaymentRef, PaymentRefund, PaymentSeen, PaymentState, RefundsFound};
 use crate::hold_expiry::{CheckoutLeaseFacts, checkout_hold_expires_at, is_expired};
 use crate::{jobs, keys, kinds, payment, purposes, words};
 use core_pack_api::base::fingerprint::Id;
@@ -139,7 +139,7 @@ impl BookingBody {
         };
         // The terms frozen at the first opening are the terms kept.
         let terms = standing.map_or(terms, |kept| kept.terms);
-        let deposit = DepositRow { reference, terms: terms.clone(), state, lease_expires_at: expires_at, start_utc: 0, confirmed: false, refund_cap_minor: None };
+        let deposit = DepositRow { reference, terms: terms.clone(), state, lease_expires_at: expires_at, start_utc: 0, confirmed: false, refund_cap_minor: None, balance_after_refund: false };
         let batch = Batch::new().put(row(call, key.clone(), kinds::DEPOSIT, &deposit)?).put(row(call, hold_at, kinds::HOLD, &HoldRow { expires_at, ..hold })?);
         let out = CheckoutOpened { reference, amount_minor: terms.amount_minor, currency: terms.currency, expires_at, state: seen.state };
         Ok(done(&out, batch).arming(jobs::CHECKOUT_EXPIRE, key, Moment(expires_at.saturating_mul(1_000))))
@@ -195,6 +195,42 @@ impl BookingBody {
         })
     }
 
+    /// `booking.deposit.return`: the Owner gives a booking's deposit back whole, by the old rule `owner_return`
+    /// (old `booking/lifecycle/owner_card/held_deposit.rs` and `lifecycle/deposit.rs`): a capture still due is let
+    /// go; a captured amount is owed back whole; while a smaller refund is owed, the rest is owed once that refund
+    /// is taken (it keeps its own key, so nothing in flight is asked again for another amount); after a smaller
+    /// refund, the rest is owed at once; asked again, it moves nothing. What came in and what went back are what
+    /// the far side says NOW, never the row alone. The money moves in the settle job, looked up first.
+    pub(super) fn deposit_return(&self, call: &Call, ask: DepositReturnAsk) -> Result<Answer, Refusal> {
+        let key = deposit_key(ask.booking);
+        let (_, deposit) = read_row::<DepositRow>(call, &key).ok_or_else(|| Refusal::new(words::NO_SUCH_BOOKING, "no deposit of that booking is shown at the call's place"))?;
+        // This pack's amounts are in all: `RefundDue` and `Refunded` count from the first refund on.
+        let seen = match deposit.state {
+            DepositState::RefundDue { .. } | DepositState::Refunded { .. } => {
+                let by = PaymentRef { reference: deposit.reference };
+                let seen = self.far_side(call, payment::READ, &by, deposit.reference, None, None)?.ok_or_else(|| Refusal::new(words::PAYMENT_UNKNOWN, "what came in is not at hand: ask again when the far side answers"))?;
+                if seen.state != PaymentState::Captured {
+                    return Err(Refusal::new(words::PAYMENT_UNKNOWN, "the far side does not say the deposit came in"));
+                }
+                Some(seen)
+            }
+            _ => None,
+        };
+        let mut ledger = DepositLedger { state: deposit.state, captured_minor: seen.as_ref().map(|seen| seen.captured_minor), refunded_minor: 0, balance_owed_after_refund: deposit.balance_after_refund, refund_retry: 0, refund_ended_unpaid: None };
+        let moved = owner_return(&mut ledger);
+        // Back to amounts in all: what the rule owes now, above what went back before it.
+        let state = match ledger.state {
+            DepositState::RefundDue { amount_minor } if ledger.state != deposit.state => DepositState::RefundDue { amount_minor: ledger.refunded_minor.saturating_add(amount_minor) },
+            state => state,
+        };
+        let out = DepositReturned { booking: ask.booking, moved, state };
+        if moved == OwnerReturn::Nothing {
+            return Ok(done(&out, Batch::new()));
+        }
+        let returned = DepositRow { state, balance_after_refund: ledger.balance_owed_after_refund, ..deposit };
+        Ok(done(&out, Batch::new().put(row(call, key, kinds::DEPOSIT, &returned)?)))
+    }
+
     /// The job `booking.deposit.settle`: does what is owed on each booking's deposit (a capture, a void, a
     /// refund), each looked up at the far side first.
     pub(super) fn deposit_settle(&self, call: &Call) -> Result<Answer, Refusal> {
@@ -213,8 +249,11 @@ impl BookingBody {
                 DepositState::RefundDue { amount_minor } => self.refund(call, &deposit, amount_minor, kept.place, (&key, &kept))?,
                 _ => continue,
             };
-            if next != deposit.state {
-                let draft = Draft::in_form(key, kinds::DEPOSIT, kept.place, &DepositRow { state: next, ..deposit }).map_err(|_| unreadable("a row of the pack"))?;
+            // A balance the Owner's return asked waits in its mark until the state moves: the refund's move owes it
+            // (`refund`), and from then on the state says it.
+            let balance_after_refund = deposit.balance_after_refund && next == deposit.state;
+            if next != deposit.state || balance_after_refund != deposit.balance_after_refund {
+                let draft = Draft::in_form(key, kinds::DEPOSIT, kept.place, &DepositRow { state: next, balance_after_refund, ..deposit }).map_err(|_| unreadable("a row of the pack"))?;
                 batch = batch.put(draft);
                 settled += 1;
             }
@@ -256,13 +295,17 @@ impl BookingBody {
         }
         let taken: u64 = found.refunds.iter().filter(|refund| refund.taken).map(|refund| refund.amount_minor).fold(0, u64::saturating_add);
         let owed = owed_minor.min(seen.captured_minor);
+        // Taken: refunded, unless the Owner's return asked the rest while this refund was owed; then all that came
+        // in is owed from now on, asked at the next firing under the next key.
+        let settled = |refunded: u64| if deposit.balance_after_refund && refunded < seen.captured_minor { DepositState::RefundDue { amount_minor: seen.captured_minor } } else { DepositState::Refunded { amount_minor: refunded } };
         if taken >= owed {
-            return Ok(DepositState::Refunded { amount_minor: taken });
+            return Ok(settled(taken));
         }
         let refund = PaymentRefund { reference: deposit.reference, refund: refund_key(deposit.reference, taken), amount_minor: owed - taken, currency: deposit.terms.currency.clone() };
         Ok(match self.far_side(call, payment::REFUND, &refund, deposit.reference, Some(place), Some((bound.0.clone(), bound.1)))? {
-            Some(after) if after.state == PaymentState::Captured && after.refunded_minor >= owed => DepositState::Refunded { amount_minor: after.refunded_minor },
+            Some(after) if after.state == PaymentState::Captured && after.refunded_minor >= owed => settled(after.refunded_minor),
             _ => due,
         })
     }
 }
+

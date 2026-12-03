@@ -147,6 +147,76 @@ fn a_late_visitors_cancel_gives_back_the_part_the_frozen_terms_say_and_a_hosts_c
     assert_eq!(ledger(&mut vault, reference).refunds.iter().map(|(_, amount)| *amount).collect::<Vec<_>>(), vec![AMOUNT]);
 }
 
+/// The Owner's return of a deposit (`booking.deposit.return`, the old rule `owner_return`), its three moves through
+/// the door, counted at the far side: while a late cancel's part is still owed, the rest waits for that refund and
+/// then goes, each under its own key; after a part went back, the rest goes at once; a capture still due is let go
+/// and never captured. Asked again, a return moves nothing; what went back in all is what came in.
+#[test]
+fn the_owners_return_owes_the_rest_after_a_late_cancels_part_once_and_lets_a_capture_still_due_go() {
+    use pack_booking::deposit_moves::OwnerReturn;
+    use pack_booking::forms::{DepositReturnAsk, DepositReturned};
+    let mut vault = paid_vault();
+    let page = paid_page(&mut vault);
+    let now = vault.now() / 1_000;
+    let inside: Vec<u64> = (now / HOUR + 1..now / HOUR + 24).map(|hour| hour * HOUR).filter(|start| (9..17).contains(&((start % DAY) / HOUR))).collect();
+    let settle = |vault: &mut Vault| {
+        vault.tick_after(60_000);
+        vault.ticks(2);
+    };
+    let book = |vault: &mut Vault, who: &str, start: u64| {
+        let held = hold(vault, &page, who, start);
+        let opened = checkout(vault, &page, who, &held);
+        authorise(vault, opened.reference);
+        (opened.reference, confirm(vault, &page, who, &held, start))
+    };
+    let give_back = |vault: &mut Vault, event: Id| -> DepositReturned { vault.owner(verbs::DEPOSIT_RETURN, &DepositReturnAsk { booking: event }, home()) };
+    let refunds = |vault: &mut Vault, reference: Id| ledger(vault, reference).refunds.iter().map(|(_, amount)| *amount).collect::<Vec<_>>();
+
+    // A late cancel owes half; the Owner's return before that refund is taken owes the rest after it.
+    let (reference, booked) = book(&mut vault, "ada", inside[0]);
+    let event = booked.booking.expect("booked");
+    settle(&mut vault);
+    let cancelled: Cancelled = vault.owner(verbs::CANCEL, &CancelAsk { booking: event, token: booked.cancel_token.clone() }, home());
+    assert_eq!(cancelled.refund_owed_minor, AMOUNT / 2);
+    let returned = give_back(&mut vault, event);
+    assert_eq!((returned.moved, returned.state), (OwnerReturn::AfterOwedRefund, DepositState::RefundDue { amount_minor: AMOUNT / 2 }), "the refund owed keeps its amount and its key");
+    assert_eq!(give_back(&mut vault, event).moved, OwnerReturn::Nothing, "asked again, a return moves nothing");
+    for _ in 0..3 {
+        settle(&mut vault);
+    }
+    assert_eq!(deposit_of(&mut vault, event).state, DepositState::Refunded { amount_minor: AMOUNT });
+    let after = ledger(&mut vault, reference);
+    assert_eq!((refunds(&mut vault, reference), after.refund_calls), (vec![AMOUNT / 2, AMOUNT / 2], 2), "the late part, then the rest: each asked once");
+    assert_eq!(give_back(&mut vault, event).moved, OwnerReturn::Nothing, "all went back: nothing is held");
+    settle(&mut vault);
+    assert_eq!(ledger(&mut vault, reference).refund_calls, 2, "no refund is asked after all went back");
+
+    // A late cancel's part went back first: the return owes the rest at once.
+    let (reference, booked) = book(&mut vault, "bob", inside[1]);
+    let event = booked.booking.expect("booked");
+    settle(&mut vault);
+    let _: Cancelled = vault.owner(verbs::CANCEL, &CancelAsk { booking: event, token: booked.cancel_token.clone() }, home());
+    settle(&mut vault);
+    assert_eq!(deposit_of(&mut vault, event).state, DepositState::Refunded { amount_minor: AMOUNT / 2 });
+    let returned = give_back(&mut vault, event);
+    assert_eq!((returned.moved, returned.state), (OwnerReturn::Queued, DepositState::RefundDue { amount_minor: AMOUNT }), "owed in all: what went back and the rest");
+    settle(&mut vault);
+    settle(&mut vault);
+    let back = ledger(&mut vault, reference);
+    assert_eq!((refunds(&mut vault, reference), back.refund_calls, back.captured_minor), (vec![AMOUNT / 2, AMOUNT / 2], 2, AMOUNT));
+
+    // A capture still due (the settle job has not fired since the confirm): let go, never captured.
+    let far = tomorrow(&vault) + 2 * DAY + 10 * HOUR;
+    let (reference, booked) = book(&mut vault, "cy", far);
+    let event = booked.booking.expect("booked");
+    let returned = give_back(&mut vault, event);
+    assert_eq!((returned.moved, returned.state), (OwnerReturn::Queued, DepositState::VoidDue));
+    settle(&mut vault);
+    let let_go = ledger(&mut vault, reference);
+    assert_eq!((let_go.state, let_go.captures, let_go.void_calls), (PaymentState::Voided, 0, 1), "let go once, never captured");
+    assert_eq!(deposit_of(&mut vault, event).state, DepositState::Voided);
+}
+
 /// Sentence 5.
 #[test]
 fn a_checkout_that_is_not_confirmed_is_voided_at_its_leases_end_also_when_the_job_fires_late() {

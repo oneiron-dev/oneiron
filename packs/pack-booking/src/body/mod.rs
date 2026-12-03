@@ -245,6 +245,7 @@ impl CompiledBody for BookingBody {
             n if n == &verbs::PAGE_UNPUBLISH => self.page_unpublish(&call, self.args(n, cx, input)?),
             n if n == &verbs::PAYMENT_FILLER_SET => self.payment_filler_set(&call, self.args(n, cx, input)?),
             n if n == &verbs::CHECKOUT_OPEN => self.checkout_open(&call, self.args(n, cx, input)?),
+            n if n == &verbs::DEPOSIT_RETURN => self.deposit_return(&call, self.args(n, cx, input)?),
             n if n == &jobs::CHECKOUT_EXPIRE => self.checkout_expire(&call, input),
             n if n == &jobs::DEPOSIT_SETTLE => self.deposit_settle(&call),
             n if n == &jobs::HOLD_SWEEP => self.hold_sweep(&call),
@@ -277,6 +278,7 @@ impl CompiledBody for BookingBody {
             n if n == &verbs::PAGE_PUBLISH || n == &verbs::PAGE_UNPUBLISH => reads::<crate::forms::PageRef>(&frame.args),
             n if n == &verbs::PAYMENT_FILLER_SET => reads::<crate::forms::Filler>(&frame.args),
             n if n == &verbs::CHECKOUT_OPEN => reads::<crate::forms::CheckoutAsk>(&frame.args),
+            n if n == &verbs::DEPOSIT_RETURN => reads::<crate::forms::DepositReturnAsk>(&frame.args),
             // The core's own frames (a firing, a try, a stretch of heard changes) are read by their entries.
             _ => true,
         }

@@ -102,7 +102,7 @@ pub mod verbs {
     pub const PAYMENT_FILLER_SET: Name = Name::new("booking.payment.filler.set");
     /// Open a checkout for a held slot of an event type with a deposit.
     pub const CHECKOUT_OPEN: Name = Name::new("booking.checkout.open");
-    /// NOT DECLARED in this version: the Owner gives a deposit back, whole or in part.
+    /// The Owner gives a booking's deposit back whole (a capture due is let go; what came in is owed back).
     pub const DEPOSIT_RETURN: Name = Name::new("booking.deposit.return");
 }
 

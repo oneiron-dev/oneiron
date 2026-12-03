@@ -42,6 +42,8 @@ pub mod names {
     pub const PAYMENT_REFUND: Name = Name::new("booking.form.payment_refund");
     pub const PAYMENT_SEEN: Name = Name::new("booking.form.payment_seen");
     pub const REFUNDS_FOUND: Name = Name::new("booking.form.refunds_found");
+    pub const DEPOSIT_RETURN_ASK: Name = Name::new("booking.form.deposit_return_ask");
+    pub const DEPOSIT_RETURNED: Name = Name::new("booking.form.deposit_returned");
     /// The input of a job's firing and of the entry that hears: the core's frame.
     pub const CORE_FRAME: Name = Name::new("booking.form.core_frame");
     /// The output of a job and of the entry that hears: how many rows it changed.
@@ -305,6 +307,22 @@ pub struct CheckoutAsk {
     pub session: Id,
 }
 
+/// `booking.deposit.return` (write): the Owner gives a booking's deposit back whole.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DepositReturnAsk {
+    /// The booking: its event's id.
+    pub booking: Id,
+}
+
+/// The answer of `booking.deposit.return`: what the return changed, and where the deposit stands now. The money
+/// moves in the settle job, each move looked up at the far side first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DepositReturned {
+    pub booking: Id,
+    pub moved: crate::deposit_moves::OwnerReturn,
+    pub state: crate::deposit_moves::DepositState,
+}
+
 /// The answer of `booking.checkout.open`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckoutOpened {
@@ -461,4 +479,12 @@ pub struct DepositRow {
     /// The ceiling a visitor's own move set on what a later cancel of his gives back: what a cancel at the moment
     /// of the move would have given (a move far ahead does not buy back a late cancel's full refund).
     pub refund_cap_minor: Option<u64>,
+    /// The Owner's return asked the rest back while a smaller refund was owed: once that refund is taken, all that
+    /// came in is owed (old `owner_return`: the refund owed settles first, under its own key).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub balance_after_refund: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
