@@ -80,6 +80,11 @@ fn under_the_default_policy_fold_tries_bounds_the_attempts_asked_and_no_ask_is_l
     through_back_offs(&mut vault);
     through_back_offs(&mut vault);
     assert_eq!(heard_count(&heard), 3, "three summaries asked, no fourth");
+    // The last attempt gives the fold up `fold.kept_raw` (sentence 7's word); the work's own end word is
+    // `fold.writer_unreachable` (the reading's LOW, NOT DONE: NOTES.md).
+    let kept_raw = vault.tables_holding(b"fold.kept_raw");
+    vault.reopen();
+    assert!(kept_raw.iter().any(|table| table == "gate.call (gate.call)"), "the last attempt ended fold.kept_raw: {kept_raw:?}");
     assert!(vault.open_asks().is_empty(), "no ask left open: {:?}", vault.open_asks());
     assert_eq!(epochs(&mut vault), 0, "nothing landed");
     assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::PENDING), 0, "the fold's ask is answered");
@@ -260,8 +265,9 @@ fn a_held_writers_call_the_gate_ended_sends_no_request_and_the_next_ask_lands_un
 
 /// A turn of the span CHANGED between the ask and the yes (the core's `memory.redact` changes the record in place, it
 /// is not erased): the writer's held call names that turn at the version shown, so the Gate ends it and its ask goes.
-/// Nothing is heard at the hub, no epoch lands, and the Owner's ask goes; the core's later try sends nothing and asks
-/// nobody. NOT proved here (found by this door, NOTES.md): the run's `fold.pending` ask stays in flight after it.
+/// Nothing is heard at the hub, no epoch lands, and the Owner's ask goes; the core's later tries, through many
+/// back-offs, send nothing and ask nobody. NOT PASSED (traced, need FOLD-SEALED-ASK-DELETE): the run's
+/// `fold.pending` ask stays in flight after it, sealed by its lineage.
 #[test]
 fn a_turn_of_the_span_redacted_between_the_ask_and_the_yes_sends_no_request_and_lands_nothing() {
     use core_gate::core_body::part_a::memory::{REDACT, Redaction};
@@ -276,6 +282,7 @@ fn a_turn_of_the_span_redacted_between_the_ask_and_the_yes_sends_no_request_and_
     vault.done_or_confirmed(redacted, &REDACT);
     let _ = vault.confirm_every_open_ask();
     let _ = vault.ticks_and_refusals(8);
+    through_back_offs(&mut vault);
     assert!(heard.lock().unwrap().is_empty(), "no request left with a turn changed since the ask: {:?}", heard.lock().unwrap());
     assert_eq!(epochs(&mut vault), 0, "no epoch");
     assert!(vault.open_asks().is_empty(), "the Owner's ask went with the change: no yes is left to give: {:?}", vault.open_asks());
@@ -283,6 +290,10 @@ fn a_turn_of_the_span_redacted_between_the_ask_and_the_yes_sends_no_request_and_
     let _ = vault.ticks_and_refusals(8);
     assert!(heard.lock().unwrap().is_empty(), "the core's later try sent nothing either");
     assert!(vault.open_asks().is_empty(), "and opened no ask again: {:?}", vault.open_asks());
+    // NOT PASSED, need FOLD-SEALED-ASK-DELETE (NOTES.md): the ask is written from the turns it was asked on, so the
+    // redaction sealed it by its lineage (the Owner's alone); the pack's own acts are not shown it, and their delete
+    // of it is refused `memory.not_shown`. It stays in flight, and the Owner's next ask folds nothing.
+    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::PENDING), 1, "the sealed ask stays until the core lets the pack's own act take it");
 }
 
 /// (the reading's LOW, owed_fold.rs 225 to 266) The writer's held call names every turn of the span READ, the turns
