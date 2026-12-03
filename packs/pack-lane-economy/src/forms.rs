@@ -91,6 +91,9 @@ pub struct RungRow {
     pub verdict_at: Option<Moment>,
     /// How many verdicts this rung has taken: a review names the revision it read.
     pub verdict_revision: u32,
+    /// The moment from which a promote's review counts as overdue: the verdict's moment and `lane.review.overdue_after`
+    /// as it stood at the promote. The job reads this row, not the key again.
+    pub review_due: Option<Moment>,
 }
 
 /// `lane.arm`: one experiment. The contract and the runner are fixed at the admit.

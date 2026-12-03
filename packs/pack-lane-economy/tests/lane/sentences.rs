@@ -237,16 +237,19 @@ fn a_member_with_no_role_on_the_lane_reads_no_period_and_no_arm_of_it() {
 }
 
 /// The job of #10468, as sentence 7 asks of a job: after a close and a reopen, one tick past
-/// `lane.review.overdue_after` writes the notice of the overdue review, once; before the time it writes none.
+/// `lane.review.overdue_after` (the lane's own value of it) writes the notice of the overdue review, once; before
+/// the time it writes none.
 #[test]
 fn after_a_close_and_a_reopen_one_tick_writes_the_notice_of_an_overdue_review_once() {
     let (mut vault, lane) = a_lane();
+    // The lane's own value of the key, set at its project: two days in the place of the default's seven.
+    set_at(&mut vault, lane, keys::REVIEW_OVERDUE_AFTER, Value::Int(2 * 86_400));
     let arm = an_arm(&mut vault, lane, None);
     let _: ArmOutcome = vault.owner(verbs::PROMOTE, &verdict(arm, 1), lane);
-    let report = vault.tick_after(6 * DAY_MS);
+    let report = vault.tick_after(DAY_MS);
     assert!(report.refused.is_empty(), "{:?}", report.refused);
     let early: LaneSeen = vault.owner(verbs::GET, &Nothing {}, lane);
-    assert!(early.notices.is_empty(), "six days after the promote no review is overdue");
+    assert!(early.notices.is_empty(), "one day after the promote no review is overdue");
     vault.close();
     vault.reopen();
     let report = vault.tick_after(DAY_MS + 1_000);

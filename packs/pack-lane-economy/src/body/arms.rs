@@ -15,9 +15,10 @@ use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls, armed_about};
 
-/// A review and a notice are keyed under their arm (`<arm>/<part>`): an erase of the arm takes them.
-fn review_key(arm: Id, rung: u8) -> RowKey {
-    RowKey::new(kinds::REVIEW, [arm.to_stored().as_slice(), b"/r", &[rung]].concat())
+/// A review and a notice are keyed under their arm (`<arm>/<part>`): an erase of the arm takes them. One review
+/// for each rung and reviewer: a reviewer's later review of the rung replaces their own, never another's.
+fn review_key(arm: Id, rung: u8, by: Id) -> RowKey {
+    RowKey::new(kinds::REVIEW, [arm.to_stored().as_slice(), b"/r", &[rung], by.to_stored().as_slice()].concat())
 }
 
 fn notice_key(about: NoticeAbout, arm: Id, rung: u8) -> RowKey {
@@ -25,7 +26,7 @@ fn notice_key(about: NoticeAbout, arm: Id, rung: u8) -> RowKey {
 }
 
 fn open_rung() -> RungRow {
-    RungRow { state: RungState::Open, holds: 0, forecast: None, forecast_written_by: None, scored: None, verdict_by: None, verdict_at: None, verdict_revision: 0 }
+    RungRow { state: RungState::Open, holds: 0, forecast: None, forecast_written_by: None, scored: None, verdict_by: None, verdict_at: None, verdict_revision: 0, review_due: None }
 }
 
 /// The word a refused rule of an arm ends in; the refusal says which rule.
@@ -55,7 +56,7 @@ impl LaneBody {
     }
 
     /// `lane.arm.admit`: the contract is fixed here, and the arm holds its first allowance from now (a re-run of
-    /// a closed arm's contract holds none). The arm's id is the act's: the same act again answers the same arm.
+    /// a closed arm's contract holds none). The same ask again, under any act, answers the arm already made.
     pub(super) fn admit(&self, cx: &ActContext, view: &dyn View, args: AdmitArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let lane = self.lane(cx)?;
         let now = self.period_at(cx, view, &lane, cx.at, Some(core))?;
@@ -100,7 +101,10 @@ impl LaneBody {
             }
             AdmitPlan::Admit { first_allowance, cohort } => (first_allowance, cohort),
         };
-        let id = Id::of(purposes::ARM, &[cx.act.as_bytes()]);
+        // The arm's id is its logical key: the lane, the family, the contract it pins and the arm it supersedes. The
+        // rules above leave one arm for each, so the same admit made on two machines before they meet is one row.
+        let superseded = args.supersedes.map(|id| id.to_stored());
+        let id = Id::of(purposes::ARM, &[lane.id.as_bytes(), args.family.as_bytes(), args.contract_sha256.as_bytes(), superseded.as_ref().map_or(&[][..], |stored| stored.as_slice())]);
         // The first allowance: one rung-1 cap, held from now in the pools of the seat's draw order. No first
         // allowance that fits: the admit is refused with the short pool and the largest amount that fits.
         // CHOICE[LANE-Q1]: the room is counted from this pack's rows of this period; the one count across machines is the Line's hold (need G57).
@@ -213,13 +217,18 @@ impl LaneBody {
         row.rungs[at].verdict_by = Some(cx.actor.id);
         row.rungs[at].verdict_at = Some(cx.at);
         row.rungs[at].verdict_revision = row.rungs[at].verdict_revision.saturating_add(1);
+        // A promote waits for its review: the moment it counts as overdue is written on the rung and the job is armed for it.
+        let due = if mv.rung_state == RungState::AwaitingReview {
+            Some(Moment(cx.at.0.saturating_add(self.number(cx, &keys::REVIEW_OVERDUE_AFTER)?.saturating_mul(1_000))))
+        } else {
+            None
+        };
+        row.rungs[at].review_due = due;
         let batch = expecting(now.mint.put(draft(key.clone(), &kinds::ARM, cx, &row)), key.clone(), Some(&stored));
         let answered = answer(&outcome(args.arm, &row), batch);
-        Ok(if mv.rung_state == RungState::AwaitingReview {
-            let after_ms = self.number(cx, &keys::REVIEW_OVERDUE_AFTER)?.saturating_mul(1_000);
-            answered.arming(jobs::REVIEW_OVERDUE, key, Moment(cx.at.0.saturating_add(after_ms)))
-        } else {
-            answered
+        Ok(match due {
+            Some(due) => answered.arming(jobs::REVIEW_OVERDUE, key, due),
+            None => answered,
         })
     }
 
@@ -246,14 +255,14 @@ impl LaneBody {
         let mv = arm::review_move(row.state == ArmState::Open, args.rung, last_rung, &rung.state, rung.holds, &args.verdict).map_err(refused)?;
         Self::moved(cx, last_rung, &mut row, args.rung, &mv);
         let review = ReviewRow { arm: args.arm, rung: args.rung, verdict: args.verdict.clone(), verdict_revision: args.verdict_revision, evidence_sha256: args.evidence_sha256, by: cx.actor.id, at: cx.at };
-        let batch = expecting(now.mint.put(draft(key.clone(), &kinds::ARM, cx, &row)), key.clone(), Some(&stored)).put(draft(review_key(args.arm, args.rung), &kinds::REVIEW, cx, &review));
+        let batch = expecting(now.mint.put(draft(key.clone(), &kinds::ARM, cx, &row)), key.clone(), Some(&stored)).put(draft(review_key(args.arm, args.rung, cx.actor.id), &kinds::REVIEW, cx, &review));
         let answered = answer(&outcome(args.arm, &row), batch);
         // An unresolved review leaves the rung waiting, and the overdue job armed.
         Ok(if args.verdict == ReviewVerdict::Unresolved { answered } else { answered.disarming(jobs::REVIEW_OVERDUE, key) })
     }
 
     /// The job `lane.review.overdue`, armed for one arm by a promote (#10468): if the arm's current rung still
-    /// awaits its review once `lane.review.overdue_after` has passed since the verdict, one notice row says so.
+    /// awaits its review at the moment the promote wrote on it (`RungRow::review_due`), one notice row says so.
     /// By hand it is cut to the call's place like any verb, and writes nothing before the time has passed.
     pub(super) fn review_overdue(&self, cx: &ActContext, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
         let key = armed_about(input)?;
@@ -263,8 +272,7 @@ impl LaneBody {
         };
         let Some(arm) = key.key.last_chunk::<33>().and_then(|stored| Id::from_stored(stored)) else { return Err(unreadable("the armed row's key")) };
         let rung = u8::try_from(row.rungs.len()).unwrap_or(u8::MAX);
-        let after_ms = self.number(cx, &keys::REVIEW_OVERDUE_AFTER)?.saturating_mul(1_000);
-        let overdue = row.rungs.last().is_some_and(|r| r.state == RungState::AwaitingReview && r.verdict_at.is_some_and(|at| at.0.saturating_add(after_ms) <= cx.at.0));
+        let overdue = row.rungs.last().is_some_and(|r| r.state == RungState::AwaitingReview && r.review_due.is_some_and(|due| due <= cx.at));
         if !overdue {
             return Ok(answer(&0u32, Batch::new()));
         }

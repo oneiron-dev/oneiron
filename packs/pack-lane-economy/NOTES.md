@@ -123,6 +123,16 @@ NOT kept, each with its reason:
   from the next period on, not inside the standing one.
 - `lane.offers` names a machine by its id, 32 bytes in lower-case hex (`offer_of_machine`): `gpu.offer` is keyed by
   the machine's id.
+- `// CHOICE[lane-plain-tables]`: ALL SEVEN KINDS ARE PLAIN TABLES of the pack's own. The brief declares
+  `lane.period`, `lane.arm` and `lane.claim` as Entities and `lane.seat`, `lane.review`, `lane.notice` as Records of
+  Memory's. An arm's row therefore holds its title, contract path and runner model in a table row: the core's search
+  does not find an arm by its title, and the arm goes with no erase but its own (which the core's `memory.erase`
+  does reach, with the reviews and notices under it: proved). A second run that makes the arm an Entity with its
+  title as the document keeps the keys under it as they are (`<arm>/<part>`).
+- One review for each rung and reviewer (key `<arm>/r<rung><reviewer>`): a reviewer's later review replaces their own.
+- The moment a promote's review counts as overdue is written on the rung at the promote (`RungRow::review_due`,
+  from `lane.review.overdue_after` in force at the lane then); the job reads the row, so a later change of the key
+  moves no standing promote.
 - A review names the verdict it read by `verdict_revision`, a number kept inside the arm's row (the verdicts the
   rung has taken); a review of another number, or of a rung that does not await its review, is refused.
 - `// CHOICE[lane-notice]`, `// CHOICE[lane-10653]`, `// CHOICE[lane-10524]`, `// CHOICE[lane-4]`: as the brief has them.
@@ -150,8 +160,8 @@ NOT kept, each with its reason:
 ## NOT done, each with its reason
 - The claim, its cancel, its settle on the heard end of the order, its sweep and the job `lane.claim.sweep`; the
   kinds `lane.refusal`; the keys `lane.machines`, `lane.custody.sweep`, `lane.unknown.write_off_after`; hearing
-  `gpu.order_state` and `gpu.attempt`; the checks `lane.running_per_family` and `lane.forecast.required` (both judged
-  at a claim): G57. `ClaimRow` with the binding's field (#10653) is in `forms.rs`; the refusal word
+  `gpu.order_state` and `gpu.attempt`; the checks `lane.running_per_family` and `lane.forecast.required` and the seconds
+  of `lane.review.seconds` (all three judged at a claim; the keys are declared and copied into a period's policy): G57. `ClaimRow` with the binding's field (#10653) is in `forms.rs`; the refusal word
   `lane.result_binding_unreadable` is the claim's.
 - An arm's place in a two-rule period's blocks (`cohort::cohort_rule`, ported and not called): the old tree at this
   commit assigned none either. The seed is hidden by this pack's reads; a reader of the stored row itself (the
