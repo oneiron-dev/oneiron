@@ -3,13 +3,15 @@
 
 use super::run::{FIELD_FORM, FIELD_ORIGINAL, FIELD_ORIGINAL_LEN, FORM_TURNS};
 use super::{Act, BatchRow, SourceRow, adapters, document_key, done, hex, refuse};
-use crate::forms::{ArchiveChecked, BatchSeen, DocumentSeen, ItemSeen, Read, ReadAnswer, SegmentSeen, SourceSeen, Turn, TurnsSeen, UploadNamed};
+use crate::forms::{ArchiveChecked, BatchSeen, DocumentSeen, ItemSeen, OkfWritten, Read, ReadAnswer, SegmentSeen, SourceSeen, Turn, TurnsSeen, UploadNamed};
+use crate::okf_form::{OkfRow, bundle_zip};
 use crate::normalized::{docs_extraction_id, docs_semantic_segments};
 use crate::{kinds, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::memory::{EntityBody, EntityId};
+use core_pack_api::base::register::{Name, Refusal};
+use std::collections::BTreeMap;
+use core_pack_api::rows::memory::{ClaimBody, EdgeBody, EntityBody, EntityId, Filter, RecordBody, Seen, TABLE_CLAIM, TABLE_EDGE, TABLE_ENTITY, TABLE_RECORD, claim_of_key};
 use core_pack_api::rows::store::{BlobHash, ByteRange, Batch, Row, RowKey};
 
 /// A document's Entity as this act's view gives it, inside the call's place; one out of reach is not there.
@@ -74,4 +76,43 @@ pub(crate) fn archive_check(act: &Act, args: UploadNamed) -> Result<Answer, Refu
     let checked = adapters::checked(&bytes, act.archive_entries())?;
     let entries = checked.entries().iter().filter(|entry| !entry.directory).count() as u32;
     done(&ArchiveChecked { entries, skipped: checked.skipped().len() as u32 }, Batch::new())
+}
+
+/// A ceiling in code on the rows of one table of Memory's that one bundle holds.
+pub const OKF_ROWS_CEILING: usize = 100_000;
+
+/// `import.okf.write`: what the caller's view gives at the call's place, as an Open Knowledge Format bundle in one
+/// zip. An entity (with its document), a record and a claim are one concept each; an edge is a link of the entity
+/// it starts from, a claim links to what it is about. The view decides what is in it: nothing is read past it, and
+/// a kept value is never in a row of Memory's, so none is in the bundle.
+pub(crate) fn okf_write(act: &Act) -> Result<Answer, Refusal> {
+    let filter = Filter { inside: Some(act.place), ..Filter::default() };
+    let rows_of = |table: &Name| -> Result<Vec<Seen>, Refusal> {
+        let rows = act.memory().read_rows(act.view, table, &filter, OKF_ROWS_CEILING + 1);
+        if rows.len() > OKF_ROWS_CEILING {
+            return refuse(words::OVER_CEILING, format!("one bundle holds at most {OKF_ROWS_CEILING} rows of {table}"));
+        }
+        Ok(rows)
+    };
+    let row_of = |seen: &Seen, id: Id| OkfRow { kind: seen.row.kind.as_str().to_owned(), id: id.to_hex(), learned_at_s: seen.row.stamp.when.0 / 1000, ..OkfRow::default() };
+    let mut links: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    for edge in rows_of(&TABLE_EDGE)?.iter().filter_map(|seen| seen.row.read::<EdgeBody>()) {
+        links.entry(edge.from.0.to_hex()).or_default().push((edge.relation.as_str().replace('_', " "), edge.to.0.to_hex()));
+    }
+    let mut rows = Vec::new();
+    for seen in rows_of(&TABLE_ENTITY)? {
+        let (Some(id), Some(body)) = (Id::from_stored(&seen.key.key), seen.row.read::<EntityBody>()) else { continue };
+        let row = row_of(&seen, id);
+        rows.push(OkfRow { title: Some(body.label), text: act.memory().read_document(act.view, EntityId(id)), fields: body.fields.into_iter().collect(), links: links.remove(&row.id).unwrap_or_default(), ..row });
+    }
+    for seen in rows_of(&TABLE_RECORD)? {
+        let (Some(id), Some(body)) = (Id::from_stored(&seen.key.key), seen.row.read::<RecordBody>()) else { continue };
+        rows.push(OkfRow { text: Some(body.text), fields: body.fields.into_iter().collect(), ..row_of(&seen, id) });
+    }
+    for seen in rows_of(&TABLE_CLAIM)? {
+        let (Some((_, claim)), Some(body)) = (claim_of_key(&seen.key), seen.row.read::<ClaimBody>()) else { continue };
+        rows.push(OkfRow { title: Some(body.predicate.as_str().to_owned()), text: Some(body.value), links: vec![("about".to_owned(), body.subject.0.to_hex())], ..row_of(&seen, claim.0) });
+    }
+    let Some(bundle) = bundle_zip(&rows, act.cx.at.0 / 1000) else { return refuse(words::OVER_CEILING, "the bundle is past what one archive holds") };
+    done(&OkfWritten { concepts: rows.len() as u32, bundle }, Batch::new())
 }

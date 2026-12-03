@@ -157,6 +157,32 @@ fn a_member_of_the_place_who_runs_the_owners_source_again_supersedes_his_version
     assert!(seen.text.contains("forty-two") && seen.imported_by == bea.person.0, "the new version is hers by the stamp");
 }
 
+/// The OKF file: what the caller's view gives at the call's place is one zip of concepts with the form's indexes;
+/// from another place the bundle holds none of it.
+#[test]
+fn the_callers_own_view_is_written_as_an_okf_bundle_with_one_concept_for_each_row_it_is_given_and_none_from_another_place() {
+    use pack_source_import::forms::{OkfAsked, OkfWritten};
+    use std::io::Read as _;
+    let mut vault = installed();
+    let source = folder(&mut vault, false);
+    let ran = run(&mut vault, source, &zip_of(&LEDGER, &[]), None);
+    let ledger = documents_of(&mut vault, ran.batch)[0];
+    let written: OkfWritten = vault.owner(verbs::OKF_WRITE, &OkfAsked {}, home());
+    assert_eq!(written.concepts, 1, "the one row the view gives at this place");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(written.bundle)).expect("the bundle is a zip");
+    let names: Vec<String> = (0..archive.len()).map(|at| archive.by_index(at).expect("an entry").name().to_owned()).collect();
+    let concept = format!("import.document/{}.md", ledger.to_hex());
+    assert_eq!(names, ["import.document/index.md".to_owned(), concept.clone(), "index.md".to_owned()].iter().cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>());
+    let mut text = String::new();
+    archive.by_name(&concept).expect("the concept").read_to_string(&mut text).expect("text");
+    assert!(text.starts_with("---\ntype: \"Oneiron Import.document\"\ntitle: \"Godwit ledger\"") && text.contains("The sandpiper count was forty."), "the concept holds the document: {text}");
+    let mut root = String::new();
+    archive.by_name("index.md").expect("the root").read_to_string(&mut root).expect("text");
+    assert!(root.contains(pack_source_import::okf_form::LOSS_DECLARATION) && root.contains("- [Import.document](/import.document/index.md) 1 records"));
+    let there: OkfWritten = vault.owner(verbs::OKF_WRITE, &OkfAsked {}, elsewhere());
+    assert_eq!(there.concepts, 0, "another place's bundle holds nothing of the import");
+}
+
 /// The pack's other doors: a discarded upload is gone, a detached source runs no more and keeps what it brought.
 #[test]
 fn a_discarded_upload_is_gone_and_a_detached_source_runs_no_more_and_keeps_what_it_brought() {

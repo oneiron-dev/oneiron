@@ -90,6 +90,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(JOB_RESCAN, form::RESCAN_ASKED, form::RESCANNED, Undo::Unstated).calling(port::SOURCE, port::LIST).calling(port::SOURCE, port::READ),
         VerbDecl::read(verbs::PLAN, form::RUN, form::PLANNED).calling(port::SOURCE, port::LIST),
         VerbDecl::read(verbs::READ, form::READ, form::READ_ANSWER),
+        VerbDecl::read(verbs::OKF_WRITE, form::OKF_ASKED, form::OKF_WRITTEN),
         VerbDecl::read(verbs::ARCHIVE_CHECK, form::UPLOAD_NAMED, form::ARCHIVE_CHECKED),
     ]
 }
@@ -106,6 +107,6 @@ fn declared_keys() -> Vec<KeyDecl> {
 
 /// A member imports into a place they may write to and reads what the view gives them there.
 fn role_presets() -> Vec<RolePreset> {
-    let all = [verbs::UPLOAD_PUT, verbs::UPLOAD_DISCARD, verbs::SOURCE_ATTACH, verbs::SOURCE_DETACH, verbs::RUN, verbs::PLAN, verbs::BATCH_UNDO, verbs::READ, verbs::ARCHIVE_CHECK];
+    let all = [verbs::UPLOAD_PUT, verbs::UPLOAD_DISCARD, verbs::SOURCE_ATTACH, verbs::SOURCE_DETACH, verbs::RUN, verbs::PLAN, verbs::BATCH_UNDO, verbs::READ, verbs::OKF_WRITE, verbs::ARCHIVE_CHECK];
     vec![RolePreset { role: roles::MEMBER, powers: all.to_vec() }, RolePreset { role: roles::ADMIN, powers: all.to_vec() }]
 }

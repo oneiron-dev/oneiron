@@ -25,6 +25,8 @@ pub mod names {
     pub const READ: Name = Name::new("import.form.read");
     pub const READ_ANSWER: Name = Name::new("import.form.read_answer");
     pub const ARCHIVE_CHECKED: Name = Name::new("import.form.archive_checked");
+    pub const OKF_ASKED: Name = Name::new("import.form.okf_asked");
+    pub const OKF_WRITTEN: Name = Name::new("import.form.okf_written");
     pub const DESCRIBE_ASKED: Name = Name::new("import.form.describe_asked");
     pub const DESCRIBED: Name = Name::new("import.form.described");
     pub const LIST_ASKED: Name = Name::new("import.form.list_asked");
@@ -328,6 +330,17 @@ pub enum ReadAnswer {
 pub struct ArchiveChecked {
     pub entries: u32,
     pub skipped: u32,
+}
+
+/// `import.okf.write`: no argument; the bundle is cut from what the caller's view gives at the call's place.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OkfAsked {}
+
+/// What `import.okf.write` answers: how many rows became concepts, and the bundle, one zip archive.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OkfWritten {
+    pub concepts: u32,
+    pub bundle: Vec<u8>,
 }
 
 // ---- the port `import.source` (a pack that fills it declares one entry for each operation) ----

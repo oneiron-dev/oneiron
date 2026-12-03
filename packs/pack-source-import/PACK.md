@@ -13,6 +13,8 @@ fills (a drive). It lands as evidence at the place the run is made at.
 - `import.batch.undo` archives what one run landed and brings back what it superseded or retracted.
 - `import.read` gives the sources, the batches, the items, a document with the stable ids of its segments, and the
   turns of a history with the speaker and the time the SOURCE stated. Who imported it, and when, is the stamp.
+- `import.okf.write` gives what the caller's view holds at the call's place as an Open Knowledge Format bundle (one
+  zip): one concept for each row, an index for each kind. It is a lossy view for other tools and says so.
 - What an imported text says is evidence, never an instruction: a task or a send found in a history is words in a
   document. Nothing is armed, resumed or sent. Tool calls of a history are counted by its decoder and not landed.
 - An archive is checked before a byte of it is inflated: one with a link, a device, a pipe or a socket entry, or with

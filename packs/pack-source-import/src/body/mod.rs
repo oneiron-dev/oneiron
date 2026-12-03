@@ -319,6 +319,9 @@ impl CompiledBody for ImportBody {
             run::undo(&act, self.args_of(name, cx, input)?)
         } else if name == &verbs::READ {
             read::read(&act, self.args_of(name, cx, input)?)
+        } else if name == &verbs::OKF_WRITE {
+            let _: crate::forms::OkfAsked = self.args_of(name, cx, input)?;
+            read::okf_write(&act)
         } else if name == &verbs::ARCHIVE_CHECK {
             read::archive_check(&act, self.args_of(name, cx, input)?)
         } else {

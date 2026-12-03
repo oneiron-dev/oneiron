@@ -1,13 +1,13 @@
 # pack-source-import: notes after the first build
 
 Three numbers (by hand as `tools/crate_seconds.sh` measures them, JOBS=4, on the builders' machine shared with other
-builders, load 8 to 22; measured twice, an hour of work apart): check after a one-line edit 0.54 to 0.59 s (six
-runs); tests, build and run, 3.01 and 4.45 s; lines of Rust 11,136 (2,225 of them tests, by `tools/check_budget.py`).
-Of these the pure modules ported ahead of this build are 7,777 lines (1,083 of them tests; `PORTED.md` says which old
-file each stands for); this build added 1,830 lines of code and 990 of tests. 64 tests: 48 in `src/` (38 of the
-ported modules; 10 of this build: the declaration, six cases of the adapters, among them one door for every wired
-format of a history or a transcript, and three properties) and 16 through the Gate in ONE binary
-(`tests/real_vault/`).
+builders, load 8 to 22; measured twice, an hour of work apart, before the last two commits): check after a one-line
+edit 0.54 to 0.59 s (six runs); tests, build and run, 3.01 and 4.45 s; lines of Rust and the split below are by
+`tools/check_budget.py` and `wc` on the last commit. Of the crate the pure modules ported ahead of this build are
+7,777 lines (1,083 of them tests; `PORTED.md` says which old file each stands for). 68 tests: 51 in `src/` (38 of the
+ported modules; 13 of this build: the declaration, six cases of the adapters, among them one door for every wired
+format of a history or a transcript, three properties of the adapters, two cases and a property of the OKF form) and
+17 through the Gate in ONE binary (`tests/real_vault/`).
 
 The pack is `import`. A file handed in (`import.upload.put`) or a source another pack fills (the port
 `import.source`) is read by one run (`import.run`) into documents of the pack's own kind, once for each id the
@@ -55,7 +55,8 @@ stay attached is refused as standing, and the job's verb called by hand reaches 
 | the run of an import as work (REWRITE) | `I/history/hosted.rs` 794, `hosted_verbs.rs` 168, `hook_transcript.rs` 529, `S/worker.rs` 238, `S/mod.rs` 98, `crates/oneiron-server/src/calendar_host/transcript_drain.rs` 74: 1,901 | `body/mod.rs` 336, the job in `body/run.rs` | job rows, a timer and a worker's claims are an upload, a batch and the job `import.rescan`; no cursor to resume from: a run is one act and one batch |
 | landing once for each id of the source (PORT) | `I/history/ledger.rs` 372, `land.rs` 690, `land/` 556, `plan.rs` 265: 1,883 | `body/run.rs` 406 | the key, known by the hash, changed supersedes, a dry run, a failure writes nothing; at the ITEM's grain (a thread, a file), not the message's: see "NOT done" |
 | the attached folder: supersede and retract (PORT) | `N/folder_source/` 1,448 of the row's 5,648 | `body/run.rs` (the same lines) | new lands, changed supersedes, missing retracts only after a complete read of a standing source, a person's edit stands, a person's own archive stands, the original bytes are kept; the walk of the disk and a note's links are not built |
-| the reads | none of its own | `body/read.rs` 77 | |
+| the reads | none of its own | `body/read.rs` | |
+| the OKF file written out (PORT) | `crates/oneiron-store/src/serialize/okf_bundle.rs` 406, `crates/oneiron/src/serialize/okf_bundle.rs` 172: 578 | `src/okf_form.rs` (the form, pure) and `okf_write` in `body/read.rs` | kept: the front matter's keys and order, titles and descriptions and their cuts, links for exported ids, an index for each kind, the root index with what the bundle drops, one zip. Not kept: the readers of the old stored body codecs (old FIX 10097, 10101 guard those; the new rows are typed), the old type byte (the kind's name stands there), and a claim's citations (its sources are not read yet) |
 | the pure modules | `PORTED.md`, about 7,200 old lines | 6,694 and 1,083 of tests | called by this build: the history decoders (seven), the provider and transcript normalisers, the documents export and its segments, the dropped transcript, a note's front matter, the archive check. Not called yet: `normalized::exports`, `normalized::ag_ui`, `speech_steps`, `note_markdown::wikilinks`, Slack's member map |
 
 One signature of the ported modules changed: `archive_precheck::EntryReader` gained `Text` (no first bytes to check;
@@ -98,7 +99,7 @@ so a resumed session's log lands the copied lines again inside its own document.
 ## Ceilings in code (each refuses with `import.over_ceiling` and says which) and bounds that are keys
 - One upload: 1 GiB. A path in an archive: 64 folders deep, 1,024 bytes. The files read from one archive, inflated,
   in sum: 4 GiB. The items of one export, and of one filler's list: 1,048,576. The pages of a filler's list in one
-  run: 4,096. An item a filler hands over past `note_bytes` (a document) or `record_bytes` (turns) is left out.
+  run: 4,096. The rows of one table of Memory's in one OKF bundle: 100,000. An item a filler hands over past `note_bytes` (a document) or `record_bytes` (turns) is left out.
 - Keys with the old numbers: `import.parse.bounds` (`note_bytes` 1,048,576: a text file and a page; `record_bytes`
   134,217,728: a record of a history, a JSON file of a Slack export; `hook_log_bytes` 67,108,864; `title_bytes` 256),
   `import.archive.entries_ask` 262,144 (checked before the archive's list of entries is read), `import.rescan.every`
@@ -134,8 +135,11 @@ sorted, so such an id is not the old engine's. Neither is reached by a format th
 - A PDF: refused by `import.pdf_not_carried`. The old reader used a patched copy of a PDF crate with a bound on each
   decoded stream; the sentence waits for a PDF leaf with such a bound (the chief's ruling; nothing filed).
 - Pictures and their own date (`I/image.rs`), the documents batch with the owner's approval (`I/docs_import.rs`),
-  the screen capture's rows (`I/ag_ui/`), the OKF file (`import.okf.write`,
-  `crates/oneiron-store/src/serialize/okf_bundle.rs`): not reached in this run.
+  the screen capture's rows (`I/ag_ui/`): not reached in this run.
+- `import.okf.write` writes no citations: a claim's sources would be one read of its lineage for each claim. And
+  what the bundle holds is what the Gate's view gives this pack's body for the caller at the call's place: proved
+  for the pack's own documents; whether rows of another pack's kind in Memory's tables are in that view is the
+  core's to say, and the body reads nothing past it (L16 for the lead).
 - The old registry's second path, fifteen sources through the export layouts (`normalized::exports`): six of them
   are read here by the history decoders, which keep more (threads, branches, skips). The other nine (an activity
   takeout, a character log, memory directories, a markdown file, a knowledge file, an agent, a session and a memory
@@ -169,7 +173,8 @@ sorted, so such an id is not the old engine's. Neither is reached by a format th
 
 ## Names others lean on (the forms are in `src/forms.rs`)
 - Verbs: `import.upload.put`, `import.upload.discard`, `import.source.attach`, `import.source.detach`, `import.run`,
-  `import.plan`, `import.batch.undo`, `import.read`, `import.archive.check`; the job and its verb `import.rescan`.
+  `import.plan`, `import.batch.undo`, `import.read`, `import.okf.write`, `import.archive.check`; the job and its verb
+  `import.rescan`.
 - `meetings` reads a transcript's turns with `import.read` and `Read::Turns { document }`; `mail` may check a Takeout
   archive with `import.archive.check`; a drive connector fills the port `import.source` (`describe`, `list`, `read`)
   and is named at the attach as `Adapter::Filler(<its pack's name>)`.

@@ -61,6 +61,8 @@ pub mod verbs {
     pub const PLAN: Name = Name::new("import.plan");
     pub const BATCH_UNDO: Name = Name::new("import.batch.undo");
     pub const READ: Name = Name::new("import.read");
+    /// The caller's own view at the call's place as an Open Knowledge Format bundle (one zip).
+    pub const OKF_WRITE: Name = Name::new("import.okf.write");
     /// The check of an archive before a byte of it is inflated, for a pack that reads an archive itself.
     pub const ARCHIVE_CHECK: Name = Name::new("import.archive.check");
 }
