@@ -80,14 +80,20 @@ fn declared_kinds() -> Vec<KindDecl> {
         // An epoch and a packet name every row they were written from: an erase of one takes their words.
         entity(kinds::EPOCH),
         entity(kinds::PACKET),
-        // A run's ledger: spans, kinds and the agent's notes; given only to a reader of every turn it names.
-        KindDecl::new(kinds::PENDING, kinds::PENDING, Shape::Table).read_by(ReaderRule::ReadersOfSources),
+        // A run's ledger: spans, kinds and the agent's notes; given only to a reader of every turn it names. The
+        // brief's section 3: the run's ledger, its stubs and its waits stay on the machine of the run.
+        KindDecl::new(kinds::PENDING, kinds::PENDING, Shape::Table).read_by(ReaderRule::ReadersOfSources).stays_on_one_machine(ON_THE_RUNS_MACHINE),
         // One fold's stub, derived from the folded turns: given only to a reader of all of them; an erase of one takes it.
-        KindDecl::new(kinds::STUB, kinds::STUB, Shape::Table).read_by(ReaderRule::ReadersOfSources),
+        KindDecl::new(kinds::STUB, kinds::STUB, Shape::Table).read_by(ReaderRule::ReadersOfSources).stays_on_one_machine(ON_THE_RUNS_MACHINE),
         // A parked run's wait: ids, classes and times; no word of content.
-        KindDecl::new(kinds::WAIT, kinds::WAIT, Shape::Table),
+        KindDecl::new(kinds::WAIT, kinds::WAIT, Shape::Table).stays_on_one_machine(ON_THE_RUNS_MACHINE),
+        // A run's fold state: ids, keys, numbers and a flag; no word of content, so no redaction seals it.
+        KindDecl::new(kinds::RUN_STATE, kinds::RUN_STATE, Shape::Table).stays_on_one_machine(ON_THE_RUNS_MACHINE),
     ]
 }
+
+/// Why the run's own rows stay on one machine (the brief's section 3: the run's ledger is the run's machine's).
+const ON_THE_RUNS_MACHINE: &str = "a run's fold ledger is kept on the machine the run runs on";
 
 fn declared_verbs() -> Vec<VerbDecl> {
     let run_rows = [effects::RUN_ROWS];

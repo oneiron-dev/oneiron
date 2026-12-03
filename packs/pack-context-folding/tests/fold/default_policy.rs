@@ -53,7 +53,7 @@ fn under_the_default_policy_a_retry_after_a_failed_check_asks_twice_an_attempt_a
     through_back_offs(&mut vault);
     assert_eq!((asked, heard_count(&heard)), (4, 2), "two asks an attempt; the paid requests are the attempts answered");
     assert_eq!(epochs(&mut vault), 1, "attempt 2's summary landed");
-    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::PENDING), 0, "no ask in flight");
+    assert_eq!(crate::set_up::asks_and_notes_left(&mut vault), 0, "no ask in flight");
     // The owed board fold of the folded frames is held for the Owner's word (the board's G10): its yes sends nothing.
     vault.answer_the_one_open_ask();
     through_back_offs(&mut vault);
@@ -86,7 +86,7 @@ fn under_the_default_policy_fold_tries_bounds_the_attempts_asked_and_no_ask_is_l
     assert!(kept_raw.iter().any(|table| table == "run.try (run.try)"), "the work ended fold.kept_raw: {kept_raw:?}");
     assert!(vault.open_asks().is_empty(), "no ask left open: {:?}", vault.open_asks());
     assert_eq!(epochs(&mut vault), 0, "nothing landed");
-    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::PENDING), 0, "the fold's ask is answered");
+    assert_eq!(crate::set_up::asks_and_notes_left(&mut vault), 0, "the fold's ask is answered");
 }
 
 /// THE DEFAULT POLICY, an erase BEFORE the yes to the land act: the one open ask is `fold.land`'s (the pack's own
@@ -104,9 +104,10 @@ fn an_erase_of_a_span_turn_before_the_yes_to_the_land_act_makes_no_writers_call_
     vault.erase_confirmed(&turns[1], home());
     vault.answer_the_one_open_ask();
     let _ = vault.ticks_and_refusals(8);
+    through_back_offs(&mut vault);
     assert!(heard.lock().unwrap().is_empty(), "the writer's call was never made: {:?}", heard.lock().unwrap());
     assert_eq!(epochs(&mut vault), 0, "no epoch");
-    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::PENDING), 0, "the ask is answered: none stays in flight");
+    assert_eq!(crate::set_up::asks_and_notes_left(&mut vault), 0, "the ask is answered: none stays in flight");
     assert!(!vault.tables_holding(b"fold.source_gone").is_empty(), "the land act gave the fold up by name");
     vault.reopen();
 }
@@ -168,23 +169,24 @@ fn under_the_default_policy_the_writers_paid_call_is_asked_once_heard_once_and_i
     assert_eq!(heard.lock().unwrap().len(), 1, "no request before the Owner's word");
     yes_to_the_land_act(&mut vault);
     assert_eq!(heard.lock().unwrap().len(), 1, "no request before the yes to the paid call");
-    let ask_rows = keys_in(&mut vault, &kinds::PENDING);
-    assert_eq!(ask_rows.len(), 1, "one ask in flight");
+    let ask_rows: Vec<_> = keys_in(&mut vault, &kinds::RUN_STATE).into_iter().chain(keys_in(&mut vault, &kinds::PENDING)).collect();
+    assert_eq!(ask_rows.len(), 2, "one ask in flight (its flight row), and its note's own row");
     let named = named_by_the_open_ask(&mut vault);
     let mut expected: Vec<_> = turns[..3].iter().chain(&ask_rows).map(|key| (key.clone(), None, true)).collect();
     expected.push((fill_turn_at(&home()), Some(Name::new("model")), false));
     expected.sort();
-    assert_eq!(named, expected, "the ask shows the span's turns and the ask's row at the versions shown, and the hub's fill turn");
+    assert_eq!(named, expected, "the ask shows the span's turns, the ask's row and its note's row at the versions shown, and the hub's fill turn");
     vault.answer_the_one_open_ask();
     let (_, refusals) = vault.ticks_and_refusals(8);
     assert_eq!(heard.lock().unwrap().len(), 2, "the Owner's own call, and ONE paid request under the yes: {refusals:?}");
     assert_eq!(epochs(&mut vault), 1, "the land act received the unkept answer and the epoch landed");
-    assert!(vault.open_asks().iter().all(|ask| ask.named.iter().all(|row| row.key.table != kinds::PENDING)), "no second ask for the writer's call: {:?}", vault.open_asks());
+    assert!(vault.open_asks().iter().all(|ask| ask.named.iter().all(|row| row.key.table != kinds::PENDING && row.key.table != kinds::RUN_STATE)), "no second ask for the writer's call: {:?}", vault.open_asks());
 }
 
-/// The ask's own row erased between the ask and the yes (an erase of a turn in the hot tail it was asked on takes
+/// The ask's NOTE row erased between the ask and the yes (an erase of a turn in the hot tail it was asked on takes
 /// it; no turn of the span changes): the held call, which names that row, ends with it, so the Owner's ask closes
-/// with no yes to give; no request leaves, no epoch lands, no ask stays in flight and none opens again. (Without the
+/// with no yes to give; no request leaves, no epoch lands, the work's next try answers the ask (no flight row stays)
+/// and no ask opens again. (Without the
 /// row in `binds` the core's rule on the rows a body read ended the call too; the name is what the ask shows.)
 #[test]
 fn a_held_writers_call_whose_asks_row_is_erased_before_the_yes_sends_no_request_and_lands_nothing() {
@@ -194,10 +196,11 @@ fn a_held_writers_call_whose_asks_row_is_erased_before_the_yes_sends_no_request_
     let _ = vault.ticks_and_refusals(4);
     yes_to_the_land_act(&mut vault);
     let ask_rows = keys_in(&mut vault, &kinds::PENDING);
-    assert!(named_by_the_open_ask(&mut vault).iter().any(|(key, _, _)| key == &ask_rows[0]), "the held call names the ask's row");
+    assert!(named_by_the_open_ask(&mut vault).iter().any(|(key, _, _)| key == &ask_rows[0]), "the held call names the note's row");
     vault.erase_confirmed(&turns[4], home());
     let _ = vault.ticks_and_refusals(6);
-    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::PENDING), 0, "the erase took the ask's row: no ask stays in flight");
+    through_back_offs(&mut vault);
+    assert_eq!(crate::set_up::asks_and_notes_left(&mut vault), 0, "the erase took the note's row and the work's try the ask's: no ask stays in flight");
     assert!(vault.open_asks().is_empty(), "the held call ended with its named row: no yes is left to give: {:?}", vault.open_asks());
     let _ = vault.ticks_and_refusals(8);
     assert!(heard.lock().unwrap().is_empty(), "no request left with the ask's row erased since the ask: {:?}", heard.lock().unwrap());
@@ -249,7 +252,7 @@ fn a_held_writers_call_the_gate_ended_sends_no_request_and_the_next_ask_lands_un
     assert!(ended.iter().any(|table| table == "gate.receipt (gate.receipt)"), "the held call ended by its named row: {ended:?}");
     assert_eq!(heard.lock().unwrap().len(), 1, "only the Owner's own call: the yes sent no request");
     through_back_offs(&mut vault);
-    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::PENDING), 0, "the land act gave the fold up and the work's try answered its ask");
+    assert_eq!(crate::set_up::asks_and_notes_left(&mut vault), 0, "the land act gave the fold up and the work's try answered its ask");
     let ended = vault.tables_holding(b"fold.writer_unreachable");
     assert!(ended.iter().any(|table| table == "run.try (run.try)"), "the work ended on the land act's word: {ended:?}");
     vault.reopen();
@@ -265,13 +268,28 @@ fn a_held_writers_call_the_gate_ended_sends_no_request_and_the_next_ask_lands_un
     assert_eq!(heard.lock().unwrap().len(), 2, "the Owner's own call and the fold's: the ended work sent nothing more");
 }
 
+/// The ask's flight rows of `fold.run_state` (the content-free row of each ask; its note's row is apart).
+fn flight_rows(vault: &mut Vault) -> usize {
+    crate::set_up::asks_left(vault)
+}
+
+/// The Owner's next ask under the default policy: the fold is owed again, its land act is asked (an ask that names
+/// no row), and after the yes the writer's paid call is asked. Whether that call is then served is the hub's.
+fn the_owners_next_fold_is_asked_again(vault: &mut Vault, turns: Vec<core_pack_api::rows::store::RowKey>) {
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns, note: Some(NOTE.into()) }, home());
+    let _ = vault.ticks_and_refusals(4);
+    yes_to_the_land_act(vault);
+    assert_eq!(vault.open_asks().len(), 1, "the writer's paid call of the next fold is asked: {:?}", vault.open_asks());
+}
+
 /// A turn of the span CHANGED between the ask and the yes (the core's `memory.redact` changes the record in place, it
 /// is not erased): the writer's held call names that turn at the version shown, so the Gate ends it and its ask goes.
 /// Nothing is heard at the hub, no epoch lands, and the Owner's ask goes; the core's later tries, through many
-/// back-offs, send nothing and ask nobody. NOT PASSED (traced, need FOLD-SEALED-ASK-DELETE): the run's
-/// `fold.pending` ask stays in flight after it, sealed by its lineage.
+/// back-offs, send nothing and ask nobody. The ask's flight row is written from nothing, so the redaction seals none
+/// of it: the work's give-up takes it, NO flight row is left, and the Owner's NEXT `fold.compact` owes the fold
+/// again, asked as every fold is (the redaction sealed only the note's row, for the Owner).
 #[test]
-fn a_turn_of_the_span_redacted_between_the_ask_and_the_yes_sends_no_request_and_lands_nothing() {
+fn a_turn_of_the_span_redacted_between_the_ask_and_the_yes_sends_no_request_lands_nothing_and_the_next_ask_is_owed_again() {
     use core_gate::core_body::part_a::memory::{REDACT, Redaction};
     let (mut vault, heard) = vault_with_a_writer_that_asks(Replies::Summary);
     let turns = log(&mut vault, &TEXTS, home());
@@ -292,10 +310,34 @@ fn a_turn_of_the_span_redacted_between_the_ask_and_the_yes_sends_no_request_and_
     let _ = vault.ticks_and_refusals(8);
     assert!(heard.lock().unwrap().is_empty(), "the core's later try sent nothing either");
     assert!(vault.open_asks().is_empty(), "and opened no ask again: {:?}", vault.open_asks());
-    // NOT PASSED, need FOLD-SEALED-ASK-DELETE (NOTES.md): the ask is written from the turns it was asked on, so the
-    // redaction sealed it by its lineage (the Owner's alone); the pack's own acts are not shown it, and their delete
-    // of it is refused `memory.not_shown`. It stays in flight, and the Owner's next ask folds nothing.
-    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::PENDING), 1, "the sealed ask stays until the core lets the pack's own act take it");
+    assert_eq!(flight_rows(&mut vault), 0, "no flight row is left: the fold of the run is not in flight");
+    // The Owner's NEXT ask folds the run again: it is owed, its land act asked, its writer's call asked. (At the yes
+    // to that call the hub answers `model.not_confirmed` here: the fill the ended call started at this place stands,
+    // and the hub hands no kept answer for a request made from rows changed since: pack-model-routing's rule.)
+    the_owners_next_fold_is_asked_again(&mut vault, turns);
+}
+
+/// The same state, with an ERASE of a span turn while the paid call waits: no request, no epoch, no flight row, and
+/// no row of the fold holds anything of the turn or of the note made on it.
+#[test]
+fn a_turn_of_the_span_erased_while_the_paid_call_waits_leaves_no_row_of_the_fold_holding_it_and_no_flight() {
+    let (mut vault, heard) = vault_with_a_writer_that_asks(Replies::Summary);
+    let turns = log(&mut vault, &TEXTS, home());
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
+    let _ = vault.ticks_and_refusals(4);
+    yes_to_the_land_act(&mut vault);
+    vault.erase(&turns[1], home());
+    let _ = vault.confirm_every_open_ask();
+    let _ = vault.ticks_and_refusals(8);
+    through_back_offs(&mut vault);
+    assert!(heard.lock().unwrap().is_empty(), "no request: {:?}", heard.lock().unwrap());
+    assert_eq!(epochs(&mut vault), 0, "no epoch");
+    assert_eq!(flight_rows(&mut vault), 0, "no flight row is left");
+    for value in [TEXTS[1], NOTE] {
+        let tables = vault.tables_holding(value.as_bytes());
+        vault.reopen();
+        assert!(tables.iter().all(|table| !table.starts_with("fold.")), "no row of the fold holds {value:?}: {tables:?}");
+    }
 }
 
 /// (the reading's LOW, owed_fold.rs 225 to 266) The writer's held call names every turn of the span READ, the turns

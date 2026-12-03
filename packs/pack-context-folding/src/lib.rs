@@ -43,6 +43,9 @@ pub mod kinds {
     pub const STUB: Name = Name::new("fold.stub");
     /// A parked run's wait: its class and times, no text; a table of its own.
     pub const WAIT: Name = Name::new("fold.wait");
+    /// A run's fold state, no word of content: each ask to fold (keys, ids, the flag "in flight") and the run's count
+    /// of epochs (the last number and the watermark); a table of its own, written from no row.
+    pub const RUN_STATE: Name = Name::new("fold.run_state");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.

@@ -183,7 +183,7 @@ fn fold_write_lands_the_epoch_and_its_stub_in_one_batch_and_the_window_names_the
     assert!(stub.text.as_deref().is_some_and(|text| text.contains(SUMMARY)), "the stub renders the summary from it: {stub:?}");
     let listed: pack_context_folding::forms::FoldList = vault.owner(verbs::LIST, &pack_context_folding::forms::ListArgs { run: run() }, home());
     assert_eq!(listed.folds.iter().filter_map(|line| line.epoch.clone()).collect::<Vec<_>>(), vec![epoch.clone()], "the list names the same epoch, version and all");
-    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::PENDING), 0, "the ask went with the landing");
+    assert_eq!(crate::set_up::asks_and_notes_left(&mut vault), 0, "the ask went with the landing");
     // An erase of one covered turn takes the epoch's words and the stub's.
     vault.erase(&turns[1], home());
     assert!(holding(&mut vault, SUMMARY.as_bytes()).is_empty(), "no stored row holds the summary after the erase: {:?}", holding(&mut vault, SUMMARY.as_bytes()));
@@ -209,7 +209,28 @@ fn one_run_folds_twice_one_fold_after_the_other_the_second_epoch_past_the_first(
     let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
     vault.ticks(6);
     assert_eq!(epoch_spans(&mut vault), vec![(1, 0, 2), (2, 3, 7)], "a second epoch past the first, before the hot tail");
-    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::PENDING), 0, "both asks were answered");
+    assert_eq!(crate::set_up::asks_and_notes_left(&mut vault), 0, "both asks were answered");
+}
+
+/// (Sol's HIGH 3; old `compaction/conversation/log/read_plan.rs` 175 to 210) Two epochs; an erase takes the EARLIER
+/// one (one of its turns) while the later stands: the window names the later epoch and lists, raw, every turn of the
+/// hole this reader is shown (the erased turn is in no list), then the hot tail. Before, the raw tail began after
+/// the last epoch and the hole's turns were in no list.
+#[test]
+fn with_an_earlier_epoch_erased_and_a_later_one_standing_the_window_holds_the_holes_raw_turns_and_the_later_epoch() {
+    let mut vault = vault_with_a_writer(Replies::Summary);
+    let mut turns = log(&mut vault, &TEXTS, home());
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
+    vault.ticks(6);
+    turns.extend(log(&mut vault, &MORE, home()));
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
+    vault.ticks(6);
+    assert_eq!(epoch_spans(&mut vault), vec![(1, 0, 2), (2, 3, 7)]);
+    vault.erase(&turns[1], home());
+    let window = window_of(&mut vault, &turns);
+    let epoch = window.epoch.clone().expect("the later epoch stands");
+    assert_eq!((epoch.number, epoch.from, epoch.through), (2, 3, 7), "the later epoch: {window:?}");
+    assert_eq!(window.raw, vec![0, 2, 8, 9], "the hole's surviving turns t0 and t2 read raw, then the tail: {window:?}");
 }
 
 /// An erase that takes an epoch does not end the run's folding: the next ask folds its span again (the epoch's
@@ -227,8 +248,10 @@ fn after_an_erase_took_its_epoch_a_run_folds_its_span_again_at_the_next_ask() {
     let kept = vec![turns[0].clone(), later[0].clone(), later[1].clone(), turns[3].clone(), turns[4].clone()];
     let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: kept, note: Some(NOTE.into()) }, home());
     let (_, refusals) = vault.ticks_and_refusals(6);
-    assert_eq!(epoch_spans(&mut vault), vec![(1, 0, 2)], "the span folded again: {refusals:?}, writer heard {}", heard.lock().unwrap().len());
-    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::PENDING), 0, "no ask stays in flight");
+    // Sentence 6: the epoch's number remains after the erase took the epoch (the run's count of epochs is a row of
+    // no word): the span folded again is epoch 2, never a second epoch 1.
+    assert_eq!(epoch_spans(&mut vault), vec![(2, 0, 2)], "the span folded again under the next number: {refusals:?}, writer heard {}", heard.lock().unwrap().len());
+    assert_eq!(crate::set_up::asks_and_notes_left(&mut vault), 0, "no ask stays in flight");
 }
 
 /// A fold given up (`fold.kept_raw`) does not end the run's folding: its next ask owes a new piece of work.
@@ -270,24 +293,24 @@ fn a_try_that_cannot_read_a_turn_of_its_span_gives_up_and_the_next_ask_folds() {
     let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns, note: Some(NOTE.into()) }, home());
     vault.ticks(6);
     assert_eq!(epoch_spans(&mut vault), vec![(1, 0, 2)], "the next ask folded the span");
-    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::PENDING), 0, "no ask stays in flight");
+    assert_eq!(crate::set_up::asks_and_notes_left(&mut vault), 0, "no ask stays in flight");
 }
 
-/// The note does not outlive its row (second reading, MED): the ask's row is written from every turn it was asked
-/// on, so an erase of one in the hot tail, outside the span, takes it; the try then gives up `fold.source_gone`
-/// before the writer's call: no request leaves with the note, and nothing is written.
+/// The note does not outlive its row (second reading, MED; Sol's HIGH 1): the note stands in its own row, written
+/// from every turn the ask was made on, so an erase of one in the hot tail, outside the span, takes it; the work's
+/// order carries no note (the land act reads it through the live ask's note row, which its held call names). No
+/// request leaves with the note, nothing lands, no stored row holds the note, and the ask is answered.
 #[test]
-fn after_an_erase_of_an_asked_on_turn_in_the_hot_tail_no_request_leaves_and_nothing_is_written() {
+fn after_an_erase_of_an_asked_on_turn_in_the_hot_tail_no_request_carries_the_note_and_no_row_holds_it() {
     let (mut vault, heard) = vault_with_a_writer_heard(Replies::Summary);
     let turns = log(&mut vault, &TEXTS, home());
     let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
     vault.erase_confirmed(&turns[4], home());
     let _ = vault.ticks_and_refusals(6);
-    assert!(heard.lock().unwrap().is_empty(), "no request left with the note of an erased ask: {:?}", heard.lock().unwrap());
+    assert!(heard.lock().unwrap().iter().all(|note| !note.contains(NOTE)), "no request carries the note of an erased row: {:?}", heard.lock().unwrap());
     assert_eq!(epochs(&mut vault), 0, "no epoch");
-    let tables = vault.tables_holding(b"fold.source_gone");
-    vault.reopen();
-    assert!(tables.iter().any(|table| table == "run.work (run.work)"), "the work ended given up fold.source_gone: {tables:?}");
+    assert!(holding(&mut vault, NOTE.as_bytes()).is_empty(), "no stored row holds the note");
+    assert_eq!(crate::set_up::asks_and_notes_left(&mut vault), 0, "the ask is answered");
 }
 
 /// An ask made while a fold is in flight is not lost: the landing deletes only the asks its span answered, and the
@@ -303,7 +326,7 @@ fn an_ask_made_while_a_fold_is_in_flight_is_folded_next_with_its_own_note() {
     vault.ticks(12);
     assert_eq!(epoch_spans(&mut vault), vec![(1, 0, 2), (2, 3, 7)], "the first span, then the longer one");
     assert_eq!(*heard.lock().unwrap(), vec![NOTE.to_string(), OTHER.to_string()], "one writer's call each, each with its own ask's note");
-    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::PENDING), 0, "both asks were answered");
+    assert_eq!(crate::set_up::asks_and_notes_left(&mut vault), 0, "both asks were answered");
 }
 
 /// The ask owed next at a landing is held to the epoch that just landed (second reading, MED): an ask made while
@@ -320,7 +343,7 @@ fn an_ask_made_in_flight_whose_turns_at_the_landed_span_are_others_is_not_folded
     let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: other, note: Some(NOTE.into()) }, home());
     vault.ticks(12);
     assert_eq!(epoch_spans(&mut vault), vec![(1, 0, 2)], "only the first span landed");
-    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::PENDING), 1, "the second ask waits");
+    assert_eq!(crate::set_up::asks_left(&mut vault), 1, "the second ask waits");
 }
 
 /// Until talk reads the log (G82): an ask whose list of turns does not begin with what the standing epoch was
@@ -532,7 +555,7 @@ fn after_a_cut_lands_the_rest_of_the_asked_span_is_folded_next_with_no_second_as
     let spans = epoch_spans(&mut vault);
     assert_eq!(spans.get(..2), Some(&[(1, 0, 4), (2, 5, 5)][..]), "the rest past the cut folded next from the one ask: {spans:?}");
     assert!(heard.lock().unwrap().iter().all(|note| note == NOTE), "every fold of the rest carries the ask's note");
-    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::PENDING), 0, "no ask stays in flight once the span is folded or given up");
+    assert_eq!(crate::set_up::asks_and_notes_left(&mut vault), 0, "no ask stays in flight once the span is folded or given up");
 }
 
 /// The third reading's MED (owed_fold.rs 185): a board step whose try finds no epoch (an erase took it after the
@@ -618,13 +641,13 @@ fn a_verb_of_another_pack_inside_folds_own_act_that_calls_fold_land_is_refused_b
     let (mut vault, heard) = vault_with_a_writer_heard(Replies::CallsFoldLand);
     let turns = log(&mut vault, &TEXTS, home());
     let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
-    let asks: Vec<_> = vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::PENDING).map(|(key, _)| key).collect();
+    let asks: Vec<_> = vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::RUN_STATE).map(|(key, _)| key).collect();
     vault.reopen();
-    let order = WriteOrder { run: run(), turns, from: 0, through: 2, versions: vec![run(); 3], reader: None, asks, note: Some("a note of the other pack's own".into()) };
+    let order = WriteOrder { run: run(), turns, from: 0, through: 2, versions: vec![run(); 3], reader: None, asks };
     *FORGED.lock().unwrap() = Some(postcard::to_allocvec(&LandOrder { order, failed: None, number: 1 }).expect("plain data"));
     let (_, refusals) = vault.ticks_and_refusals(6);
     assert_eq!(FORGED_ANSWER.lock().unwrap().as_deref(), Some("grant.missing_power"), "refused before fold's body: {refusals:?}");
     assert_eq!(heard.lock().unwrap().len(), 1, "the real fold's one request; none for the other pack's order");
     assert_eq!(epoch_spans(&mut vault), vec![(1, 0, 2)], "the real fold landed: its ask was not answered under it");
-    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::PENDING), 0, "the landing answered the ask");
+    assert_eq!(crate::set_up::asks_and_notes_left(&mut vault), 0, "the landing answered the ask");
 }

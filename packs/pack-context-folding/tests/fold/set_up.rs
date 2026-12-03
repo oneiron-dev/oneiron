@@ -79,6 +79,18 @@ pub fn rows_in(vault: &mut Vault, table: &Name) -> usize {
     rows
 }
 
+/// The run's asks to fold left: each ask's flight row of `fold.run_state` (the run's count of epochs is apart).
+pub fn asks_left(vault: &mut Vault) -> usize {
+    let rows = vault.stored_rows().into_iter().filter(|(key, _)| key.table == pack_context_folding::kinds::RUN_STATE && !key.key.starts_with(b"epochs/")).count();
+    vault.reopen();
+    rows
+}
+
+/// The asks left with every row of `fold.pending` (the asks' notes, the marks): none once every ask is answered.
+pub fn asks_and_notes_left(vault: &mut Vault) -> usize {
+    asks_left(vault) + rows_in(vault, &pack_context_folding::kinds::PENDING)
+}
+
 /// The tables, each with its kind, whose stored rows hold `value`; the vault is opened again.
 pub fn holding(vault: &mut Vault, value: &[u8]) -> Vec<String> {
     let tables = vault.tables_holding(value);
