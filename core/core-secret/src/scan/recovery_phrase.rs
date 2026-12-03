@@ -70,8 +70,7 @@ struct Word {
     /// Its letters are a list word.
     whole: Option<u16>,
     /// As a run's first word: the whole word (and the list word after its first letter when that may be a length
-    /// byte), or else the longest list
-    /// word that ends its letters.
+    /// byte), or else the longest list word that ends its letters.
     first: [Option<(u16, usize)>; 2],
     /// As a run's last word: the whole word, or else the longest list word that starts its letters.
     last: Option<(u16, usize)>,
