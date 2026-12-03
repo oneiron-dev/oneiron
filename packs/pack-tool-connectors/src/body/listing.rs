@@ -254,3 +254,50 @@ pub(crate) fn shape_of(tool: &ToolRow) -> ToolShape {
 pub(crate) fn with_shape(tool: ToolRow, shape: ToolShape) -> ToolRow {
     ToolRow { description: shape.description, input_schema: shape.input_schema, output_schema: shape.output_schema, header_parameters: shape.header_parameters, class: shape.class, data_ceiling: shape.data_ceiling, price_micros: shape.price_micros, http: shape.http, hash: shape.hash, staged: None, ..tool }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tool server's answer to `tools/list` (the protocol's own shape: `result.tools[]` with `name`,
+    /// `description`, `inputSchema`, `outputSchema`, `annotations`) reads as the pack's listing, as a JSON body and
+    /// as an event stream; the class is the server's own hint, and with no hint a tool may destroy.
+    #[test]
+    fn a_tool_servers_listing_reads_from_a_json_body_and_from_an_event_stream_and_a_tool_with_no_hint_may_destroy() {
+        let schema = json!({"type": "object", "properties": {"q": {"type": "string"}}});
+        let message = json!({"jsonrpc": "2.0", "id": 1, "result": {"tools": [
+            {"name": "search", "description": "Finds notes.", "inputSchema": schema, "annotations": {"readOnlyHint": true}},
+            {"name": "append", "inputSchema": schema, "annotations": {"destructiveHint": false}},
+            {"name": "wipe", "inputSchema": schema}
+        ]}});
+        let body = serde_json::to_vec(&message).unwrap();
+        let stream = format!("event: message\ndata: {message}\n\n");
+        for (content_type, bytes) in [("application/json", body.as_slice()), ("text/event-stream", stream.as_bytes())] {
+            let listed = read_tool_server_listing(Some(content_type), bytes, &ParseBounds::default()).expect(content_type);
+            let seen: Vec<(&str, ToolClass)> = listed.iter().map(|tool| (tool.name.as_str(), tool.class)).collect();
+            assert_eq!(seen, [("search", ToolClass::Read), ("append", ToolClass::Write), ("wipe", ToolClass::Destructive)], "{content_type}");
+            assert_eq!((listed[0].description.as_str(), &listed[0].input_schema), ("Finds notes.", &schema));
+        }
+        assert!(read_tool_server_listing(Some("application/json"), br#"{"jsonrpc":"2.0","id":1,"result":{}}"#, &ParseBounds::default()).is_err(), "an answer with no list of tools is no listing");
+        assert!(read_tool_server_listing(Some("application/json"), br#"{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}"#, &ParseBounds::default()).is_err(), "an answer to another request is no listing");
+    }
+
+    /// A request to a tool server is one POST of JSON to its address, naming the pinned revision; an address with a
+    /// login in it, or one that is no http address, makes no request; a kept login is named by its handle for the
+    /// request's own host alone.
+    #[test]
+    fn a_request_to_a_tool_server_is_one_json_post_that_names_the_pinned_revision_and_its_login_by_handle() {
+        let frame = json_rpc_frame("https://tools.example/mcp", "2025-06-18", &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).expect("a frame");
+        assert_eq!((frame.host.as_str(), frame.method.as_str(), frame.path.as_str()), ("tools.example", "POST", "/mcp"));
+        let header = |name: &str| frame.headers.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str());
+        assert_eq!((header("content-type"), header("mcp-protocol-version")), (Some("application/json"), Some("2025-06-18")));
+        assert!(!frame.headers.iter().any(|(name, _)| name == "authorization"), "the pack names no authorization header");
+        for bad in ["https://user:stand-in-token-0001@tools.example/mcp", "ftp://tools.example/mcp", "not an address"] {
+            assert!(json_rpc_frame(bad, "2025-06-18", &json!({})).is_err(), "{bad}");
+        }
+        let (server, login) = (Id::of(purposes::SERVER, &[b"s"]), Id::of(purposes::SERVER, &[b"a handle"]));
+        let named = with_login(frame.clone(), server, Some(login)).login.expect("named");
+        assert_eq!((named.login, named.account, named.destination.host.as_str(), named.destination.subdomains), (login, server, "tools.example", false));
+        assert!(with_login(frame, server, None).login.is_none());
+    }
+}

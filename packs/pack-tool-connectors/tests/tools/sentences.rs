@@ -211,7 +211,9 @@ fn a_server_with_a_reading_and_a_deleting_tool_is_registered_accepted_and_attest
     let read = tool(&mut vault, server, "read_note");
     let described: ToolDescribed = vault.owner(verbs::DESCRIBE, &ToolRef { server, tool: "read_note".into() }, home());
     assert!(described.input_typescript.contains("id"), "the tool's arguments are typed: {}", described.input_typescript);
-    assert_eq!(refused(vault.owner_answer(verbs::CALL_READ, &call_args(server, &read, false), home())).word.as_str(), "gate.read_outside_not_a_read");
+    let stopped = refused(vault.owner_answer(verbs::CALL_READ, &call_args(server, &read, false), home()));
+    assert_eq!(stopped.word.as_str(), "gate.read_outside_not_a_read");
+    assert!(stopped.why.contains("GET tools.example/api/read_note/n1"), "the request the pack built is the operation's, with the argument in its path: {stopped:?}");
     let delete = tool(&mut vault, server, "delete_note");
     let explicit = vault.owner_answer(verbs::CALL_DESTRUCTIVE, &call_args(server, &delete, true), home());
     let stopped = match explicit {
@@ -253,4 +255,66 @@ fn a_refresh_changes_a_narrowed_tool_in_place_stages_a_widened_one_beside_the_on
     assert_eq!((admitted.admitted, admitted.staged), (1, 0));
     let wider = tool(&mut vault, server, "read_note");
     assert!(wider.hash != before.hash && wider.hash != after.hash && wider.state == ToolState::Admitted, "after the yes the wider shape is in force");
+}
+
+/// The two risky switches are read by the code they guard: with `tools.screen.on` off a listing is not screened
+/// (the tool that hides an instruction waits for the slate like the others), and with `tools.destructive.preview`
+/// off a destructive call needs no `explicit` to be made (it is stopped later, at the Gate, like every request).
+/// Each change is the Owner's and leaves its row in the list of changes.
+#[test]
+fn with_the_screen_switched_off_a_listing_is_not_screened_and_with_the_preview_off_a_destructive_call_is_made_at_once() {
+    let service = server();
+    let mut vault = open(&service);
+    let changes = |vault: &mut Vault| {
+        let rows = vault.stored_rows().into_iter().filter(|(key, _)| key.table == core_setting::TABLE_CHANGE).count();
+        vault.reopen();
+        rows
+    };
+    let before = changes(&mut vault);
+    for key in [keys::SCREEN_ON, keys::DESTRUCTIVE_PREVIEW] {
+        let set = vault.set(None, key, Value::Bool(false));
+        done_or_held_and_confirmed(&mut vault, set);
+    }
+    assert_eq!(changes(&mut vault), before + 2, "each of the Owner's two changes leaves a row");
+    let registered = register(&mut vault, "notes", &[DELETE, STEER]);
+    assert_eq!((registered.staged, registered.flagged), (2, 0), "no screen: nothing is flagged");
+    let server = registered.server;
+    accept_and_admit(&mut vault, server, registered.slate_waiting.expect("a slate waits"));
+    let _: ServerAnswer = vault.owner(verbs::ATTEST, &AttestArgs { server, declaration_hash: registered.declaration_hash }, home());
+    let delete = tool(&mut vault, server, "delete_note");
+    let stopped = match vault.owner_answer(verbs::CALL_DESTRUCTIVE, &call_args(server, &delete, false), home()) {
+        CallAnswer::Refused { refusal, .. } => refusal.word.as_str().to_owned(),
+        CallAnswer::Held { .. } => vault.confirm_every_open_ask().1.first().map(|refusal| refusal.word.as_str().to_owned()).unwrap_or_default(),
+        CallAnswer::Done { .. } => "done".to_owned(),
+    };
+    assert_eq!(stopped, "gate.request_not_declared", "no preview: the call is made at once and stops at the Gate");
+    assert!(service.seen().is_empty(), "nothing reached the server");
+}
+
+/// "Owner only" is the Owner's own call, not a power: a person the Owner gave the powers of `tools.attest` and
+/// `tools.admit_flagged` is refused by the pack with `tools.owner_only`, for a server and a flagged tool she is
+/// shown.
+#[test]
+fn a_person_who_holds_the_powers_of_attest_and_admit_flagged_is_still_refused_owner_only() {
+    use core_pack_api::decls::grant::Holder;
+    let service = server();
+    let mut vault = open(&service);
+    let registered = register(&mut vault, "notes", &[READ, STEER]);
+    let server = registered.server;
+    let flagged = tool(&mut vault, server, "list_notes");
+    let ada = vault.let_in("Ada", Some(home()));
+    vault.give(Holder::person(ada.person), None, &[verbs::ATTEST, verbs::ADMIT_FLAGGED], core_grant::Reach::At(home()));
+    // A member's act may be held for the Owner's yes first: his yes to HER act does not make it his own call.
+    let word_of = |vault: &mut Vault, answer: CallAnswer| match answer {
+        CallAnswer::Refused { refusal, .. } => refusal.word,
+        CallAnswer::Held { .. } => vault.confirm_every_open_ask().1.first().expect("her act ends refused after the yes").word.clone(),
+        other => panic!("her act is not done: {other:?}"),
+    };
+    let attest = vault.call_as(&ada.key, verbs::ATTEST, &AttestArgs { server, declaration_hash: registered.declaration_hash }, home());
+    let attest = word_of(&mut vault, attest);
+    let lift = vault.call_as(&ada.key, verbs::ADMIT_FLAGGED, &AdmitFlaggedArgs { server, tool: "list_notes".into(), hash: flagged.hash }, home());
+    let lift = word_of(&mut vault, lift);
+    assert_eq!((attest, lift), (words::OWNER_ONLY, words::OWNER_ONLY));
+    assert_eq!(tool(&mut vault, server, "list_notes").state, ToolState::Flagged, "the tool is still kept out");
+    assert!(!catalog(&mut vault, server).servers[0].qualified, "and nobody vouched for the server");
 }
