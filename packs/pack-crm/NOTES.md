@@ -1,9 +1,9 @@
 # crm: notes of the first build
 
-- Lines of Rust: 4,377 of code (2,851 in `lib.rs`, `declaration.rs`, `forms.rs` and `body/`; 1,526 in the twelve
-  modules of pure rules ported ahead of them, `PORTED.md`), 1,997 of tests (797 in the modules' own, 161 in
-  `src/tests.rs`, 1,039 in `tests/crm/`). 6,374 lines in all. The mend after the second reading added 135 lines
-  of code (196 added, 61 taken out) and 241 of tests.
+- Lines of Rust: 4,398 of code (2,872 in `lib.rs`, `declaration.rs`, `forms.rs` and `body/`; 1,526 in the twelve
+  modules of pure rules ported ahead of them, `PORTED.md`), 2,010 of tests (797 in the modules' own, 161 in
+  `src/tests.rs`, 1,052 in `tests/crm/`). 6,408 lines in all. The mend after the second reading added 156 lines
+  of code and 254 of tests.
 - `cargo check -p pack-crm` after a one-line edit: 0.49 to 0.50 s; `cargo test -p pack-crm`: 4.62 to 4.68 s
   (`tools/crate_seconds.sh pack-crm`, three runs on the builders' machine beside other builds). 66 tests: 49 pure
   (the ported rules' properties among them) and 17 in a rooted vault through the base host (the doors alone: 3.4 s).
