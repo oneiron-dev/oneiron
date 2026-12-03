@@ -247,11 +247,17 @@ pub(super) fn call_signed<T: Serialize>(gate: &mut Gate, keys: &Keystore, key: &
     gate.call(r, t)
 }
 
-impl CallAnswer {
-    pub(super) fn is_done(&self) -> bool {
+/// What an answer is, read in one word (a trait: the answer's type is the Gate's).
+pub(super) trait AnswerIs {
+    fn is_done(&self) -> bool;
+    fn is_refused(&self) -> bool;
+}
+
+impl AnswerIs for CallAnswer {
+    fn is_done(&self) -> bool {
         matches!(self, CallAnswer::Done { .. })
     }
-    pub(super) fn is_refused(&self) -> bool {
+    fn is_refused(&self) -> bool {
         matches!(self, CallAnswer::Refused { .. })
     }
 }

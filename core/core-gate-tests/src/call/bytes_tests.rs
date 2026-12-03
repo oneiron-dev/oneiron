@@ -45,10 +45,11 @@ pub(crate) fn keeper(pack: &'static str) -> Declaration {
     // A plain table of its own, and a kind of record that Memory keeps (so the Owner can erase one).
     d.kinds = vec![KindDecl::new(of(pack, "file"), of(pack, "file"), Shape::Table), scan_kind(pack)];
     d.grant_asked.powers.insert(core_decls::grant::powers::READ);
+    d.grant_asked.powers.insert(core_decls::grant::powers::WORK);
     d.effects = vec![EffectDecl { name: of(pack, "keep"), guarded: false }];
     let form = of(pack, "form");
     let work = |item: &str| VerbDecl::write(of(pack, item), form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of(pack, item) }, &[of(pack, "keep")]);
-    d.verbs = vec![work("keep"), work("stage_only"), work("stage_and_refuse"), work("claim"), work("use_elsewhere"), work("drop"), work("replace"), work("keep_scan"), work("copy_scan"), VerbDecl::read(of(pack, "read_scan"), form.clone(), form.clone()), VerbDecl::read(of(pack, "read"), form.clone(), form.clone())];
+    d.verbs = vec![work("keep"), work("stage_only"), work("stage_and_refuse"), work("claim"), work("use_elsewhere"), work("drop"), work("replace"), work("keep_scan"), work("keep_by_core"), work("echo"), work("draw_and_refuse"), work("copy_scan"), VerbDecl::read(of(pack, "read_scan"), form.clone(), form.clone()), VerbDecl::read(of(pack, "read"), form.clone(), form.clone())];
     d
 }
 
@@ -109,6 +110,22 @@ impl CompiledBody for Keeper {
                 let (RecordId(record), put) = core.memory().put_record(view, &scan_kind(self.0), &writer, new)?;
                 Ok(Answer { batch: put.use_blob(RowKey::by_id(core_rows::memory::TABLE_RECORD, record), hash), ..Answer::default() })
             }
+            // A record put by the core's own write verb `memory.put_record`, which the body calls (`call_verb`); its
+            // text is the name, whole, and its origin the name backwards (Memory makes no id from a record's text).
+            "keep_by_core" => {
+                use crate::core_body::part_a::memory::PutRecordInput;
+                let args = PutRecordInput { kind: of(self.0, "scan"), text: ask.name.clone(), fields: Default::default(), source: core_rows::memory::Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: ask.name.bytes().rev().collect() };
+                let frame = ActInput { place: Some(cx.place), args: postcard::to_allocvec(&args).map_err(|_| bad())?, ..ActInput::default() };
+                match core.call_verb(&Name::new("memory.put_record"), &frame.encode()) {
+                    core_pack_api::InnerCall::Refused(refusal) => Err(refusal),
+                    core_pack_api::InnerCall::Done(_) => Ok(Answer::default()),
+                    other => Err(Refusal::new(Name::new("shelf.inner_not_done"), format!("{other:?}"))),
+                }
+            }
+            // Draws the act's random bytes and refuses, naming them (the door of the seed a refusal keeps).
+            "draw_and_refuse" => Err(Refusal::new(Name::new("shelf.drawn"), format!("{:?}", core.act_random()?))),
+            // A write that answers the name it was handed: the answer of a write verb is a kept one.
+            "echo" => Ok(Answer { output: ask.name.clone().into_bytes(), ..Answer::default() }),
             // A WRITE verb that answers a stretch of the bytes it read: the answer of a write verb is a kept one.
             "copy_scan" => {
                 let hash = ask.hash.ok_or_else(bad)?;
@@ -153,7 +170,7 @@ fn open(dir: &tempfile::TempDir, t: Times) -> Gate {
     gate
 }
 
-fn installed(dir: &tempfile::TempDir) -> Gate {
+pub(crate) fn installed(dir: &tempfile::TempDir) -> Gate {
     let mut gate = open(dir, at(1_000));
     for (n, decl) in [keeper("shelf"), keeper("bin")].into_iter().enumerate() {
         let frame = ActInput { args: decl.encode(), ..ActInput::default() };
@@ -165,11 +182,11 @@ fn installed(dir: &tempfile::TempDir) -> Gate {
 }
 
 /// One call by the Owner of a verb of a pack; the call's name is its id.
-fn ask(gate: &mut Gate, id: &str, pack: &str, item: &str, ask: Ask, ms: u64) -> CallAnswer {
+pub(crate) fn ask(gate: &mut Gate, id: &str, pack: &str, item: &str, ask: Ask, ms: u64) -> CallAnswer {
     call(gate, id, of(pack, item).as_str(), &ask, home(), at(ms))
 }
 
-fn named(name: &str) -> Ask {
+pub(crate) fn named(name: &str) -> Ask {
     Ask { name: name.into(), ..Ask::default() }
 }
 
@@ -198,7 +215,7 @@ fn files_under(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
 }
 
 /// True when a file of the vault's folder is the Store's file of these bytes (it is named by their hash).
-fn kept_on_disk(dir: &tempfile::TempDir, bytes: &[u8]) -> bool {
+pub(crate) fn kept_on_disk(dir: &tempfile::TempDir, bytes: &[u8]) -> bool {
     files_under(&dir.path().join("vault")).iter().any(|(name, _)| name.starts_with(&BlobHash::of(bytes).to_hex()))
 }
 

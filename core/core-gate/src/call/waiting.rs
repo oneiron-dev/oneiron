@@ -167,7 +167,7 @@ pub(super) fn keep(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, 
         let r = Refusal::new(super::words::NESTED_ACT_HELD, format!("the body of {verb} waits on the act {}, which the Gate cannot keep it waiting on (no held inner act of this act, or a read)", inner.0));
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
-    if let Err(r) = GATE_LIFE.go(ActState::Go, ActMove::WaitOnInner, ActState::Held) {
+    if let Err(r) = GATE_LIFE.go(ActState::Go, ActMove::WaitOnInner, ActState::Held).and_then(|_| super::refused_for_a_packs_input(&gate.read_state(times), f).map_or(Ok(()), Err)) {
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
     let row = WaitingAct {

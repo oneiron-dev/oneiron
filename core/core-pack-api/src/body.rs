@@ -113,6 +113,22 @@ pub struct Answer {
     /// NOT name a word of another pack or of the core, change how the act ended, or reach the receipt of an act
     /// that waits or is refused (a refusal's word is the refusal's own).
     pub ends_in: Option<Name>,
+    /// The rows pieces of work of [`Answer::work`] are about (need MQ-N2), one entry per piece and row; empty (the
+    /// default): about no row. The erase of a named row takes the work's key, bytes and left-over from Run's index
+    /// (work still open keeps them until it ends), and the work stays a bare fact that it ran. It can NOT make the work's entry read
+    /// the row, nor name a piece this answer does not enqueue (such an entry is ignored).
+    pub work_about: Vec<WorkAbout>,
+}
+
+/// What a delete of an entity with children does with them (need TASK-DEL; [`CoreCalls::delete_own_kind_picked`]).
+pub use core_rows::memory::ChildPick;
+
+/// A row one piece of enqueued work is about ([`Answer::work_about`]): the piece by its kind and key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkAbout {
+    pub kind: Name,
+    pub key: Vec<u8>,
+    pub about: RowKey,
 }
 
 /// One piece of work a body enqueues with its answer (need G4): a declared kind of its own pack
@@ -258,6 +274,13 @@ impl Answer {
     pub fn enqueuing(mut self, kind: Name, key: &[u8], bytes: Vec<u8>) -> Answer {
         self.work.push(EnqueueWork { kind, key: key.to_vec(), bytes });
         self
+    }
+    /// [`Answer::enqueuing`] of work about the row `about` ([`Answer::work_about`], need MQ-N2). The `key` must be
+    /// the row's id, or carry nothing of the row's content: Run keeps the work's id, a hash of the key, after the
+    /// erase, so a key built from content could be found again by hashing guesses.
+    pub fn enqueuing_about(mut self, kind: Name, key: &[u8], bytes: Vec<u8>, about: RowKey) -> Answer {
+        self.work_about.push(WorkAbout { kind: kind.clone(), key: key.to_vec(), about });
+        self.enqueuing(kind, key, bytes)
     }
     /// The same answer, as the entry of a kind of work gives it: with the next move ([`NextMove`]).
     pub fn then(mut self, next: NextMove) -> Answer {
@@ -421,6 +444,41 @@ pub trait CoreCalls {
     /// propose. The rules are Memory's; the body names only this trait.
     // CHOICE[T14]: Memory's own code makes the index, mark and lineage rows of a pack's record; the body gets the batch back.
     fn memory(&self) -> &dyn MemoryCalls;
+    /// Need TASK-ABOUT-READ: an ERASE-ONLY bind. The entity or the Record at `entity` (need LANE-N2: a row about a
+    /// project goes with the project's erase), of the calling pack's own kind and shown to the act's reader, goes
+    /// with the erase of each row of `rows` (each shown to that reader too); else ONE word,
+    /// `memory.not_shown`. The batch joins the body's answer. Binding again writes nothing. Unlike
+    /// [`crate::rows::memory::NewEntity::written_from`], it does NOT narrow who reads the entity. A core that does not
+    /// make this move refuses it (`memory.move_not_made`).
+    /// It can NOT: reach a row by its delete, narrow or widen any reader, bind a row of another pack's kind or of
+    /// the core's, bind a row of a plain table (a plain kind declares `KindDecl::goes_with` by key instead), or name a
+    /// row its reader is not shown.
+    fn bind_goes_with(&self, _view: &dyn View, _entity: &RowKey, _rows: &[RowKey]) -> Result<Batch, Refusal> {
+        Err(Refusal::new(core_rows::memory::MOVE_NOT_MADE, "this core does not make the move bind_goes_with"))
+    }
+    /// Need TASK-DEL: the delete of an entity of the calling pack's own kind ([`MemoryCalls::delete_own_kind`],
+    /// with its checks) whose kind the pack declares with a parent field ([`crate::Declaration::parent_fields`]),
+    /// with the caller's pick for its children: [`ChildPick::Cascade`], the whole subtree goes in the same batch, each
+    /// row judged as its own delete; [`ChildPick::Promote`], each child is handed to the deleted one's parent (or
+    /// none). A leaf goes whatever the pick; a parent with no pick is refused (`memory.children_need_a_pick`). A core
+    /// that does not make this move refuses it (`memory.move_not_made`).
+    /// It can NOT reach a row of another pack's kind or of the core's, nor a child the act's reader is not shown.
+    fn delete_own_kind_picked(&self, _view: &dyn View, _cx: &core_rows::memory::WriteContext, _key: &RowKey, _pick: Option<ChildPick>) -> Result<Batch, Refusal> {
+        Err(Refusal::new(core_rows::memory::MOVE_NOT_MADE, "this core does not make the move delete_own_kind_picked"))
+    }
+    /// Need C-7: supersedes the claim at `old` ([`core_rows::memory::claim_key`]), a believed claim of the calling
+    /// pack's OWN claim kind `kind` that the act's reader is shown, with `new`, of that kind and the same subject and
+    /// predicate: the new claim names the old ([`core_rows::memory::ClaimBody::supersedes`]) and the old reads as
+    /// superseded (closed as replaced, `replaced_by` the new id) once the new one is believed. The answer is the new
+    /// claim's id and the batch, which joins the body's answer. Else ONE word, `memory.not_shown`, for an old claim
+    /// that is not there, not shown, of another kind than `kind` or about another subject; a `kind` the calling pack
+    /// does not declare is refused `memory.wrong_shape`. A core that does not make this move refuses it
+    /// (`memory.move_not_made`).
+    /// It can NOT reach a claim of another pack's kind or of the core's, nor one the reader is not shown, nor change a
+    /// word of the old claim; a model's claim never replaces what a person stated.
+    fn supersede_own_claim(&self, _view: &dyn View, _kind: &core_rows::store::KindDecl, _cx: &core_rows::memory::WriteContext, _old: &RowKey, _new: core_rows::memory::NewClaim) -> Result<(core_rows::memory::ClaimId, Batch), Refusal> {
+        Err(Refusal::new(core_rows::memory::MOVE_NOT_MADE, "this core does not make the move supersede_own_claim"))
+    }
     /// Need G80: the value in force of one of the calling pack's OWN keys at one row of a kind the pack declared
     /// (`person: None`), or one person's own value at that row. The key declares the kind (`KeyDecl::rows_of`); the
     /// row is named by its key, and the core reads it through the view it made for this act. A value at a row is
