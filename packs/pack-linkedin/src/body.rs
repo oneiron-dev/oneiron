@@ -425,8 +425,9 @@ fn press(core: &dyn CoreCalls, request: &EncodeRequest, mut row: SendRow, prepar
 /// `call/nested.rs`): a press asked here would be a NEW inner act, asked anew, so after a yes a send that went would
 /// be asked again, and after a no a yes would send what the Owner refused. No press is asked: what became of the step
 /// is read from the box's own record (`browser.step.list`) and nothing else. Prepared still: the ask was refused or ran
-/// out, nothing went (and no verb of the box gives the step up: NOTES.md). Not made: nothing went. Any other state:
-/// the press went, `Leaving`. No answer at hand, or a step the box does not know: not known, and a person looks.
+/// out, or the box refused the resumed press; nothing went (and no verb of the box gives the step up: NOTES.md). Not
+/// made: nothing went. Both clear the message box. Any other state: the press went, `Leaving`. No answer at hand, or a
+/// step the box does not know: not known, and the look-up reads it back.
 fn settle(core: &dyn CoreCalls, request: &EncodeRequest, mut row: SendRow, prepared: Id, binds: &[RowKey]) -> Result<Answer, Refusal> {
     let seat = row.seat;
     let state = match inner::<_, Steps>(core, &browser::STEP_LIST, &SeatRef { seat }, Vec::new()) {
@@ -434,9 +435,10 @@ fn settle(core: &dyn CoreCalls, request: &EncodeRequest, mut row: SendRow, prepa
         _ => None,
     };
     let (state, encoded) = match state.as_ref().map(Name::as_str) {
-        // A REFUSED SEND LEAVES NOTHING TYPED: the message box is cleared, as at every first-run refusal.
+        // A REFUSED SEND LEAVES NOTHING TYPED: the message box is cleared, as at every first-run refusal. A step still
+        // prepared tells no "no" (the Owner may have said yes and the box refused the resumed press): a neutral word.
         Some(step @ (browser::PREPARED | browser::NOT_MADE)) => {
-            let reason = if step == browser::PREPARED { "press_not_approved" } else { "press_not_made" };
+            let reason = if step == browser::PREPARED { "press_not_made_after_ask" } else { "press_not_made" };
             return match typed_box(core, &row) {
                 Some(composer) => not_pressed(core, request, row, binds, seat, composer.as_ref(), reason),
                 None => not_pressed(core, request, row, binds, seat, None, &format!("{reason}+{WORDS_MAY_STAND}")),

@@ -50,14 +50,14 @@ fn after_the_no_on_a_held_press_the_run_again_asks_no_press_fails_and_a_later_ye
     let request = bench.request("send", "send 1", THREAD, WORDS);
     assert!(bench.act(&verbs::ENCODE, &request, one(ADA.1)).unwrap().waits_on.is_some());
     bench.core.no();
-    let refused = Encoded::Failed { reason: "press_not_approved".into() };
+    let refused = Encoded::Failed { reason: "press_not_made_after_ask".into() };
     assert_eq!((bench.again(&verbs::ENCODE, &request, one(ADA.1)).unwrap(), bench.core.asks.get(), bench.pressed()), (refused.clone(), 1, 0), "one ask, no press");
-    assert_eq!(bench.journal()[0].state, SendState::NotPressed { reason: "press_not_approved".into() });
+    assert_eq!(bench.journal()[0].state, SendState::NotPressed { reason: "press_not_made_after_ask".into() });
     assert_eq!(bench.core.composer.borrow().clone(), None, "the refused words are cleared from the message box");
     bench.core.yes();
     assert_eq!((bench.pressed(), bench.core.messages.borrow().len()), (0, 1), "a later yes to nothing sends nothing");
     let ask = LookupRequest { identity: id("identity"), key: id("send 1") };
-    assert_eq!(bench.run::<_, LookedUp>(&verbs::LOOKUP, &ask, Vec::new()).unwrap(), LookedUp::Refused { reason: "press_not_approved".into() });
+    assert_eq!(bench.run::<_, LookedUp>(&verbs::LOOKUP, &ask, Vec::new()).unwrap(), LookedUp::Refused { reason: "press_not_made_after_ask".into() });
     assert_eq!((bench.send("send 1").unwrap(), bench.pressed(), bench.core.asks.get()), (refused, 0, 1));
 }
 
@@ -70,7 +70,7 @@ fn after_the_no_a_refused_clear_says_the_words_may_still_stand_in_the_box() {
     assert!(bench.act(&verbs::ENCODE, &request, one(ADA.1)).unwrap().waits_on.is_some());
     bench.core.no();
     bench.core.refuses_clear.set(true);
-    let reason = format!("press_not_approved+{}", body::WORDS_MAY_STAND);
+    let reason = format!("press_not_made_after_ask+{}", body::WORDS_MAY_STAND);
     assert_eq!(bench.again(&verbs::ENCODE, &request, one(ADA.1)).unwrap(), Encoded::Failed { reason: reason.clone() });
     assert_eq!((bench.journal()[0].state.clone(), bench.core.composer.borrow().is_some()), (SendState::NotPressed { reason: reason.clone() }, true));
     let ask = LookupRequest { identity: id("identity"), key: id("send 1") };

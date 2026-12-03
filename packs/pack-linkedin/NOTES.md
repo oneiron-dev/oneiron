@@ -29,7 +29,7 @@ The send (`encode`), in its order (the first mend run, from the second reading's
    the Gate answers it from a kept answer was wrong). The SAME act run again (after the Owner's yes or no on its held
    press) whose row holds the prepared step reads what became of it from the box's own record (`browser.step.list`,
    a read) and nothing else: still `browser.prepared` (the ask was refused or ran out): `NotPressed
-   { press_not_approved }` and `Failed`; `browser.not_made`: `NotPressed { press_not_made }`; any other state (the
+   { press_not_made_after_ask }` and `Failed`; `browser.not_made`: `NotPressed { press_not_made }`; any other state (the
    press went): `Pressed` (the ids seen before stay those of the first look) and `Leaving`; no answer at hand, or a
    step the box does not know: `NotKnown { step_not_told }` and `Unknown`, the look-up cannot tell, and a person looks.
    A row of the same act whose press was never asked goes on from the start.
