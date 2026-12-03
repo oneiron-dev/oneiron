@@ -163,12 +163,17 @@ NOT kept, each with its reason:
 - The notices of an ended order, an unknown end and a returned machine (they hear `gpu`), and "no lead stands" (a
   Grant a body cannot read): only the overdue review's notice is written.
 - `lane.unknown.write_off_after` and the Owner's write-off: Line's (G57).
+- Two machines: no door of this build runs on a second machine. A project the Owner starts on the first machine is
+  refused on a paired machine with a full copy (`project.unknown_project`, tried at 10:48 and taken out again: need
+  LANE-N4), and a lane is a project. That two machines mint the same period from the same rows is proved for the
+  pure division only (the property of the seats in any order); the period's key is the lane and the index, and its
+  division reads rows and Settings alone.
 - A scarce thing counted by this pack's rows on one machine: the last reserved floor (a seat's late floor) and the
   room of a first allowance are read from the rows the act sees. Two machines may each give the last one before
   they meet; the fold then counts both. The one count across machines is the Line's issuer (G57, sentence 4).
 
 ## Needs of the core
-In `CORE-CHANGE-REQUESTS.md`: LANE-N1, LANE-N2, LANE-N3 (filed by this build); G57, G56, G76, G193 (the brief's,
+In `CORE-CHANGE-REQUESTS.md`: LANE-N1, LANE-N2, LANE-N3, LANE-N4 (filed by this build); G57, G56, G76, G193 (the brief's,
 not filed again). Built since the brief and used here: a job armed for one row (`When::PerArming`), a hook that
 reads its own pack's Settings and asks `run_before`, the receipt's word, an erase that reaches a row of a pack's
 own table, the Owners told to a body.
