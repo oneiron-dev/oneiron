@@ -700,7 +700,7 @@ fn a_raw_parameter_that_spells_a_typed_control_the_models_row_does_not_list_ends
 }
 
 /// The catalogue's rows put again so that every provider, model and offer also serves `kind`.
-fn serve_also(vault: &mut Vault, kind: CallKind) {
+pub(super) fn serve_also(vault: &mut Vault, kind: CallKind) {
     use pack_model_routing::forms::{Model, OfferRow, Provider, RowsChanged};
     for mut row in rows_in_form::<Provider>(vault, &kinds::PROVIDER) {
         row.codecs.insert(kind, "stand-in.codec".to_string());

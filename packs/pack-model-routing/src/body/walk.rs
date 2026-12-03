@@ -9,7 +9,7 @@
 //! hands on; a next offer is a new act with its own hold; nothing is sent again after an end that is not known.
 //! Replaced: the run admission, the broker, the backends and the config.
 
-use super::{Act, bounded_name, encode, read};
+use super::{Act, bounded_name, encode, read, read_with_last_flag};
 use crate::call_deadline::{CallDeadline, Wait};
 use super::catalogue::{ATTESTED_ROUTE, fill_turn_key};
 use crate::forms::{AfterFailure, AttemptAnswered, Bind, Bound, CallAnswered, CallAsked, CallKind, ChooseAsked, CooldownWhy, FailureClass, Locality, OffersAsked, PassedOver, RungAsked, ServedBy, SlotAnswer, Unable, bounds};
@@ -48,8 +48,8 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
     check(&asked)?;
     let deadline = CallDeadline::of_caller(asked.deadline);
     // The first call of every run: at the first run it binds, at a later one the Gate hands the kept binding.
-    let Bound { at: bound_at, offers: bound } = match act.core.call_verb(&verbs::BIND, &ActInput { args: encode(&OffersAsked { bind: asked.bind.clone(), kind }), ..ActInput::default() }.encode()) {
-        InnerCall::Done(bytes) => read(&bytes, "the binding")?,
+    let Bound { at: bound_at, offers: bound, first_provider } = match act.core.call_verb(&verbs::BIND, &ActInput { args: encode(&OffersAsked { bind: asked.bind.clone(), kind }), ..ActInput::default() }.encode()) {
+        InnerCall::Done(bytes) => read_with_last_flag(&bytes, "the binding")?,
         InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
         InnerCall::DoneNotAtHand(_) => return Err(Refusal::new(words::NOT_CONFIRMED, "this call was bound before and its binding is not at hand: nothing is sent again")),
         InnerCall::Refused(refusal) => return Err(refusal),
@@ -74,16 +74,15 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
     let mut met = Met::default();
     // A call that names a voice stays at the voice's OWN provider, by the walk itself, and the provider is read from
     // the binding this walk KEPT, never from the rows as they stand at a run again: the rungs a walk calls are a
-    // function of its act alone. A voice written `<provider>/<voice>` goes to the able offers of that provider or
-    // nowhere: a first part that is the provider of no able offer of the binding ends the call with nothing sent. A
-    // voice with no `/` is a voice of the provider of the role's FIRST bound offer, able or resting. The kept binding
-    // does not say whether a resting offer came before the first able one, so where an offer of the role rests at
-    // the bind such a call ends with nothing sent: the words to speak reach no provider the voice may not be of.
+    // function of its act alone. A voice written `<provider>/<voice>` is that provider's. A voice with no `/` is a
+    // voice of the provider of the role's FIRST bound offer, able or passed over for whatever this machine says of
+    // it (paid by use, resting, not ready here, retired, marked): the binding keeps whose it is. Only the able
+    // offers of that one provider are handed the call. Where it has none, nothing is sent: no other provider is
+    // handed the voice or the words to speak. Another provider's offer that rests refuses nothing.
     let voice_at: Option<&str> = match asked.voice.as_deref().map(|voice| voice.split_once('/')) {
         None => None,
-        Some(Some((provider, _))) => Some(bound.able.iter().find(|able| able.provider == provider).map(|able| able.provider.as_str()).ok_or_else(|| voice_not_served("the voice names a provider of no offer of the role that can speak here now: nothing is sent"))?),
-        Some(None) if bound.unable.iter().any(|passed| matches!(passed.why, Unable::Cooling { .. })) => return Err(voice_not_served("the voice names no provider and an offer of the role rests, so the provider of the role's first offer cannot speak now or is not known from the binding: nothing is sent")),
-        Some(None) => bound.able.first().map(|able| able.provider.as_str()),
+        Some(Some((provider, _))) => Some(provider),
+        Some(None) => Some(first_provider.as_deref().ok_or_else(|| voice_not_served("the voice names no provider and the binding does not say whose the role's first bound offer is: nothing is sent"))?),
     };
     for able in &bound.able {
         if voice_at.is_some_and(|provider| provider != able.provider) {

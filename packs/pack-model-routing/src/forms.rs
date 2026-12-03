@@ -758,6 +758,11 @@ pub struct Bound {
     /// The moment of the act that bound: the first run's.
     pub at: Moment,
     pub offers: OffersShown,
+    /// The provider of the role's FIRST bound offer for this kind of call and this caller, able now or passed over
+    /// for what this machine says of it: the one provider a voice that names none is a voice of. Left out of the
+    /// bytes when it is not known (that offer has no row), as in an answer kept from before the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_provider: Option<String>,
 }
 
 /// One model put to the choice, with its description.

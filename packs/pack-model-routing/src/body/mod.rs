@@ -80,9 +80,9 @@ fn read<T: DeserializeOwned>(bytes: &[u8], what: &str) -> Result<T, Refusal> {
     exactly(bytes).map_err(|_| unreadable(what))
 }
 
-/// Reads a form whose LAST field is a flag that is left out of the bytes when it is not set: exactly the form with
-/// the flag, or exactly the form from before the field (bytes that end where the flag would stand read as not
-/// set). No other fault is read round, and no byte may follow.
+/// Reads a form whose LAST field is a flag or an optional value that is left out of the bytes when it is not set:
+/// exactly the form with the field, or exactly the form from before it (bytes that end where the field would stand
+/// read as not set). No other fault is read round, and no byte may follow.
 fn read_with_last_flag<T: DeserializeOwned>(bytes: &[u8], what: &str) -> Result<T, Refusal> {
     match exactly(bytes) {
         Err(postcard::Error::DeserializeUnexpectedEnd) => exactly(&[bytes, &[0]].concat()),
