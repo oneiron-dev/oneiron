@@ -171,3 +171,56 @@ mod properties {
         }
     }
 }
+
+/// Two cases of the old tree's own tests of the mint, held against the ported division.
+mod old_mint_cases {
+    use crate::division::divide_period;
+    use crate::division::tests::{id, seat};
+    use crate::policy::tests::policy;
+    use crate::policy::{LanePolicy, PinnedMode, Track};
+    use std::collections::BTreeSet;
+
+    /// The first lane's preset (`presets/fortnight-of-96-hours.json`).
+    fn first_lane() -> LanePolicy {
+        let mut p = policy();
+        (p.period_secs, p.allowance_secs, p.rung_caps_secs) = (1_209_600, 345_600, vec![1_800, 10_800, 172_800]);
+        (p.pinned_per_mille, p.floor_arms, p.seat_cap, p.reserve_floors, p.new_idea_slots, p.window_periods) = (333, 2, 6, 1, 4, 3);
+        p
+    }
+
+    fn five_families() -> Vec<crate::division::SeatTerms> {
+        vec![seat(10, Track::Demand), seat(11, Track::Demand), seat(12, Track::Demand), seat(20, Track::Interest), seat(21, Track::Interest)]
+    }
+
+    /// The old case "the lane numbers give the designed pools": three demand and two interest families under the
+    /// first lane's preset. Every pool is the old tree's, but for the pinned third: the old lane pinned 1 part of 3
+    /// (115,200 s) and the key `lane.pinned` is per mille, so 333 pins 115,084 s; the 116 s stand on the other side.
+    #[test]
+    fn the_first_lanes_numbers_give_the_old_trees_designed_pools_but_for_the_third_stated_per_mille() {
+        const FLOOR: u64 = 3_600;
+        let division = divide_period(id(1), 0, &first_lane(), &five_families(), &Default::default(), None).expect("the mint");
+        assert_eq!((division.pinned_secs, division.unpinned_secs), (115_200 - 116, 230_400 + 116));
+        assert_eq!(division.reserve, (FLOOR, FLOOR));
+        assert_eq!(division.new_idea_pool, 14_400, "four slots of one floor");
+        assert_eq!((division.pinned_pool, division.market_pool), (104_400 - 116, 201_600 + 116));
+        assert_eq!(division.floors.len(), 5);
+        assert!(division.floors.iter().all(|floor| floor.secs == FLOOR));
+        assert_eq!((division.split_remainder, division.tables[0].unallocated), (0, 0));
+        assert!(division.balances(), "the pools sum to the allowance");
+    }
+
+    /// The old case "the pinned mode decides who shares the market pool": floor plus market, every demand and
+    /// interest seat and no new idea; exclusive, the unpinned side only.
+    #[test]
+    fn the_pinned_mode_decides_who_shares_the_market_pool() {
+        let mut seats = five_families();
+        seats.push(seat(30, Track::NewIdea));
+        let sharing = |mode| -> BTreeSet<_> {
+            let policy = LanePolicy { pinned_mode: mode, ..first_lane() };
+            let division = divide_period(id(1), 0, &policy, &seats, &Default::default(), None).expect("the mint");
+            division.tables[0].ceilings.iter().map(|(family, _)| *family).collect()
+        };
+        assert_eq!(sharing(PinnedMode::FloorPlusMarket), [10, 11, 12, 20, 21].map(id).into_iter().collect());
+        assert_eq!(sharing(PinnedMode::Exclusive), [10, 11, 12].map(id).into_iter().collect());
+    }
+}

@@ -2,10 +2,10 @@
 
 The three numbers, on the builders' machine (shared with other builders):
 - `cargo check -p pack-lane-economy` after a one-line edit: 2.2 s, 1.1 s, 0.5 s in three runs (median 1.1 s).
-- `cargo test -p pack-lane-economy`: 3.5 s built and run after a one-line edit; 1.6 s run again (42 unit tests in
+- `cargo test -p pack-lane-economy`: 3.5 s built and run after a one-line edit; 1.6 s run again (44 unit tests in
   0.1 s, four of them properties; 11 doors through the base host in about 1 s).
-- Lines of Rust: 3,525 of code and 1,307 of tests. Of the code, 2,049 lines are the pure modules ported ahead of
-  this build (`PORTED.md`) and 1,476 are this build's (the declaration 164, the forms 306, the names 190, the body 816).
+- Lines of Rust: 3,528 of code and 1,362 of tests. Of the code, 2,049 lines are the pure modules ported ahead of
+  this build (`PORTED.md`) and 1,476 are this build's (the declaration 164, the forms 306, the names 190, the body 819).
 
 What this build is: the declaration, the period and its mint (with the seed of a two-rule period), the seats, the
 proposal, the arm with its first allowance, forecast, verdicts and review, the notice of an overdue review, the hook
@@ -50,7 +50,7 @@ tick with the same result once (the two tests of sentence 7), the second reader 
 | The claim as a hold, the order as its nested act | `gpu_line/claim/mod.rs`, `claim/allocation.rs`, `store.rs` | 1,356 | 0 | NOT STARTED (G57) |
 | A repeat-safe key and a role check of its own | `gpu_line/intent.rs`, `doors_caller.rs` | 318 | 0 | DROP: a replay is the Gate's by the act's id; the same ask under another act answers the seat or the arm already made; who may call is the Grant |
 
-3,525 new lines of code stand for 4,496 old lines (the claim's 1,356 and the dropped 318 apart). The brief's estimate
+3,528 new lines of code stand for 4,496 old lines (the claim's 1,356 and the dropped 318 apart). The brief's estimate
 of "under 3,000 of code" is passed already, with the claim still to come: the stored and read forms (306) and the
 names (190) are larger than the estimate allowed for.
 
@@ -66,7 +66,13 @@ allowance held, refused when none fits, lapsed when dormant; the second arm on a
 forecast for a rung, the runner's, written by the lead), except: the intent key's replay (the Gate's, by the act's
 id), "one vault holds one line" and "the schedule is fixed once a period is minted" (the brief drops the first and
 changes the second), the cases of who may call (Grants: the Gate's), and every case of a claim (G57). The cases of
-the mint and of the draw order are unit tests of the ported modules; they were not compared one by one in this run.
+the mint and of the draw order are unit tests of the ported modules; they were compared by their names, and two of the
+old mint's cases were added with the old numbers (`old_mint_cases` in `src/tests.rs`): the first lane's designed
+pools, which the ported division gives to the second but for the pinned third (below), and the pinned mode that
+decides who shares the market pool, which had no test. The others were not held number by number in this run.
+- THE PINNED THIRD: the old lane pinned 1 part of 3 (115,200 of 345,600 seconds). The key `lane.pinned` is per mille
+  (the brief, section 2), so 333 pins 115,084 seconds: 116 seconds of a fortnight stand on the unpinned side. If the
+  third must be exact the key needs parts (1 of 3). One line for the lead.
 
 Kept: every write of the lane mints the current period first. A seat's key is its family: the same ask answers the
 seat already made, another track is refused. A lead's cap by track under the minted period's policy (the pinned
