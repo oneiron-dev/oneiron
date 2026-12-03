@@ -1,6 +1,7 @@
 //! The port `import.source` filled by a test pack: a stand-in of a connector pack (a drive), which keeps its files
-//! in a table of its own and fills `describe`, `list` and `read`. Its `read` counts in a row, so that a test sees
-//! which items a run read.
+//! in a table of its own and fills `describe`, `list` and `read`, each with a READ entry: the Gate keeps no answer
+//! of a read, so no word of a file stays in a row of the Gate's after an erase of the document it became (a write's
+//! answer is kept). A test sees which items a run read by the receipts the fills of `read` left.
 
 use crate::fixtures::{attach, document, documents_of, home, installed_with, read};
 use core_pack_api::base::fingerprint::file_hash;
@@ -14,9 +15,7 @@ use proofs_host::refused;
 
 const PACK: Name = Name::new("drive-stand-in");
 const FILE: Name = Name::new("drive-stand-in.file");
-const READS: Name = Name::new("drive-stand-in.reads");
 const PUT: Name = Name::new("drive-stand-in.put");
-const COUNT: Name = Name::new("drive-stand-in.count");
 const DESCRIBE: Name = Name::new("drive-stand-in.describe");
 const LIST: Name = Name::new("drive-stand-in.list");
 const READ: Name = Name::new("drive-stand-in.read");
@@ -35,21 +34,20 @@ struct Drive(Declaration);
 fn drive() -> (Declaration, Drive) {
     let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
-    d.kinds = vec![KindDecl::new(FILE, FILE, Shape::Table), KindDecl::new(READS, READS, Shape::Table), KindDecl::new(FOLDER, FOLDER, Shape::Table)];
+    d.kinds = vec![KindDecl::new(FILE, FILE, Shape::Table), KindDecl::new(FOLDER, FOLDER, Shape::Table)];
     d.effects = vec![EffectDecl { name: EFFECT, guarded: false }];
     let nothing = Name::new("drive-stand-in.form.nothing");
     d.verbs = vec![
         VerbDecl::write(PUT, nothing.clone(), nothing.clone(), classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT]),
-        VerbDecl::write(SELECT, nothing.clone(), nothing.clone(), classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT]),
-        VerbDecl::read(COUNT, nothing.clone(), nothing),
+        VerbDecl::write(SELECT, nothing.clone(), nothing, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT]),
         VerbDecl::read(DESCRIBE, form::DESCRIBE_ASKED, form::DESCRIBED).filling(port::SOURCE, port::DESCRIBE),
         VerbDecl::read(LIST, form::LIST_ASKED, form::LISTED).filling(port::SOURCE, port::LIST),
-        VerbDecl::write(READ, form::READ_ASKED, form::ITEM_READ, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT]).filling(port::SOURCE, port::READ),
+        VerbDecl::read(READ, form::READ_ASKED, form::ITEM_READ).filling(port::SOURCE, port::READ),
     ];
     d.ports_filled = vec![port::SOURCE];
     d.grant_asked.powers = [DESCRIBE, LIST, READ].into_iter().collect();
     d.words.error_words = vec![UNREADABLE];
-    d.words.role_presets = vec![RolePreset { role: core_pack_api::decls::grant::roles::MEMBER, powers: vec![PUT, COUNT, SELECT] }];
+    d.words.role_presets = vec![RolePreset { role: core_pack_api::decls::grant::roles::MEMBER, powers: vec![PUT, SELECT] }];
     (d.clone(), Drive(d))
 }
 
@@ -64,8 +62,6 @@ impl CompiledBody for Drive {
         let files = || -> Vec<(String, String)> { view.scan(&FILE, b"").into_iter().filter_map(|(key, row)| Some((String::from_utf8(key).ok()?, row.read::<String>()?))).collect() };
         let answer = |output: Vec<u8>, batch: Batch| Ok(Answer { output, batch, ..Answer::default() });
         let encode = |value: &dyn erased::Encodes| value.bytes();
-        let reads = RowKey::new(READS, b"count".to_vec());
-        let count = view.get(&reads).and_then(|row| row.read::<u64>()).unwrap_or(0);
         if name == &PUT {
             // `(id, Some(text))` puts a file, `(id, None)` removes it.
             let (id, text): (String, Option<String>) = postcard::from_bytes(&args).map_err(|_| unreadable())?;
@@ -85,9 +81,6 @@ impl CompiledBody for Drive {
             let folder = view.get(&RowKey::by_id(FOLDER, source)).and_then(|row| row.read::<String>());
             files().into_iter().filter(|(id, _)| folder.as_ref().is_none_or(|folder| id.starts_with(&format!("{folder}/")))).collect()
         };
-        if name == &COUNT {
-            return answer(encode(&count), Batch::new());
-        }
         if name == &DESCRIBE {
             // A drive that holds a file named `~one-shot` says it cannot stay attached.
             let can_stay_attached = files().iter().all(|(id, _)| id != ONE_SHOT);
@@ -111,7 +104,7 @@ impl CompiledBody for Drive {
             // A file whose name starts with `misfiled-` is answered under another item's id.
             let id = if asked.id.starts_with("misfiled-") { "another-file.txt".to_owned() } else { asked.id.clone() };
             let read = ItemRead { id, title: asked.id, content: ItemContent::Document { original: text.clone().into_bytes(), text }, readers };
-            return answer(encode(&read), Batch::new().put(Draft::of(reads, READS, cx.place, &(count + 1))));
+            return answer(encode(&read), Batch::new());
         }
         Err(unreadable())
     }
@@ -137,8 +130,11 @@ fn put(vault: &mut proofs_host::Vault, id: &str, text: Option<&str>) {
     let _: () = vault.owner(PUT, &(id.to_owned(), text.map(str::to_owned)), home());
 }
 
-fn reads(vault: &mut proofs_host::Vault) -> u64 {
-    vault.owner(COUNT, &(), home())
+/// How many fills of `read` ran so far: each leaves one receipt of the entry's name in the Gate's own table.
+fn reads(vault: &mut proofs_host::Vault) -> usize {
+    let count = vault.stored_rows().into_iter().filter(|(key, row)| key.table.as_str() == "gate.receipt" && proofs_host::holds(&row.body, READ.as_str().as_bytes())).count();
+    vault.reopen();
+    count
 }
 
 /// The port between packs: a source another pack fills is described at the attach, listed page by page and read
@@ -231,7 +227,7 @@ fn the_rescan_job_follows_a_standing_source_another_pack_fills_with_no_call_by_h
     assert_eq!(fired(&mut vault), 1, "the job fires at its cadence");
     assert!(vault.open_asks().is_empty(), "the job asks nobody");
     assert_eq!(batches(&mut vault), [Counts { seen: 2, landed: 2, ..Counts::default() }], "the job's run landed both files");
-    assert_eq!(reads(&mut vault), 2, "the filler's entry, a write of its own, ran inside the job's act with no ask");
+    assert_eq!(reads(&mut vault), 2, "the filler's entry ran inside the job's act, once for each file, with no ask");
     assert_eq!(crate::fixtures::stored_documents(&mut vault), ["ledger.txt", "minutes.txt"]);
 
     put(&mut vault, "ledger.txt", Some("The curlew ledger for April."));
@@ -273,7 +269,7 @@ fn an_item_whose_source_names_its_readers_is_left_out_with_its_reason_and_is_nev
     assert_eq!(crate::fixtures::stored_documents(&mut vault), ["ledger.txt"], "the shared file is no document of the place");
     let held = vault.tables_holding(b"two people of the drive");
     vault.reopen();
-    assert!(held.iter().all(|table| !table.starts_with("import.") && !table.starts_with("memory.")), "no row of the import and none of Memory holds a word of it: {held:?}");
+    assert!(held.iter().all(|table| table.starts_with(FILE.as_str())), "no row but the drive's own file holds a word of it: {held:?}");
     // It stays left out on a later run: the reason is said each time, and nothing lands.
     let again: Ran = vault.owner(verbs::RUN, &Run { source, upload: None, file_stem: None }, home());
     assert_eq!(again.counts, Counts { seen: 2, known: 1, left_out: 1, ..Counts::default() });
@@ -312,4 +308,28 @@ fn two_attached_sources_of_one_filler_are_told_apart_by_the_source_each_request_
     let title = |vault: &mut proofs_host::Vault, batch| documents_of(vault, batch).into_iter().map(|id| document(vault, id).title).collect::<Vec<_>>();
     assert_eq!((title(&mut vault, of_north.batch), title(&mut vault, of_south.batch)), (vec!["north/ledger.txt".to_owned()], vec!["south/minutes.txt".to_owned()]));
     assert_eq!(crate::fixtures::stored_documents(&mut vault).len(), 2, "no file landed under both sources");
+}
+
+/// An erase of a document a filler brought reaches every word of it: the filler's `read` is a READ entry, whose
+/// answer the Gate does not keep. What still holds the words is the filler's own file, the source itself.
+#[test]
+fn an_erase_of_a_document_a_filler_brought_leaves_its_words_in_no_row_but_the_fillers_own_file() {
+    let (declaration, body) = drive();
+    let mut vault = installed_with(declaration, body);
+    put(&mut vault, "ledger.txt", Some("The curlew ledger for March."));
+    let source = attach(&mut vault, Adapter::Filler(PACK), true);
+    let ran: Ran = vault.owner(verbs::RUN, &Run { source, upload: None, file_stem: None }, home());
+    let ledger = documents_of(&mut vault, ran.batch)[0];
+    let holding = |vault: &mut proofs_host::Vault| -> Vec<String> {
+        let tables = vault.tables_holding(b"curlew ledger for March");
+        vault.reopen();
+        tables.into_iter().filter(|table| !table.starts_with(FILE.as_str())).collect()
+    };
+    assert!(holding(&mut vault).iter().any(|table| table.starts_with("memory.")), "the document's words are stored before the erase");
+    vault.erase(&RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, ledger), home());
+    let left = holding(&mut vault);
+    assert!(left.is_empty(), "rows that still hold a word of the erased document: {left:?}");
+    // And the erased item does not land again from this source.
+    let again: Ran = vault.owner(verbs::RUN, &Run { source, upload: None, file_stem: None }, home());
+    assert_eq!(again.counts, Counts { seen: 1, known: 1, ..Counts::default() });
 }

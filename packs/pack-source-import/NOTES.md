@@ -5,7 +5,7 @@ commit of the mend run): check after a one-line edit 0.48 to 0.50 s (three runs;
 dependency 1.5 s); tests, build and run, 3.3 s, run again 2.7 s; lines of Rust 12,206 (2,611 of them tests). Of these
 the pure modules ported ahead of the first build are about 7,800 lines (`PORTED.md` says which old file each stands
 for); the first build added 2,094 lines of code and 1,087 of tests; the mend run added 322 lines of code (107 taken
-out) and 512 of tests. 83 tests: 52 in `src/` and 31 through the Gate in ONE binary (`tests/real_vault/`).
+out) and 512 of tests. 84 tests: 52 in `src/` and 32 through the Gate in ONE binary (`tests/real_vault/`).
 
 ## The first mend run (after a second reader's 43 lines)
 What changed, by the rule each mend carries:
@@ -35,6 +35,11 @@ What changed, by the rule each mend carries:
   (`Ran::not_landed`).
 - A link whose NAME leaves the archive is a link: the archive is unsafe.
 - Every request of the port names the attached source (`source` at the end of the three request forms).
+- A FILLER'S `read` IS A READ ENTRY. The Gate keeps a write's answer: a filler whose `read` is a write leaves the
+  item's words in the Gate's own row of that call, where an erase of the document does not reach them (seen in a
+  probe: the words stayed in `gate.call`). The test filler now fills the port with reads alone, and the erase of
+  a document a filler brought is proved by a scan of every stored row. The pack cannot see how a filler declared
+  its entry: this is a line of the port's contract (the names say it).
 
 The pack is `import`. A file handed in (`import.upload.put`) or a source another pack fills (the port
 `import.source`) is read by one run (`import.run`) into documents of the pack's own kind, once for each id the
@@ -204,7 +209,7 @@ sorted, so such an id is not the old engine's. Neither is reached by a format th
   one way, with the loss "data with no copy" (a member's discard asks first). `import.run` names
   `import.batch.undo`; the undo does not bring the upload back. `import.source.detach`, `import.batch.undo` and the
   job's verb name no undo. The job asks nobody: its fills run
-  inside its own act (proved: a filler's entry that is a write of its own ran with no ask).
+  inside its own act (the test filler's entries are reads; a filler's entry that is a write is no longer tried).
 - A reader: every row of the pack's own tables is cut to the act's place; a document is given by the view; an item
   names its document only while the reader's view gives it. A source, an upload and a batch are also checked for
   WHOSE they are before a detach, a discard, an undo or the taking of an upload.
