@@ -90,8 +90,13 @@ pub mod verbs {
     pub const REPLY_ROUTE: Name = Name::new("crm.reply.route");
     pub const FIT_SET: Name = Name::new("crm.fit.set");
     pub const CADENCE_SET: Name = Name::new("crm.cadence.set");
-    /// The send of one step to one member: a verb a person calls, and the job armed for one entry.
+    /// A person accepts a membership or a stage that waits for approval (what the pack's own job or an agent stated).
+    pub const PROPOSAL_ACCEPT: Name = Name::new("crm.proposal.accept");
+    /// The send of one step to one member, by a person who holds this power.
     pub const STEP_SEND: Name = Name::new("crm.step.send");
+    /// The job armed for one entry at its due moment: only the core calls it. It hands the step to the sending
+    /// pack, whose own send verb is judged (and asked) by itself.
+    pub const STEP_DUE: Name = Name::new("crm.step.due");
     /// The entry that hears `savedquery.change`: only the core calls it.
     pub const ENROL: Name = Name::new("crm.enrol");
     /// The job armed for one pause with a date: only the core calls it.
@@ -103,7 +108,9 @@ pub mod keys {
     use core_pack_api::base::register::Name;
     pub const REPLY_SNOOZE_SECS: Name = Name::new("crm.reply.snooze_secs");
     pub const NO_SHOW_BUMP_AFTER_SECS: Name = Name::new("crm.no_show.bump_after_secs");
-    pub const SENDER_ROTATE_ON_DEAD: Name = Name::new("crm.sender.rotate_on_dead");
+    /// The Owner's standing admission at one campaign's row: what the pack's own job states of that campaign's
+    /// members lands settled. Risky, off; only the Owner's own act sets it (the core's import Setting).
+    pub const IMPORT_SETTLES: Name = Name::new("crm.import.settles");
     pub const COPY_REVIEW: Name = Name::new("crm.copy_review");
     pub const STEP_CHANNEL_MAX_BYTES: Name = Name::new("crm.step.channel_max_bytes");
     pub const STEP_ARM_MAX_BYTES: Name = Name::new("crm.step.arm_max_bytes");
@@ -116,6 +123,9 @@ pub mod effects {
     use core_pack_api::base::register::Name;
     pub const ROWS: Name = Name::new("crm.rows");
     pub const SENT_OUTSIDE: Name = Name::new("crm.sent_outside");
+    /// A due step handed to the sending pack by the pack's own job: unguarded here, since the sending pack's own
+    /// verb is judged by itself when the job calls it.
+    pub const HANDED_TO_SENDER: Name = Name::new("crm.handed_to_sender");
 }
 
 /// The purposes of the pack's ids.
@@ -170,9 +180,11 @@ pub mod words {
     pub const RECIPIENT_MISMATCH: Name = Name::new("crm.recipient_mismatch");
     /// An answer of another pack's verb does not read as its published form.
     pub const ANSWER_UNREADABLE: Name = Name::new("crm.answer_unreadable");
+    /// A verb of another pack that a step's send calls was refused; the reason names its word.
+    pub const SENDER_REFUSED: Name = Name::new("crm.sender_refused");
     pub const ERROR_WORDS: &[Name] = &[
         INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_CAMPAIGN, NO_SUCH_ROW, STALE_VERSION, STEP_INVALID, LADDER_INVALID, NO_EVIDENCE,
-        MOVE_NOT_ALLOWED, NOT_LAUNCHED, MEMBER_NOT_DUE, COMPLIANCE_ASKS, COPY_NOT_REVIEWED, RECIPIENT_MISMATCH, ANSWER_UNREADABLE,
+        MOVE_NOT_ALLOWED, NOT_LAUNCHED, MEMBER_NOT_DUE, COMPLIANCE_ASKS, COPY_NOT_REVIEWED, RECIPIENT_MISMATCH, ANSWER_UNREADABLE, SENDER_REFUSED,
     ];
 }
 

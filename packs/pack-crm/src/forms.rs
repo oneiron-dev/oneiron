@@ -37,6 +37,7 @@ pub mod names {
     pub const FIT_ARGS: Name = Name::new("crm.form.fit_args");
     pub const CADENCE_ARGS: Name = Name::new("crm.form.cadence_args");
     pub const CLAIMED: Name = Name::new("crm.form.claimed");
+    pub const PROPOSAL_REF: Name = Name::new("crm.form.proposal_ref");
     pub const STEP_SEND_ARGS: Name = Name::new("crm.form.step_send_args");
     pub const STEP_SENT: Name = Name::new("crm.form.step_sent");
     /// The frame of an armed firing (the core's `armed_about`), of a heard stretch (`HeardChanges`).
@@ -68,6 +69,9 @@ pub struct CampaignPut {
     pub ladder: Option<Id>,
     pub guide: Option<Id>,
     pub brief: Option<Id>,
+    /// The sender's postal address, one line: where it is given every step's mail ends with it, and
+    /// `compliance.judge` is told a physical address is present.
+    pub postal_address: Option<String>,
 }
 
 /// `crm.campaign.pause`, `.resume`, `.archive`, `.launch`: the campaign and the version the caller read.
@@ -115,6 +119,7 @@ pub struct CampaignView {
     pub ladder: Option<Id>,
     pub guide: Option<Id>,
     pub brief: Option<Id>,
+    pub postal_address: Option<String>,
     pub query: Option<Id>,
     pub program_version: u64,
     pub steps: Vec<StepView>,
@@ -352,6 +357,13 @@ pub struct CadenceArgs {
     pub every_secs: u64,
 }
 
+/// `crm.proposal.accept`: a claim of this pack about a person that waits for approval.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProposalRef {
+    pub person: EntityId,
+    pub claim: ClaimId,
+}
+
 /// What a write of one claim answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Claimed {
@@ -404,6 +416,9 @@ pub struct StepSent {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemberStored {
     pub campaign: Id,
+    /// The entry into the campaign this head belongs to: the epoch of the saved query's change, or the id of the
+    /// act that enrolled by hand. An entry (one send of one step) is keyed by it.
+    pub enrollment: Id,
     pub state: MemberStateSeen,
     pub channels: Vec<ChannelArg>,
     /// The saved query and the epoch this head came from; `None` for a head a person wrote.
@@ -455,4 +470,263 @@ pub struct EntryRow {
     pub due: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outgoing: Option<Id>,
+}
+
+/// The stored fields of a campaign, a program and a step: JSON text in the entity's field `crm`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CampaignStored {
+    /// The origin the entity was made from: a put of the next version names it again.
+    pub origin: Vec<u8>,
+    pub state: CampaignState,
+    /// The state a resume brings back.
+    pub paused_from: Option<CampaignState>,
+    pub version: u64,
+    pub launcher: Option<Id>,
+    pub ladder: Option<Id>,
+    pub guide: Option<Id>,
+    pub brief: Option<Id>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub postal_address: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgramStored {
+    pub campaign: Id,
+    pub query: Option<Id>,
+    pub version: u64,
+    pub steps: Vec<Id>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepStored {
+    pub campaign: Id,
+    pub step_ref: Id,
+    pub channel: String,
+    pub sender: Id,
+    pub basis_evidence: Id,
+    pub subject: Option<String>,
+    pub after_secs: u64,
+    pub arm: Option<String>,
+    pub reviewed: bool,
+}
+
+/// The forms of the packs this pack calls or hears, copied from their published pages (`NOTES.md` says which);
+/// a test compares each with the landed pack's own bytes.
+pub mod leans {
+    use core_pack_api::Recipient;
+    use core_pack_api::base::fingerprint::Id;
+    use core_pack_api::base::register::Name;
+    use core_pack_api::rows::scope::Place;
+    use core_pack_api::rows::store::RowKey;
+    use serde::{Deserialize, Serialize};
+
+    // --- saved-query: the change record this pack hears ---
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Transition {
+        Entered,
+        Left,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Cause {
+        Data,
+        Scope,
+        Definition,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Change {
+        pub id: Id,
+        pub query: Id,
+        pub entity: Id,
+        pub epoch: Id,
+        pub transition: Transition,
+        pub cause: Cause,
+        pub version: u64,
+        pub detected_at: u64,
+        pub decided_by: Vec<(RowKey, u8, Place)>,
+    }
+
+    // --- compliance: the judge ---
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum RuleKind {
+        LawfulBasis,
+        SenderId,
+        PhysicalAddress,
+        OptoutMechanism,
+        OptoutDeadline,
+        ContentMarking,
+        Records,
+        SourceHygiene,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    pub struct RuleRef {
+        pub place: String,
+        pub channel: String,
+        pub kind: RuleKind,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+    pub struct BasisFacts {
+        pub recorded: bool,
+        pub explicit_opt_in: bool,
+        pub obtained_in_sale: bool,
+        pub obtained_in_sale_negotiation: bool,
+        pub similar_offering: bool,
+        pub no_objection: bool,
+        pub optout_offered_at_collection: bool,
+        pub charitable_purpose: bool,
+        pub expressed_support: bool,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct PublicationFacts {
+        pub published_by_receiver: bool,
+        pub in_course_of_business: bool,
+        pub no_marketing_statement_attached: bool,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct PlaceObservation {
+        pub place: String,
+        pub observed_at: u64,
+        pub per_mille: u16,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+    pub struct SenderFacts {
+        pub sender_identity_present: bool,
+        pub physical_address_present: bool,
+        pub optout_mechanism_present: bool,
+        pub commercial_marking_present: bool,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+    pub struct ReceiverFacts {
+        pub places: Vec<PlaceObservation>,
+        pub legal_form: Option<String>,
+        pub list_source: Option<String>,
+        pub publication: Option<PublicationFacts>,
+        pub basis: BasisFacts,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct JudgeArgs {
+        pub channel: String,
+        pub sender: SenderFacts,
+        pub receivers: Vec<ReceiverFacts>,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    pub enum AskReason {
+        UnknownLegalForm,
+        UnknownListSource,
+        MissingPublicationContext,
+        MissingMessageElement,
+        MissingLawfulBasis,
+        BasisEvidenceMissing,
+        StaleRule,
+        RuleViolation,
+        NoRecordedOptIn,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Finding {
+        pub reason: AskReason,
+        pub rule: Option<RuleRef>,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Verdict {
+        pub place_judged: String,
+        pub bound: Vec<RuleRef>,
+        pub asks: Vec<Finding>,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Verdicts {
+        pub verdicts: Vec<Verdict>,
+    }
+
+    // --- mail: the account list, a draft, its head and the send ---
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct AccountSeen {
+        pub account: Id,
+        pub address: String,
+        pub service: Name,
+        pub connected: bool,
+        pub refused_with: Option<Name>,
+        pub landed: u64,
+        pub copy_minutes_left: Option<u64>,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct DraftArgs {
+        pub outgoing: Option<Id>,
+        pub account: Id,
+        pub recipients: Vec<Recipient>,
+        pub subject: String,
+        pub text: String,
+        pub answers: Option<Id>,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct DraftOutput {
+        pub outgoing: Id,
+        pub revision: u32,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct OutgoingRef {
+        pub outgoing: Id,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum OutgoingState {
+        Drafted,
+        Sending,
+        Sent,
+        Failed,
+        NotConfirmed,
+        Discarded,
+    }
+
+    /// The first fields of mail's `DraftView`, in its order: what a send names and where the message stands.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct DraftViewHead {
+        pub outgoing: Id,
+        pub version: Id,
+        pub revision: u32,
+        pub draft: Id,
+        pub draft_version: Id,
+        pub state: OutgoingState,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct SendArgs {
+        pub outgoing: Id,
+        pub version: Id,
+        pub draft_version: Id,
+    }
+
+    // --- compliance: the values of its claims on a person (JSON text), which the judge's facts are read from ---
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct BasisValue {
+        pub channel: String,
+        pub facts: BasisFacts,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub legal_form: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub list_source: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub publication: Option<PublicationFacts>,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct PlaceValue {
+        pub place: String,
+        pub per_mille: u16,
+    }
 }

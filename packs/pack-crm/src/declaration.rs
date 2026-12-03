@@ -36,12 +36,13 @@ pub mod leans {
     pub const SAVEDQUERY_CHANGE: Name = Name::new("savedquery.change");
     /// `compliance`'s read verb: one verdict for each receiver.
     pub const COMPLIANCE_JUDGE: Name = Name::new("compliance.judge");
+    pub const MAIL_ACCOUNT_LIST: Name = Name::new("mail.account.list");
     pub const MAIL_DRAFT_PUT: Name = Name::new("mail.draft.put");
     pub const MAIL_DRAFT_READ: Name = Name::new("mail.draft.read");
     pub const MAIL_DRAFT_DISCARD: Name = Name::new("mail.draft.discard");
     pub const MAIL_MESSAGE_SEND: Name = Name::new("mail.message.send");
-    /// mail's row of one outgoing message: the pack names it in a held send and reads its state.
-    pub const MAIL_OUTGOING: Name = Name::new("mail.outgoing");
+    /// The core's predicate of the claim that an address reaches a contact: where a member's address is read.
+    pub const CONTACT_ADDRESS: Name = Name::new("memory.contact.address");
 }
 
 /// The pack's declaration.
@@ -50,7 +51,9 @@ pub fn declaration() -> Declaration {
     d.body = BodyForm::Compiled;
     d.kinds = declared_kinds();
     // The rows of the pack: not guarded. A step's words leaving the vault (by the sending pack's verb): guarded.
-    d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }, EffectDecl { name: effects::SENT_OUTSIDE, guarded: true }];
+    // A due step handed to the sending pack by the pack's own job is not guarded a second time here: the sending
+    // pack's own verb is judged by itself when the job calls it.
+    d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }, EffectDecl { name: effects::SENT_OUTSIDE, guarded: true }, EffectDecl { name: effects::HANDED_TO_SENDER, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     // The entry that hears saved-query's changes; one firing for each entry (a member and a step) at its due
@@ -58,7 +61,7 @@ pub fn declaration() -> Declaration {
     d.hears = vec![leans::SAVEDQUERY_CHANGE];
     d.jobs = vec![
         JobDecl::hearing(verbs::ENROL).under_power(verbs::ENROL),
-        JobDecl::new(verbs::STEP_SEND, When::PerArming).at_its_subject().under_power(verbs::STEP_SEND),
+        JobDecl::new(verbs::STEP_DUE, When::PerArming).at_its_subject().under_power(verbs::STEP_DUE),
         JobDecl::new(verbs::MEMBER_WAKE, When::PerArming).at_its_subject().under_power(verbs::MEMBER_WAKE),
     ];
     d.words = Words {
@@ -70,8 +73,8 @@ pub fn declaration() -> Declaration {
     // The work no person starts: the hearing, the wake of a pause, the firing of a due entry. And the verbs of
     // other packs a step's send calls from inside its act: the Gate asks every holder on the way of a nested call
     // for the verb's power, the pack among them.
-    let of_others = [leans::COMPLIANCE_JUDGE, leans::MAIL_DRAFT_PUT, leans::MAIL_DRAFT_READ, leans::MAIL_DRAFT_DISCARD, leans::MAIL_MESSAGE_SEND];
-    d.grant_asked = GrantAsked { powers: [verbs::ENROL, verbs::MEMBER_WAKE, verbs::STEP_SEND, core_pack_api::decls::grant::powers::READ].into_iter().chain(of_others).collect() };
+    let of_others = [leans::COMPLIANCE_JUDGE, leans::MAIL_ACCOUNT_LIST, leans::MAIL_DRAFT_PUT, leans::MAIL_DRAFT_READ, leans::MAIL_DRAFT_DISCARD, leans::MAIL_MESSAGE_SEND];
+    d.grant_asked = GrantAsked { powers: [verbs::ENROL, verbs::MEMBER_WAKE, verbs::STEP_DUE, core_pack_api::decls::grant::powers::READ].into_iter().chain(of_others).collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -119,8 +122,10 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // A record's content is not replaced: a changed ladder is a new record, and no verb takes one back.
         write(verbs::LADDER_PUT, form::LADDER_PUT, form::LADDER_ANSWER, Undo::Unstated),
         write(verbs::MEMBER_ENROLL, form::ENROLL_ARGS, form::MEMBER_ANSWER, Undo::ByVerb { verb: verbs::MEMBER_EXIT }),
-        write(verbs::MEMBER_PAUSE, form::MEMBER_PAUSE, form::MEMBER_ANSWER, Undo::ByVerb { verb: verbs::MEMBER_ENROLL }),
-        write(verbs::MEMBER_EXIT, form::MEMBER_REF, form::MEMBER_ANSWER, Undo::ByVerb { verb: verbs::MEMBER_ENROLL }),
+        // An intake by hand changes nothing of a paused or exited membership but its channels (the old rule of
+        // `reconcile_intake`), so no verb of this pack takes a pause or an exit back: the undo is not stated.
+        write(verbs::MEMBER_PAUSE, form::MEMBER_PAUSE, form::MEMBER_ANSWER, Undo::Unstated),
+        write(verbs::MEMBER_EXIT, form::MEMBER_REF, form::MEMBER_ANSWER, Undo::Unstated),
         // A stop holds: no verb of this pack lifts it.
         write(verbs::MEMBER_SUPPRESS, form::PERSON_REF, form::SUPPRESSED, Undo::OneWay),
         // A stage does not go back.
@@ -130,9 +135,14 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::REPLY_ROUTE, form::REPLY_ARGS, form::ROUTED, Undo::Unstated),
         write(verbs::FIT_SET, form::FIT_ARGS, form::CLAIMED, Undo::ByVerb { verb: verbs::FIT_SET }),
         write(verbs::CADENCE_SET, form::CADENCE_ARGS, form::CLAIMED, Undo::ByVerb { verb: verbs::CADENCE_SET }),
+        // An accepted claim is believed from the act's moment; a later exit or a later stage is another act.
+        write(verbs::PROPOSAL_ACCEPT, form::PROPOSAL_REF, form::CLAIMED, Undo::Unstated),
         // One step to one member: a send to a person outside, never taken back. What leaves, leaves by the
         // sending pack's own verb, a nested call. The recipient is in the frame.
         VerbDecl { reads_recipients: true, ..VerbDecl::write(verbs::STEP_SEND, form::STEP_SEND_ARGS, form::STEP_SENT, OUTBOUND_SEND, Undo::OneWay, &[effects::ROWS, effects::SENT_OUTSIDE]) },
+        // The firing of a due entry: it writes rows and hands the step to the sending pack, whose own send verb is
+        // judged by itself (and asks its person) when this entry calls it. Nothing leaves by this verb alone.
+        VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(verbs::STEP_DUE, form::CORE_FRAME, form::STEP_SENT, REVERSIBLE_WORK, Undo::Unstated, &[effects::ROWS, effects::HANDED_TO_SENDER]) },
         core_only(verbs::ENROL),
         core_only(verbs::MEMBER_WAKE),
     ]
@@ -150,8 +160,10 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::STEP_ARM_MAX_BYTES, STEP_ARM_MAX_BYTES),
         int(keys::STEP_SUBJECT_MAX_BYTES, STEP_SUBJECT_MAX_BYTES),
         int(keys::MEMBERS_PAGE_SIZE, MEMBERS_PAGE_SIZE),
-        // Off, a dead sender stops the member's sends: another address would write to the person as a stranger.
-        KeyDecl::new(keys::SENDER_ROTATE_ON_DEAD, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter),
+        // The Owner's standing admission at one campaign's row, declared exactly as the core's helper does: off,
+        // risky, set only by the Owner's own act. With it a membership the pack's own job states from that
+        // campaign's saved query lands settled; without it such a claim waits for a person (`crm.proposal.accept`).
+        core_pack_api::decls::setting::import_settles_key(keys::IMPORT_SETTLES, &[kinds::CAMPAIGN]),
         // On, a step's copy is reviewed by a person before its first send.
         KeyDecl::new(keys::COPY_REVIEW, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter),
     ]
@@ -164,7 +176,7 @@ fn role_presets() -> Vec<RolePreset> {
     use verbs::*;
     let member = vec![
         CAMPAIGN_READ, MEMBERS, PIPELINE, DOSSIER, CAMPAIGN_PUT, CAMPAIGN_PAUSE, CAMPAIGN_RESUME, PROGRAM_PUT, LADDER_PUT, MEMBER_ENROLL, MEMBER_PAUSE,
-        MEMBER_EXIT, MEMBER_SUPPRESS, STAGE_ADVANCE, STAGE_ATTEST, REPLY_ROUTE, FIT_SET, CADENCE_SET,
+        MEMBER_EXIT, MEMBER_SUPPRESS, STAGE_ADVANCE, STAGE_ATTEST, REPLY_ROUTE, FIT_SET, CADENCE_SET, PROPOSAL_ACCEPT,
     ];
     let admin: Vec<Name> = member.iter().cloned().chain([CAMPAIGN_ARCHIVE]).collect();
     vec![RolePreset { role: ADMIN, powers: admin }, RolePreset { role: MEMBER, powers: member }]

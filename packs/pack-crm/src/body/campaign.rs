@@ -1,0 +1,183 @@
+//! Campaigns, their one program with its steps, and ladders.
+//!
+//! Old code: `crates/oneiron/src/campaign/surface/campaign.rs` (create, read, update, launch, archive) and
+//! `enrollment/program.rs` (the stored doors of a program). The rules kept, by the ported `step_rules`: a name is
+//! not blank and holds no control character; a put names the version its caller read; an archived campaign is
+//! closed for edits; a program's steps are checked whole before any is written, each against its channel (FIX
+//! 2774: a step names a channel a sending pack carries, and only a mail step carries a subject); the words a step
+//! sends are filed with the step before any send and read again at the send (FIX 11513).
+
+use super::member;
+use super::rows::{self, entity_key};
+use super::{Call, done, refuse};
+use crate::forms::{CampaignAnswer, CampaignId, CampaignPut, CampaignRef, CampaignState, CampaignStored, CampaignView, LadderAnswer, LadderPut, ProgramAnswer, ProgramPut, ProgramStored, StepStored, StepView};
+use crate::step_rules::{EMAIL_CHANNEL, Lifecycle, ProgramDraft, StepBounds, StepDraft, StepOutbound, StepRefusal, check_name, check_program_draft, next_version, program_edits_open, require_current_version};
+use crate::{keys, kinds, verbs, words};
+use core_pack_api::Answer;
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::memory::{EntityId, NewRecord, RecordId, WriterClass};
+use core_pack_api::rows::scope::level;
+use core_pack_api::rows::store::{Batch, Row};
+
+/// The most bytes one step's words may have: a ceiling that keeps the process alive, no policy.
+pub const STEP_WORDS_CEILING_BYTES: usize = 1_048_576;
+
+fn step_invalid(refusal: StepRefusal) -> Refusal {
+    let word = if refusal == StepRefusal::VersionNotCurrent { words::STALE_VERSION } else { words::STEP_INVALID };
+    refuse(word, refusal.reason())
+}
+
+fn lifecycle(state: CampaignState) -> Lifecycle {
+    match state {
+        CampaignState::Draft => Lifecycle::Draft,
+        CampaignState::Launched => Lifecycle::Active,
+        CampaignState::Paused => Lifecycle::Paused,
+        CampaignState::Archived => Lifecycle::Archived,
+    }
+}
+
+/// The campaign at `id` that the act's view gives: its row, its name and its stored fields.
+pub(crate) fn load(call: &Call, id: Id) -> Result<(Row, String, CampaignStored), Refusal> {
+    rows::entity(call, &kinds::CAMPAIGN, id).ok_or_else(|| refuse(words::NO_SUCH_CAMPAIGN, "no campaign with that id is shown here"))
+}
+
+fn program_origin(campaign: Id) -> Vec<u8> {
+    rows::origin(&[b"program", &campaign.to_stored()])
+}
+
+/// The one program of a campaign, where one was put and is shown.
+pub(crate) fn program(call: &Call, campaign: Id) -> Option<ProgramStored> {
+    rows::entity(call, &kinds::PROGRAM, rows::entity_id(&kinds::PROGRAM, &program_origin(campaign))).map(|(_, _, stored)| stored)
+}
+
+/// One step with its row and its words as they read now.
+pub(crate) fn step(call: &Call, id: Id) -> Option<(Row, StepStored, String)> {
+    let (row, _, stored) = rows::entity::<StepStored>(call, &kinds::STEP, id)?;
+    let words = call.core.memory().read_document(call.view, EntityId(id))?;
+    Some((row, stored, words))
+}
+
+/// `crm.campaign.put`.
+pub(crate) fn put(call: &Call, new: CampaignPut) -> Result<Answer, Refusal> {
+    check_name(&new.name).map_err(step_invalid)?;
+    if let Some(line) = &new.postal_address {
+        check_name(line).map_err(step_invalid)?;
+    }
+    let (place, stored) = match new.campaign {
+        None => {
+            require_current_version(0, new.seen_version).map_err(step_invalid)?;
+            let origin = rows::origin(&[b"campaign", &call.cx.act.to_stored()]);
+            (call.cx.place, CampaignStored { origin, state: CampaignState::Draft, paused_from: None, version: 1, launcher: None, ladder: new.ladder, guide: new.guide, brief: new.brief, postal_address: new.postal_address.clone() })
+        }
+        Some(id) => {
+            let (row, _, before) = load(call, id)?;
+            program_edits_open(lifecycle(before.state)).map_err(step_invalid)?;
+            require_current_version(before.version, new.seen_version).map_err(step_invalid)?;
+            (row.place, CampaignStored { version: next_version(before.version).map_err(step_invalid)?, ladder: new.ladder, guide: new.guide, brief: new.brief, postal_address: new.postal_address.clone(), ..before })
+        }
+    };
+    if let Some(ladder) = stored.ladder {
+        rows::ladder(call, ladder)?;
+    }
+    let (campaign, batch) = rows::put_entity(call, &kinds::CAMPAIGN, stored.origin.clone(), place, &new.name, &stored, None, Vec::new())?;
+    done(&CampaignAnswer { campaign, version: stored.version, state: stored.state }, batch)
+}
+
+/// `crm.campaign.pause`, `.resume`, `.archive`, `.launch`.
+pub(crate) fn set_state(call: &Call, verb: &Name, named: CampaignRef) -> Result<Answer, Refusal> {
+    let (row, name, before) = load(call, named.campaign)?;
+    require_current_version(before.version, named.seen_version).map_err(step_invalid)?;
+    program_edits_open(lifecycle(before.state)).map_err(step_invalid)?;
+    let mut after = CampaignStored { version: next_version(before.version).map_err(step_invalid)?, ..before.clone() };
+    if verb == &verbs::CAMPAIGN_PAUSE {
+        if before.state != CampaignState::Paused {
+            after.paused_from = Some(before.state);
+        }
+        after.state = CampaignState::Paused;
+    } else if verb == &verbs::CAMPAIGN_RESUME {
+        if before.state != CampaignState::Paused {
+            return Err(refuse(words::NOT_LAUNCHED, "only a paused campaign is resumed"));
+        }
+        after.state = before.paused_from.unwrap_or(CampaignState::Draft);
+        after.paused_from = None;
+    } else if verb == &verbs::CAMPAIGN_ARCHIVE {
+        after.state = CampaignState::Archived;
+    } else {
+        // The launch: from here its steps send. It needs a program with a first step, and names who launched.
+        if before.state != CampaignState::Draft {
+            return Err(refuse(words::NOT_LAUNCHED, "only a draft campaign is launched; a paused one is resumed"));
+        }
+        if program(call, named.campaign).is_none_or(|program| program.steps.is_empty()) {
+            return Err(refuse(words::STEP_INVALID, "a campaign launches with a program of at least one step"));
+        }
+        after.state = CampaignState::Launched;
+        after.launcher = Some(call.cx.actor.id);
+    }
+    let (campaign, batch) = rows::put_entity(call, &kinds::CAMPAIGN, after.origin.clone(), row.place, &name, &after, None, Vec::new())?;
+    let answer = done(&CampaignAnswer { campaign, version: after.version, state: after.state }, Batch::new())?;
+    // A launch, and a resume into the launched state, arm the first step of every member who is enrolled now.
+    if after.state == CampaignState::Launched {
+        return member::arm_first_steps(call, campaign, row.place, Answer { batch, ..answer });
+    }
+    Ok(Answer { batch, ..answer })
+}
+
+/// `crm.campaign.read`.
+pub(crate) fn read(call: &Call, named: CampaignId) -> Result<Answer, Refusal> {
+    let (_, name, stored) = load(call, named.campaign)?;
+    let program = program(call, named.campaign);
+    let steps = program.iter().flat_map(|program| program.steps.iter()).filter_map(|id| {
+        let (_, step, words) = step(call, *id)?;
+        Some(StepView { step: *id, channel: step.channel, sender: step.sender, subject: step.subject, after_secs: step.after_secs, arm: step.arm, words, reviewed: step.reviewed })
+    });
+    let view = CampaignView { campaign: named.campaign, name, state: stored.state, version: stored.version, launcher: stored.launcher, ladder: stored.ladder, guide: stored.guide, brief: stored.brief, postal_address: stored.postal_address, query: program.as_ref().and_then(|program| program.query), program_version: program.as_ref().map_or(0, |program| program.version), steps: steps.collect() };
+    done(&view, Batch::new())
+}
+
+/// `crm.program.put`: the one program of a campaign, whole.
+pub(crate) fn program_put(call: &Call, new: ProgramPut) -> Result<Answer, Refusal> {
+    let (campaign_row, _, campaign) = load(call, new.campaign)?;
+    program_edits_open(lifecycle(campaign.state)).map_err(step_invalid)?;
+    let before = program(call, new.campaign);
+    require_current_version(before.as_ref().map_or(0, |program| program.version), new.seen_version).map_err(step_invalid)?;
+    let bounds = StepBounds { channel_max_bytes: call.count(&keys::STEP_CHANNEL_MAX_BYTES) as usize, arm_max_bytes: call.count(&keys::STEP_ARM_MAX_BYTES) as usize, subject_max_bytes: call.count(&keys::STEP_SUBJECT_MAX_BYTES) as usize };
+    let steps = new.steps.iter().map(|step| StepDraft { step_ref: step.step_ref, channel: step.channel.clone(), sender_ref: step.sender, basis_evidence: step.basis_evidence, outbound: Some(StepOutbound { verb: crate::declaration::leans::MAIL_MESSAGE_SEND.as_str().to_owned(), subject: step.subject.clone() }), arm: step.arm.clone() }).collect();
+    check_program_draft(&ProgramDraft { name: new.name.clone(), steps, audience_entry_step: None }, bounds).map_err(step_invalid)?;
+    for step in &new.steps {
+        // FIX 2774: a step is checked against what its channel carries when it is written. The one sending pack
+        // this build calls is mail.
+        // NAMES[channels]: a step of another channel goes by `channels.send` once this pack calls it.
+        if step.channel != EMAIL_CHANNEL {
+            return Err(refuse(words::STEP_INVALID, format!("no sending pack this build calls carries the channel {}", step.channel)));
+        }
+        if step.words.trim().is_empty() || step.words.len() > STEP_WORDS_CEILING_BYTES {
+            return Err(refuse(words::STEP_INVALID, "a step's words are not empty and stay under STEP_WORDS_CEILING_BYTES (1,048,576 bytes)"));
+        }
+    }
+    // A step's copy counts as reviewed only where a human's own act says so.
+    let by_a_human = call.writer().writer.class == WriterClass::Human;
+    let campaign_key = entity_key(new.campaign);
+    let (mut batch, mut ids) = (Batch::new(), Vec::new());
+    for (n, step) in new.steps.iter().enumerate() {
+        let stored = StepStored { campaign: new.campaign, step_ref: step.step_ref, channel: step.channel.clone(), sender: step.sender, basis_evidence: step.basis_evidence, subject: step.subject.clone(), after_secs: step.after_secs, arm: step.arm.clone(), reviewed: step.reviewed && by_a_human };
+        let origin = rows::origin(&[b"step", &new.campaign.to_stored(), &step.step_ref.to_stored()]);
+        let (id, put) = rows::put_entity(call, &kinds::STEP, origin, campaign_row.place, &format!("{} step {}", new.name, n + 1), &stored, Some(step.words.clone()), vec![campaign_key.clone()])?;
+        batch = batch.and(put);
+        ids.push(id);
+    }
+    let version = next_version(new.seen_version).map_err(step_invalid)?;
+    let stored = ProgramStored { campaign: new.campaign, query: new.query, version, steps: ids.clone() };
+    let (program, put) = rows::put_entity(call, &kinds::PROGRAM, program_origin(new.campaign), campaign_row.place, &new.name, &stored, None, vec![campaign_key])?;
+    done(&ProgramAnswer { program, version, steps: ids }, batch.and(put))
+}
+
+/// `crm.ladder.put`: a ladder as a record; a changed ladder is a new record.
+pub(crate) fn ladder_put(call: &Call, new: LadderPut) -> Result<Answer, Refusal> {
+    crate::ladder::check_ladder(&new.ladder).map_err(|why| refuse(words::LADDER_INVALID, why))?;
+    let text = new.ladder.stages.iter().map(|stage| stage.label.as_str()).collect::<Vec<_>>().join("\n");
+    let fields = [(rows::LADDER_FIELD.to_owned(), serde_json::to_string(&new.ladder).expect("plain data"))].into_iter().collect();
+    let record = NewRecord { place: call.cx.place, text, fields, source: call.source(), level: level::PRIVATE, written_from: Vec::new(), origin: rows::origin(&[b"ladder", &call.cx.act.to_stored()]) };
+    let (RecordId(ladder), batch) = call.core.memory().put_record(call.view, call.kind(&kinds::LADDER), &call.writer(), record)?;
+    done(&LadderAnswer { ladder }, batch)
+}

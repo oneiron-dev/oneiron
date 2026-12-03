@@ -1,0 +1,127 @@
+//! The entries only the core calls beside the firing of a due entry: the hearing of `saved-query`'s changes, and
+//! the wake of a pause with a date.
+//!
+//! Old code: `crates/oneiron/src/campaign/enrollment/detection.rs` (the detection pass and its baseline are
+//! `saved-query`'s now; this pack reads the heard `savedquery.change`), `enrollment/audience.rs`, and the half of
+//! `crates/oneiron/src/saved_query/membership.rs` (lines 5 to 26) that writes the membership. The rules kept:
+//! - "entered" enrols; "left" exits only a membership the query made; a newer "entered" is a new entry into the
+//!   campaign (`reconcile_intake`); an intake is taken only while the campaign is launched (`intake_open`);
+//! - an epoch is an opaque id: an Entered of the epoch the membership already carries changes nothing (the same
+//!   change told twice is one membership and one due send), and a Left ends only the entry of its own epoch;
+//! - a change whose cause is the reader's reach (Scope) is never applied by itself: an Entered enrols nobody and
+//!   a Left pauses the member with no date, for a person to look at. (The old fix 9661 held such a change only
+//!   when the declared-and-granted half of the scope moved; the heard record does not say which half moved.)
+//! What this job states is the pack's own word, not a person's: Memory holds it for approval unless the Owner's
+//! standing admission stands at the campaign's row (`crm.import.settles`).
+
+use super::rows;
+use super::{Call, campaign, member, refuse, send};
+use crate::declaration::leans;
+use crate::forms::leans::{Cause, Change, Transition};
+use crate::forms::{CampaignState, ChannelArg, MemberStateSeen, MemberStored, ProgramStored};
+use crate::member_fold::{IntakeSource, MemberState, QueryTransition, Reconciled, reconcile_intake};
+use crate::step_rules::{Lifecycle, SavedQueryIntake, intake_open};
+use crate::{kinds, words};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, TABLE_ENTITY, claim_of_key};
+use core_pack_api::{Answer, HeardChanges, HeardHow, armed_about};
+
+/// The words of a refusal of Memory's that one change of a stretch passes over: the row is not there for this
+/// act, its key is shut, or a person's own word stands in the way. The stretch goes on.
+const PASSED_OVER: &[&str] = &["memory.not_shown", "memory.row_erased", "memory.id_taken", "memory.row_exists", "memory.model_over_person", "memory.source_not_shown"];
+
+/// Every program the act's view gives that draws from `query`.
+fn programs_of(call: &Call, query: Id) -> Vec<ProgramStored> {
+    let filter = Filter { kinds: vec![kinds::PROGRAM], ..Filter::default() };
+    let rows = call.core.memory().read_rows(call.view, &TABLE_ENTITY, &filter, 0);
+    rows.into_iter().filter_map(|seen| rows::entity::<ProgramStored>(call, &kinds::PROGRAM, Id::from_stored(&seen.key.key)?)).map(|(_, _, program)| program).filter(|program| program.query == Some(query)).collect()
+}
+
+/// `crm.enrol`: one stretch of heard changes.
+pub(crate) fn enrol(call: &Call, input: &[u8]) -> Result<Answer, Refusal> {
+    let heard = HeardChanges::read(input)?;
+    let mut answer = Answer::default();
+    for change in heard.changes.iter().filter(|change| change.kind == leans::SAVEDQUERY_CHANGE && matches!(change.how, HeardHow::Written | HeardHow::Changed)) {
+        let Some(told) = call.view.get(&change.key).and_then(|row| row.read_in_form::<Change>().ok()) else { continue };
+        for program in programs_of(call, told.query) {
+            answer = match apply(call, &told, &program, answer.clone()) {
+                Ok(after) => after,
+                Err(refusal) if PASSED_OVER.contains(&refusal.word.as_str()) => answer,
+                Err(refusal) => return Err(refusal),
+            };
+        }
+    }
+    Ok(answer)
+}
+
+/// One change for one program: the membership it makes, and the first step it makes due.
+fn apply(call: &Call, told: &Change, program: &ProgramStored, mut answer: Answer) -> Result<Answer, Refusal> {
+    let Ok((campaign_row, _, stored)) = campaign::load(call, program.campaign) else { return Ok(answer) };
+    let lifecycle = if stored.state == CampaignState::Launched { Lifecycle::Active } else { Lifecycle::Paused };
+    if !intake_open(lifecycle, lifecycle, Some(SavedQueryIntake { active: true, judged_by_hand: false })) {
+        return Ok(answer);
+    }
+    let person = EntityId(told.entity);
+    let Ok((_, shown)): Result<(_, EntityBody), _> = rows::person(call, person) else { return Ok(answer) };
+    let before = member::of(call, person, program.campaign)?;
+    let carried = before.as_ref().and_then(|member| member.effective.value.derivation.as_ref()).map(|derivation| derivation.epoch);
+    let (transition, state) = match told.transition {
+        // An epoch enters once.
+        Transition::Entered if carried == Some(told.epoch) => return Ok(answer),
+        // A change of the reader's reach enrols nobody by itself.
+        Transition::Entered if told.cause == Cause::Scope => return Ok(answer),
+        Transition::Entered => (QueryTransition::Entered, MemberStateSeen::Enrolled),
+        // A Left ends the entry of its own epoch only.
+        Transition::Left if carried != Some(told.epoch) => return Ok(answer),
+        Transition::Left if told.cause == Cause::Scope => (QueryTransition::Exited, MemberStateSeen::Paused { until: None, new_trigger: false }),
+        Transition::Left => (QueryTransition::Exited, MemberStateSeen::Exited),
+    };
+    // The channels a member of this program is reached on: each step's, with the sender that then stays.
+    let mut channels: Vec<ChannelArg> = Vec::new();
+    for step in program.steps.iter().filter_map(|id| campaign::step(call, *id)).map(|(_, step, _)| step) {
+        if !channels.iter().any(|row| row.channel == step.channel) {
+            channels.push(ChannelArg { channel: step.channel, basis_evidence: step.basis_evidence, sender: step.sender });
+        }
+    }
+    let now = call.now_secs();
+    let incoming = MemberStored { campaign: program.campaign, enrollment: told.epoch, state, channels, derivation: Some((told.query, told.epoch)), since: now };
+    let source = IntakeSource::Query { query_ref: told.query, transition, detected_at: told.detected_at / 1000 };
+    let mut reconciled = reconcile_intake(before.as_ref().map(|member| &member.effective), &member::value_of(&incoming), source, now);
+    // A Left by a change of reach pauses where the intake rule would exit.
+    if reconciled.outcome == Reconciled::Applied && transition == QueryTransition::Exited {
+        reconciled.value.state = member::state_of(state);
+    }
+    let entered = transition == QueryTransition::Entered && reconciled.outcome == Reconciled::Applied;
+    let enrollment = if entered { told.epoch } else { before.as_ref().map_or(told.epoch, |member| member.enrollment) };
+    let after = member::stored(&reconciled.value, enrollment, reconciled.kept_since.unwrap_or(now));
+    // Nothing moved: the same change told again writes nothing.
+    if before.as_ref().is_some_and(|member| member.heads.len() == 1 && member.head().value == after) {
+        return Ok(answer);
+    }
+    let (head, _, written) = member::write(call, person, shown.level, campaign_row.place, before.as_ref(), &after, &told.id.to_stored())?;
+    answer.batch = answer.batch.and(written);
+    if entered && reconciled.value.state == MemberState::Enrolled {
+        answer = send::arm_first(call, answer, campaign_row.place, program.campaign, person, enrollment, head)?.0;
+    }
+    Ok(answer)
+}
+
+/// `crm.member.wake`: the date of a pause has come. The member is enrolled again where the head the firing is
+/// about is still the one that stands and is still paused until a date that has passed.
+pub(crate) fn wake(call: &Call, input: &[u8]) -> Result<Answer, Refusal> {
+    let key = armed_about(input)?;
+    let (person, claim) = claim_of_key(&key).ok_or_else(|| refuse(words::NO_SUCH_ROW, "the wake is about no membership"))?;
+    let Some(head) = rows::claims::<MemberStored>(call, &kinds::MEMBER, person).into_iter().find(|head| head.id == claim) else { return Ok(Answer::default()) };
+    let due = matches!(head.value.state, MemberStateSeen::Paused { until: Some(until), .. } if until <= call.now_secs());
+    let stands = member::of(call, person, head.value.campaign)?.is_some_and(|member| member.heads.len() == 1 && member.head().id == claim);
+    if !due || !stands {
+        return Ok(Answer::default());
+    }
+    match member::change(call, person, head.value.campaign, MemberState::Enrolled) {
+        Ok(Some((_, _, batch))) => Ok(Answer { batch, ..Answer::default() }),
+        Ok(None) => Ok(Answer::default()),
+        Err(refusal) if PASSED_OVER.contains(&refusal.word.as_str()) => Ok(Answer::default()),
+        Err(refusal) => Err(refusal),
+    }
+}
