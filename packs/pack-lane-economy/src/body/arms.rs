@@ -360,15 +360,40 @@ struct SeatsRead {
 /// The lane's lead, read through `project.read_seats` at the lane's project. A read that is refused refuses the
 /// review: who leads is not guessed.
 fn lead_of_project(cx: &ActContext, core: &dyn CoreCalls) -> Result<LeadRead, Refusal> {
-    let core_pack_api::rows::scope::Axis::One(project) = cx.place.project else { return Ok(LeadRead::Read(None)) };
+    let core_pack_api::rows::scope::Axis::One(project) = cx.place.project else {
+        return Err(Refusal::new(words::SEATS_UNREADABLE, "the act is at no project, so no project's seats are read: the review is not settled"));
+    };
     let frame = core_pack_api::ActInput { args: postcard::to_allocvec(&project).expect("an id encodes"), ..Default::default() };
     match core.call_verb(&crate::PROJECT_READ_SEATS, &frame.encode()) {
         core_pack_api::InnerCall::Done(output) => {
             let seats: Option<SeatsRead> = postcard::from_bytes(&output).map_err(|_| unreadable("the project's seats"))?;
-            Ok(LeadRead::Read(seats.and_then(|seats| seats.lead)))
+            // A project whose seats are not read is not taken as one with no lead.
+            let seats = seats.ok_or_else(|| Refusal::new(words::SEATS_UNREADABLE, "the seats of the lane's project could not be read: the review is not settled"))?;
+            Ok(LeadRead::Read(seats.lead))
         }
         core_pack_api::InnerCall::Held(held) => Ok(LeadRead::Held(held)),
         core_pack_api::InnerCall::Refused(refusal) => Err(refusal),
-        core_pack_api::InnerCall::DoneNotAtHand(_) => Err(Refusal::new(words::REVIEWER_NOT_INDEPENDENT, "the lane's lead could not be read: the review is not settled")),
+        core_pack_api::InnerCall::DoneNotAtHand(_) => Err(Refusal::new(words::SEATS_UNREADABLE, "the lane's lead could not be read: the review is not settled")),
+    }
+}
+
+/// The part of `project.read_parent_chain`'s answer this pack reads: `ParentChain { ancestors: Vec<(distance, Place)> }`.
+#[derive(serde::Deserialize)]
+struct ParentChainRead {
+    _ancestors: Vec<(u32, core_pack_api::rows::scope::Place)>,
+}
+
+/// A seat's family must be a project: read through `project.read_parent_chain`, an id that names no project the
+/// lane can read is refused with a word of its own. `Some(held)`: the read waits.
+// NEED LANE-N3: the ruling also refuses a project that is not UNDER the lane's project (its chain does not hold the
+// lane at a distance of one or more); proofs-host starts every project under the root, so no door can seat a child
+// family, and that half would turn every door that seats a family red: until a child can be started, a sibling seats.
+pub(crate) fn family_is_a_project(core: &dyn CoreCalls, family: Id) -> Result<Option<core_pack_api::HeldAct>, Refusal> {
+    let not_a_project = || Refusal::new(words::FAMILY_NOT_UNDER_LANE, "the family names no project this lane can read: a family is a project under the lane's project");
+    let frame = core_pack_api::ActInput { args: postcard::to_allocvec(&family).expect("an id encodes"), ..Default::default() };
+    match core.call_verb(&crate::PROJECT_READ_PARENT_CHAIN, &frame.encode()) {
+        core_pack_api::InnerCall::Done(output) => postcard::from_bytes::<ParentChainRead>(&output).map(|_| None).map_err(|_| unreadable("the family's parent chain")),
+        core_pack_api::InnerCall::Held(held) => Ok(Some(held)),
+        core_pack_api::InnerCall::Refused(_) | core_pack_api::InnerCall::DoneNotAtHand(_) => Err(not_a_project()),
     }
 }

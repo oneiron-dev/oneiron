@@ -27,6 +27,8 @@ use core_pack_api::base::register::Name;
 
 /// The project's own read of its seats, by which a review is told the lane's lead.
 pub(crate) const PROJECT_READ_SEATS: Name = Name::new("project.read_seats");
+/// Project's read of a project's parents, nearest first: a seat's family is checked by it.
+pub(crate) const PROJECT_READ_PARENT_CHAIN: Name = Name::new("project.read_parent_chain");
 
 /// The pack's own name: every name it declares sits under it.
 pub const PACK: Name = Name::new("lane");

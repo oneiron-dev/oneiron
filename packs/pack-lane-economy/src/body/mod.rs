@@ -232,6 +232,9 @@ impl LaneBody {
     /// reserve while one is left, and a new idea takes a free slot of the new-idea pool or is refused.
     fn seat(&self, cx: &ActContext, view: &dyn View, args: SeatArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let lane = self.lane(cx)?;
+        if let Some(held) = arms::family_is_a_project(core, args.family)? {
+            return Ok(Answer::waiting_on(held));
+        }
         let now = self.period_at(cx, view, &lane, cx.at, Some(core))?;
         // A lead's cap and a seat's floor are the policy in force: the minted period's. An edit applies from the next mint.
         let (period, next) = (&now.row.division, now.index.checked_add(1).ok_or_else(|| policy_refused(keys::PERIOD.as_str()))?);

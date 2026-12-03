@@ -379,15 +379,26 @@ fn an_erase_of_the_lanes_project_takes_every_row_of_the_lane_with_the_packs_body
 
 /// The seat's rule of section 2: the lead seats a family inside the seat keys, the refusal names the key that
 /// would let the seat through, and a seat beyond a cap (a pinned seat with `lane.pinned_seat_cap` at 0) is the Owner's.
+/// A family is a project the seat's act can read through `project.read_parent_chain`: an id that names none is
+/// refused with `lane.family_not_under_lane`, the Owner's ask too, and so is a sibling project for a lead whose Grant
+/// reaches the lane alone. TODAY'S ANSWER for the rest (LANE-N3): proofs-host starts no child project, so the lead
+/// below holds a Grant that reaches the vault, and a sibling project seats for it.
 #[test]
 fn the_lead_seats_a_family_inside_the_seat_keys_and_a_seat_beyond_them_is_the_owners() {
     let (mut vault, lane) = a_lane();
     set_at(&mut vault, lane, keys::NEW_IDEA_SLOTS, Value::Int(1));
-    let lead = with_powers(&mut vault, "lead", &[verbs::SEAT, verbs::UNSEAT], lane);
-    for n in [4, 5] {
+    let at_the_lane = with_powers(&mut vault, "lead at the lane", &[verbs::SEAT, verbs::UNSEAT], lane);
+    let lead = vault.let_in("lead", None);
+    vault.give(Holder::person(lead.person), Some(roles::MEMBER), &[verbs::SEAT, verbs::UNSEAT], Reach::Vault);
+    for n in [3, 4, 5, 6] {
         start_family(&mut vault, n);
     }
     let seat = |n: u8, track: Track| SeatArgs { family: family(n), track };
+    // Family 9 is a bare id: no project. Refused before any cap is read, for a lead and for the Owner.
+    assert_eq!(refused(vault.call_as(&lead.key, verbs::SEAT, &seat(9, Track::Demand), lane)).word, words::FAMILY_NOT_UNDER_LANE);
+    assert_eq!(refused(vault.owner_answer(verbs::SEAT, &seat(9, Track::Interest), lane)).word, words::FAMILY_NOT_UNDER_LANE);
+    // Family 1 is a sibling project of the lane: outside the reach of a lead at the lane, it is refused.
+    assert_eq!(refused(vault.call_as(&at_the_lane.key, verbs::SEAT, &seat(1, Track::Demand), lane)).word, words::FAMILY_NOT_UNDER_LANE);
     done(vault.call_as(&lead.key, verbs::SEAT, &seat(1, Track::Demand), lane), &verbs::SEAT);
     done(vault.call_as(&lead.key, verbs::SEAT, &seat(2, Track::Demand), lane), &verbs::SEAT);
     let third = refused(vault.call_as(&lead.key, verbs::SEAT, &seat(3, Track::Demand), lane));
