@@ -948,7 +948,9 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
         f.from_outer.covered.set(covered);
         let wait = if covered { Waits::Go(GoBasis::NeverAsk { bypassed_by: Vec::new() }) } else { wait };
         let beyond = facts.act.reaches.iter().any(|n| !judged.verb.effects.contains(n));
-        if beyond && matches!(wait, Waits::Ask { .. }) {
+        // Need ADEF-NEW-6: an admission inside a person's act is judged before its ask too, so no ask shows a Grant
+        // past the caller's.
+        if (beyond || judged.verb.name == core_pack_api::ADMIT_AGENT_OF_ACT) && matches!(wait, Waits::Ask { .. }) {
             body_would_answer(gate, read, f, &judged)?;
         }
         wait
@@ -1008,7 +1010,8 @@ fn outcome_is_told(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged) -
 // TRIAL[join-reaches-authority]: the authority over one mode row or one give is judged inside the body, after the wait; the design puts every power before the wait. Built: the body run once more at the door, for these acts alone. It goes when each of the two has a judgement of its own before the wait, as a Setting's key has (`judge::may_change_key`).
 fn body_would_answer(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged) -> Result<(), Refusal> {
     let VerbBody::Core(body) = &f.row.body else { return Ok(()) };
-    if hands::route_of(&judged.verb.name, read.folded.rooted).is_some() {
+    let route = hands::route_of(&judged.verb.name, read.folded.rooted).map(|route| route.step.clone());
+    if route.as_ref().is_some_and(|step| !matches!(step, hands::Step::AdmitAgentOfAct)) {
         return Ok(());
     }
     // Only a key this machine signs with: an act that a key on the caller's own device must sign cannot be signed
@@ -1016,6 +1019,10 @@ fn body_would_answer(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged)
     // TRIAL[cw2-g8-sign-before-the-hold]: it goes when the signature is taken before the hold.
     let signer = sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
     let core = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times: read.times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key), children_in_vault: &|key, field| core_memory::children_of(&read.snapshot, key, field), called_by: f.from_outer.by_pack.as_ref(), parent_fields: &crate::tables::parent_fields(gate, &read.tables) };
+    if route.is_some() {
+        // The admission's own check (its step signs nothing here): who may admit, the agent's name, the Grant.
+        return core_gate_bodies::core_body::part_b::pack_tap::act_admission(&judged.context(), &judged.view(read), &f.input, &core).map(|_| ());
+    }
     body(&judged.context(), &judged.view(read), &f.input, &core).map(|_| ())
 }
 

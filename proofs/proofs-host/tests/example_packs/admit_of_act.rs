@@ -110,7 +110,7 @@ fn a_persons_own_act_admits_one_agent_from_a_definition_saved_after_the_install_
 }
 
 /// Never stronger than the core's invite: a member who may not add an agent member admits none, and a person who
-/// may invite still gives no power past their own. Nothing is admitted.
+/// may invite still gives no power past their own, refused before any ask is opened. Nothing is admitted.
 #[test]
 fn an_admission_inside_an_act_is_never_stronger_than_the_callers_invite() {
     let mut vault = vault();
@@ -118,11 +118,10 @@ fn an_admission_inside_an_act_is_never_stronger_than_the_callers_invite() {
     let member = refused(vault.call_as(&bob.key, ADMIT, &asked("drafter", "Drafts.", &[powers::READ]), vault_place()));
     assert!(member.word == Name::new("grant.missing_power") && member.why.contains("people.invite"), "the nested admission is judged under people.invite: {member}");
     vault.give(Holder::person(bob.person), None, &[powers::INVITE, ADMIT, powers::READ], Reach::Vault);
-    // A person's admission of an agent asks the Owner; confirmed, it is refused at its resume.
-    let answer = vault.call_as(&bob.key, ADMIT, &asked("eraser", "Erases.", &[powers::READ, powers::ERASE]), vault_place());
-    assert!(matches!(answer, core_gate::types::CallAnswer::Held { .. }), "{answer:?}");
-    let (_, refusals) = vault.confirm_every_open_ask();
-    assert!(refusals.iter().any(|r| r.word == Name::new("gate.outside_the_place") && r.why.contains("memory.erase")), "no power past the caller's: {refusals:?}");
+    // Judged before its ask: no ask shows a Grant past the caller's.
+    let past = refused(vault.call_as(&bob.key, ADMIT, &asked("eraser", "Erases.", &[powers::READ, powers::ERASE]), vault_place()));
+    assert!(past.word == Name::new("gate.outside_the_place") && past.why.contains("memory.erase"), "no power past the caller's: {past}");
+    assert!(vault.open_asks().is_empty(), "and no ask was opened");
     assert!(agents(&mut vault).is_empty(), "nothing was admitted");
 }
 
