@@ -1,4 +1,4 @@
-# pack-experiment-loop: notes (the first build, the first mend run after its second reading, and the second mend run after its third)
+# pack-experiment-loop: notes (the first build, and the three mend runs after its second, third and fourth readings)
 
 **The three numbers** (on the builders' machine, at the end of the second mend run, load about 30):
 `cargo check -p pack-experiment-loop` after a one-line edit 1.00 and 0.79 s (budget 10 s); its tests 17.7 s for the
@@ -7,7 +7,11 @@ whole command at that load (the binary of the doors ran 3.1 to 6.3 s over the ru
 added 2,545 lines of code and 1,197 of tests, and a second run the three ported modules of 494 lines; the first
 mend run added 1,092 lines of code and took 270 away (822 more), and added 772 lines of tests and took 49 away
 (723 more); the second mend run added 228 lines of code and took 78 away (150 more), and added 222 lines of tests
-and took 15 away (207 more); the pure modules ported before are the rest (`PORTED.md`).
+and took 15 away (207 more); the third mend run added 114 lines of code and took 122 away (8 FEWER), and added 200
+lines of tests and took 66 away (134 more): 11,703 lines in the crate, 86 unit tests and 51 doors; at its end the
+check after a one-line edit took 1.06 s (load 20) and the tests 42.1 s for the whole command at a load of 178 (the
+doors' binary 5.7 to 6.0 s in the run's own loop, 32.3 s at that load);
+the pure modules ported before are the rest (`PORTED.md`).
 
 The pack is the engine's one improver: a campaign tries a candidate of any target against the axes of a goal and
 writes a verdict for one candidate hash, one incumbent hash and one revision of the goal. It admits nothing.
@@ -51,7 +55,8 @@ the names of a goal's axes as a campaign pins them.
 Each mended line has a door through the base host that was run red before its mend, in
 `tests/experiment/third_reading.rs`.
 
-- THE HEAVY ONE, the ask of a trade-off made twice and its answer lost: MENDED. The ask of a verdict is looked up
+- THE HEAVY ONE, the ask of a trade-off made twice and its answer lost: MENDED BY HALF here, and ended by the
+  third mend run below, which REMOVED this lookup. As it stood then: the ask of a verdict is looked up
   IN EVERY STATE (open, settled, ended) by the question that names the verdict, put to people who are all among
   those the pack would ask today; the list of those asked is no longer compared whole, so an Owner added since
   leaves it the verdict's ask (`tasks_forms::is_the_ask_of`). Found again, its id is recorded on the verdict's row,
@@ -104,11 +109,71 @@ Each mended line has a door through the base host that was run red before its me
   `third_reading::a_confirm_cut_after_two_of_its_four_runs_is_finished_by_the_next_act_with_two_more_runs_counted_at_the_filler`
   (run red: two runs counted twice at the filler). Two doors follow the new rule: sentence 8's door counts the
   candidate's kept runs before the campaign's erase and none after; the door on an axis named twice shows it on a
-  fresh cohort. NOT PROVED: a kept run after its OUTPUT's row was erased (the row names the output and is not
-  written from it: the nested act is not shown a row the fill just committed, EXP-N1); the scoring then refuses
-  with `experiment.output_not_shown` for a labelled case, and nothing runs that case again.
+  fresh cohort. A kept run after its OUTPUT's row was erased refused the scoring for good then; the third mend
+  run keeps the output's fingerprint with the run (below).
 - Sentence 3 is proved FOR THE FILLER'S READS ONLY (see the table): the test set-up offers no record of the reads
   another path makes, so no assertion was added.
+
+## What the third mend run changed (the fourth reading: the heavy fault half mended, four new of middle weight, three half)
+
+Each mended line has a door through the base host that was run red before its mend, in
+`tests/experiment/fourth_reading.rs`. The merge of the core's branch before it left the doors' binary not compiling
+(a revise of the pack `tasks` in one door lacked the form's new last field `expected`): mended with the first commit.
+
+- THE HEAVY ONE, ENDED AT ITS ROOT: the ask of a trade-off is made ONCE BY THE PACK'S OWN KEY. The ask is sent as
+  the keyed form of `tasks.ask` (`tasks_forms::KeyedAskArgs`), under a key made from the campaign's id and the
+  verdict's id and from nothing a caller chooses (`tasks_forms::tradeoff_ask_key`). The pack `tasks` makes one ask
+  for one key and answers the ask that stands, before the checks only a new ask needs, when it is asked again
+  (`KeyedAsked::already_stood`): whoever the Owners are today, the FIRST ask stands with its settlement, its id is
+  recorded on the verdict's row, and a settlement it has becomes the pick in the same batch. THE LOOKUP IS GONE:
+  `tasks_forms::is_the_ask_of`, the walk of `tasks.list`, the ceiling `ASKS_READ_MAX` and the power `tasks.list` in
+  the pack's Grant. No ask is known by its question. When the nested ask is done and its handle is not at hand,
+  nothing is recorded and nothing is looked up: the next act asks under the same key and is answered the standing
+  ask. Doors (run red):
+  `fourth_reading::the_pass_run_again_before_the_settlement_makes_one_ask_and_the_pack_holds_no_power_to_list_asks`,
+  `fourth_reading::an_ask_another_caller_opened_first_with_the_verdicts_question_is_not_adopted_and_only_the_packs_own_asks_answer_is_the_pick`;
+  the bytes of the keyed request and of the whole answer against the real pack:
+  `owed::the_copy_of_the_ask_forms_has_the_bytes_of_the_real_tasks_pack`; the key:
+  `tests::the_key_of_a_verdicts_ask_is_made_from_the_campaign_and_the_verdict_and_nothing_a_caller_chooses`.
+  NOT PROVED THROUGH THE BASE HOST, and why: the state "the ask's commit landed, the trade-off's own commit was
+  lost" (with or without an Owner removed since). The two doors of the runs before made it with an ask opened by
+  hand through the door; such an ask is no longer the pack's (that is the rule the second door proves), and the
+  base host gives a test no way to lose one commit of two. That a second ask under one key writes nothing and
+  answers the standing ask, before the checks of a new ask, is proved by the pack `tasks` in its own door
+  (`bound_to_a_row::a_callers_key_makes_one_ask_from_two_acts_and_the_second_ask_writes_nothing_and_answers_the_standing_ask`).
+  The same holds for the two branches "done, and the answer not at hand" (the kept run's and the ask's): the core
+  gives that answer for an inner act whose answer is not kept or is withheld by the view's rule today, and neither
+  `experiment.run.keep` nor `tasks.ask` is such a verb in the base host; both branches are read, not run.
+  A LIMIT, written down: `tasks` makes the keyed ask's id from the key, the place, THE ASKER and the calling pack.
+  The job asks as itself at every pass, so its ask is one. If the ask's commit landed and the trade-off's was lost,
+  and the NEXT caller of `experiment.tradeoff` is another actor (a person by hand, before the job's next pass), that
+  caller's ask is a second ask and the verdict names it. And with no Owner left to ask but the candidate's writer,
+  nothing is asked, so a standing ask that the verdict's row does not name is not met then.
+- No ask is adopted by its question (the reading's line on `tasks_forms.rs`): MENDED by the same change; the second
+  door above.
+- The ceiling that grew with ended asks: MENDED by the same change: no list of asks is read; `ASKS_READ_MAX` is
+  removed. The first door above.
+- A kept run whose output was erased: MENDED. `RunRow` keeps the fingerprint of the output's own row
+  (`RunRow::digest`, a fact at the END of the stored row, left out when there is none), read by a nested act of
+  the pack's own when the run is kept (never the filler's word). A labelled case is graded from it; a row kept
+  before the fact, or whose output was not shown then, is graded by a read of the output's row as before. Door:
+  `fourth_reading::a_kept_run_whose_output_was_erased_is_graded_from_the_fingerprint_kept_with_it_and_the_confirm_finishes`
+  (run red: `experiment.output_not_shown`).
+- A closed or erased campaign's exposure: MENDED. An exposure counts as an outstanding scoring only while its
+  campaign stands and is RUNNING; `experiment.exposure` is in `campaign.erased_with`. A campaign that is not there
+  counts for nothing: a caller who is not shown another campaign's row may so retire a shared cohort early; that
+  costs the other campaign a serving on a fresh cohort and never a verdict on shown cases (`experiment.confirm`
+  refuses a retired cohort). Door:
+  `fourth_reading::a_campaign_closed_with_an_unconfirmed_exposure_does_not_keep_the_cohort_it_shares_sealed_and_the_other_campaigns_verdict_retires_it`
+  (run red: the cohort stayed sealed).
+- The rows a held confirm names: MENDED. A confirm names its campaign, its candidate and its cohort's cases, and
+  no longer the cohort's row, which every sibling's serving writes. Door:
+  `fourth_reading::a_confirm_that_waits_for_a_yes_is_not_asked_for_again_when_a_sibling_is_served_the_same_cohort`
+  (run red: a second ask for the confirm that waited). The fill of an AXIS VALUE is bound to the campaign's row.
+  NOT DONE: the MAKE still binds the campaign's row only. A fill is bound to ONE row
+  (`BoundEnvelope::of_row`), and the make's fill is called from the body of `experiment.fork` and
+  `experiment.weave`, whose caller names the rows (`ActInput::binds`); to bind the parents' rows too the make
+  must move into a nested verb of the pack's own, as the run did (`experiment.run.keep`). Not built in this run.
 
 ## The gate, sentence by sentence (the brief's section 6)
 
@@ -172,8 +237,11 @@ keeps; every one but the two noted in its commit was run red before its mend.
   erase of the campaign's own row does the same.
 - An erase of the THING also takes every cohort cut for it (written from it), with the cases, exposures, flags and
   marks keyed under them, every family's row and every source's row of it.
-- `experiment.exposure` stays with its cohort after a campaign went: it says the cohort was served. It holds the
-  campaign's id and the candidate's hash, no content.
+- `experiment.exposure` goes with its campaign's erase (since the third mend run) and with its cohort's. The
+  cohort's count of servings stays: it says the cohort was served.
+- A kept run keeps the fingerprint of its output's row (`RunRow::digest`): a hash, no word of the output. After an
+  erase of the OUTPUT the fingerprint stays in the run's row until the campaign's erase or the erase of the case's
+  source takes the row.
 - A pick is written from the goal and goes with it; it does not go with a campaign (it is the goal's preference).
 - The ask of a trade-off is a row of the pack `tasks`: its text is a fixed sentence and the verdict's id, and
   names no candidate, no axis and no case. It stays until its asker withdraws it or `tasks` removes it.
@@ -211,8 +279,8 @@ keeps; every one but the two noted in its commit was run red before its mend.
   comes back to the verdict and finds a pick is still needed.
 - A model that scores (sentences 6 and 7) and money on `measure` and `confirm`: the one scorer is `Scorer::Digest`
   (fixed code: an output passes when its digest equals the case's label). A second variant is added at the end of
-  the enum with its build. So this build calls no model and no `checkin.decide`. It calls three verbs of another
-  pack (`tasks.ask`, `tasks.get`, `tasks.list`) and asks for those powers in its own Grant: every holder on the way
+  the enum with its build. So this build calls no model and no `checkin.decide`. It calls two verbs of another
+  pack (`tasks.ask`, `tasks.get`) and asks for those powers in its own Grant: every holder on the way
   of a nested call holds them.
 - The paired, family-grouped interval is not read at a verdict: below `experiment.confirm.min_families` families, or
   with an axis that has no value, the verdict is unknown; `paired_estimate::estimate` is not called yet.
@@ -301,6 +369,14 @@ whatever state it stands, and the job records the pick of a settled ask by itsel
 held `experiment.expose` names the campaign's and the candidate's. NEW: the verb `experiment.run.keep` (it answers
 the pack's own body only; in the steward's and the admin's presets, as `experiment.output.digest` is, because every
 holder on the way of a nested call holds the verb's power) and the kind `experiment.run` (told to nobody).
+
+CHANGED FOR A CALLER IN THE THIRD MEND RUN, no form of a port or of a verb among it: `experiment.tradeoff` makes
+its ask as the keyed form of `tasks.ask` under a key of the campaign's id and the verdict's id, and adopts no ask by
+its question (an ask anyone else opens with the same words picks nothing); the pack asks for `tasks.ask` and
+`tasks.get` and no longer for `tasks.list`; a kept run keeps the fingerprint of its output's row (`RunRow::digest`,
+at the end of the stored row), so an output erased or changed after its run no longer changes that run's grading;
+`experiment.exposure` goes with its campaign's erase, and `experiment.cases.retire` is no longer refused for an
+exposure of a closed campaign; the job's held confirm names no cohort row.
 
 ## New limits of the ports run (`case_cut_audit`)
 
