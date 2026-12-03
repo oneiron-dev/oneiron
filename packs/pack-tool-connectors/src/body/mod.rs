@@ -158,11 +158,11 @@ pub(crate) fn owner_only(cx: &ActContext, core: &dyn CoreCalls, what: &str) -> R
     Err(refuse(words::OWNER_ONLY, format!("only the Owner, by his own call, {what}")))
 }
 
-/// True while the screen's finding stands and the Owner has not lifted it: the tool's text is shown to the Owner's
-/// own call alone, whatever the tool's state (a flagged tool that the server lists no more is `Dropped` and its
-/// text is still kept from every other reader).
+/// True while the screen's finding stands and that exact shape is not in force by the Owner's lift AND a slate's
+/// yes: the tool's text is shown to the Owner's own call alone. A lift alone only stages the tool, so its text
+/// still reaches no other reader; a flagged tool that the server lists no more is `Dropped` and kept as well.
 pub(crate) fn kept_from_readers(tool: &ToolRow) -> bool {
-    tool.finding.is_some() && tool.lifted_for.is_none()
+    tool.finding.is_some() && !(tool.lifted_for == Some(tool.hash) && tool.state == ToolState::Admitted)
 }
 
 /// The counts a write about a server answers.
