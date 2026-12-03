@@ -160,6 +160,8 @@ impl CompiledBody for ExperimentBody {
             cases::retire(&call, args(&bytes, "the cohort to retire")?)
         } else if name == &verbs::CASES_GET {
             done(&cases::get(&call, args(&bytes, "the cohort")?)?, Batch::new())
+        } else if name == &verbs::CASES_AUDIT {
+            done(&cases::audit(&call, args(&bytes, "the cohort")?)?, Batch::new())
         } else if name == &verbs::MEASURE {
             scoring::measure(&call, args(&bytes, "the measure")?)
         } else if name == &verbs::EXPOSE {

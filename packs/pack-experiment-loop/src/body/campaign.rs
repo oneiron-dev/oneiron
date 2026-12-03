@@ -223,6 +223,21 @@ pub(crate) fn candidates(call: &Call, campaign: Id) -> Result<Vec<CandidateRow>,
     found.iter().map(|(_, row)| stored(row, "a candidate's row")).collect()
 }
 
+/// True when `writer` wrote a candidate of a campaign within reach whose target is `thing`.
+pub(crate) fn wrote_a_candidate_for(call: &Call, thing: &RowKey, writer: Id) -> Result<bool, Refusal> {
+    let campaigns = call.own_rows(&kinds::CAMPAIGN, &[]);
+    if campaigns.len() > TREE_NODES_MAX {
+        return Err(Refusal::new(words::CEILING_REACHED, format!("more than {TREE_NODES_MAX} campaigns within reach (TREE_NODES_MAX)")));
+    }
+    for (key, row) in campaigns {
+        let (Some(id), Ok(campaign)) = (Id::from_stored(&key), stored::<CampaignRow>(&row, "a campaign's row")) else { continue };
+        if &campaign.target.thing == thing && candidates(call, id)?.iter().any(|candidate| candidate.writer == writer) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(crate) fn select(call: &Call, of: CampaignRef) -> Result<Selection, Refusal> {
     let (_, campaign) = load(call, of.campaign)?;
     let goal_axes = goal_axes(call, of.campaign, &campaign)?;

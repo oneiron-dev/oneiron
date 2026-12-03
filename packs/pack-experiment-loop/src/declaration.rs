@@ -76,7 +76,7 @@ fn declared_kinds() -> Vec<KindDecl> {
     // A family's purpose is kept on purpose after its cases went: it holds ids and a purpose, and a family whose
     // held-out cases were erased must not come back as development cases. It goes with the thing it is a family for.
     let from_sources = |kind: Name| table(kind).read_by(ReaderRule::ReadersOfSources);
-    vec![campaign, goal_axes, table(kinds::GOAL_AXES_AT), heard(kinds::CANDIDATE), cohort, from_sources(kinds::CASE), from_sources(kinds::FLAG), from_sources(kinds::FAMILY), table(kinds::EXPOSURE), heard(kinds::VERDICT), from_sources(kinds::PICK), table(kinds::WAITING)]
+    vec![campaign, goal_axes, table(kinds::GOAL_AXES_AT), heard(kinds::CANDIDATE), cohort, from_sources(kinds::CASE), from_sources(kinds::FLAG), from_sources(kinds::FAMILY), from_sources(kinds::SOURCE), table(kinds::EXPOSURE), heard(kinds::VERDICT), from_sources(kinds::PICK), table(kinds::WAITING)]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
@@ -108,6 +108,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::write(verbs::CASES_SEAL, form::COHORT_REF, form::COHORT_STATE, REVERSIBLE_WORK, Undo::OneWay, &case_rows),
         VerbDecl::write(verbs::CASES_RETIRE, form::COHORT_REF, form::COHORT_STATE, REVERSIBLE_WORK, Undo::OneWay, &case_rows),
         VerbDecl::read(verbs::CASES_GET, form::COHORT_REF, form::COHORT_SHOWN),
+        VerbDecl::read(verbs::CASES_AUDIT, form::COHORT_REF, form::CUT_AUDIT_SHOWN),
         VerbDecl::read(verbs::SELECT, form::CAMPAIGN_REF, form::SELECTION),
         // A later pick stands beside this one.
         VerbDecl::write(verbs::PICK_RECORD, form::PICK_ARGS, form::PICKED, REVERSIBLE_WORK, Undo::Unstated, &verdict_rows),
@@ -142,7 +143,8 @@ fn declared_keys() -> Vec<KeyDecl> {
     ]
 }
 
-/// A steward holds the campaign's work and the cases; an admin also exposes, confirms and voids. Every holder reads.
+/// A steward holds the campaign's work and the cases; an admin also exposes, confirms and voids, and reads what a
+/// cut's audit computed across the seal. Every holder reads.
 fn role_presets() -> Vec<RolePreset> {
     let reads = [verbs::VERDICT_GET, verbs::CASES_GET, verbs::SELECT];
     let steward: Vec<Name> = reads
@@ -151,7 +153,7 @@ fn role_presets() -> Vec<RolePreset> {
         .chain([verbs::OPEN, verbs::CLOSE, verbs::FORK, verbs::WEAVE, verbs::MEASURE, verbs::READY, verbs::PRUNE, verbs::MARK_INVALID])
         .chain([verbs::CASES_AUTHOR, verbs::CASES_SEAL, verbs::CASES_RETIRE, verbs::PICK_RECORD])
         .collect();
-    let admin: Vec<Name> = steward.iter().cloned().chain([verbs::EXPOSE, verbs::CONFIRM, verbs::VERDICT_VOID, verbs::TRADEOFF, verbs::ADVANCE]).collect();
+    let admin: Vec<Name> = steward.iter().cloned().chain([verbs::EXPOSE, verbs::CONFIRM, verbs::VERDICT_VOID, verbs::TRADEOFF, verbs::ADVANCE, verbs::CASES_AUDIT]).collect();
     vec![
         RolePreset { role: roles::MEMBER, powers: reads.to_vec() },
         RolePreset { role: roles::DELEGATE, powers: reads.to_vec() },

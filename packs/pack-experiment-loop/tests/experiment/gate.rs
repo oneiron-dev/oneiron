@@ -30,53 +30,66 @@ fn a_campaign_through_the_target_port_forks_measures_readies_exposes_and_confirm
     assert_eq!(bed.rows_in(&kinds::VERDICT), 1, "one verdict row");
 }
 
-/// Sentence 2. The lineage of the writer's run is the Gate's to know (the brief's need G76): here the writer herself.
+/// Sentence 2, for the writer herself, proved by what was READ of the sealed cases: the fixture filler reads a
+/// case's source row, as a filler does, and counts each read. NOT proved here, and the core's to give: the writer
+/// as a RUN of an agent with its lineage (the brief's need G76: a body is told the actor, not the runs it started;
+/// and in this set-up an agent's fork is held on an ask the Owner is not shown, so no test can have it answered),
+/// and a seal on the SOURCE rows themselves (need G31: a member of the place reads a source through the pack that
+/// holds it, outside this pack's reads).
 #[test]
 fn the_writer_of_a_candidate_is_shown_no_sealed_case_and_her_own_expose_and_confirm_of_it_are_refused_and_the_packs_scoring_act_reads_the_case() {
     let mut bed = bed();
     few_families_suffice(&mut bed, 2);
     let made = bed.ready_candidate("a change");
     let wren = bed.writer.key;
+    let versions = [INCUMBENT, made.candidate.hash];
     // She holds the power to read cohorts: the development cases are shown to her, of the sealed cohort nothing.
     let shown: CohortShown = bed.vault.done_by(Some(wren), verbs::CASES_GET, &CohortRef { cohort: made.development }, home());
     assert_eq!(shown.cases.len(), 2, "the development cases are shown");
     let sealed: CohortShown = bed.vault.done_by(Some(wren), verbs::CASES_GET, &CohortRef { cohort: made.held_out }, home());
-    assert_eq!((sealed.cases.len(), sealed.state.cases, sealed.state.sealed), (0, 2, true), "of a sealed cohort she is shown the counts and no case");
-    // She holds the powers of both scoring verbs, and is refused by what she is: the candidate's writer.
+    assert_eq!((sealed.cases.len(), sealed.state.cases, sealed.state.sealed, sealed.flags.len()), (0, 2, true, 0), "of a sealed cohort she is shown the state and no case");
+    // She holds the powers of both scoring verbs and of a measure, and is refused by what she is, the candidate's
+    // writer; a measure never runs on sealed cases.
     let exposing = refused(bed.vault.call_as(&wren, verbs::EXPOSE, &made.serving(), home()));
     assert_eq!(exposing.word.as_str(), "experiment.writer_may_not_score", "{exposing}");
+    let measuring = refused(bed.vault.call_as(&wren, verbs::MEASURE, &made.serving(), home()));
+    assert_eq!(measuring.word.as_str(), "experiment.cohort_not_in_state", "{measuring}");
     owner_confirming(&mut bed.vault, verbs::EXPOSE, &made.serving(), home());
+    // The window between the exposure and the verdict: served, and still sealed to her.
     let confirming = refused(bed.vault.call_as(&wren, verbs::CONFIRM, &made.serving(), home()));
     assert_eq!(confirming.word.as_str(), "experiment.writer_may_not_score", "{confirming}");
-    assert_eq!(bed.runs(&made.candidate.hash, &made.sealed_cases[0]), 0, "no sealed case was run for her");
-    // The pack's own scoring act, at the job's next firing, reads the case.
+    let in_the_window: CohortShown = bed.vault.done_by(Some(wren), verbs::CASES_GET, &CohortRef { cohort: made.held_out }, home());
+    let measuring = refused(bed.vault.call_as(&wren, verbs::MEASURE, &made.serving(), home()));
+    assert_eq!((in_the_window.cases.len(), in_the_window.state.servings, measuring.word.as_str()), (0, 1, "experiment.cohort_not_in_state"), "served, and no case is shown or measured on");
+    assert_eq!(bed.source_reads(&versions, &made.sealed_cases), 0, "no call of hers read a sealed case, before the exposure or after it");
+    // The pack's own scoring act, at the job's next firing, reads each sealed case once for each version.
     bed.vault.tick_after(HOUR_MS);
-    assert_eq!(bed.runs(&made.candidate.hash, &made.sealed_cases[0]), 1, "the pack's scoring act ran the sealed case");
+    assert_eq!(bed.source_reads(&versions, &made.sealed_cases), 4, "the pack's scoring act read the sealed cases");
     assert_eq!(bed.verdicts(made.candidate).iter().map(|verdict| verdict.word).collect::<Vec<_>>(), vec![VerdictWord::Better]);
 }
 
-/// Sentence 3.
+/// Sentence 3. "No sealed case was read" is asserted on the reads themselves: the fixture filler counts each read
+/// of a case's source row, and the count is taken from the Store after the exposure's row is on disk.
 #[test]
 fn after_a_close_between_the_exposure_and_the_verdict_one_tick_after_the_reopen_writes_one_verdict_and_the_cohort_counts_as_served_and_no_sealed_case_was_read_before_the_exposure_was_committed() {
     let mut bed = bed();
     few_families_suffice(&mut bed, 2);
     let made = bed.ready_candidate("a change");
+    let versions = [INCUMBENT, made.candidate.hash];
     owner_confirming(&mut bed.vault, verbs::EXPOSE, &made.serving(), home());
-    // The exposure's row is stored, and neither version was run on a sealed case.
+    // The exposure's row is stored, and no run of either version has read a sealed case's source.
     assert_eq!(bed.rows_in(&kinds::EXPOSURE), 1, "the exposure is committed");
-    for version in [INCUMBENT, made.candidate.hash] {
-        for case in &made.sealed_cases {
-            assert_eq!(bed.runs(&version, case), 0, "no sealed case was read before the exposure was committed");
-        }
-    }
+    assert_eq!(bed.source_reads(&versions, &made.sealed_cases), 0, "no sealed case was read before the exposure was committed");
     bed.vault.close();
     bed.vault.reopen();
+    assert_eq!(bed.source_reads(&versions, &made.sealed_cases), 0, "nor by the reopen");
     bed.vault.tick_after(HOUR_MS);
     assert_eq!(bed.cohort_shown(made.held_out).state.servings, 1, "the cohort counts as served");
     assert_eq!(bed.verdicts(made.candidate).len(), 1, "one verdict after the reopen and one tick");
-    // A later firing writes no second verdict and runs no case again.
+    assert_eq!(bed.source_reads(&versions, &made.sealed_cases), 4, "the scoring read each sealed case once for each version, after the exposure");
+    // A later firing writes no second verdict and reads no case again.
     bed.vault.tick_after(HOUR_MS);
-    assert_eq!((bed.rows_in(&kinds::VERDICT), bed.runs(&made.candidate.hash, &made.sealed_cases[0])), (1, 1));
+    assert_eq!((bed.rows_in(&kinds::VERDICT), bed.source_reads(&versions, &made.sealed_cases)), (1, 4));
 }
 
 /// Sentence 4.

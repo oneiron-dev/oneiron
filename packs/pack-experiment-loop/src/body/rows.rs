@@ -130,10 +130,18 @@ pub struct FlagRow {
     pub union: u64,
 }
 
-/// The one purpose of a family of sources for one thing.
+/// The one purpose of a family of sources for one thing, and the one cohort it was cut into: a family is cut once.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FamilyRow {
     pub purpose: CasePurpose,
+    pub cohort: Id,
+}
+
+/// The family a source belongs to for one thing (old `eval_set.rs`, the family of a root): written from the thing
+/// and from the source, so it goes with either.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceRow {
+    pub family: Id,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -311,6 +319,10 @@ pub fn waiting_tradeoff_key(campaign: Id, verdict: Id) -> RowKey {
 
 pub fn family_key(thing: &RowKey, family: Id) -> RowKey {
     under(kinds::FAMILY, row_named(thing), &[b"/", &family.to_stored()])
+}
+
+pub fn source_key(thing: &RowKey, source: &RowKey) -> RowKey {
+    under(kinds::SOURCE, row_named(thing), &[b"/", &row_named(source).to_stored()])
 }
 
 /// The campaign a key of the verdict table sits under.

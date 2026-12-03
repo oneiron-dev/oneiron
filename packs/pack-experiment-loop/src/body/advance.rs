@@ -164,6 +164,6 @@ fn next_serving(call: &Call, of: &CandidateRef, candidate: &CandidateRow, campai
     if settled {
         return Ok(None);
     }
-    let serves = |cohort: &CohortRow| cohort.purpose == CasePurpose::HeldOut && !cohort.retired && !super::scoring::cut_by_the_writer(cohort, candidate);
+    let serves = |cohort: &CohortRow| cohort.purpose == CasePurpose::HeldOut && !cohort.retired && !super::cases::served_out(call, cohort) && !super::scoring::cut_by_the_writer(cohort, candidate);
     Ok(mine().find(|(id, cohort, _)| serves(cohort) && !has(rows::exposure_key(**id, of.campaign, &of.hash))).map(|(id, _, at)| (*id, at, false)))
 }

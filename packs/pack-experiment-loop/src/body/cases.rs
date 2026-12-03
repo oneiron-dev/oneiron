@@ -4,9 +4,9 @@
 //! is given to a whole family of sources first; a sealed cohort's cases are shown to nobody; a retired cohort
 //! serves nothing; a case names its source row and goes with that row's erase.
 
-use super::rows::{self, CaseRow, CohortRow, FamilyRow, FlagRow};
+use super::rows::{self, CaseRow, CohortRow, ExposureRow, FamilyRow, FlagRow, SourceRow};
 use super::{Call, done, draft, stored};
-use crate::forms::{AuthorArgs, CasePurpose, CaseShown, CohortRef, CohortShown, CohortState, CutAudit, NearCopy};
+use crate::forms::{AuthorArgs, CasePurpose, CaseShown, CohortRef, CohortShown, CohortState, CutAudit, CutAuditShown, NearCopy};
 use crate::{keys, kinds, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
@@ -40,6 +40,25 @@ pub(crate) fn cases_of(call: &Call, cohort: Id) -> Result<Vec<CaseRow>, Refusal>
     call.own_rows(&kinds::CASE, &rows::prefix_under(cohort, &[rows::CASES])).iter().map(|(_, row)| stored(row, "a case's row")).collect()
 }
 
+/// The family a source already has for this thing: its own, from its first cut, else the family of a row it was
+/// written from (old `eval_set.rs`, `record_case_in_txn`: a case's family is inherited, and lineage that spans
+/// families is refused). Read through the view the Gate gave this act, wherever the earlier cut was made.
+fn family_of_source(call: &Call, thing: &RowKey, source: &RowKey) -> Result<Option<Id>, Refusal> {
+    let recorded = |of: &RowKey| call.view.get(&rows::source_key(thing, of)).map(|row| stored::<SourceRow>(&row, "a source's row").map(|row| row.family)).transpose();
+    if let Some(family) = recorded(source)? {
+        return Ok(Some(family));
+    }
+    let mut inherited = None;
+    for parent in call.core.memory().sources_of(call.view, source).map(|sources| sources.shown).unwrap_or_default() {
+        match (inherited, recorded(&parent)?) {
+            (Some(family), Some(other)) if family != other => return Err(Refusal::new(words::SOURCE_HAS_ANOTHER_FAMILY, "a source named here was written from rows of two families of sources for this thing")),
+            (None, found) => inherited = found,
+            _ => {}
+        }
+    }
+    Ok(inherited)
+}
+
 pub(crate) fn author(call: &Call, args: AuthorArgs) -> Result<Answer, Refusal> {
     let most = call.int(&keys::CASES_AUTHORING_MAX_CANDIDATES);
     if args.cases.len() as u64 > most {
@@ -59,35 +78,43 @@ pub(crate) fn author(call: &Call, args: AuthorArgs) -> Result<Answer, Refusal> {
     }
     let cohort = rows::cohort_id(&args.thing, args.purpose, call.cx.act);
     let place = call.cx.place;
+    let memory = call.core.memory();
+    let from_the_thing = [args.thing.clone()];
     let mut batch = Batch::new();
-    let mut cut = std::collections::BTreeSet::new();
+    let mut sources = Vec::new();
     let mut marked = std::collections::BTreeSet::new();
     for case in &args.cases {
-        // The purpose is the whole family's, and it is given first: a family never serves two purposes.
+        // The family is the SOURCE's: the one it has, or the one of the row it was written from. A caller's other
+        // id for it is refused, so no source is cut into development and held-out under two ids.
+        if family_of_source(call, &args.thing, &case.source)?.is_some_and(|family| family != case.family) {
+            return Err(Refusal::new(words::SOURCE_HAS_ANOTHER_FAMILY, "a source named here already has another family of sources for this thing, its own or the one of a row it was written from"));
+        }
+        // The purpose is the whole family's, given first; and a family is cut ONCE, whole (old `eval_set/cohort.rs`,
+        // `cut_members_in_txn`: a cut takes the families no earlier cohort holds). The same act run again meets
+        // its own cohort.
         let family = rows::family_key(&args.thing, case.family);
-        match call.own_row(&family) {
-            Some(row) if stored::<FamilyRow>(&row, "a family's row")?.purpose != args.purpose => {
-                return Err(Refusal::new(words::FAMILY_HAS_ANOTHER_PURPOSE, "a family of sources named here already has another purpose for this thing"));
-            }
+        match call.view.get(&family).map(|row| stored::<FamilyRow>(&row, "a family's row")).transpose()? {
+            Some(cut) if cut.purpose != args.purpose => return Err(Refusal::new(words::FAMILY_HAS_ANOTHER_PURPOSE, "a family of sources named here already has another purpose for this thing")),
+            Some(cut) if cut.cohort != cohort => return Err(Refusal::new(words::FAMILY_ALREADY_CUT, "a family of sources named here was cut into an earlier cohort: a family is cut once, whole")),
             Some(_) => {}
             None if marked.insert(family.clone()) => {
-                let drafted = draft(family, kinds::FAMILY, place, &FamilyRow { purpose: args.purpose })?;
-                batch = batch.and(call.core.memory().put_table_row(call.view, call.kind(&kinds::FAMILY), &call.writer(), drafted, &[args.thing.clone()])?);
+                let drafted = draft(family, kinds::FAMILY, place, &FamilyRow { purpose: args.purpose, cohort })?;
+                batch = batch.and(memory.put_table_row(call.view, call.kind(&kinds::FAMILY), &call.writer(), drafted, &from_the_thing)?);
             }
             None => {}
         }
-        let key = rows::case_key(cohort, &case.source);
-        if !cut.insert(key.clone()) {
+        if sources.contains(&case.source) {
             continue;
         }
+        sources.push(case.source.clone());
+        let of_the_source = draft(rows::source_key(&args.thing, &case.source), kinds::SOURCE, place, &SourceRow { family: case.family })?;
+        batch = batch.and(memory.put_table_row(call.view, call.kind(&kinds::SOURCE), &call.writer(), of_the_source, &[args.thing.clone(), case.source.clone()])?);
         let row = CaseRow { source: case.source.clone(), family: case.family, label: case.label };
-        let put = call.core.memory().put_table_row(call.view, call.kind(&kinds::CASE), &call.writer(), draft(key, kinds::CASE, place, &row)?, &[case.source.clone()])?;
-        batch = batch.and(put);
+        batch = batch.and(memory.put_table_row(call.view, call.kind(&kinds::CASE), &call.writer(), draft(rows::case_key(cohort, &case.source), kinds::CASE, place, &row)?, &[case.source.clone()])?);
     }
-    let sources: Vec<RowKey> = cut.iter().filter_map(|key| args.cases.iter().find(|case| &rows::case_key(cohort, &case.source) == key).map(|case| case.source.clone())).collect();
     let (audit, flags) = near_copy_audit(call, cohort, place, &args.thing, args.purpose, &sources)?;
     batch = batch.and(flags);
-    let row = CohortRow { thing: args.thing, purpose: args.purpose, sealed: false, retired: false, cases: cut.len() as u32, servings: 0, cut_at: call.cx.at, cut_by: call.cx.actor.id, audit };
+    let row = CohortRow { thing: args.thing, purpose: args.purpose, sealed: false, retired: false, cases: sources.len() as u32, servings: 0, cut_at: call.cx.at, cut_by: call.cx.actor.id, audit };
     done(&state_of(cohort, &row), batch.and(put_cohort(call, cohort, place, &row)?))
 }
 
@@ -174,8 +201,25 @@ pub(crate) fn cohorts(call: &Call) -> Result<Vec<(Id, CohortRow)>, Refusal> {
 /// The most cohort rows one act reads to find those of a thing. A ceiling that keeps the process alive, no policy.
 pub const COHORTS_WALKED_MAX: usize = 65_536;
 
+/// True when a held-out cohort has had the servings `experiment.cohort.retire_after` allows: it takes no new one.
+pub(crate) fn served_out(call: &Call, cohort: &CohortRow) -> bool {
+    cohort.purpose == CasePurpose::HeldOut && u64::from(cohort.servings) >= call.int(&keys::COHORT_RETIRE_AFTER)
+}
+
+/// The servings of a cohort whose scoring is outstanding: an exposure with no verdict this act is shown. While
+/// one stands the cohort's cases are sealed, whatever its count of servings says.
+pub(crate) fn outstanding(call: &Call, cohort: Id) -> Result<usize, Refusal> {
+    let mut open = 0;
+    for (_, row) in call.own_rows(&kinds::EXPOSURE, &rows::prefix_under(cohort, &[rows::EXPOSURES])) {
+        let exposure: ExposureRow = stored(&row, "an exposure's row")?;
+        open += usize::from(call.own_row(&rows::verdict_key(exposure.campaign, &exposure.candidate, cohort)).is_none());
+    }
+    Ok(open)
+}
+
 /// A held-out cohort retires to development: it serves no more and its cases may be shown. The reference is never
-/// retired, and a cohort that served nothing is not retired (old `eval_set/cohort.rs`).
+/// retired, and a cohort that served nothing is not retired (old `eval_set/cohort.rs`). Nor is a cohort retired
+/// while a scoring it was served for is outstanding: its cases would be shown before the verdict.
 pub(crate) fn retire(call: &Call, of: CohortRef) -> Result<Answer, Refusal> {
     let (row, mut cohort) = load(call, of.cohort)?;
     if cohort.purpose != CasePurpose::HeldOut {
@@ -183,6 +227,9 @@ pub(crate) fn retire(call: &Call, of: CohortRef) -> Result<Answer, Refusal> {
     }
     if cohort.servings == 0 {
         return Err(Refusal::new(words::COHORT_NOT_IN_STATE, "a cohort that served nothing is not retired"));
+    }
+    if outstanding(call, of.cohort)? > 0 {
+        return Err(Refusal::new(words::COHORT_NOT_IN_STATE, "a scoring this cohort was served for has no verdict yet: experiment.confirm first, then it retires"));
     }
     cohort.retired = true;
     put(call, of.cohort, row.place, &cohort)
@@ -193,6 +240,16 @@ pub(crate) fn is_shown(cohort: &CohortRow) -> bool {
     cohort.purpose == CasePurpose::Development || cohort.retired
 }
 
+/// The flagged pairs of a cut that this act's view gives (a reader of both sources), each with the other case's
+/// cohort.
+fn flags_of(call: &Call, cohort: Id) -> Result<Vec<FlagRow>, Refusal> {
+    call.own_rows(&kinds::FLAG, &rows::prefix_under(cohort, &[rows::FLAGS])).iter().map(|(_, row)| stored(row, "a flag's row")).collect()
+}
+
+fn pair_of(flag: FlagRow) -> NearCopy {
+    NearCopy { member: flag.member, other: flag.other, intersection: flag.intersection, union: flag.union }
+}
+
 pub(crate) fn get(call: &Call, of: CohortRef) -> Result<CohortShown, Refusal> {
     let (_, cohort) = load(call, of.cohort)?;
     // The cases of a held-out or a reference cohort are shown to nobody, sealed or not yet.
@@ -201,12 +258,27 @@ pub(crate) fn get(call: &Call, of: CohortRef) -> Result<CohortShown, Refusal> {
     // pair with a sealed case would tell which source is one.
     let mut flags = Vec::new();
     if is_shown(&cohort) {
-        for (_, row) in call.own_rows(&kinds::FLAG, &rows::prefix_under(of.cohort, &[rows::FLAGS])) {
-            let flag: FlagRow = stored(&row, "a flag's row")?;
+        for flag in flags_of(call, of.cohort)? {
             if load(call, flag.other_cohort).is_ok_and(|(_, other)| is_shown(&other)) {
-                flags.push(NearCopy { member: flag.member, other: flag.other, intersection: flag.intersection, union: flag.union });
+                flags.push(pair_of(flag));
             }
         }
     }
-    Ok(CohortShown { state: state_of(of.cohort, &cohort), thing: cohort.thing, cut_at: cohort.cut_at, cases, audit: cohort.audit, flags })
+    // Nothing computed across the seal is shown here: of the audit this read gives the method and the count of
+    // the pairs it lists. The counts against sealed cases are the assessor's (`experiment.cases.audit`).
+    let audit = CutAudit { comparisons: 0, flagged: flags.len() as u32, gaps: 0, shingle_size: cohort.audit.shingle_size, threshold_per_mille: cohort.audit.threshold_per_mille };
+    Ok(CohortShown { state: state_of(of.cohort, &cohort), thing: cohort.thing, cut_at: cohort.cut_at, cases, audit, flags })
+}
+
+/// The assessor's read of a cut's audit: what it computed, across the seal too, and every flagged pair whose two
+/// sources the caller reads. The Gate judged the power; the body refuses the two the seal is kept from: the one
+/// who cut this cohort (she chose the probe) and the writer of a candidate for its thing. The Owner opens a sealed
+/// row (the Owner's ruling of 1 Dec 2026), so an Owner is not refused.
+pub(crate) fn audit(call: &Call, of: CohortRef) -> Result<CutAuditShown, Refusal> {
+    let (_, cohort) = load(call, of.cohort)?;
+    let actor = call.cx.actor.id;
+    if !call.cx.actor_is_owner(&call.core.owners()?) && (cohort.cut_by == actor || super::campaign::wrote_a_candidate_for(call, &cohort.thing, actor)?) {
+        return Err(Refusal::new(words::AUDIT_IS_THE_ASSESSORS, "what a cut's audit computed across the seal is not shown to the one who cut the cohort nor to the writer of a candidate for its thing"));
+    }
+    Ok(CutAuditShown { audit: cohort.audit, flags: flags_of(call, of.cohort)?.into_iter().map(pair_of).collect() })
 }

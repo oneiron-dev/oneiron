@@ -97,6 +97,9 @@ pub mod verbs {
     pub const CASES_SEAL: Name = Name::new("experiment.cases.seal");
     pub const CASES_RETIRE: Name = Name::new("experiment.cases.retire");
     pub const CASES_GET: Name = Name::new("experiment.cases.get");
+    /// The assessor's read of a cut's near-copy audit: the counts across the seal and every flagged pair. Never the
+    /// cut's author's, nor a candidate's writer's.
+    pub const CASES_AUDIT: Name = Name::new("experiment.cases.audit");
     pub const SELECT: Name = Name::new("experiment.select");
     pub const PICK_RECORD: Name = Name::new("experiment.pick.record");
     /// A trade-off: a preference the goal already holds answers the same question again; else the Owners are asked.
@@ -219,6 +222,14 @@ pub mod words {
     pub const VERDICT_ALREADY_VOID: Name = Name::new("experiment.verdict_already_void");
     /// A pick names a verdict that is no trade-off, or a choice that is neither of its two hashes.
     pub const PICK_NOT_OF_A_TRADEOFF: Name = Name::new("experiment.pick_not_of_a_tradeoff");
+    /// A source named in a cut already has a family for this thing, its own or the one of a row it was written
+    /// from, and the cut names another: a source keeps one family.
+    pub const SOURCE_HAS_ANOTHER_FAMILY: Name = Name::new("experiment.source_has_another_family");
+    /// A family named in a cut was cut into an earlier cohort: a family is cut once, whole.
+    pub const FAMILY_ALREADY_CUT: Name = Name::new("experiment.family_already_cut");
+    /// The caller cut this cohort or wrote a candidate for its thing: what a cut's audit computed across the seal
+    /// is an assessor's to read.
+    pub const AUDIT_IS_THE_ASSESSORS: Name = Name::new("experiment.audit_is_the_assessors");
     /// The thing a cohort is cut for does not stand in the caller's view: not there and not shown are one answer.
     pub const TARGET_NOT_SHOWN: Name = Name::new("experiment.target_not_shown");
 
@@ -249,6 +260,9 @@ pub mod words {
         VERDICT_ALREADY_VOID,
         PICK_NOT_OF_A_TRADEOFF,
         TARGET_NOT_SHOWN,
+        SOURCE_HAS_ANOTHER_FAMILY,
+        FAMILY_ALREADY_CUT,
+        AUDIT_IS_THE_ASSESSORS,
     ];
 }
 

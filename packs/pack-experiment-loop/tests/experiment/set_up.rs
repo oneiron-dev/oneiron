@@ -43,8 +43,11 @@ pub const BENCH_TEACH_AXIS: Name = Name::new("bench.teach_axis");
 pub const BENCH_VERSION: Name = Name::new("bench.version");
 /// What a run of one version on one case outputs, as a test taught it.
 pub const BENCH_TAUGHT: Name = Name::new("bench.taught");
-/// How often one version was run on one case.
+/// How often one version was run on one case, and how often that run read the case's source row.
 pub const BENCH_RAN: Name = Name::new("bench.ran");
+/// A row the fixture wrote from another: a source with a lineage.
+pub const BENCH_DERIVED: Name = Name::new("bench.derived");
+pub const BENCH_DERIVE: Name = Name::new("bench.derive");
 /// The value of an axis for one version, as a test taught it.
 pub const BENCH_AXIS: Name = Name::new("bench.axis");
 const BENCH_ROWS: Name = Name::new("bench.rows");
@@ -99,6 +102,7 @@ pub fn bench() -> (Declaration, Bench) {
     let mut d = Declaration::new(BENCH, Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
     d.kinds = [BENCH_VERSION, BENCH_TAUGHT, BENCH_RAN, BENCH_AXIS].into_iter().map(|kind| KindDecl::new(kind.clone(), kind, Shape::Table)).collect();
+    d.kinds.push(KindDecl::new(BENCH_DERIVED, core_pack_api::rows::memory::TABLE_RECORD, Shape::Record));
     d.effects = vec![EffectDecl { name: BENCH_ROWS, guarded: false }];
     let write = |name: &str, input: Name, output: Name| VerbDecl::write(Name::parse(name).expect("a name"), input, output, classes::REVERSIBLE_WORK, Undo::Unstated, &[BENCH_ROWS]);
     let none = Name::new("bench.form.none");
@@ -109,7 +113,8 @@ pub fn bench() -> (Declaration, Bench) {
         VerbDecl::read(Name::new("bench.compare"), form::COMPARE_REQUEST, form::COMPARE_BYTES).filling(target::PORT, target::COMPARE),
         VerbDecl::read(Name::new("bench.axis_value"), form::AXIS_REQUEST, form::AXIS_VALUE).filling(axis::PORT, axis::VALUE),
         write("bench.teach", Name::new("bench.form.teach"), none.clone()),
-        write("bench.teach_axis", Name::new("bench.form.teach_axis"), none),
+        write("bench.teach_axis", Name::new("bench.form.teach_axis"), none.clone()),
+        write("bench.derive", Name::new("bench.form.derive"), none),
     ];
     d.ports_filled = vec![target::PORT, axis::PORT];
     d.grant_asked.powers = [Name::new("bench.make"), Name::new("bench.run"), Name::new("bench.compare"), Name::new("bench.axis_value"), powers::READ].into_iter().collect();
@@ -122,7 +127,7 @@ impl CompiledBody for Bench {
         self.0.pin()
     }
 
-    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let unreadable = || Refusal::new(BENCH_UNREADABLE, format!("the request of {name} does not read as its form"));
         let request = postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args;
         fn read<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Refusal> {
@@ -148,9 +153,11 @@ impl CompiledBody for Bench {
                 let run: RunRequest = read(&request)?;
                 let taught = view.get(&about(BENCH_TAUGHT, &run.version, &bytes(&run.case))).and_then(|row| row.read::<Taught>());
                 let (digest, measures) = taught.map_or(([0; 32], Vec::new()), |taught| (taught.digest, taught.measures));
+                // A filler reads the case's task under its own view: the fixture reads the source row and counts it.
+                let source_read = u64::from(view.get(&run.case).is_some());
                 let key = ran_key(&run.version, &run.case);
-                let count = view.get(&key).and_then(|row| row.read::<u64>()).unwrap_or(0) + 1;
-                answer(bytes(&Ran { output: key.clone(), digest, measures }), Batch::new().put(Draft::of(key, BENCH_RAN, cx.place, &count)))
+                let (runs, source_reads) = view.get(&key).and_then(|row| row.read::<(u64, u64)>()).unwrap_or((0, 0));
+                answer(bytes(&Ran { output: key.clone(), digest, measures }), Batch::new().put(Draft::of(key, BENCH_RAN, cx.place, &(runs + 1, source_reads + source_read))))
             }
             "bench.compare" => {
                 let compare: CompareRequest = read(&request)?;
@@ -166,6 +173,15 @@ impl CompiledBody for Bench {
                 let teach: Teach = read(&request)?;
                 let key = about(BENCH_TAUGHT, &teach.version, &bytes(&teach.case));
                 answer(bytes(&()), Batch::new().put(Draft::of(key, BENCH_TAUGHT, cx.place, &Taught { digest: teach.digest, measures: teach.measures })))
+            }
+            "bench.derive" => {
+                // A record written from another row: the test's source with a lineage.
+                let (from, text): (RowKey, String) = read(&request)?;
+                let kind = self.0.kinds.iter().find(|kind| kind.name == BENCH_DERIVED).expect("declared");
+                let writer = core_pack_api::rows::memory::WriteContext { writer: core_pack_api::rows::memory::Writer { id: cx.actor.id, class: core_pack_api::rows::memory::WriterClass::Agent }, at: cx.at };
+                let new = core_pack_api::rows::memory::NewRecord { place: cx.place, text, fields: Default::default(), source: core_pack_api::rows::memory::Source::Generated, level: core_pack_api::rows::scope::level::PRIVATE, written_from: vec![from], origin: cx.act.to_stored().to_vec() };
+                let (id, batch) = core.memory().put_record(view, kind, &writer, new)?;
+                answer(bytes(&id.0), batch)
             }
             "bench.teach_axis" => {
                 let teach: TeachAxis = read(&request)?;
@@ -273,7 +289,8 @@ impl Bed {
 
     /// Wren forks a candidate from `parent` with the change named `change`: she is its writer.
     pub fn fork(&mut self, campaign: Id, parent: VersionHash, change: &str) -> CandidateRef {
-        let made: CandidateState = self.vault.done_by(Some(self.writer.key), verbs::FORK, &ForkArgs { campaign, parent, change: Some(change_row(change)) }, home());
+        let key = self.writer.key;
+        let made: CandidateState = self.vault.done_by(Some(key), verbs::FORK, &ForkArgs { campaign, parent, change: Some(change_row(change)) }, home());
         made.candidate
     }
 
@@ -355,10 +372,29 @@ impl Bed {
 
     /// How often the fixture ran `version` on `case` (a scan of the stored rows; the vault is opened again).
     pub fn runs(&mut self, version: &VersionHash, case: &RowKey) -> u64 {
+        self.runs_and_source_reads(version, case).0
+    }
+
+    /// How often the fixture ran `version` on `case`, and how often such a run READ the case's source row.
+    pub fn runs_and_source_reads(&mut self, version: &VersionHash, case: &RowKey) -> (u64, u64) {
         let key = ran_key(version, case);
-        let count = self.vault.stored_rows().into_iter().find(|(stored, _)| stored == &key).and_then(|(_, row)| row.read::<u64>()).unwrap_or(0);
+        let counts = self.vault.stored_rows().into_iter().find(|(stored, _)| stored == &key).and_then(|(_, row)| row.read::<(u64, u64)>()).unwrap_or((0, 0));
         self.vault.reopen();
-        count
+        counts
+    }
+
+    /// The reads of sealed cases so far: over both versions and these cases, how often a run read a case's source.
+    pub fn source_reads(&mut self, versions: &[VersionHash], cases: &[RowKey]) -> u64 {
+        let keys: Vec<RowKey> = versions.iter().flat_map(|version| cases.iter().map(move |case| ran_key(version, case))).collect();
+        let reads = self.vault.stored_rows().into_iter().filter(|(stored, _)| keys.contains(stored)).filter_map(|(_, row)| row.read::<(u64, u64)>()).map(|(_, reads)| reads).sum();
+        self.vault.reopen();
+        reads
+    }
+
+    /// A record the fixture writes FROM `source`: a row whose lineage names it.
+    pub fn derived_from(&mut self, source: &RowKey, text: &str) -> RowKey {
+        let id: Id = self.vault.owner(BENCH_DERIVE, &(source.clone(), text.to_string()), home());
+        record_key(RecordId(id))
     }
 
     /// How many rows the Store holds in one table (a scan of every stored row; the vault is opened again).

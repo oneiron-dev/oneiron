@@ -182,7 +182,9 @@ fn a_family_of_sources_has_one_purpose_and_a_thing_one_reference_cohort_and_an_e
     let _: CohortState = bed.vault.owner(verbs::CASES_AUTHOR, &held_out, home());
     let refusal = refused(bed.vault.owner_answer(verbs::CASES_AUTHOR, &as_development, home()));
     assert_eq!(refusal.word.as_str(), "experiment.family_has_another_purpose", "{refusal}");
-    let _: CohortState = bed.vault.owner(verbs::CASES_AUTHOR, &more_held_out, home());
+    // A family is cut once, whole: a later cut does not add to it.
+    let added = refused(bed.vault.owner_answer(verbs::CASES_AUTHOR, &more_held_out, home()));
+    assert_eq!(added.word.as_str(), "experiment.family_already_cut", "{added}");
     // A cut names at least one case; a thing keeps one reference cohort; a cohort that served nothing is not retired.
     let empty = refused(bed.vault.owner_answer(verbs::CASES_AUTHOR, &AuthorArgs { cases: Vec::new(), ..more_held_out.clone() }, home()));
     assert_eq!(empty.word.as_str(), "experiment.no_case_to_cut", "{empty}");
@@ -376,14 +378,17 @@ fn a_cut_commits_with_its_near_copy_audit_which_flags_pairs_for_review_changes_n
     // Each of the two near texts has nine shingles of five tokens and eight are shared: 8 of 10, at the threshold.
     assert_eq!(held_out.cases, 2, "a flag changes no membership");
     let sealed = bed.cohort_shown(held_out.cohort);
-    assert_eq!(sealed.audit, CutAudit { comparisons: 4, flagged: 1, gaps: 0, shingle_size: 5, threshold_per_mille: 800 });
-    assert!(sealed.flags.is_empty() && sealed.cases.is_empty(), "of a held-out cohort the counts are shown, no pair and no case");
-    assert_eq!(bed.cohort_shown(development.cohort).audit.comparisons, 0, "the first cut had no case of another purpose to meet");
+    let audit_of = |bed: &mut Bed, cohort| -> CutAuditShown { bed.vault.owner(verbs::CASES_AUDIT, &CohortRef { cohort }, home()) };
+    assert_eq!(audit_of(&mut bed, held_out.cohort).audit, CutAudit { comparisons: 4, flagged: 1, gaps: 0, shingle_size: 5, threshold_per_mille: 800 });
+    assert!(sealed.flags.is_empty() && sealed.cases.is_empty(), "of a held-out cohort the state is shown, no pair and no case");
+    assert_eq!(audit_of(&mut bed, development.cohort).audit.comparisons, 0, "the first cut had no case of another purpose to meet");
     // A later development cut meets the held-out case: flagged and counted, and the pair is listed to nobody.
     let again = note(&mut bed.vault, SHOWN, home());
-    let later = cut(&mut bed, CasePurpose::Development, vec![case(&again, b"a")]);
+    let later = cut(&mut bed, CasePurpose::Development, vec![case(&again, b"e")]);
     let listed = bed.cohort_shown(later.cohort);
-    assert_eq!((listed.audit.flagged, listed.flags.len(), listed.cases.len()), (1, 0, 1), "a pair with a sealed case is listed to nobody");
+    assert_eq!((listed.audit.flagged, listed.flags.len(), listed.cases.len()), (0, 0, 1), "a pair with a sealed case is listed to no reader of the cohort, and not counted for one");
+    let assessed: CutAuditShown = bed.vault.owner(verbs::CASES_AUDIT, &CohortRef { cohort: later.cohort }, home());
+    assert_eq!((assessed.audit.flagged, assessed.flags.len()), (1, 1), "the assessor's read counts and lists it");
     // No row of the pack's holds a word of a case; a flag goes with the erase of either source.
     assert_eq!((tables_of_the_pack_holding(&mut bed.vault, b"roadmap review"), bed.rows_in(&kinds::FLAG)), (Vec::<String>::new(), 2));
     switch_the_loop(&mut bed.vault, false);

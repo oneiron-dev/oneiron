@@ -181,7 +181,7 @@ pub(crate) fn cut_by_the_writer(cohort: &rows::CohortRow, candidate: &rows::Cand
 }
 
 /// The serving of a sealed cohort to one candidate, recorded before any case is opened. Said again, it is the same
-/// serving. The serving that reaches `experiment.cohort.retire_after` retires a held-out cohort.
+/// serving. After the serving that reaches `experiment.cohort.retire_after` a held-out cohort takes no new one.
 pub(crate) fn expose(call: &Call, args: ScoreArgs) -> Result<Answer, Refusal> {
     let (_, stored_campaign) = campaign::running(call, args.candidate.campaign)?;
     let candidate = campaign::candidate(call, &args.candidate)?;
@@ -198,14 +198,13 @@ pub(crate) fn expose(call: &Call, args: ScoreArgs) -> Result<Answer, Refusal> {
     if cut_by_the_writer(&cohort, &candidate) {
         return Err(Refusal::new(words::WRITER_MAY_NOT_SCORE, "the candidate's writer cut this cohort: a candidate is not served on cases its writer chose"));
     }
-    // CHOICE[exp-4]: no count of held-out tries for a candidate; a served cohort retires.
-    if cohort.purpose == CasePurpose::Development || !cohort.sealed || cohort.retired {
-        return Err(Refusal::new(words::COHORT_NOT_IN_STATE, format!("only a sealed held-out or reference cohort that has not retired is served ({} servings retire a held-out cohort)", keys::COHORT_RETIRE_AFTER)));
+    // CHOICE[exp-4]: no count of held-out tries for a candidate; a served cohort retires. A cohort that reached its
+    // servings takes no NEW one; it retires to development, and its cases are shown, only when the scoring it was
+    // served for is settled (`confirm`): until then it stays sealed.
+    if cohort.purpose == CasePurpose::Development || !cohort.sealed || cohort.retired || cases::served_out(call, &cohort) {
+        return Err(Refusal::new(words::COHORT_NOT_IN_STATE, format!("only a sealed held-out or reference cohort that has not had its servings is served ({} servings retire a held-out cohort)", keys::COHORT_RETIRE_AFTER)));
     }
     cohort.servings += 1;
-    if cohort.purpose == CasePurpose::HeldOut && u64::from(cohort.servings) >= call.int(&keys::COHORT_RETIRE_AFTER) {
-        cohort.retired = true;
-    }
     let row = ExposureRow { exposure, campaign: args.candidate.campaign, candidate: args.candidate.hash, cohort: args.cohort, by: call.cx.actor.id, at: call.cx.at, scorer: stored_campaign.scorer.clone() };
     let batch = Batch::new().put(draft(key, kinds::EXPOSURE, cohort_row.place, &row)?).and(cases::put_cohort(call, args.cohort, cohort_row.place, &cohort)?);
     done(&Exposed { exposure, servings: cohort.servings }, batch)
@@ -222,7 +221,7 @@ pub(crate) fn confirm(call: &Call, args: ScoreArgs) -> Result<Answer, Refusal> {
         let standing: VerdictRow = stored(&standing, "the verdict's row")?;
         return done(&Confirmed { verdict: standing.verdict, word: standing.word }, Batch::new());
     }
-    cohort_for(call, args.cohort, &stored_campaign)?;
+    let (cohort_row, mut cohort) = cohort_for(call, args.cohort, &stored_campaign)?;
     // No sealed case is read before the exposure's row is there: it was committed by an act before this one.
     let exposure = call.own_row(&rows::exposure_key(args.cohort, args.candidate.campaign, &args.candidate.hash)).ok_or_else(|| Refusal::new(words::NO_EXPOSURE, "no exposure of this cohort to this candidate: experiment.expose first"))?;
     let exposure: ExposureRow = stored(&exposure, "the exposure's row")?;
@@ -233,7 +232,13 @@ pub(crate) fn confirm(call: &Call, args: ScoreArgs) -> Result<Answer, Refusal> {
     let word = word_of(&scored, call.int(&keys::CONFIRM_MIN_FAMILIES));
     let verdict = rows::verdict_id(args.candidate.campaign, &args.candidate.hash, args.cohort);
     let stored_verdict = VerdictRow { verdict, candidate: args.candidate.hash, incumbent: stored_campaign.incumbent, goal_revision: stored_campaign.goal_revision, word, axes: rows::scored(&scored.axes), scored: scored.cases, families: scored.families, cohort: args.cohort, exposure: exposure.exposure, scorer: exposure.scorer, at: call.cx.at, voided: false, asked: None };
-    let batch = Batch::new().put(draft(key, kinds::VERDICT, row.place, &stored_verdict)?);
+    let mut batch = Batch::new().put(draft(key, kinds::VERDICT, row.place, &stored_verdict)?);
+    // This verdict settles one outstanding scoring. A held-out cohort that had its servings and has no other one
+    // outstanding retires to development now: from here on its cases are shown.
+    if cases::served_out(call, &cohort) && !cohort.retired && cases::outstanding(call, args.cohort)? <= 1 {
+        cohort.retired = true;
+        batch = batch.and(cases::put_cohort(call, args.cohort, cohort_row.place, &cohort)?);
+    }
     Ok(done(&Confirmed { verdict, word }, batch)?.ending_in(receipt_word(word)))
 }
 

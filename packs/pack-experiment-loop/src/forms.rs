@@ -33,6 +33,7 @@ pub mod names {
     pub const COHORT_REF: Name = Name::new("experiment.form.cohort_ref");
     pub const COHORT_STATE: Name = Name::new("experiment.form.cohort_state");
     pub const COHORT_SHOWN: Name = Name::new("experiment.form.cohort_shown");
+    pub const CUT_AUDIT_SHOWN: Name = Name::new("experiment.form.cut_audit_shown");
     pub const SELECTION: Name = Name::new("experiment.form.selection");
     pub const PICK_ARGS: Name = Name::new("experiment.form.pick_args");
     pub const PICKED: Name = Name::new("experiment.form.picked");
@@ -520,6 +521,14 @@ pub struct CohortShown {
     pub audit: CutAudit,
     /// The flagged pairs this reader is shown: a reader of both sources, and only while the cases of both cohorts
     /// are shown. A pair with a sealed case is listed to nobody; `audit.flagged` says how many wait for a review.
+    pub flags: Vec<NearCopy>,
+}
+
+/// The output of `experiment.cases.audit`, the assessor's read: what the cut's audit computed, across the seal too,
+/// and every flagged pair whose two sources this reader reads, a pair with a sealed case among them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CutAuditShown {
+    pub audit: CutAudit,
     pub flags: Vec<NearCopy>,
 }
 

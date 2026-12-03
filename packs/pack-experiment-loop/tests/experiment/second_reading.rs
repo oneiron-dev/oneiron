@@ -114,3 +114,97 @@ fn the_names_of_a_goals_axes_stand_in_one_record_of_memorys_and_in_no_table_of_t
     bed.vault.reopen();
     assert!(!kept.is_empty() && kept.iter().all(|(table, of_a_run)| table == "bench.taught" || (table == "gate.call" && *of_a_run)), "only the filler's own rows and answers name the axis: {kept:?}");
 }
+
+// ---------------------------------------------------------------------------------------------
+// B. The seal of the held-out cases
+// ---------------------------------------------------------------------------------------------
+
+/// A cohort that reached its servings takes no new serving, and until the scoring it was served for is settled
+/// its cases are shown to no writer and no measure runs on them. The verdict settles it: then it is development.
+#[test]
+fn a_cohort_that_reached_its_servings_takes_no_new_serving_and_stays_sealed_until_its_outstanding_scoring_is_settled() {
+    let mut bed = bed();
+    few_families_suffice(&mut bed, 2);
+    let made = bed.ready_candidate("a change");
+    let second = bed.fork(made.campaign, INCUMBENT, "another change");
+    bed.measured_and_ready(second, made.development);
+    let wren = bed.writer.key;
+    owner_confirming(&mut bed.vault, verbs::EXPOSE, &made.serving(), home());
+    // The one serving the key allows is made, and its scoring is outstanding: the cohort is not development yet.
+    let served = bed.cohort_shown(made.held_out);
+    assert_eq!((served.state.servings, served.state.retired, served.cases.len()), (1, false, 0), "served, and still sealed");
+    let hers: CohortShown = bed.vault.done_by(Some(wren), verbs::CASES_GET, &CohortRef { cohort: made.held_out }, home());
+    assert_eq!(hers.cases.len(), 0, "the writer is shown no case of a cohort whose scoring is outstanding");
+    let measuring = refused(bed.vault.owner_answer(verbs::MEASURE, &ScoreArgs { candidate: second, cohort: made.held_out }, home()));
+    assert_eq!(measuring.word.as_str(), "experiment.cohort_not_in_state", "{measuring}");
+    let again = refused(bed.vault.owner_answer(verbs::EXPOSE, &ScoreArgs { candidate: second, cohort: made.held_out }, home()));
+    assert_eq!(again.word.as_str(), "experiment.cohort_not_in_state", "{again}");
+    assert!(again.why.contains("experiment.cohort.retire_after"), "the refusal names the key: {again}");
+    let by_hand = refused(bed.vault.owner_answer(verbs::CASES_RETIRE, &CohortRef { cohort: made.held_out }, home()));
+    assert_eq!(by_hand.word.as_str(), "experiment.cohort_not_in_state", "a retirement by hand waits for the outstanding scoring too: {by_hand}");
+    assert_eq!(bed.source_reads(&[INCUMBENT, made.candidate.hash, second.hash], &made.sealed_cases), 0, "no sealed case was read in the window");
+    // The verdict settles the one outstanding scoring: the cohort retires to development and is shown.
+    let _: Confirmed = bed.vault.owner(verbs::CONFIRM, &made.serving(), home());
+    let hers: CohortShown = bed.vault.done_by(Some(wren), verbs::CASES_GET, &CohortRef { cohort: made.held_out }, home());
+    assert_eq!((hers.state.retired, hers.cases.len()), (true, 2), "settled, the cohort is development");
+}
+
+/// A family is its sources' family: a source keeps the family of its first cut and of the row it was written
+/// from, a family is cut once and whole, and so no source is cut into development and held-out under two ids.
+#[test]
+fn a_source_keeps_one_family_and_inherits_it_from_its_lineage_and_a_family_is_cut_once() {
+    let mut bed = bed();
+    let family = |tag: &[u8]| core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("experiment.family_test"), &[tag]);
+    let (first, second) = (note(&mut bed.vault, "a task of one conversation", home()), note(&mut bed.vault, "another task of it", home()));
+    let cut = |bed: &Bed, source: &RowKey, tag: &[u8], purpose| AuthorArgs { thing: bed.thing.clone(), purpose, cases: vec![CaseDraft { source: source.clone(), family: family(tag), label: None }] };
+    let held_out: CohortState = bed.vault.owner(verbs::CASES_AUTHOR, &cut(&bed, &first, b"one", CasePurpose::HeldOut), home());
+    assert_eq!(held_out.cases, 1);
+    // The same source under another id, as development: refused, whatever the caller calls its family.
+    let renamed = refused(bed.vault.owner_answer(verbs::CASES_AUTHOR, &cut(&bed, &first, b"two", CasePurpose::Development), home()));
+    assert_eq!(renamed.word.as_str(), "experiment.source_has_another_family", "{renamed}");
+    // The family was cut: no later cut adds to it or cuts it again, under the same purpose or another.
+    for (source, purpose) in [(&second, CasePurpose::HeldOut), (&first, CasePurpose::HeldOut)] {
+        let twice = refused(bed.vault.owner_answer(verbs::CASES_AUTHOR, &cut(&bed, source, b"one", purpose), home()));
+        assert_eq!(twice.word.as_str(), "experiment.family_already_cut", "{twice}");
+    }
+    let other_purpose = refused(bed.vault.owner_answer(verbs::CASES_AUTHOR, &cut(&bed, &second, b"one", CasePurpose::Development), home()));
+    assert_eq!(other_purpose.word.as_str(), "experiment.family_has_another_purpose", "{other_purpose}");
+    // A row written FROM a source of that family is of that family: it is not cut as a new family of development.
+    let derived = bed.derived_from(&first, "a paraphrase of the first task");
+    let laundered = refused(bed.vault.owner_answer(verbs::CASES_AUTHOR, &cut(&bed, &derived, b"three", CasePurpose::Development), home()));
+    assert_eq!(laundered.word.as_str(), "experiment.source_has_another_family", "{laundered}");
+    assert_eq!((bed.rows_in(&kinds::CASES), bed.rows_in(&kinds::CASE), bed.rows_in(&kinds::FAMILY), bed.rows_in(&kinds::SOURCE)), (1, 1, 1, 1), "the refused cuts wrote nothing");
+    // A source's row of its family goes with the source.
+    switch_the_loop(&mut bed.vault, false);
+    bed.vault.erase(&first, home());
+    assert_eq!((bed.rows_in(&kinds::CASE), bed.rows_in(&kinds::SOURCE)), (0, 0));
+}
+
+/// What a cut's audit computed across the seal is the assessor's to read: the cut's author and a candidate's
+/// writer are shown the method and the pairs among shown cases, and no count against a sealed case.
+#[test]
+fn the_counts_of_a_cuts_audit_across_the_seal_are_shown_to_an_assessor_and_never_to_the_cuts_author_or_a_candidates_writer() {
+    let mut bed = bed();
+    let family = |tag: &[u8]| core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("experiment.audit_test"), &[tag]);
+    let sealed_text = note(&mut bed.vault, "summarise the meeting notes of the roadmap review for the whole team now", home());
+    let held_out: CohortState = bed.vault.owner(verbs::CASES_AUTHOR, &AuthorArgs { thing: bed.thing.clone(), purpose: CasePurpose::HeldOut, cases: vec![CaseDraft { source: sealed_text, family: family(b"sealed"), label: None }] }, home());
+    // Wren cuts ONE probe as development: a text near the sealed case's.
+    let wren = bed.writer.key;
+    let probe = note(&mut bed.vault, "summarise the meeting notes of the roadmap review for the whole team today", home());
+    let cut: CohortState = bed.vault.done_by(Some(wren), verbs::CASES_AUTHOR, &AuthorArgs { thing: bed.thing.clone(), purpose: CasePurpose::Development, cases: vec![CaseDraft { source: probe, family: family(b"probe"), label: None }] }, home());
+    let hers: CohortShown = bed.vault.done_by(Some(wren), verbs::CASES_GET, &CohortRef { cohort: cut.cohort }, home());
+    assert_eq!((hers.audit.comparisons, hers.audit.flagged, hers.audit.gaps, hers.flags.len()), (0, 0, 0, 0), "the author's read tells nothing of her probe against a sealed case");
+    assert_eq!((hers.audit.shingle_size, hers.audit.threshold_per_mille), (5, 800), "the method is shown");
+    // She holds the power of the assessor's read by name, and is refused by what she is: the cut's author.
+    bed.vault.give(core_pack_api::decls::grant::Holder::person(bed.writer.person), None, &[verbs::CASES_AUDIT], core_grant::Reach::Vault);
+    let her_audit = refused(bed.vault.call_as(&wren, verbs::CASES_AUDIT, &CohortRef { cohort: cut.cohort }, home()));
+    assert_eq!(her_audit.word.as_str(), "experiment.audit_is_the_assessors", "{her_audit}");
+    // Nor is the sealed cohort's own audit hers: she wrote a candidate for this thing.
+    let campaign = bed.open();
+    let _ = bed.fork(campaign, INCUMBENT, "a change");
+    let of_the_sealed = refused(bed.vault.call_as(&wren, verbs::CASES_AUDIT, &CohortRef { cohort: held_out.cohort }, home()));
+    assert_eq!(of_the_sealed.word.as_str(), "experiment.audit_is_the_assessors", "{of_the_sealed}");
+    // The Owner's read is the assessor's: the counts, and the pair with the sealed case.
+    let audit: CutAuditShown = bed.vault.owner(verbs::CASES_AUDIT, &CohortRef { cohort: cut.cohort }, home());
+    assert_eq!((audit.audit.comparisons, audit.audit.flagged, audit.audit.gaps, audit.flags.len()), (1, 1, 0, 1));
+}
