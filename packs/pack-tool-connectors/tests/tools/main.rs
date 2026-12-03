@@ -7,4 +7,5 @@
 mod harness;
 mod module_port;
 mod sentences;
+mod server_rows;
 mod slate_names;

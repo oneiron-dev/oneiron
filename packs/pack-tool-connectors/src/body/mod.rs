@@ -11,6 +11,7 @@ use crate::{PACK, declaration, keys, kinds, purposes, typescript, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Draft, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
 use serde::Serialize;
@@ -113,8 +114,9 @@ pub(crate) fn encode<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("plain data")
 }
 
-pub(crate) fn put<T: Serialize>(key: RowKey, kind: Name, cx: &ActContext, row: &T) -> Result<Draft, Refusal> {
-    Draft::in_form(key, kind, cx.place, row).map_err(|_| refuse(words::INPUT_UNREADABLE, "a row does not encode in its stored form"))
+/// A row of this pack in its stored form, at `place`.
+pub(crate) fn put<T: Serialize>(key: RowKey, kind: Name, place: Place, row: &T) -> Result<Draft, Refusal> {
+    Draft::in_form(key, kind, place, row).map_err(|_| refuse(words::INPUT_UNREADABLE, "a row does not encode in its stored form"))
 }
 
 /// A server's row as this act may see it. The view gives a pack's own table whole, so the body cuts to the call's

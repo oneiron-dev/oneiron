@@ -214,9 +214,9 @@ impl ToolsBody {
     /// set after the registration takes hold at the server's next move, and a cadence set to 0 ends at the next
     /// firing.
     fn answer(&self, cx: &ActContext, server: Id, row: &ServerRow, tools: Vec<ToolRow>, mut batch: Batch) -> Result<Answer, Refusal> {
-        batch = batch.put(put(server_key(server), kinds::SERVER, cx, row)?);
+        batch = batch.put(put(server_key(server), kinds::SERVER, cx.place, row)?);
         for tool in &tools {
-            batch = batch.put(put(tool_key(server, &tool.name), kinds::TOOL, cx, tool)?);
+            batch = batch.put(put(tool_key(server, &tool.name), kinds::TOOL, cx.place, tool)?);
         }
         let answer = server_answer(server, row, &tools);
         let word = if row.slate_waiting.is_some() && row.slate.is_some() {
@@ -368,17 +368,25 @@ impl ToolsBody {
             row.state = ServerState::Active;
         }
         let tools: Vec<ToolRow> = tool_rows(cx, view, args.server).into_iter().map(|(_, _, tool)| tool).collect();
-        let batch = Batch::new().put(put(server_key(args.server), kinds::SERVER, cx, &row)?).put(put(qualification_key(args.server), kinds::QUALIFICATION, cx, &kept)?);
+        let batch = Batch::new().put(put(server_key(args.server), kinds::SERVER, cx.place, &row)?).put(put(qualification_key(args.server), kinds::QUALIFICATION, cx.place, &kept)?);
         Ok(Answer { output: encode(&server_answer(args.server, &row, &tools)), batch, ..Answer::default() }.ending_in(words::OWNER_ATTESTED))
     }
 
-    /// Switches a server off, or removes it: nothing of it is called. Its rows stay for the record.
+    /// Switches a server off, or removes it: nothing of it is called, and nothing already journalled leaves. Its
+    /// rows stay for the record.
     pub(super) fn switch_off(&self, cx: &ActContext, view: &dyn View, args: ServerRef, remove: bool) -> Result<Answer, Refusal> {
         let (_, mut row) = server_row(cx, view, args.server)?;
         row.state = if remove { ServerState::Removed } else { ServerState::Disabled };
         row.slate_waiting = None;
-        let tools: Vec<ToolRow> = tool_rows(cx, view, args.server).into_iter().map(|(_, _, tool)| tool).collect();
-        let batch = Batch::new().put(put(server_key(args.server), kinds::SERVER, cx, &row)?);
+        let stored = tool_rows(cx, view, args.server);
+        let mut batch = Batch::new().put(put(server_key(args.server), kinds::SERVER, cx.place, &row)?);
+        // A write already journalled is bound to its tool row as the call read it (`BoundEnvelope::of_row`): every
+        // tool row is put again in this batch, its version changes, and the Gate's fence refuses that write before
+        // it leaves (`gate.envelope_changed`).
+        for (key, at, tool) in &stored {
+            batch = batch.put(put(key.clone(), kinds::TOOL, at.place, tool)?);
+        }
+        let tools: Vec<ToolRow> = stored.into_iter().map(|(_, _, tool)| tool).collect();
         Ok(Answer { output: encode(&server_answer(args.server, &row, &tools)), batch, ..Answer::default() }.disarming(verbs::REFRESH_DUE, server_key(args.server)))
     }
 }
