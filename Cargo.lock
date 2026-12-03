@@ -3380,6 +3380,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-experiment-loop"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "pack-notes",
+ "pack-tasks",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "pack-google-workspace"
 version = "0.0.1"
 dependencies = [
