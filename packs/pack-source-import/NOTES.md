@@ -1,13 +1,40 @@
-# pack-source-import: notes after the first build
+# pack-source-import: notes after the first mend run
 
-Three numbers (by hand as `tools/crate_seconds.sh` measures them, JOBS=4, on the builders' machine shared with other
-builders, load 7 to 22; measured three times over the run, the last on the last code commit): check after a one-line
-edit 0.54 to 0.59 s (nine runs); tests, build and run, 2.62, 3.01 and 4.45 s; lines of Rust 11,497 (2,322 of them
-tests, by `tools/check_budget.py`). Of these the pure modules ported ahead of this build are 7,777 lines (1,083 of
-them tests; `PORTED.md` says which old file each stands for); this build added 2,094 lines of code and 1,087 of
-tests. 68 tests: 51 in `src/` (38 of the ported modules; 13 of this build: the declaration, six cases of the
-adapters, among them one door for every wired format of a history or a transcript, three properties of the adapters,
-two cases and a property of the OKF form) and 17 through the Gate in ONE binary (`tests/real_vault/`).
+Three numbers (by hand, JOBS=4, on the builders' machine shared with other builders, load 7 to 13; on the last code
+commit of the mend run): check after a one-line edit 0.48 to 0.50 s (three runs; the first after a change of a
+dependency 1.5 s); tests, build and run, 3.3 s, run again 2.7 s; lines of Rust 12,206 (2,611 of them tests). Of these
+the pure modules ported ahead of the first build are about 7,800 lines (`PORTED.md` says which old file each stands
+for); the first build added 2,094 lines of code and 1,087 of tests; the mend run added 322 lines of code (107 taken
+out) and 512 of tests. 83 tests: 52 in `src/` and 31 through the Gate in ONE binary (`tests/real_vault/`).
+
+## The first mend run (after a second reader's 43 lines)
+What changed, by the rule each mend carries:
+- WHERE IT LANDS: a run's place is the place its SOURCE stands at, not the place of the call; an upload is taken
+  only when it stands at that same place. A file handed in at a narrower place never becomes a row of a wider one.
+- WHOSE IT IS: a Member holds `import.run` and `import.read` (the brief's presets; no other role has a preset). A
+  detach, a discard, an undo and the taking of an upload are the row's own importer's or an Owner's
+  (`import.not_the_importers` for anyone else, a holder of the verb included).
+- THE SOURCE'S READERS: a conversation's own sharing and the `readers` a filler hands with an item are carried to
+  the run; no door keeps them yet (the brief's G120), so such an item is left out (`LeftOutWhy::ReadersNotKept`),
+  never landed for everyone at the place. A whole Slack export is therefore left out today, conversation by
+  conversation, each with that reason.
+- THE FILE HANDED IN: a run takes its upload only when everything in it landed and the read was complete; else it
+  stays (`Ran::upload_kept`). The discard is declared a delete of items, one way, data with no copy. The kind
+  `import.upload` stays on one machine.
+- UNDO: an item's row keeps the chain of what its batches put away (`older`), so batches undone in order walk back
+  one version at a time; a retraction remembers the batch that had landed the row; an undo leaves an item alone
+  whose version an erase took (its fence) and brings back no version an erase took.
+- A SOURCE THAT RETURNS to earlier words: the still-stored version comes back from the archive, no new document.
+- KNOWN means everything the source gave is the same: the title and the original bytes with the text
+  (`import.landed` keeps that digest beside the text's hash, which stays the baseline of a person's edit).
+- A segment's id is made from the ITEM, not from the version's document.
+- A batch's items are the items it wrote, whatever a later batch did (`ItemState::Superseded` in a read).
+- Of two entries under one id the first given stands; a read answered under another id is left out as unreadable.
+- A Slack list that does not read refuses the export; a day's file that does not read leaves the read incomplete
+  (nothing is retracted) and is counted. What a history's decoder counts and does not land is in the run's answer
+  (`Ran::not_landed`).
+- A link whose NAME leaves the archive is a link: the archive is unsafe.
+- Every request of the port names the attached source (`source` at the end of the three request forms).
 
 The pack is `import`. A file handed in (`import.upload.put`) or a source another pack fills (the port
 `import.source`) is read by one run (`import.run`) into documents of the pack's own kind, once for each id the
@@ -18,15 +45,15 @@ and an inner act commits by itself.
 ## The gate (the brief, section 6)
 | # | sentence | state | test, or the need |
 |---|----------|-------|-------------------|
-| 1 | a folder of text files is imported into a private place: each file is one row; a second run lands nothing | PASSED for a folder handed in as a zip archive; for a folder on a disk NOT PASSED: the base host's listing of a folder and bounded readers of its files (the brief's section 5, NEW) | a_folder_of_text_files_is_imported_into_a_private_place_each_file_is_one_row_and_a_second_run_lands_nothing |
-| 2 | one file changed, one removed, one made unreadable: one new version, one retraction, the unreadable one alone; the same after a close, a reopen and a tick; nothing twice | PASSED for a rescan by a second archive of the same standing source, and for a source a pack fills by the job; a folder on a disk NOT PASSED, as 1 | one_file_is_changed_one_removed_and_one_made_unreadable_the_rescan_leaves_one_new_version_one_retraction_and_the_unreadable_one_alone_and_after_a_close_a_reopen_and_a_tick_the_same_holds_and_nothing_landed_twice |
-| 3 | a history with two speakers and old dates lands as turns that carry the stated speaker and time, while the stamp names the importer | PASSED into the pack's own document (its turns are read back with the source's speaker and time; the stamp is the importer's); as turns of `talk` NOT PASSED: `talk` is not built, and G51 | a_history_with_two_speakers_and_old_dates_lands_as_a_document_whose_turns_carry_the_stated_speaker_and_time_while_the_stamp_names_the_importer |
+| 1 | a folder of text files is imported into a private place: each file is one row; a second run lands nothing | PART. Proved for a folder handed in as a zip archive: each file one row, a second run nothing, and as far as a PLACE makes it private (imported at the importer's own desk, a second member at another desk of the same study is given nothing; every stored row holding a word of it stands at that desk). NOT proved: private to the importer among two members of ONE place (need SI-OWN-ROWS), the document's lineage to its source (need SI-ENTITY-FROM-OWN-ROW), and a folder on a disk (the brief's section 5, NEW) | a_folder_of_text_files_is_imported_into_a_private_place_each_file_is_one_row_and_a_second_run_lands_nothing |
+| 2 | one file changed, one removed, one made unreadable: one new version, one retraction, the unreadable one alone; the same after a close, a reopen and a tick; nothing twice | PART. Proved for a rescan by a second archive of the same standing source, at the store (the removed file's document: a read refused, its archive mark stored, its row still stored), before and after the close, the reopen and the ticks. The job's rescan is proved for a source a test pack fills (new, changed, gone), not for an unreadable item and not for a folder on a disk (the brief's NEW) | one_file_is_changed_one_removed_and_one_made_unreadable_the_rescan_leaves_one_new_version_one_retraction_and_the_unreadable_one_alone_and_after_a_close_a_reopen_and_a_tick_the_same_holds_and_nothing_landed_twice |
+| 3 | a history with two speakers and old dates lands as turns that carry the stated speaker and time, while the stamp names the importer | PART. Proved into the pack's own document: its turns are read back with the source's speaker and time, the stamp names the importer and its moment is the moment of the run's receipt. NOT proved as turns of `talk` (rows with a stated speaker and time): `talk` is not built, and G51 | a_history_with_two_speakers_and_old_dates_lands_as_a_document_whose_turns_carry_the_stated_speaker_and_time_while_the_stamp_names_the_importer |
 | 4 | extraction proposes from the batch: one answer accepts all, one receipt names them, a declined claim does not come back | NOT PASSED: G6 (one answer for a named list); `import.review.settle` is not declared; and `claim-extraction`'s sweep does not hear `import.document` yet | none |
-| 5 | a source that names its readers: a mapped person reads, an unmapped one is a contact and reads nothing, a member who is neither reads no row | NOT PASSED: G120 (a place with a roster made from a mapping the owner confirmed). What holds today: every row lands at the run's place and a member of another place is given nothing of it (the second reader's test below) | none |
+| 5 | a source that names its readers: a mapped person reads, an unmapped one is a contact and reads nothing, a member who is neither reads no row | NOT PASSED: G120 (a place with a roster made from a mapping the owner confirmed). What holds today: an item whose source names its readers is left out with its reason and is never landed for everyone (an_item_whose_source_names_its_readers_is_left_out_with_its_reason_and_is_never_landed_for_everyone_at_the_place) | none |
 | 6 | `import.audience.apply` by an agent asks the owner of the rows before any row is shown to more people | NOT PASSED: SI-CLASS (a class of the pack's own for Check-in) and G120; the verb is not declared | none |
-| 7 | the batch is undone: its rows are archived, what was learnt is withdrawn, nothing is erased; an erase of one landed row removes its `import.item` but keeps the hash, so that it does not land again | the undo, the archive and "nothing is erased" PASSED; "what was learnt is withdrawn" NOT PASSED (no claim is drawn from an import in this build: it waits with sentence 4); the erase is BUILT THE OTHER WAY ROUND and proved: the hash goes with the document and the item's row stays (see "What stays after an erase") | the_batch_is_undone_its_rows_are_archived_and_nothing_is_erased_and_after_an_erase_of_one_landed_row_its_item_does_not_land_again |
-| 8 | an archive with a link entry is refused with `import.unsafe_archive` and nothing is written outside the import's own folder | PASSED (the pack writes no file at all: an archive is read in memory, entry by entry, after the check) | an_archive_with_a_link_entry_is_refused_with_import_unsafe_archive_and_nothing_is_written |
-| 9 | a task and a send found in an imported history are rows and nothing else: no job is armed and nothing leaves | PASSED | a_task_and_a_send_found_in_an_imported_history_are_rows_and_nothing_else_no_job_is_armed_and_nothing_leaves |
+| 7 | the batch is undone: its rows are archived, what was learnt is withdrawn, nothing is erased; an erase of one landed row removes its `import.item` but keeps the hash, so that it does not land again | PART. The undo, the archive and "nothing is erased" proved, over several batches too (an undo after an erase keeps the fence; batches undone in order walk back; an undone retraction: `tests/real_vault/history.rs`); "what was learnt is withdrawn" NOT PASSED (no claim is drawn from an import in this build: it waits with sentence 4); the erase is BUILT THE OTHER WAY ROUND and proved: the hash goes with the document and the item's row stays (see "What stays after an erase") | the_batch_is_undone_its_rows_are_archived_and_nothing_is_erased_and_after_an_erase_of_one_landed_row_its_item_does_not_land_again |
+| 8 | an archive with a link entry is refused with `import.unsafe_archive` and nothing is written outside the import's own folder | PASSED, for an enclosed link and for a link whose name leaves the archive (the pack writes no file at all: an archive is read in memory, entry by entry, after the check) | an_archive_with_a_link_entry_is_refused_with_import_unsafe_archive_and_nothing_is_written |
+| 9 | a task and a send found in an imported history are rows and nothing else: no job is armed and nothing leaves | PART. Proved: the task is words of a turn in a document's row; the send (a tool call) is counted in the run's answer and its arguments are in no row; no act of the pack and no mail follows the import; the pack declares no work, no request and no operation that leaves. NOT proved: the send as a ROW (the brief's key `import.tools.land`, default false, is not built: a tool call is counted, not landed), and "nothing is armed" with a task pack or a mail pack installed beside the import | a_task_and_a_send_found_in_an_imported_history_are_rows_and_nothing_else_no_job_is_armed_and_nothing_leaves |
 
 The four every pack owes. Installed and used with no step by hand: every test installs with the core's verb and one
 tick. Close, reopen and tick with the same result once: sentence 2's test. A second reader who must not see:
@@ -86,13 +113,17 @@ so a resumed session's log lands the copied lines again inside its own document.
   of it": the erase mark would be a fingerprint of the erased content) and the old ledger both keep a hash of erased
   words out; a plain hash in a row of the pack's own table would be the same fingerprint. The price: the same words
   land again only from a NEW source. One line for the lead (L7).
-- An upload nobody runs or discards keeps its bytes: `import.upload.discard` (or the Owner's erase of the row)
-  removes them. A run takes its upload in the same commit.
-- ON TWO MACHINES, a limit of the core this build does not build around and did not test: a row a body deletes
-  comes back from the other machine (an erase travels, a plain delete does not yet), and a run takes its upload by a
-  delete. An upload that reached a second machine before its run can come back with its bytes at the next exchange;
-  it then stands until `import.upload.discard` or the Owner's erase of that row, and the erase of a document made
-  from it does not reach it.
+- An upload nobody runs or discards keeps its bytes, and so does an upload a run left an entry of out:
+  `import.upload.discard` (declared: a delete of items, one way, data with no copy) or the Owner's erase of the row
+  removes them. A run takes its upload in the same commit only when everything in it landed.
+- ON TWO MACHINES: the kind `import.upload` stays on the machine the file was handed to (a run's taking of it and
+  a discard are plain deletes, which do not travel), so no other machine holds its bytes or gives them back after
+  an erase of the document it became. Proved on two machines
+  (a_file_handed_in_stays_on_the_machine_it_was_handed_to_and_after_an_erase_of_the_document_it_became_no_machine_gives_it_back).
+  The price: a run of an upload is made on the machine the file was handed to.
+- The row under a document (`import.landed`) now also holds the digest of everything the source gave (title, text,
+  original); it goes with the document's erase as before. The item's row keeps the chain of its earlier versions:
+  ids of documents and batches alone.
 - A write answers ids, counts and states: a left-out item is named by its fingerprint and its place in the source's
   order, never by its path. A refusal never quotes the material.
 
@@ -127,8 +158,15 @@ sorted, so such an id is not the old engine's. Neither is reached by a format th
   `import.review.settle`: G6, and proposals are `claim-extraction`'s. The withdraw of what was learnt at an undo waits
   with it.
 - The source's own readers (`I/history/sharing.rs`, `members.rs`, `speakers.rs`, `I/audience.rs`),
-  `import.audience.apply`, the key `import.audience`: G120 and SI-CLASS. The forms carry what a source says
-  (`Described::names_its_readers`, `ItemRead::readers`; Slack's sharing is decoded) and nothing applies it.
+  `import.audience.apply`, the key `import.audience`: G120 and SI-CLASS. What a source says of an ITEM's readers
+  (`ItemRead::readers`, Slack's sharing) now decides: such an item is left out. `Described::names_its_readers` is
+  what `describe` tells the person who attaches; no decision reads it (the item's own `readers` do). A dry run of
+  a filler's source does not read items, so it counts such an item as one that would land.
+- A document's lineage to its source: SI-ENTITY-FROM-OWN-ROW. Private to the importer among members of one place:
+  SI-OWN-ROWS.
+- One refused item must not hold up its siblings (old `N/folder_source/reconcile.rs`): a put that Memory refuses
+  for a reason other than an erased or hidden key still refuses the whole run. No refusal of ONE item could be
+  produced through the base host to prove a mend (Memory took an untitled document), so nothing was changed.
 - The speech steps (`I/meeting_audio/`): they are calls of `model-routing` (a paid call: MW-1) and of
   `speaker-recognition`; the ported arithmetic (`speech_steps`) is not called and `import.speech.pack_ms` is not
   declared.
@@ -156,18 +194,20 @@ sorted, so such an id is not the old engine's. Neither is reached by a format th
   declared, because no code would read them: nothing is unpacked to a folder, nothing found in an import is armed,
   resumed or sent, tool calls are counted by the decoders and not landed, and no claim is drawn here. A build that
   adds one of those paths adds its key.
-- The brief's default place ("the importer's own private place"): every verb acts at the call's place; the caller
-  runs the import where it should be read.
-- Two machines: not tested. The job is for the home machine; an upload's bytes are on the machine that took them.
+- The brief's default place ("the importer's own private place"): the Gate names no private place of a person; a
+  run lands where its source stands, and the caller attaches the source where the import should be read.
+- Two machines: the upload's side is proved (above). The job is for the home machine.
 
 ## What a second reader will ask, answered
 - The wall: only this folder and `Cargo.lock` changed.
-- A declared class or undo: every write is reversible work. `import.run` names `import.batch.undo`; the undo does not
-  bring the upload back (a run takes it; the material is the caller's to hand in again). `import.upload.discard`,
-  `import.source.detach`, `import.batch.undo` and the job's verb name no undo. The job asks nobody: its fills run
+- A declared class or undo: every write but one is reversible work. `import.upload.discard` is a delete of items,
+  one way, with the loss "data with no copy" (a member's discard asks first). `import.run` names
+  `import.batch.undo`; the undo does not bring the upload back. `import.source.detach`, `import.batch.undo` and the
+  job's verb name no undo. The job asks nobody: its fills run
   inside its own act (proved: a filler's entry that is a write of its own ran with no ask).
 - A reader: every row of the pack's own tables is cut to the act's place; a document is given by the view; an item
-  names its document only while the reader's view gives it.
+  names its document only while the reader's view gives it. A source, an upload and a batch are also checked for
+  WHOSE they are before a detach, a discard, an undo or the taking of an upload.
 - Nothing leaves the vault: no request is declared, every operation of the port has its reach inside.
 - The stand-in: the test pack `drive-stand-in` (in `tests/real_vault/source_filler.rs`) fills the port as a
   connector pack would; it is no stand-in of an outside service, and none is reached.
@@ -180,4 +220,8 @@ sorted, so such an id is not the old engine's. Neither is reached by a format th
   archive with `import.archive.check`; a drive connector fills the port `import.source` (`describe`, `list`, `read`)
   and is named at the attach as `Adapter::Filler(<its pack's name>)`.
 - The kind another pack hears: `import.document` (an Entity with a text document; its field `import.form` says
-  `turns` or `document`).
+  `turns` or `document`, its field `import.item` is the fingerprint of the item it is a version of).
+- Changed in the mend run (each at the END of its form): `Ran` gains `upload_kept` and `not_landed`;
+  `LeftOutWhy` gains `ReadersNotKept`; `ItemState` gains `Superseded`; the port's requests `DescribeAsked`,
+  `ListAsked` and `ReadAsked` gain `source`; a new refusal `import.not_the_importers`; the role presets are a
+  Member's `import.run` and `import.read` alone; `import.upload.discard` is a delete of items.
