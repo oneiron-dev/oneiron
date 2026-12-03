@@ -146,6 +146,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         KeyDecl::new(keys::CALL_UNQUALIFIED, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter).risky(),
         KeyDecl::new(keys::DESTRUCTIVE_PREVIEW, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).risky(),
         KeyDecl::new(keys::SCREEN_ON, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).risky(),
+        KeyDecl::new(keys::SCREEN_KNOWN_BAD_PATTERNS, Value::List(Vec::new()), Value::List(Vec::new()), CompareRule::NotComparable).risky(),
         KeyDecl::new(keys::REFRESH_EVERY_S, Value::Int(0), Value::Int(0), CompareRule::NotComparable),
         KeyDecl::new(keys::PARSE_BOUNDS, bounds.clone(), bounds, CompareRule::NotComparable),
     ]

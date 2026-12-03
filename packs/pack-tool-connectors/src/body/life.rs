@@ -266,7 +266,10 @@ impl ToolsBody {
         let mut changed = false;
         let mut tools = Vec::new();
         for next in screened {
-            let tool = match old.remove(&next.name) {
+            // What did not run on this listing did not run on the tool now; a shape in force kept beside a wider
+            // one also keeps what did not run on it before.
+            let not_run = next.rules_not_run.clone();
+            let mut tool = match old.remove(&next.name) {
                 // The same shape, screened again: the screen's verdict of NOW holds (the phrase lists or the switch
                 // may have changed). A tool that trips now is kept out (old pull request 8893); one that trips no
                 // more waits for a slate like a new one.
@@ -287,6 +290,11 @@ impl ToolsBody {
                     next
                 }
             };
+            if tool.staged.is_none() {
+                tool.rules_not_run = not_run;
+            } else {
+                tool.rules_not_run = tool.rules_not_run.iter().chain(&not_run).cloned().collect::<BTreeSet<_>>().into_iter().collect();
+            }
             tools.push(tool);
         }
         for (_, gone) in old {

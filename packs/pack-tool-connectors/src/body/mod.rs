@@ -177,6 +177,7 @@ pub(crate) fn server_answer(server: Id, row: &ServerRow, tools: &[ToolRow]) -> S
         flagged: count(ToolState::Flagged),
         dropped: count(ToolState::Dropped),
         slate_waiting: row.slate_waiting,
+        rules_not_run: tools.iter().flat_map(|tool| tool.rules_not_run.iter().cloned()).collect::<std::collections::BTreeSet<_>>().into_iter().collect(),
     }
 }
 
@@ -207,7 +208,7 @@ impl ToolsBody {
                 let kept = kept_from_readers(&t);
                 let description = if kept { String::new() } else { t.description };
                 let name = if kept && t.name_trips && !owner { String::new() } else { t.name };
-                catalog.tools.push(ToolSeen { server, name, description, class: t.class, data_ceiling: t.data_ceiling, price_micros: t.price_micros, hash: t.hash, state: t.state, finding: t.finding, sends_outward: sends_outward(t.class, t.stays_inside) });
+                catalog.tools.push(ToolSeen { server, name, description, class: t.class, data_ceiling: t.data_ceiling, price_micros: t.price_micros, hash: t.hash, state: t.state, finding: t.finding, sends_outward: sends_outward(t.class, t.stays_inside), rules_not_run: t.rules_not_run });
             }
         }
         catalog
@@ -231,6 +232,7 @@ impl ToolsBody {
             input_typescript: schema(&tool.input_schema).map(|s| typescript::input_typescript(&s, &bounds)).unwrap_or_default(),
             output_typescript: tool.output_schema.as_deref().and_then(schema).map(|s| typescript::output_typescript(&s, &bounds)),
             sends_outward: sends_outward(tool.class, tool.stays_inside),
+            rules_not_run: tool.rules_not_run,
         })
     }
 }

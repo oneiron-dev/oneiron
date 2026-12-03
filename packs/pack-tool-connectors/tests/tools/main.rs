@@ -7,6 +7,7 @@
 mod harness;
 mod module_port;
 mod qualification;
+mod screen_rules;
 mod sentences;
 mod server_rows;
 mod slate_names;

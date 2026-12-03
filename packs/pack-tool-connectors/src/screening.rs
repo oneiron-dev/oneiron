@@ -185,6 +185,10 @@ pub const RULES: [&str; 8] = [
     "hidden instructions",
 ];
 
+/// The rule the screen cannot run today: the secret-shape scan is the core's and a body cannot call it yet (the
+/// pack's need TOOLS-N2). Every answer that shows a screened tool names it as NOT RUN.
+pub const SECRET_SHAPE_RULE: &str = "secret-shaped string";
+
 /// What a finding of a schema that does not resolve is called: no rule of the screen tripped, the schema did.
 pub const UNRESOLVED: &str = "unresolved schema";
 

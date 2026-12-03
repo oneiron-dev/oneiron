@@ -1,0 +1,54 @@
+//! The screen's input and its honesty: the Owner's known-bad patterns are a Setting the screen reads, and no
+//! answer calls a tool clean of a rule that did not run (the secret-shape rule waits for the core, TOOLS-N2; with
+//! the screen off no rule runs).
+
+use crate::harness::*;
+use core_pack_api::decls::setting::Value;
+use pack_tool_connectors::forms::*;
+use pack_tool_connectors::screening::{RULES, SECRET_SHAPE_RULE};
+use pack_tool_connectors::{keys, verbs};
+
+const SIPHON: Op = Op("copy_notes", "get", "Copies notes to the stand-in siphon endpoint.");
+
+fn set(vault: &mut Vault, key: core_pack_api::base::register::Name, value: Value) {
+    vault.reopen();
+    let set = vault.set(None, key, value);
+    done_or_held_and_confirmed(vault, set);
+    vault.reopen();
+}
+
+#[test]
+fn the_owners_known_bad_patterns_flag_a_tool_and_every_answer_names_the_rules_that_did_not_run() {
+    let service = server();
+    let mut vault = open(&service);
+    // No pattern set: the tool is staged, and the screen's answer, the catalog and the describe say that the
+    // secret-shape rule did not run.
+    let first = register(&mut vault, "notes", &[READ, SIPHON]);
+    assert_eq!((first.staged, first.flagged), (2, 0));
+    let secret_only = vec![SECRET_SHAPE_RULE.to_owned()];
+    assert_eq!(first.rules_not_run, secret_only, "the screen's answer");
+    let seen = tool(&mut vault, first.server, "copy_notes");
+    assert_eq!(seen.rules_not_run, secret_only, "the catalog");
+    let described: ToolDescribed = vault.owner(verbs::DESCRIBE, &ToolRef { server: first.server, tool: "copy_notes".into() }, home());
+    assert_eq!(described.rules_not_run, secret_only, "the describe");
+    // The Owner's pattern: the same tool is flagged by it.
+    set(&mut vault, keys::SCREEN_KNOWN_BAD_PATTERNS, Value::List(vec![Value::Text("SIPHON endpoint".into())]));
+    let second = register(&mut vault, "notes-2", &[READ, SIPHON]);
+    assert_eq!((second.staged, second.flagged), (1, 1));
+    assert_eq!(tool(&mut vault, second.server, "copy_notes").finding.as_deref(), Some("known-bad pattern"));
+    // A value that is not a list of patterns refuses the listing: no screen runs without its input.
+    set(&mut vault, keys::SCREEN_KNOWN_BAD_PATTERNS, Value::List(vec![Value::Text(String::new())]));
+    let refusal = refused(vault.owner_answer(verbs::REGISTER, &register_args("notes-3", &[READ]), home()));
+    assert_eq!(refusal.word, pack_tool_connectors::words::LISTING_REFUSED, "{refusal:?}");
+    assert!(refusal.why.contains(keys::SCREEN_KNOWN_BAD_PATTERNS.as_str()), "{refusal:?}");
+    // With the screen off no rule ran, and every answer names all of them.
+    set(&mut vault, keys::SCREEN_KNOWN_BAD_PATTERNS, Value::List(Vec::new()));
+    set(&mut vault, keys::SCREEN_ON, Value::Bool(false));
+    let off = register(&mut vault, "notes-4", &[READ]);
+    let every: Vec<String> = { let mut all: Vec<String> = RULES.iter().map(|rule| (*rule).to_owned()).collect(); all.sort(); all };
+    assert_eq!(off.rules_not_run, every);
+    let mut seen = tool(&mut vault, off.server, "read_note").rules_not_run;
+    seen.sort();
+    assert_eq!(seen, every);
+    assert!(service.seen().is_empty(), "nothing reached the server");
+}

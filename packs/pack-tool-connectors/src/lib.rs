@@ -89,6 +89,10 @@ pub mod keys {
     pub const DESTRUCTIVE_PREVIEW: Name = Name::new("tools.destructive.preview");
     /// RISKY. True: a server's text reaches no reader before the screen.
     pub const SCREEN_ON: Name = Name::new("tools.screen.on");
+    /// RISKY. The Owner's known-bad patterns (a List of Text, each 1 to 256 bytes): a tool whose name, description
+    /// or schema text holds one, compared lower-cased after NFKC, is flagged `known-bad pattern` (old
+    /// `skill_hub/pack_catalog/screening.rs`, the pack install policy's `known_bad_patterns`).
+    pub const SCREEN_KNOWN_BAD_PATTERNS: Name = Name::new("tools.screen.known_bad_patterns");
     /// NORMAL. Seconds between two listings of a server by the pack's own job; 0: listed again only when asked.
     pub const REFRESH_EVERY_S: Name = Name::new("tools.refresh.every_s");
     /// NORMAL. The bounds of the parsers, by name ([`crate::bounds::ParseBounds`]).

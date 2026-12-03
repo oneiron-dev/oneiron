@@ -4,7 +4,7 @@ use super::{ToolsBody, encode, refuse};
 use crate::bounds::ParseBounds;
 use crate::declaration::{HIDDEN_INSTRUCTIONS, PARAMETER_INJECTION};
 use crate::forms::*;
-use crate::screening::{Finding, ListedTool, ScreenPhrases, UNRESOLVED, may_be_lifted, screen_tool};
+use crate::screening::{Finding, ListedTool, RULES, SECRET_SHAPE_RULE, ScreenPhrases, UNRESOLVED, may_be_lifted, screen_tool};
 use crate::tool_schema::ResolvedToolSchema;
 use crate::{keys, ports, purposes, reply_wire, translate, words};
 use core_pack_api::base::fingerprint::Id;
@@ -225,10 +225,19 @@ impl ToolsBody {
         if size > bounds.manifest_bytes {
             return Err(refused(format!("the listing is past manifest_bytes ({}) of the Setting {}", bounds.manifest_bytes, keys::PARSE_BOUNDS)));
         }
-        let phrases = ScreenPhrases { hidden_instructions: lines(HIDDEN_INSTRUCTIONS), parameter_injection: lines(PARAMETER_INJECTION), known_bad_patterns: Vec::new() };
+        // The Owner's known-bad patterns are a Setting of his (old: the pack install policy's); a value that is not
+        // a list of patterns refuses the listing, as the old screen did when the policy was unavailable.
+        let patterns = self.setting(cx, &keys::SCREEN_KNOWN_BAD_PATTERNS);
+        let known_bad_patterns = patterns.as_list().and_then(|list| list.iter().map(|p| p.as_text().map(str::to_owned)).collect::<Option<Vec<String>>>());
+        let not_patterns = || refused(format!("the Setting {} is not a list of patterns of 1 to 256 bytes", keys::SCREEN_KNOWN_BAD_PATTERNS));
+        let phrases = ScreenPhrases { hidden_instructions: lines(HIDDEN_INSTRUCTIONS), parameter_injection: lines(PARAMETER_INJECTION), known_bad_patterns: known_bad_patterns.ok_or_else(not_patterns)? };
+        phrases.check().map_err(|_| not_patterns())?;
         let screen_on = self.switch(cx, &keys::SCREEN_ON);
-        // The secret-shaped scan is the core's and a body cannot call it yet (the pack's need TOOLS-N2).
-        let no_secret_scan = |_: &str| false;
+        // The secret-shape scan is the core's and a body cannot call it yet (the pack's need TOOLS-N2): the rule
+        // does not run, and every tool screened now says so in its row (`rules_not_run`), never that it is clean.
+        let secret_scan: Option<&dyn Fn(&str) -> bool> = None;
+        let rules_not_run: Vec<String> = if !screen_on { RULES.iter().map(|rule| (*rule).to_owned()).collect() } else { secret_scan.is_none().then(|| SECRET_SHAPE_RULE.to_owned()).into_iter().collect() };
+        let no_secret_scan = |text: &str| secret_scan.is_some_and(|scan| scan(text));
         let canonical = |schema: &ResolvedToolSchema| serde_json::to_string(schema.canonical()).expect("a JSON value encodes");
         // With the screen off a schema must still resolve: one that does not is kept out, typed, never stored empty.
         let screened = |tool: &ListedTool| if screen_on { screen_tool(tool, &phrases, &bounds, &no_secret_scan) } else { ResolvedToolSchema::parse(&tool.input_schema, &bounds).map_err(|text| Finding { rule: UNRESOLVED, text }) };
@@ -269,6 +278,7 @@ impl ToolsBody {
                     staged: None,
                     name_trips,
                     stays_inside: shape.stays_inside,
+                    rules_not_run: rules_not_run.clone(),
                 }
             })
             .collect())

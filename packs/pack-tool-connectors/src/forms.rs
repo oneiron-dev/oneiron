@@ -125,6 +125,11 @@ pub struct ToolRow {
     /// `sends_outward: Some(false)`, a tool server's `openWorldHint: false`). Unset, a writing tool is a send.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stays_inside: bool,
+    /// The rules of the screen that did NOT run when the tool was last screened, by their fixed words: the
+    /// secret-shape rule until the core's scan is callable (the pack's need TOOLS-N2), every rule while
+    /// `tools.screen.on` is off. The tool is clean of no rule named here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules_not_run: Vec<String>,
 }
 
 /// The verb class a tool is called under: a writing tool that reaches a person or the public outside the vault, or
@@ -210,6 +215,9 @@ pub struct ServerAnswer {
     pub dropped: u32,
     /// The slate drafted for the staged tools, when one waits.
     pub slate_waiting: Option<Id>,
+    /// The rules of the screen that did not run on some tool of the server (`ToolRow::rules_not_run`, all tools
+    /// together): no tool is clean of them.
+    pub rules_not_run: Vec<String>,
 }
 
 /// The input of `tools.admit`: the accepted slate of this server, by its id.
@@ -326,6 +334,9 @@ pub struct ToolSeen {
     /// The tool reaches a person or the public outside the vault, or its lister did not say: it is called under
     /// `tools.call.destructive` alone.
     pub sends_outward: bool,
+    /// The rules of the screen that did NOT run when the tool was last screened (`ToolRow::rules_not_run`): the
+    /// tool is clean of no rule named here.
+    pub rules_not_run: Vec<String>,
 }
 
 /// What `tools.catalog` answers.
@@ -355,6 +366,8 @@ pub struct ToolDescribed {
     pub output_typescript: Option<String>,
     /// As `ToolSeen::sends_outward`.
     pub sends_outward: bool,
+    /// As `ToolSeen::rules_not_run`.
+    pub rules_not_run: Vec<String>,
 }
 
 // The forms of the port `tools.module`. A module pack spells them again from the published names.
