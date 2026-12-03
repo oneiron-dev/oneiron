@@ -1,9 +1,9 @@
 # pack-maker-feedback: notes of the first build and of its two mends
 
 After the second mend: `cargo check -p pack-maker-feedback` after a one-line edit 0.49 s (with the workspace
-0.67 s); its tests 12.85 s, build and run (70 unit tests and 28 doors through the base host, whose run alone
-takes 11.6 s); 6,277 lines of Rust in the crate, of which the second mend added about 30 that are not tests and
-about 120 of tests (`tools/crate_seconds.sh pack-maker-feedback` on the builders' machine). WHAT ARRIVES AT THE
+0.67 s); its tests 12.85 s, build and run (measured at 70 unit tests and 28 doors through the base host, whose
+run alone takes 11.6 s; the mend ends at 29 doors); 6,307 lines of Rust in the crate, of which the second mend added about 30 that are not tests and
+about 150 of tests (`tools/crate_seconds.sh pack-maker-feedback` on the builders' machine). WHAT ARRIVES AT THE
 INBOX IS SEALED: THE OWNER READS IT, AND AN ADMIN READS NO STRANGER'S NOTE UNTIL REQUEST MAKER-N5 LANDS (the
 gate's sentence 8, and "The second mend" below).
 
@@ -261,7 +261,9 @@ fingerprints of callers; a request is made at the send and is not stored by the 
   of the same world read its whole text through the core's `memory.read_document` and its row through
   `memory.read_row` (the door ran red). The digest is sealed now: its person reads, edits and settles it by
   the pack's verbs, the Owner opens it, another member's reads answer as for an entity that is not there.
-  Stricter beside it: an Admin who is not the digest's person cannot retry its send (the Owner can).
+  The Owner's own retry of a sealed digest whose send stayed not known is proved
+  (`gate::a_sealed_digest_whose_send_stayed_not_known_is_sent_by_the_owners_own_retry`). By the code and not
+  tried by a door: an Admin who is not the digest's person is not shown it, so she could not send it again.
   Looked at and left: a bundle is read by the members of its world by design (a test says so), and the
   maker's binding (`feedback.maker`) is the order's reader's to rule (CHOICE[maker-5] above).
 - The wide row of the request table at the code host (MED): checked first and TRUE (the door ran red: a

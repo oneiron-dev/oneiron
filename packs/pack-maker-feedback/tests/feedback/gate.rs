@@ -667,3 +667,34 @@ fn a_binding_at_the_code_host_to_another_path_than_a_repositorys_issues_is_refus
     let own: MakerMoved = vault.owner(verbs::MAKER_BIND, &bind(INBOX_HOST, "/user/repos"), home());
     assert!(own.bound, "a maker's own host takes any plain path");
 }
+
+/// A sealed digest is still sent again: the code host refuses the first send (its issues are switched off), the
+/// send stays not known, and the Owner's own retry that says so sends the digest's text once.
+#[test]
+fn a_sealed_digest_whose_send_stayed_not_known_is_sent_by_the_owners_own_retry() {
+    use core_pack_api::rows::memory::TABLE_ENTITY;
+    use core_pack_api::rows::store::RowKey;
+    const TEXT: &str = "the tamarind gate sticks on cold mornings";
+    let mut vault = Vault::installed();
+    let mia = vault.let_in("Mia", Some(home()));
+    let (hub, _) = vault.package_from_a_hub("Quillfeather shelf", "# Heron ledger\n");
+    let maker = pack_maker_feedback::maker_of_hub(hub);
+    vault.bind_maker(maker);
+    let opened: InterviewMoved = vault.done_by(Some(mia.key.clone()), verbs::INTERVIEW_OPEN, &InterviewOpen { maker }, home());
+    let edited: InterviewMoved = vault.done_by(Some(mia.key.clone()), verbs::INTERVIEW_SUBMIT, &InterviewSubmit { interview: opened.interview, text: TEXT.into() }, home());
+    let key = RowKey::by_id(TABLE_ENTITY, opened.interview);
+    vault.far.lock().expect("the code host").issues_disabled = true;
+    let held = vault.call(Some(mia.key.clone()), verbs::INTERVIEW_SETTLE, Vault::frame_naming(&InterviewSettle { interview: opened.interview, digest: edited.digest.clone() }, key.clone()), home());
+    assert!(matches!(held, CallAnswer::Held { .. }), "a member's send asks: {held:?}");
+    vault.confirm_the_one_open_ask();
+    vault.ticks(6);
+    let seen: InterviewSeen = vault.done_by(Some(mia.key.clone()), verbs::INTERVIEW_READ, &InterviewRef { interview: opened.interview }, home());
+    assert_eq!(seen.delivery, Some(DeliveryState::Uncertain), "the refused send stays not known");
+    vault.far.lock().expect("the code host").issues_disabled = false;
+    let again = vault.call(None, verbs::RETRY, Vault::frame_naming(&RetryArgs { bundle: opened.interview, digest: edited.digest.clone(), outcome_unknown: true }, key), home());
+    assert!(matches!(again, CallAnswer::Done { .. }), "the Owner's own retry is journalled: {again:?}");
+    vault.ticks(6);
+    let seen: InterviewSeen = vault.done_by(Some(mia.key.clone()), verbs::INTERVIEW_READ, &InterviewRef { interview: opened.interview }, home());
+    assert_eq!(seen.delivery, Some(DeliveryState::Sent));
+    assert_eq!(vault.filed(0)["body"].as_str(), Some(TEXT), "the retry carried the sealed digest's text");
+}
