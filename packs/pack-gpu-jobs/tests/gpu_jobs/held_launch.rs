@@ -6,7 +6,7 @@ use super::scope_filler::{self, FILLER};
 use core_checkin::{ProofKind, Reply};
 use core_gate::core_body::part_b::checkin::{self, AnswerArgs};
 use core_pack_api::base::fingerprint::Id;
-use pack_gpu_jobs::forms::{NETWORK_NONE, OrderOutcome, OrderRef, OrderSeen, OrderState, WorkloadRef};
+use pack_gpu_jobs::forms::{CancelArgs, NETWORK_NONE, OrderOutcome, OrderRef, OrderSeen, OrderState, WorkloadRef};
 use pack_gpu_jobs::{body, declaration, verbs, words};
 use proofs_host::{Build, Vault, done};
 
@@ -67,4 +67,25 @@ fn a_held_launch_the_owner_said_no_to_ends_its_attempt_stopped_by_his_word_and_n
     assert_eq!(after.attempts.iter().map(|(_, attempt)| attempt.end.as_ref().map(|end| end.cause.clone())).collect::<Vec<_>>(), vec![Some(words::STOPPED)], "the attempt ended by the Owner's word");
     assert_eq!(after.state.state, OrderState::GivenUp { why: words::STOPPED }, "the order is given up for his word, not for a scope the machine lacks");
     assert!(runs(&mut vault).is_empty() && vault.open_asks().len() == asks_before, "nothing started, and no ask is left");
+}
+
+/// The twin of a rent's held create, looked for in the serving loop: a held launch that LEFT on the Owner's yes
+/// after its order was cancelled (a cancel changes nothing of the workload's row, which the launch is bound to).
+/// The pass that runs again ends the attempt as stopped before it takes the launch's answer, so the workload starts
+/// under an attempt that has ended. It is not left running: the serving pass stops every running key whose attempt
+/// is settled and has the scope forget it, and the order ends cancelled. This door pins that rule; it was green
+/// before the run that wrote it.
+#[test]
+fn a_held_launch_that_left_on_the_owners_yes_after_a_cancel_is_stopped_at_the_scope_and_forgotten_and_the_order_ends_cancelled() {
+    let (mut vault, _, order, _) = an_order_whose_launch_is_held();
+    let _: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &CancelArgs { order, why: words::STOPPED, key: None }, home());
+    let (_, refused) = vault.confirm_every_open_ask();
+    assert!(refused.is_empty(), "{refused:?}");
+    assert_eq!(runs(&mut vault).len(), 1, "the launch left on his yes: the scope started the workload");
+    passes(&mut vault, 3);
+    let after = seen(&mut vault, order);
+    let at_the_scope = runs(&mut vault);
+    assert_eq!(at_the_scope.iter().map(|run| (run.asked, run.forgotten, format!("{:?}", run.state).contains(words::STOPPED.as_str()))).collect::<Vec<_>>(), vec![(1, true, true)], "one launch, stopped at the scope and forgotten there: {at_the_scope:?}");
+    assert_eq!(after.state.state, OrderState::Cancelled, "the order ends cancelled");
+    assert_eq!(after.attempts.iter().map(|(_, attempt)| attempt.end.as_ref().map(|end| end.cause.clone())).collect::<Vec<_>>(), vec![Some(words::STOPPED)], "its one attempt ended stopped");
 }

@@ -3,8 +3,9 @@
 Three numbers, measured at the end of the eleventh run on the builders' machine: `cargo check -p pack-gpu-jobs`
 after a warm one-line edit **1.2 s** (one measurement, load 50 to 60) | the pack's tests **28.9 s** by
 `tools/test_change.py` (one run at load about 19: build 0.2 s, run 28.7 s; 63 unit tests and ONE binary of 76 doors
-through the base host) | **8,179** lines of Rust, 3,604 of them tests (the budget tool's count; the run added 80
-lines of code and 271 of tests).
+through the base host; a 77th door was added after that measurement) | **8,200** lines of Rust, 3,625 of them tests
+(the budget tool's count of 8,179 and 3,604 before the 77th door, plus its 21 lines; the run added 80 lines of code
+and 292 of tests).
 
 The numbers before it: three numbers, measured at the end of the tenth run on the builders' machine (load about 19): `cargo check -p
 pack-gpu-jobs` after a warm edit **0.7 s** (one measurement) | the pack's tests **19.8 s** by
@@ -123,6 +124,16 @@ against the stand-in whose entry is declared so; the stand-in shaped to fit is g
 
 **A port call that names a row it is not shown is refused** (`src/body/mod.rs`, `Call::call_of`): it was sent
 unbound. New word `gpu.port_row_not_shown`. Door: `body::tests::a_port_call_that_names_a_row_the_act_is_not_shown_is_refused_and_does_not_reach_the_core`.
+
+**The twin looked for in the serving loop, and found safe.** `serving::launched` also runs its own branches (a
+cancel, the start window, the machine's switch, the pin, the fit) before the launch's call when a pass runs again
+after a held launch. A held launch that LEFT on the Owner's yes after a cancel therefore starts a workload under an
+attempt that the same pass ends as stopped. Nothing is left running: the serving pass stops every running key
+whose attempt is settled and has the scope forget it. The door
+`held_launch::a_held_launch_that_left_on_the_owners_yes_after_a_cancel_is_stopped_at_the_scope_and_forgotten_and_the_order_ends_cancelled`
+pins that rule (it was green before it was written: a pin, not a mend). The other branches (the switch turned off,
+the pin, the fit) end the attempt the same way and are stopped by the same sweep; they have no door of their own.
+What stays untrue for at most one pass: the attempt's row says zero seconds while the workload ran until the stop.
 
 Not done in this run: the decider's `choose` still names no row (a door needs a decider stand-in whose entry
 asks, and none exists yet); `tests/gpu_jobs/gate.rs` is still 865 lines (the new doors went into three files of
