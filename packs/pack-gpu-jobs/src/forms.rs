@@ -481,7 +481,8 @@ pub struct BoxRow {
     pub down_at: Option<Moment>,
     /// A request to take the box down is HELD for an ask and has not gone out. While it is marked the placing loop
     /// sends no request after the wait: one ask stands for a box. The mark goes when a request was answered or the
-    /// box is gone.
+    /// box is gone. A held request is not counted in `downs`, also when it runs later on the Owner's yes: the loop
+    /// kept it without waiting on it and is not handed its answer.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub down_held: bool,
 }

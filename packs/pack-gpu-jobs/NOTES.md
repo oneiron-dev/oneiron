@@ -85,7 +85,8 @@ after each wait; each was held as well, and the ask the Owner had not answered g
 by the door before the mend: five open asks after four waits.
 
 The mend: the row `gpu.box` gains `down_held: bool` at its end (left out when false). A held request marks the row
-(`renting::down_held`), is NOT counted in `downs` (it did not go out) and keeps its moment. While the row is marked
+(`renting::down_held`), is NOT counted in `downs` (it did not go out; when it runs later on the Owner's yes the
+row still does not count it, since the loop is not handed its answer) and keeps its moment. While the row is marked
 the loop sends no request after the wait. It still sends one on the port's word `gpu.rent_delete_failed`, which
 proves that an earlier request ran; a person's own `gpu.box.let_go` still asks. The mark goes when a request is
 answered (`renting::down_sent`) or the look-up says the box is gone. Door, red before:
