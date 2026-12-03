@@ -151,6 +151,43 @@ pub fn request_headers(
     Some(headers.into_iter().collect())
 }
 
+/// Header names no tool carries: a credential's (the broker places the login) and those the host sets itself.
+pub const HEADERS_NO_TOOL_CARRIES: [&str; 8] = ["authorization", "proxy-authorization", "cookie", "host", "content-type", "content-length", "transfer-encoding", "connection"];
+
+/// The `x-mcp-header` declarations of a schema's root properties (old `outbound_consent/tool_call/headers.rs`, FIX
+/// 8810): each parameter with the header name it goes under, lower-cased: its own for `true`, the given one for a
+/// string. `Err` names a declaration this pack does not read (any other value, or one in a branch, a
+/// `patternProperties` or an `additionalProperties`): such a tool is kept out, not sent with a header lost.
+pub fn declared_header_arguments(schema: &Value) -> Result<Vec<(String, String)>, String> {
+    let mut declared = Vec::new();
+    for (parameter, property) in schema.get("properties").and_then(Value::as_object).into_iter().flatten() {
+        match property.get("x-mcp-header") {
+            None | Some(Value::Bool(false)) => {}
+            Some(Value::Bool(true)) => declared.push((parameter.clone(), parameter.to_ascii_lowercase())),
+            Some(Value::String(name)) => declared.push((parameter.clone(), name.to_ascii_lowercase())),
+            Some(_) => return Err(format!("parameter {parameter} declares its header with a value that is no name")),
+        }
+    }
+    let text = schema.to_string();
+    if text.matches("\"x-mcp-header\"").count() > declared.len() + schema.get("properties").and_then(Value::as_object).into_iter().flatten().filter(|(_, p)| p.get("x-mcp-header") == Some(&Value::Bool(false))).count() {
+        return Err("a header is declared in a branch, a patternProperties or an additionalProperties, which this pack does not send".into());
+    }
+    Ok(declared)
+}
+
+/// A call's JSON arguments with its header arguments taken out: the object without them, and each header's name
+/// and value (a string, number or boolean). A header value never travels in the body.
+pub fn split_header_arguments(schema: &Value, arguments: &str) -> Result<(String, Vec<(String, String)>), String> {
+    let mut object: serde_json::Map<String, Value> = serde_json::from_str(arguments).map_err(|_| "the call's arguments are not a JSON object".to_owned())?;
+    let mut headers = Vec::new();
+    for (parameter, header) in declared_header_arguments(schema)? {
+        if let Some(value) = object.remove(&parameter) {
+            headers.push((header, scalar_text(&value).ok_or_else(|| format!("header argument {parameter} is not a string, number or boolean"))?));
+        }
+    }
+    Ok((Value::Object(object).to_string(), headers))
+}
+
 /// A tool's reply as the outside gave it: text blocks, the structured content, and whether it is an error.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolReply {
@@ -374,5 +411,21 @@ mod tests {
         let small = ParseBounds { reply_bytes: 1, ..ParseBounds::default() };
         assert_eq!(read_http_answer(200, None, b"{}", false, 0, &small), HttpAnswer::Ambiguous("connector_reply_unreadable"));
         assert!(matches!(read_http_answer(200, None, b"{}", false, 0, &bounds), HttpAnswer::Replied(_)));
+    }
+
+    /// The header wire of the old `connector_call_host/http_api.rs` (the reading's line 9): a header argument comes
+    /// out of the JSON body and travels as its declared header; a declaration this pack cannot send keeps the tool
+    /// out; a credential's header is never a tool's.
+    #[test]
+    fn a_header_argument_leaves_the_body_and_travels_as_its_header_and_a_credentials_header_keeps_the_tool_out() {
+        let schema = json!({"type": "object", "properties": {"trace": {"type": "string", "x-mcp-header": "X-Trace"}, "team": {"type": "string", "x-mcp-header": true}, "note": {"type": "string"}}});
+        let (body, headers) = split_header_arguments(&schema, r#"{"trace":"t-1","team":"blue","note":"n"}"#).expect("splits");
+        assert_eq!((body.as_str(), headers), (r#"{"note":"n"}"#, vec![("team".to_owned(), "blue".to_owned()), ("x-trace".to_owned(), "t-1".to_owned())]));
+        assert!(split_header_arguments(&schema, r#"{"trace":{"a":1}}"#).is_err(), "an object is no header value");
+        let in_a_branch = json!({"type": "object", "anyOf": [{"properties": {"t": {"type": "string", "x-mcp-header": true}}}]});
+        assert!(declared_header_arguments(&in_a_branch).is_err(), "a header in a branch is not sent with a header lost");
+        assert_eq!(crate::body::listing::header_finding(&["authorization".to_owned()]).as_deref(), Some(crate::screening::HEADER_NO_TOOL_CARRIES));
+        assert_eq!(crate::body::listing::header_finding(&["x-trace".to_owned()]), None);
+        assert!(!crate::screening::may_be_lifted(crate::screening::HEADER_NO_TOOL_CARRIES));
     }
 }

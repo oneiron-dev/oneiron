@@ -8,7 +8,7 @@ use super::life::stale;
 use super::listing::{endpoint_parts, json_rpc_frame, planned_within, with_login};
 use super::{ToolsBody, encode, refuse, server_row, tool_row};
 use crate::forms::*;
-use crate::http_call::{HttpAnswer, ToolReply, http_call_request, read_http_answer, request_headers};
+use crate::http_call::{HEADERS_NO_TOOL_CARRIES, HttpAnswer, ToolReply, http_call_request, read_http_answer, request_headers, split_header_arguments};
 use crate::http_operation::HttpOperation;
 use crate::{keys, ports, reply_wire, verbs, words};
 use core_pack_api::base::register::Refusal;
@@ -60,10 +60,17 @@ impl ToolsBody {
         let frames: Vec<RequestFrame> = match &server.transport {
             Transport::Described { endpoint } => {
                 let operation: HttpOperation = tool.http.as_deref().and_then(|text| serde_json::from_str(text).ok()).ok_or_else(|| unreadable("the tool's row names no operation".into()))?;
-                let request = http_call_request(endpoint, &operation, args.arguments.as_bytes(), &bounds).map_err(unreadable)?;
+                // The header arguments come out of the JSON and travel as the headers the Owner approved.
+                let schema: Value = serde_json::from_str(&tool.input_schema).map_err(|_| unreadable("the tool's schema does not read".into()))?;
+                let (arguments, header_arguments) = split_header_arguments(&schema, &args.arguments).map_err(unreadable)?;
+                if let Some((name, _)) = header_arguments.iter().find(|(name, _)| !tool.header_parameters.contains(name)) {
+                    return Err(not_admitted(format!("the header {name} is not one the Owner approved for this tool")));
+                }
+                let request = http_call_request(endpoint, &operation, arguments.as_bytes(), &bounds).map_err(unreadable)?;
                 let url = url::Url::parse(&request.url).map_err(|_| unreadable("the call's address does not read".into()))?;
                 let (host, _) = endpoint_parts(endpoint)?;
-                let mut headers = request_headers(&[], &operation, Some(&key)).ok_or_else(|| unreadable("a header of the call is not a header".into()))?;
+                let mut headers = request_headers(&header_arguments, &operation, Some(&key)).ok_or_else(|| unreadable("a header of the call is not a header".into()))?;
+                headers.push(("accept".into(), "application/json".into()));
                 if request.body.is_some() {
                     headers.push(("content-type".into(), "application/json".into()));
                 }
@@ -71,8 +78,15 @@ impl ToolsBody {
                 vec![RequestFrame { host, method: request.method.as_str().into(), path: url.path().to_owned(), query, headers, body: request.body.unwrap_or_default(), ..RequestFrame::default() }]
             }
             Transport::Requests { endpoint } => {
-                let arguments: Value = serde_json::from_str(&args.arguments).map_err(|_| unreadable("the call's arguments are not JSON".into()))?;
-                vec![json_rpc_frame(endpoint, &server.revision, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool.name, "arguments": arguments}}))?]
+                let schema: Value = serde_json::from_str(&tool.input_schema).map_err(|_| unreadable("the tool's schema does not read".into()))?;
+                let (arguments, header_arguments) = split_header_arguments(&schema, &args.arguments).map_err(unreadable)?;
+                if let Some((name, _)) = header_arguments.iter().find(|(name, _)| !tool.header_parameters.contains(name)) {
+                    return Err(not_admitted(format!("the header {name} is not one the Owner approved for this tool")));
+                }
+                let arguments: Value = serde_json::from_str(&arguments).map_err(|_| unreadable("the call's arguments are not JSON".into()))?;
+                let mut frame = json_rpc_frame(endpoint, &server.revision, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool.name, "arguments": arguments}}))?;
+                frame.headers.extend(header_arguments);
+                vec![frame]
             }
             Transport::Module { pack } => {
                 let plan = encode(&ModulePlan { tool: tool.name.clone(), arguments: args.arguments.clone(), repeat_safe_key: cx.act });
@@ -89,6 +103,11 @@ impl ToolsBody {
                 let shapes: Vec<ModuleRequestShape> = tool.http.as_deref().and_then(|text| serde_json::from_str(text).ok()).unwrap_or_default();
                 if let Some(outside) = planned.requests.iter().find(|r| !planned_within(&shapes, &r.host, &r.method, &r.path)) {
                     return Err(not_admitted(format!("the module planned a {} request that the tool's admitted request shapes do not cover", outside.method)));
+                }
+                // A planned header is one of the names approved with the tool; a credential's is never planned.
+                let approved = |name: &str| tool.header_parameters.iter().any(|header| header.eq_ignore_ascii_case(name)) && !HEADERS_NO_TOOL_CARRIES.iter().any(|header| header.eq_ignore_ascii_case(name));
+                if let Some((name, _)) = planned.requests.iter().flat_map(|r| &r.headers).find(|(name, _)| !approved(name)) {
+                    return Err(not_admitted(format!("the module planned the header {name}, which is not one the Owner approved for this tool")));
                 }
                 planned.requests.into_iter().map(|r| RequestFrame { host: r.host, method: r.method, path: r.path, query: r.query, headers: r.headers, body: r.body, ..RequestFrame::default() }).collect()
             }

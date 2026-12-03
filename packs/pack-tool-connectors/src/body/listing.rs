@@ -72,7 +72,7 @@ pub(crate) fn read_tool_server_listing(content_type: Option<&str>, body: &[u8], 
                 description: text("description"),
                 input_schema: tool.get("inputSchema").cloned().unwrap_or(Value::Null),
                 output_schema: tool.get("outputSchema").cloned(),
-                header_parameters: Vec::new(),
+                header_parameters: header_names(tool.get("inputSchema").unwrap_or(&Value::Null)),
                 class,
                 data_ceiling: DataClass::Public,
                 price_micros: None,
@@ -82,6 +82,20 @@ pub(crate) fn read_tool_server_listing(content_type: Option<&str>, body: &[u8], 
             })
         })
         .collect()
+}
+
+/// The header names a tool's input schema declares, lower-cased and sorted; a declaration this pack does not read
+/// names `x-mcp-header` itself, which keeps the tool out at the screen.
+fn header_names(schema: &Value) -> Vec<String> {
+    let mut names: Vec<String> = crate::http_call::declared_header_arguments(schema).map_or_else(|_| vec!["x-mcp-header".to_owned()], |declared| declared.into_iter().map(|(_, header)| header).collect());
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// The finding of a tool that would carry a header no tool carries, or that declares one this pack cannot send.
+pub(crate) fn header_finding(names: &[String]) -> Option<String> {
+    names.iter().any(|name| name == "x-mcp-header" || crate::http_call::HEADERS_NO_TOOL_CARRIES.contains(&name.as_str()) || http::HeaderName::from_bytes(name.as_bytes()).is_err()).then(|| crate::screening::HEADER_NO_TOOL_CARRIES.to_owned())
 }
 
 /// The same request, naming the server's kept login when it has one: the broker places the value at the request's
@@ -140,7 +154,7 @@ impl ToolsBody {
                         // A schema whose text is no JSON reads as no schema: the tool is kept out as unresolved.
                         input_schema: serde_json::from_str(&t.input_schema).unwrap_or(Value::Null),
                         output_schema: t.output_schema.and_then(|text| serde_json::from_str(&text).ok()),
-                        header_parameters: t.header_parameters,
+                        header_parameters: t.header_parameters.iter().map(|name| name.to_ascii_lowercase()).collect(),
                         class: t.class,
                         data_ceiling: t.data_ceiling,
                         price_micros: t.price_micros,
@@ -161,9 +175,9 @@ impl ToolsBody {
                     .map(|t| Listed {
                         name: t.name,
                         description: t.description,
+                        header_parameters: header_names(&t.input_schema),
                         input_schema: t.input_schema,
                         output_schema: t.output_schema,
-                        header_parameters: Vec::new(),
                         class: if t.read_only { ToolClass::Read } else if t.destructive { ToolClass::Destructive } else { ToolClass::Write },
                         data_ceiling: DataClass::Public,
                         price_micros: None,
@@ -230,6 +244,7 @@ impl ToolsBody {
                 };
                 // The output schema only types the reply: one that does not pass the same screen is dropped.
                 let output_schema = listed.output_schema.and_then(|schema| screened(&ListedTool { name: tool.name.clone(), description: String::new(), input_schema: schema }).ok()).map(|resolved| canonical(&resolved));
+                let finding = finding.or_else(|| header_finding(&listed.header_parameters));
                 let shape = ToolShape { description: listed.description, input_schema, output_schema, header_parameters: listed.header_parameters, class: listed.class, data_ceiling: listed.data_ceiling, price_micros: listed.price_micros, http: listed.http, hash: Id::of(purposes::TOOL_HASH, &[]), stays_inside: listed.stays_inside };
                 let hash = shape_hash(&listed.name, &shape);
                 let lifted_for = lifted.get(&listed.name).copied().filter(|lifted| *lifted == hash && finding.as_deref().is_some_and(may_be_lifted));

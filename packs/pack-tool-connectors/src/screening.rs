@@ -188,8 +188,12 @@ pub fn rule_of(finding: &str) -> &'static str {
 
 /// True when the Owner may lift this rule for one tool (old pull requests 8903 and 8916): every rule but the text
 /// bound; a schema that does not resolve is no rule and cannot be built into a call.
+/// The rule of a tool that would carry a credential's header or one the host sets, or declares a header this pack
+/// cannot send. It is never lifted: the broker places a login, and a header lost would change the call.
+pub const HEADER_NO_TOOL_CARRIES: &str = "a header no tool carries";
+
 pub fn may_be_lifted(rule: &str) -> bool {
-    rule != UNRESOLVED && rule != "manifest text bound exceeded"
+    rule != UNRESOLVED && rule != "manifest text bound exceeded" && rule != HEADER_NO_TOOL_CARRIES
 }
 
 fn contains_any(lower: &str, phrases: &[String]) -> bool {

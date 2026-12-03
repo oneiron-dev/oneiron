@@ -3,7 +3,7 @@
 
 mod call;
 mod life;
-mod listing;
+pub(crate) mod listing;
 
 use crate::bounds::ParseBounds;
 use crate::forms::*;

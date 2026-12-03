@@ -61,7 +61,9 @@ impl CompiledBody for Module {
             let plan: ModulePlan = postcard::from_bytes(&request).map_err(|_| unreadable())?;
             // A call whose arguments say "elsewhere" is planned to a host the module never described.
             let host = if plan.arguments.contains("elsewhere") { "elsewhere.example" } else { HOST };
-            let request = PlannedRequest { host: host.into(), method: "GET".into(), path: format!("/api/{}", plan.tool), query: Vec::new(), headers: Vec::new(), body: Vec::new() };
+            // A call whose arguments say "header" is planned with a header its tool never declared.
+            let headers = if plan.arguments.contains("header") { vec![("X-Trace".to_owned(), "t-1".to_owned())] } else { Vec::new() };
+            let request = PlannedRequest { host: host.into(), method: "GET".into(), path: format!("/api/{}", plan.tool), query: Vec::new(), headers, body: Vec::new() };
             postcard::to_allocvec(&ModulePlanned { requests: vec![request], preview: None })
         } else {
             postcard::to_allocvec(&ModuleReadBackAnswer::CannotTell)
@@ -156,6 +158,10 @@ fn a_module_pack_is_listed_and_screened_through_the_port_and_its_planned_call_st
     let astray = CallArgs { arguments: r#"{"id":"elsewhere"}"#.into(), ..call_args(server, &find, false) };
     let astray = refused(vault.owner_answer(verbs::CALL_READ, &astray, home()));
     assert_eq!(astray.word, pack_tool_connectors::words::NOT_ADMITTED, "{astray:?}");
+    // A planned header is one of the names approved with the tool: any other is not sent.
+    let header = CallArgs { arguments: r#"{"id":"header"}"#.into(), ..call_args(server, &find, false) };
+    let header = refused(vault.owner_answer(verbs::CALL_READ, &header, home()));
+    assert_eq!(header.word, pack_tool_connectors::words::NOT_ADMITTED, "{header:?}");
     assert!(service.seen().is_empty(), "nothing reached the server");
 }
 
