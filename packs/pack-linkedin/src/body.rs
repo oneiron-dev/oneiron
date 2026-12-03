@@ -415,9 +415,12 @@ fn encode(cx: &ActContext, view: &dyn View, request: EncodeRequest, recipients: 
 fn press(core: &dyn CoreCalls, request: &EncodeRequest, mut row: SendRow, prepared: Id, binds: &[RowKey]) -> Result<Answer, Refusal> {
     let mut press_binds = binds.to_vec();
     press_binds.push(record_key(RecordId(prepared)));
-    match step(core, &browser::PRESS_SEND, &PressStep { seat: row.seat, step: prepared }, &press_binds)? {
-        Step::Held(held) => return Ok(Answer::waiting_on(held)),
-        Step::Started(pressed) => row.press = Some(pressed.unwrap_or(prepared)),
+    match step(core, &browser::PRESS_SEND, &PressStep { seat: row.seat, step: prepared }, &press_binds) {
+        // A press refused: what became of the step is read as a run again reads it (a step still prepared clears the
+        // box), never a refusal over a row left `Asked` with the words typed.
+        Err(_) => return settle(core, request, row, prepared, binds),
+        Ok(Step::Held(held)) => return Ok(Answer::waiting_on(held)),
+        Ok(Step::Started(pressed)) => row.press = Some(pressed.unwrap_or(prepared)),
     }
     // The row says the press was made. When this write fails the row stays `Asked` with its press: not known (the
     // look-up reads the asked press back), never again.

@@ -88,6 +88,17 @@ fn a_press_the_box_will_not_prepare_after_the_words_are_typed_leaves_nothing_typ
     assert_eq!(bench.journal()[0].state, SendState::NotPressed { reason: "browser.page_changed".into() });
 }
 
+/// The twin of MED body.rs:437 at the first run's press: a press the box refuses reads what became of the step, as a
+/// run again does: still prepared, nothing went, the box is cleared and the journal ends.
+#[test]
+fn a_press_the_box_refuses_reads_the_step_and_leaves_nothing_typed() {
+    let mut bench = Bench::new(Site::Shows);
+    bench.core.refuses_press.set(true);
+    assert_eq!(bench.send("send 1").unwrap(), Encoded::Failed { reason: "press_not_made_after_ask".into() });
+    assert_eq!((bench.pressed(), bench.core.composer.borrow().clone()), (0, None), "nothing pressed, the words cleared");
+    assert_eq!(bench.journal()[0].state, SendState::NotPressed { reason: "press_not_made_after_ask".into() });
+}
+
 /// HIGH body.rs:279: when the box gives no answer at hand on the run again, or does not know the step, the outcome is
 /// NOT KNOWN: the send answers Unknown (never Failed, never a second press) and the journal says so. MED body.rs:518
 /// (the fourth reading): the look-up reads a not-known row back as a pressed one: taken on proof, waits while a

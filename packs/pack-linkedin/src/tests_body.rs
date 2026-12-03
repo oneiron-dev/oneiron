@@ -115,6 +115,8 @@ struct TheBox {
     refuses_clear: Cell<bool>,
     /// The box refuses to prepare the press (the page changed after the words were typed).
     refuses_prepare: Cell<bool>,
+    /// The box refuses the press of a prepared step (the page changed under it); the step stays prepared.
+    refuses_press: Cell<bool>,
     /// From this look on (1: the first), a profile that showed its control to connect shows it pending.
     pending_from_look: Cell<Option<u32>>,
     looks: Cell<u32>,
@@ -154,6 +156,7 @@ impl TheBox {
             page_text_only: Cell::new(false),
             refuses_clear: Cell::new(false),
             refuses_prepare: Cell::new(false),
+            refuses_press: Cell::new(false),
             pending_from_look: Cell::new(None),
             looks: Cell::new(0),
         }
@@ -393,6 +396,9 @@ impl CoreCalls for TheBox {
         }
         if self.refused.borrow().contains(&name) {
             return InnerCall::Refused(Refusal::new(Name::new("gate.refused"), "the Owner said no"));
+        }
+        if self.refuses_press.get() {
+            return InnerCall::Refused(Refusal::new(Name::new("browser.page_changed"), "the page changed under the press"));
         }
         if self.site.get() == Site::PressIsHeld || self.holds_press.get() {
             self.asks.set(self.asks.get() + 1);
