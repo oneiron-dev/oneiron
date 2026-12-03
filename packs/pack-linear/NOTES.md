@@ -15,7 +15,7 @@
   fields of the link's row (Linear's hash in `remote`, a clash while the vault's value differs) and move no task: no
   `tasks.assign`, `tasks.reassign` or `tasks.cancel` from an inbound change, and the Grant asks `tasks.get` and
   `tasks.revise` alone. This pack's `TrackerChanged` gained `place` and `edits`, its `ReviseArgs` `expected`, each at
-  the end as `tasks` spells them (the form test compares the bytes both ways). Code: 21 lines added, 46 taken out.
+  the end as `tasks` spells them (the form test compares the bytes both ways). Code: 48 lines added, 84 taken out.
 - `cargo check -p pack-linear` after a one-line edit: 1.9 s on the builders' machine (load 30); the pack's tests
   3.7 s warm with cargo's own start (load 30); `tools/test_change.py`: 43 tests, run 4.8 s (load 59).
 - One outside crate beside mail's: `chrono` `=0.4.45`, no default feature, `alloc` (the old wire read `updatedAt` with
