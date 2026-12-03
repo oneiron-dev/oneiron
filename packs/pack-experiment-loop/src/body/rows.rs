@@ -322,6 +322,29 @@ pub fn case_key(cohort: Id, source: &RowKey) -> RowKey {
     under(kinds::CASE, cohort, &[CASES, &row_named(source).to_stored()])
 }
 
+pub const RUNS: &[u8] = b"/run/";
+
+/// One kept run: of one version on one case of one cohort, keyed under its campaign and gone with it.
+pub fn run_key(cohort: Id, campaign: Id, version: &VersionHash, case: &RowKey) -> RowKey {
+    under(kinds::RUN, campaign, &[RUNS, &cohort.to_stored(), version, &row_named(case).to_stored()])
+}
+
+/// What a run of the target's filler came to, kept by the act that made it so that no later act asks the filler
+/// for it again: the row the output stands in, and each measure by its axis's fingerprint. No word of the output.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunRow {
+    pub output: RowKey,
+    pub measures: Vec<(Id, PartsPerMillion)>,
+    pub at: Moment,
+}
+
+/// The input of `experiment.run.keep`: the cohort the case is of, and the request the filler is handed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunKeepArgs {
+    pub cohort: Id,
+    pub run: crate::forms::RunRequest,
+}
+
 pub const FLAGS: &[u8] = b"/flag/";
 
 pub fn flag_key(cohort: Id, member: &RowKey, other: &RowKey) -> RowKey {

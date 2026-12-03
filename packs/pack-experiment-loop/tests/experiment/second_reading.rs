@@ -260,9 +260,11 @@ fn an_axis_of_the_runs_is_scored_on_matched_pairs_and_a_run_that_names_an_axis_t
     let measured: Measured = bed.vault.owner(verbs::MEASURE, &ScoreArgs { candidate, cohort: development }, home());
     let of_speed = measured.axes.iter().find(|axis| axis.name == SPEED).map(|axis| (axis.before, axis.after));
     assert_eq!(of_speed, Some((800_000, 600_000)), "the one matched pair is scored: the candidate is slower, not faster than a mean of other cases");
-    // A run that names the axis twice.
-    teach(&mut bed, candidate.hash, &cases[1], [speed(900_000), speed(900_000)].concat());
-    let twice = refused(bed.vault.owner_answer(verbs::MEASURE, &ScoreArgs { candidate, cohort: development }, home()));
+    // A run that names the axis twice: on a case of a fresh cohort, for a run that is kept is not made again.
+    let (fresh, fresh_cases) = bed.cohort(CasePurpose::Development, "dev twice", 1);
+    teach(&mut bed, INCUMBENT, &fresh_cases[0], speed(800_000));
+    teach(&mut bed, candidate.hash, &fresh_cases[0], [speed(900_000), speed(900_000)].concat());
+    let twice = refused(bed.vault.owner_answer(verbs::MEASURE, &ScoreArgs { candidate, cohort: fresh }, home()));
     assert_eq!(twice.word.as_str(), "experiment.filler_answer_unreadable", "{twice}");
 }
 

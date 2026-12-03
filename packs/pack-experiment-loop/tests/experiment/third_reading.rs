@@ -154,3 +154,35 @@ fn a_candidate_marked_invalid_while_a_run_of_the_filler_is_held_is_not_run_under
     let runs: u64 = [INCUMBENT, candidate.hash].iter().map(|version| sealed_cases.iter().map(|case| bed.runs(version, case)).sum::<u64>()).sum();
     assert_eq!((runs, bed.rows_in(&kinds::VERDICT)), (0, 0), "no run of the filler was made under the yes, and no verdict said");
 }
+
+// ---------------------------------------------------------------------------------------------
+// B. A run of the filler is paid once
+// ---------------------------------------------------------------------------------------------
+
+/// How often the filler ran each version on each of these cases, the incumbent's first.
+fn runs_of(bed: &mut Bed, candidate: &CandidateRef, cases: &[RowKey]) -> Vec<u64> {
+    let mut runs = Vec::new();
+    for version in [INCUMBENT, candidate.hash] {
+        for case in cases {
+            runs.push(bed.runs(&version, case));
+        }
+    }
+    runs
+}
+
+/// Each run of the filler is kept by a commit of its own. The job's confirm is cut after two of its four runs
+/// (it waits for a yes that does not come); the next act, the Owner's own confirm, asks the filler for the two
+/// runs that were not made and for no run a second time, counted at the filler, and says the verdict.
+#[test]
+fn a_confirm_cut_after_two_of_its_four_runs_is_finished_by_the_next_act_with_two_more_runs_counted_at_the_filler() {
+    let mut bed = bed_asking(true);
+    let (candidate, held_out, sealed_cases) = crate::owed::a_ready_candidate_the_job_was_fired_for(&mut bed);
+    bed.vault.confirm_the_one_open_ask();
+    bed.vault.tick_after(HOUR_MS);
+    bed.vault.confirm_the_one_open_ask();
+    bed.vault.confirm_the_one_open_ask();
+    assert_eq!(runs_of(&mut bed, &candidate, &sealed_cases).iter().sum::<u64>(), 2, "two of the four runs were made under two yeses");
+    let confirmed: Confirmed = bed.vault.owner(verbs::CONFIRM, &ScoreArgs { candidate, cohort: held_out }, home());
+    assert_eq!(confirmed.word, VerdictWord::Better);
+    assert_eq!(runs_of(&mut bed, &candidate, &sealed_cases), vec![1, 1, 1, 1], "the next act asked the filler for the two runs that were not kept, and for none a second time");
+}

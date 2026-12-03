@@ -179,12 +179,13 @@ fn an_erase_of_a_cases_source_reaches_the_case_and_the_verdict_stays_with_one_ca
     switch_the_loop(&mut bed.vault, true);
     let [verdict] = bed.verdicts(made.candidate).try_into().expect("the verdict stays");
     assert_eq!((verdict.cases, verdict.scored, verdict.word), (1, 2, VerdictWord::Better), "the verdict names one case fewer than it was scored on");
-    // The candidate's hash sits in the candidate's row, the verdict's and the exposure's before the campaign goes.
+    // The candidate's hash sits in the candidate's row, the verdict's, the exposure's and its kept runs' before the
+    // campaign goes: one kept run for each case it was run on, less the run of the case whose source was erased.
     let before = tables_of_the_pack_holding(&mut bed.vault, &made.candidate.hash);
-    assert_eq!(before, vec!["experiment.candidate", "experiment.exposure", "experiment.verdict"]);
+    assert_eq!(before, vec!["experiment.candidate", "experiment.exposure", "experiment.run", "experiment.run", "experiment.run", "experiment.verdict"]);
     switch_the_loop(&mut bed.vault, false);
     bed.vault.erase(&core_pack_api::rows::store::RowKey::by_id(kinds::CAMPAIGN, made.campaign), home());
-    assert_eq!((bed.rows_in(&kinds::CAMPAIGN), bed.rows_in(&kinds::CANDIDATE), bed.rows_in(&kinds::VERDICT)), (0, 0, 0), "the campaign's erase reached its candidates and verdicts");
+    assert_eq!((bed.rows_in(&kinds::CAMPAIGN), bed.rows_in(&kinds::CANDIDATE), bed.rows_in(&kinds::VERDICT)), (0, 0, 0), "the campaign's erase reached its candidates and verdicts, and (below) its kept runs");
     // The exposure stays with its cohort: it says the cohort was served, and holds ids and a hash, no content.
     assert_eq!(tables_of_the_pack_holding(&mut bed.vault, &made.candidate.hash), vec!["experiment.exposure"]);
 }

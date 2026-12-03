@@ -54,7 +54,7 @@ pub fn declaration() -> Declaration {
     // a filler's entry reads the case and the version it is handed. And three verbs of the pack `tasks` its body
     // calls for the ask of a trade-off (`tasks.ask`, and the reads `tasks.get` and `tasks.list` by which it finds
     // the ask again and reads its settlement): every holder on the way of a nested call holds the verb's power.
-    d.grant_asked.powers = [verbs::ADVANCE, verbs::HEARD, verbs::EXPOSE, verbs::CONFIRM, verbs::TRADEOFF, verbs::OUTPUT_DIGEST, powers::READ, crate::tasks_forms::ASK, crate::tasks_forms::GET, crate::tasks_forms::LIST].into_iter().collect();
+    d.grant_asked.powers = [verbs::ADVANCE, verbs::HEARD, verbs::EXPOSE, verbs::CONFIRM, verbs::TRADEOFF, verbs::OUTPUT_DIGEST, verbs::RUN_KEEP, powers::READ, crate::tasks_forms::ASK, crate::tasks_forms::GET, crate::tasks_forms::LIST].into_iter().collect();
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -65,10 +65,10 @@ fn declared_kinds() -> Vec<KindDecl> {
     // the goal and the thing as its sources, a cohort and a family name the thing, a case names its source row: each
     // is shown only to a reader of those rows and goes with their erase. What is keyed under a campaign (its
     // candidates and verdicts) and under a cohort (its cases and exposures) goes with it. A pick names the goal as
-    // its source: it is the goal's preference.
+    // its source: it is the goal's preference. A kept run is keyed under its campaign and names its case's source.
     let table = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table);
     let mut campaign = table(kinds::CAMPAIGN).read_by(ReaderRule::ReadersOfSources);
-    campaign.erased_with = vec![kinds::CANDIDATE, kinds::VERDICT, kinds::WAITING, kinds::GOAL_AXES_AT];
+    campaign.erased_with = vec![kinds::CANDIDATE, kinds::VERDICT, kinds::WAITING, kinds::GOAL_AXES_AT, kinds::RUN];
     let mut cohort = table(kinds::CASES).read_by(ReaderRule::ReadersOfSources);
     cohort.erased_with = vec![kinds::CASE, kinds::EXPOSURE, kinds::FLAG, kinds::WAITING];
     let goal_axes = KindDecl::new(kinds::GOAL_AXES, core_pack_api::rows::memory::TABLE_RECORD, Shape::Record);
@@ -77,7 +77,7 @@ fn declared_kinds() -> Vec<KindDecl> {
     // A family's purpose is kept on purpose after its cases went: it holds ids and a purpose, and a family whose
     // held-out cases were erased must not come back as development cases. It goes with the thing it is a family for.
     let from_sources = |kind: Name| table(kind).read_by(ReaderRule::ReadersOfSources);
-    vec![campaign, goal_axes, table(kinds::GOAL_AXES_AT), heard(kinds::CANDIDATE), cohort, from_sources(kinds::CASE), from_sources(kinds::FLAG), from_sources(kinds::FAMILY), from_sources(kinds::SOURCE), table(kinds::EXPOSURE), heard(kinds::VERDICT), from_sources(kinds::PICK), table(kinds::WAITING)]
+    vec![campaign, goal_axes, table(kinds::GOAL_AXES_AT), heard(kinds::CANDIDATE), cohort, from_sources(kinds::CASE), from_sources(kinds::FLAG), from_sources(kinds::FAMILY), from_sources(kinds::SOURCE), table(kinds::EXPOSURE), heard(kinds::VERDICT), from_sources(kinds::PICK), table(kinds::WAITING), from_sources(kinds::RUN)]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
@@ -107,6 +107,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::VERDICT_GET, form::VERDICT_ASK, form::VERDICTS),
         // The scoring's own read of an output's row; the body answers no caller but the pack's own body.
         VerbDecl::read(verbs::OUTPUT_DIGEST, form::OUTPUT_REF, form::OUTPUT_DIGEST),
+        // One run of the filler, kept by a commit of its own: a measure or a confirm that is cut keeps the runs
+        // it made. The body answers no caller but the pack's own body. A later run of the case stands beside it.
+        VerbDecl::write(verbs::RUN_KEEP, form::RUN_KEEP_ARGS, form::RUN_KEPT, REVERSIBLE_WORK, Undo::Unstated, &case_rows).calling(target::PORT, target::RUN),
         // A later cohort replaces one; a seal and a retirement are not taken back.
         VerbDecl::write(verbs::CASES_AUTHOR, form::AUTHOR_ARGS, form::COHORT_STATE, REVERSIBLE_WORK, Undo::Unstated, &case_rows),
         VerbDecl::write(verbs::CASES_SEAL, form::COHORT_REF, form::COHORT_STATE, REVERSIBLE_WORK, Undo::OneWay, &case_rows),
@@ -154,7 +157,7 @@ fn role_presets() -> Vec<RolePreset> {
     let steward: Vec<Name> = reads
         .iter()
         .cloned()
-        .chain([verbs::OPEN, verbs::CLOSE, verbs::FORK, verbs::WEAVE, verbs::MEASURE, verbs::OUTPUT_DIGEST, verbs::READY, verbs::PRUNE, verbs::MARK_INVALID])
+        .chain([verbs::OPEN, verbs::CLOSE, verbs::FORK, verbs::WEAVE, verbs::MEASURE, verbs::OUTPUT_DIGEST, verbs::RUN_KEEP, verbs::READY, verbs::PRUNE, verbs::MARK_INVALID])
         .chain([verbs::CASES_AUTHOR, verbs::CASES_SEAL, verbs::CASES_RETIRE, verbs::PICK_RECORD])
         .collect();
     let admin: Vec<Name> = steward.iter().cloned().chain([verbs::EXPOSE, verbs::CONFIRM, verbs::VERDICT_VOID, verbs::TRADEOFF, verbs::ADVANCE, verbs::CASES_AUDIT]).collect();

@@ -63,6 +63,63 @@ fn digest_of_the_output(call: &Call, place: Place, output: &core_pack_api::rows:
     }
 }
 
+/// The run of one version on one case, by a nested call of [`run_keep`]: it answers the kept run when one stands
+/// (the filler is asked for nothing), else it asks the filler and keeps the answer in a commit of its own. The
+/// nested call is made every time, also when this act is shown the kept row: an act that runs again makes the same
+/// calls in the same order. The call names every row its request is made from: the case's, the campaign's and
+/// the candidate's. When the nested act is done and its answer is not at hand, the kept row is read if this act
+/// is shown it; if not, the act is refused and, said again, reads the kept run.
+fn kept_run(call: &Call, place: Place, cohort: Id, run: RunRequest, candidate: &VersionHash) -> Result<Step<rows::RunRow>, Refusal> {
+    let key = rows::run_key(cohort, run.campaign, &run.version, &run.case);
+    let binds = vec![rows::case_key(cohort, &run.case), rows::campaign_key(run.campaign), rows::candidate_key(run.campaign, candidate)];
+    let input = core_pack_api::ActInput { place: call.is_own().then_some(place), args: super::encode(&rows::RunKeepArgs { cohort, run }), binds, ..core_pack_api::ActInput::default() }.encode();
+    let not_at_hand = || Refusal::new(words::FILLER_ANSWER_UNREADABLE, "a run of the filler is kept and its answer is not at hand in this act: said again, the act reads the kept run and asks the filler for no run it already made");
+    match call.core.call_verb(&crate::verbs::RUN_KEEP, &input) {
+        core_pack_api::InnerCall::Done(bytes) => postcard::from_bytes(&bytes).map(Step::Got).map_err(|_| not_at_hand()),
+        core_pack_api::InnerCall::Held(held) => Ok(Step::Wait(Answer::waiting_on(held))),
+        core_pack_api::InnerCall::DoneNotAtHand(_) => call.own_row(&key).map(|kept| stored(&kept, "a kept run's row").map(Step::Got)).unwrap_or_else(|| Err(not_at_hand())),
+        core_pack_api::InnerCall::Refused(refusal) => Err(refusal),
+    }
+}
+
+/// `experiment.run.keep`: one run of the target's filler, kept in this act's own commit under (campaign, cohort,
+/// version, case) and written from the case's source: it goes with the campaign's erase and with that source's. A run that is kept is
+/// answered as it stands and the filler is asked for nothing: a measure or a confirm that was cut pays for no run
+/// twice. It answers the pack's own body and nobody else. The run is bound to the case's row: a case that went
+/// with its source while the run was held is not run.
+pub(crate) fn run_keep(call: &Call, args: rows::RunKeepArgs) -> Result<Answer, Refusal> {
+    if call.core.calling_pack().as_ref() != Some(&crate::PACK) {
+        return Err(Refusal::new(words::NO_SUCH_ENTRY, "experiment.run.keep answers the pack's own scoring act and no other caller"));
+    }
+    let key = rows::run_key(args.cohort, args.run.campaign, &args.run.version, &args.run.case);
+    if let Some(kept) = call.own_row(&key) {
+        return done(&stored::<rows::RunRow>(&kept, "a kept run's row")?, Batch::new());
+    }
+    let (campaign_row, campaign) = campaign::load(call, args.run.campaign)?;
+    cases::load(call, args.cohort)?;
+    let filler = &campaign.target.filler;
+    let ran: Ran = match call.fill(target::PORT, target::RUN, filler, campaign_row.place, &args.run, Some(&rows::case_key(args.cohort, &args.run.case)))? {
+        Step::Got(ran) => ran,
+        Step::Wait(waiting) => return Ok(waiting),
+    };
+    // A run reports at most one measure for each axis a goal may have, and each axis once.
+    if ran.measures.len() > GOAL_AXES_MAX {
+        return Err(Refusal::new(words::CEILING_REACHED, format!("{filler} reported more than {GOAL_AXES_MAX} measures of one run (GOAL_AXES_MAX)")));
+    }
+    let mut measures: Vec<(Id, PartsPerMillion)> = Vec::new();
+    for measure in &ran.measures {
+        in_range(measure.value, filler)?;
+        let axis = rows::axis_id(&measure.axis);
+        if measures.iter().any(|(kept, _)| *kept == axis) {
+            return Err(Refusal::new(words::FILLER_ANSWER_UNREADABLE, format!("{filler} reported one axis twice for one run: each axis of a run is one measure")));
+        }
+        measures.push((axis, measure.value));
+    }
+    let kept = rows::RunRow { output: ran.output, measures, at: call.cx.at };
+    let batch = call.core.memory().put_table_row(call.view, call.kind(&kinds::RUN), &call.writer(), draft(key, kinds::RUN, campaign_row.place, &kept)?, &[args.run.case.clone()])?;
+    done(&kept, batch)
+}
+
 fn share(part: u64, of: u64) -> PartsPerMillion {
     ((part * u64::from(MILLION)) / of.max(1)).min(u64::from(MILLION)) as PartsPerMillion
 }
@@ -75,17 +132,17 @@ fn score(call: &Call, id: Id, place: Place, campaign: &CampaignRow, candidate: &
     let Scorer::Digest = campaign.scorer;
     let goal_axes = campaign::goal_axes(call, id, campaign)?;
     let found = cases::cases_of(call, cohort)?;
-    let (filler, thing) = (&campaign.target.filler, &campaign.target.thing);
+    let thing = &campaign.target.thing;
     let arms = [campaign.incumbent, *candidate];
     let (mut labelled, mut passed) = (0u64, [0u64; 2]);
     // For each axis the runs report: the sums of both versions over the matched pairs, and their count.
-    let mut measures: BTreeMap<String, ([u64; 2], u64)> = BTreeMap::new();
+    let mut measures: BTreeMap<Id, ([u64; 2], u64)> = BTreeMap::new();
     for case in &found {
-        let mut of_the_case: [BTreeMap<String, PartsPerMillion>; 2] = [BTreeMap::new(), BTreeMap::new()];
+        let mut of_the_case: [BTreeMap<Id, PartsPerMillion>; 2] = [BTreeMap::new(), BTreeMap::new()];
         for (arm, version) in arms.iter().enumerate() {
             let request = RunRequest { campaign: id, thing: thing.clone(), version: *version, case: case.source.clone() };
-            // The run is bound to the case's row: a case that went with its source while the run was held is not run.
-            let ran: Ran = match call.fill(target::PORT, target::RUN, filler, place, &request, Some(&rows::case_key(cohort, &case.source)))? {
+            // A run is made once: kept by the act that made it, and read here before the filler is asked.
+            let ran = match kept_run(call, place, cohort, request, candidate)? {
                 Step::Got(ran) => ran,
                 Step::Wait(waiting) => return Ok(Step::Wait(waiting)),
             };
@@ -96,16 +153,7 @@ fn score(call: &Call, id: Id, place: Place, campaign: &CampaignRow, candidate: &
                     Step::Wait(waiting) => return Ok(Step::Wait(waiting)),
                 }
             }
-            // A run reports at most one measure for each axis a goal may have, and each axis once.
-            if ran.measures.len() > GOAL_AXES_MAX {
-                return Err(Refusal::new(words::CEILING_REACHED, format!("{filler} reported more than {GOAL_AXES_MAX} measures of one run (GOAL_AXES_MAX)")));
-            }
-            for measure in ran.measures {
-                in_range(measure.value, filler)?;
-                if of_the_case[arm].insert(measure.axis, measure.value).is_some() {
-                    return Err(Refusal::new(words::FILLER_ANSWER_UNREADABLE, format!("{filler} reported one axis twice for one run: each axis of a run is one measure")));
-                }
-            }
+            of_the_case[arm] = ran.measures.into_iter().collect();
         }
         let [before, after] = of_the_case;
         for (axis, before) in before {
@@ -122,7 +170,7 @@ fn score(call: &Call, id: Id, place: Place, campaign: &CampaignRow, candidate: &
     for goal_axis in &goal_axes {
         let pair = match goal_axis.from {
             AxisFrom::Cases => (labelled > 0).then(|| [share(passed[0], labelled), share(passed[1], labelled)]),
-            AxisFrom::Run => measures.get(&goal_axis.name).map(|(sums, pairs)| sums.map(|sum| share(sum, pairs * u64::from(MILLION)))),
+            AxisFrom::Run => measures.get(&rows::axis_id(&goal_axis.name)).map(|(sums, pairs)| sums.map(|sum| share(sum, pairs * u64::from(MILLION)))),
             AxisFrom::Filler => {
                 let Some(axis_filler) = &campaign.axis_filler else { return Err(Refusal::new(words::GOAL_AXES_INVALID, "an axis comes from a filler and the campaign names none")) };
                 let mut values = [None, None];

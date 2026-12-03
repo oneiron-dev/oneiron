@@ -136,6 +136,7 @@ enum Args {
     Verdict(crate::forms::VerdictRef),
     VerdictAsk(crate::forms::VerdictAsk),
     Output(RowKey),
+    RunKeep(rows::RunKeepArgs),
     Pick(crate::forms::PickArgs),
 }
 
@@ -168,6 +169,8 @@ fn decode(name: &Name, bytes: &[u8]) -> Result<Args, Refusal> {
         Args::VerdictAsk(args(bytes, "the verdicts asked for")?)
     } else if name == &OUTPUT_DIGEST {
         Args::Output(args(bytes, "the output's row")?)
+    } else if name == &RUN_KEEP {
+        Args::RunKeep(args(bytes, "the run to keep")?)
     } else if name == &PICK_RECORD {
         Args::Pick(args(bytes, "the pick")?)
     } else {
@@ -228,6 +231,7 @@ impl CompiledBody for ExperimentBody {
             Args::Verdict(of) => scoring::tradeoff(&call, of),
             Args::VerdictAsk(ask) => done(&scoring::verdicts(&call, ask)?, Batch::new()),
             Args::Output(output) => scoring::output_digest(&call, output),
+            Args::RunKeep(run) => scoring::run_keep(&call, run),
             Args::Pick(pick) => scoring::pick(&call, pick),
         }
     }

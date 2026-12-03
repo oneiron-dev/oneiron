@@ -69,6 +69,8 @@ pub mod kinds {
     pub const GOAL_AXES_AT: Name = Name::new("experiment.goal_axes_at");
     /// One serving of a sealed cohort to a scoring act, written before any case is opened.
     pub const EXPOSURE: Name = Name::new("experiment.exposure");
+    /// One run the target's filler made of one version on one case of a cohort, kept so that it is asked once.
+    pub const RUN: Name = Name::new("experiment.run");
     /// One verdict: a candidate hash against an incumbent hash on one revision of the goal.
     pub const VERDICT: Name = Name::new("experiment.verdict");
     /// A step of the job that waits for a person's yes: the job opens no second ask for it.
@@ -108,6 +110,8 @@ pub mod verbs {
     /// a nested act: a body's view is the snapshot of its act's start and does not hold the row its fill just
     /// committed, and a nested act reads the vault as it stands then.
     pub const OUTPUT_DIGEST: Name = Name::new("experiment.output.digest");
+    /// One run of the target's filler, kept in a commit of its own. It answers the pack's own scoring act only.
+    pub const RUN_KEEP: Name = Name::new("experiment.run.keep");
     /// The pack's own job, and the verb of the same name a holder may call by hand.
     pub const ADVANCE: Name = Name::new("experiment.advance");
     /// The entry that hears a candidate or a verdict written or changed: only the core calls it. It runs the job's

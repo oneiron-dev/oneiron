@@ -53,6 +53,8 @@ pub mod names {
     /// The input of `experiment.output.digest`: the key of an output's row. Its answer: 32 bytes.
     pub const OUTPUT_REF: Name = Name::new("experiment.form.output_ref");
     pub const OUTPUT_DIGEST: Name = Name::new("experiment.form.output_digest");
+    pub const RUN_KEEP_ARGS: Name = Name::new("experiment.form.run_keep_args");
+    pub const RUN_KEPT: Name = Name::new("experiment.form.run_kept");
 }
 
 /// The content hash of one version of a thing, as the thing's own pack names it: 32 bytes. In postcard an array of
