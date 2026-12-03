@@ -51,8 +51,10 @@ One line was mended; the others are stopped by the core, by the port's forms or 
   entries refused"); it comes with the git transport, which waits for the core. A transport's answer is a list
   of files (a path and bytes): it cannot name a link. The archive reader's link rule is the ported one.
 - THE ADVISORY BEFORE A TAKE (old `skill_hub/doors.rs`, `import_skill_from_adapter`: the dependency list and the
-  advisory query by the hub's kind, before the write): NOT MENDED, open for a ruling. The brief gives
-  `hubs.take` no loss of its own; a lookup from a take makes every take an act under a guarded effect.
+  advisory query by the hub's kind, before the write; a local hub's packages get the static pass alone): NOT
+  MENDED in this run, for its minutes. The lookup is a guarded effect with the loss "a secret leaving": to
+  carry the old rule `hubs.take` and `hubs.update.settle` declare both, every take becomes an act the Gate may
+  hold, no role gives its power any more, and each door that takes (about twenty) changes with it.
 - A RETIRED HOLDER (old `skill_hub/source_custody.rs`: "source custody has been retired"): whether a taker's
   version was retired is the taker's to know; this pack keeps the holder link and cannot see its end (G85).
 - THE STAND-IN MARKETPLACE: NOT MENDED. The old code did speak to a marketplace over HTTP, and that client is
