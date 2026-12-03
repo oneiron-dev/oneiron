@@ -111,6 +111,9 @@ pub struct Reply {
     pub cut: Vec<Cut>,
     /// How many rows a floor withheld as no evidence (counted, never named).
     pub withheld_by_floor: u32,
+    /// How many claims the status gate withheld because their body does not decode (counted, never named: a row
+    /// whose body the reader's reply cannot read is named nowhere).
+    pub withheld_unreadable: u32,
     /// Nothing served: the reason and its hint.
     pub empty: Option<Empty>,
     /// Each read made, with how many hits it gave the reader.
@@ -158,6 +161,9 @@ pub enum Why {
     /// The rows asked (0, no cut, or more than the ceiling) met the ceiling of the code: at most `at_most` rows are
     /// served, and more stood.
     RowsCeiling { at_most: u32 },
+    /// The reader's budget, in o200k_base tokens, cut every row that bore on the question: none is served, and
+    /// each is named in `cut`.
+    ReaderBudget { tokens: u64 },
 }
 
 /// The reads of a plan.

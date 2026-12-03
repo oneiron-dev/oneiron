@@ -84,8 +84,8 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     let mut why = Vec::new();
     let mut reads = Vec::new();
     let mut found: BTreeMap<RowKey, Candidate> = BTreeMap::new();
-    // The claims the status gate kept out of every read, each with its reason (`status_cut`).
-    let mut gated: BTreeMap<RowKey, CutWhy> = BTreeMap::new();
+    // The claims the status gate kept out of every read, each with its reason (`status_gate`).
+    let mut gated: BTreeMap<RowKey, Gated> = BTreeMap::new();
     // The kinds asked (old `memory/recall/selection.rs`): a list that names turns and not messages also reads
     // messages, to come back as their turns.
     let asked_kinds = AskedKinds::new((!args.kinds.is_empty()).then(|| args.kinds.iter().map(|kind| kind.as_str().to_owned()).collect()));
@@ -158,10 +158,10 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     let abstain_question = AbstainQuestion { text: (!question.is_empty()).then_some(question), has_vector: args.vector.is_some(), space: &space, anomalous_repeat_run: ANOMALOUS_REPEAT_RUN, min_gap_ratio: MIN_VECTOR_SCORE_GAP_RATIO };
     let kinds_of: HashMap<&RowKey, &str> = found.iter().map(|(key, c)| (key, c.row.kind.as_str())).collect();
     if reply_abstains(&candidates, &raw_scores, &SpaceEvidence::default(), abstain_question, &keys.floors, |key| kinds_of.get(key).copied()) {
-        let cut = gated.into_iter().map(|(key, why)| Cut { key, why }).collect();
+        let (cut, withheld_unreadable) = cut_of_the_gate(gated);
         // A ceiling a read met is named after the reason of the mark.
         let why = std::iter::once(Why::NoEvidence).chain(why.into_iter().filter(|why| matches!(why, Why::ReadCeiling { .. }))).collect();
-        return Ok(Reply { mark: Mark::Abstained, why, effort: effort.name().into(), reads, cut, run: None, empty: Some(empty_of(EmptyReason::BelowThreshold)), ..Reply::default() });
+        return Ok(Reply { mark: Mark::Abstained, why, effort: effort.name().into(), reads, cut, withheld_unreadable, run: None, empty: Some(empty_of(EmptyReason::BelowThreshold)), ..Reply::default() });
     }
     let mut withheld = 0_u32;
     found.retain(|_, c| {
@@ -183,8 +183,8 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
         let row = &found[input.id].row;
         let learned = row.stamp.when.0 / 1000;
         input.recency = recency(now_secs, learned, keys.half_life_days(row.kind.as_str()));
-        // The read-side decay of a claim, once, after the blend: closed is zero; a body that does not decode is
-        // a row out of the scope that fails no read (#10363), so it keeps the neutral factor.
+        // The read-side decay of a claim, once, after the blend: closed is zero (a claim whose body does not decode
+        // never comes this far: the status gate withheld it).
         if input.id.table == TABLE_CLAIM
             && let Some(claim) = row.read::<ClaimBody>()
         {
@@ -214,7 +214,7 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     let considered = order.len();
     let pass_over = skip.map_or(0, |s| s.0);
     let mut served = Vec::new();
-    let mut cut: Vec<Cut> = gated.into_iter().map(|(key, why)| Cut { key, why }).collect();
+    let (mut cut, withheld_unreadable) = cut_of_the_gate(gated);
     for (place, m) in order.iter().enumerate().skip(pass_over) {
         let (key, c, signals, _) = &ranked[m.row];
         if place - pass_over >= rows_wanted && rows_wanted != 0 {
@@ -233,7 +233,7 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     let empty = empty_reason(!served.is_empty(), None, considered).map(empty_of);
     let mark = if why.is_empty() { Mark::Full } else { Mark::Degraded };
     let text = form.map(|form| render::rows_in_form(form, &served)).transpose()?;
-    Ok(Reply { mark, why, effort: effort.name().into(), rows: served, cut, withheld_by_floor: withheld, empty, reads, run: None, text, handle: None })
+    Ok(Reply { mark, why, effort: effort.name().into(), rows: served, cut, withheld_by_floor: withheld, withheld_unreadable, empty, reads, run: None, text, handle: None })
 }
 
 fn check_ceilings(args: &AskArgs) -> Result<(), Refusal> {
@@ -259,7 +259,7 @@ fn check_ceilings(args: &AskArgs) -> Result<(), Refusal> {
 /// which go to `gated` with their reason.
 /// It stops at the fold cap (its first limit times `PER_SCAN_CAP_FACTOR`); stopped there still short, it names the
 /// ceiling in `why`.
-fn read_until_enough(core: &dyn CoreCalls, view: &dyn View, mut query: Query, wanted: usize, wants: &dyn Fn(&Row) -> bool, gated: &mut BTreeMap<RowKey, CutWhy>, (read, why): (Read, &mut Vec<Why>)) -> Vec<((RowKey, Row), f32)> {
+fn read_until_enough(core: &dyn CoreCalls, view: &dyn View, mut query: Query, wanted: usize, wants: &dyn Fn(&Row) -> bool, gated: &mut BTreeMap<RowKey, Gated>, (read, why): (Read, &mut Vec<Why>)) -> Vec<((RowKey, Row), f32)> {
     let fold_cap = query.limit.saturating_mul(PER_SCAN_CAP_FACTOR);
     loop {
         let found = core.memory().plain_search(view, &query);
@@ -281,7 +281,7 @@ fn read_until_enough(core: &dyn CoreCalls, view: &dyn View, mut query: Query, wa
 /// (`proximity_weights`), ties by the distance from the window's middle, then by key; the best `limit` are kept.
 /// Each table is read up to `TIME_READ_ROWS_AT_MOST` rows in key order (a read ordered by time, nearest first, is
 /// not a read of the core: G11); a table that fills it names the ceiling in `why`.
-fn read_by_learned_time(core: &dyn CoreCalls, view: &dyn View, from_ms: Option<u64>, until_ms: Option<u64>, now_ms: u64, kinds: &[core_pack_api::base::register::Name], wants: &dyn Fn(&Row) -> bool, limit: usize, gated: &mut BTreeMap<RowKey, CutWhy>, why: &mut Vec<Why>) -> Vec<(RowKey, Row, f32)> {
+fn read_by_learned_time(core: &dyn CoreCalls, view: &dyn View, from_ms: Option<u64>, until_ms: Option<u64>, now_ms: u64, kinds: &[core_pack_api::base::register::Name], wants: &dyn Fn(&Row) -> bool, limit: usize, gated: &mut BTreeMap<RowKey, Gated>, why: &mut Vec<Why>) -> Vec<(RowKey, Row, f32)> {
     let filter = Filter { kinds: kinds.to_vec(), inside: None, written: Window { from: from_ms.map(Moment), until: until_ms.map(Moment) } };
     let now = now_ms / 1000;
     let anchor = (from_ms.unwrap_or(0) / 1000, until_ms.map_or(now, |until| until / 1000));
@@ -306,35 +306,60 @@ fn read_by_learned_time(core: &dyn CoreCalls, view: &dyn View, from_ms: Option<u
     scores.into_iter().filter_map(|scored| rows.remove(&scored.row).map(|row| (scored.row, row, scored.score))).collect()
 }
 
+/// What the status gate makes of a claim it keeps out.
+#[derive(Clone, Copy)]
+pub(super) enum Gated {
+    /// Not served; its key goes to `cut` with this reason.
+    Cut(CutWhy),
+    /// Its body does not decode: not served, counted in `withheld_unreadable`, named nowhere, and no read fails.
+    Unreadable,
+}
+
 /// The status gate (old `crates/oneiron/src/pipeline/filters.rs` 23 to 156 and `claim/source_trust.rs`
 /// `claim_surfaceable`): a claim the vault no longer believes (replaced or withdrawn) or has not approved is never
-/// served. It is judged as each read hands it in, before any floor, blend or limit, so it takes no row's place; its
-/// key goes to `cut` with its reason. A row that is no claim passes, and so does a claim body that does not decode
-/// (a row out of the scope fails no read, #10363).
-pub(super) fn status_cut(key: &RowKey, row: &Row) -> Option<CutWhy> {
+/// served. It is judged as each read hands it in, before any floor, blend or limit, so it takes no row's place. A
+/// claim whose body does not decode is kept out too, fail-closed as the old gate (`filters.rs` 26 to 28): a row out
+/// of the scope fails no read (#10363) and is not served. A row that is no claim passes (`None`).
+pub(super) fn status_gate(key: &RowKey, row: &Row) -> Option<Gated> {
     if key.table != TABLE_CLAIM {
         return None;
     }
-    let claim = row.read::<ClaimBody>()?;
+    let Some(claim) = row.read::<ClaimBody>() else { return Some(Gated::Unreadable) };
     match (claim.belief, claim.approval) {
-        (BeliefState::Replaced, _) => Some(CutWhy::Replaced),
-        (BeliefState::Withdrawn, _) => Some(CutWhy::Withdrawn),
+        (BeliefState::Replaced, _) => Some(Gated::Cut(CutWhy::Replaced)),
+        (BeliefState::Withdrawn, _) => Some(Gated::Cut(CutWhy::Withdrawn)),
         (BeliefState::Believed, ApprovalState::Approved) => None,
-        (BeliefState::Believed, _) => Some(CutWhy::NotApproved),
+        (BeliefState::Believed, _) => Some(Gated::Cut(CutWhy::NotApproved)),
     }
 }
 
-fn passes_status_gate(key: &RowKey, row: &Row, gated: &mut BTreeMap<RowKey, CutWhy>) -> bool {
-    let Some(why) = status_cut(key, row) else { return true };
-    gated.insert(key.clone(), why);
+fn passes_status_gate(key: &RowKey, row: &Row, gated: &mut BTreeMap<RowKey, Gated>) -> bool {
+    let Some(gate) = status_gate(key, row) else { return true };
+    gated.insert(key.clone(), gate);
     false
+}
+
+/// The keys the status gate names in `cut`, with their reasons, and how many claims it withheld unread.
+pub(super) fn cut_of_the_gate(gated: BTreeMap<RowKey, Gated>) -> (Vec<Cut>, u32) {
+    let mut unreadable = 0_u32;
+    let cut = gated
+        .into_iter()
+        .filter_map(|(key, gate)| match gate {
+            Gated::Cut(why) => Some(Cut { key, why }),
+            Gated::Unreadable => {
+                unreadable += 1;
+                None
+            }
+        })
+        .collect();
+    (cut, unreadable)
 }
 
 /// A message hit folds into its turn (old `crates/oneiron/src/pipeline/execution/channels/turn_fold.rs`, by
 /// `turn_fold`): the turn takes the message's place with the better score on each read; one reply never holds both. A
 /// message whose turn the reader is not given, or the kinds asked do not admit, stands as itself; when the kinds asked
 /// name turns and not messages, it comes back as its turn or not at all.
-fn fold_into_turns(core: &dyn CoreCalls, view: &dyn View, found: &mut BTreeMap<RowKey, Candidate>, asked: &AskedKinds, gated: &mut BTreeMap<RowKey, CutWhy>) {
+fn fold_into_turns(core: &dyn CoreCalls, view: &dyn View, found: &mut BTreeMap<RowKey, Candidate>, asked: &AskedKinds, gated: &mut BTreeMap<RowKey, Gated>) {
     let mut keys: Vec<RowKey> = found.keys().cloned().collect();
     let mut place: HashMap<RowKey, usize> = keys.iter().cloned().enumerate().map(|(index, key)| (key, index)).collect();
     let mut turns: HashMap<usize, Row> = HashMap::new();
