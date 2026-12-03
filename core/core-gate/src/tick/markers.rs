@@ -286,32 +286,23 @@ fn takes_words_back(view: &dyn core_rows::store::View, ask: &AskRow) -> bool {
 /// The packs' need MR18-1 (the design's rule "an erase leaves nothing", step 3, 1.5): an erase whose ask settled is
 /// taken on FIRST, and so is a held redaction ([`takes_words_back`]), so a yes given between the Owner's confirm of
 /// one and this tick is read after its mark is in the store, and a held act whose chain read the row ends dropped
-/// below with nothing sent. One with a go that did not end in this pass (its resume refused with nothing written, its
-/// marker kept) holds back every go that takes no words back to a later pass, where it is tried first again; drops,
-/// denials and the other erases still run. The limit: while such an erase fails at every pass, no yes resumes (the
-/// safe side: nothing leaves, and its refusal is reported at each tick).
+/// below with nothing sent. The limit, open: an erase whose go did not end in this pass (its resume refused with
+/// nothing written, its marker kept) holds no other go back, so a yes read after it may still resume an act that
+/// read the row; holding every go back instead would stall every yes of the vault for as long as that erase cannot
+/// land (a pack removed while its erase is held), so it is not done here.
 fn settled_asks(gate: &mut Gate, pass: &mut Pass<'_>) {
     let view = gate.store.snapshot();
     let ask_of = |marker: &Marker| Id::from_stored(&marker.key).and_then(|id| core_checkin::read_ask(&view, AskId(id)).ok()).map(|(ask, _)| ask);
     let (first, then): (Vec<_>, Vec<_>) = gate.store.markers(&core_checkin::WORK_SETTLED).into_iter().map(|marker| (ask_of(&marker), marker)).partition(|(ask, _)| ask.as_ref().is_some_and(|ask| takes_words_back(&view, ask)));
     drop(view);
-    let first = first.into_iter().map(|(ask, marker)| (true, ask, marker));
-    let mut held_back = false;
-    for (takes_back, ask, marker) in first.chain(then.into_iter().map(|(ask, marker)| (false, ask, marker))) {
-        let go = ask.as_ref().is_some_and(is_go);
-        if held_back && go && !takes_back {
-            continue;
-        }
+    for (_, marker) in first.into_iter().chain(then) {
         if !pass.take() {
             return;
         }
         match settle_one(gate, &marker, pass) {
             Ok(true) => pass.drained(1),
-            Ok(false) => held_back |= takes_back && go,
-            Err(r) => {
-                held_back |= takes_back && go;
-                pass.refuse(r)
-            }
+            Ok(false) => {}
+            Err(r) => pass.refuse(r),
         }
     }
 }
