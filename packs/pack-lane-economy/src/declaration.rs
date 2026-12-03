@@ -120,13 +120,15 @@ fn declared_verbs() -> Vec<VerbDecl> {
 }
 
 /// The Setting keys: the policy of a lane, at the lane's project and nowhere else (the brief: place, the lane's
-/// project). A lane exists where `lane.allowance` is set.
+/// project), and the vault's one list of managed offers. A lane exists where `lane.allowance` is set.
 /// None is risky: a lane's seconds are no money (the pack's brief, ruling (a)).
 fn declared_keys() -> Vec<KeyDecl> {
     let at_the_lane = [PlaceKind::Project];
     let key = |name: Name, default: Value| KeyDecl::new(name, default.clone(), default, CompareRule::NotComparable).at(&at_the_lane);
     let int = |name: Name, n: i64| key(name, Value::Int(n));
     vec![
+        // The ruling, fail closed vault-wide: a hook at any place reads this one list, so it is set at the vault only.
+        KeyDecl::new(keys::MANAGED_OFFERS, Value::List(Vec::new()), Value::List(Vec::new()), CompareRule::NotComparable).at(&[PlaceKind::Vault]),
         key(keys::OFFERS, Value::List(Vec::new())),
         // 0 reads as "no lane" (a key that is not set until set is need G193).
         int(keys::PERIOD, 0),

@@ -91,10 +91,14 @@ pub mod gpu {
     pub const ORDER_PLACE_OPEN: Name = Name::new("gpu.order.place_open");
 }
 
-/// Its Setting keys: the policy of a lane, at the lane's project.
+/// Its Setting keys: the policy of a lane, at the lane's project; and the one list of managed offers, at the vault.
 pub mod keys {
     use core_pack_api::base::register::Name;
+    /// The offers this lane manages: each must also stand in [`MANAGED_OFFERS`].
     pub const OFFERS: Name = Name::new("lane.offers");
+    /// Every offer any lane of the vault manages: ONE list, at the vault and nowhere else. The hook judges every order
+    /// by it, whatever the order's place.
+    pub const MANAGED_OFFERS: Name = Name::new("lane.managed_offers");
     pub const PERIOD: Name = Name::new("lane.period");
     pub const ALLOWANCE: Name = Name::new("lane.allowance");
     pub const RUNGS: Name = Name::new("lane.rungs");
@@ -164,9 +168,16 @@ pub mod words {
     pub const REVIEWER_NOT_INDEPENDENT: Name = Name::new("lane.reviewer_not_independent");
     /// An order on an offer `lane.offers` names that is no claim of that lane.
     pub const OFFER_MANAGED: Name = Name::new("lane.offer_managed");
+    /// An offer `lane.offers` names that `lane.managed_offers` at the vault does not hold: no lane manages it.
+    pub const OFFER_MANAGED_BY_NO_LANE: Name = Name::new("lane.offer_managed_by_no_lane");
+    /// A seat names an id that is no project under the lane's project.
+    pub const FAMILY_NOT_UNDER_LANE: Name = Name::new("lane.family_not_under_lane");
+    /// The seats of the lane's project could not be read: a review is not confirmed unread.
+    pub const SEATS_UNREADABLE: Name = Name::new("lane.seats_unreadable");
     pub const ALL: &[Name] = &[
         INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_LANE, POLICY_REFUSED, NO_SEAT_FREE, PINNED_SEAT_IS_OWNERS, NO_SUCH_SEAT, SEAT_STANDS, NO_SUCH_ARM, NO_ROOM, DIVISION_REFUSED,
         ARM_SHAPE, ADMIT_REFUSED, RUNG_STATE, FORECAST_LATE, FORECAST_REFUSED, REVIEWER_NOT_INDEPENDENT, OFFER_MANAGED,
+        OFFER_MANAGED_BY_NO_LANE, FAMILY_NOT_UNDER_LANE, SEATS_UNREADABLE,
     ];
 }
 

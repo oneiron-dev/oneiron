@@ -54,6 +54,12 @@ fn set_at(vault: &mut Vault, lane: Place, key: Name, value: Value) {
     vault.done_or_confirmed(answer, &SET);
 }
 
+/// The Owner sets a key of the whole vault with the core's own verb, in an act at the vault's place.
+fn set_at_the_vault(vault: &mut Vault, key: Name, value: Value) {
+    let answer = vault.owner_answer(SET, &SlotValue { key, place: SettingPlace::Vault, value }, core_vault::log::log_place());
+    vault.done_or_confirmed(answer, &SET);
+}
+
 fn ints(values: &[i64]) -> Value {
     Value::List(values.iter().map(|n| Value::Int(*n)).collect())
 }
@@ -549,12 +555,13 @@ fn the_leads_verdict_is_one_write_a_hold_keeps_the_rung_open_once_a_kill_scores_
     assert_eq!((open[0].arm, open[0].row.supersedes, open[0].row.first_allowance.clone()), (rerun.arm, Some(first), None));
 }
 
-/// Sentence 3, its second half, and sentence 9's "the owner locked out": an order with no claim that names a
-/// machine whose offer `lane.offers` names is skipped with `lane.offer_managed`, the Owner's own too; the same
-/// order on an offer no lane names runs; the Owner takes the offer back from the lane by one Setting, and his next
-/// order with no claim on it runs.
+/// Sentence 3, its second half, and sentence 9's "the owner locked out": an order with no claim that could land on
+/// an offer of the vault's one list `lane.managed_offers` is skipped with `lane.offer_managed`, naming that offer,
+/// the Owner's own too and wherever it is placed (the ruling, fail closed vault-wide); the same order bound to an
+/// offer no lane names runs; a lane's own list lies inside the vault's; the Owner takes the offer back by one
+/// Setting, and his next order with no claim on it runs.
 #[test]
-fn an_order_with_no_claim_that_could_land_on_an_offer_lane_offers_names_is_skipped_and_one_bound_to_offers_no_lane_names_runs_whatever_it_wishes() {
+fn an_order_with_no_claim_that_could_land_on_a_managed_offer_of_the_vault_is_skipped_at_any_place_and_one_bound_to_offers_no_lane_names_runs_whatever_it_wishes() {
     use pack_gpu_jobs::forms::{DeviceClaim, Limits, NETWORK_NONE, OrderClass, OrderOutcome, PlaceArgs, Request, Sharing, Wait, Wishes, WorkloadPin, WorkloadRef};
     use pack_gpu_jobs::verbs as gpu;
     let mut vault = Vault::open(Build::default().with_pack(pack_gpu_jobs::declaration(), pack_gpu_jobs::body()).with_pack(declaration(), body()));
@@ -564,7 +571,14 @@ fn an_order_with_no_claim_that_could_land_on_an_offer_lane_offers_names_is_skipp
     make_it_a_lane(&mut vault, lane);
     let machine = |n: u8| Id::of(Purpose::new("lane.test_machine"), &[&[n]]);
     let (managed, plain) = (machine(1), machine(2));
-    set_at(&mut vault, lane, keys::OFFERS, Value::List(vec![Value::Text(offer_of_machine(&managed))]));
+    let offers = |machines: &[Id]| Value::List(machines.iter().map(|m| Value::Text(offer_of_machine(m))).collect());
+    set_at_the_vault(&mut vault, keys::MANAGED_OFFERS, offers(&[managed]));
+    set_at(&mut vault, lane, keys::OFFERS, offers(&[managed]));
+    let skipped_naming = |answer, offer: &Id| {
+        let skipped = refused(answer);
+        assert_eq!(skipped.word, Name::new("gate.skipped_by_hook"));
+        assert!(skipped.why.starts_with(words::OFFER_MANAGED.as_str()) && skipped.why.contains(&offer_of_machine(offer)), "the hook's word and the offer: {}", skipped.why);
+    };
 
     let device = DeviceClaim { kind: Name::new("gpu"), count: 1, memory_mib: 16_000, features: Vec::new(), sharing: Sharing::Exclusive };
     let request = Request { threads: 4, memory_mib: 8_000, disk_mib: 1_000, devices: vec![device], tools: Vec::new(), whole_machine: false };
@@ -588,33 +602,40 @@ fn an_order_with_no_claim_that_could_land_on_an_offer_lane_offers_names_is_skipp
     // The Owner's own order bound to the managed offer, and one that names nothing (it could land on the managed
     // offer: `gpu` chooses after the hook): both skipped; no order is stored.
     for asked in [order(Some(managed), None), order(None, None)] {
-        let skipped = refused(vault.owner_answer(gpu::ORDER_PLACE, &asked, lane));
-        assert_eq!(skipped.word, Name::new("gate.skipped_by_hook"));
-        assert_eq!(skipped.why, words::OFFER_MANAGED.to_string(), "the hook's word");
+        skipped_naming(vault.owner_answer(gpu::ORDER_PLACE, &asked, lane), &managed);
     }
     // A wish binds nothing: an order that only wishes for a plain machine is judged by where it could land.
-    assert_eq!(refused(vault.owner_answer(gpu::ORDER_PLACE, &order(None, Some(plain)), lane)).why, words::OFFER_MANAGED.to_string());
+    skipped_naming(vault.owner_answer(gpu::ORDER_PLACE, &order(None, Some(plain)), lane), &managed);
     assert_eq!(orders(&mut vault), 0, "nothing was placed where a managed offer could take it");
     // An order bound to an offer no lane names runs, also when it wishes for the managed one.
     let placed: OrderOutcome = vault.owner(gpu::ORDER_PLACE, &order(Some(plain), Some(managed)), lane);
     assert_eq!(orders(&mut vault), 1);
     // A lane whose other keys are out of range still manages its offers (the hook fails closed).
     set_at(&mut vault, lane, keys::RULE, Value::List(vec![Value::Name(Name::new("no_such_rule"))]));
-    assert_eq!(refused(vault.owner_answer(gpu::ORDER_PLACE, &order(None, None), lane)).why, words::OFFER_MANAGED.to_string());
+    skipped_naming(vault.owner_answer(gpu::ORDER_PLACE, &order(None, None), lane), &managed);
     set_at(&mut vault, lane, keys::RULE, Value::List(vec![Value::Name(Name::new("payoff"))]));
     // The offer's text is the machine's id as `gpu.offer` keys it.
     assert_eq!(offer_of_machine(&managed), core_pack_api::base::hex::encode(&RowKey::by_id(Name::new("gpu.offer"), managed).key));
-    // Only a lane manages offers: at a project where no lane stands, the same Setting stops no order.
+    // The managed offers are the vault's: at a project where no lane stands, an order that binds no machine could
+    // land on the managed offer and is skipped too; one bound to a plain machine runs there.
     let elsewhere = vault.start_project("no lane", world());
-    set_at(&mut vault, elsewhere, keys::OFFERS, Value::List(vec![Value::Text(offer_of_machine(&managed))]));
     let WorkloadRef { workload: there } = vault.owner(gpu::WORKLOAD_PIN, &pin, elsewhere);
-    let _: OrderOutcome = vault.owner(gpu::ORDER_PLACE, &PlaceArgs { workload: there, ..order(None, None) }, elsewhere);
+    skipped_naming(vault.owner_answer(gpu::ORDER_PLACE, &PlaceArgs { workload: there, ..order(None, None) }, elsewhere), &managed);
+    let _: OrderOutcome = vault.owner(gpu::ORDER_PLACE, &PlaceArgs { workload: there, ..order(Some(plain), None) }, elsewhere);
     assert_eq!(orders(&mut vault), 2);
-    // The Owner takes the offer back by one Setting; his next order with no claim on it runs.
-    set_at(&mut vault, lane, keys::OFFERS, Value::List(Vec::new()));
+    // A lane's list lies inside the vault's: an offer the lane names that the vault's list does not hold is managed
+    // by no lane, and the lane's acts say so.
+    set_at(&mut vault, lane, keys::OFFERS, offers(&[managed, plain]));
+    let outside = refused(vault.owner_answer(verbs::GET, &Nothing {}, lane));
+    assert_eq!(outside.word, words::OFFER_MANAGED_BY_NO_LANE);
+    assert!(outside.why.contains(&offer_of_machine(&plain)), "the offer no lane manages is named: {}", outside.why);
+    set_at(&mut vault, lane, keys::OFFERS, offers(&[managed]));
+    // The Owner takes the offer back by one Setting; his next order with no claim on it runs, at the lane and elsewhere.
+    set_at_the_vault(&mut vault, keys::MANAGED_OFFERS, Value::List(Vec::new()));
     let back: OrderOutcome = vault.owner(gpu::ORDER_PLACE, &order(Some(managed), None), lane);
     assert_ne!(back.order, placed.order);
-    assert_eq!(orders(&mut vault), 3);
+    let _: OrderOutcome = vault.owner(gpu::ORDER_PLACE, &PlaceArgs { workload: there, ..order(None, None) }, elsewhere);
+    assert_eq!(orders(&mut vault), 4);
 }
 
 /// The admit's rules of the old door: the arm holds one rung-1 cap from its admit, in its family's floor; the same
