@@ -1,6 +1,6 @@
 //! The sentences of the gate (the brief's section 6) that pass on the core as it is, the parts of the others that
-//! can be shown, and the four every pack owes. What is NOT PASSED (G15, G76, HEALTH-RANDOM, HEALTH-TRY-ROW,
-//! agent-dispatch, tasks; see NOTES.md) has no test standing in for it.
+//! can be shown, and the four every pack owes. What is NOT PASSED (G15, G76, HEALTH-TRY-ROW, agent-dispatch; see
+//! NOTES.md) has no test standing in for it.
 
 use super::*;
 use core_pack_api::decls::grant::roles;
@@ -43,10 +43,11 @@ fn switch_off(vault: &mut Vault) {
 }
 
 /// The pack is installed and used with no step by hand: a person seals a try that names a doubt, and the check the
-/// doubt asks stands from that act on, at rate 1 (old `audit.rs`, the confession recheck); the draw's job fires and,
-/// with no random value (HEALTH-RANDOM), stamps no seal: a seal with no doubt stays open to a later, real draw.
+/// doubt asks stands from that act on, at rate 1 (old `audit.rs`, the confession recheck); the draw's job fires and
+/// draws each seal once by the act's random bytes at the rate in force in its own act (the default, 50 per mille),
+/// stamped on the check with the sample it drew by; the doubt's check stays as it was (FIX 2957).
 #[test]
-fn installed_a_doubt_is_asked_in_the_act_that_seals_and_the_job_stamps_no_seal_without_a_random_value() {
+fn installed_a_doubt_is_asked_in_the_act_that_seals_and_the_job_draws_each_seal_once_at_the_rate_in_force() {
     let mut vault = with_health();
     let (first, second) = (ended_try(&mut vault, None, "first", true), ended_try(&mut vault, None, "second", false));
     let sealed: Sealed = owner_write(&mut vault, verbs::SEAL_CONFESS, &first, home());
@@ -54,10 +55,15 @@ fn installed_a_doubt_is_asked_in_the_act_that_seals_and_the_job_stamps_no_seal_w
     let asked = rows_of_checks(&mut vault);
     draw_at_the_next_firing(&mut vault);
     let checks = rows_of_checks(&mut vault);
-    assert_eq!(checks, asked, "the draw's firing stamps nothing");
+    assert_eq!(checks.len(), 2);
+    for (check, before) in checks.iter().zip(&asked) {
+        assert_eq!((check.draw, &check.completions), (before.draw, &before.completions), "the doubt's check is left as it was");
+        let audit = check.audit.expect("the draw stamps each seal once");
+        let sample = audit.sample.expect("stamped with the sample it drew by");
+        assert_eq!((audit.rate_per_mille, audit.for_doubt, audit.at_random), (50, false, sample < 50));
+    }
     let draw = checks.iter().find(|c| c.try_id == first.try_id).and_then(|c| c.draw).expect("the doubt asked a check");
     assert_eq!((draw.for_doubt, draw.at_random, draw.rate_per_mille, draw.sample), (true, false, 1_000, None));
-    assert_eq!(checks.iter().find(|c| c.try_id == second.try_id).map(|c| c.draw), Some(None), "no stamp closes a seal to a real draw");
     assert!(vault.stored_rows().iter().any(|(k, _)| k == &record_key(RecordId(sealed.seal))));
 }
 
@@ -134,9 +140,56 @@ fn after_a_close_and_a_reopen_a_tick_stamps_nothing_and_a_replay_of_one_confess_
     assert_eq!(rows_of_checks(&mut vault), first, "and writes no second row");
     let seals = vault.stored_rows().into_iter().filter(|(k, r)| k.table == TABLE_RECORD && r.kind == kinds::SEAL).count();
     assert_eq!(seals, 1);
+}
+
+/// Sentence 5, whole, and the rate 1,000 per mille: after a close and a reopen ONE tick draws each seal once, every
+/// one picked at that rate; a later firing draws no seal already drawn; a replay of one draw act (one call id told
+/// twice) answers the first answer and writes no second check.
+#[test]
+fn after_a_close_and_a_reopen_one_tick_draws_each_seal_once_and_a_replay_of_the_draw_writes_no_second_check() {
+    let mut vault = with_health();
+    done(vault.set(None, keys::AUDIT_RATE, Value::Int(1_000)), &keys::AUDIT_RATE);
+    for (name, doubt) in [("x", true), ("y", false)] {
+        let args = ended_try(&mut vault, None, name, doubt);
+        owner_write::<_, Sealed>(&mut vault, verbs::SEAL_CONFESS, &args, home());
+    }
     vault.reopen();
     draw_at_the_next_firing(&mut vault);
-    assert_eq!(rows_of_checks(&mut vault), first, "the draw stamps nothing without a random value");
+    let drawn = rows_of_checks(&mut vault);
+    assert_eq!(drawn.len(), 2);
+    assert!(drawn.iter().all(|c| c.audit.is_some_and(|a| a.at_random && a.rate_per_mille == 1_000 && a.sample.is_some_and(|s| s < 1_000))), "{drawn:?}");
+    draw_at_the_next_firing(&mut vault);
+    assert_eq!(rows_of_checks(&mut vault), drawn, "a seal already drawn is not drawn again");
+    let args = ended_try(&mut vault, None, "z", false);
+    owner_write::<_, Sealed>(&mut vault, verbs::SEAL_CONFESS, &args, home());
+    let frame = ActInput { args: postcard::to_allocvec(&DrawArgs {}).expect("plain data"), ..ActInput::default() }.encode();
+    let tell = |vault: &mut Vault| -> Drawn {
+        let answer = vault.host().call_with_this_machines_key(CallId::of(&[b"one draw"]), verbs::SEAL_DRAW, frame.clone(), home());
+        decode(&done(answer.expect("this machine keeps the Owner's key"), &verbs::SEAL_DRAW).0)
+    };
+    let once = tell(&mut vault);
+    assert_eq!((once.seals, once.at_random, once.rate_per_mille), (1, 1, 1_000), "the new seal alone is drawn");
+    let checks = rows_of_checks(&mut vault);
+    assert_eq!(tell(&mut vault), once, "the replay answers the first answer");
+    assert_eq!(rows_of_checks(&mut vault), checks, "and writes no second check");
+}
+
+/// Sentence 4, whole: a flaw a RANDOM audit found counts by the rate stamped on its check row at the draw, also
+/// after `health.audit.rate` was changed between the draw and the completion (old `audit.rs`: the rate frozen on
+/// the draw).
+#[test]
+fn a_flaw_a_random_audit_found_counts_by_the_rate_stamped_at_the_draw_after_the_rate_changed() {
+    let mut vault = with_health();
+    done(vault.set(None, keys::AUDIT_RATE, Value::Int(1_000)), &keys::AUDIT_RATE);
+    let (sealed, agent) = sealed_by_a_member(&mut vault, "audited");
+    draw_at_the_next_firing(&mut vault);
+    done(vault.set(None, keys::AUDIT_RATE, Value::Int(400)), &keys::AUDIT_RATE);
+    let complete = CompleteArgs { seal: sealed.seal, flaw_present: vec![true, false], pin: Id::of(TEST, &[b"pin"]), audit: true };
+    let checked: Checked = owner_write(&mut vault, verbs::CHECK_COMPLETE, &complete, home());
+    assert_eq!((checked.rate_per_mille, checked.hidden_flaws), (1_000, 1));
+    let found: Findings = vault.owner(verbs::FINDINGS, &FindingsArgs { agent }, home());
+    assert_eq!(found.checks, vec![FindingSeen { seal: sealed.seal, flaws: 1, rate_per_mille: 1_000 }]);
+    assert_eq!(found.weighted_flaws_milli, 1_000, "one flaw over the stamped 1,000 per mille, not over 400 (2,500)");
 }
 
 /// A part of sentence 4 (the whole waits for HEALTH-RANDOM: only a random audit weighs by the rate): the check a
@@ -194,7 +247,7 @@ fn with_the_pack_switched_off_an_erase_of_a_seal_leaves_no_word_and_no_check() {
 
 /// The draw's part of sentence 9: no verb of the pack declares money (no hold on a line is ever taken), it calls no
 /// port and declares no outside request; the draw runs at its firing (its one-way write asks the Owner, G10) and
-/// changes no row.
+/// stamps its draw on each check row, nothing else.
 #[test]
 fn the_draw_takes_no_hold_and_the_pack_makes_no_outside_request() {
     let d = declaration();
@@ -203,11 +256,12 @@ fn the_draw_takes_no_hold_and_the_pack_makes_no_outside_request() {
     let mut vault = with_health();
     let args = ended_try(&mut vault, None, "held", true);
     owner_write::<_, Sealed>(&mut vault, verbs::SEAL_CONFESS, &args, home());
-    let before = vault.stored_rows();
-    vault.reopen();
+    let before = rows_of_checks(&mut vault);
     draw_at_the_next_firing(&mut vault);
     let after = rows_of_checks(&mut vault);
-    assert_eq!(after, before.iter().filter(|(k, _)| k.table == kinds::TABLE_CHECK).map(|(_, r)| r.read_in_form::<CheckRow>().expect("a check")).collect::<Vec<_>>());
+    let without_the_draw = |checks: &[CheckRow]| checks.iter().map(|c| CheckRow { audit: None, ..c.clone() }).collect::<Vec<_>>();
+    assert_eq!(without_the_draw(&after), without_the_draw(&before), "the draw stamps its draw and changes nothing else");
+    assert!(after.iter().all(|c| c.audit.is_some()));
 }
 
 /// The writer's class (the core's landing 11): an agent's seal is written as the agent's, a model's output; never
