@@ -268,8 +268,10 @@ impl<'g> GateCalls<'g> {
             }
             _ => {}
         }
+        // The answer handed over at the resume is given only where the kept call keeps none, as `call_verb` and
+        // `fill_outcome` give it: a kept answer is judged by today's rule below.
         Ok(Some(match (&self.handed, kept.answer) {
-            (Some((handed_held, handed)), _) if *handed_held == held => {
+            (Some((handed_held, handed)), None) if *handed_held == held => {
                 let read = handed.inner_read();
                 self.read_bytes.set(self.read_bytes.get() || read.read_bytes);
                 self.read_inside.borrow_mut().push(read);
