@@ -1,4 +1,14 @@
-# The lane economy (`lane`): notes of the first build and of the three mend runs
+# The lane economy (`lane`): notes of the first build, the three mend runs and the run after landing 88
+
+THE RUN AFTER LANDING 88 (need LANE-N2 and the brief's shapes): the Owner's erase of a seated FAMILY's project now
+takes its seat on every lane (a seat is keyed `<family>/<lane>` and its kind goes with `project.project`) and, by
+their lineage from the seat, the family's arms with their reviews, notices and claims, the pack's body switched off.
+Every write of an arm names the lane's project and the seat (a put again replaces a row's sources). Doors, each red
+before its mend: `an_erase_of_a_seated_familys_project_takes_its_seat_with_the_packs_body_switched_off`,
+`an_erase_of_a_seated_familys_project_takes_its_arms_and_their_words_with_the_packs_body_switched_off`. NOT DONE: the
+brief's Entity and Record shapes (an Entity beside the arm's row was tried and reverted: need LANE-N9). Numbers on
+the builders' machine: 22 lines of Rust added net (34 added, 12 removed), 51 net in tests; `cargo check` after a
+one-line edit 0.6 s, the pack's tests 2.4 s warm (69 pass).
 
 THE THIRD MEND RUN: the strictest of `lane.managed_offers`, which the core reads for a vault slot it cannot read
 (SG-2) and for two heads of it at the vault, is a list holding the one name `lane.managed_offers_not_read`; the hook
