@@ -1,12 +1,11 @@
-# pack-experiment-loop: notes of the first build
+# pack-experiment-loop: notes (the first build, and the first mend run after its second reading)
 
-**The three numbers** (on the builders' machine, `tools/crate_seconds.sh pack-experiment-loop` three times at the
-end of the build, while other builds loaded the machine): `cargo check -p pack-experiment-loop` after a one-line
-edit 1.17 to 1.29 s (0.60 to 0.76 s in the three runs before the last merge; budget 10 s); its tests 4.77, 11.37
-and 23.65 s (4.55 to 5.54 s before; 83 unit tests, 23 doors through the base host in ONE binary: the spread is the
-machine's load); 9,675 lines of Rust in the crate (budget 40,000), of which the first build added 2,545 lines of
-code and 1,197 of tests, and a second run the three ported modules of 494 lines; the pure modules ported before
-are the rest (`PORTED.md`).
+**The three numbers** (on the builders' machine, at the end of the mend run): `cargo check -p pack-experiment-loop`
+after a one-line edit 0.88, 0.90 and 0.96 s (three runs, load about 7) (budget 10 s); its tests 7.64, 3.09 and 3.04 s (the first of the three built the test binary again; the binary of the doors runs 2.5 to 4.1 s) (85 unit tests, 41 doors through the base
+host in ONE binary); 11,184 lines of Rust in the crate (budget 40,000). The first build added 2,545 lines of
+code and 1,197 of tests, and a second run the three ported modules of 494 lines; the mend run added 1,078 lines of
+code and took 267 away (811 more), and added 747 lines of tests and took 49 away (698 more); the pure modules ported
+before are the rest (`PORTED.md`).
 
 The pack is the engine's one improver: a campaign tries a candidate of any target against the axes of a goal and
 writes a verdict for one candidate hash, one incumbent hash and one revision of the goal. It admits nothing.
@@ -17,22 +16,46 @@ Twenty verbs on the ported rules, ten kinds: `experiment.open`, `close`, `fork`,
 `experiment.target`, operations `make` and `compare`), `cases.author` (with the near-copy audit of the cut), `cases.seal`, `cases.retire`, `cases.get`,
 `measure` (operation `run`; the axis port `experiment.axis`), `ready`, `prune`, `mark_invalid`, `expose`, `confirm`,
 `verdict.void`, `verdict.get`, `select`, `tradeoff` (a preference of the goal, then one `tasks.ask` to the Owners),
-`pick.record`, the job `experiment.advance` and the entry that hears (`experiment.heard`). The kinds are all plain
-tables of the pack: ids, hashes, counts, states and moments; no word of a case, of a candidate or of an output.
+`pick.record`, the job `experiment.advance` and the entry that hears (`experiment.heard`). The mend run added two
+read verbs: `cases.audit` (the assessor's read of a cut's audit) and `output.digest` (the scoring's own nested read of
+a run's output). Twelve kinds are plain tables of the pack: ids, hashes, counts, states and moments; no word of a
+case, of a candidate or of an output, and no name of an axis. One kind is a record of Memory's: `experiment.goal_axes`,
+the names of a goal's axes as a campaign pins them.
+
+## What the mend run changed (the second reading of the first build found 18 heavy faults)
+
+- THE WALL. What a caller wrote goes to Memory: the names of a goal's axes are ONE record, written from the
+  campaign's row in the batch that opens it; every row of the pack's own keeps an axis by the fingerprint of its
+  name. A cohort is derived from its target: `cases.author` reads the thing through the caller's view, and the
+  cohort's row, each family's row and each source's row are written from it and go with its erase.
+- THE SEAL. A cohort that reached its servings takes no new one and stays sealed until the verdict that settles its
+  last outstanding scoring retires it. A source keeps one family for a thing and inherits it from the row it was
+  written from; a family is cut once, whole. What a cut's audit computed across the seal is the assessor's read.
+- THE SCORE. A case passes by the fingerprint of the output's own row, read by a nested act of the pack's own; an
+  axis the runs report is scored on matched pairs; the honesty floor comes from the axis filler alone; a new verdict
+  is for a candidate that is still ready.
+- THE TRADE-OFF. A pick is the settlement of the verdict's ask, read from the pack `tasks`: the branch and who
+  settled it come from there. The ask is made once: the ask that stands for a verdict is found by a read first.
+- THE PIN. A campaign pins the version of the goal's own row; a measure, an exposure, a new verdict and a pick are
+  refused once the goal moved, and an open on the moved goal is another campaign.
+- THE JOB. The mark of a step holds every row the step bound; a step that waits spends nothing; a refused step is
+  tried again after the fresh ones; trade-offs count as roots; a whole pass starts after the last one's stop; an
+  unknown verdict is tried again only on a later cohort.
+- A fill that may be held is bound to the row its request is made from (a make to the campaign, a run to its case).
 
 ## The gate, sentence by sentence (the brief's section 6)
 
 | # | Sentence | State | Test (in `tests/experiment/`) or need |
 |---|---|---|---|
 | 1 | a campaign through `experiment.target` writes one verdict for the three keys; `skills.admit_on_verdict` goes ahead on it | PASSED with a fixture filler; NOT PASSED for the real `skills` | `gate::a_campaign_through_the_target_port_forks_measures_readies_exposes_and_confirms_one_verdict_for_the_candidates_hash_the_incumbents_hash_and_the_goals_revision`; waits for the pack `skills` (its entries that fill the port and its admit are not declared) |
-| 2 | the writer's run is shown no sealed case; its own expose and confirm are refused; the pack's scoring act reads the case | PASSED for the writer herself; NOT PASSED for her lineage (G76) and for the sources outside this pack's read verb (G31) | `gate::the_writer_of_a_candidate_is_shown_no_sealed_case_and_her_own_expose_and_confirm_of_it_are_refused_and_the_packs_scoring_act_reads_the_case` |
-| 3 | a close after the exposure and before the verdict | PASSED | `gate::after_a_close_between_the_exposure_and_the_verdict_one_tick_after_the_reopen_writes_one_verdict_and_the_cohort_counts_as_served_and_no_sealed_case_was_read_before_the_exposure_was_committed` |
-| 4 | a served cohort is not served again; an unknown candidate goes to a newer cohort; the reference stays | PASSED | `gate::a_cohort_that_reached_its_servings_is_not_served_as_held_out_again_and_a_candidate_whose_verdict_was_unknown_is_exposed_on_a_newer_cohort_and_the_reference_cohort_is_still_there` |
+| 2 | the writer's run is shown no sealed case; its own expose and confirm are refused; the pack's scoring act reads the case | PASSED for the writer as a person, on the READS of the sealed cases (the fixture filler counts each read of a case's source), in the window between the exposure and the verdict too; NOT PASSED for a RUN of an agent as the writer and its lineage (G76; an agent's held fork opens no ask the Owner is shown, see the lead's lines) and for the sources outside this pack's read verb (G31) | `gate::the_writer_of_a_candidate_is_shown_no_sealed_case_and_her_own_expose_and_confirm_of_it_are_refused_and_the_packs_scoring_act_reads_the_case` |
+| 3 | a close after the exposure and before the verdict | PASSED, "no sealed case was read" asserted on the reads | `gate::after_a_close_between_the_exposure_and_the_verdict_one_tick_after_the_reopen_writes_one_verdict_and_the_cohort_counts_as_served_and_no_sealed_case_was_read_before_the_exposure_was_committed` |
+| 4 | a served cohort is not served again; an unknown candidate goes to a newer cohort; the reference stays | PASSED; "newer" with an older cohort at hand: `second_reading::a_candidate_whose_verdict_was_unknown_is_not_served_on_an_older_cohort_and_is_served_on_a_newer_one`; and | `gate::a_cohort_that_reached_its_servings_is_not_served_as_held_out_again_and_a_candidate_whose_verdict_was_unknown_is_exposed_on_a_newer_cohort_and_the_reference_cohort_is_still_there` |
 | 5 | a tie is not better; a candidate that lost is still a row and a parent | PASSED | `gate::a_tie_on_every_axis_writes_not_better_and_a_candidate_that_lost_was_pruned_or_was_invalid_is_still_a_row_and_can_be_a_parent` |
 | 6 | money leaving: the hold on the campaign's line | NOT PASSED | no paid step is built: the one scorer is fixed code and no verb declares money; a model that scores is a paid call (MW-1), a share for each goal is G56 |
 | 7 | a secret leaving | first half PASSED, second half NOT PASSED | `tests::the_packs_own_table_of_outside_requests_is_empty`; no case leaves to an outside scorer because none is built (MW-1) |
 | 8 | an erase of a case's source; an erase of a campaign | PASSED | `gate::an_erase_of_a_cases_source_reaches_the_case_and_the_verdict_stays_with_one_case_fewer_named_and_an_erase_of_a_campaign_reaches_its_candidates_and_verdicts` |
-| 9 | on a verdict "trade-off" with no earlier pick the typed judgment answers or asks up; the writer cannot answer the ask; the pick is recorded and no goal changed | PASSED but for the typed judgment, which is NOT PASSED with G9 | `gate::on_a_tradeoff_with_no_earlier_pick_the_owners_are_asked_and_the_candidates_writer_cannot_answer_and_the_pick_is_recorded_and_no_goal_changed`, against the real pack `tasks`; `checkin.decide` is no verb a pack can call (G9), so the ladder goes from the goal's preferences straight to the ask |
+| 9 | on a verdict "trade-off" with no earlier pick the typed judgment answers or asks up; the writer cannot answer the ask; the pick is recorded and no goal changed | PASSED but for the typed judgment (NOT PASSED with G9) and for "the responsible role" (the Owners are asked; the role chain of the goal's project is not read): the pick is taken from the ask's settlement (`second_reading::a_pick_is_taken_from_the_settlement_of_the_verdicts_ask_and_no_caller_names_a_choice_of_their_own`) and the goal's own stored row is compared before and after | `gate::on_a_tradeoff_with_no_earlier_pick_the_owners_are_asked_and_the_candidates_writer_cannot_answer_and_the_pick_is_recorded_and_no_goal_changed`, against the real pack `tasks`; `checkin.decide` is no verb a pack can call (G9), so the ladder goes from the goal's preferences straight to the ask |
 
 The four every pack owes: installed and used with no step by hand (every test: install, call, tick); close, reopen
 and tick (sentence 3); the second reader
@@ -47,7 +70,7 @@ that waits is asked once, whatever fires
 a new vault starts with
 (`owed::under_the_default_asking_policy_the_jobs_exposure_and_each_run_of_a_filler_that_names_no_undo_wait_for_the_owners_yes_and_the_verdict_follows_the_last`);
 a held call names its rows
-(`owed::a_candidate_that_changed_between_the_jobs_ask_and_the_owners_yes_is_not_exposed_under_that_yes_and_the_next_firing_asks_again`);
+(`owed::a_candidate_that_changed_between_the_jobs_ask_and_the_owners_yes_is_not_exposed_under_that_yes_and_the_pack_asks_again`);
 the blind side of a cohort
 (`owed::a_cohort_cut_by_a_candidates_writer_never_serves_that_candidate_and_the_job_serves_it_on_another`); the
 trade-off as the pack's own act
@@ -56,6 +79,9 @@ another pack's forms (`owed::the_copy_of_the_ask_forms_has_the_bytes_of_the_real
 and of a cut (two tests in `owed`); the
 proposed test of the brief's added designs, where the mechanism exists
 (`owed::a_case_is_never_scored_for_a_verdict_on_the_cohort_that_selected_its_candidate_and_a_measure_never_runs_on_sealed_cases`).
+
+The mend run's doors are in `tests/experiment/second_reading.rs`, one for each fault, each named as the rule it
+keeps; every one but the two noted in its commit was run red before its mend.
 
 ## Old lines against new
 
@@ -75,17 +101,24 @@ proposed test of the brief's added designs, where the mechanism exists
 - An erase of a case's SOURCE takes the case row (it names the source). The cohort's row stays (a purpose, counts,
   moments) and the verdict stays: `experiment.verdict.get` then names one case fewer than `scored`.
 - An erase of the GOAL or of the THING takes the campaign (it names both as its sources), and with it every
-  candidate and verdict keyed under it. An erase of the campaign's own row does the same.
+  candidate and verdict keyed under it, and the record of the goal's axes (written from the campaign's row). An
+  erase of the campaign's own row does the same.
+- An erase of the THING also takes every cohort cut for it (written from it), with the cases, exposures, flags and
+  marks keyed under them, every family's row and every source's row of it.
 - `experiment.exposure` stays with its cohort after a campaign went: it says the cohort was served. It holds the
   campaign's id and the candidate's hash, no content.
 - A pick is written from the goal and goes with it; it does not go with a campaign (it is the goal's preference).
-- The ask of a trade-off is a row of the pack `tasks`: its text is the same fixed sentence for every verdict and
+- The ask of a trade-off is a row of the pack `tasks`: its text is a fixed sentence and the verdict's id, and
   names no candidate, no axis and no case. It stays until its asker withdraws it or `tasks` removes it.
-- `experiment.waiting` (the mark of a step of the job that was held: a step, a row's version, a moment) goes with
-  its cohort or its campaign.
+- A name of an axis that a RUN reports stands in the filler's kept answers of its runs (the port's form `Ran` names
+  each measure's axis), which the goal's erase does not reach: the port's form, said to the lead.
+- `experiment.waiting` (the mark of a step of the job that was held or refused: a step, the fingerprint of the
+  versions of the rows it bound, a moment, the held act's id) goes with its cohort or its campaign. One more row of
+  that table, at a key of its own, says where the last pass stopped: an id.
 - `experiment.flag` (a pair the near-copy audit flagged) goes with either source and with its cohort.
-- `experiment.family` stays on purpose: two fingerprints and a purpose. A family whose held-out cases were erased
-  must not come back as development cases.
+- `experiment.family` stays after its cases went, on purpose: ids and a purpose. A family whose held-out cases were
+  erased must not come back as development cases. It goes with the thing. `experiment.source` (the family of one
+  source) goes with the source or the thing.
 - No row of the pack holds a word of a case, of a candidate or of an output; the ids of erased rows stay in the
   core's own rows, as for every pack.
 
@@ -95,24 +128,32 @@ proposed test of the brief's added designs, where the mechanism exists
   `experiment.held`: named in the brief, not declared, because no body is written; the ported `output_archive`
   stands ready.
 - The trade-off's middle step (a typed judgment) waits for the core (G9). Its ask goes to the vault's Owners, not
-  to "the responsible role" of the goal's project (the role chain is not read). The answer of the ask records no
-  pick by itself: the one who answers calls `experiment.pick.record` (the pack does not hear the ask's
-  settlement). Where nobody can be asked (the candidate's writer is the only Owner) the job comes back to the
-  verdict at every firing and finds a pick is still needed.
+  to "the responsible role" of the goal's project (the role chain is not read), and no authored or project rule of
+  the goal is fed to the ladder (they stand in the goal's typed form, G149). The pack does not HEAR the ask's
+  settlement: the pick is recorded when `experiment.tradeoff` or `experiment.pick.record` is next called for the
+  verdict and reads the settlement. Where nobody can be asked (the candidate's writer is the only Owner) the job
+  comes back to the verdict and finds a pick is still needed.
 - A model that scores (sentences 6 and 7) and money on `measure` and `confirm`: the one scorer is `Scorer::Digest`
   (fixed code: an output passes when its digest equals the case's label). A second variant is added at the end of
-  the enum with its build. So this build calls no model and no `checkin.decide`. It calls ONE verb of another
-  pack, `tasks.ask`, and asks for that power in its own Grant: every holder on the way of a nested call holds it.
+  the enum with its build. So this build calls no model and no `checkin.decide`. It calls three verbs of another
+  pack (`tasks.ask`, `tasks.get`, `tasks.list`) and asks for those powers in its own Grant: every holder on the way
+  of a nested call holds them.
 - The paired, family-grouped interval is not read at a verdict: below `experiment.confirm.min_families` families, or
   with an axis that has no value, the verdict is unknown; `paired_estimate::estimate` is not called yet.
 - The held-out split by the core's hash of a target and a receipt is not built: the caller of
   `experiment.cases.author` names the purpose. What stands in its place: a family has one purpose, and a cohort
   never serves a candidate whose writer cut it.
-- The job does not close a campaign whose goal is met or changed (G149) and asks no stall question. It runs on its
+- The job does not close a campaign whose goal is met or changed (G149) and asks no stall question; a campaign whose
+  goal's row moved is served nothing and stays open until a holder closes it. The goal's axes are those the caller
+  of `experiment.open` names: reading them from the goal needs its typed form (G149). It runs on its
   period and, through the entry that hears, at the tick after a candidate or a verdict was written or changed by an
   act that was not the pack's own.
-- A flagged pair with a sealed case is listed to nobody (it would tell which source is a sealed case): the count
-  on the cohort says a review is due, and a door for that review is not built.
+- A flagged pair with a sealed case is listed to no reader of the cohort; the assessor's read
+  (`experiment.cases.audit`) lists it. A cohort's members are not pinned by a digest: case rows are written at the cut
+  alone and go only with their source's erase.
+- The writer of sentence 2 as a RUN of an agent, the four recipes of the brief's files, a real `skills` filler for
+  sentence 1, the paired estimate at a verdict, the estimator behind `experiment.select`, the overlap floor of a
+  weave: not reached in the mend run (each is a line of the second reading, said one by one in the hand-in).
 - The ported `audit_rate` and `campaign_taste` are not called: the audit rate is fitted from the axis filler's
   seals, which this pack does not read, and the taste judgment is a blind judge's model call (no model is called).
   Old `autoreason_campaign/config.rs` is not ported: it stands on other packs' types (the lead's ruling).
@@ -122,10 +163,10 @@ proposed test of the brief's added designs, where the mechanism exists
   reads it): eight are declared.
 - A person's `experiment.confirm` scores the cases that person's view gives; the verdict keeps the count it was
   scored on (`scored`). The pack's own act reads every case its Grant reaches.
-- Nothing is bound with an envelope at a fill: a filler's entry that is held is waited on.
-- A step of the job that was held leaves a mark, and the job opens no second ask for it while the candidate's row
-  (the verdict's, for a trade-off) stands at the version it had. So after a "no", or after an ask nobody answered,
-  the job does not ask again for that step until the row changes; a holder of the power calls the verb by hand.
+- A step of the job that was held leaves a mark, and the job opens no second ask for it while EVERY row the step
+  bound stands at the version it had. So after a "no", or after an ask nobody answered, the job does not ask again
+  for that step until one of those rows changes; a holder of the power calls the verb by hand. A body is told no
+  state of an act it left held: the mark keeps the held act's id and is ended by a change of a bound row.
   Without the mark every hourly firing opened one more ask for the same step (measured: 1, 2, 3 open asks).
 
 ## Old rules of the tree of runs and of the cohort: kept, and changed by the design
@@ -152,8 +193,14 @@ proposed test of the brief's added designs, where the mechanism exists
 - CHOICE[exp-3]: the scoring on held-out cases is the pack's own act under its own Grant (the job's nested calls);
   a holder of the powers may also call the two verbs. CHOICE[exp-4]: no count of held-out tries; a served cohort
   retires. CHOICE[exp-6]: no cap on accepted edits. CHOICE[exp-7]: trials run live; no dry-run stage.
-- The brief names Entities for the campaign, the candidate and the cohort; they are plain tables here (ids, states
-  and moments go into a table of the pack's own).
+- The brief names Entities for the campaign, the candidate and the cohort and Records for the exposure, the verdict
+  and the pick; here their ids, states, counts and moments are rows of plain tables of the pack's own, each written
+  from the rows it is derived from, and the one piece of content a caller writes (the names of the axes) is a
+  Record of Memory's. The grid of a cohort's cases is one row for each case.
+- CHOICE[exp-unknown-axis]: an axis with no value leaves a verdict unknown whatever its kind (the old ruling
+  deferred on an unknown primary axis).
+- An output is graded by the pack's fingerprint of its TEXT as the row of Memory's that holds it gives it; the
+  filler's own word for a digest is not read.
 - With a filler of `experiment.axis` named, a goal carries the floor `honesty` (the old rule); with none it has no
   such floor (the design's choice 9).
 - Scores in the published forms are whole parts per million; the ported rules compute on them as fractions.
@@ -162,7 +209,9 @@ proposed test of the brief's added designs, where the mechanism exists
 
 The port `experiment.target` (operations `experiment.target.make`, `.run`, `.compare`) and the port
 `experiment.axis` (operation `experiment.axis.value`), every form in `src/forms.rs`; the campaign's row names the
-filler (`OpenArgs::target.filler`, `OpenArgs::axis_filler`). A target's admit reads `experiment.verdict.get`. The
+filler (`OpenArgs::target.filler`, `OpenArgs::axis_filler`). No form of a port changed in the mend run; what
+changed for a filler is what the loop READS: the output's own row (`Ran::output`, a row of Memory's the scoring act
+is given), not `Ran::digest`. A target's admit reads `experiment.verdict.get`. The
 kinds `experiment.verdict` and `experiment.candidate` are told to a pack that hears them. The stand-in of the tests
 (`bench`, in `tests/experiment/set_up.rs`) fills both ports as a filler is told to; it is a fixture, not a provider:
 its `run` names no undo, which is why a new vault asks once for each run.

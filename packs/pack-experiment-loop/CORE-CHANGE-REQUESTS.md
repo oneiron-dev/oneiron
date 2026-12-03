@@ -2,11 +2,18 @@
 
 `id | the signature or behaviour needed | why, in ten words | which sentence it blocks`
 
+Filed in the first mend run:
+
+- EXP-N1 | a body reads a row that an inner act or a fill of ITS OWN act just committed (its view is the snapshot of the act's start) | the output of a run is graded from its own row | none (done today by a nested read verb of the pack's own, one more act for each graded run)
+- EXP-N2 | a body is told whether an act it left held still waits, was refused, or ended on a changed row | the job's mark cannot tell a "no" from an open ask | none (the mark is ended by a change of a bound row)
+- EXP-N3 | an agent's write under a Grant by name opens an ask the Owner is shown (or says whom it asks) | a test cannot have the writer's run answered | sentence 2 (the writer as a run of an agent)
+- EXP-N4 (for the pack `tasks`, not the core) | `tasks.ask` takes a caller's key as `tasks.create` does | one ask for a verdict across lost commits | none (the standing ask is found by `tasks.list`)
+
 No new need was filed in the first build. The needs the pack's brief lists by their ids, and what each blocks here:
 
 - G76 | "not by the candidate's writer nor its lineage" on `experiment.expose` and `experiment.confirm` | the body knows the writer, the Gate knows the lineage | sentence 2 (the lineage half)
 - G31 | a run that may read and do less than its agent | the writer's run reads the sources of sealed cases itself | sentence 2 (the sources of a sealed case, outside this pack's read verb)
-- G149 | a revision of the goal record that a pack can pin and hear | the job cannot close a campaign whose goal changed | the job's "close a campaign whose goal is met or changed"
+- G149 | a revision of the goal record that a pack can pin and hear | the job cannot close a campaign whose goal changed | the job's "close a campaign whose goal is met or changed"; and the goal's own axes and preferences (the campaign pins the version of the goal's ROW and the axes its caller names)
 - G10 | the pack's own one-way act asks a person each time until a mode row exists | measured: one ask for each exposure and each unstated run | none (proved as it stands today)
 - MW-1 | a paid request answered inside the act | a model that scores is a paid call | sentences 6 and 7 (second half)
 - G56 | child lines with caps of their own | a share of the line for each goal | sentence 6
