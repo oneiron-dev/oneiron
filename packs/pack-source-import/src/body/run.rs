@@ -457,14 +457,35 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
     }
     counts.left_out = left_out.len() as u32;
     counts.seen = seen.len() as u32;
-    // The upload, last: taken, or kept under the first rule (an erase leaves nothing). A kept file holds the words
-    // of the documents landed from it, so its row is WRITTEN FROM each of them (and from those an earlier run
+    // The upload, last: taken, or kept under the first rule (an erase leaves nothing). Way (2), for a format whose
+    // landed and left-out parts are woven together: a kept file holds the words of the documents landed from it,
+    // so its row is WRITTEN FROM each of them (and from those an earlier run
     // landed from it): the erase of any takes the file in that commit. Where it holds an item erased here, or the
     // core does not take one of the documents as its source, no kept row may hold those words: the run is refused
     // and writes nothing, unless its caller said that the file may be taken with the bytes that did not land
     // (`Run::lose_unlanded`); the answer then says that loss.
     let (mut upload_kept, mut upload_erased_with, mut upload_lost) = (false, 0u32, false);
-    if let Some(key) = upload {
+    // Way (1), for a format whose entries stand apart: the kept file is REPLACED by an archive of the entries no
+    // item came from. The bytes of what landed are not kept a second time, so it is written from no document and
+    // no erase of one reaches it; an item erased here is not in it either.
+    let cut = match (&source.adapter, args.upload) {
+        (Adapter::Shipped(format), Some(handed)) if holds_unlanded && adapters::cut_by_entry(*format) => Some(handed),
+        _ => None,
+    };
+    if let (Some(handed), Some(key)) = (cut, upload.as_ref()) {
+        let given: BTreeSet<&str> = gathered.items.iter().map(|given| given.own_id.as_str()).collect();
+        let (_, bytes) = act.upload_bytes(handed)?;
+        let left = adapters::left_out_archive(&bytes, &given)?;
+        let Some(mut row) = act.own::<UploadRow>(key) else { return refuse(words::NO_SUCH_UPLOAD, "no upload with that id at this place") };
+        if left != bytes || !row.written_from.is_empty() {
+            (row.len, row.hash, row.written_from) = (left.len() as u64, act.core.stage_blob(&left)?, Vec::new());
+            // A put again keeps the large bytes the row used: the row is deleted first, which drops them, and put
+            // again with the cut archive alone, at the same key.
+            batch = batch.delete(key.clone()).put(act.row(key.clone(), kinds::UPLOAD, &row)?).use_blob(key.clone(), row.hash);
+        }
+        upload_kept = true;
+    }
+    if let Some(key) = upload.filter(|_| cut.is_none()) {
         let kept = act.own::<UploadRow>(&key).filter(|_| holds_unlanded && !holds_erased);
         if let Some(mut row) = kept {
             held.extend(row.written_from.iter().copied());

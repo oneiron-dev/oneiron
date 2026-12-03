@@ -191,6 +191,30 @@ fn text_folder(bytes: &[u8], bounds: &Bounds) -> Result<Gathered, Refusal> {
     Ok(gathered)
 }
 
+/// The formats whose entries stand apart: an entry is one document or none, so a kept file can be cut to the
+/// entries that did not land (way 1). Every other format's landed and left-out parts are woven together in its
+/// bytes, and a kept file is written from every document landed from it (way 2).
+pub(crate) fn cut_by_entry(format: Format) -> bool {
+    matches!(format, Format::TextFolder)
+}
+
+/// Way (1): a zip of the upload's entries that no given item came from, copied as they are stored (nothing is
+/// inflated). No landed document's words are in it, so an erase of one reaches none of it.
+pub(crate) fn left_out_archive(bytes: &[u8], given: &BTreeSet<&str>) -> Result<Vec<u8>, Refusal> {
+    let unreadable = |_| Refusal::new(words::EXPORT_UNREADABLE, "the archive does not read again to keep its left-out entries");
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(unreadable)?;
+    let mut kept = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for at in 0..archive.len() {
+        let entry = archive.by_index_raw(at).map_err(unreadable)?;
+        let named = entry.enclosed_name().map(|path| path.to_string_lossy().into_owned());
+        if entry.is_dir() || given.contains(entry.name()) || named.is_some_and(|name| given.contains(name.as_str())) {
+            continue;
+        }
+        kept.raw_copy_file(entry).map_err(unreadable)?;
+    }
+    Ok(kept.finish().map_err(unreadable)?.into_inner())
+}
+
 /// A note's title: its front matter's `title` (else `name`), else its first heading.
 fn note_title(text: &str) -> Option<String> {
     let (yaml, body) = split_frontmatter(text);

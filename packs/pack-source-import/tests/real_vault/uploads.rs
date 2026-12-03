@@ -35,9 +35,9 @@ fn a_run_takes_the_file_handed_in_only_when_everything_in_it_landed_and_a_discar
     let ran: Ran = vault.owner(verbs::RUN, &Run { source, upload: Some(handed), file_stem: None, lose_unlanded: false }, home());
     assert_eq!(ran.counts, Counts { seen: 2, landed: 1, left_out: 1, ..Counts::default() });
     assert!(ran.upload_kept, "the run says that the file handed in is kept");
-    assert_eq!((ran.upload_erased_with, ran.upload_lost), (1, false), "and that it goes with the erase of the one document landed from it");
+    assert_eq!((ran.upload_erased_with, ran.upload_lost), (0, false), "a folder is cut by entry: what is kept is written from no document");
     assert!(!bytes_holding(&mut vault, b"otter-weir.txt").is_empty(), "the bytes that were left out are still stored");
-    assert_eq!(decode::<ArchiveChecked>(&done(vault.owner_answer(verbs::ARCHIVE_CHECK, &UploadNamed { upload: handed }, home()), &verbs::ARCHIVE_CHECK).0).entries, 2, "and the upload is still there to be read");
+    assert_eq!(decode::<ArchiveChecked>(&done(vault.owner_answer(verbs::ARCHIVE_CHECK, &UploadNamed { upload: handed }, home()), &verbs::ARCHIVE_CHECK).0).entries, 1, "and the upload is still there to be read, with the left-out entry alone");
 
     // The discard: a delete of items with no way back, which destroys data that has no copy.
     let d = declaration();
@@ -104,38 +104,37 @@ fn nothing_holds(vault: &mut Vault, words: &[&[u8]]) {
     }
 }
 
-/// The first rule: an erase leaves nothing. A file a run keeps holds the words of the documents landed from it, so
-/// its row is written from each of them: with the body switched off, the erase of one takes the kept file in the
-/// same commit (the run's answer said so). The run after it lands nothing of the erased document again, and a file
-/// that holds the erased item is never kept: it is taken, and the answer says the loss.
+/// Way (1), for a format whose entries stand apart (a folder's zip): a run that keeps the file REPLACES it with an
+/// archive of the left-out entries alone, so the bytes of what landed are not kept a second time. With the body
+/// switched off, the erase of a landed document reaches none of it: the left-out entry's bytes are still there and
+/// no word of the erased document is in the kept file. The same file handed in again is cut the same way: the
+/// erased item does not land again and is not kept.
 #[test]
-fn an_erase_of_a_document_landed_from_a_kept_file_takes_the_file_with_the_body_switched_off_and_a_later_run_neither_lands_nor_keeps_its_words() {
+fn a_kept_folder_holds_its_left_out_entries_alone_and_an_erase_of_a_landed_document_with_the_body_switched_off_leaves_every_byte_of_them() {
     let mut vault = installed();
     let source = folder(&mut vault, false);
-    let mixed = zip_of(&[("heron.md", b"A heron stands in the reeds.\n"), ("otter-weir.txt", &[0xff, 0xfe, 0x00, 0xc3])], &[]);
+    let left_out: &[u8] = b"\xff\xfe kittiwake tally \xc3";
+    let mixed = zip_of(&[("heron.md", b"A heron stands in the reeds.\n"), ("plover.md", b"A plover runs on the shingle.\n"), ("otter-weir.txt", left_out)], &[]);
     let handed = upload(&mut vault, &mixed);
     let ran: Ran = vault.owner(verbs::RUN, &Run { source, upload: Some(handed), file_stem: None, lose_unlanded: false }, home());
-    assert_eq!((ran.upload_kept, ran.upload_erased_with, ran.upload_lost), (true, 1, false));
-    let heron = documents_of(&mut vault, ran.batch)[0];
-    assert_eq!(uploads(&mut vault), 1);
-    assert!(!bytes_holding(&mut vault, b"otter-weir.txt").is_empty(), "the kept file is stored, with the words of the landed entry in it");
+    assert_eq!(ran.counts, Counts { seen: 3, landed: 2, left_out: 1, ..Counts::default() });
+    assert_eq!((ran.upload_kept, ran.upload_erased_with, ran.upload_lost), (true, 0, false), "the file is kept, written from no document");
+    let landed_entries = [bytes_holding(&mut vault, b"heron.md"), bytes_holding(&mut vault, b"plover.md")];
+    assert!(landed_entries.iter().all(Vec::is_empty), "no landed entry is kept a second time: {landed_entries:?}");
+    let heron = documents_of(&mut vault, ran.batch).into_iter().find(|document| crate::fixtures::document(&mut vault, *document).text.contains("heron")).expect("the heron");
 
     switch(&mut vault, core_pack::verbs::SWITCH_OFF);
     vault.erase(&RowKey::by_id(TABLE_ENTITY, heron), home());
-    nothing_holds(&mut vault, &[b"reeds", b"heron", b"otter-weir.txt"]);
-    assert_eq!(uploads(&mut vault), 0, "the kept file went with the document it was written from");
+    nothing_holds(&mut vault, &[b"reeds", b"heron.md"]);
+    assert!(!bytes_holding(&mut vault, b"kittiwake tally").is_empty(), "the left-out entry's bytes are still there");
+    assert_eq!(uploads(&mut vault), 1, "the kept file stands");
 
-    // Its fence: the same file handed in again lands nothing of the erased document, and is not kept beside it.
     switch(&mut vault, core_pack::verbs::SWITCH_ON);
     let again = upload(&mut vault, &mixed);
-    // No byte goes unasked: the run cannot keep this file and does not take it with the entry it left out.
-    assert_eq!(refused(vault.owner_answer(verbs::RUN, &Run { source, upload: Some(again), file_stem: None, lose_unlanded: false }, home())).word, words::UPLOAD_CANNOT_BE_KEPT);
-    assert_eq!(uploads(&mut vault), 1, "the refused run wrote nothing: the file stands as it was handed in, for its importer's discard");
-    let after: Ran = vault.owner(verbs::RUN, &Run { source, upload: Some(again), file_stem: None, lose_unlanded: true }, home());
-    assert_eq!(after.counts, Counts { seen: 2, known: 1, left_out: 1, ..Counts::default() }, "the erased item does not land again");
-    assert_eq!((after.upload_kept, after.upload_erased_with, after.upload_lost), (false, 0, true), "on the caller's word the file is taken, and the answer says the bytes that went with it");
-    nothing_holds(&mut vault, &[b"reeds"]);
-    assert_eq!(uploads(&mut vault), 0);
+    let after: Ran = vault.owner(verbs::RUN, &Run { source, upload: Some(again), file_stem: None, lose_unlanded: false }, home());
+    assert_eq!(after.counts, Counts { seen: 3, known: 2, left_out: 1, ..Counts::default() }, "the erased item does not land again");
+    assert_eq!((after.upload_kept, after.upload_erased_with, after.upload_lost), (true, 0, false), "the file is cut again, with nothing lost");
+    nothing_holds(&mut vault, &[b"reeds", b"heron.md"]);
 }
 
 /// A run never deletes unseen the last copy of bytes it did not land. A history whose conversations all land still
@@ -161,23 +160,39 @@ fn a_history_whose_tool_calls_did_not_land_keeps_its_file_and_an_erase_of_its_do
     vault.erase(&RowKey::by_id(TABLE_ENTITY, thread), home());
     nothing_holds(&mut vault, &[b"plumber", b"The money is on its way", b"mail.message.send"]);
     assert_eq!(uploads(&mut vault), 0, "the kept file went with its document");
+
+    // Way (2) keeps no file that holds an item erased here: unasked, the run is refused and writes nothing.
+    switch(&mut vault, core_pack::verbs::SWITCH_ON);
+    let again = upload(&mut vault, log.as_bytes());
+    let named = |lose_unlanded| Run { source, upload: Some(again), file_stem: Some("s-1".to_owned()), lose_unlanded };
+    assert_eq!(refused(vault.owner_answer(verbs::RUN, &named(false), home())).word, words::UPLOAD_CANNOT_BE_KEPT);
+    assert_eq!(uploads(&mut vault), 1, "the refused run wrote nothing");
+    let after: Ran = vault.owner(verbs::RUN, &named(true), home());
+    assert_eq!((after.counts.known, after.upload_kept, after.upload_erased_with, after.upload_lost), (1, false, 0, true), "on the caller's word the file is taken, and the answer says the loss");
+    nothing_holds(&mut vault, &[b"plumber", b"The money is on its way"]);
 }
 
-/// A put again of a plain row replaces the sources it had. A kept file that a second source runs is written from
-/// the documents of BOTH runs: the erase of a document of the first run still takes the file.
+/// Way (2), for a format whose parts are woven together (a session log): a put again of a plain row replaces the
+/// sources it had, so a kept file that a second source runs is written from the documents of BOTH runs, and the
+/// erase of a document of the first run still takes the file.
 #[test]
-fn a_kept_file_run_by_a_second_source_is_still_taken_by_the_erase_of_a_document_of_its_first_run() {
+fn a_kept_log_run_by_a_second_source_is_still_taken_by_the_erase_of_a_document_of_its_first_run() {
+    let log = [
+        r#"{"type":"user","uuid":"u-1","sessionId":"s-1","timestamp":"2026-09-20T10:00:00Z","message":{"role":"user","content":"Count the herons on the weir."}}"#,
+        r#"{"type":"assistant","uuid":"a-1","parentUuid":"u-1","sessionId":"s-1","timestamp":"2026-09-20T10:00:02Z","message":{"role":"assistant","content":[{"type":"text","text":"Counting now."},{"type":"tool_use","id":"t-1","name":"tally.add","input":{"note":"eleven grey herons"}}]}}"#,
+    ]
+    .join("\n");
     let mut vault = installed();
-    let (first, second) = (folder(&mut vault, false), folder(&mut vault, false));
-    let mixed = zip_of(&[("heron.md", b"A heron stands in the reeds.\n"), ("otter-weir.txt", &[0xff, 0xfe, 0x00, 0xc3])], &[]);
-    let handed = upload(&mut vault, &mixed);
-    let ran: Ran = vault.owner(verbs::RUN, &Run { source: first, upload: Some(handed), file_stem: None, lose_unlanded: false }, home());
+    let (first, second) = (attach(&mut vault, Adapter::Shipped(Format::ClaudeCodeLog), false), attach(&mut vault, Adapter::Shipped(Format::ClaudeCodeLog), false));
+    let handed = upload(&mut vault, log.as_bytes());
+    let named = |source| Run { source, upload: Some(handed), file_stem: Some("s-1".to_owned()), lose_unlanded: false };
+    let ran: Ran = vault.owner(verbs::RUN, &named(first), home());
     assert_eq!((ran.counts.landed, ran.upload_kept, ran.upload_erased_with), (1, true, 1));
-    let again: Ran = vault.owner(verbs::RUN, &Run { source: second, upload: Some(handed), file_stem: None, lose_unlanded: false }, home());
+    let again: Ran = vault.owner(verbs::RUN, &named(second), home());
     assert_eq!((again.counts.landed, again.upload_kept, again.upload_erased_with), (1, true, 2), "the kept file is written from the documents of both runs");
     let of_the_first_run = documents_of(&mut vault, ran.batch)[0];
     switch(&mut vault, core_pack::verbs::SWITCH_OFF);
     vault.erase(&RowKey::by_id(TABLE_ENTITY, of_the_first_run), home());
     assert_eq!(uploads(&mut vault), 0, "the erase of the first run's document took the kept file");
-    assert!(bytes_holding(&mut vault, b"otter-weir.txt").is_empty(), "and its bytes");
+    assert!(bytes_holding(&mut vault, b"eleven grey herons").is_empty(), "and its bytes");
 }
