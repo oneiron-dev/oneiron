@@ -4,6 +4,7 @@
 //! is the port `tools.module` with a pack that fills it; `slate_names` compares the slate forms spelled here with
 //! the slate pack's own.
 
+mod data_ceiling;
 mod harness;
 mod module_port;
 mod qualification;

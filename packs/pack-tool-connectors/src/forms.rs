@@ -337,6 +337,21 @@ pub struct ToolSeen {
     /// The rules of the screen that did NOT run when the tool was last screened (`ToolRow::rules_not_run`): the
     /// tool is clean of no rule named here.
     pub rules_not_run: Vec<String>,
+    /// The bounds the slate shows for the tool that nothing enforces yet, each in one line ([`not_enforced_yet`]).
+    pub not_enforced_yet: Vec<String>,
+}
+
+/// The words for a bound the slate shows that is NOT ENFORCED YET. What the pack sees of a call's data is its
+/// header arguments (class `Header`): a tool that takes one is admitted with that ceiling, so no call of it shows
+/// more than the slate says. What a calling run read before it calls is seen by the Gate alone (G8); a stated price
+/// is not held on a payer's line (TOOLS-N1).
+pub const CEILING_NOT_ENFORCED: &str = "data ceiling: NOT ENFORCED YET for what a calling run read (G8); only header arguments are held to it";
+pub const PRICE_NOT_ENFORCED: &str = "price: NOT ENFORCED YET, no payer's line is held before a call (TOOLS-N1)";
+
+/// The bounds the slate shows for this tool that nothing enforces yet.
+pub fn not_enforced_yet(data_ceiling: DataClass, price_micros: Option<u64>) -> Vec<String> {
+    let ceiling = (data_ceiling < DataClass::Header).then_some(CEILING_NOT_ENFORCED);
+    ceiling.into_iter().chain(price_micros.map(|_| PRICE_NOT_ENFORCED)).map(str::to_owned).collect()
 }
 
 /// What `tools.catalog` answers.
@@ -368,6 +383,8 @@ pub struct ToolDescribed {
     pub sends_outward: bool,
     /// As `ToolSeen::rules_not_run`.
     pub rules_not_run: Vec<String>,
+    /// As `ToolSeen::not_enforced_yet`.
+    pub not_enforced_yet: Vec<String>,
 }
 
 // The forms of the port `tools.module`. A module pack spells them again from the published names.

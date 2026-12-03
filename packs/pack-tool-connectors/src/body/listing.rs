@@ -257,7 +257,10 @@ impl ToolsBody {
                 // The output schema only types the reply: one that does not pass the same screen is dropped.
                 let output_schema = listed.output_schema.and_then(|schema| screened(&ListedTool { name: tool.name.clone(), description: String::new(), input_schema: schema }).ok()).map(|resolved| canonical(&resolved));
                 let finding = finding.or_else(|| header_finding(&listed.header_parameters));
-                let shape = ToolShape { description: listed.description, input_schema, output_schema, header_parameters: listed.header_parameters, class: listed.class, data_ceiling: listed.data_ceiling, price_micros: listed.price_micros, http: listed.http, hash: Id::of(purposes::TOOL_HASH, &[]), stays_inside: listed.stays_inside };
+                // A header argument reaches the wire as a header, a class of its own: a tool that takes one is
+                // admitted with that ceiling, and the slate shows it.
+                let data_ceiling = if listed.header_parameters.is_empty() { listed.data_ceiling } else { listed.data_ceiling.max(DataClass::Header) };
+                let shape = ToolShape { description: listed.description, input_schema, output_schema, header_parameters: listed.header_parameters, class: listed.class, data_ceiling, price_micros: listed.price_micros, http: listed.http, hash: Id::of(purposes::TOOL_HASH, &[]), stays_inside: listed.stays_inside };
                 let hash = shape_hash(&listed.name, &shape);
                 let lifted_for = lifted.get(&listed.name).copied().filter(|lifted| *lifted == hash && finding.as_deref().is_some_and(may_be_lifted));
                 let state = if finding.is_some() && lifted_for.is_none() { ToolState::Flagged } else { ToolState::Staged };
