@@ -86,3 +86,61 @@ mod keys_in_force {
         }
     }
 }
+
+/// The reply as a caller that spelt the eleven-field form of the first mend run reads it: field by field, read
+/// EXACTLY (postcard, nothing left over), as pack-voice's `called::Reply` and its `forms::read_exactly` do. The second
+/// mend run added `withheld_unreadable` at the END of `Reply` and `ReaderBudget` at the end of `Why`, so such a copy
+/// reads NO reply exactly any more (the new field is left over), and a reply naming the new Why fails it even as a
+/// prefix. The caller's copy needs the new field and the new value (NAMES.md, CHANGED (2)).
+mod an_older_callers_copy_of_the_reply {
+    use crate::forms::{Cut, Empty, Mark, ModelStage, Read, ReadMade, Reply, Served, Why};
+    use core_pack_api::base::Id;
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    #[allow(dead_code)]
+    enum WhyOfSevenValues {
+        SkippedByProfile,
+        Deadline { deadline_ms: u64 },
+        ReadNotMade { read: Read, need: String },
+        StageNotStarted { stage: ModelStage, why: String },
+        NoEvidence,
+        ReadCeiling { read: Read, at_most: u32 },
+        RowsCeiling { at_most: u32 },
+    }
+
+    #[derive(Deserialize)]
+    #[allow(dead_code)]
+    struct ReplyOfElevenFields {
+        mark: Mark,
+        why: Vec<WhyOfSevenValues>,
+        effort: String,
+        rows: Vec<Served>,
+        cut: Vec<Cut>,
+        withheld_by_floor: u32,
+        empty: Option<Empty>,
+        reads: Vec<ReadMade>,
+        run: Option<Id>,
+        text: Option<String>,
+        handle: Option<Vec<u8>>,
+    }
+
+    fn read_exactly(bytes: &[u8]) -> Option<ReplyOfElevenFields> {
+        match postcard::take_from_bytes::<ReplyOfElevenFields>(bytes) {
+            Ok((reply, rest)) if rest.is_empty() => Some(reply),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn an_eleven_field_copy_reads_no_reply_exactly_and_fails_on_the_new_why() {
+        let plain = Reply { mark: Mark::Full, effort: "light".into(), ..Reply::default() };
+        let bytes = postcard::to_allocvec(&plain).expect("a reply encodes");
+        assert!(read_exactly(&bytes).is_none(), "the new last field is left over");
+        let (prefix, rest) = postcard::take_from_bytes::<ReplyOfElevenFields>(&bytes).expect("the eleven fields read as a prefix");
+        assert_eq!((prefix.effort.as_str(), rest), ("light", [0_u8].as_slice()), "only `withheld_unreadable` (0) is left");
+        let every_row_cut = Reply { why: vec![Why::ReaderBudget { tokens: 1 }], ..plain };
+        let bytes = postcard::to_allocvec(&every_row_cut).expect("a reply encodes");
+        assert!(postcard::take_from_bytes::<ReplyOfElevenFields>(&bytes).is_err(), "a Why the copy does not know fails it");
+    }
+}
