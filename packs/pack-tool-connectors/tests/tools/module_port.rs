@@ -178,12 +178,12 @@ fn a_module_pack_is_listed_and_screened_through_the_port_and_its_planned_call_is
     assert!(service.seen().is_empty(), "nothing reached the server");
 }
 
-/// A tool that sends is a send (the lead's ruling on line 8 of the reading): a writing tool whose module does not
-/// say that it reaches nobody outside the vault is shown as sending outward, refused under `tools.call.write` with
-/// the one-way verb named, and called under `tools.call.destructive` alone; a write its module states stays inside
-/// is a plain write. Nothing reaches the server.
+/// A tool that sends is a send (the ruling on line 8 of the reading): a writing tool whose module does not say
+/// that it reaches nobody outside the vault is shown as sending outward; a write its module states stays inside is
+/// a plain write. Under the ruling on the second reading's MED, a call of either is refused for its outcome (G19)
+/// under every verb before its plan is asked. Nothing reaches the server.
 #[test]
-fn a_writing_tool_its_module_does_not_say_stays_inside_is_a_send_called_under_the_send_verb_alone() {
+fn a_writing_tool_its_module_does_not_say_stays_inside_is_shown_as_a_send_and_refused_for_its_outcome_under_every_verb() {
     let service = server();
     let mut vault = with_module(&service);
     let registered: ServerAnswer = vault.owner(verbs::REGISTER, &module_server(), home());
@@ -193,43 +193,38 @@ fn a_writing_tool_its_module_does_not_say_stays_inside_is_a_send_called_under_th
     let seen = catalog(&mut vault, server);
     let sends = |name: &str| seen.tools.iter().find(|tool| tool.name == name).map(|tool| (tool.class, tool.sends_outward));
     assert_eq!((sends("share_note"), sends("tag_note"), sends("find_note")), (Some((ToolClass::Write, true)), Some((ToolClass::Write, false)), Some((ToolClass::Read, false))));
-    let share = tool(&mut vault, server, "share_note");
-    for verb in [verbs::CALL_WRITE, verbs::CALL_DESTRUCTIVE] {
-        let wrong = refused(vault.owner_answer(verb.clone(), &call_args(server, &share, true), home()));
-        assert_eq!(wrong.word, pack_tool_connectors::words::WRONG_CLASS, "{verb}: {wrong:?}");
-        assert!(wrong.why.contains(verbs::CALL_SEND.as_str()), "the refusal names the send verb: {wrong:?}");
+    for name in ["share_note", "tag_note"] {
+        let tool = tool(&mut vault, server, name);
+        for verb in [verbs::CALL_READ, verbs::CALL_WRITE, verbs::CALL_SEND, verbs::CALL_DESTRUCTIVE] {
+            let refusal = refused(vault.owner_answer(verb.clone(), &call_args(server, &tool, true), home()));
+            assert_eq!(refusal.word, pack_tool_connectors::words::OUTCOME_NOT_TAKEN, "{name} under {verb}: {refusal:?}");
+        }
     }
-    let sent = refused(vault.owner_answer(verbs::CALL_SEND, &call_args(server, &share, true), home()));
-    assert_eq!(sent.word, pack_tool_connectors::words::OUTCOME_NOT_TAKEN, "under the send verb the call passes the class check and is refused for its outcome (G19): {sent:?}");
-    let tag = tool(&mut vault, server, "tag_note");
-    let plain = refused(vault.owner_answer(verbs::CALL_WRITE, &call_args(server, &tag, true), home()));
-    assert_eq!(plain.word, pack_tool_connectors::words::OUTCOME_NOT_TAKEN, "a write that stays inside is a plain write; it is refused for its outcome (G19): {plain:?}");
     assert!(service.seen().is_empty(), "nothing reached the server");
 }
 
-/// The class of a batch is read from the batch, the strictest winning, and the hub refuses it under any other verb
-/// before anything leaves (the ruling on the brief's G27): a sending tool's plan that says its batch only edits is
-/// called as a write and refused as a send; a plan that says its batch deletes, wider than the tool was admitted
-/// for, is refused under every verb, its refusal naming the request that made it so.
+/// The class of a batch is read from the batch, the strictest winning: a READING tool's plan that says its batch
+/// edits or deletes, wider than the tool was admitted for, is refused under the read verb before anything leaves
+/// (the ruling on the brief's G27). A sending tool's plan is never asked: the tool is refused for its outcome (G19)
+/// whatever its batch would say (the ruling on the second reading's MED).
 #[test]
-fn a_batch_says_its_own_class_and_a_call_under_another_verb_or_a_batch_wider_than_admitted_is_refused_before_it_leaves() {
+fn a_batch_wider_than_its_reading_tool_was_admitted_for_is_refused_and_a_sending_tool_is_never_planned() {
     let service = server();
     let mut vault = with_module(&service);
     let registered: ServerAnswer = vault.owner(verbs::REGISTER, &module_server(), home());
     let server = registered.server;
     accept_and_admit(&mut vault, server, registered.slate_waiting.expect("a slate waits"));
     let _: ServerAnswer = vault.owner(verbs::ATTEST, &AttestArgs { server, declaration_hash: registered.declaration_hash }, home());
-    let share = tool(&mut vault, server, "share_note");
-    let with = |arguments: &str| CallArgs { arguments: arguments.into(), ..call_args(server, &share, true) };
-    let as_send = refused(vault.owner_answer(verbs::CALL_SEND, &with(r#"{"id":"edit-only"}"#), home()));
-    assert_eq!(as_send.word, pack_tool_connectors::words::WRONG_CLASS, "{as_send:?}");
-    assert!(as_send.why.contains(verbs::CALL_WRITE.as_str()), "the batch only edits: {as_send:?}");
-    let as_write = refused(vault.owner_answer(verbs::CALL_WRITE, &with(r#"{"id":"edit-only"}"#), home()));
-    assert_eq!(as_write.word, pack_tool_connectors::words::OUTCOME_NOT_TAKEN, "the batch's own verb passes the class check and is refused for its outcome (G19): {as_write:?}");
-    for verb in [verbs::CALL_SEND, verbs::CALL_DESTRUCTIVE] {
-        let wider = refused(vault.owner_answer(verb.clone(), &with(r#"{"id":"and-delete"}"#), home()));
-        assert_eq!(wider.word, pack_tool_connectors::words::NOT_ADMITTED, "{verb}: {wider:?}");
-        assert!(wider.why.contains("Destructive"), "{wider:?}");
+    let (share, find) = (tool(&mut vault, server, "share_note"), tool(&mut vault, server, "find_note"));
+    let with = |tool: &ToolSeen, arguments: &str| CallArgs { arguments: arguments.into(), ..call_args(server, tool, true) };
+    for arguments in [r#"{"id":"edit-only"}"#, r#"{"id":"and-delete"}"#] {
+        let wider = refused(vault.owner_answer(verbs::CALL_READ, &with(&find, arguments), home()));
+        assert_eq!(wider.word, pack_tool_connectors::words::NOT_ADMITTED, "{arguments}: {wider:?}");
+        assert!(wider.why.contains("at most Read"), "{wider:?}");
+        for verb in [verbs::CALL_READ, verbs::CALL_WRITE, verbs::CALL_SEND, verbs::CALL_DESTRUCTIVE] {
+            let refusal = refused(vault.owner_answer(verb.clone(), &with(&share, arguments), home()));
+            assert_eq!(refusal.word, pack_tool_connectors::words::OUTCOME_NOT_TAKEN, "{verb}: {refusal:?}");
+        }
     }
     assert!(service.seen().is_empty(), "nothing reached the server");
 }
