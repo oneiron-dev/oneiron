@@ -51,9 +51,12 @@ pub fn document_with(ops: &[Op], id_schema: Value) -> Vec<u8> {
     serde_json::to_vec(&json!({"openapi": "3.1.0", "info": {"title": "Notes", "version": "1"}, "servers": [{"url": "/api"}], "paths": Value::Object(paths)})).expect("a JSON value encodes")
 }
 
-/// A stand-in for the server on loopback: it answers every call of an operation, and a test counts what it saw.
+/// A stand-in for the server on loopback, at the exact paths of the description file's two operations for the note
+/// `n1`, each answering the status its description documents (200, a JSON body). No provider's shape is claimed:
+/// it is the fixture's own API. A test counts what it saw (nothing, while a request to its host cannot leave, G19).
 pub fn server() -> Service {
-    Service::start(vec![Route::new("GET", "/api/*", |_| Answer::new(200, br#"{"id":"n1","text":"a note"}"#.to_vec())), Route::new("DELETE", "/api/*", |_| Answer::new(204, Vec::new()))])
+    let note = || Answer::new(200, br#"{"id":"n1","text":"a note"}"#.to_vec());
+    Service::start(vec![Route::new("GET", "/api/read_note/n1", move |_| note()), Route::new("DELETE", "/api/delete_note/n1", move |_| note())])
 }
 
 /// The vault with the slate pack and this pack installed, and the server's host led to the stand-in.

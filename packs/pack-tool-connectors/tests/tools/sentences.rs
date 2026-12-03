@@ -36,6 +36,11 @@ fn before_the_owner_attests_a_call_is_refused_not_admitted_and_an_owner_who_sets
     let set = vault.set(None, keys::CALL_UNQUALIFIED, Value::Bool(true));
     done_or_held_and_confirmed(&mut vault, set);
     assert_eq!(changes(&mut vault), before + 1, "the Owner's change leaves one row in the list of changes");
+    // The row is the change itself: its key, from false (or unset) to true, the Owner's own (under no Grant).
+    let rows: Vec<core_setting::ChangeRow> = vault.stored_rows().into_iter().filter(|(key, _)| key.table == core_setting::TABLE_CHANGE).filter_map(|(_, row)| row.read_in_form().ok()).collect();
+    let change = rows.iter().find(|row| row.key == keys::CALL_UNQUALIFIED).expect("a row names the key");
+    let core_setting::ChangeOf::Value { from, to, .. } = &change.of else { panic!("a change of the value: {change:?}") };
+    assert!(matches!(from, None | Some(Value::Bool(false))) && to == &Some(Value::Bool(true)) && change.under.is_none(), "{change:?}");
     vault.reopen();
     let passed = refused(vault.owner_answer(verbs::CALL_READ, &call_args(server, &read, false), home()));
     assert_eq!(passed.word.as_str(), "gate.read_outside_not_a_read", "with the Setting on the pack lets the call through; the Gate stops the read of a host no row names: {passed:?}");
