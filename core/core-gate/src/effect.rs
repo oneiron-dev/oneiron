@@ -60,7 +60,7 @@ use core_base::register::{Name, Refusal};
 use core_rows::store::{Batch, Expected, View};
 use rows::{intent_draft, request_digest};
 
-pub(crate) use broker::{clean_request, declared};
+pub(crate) use broker::{clean_request, declared, declared_by};
 #[cfg(feature = "opened_for_its_tests")]
 #[doc(hidden)]
 pub use read::read_outside;

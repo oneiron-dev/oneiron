@@ -11,7 +11,7 @@ use core_base::register::Refusal;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::secret::{Destination as LoginDestination, RequestClass, RequestShape};
 use core_pack_api::rows::store::View;
-use core_pack_api::{ActContext, ActInput, Answer as BodyAnswer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, LoginUse, Pin, PortCall, PortDecl, PortOperation, Reach, RequestFrame, Undo, VerbDecl, Version};
+use core_pack_api::{ActContext, ActInput, Answer as BodyAnswer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, InnerCall, LoginUse, Pin, PortCall, PortDecl, PortOperation, Reach, RequestFrame, Undo, VerbDecl, Version};
 use core_rows::scope::Place;
 use core_secret::custody::CustodyReceipt;
 
@@ -21,6 +21,8 @@ const KEEP: Name = Name::new("sendcase.keep");
 const WIRE: Name = Name::new("sendcase.wire");
 const WIRE_SEND: Name = Name::new("sendcase.wire.send");
 const POST: Name = Name::new("sendcase.post");
+/// A verb whose body hands its caller's `secret.use` to the core's verb, nested.
+const USE_LOGIN: Name = Name::new("sendcase.use_login");
 /// The destination of ANOTHER pack: the host reaches it, and this pack declared no request for it.
 const OTHER: &str = "other.example";
 
@@ -32,7 +34,8 @@ fn declaration() -> Declaration {
     d.body = BodyForm::Compiled;
     d.effects = vec![EffectDecl { name: KEEP, guarded: false }];
     d.ports_offered = vec![PortDecl::new(WIRE, FORM, FORM).with(PortOperation::new(WIRE_SEND, Reach::EffectOutside, FORM, FORM))];
-    d.verbs = vec![VerbDecl::write(POST, FORM, FORM, REVERSIBLE_WORK, Undo::OneWay, &[KEEP]).calling(WIRE, WIRE_SEND)];
+    d.verbs = vec![VerbDecl::write(POST, FORM, FORM, REVERSIBLE_WORK, Undo::OneWay, &[KEEP]).calling(WIRE, WIRE_SEND), VerbDecl::write(USE_LOGIN, FORM, FORM, REVERSIBLE_WORK, Undo::OneWay, &[KEEP])];
+    d.grant_asked.powers = [POST, USE_LOGIN, USE].into_iter().collect();
     let shape = |path: &str| RequestShape { host: MAIL.into(), method: "POST".into(), path: path.into(), class: RequestClass::Send };
     d.requests.shapes = vec![shape("/messages/send"), shape("/hooks/*"), RequestShape::at_the_bound_logins_destination("POST", "/in", RequestClass::Send)];
     d
@@ -51,7 +54,13 @@ impl CompiledBody for Body {
         declaration().pin()
     }
     /// Sends "a private row" where its caller says.
-    fn call(&self, _: &Name, _: &ActContext, _: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<BodyAnswer, Refusal> {
+    fn call(&self, name: &Name, _: &ActContext, _: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<BodyAnswer, Refusal> {
+        if *name == USE_LOGIN {
+            return match core.call_verb(&USE, input) {
+                InnerCall::Refused(refusal) => Err(refusal),
+                _ => Ok(BodyAnswer::default()),
+            };
+        }
         let bad = || Refusal::new(Name::new("sendcase.bad_input"), "no host, method and path");
         let frame: ActInput = postcard::from_bytes(input).map_err(|_| bad())?;
         let (host, method, path, login): Asked = postcard::from_bytes(&frame.args).map_err(|_| bad())?;
@@ -159,6 +168,9 @@ fn an_effect_that_names_a_login_leaves_only_to_the_destination_its_binding_names
     assert!(undeclared.why.contains("POST mail.example/drafts") && undeclared.why.contains("sendcase"), "the refusal names the missing row and whose table was read: {undeclared}");
     assert_eq!(refused(post(&mut host, "the login sent elsewhere", OTHER, "POST", "/in", Some((login, account, MAIL.to_string())))).word, core_gate::effect::words::REQUEST_NOT_DECLARED);
     journalled(post(&mut host, "a binding the value does not have", OTHER, "POST", "/in", Some((login, account, OTHER.to_string()))));
+    // A host a row DOES cover, which the login's binding does not name: Secret refuses it before the send.
+    let (to_other, other_account) = keep_bound_to_other(&mut host);
+    journalled(post(&mut host, "the login sent to a host a row covers and its binding does not", MAIL, "POST", "/messages/send", Some((to_other, other_account, OTHER.to_string()))));
     ticks(&m, &mut host, 2_100);
     assert!(other.seen().is_empty() && mail.seen().is_empty(), "nothing left: {:?} {:?}", other.seen().len(), mail.seen().len());
 
@@ -169,11 +181,12 @@ fn an_effect_that_names_a_login_leaves_only_to_the_destination_its_binding_names
     assert_eq!((seen.len(), other.seen().len()), (1, 0), "sent once, to the destination of the binding");
     assert_eq!((seen[0].path.as_str(), seen[0].header("authorization").map(str::as_bytes)), ("/messages/send", Some([b"Bearer ".as_slice(), ACCESS].concat().as_slice())));
     host.close();
-    let words: Vec<Name> = intents(&m).into_iter().filter_map(|intent| match intent.outcome {
+    let mut words: Vec<Name> = intents(&m).into_iter().filter_map(|intent| match intent.outcome {
         Some(IntentOutcome::Failed { before_send: true, word, .. }) => Some(word),
         _ => None,
     }).collect();
-    assert_eq!(words, [core_secret::words::BINDING_NOT_ON_RECORD], "refused before the send, with Secret's word");
+    words.sort();
+    assert_eq!(words, [core_secret::words::BINDING_NOT_ON_RECORD, core_secret::words::WRONG_DESTINATION], "each refused before the send, with Secret's word");
     assert!(!m.a_stored_row_holds(ACCESS), "no row holds the login");
 }
 
@@ -229,4 +242,28 @@ fn a_row_at_the_bound_logins_destination_covers_only_a_request_with_that_login_t
         _ => None,
     }).collect();
     assert_eq!(sorted, [Some(RequestClass::Send)], "sorted by the row at the bound login's destination");
+}
+
+/// The core audit's H6 through the core's own verb: a pack's act that calls `secret.use` nested lends the core's
+/// hands, never a row the pack did not declare. Under a login the Owner bound for `secret.use` at the mail service,
+/// the pack's nested use of a shape its table does not hold is refused at the call with the door's word, and nothing
+/// of it reaches the service; a shape its table holds leaves once, the login placed.
+#[test]
+fn a_packs_nested_use_of_a_kept_login_leaves_only_under_a_row_of_that_pack() {
+    let (m, mail, other, mut host) = installed();
+    let secret = keep(&mut host);
+    let home = Place::whole_world(Id::of(Purpose::new("test.host.declared"), &[b"home world"]));
+    let mut use_login = |name: &str, path: &str| {
+        let args = UseArgs { secret, binding: binding(), request: OutsideRequest { host: MAIL.into(), method: "POST".into(), path: path.into() } };
+        host.call_with_this_machines_key(CallId::of(&[name.as_bytes()]), USE_LOGIN, frame(postcard::to_allocvec(&args).expect("plain data")), home).expect("this machine keeps the Owner's key")
+    };
+    let undeclared = refused(use_login("a nested use the pack did not declare", "/drafts"));
+    assert_eq!(undeclared.word, core_gate::effect::words::REQUEST_NOT_DECLARED, "{undeclared}");
+    assert!(undeclared.why.contains("POST mail.example/drafts") && undeclared.why.contains("sendcase"), "the calling pack's table was read: {undeclared}");
+    let declared = use_login("a nested use the pack declared", "/messages/send");
+    assert!(matches!(declared, CallAnswer::Done { .. }), "the inner act writes the intent: {declared:?}");
+    ticks(&m, &mut host, 2_100);
+    let seen = mail.seen();
+    assert_eq!((seen.len(), other.seen().len()), (1, 0), "the declared use alone left");
+    assert_eq!(seen[0].path.as_str(), "/messages/send");
 }

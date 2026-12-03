@@ -110,18 +110,25 @@ fn asked_of(frame: &RequestFrame) -> BrokerRequest {
 /// - one of a verb of the core's own: the use of a kept login, held to the binding the Owner made;
 /// - one that is not in the contract's form: it names no destination, and its wire request carries none (`wire_of`).
 pub(crate) fn declared(tables: &core_pack::Tables, verb: &Name, frame: &RequestFrame) -> Result<(), Refusal> {
-    use core_secret::broker::{Classified, classify_for};
-    let pack = tables.verbs.owner_of(verb);
-    if pack == Some(&core_pack::CORE) {
-        return Ok(());
+    match tables.verbs.owner_of(verb) {
+        Some(pack) if *pack == core_pack::CORE => Ok(()),
+        pack => declared_by(tables, pack, verb, frame),
     }
+}
+
+/// [`declared`], held to the table of `pack` (`None`: a pack not in force, whose table is empty). The core's own
+/// `secret.use` called by a PACK's act (any depth) is held here to the CALLING pack's rows, as that pack's own
+/// request would be: the core verb lends its hands, never a row the pack did not declare.
+pub(crate) fn declared_by(tables: &core_pack::Tables, pack: Option<&Name>, verb: &Name, frame: &RequestFrame) -> Result<(), Refusal> {
+    use core_secret::broker::{Classified, classify_for};
     let asked = asked_of(frame);
     // As Secret asks of a login's use: a path with an escape or a dot segment is one a row's pattern cannot sort.
     if !core_secret::broker::plain_path(&asked.path) {
         return Err(Refusal::new(core_secret::words::PATH_NOT_PLAIN, format!("{verb} asked for a path that is not plain (an escape, a dot segment, an empty segment or a fragment): the pack's table cannot sort it")));
     }
     let login = frame.login.as_ref().map(|l| &l.destination);
-    match classify_for(&table_of(tables, verb), &asked, login) {
+    let table = pack.and_then(|pack| crate::tables::requests_for_broker(tables, pack)).cloned().unwrap_or_default();
+    match classify_for(&table, &asked, login) {
         Classified::Listed(_) => Ok(()),
         Classified::Unlisted => Err(Refusal::new(words::REQUEST_NOT_DECLARED, format!("{verb} asked for {} {}{}{}, and no row of the declared requests of {} covers it: a request leaves only under a row of its own pack's table (`requests`: host, method, path), with a kept login or without; a host known only at run time is the row's `RequestShape::BOUND_LOGIN_DESTINATION`", asked.method, asked.host, asked.path, if login.is_some() { " under a kept login" } else { "" }, pack.map_or("a pack that is not in force".to_string(), |pack| format!("the pack {pack}"))))),
     }
