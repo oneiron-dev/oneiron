@@ -175,13 +175,23 @@ fn a_member_with_no_grant_for_a_servers_place_reads_neither_the_server_nor_its_t
     assert_eq!(by_id.word, words::NO_SUCH_SERVER, "a row out of reach answers as a row that is not there: {by_id:?}");
 }
 
-/// Sentence 7: an erase of a removed server's row reaches its tools and its qualification receipt. The pack is
-/// switched off first: the core alone erases.
+/// Sentence 7: an erase of a removed server's row reaches its tools, its qualification receipt and the evidence the
+/// Owner's attest kept (TOOLS-N8: a Record of Memory's written from the server's row). The pack is switched off
+/// first: the core alone erases. After it, no stored row holds the record's id or its text.
 #[test]
-fn an_erase_of_a_removed_servers_row_reaches_its_tools_and_its_qualification_receipt_with_the_pack_switched_off() {
+fn an_erase_of_a_removed_servers_row_reaches_its_tools_its_receipt_and_the_owners_evidence_record_with_the_pack_switched_off() {
     let service = server();
     let mut vault = open(&service);
     let server = in_force(&mut vault, "notes", &[READ, DELETE]);
+    // The Owner's attest kept ONE evidence Record, of the pack's kind, whose text names the receipt's report hash.
+    let receipt = vault.stored_rows().into_iter().find(|(key, _)| key.table == kinds::QUALIFICATION).expect("the receipt's row").1;
+    let report_hash = receipt.read_in_form::<QualificationRow>().expect("the receipt reads as its form").report_hash;
+    let evidence: Vec<_> = vault.stored_rows().into_iter().filter(|(key, row)| key.table == core_pack_api::rows::memory::TABLE_RECORD && row.kind == kinds::EVIDENCE).collect();
+    vault.reopen();
+    assert_eq!(evidence.len(), 1, "the attest keeps one evidence record");
+    let record = evidence[0].0.clone();
+    assert!(vault.tables_holding(report_hash.as_bytes()).iter().any(|table| table.contains(kinds::EVIDENCE.as_str())), "the record's text names the report hash");
+    vault.reopen();
     let removed: ServerAnswer = vault.owner(verbs::REMOVE, &ServerRef { server }, home());
     assert_eq!(removed.state, ServerState::Removed);
     // Each row by its key and kind: the server's, each tool's and the qualification receipt's.
@@ -204,6 +214,12 @@ fn an_erase_of_a_removed_servers_row_reaches_its_tools_and_its_qualification_rec
     for words in [&b"Deletes one note."[..], b"Reads one note.", HOST.as_bytes()] {
         assert_eq!(vault.tables_holding(words), Vec::<String>::new(), "no stored row holds the tool's text or the server's address");
     }
+    assert_eq!(vault.tables_holding(report_hash.as_bytes()), Vec::<String>::new(), "no stored row holds the evidence record's text");
+    vault.reopen();
+    // The whole Store, every table: the record's id stands only in rows of the core's own that keep an id of what an
+    // act wrote or an erase took (the Gate's receipt lines, Memory's erase mark that keeps the key shut).
+    let naming: std::collections::BTreeSet<String> = vault.tables_holding(&record.key).into_iter().map(|table| table.split(' ').next().unwrap_or_default().to_owned()).collect();
+    assert_eq!(naming.iter().map(String::as_str).collect::<Vec<_>>(), ["gate.receipt_line", "memory.mark"], "only the core's own rows name the erased record's id");
 }
 
 /// Sentence 3, the half the pack decides: the server adds a tool; the old tool stays in force with its hash and

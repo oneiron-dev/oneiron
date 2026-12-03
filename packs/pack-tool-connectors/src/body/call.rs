@@ -166,7 +166,7 @@ impl ToolsBody {
             let would_send = frames.iter().zip(&admitted_paths).enumerate().map(|(i, (frame, path))| format!("{} {}{}{}", frame.method, frame.host, path, marked(i))).collect();
             return Ok(Answer { output: encode(&CallAnswer { call: cx.act, state: CallState::Previewed, would_send }), ..Answer::default() });
         }
-        // FAIL CLOSED, before anything that could leave. A write, a send or a destructive call leaves after the
+        // FAIL CLOSED, before anything that could leave. A write, a send or a destructive call would leave after the
         // act's commit, and what became of it (delivered, refused, unknown, deferred, a 429) must come back as the
         // tool's result: no outcome entry of the pack can take it yet. Nothing is journalled, so `tools.called` is
         // never earned before a delivery.
