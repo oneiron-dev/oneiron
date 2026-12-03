@@ -201,7 +201,7 @@ fn standing(call: &Call, key: &RowKey, entry: &EntryRow) -> Result<(CampaignStor
     let (_, step, step_words) = campaign::step(call, entry.step).ok_or_else(|| refuse(words::NO_SUCH_ROW, "the step or its words are not shown here"))?;
     // Review, then send: with `crm.copy_review` on, a copy no person marked as reviewed holds the send.
     let rule = copy_review_rule(call.switch(&keys::COPY_REVIEW, true), CopyReviewMode::Human, None::<Id>, None);
-    if let Some(hold) = copy_review_hold(&rule, None, false).filter(|_| !step.reviewed) {
+    if let Some(hold) = copy_review_hold(&rule, None, false).filter(|_| !campaign::review_stands(&step, &campaign)) {
         return Err(refuse(words::COPY_NOT_REVIEWED, format!("{}: the step's copy is not reviewed and crm.copy_review is on", hold.receipt_reason())));
     }
     Ok((campaign, member, step, step_words))

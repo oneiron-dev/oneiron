@@ -13,7 +13,7 @@ use super::{Call, done, refuse};
 use crate::forms::{CampaignAnswer, CampaignFields, CampaignId, CampaignLife, CampaignPut, CampaignRef, CampaignState, CampaignStored, CampaignView, LadderAnswer, LadderPut, ProgramAnswer, ProgramPut, ProgramReview, ProgramStored, StepStored, StepView};
 use crate::step_rules::{EMAIL_CHANNEL, Lifecycle, ProgramDraft, StepBounds, StepDraft, StepOutbound, StepRefusal, check_name, check_program_draft, copy_unchanged, next_version, program_edits_open, require_current_version};
 use crate::declaration::leans;
-use crate::{keys, kinds, verbs, words};
+use crate::{keys, kinds, purposes, verbs, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -152,9 +152,11 @@ pub(crate) fn read(call: &Call, named: CampaignId) -> Result<Answer, Refusal> {
     let program = program(call, named.campaign);
     let steps = program.iter().flat_map(|program| program.steps.iter()).filter_map(|id| {
         let (_, step, words) = step(call, *id)?;
-        Some(StepView { step: *id, channel: step.channel, sender: step.sender, subject: step.subject, after_secs: step.after_secs, arm: step.arm, words, reviewed: step.reviewed })
+        let reviewed = review_stands(&step, &stored);
+        Some(StepView { step: *id, channel: step.channel, sender: step.sender, subject: step.subject, after_secs: step.after_secs, arm: step.arm, words, reviewed })
     });
-    let view = CampaignView { campaign: named.campaign, name, state: stored.state, version: stored.version, launcher: stored.launcher, ladder: stored.ladder, guide: stored.guide, brief: stored.brief, postal_address: stored.postal_address, marking: stored.marking, query: program.as_ref().and_then(|program| program.query), program_version: program.as_ref().map_or(0, |program| program.version), steps: steps.collect() };
+    let steps: Vec<StepView> = steps.collect();
+    let view = CampaignView { campaign: named.campaign, name, state: stored.state, version: stored.version, launcher: stored.launcher, ladder: stored.ladder, guide: stored.guide, brief: stored.brief, postal_address: stored.postal_address, marking: stored.marking, query: program.as_ref().and_then(|program| program.query), program_version: program.as_ref().map_or(0, |program| program.version), steps };
     done(&view, Batch::new())
 }
 
@@ -184,8 +186,8 @@ pub(crate) fn program_put(call: &Call, new: ProgramPut) -> Result<Answer, Refusa
         let origin = step_origin(new.campaign, step.step_ref);
         // A put never says that a copy is reviewed. A review stands on only while what leaves stands as it was
         // read: the same words under the same subject. Any edit of them clears it.
-        let reviewed = self::step(call, rows::entity_id(&kinds::STEP, &origin)).is_some_and(|(_, before, words)| before.reviewed && copy_unchanged(&words, &before.subject, &step.words, &step.subject));
-        let stored = StepStored { campaign: new.campaign, step_ref: step.step_ref, channel: step.channel.clone(), sender: step.sender, basis_evidence: step.basis_evidence, subject: step.subject.clone(), after_secs: step.after_secs, arm: step.arm.clone(), reviewed };
+        let reviewed_with = self::step(call, rows::entity_id(&kinds::STEP, &origin)).filter(|(_, before, words)| before.reviewed && copy_unchanged(words, &before.subject, &step.words, &step.subject)).and_then(|(_, before, _)| before.reviewed_with);
+        let stored = StepStored { campaign: new.campaign, step_ref: step.step_ref, channel: step.channel.clone(), sender: step.sender, basis_evidence: step.basis_evidence, subject: step.subject.clone(), after_secs: step.after_secs, arm: step.arm.clone(), reviewed: reviewed_with.is_some(), reviewed_with };
         let (id, put) = rows::put_entity(call, &kinds::STEP, origin, campaign_row.place, &format!("{} step {}", new.name, n + 1), &stored, Some(step.words.clone()), vec![campaign_key.clone()])?;
         batch = batch.and(put);
         ids.push(id);
@@ -194,6 +196,18 @@ pub(crate) fn program_put(call: &Call, new: ProgramPut) -> Result<Answer, Refusa
     let stored = ProgramStored { campaign: new.campaign, query: new.query, version, steps: ids.clone() };
     let (program, put) = rows::put_entity(call, &kinds::PROGRAM, program_origin(new.campaign), campaign_row.place, &new.name, &stored, None, vec![campaign_key])?;
     done(&ProgramAnswer { program, version, steps: ids }, batch.and(put))
+}
+
+/// The id of the campaign's own lines that leave with every step, round its words: its marking and its postal
+/// address. A review names it, so a review of other lines is none.
+fn lines_of(campaign: &CampaignStored) -> Id {
+    Id::of(purposes::REVIEWED_LINES, &[&serde_json::to_vec(&(&campaign.marking, &campaign.postal_address)).expect("plain data")])
+}
+
+/// Whether a person reviewed this step's copy as it leaves now: its words and subject (a put that changes them
+/// clears the mark) with the campaign's lines as they stand.
+pub(crate) fn review_stands(step: &StepStored, campaign: &CampaignStored) -> bool {
+    step.reviewed && step.reviewed_with == Some(lines_of(campaign))
 }
 
 fn step_origin(campaign: Id, step_ref: Id) -> Vec<u8> {
@@ -215,7 +229,7 @@ pub(crate) fn program_review(call: &Call, named: ProgramReview) -> Result<Answer
     for id in &named.steps {
         let (row, label, stored) = rows::entity::<StepStored>(call, &kinds::STEP, *id).filter(|_| program.steps.contains(id)).ok_or_else(|| refuse(words::STEP_INVALID, "a reviewed step is a step of the campaign's program"))?;
         let words = call.core.memory().read_document(call.view, EntityId(*id)).ok_or_else(|| refuse(words::NO_SUCH_ROW, "the step's words are not shown here"))?;
-        let reviewed = StepStored { reviewed: true, ..stored };
+        let reviewed = StepStored { reviewed: true, reviewed_with: Some(lines_of(&campaign)), ..stored };
         let (_, put) = rows::put_entity(call, &kinds::STEP, step_origin(named.campaign, reviewed.step_ref), row.place, &label, &reviewed, Some(words), vec![entity_key(named.campaign)])?;
         batch = batch.and(put);
     }

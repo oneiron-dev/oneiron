@@ -143,7 +143,9 @@ pub mod purposes {
     pub const ENTRY: Purpose = Purpose::new("crm.entry");
     /// The origin of a campaign, a program, a step, a membership's head and the other claims.
     pub const ORIGIN: Purpose = Purpose::new("crm.origin");
-    pub const ALL: &[Purpose] = &[ENTRY, ORIGIN];
+    /// The campaign's own lines a review of a step's copy was given with: (its marking, its postal address).
+    pub const REVIEWED_LINES: Purpose = Purpose::new("crm.reviewed_lines");
+    pub const ALL: &[Purpose] = &[ENTRY, ORIGIN, REVIEWED_LINES];
 }
 
 /// The words its receipts and refusals end in.

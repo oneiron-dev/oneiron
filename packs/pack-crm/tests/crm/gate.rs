@@ -554,8 +554,9 @@ fn an_entry_in_mails_hands_is_looked_at_again_until_mails_row_ends_then_a_follow
 
 /// A review is an act apart from the writing, and it names the words it read. An edit of a launched step's words
 /// clears the step's review: its due step sends nothing, by the job or by a person, until a person reviews the
-/// new words; a review that names the version before the edit is refused. Then exactly the reviewed words leave,
-/// and the way out is written in the language of the receiver's place.
+/// new words; a review that names the version before the edit is refused. A change of the campaign's marking,
+/// which leaves with the step, undoes the review likewise. Then exactly the reviewed words leave, and the way out
+/// is written in the language of the receiver's place.
 #[test]
 fn an_edit_of_a_launched_steps_words_clears_its_review_and_nothing_is_sent_until_a_person_reviews_the_new_words() {
     let mut crm = Crm::opened();
@@ -585,11 +586,23 @@ fn an_edit_of_a_launched_steps_words_clears_its_review_and_nothing_is_sent_until
     assert_eq!(refused(stale).word, words::STALE_VERSION, "a review names the version its reviewer read");
     let reviewed: ProgramAnswer = crm.owner(verbs::PROGRAM_REVIEW, &ProgramReview { campaign, seen_version: edited.version, steps: vec![step] });
     assert_eq!(reviewed.version, edited.version, "a review writes no new version of the program");
+    // The campaign's own lines leave with every step, round its words: a put that changes the marking after the
+    // review leaves the step not reviewed, until a person reviews it with the lines as they stand.
+    const NEW_MARKING: &str = "Advertisement of the heron survey";
+    let read: CampaignView = crm.owner(verbs::CAMPAIGN_READ, &CampaignId { campaign });
+    assert!(read.steps[0].reviewed);
+    let _: CampaignAnswer = crm.owner(verbs::CAMPAIGN_PUT, &CampaignPut { campaign: Some(campaign), seen_version: read.version, name: read.name.clone(), ladder: read.ladder, guide: None, brief: None, postal_address: Some(POSTAL.into()), marking: Some(NEW_MARKING.into()) });
+    let read: CampaignView = crm.owner(verbs::CAMPAIGN_READ, &CampaignId { campaign });
+    assert!(!read.steps[0].reviewed, "the review was of other lines: {read:?}");
+    assert_eq!(refused(crm.send(campaign, person, step, CONTACT)).word, words::COPY_NOT_REVIEWED);
+    assert_eq!(crm.sent(), 0);
+    crm.review(campaign);
     let _: StepSent = done_as(crm.send(campaign, person, step, CONTACT));
     crm.vault.ticks(6);
     crm.answer_every_ask();
     assert_eq!((crm.sent(), crm.vault.sends_seen()), (1, 1));
     let text = crm.vault.sent(0).text.replace("\r\n", "\n");
+    assert!(text.starts_with(NEW_MARKING), "the marking that was reviewed: {text}");
     assert!(text.contains(NEW_WORDS) && !text.contains(STEP_WORDS), "the reviewed words left, and no others: {text}");
     assert!(text.contains(&format!("antworten Sie mit STOP an {OWN_ADDRESS}")) && !text.contains("reply STOP"), "the way out in the language of the receiver's place: {text}");
 }

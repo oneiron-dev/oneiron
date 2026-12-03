@@ -546,6 +546,10 @@ pub struct StepStored {
     pub after_secs: u64,
     pub arm: Option<String>,
     pub reviewed: bool,
+    /// What the review was given with: the id of the campaign's own lines that leave round the step's words (its
+    /// marking and its postal address) as they stood. A review counts only while they stand so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed_with: Option<Id>,
 }
 
 /// The forms of the packs this pack calls or hears, copied from their published pages (`NOTES.md` says which);

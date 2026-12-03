@@ -259,7 +259,11 @@ Nine lines were read; each was checked in the code first.
 - The job's verb declared as reversible work while its body sent: MENDED by the body. It no longer sends, and is
   declared as what it does: reversible work on `crm.rows`.
 - An entry settled only by chance, a follow-up with no wait never armed, the last step never settled: MENDED.
-- A review set by the author in the same put: MENDED (`crm.program.review`).
+- A review set by the author in the same put: MENDED (`crm.program.review`). ITS TWIN, found in the mend: the
+  campaign's marking and postal address leave with every step, round its words, and a `crm.campaign.put` could
+  change them after a review. MENDED: a review names the lines it was given with (`StepStored::reviewed_with`, an
+  id over the two lines; no word of them), and it counts only while they stand so. The way out line and the
+  sender's address are not under the review: they follow the receiver and the member's bound account.
 - The way out always in English: MENDED (`opt_out_line::one_to_one_opt_out`, by the receiver's weightiest place).
 - `crm.member.enroll`'s undo: MENDED (not stated). The entry's id cut at a byte offset: MENDED.
 - The role presets: MENDED for the launch and the review; `crm.step.send` in a preset is NOT A FAULT to mend: the
