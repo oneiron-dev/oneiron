@@ -444,6 +444,12 @@ fn send_on_started(gate: &mut Gate, row: IntentRow, open: TryId, port: Port, tim
     if let Some(Err(refusal)) = row.bound.as_ref().map(|bound| bound.still_holds(&view, &row.request, &row.key.call)) {
         return refused_before_send(gate, row, at, Batch::new(), refusal, times, report);
     }
+    // The design's rule "an erase leaves nothing" (chapter 3, 1.5): a request made from a row erased or redacted
+    // since it was served does not leave, whatever family carries the intent; it ends as the erase's sweep ends it.
+    if row.read.iter().any(|(key, served)| !crate::call::read_stands(&view, key, served)) {
+        let refusal = Refusal::new(words::ENVELOPE_CHANGED, "a row the request was made from was erased or redacted since it was served; nothing is sent");
+        return refused_before_send(gate, row, at, Batch::new(), refusal, times, report);
+    }
     *sent_now = true;
     report.sends += 1;
     let sent = broker::send(gate, &view, &broker::Leaving::of(&row), port.as_ref());

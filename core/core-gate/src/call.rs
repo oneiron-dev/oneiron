@@ -40,6 +40,7 @@ pub(crate) mod arming;
 mod hands;
 pub(crate) mod heard;
 mod held;
+pub(crate) use held::read_stands;
 mod hooks;
 #[cfg(feature = "opened_for_its_tests")]
 #[doc(hidden)]
@@ -1798,7 +1799,12 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
         let carried = judged.audience.route.clone().map(|route| Carried { route, rows: out.shown.iter().map(CarriedRow::from_shown).collect() });
         // Card T12: who hears the outcome is frozen here, at the bind.
         let told = judged.verb.on_outcome.clone().map(|entry| crate::effect::rows::ToldTo { pack: judged.owner.clone(), entry });
-        let facts = JournalFacts { carried, told, judged_for: Some(judged.input.recipients.clone()), reads_recipients: judged.verb.reads_recipients, pack: Some(judged.owner.clone()), called_by: f.from_outer.by_pack.clone().filter(|pack| judged.owner == core_pack::CORE && *pack != core_pack::CORE) };
+        // The rows the request may have been made from: the view's, the inner acts' (at the version this act's
+        // snapshot holds), and the acts' further out.
+        let above: &[(RowKey, Id)] = if let Origin::Nested { read, .. } = &f.origin { read } else { &[] };
+        let inside = out.read_inside.iter().filter_map(|key| read.snapshot.get(key).map(|row| (key.clone(), row.version())));
+        let rows_read = out.served.iter().map(|s| (s.key.clone(), s.version)).chain(inside).chain(above.iter().cloned()).collect();
+        let facts = JournalFacts { read: rows_read, carried, told, judged_for: Some(judged.input.recipients.clone()), reads_recipients: judged.verb.reads_recipients, pack: Some(judged.owner.clone()), called_by: f.from_outer.by_pack.clone().filter(|pack| judged.owner == core_pack::CORE && *pack != core_pack::CORE) };
         match crate::effect::journal_with(&read.snapshot, &journal_header, &out.outside, f.hold, &facts, times) {
             Ok(b) => batch = batch.and(b),
             Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),

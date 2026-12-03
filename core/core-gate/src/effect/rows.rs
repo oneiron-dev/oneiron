@@ -230,6 +230,12 @@ pub struct IntentRow {
     /// again by that pack's rows, as that pack's own request is sorted. `None`: no pack called it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub called_by: Option<Name>,
+    /// The rows the request may have been made from, each at the version it was served: the act's view's, its inner
+    /// acts', and the acts' further out. Each is judged again right before every send (an erase or a redaction since
+    /// ends the intent unsent, `gate.envelope_changed`), and an erase's sweep finds the intent by them. It can NOT let
+    /// a send through: a row here only stops one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read: Vec<(RowKey, Id)>,
 }
 
 impl IntentRow {

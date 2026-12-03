@@ -15,11 +15,11 @@ use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::{RecordId, record_key};
 use proofs_host::{Build, Vault};
 
-const WORDS: &[u8] = b"zebra-quartz";
+pub(super) const WORDS: &[u8] = b"zebra-quartz";
 
 /// A rooted vault whose member Bea chose `platform-a`, whose entry is what `first` says: a SEND (held for the
 /// Owner), a relay that hands the text on to `platform-b` (a send) and waits on it, or a read.
-fn vault(first: Encodes) -> (Vault, proofs_host::LetIn) {
+pub(super) fn vault(first: Encodes) -> (Vault, proofs_host::LetIn) {
     let (first, first_body) = filler("platform-a", first);
     let (last, last_body) = filler("platform-b", Encodes::Sending);
     let build = Build::default().with_pack(platforms::declaration(), platforms::body()).with_pack(first.clone(), first_body).with_pack(last.clone(), last_body).with_pack(library::declaration(), library::body());
@@ -33,7 +33,7 @@ fn vault(first: Encodes) -> (Vault, proofs_host::LetIn) {
 }
 
 /// Bea quotes a page: the body reads it and hands its words on with no envelope. The act that is held keeps them.
-fn quote_held(vault: &mut Vault, bea: &proofs_host::LetIn, text: &str) -> Id {
+pub(super) fn quote_held(vault: &mut Vault, bea: &proofs_host::LetIn, text: &str) -> Id {
     let page: Id = vault.done_by(Some(bea.key), library::verbs::ADD_PAGE, &PageArgs { text: text.into() }, home());
     let held = vault.call_as(&bea.key, verbs::QUOTE_PAGE, &page, home());
     assert!(matches!(held, CallAnswer::Held { .. }), "the member's act is held with its filler: {held:?}");

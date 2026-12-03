@@ -46,7 +46,8 @@ pub struct Measurement {
     pub call: CallId,
     pub verb: Name,
     pub hooks: Vec<HookNote>,
-    /// The rows the act's view served, by key. The rows it changed are named by its receipt.
+    /// The rows the act's view served, by key, and the rows its inner acts and the acts further out read (need
+    /// MR18-1). The rows it changed are named by its receipt.
     pub served: Vec<RowKey>,
 }
 
@@ -64,15 +65,21 @@ pub fn read_measurement(view: &dyn View, call: &CallId) -> Option<Measurement> {
 /// `inside`: the keys the act's INNER acts read (a verb its body called, the filler of a port it called), recorded
 /// with its own: a kept answer made from an inner act's answer is given again only while those rows are there too.
 /// `allowed`: the one pattern of Secret's scan the Owner lets through ([`HookNote::scanned`]).
+/// The packs' need MR18-1: the rows an act FURTHER OUT read, which reach this act through its request
+/// (`Origin::Nested::read`), are named too, so a kept answer made from them leaves with their erase.
 pub(super) fn row(f: &Flight, place: Place, notes: &[HookNote], allowed: Option<&Name>, served: &[ServedRow], inside: &[RowKey], keeps: bool) -> Batch {
-    if notes.is_empty() && !(keeps && !(served.is_empty() && inside.is_empty())) {
+    let above: &[(RowKey, core_base::fingerprint::Id)] = match &f.origin {
+        crate::types::Origin::Nested { read, .. } => read,
+        _ => &[],
+    };
+    if notes.is_empty() && !(keeps && !(served.is_empty() && inside.is_empty() && above.is_empty())) {
         return Batch::new();
     }
     let body = Measurement {
         call: f.call,
         verb: f.row.entry.decl.name.clone(),
         hooks: notes.iter().map(|note| note.scanned(allowed)).collect(),
-        served: served.iter().map(|s| s.key.clone()).chain(inside.iter().cloned()).collect(),
+        served: served.iter().map(|s| s.key.clone()).chain(inside.iter().cloned()).chain(above.iter().map(|(key, _)| key.clone())).collect(),
     };
     Batch::new().put(Draft::of(measurement_key(&f.call), KIND_MEASUREMENT, place, &body))
 }

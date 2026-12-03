@@ -945,3 +945,4 @@ fn ln_3_a_hold_settled_with_its_outcome_leaves_no_try_in_the_index_of_tries_done
 mod doors;
 mod far_answer;
 mod look_up_own;
+mod made_from_a_row;
