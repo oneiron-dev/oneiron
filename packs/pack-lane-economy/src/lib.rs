@@ -155,7 +155,7 @@ pub mod words {
     pub const RUNG_STATE: Name = Name::new("lane.rung_state");
     /// A forecast after a claim was made at that rung (#10437).
     pub const FORECAST_LATE: Name = Name::new("lane.forecast_late");
-    /// A forecast by another than the arm's own runner, or a second forecast.
+    /// A second, different forecast for a rung that holds one.
     pub const FORECAST_REFUSED: Name = Name::new("lane.forecast_refused");
     /// A review by one of the actors who may not confirm the rung.
     pub const REVIEWER_NOT_INDEPENDENT: Name = Name::new("lane.reviewer_not_independent");

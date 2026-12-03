@@ -132,7 +132,16 @@ fn lane_preview_and_lane_get_make_no_period_and_a_period_is_made_once_at_the_fir
     // The same ask again answers the seat; a second write in the period mints nothing more.
     let replay: SeatOutcome = vault.owner(verbs::SEAT, &SeatArgs { family: family(1), track: Track::Demand }, lane);
     assert_eq!(replay, seat);
-    let _: SeatOutcome = vault.owner(verbs::SEAT, &SeatArgs { family: family(2), track: Track::Demand }, lane);
+    // The reserve held one floor: the second late seat waits for the next mint.
+    let second: SeatOutcome = vault.owner(verbs::SEAT, &SeatArgs { family: family(2), track: Track::Demand }, lane);
+    assert_eq!(second.from_period, period.index + 1);
+    // A policy edit never reaches a period that has begun: it applies from the next mint.
+    set_at(&mut vault, lane, keys::ALLOWANCE, Value::Int(200_000));
+    let edited: LaneSeen = vault.owner(verbs::GET, &Nothing {}, lane);
+    assert_eq!(edited.period.expect("the period").row.division.policy.allowance_secs, 100_000);
+    let next: PeriodSeen = vault.owner(verbs::PREVIEW, &Nothing {}, lane);
+    assert_eq!((next.index, next.row.division.policy.allowance_secs), (period.index + 1, 200_000));
+    assert!(next.row.start >= period.row.end, "a period never starts before the one before it ended");
     vault.close();
     vault.reopen();
     vault.ticks(2);
@@ -150,18 +159,23 @@ fn lane_preview_and_lane_get_make_no_period_and_a_period_is_made_once_at_the_fir
 #[test]
 fn the_arms_admitter_the_verdicts_author_and_the_declared_runner_cannot_confirm_a_promote_and_a_reviewer_who_is_none_of_them_can_and_the_confirm_opens_the_next_rung() {
     let (mut vault, lane) = a_lane();
-    let runner = with_powers(&mut vault, "runner", &[verbs::FORECAST, verbs::REVIEW_SETTLE], lane);
-    let reviewer = with_powers(&mut vault, "reviewer", &[verbs::FORECAST, verbs::REVIEW_SETTLE], lane);
+    let runner = with_powers(&mut vault, "runner", &[verbs::REVIEW_SETTLE], lane);
+    let reviewer = with_powers(&mut vault, "reviewer", &[verbs::REVIEW_SETTLE], lane);
     set_at(&mut vault, lane, keys::FORECAST_SCORE_AFTER, Value::Int(1));
     let arm = an_arm(&mut vault, lane, Some(Holder::person(runner.person).id));
 
-    // The forecast: not by another than the runner; by the runner once; the same again answers; another is refused.
+    // The forecast: written down by the lead (here the Owner; who may is the Grant), once; its author is the arm's
+    // own runner; the same again answers; another is refused.
     let forecast = ForecastArgs { arm, rung: 1, pass_per_mille: 700, contract_sha256: CONTRACT.into() };
-    assert_eq!(refused(vault.call_as(&reviewer.key, verbs::FORECAST, &forecast, lane)).word, words::FORECAST_REFUSED);
-    done(vault.call_as(&runner.key, verbs::FORECAST, &forecast, lane), &verbs::FORECAST);
-    done(vault.call_as(&runner.key, verbs::FORECAST, &forecast, lane), &verbs::FORECAST);
+    assert_eq!(refused(vault.call_as(&reviewer.key, verbs::FORECAST, &forecast, lane)).word, Name::new("grant.missing_power"));
+    let _: ArmOutcome = vault.owner(verbs::FORECAST, &forecast, lane);
+    let _: ArmOutcome = vault.owner(verbs::FORECAST, &forecast, lane);
     let other = ForecastArgs { pass_per_mille: 100, ..forecast.clone() };
-    assert_eq!(refused(vault.call_as(&runner.key, verbs::FORECAST, &other, lane)).word, words::FORECAST_REFUSED, "one forecast for a rung");
+    assert_eq!(refused(vault.owner_answer(verbs::FORECAST, &other, lane)).word, words::FORECAST_REFUSED, "one forecast for a rung");
+    let written: Vec<ArmSeen> = vault.owner(verbs::ARM_LIST, &ArmListArgs::default(), lane);
+    let owner = Holder::person(vault.owner_person()).id;
+    assert_eq!(written[0].row.rungs[0].forecast.map(|(chance, _)| chance), Some(700));
+    assert_eq!((written[0].row.runner, written[0].row.rungs[0].forecast_written_by), (Holder::person(runner.person).id, Some(owner)), "the author is the arm's runner; the lead wrote it down");
 
     // The lead's verdict in one write: promote waits for its review.
     let promoted: ArmOutcome = vault.owner(verbs::PROMOTE, &verdict(arm, 1), lane);
@@ -277,6 +291,7 @@ fn an_erase_of_an_arm_takes_its_row_its_review_and_its_notice_with_the_packs_bod
 #[test]
 fn the_lead_seats_a_family_inside_the_seat_keys_and_a_seat_beyond_them_is_the_owners() {
     let (mut vault, lane) = a_lane();
+    set_at(&mut vault, lane, keys::NEW_IDEA_SLOTS, Value::Int(1));
     let lead = with_powers(&mut vault, "lead", &[verbs::SEAT, verbs::UNSEAT], lane);
     let seat = |n: u8, track: Track| SeatArgs { family: family(n), track };
     done(vault.call_as(&lead.key, verbs::SEAT, &seat(1, Track::Demand), lane), &verbs::SEAT);
@@ -287,14 +302,19 @@ fn the_lead_seats_a_family_inside_the_seat_keys_and_a_seat_beyond_them_is_the_ow
     let pinned = refused(vault.call_as(&lead.key, verbs::SEAT, &seat(4, Track::Interest), lane));
     assert_eq!(pinned.word, words::PINNED_SEAT_IS_OWNERS);
     assert!(pinned.why.contains("lane.pinned_seat_cap"), "{}", pinned.why);
+    // A lead seats a new idea into the period's free slot; with every slot taken the next is refused, for anyone.
+    done(vault.call_as(&lead.key, verbs::SEAT, &seat(5, Track::NewIdea), lane), &verbs::SEAT);
+    let full = refused(vault.owner_answer(verbs::SEAT, &seat(6, Track::NewIdea), lane));
+    assert_eq!(full.word, words::NO_SEAT_FREE);
+    assert!(full.why.contains("lane.new_idea.slots"), "{}", full.why);
     // A family that holds a seat is not seated on another track.
     assert_eq!(refused(vault.call_as(&lead.key, verbs::SEAT, &seat(1, Track::Interest), lane)).word, words::SEAT_STANDS);
     // The Owner seats the pinned family; nothing of the refused asks was written.
     let _: SeatOutcome = vault.owner(verbs::SEAT, &seat(4, Track::Interest), lane);
     let seen: LaneSeen = vault.owner(verbs::GET, &Nothing {}, lane);
     let seated: Vec<Id> = seen.seats.iter().map(|row| row.terms.family).collect();
-    assert_eq!(seated.len(), 3);
-    assert!(seated.contains(&family(4)) && !seated.contains(&family(3)));
+    assert_eq!(seated.len(), 4, "two demand seats, the new idea and the Owner's pinned seat");
+    assert!(seated.contains(&family(4)) && !seated.contains(&family(3)) && !seated.contains(&family(6)));
     // An unseat by the lead and its undo: the seat's terms stand as they were.
     let before = seen.seats.iter().find(|row| row.terms.family == family(2)).expect("the seat").terms.clone();
     done(vault.call_as(&lead.key, verbs::UNSEAT, &FamilyRef { family: family(2) }, lane), &verbs::UNSEAT);
@@ -346,6 +366,8 @@ fn the_leads_verdict_is_one_write_a_hold_keeps_the_rung_open_once_a_kill_scores_
     assert_eq!(refused(vault.owner_answer(verbs::PROMOTE, &verdict(first, 1), lane)).word, words::RUNG_STATE);
     // The same contract again for the family is refused while no arm supersedes the closed one; a second contract is admitted.
     assert_eq!(refused(vault.owner_answer(verbs::ADMIT, &admit_args(None), lane)).word, words::ADMIT_REFUSED);
+    // A second arm on the contract needs `supersedes`, and a re-run gets no new first allowance.
+    let rerun: ArmOutcome = vault.owner(verbs::ADMIT, &AdmitArgs { supersedes: Some(first), ..admit_args(None) }, lane);
     let second_contract = AdmitArgs { contract_sha256: EVIDENCE.into(), ..admit_args(None) };
     let second: ArmOutcome = vault.owner(verbs::ADMIT, &second_contract, lane);
     let invalid: ArmOutcome = vault.owner(verbs::INVALID, &InvalidArgs { verdict: verdict(second.arm, 1), reason: InvalidReason::CouldNotMeasure }, lane);
@@ -354,7 +376,8 @@ fn the_leads_verdict_is_one_write_a_hold_keeps_the_rung_open_once_a_kill_scores_
     let scored = |arm: Id| arms.iter().find(|seen| seen.arm == arm).expect("the arm").row.rungs[0].scored.map(|(won, _)| won);
     assert_eq!((scored(first), scored(second.arm)), (Some(false), None), "a kill scores a loss at once; an invalid rung is unscored");
     let open: Vec<ArmSeen> = vault.owner(verbs::ARM_LIST, &ArmListArgs { family: None, open_only: true }, lane);
-    assert!(open.is_empty());
+    assert_eq!(open.len(), 1);
+    assert_eq!((open[0].arm, open[0].row.supersedes, open[0].row.first_allowance.clone()), (rerun.arm, Some(first), None));
 }
 
 /// Sentence 3, its second half, and sentence 9's "the owner locked out": an order with no claim that names a
@@ -417,7 +440,9 @@ fn an_order_with_no_claim_on_an_offer_lane_offers_names_is_skipped_with_lane_off
 #[test]
 fn an_arm_holds_its_first_allowance_from_its_admit_and_an_admit_that_does_not_fit_is_refused_with_the_short_pool_and_the_largest_amount_that_fits() {
     const THIRD: &str = "bb2a9c0d5e7b1a4c6d8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4dbb";
+    const FOURTH: &str = "cc2a9c0d5e7b1a4c6d8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4dcc";
     let (mut vault, lane) = a_lane();
+    set_at(&mut vault, lane, keys::HOLD_TTL, Value::Int(3_600));
     let first = an_arm(&mut vault, lane, None);
     let arms: Vec<ArmSeen> = vault.owner(verbs::ARM_LIST, &ArmListArgs::default(), lane);
     let hold = arms[0].row.first_allowance.clone().expect("the arm holds its first allowance");
@@ -444,6 +469,14 @@ fn an_arm_holds_its_first_allowance_from_its_admit_and_an_admit_that_does_not_fi
     let fits: ArmOutcome = vault.owner(verbs::ADMIT, &third, lane);
     assert_eq!(fits.arm_state, ArmState::Open);
     assert_eq!(stored(&mut vault, &kinds::ARM).len(), 3);
+    // A dormant hold lapses: with no claim ever made, the two open arms' holds end once `lane.hold_ttl` has passed,
+    // and their room is free again, in the same period.
+    let fourth = AdmitArgs { contract_sha256: FOURTH.into(), ..admit_args(None) };
+    assert_eq!(refused(vault.owner_answer(verbs::ADMIT, &fourth, lane)).word, words::NO_ROOM, "the floor is held in full again");
+    vault.tick_after(3_600_001);
+    let after_the_lapse: ArmOutcome = vault.owner(verbs::ADMIT, &fourth, lane);
+    assert_eq!(after_the_lapse.arm_state, ArmState::Open);
+    assert_eq!(stored(&mut vault, &kinds::PERIOD).len(), 1, "still the period the holds were made in");
 }
 
 /// The division's rule for two rules in force: the market pool is halved, and the period's seed is drawn at its

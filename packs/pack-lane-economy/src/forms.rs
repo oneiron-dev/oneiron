@@ -79,8 +79,11 @@ pub struct RungRow {
     pub state: RungState,
     /// Holds used at this rung (`lane.arm.hold` keeps it open once).
     pub holds: u8,
-    /// The rung's one forecast: the chance per mille that it passes, and when it was written.
+    /// The rung's one forecast: the chance per mille that it passes, and when it was written. Its AUTHOR is the
+    /// arm's own runner (`ArmRow::runner`, `runner_model`): no ask names another.
     pub forecast: Option<(u16, Moment)>,
+    /// Who wrote the forecast down (the lead, by the act's proved actor).
+    pub forecast_written_by: Option<Id>,
     /// The scored outcome and its moment, once the rung closed scored.
     pub scored: Option<(bool, Moment)>,
     /// The verdict's author and moment (the lead's last verdict on this rung).
@@ -111,7 +114,7 @@ pub struct ArmRow {
     pub admitted_at: Moment,
     /// The period the arm was admitted in.
     pub period: u32,
-    /// The declared runner: the one actor who may write the arm's forecasts.
+    /// The declared runner: the author of the arm's forecasts, and one of those who do not review its rungs.
     pub runner: Id,
     pub state: ArmState,
     /// `rungs[0]` is rung 1; the last is the current rung.

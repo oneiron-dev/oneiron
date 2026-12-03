@@ -25,7 +25,7 @@ fn notice_key(about: NoticeAbout, arm: Id, rung: u8) -> RowKey {
 }
 
 fn open_rung() -> RungRow {
-    RungRow { state: RungState::Open, holds: 0, forecast: None, scored: None, verdict_by: None, verdict_at: None, verdict_revision: 0 }
+    RungRow { state: RungState::Open, holds: 0, forecast: None, forecast_written_by: None, scored: None, verdict_by: None, verdict_at: None, verdict_revision: 0 }
 }
 
 /// The word a refused rule of an arm ends in; the refusal says which rule.
@@ -150,15 +150,14 @@ impl LaneBody {
         Ok(answer(&outcome(id, &row), batch))
     }
 
-    /// `lane.arm.forecast`: the chance that the rung passes, by the arm's own runner, once, before the rung's
-    /// first claim (#10437: late when a claim was EVER made at that arm and rung). It moves no allowance.
+    /// `lane.arm.forecast`: the chance that the rung passes, written down once by a caller who holds the power (the
+    /// lane's lead), before the rung's first claim (#10437: late when a claim was EVER made at that arm and rung). Its
+    /// author is the arm's own runner: the row keeps the runner from the admit and the ask names no author. It moves
+    /// no allowance.
     pub(super) fn forecast(&self, cx: &ActContext, view: &dyn View, args: ForecastArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let lane = self.lane(cx)?;
         let now = self.period_at(cx, view, &lane, cx.at, Some(core))?;
         let (key, stored, mut row) = self.arm(cx, view, args.arm)?;
-        if cx.actor.id != row.runner {
-            return Err(Refusal::new(words::FORECAST_REFUSED, "a rung's forecast is written by the arm's own runner"));
-        }
         let rung = usize::from(args.rung).checked_sub(1).and_then(|at| row.rungs.get(at));
         let claimed_at_rung = rows::<ClaimRow>(view, cx, &kinds::CLAIM, lane.id).iter().any(|(_, _, claim)| claim.arm == args.arm && claim.rung == args.rung);
         let facts = ForecastFacts {
@@ -174,6 +173,7 @@ impl LaneBody {
             return Ok(answer(&outcome(args.arm, &row), now.mint));
         }
         row.rungs[usize::from(args.rung) - 1].forecast = Some((args.pass_per_mille, cx.at));
+        row.rungs[usize::from(args.rung) - 1].forecast_written_by = Some(cx.actor.id);
         let batch = expecting(now.mint.put(draft(key.clone(), &kinds::ARM, cx, &row)), key, Some(&stored));
         Ok(answer(&outcome(args.arm, &row), batch))
     }
