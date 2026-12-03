@@ -209,7 +209,11 @@ fingerprints of callers; a request is made at the send and is not stored by the 
 - A Member of the inbox's own place (MED): tried, and FOUND TRUE AS A FAULT: the core's search gives her the
   note. Not mended here: MAKER-N5.
 - A changed note (MED): mended in the body (a bundle keeps the mark of the words it was made from; a send
-  reads the report again) and in what a caller names (`rows_of_a_send`).
+  reads the report again) and in what a caller names (`rows_of_a_send`). Seen in a run of the door: it is the
+  BODY's check that stops the yes given before the change (`feedback.note_changed`). The Gate saw no change of
+  the named issue: the core's `memory.edit_document` writes the document's own rows and moves no version of
+  the entity's row, and a pack cannot name a document's rows (request MAKER-N6). So naming the issue's row
+  covers its fields and its erase, not its words; the words are covered by the body.
 - The maker's address in the pack's own entity (MED): not rebuilt; said above.
 - The red test after the merge of the core's landings: a send to a maker's own inbox with its token was
   refused `gate.request_not_declared`; the request table now holds the row for it.
