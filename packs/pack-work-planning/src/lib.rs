@@ -163,7 +163,11 @@ pub mod receipts {
     pub const SUBMITTED: Name = Name::new("plan.submitted");
     pub const FINISHED: Name = Name::new("plan.finished");
     pub const SAVED: Name = Name::new("plan.workflow_saved");
-    pub const ALL: &[Name] = &[CUT, WITHDRAWN, APPLIED, LAUNCHED, TEAM_STARTED, VOTED, SUBMITTED, FINISHED, SAVED];
+    /// A market's verdict was recorded; the market stays open, and the award may still move.
+    pub const VERDICT_RECORDED: Name = Name::new("plan.verdict_recorded");
+    /// An override was logged beside the referee's result; the award did not move.
+    pub const OVERRIDE_LOGGED: Name = Name::new("plan.override_logged");
+    pub const ALL: &[Name] = &[CUT, WITHDRAWN, APPLIED, LAUNCHED, TEAM_STARTED, VOTED, SUBMITTED, FINISHED, SAVED, VERDICT_RECORDED, OVERRIDE_LOGGED];
 }
 
 /// The words a refusal of this pack can end in.
@@ -193,6 +197,11 @@ pub mod words {
     pub const TEAM_TERMS_CHANGED: Name = Name::new("plan.team_terms_changed");
     /// The start names a lead's run and nothing proves that the caller is that run: it is not written.
     pub const LEAD_RUN_NOT_PROVED: Name = Name::new("plan.lead_run_not_proved");
+    /// A market's verdict whose score and charge no sealed run of the referee proves: the caller's numbers are
+    /// never taken, and nothing is written.
+    pub const VERDICT_NOT_PROVED: Name = Name::new("plan.verdict_not_proved");
+    /// A submission states a harness or a model: they are read from the seat's own rows, never stated.
+    pub const PROVENANCE_NOT_PROVED: Name = Name::new("plan.provenance_not_proved");
     /// The caller is not a member of the team (a vote, a submission), or not its lead (the record).
     pub const NOT_OF_THE_TEAM: Name = Name::new("plan.not_of_the_team");
     /// The team has its pick: no vote and no submission is taken after it.
@@ -219,7 +228,7 @@ pub mod words {
     pub const ALL: &[Name] = &[
         CYCLE, UNKNOWN_KEY, MARKET_SHARE_SPENT, NO_SUCH_PLAN, NO_SUCH_TEAM, NO_SUCH_WORKFLOW, PLAN_WITHDRAWN, PLAN_APPLIED, PLAN_NOT_APPLIED, TEAM_MALFORMED, NOT_OF_THE_TEAM, TEAM_FINISHED,
         NOTHING_TO_PICK, INPUT_TOO_LARGE, INPUT_UNREADABLE, ROW_UNREADABLE, NO_SUCH_ENTRY, WORKFLOW_REVISION_CHANGED, NOT_THE_PLANNER, NOT_AT_THE_PLANS_PLACE, TASK_NOT_AT_HAND,
-        TEAM_TERMS_CHANGED, LEAD_RUN_NOT_PROVED,
+        TEAM_TERMS_CHANGED, LEAD_RUN_NOT_PROVED, VERDICT_NOT_PROVED, PROVENANCE_NOT_PROVED,
     ];
 }
 

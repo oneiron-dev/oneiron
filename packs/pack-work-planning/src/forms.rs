@@ -354,6 +354,12 @@ pub struct RecordArgs {
     /// A market's verdict: the digest of the contract the score was checked against. It counts only when it is
     /// the digest fixed at the team's start.
     pub digest: Option<String>,
+    /// A market's verdict: the exact candidate it scored, the ballot id `plan.team.submit` answered for it. A
+    /// verdict never attaches to another submission of the same member.
+    pub candidate: Option<Id>,
+    /// A market's verdict: the referee's sealed run that scored the candidate. The score and the charge are read
+    /// from what that run proved, never from `score` and `charged` above.
+    pub run: Option<Id>,
 }
 
 /// What `plan.team.record` answers.
@@ -367,6 +373,9 @@ pub struct Recorded {
     pub votes: u32,
     /// How many submissions of other members were archived.
     pub archived: u32,
+    /// True when the team is finished by this record or was before it: the lead's pick stands, or the market is
+    /// closed and its award settled. `pick` then never moves again.
+    pub closed: bool,
 }
 
 /// The input of `plan.team.get`.
@@ -385,6 +394,9 @@ pub enum BallotSort {
     Pick,
     /// An adopted submission that is not the referee's pick: logged beside it; the award does not move.
     Override,
+    /// A market's close, written once by its lead: `member` is the winner when `record` names the winning
+    /// submission's record; with no record nobody won (`member` then holds the lead who closed).
+    Settled,
 }
 
 /// One ballot, as `plan.team.get` shows it.
@@ -430,6 +442,8 @@ pub struct TeamSeen {
     pub count: Option<Vec<(Id, u32)>>,
     /// The pick the award follows (in a market: the referee's).
     pub pick: Option<Id>,
+    /// True when the team is finished: the lead's pick stands, or the market is closed and its award settled.
+    pub closed: bool,
 }
 
 // ---------------------------------------------------------------------------------------------

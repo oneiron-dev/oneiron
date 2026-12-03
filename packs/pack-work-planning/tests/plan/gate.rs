@@ -130,7 +130,7 @@ fn team_of(plans: &mut Plans, task: Id, pattern: &str, members: &[&Member], refe
 }
 
 fn submit(plans: &mut Plans, member: &Member, task: Id, team: Id, what: &str) -> Id {
-    plans.done::<_, BallotPut>(Some(member), verbs::TEAM_SUBMIT, &SubmitArgs { task, team, result: what.into(), harness: "stand-in-harness".into(), model: "stand-in-model".into(), bid: None }).ballot
+    plans.done::<_, BallotPut>(Some(member), verbs::TEAM_SUBMIT, &SubmitArgs { task, team, result: what.into(), harness: String::new(), model: String::new(), bid: None }).ballot
 }
 
 fn team_seen(plans: &mut Plans, task: Id, team: Id) -> TeamSeen {
@@ -153,7 +153,7 @@ fn a_vote_by_three_members_gives_three_ballots_one_count_and_one_pick_and_the_lo
     }
     // While a member has not voted the tally is unknown, never a count of what came in so far.
     assert_eq!(team_seen(&mut plans, task, team).count, None);
-    assert_eq!(plans.refused(None, verbs::TEAM_RECORD, &RecordArgs { task, team, pick: None, score: None, charged: None, digest: None }).word, words::NOTHING_TO_PICK);
+    assert_eq!(plans.refused(None, verbs::TEAM_RECORD, &RecordArgs { task, team, pick: None, score: None, charged: None, digest: None, candidate: None, run: None }).word, words::NOTHING_TO_PICK);
     let _: BallotPut = plans.done(Some(&cy), verbs::TEAM_VOTE, &VoteArgs { task, team, choice: ann.id });
     let open = team_seen(&mut plans, task, team);
     let votes: Vec<(Id, Id)> = open.ballots.iter().filter(|ballot| ballot.sort == BallotSort::Vote).map(|ballot| (ballot.by, ballot.member)).collect();
@@ -167,8 +167,8 @@ fn a_vote_by_three_members_gives_three_ballots_one_count_and_one_pick_and_the_lo
     let outsider = plans.team_member("Dee");
     assert_eq!(plans.refused(Some(&outsider), verbs::TEAM_VOTE, &VoteArgs { task, team, choice: bo.id }).word, words::NOT_OF_THE_TEAM);
     let another_lead = plans.lead("Lee");
-    assert_eq!(plans.refused(Some(&another_lead), verbs::TEAM_RECORD, &RecordArgs { task, team, pick: Some(ann.id), score: None, charged: None, digest: None }).word, words::NOT_OF_THE_TEAM, "only the team's own lead records the pick");
-    let recorded: Recorded = plans.done(None, verbs::TEAM_RECORD, &RecordArgs { task, team, pick: None, score: None, charged: None, digest: None });
+    assert_eq!(plans.refused(Some(&another_lead), verbs::TEAM_RECORD, &RecordArgs { task, team, pick: Some(ann.id), score: None, charged: None, digest: None, candidate: None, run: None }).word, words::NOT_OF_THE_TEAM, "only the team's own lead records the pick");
+    let recorded: Recorded = plans.done(None, verbs::TEAM_RECORD, &RecordArgs { task, team, pick: None, score: None, charged: None, digest: None, candidate: None, run: None });
     assert_eq!((recorded.pick, recorded.votes, recorded.archived), (Some(bo.id), 2, 2));
     let closed = team_seen(&mut plans, task, team);
     assert_eq!((closed.pick, closed.ballots.iter().filter(|ballot| ballot.sort == BallotSort::Pick).count()), (Some(bo.id), 1), "one pick");
@@ -182,14 +182,17 @@ fn a_vote_by_three_members_gives_three_ballots_one_count_and_one_pick_and_the_lo
     assert!(plans.holding(b"the name ochre").contains(&"memory.record (plan.submission)".to_owned()), "the submission that was set aside is kept");
     assert!(plans.holding(b"the name amber").contains(&"memory.record (plan.submission)".to_owned()), "an archived result's words are still stored");
     // The pick is written once.
-    assert_eq!(plans.refused(None, verbs::TEAM_RECORD, &RecordArgs { task, team, pick: Some(ann.id), score: None, charged: None, digest: None }).word, words::TEAM_FINISHED);
+    assert_eq!(plans.refused(None, verbs::TEAM_RECORD, &RecordArgs { task, team, pick: Some(ann.id), score: None, charged: None, digest: None, candidate: None, run: None }).word, words::TEAM_FINISHED);
     assert_eq!(plans.refused(Some(&cy), verbs::TEAM_VOTE, &VoteArgs { task, team, choice: ann.id }).word, words::TEAM_FINISHED);
 }
 
-/// Sentence 7. The referee is fixed in the team's own row at its start, by the proved caller; "before any member is
-/// spawned" is the order of the lead's calls, which the pack `agent-dispatch` makes: it waits for that pack.
+/// Sentence 7, IN PART. The referee is fixed in the team's own row at its start, by the proved caller; a score that
+/// no sealed run of that referee proves does not count (today none is proved: nothing hands a body a sealed run's
+/// score and metered units, so every verdict is refused and the caller's numbers are never taken); an override is
+/// logged and moves no award. NOT proved: "before any member is spawned" (the spawn is the pack `agent-dispatch`'s)
+/// and "a member whose share is spent is refused" (it needs a verdict that counts).
 #[test]
-fn a_markets_referee_is_fixed_at_the_start_a_score_from_anyone_else_does_not_count_an_override_is_logged_beside_it_and_moves_no_award_and_a_member_whose_share_is_spent_is_refused_and_nothing_is_written() {
+fn a_markets_referee_is_fixed_at_the_start_a_score_no_sealed_run_of_that_referee_proves_does_not_count_and_an_override_is_logged_and_moves_no_award() {
     let mut plans = Plans::open();
     let (ann, bo, referee) = (plans.member_with("Ann", &[verbs::TEAM_SUBMIT, verbs::TEAM_RECORD]), plans.team_member("Bo"), plans.member_with("Ref", &[verbs::TEAM_RECORD]));
     let owner: Id = plans.vault.owner_person().into();
@@ -214,31 +217,28 @@ fn a_markets_referee_is_fixed_at_the_start_a_score_from_anyone_else_does_not_cou
     let other = TeamStartArgs { task, pattern: "market".into(), lead_run: None, members: vec![ann.id, bo.id], referee: Some(RefereeTerms { rule: "suite/yield".into(), ..terms.clone() }) };
     assert_eq!(plans.refused(None, verbs::TEAM_START, &other).word, words::TEAM_TERMS_CHANGED, "the referee is not changed after the start");
     assert_eq!(team_seen(&mut plans, task, team).referee, Some(terms.clone()));
-    submit(&mut plans, &ann, task, team, "the stock from the north slope");
-    submit(&mut plans, &bo, task, team, "the stock from the river field");
+    let of_ann = submit(&mut plans, &ann, task, team, "the stock from the north slope");
+    let of_bo = submit(&mut plans, &bo, task, team, "the stock from the river field");
+    let verdict = |digest: &str, candidate: Id| RecordArgs { task, team, pick: Some(bo.id), score: Some(700), charged: Some(100), digest: Some(digest.into()), candidate: Some(candidate), run: Some(definition("a run of the referee")) };
     // A verdict checked against another contract than the one fixed at the start does not count, the referee's own included.
-    assert_eq!(plans.refused(Some(&referee), verbs::TEAM_RECORD, &RecordArgs { task, team, pick: Some(bo.id), score: Some(700), charged: Some(100), digest: Some("stand-in-digest-0002".into()) }).word, words::TEAM_MALFORMED);
-    // The referee's own verdict counts.
-    let verdict: Recorded = plans.done(Some(&referee), verbs::TEAM_RECORD, &RecordArgs { task, team, pick: Some(bo.id), score: Some(700), charged: Some(100), digest: Some(terms.digest.clone()) });
-    assert_eq!(verdict.pick, Some(bo.id));
-    // A score from the lead is an override: logged beside the referee's result, with no score, and the award stays.
-    let overridden: Recorded = plans.done(None, verbs::TEAM_RECORD, &RecordArgs { task, team, pick: Some(ann.id), score: Some(999), charged: None, digest: None });
-    assert_eq!(overridden.pick, Some(bo.id), "the award follows the referee");
+    assert_eq!(plans.refused(Some(&referee), verbs::TEAM_RECORD, &verdict("stand-in-digest-0002", of_bo)).word, words::TEAM_MALFORMED);
+    // A verdict names the exact candidate it scored: another member's submission is not bo's.
+    assert_eq!(plans.refused(Some(&referee), verbs::TEAM_RECORD, &verdict(&terms.digest, of_ann)).word, words::NOTHING_TO_PICK);
+    // The referee's verdict on bo's own candidate under the fixed digest: its score and its charge are the caller's
+    // word, and nothing hands the body what the referee's sealed run proved. It does not count; nothing is written.
+    let before = plans.rows_of("plan.ballot");
+    let unproved = plans.refused(Some(&referee), verbs::TEAM_RECORD, &verdict(&terms.digest, of_bo));
+    assert_eq!(unproved.word, words::VERDICT_NOT_PROVED, "{}", unproved.why);
+    assert_eq!((plans.rows_of("plan.ballot"), team_seen(&mut plans, task, team).pick), (before, None), "no score was taken on the caller's word");
+    // A score from the lead is an override: logged beside the referee's result, with no score, and the award does not move.
+    let overridden: Recorded = plans.done(None, verbs::TEAM_RECORD, &RecordArgs { task, team, pick: Some(ann.id), score: Some(999), charged: None, digest: None, candidate: None, run: None });
+    assert_eq!((overridden.pick, overridden.closed), (None, false), "the award follows the referee, who scored nobody");
     let seen = team_seen(&mut plans, task, team);
     let logged: Vec<_> = seen.ballots.iter().filter(|ballot| ballot.sort == BallotSort::Override).collect();
     assert_eq!((logged.len(), logged[0].by, logged[0].member, logged[0].score), (1, owner, ann.id, None));
-    assert_eq!((seen.pick, seen.ballots.iter().filter(|ballot| ballot.sort == BallotSort::Pick && ballot.by == referee.id).count()), (Some(bo.id), 1));
-    // A member and a stranger to the team score nothing.
-    assert_eq!(plans.refused(Some(&ann), verbs::TEAM_RECORD, &RecordArgs { task, team, pick: Some(ann.id), score: Some(1_000), charged: None, digest: None }).word, words::NOT_OF_THE_TEAM);
-    // A verdict whose charge the member's share cannot pay: refused, and nothing is written.
-    let before = plans.rows_of("plan.ballot");
-    let spent = plans.refused(Some(&referee), verbs::TEAM_RECORD, &RecordArgs { task, team, pick: Some(ann.id), score: Some(950), charged: Some(401), digest: Some(terms.digest.clone()) });
-    assert_eq!(spent.word, words::MARKET_SHARE_SPENT, "{}", spent.why);
-    assert_eq!((plans.rows_of("plan.ballot"), team_seen(&mut plans, task, team).pick), (before, Some(bo.id)));
-    // Charges add up: bo has 300 left after the first verdict.
-    assert_eq!(plans.refused(Some(&referee), verbs::TEAM_RECORD, &RecordArgs { task, team, pick: Some(bo.id), score: Some(800), charged: Some(301), digest: Some(terms.digest.clone()) }).word, words::MARKET_SHARE_SPENT);
-    let second: Recorded = plans.done(Some(&referee), verbs::TEAM_RECORD, &RecordArgs { task, team, pick: Some(bo.id), score: Some(800), charged: Some(300), digest: Some(terms.digest.clone()) });
-    assert_eq!(second.pick, Some(bo.id));
+    assert_eq!((seen.pick, seen.ballots.iter().filter(|ballot| ballot.sort == BallotSort::Pick).count()), (None, 0));
+    // One who may record and is neither the referee nor the lead scores nothing.
+    assert_eq!(plans.refused(Some(&ann), verbs::TEAM_RECORD, &RecordArgs { task, team, pick: Some(ann.id), score: Some(1_000), charged: None, digest: None, candidate: None, run: None }).word, words::NOT_OF_THE_TEAM);
 }
 
 /// Sentence 8.
@@ -303,7 +303,7 @@ fn erasing_the_goals_task_erases_the_plan_and_its_launch_rows_and_erasing_a_task
     let _: BallotPut = plans.done(Some(&bo), verbs::TEAM_VOTE, &VoteArgs { task, team, choice: ann.id });
     // The lead of a vote may vote too.
     let _: BallotPut = plans.done(None, verbs::TEAM_VOTE, &VoteArgs { task, team, choice: ann.id });
-    let _: Recorded = plans.done(None, verbs::TEAM_RECORD, &RecordArgs { task, team, pick: Some(bo.id), score: None, charged: None, digest: None });
+    let _: Recorded = plans.done(None, verbs::TEAM_RECORD, &RecordArgs { task, team, pick: Some(bo.id), score: None, charged: None, digest: None, candidate: None, run: None });
     assert_eq!((plans.rows_of("plan.team"), plans.rows_of("plan.ballot"), plans.rows_of("plan.submission")), (1, 4, 1), "a team, a submission (archived), two votes and a pick");
     assert!(plans.holding(b"the name amber").contains(&"memory.record (plan.submission)".to_owned()));
     plans.vault.erase(&task_row(task), project());
