@@ -1,6 +1,10 @@
 # pack-source-import: notes after the third mend run
 
 ## The third mend run (after the reading of the second: 1 heavy line, 2 light ones)
+Measured on the builders' machine (JOBS=4, load 19 to 27): check after a one-line edit 1.29 s, 0.99 s; the tests
+this change reaches 92 (52 in `src/`, 40 through the Gate in ONE binary), build 0.3 s warm and run 1.9 s; lines of
+Rust 12,790 (3,197 of them in test files); this run added 66 lines of code (10 taken out) and 123 of tests (32
+taken out). The merge of the core's landings 81 and 82 turned no test red.
 - WHICH WAY EACH FORMAT KEEPS A FILE. Way (1), a format whose entries stand apart: the text-folder zip. A run that
   keeps it REPLACES it with a zip of the entries no item came from, copied as stored (`adapters::left_out_archive`;
   nothing is inflated): no landed document's words are in it, its row is written from no document, and an erase of
