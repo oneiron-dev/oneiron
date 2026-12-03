@@ -28,7 +28,7 @@ before this build; this build calls them and changed one signature (`FloodWindow
 | 1 | A Member previews a report for a maker and an Owner sends it: the bytes that leave equal the bytes shown, the receipt's audience is the maker's contact, exactly one send is seen at the controlled host; a changed note asks again | PASSED but for one clause | `gate::a_member_previews_a_report_and_an_owner_sends_it_the_bytes_that_leave_are_the_bytes_shown_and_one_send_is_seen` (the bytes decoded from the request equal the bytes `feedback.bundle.read` showed; one request counted at the host, before and after a close and a reopen; a send that names another digest is refused). `gate::a_members_send_waits_for_the_owners_yes_and_one_yes_sends_the_named_bundle_once` (the held call names its record). NOT PASSED: "the receipt's audience is the maker's contact": G87, G178 (request MAKER-N3): the maker is no contact of Memory's yet and a receipt names no audience "A changed note asks again": `gate::a_note_changed_while_its_send_waits_is_not_sent_by_the_yes_and_its_new_preview_asks_again` (the send names the bundle's record and the issue in `binds`; the note is changed with `memory.edit_document` while the send waits; the yes sends nothing; the Owner's own send of the kept bytes is refused `feedback.note_changed`; a new preview is another bundle and another digest, its send asks again, and one yes sends the note as it stands) |
 | 2 | A report that quotes another member's own talk waits for that member, whatever standing answer the Owner holds | NOT PASSED | G116 (an act names the person it is about). Built on this side: a send of another person's words never goes over a connection that is not encrypted |
 | 3 | With `feedback.improve` on, one tick of `feedback.export` freezes one batch for each maker and sends it; a private world gives counts only; off, nothing is assembled and a frozen batch is retired | NOT PASSED | the batch is not built: rung 1 waits for the read verb of `self-heal` (a finding's row key, so that a count is written from its sources), rung 2 for the replay of a kept call and for `model.generate`, rung 3 for `correction-record`'s settlements; then G10, G29 |
-| 4 | The maker's host answers nothing: the send is "uncertain" and is not sent again by itself; after a close, a reopen and a tick there is still one send; `feedback.retry` by an Owner is a second act with its own receipt | PASSED | `gate::the_makers_host_answers_nothing_the_send_is_uncertain_and_is_not_sent_again_by_itself_and_a_retry_by_an_owner_is_a_second_act`. The old rule of an answer's end beside it: `gate::a_bad_gateway_answer_leaves_the_send_uncertain_and_an_admins_retry_sends_nothing` (the code host files the issue and answers 502: uncertain, one issue, an Admin's retry refused with `feedback.wrong_state` and `feedback.retry_not_proved`), `gate::a_not_found_answer_is_not_delivered_and_an_admins_retry_sends_it_after_the_yes`, `gate::a_send_the_makers_host_refuses_is_not_delivered_and_a_retry_sends_the_same_bytes` (410), and the rule itself in `body::send::tests::only_a_clients_refusal_proves_non_delivery_and_a_timeout_a_conflict_a_redirect_and_a_servers_failure_stay_uncertain`. NOT carried of the old rule: a 408 or a 409 reaches the body as the core's "failed" with no status and ends "not delivered" (request MAKER-N4) |
+| 4 | The maker's host answers nothing: the send is "uncertain" and is not sent again by itself; after a close, a reopen and a tick there is still one send; `feedback.retry` by an Owner is a second act with its own receipt | PASSED | `gate::the_makers_host_answers_nothing_the_send_is_uncertain_and_is_not_sent_again_by_itself_and_a_retry_by_an_owner_is_a_second_act`. No end of a send opens a second send by itself: `gate::a_bad_gateway_answer_leaves_the_send_uncertain_and_an_admins_retry_sends_nothing` (the code host files the issue and answers 502: uncertain, one issue, an Admin's retry refused with `feedback.wrong_state` and `feedback.retry_not_proved`), `gate::a_not_found_answer_stays_not_known_an_admins_retry_sends_nothing_and_the_owners_own_retry_sends_it` (404), `gate::a_send_the_makers_host_refuses_stays_not_known_and_the_owners_own_retry_sends_the_same_bytes` (410), and the old rule of a whole answer's end in `body::send::tests::only_a_clients_refusal_proves_non_delivery_and_a_timeout_a_conflict_a_redirect_and_a_servers_failure_stay_uncertain`. HELD CLOSED, not carried: the core words every client's refusal "failed" and hands no status, so the pack cannot prove a non-delivery (a 408 or a 409 can follow an accepted send); every such send stays "uncertain" and only the Owner's own retry that says so sends again, a 404 too (request MAKER-N4) |
 | 5 | An invented example that shares a run of five words with the real talk is not put into a batch, and the receipt of a batch that holds an example names the pack's check | NOT PASSED | the check is ported and tested as a pure rule (`verbatim_spans`, `example_checks`); no batch is built (sentence 3) |
 | 6 | "Stop asking" given for one maker does not cover a send to another maker | NOT PASSED | G169 (a standing answer names its destination). Today every member's send asks |
 | 7 | A source is erased between the freeze and the send: the batch is retired and the next one holds no trace of it; an erase of an issue reaches its bundle and its signature | PASSED for the bundle; NOT PASSED for the batch and the signature | `owed::an_erase_of_an_issue_reaches_its_bundle_with_the_pack_switched_off` (a scan of every stored row for the kept bytes, the digest and the note's words); `gate::an_issue_erased_while_its_bundles_send_waits_for_the_yes_is_not_sent_by_a_later_yes`. The batch and the signature are not built (sentence 3); request MAKER-N1 for the ask that stays open |
@@ -114,7 +114,11 @@ sent; the send reads the issue again at every call, as the old route gave no pay
   the old rule (`outcome` of the old client): only a client's refusal proves non-delivery; a redirect, a
   server's failure and no answer stay "uncertain". The Gate words an answer before the body hears of it (a 2xx
   "sent", a 4xx "failed", every other status "not confirmed"), so a 408 and a 409, which the old rule kept
-  indeterminate, arrive as "failed" with no status: request MAKER-N4.
+  indeterminate, arrive as "failed" with no status, like a 404: request MAKER-N4. Until the core hands a status
+  the pack HOLDS THIS CLOSED: every send the core words "failed" stays "uncertain". So today, through the Gate,
+  no send ends "not delivered": a 404 or a 410 needs a person's word too, which is the Owner's own
+  `feedback.retry` with `outcome_unknown` (stricter than the old rule, never a second send on a word that could
+  follow an accepted one). "Not delivered" is written only from a whole answer the body reads itself.
 - The flood count was taken before anything of a request was read; here a note the body then refuses (no
   words) writes nothing, so it is not counted: a refusal writes no row.
 - The old inbox's bound of 128 KiB on a body is not carried: the brief names the flood keys as the only limit
@@ -174,11 +178,20 @@ sent; the send reads the issue again at every call, as the old route gave no pay
    list is the taker's check. Not built: no hop is written here, and `feedback.take` refuses a bundle that
    carries hops until that list stands.
 
-10. Of the old rule of an answer's end: a 408 and a 409 (request MAKER-N4, above).
-11. A Member of the inbox's own place reads what arrived through the core's search (request MAKER-N5). A
-    stricter stand the pack could take meanwhile, NOT built and for the order's reader to rule: write
-    `feedback.arrived` sealed, which the Owner alone reads; an Admin's `feedback.arrived.list` would then
-    answer nothing.
+10. Of the old rule of an answer's end: a client's refusal the pack can prove (request MAKER-N4, above). Held
+    closed meanwhile: every "failed" send is "uncertain". The look-up at the far side (a read of the maker's
+    issues) that could settle such a send without a person is not built (6).
+11. A Member of the inbox's own place reads what arrived through the core's search (request MAKER-N5). Three
+    ways to hold it closed inside the pack were weighed and none fits: (a) a narrower place of the pack's own
+    inside the inbox's place is still inside the reach of a Member of the inbox's place (an axis narrowed to
+    one part is inside the whole axis), so she would find the note there too; (b) a place outside the call's
+    place (the Owner's own) is not the act's to write at: an act stays where it was judged; (c) the words in a
+    plain table of the pack's own with a reader rule: no reader rule names a power, the nearest
+    (`SubjectAndOwner`) would take the Admin's read away, and `feedback.arrived` would stop being the record
+    found by its words that the brief declares and `coach` leans on. What an Owner can do today: open the
+    inbox at a place where only its readers stand (the tests' inbox is a world of its own). A stricter stand
+    NOT built, for the order's reader to rule: write `feedback.arrived` sealed, which the Owner alone reads;
+    an Admin's `feedback.arrived.list` would then answer nothing.
 12. Three caps the brief does not name stand as ceilings of the code, looked at beside the removed byte bound
     and left for the order's reader: one answer of a list carries at most 4,096 rows; a maker's host and path
     have a longest length; an interview's digest has a longest text.
@@ -202,7 +215,9 @@ fingerprints of callers; a request is made at the send and is not stored by the 
 - The outcome of a send (HIGH). Checked first: through the Gate the arm the reading names was never reached
   (the Gate hands only a 2xx as "sent"), so a 502 ended "uncertain" before any change: the door of the 502 was
   green before the mend. The body's own rule was still not the old one; it is now, and is tested as a rule.
-  What stays: a 408 and a 409 (MAKER-N4).
+  What the reading did not name and the check found: every 4xx reached the pack as "failed" with no status
+  and ended "not delivered", a 408 and a 409 among them. Held closed: a "failed" send stays "uncertain" and
+  opens no retry by itself (two doors, run red first). The proof of a non-delivery waits for MAKER-N4.
 - The sender of the flood count (MED): mended, the proved caller. The form `TakeArgs` names no sender.
 - The byte bound of the inbox (MED): the key `feedback.inbox.max_bytes` and the word `feedback.note_too_long`
   are removed.
