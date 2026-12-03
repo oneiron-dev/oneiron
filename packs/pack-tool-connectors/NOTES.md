@@ -74,6 +74,12 @@ The reading's HIGH lines, one by one:
   doors of the run before, whose old expectations (the Gate's words, the caller's value in the preview) the mended
   code no longer gives; they now assert the pack's own refusals.
 
+The numbers of this run, on the builders' machine under load: the crate holds 8,394 lines of Rust under `src/` and
+1,447 under `tests/` (this run: `src/` +256 and -154, of which about 40 are tests in the crate; `tests/` +366
+and -42); `cargo check -p pack-tool-connectors` after a one-line edit 3.1 s; the tests 116 (81 in the crate in 0.1 s,
+35 doors in one binary in 1.8 to 7.8 s). The effect's journalling (10 lines) is gone from `body/call.rs` until an
+outcome entry can take what became of a write.
+
 ## The gate (pack brief, section 6), sentence by sentence
 PASSED is said only of a door through the base host with no stand-in for the sentence's own act.
 
