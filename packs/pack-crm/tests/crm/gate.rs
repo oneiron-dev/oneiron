@@ -368,6 +368,13 @@ fn the_second_step_of_a_program_is_armed_when_mails_row_proves_the_first_sent_an
     let program: ProgramAnswer = crm.owner(verbs::PROGRAM_PUT, &ProgramPut { campaign: made.campaign, seen_version: 0, name: "two notes".into(), query: None, steps });
     assert_eq!(program.steps.len(), 2);
     let campaign = made.campaign;
+    // The campaign is edited after its program was written: its steps, written from it, still read and send.
+    let edited: CampaignAnswer = crm.owner(verbs::CAMPAIGN_PUT, &CampaignPut { campaign: Some(campaign), seen_version: made.version, name: "herons, two notes, renamed".into(), ladder: Some(crm.ladder), guide: None, brief: Some(id("the offer's brief")), postal_address: Some(POSTAL.into()), marking: Some(MARKING.into()) });
+    assert_eq!((edited.version, edited.state), (made.version + 1, CampaignState::Draft));
+    let read: CampaignView = crm.owner(verbs::CAMPAIGN_READ, &CampaignId { campaign });
+    assert!(read.name == "herons, two notes, renamed" && read.brief == Some(id("the offer's brief")) && read.steps.len() == 2 && read.steps[0].words == STEP_WORDS && read.steps[0].reviewed, "{read:?}");
+    let stale = crm.answer(verbs::CAMPAIGN_PUT, &CampaignPut { campaign: Some(campaign), seen_version: made.version, name: "a stale edit".into(), ladder: None, guide: None, brief: None, postal_address: None, marking: None });
+    assert_eq!(refused(stale).word, words::STALE_VERSION, "a put names the version its caller read");
     let launched = crm.launch(campaign);
     crm.admit(campaign);
     // Paused before the member's step is due: the firing is refused and nothing is drafted.
