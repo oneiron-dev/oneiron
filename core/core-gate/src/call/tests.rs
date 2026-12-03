@@ -749,11 +749,11 @@ fn a_record_put_by_a_core_verb_is_found_by_the_cores_search_through_the_same_cal
 fn the_verbs_that_need_the_gates_hands_are_routed() {
     let gate = bench();
     // Part B's fifteen, People's way back in, part A's two listings (join A), the invitee's
-    // own accept (A2), the pack tap's admission (signed with the installer's key), and the open asks with the rows
-    // each held call names.
-    assert_eq!(hands::ROUTES.len(), 21);
+    // own accept (A2), the pack tap's admission (signed with the installer's key), the admission inside a person's
+    // own act (signed with that person's key, need ADEF-NEW-6), and the open asks with the rows each held call names.
+    assert_eq!(hands::ROUTES.len(), 22);
     let names: BTreeSet<&Name> = hands::ROUTES.iter().map(|r| &r.verb).collect();
-    assert_eq!(names.len(), 21, "each once");
+    assert_eq!(names.len(), 22, "each once");
     for r in hands::ROUTES {
         let row = gate.verbs.get(&r.verb).unwrap_or_else(|| panic!("{} is a declared core verb", r.verb));
         assert!(matches!(row.body, VerbBody::Core(_)), "{} has a core body", r.verb);

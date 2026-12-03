@@ -76,6 +76,10 @@ pub struct OpenAskSeen {
     /// by the Gate's step (`call::hands`, `Step::OpenAsks`); empty for a call that names none.
     /// It can NOT show a row's content: only its key and the version the caller's view gave.
     pub named: Vec<NamedRowShown>,
+    /// Need ADEF-NEW-6: for a held admission of one agent inside a person's act (`pack.admit_agent_of_act`), what the
+    /// yes admits: the agent, the digest of the version, its label and its Grant. Filled by the Gate's step, as
+    /// `named` is; `None` for every other ask. It can NOT show the definition's text: only what the admission names.
+    pub admits: Option<core_pack_api::AdmitOfActArgs>,
 }
 
 /// One row a held call names, as its ask shows it ([`OpenAskSeen::named`]).
@@ -196,7 +200,7 @@ pub fn open_asks_seen(cx: &ActContext, view: &dyn View) -> Result<Vec<OpenAskSee
     let for_whom = person_of(cx)?;
     Ok(core_checkin::open_asks(view, for_whom)
         .into_iter()
-        .map(|a| OpenAskSeen { ask: a.id, class: a.class, effect: a.effect, asker: a.asker, rung: a.rung, may_object: a.may_object, named: Vec::new() })
+        .map(|a| OpenAskSeen { ask: a.id, class: a.class, effect: a.effect, asker: a.asker, rung: a.rung, may_object: a.may_object, named: Vec::new(), admits: None })
         .collect())
 }
 

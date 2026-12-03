@@ -59,6 +59,7 @@ mod memory_read_back;
 mod memory_only_by_its_moves;
 mod receipt_word;
 mod delete_of_another_notions_row;
+mod admit_of_act;
 mod large_bytes_on_two_machines;
 mod setting_at_a_row;
 mod setting_reads_beside_the_act;

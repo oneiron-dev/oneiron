@@ -461,3 +461,13 @@ another hash under them is refused at install, for a removed pack too.
   a put again of a plain row REPLACES its sources (need CHID-N8): the summary the write at 40 named is no source of
   the card written again from the note alone; before, "no source is shed". A source named again still keeps the
   highest band any write read it at.
+- host-node `outside::declared_request::an_effect_that_names_a_login_leaves_only_to_the_destination_its_binding_names`:
+  a pack's request that names a kept login leaves only under a row of the pack's own requests (the core audit's H6):
+  an undeclared shape at the bound destination, and the login sent to another host, are refused at the call with
+  `gate.request_not_declared`; before, the binding alone fenced it and the undeclared shape left.
+- host-node `outside::declared_request::a_request_the_pack_declared_is_sorted_by_its_row_and_an_undeclared_one_by_none`:
+  the undeclared request under a login is refused at the call and nothing of it leaves (the core audit's H6); before,
+  it left and its receipt named no class. The name is kept as the rule asks.
+- core-gate `call::tests::the_verbs_that_need_the_gates_hands_are_routed`: 22 routes, not 21: the admission of one
+  agent inside a person's own act (`pack.admit_agent_of_act`, need ADEF-NEW-6) is signed by the Gate's hands with
+  that person's key, as the pack tap's admission is with the installer's.

@@ -565,6 +565,19 @@ pub trait CoreCalls {
     /// the act's own rules would withhold from `call_port`; it runs no entry and opens no ask. No default body: a
     /// core that answered `None` without looking would hand a pack a fill it may start a second time.
     fn fill_outcome(&self, call: &PortCall) -> Option<PortAnswer>;
+    /// Needs BOOK-N3 and MR-12 of the fan-out: the outcome of the inner act of `verb` with `input` that THIS act
+    /// started before (in an earlier run, before a hold), as [`CoreCalls::call_verb`] would answer it when the act runs
+    /// again: done with its answer, held, done with its answer not at hand, or refused. `None`: this act started no
+    /// such inner act that stands. It is the act the NEXT `call_verb` of `verb` with `input` in this run would find, so
+    /// a body asks it BEFORE it does its reads again. It STARTS NOTHING and takes no number: the next `call_verb`
+    /// finds the same inner act. An answer made from rows is handed only as `call_verb` hands it on a run again (the
+    /// inner act this act waited on, in this run); else it is `DoneNotAtHand(Withheld)`.
+    /// It can NOT tell of an inner act another act started, nor run a verb or open an ask. The default body refuses
+    /// (`pack.no_inner_outcome`): a stand-in of a test hands its own.
+    fn inner_outcome(&self, verb: &Name, input: &[u8]) -> Option<InnerCall> {
+        let _ = (verb, input);
+        Some(InnerCall::Refused(Refusal::new(words::NO_INNER_OUTCOME, "this core keeps no outcome of an inner call for this body")))
+    }
     /// Needs HEALTH-RANDOM and ESIGN-LINK of the fan-out: the NEXT 32 random bytes of this act (a link's token, the
     /// draw of a sample). The Gate draws them for the act and keeps them with it: a run again of the same act after
     /// an inner act it waited on was decided (also across a close and reopen) is handed the same bytes in the same
