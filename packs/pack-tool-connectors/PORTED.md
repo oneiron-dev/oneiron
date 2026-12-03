@@ -121,3 +121,11 @@ Every parser takes `&ParseBounds`. `Default` holds today's numbers. The spine fi
 - `H/json_wire.rs` `KeptWire`: zeroizing storage of a value kept between answers (Secret's and the host's).
 - The phrase lists' default content: the old defaults sit in the vault's policy manifest, which I did not find in
   this run; the pack's files hold them (brief section 2, "files").
+
+## After the first build of the spine
+
+The declaration and the body call these modules; `NOTES.md` says, piece by piece, what is done. Changed here:
+`screening` gained `RULES`, `UNRESOLVED`, `rule_of(finding) -> &'static str` and `may_be_lifted(rule) -> bool` (a
+finding is kept as its rule's fixed word, never as its text). Ported and still called by no code: `declaration_staging`
+(the candidate's own probe run), `issuer_metadata`, `reply_wire::remote_task_from_result` and `EventStream` beyond one
+reply, `QualificationTrace`.

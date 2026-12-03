@@ -1,0 +1,29 @@
+# What this pack needs of the core
+
+`id | the signature or behaviour needed | why, in ten words | which sentence it blocks`
+
+## Filed by this build
+
+- TOOLS-N1 | a verb's money quote read from a row of the pack (`Quote::Row { kind, field }` or the body naming the amount before the hold), beside `Quote::Setting` and `Quote::Input` | the tool's stated price must not be the caller's word | sentence 9 (a tool with a stated price holds that price on the payer's line before the request)
+- TOOLS-N2 | `CoreCalls::secret_shaped(&self, text: &str) -> bool`: the core's own secret-shape scan, callable by a body on text it screens | the screen's eighth rule is the core's one scan | sentence 5 in part (old pull request 8916: a tool whose schema holds a secret-shaped string is flagged; today that rule is not applied, the other seven are)
+- TOOLS-N3 | a Setting of the core that holds the bound of every screened text (16,384 bytes today), readable by a pack's body | old pull request 8905: one bound for every screened text | none (the pack uses the same number as a field of its own bounds; sentence 5 passes)
+
+## Known by the brief's ids (not filed again)
+
+- G19 | a request whose host is a row made at admission | sentences 1, 3, 8, 9: every request to a server's host stops at the Gate (`gate.read_outside_not_a_read` for a read, `gate.request_not_declared` for an effect)
+- G6 | one answer for a named list of core writes | sentences 1 and 3: the slate's one yes does not run `tools.admit`; a second call admits what the accepted slate names
+- G92 | the preview of a held call rendered by the body over the caller's view | sentence 1 (the delete's preview names what it would delete)
+- G8 | a server as an outside party with a ceiling on the class of data it is shown | sentence 8 (a call from a run that read a row above the tool's ceiling)
+- G27 | the class of `tools.call` read from the tool's row | none: three verbs, one for each class (`CHOICE[call-class]`)
+- G124 | the binding of a login names its issuer | none of the gate; the hold of a changed issuer is not built
+- G5 | a login lent as a session into a fenced child process | none of the gate; a child-process server is not built
+- the trial's CR-connectors-1 | a Grant's power and a Check-in mode row that name one tool | sentence 1 in part: a slate row's mode (always ask, ask when unsure) is not applied to a call of that one tool; only "never allow" is, by the pack
+- the trial's CR-connectors-3 | a repeat of a call after its outcome answers in the verb's output form | none of the gate
+
+## Built by the core since the brief (checked against the guide)
+
+- G1 (a port between packs): used; `tools.module` with a filler named by the server's row.
+- G7 (the answer of a read outside inside the act): used by `tools.call.read` and the listing of a tool server; no door reaches it because of G19.
+- G81 (a job armed for one row): used; `tools.refresh.due` for one server.
+- G80 (a Setting at a row): NOT used; the keys sit at the vault (see NOTES, "not done").
+- MARK (`KeyDecl::risky()`): used; three risky keys.

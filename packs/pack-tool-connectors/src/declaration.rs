@@ -23,6 +23,9 @@ pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
     d.kinds = declared_kinds();
+    // A writing call binds its request to the tool's row: a pack that calls it names that row, so that one yes
+    // covers the call (the core's rule of the named rows).
+    d.named_by_callers = vec![kinds::TOOL];
     d.effects = vec![EffectDecl { name: effects::SERVER_ROWS, guarded: false }, EffectDecl { name: effects::CALL, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
