@@ -65,14 +65,14 @@ fn a_change_from_a_containing_place_keeps_every_row_of_the_server_at_the_place_i
     assert!(service.seen().is_empty(), "nothing reached the server");
 }
 
-/// An explicit destructive call stops at the Gate before it leaves (`gate.request_not_declared`: no row of the
-/// pack's requests names a server's host, the brief's G19, and the test host keeps no login a request could leave
-/// with); ticks after the stop send nothing and the server saw nothing. What this door proves is the stop: the
-/// rule of never sent again is proved by the declaration's test alone
-/// (`a_write_or_destructive_call_that_may_have_left_is_never_sent_again_and_a_read_may_be`) until a request can be
-/// journalled. A reply that settles nothing is not reached: sentence 1 is NOT PASSED with G19.
+/// An explicit destructive call is refused by the pack before it is journalled (`tools.outcome_not_taken`, naming
+/// the brief's G19: no outcome entry can take what became of it); ticks after the refusal send nothing and the
+/// server saw nothing. What this door proves is the refusal: the declaration's test
+/// (`a_write_or_destructive_call_that_may_have_left_is_never_sent_again_and_a_read_may_be`) only pins that the
+/// declaration names the exit's effect as never sent again; no write is journalled, so the rule itself is proved
+/// nowhere yet. Sentence 1 is NOT PASSED with G19.
 #[test]
-fn an_explicit_destructive_call_stops_at_the_gate_before_it_leaves_g19() {
+fn an_explicit_destructive_call_is_refused_naming_g19_before_it_is_journalled_and_nothing_leaves() {
     let service = server();
     let mut vault = open(&service);
     let server = in_force(&mut vault, "notes", &[READ, DELETE]);
@@ -84,7 +84,8 @@ fn an_explicit_destructive_call_stops_at_the_gate_before_it_leaves_g19() {
         core_gate::types::CallAnswer::Held { .. } => vault.confirm_every_open_ask().1,
         other => panic!("the delete does not go through: {other:?}"),
     };
-    assert_eq!(stopped.first().map(|r| r.word.as_str()), Some("gate.request_not_declared"), "{stopped:?}");
+    assert_eq!(stopped.first().map(|r| r.word.clone()), Some(pack_tool_connectors::words::OUTCOME_NOT_TAKEN), "{stopped:?}");
+    assert!(stopped[0].why.contains("G19"), "the refusal says what it waits for: {stopped:?}");
     vault.ticks(3);
     assert!(vault.open_asks().is_empty(), "no ask is left open after the stop");
     assert!(service.seen().is_empty(), "nothing reached the server");

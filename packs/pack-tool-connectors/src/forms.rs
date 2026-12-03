@@ -50,18 +50,21 @@ pub enum ToolClass {
 
 impl ToolClass {
     /// A batch of this class stays within a tool described as `described`: Read < Write < Destructive and
-    /// Read < Write < Send. Send and Destructive are each their own class: neither is within the other.
-    pub fn within(self, described: ToolClass) -> bool {
+    /// Read < Write < Send. A `Send` batch is within a `Destructive` tool only when that tool sends outward
+    /// (`described_sends`: its lister said so, or did not say); a `Destructive` tool that stays inside admits no
+    /// `Send` batch, and a `Send` tool admits no `Destructive` batch.
+    pub fn within(self, described: ToolClass, described_sends: bool) -> bool {
         use ToolClass::*;
-        self == described || matches!((self, described), (Read, _) | (Write, Destructive | Send))
+        self == described || matches!((self, described), (Read, _) | (Write, Destructive | Send)) || (described_sends && matches!((self, described), (Send, Destructive)))
     }
 
     /// The classes a tool of this class is listed under in the compare of two declarations: each step of
-    /// Read < Write < Destructive up to its own, and a Send tool under Send alone, so that a move between Send and
-    /// any other class is never a narrowing and waits for the Owner's yes.
-    pub fn listed_under(self) -> &'static [ToolClass] {
+    /// Read < Write < Destructive up to its own; a Destructive tool that sends outward (`sends`) under Send too; a
+    /// Send tool under Send alone. So a sending Destructive tool re-described as Send narrows, and every other
+    /// move between Send and another class waits for the Owner's yes.
+    pub fn listed_under(self, sends: bool) -> &'static [ToolClass] {
         use ToolClass::*;
-        match self { Read => &[Read], Write => &[Read, Write], Destructive => &[Read, Write, Destructive], Send => &[Send] }
+        match (self, sends) { (Read, _) => &[Read], (Write, _) => &[Read, Write], (Destructive, false) => &[Read, Write, Destructive], (Destructive, true) => &[Read, Write, Destructive, Send], (Send, _) => &[Send] }
     }
 }
 
@@ -151,6 +154,10 @@ pub struct ToolRow {
     /// `tools.screen.on` is off. The tool is clean of no rule named here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules_not_run: Vec<String>,
+    /// The mode the accepted slate's row gave the tool (`None`: its row named none). A call of a tool accepted
+    /// under a mode the pack cannot honour is refused (`tools.mode_not_honoured`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_mode: Option<crate::slate_forms::Mode>,
 }
 
 /// The verb class a tool is called under: a writing tool that reaches a person or the public outside the vault, or
@@ -160,8 +167,10 @@ pub fn called_as(class: ToolClass, stays_inside: bool) -> ToolClass {
 }
 
 /// True when a call of a tool of this class reaches, or may reach, a person or the public outside the vault.
+/// The class is read first: a `Send` tool sends whatever else its lister said (a listing that says both is refused,
+/// `tools.class_contradiction`).
 pub fn sends_outward(class: ToolClass, stays_inside: bool) -> bool {
-    class != ToolClass::Read && !stays_inside
+    class == ToolClass::Send || (class != ToolClass::Read && !stays_inside)
 }
 
 /// One shape of a tool: everything the screen saw of it, and the hash of that.
@@ -320,8 +329,10 @@ pub enum CallState {
 pub struct CallAnswer {
     pub call: Id,
     pub state: CallState,
-    /// For a `Previewed` call: each request it would send, as `METHOD host path` (the caller's own arguments in the
-    /// path; no header, no body, no login). Empty for every other state.
+    /// For a `Previewed` call: each request it would send, as `METHOD host path`, the path as the tool was ADMITTED
+    /// with it (an operation's `{name}` places unfilled, a module's request shape): no argument of the caller, no
+    /// header, no body, no login. A write's answer is kept, and an erase does not reach kept answers. Empty for
+    /// every other state.
     pub would_send: Vec<String>,
 }
 
@@ -372,12 +383,18 @@ pub struct ToolSeen {
 /// header arguments (class `Header`): a tool that takes one is admitted with that ceiling, so no call of it shows
 /// more than the slate says. What a calling run read before it calls is seen by the Gate alone (G8). A stated price
 /// cannot be held on a payer's line yet (TOOLS-N1): a call of a priced tool is refused, and the answer says why.
-pub const CEILING_NOT_ENFORCED: &str = "data ceiling: NOT ENFORCED YET for what a calling run read (G8); only header arguments are held to it";
+pub const CEILING_NOT_ENFORCED: &str = "data ceiling: NOT ENFORCED YET for what a calling run read (G8); only header arguments are held to it: every call of the tool is refused";
 pub const PRICE_NOT_ENFORCED: &str = "price: no payer's line can hold it before a call yet (TOOLS-N1): every call of the tool is refused";
+
+/// True where a tool's data ceiling would bind: below the widest class there is data a call must not show the
+/// server, and what a calling run read is seen by the Gate alone (G8). A call of such a tool is refused.
+pub fn ceiling_binds(data_ceiling: DataClass) -> bool {
+    data_ceiling < DataClass::Header
+}
 
 /// The bounds the slate shows for this tool that nothing enforces yet.
 pub fn not_enforced_yet(data_ceiling: DataClass, price_micros: Option<u64>) -> Vec<String> {
-    let ceiling = (data_ceiling < DataClass::Header).then_some(CEILING_NOT_ENFORCED);
+    let ceiling = ceiling_binds(data_ceiling).then_some(CEILING_NOT_ENFORCED);
     ceiling.into_iter().chain(price_micros.map(|_| PRICE_NOT_ENFORCED)).map(str::to_owned).collect()
 }
 

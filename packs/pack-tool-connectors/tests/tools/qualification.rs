@@ -7,9 +7,9 @@ use core_pack_api::base::fingerprint::Id;
 use pack_tool_connectors::forms::*;
 use pack_tool_connectors::{verbs, words};
 
-/// The Gate's word for a read whose host no row of the pack names (G19): a call that reaches it passed every check
-/// of the pack.
-const PAST_THE_PACK: &str = "gate.read_outside_not_a_read";
+/// The pack's own last word for a read of these tools: a call that reaches it passed every check of the admission
+/// and of the qualification, and is refused because the tool's data ceiling cannot be enforced (G8).
+const PAST_THE_PACK: &str = "tools.ceiling_not_enforced";
 
 fn call_word(vault: &mut Vault, server: Id, tool: &ToolSeen) -> String {
     refused(vault.owner_answer(verbs::CALL_READ, &call_args(server, tool, false), home())).word.as_str().to_owned()

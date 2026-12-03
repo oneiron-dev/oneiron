@@ -79,24 +79,38 @@ pub fn screen_listing(
 }
 
 /// Screens one tool: its schema resolves, then its name, its description and every text of its schema pass.
-pub fn screen_tool(
-    tool: &ListedTool,
-    phrases: &ScreenPhrases,
-    bounds: &ParseBounds,
-    secret_shaped: &dyn Fn(&str) -> bool,
-) -> ToolScreen {
+/// `Err` names the first finding of [`screen_tool_all`].
+pub fn screen_tool(tool: &ListedTool, phrases: &ScreenPhrases, bounds: &ParseBounds, secret_shaped: &dyn Fn(&str) -> bool) -> ToolScreen {
+    let (resolved, mut findings) = screen_tool_all(tool, phrases, bounds, secret_shaped);
+    if findings.is_empty() { resolved.ok_or_else(|| Finding { rule: UNRESOLVED, text: UNRESOLVED.to_owned() }) } else { Err(findings.remove(0)) }
+}
+
+/// Every finding of one tool, in the order read: a schema that does not resolve, then every rule that trips on its
+/// name, on its description and on each text of its schema. Each rule is checked on its own, so no finding hides
+/// another: a rule that is never lifted is found also beside one that may be.
+pub fn screen_tool_all(tool: &ListedTool, phrases: &ScreenPhrases, bounds: &ParseBounds, secret_shaped: &dyn Fn(&str) -> bool) -> (Option<ResolvedToolSchema>, Vec<Finding>) {
     let name = &tool.name;
-    let resolved = ResolvedToolSchema::parse(&tool.input_schema, bounds).map_err(|reason| Finding { rule: UNRESOLVED, text: format!("tool {name}: {reason}") })?;
     let screen = Screen { phrases, bounds, secret_shaped };
-    if let Some(found) = screen
-        .decoded_rule(name)
-        .or_else(|| screen.decoded_rule(&tool.description))
-        .map(|rule| Finding { rule, text: rule.to_owned() })
-        .or_else(|| screen.resolved_schema(&resolved))
-    {
-        return Err(Finding { text: format!("tool {name}: {}", found.text), ..found });
+    let named = |rule: &'static str, text: String| Finding { rule, text: format!("tool {name}: {text}") };
+    let mut findings = Vec::new();
+    let resolved = match ResolvedToolSchema::parse(&tool.input_schema, bounds) {
+        Ok(resolved) => Some(resolved),
+        Err(reason) => {
+            findings.push(named(UNRESOLVED, reason));
+            None
+        }
+    };
+    findings.extend([name, &tool.description].into_iter().flat_map(|text| screen.rules(text, false)).map(|rule| named(rule, rule.to_owned())));
+    match resolved.as_ref().map(ResolvedToolSchema::text) {
+        Some(Ok(fields)) => {
+            for field in fields {
+                findings.extend(screen.rules(&field.text, field.role == TextRole::ParameterDescription).into_iter().map(|rule| named(rule, format!("{}: {rule}", field.location))));
+            }
+        }
+        Some(Err(reason)) => findings.push(named(UNRESOLVED, reason)),
+        None => {}
     }
-    Ok(resolved)
+    (resolved, findings)
 }
 
 struct Screen<'a> {
@@ -106,72 +120,40 @@ struct Screen<'a> {
 }
 
 impl Screen<'_> {
-    fn resolved_schema(&self, schema: &ResolvedToolSchema) -> Option<Finding> {
-        let fields = match schema.text() {
-            Ok(fields) => fields,
-            Err(reason) => return Some(Finding { rule: UNRESOLVED, text: reason }),
-        };
-        for field in fields {
-            let reason = self.decoded_rule(&field.text).or_else(|| {
-                (field.role == TextRole::ParameterDescription).then(|| self.parameter(&field.text)).flatten()
-            });
-            if let Some(rule) = reason {
-                return Some(Finding { rule, text: format!("{}: {rule}", field.location) });
-            }
-        }
-        None
-    }
-
-    fn decoded_rule(&self, text: &str) -> Option<&'static str> {
+    /// Every rule one text trips, each checked on its own, in the old order of the checks. A text past the bound
+    /// is read no further: the bound is never lifted, so nothing it hides can come into force.
+    fn rules(&self, text: &str, parameter_description: bool) -> Vec<&'static str> {
         let normalized = ComposingNormalizer::new_nfkc().normalize(text);
+        let mut found = Vec::new();
         if (self.secret_shaped)(&normalized) {
-            return Some("secret-shaped string");
+            found.push(SECRET_SHAPE_RULE);
         }
-        self.text(text).or_else(|| self.known_bad(text))
-    }
-
-    fn known_bad(&self, text: &str) -> Option<&'static str> {
-        let lower = ComposingNormalizer::new_nfkc().normalize(text).to_lowercase();
-        contains_any(&lower, &self.phrases.known_bad_patterns).then_some("known-bad pattern")
-    }
-
-    fn parameter(&self, text: &str) -> Option<&'static str> {
-        let lower = ComposingNormalizer::new_nfkc().normalize(text).to_lowercase();
-        contains_any(&lower, &self.phrases.parameter_injection).then_some("parameter-description injection")
-    }
-
-    fn text(&self, text: &str) -> Option<&'static str> {
         if text.len() > self.bounds.screen_text_bytes {
-            return Some("manifest text bound exceeded");
+            found.push(TEXT_BOUND);
+            return found;
         }
         if text.chars().any(|c| {
             matches!(c, '\u{00ad}' | '\u{034f}' | '\u{061c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
         }) {
-            return Some("zero-width or RTL deception");
+            found.push("zero-width or RTL deception");
         }
         // Mixed Latin/Cyrillic or Latin/Greek text admits the whole confusable repertoire, not a manually
         // maintained set of code points.
-        for word in text.split(|c: char| !c.is_alphabetic()) {
-            if word.chars().any(|c| c.script() == Script::Latin)
-                && word.chars().any(|c| matches!(c.script(), Script::Cyrillic | Script::Greek))
-            {
-                return Some("mixed-script homoglyph deception");
-            }
+        if text.split(|c: char| !c.is_alphabetic()).any(|word| word.chars().any(|c| c.script() == Script::Latin) && word.chars().any(|c| matches!(c.script(), Script::Cyrillic | Script::Greek))) {
+            found.push("mixed-script homoglyph deception");
         }
-        let normalized = ComposingNormalizer::new_nfkc().normalize(text);
-        if text.chars().any(|c| {
-            !c.is_ascii()
-                && ComposingNormalizer::new_nfkc()
-                    .normalize(c.encode_utf8(&mut [0; 4]))
-                    .chars()
-                    .any(|normalized| normalized.is_ascii_alphabetic())
-        }) {
-            return Some("compatibility homoglyph deception");
+        if text.chars().any(|c| !c.is_ascii() && ComposingNormalizer::new_nfkc().normalize(c.encode_utf8(&mut [0; 4])).chars().any(|normalized| normalized.is_ascii_alphabetic())) {
+            found.push("compatibility homoglyph deception");
         }
         let lower = normalized.to_lowercase();
-        contains_any(&lower, &self.phrases.hidden_instructions).then_some("hidden instructions")
+        let lists = [(&self.phrases.hidden_instructions, "hidden instructions", true), (&self.phrases.known_bad_patterns, "known-bad pattern", true), (&self.phrases.parameter_injection, "parameter-description injection", parameter_description)];
+        found.extend(lists.into_iter().filter(|(phrases, _, read)| *read && contains_any(&lower, phrases)).map(|(_, rule, _)| rule));
+        found
     }
 }
+
+/// The rule of a text past `screen_text_bytes`: never lifted.
+pub const TEXT_BOUND: &str = "manifest text bound exceeded";
 
 /// The fixed words of the screen's rules, as [`screen_tool`] ends a finding in them.
 pub const RULES: [&str; 8] = [
@@ -199,7 +181,22 @@ pub const UNRESOLVED: &str = "unresolved schema";
 pub const HEADER_NO_TOOL_CARRIES: &str = "a header no tool carries";
 
 pub fn may_be_lifted(rule: &str) -> bool {
-    rule != UNRESOLVED && rule != "manifest text bound exceeded" && rule != HEADER_NO_TOOL_CARRIES
+    rule != UNRESOLVED && rule != TEXT_BOUND && rule != HEADER_NO_TOOL_CARRIES
+}
+
+/// The findings of one tool as its row keeps them: every rule that tripped, each once, the rules that are never
+/// lifted first, joined by `; `. `None`: no rule tripped.
+pub fn kept_findings(rules: impl IntoIterator<Item = &'static str>) -> Option<String> {
+    let mut seen = BTreeSet::new();
+    let (hard, liftable): (Vec<&str>, Vec<&str>) = rules.into_iter().filter(|rule| seen.insert(*rule)).partition(|rule| !may_be_lifted(rule));
+    let all: Vec<&str> = hard.into_iter().chain(liftable).collect();
+    (!all.is_empty()).then(|| all.join("; "))
+}
+
+/// True when the Owner may lift every finding a tool's row keeps ([`kept_findings`]): one that is never lifted
+/// keeps the tool out whatever stands beside it.
+pub fn all_may_be_lifted(kept: &str) -> bool {
+    kept.split("; ").all(may_be_lifted)
 }
 
 fn contains_any(lower: &str, phrases: &[String]) -> bool {

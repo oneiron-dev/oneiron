@@ -91,9 +91,22 @@ pub fn slate_seen(vault: &mut Vault, id: Id) -> slate::SlateSeen {
     slates.pop().expect("the slate is there")
 }
 
-/// The Owner's yes to the slate that waits, with the hashes he read, and then the admission of what it names.
+/// The Owner's yes to the slate that waits, with the hashes he read, and then the admission of what it names. He
+/// first gives every tool's row the mode "always allow" (`slate.edit`): the one mode a row can name that the pack
+/// can honour (a tool accepted under an asking mode is not called, `tools.mode_not_honoured`).
 pub fn accept_and_admit(vault: &mut Vault, server: Id, waiting: Id) -> ServerAnswer {
-    let seen = slate_seen(vault, waiting);
+    accept_under(vault, server, waiting, Some(slate::Mode::AlwaysAllow))
+}
+
+/// The same yes, with every tool's row under `mode`; `None` leaves the rows as the slate drafted them.
+pub fn accept_under(vault: &mut Vault, server: Id, waiting: Id, mode: Option<slate::Mode>) -> ServerAnswer {
+    let mut seen = slate_seen(vault, waiting);
+    if let Some(mode) = mode {
+        let changes = seen.rows.iter().filter(|row| matches!(row.subject, slate::Subject::Thing(_))).map(|row| (row.subject.clone(), Some(mode))).collect();
+        let edited = vault.owner_answer(pack_grant_slate::verbs::EDIT, &slate::EditArgs { slate: waiting, rows_hash: seen.rows_hash, changes }, home());
+        vault.done_or_confirmed(edited, &pack_grant_slate::verbs::EDIT);
+        seen = slate_seen(vault, waiting);
+    }
     let yes = slate::AcceptArgs { slate: waiting, description_hash: seen.description_hash, rows_hash: seen.rows_hash, charter: None };
     let accepted = vault.owner_answer(pack_grant_slate::verbs::ACCEPT, &yes, home());
     vault.done_or_confirmed(accepted, &pack_grant_slate::verbs::ACCEPT);

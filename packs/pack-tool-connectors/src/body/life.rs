@@ -42,7 +42,7 @@ fn thing(tool: &ToolRow) -> slate::Thing {
 /// permission the new listing adds is a widening, and so is a schema that does not narrow.
 fn declared(tool: &ToolRow) -> ToolDeclaration {
     let mut permissions: BTreeSet<String> = tool.header_parameters.iter().map(|header| format!("header:{header}")).collect();
-    permissions.extend(tool.class.listed_under().iter().map(|class| format!("class:{class:?}")));
+    permissions.extend(tool.class.listed_under(sends_outward(tool.class, tool.stays_inside)).iter().map(|class| format!("class:{class:?}")));
     permissions.extend([DataClass::Personal, DataClass::Secret, DataClass::Header].into_iter().filter(|ceiling| tool.data_ceiling >= *ceiling).map(|ceiling| format!("shown:{ceiling:?}")));
     permissions.extend(tool.price_micros.map(|_| "spends".to_owned()));
     permissions.extend(sends_outward(tool.class, tool.stays_inside).then(|| "sends_outward".to_owned()));
@@ -133,12 +133,16 @@ impl ToolsBody {
         let modes: BTreeMap<&str, Option<slate::Mode>> = slate.rows.iter().filter_map(|r| if let slate::Subject::Thing(name) = &r.subject { Some((name.as_str(), r.mode)) } else { None }).collect();
         Ok(tools
             .into_iter()
-            .map(|tool| match modes.get(tool.name.as_str()) {
-                Some(Some(slate::Mode::NeverAllow)) if matches!(tool.state, ToolState::Admitted | ToolState::Staged) => ToolRow { state: ToolState::Staged, staged: None, ..tool },
-                Some(_) if tool.state == ToolState::Staged => ToolRow { state: ToolState::Admitted, ..tool },
-                Some(_) if tool.state == ToolState::Admitted && tool.staged.is_some() => {
-                    let shape = tool.staged.clone().expect("checked");
-                    with_shape(tool, shape)
+            .map(|tool| match modes.get(tool.name.as_str()).copied() {
+                Some(Some(slate::Mode::NeverAllow)) if matches!(tool.state, ToolState::Admitted | ToolState::Staged) => ToolRow { state: ToolState::Staged, staged: None, accepted_mode: None, ..tool },
+                // The row's mode is kept with the tool: a call is refused while the pack cannot honour it.
+                Some(mode) if tool.state == ToolState::Staged => ToolRow { state: ToolState::Admitted, accepted_mode: mode, ..tool },
+                Some(mode) if tool.state == ToolState::Admitted => {
+                    let tool = ToolRow { accepted_mode: mode, ..tool };
+                    match tool.staged.clone() {
+                        Some(shape) => with_shape(tool, shape),
+                        None => tool,
+                    }
                 }
                 _ => tool,
             })
@@ -253,7 +257,7 @@ impl ToolsBody {
         if listing.revision != row.revision {
             return Err(refuse(words::LISTING_REFUSED, "the revision of the protocol changed: that is a new registration").into());
         }
-        let lifted = old.values().filter_map(|tool| tool.lifted_for.map(|hash| (tool.name.clone(), hash))).collect();
+        let lifted = old.values().filter_map(|tool| tool.lifted_for.map(|hash| (tool.name.clone(), (hash, tool.finding.clone())))).collect();
         let screened = self.screen(cx, listing, &lifted)?;
         // Old pull request 8893, as at the registration: a listing whose every tool trips is refused whole, before
         // anything of it is compared or kept.
@@ -275,14 +279,17 @@ impl ToolsBody {
             let mut tool = match old.remove(&next.name) {
                 // The same shape, screened again: the screen's verdict of NOW holds (the phrase lists or the switch
                 // may have changed). A tool that trips now is kept out (old pull request 8893); one that trips no
-                // more waits for a slate like a new one.
+                // more waits for a slate like a new one. A lift that no longer applies (the findings are others
+                // than the Owner lifted) ends here: the tool in force is kept out.
                 Some(was) if was.hash == next.hash && was.state != ToolState::Dropped && (was.state == ToolState::Flagged) != (next.state == ToolState::Flagged) => {
                     changed = true;
                     next
                 }
+                // The findings of NOW are kept (another rule may trip than before); the lift stays only where the
+                // screen kept it: for this shape over exactly the findings the Owner lifted.
                 Some(was) if was.hash == next.hash && was.state != ToolState::Dropped => {
-                    changed |= was.staged.is_some();
-                    ToolRow { staged: None, ..was }
+                    changed |= was.staged.is_some() || was.finding != next.finding;
+                    ToolRow { staged: None, finding: next.finding, lifted_for: next.lifted_for, name_trips: next.name_trips, ..was }
                 }
                 // A provable narrowing comes into force in place and asks no new yes (the accepted slate covers
                 // it); only a wider shape it replaces, that waited for a yes, ends that wait.
@@ -353,8 +360,8 @@ impl ToolsBody {
         if tool.hash != args.hash {
             return Err(stale(&tool.hash).into());
         }
-        if !tool.finding.as_deref().is_some_and(crate::screening::may_be_lifted) {
-            return Err(refuse(words::UNRESOLVED_SCHEMA, "a schema that does not resolve cannot be built into a call, and the text bound is not lifted").into());
+        if !tool.finding.as_deref().is_some_and(crate::screening::all_may_be_lifted) {
+            return Err(refuse(words::UNRESOLVED_SCHEMA, "a schema that does not resolve cannot be built into a call, and neither the text bound nor a header no tool carries is lifted, whatever finding stands beside it").into());
         }
         let lifted = ToolRow { state: ToolState::Staged, lifted_for: Some(tool.hash), ..tool };
         let tools: Vec<ToolRow> = tool_rows(cx, view, args.server).into_iter().map(|(_, _, t)| if t.name == lifted.name { lifted.clone() } else { t }).collect();
@@ -443,37 +450,47 @@ mod class_tests {
     use crate::bounds::ParseBounds;
 
     fn tool(class: ToolClass) -> ToolRow {
-        ToolRow { name: "t".into(), description: "d".into(), input_schema: "{}".into(), output_schema: None, header_parameters: Vec::new(), class, data_ceiling: DataClass::Public, price_micros: None, http: None, hash: Id::of(crate::purposes::TOOL_HASH, &[]), state: ToolState::Admitted, finding: None, lifted_for: None, staged: None, name_trips: false, stays_inside: false, rules_not_run: Vec::new() }
+        ToolRow { name: "t".into(), description: "d".into(), input_schema: "{}".into(), output_schema: None, header_parameters: Vec::new(), class, data_ceiling: DataClass::Public, price_micros: None, http: None, hash: Id::of(crate::purposes::TOOL_HASH, &[]), state: ToolState::Admitted, finding: None, lifted_for: None, staged: None, name_trips: false, stays_inside: false, rules_not_run: Vec::new(), accepted_mode: None }
     }
 
-    fn classes_listed(class: ToolClass) -> Vec<String> {
-        declared(&tool(class)).permissions.into_iter().filter(|permission| permission.starts_with("class:")).collect()
+    fn classes_listed(class: ToolClass, stays_inside: bool) -> Vec<String> {
+        declared(&ToolRow { stays_inside, ..tool(class) }).permissions.into_iter().filter(|permission| permission.starts_with("class:")).collect()
     }
 
-    /// A tool a module describes as Send is listed under class:Send and under no other class; a destructive tool
-    /// is not listed under class:Send. No class is ranked by the place of its variant.
+    /// A tool described as Send is listed under class:Send and under no other class; a destructive tool that
+    /// sends outward is listed under class:Send too, one that stays inside is not. A Send batch is within a
+    /// destructive tool only when that tool sends; a Send tool admits no destructive batch.
     #[test]
-    fn a_tool_described_as_send_is_listed_under_class_send_and_no_other_class() {
-        assert_eq!(classes_listed(ToolClass::Send), ["class:Send"]);
-        assert_eq!(classes_listed(ToolClass::Destructive), ["class:Destructive", "class:Read", "class:Write"]);
-        assert_eq!(classes_listed(ToolClass::Write), ["class:Read", "class:Write"]);
-        assert!(!ToolClass::Send.within(ToolClass::Destructive) && !ToolClass::Destructive.within(ToolClass::Send));
-        assert!(ToolClass::Write.within(ToolClass::Send) && ToolClass::Write.within(ToolClass::Destructive));
+    fn a_send_batch_is_within_a_destructive_tool_only_when_that_tool_sends_outward_and_a_send_tool_admits_no_destructive_batch() {
+        assert_eq!(classes_listed(ToolClass::Send, false), ["class:Send"]);
+        assert_eq!(classes_listed(ToolClass::Destructive, true), ["class:Destructive", "class:Read", "class:Write"]);
+        assert_eq!(classes_listed(ToolClass::Destructive, false), ["class:Destructive", "class:Read", "class:Send", "class:Write"]);
+        assert_eq!(classes_listed(ToolClass::Write, false), ["class:Read", "class:Write"]);
+        assert!(ToolClass::Send.within(ToolClass::Destructive, true), "a destructive tool that sends admits a batch that only sends");
+        assert!(!ToolClass::Send.within(ToolClass::Destructive, false), "a destructive tool that stays inside admits no Send batch");
+        assert!(!ToolClass::Destructive.within(ToolClass::Send, true), "a Send tool admits no destructive batch");
+        assert!(ToolClass::Write.within(ToolClass::Send, true) && ToolClass::Write.within(ToolClass::Destructive, false));
+        // Everything that reports sending reads the class first: a Send tool sends whatever its lister added.
+        assert!(sends_outward(ToolClass::Send, true) && sends_outward(ToolClass::Destructive, false) && !sends_outward(ToolClass::Destructive, true) && !sends_outward(ToolClass::Read, false));
     }
 
-    /// A tool re-described between Send and any other class, Destructive to Send and back among them, waits for the
-    /// Owner's yes in the compare of two declarations; a destructive tool re-described as a write still narrows.
+    /// In the compare of two declarations a destructive tool that sends, re-described as Send, narrows (its yes
+    /// covered sending); Send re-described as it, and every other move between Send and another class, waits for
+    /// the Owner's yes; a destructive tool re-described as a write still narrows.
     #[test]
-    fn a_tool_re_described_between_send_and_another_class_waits_for_the_yes() {
-        let asks_again = |was: ToolClass, next: ToolClass| {
-            let resolve = |class| ResolvedDeclaration::resolve(vec![declared(&tool(class))], &ParseBounds::default()).expect("one tool resolves");
+    fn a_sending_destructive_tool_re_described_as_send_narrows_and_every_other_move_to_or_from_send_waits_for_the_yes() {
+        let asks_again = |was: (ToolClass, bool), next: (ToolClass, bool)| {
+            let resolve = |(class, stays_inside)| ResolvedDeclaration::resolve(vec![declared(&ToolRow { stays_inside, ..tool(class) })], &ParseBounds::default()).expect("one tool resolves");
             DeclarationDrift::between(&resolve(was), &resolve(next), "r", "r").ask_again_tools.contains("t")
         };
-        for other in [ToolClass::Destructive, ToolClass::Write, ToolClass::Read] {
-            assert!(asks_again(other, ToolClass::Send), "{other:?} to Send");
-            assert!(asks_again(ToolClass::Send, other), "Send to {other:?}");
+        let send = (ToolClass::Send, false);
+        assert!(!asks_again((ToolClass::Destructive, false), send), "destructive and sending to Send is a narrowing");
+        assert!(asks_again(send, (ToolClass::Destructive, false)), "Send to destructive and sending waits for the yes");
+        for other in [(ToolClass::Destructive, true), (ToolClass::Write, true), (ToolClass::Read, false)] {
+            assert!(asks_again(other, send), "{other:?} to Send");
+            assert!(asks_again(send, other), "Send to {other:?}");
         }
-        assert!(!asks_again(ToolClass::Destructive, ToolClass::Write), "a narrowing carries its yes");
-        assert!(asks_again(ToolClass::Write, ToolClass::Destructive));
+        assert!(!asks_again((ToolClass::Destructive, false), (ToolClass::Write, false)), "a narrowing carries its yes");
+        assert!(asks_again((ToolClass::Write, false), (ToolClass::Destructive, false)));
     }
 }

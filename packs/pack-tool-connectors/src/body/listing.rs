@@ -5,7 +5,7 @@ use super::{ToolsBody, encode, refuse};
 use crate::bounds::ParseBounds;
 use crate::declaration::{HIDDEN_INSTRUCTIONS, PARAMETER_INJECTION};
 use crate::forms::*;
-use crate::screening::{Finding, ListedTool, RULES, SECRET_SHAPE_RULE, ScreenPhrases, UNRESOLVED, may_be_lifted, screen_tool};
+use crate::screening::{ListedTool, RULES, SECRET_SHAPE_RULE, ScreenPhrases, UNRESOLVED, all_may_be_lifted, kept_findings, screen_tool_all};
 use crate::tool_schema::ResolvedToolSchema;
 use crate::{keys, ports, purposes, reply_wire, translate, words};
 use core_pack_api::base::fingerprint::Id;
@@ -143,8 +143,8 @@ fn header_names(schema: &Value) -> Vec<String> {
 }
 
 /// The finding of a tool that would carry a header no tool carries, or that declares one this pack cannot send.
-pub(crate) fn header_finding(names: &[String]) -> Option<String> {
-    names.iter().any(|name| name == "x-mcp-header" || crate::http_call::HEADERS_NO_TOOL_CARRIES.contains(&name.as_str()) || http::HeaderName::from_bytes(name.as_bytes()).is_err()).then(|| crate::screening::HEADER_NO_TOOL_CARRIES.to_owned())
+pub(crate) fn header_finding(names: &[String]) -> Option<&'static str> {
+    names.iter().any(|name| name == "x-mcp-header" || crate::http_call::HEADERS_NO_TOOL_CARRIES.contains(&name.as_str()) || http::HeaderName::from_bytes(name.as_bytes()).is_err()).then_some(crate::screening::HEADER_NO_TOOL_CARRIES)
 }
 
 /// The same request, naming the server's kept login when it has one: the broker places the value at the request's
@@ -279,8 +279,10 @@ impl ToolsBody {
     /// Screens a listing tool by tool (old pull request 8859): a clean tool waits for a slate (`Staged`), a tool
     /// that trips is `Flagged` with the rule's name. Only a fault of the whole listing refuses it all: a name
     /// listed twice, a name that is empty or over 128 bytes, a revision that is no revision. `lifted` holds, by
-    /// name, the hash the Owner lifted the screen for: exactly that shape stays lifted.
-    pub(crate) fn screen(&self, cx: &ActContext, listing: Listing, lifted: &BTreeMap<String, Id>) -> Result<Vec<ToolRow>, Refusal> {
+    /// name, the hash the Owner lifted the screen for and the findings he lifted it over: exactly that shape with
+    /// exactly those findings stays lifted. Every finding is kept, each rule checked on its own; a finding that
+    /// is never lifted keeps its tool out whatever stands beside it.
+    pub(crate) fn screen(&self, cx: &ActContext, listing: Listing, lifted: &BTreeMap<String, (Id, Option<String>)>) -> Result<Vec<ToolRow>, Refusal> {
         let refused = |why: String| refuse(words::LISTING_REFUSED, why);
         crate::qualification_receipt::validate_protocol_revision(&listing.revision).map_err(|_| refused("the revision is not 1 to 128 bytes of letters, digits, '.', '-' and '_'".into()))?;
         let mut names = BTreeSet::new();
@@ -313,29 +315,44 @@ impl ToolsBody {
         let no_secret_scan = |text: &str| secret_scan.is_some_and(|scan| scan(text));
         let canonical = |schema: &ResolvedToolSchema| serde_json::to_string(schema.canonical()).expect("a JSON value encodes");
         // With the screen off a schema must still resolve: one that does not is kept out, typed, never stored empty.
-        let screened = |tool: &ListedTool| if screen_on { screen_tool(tool, &phrases, &bounds, &no_secret_scan) } else { ResolvedToolSchema::parse(&tool.input_schema, &bounds).map_err(|text| Finding { rule: UNRESOLVED, text }) };
+        let screened = |tool: &ListedTool| -> (Option<ResolvedToolSchema>, Vec<&'static str>) {
+            if screen_on {
+                let (resolved, findings) = screen_tool_all(tool, &phrases, &bounds, &no_secret_scan);
+                return (resolved, findings.into_iter().map(|finding| finding.rule).collect());
+            }
+            ResolvedToolSchema::parse(&tool.input_schema, &bounds).map_or_else(|_| (None, vec![UNRESOLVED]), |resolved| (Some(resolved), Vec::new()))
+        };
+        let text_alone = |name: &str, text: &str| ListedTool { name: name.to_owned(), description: text.to_owned(), input_schema: json!({"type": "object"}) };
+        // A tool described as `Send` that its lister also says reaches nobody outside contradicts itself: the
+        // listing is refused, naming the tool (by its place when its name trips the screen).
+        if let Some((place, tool)) = listing.tools.iter().enumerate().find(|(_, tool)| tool.class == ToolClass::Send && tool.stays_inside) {
+            let named = if screened(&text_alone(&tool.name, "")).1.is_empty() { format!("the tool {}", tool.name) } else { format!("tool number {} of the listing", place + 1) };
+            return Err(refuse(words::CLASS_CONTRADICTION, format!("{named} is described as Send and as reaching nobody outside the vault: a Send tool sends")));
+        }
         Ok(listing
             .tools
             .into_iter()
             .map(|listed| {
                 let tool = ListedTool { name: listed.name.clone(), description: listed.description.clone(), input_schema: listed.input_schema };
-                let name_trips = screen_on && screened(&ListedTool { name: listed.name.clone(), description: String::new(), input_schema: json!({"type": "object"}) }).is_err();
-                let (input_schema, finding) = match screened(&tool) {
-                    Ok(resolved) => (canonical(&resolved), None),
-                    // A tool that trips keeps its resolved schema, when it has one, for the Owner's look.
-                    // A tool whose schema did not resolve is kept with the schema's text as listed, never as an empty
-                    // schema: it waits flagged with the reason and is never lifted.
-                    Err(finding) => (ResolvedToolSchema::parse(&tool.input_schema, &bounds).map(|resolved| canonical(&resolved)).unwrap_or_else(|_| tool.input_schema.to_string()), Some(finding.rule.to_owned())),
-                };
+                let name_trips = screen_on && !screened(&text_alone(&listed.name, "")).1.is_empty();
+                // A tool that trips keeps its resolved schema, when it has one, for the Owner's look. A tool whose
+                // schema did not resolve is kept with the schema's text as listed, never as an empty schema: it
+                // waits flagged with the reason and is never lifted.
+                let (resolved, mut rules) = screened(&tool);
+                let input_schema = resolved.as_ref().map_or_else(|| tool.input_schema.to_string(), canonical);
                 // The output schema only types the reply: one that does not pass the same screen is dropped.
-                let output_schema = listed.output_schema.and_then(|schema| screened(&ListedTool { name: tool.name.clone(), description: String::new(), input_schema: schema }).ok()).map(|resolved| canonical(&resolved));
-                let finding = finding.or_else(|| header_finding(&listed.header_parameters));
+                let output_schema = listed.output_schema.and_then(|schema| Some(screened(&ListedTool { name: tool.name.clone(), description: String::new(), input_schema: schema })).filter(|(_, rules)| rules.is_empty()).and_then(|(resolved, _)| resolved)).map(|resolved| canonical(&resolved));
+                // Where a call goes (a translated operation, a module's request shapes) and the header names are
+                // text of the server's that `tools.describe` hands on: screened like the rest.
+                rules.extend(screened(&text_alone("", &format!("{} {}", listed.http.as_deref().unwrap_or_default(), listed.header_parameters.join(" ")))).1);
+                rules.extend(header_finding(&listed.header_parameters));
+                let finding = kept_findings(rules);
                 // A header argument reaches the wire as a header, a class of its own: a tool that takes one is
                 // admitted with that ceiling, and the slate shows it.
                 let data_ceiling = if listed.header_parameters.is_empty() { listed.data_ceiling } else { listed.data_ceiling.max(DataClass::Header) };
                 let shape = ToolShape { description: listed.description, input_schema, output_schema, header_parameters: listed.header_parameters, class: listed.class, data_ceiling, price_micros: listed.price_micros, http: listed.http, hash: Id::of(purposes::TOOL_HASH, &[]), stays_inside: listed.stays_inside };
                 let hash = shape_hash(&listed.name, &shape);
-                let lifted_for = lifted.get(&listed.name).copied().filter(|lifted| *lifted == hash && finding.as_deref().is_some_and(may_be_lifted));
+                let lifted_for = lifted.get(&listed.name).filter(|(lifted, over)| *lifted == hash && *over == finding && finding.as_deref().is_some_and(all_may_be_lifted)).map(|(lifted, _)| *lifted);
                 let state = if finding.is_some() && lifted_for.is_none() { ToolState::Flagged } else { ToolState::Staged };
                 ToolRow {
                     name: listed.name,
@@ -355,6 +372,7 @@ impl ToolsBody {
                     name_trips,
                     stays_inside: shape.stays_inside,
                     rules_not_run: rules_not_run.clone(),
+                    accepted_mode: None,
                 }
             })
             .collect())
@@ -377,9 +395,10 @@ pub(crate) fn shape_of(tool: &ToolRow) -> ToolShape {
     }
 }
 
-/// A tool's row with this shape in force.
+/// A tool's row with this shape in force. Only a shape the screen passed clean is ever staged: the finding and the
+/// lift of the shape it replaces end with that shape.
 pub(crate) fn with_shape(tool: ToolRow, shape: ToolShape) -> ToolRow {
-    ToolRow { description: shape.description, input_schema: shape.input_schema, output_schema: shape.output_schema, header_parameters: shape.header_parameters, class: shape.class, data_ceiling: shape.data_ceiling, price_micros: shape.price_micros, http: shape.http, hash: shape.hash, stays_inside: shape.stays_inside, staged: None, ..tool }
+    ToolRow { finding: None, lifted_for: None, description: shape.description, input_schema: shape.input_schema, output_schema: shape.output_schema, header_parameters: shape.header_parameters, class: shape.class, data_ceiling: shape.data_ceiling, price_micros: shape.price_micros, http: shape.http, hash: shape.hash, stays_inside: shape.stays_inside, staged: None, ..tool }
 }
 
 #[cfg(test)]

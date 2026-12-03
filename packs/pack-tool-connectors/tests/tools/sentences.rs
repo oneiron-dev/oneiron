@@ -1,7 +1,7 @@
 //! The sentences of the gate (pack brief tool-connectors, section 6) that can be proved on the core as it is, each
-//! named as its sentence or as the half of it that is proved. A request to a server's host cannot leave (the
-//! brief's need G19), so every sentence that needs the server's reply is NOT PASSED in `NOTES.md`; what the pack
-//! itself decides before a request is made is proved here.
+//! named as its sentence or as the half of it that is proved. The pack FAILS CLOSED: no call that could leave is
+//! made while its data ceiling cannot be enforced (G8) or its outcome cannot be taken (G19), so every sentence that
+//! needs the server's reply is NOT PASSED in `NOTES.md`; what the pack itself decides before a request is proved here.
 
 use crate::harness::*;
 use core_gate::types::CallAnswer;
@@ -14,7 +14,7 @@ const STEER: Op = Op("list_notes", "get", HIDDEN);
 
 /// Sentence 2: before the probes pass or the Owner attests, `tools.call` is refused with `tools.not_admitted`; an
 /// Owner who sets `tools.call.unqualified` leaves a row in the list of changes (and the call then passes the
-/// pack's check: it is stopped later, at the Gate, for the undeclared host).
+/// pack's check of the qualification: it is refused after it, for the ceiling that cannot be enforced, G8).
 #[test]
 fn before_the_owner_attests_a_call_is_refused_not_admitted_and_an_owner_who_sets_call_unqualified_leaves_a_row_in_the_list_of_changes() {
     let service = server();
@@ -43,7 +43,7 @@ fn before_the_owner_attests_a_call_is_refused_not_admitted_and_an_owner_who_sets
     assert!(matches!(from, None | Some(Value::Bool(false))) && to == &Some(Value::Bool(true)) && change.under.is_none(), "{change:?}");
     vault.reopen();
     let passed = refused(vault.owner_answer(verbs::CALL_READ, &call_args(server, &read, false), home()));
-    assert_eq!(passed.word.as_str(), "gate.read_outside_not_a_read", "with the Setting on the pack lets the call through; the Gate stops the read of a host no row names: {passed:?}");
+    assert_eq!(passed.word, words::CEILING_NOT_ENFORCED, "with the Setting on the call passes the check of the qualification; it is refused after it for the ceiling (G8): {passed:?}");
     assert!(service.seen().is_empty(), "nothing reached the server");
 }
 
@@ -69,7 +69,7 @@ fn a_call_that_names_a_stale_hash_is_refused_with_the_current_hash_and_nothing_l
     let previewed = vault.owner_answer(verbs::CALL_DESTRUCTIVE, &call_args(server, &delete, false), home());
     let CallAnswer::Done { output, .. } = previewed else { panic!("a preview is done with nothing sent: {previewed:?}") };
     let preview = decode::<pack_tool_connectors::forms::CallAnswer>(&output);
-    assert_eq!((preview.state, preview.would_send), (CallState::Previewed, vec!["DELETE tools.example/api/delete_note/n1".to_owned()]), "the preview names what the call would delete");
+    assert_eq!((preview.state, preview.would_send), (CallState::Previewed, vec!["DELETE tools.example/api/delete_note/{id}".to_owned()]), "the preview names the request as the tool was admitted with it, with no value of the caller");
     assert!(service.seen().is_empty(), "nothing reached the server");
 }
 
@@ -207,7 +207,7 @@ fn an_erase_of_a_removed_servers_row_reaches_its_tools_and_its_qualification_rec
 }
 
 /// Sentence 3, the half the pack decides: the server adds a tool; the old tool stays in force with its hash and
-/// passes every check of the pack (its request is stopped at the Gate for the undeclared host, as every request
+/// passes every check of the admission (it is refused after them for the ceiling that cannot be enforced, G8, as every read
 /// is), and the new one waits for one yes about one row; after a close, a reopen and a tick it still waits.
 #[test]
 fn the_server_adds_a_tool_the_old_tool_stays_in_force_and_the_new_one_waits_for_one_yes_about_one_row_also_after_a_reopen() {
@@ -226,7 +226,7 @@ fn the_server_adds_a_tool_the_old_tool_stays_in_force_and_the_new_one_waits_for_
         assert_eq!(new.state, ToolState::Staged);
         assert_eq!(refused(vault.owner_answer(verbs::CALL_DESTRUCTIVE, &call_args(server, &new, true), home())).word, words::NOT_ADMITTED, "the new tool waits");
         assert_eq!(tool(vault, server, "read_note"), read, "the old tool is in force as it was");
-        assert_eq!(refused(vault.owner_answer(verbs::CALL_READ, &call_args(server, &read, false), home())).word.as_str(), "gate.read_outside_not_a_read", "the old tool passes every check of the pack");
+        assert_eq!(refused(vault.owner_answer(verbs::CALL_READ, &call_args(server, &read, false), home())).word, words::CEILING_NOT_ENFORCED, "the old tool passes every check of the admission");
     };
     check(&mut vault);
     // The slate accepted before the tool was added admits nothing now: only the yes to the one that waits does.
@@ -252,9 +252,9 @@ fn the_server_adds_a_tool_the_old_tool_stays_in_force_and_the_new_one_waits_for_
 }
 
 /// Sentence 1, the half the pack decides: a server with two tools, one that reads and one that deletes, is
-/// registered, its slate accepted and attested. The read passes every check of the pack; the delete, called
-/// explicitly, is an act of the class that deletes, and its request is bound to the tool's row. Neither request
-/// leaves: no row of the pack's requests names the server's host (the brief's need G19).
+/// registered, its slate accepted and attested. NOT PASSED: the pack fails closed. The read passes every check of
+/// the admission and is refused for the data ceiling that cannot be enforced (G8); the delete, called explicitly,
+/// is refused for the outcome that cannot be taken (G19). Neither request is made.
 #[test]
 fn a_server_with_a_reading_and_a_deleting_tool_is_registered_accepted_and_attested_and_each_call_reaches_the_exit_under_its_own_class() {
     let service = server();
@@ -268,8 +268,8 @@ fn a_server_with_a_reading_and_a_deleting_tool_is_registered_accepted_and_attest
     let described: ToolDescribed = vault.owner(verbs::DESCRIBE, &ToolRef { server, tool: "read_note".into() }, home());
     assert!(described.input_typescript.contains("id"), "the tool's arguments are typed: {}", described.input_typescript);
     let stopped = refused(vault.owner_answer(verbs::CALL_READ, &call_args(server, &read, false), home()));
-    assert_eq!(stopped.word.as_str(), "gate.read_outside_not_a_read");
-    assert!(stopped.why.contains("GET tools.example/api/read_note/n1"), "the request the pack built is the operation's, with the argument in its path: {stopped:?}");
+    assert_eq!(stopped.word, words::CEILING_NOT_ENFORCED, "{stopped:?}");
+    assert!(stopped.why.contains("G8"), "the refusal says what it waits for: {stopped:?}");
     let delete = tool(&mut vault, server, "delete_note");
     let explicit = vault.owner_answer(verbs::CALL_DESTRUCTIVE, &call_args(server, &delete, true), home());
     let stopped = match explicit {
@@ -280,7 +280,7 @@ fn a_server_with_a_reading_and_a_deleting_tool_is_registered_accepted_and_attest
         }
         other => panic!("the delete does not go through: {other:?}"),
     };
-    assert_eq!(stopped, "gate.request_not_declared", "the delete's request is stopped at the Gate");
+    assert_eq!(stopped, words::OUTCOME_NOT_TAKEN.as_str(), "the delete is refused before it is journalled (G19)");
     assert!(service.seen().is_empty(), "nothing reached the server");
 }
 
@@ -316,7 +316,7 @@ fn a_refresh_changes_a_narrowed_tool_in_place_stages_a_widened_one_beside_the_on
 
 /// The two risky switches are read by the code they guard: with `tools.screen.on` off a listing is not screened
 /// (the tool that hides an instruction waits for the slate like the others), and with `tools.destructive.preview`
-/// off a destructive call needs no `explicit` to be made (it is stopped later, at the Gate, like every request).
+/// off a destructive call needs no `explicit` and is not previewed (it is refused for its outcome, G19, like every write).
 /// Each change is the Owner's and leaves its row in the list of changes.
 #[test]
 fn with_the_screen_switched_off_a_listing_is_not_screened_and_with_the_preview_off_a_destructive_call_is_made_at_once() {
@@ -344,7 +344,7 @@ fn with_the_screen_switched_off_a_listing_is_not_screened_and_with_the_preview_o
         CallAnswer::Held { .. } => vault.confirm_every_open_ask().1.first().map(|refusal| refusal.word.as_str().to_owned()).unwrap_or_default(),
         CallAnswer::Done { .. } => "done".to_owned(),
     };
-    assert_eq!(stopped, "gate.request_not_declared", "no preview: the call is made at once and stops at the Gate");
+    assert_eq!(stopped, words::OUTCOME_NOT_TAKEN.as_str(), "no preview: the call goes on at once and is refused for its outcome (G19)");
     // The screen is switched on again: the same listing is screened by the verdict of now, and the tool that was
     // admitted unscreened is kept out (old pull request 8893: a refresh drops a tool in force that now trips).
     let set = vault.set(None, keys::SCREEN_ON, Value::Bool(true));

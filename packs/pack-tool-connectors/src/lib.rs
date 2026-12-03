@@ -218,7 +218,22 @@ pub mod words {
     /// The server refused the call for its rate (a 429): the text names the wait it gave. The pack sends nothing
     /// again.
     pub const RATE_REFUSED: Name = Name::new("tools.rate_refused");
-    pub const ERROR_WORDS: [Name; 17] = [
+    /// The tool was accepted under a slate mode (always ask, ask when unsure) that no call of one tool can be held
+    /// to yet: the text names the mode and what it waits for. Nothing is planned and nothing is sent.
+    pub const MODE_NOT_HONOURED: Name = Name::new("tools.mode_not_honoured");
+    /// The tool's data ceiling would bind and nothing can enforce it for what a calling run read (the brief's G8):
+    /// no call that could leave is made.
+    pub const CEILING_NOT_ENFORCED: Name = Name::new("tools.ceiling_not_enforced");
+    /// A write, a send or a destructive call whose outcome no entry of the pack can take (the brief's G19): it is
+    /// not journalled and nothing leaves.
+    pub const OUTCOME_NOT_TAKEN: Name = Name::new("tools.outcome_not_taken");
+    /// A listed tool is described as `Send` and as reaching nobody outside the vault: the listing is refused.
+    pub const CLASS_CONTRADICTION: Name = Name::new("tools.class_contradiction");
+    pub const ERROR_WORDS: [Name; 21] = [
+        MODE_NOT_HONOURED,
+        CEILING_NOT_ENFORCED,
+        OUTCOME_NOT_TAKEN,
+        CLASS_CONTRADICTION,
         NOT_ADMITTED,
         STALE_HASH,
         UNRESOLVED_SCHEMA,

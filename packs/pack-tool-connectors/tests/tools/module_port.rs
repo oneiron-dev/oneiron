@@ -135,8 +135,8 @@ fn with_a_refresh_cadence_set_the_packs_own_job_lists_a_server_again_and_a_tool_
 /// The port between packs, end to end as far as the core lets a call go: a module pack named at the registration
 /// is asked for its tools inside the vault, each tool is screened like any server's (the one whose description
 /// hides an instruction is flagged), and a call of an admitted tool is planned by the module. The planned request
-/// then stops at the Gate: the host of a module's call stands in no row of this pack's own requests (the brief's
-/// need G19), so nothing reaches the server.
+/// is then refused by the pack itself: the tool's data ceiling cannot be enforced (the brief's need G8), so no
+/// request is made and nothing reaches the server.
 #[test]
 fn a_module_pack_is_listed_and_screened_through_the_port_and_its_planned_call_stops_at_the_undeclared_host() {
     let service = server();
@@ -159,7 +159,7 @@ fn a_module_pack_is_listed_and_screened_through_the_port_and_its_planned_call_st
     let find = tool(&mut vault, server, "find_note");
     assert_eq!((find.class, find.data_ceiling, find.state), (ToolClass::Read, DataClass::Personal, ToolState::Admitted), "the module's class and ceiling are the row's");
     let stopped = refused(vault.owner_answer(verbs::CALL_READ, &call_args(server, &find, false), home()));
-    assert_eq!(stopped.word.as_str(), "gate.read_outside_not_a_read", "the module planned the call and the Gate stopped its request: {stopped:?}");
+    assert_eq!(stopped.word, pack_tool_connectors::words::CEILING_NOT_ENFORCED, "the module planned the call; the tool's ceiling (Personal) cannot be enforced, so no request is made (G8): {stopped:?}");
     // A plan is a wish of the module's: a request outside the shapes its tool described at admission is not made,
     // and the pack says so before the Gate is asked.
     let astray = CallArgs { arguments: r#"{"id":"elsewhere"}"#.into(), ..call_args(server, &find, false) };
@@ -200,10 +200,10 @@ fn a_writing_tool_its_module_does_not_say_stays_inside_is_a_send_called_under_th
         assert!(wrong.why.contains(verbs::CALL_SEND.as_str()), "the refusal names the send verb: {wrong:?}");
     }
     let sent = refused(vault.owner_answer(verbs::CALL_SEND, &call_args(server, &share, true), home()));
-    assert_eq!(sent.word.as_str(), "gate.request_not_declared", "under the send verb the call reaches the Gate and stops at the undeclared host (G19): {sent:?}");
+    assert_eq!(sent.word, pack_tool_connectors::words::OUTCOME_NOT_TAKEN, "under the send verb the call passes the class check and is refused for its outcome (G19): {sent:?}");
     let tag = tool(&mut vault, server, "tag_note");
     let plain = refused(vault.owner_answer(verbs::CALL_WRITE, &call_args(server, &tag, true), home()));
-    assert_eq!(plain.word.as_str(), "gate.request_not_declared", "a write that stays inside is a plain write; its request stops at the undeclared host (G19): {plain:?}");
+    assert_eq!(plain.word, pack_tool_connectors::words::OUTCOME_NOT_TAKEN, "a write that stays inside is a plain write; it is refused for its outcome (G19): {plain:?}");
     assert!(service.seen().is_empty(), "nothing reached the server");
 }
 
@@ -225,7 +225,7 @@ fn a_batch_says_its_own_class_and_a_call_under_another_verb_or_a_batch_wider_tha
     assert_eq!(as_send.word, pack_tool_connectors::words::WRONG_CLASS, "{as_send:?}");
     assert!(as_send.why.contains(verbs::CALL_WRITE.as_str()), "the batch only edits: {as_send:?}");
     let as_write = refused(vault.owner_answer(verbs::CALL_WRITE, &with(r#"{"id":"edit-only"}"#), home()));
-    assert_eq!(as_write.word.as_str(), "gate.request_not_declared", "the batch's own verb reaches the Gate (G19): {as_write:?}");
+    assert_eq!(as_write.word, pack_tool_connectors::words::OUTCOME_NOT_TAKEN, "the batch's own verb passes the class check and is refused for its outcome (G19): {as_write:?}");
     for verb in [verbs::CALL_SEND, verbs::CALL_DESTRUCTIVE] {
         let wider = refused(vault.owner_answer(verb.clone(), &with(r#"{"id":"and-delete"}"#), home()));
         assert_eq!(wider.word, pack_tool_connectors::words::NOT_ADMITTED, "{verb}: {wider:?}");
