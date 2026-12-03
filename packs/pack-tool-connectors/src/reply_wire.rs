@@ -4,6 +4,7 @@
 //! answer carries, and the remote task an answer may name instead (the old `remote_task.rs`, fix 7960). The host's
 //! transport sends and reads the bytes (`tools.exit`); nothing here waits or keeps a connection.
 
+use core_pack_api::base::register::Refusal;
 use serde_json::Value;
 
 use crate::bounds::ParseBounds;
@@ -28,9 +29,24 @@ pub fn json_post_headers(session: Option<&str>) -> Vec<(&'static str, String)> {
     headers
 }
 
-/// A reply body that does not read: no JSON, a broken event, or past `reply_bytes`.
+/// Why a reply is not read: it does not read (no JSON, a broken event, past `reply_bytes`), or the server asked
+/// something of its own inside it (a request with an id: an elicitation, a sampling) that this build does not answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Unreadable;
+pub enum ReplyFault {
+    Unreadable,
+    ServerAsked,
+}
+
+impl ReplyFault {
+    /// The refusal of this fault: `unreadable` for a reply that does not read, `tools.server_asked` for a server's
+    /// own request. Nothing is sent for the request, and the read does not go on past it.
+    pub fn refusal(self, unreadable: Refusal) -> Refusal {
+        match self {
+            ReplyFault::Unreadable => unreadable,
+            ReplyFault::ServerAsked => Refusal::new(crate::words::SERVER_ASKED, "the server asked something of its own inside its reply, which this build does not answer; nothing was sent for it"),
+        }
+    }
+}
 
 /// One event of a reply stream.
 #[derive(Debug, Clone, PartialEq)]
@@ -126,29 +142,34 @@ pub fn is_event_stream(content_type: Option<&str>) -> bool {
 }
 
 /// Reads one reply body until the response that answers `id`: a JSON body (a message or a batch, the first that
-/// answers) or an event stream (server requests and notifications dropped). Returns the message and its own bytes
+/// answers) or an event stream (notifications dropped). A request of the server's own, in a stream before the answer
+/// or anywhere in a JSON body, refuses the read `ReplyFault::ServerAsked`. Returns the message and its own bytes
 /// (the whole body for JSON); `Ok(None)` when nothing answers.
 pub fn read_reply(
     content_type: Option<&str>,
     body: &[u8],
     id: u64,
     bounds: &ParseBounds,
-) -> Result<Option<(Value, Vec<u8>)>, Unreadable> {
+) -> Result<Option<(Value, Vec<u8>)>, ReplyFault> {
     if body.len() > bounds.reply_bytes {
-        return Err(Unreadable);
+        return Err(ReplyFault::Unreadable);
     }
     if is_event_stream(content_type) {
-        let text = std::str::from_utf8(body).map_err(|_| Unreadable)?;
+        let text = std::str::from_utf8(body).map_err(|_| ReplyFault::Unreadable)?;
         let mut stream = EventStream::new(text);
         loop {
             match stream.next(id) {
                 StreamEvent::Answer(message, bytes) => return Ok(Some((message, bytes))),
-                StreamEvent::Request(_) => {}
+                StreamEvent::Request(_) => return Err(ReplyFault::ServerAsked),
                 StreamEvent::End => return Ok(None),
             }
         }
     }
-    let value: Value = serde_json::from_slice(body).map_err(|_| Unreadable)?;
+    let value: Value = serde_json::from_slice(body).map_err(|_| ReplyFault::Unreadable)?;
+    let asks = |message: &Value| message.get("method").is_some() && message.get("id").is_some_and(|id| !id.is_null());
+    if value.as_array().map_or(asks(&value), |batch| batch.iter().any(asks)) {
+        return Err(ReplyFault::ServerAsked);
+    }
     let found = match value {
         Value::Array(batch) => batch.into_iter().find(|message| answers(message, id)),
         message if answers(&message, id) => Some(message),
@@ -237,7 +258,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn read(content_type: Option<&str>, body: &[u8], id: u64) -> Result<Option<(Value, Vec<u8>)>, Unreadable> {
+    fn read(content_type: Option<&str>, body: &[u8], id: u64) -> Result<Option<(Value, Vec<u8>)>, ReplyFault> {
         read_reply(content_type, body, id, &ParseBounds::default())
     }
 
@@ -248,11 +269,27 @@ mod tests {
         assert_eq!(message["id"], 7);
         assert_eq!(bytes, body);
         assert_eq!(read(None, br#"{"jsonrpc":"2.0","id":8,"result":{}}"#, 7).unwrap(), None);
-        // A request carrying the id answers nothing.
-        assert_eq!(read(None, br#"{"jsonrpc":"2.0","id":7,"method":"x","result":{}}"#, 7).unwrap(), None);
-        assert_eq!(read(None, b"not json", 7), Err(Unreadable));
+        assert_eq!(read(None, b"not json", 7), Err(ReplyFault::Unreadable));
         let small = ParseBounds { reply_bytes: 4, ..ParseBounds::default() };
-        assert_eq!(read_reply(None, br#"{"id":7}"#, 7, &small), Err(Unreadable));
+        assert_eq!(read_reply(None, br#"{"id":7}"#, 7, &small), Err(ReplyFault::Unreadable));
+    }
+
+    /// A server's own request inside its reply refuses the read with a word of its own, in a stream before the
+    /// answer and anywhere in a JSON body; nothing is answered for it and the read does not go on past it (the
+    /// second reading, MED reply_wire.rs:143). A notification is still dropped.
+    #[test]
+    fn a_servers_own_request_inside_its_reply_refuses_the_read_and_a_notification_does_not() {
+        let stream = "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n\
+                      data: {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"elicitation/create\"}\n\n\
+                      data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[]}}\n\n";
+        assert_eq!(read(Some("text/event-stream"), stream.as_bytes(), 7), Err(ReplyFault::ServerAsked));
+        let batch = br#"[{"jsonrpc":"2.0","id":7,"result":{"content":[]}},{"jsonrpc":"2.0","id":4,"method":"sampling/createMessage"}]"#;
+        assert_eq!(read(Some("application/json"), batch, 7), Err(ReplyFault::ServerAsked));
+        assert_eq!(read(None, br#"{"jsonrpc":"2.0","id":7,"method":"x","result":{}}"#, 7), Err(ReplyFault::ServerAsked));
+        let told = br#"[{"jsonrpc":"2.0","method":"notifications/progress"},{"jsonrpc":"2.0","id":7,"result":{}}]"#;
+        assert!(read(None, told, 7).unwrap().is_some(), "a notification is dropped and the answer read");
+        let refusal = ReplyFault::ServerAsked.refusal(Refusal::new(crate::words::REPLY_UNREADABLE, "unreadable"));
+        assert_eq!(refusal.word, crate::words::SERVER_ASKED);
     }
 
     /// Fixes 8227 and 9157: an event stream is read event by event, each event whole; requests come out,

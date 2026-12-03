@@ -212,10 +212,13 @@ pub mod words {
     pub const NOT_FLAGGED: Name = Name::new("tools.not_flagged");
     /// The server answered in a way that is no tool reply.
     pub const REPLY_UNREADABLE: Name = Name::new("tools.reply_unreadable");
+    /// The server asked something of its own inside its reply (an elicitation, a sampling) that this build does not
+    /// answer: the read is refused and nothing is sent for it.
+    pub const SERVER_ASKED: Name = Name::new("tools.server_asked");
     /// The server refused the call for its rate (a 429): the text names the wait it gave. The pack sends nothing
     /// again.
     pub const RATE_REFUSED: Name = Name::new("tools.rate_refused");
-    pub const ERROR_WORDS: [Name; 16] = [
+    pub const ERROR_WORDS: [Name; 17] = [
         NOT_ADMITTED,
         STALE_HASH,
         UNRESOLVED_SCHEMA,
@@ -231,6 +234,7 @@ pub mod words {
         ALREADY_REGISTERED,
         NOT_FLAGGED,
         REPLY_UNREADABLE,
+        SERVER_ASKED,
         RATE_REFUSED,
     ];
 }

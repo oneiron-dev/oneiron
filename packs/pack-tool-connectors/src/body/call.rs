@@ -157,7 +157,7 @@ impl ToolsBody {
             let read = if matches!(server.transport, Transport::Requests { .. }) {
                 // A tool server answers a JSON body or an event stream: the one message that answers the call.
                 reply_wire::retry_status(far.status).map_err(|(_, word)| refuse(words::REPLY_UNREADABLE, word))?;
-                let (message, _) = reply_wire::read_reply(far.header("content-type"), &far.body, 1, &bounds).ok().flatten().ok_or_else(|| refuse(words::REPLY_UNREADABLE, "no message answers the call"))?;
+                let (message, _) = reply_wire::read_reply(far.header("content-type"), &far.body, 1, &bounds).map_err(|fault| fault.refusal(refuse(words::REPLY_UNREADABLE, "the reply does not read")))?.ok_or_else(|| refuse(words::REPLY_UNREADABLE, "no message answers the call"))?;
                 reply_wire::tool_result(message).ok_or_else(|| refuse(words::REPLY_UNREADABLE, "the message is no tool reply"))?
             } else {
                 match read_http_answer(far.status, far.header("retry-after"), &far.body, false, cx.at.0 / 1000, &bounds) {

@@ -104,11 +104,12 @@ pub(crate) fn json_rpc_frame(endpoint: &str, revision: &str, message: &Value) ->
 /// `outputSchema` and the hints of its `annotations`. A tool that says it only reads is a read; one that says it
 /// does not destroy is a write; any other may destroy. What the server says of itself is believed only as far as
 /// the slate's yes admits it. One page: its tools and the `nextCursor` it names, for the request numbered `id`.
-pub(crate) fn read_tool_server_listing(content_type: Option<&str>, body: &[u8], id: u64, bounds: &ParseBounds) -> Result<(Vec<Listed>, Option<String>), String> {
-    let (message, _) = reply_wire::read_reply(content_type, body, id, bounds).map_err(|_| "the listing does not read".to_owned())?.ok_or("no message answers the listing request")?;
-    let tools = message.pointer("/result/tools").and_then(Value::as_array).ok_or("the listing holds no list of tools")?;
+pub(crate) fn read_tool_server_listing(content_type: Option<&str>, body: &[u8], id: u64, bounds: &ParseBounds) -> Result<(Vec<Listed>, Option<String>), Refusal> {
+    let refused = |why: &str| refuse(words::LISTING_REFUSED, why);
+    let (message, _) = reply_wire::read_reply(content_type, body, id, bounds).map_err(|fault| fault.refusal(refused("the listing does not read")))?.ok_or_else(|| refused("no message answers the listing request"))?;
+    let tools = message.pointer("/result/tools").and_then(Value::as_array).ok_or_else(|| refused("the listing holds no list of tools"))?;
     let next = message.pointer("/result/nextCursor").and_then(Value::as_str).map(str::to_owned);
-    let tools: Result<Vec<Listed>, String> = tools
+    let tools: Result<Vec<Listed>, Refusal> = tools
         .iter()
         .map(|tool| {
             let text = |name: &str| tool.get(name).and_then(Value::as_str).unwrap_or_default().to_owned();
@@ -266,7 +267,7 @@ impl ToolsBody {
                     if far.status != 200 {
                         return Err(refused(format!("the server answered the listing request with status {}", far.status)).into());
                     }
-                    Ok(read_tool_server_listing(far.header("content-type"), &far.body, number, &bounds).map_err(refused)?)
+                    Ok(read_tool_server_listing(far.header("content-type"), &far.body, number, &bounds)?)
                 })?;
                 Ok(Listing { revision: revision.to_owned(), tools, skipped: 0 })
             }
