@@ -1,37 +1,73 @@
-# The work-planning pack (`plan`): notes of its first build
+# The work-planning pack (`plan`): notes of its first build and its first mend
 
-## The three numbers (on the builders' machine, while other builds ran: load 6 to 28)
-- `cargo check -p pack-work-planning` after a one-line edit, three sets of three runs: 0.43, 0.45, 0.51 s; 1.30,
-  0.46, 0.52 s; after the merge of the ported modules 1.65, 0.55, 0.55 s.
-- `cargo test -p pack-work-planning` after a one-line edit (build and run): 2.73, 2.78, 2.81 s (an earlier set:
-  3.07, 3.16, 3.23 s); the 15 doors through the base host run in 1.2 to 2.4 s, the 58 tests of the pure parts in
-  under 0.01 s (`tools/test_change.py`: 73 passed, 0 failed, 0 ignored in 2.1 s).
-- Lines of Rust: 6,668, of them 1,856 tests (`tools/check_budget.py`): 4,812 of code. About 2,060 of the code are
-  the pure modules ported before this build (`PORTED.md`), about 360 the two modules of the ports run that worked
-  beside it (`src/compose.rs`, most of `src/market.rs`), and about 2,390 this build's (the body 1,120, the forms
-  660, the declaration and the names 395, its pure modules 215), with about 1,070 lines of its tests.
+## The three numbers (on the builders' machine, while other builds ran: load 22 to 29)
+After the first mend:
+- `cargo check -p pack-work-planning` after a one-line edit, three runs: 6.76 s (the first after the tests'
+  build), 0.81, 0.86 s.
+- `cargo test -p pack-work-planning` after a one-line edit (build and run), three runs: 7.79, 6.23, 6.60 s; the
+  28 doors through the base host run in 2.4 to 4 s, the 72 tests of the pure parts in under 0.05 s
+  (`tools/test_change.py`: 100 passed, 0 failed, 0 ignored in 3.2 s).
+- Lines of Rust: 8,150 in the crate. The mend added 554 and took out 198 lines of code (the body, the forms, the
+  declaration, the names) and added 584 and took out 115 lines of tests; the second ports run brought 657
+  (`src/market_islands.rs`, `src/planner_question.rs`, `src/solo_receipt.rs`).
+
+At the first build (load 6 to 28): check 0.43 to 0.55 s; tests 2.73 to 3.23 s; 6,668 lines, 1,856 of them tests.
+About 2,060 lines of the code are the pure modules ported before the build (`PORTED.md`), about 360 the two
+modules of the first ports run (`src/compose.rs`, most of `src/market.rs`).
 
 ## The gate, sentence by sentence (the brief's section 6)
 
+PASSED stands only where a test through the base host proves the sentence as it is worded.
+
 | # | Sentence | State | Test, or the need |
 |---|---|---|---|
-| 1 | A cut of a goal into five tasks is applied through `tasks.create`, each waiting on what the plan says; a ring or a missing key is refused and writes nothing | PASSED | `gate::a_cut_of_a_goal_into_five_tasks_is_applied_through_tasks_create_each_waiting_on_what_the_plan_says_and_a_ring_or_a_missing_key_is_refused_and_writes_nothing` (the real tasks pack; the stored task rows are counted) |
-| 2 | The process is stopped in the middle of an apply and after the first spawn of a launch; after a close, a reopen and a tick the acts sent again make the rest | PASSED IN PART | `gate::an_apply_whose_first_two_tasks_stand_and_a_launch_stopped_after_its_first_spawn_make_only_the_rest_when_sent_again_after_a_close_a_reopen_and_a_tick`. The stop is made as far as a test can: for the apply, the tasks of two keys stand under the plan's caller keys (what the landed inner acts of a stopped apply leave); for the launch, the second spawn is refused after the first landed. A process stopped INSIDE one act cannot be made from a test without a test door. The launch half runs against a fixture of `dispatch.spawn`: it waits for the pack `agent-dispatch` |
-| 3 | A launch of three children on a line with room for two is refused whole by the hold; after the cap is raised it goes; the children draw from the one hold and the rest comes back | NOT PASSED | G55 (one hold for a root of work). `plan.launch` takes no hold and declares no money: a hold nothing draws from would only lock the line. The numbers of the forecast: PLAN-N2 |
+| 1 | A cut of a goal into five tasks is applied through `tasks.create`, each waiting on what the plan says; a ring or a missing key is refused and writes nothing | PASSED | `gate::a_cut_of_a_goal_into_five_tasks_is_applied_through_tasks_create_each_waiting_on_what_the_plan_says_and_a_ring_or_a_missing_key_is_refused_and_writes_nothing` (the real tasks pack; across the two refused cuts every stored row but the Gate's own record of the calls is compared key for key and byte for byte) |
+| 2 | The process is stopped in the middle of an apply and after the first spawn of a launch; after a close, a reopen and a tick the acts sent again make the rest | PART | `gate::an_apply_whose_first_two_tasks_stand_and_a_launch_stopped_after_its_first_spawn_make_only_the_rest_when_sent_again_after_a_close_a_reopen_and_a_tick`. Missing: a process stopped INSIDE one act (no test can make one without a test door: the apply meets the tasks a stopped apply leaves, made as the cut describes them and written from the plan; the launch is refused at its second spawn after the first landed), and the real `dispatch.spawn` (a fixture: the pack `agent-dispatch` is not in the tree) |
+| 3 | A launch of three children on a line with room for two is refused whole by the hold, with the numbers; after the cap is raised it goes; the children draw from the one hold and the rest comes back | PART | First half PROVED: `reading::a_launch_quoted_above_the_room_of_its_line_is_refused_whole_with_the_numbers_and_goes_after_the_cap_is_raised_under_one_hold` (the real Line: `line.over_cap` with 24000 and 16000, no child, no row, no hold; after the cap is raised, three children under one hold of 24,000). Missing: the children's draw from that hold and its rest coming back when the root ends: G55 |
 | 4 | Children that spend past the forecast take a further hold; at the cap the tries park and wake | NOT PASSED | G55 |
-| 5a | A launch above `plan.wide_above` under full access meets the model's check: "sure" lets it go, "unsure" asks | NOT PASSED | G90 (a check-in class of the pack's own). The launch is MARKED wide (the row, the answer, the forecast) and nothing more; "lets it go with no person" also needs PLAN-N1 |
+| 5a | A launch above `plan.wide_above` under full access meets the model's check: "sure" lets it go, "unsure" asks | NOT PASSED | G90 (a check-in class of the pack's own). The launch is MARKED wide (its row, its answer, the forecast; the key counts runs) and nothing more; "lets it go with no person" also needs PLAN-N1 |
 | 5b | A Member's write of `plan.wide_above` is refused and the Owner's lands | PASSED | `gate::a_members_write_of_plan_wide_above_is_refused_and_the_owners_lands_and_a_launch_above_it_is_marked_wide` |
-| 6 | A vote by three members gives three ballots, one count and one pick; the losers' results are archived and still read | PASSED | `gate::a_vote_by_three_members_gives_three_ballots_one_count_and_one_pick_and_the_losers_submissions_are_archived_and_still_read` |
-| 7 | A market's referee is fixed before any member is spawned; a score that does not come from that referee's own run does not count; an override is logged beside it and the award does not move; a member whose share is spent is refused and nothing is written | PASSED IN PART | `gate::a_markets_referee_is_fixed_at_the_start_a_score_from_anyone_else_does_not_count_an_override_is_logged_beside_it_and_moves_no_award_and_a_member_whose_share_is_spent_is_refused_and_nothing_is_written`. Not proved: "before any member is spawned" as an order (the spawn is `agent-dispatch`'s: waits for that pack), and "the referee's own RUN": the referee is the proved caller's identity and the digest fixed at the start; which run an act belongs to waits for G76 |
-| 8 | A second reader with no Grant at the project gets no plan, launch, team or ballot from any read of the pack | PASSED | `gate::a_second_reader_with_no_grant_at_the_project_gets_no_plan_launch_team_or_ballot_from_any_read_of_the_pack` (with the power in another place: "not there"; at the project without it: refused by the Gate) |
-| 9 | Erasing the goal's task or project erases the plan and its launch rows; erasing a task erases its team with its ballots. The declaration has no verb that leaves the Store, and the pack mints no project and gives no Grant | PASSED | `gate::erasing_the_goals_task_erases_the_plan_and_its_launch_rows_and_erasing_a_task_erases_its_team_with_its_ballots`; the project's half in `owed::a_plan_cut_at_a_project_is_read_from_the_world_around_it_applied_only_at_its_own_place_and_erased_with_the_project` (a plan cut at a project names the project's own row as a source: without that line the plan stays, tried); the last clause in `tests::the_declaration_has_no_verb_that_leaves_the_store_and_calls_nothing_that_mints_a_project_or_gives_a_grant` |
+| 6 | A vote by three members gives three ballots, one count and one pick; the losers' results are archived and still read | PASSED | `gate::a_vote_by_three_members_gives_three_ballots_one_count_and_one_pick_and_the_losers_submissions_are_archived_and_still_read` (each result's words stand in its one submission record and in no other table) |
+| 7 | A market's referee is fixed before any member is spawned; a score that does not come from that referee's own run does not count; an override is logged beside it and the award does not move; a member whose share is spent is refused and nothing is written | PART | `gate::a_markets_referee_is_fixed_at_the_start_a_score_no_sealed_run_of_that_referee_proves_does_not_count_and_an_override_is_logged_and_moves_no_award`. Proved: the referee is fixed in the team's row at its start by the proved caller and is not changed after; a verdict under another digest, on another member's candidate, or with numbers no sealed run proves does not count and writes nothing; an override is logged and moves no award. Missing: "before any member is spawned" as an order (the spawn is `agent-dispatch`'s); a verdict that COUNTS (nothing hands a body what the referee's sealed run proved: PLAN-N4, G76), so "a member whose share is spent is refused" cannot be shown: the share's limit is the ported fold `spend_share`, proved in the pure tests only |
+| 8 | A second reader with no Grant at the project gets no plan, launch, team or ballot from any read of the pack | PASSED | `gate::a_second_reader_with_no_grant_at_the_project_gets_no_plan_launch_team_or_ballot_from_any_read_of_the_pack` (two sibling projects in one world; where the reader holds the read every read answers "no such"; at the project and at the world around both the Gate answers `grant.missing_power`; a member of the project reads them all). The launch's children are a fixture's |
+| 9 | Erasing the goal's task or project erases the plan and its launch rows; erasing a task erases its team with its ballots. The declaration has no verb that leaves the Store, and the pack mints no project and gives no Grant | PASSED | `gate::erasing_the_goals_task_erases_the_plan_and_its_launch_rows_and_erasing_a_task_erases_its_team_with_its_ballots`; the project's half, with the launch's rows standing at the real project before its erase, in `owed::a_plan_cut_at_a_project_is_read_from_the_world_around_it_applied_only_at_its_own_place_and_erased_with_the_project_with_its_launch_rows`; the last clause, read from the declaration, in `tests::the_declaration_has_no_verb_that_leaves_the_store_and_calls_nothing_that_mints_a_project_or_gives_a_grant` |
 
-Beside the gate: `owed::an_agents_plan_is_stored_only_after_the_owners_yes_and_its_apply_makes_each_task_once_and_every_ask_below_it_names_the_plans_row`
-(plan mode; it also proves through the base host that a nested call that is held names in `ActInput::binds` the row
-its request is made from), `owed::after_a_close_a_reopen_and_a_tick_a_plan_reads_the_same_and_holds_the_same_rows`,
+Beside the gate: `owed::an_agents_plan_is_stored_only_after_the_owners_yes_and_its_apply_and_launch_make_each_task_and_child_once_and_every_ask_below_them_names_the_rows_it_is_made_from`
+(plan mode; a held `tasks.create` names the plan's row, a held `dispatch.spawn` the plan's and the task's),
+`owed::after_a_close_a_reopen_and_a_tick_a_plan_reads_the_same_and_holds_the_same_rows`,
 `owed::the_owners_erase_of_a_plan_leaves_no_word_of_it_in_any_stored_row_with_the_packs_body_switched_off`,
-`owed::the_request_and_the_answer_of_tasks_create_are_byte_for_byte_those_of_the_tasks_pack`, the saved workflow,
-the shapes, the withdraw and the keys' bounds.
+the forms sent to other packs byte for byte, the saved workflow, the shapes, the withdraw and the keys' bounds; and
+`reading::*`, one test for each line of the second reading that was mended (below).
+
+## The first mend: what a second reader's 39 lines changed
+
+- WHO MAY. The role presets give an admin and a member the reads and nothing else. The cut, the launch and the
+  team are a project's lead's; no role of the core's names a project's lead, so the Owner's Grant names those verbs
+  (need PLAN-N3). A Grant with powers and no role is held at every write, so a lead's powers stand on the Grant
+  that carries the role of a member.
+- A TEAM is bound to its lead's slot: its id is made from the task and the proved lead. The same start again
+  answers the team that stands; other terms are refused (`plan.team_terms_changed`); a lead's run named by the
+  caller is refused (`plan.lead_run_not_proved`), because no act proves the run it belongs to (G76); a start
+  from a place around the task's is refused (`plan.not_at_the_tasks_place`).
+- A MARKET. Every submission is a candidate of its own (the old market kept each one). A verdict names its exact
+  candidate and the referee's sealed run; its score and its charge are read from what that run proved, and since
+  nothing hands a body that proof, every verdict is refused (`plan.verdict_not_proved`) and the caller's numbers
+  are never taken. A submission that states a harness or a model is refused (`plan.provenance_not_proved`: the old
+  fix 10660 reads them from the seat's own rows). The market CLOSES: the lead's record that names nobody writes
+  one settled row; after it a submission, a verdict and an override are refused; only the close ends in the word
+  `plan.finished` (a verdict in `plan.verdict_recorded`, an override in `plan.override_logged`).
+- THE LAUNCH writes its own row before a child starts (`plan.launch.open`, an act of its own that the launch
+  nests), has one id for a plan, and starts a child only when its task waits on nothing without a result (the
+  tasks pack's own `ready`); sent again it starts what became ready and writes a row only for children it
+  started. A child whose answer the Gate keeps back is neither told nor written. The launch starts what the cut
+  froze: the cut's need; a cut that chose models, a team's shape or a budget is refused
+  (`plan.launch_not_as_reviewed`). It declares its money: the quote and the payer's line in the frame.
+- THE APPLY adopts a task that stands under the plan's key only when it reads with the cut's fields and names the
+  plan among its sources (`plan.task_not_the_plans` otherwise). A cut is held to the tasks pack's own ceilings of
+  a brief (16,384 bytes of text, 64 entries of a list).
+- THE WORKFLOW. An edit is called at the workflow's own place (`plan.not_at_the_workflows_place`); a run names
+  its revision (0 is refused) and starts its first step alone.
+- UNDO. `plan.team.vote` and `plan.workflow.save` name no undo.
 
 ## How it is built
 - A PLAN is one record of Memory's (`plan.plan`), written once at the call's place from the goal's task, the
@@ -46,19 +82,26 @@ the shapes, the withdraw and the keys' bounds.
   `plan.not_at_the_plans_place`). The reason: the task's id holds its maker, so a second maker would make every
   task a second time. KNOWN LIMIT (G76): for an agent on a seat the proved actor is the dispatch pack's own holder,
   the same for every agent, so "the one who cut it" cannot tell two agents apart.
-- A LAUNCH starts one child for each task that names a definition, through nested `dispatch.spawn` under
-  `id` = `Id::of("plan.child", plan, local key)`, with `prompt` = the task's row. A child that stands is answered,
-  not started again. `narrowing: None` is sent: a child's places, depth and "propose only" wait for G31.
-- A TEAM is a row written from its task; its id is made from its terms (the lead, the shape, the members, the
-  referee), so a start on the same terms keeps the first record and other terms name another team. A ballot is a
-  row written from the task: a vote for each voter, a submission for each member (its words are a record,
-  `plan.submission`; an earlier one of the same member is archived when a later one stands), one pick; in a market one verdict for each act of the referee and an override for each
-  overrider. The count and the award are read from the rows.
-- NO ROW OF ANOTHER PACK IS READ DIRECTLY: a goal and a team's task are asked of the tasks pack through `tasks.get`,
-  a workflow's step of the agent-definitions pack through `agentdef.get`, each under the caller's audience (the
-  answer is not read); a task's row is named as a source by its key.
-- EVERY NESTED CALL names in `ActInput::binds` the rows its request is made from: the plan for a create; the plan
-  and the task for a spawn; the workflow for the three nested verbs of a run.
+- A LAUNCH is the plan's one launch (`Id::of("plan.launch", plan)`). Its rows meet as a set: the row that opens it
+  (who, when, the forecast, wide or not), written by the nested `plan.launch.open` before any child starts, and one
+  row for each act that started children, listing them. A child is started through nested `dispatch.spawn` under
+  `id` = `Id::of("plan.child", plan, local key)`, with `prompt` = the task's row and the need the cut froze, only
+  when its task waits on nothing without a result. A child that stands is answered, not started again.
+  `narrowing: None` and `version: None` are sent: a child's places, depth and "propose only" wait for G31, and the
+  cut does not freeze a definition's version yet.
+- A TEAM is a row written from its task at the task's own place; its id is made from the task and its proved
+  lead. A ballot is a row written from the task: a vote for each voter, a submission (its words are a record,
+  `plan.submission`; in a team that is no market an earlier one of the same member is archived when a later one
+  stands; in a market each is a candidate of its own), one pick; in a market one verdict for each candidate and
+  sealed run, an override for each overrider, and one settled row at the close. The count and the award are read
+  from the rows.
+- NO ROW OF ANOTHER PACK IS READ FOR ITS CONTENT: a goal and a team's task are asked of the tasks pack through
+  `tasks.get` (the head of its answer is read: whether a task is ready, and the fields an adopted task was made
+  with), a workflow's step of the agent-definitions pack through `agentdef.get` (the answer is not read). Of a
+  task's own row the body reads two facts through Memory: the place it stands at (a team's start) and the keys of
+  its sources (an adopted task names the plan).
+- EVERY NESTED WRITE names in `ActInput::binds` the rows its request is made from: the plan for a create and for
+  the launch's own row; the plan and the task for a spawn; the workflow for the three nested verbs of a run.
 - No row is written with `put_table_row_in_batch` or `put_record_in_batch`: every source of a row stands when the
   row is written (a submission's ballot is written from the task, beside its record, in one batch).
 - The pack calls no model: nothing is bound to the hub's fill turn, and need FOLD-HUB-BOUND-ROW does not touch it.
@@ -111,7 +154,9 @@ the Gate's receipt rows, and the answers the Gate keeps of the pack's writes, wh
 AN ERASE OF A PLAN TAKES THE TASKS MADE FROM IT (they are written from it), with what hangs on them.
 
 ## What is NOT done, each with its reason
-- The hold of a launch, the children's draw, the park at the cap (sentences 3 and 4): G55.
+- The children's draw from a launch's hold, its rest coming back, the park at the cap (sentence 3's second half,
+  sentence 4): G55. The launch's quote IS held by the Gate before a child starts; that hold then stands, because
+  nothing draws from it and nothing gives its rest back.
 - The check of a wide launch (sentence 5a) and the class `plan.wide_launch`: G90. The typed check of
   `typed-judgments` is not called.
 - One yes for an approved plan: an agent's apply of n tasks asks n+1 times today (measured: 4 asks for 3 tasks):
@@ -135,31 +180,53 @@ AN ERASE OF A PLAN TAKES THE TASKS MADE FROM IT (they are written from it), with
 - A market's other modes: the halving round and the bounty's close are ported as folds (`src/market.rs`, by the
   ports run) and not wired into a verb (a round needs a row that says it was run, a verdict a "passed" mark, and
   the terms a mode); the islands and the peek are not ported.
-- The harness and the model of a submission are the member's own statement: the intent of pull request 10660 (read
-  them from the seat's own receipt) waits for G76.
-- The units a verdict charges to a member's share are the referee's own statement (the proved referee, the fixed
-  digest): a measure signed by the machine that ran the referee (pull request 10666) is not read, because no act
-  names the run it belongs to (G76) and no hold counts a run's spend for this pack (G55).
-- A PLANNED market (pull request 10651: the referee's terms carried in the plan's ask, frozen with it and recorded
-  at the launch after the lead and before the members) is not built: a plan's choices name a shape, a width and
-  models, and a team is started by its lead with `plan.team.start`, where the referee is fixed.
-- A cooperative stop of a workflow's run (pull request 8193): the run is the pack `agent-dispatch`'s.
+- The harness and the model of a submission (pull request 10660) are NOT taken from the member: a stated one is
+  refused, and none is stored, until the seat's own rows are handed to a body (PLAN-N4, G76).
+- A market's verdict that counts: its score and the units charged to the member's share are read from what the
+  referee's sealed run proved (pull request 10666: machine-signed units), and nothing hands a body that proof
+  (PLAN-N4, G76; no hold counts a run's spend for this pack: G55). Until then every verdict is refused. The
+  share's limit (`spend_share`) and the award's fold (`close_market`) are called behind that proof and proved in
+  the pure tests only.
+- A PLANNED team or market (pull request 10651: the referee's terms carried in the plan's ask, frozen with it and
+  recorded at the launch after the lead and before the members): not built. A plan's choices name a shape, a
+  width and models; a launch starts no team, so a cut that chose a team's shape, models or a budget is refused at
+  the launch (`plan.launch_not_as_reviewed`) and a team is started by its lead with `plan.team.start`.
+- A workflow's next step started BY ITSELF when a step ends, and a cooperative stop of a run (pull request 8193):
+  the pack hears no kind. Today a step with no result starts nothing after it, the results of finished steps
+  stay (they are the tasks pack's rows), and `plan.launch` sent again starts the step that became ready.
 - The six pattern skill files, the team lead's definition and the skill `project-proposal`: the old `skills/`
   folder was not at hand, so no file is shipped; the table that binds the five patterns is (`src/patterns.rs`).
 - The keys `plan.result_in_shared_room` and `plan.pattern.line_bytes_max` of the brief: no code of this pack posts
   a result or reads a pattern file's line from a skill row, so neither is declared.
 - No test with a second machine.
+- A definition's VERSION is not frozen in the cut: a spawn sends `version: None` (the newest the reader is shown).
+  The cut would have to read `agentdef.get`'s answer; its form is not copied yet.
+- The pick of a team does not become the task's result (the reading, line 29): `tasks.finish` is the move of the
+  one who holds the task's try, and the lead's authority over it is the tasks pack's to give.
+- Only the one who cut a plan applies, launches or withdraws it (the reading, line 31): a lead or the Owner cannot
+  launch another's plan, because the tasks pack makes a task's id from its maker.
+- A stop INSIDE one act with the same call id sent again (the reading, line 17): no interruption seam without a
+  test door.
+- Not reached in the first mend, each a line of the reading: the planner's ladder fed with admitted seats and line
+  terms (22), the shapes read from the admitted skill (23), the learned shapes' real outcomes (24), the forecast
+  from settled spend and proven line terms (25; `ForecastSeen::unpriced` still counts every part), the seed files
+  (33), a solo run's outcome (35), the planner's own paid call at `plan.cut` (36), the ported modules no verb
+  calls yet, which stay exported (38).
 
 ## The names other packs lean on
 None leans on this pack. Its verbs, forms, kinds, keys and words are in `src/lib.rs` and `src/forms.rs`.
 What it leans on: `tasks.create` and `tasks.get` (the real pack; the request and the answer are compared byte for
-byte in a test), `agentdef.get` (the real pack; its input compared the same way) and `dispatch.spawn` (the names
-page of `agent-dispatch`; a fixture in the tests, marked `NAMES[agent-dispatch]`). Its own Grant names these four
-powers and its own `plan.cut`, `plan.apply` and `plan.launch`, which a workflow's run nests. A build that holds this pack holds packs that declare those verbs.
+byte in a test, and the head of `tasks.get`'s answer is read from the real pack in the doors), `agentdef.get` (the
+real pack; its input compared the same way) and `dispatch.spawn` (the names page of `agent-dispatch`; a fixture in
+the tests, marked `NAMES[agent-dispatch]`). Its own Grant names these four powers and its own `plan.cut`,
+`plan.apply`, `plan.launch` and `plan.launch.open`, which a workflow's run and a launch nest. A caller's Grant
+needs the nested powers too: a lead who launches holds `dispatch.spawn`. A build that holds this pack holds packs
+that declare those verbs.
 
 ## Points for the lead (the full lines are in the builder's hand-in)
 - Two reads were added that the brief does not name (`plan.get`, `plan.team.get`), one kind (`plan.submission`, so
   that a loser's result is archived and still read through this pack) and one (`plan.mark`).
-- The brief's group powers are not declared: a power is a verb's own name.
+- The brief's group powers are not declared: a power is a verb's own name. A sixteenth verb, `plan.launch.open`,
+  is the first half of a launch (its own row), which `plan.launch` nests so that the row lands before a child.
 - The tally of a vote waits for every member, and the lead's vote counts when it is cast; the old tally also
   waited for the leader's ballot.
