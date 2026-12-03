@@ -807,12 +807,13 @@ fn a_restored_copy_holds_the_lanes_rows_as_they_stood_and_reopens_no_job() {
     assert_eq!(stored(&mut vault, &kinds::NOTICE).len(), 1, "the first machine's job still fires");
 }
 
-/// Need LANE-N4, turned round (the pin's name keeps the condition it held before): the project's revisions and its
-/// card reach a machine that holds a full copy, and that machine folds the state in force (the rows of
-/// `project.in_force`, where the core reads a project's link) for itself, so the same call at the lane's place is
-/// done on both machines.
+/// Need LANE-N4, met by the core: a lane the Owner started on the first machine is known on a paired machine that
+/// holds a full copy. The project's revisions and its card reach that machine, it folds the state in force (the rows
+/// of `project.in_force`, where the core reads a project's link) for itself, and a lane verb at the lane's place is
+/// done there as on the first machine: a member's read. The rows of `grant.grant` (a view of the Grant fold that
+/// stays on one machine) are the same count on both.
 #[test]
-fn today_a_lane_is_unknown_on_a_paired_machine_because_the_projects_state_in_force_is_not_there() {
+fn a_lane_started_on_the_first_machine_is_known_on_a_paired_machine_with_a_full_copy_and_its_verbs_are_done_there() {
     let (mut vault, lane) = a_lane();
     let lead = with_powers(&mut vault, "lead", &[verbs::GET], lane);
     let mut second = vault.pair_a_second_machine();
@@ -825,6 +826,8 @@ fn today_a_lane_is_unknown_on_a_paired_machine_because_the_projects_state_in_for
     assert_eq!(rows_of(&mut second, "project.card"), rows_of(&mut vault, "project.card"), "and the card");
     assert_eq!(rows_of(&mut second, "project.in_force"), in_force, "the second machine folded every project's state in force");
     assert!(rows_of(&mut second, "setting.value") > 0, "the lane's Settings arrived");
+    let grants = rows_of(&mut vault, "grant.grant");
+    assert_eq!(rows_of(&mut second, "grant.grant"), grants, "one row for each Grant the first machine holds");
     done(second.call_as(&lead.key, verbs::GET, &Nothing {}, lane), &verbs::GET);
     done(vault.call_as(&lead.key, verbs::GET, &Nothing {}, lane), &verbs::GET);
 }
