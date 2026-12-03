@@ -1,5 +1,6 @@
 //! A server's listing, from each transport, as one list of tools; the screen of one tool; the hashes.
 
+use super::life::Stop;
 use super::{ToolsBody, encode, refuse};
 use crate::bounds::ParseBounds;
 use crate::declaration::{HIDDEN_INSTRUCTIONS, PARAMETER_INJECTION};
@@ -10,7 +11,7 @@ use crate::{keys, ports, purposes, reply_wire, translate, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::secret::Destination;
-use core_pack_api::{ActContext, CoreCalls, FarAnswer, LoginUse, PortCall, RequestFrame};
+use core_pack_api::{ActContext, CoreCalls, FarAnswer, LoginUse, PortAnswer, PortCall, RequestFrame};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -145,13 +146,17 @@ fn lines(text: &str) -> Vec<String> {
 impl ToolsBody {
     /// Lists a server's tools. A module answers inside the vault; a description file is handed in and translated;
     /// a tool server is asked by a request, which leaves only when a row of the pack's requests names its host.
-    pub(crate) fn list(&self, cx: &ActContext, core: &dyn CoreCalls, server: Id, login: Option<Id>, transport: &Transport, pinned: Option<&str>, asked_revision: &str, document: &[u8]) -> Result<Listing, Refusal> {
+    pub(super) fn list(&self, cx: &ActContext, core: &dyn CoreCalls, server: Id, login: Option<Id>, transport: &Transport, pinned: Option<&str>, asked_revision: &str, document: &[u8]) -> Result<Listing, Stop> {
         let bounds = self.bounds(cx);
         let refused = |why: String| refuse(words::LISTING_REFUSED, why);
         match transport {
             Transport::Module { pack } => {
                 let request = encode(&ModuleDescribe { pinned_revision: pinned.map(str::to_owned) });
-                let answer = core.call_port(&PortCall::new(ports::MODULE, ports::MODULE_DESCRIBE).filled_by(pack.clone()), &request, None).answered()?;
+                // A describe the module's filler holds for an ask makes the registration or refresh wait on it.
+                let answer = match core.call_port(&PortCall::new(ports::MODULE, ports::MODULE_DESCRIBE).filled_by(pack.clone()), &request, None) {
+                    PortAnswer::Held(held) => return Err(Stop::Held(held)),
+                    other => other.answered()?,
+                };
                 let described: ModuleDescribed = postcard::from_bytes(&answer).map_err(|_| refused("the module's answer does not read as its form".into()))?;
                 let tools = described
                     .tools
@@ -202,12 +207,12 @@ impl ToolsBody {
                 let answer = core.call_port(&PortCall::new(ports::EXIT, ports::EXIT_READ), &frame.encode(), None).answered()?;
                 let far = FarAnswer::read(&answer).ok_or_else(|| refused("the server's answer does not read".into()))?;
                 if far.status != 200 {
-                    return Err(refused(format!("the server answered the listing request with status {}", far.status)));
+                    return Err(refused(format!("the server answered the listing request with status {}", far.status)).into());
                 }
                 let tools = read_tool_server_listing(far.header("content-type"), &far.body, &bounds).map_err(refused)?;
                 Ok(Listing { revision: revision.to_owned(), tools })
             }
-            Transport::ChildProcess => Err(refuse(words::TRANSPORT_NOT_BUILT, "a server that is a child process waits for the runner of fenced programs")),
+            Transport::ChildProcess => Err(refuse(words::TRANSPORT_NOT_BUILT, "a server that is a child process waits for the runner of fenced programs").into()),
         }
     }
 
