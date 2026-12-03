@@ -3292,8 +3292,15 @@ dependencies = [
 name = "pack-crm"
 version = "0.0.1"
 dependencies = [
+ "core-gate",
+ "core-memory",
  "core-pack",
  "core-pack-api",
+ "core-secret",
+ "core-vault",
+ "pack-compliance",
+ "pack-mail",
+ "pack-saved-query",
  "postcard",
  "proofs-host",
  "proptest",

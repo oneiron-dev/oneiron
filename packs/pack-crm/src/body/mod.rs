@@ -113,7 +113,11 @@ impl CompiledBody for CrmBody {
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let verb = self.0.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| refuse(words::NO_SUCH_ENTRY, format!("the crm pack has no entry {name}")))?;
         let call = Call { declaration: &self.0, cx, view, core };
-        // The entries only the core calls read the core's own frame.
+        // The entries only the core calls read the core's own frame. A firing's verb answers the pack's own act
+        // alone: a person who names it is told there is no such entry.
+        if (name == &verbs::STEP_DUE || name == &verbs::MEMBER_WAKE) && !call.own_act() {
+            return Err(refuse(words::NO_SUCH_ENTRY, format!("{name} is the pack's own firing")));
+        }
         if name == &verbs::ENROL {
             return hear::enrol(&call, input);
         } else if name == &verbs::STEP_DUE {

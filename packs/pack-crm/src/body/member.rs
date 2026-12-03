@@ -88,12 +88,26 @@ pub(crate) fn of(call: &Call, person: EntityId, campaign: Id) -> Result<Option<M
     folded(rows::claims::<MemberStored>(call, &kinds::MEMBER, person).into_iter().filter(|head| head.approved && head.value.campaign == campaign).collect())
 }
 
-/// Writes one head in the place of those folded: every head read is withdrawn and one is stated.
+/// Writes one head in the place of those folded: one is stated, and every head read is withdrawn where the new
+/// one is believed at once. A head that waits for a person (the pack's own job with no admission at the campaign)
+/// takes nothing away: the heads before stand until a person accepts it (`crm.proposal.accept`).
 pub(crate) fn write(call: &Call, person: EntityId, level: u8, place: Place, before: Option<&Member>, stored: &MemberStored, tag: &[u8]) -> Result<(ClaimId, RowKey, Batch), Refusal> {
-    let withdrawn = before.map_or(Ok(Batch::new()), |member| rows::withdraw(call, &member.heads))?;
     let origin = rows::origin(&[b"member", &stored.campaign.to_stored(), &person.0.to_stored(), tag]);
-    let (id, stated, _) = rows::state(call, &kinds::MEMBER, person, place, level, stored, call.claim_sources(stored.campaign), origin)?;
+    let (id, stated, landed) = rows::state(call, &kinds::MEMBER, person, place, level, stored, call.claim_sources(stored.campaign), origin)?;
+    let withdrawn = match before {
+        Some(member) if landed => rows::withdraw(call, &member.heads)?,
+        _ => Batch::new(),
+    };
     Ok((id, core_pack_api::rows::memory::claim_key(person, id), withdrawn.and(stated)))
+}
+
+/// The heads an accepted membership head takes the place of: every other approved head of its campaign. `None`
+/// where one of them is a stop: an accept lifts no suppression.
+pub(crate) fn replaced_by(call: &Call, person: EntityId, accepted: ClaimId) -> Option<Vec<Head<MemberStored>>> {
+    let all = rows::claims::<MemberStored>(call, &kinds::MEMBER, person);
+    let campaign = all.iter().find(|head| head.id == accepted)?.value.campaign;
+    let others: Vec<Head<MemberStored>> = all.into_iter().filter(|head| head.approved && head.id != accepted && head.value.campaign == campaign).collect();
+    (!others.iter().any(|head| head.value.state == MemberStateSeen::Suppressed)).then_some(others)
 }
 
 fn answered(head: ClaimId, state: MemberState, armed: u32, batch: Batch, word: Name) -> Result<Answer, Refusal> {

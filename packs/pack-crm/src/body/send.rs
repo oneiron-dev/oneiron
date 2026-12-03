@@ -172,16 +172,20 @@ fn hand_over(call: &Call, key: RowKey, place: Place, entry: EntryRow, named: Opt
     let basis = of_compliance(COMPLIANCE_BASIS).filter_map(|(key, claim)| Some((key, serde_json::from_str::<BasisValue>(&claim.value).ok()?))).find(|(_, value)| value.channel == step.channel);
     let places: Vec<PlaceObservation> = of_compliance(COMPLIANCE_PLACE).filter_map(|(_, claim)| serde_json::from_str::<PlaceValue>(&claim.value).ok().map(|value| PlaceObservation { place: value.place, observed_at: claim.believed.from.map_or(0, |at| at.0 / 1000), per_mille: value.per_mille })).collect();
     let receiver = ReceiverFacts { places, legal_form: basis.as_ref().and_then(|(_, value)| value.legal_form.clone()), list_source: basis.as_ref().and_then(|(_, value)| value.list_source.clone()), publication: basis.as_ref().and_then(|(_, value)| value.publication), basis: basis.as_ref().map(|(_, value)| value.facts).unwrap_or_default() };
-    let facts = SenderFacts { sender_identity_present: true, physical_address_present: campaign.postal_address.is_some(), optout_mechanism_present: true, commercial_marking_present: false };
+    let facts = SenderFacts { sender_identity_present: true, physical_address_present: campaign.postal_address.is_some(), optout_mechanism_present: true, commercial_marking_present: campaign.marking.is_some() };
     let judged: Verdicts = answered!(nested(call, &leans::COMPLIANCE_JUDGE, &JudgeArgs { channel: step.channel.clone(), sender: facts, receivers: vec![receiver] }, Vec::new()));
     let verdict = judged.verdicts.first().ok_or_else(|| refuse(words::ANSWER_UNREADABLE, "compliance.judge gave no verdict for the receiver"))?;
     if !verdict.asks.is_empty() {
         let reasons: Vec<String> = verdict.asks.iter().map(|ask| format!("{:?}", ask.reason)).collect();
         return Err(refuse(words::COMPLIANCE_ASKS, format!("compliance.judge asks at {}: {}", verdict.place_judged, reasons.join(", "))));
     }
-    // The words: the step's, the way out in one line that names the sender, and the postal address where given.
+    // The words: the marking where given, the step's, the way out in one line that names the sender, and the
+    // postal address where given.
     let way_out = email_opt_out(None, None, None).expect("a one-to-one mail carries the line of the way out");
     let mut text = email_body_with_opt_out(&step_words, &sender.address, &way_out);
+    if let Some(line) = &campaign.marking {
+        text = format!("{line}\n\n{text}");
+    }
     if let Some(line) = &campaign.postal_address {
         text = format!("{text}\n{line}");
     }

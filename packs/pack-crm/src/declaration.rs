@@ -142,9 +142,12 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl { reads_recipients: true, ..VerbDecl::write(verbs::STEP_SEND, form::STEP_SEND_ARGS, form::STEP_SENT, OUTBOUND_SEND, Undo::OneWay, &[effects::ROWS, effects::SENT_OUTSIDE]) },
         // The firing of a due entry: it writes rows and hands the step to the sending pack, whose own send verb is
         // judged by itself (and asks its person) when this entry calls it. Nothing leaves by this verb alone.
-        VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(verbs::STEP_DUE, form::CORE_FRAME, form::STEP_SENT, REVERSIBLE_WORK, Undo::Unstated, &[effects::ROWS, effects::HANDED_TO_SENDER]) },
+        // An armed job's verb is not declared core-only (the Gate fires it as a verb): the body itself answers
+        // only the pack's own firing (`cx.is_own_act_of`), and no role's preset holds the power.
+        VerbDecl::write(verbs::STEP_DUE, form::CORE_FRAME, form::STEP_SENT, REVERSIBLE_WORK, Undo::Unstated, &[effects::ROWS, effects::HANDED_TO_SENDER]),
         core_only(verbs::ENROL),
-        core_only(verbs::MEMBER_WAKE),
+        // The wake of a dated pause: the same, by the pack's own firing alone.
+        VerbDecl::write(verbs::MEMBER_WAKE, form::CORE_FRAME, form::NOTHING, REVERSIBLE_WORK, Undo::Unstated, &[effects::ROWS]),
     ]
 }
 

@@ -72,6 +72,9 @@ pub struct CampaignPut {
     /// The sender's postal address, one line: where it is given every step's mail ends with it, and
     /// `compliance.judge` is told a physical address is present.
     pub postal_address: Option<String>,
+    /// The line that marks the mail as commercial (where a rule asks for one): where it is given every step's
+    /// mail begins with it, and `compliance.judge` is told the marking is present.
+    pub marking: Option<String>,
 }
 
 /// `crm.campaign.pause`, `.resume`, `.archive`, `.launch`: the campaign and the version the caller read.
@@ -120,6 +123,7 @@ pub struct CampaignView {
     pub guide: Option<Id>,
     pub brief: Option<Id>,
     pub postal_address: Option<String>,
+    pub marking: Option<String>,
     pub query: Option<Id>,
     pub program_version: u64,
     pub steps: Vec<StepView>,
@@ -487,6 +491,8 @@ pub struct CampaignStored {
     pub brief: Option<Id>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub postal_address: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marking: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

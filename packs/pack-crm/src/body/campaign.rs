@@ -61,20 +61,20 @@ pub(crate) fn step(call: &Call, id: Id) -> Option<(Row, StepStored, String)> {
 /// `crm.campaign.put`.
 pub(crate) fn put(call: &Call, new: CampaignPut) -> Result<Answer, Refusal> {
     check_name(&new.name).map_err(step_invalid)?;
-    if let Some(line) = &new.postal_address {
+    for line in new.postal_address.iter().chain(&new.marking) {
         check_name(line).map_err(step_invalid)?;
     }
     let (place, stored) = match new.campaign {
         None => {
             require_current_version(0, new.seen_version).map_err(step_invalid)?;
             let origin = rows::origin(&[b"campaign", &call.cx.act.to_stored()]);
-            (call.cx.place, CampaignStored { origin, state: CampaignState::Draft, paused_from: None, version: 1, launcher: None, ladder: new.ladder, guide: new.guide, brief: new.brief, postal_address: new.postal_address.clone() })
+            (call.cx.place, CampaignStored { origin, state: CampaignState::Draft, paused_from: None, version: 1, launcher: None, ladder: new.ladder, guide: new.guide, brief: new.brief, postal_address: new.postal_address.clone(), marking: new.marking.clone() })
         }
         Some(id) => {
             let (row, _, before) = load(call, id)?;
             program_edits_open(lifecycle(before.state)).map_err(step_invalid)?;
             require_current_version(before.version, new.seen_version).map_err(step_invalid)?;
-            (row.place, CampaignStored { version: next_version(before.version).map_err(step_invalid)?, ladder: new.ladder, guide: new.guide, brief: new.brief, postal_address: new.postal_address.clone(), ..before })
+            (row.place, CampaignStored { version: next_version(before.version).map_err(step_invalid)?, ladder: new.ladder, guide: new.guide, brief: new.brief, postal_address: new.postal_address.clone(), marking: new.marking.clone(), ..before })
         }
     };
     if let Some(ladder) = stored.ladder {
@@ -131,7 +131,7 @@ pub(crate) fn read(call: &Call, named: CampaignId) -> Result<Answer, Refusal> {
         let (_, step, words) = step(call, *id)?;
         Some(StepView { step: *id, channel: step.channel, sender: step.sender, subject: step.subject, after_secs: step.after_secs, arm: step.arm, words, reviewed: step.reviewed })
     });
-    let view = CampaignView { campaign: named.campaign, name, state: stored.state, version: stored.version, launcher: stored.launcher, ladder: stored.ladder, guide: stored.guide, brief: stored.brief, postal_address: stored.postal_address, query: program.as_ref().and_then(|program| program.query), program_version: program.as_ref().map_or(0, |program| program.version), steps: steps.collect() };
+    let view = CampaignView { campaign: named.campaign, name, state: stored.state, version: stored.version, launcher: stored.launcher, ladder: stored.ladder, guide: stored.guide, brief: stored.brief, postal_address: stored.postal_address, marking: stored.marking, query: program.as_ref().and_then(|program| program.query), program_version: program.as_ref().map_or(0, |program| program.version), steps: steps.collect() };
     done(&view, Batch::new())
 }
 

@@ -167,5 +167,12 @@ pub(crate) fn accept(call: &Call, named: ProposalRef) -> Result<Answer, Refusal>
     let row = call.core.memory().read_row(call.view, &claim_key(named.person, named.claim)).ok_or_else(gone)?;
     let kind = [kinds::MEMBER, kinds::STAGE, kinds::LAST_CONTACT].into_iter().find(|kind| kind == &row.kind).ok_or_else(gone)?;
     let batch = call.core.memory().accept_claim(call.view, call.kind(&kind), &call.writer(), named.person, named.claim)?;
-    done(&Claimed { claim: named.claim }, batch)
+    // An accepted membership head stands in the place of the heads it was worked out from; it lifts no stop.
+    let replaced = if kind == kinds::MEMBER {
+        let others = member::replaced_by(call, named.person, named.claim).ok_or_else(|| refuse(words::MEMBER_NOT_DUE, "the membership is suppressed: an accept lifts no stop"))?;
+        rows::withdraw(call, &others)?
+    } else {
+        Batch::new()
+    };
+    done(&Claimed { claim: named.claim }, replaced.and(batch))
 }
