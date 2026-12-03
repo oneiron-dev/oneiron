@@ -142,7 +142,8 @@ pub struct ShareTable {
     /// What the rule gave nobody; it stays unspent.
     pub unallocated: u64,
     /// The proposed rule only: why the proposal was not taken.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    // Always written: the table is part of a read's positional answer.
+    #[serde(default)]
     pub proposal_refused: Option<ProposalRefused>,
 }
 

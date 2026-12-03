@@ -7,7 +7,7 @@
 
 mod arms;
 
-use crate::division::{self, PeriodDivision, ScoredRung, SeatTerms, SettledClaim};
+use crate::division::{self, ScoredRung, SeatTerms, SettledClaim};
 use crate::forms::{ArmRow, ClaimRow, FamilyRef, LaneSeen, NoticeRow, PeriodRow, PeriodSeen, ProposalRow, ProposeArgs, Proposed, SeatArgs, SeatOutcome, SeatRow};
 use crate::policy::{LanePolicy, PeriodClock, RuleRef, ShareRule, Side, Track};
 use crate::room::PeriodRoom;
@@ -400,14 +400,17 @@ fn seat_key(lane: Id, family: Id) -> RowKey {
     under(&kinds::SEAT, lane, &family.to_stored())
 }
 
-pub(crate) fn arm_key(lane: Id, arm: Id) -> RowKey {
-    under(&kinds::ARM, lane, &arm.to_stored())
+/// An arm's key is its stored id alone: its reviews, notices and claims are keyed `<arm>/<part>` and go with its erase.
+pub(crate) fn arm_key(arm: Id) -> RowKey {
+    RowKey::new(kinds::ARM, arm.to_stored().to_vec())
 }
 
 /// The rows of one kind of one lane, in key order: those the act's view gives AT THE CALL'S PLACE (a caller at the
 /// vault's level reads no lane's rows through a lane of another place).
 pub(crate) fn rows<T: Serialize + DeserializeOwned>(view: &dyn View, cx: &ActContext, kind: &Name, lane: Id) -> Vec<(RowKey, Row, T)> {
-    view.scan(kind, &[lane.to_stored().as_slice(), b"/"].concat())
+    // A period, a seat and a proposal are keyed under their lane; an arm and the rows under it by the arm, and the place tells the lane.
+    let prefix = if [kinds::PERIOD, kinds::SEAT, kinds::PROPOSAL].contains(kind) { [lane.to_stored().as_slice(), b"/"].concat() } else { Vec::new() };
+    view.scan(kind, &prefix)
         .into_iter()
         .filter(|(_, row)| &row.kind == kind && row.place == cx.place)
         .filter_map(|(key, row)| {
@@ -428,7 +431,7 @@ pub(crate) fn read_row<T: Serialize + DeserializeOwned>(view: &dyn View, cx: &Ac
 fn settled(view: &dyn View, cx: &ActContext, lane: Id) -> (Vec<SettledClaim>, Vec<ScoredRung>) {
     let arms = rows::<ArmRow>(view, cx, &kinds::ARM, lane);
     let invalid = |arm: Id, rung: u8| {
-        arms.iter().any(|(key, _, row)| key == &arm_key(lane, arm) && matches!(row.rungs.get(usize::from(rung.saturating_sub(1))).map(|r| &r.state), Some(RungState::Closed(RungEnd::Invalid(_)))))
+        arms.iter().any(|(key, _, row)| key == &arm_key(arm) && matches!(row.rungs.get(usize::from(rung.saturating_sub(1))).map(|r| &r.state), Some(RungState::Closed(RungEnd::Invalid(_)))))
     };
     let claims = rows::<ClaimRow>(view, cx, &kinds::CLAIM, lane)
         .into_iter()
@@ -439,12 +442,6 @@ fn settled(view: &dyn View, cx: &ActContext, lane: Id) -> (Vec<SettledClaim>, Ve
         .collect();
     let rungs = arms.iter().flat_map(|(_, _, arm)| arm.rungs.iter().filter_map(|rung| rung.scored.map(|(won, at)| ScoredRung { family: arm.family, won, at }))).collect();
     (claims, rungs)
-}
-
-/// The division a period row keeps, for the modules that read it.
-#[allow(dead_code)]
-pub(crate) fn division_of(period: &PeriodRow) -> &PeriodDivision {
-    &period.division
 }
 
 pub(crate) fn draft<T: Serialize>(key: RowKey, kind: &Name, cx: &ActContext, row: &T) -> Draft {

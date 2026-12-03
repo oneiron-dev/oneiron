@@ -2,7 +2,7 @@
 //! job that says a review is overdue, and the two reads over arms. The rules are `crate::arm`'s; this module reads
 //! the rows they need and writes what they answer.
 
-use super::{Lane, LaneBody, answer, arm_key, draft, expecting, read_row, rows, under, unreadable};
+use super::{Lane, LaneBody, answer, arm_key, draft, expecting, read_row, rows, unreadable};
 use crate::arm::{self, AdmitAsk, AdmitPlan, ArmRefused, ArmState, Decision, FamilyArm, ForecastAsk, ForecastFacts, ReviewVerdict, RungEnd, RungMove, RungState};
 use crate::forecast_score::{ForecastSeen, forecast_scores, resolution_of};
 use crate::forms::{AdmitArgs, ArmListArgs, ArmOutcome, ArmRow, ArmSeen, ClaimRow, ForecastArgs, NoticeAbout, NoticeRow, ReviewArgs, ReviewRow, RungRow, SeatRow, VerdictArgs};
@@ -13,12 +13,13 @@ use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, armed_about};
 
-fn review_key(lane: Id, arm: Id, rung: u8) -> RowKey {
-    under(&kinds::REVIEW, lane, &[arm.to_stored().as_slice(), b"/", &[rung]].concat())
+/// A review and a notice are keyed under their arm (`<arm>/<part>`): an erase of the arm takes them.
+fn review_key(arm: Id, rung: u8) -> RowKey {
+    RowKey::new(kinds::REVIEW, [arm.to_stored().as_slice(), b"/r", &[rung]].concat())
 }
 
-fn notice_key(lane: Id, about: NoticeAbout, arm: Id, rung: u8) -> RowKey {
-    under(&kinds::NOTICE, lane, &[&[about as u8][..], b"/", arm.to_stored().as_slice(), b"/", &[rung]].concat())
+fn notice_key(about: NoticeAbout, arm: Id, rung: u8) -> RowKey {
+    RowKey::new(kinds::NOTICE, [arm.to_stored().as_slice(), b"/n", &[about as u8, rung]].concat())
 }
 
 fn open_rung() -> RungRow {
@@ -45,8 +46,8 @@ fn outcome(arm: Id, row: &ArmRow) -> ArmOutcome {
 
 impl LaneBody {
     /// An arm of this lane by its id, as the act read it.
-    fn arm(&self, cx: &ActContext, view: &dyn View, lane: &Lane, arm: Id) -> Result<(RowKey, Row, ArmRow), Refusal> {
-        let key = arm_key(lane.id, arm);
+    fn arm(&self, cx: &ActContext, view: &dyn View, arm: Id) -> Result<(RowKey, Row, ArmRow), Refusal> {
+        let key = arm_key(arm);
         let (row, form) = read_row::<ArmRow>(view, cx, &key).ok_or_else(|| Refusal::new(words::NO_SUCH_ARM, "no arm with that id on this lane"))?;
         Ok((key, row, form))
     }
@@ -86,7 +87,7 @@ impl LaneBody {
         let same_ask = |id: &Id| known.iter().any(|(arm, act)| &arm.id == id && act == &cx.act);
         let (first_allowance, cohort) = match arm::admit_plan(&ask, &family_arms, seat_in_force, target, same_ask).map_err(refused)? {
             AdmitPlan::Answer(id) => {
-                let (_, _, row) = self.arm(cx, view, &lane, id)?;
+                let (_, _, row) = self.arm(cx, view, id)?;
                 return Ok(answer(&outcome(id, &row), now.mint));
             }
             AdmitPlan::Admit { first_allowance, cohort } => (first_allowance, cohort),
@@ -112,7 +113,7 @@ impl LaneBody {
             state: ArmState::Open,
             rungs: vec![open_rung()],
         };
-        let key = arm_key(lane.id, id);
+        let key = arm_key(id);
         let batch = expecting(now.mint.put(draft(key.clone(), &kinds::ARM, cx, &row)), key, None);
         Ok(answer(&outcome(id, &row), batch))
     }
@@ -122,7 +123,7 @@ impl LaneBody {
     pub(super) fn forecast(&self, cx: &ActContext, view: &dyn View, args: ForecastArgs) -> Result<Answer, Refusal> {
         let lane = self.lane(cx)?;
         let now = self.period_at(cx, view, &lane, cx.at)?;
-        let (key, stored, mut row) = self.arm(cx, view, &lane, args.arm)?;
+        let (key, stored, mut row) = self.arm(cx, view, args.arm)?;
         if cx.actor.id != row.runner {
             return Err(Refusal::new(words::FORECAST_REFUSED, "a rung's forecast is written by the arm's own runner"));
         }
@@ -168,7 +169,7 @@ impl LaneBody {
         let lane = self.lane(cx)?;
         let now = self.period_at(cx, view, &lane, cx.at)?;
         arm::check_verdict_shape(&decision, usize::try_from(args.numbers).unwrap_or(usize::MAX), &args.text, args.names_result).map_err(refused)?;
-        let (key, stored, mut row) = self.arm(cx, view, &lane, args.arm)?;
+        let (key, stored, mut row) = self.arm(cx, view, args.arm)?;
         let Some(rung) = usize::from(args.rung).checked_sub(1).and_then(|at| row.rungs.get(at)).filter(|_| usize::from(args.rung) == row.rungs.len()) else {
             return Err(refused(ArmRefused::RungState));
         };
@@ -198,7 +199,7 @@ impl LaneBody {
         if !arm::is_sha256_hex(&args.evidence_sha256) {
             return Err(refused(ArmRefused::VerdictShape));
         }
-        let (key, stored, mut row) = self.arm(cx, view, &lane, args.arm)?;
+        let (key, stored, mut row) = self.arm(cx, view, args.arm)?;
         let Some(rung) = usize::from(args.rung).checked_sub(1).and_then(|at| row.rungs.get(at)) else { return Err(refused(ArmRefused::RungNotOpened)) };
         if [Some(row.admitted_by), rung.verdict_by, Some(row.runner)].contains(&Some(cx.actor.id)) {
             return Err(Refusal::new(words::REVIEWER_NOT_INDEPENDENT, "the arm's admitter, the verdict's author and the declared runner do not review the rung"));
@@ -211,7 +212,7 @@ impl LaneBody {
         let mv = arm::review_move(row.state == ArmState::Open, args.rung, last_rung, &rung.state, rung.holds, &args.verdict).map_err(refused)?;
         Self::moved(cx, &lane, &mut row, args.rung, &mv);
         let review = ReviewRow { arm: args.arm, rung: args.rung, verdict: args.verdict.clone(), verdict_revision: args.verdict_revision, evidence_sha256: args.evidence_sha256, by: cx.actor.id, at: cx.at };
-        let batch = expecting(now.mint.put(draft(key.clone(), &kinds::ARM, cx, &row)), key.clone(), Some(&stored)).put(draft(review_key(lane.id, args.arm, args.rung), &kinds::REVIEW, cx, &review));
+        let batch = expecting(now.mint.put(draft(key.clone(), &kinds::ARM, cx, &row)), key.clone(), Some(&stored)).put(draft(review_key(args.arm, args.rung), &kinds::REVIEW, cx, &review));
         let answered = answer(&outcome(args.arm, &row), batch);
         // An unresolved review leaves the rung waiting, and the overdue job armed.
         Ok(if args.verdict == ReviewVerdict::Unresolved { answered } else { answered.disarming(jobs::REVIEW_OVERDUE, key) })
@@ -222,8 +223,7 @@ impl LaneBody {
     /// By hand it is cut to the call's place like any verb, and writes nothing before the time has passed.
     pub(super) fn review_overdue(&self, cx: &ActContext, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
         let key = armed_about(input)?;
-        let lane_id = super::lane_id(cx);
-        let Some((_, row)) = read_row::<ArmRow>(view, cx, &key).filter(|_| key.table == kinds::ARM && key.key.starts_with(&lane_id.to_stored())) else {
+        let Some((_, row)) = read_row::<ArmRow>(view, cx, &key).filter(|_| key.table == kinds::ARM) else {
             // The pack's own firing for an arm that is gone ends quietly; a caller is told the arm is not there.
             return if cx.is_own_act_of(&PACK) { Ok(answer(&0u32, Batch::new())) } else { Err(Refusal::new(words::NO_SUCH_ARM, "no arm with that key on this lane")) };
         };
@@ -236,7 +236,7 @@ impl LaneBody {
         }
         // One notice for each arm and rung: a second run puts the same row.
         let notice = NoticeRow { about: NoticeAbout::ReviewOverdue, arm: Some(arm), rung: Some(rung), at: row.rungs.last().and_then(|r| r.verdict_at).unwrap_or(cx.at) };
-        let batch = Batch::new().put(draft(notice_key(lane_id, NoticeAbout::ReviewOverdue, arm, rung), &kinds::NOTICE, cx, &notice));
+        let batch = Batch::new().put(draft(notice_key(NoticeAbout::ReviewOverdue, arm, rung), &kinds::NOTICE, cx, &notice));
         Ok(answer(&1u32, batch).ending_in(receipts::REVIEW_OVERDUE))
     }
 

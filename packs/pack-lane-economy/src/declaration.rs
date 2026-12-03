@@ -44,10 +44,17 @@ pub mod defaults {
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
-    // Every kind is a plain table of its own name; its rows lie at the lane's place.
+    // Every kind is a plain table of its own name; its rows lie at the lane's place. An arm's reviews, notices and
+    // claims are keyed under the arm and go with its erase.
     d.kinds = [kinds::PERIOD, kinds::SEAT, kinds::ARM, kinds::CLAIM, kinds::REVIEW, kinds::PROPOSAL, kinds::NOTICE]
         .into_iter()
         .map(|kind| KindDecl::new(kind.clone(), kind, Shape::Table))
+        .map(|mut kind| {
+            if kind.name == kinds::ARM {
+                kind.erased_with = vec![kinds::REVIEW, kinds::NOTICE, kinds::CLAIM];
+            }
+            kind
+        })
         .collect();
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     d.verbs = declared_verbs();

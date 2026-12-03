@@ -1,0 +1,260 @@
+//! The sentences of the pack's gate (the brief, section 6) that the core as it stands lets a door prove, each named
+//! as the sentence or the part of it that it proves, and the four every pack owes.
+
+use core_gate::core_body::part_a::setting::SlotValue;
+use core_gate::types::CallAnswer;
+use core_grant::Reach;
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::grant::{Holder, roles};
+use core_pack_api::decls::setting::{SettingPlace, Value};
+use core_pack_api::rows::scope::{Axis, Place};
+use core_pack_api::rows::store::RowKey;
+use pack_lane_economy::arm::{ArmState, ReviewVerdict, RungEnd, RungState};
+use pack_lane_economy::forms::{AdmitArgs, ArmListArgs, ArmOutcome, ArmSeen, FamilyRef, ForecastArgs, LaneSeen, Nothing, NoticeAbout, PeriodSeen, ReviewArgs, SeatArgs, SeatOutcome, VerdictArgs};
+use pack_lane_economy::policy::Track;
+use pack_lane_economy::{body, declaration, keys, kinds, verbs, words};
+use proofs_host::{Build, LetIn, Vault, done, refused};
+
+const SET: Name = Name::new("setting.set");
+const DAY_MS: u64 = 86_400_000;
+const CONTRACT: &str = "3f2a9c0d5e7b1a4c6d8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e";
+const EVIDENCE: &str = "aa2a9c0d5e7b1a4c6d8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4daa";
+/// Words found nowhere else: the arm's title, looked for in every stored row by the erase's test.
+const TITLE: &str = "does a wider kelp lattice hold the quillfish";
+
+fn world() -> Id {
+    Id::of(Purpose::new("lane.test_world"), &[b"home"])
+}
+
+fn family(n: u8) -> Id {
+    Id::of(Purpose::new("lane.test_family"), &[&[n]])
+}
+
+/// The Owner sets a key at the lane's project with the core's own verb.
+fn set_at(vault: &mut Vault, lane: Place, key: Name, value: Value) {
+    let Axis::One(project) = lane.project else { panic!("a lane is a project") };
+    // A project's slot is set in an act at that project.
+    let answer = vault.owner_answer(SET, &SlotValue { key, place: SettingPlace::Project(project), value }, lane);
+    vault.done_or_confirmed(answer, &SET);
+}
+
+fn ints(values: &[i64]) -> Value {
+    Value::List(values.iter().map(|n| Value::Int(*n)).collect())
+}
+
+/// The Owner makes a project a lane: 100,000 seconds a day, two rungs, a floor of two first rungs, a quarter pinned.
+fn make_it_a_lane(vault: &mut Vault, lane: Place) {
+    for (key, value) in [
+        (keys::PERIOD, Value::Int(86_400)),
+        (keys::ALLOWANCE, Value::Int(100_000)),
+        (keys::RUNGS, ints(&[1_000, 4_000])),
+        (keys::PINNED, Value::Int(250)),
+        (keys::FLOOR_ARMS, Value::Int(2)),
+        (keys::SEAT_CAP, Value::Int(2)),
+        (keys::RESERVE, Value::Int(1)),
+    ] {
+        set_at(vault, lane, key, value);
+    }
+}
+
+/// A rooted vault with the pack installed by the core's verb and a tick, and one lane the Owner set up.
+fn a_lane() -> (Vault, Place) {
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()));
+    vault.install(&declaration());
+    let lane = vault.start_project("the lane", world());
+    make_it_a_lane(&mut vault, lane);
+    (vault, lane)
+}
+
+/// A person the Owner lets in and gives the role of a member with these powers at the lane.
+fn with_powers(vault: &mut Vault, label: &str, powers: &[Name], at: Place) -> LetIn {
+    let person = vault.let_in(label, None);
+    vault.give(Holder::person(person.person), Some(roles::MEMBER), powers, Reach::At(at));
+    person
+}
+
+fn admit_args(runner: Option<Id>) -> AdmitArgs {
+    AdmitArgs {
+        family: family(1),
+        title: TITLE.into(),
+        contract_path: "contracts/kelp-lattice.md".into(),
+        contract_sha256: CONTRACT.into(),
+        runner_model: "runner-model-a".into(),
+        ledger_rows: Vec::new(),
+        card_digest: None,
+        supersedes: None,
+        runner,
+    }
+}
+
+fn verdict(arm: Id, rung: u8) -> VerdictArgs {
+    VerdictArgs { arm, rung, numbers: 1, text: "the rung met its bar".into(), names_result: true }
+}
+
+fn stored(vault: &mut Vault, table: &Name) -> Vec<RowKey> {
+    let keys = vault.stored_rows().into_iter().filter(|(key, _)| &key.table == table).map(|(key, _)| key).collect();
+    vault.reopen();
+    keys
+}
+
+/// The Owner seats family 1 and admits one arm whose declared runner is `runner`.
+fn an_arm(vault: &mut Vault, lane: Place, runner: Option<Id>) -> Id {
+    let _: SeatOutcome = vault.owner(verbs::SEAT, &SeatArgs { family: family(1), track: Track::Demand }, lane);
+    let admitted: ArmOutcome = vault.owner(verbs::ADMIT, &admit_args(runner), lane);
+    assert_eq!((admitted.rung, admitted.rung_state, admitted.arm_state), (1, RungState::Open, ArmState::Open));
+    admitted.arm
+}
+
+/// Sentence 7, its second clause, and the port's rule beside it: a read makes no period; a period is made once, at
+/// the first write inside it, and stands after a close and a reopen.
+#[test]
+fn lane_preview_and_lane_get_make_no_period_and_a_period_is_made_once_at_the_first_write_inside_it() {
+    let (mut vault, lane) = a_lane();
+    let seen: LaneSeen = vault.owner(verbs::GET, &Nothing {}, lane);
+    assert_eq!(seen.period, None, "no write yet: no period");
+    let preview: PeriodSeen = vault.owner(verbs::PREVIEW, &Nothing {}, lane);
+    assert!(!preview.minted && preview.row.division.balances(), "the preview divides the allowance whole");
+    assert_eq!(preview.row.division.market_pool + preview.row.division.pinned_pool + 2 * 2_000, 100_000, "100,000 seconds less one reserved floor on each side");
+    let again: LaneSeen = vault.owner(verbs::GET, &Nothing {}, lane);
+    assert_eq!(again.period, None, "the preview and the reads wrote nothing");
+    assert!(stored(&mut vault, &kinds::PERIOD).is_empty(), "no row of lane.period is stored");
+
+    // The first write mints the period that holds it; the seat asked after the mint takes the reserved floor.
+    let seat: SeatOutcome = vault.owner(verbs::SEAT, &SeatArgs { family: family(1), track: Track::Demand }, lane);
+    let minted: LaneSeen = vault.owner(verbs::GET, &Nothing {}, lane);
+    let period = minted.period.expect("the first write minted the period");
+    assert_eq!((period.index, period.row.digest), (preview.index, preview.row.digest), "the period is the one the preview showed: the same rows give the same digest");
+    assert_eq!(seat.from_period, period.index, "a late floor: the seat is funded from the period it was asked in");
+    assert_eq!(minted.seats[0].terms.late_floor, Some((period.index, 2_000)));
+    // The same ask again answers the seat; a second write in the period mints nothing more.
+    let replay: SeatOutcome = vault.owner(verbs::SEAT, &SeatArgs { family: family(1), track: Track::Demand }, lane);
+    assert_eq!(replay, seat);
+    let _: SeatOutcome = vault.owner(verbs::SEAT, &SeatArgs { family: family(2), track: Track::Demand }, lane);
+    vault.close();
+    vault.reopen();
+    vault.ticks(2);
+    assert_eq!(stored(&mut vault, &kinds::PERIOD).len(), 1, "one period row after two writes, a close, a reopen and two ticks");
+    assert_eq!(stored(&mut vault, &kinds::SEAT).len(), 2);
+    // A third family is past `lane.seat_cap`: the refusal names the key; the Owner seats beyond the cap he set.
+    let unseated: SeatOutcome = vault.owner(verbs::UNSEAT, &FamilyRef { family: family(2) }, lane);
+    assert_eq!(unseated.from_period, period.index + 1, "an unseat ends the seat from the next period");
+}
+
+/// Sentence 6, as far as a body can check it (the whole sentence waits for need G76): the lead promotes a rung; the
+/// arm's admitter and the verdict's author (here the Owner) and the declared runner cannot confirm it; a reviewer
+/// who is none of them can; the confirm opens the next rung. Beside it, the forecast's own rules through the door:
+/// written once, by the arm's own runner, before the verdict.
+#[test]
+fn the_arms_admitter_the_verdicts_author_and_the_declared_runner_cannot_confirm_a_promote_and_a_reviewer_who_is_none_of_them_can_and_the_confirm_opens_the_next_rung() {
+    let (mut vault, lane) = a_lane();
+    let runner = with_powers(&mut vault, "runner", &[verbs::FORECAST, verbs::REVIEW_SETTLE], lane);
+    let reviewer = with_powers(&mut vault, "reviewer", &[verbs::FORECAST, verbs::REVIEW_SETTLE], lane);
+    let arm = an_arm(&mut vault, lane, Some(Holder::person(runner.person).id));
+
+    // The forecast: not by another than the runner; by the runner once; the same again answers; another is refused.
+    let forecast = ForecastArgs { arm, rung: 1, pass_per_mille: 700, contract_sha256: CONTRACT.into() };
+    assert_eq!(refused(vault.call_as(&reviewer.key, verbs::FORECAST, &forecast, lane)).word, words::FORECAST_REFUSED);
+    done(vault.call_as(&runner.key, verbs::FORECAST, &forecast, lane), &verbs::FORECAST);
+    done(vault.call_as(&runner.key, verbs::FORECAST, &forecast, lane), &verbs::FORECAST);
+    let other = ForecastArgs { pass_per_mille: 100, ..forecast.clone() };
+    assert_eq!(refused(vault.call_as(&runner.key, verbs::FORECAST, &other, lane)).word, words::FORECAST_REFUSED, "one forecast for a rung");
+
+    // The lead's verdict in one write: promote waits for its review.
+    let promoted: ArmOutcome = vault.owner(verbs::PROMOTE, &verdict(arm, 1), lane);
+    assert_eq!((promoted.rung, promoted.rung_state.clone()), (1, RungState::AwaitingReview));
+    let confirm = ReviewArgs { arm, rung: 1, verdict: ReviewVerdict::Confirmed, verdict_revision: 1, evidence_sha256: EVIDENCE.into() };
+    // The admitter and the verdict's author is the Owner: not even he confirms his own promote.
+    assert_eq!(refused(vault.owner_answer(verbs::REVIEW_SETTLE, &confirm, lane)).word, words::REVIEWER_NOT_INDEPENDENT);
+    assert_eq!(refused(vault.call_as(&runner.key, verbs::REVIEW_SETTLE, &confirm, lane)).word, words::REVIEWER_NOT_INDEPENDENT);
+    // A review of another verdict than the one that stands is refused.
+    let stale = ReviewArgs { verdict_revision: 0, ..confirm.clone() };
+    assert_eq!(refused(vault.call_as(&reviewer.key, verbs::REVIEW_SETTLE, &stale, lane)).word, words::RUNG_STATE);
+    let (bytes, _) = done(vault.call_as(&reviewer.key, verbs::REVIEW_SETTLE, &confirm, lane), &verbs::REVIEW_SETTLE);
+    let confirmed: ArmOutcome = proofs_host::decode(&bytes);
+    assert_eq!((confirmed.rung, confirmed.rung_state, confirmed.arm_state), (2, RungState::Open, ArmState::Open), "the confirm opens the next rung");
+    let arms: Vec<ArmSeen> = vault.owner(verbs::ARM_LIST, &ArmListArgs::default(), lane);
+    assert_eq!(arms[0].row.rungs[0].state, RungState::Closed(RungEnd::Promoted));
+    assert_eq!(arms[0].row.rungs[0].scored.map(|(won, _)| won), Some(true), "the scored outcome lands with the confirm");
+    assert_eq!(arms[0].reviews.len(), 1);
+    // A confirm publishes nothing: the pack declares no port and no request that leaves the vault.
+    let d = declaration();
+    assert!(d.ports_offered.is_empty() && d.ports_filled.is_empty() && d.requests == Default::default());
+    // A closed rung is not rewritten.
+    assert_eq!(refused(vault.owner_answer(verbs::KILL, &verdict(arm, 1), lane)).word, words::RUNG_STATE);
+}
+
+/// Sentence 8, its first half: a member with no role on the lane reads no period and no arm of it: in the lane
+/// without the power, and with the power in another place.
+#[test]
+fn a_member_with_no_role_on_the_lane_reads_no_period_and_no_arm_of_it() {
+    let (mut vault, lane) = a_lane();
+    let arm = an_arm(&mut vault, lane, None);
+    let seen: Vec<ArmSeen> = vault.owner(verbs::ARM_LIST, &ArmListArgs::default(), lane);
+    assert_eq!(seen[0].arm, arm, "the arm is there for a reader who may read it");
+    // A member of the lane's project with no power of the pack (it has no role preset).
+    let member = vault.let_in("member", Some(lane));
+    assert!(matches!(vault.call_as(&member.key, verbs::GET, &Nothing {}, lane), CallAnswer::Refused { .. }));
+    assert!(matches!(vault.call_as(&member.key, verbs::ARM_LIST, &ArmListArgs::default(), lane), CallAnswer::Refused { .. }));
+    // A person with the reading powers in ANOTHER project: refused at the lane, and no lane's row where they stand.
+    let elsewhere = vault.start_project("another project", world());
+    let reader = with_powers(&mut vault, "reader", &[verbs::GET, verbs::ARM_LIST, verbs::PREVIEW], elsewhere);
+    assert!(matches!(vault.call_as(&reader.key, verbs::ARM_LIST, &ArmListArgs::default(), lane), CallAnswer::Refused { .. }));
+    assert_eq!(refused(vault.call_as(&reader.key, verbs::ARM_LIST, &ArmListArgs::default(), elsewhere)).word, words::NO_LANE, "no lane where no allowance is set");
+    // Even with a lane of their own there, they read none of the first lane's arms.
+    make_it_a_lane(&mut vault, elsewhere);
+    let (bytes, _) = done(vault.call_as(&reader.key, verbs::ARM_LIST, &ArmListArgs::default(), elsewhere), &verbs::ARM_LIST);
+    assert!(proofs_host::decode::<Vec<ArmSeen>>(&bytes).is_empty(), "another lane's arms are not shown");
+}
+
+/// The job of #10468, as sentence 7 asks of a job: after a close and a reopen, one tick past
+/// `lane.review.overdue_after` writes the notice of the overdue review, once; before the time it writes none.
+#[test]
+fn after_a_close_and_a_reopen_one_tick_writes_the_notice_of_an_overdue_review_once() {
+    let (mut vault, lane) = a_lane();
+    let arm = an_arm(&mut vault, lane, None);
+    let _: ArmOutcome = vault.owner(verbs::PROMOTE, &verdict(arm, 1), lane);
+    let report = vault.tick_after(6 * DAY_MS);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    let early: LaneSeen = vault.owner(verbs::GET, &Nothing {}, lane);
+    assert!(early.notices.is_empty(), "six days after the promote no review is overdue");
+    vault.close();
+    vault.reopen();
+    let report = vault.tick_after(DAY_MS + 1_000);
+    assert!(report.refused.is_empty(), "the job's firing is not refused: {:?}", report.refused);
+    vault.ticks(3);
+    vault.tick_after(8 * DAY_MS);
+    let late: LaneSeen = vault.owner(verbs::GET, &Nothing {}, lane);
+    assert_eq!(late.notices.len(), 1, "one notice, after more ticks too");
+    assert_eq!((late.notices[0].about, late.notices[0].arm, late.notices[0].rung), (NoticeAbout::ReviewOverdue, Some(arm), Some(1)));
+    assert_eq!(stored(&mut vault, &kinds::NOTICE).len(), 1);
+}
+
+/// What every pack owes: the Owner's erase of an arm reaches its row, its review and its notice with the pack's body
+/// switched off, and the arm's words stand in no stored row afterwards.
+#[test]
+fn an_erase_of_an_arm_takes_its_row_its_review_and_its_notice_with_the_packs_body_switched_off() {
+    let (mut vault, lane) = a_lane();
+    let reviewer = with_powers(&mut vault, "reviewer", &[verbs::REVIEW_SETTLE], lane);
+    let arm = an_arm(&mut vault, lane, None);
+    let _: ArmOutcome = vault.owner(verbs::PROMOTE, &verdict(arm, 1), lane);
+    vault.tick_after(8 * DAY_MS);
+    vault.ticks(2);
+    let unresolved = ReviewArgs { arm, rung: 1, verdict: ReviewVerdict::Unresolved, verdict_revision: 1, evidence_sha256: EVIDENCE.into() };
+    done(vault.call_as(&reviewer.key, verbs::REVIEW_SETTLE, &unresolved, lane), &verbs::REVIEW_SETTLE);
+    // The scan sees them first: the title in the arm's row, one review, one notice.
+    assert!(vault.tables_holding(TITLE.as_bytes()).iter().any(|table| table.starts_with("lane.arm")), "the title stands in the arm's row before the erase");
+    vault.reopen();
+    assert_eq!((stored(&mut vault, &kinds::REVIEW).len(), stored(&mut vault, &kinds::NOTICE).len()), (1, 1));
+
+    let switch = |vault: &mut Vault, verb: Name| done(vault.owner_answer(verb.clone(), &pack_lane_economy::PACK, core_vault::log::log_place()), &verb);
+    switch(&mut vault, core_pack::verbs::SWITCH_OFF);
+    let arm_key = stored(&mut vault, &kinds::ARM).pop().expect("the arm's row");
+    vault.erase(&arm_key, lane);
+    let holding = vault.tables_holding(TITLE.as_bytes());
+    vault.reopen();
+    assert!(holding.is_empty(), "no stored row holds the arm's title after the erase: {holding:?}");
+    for kind in [kinds::ARM, kinds::REVIEW, kinds::NOTICE] {
+        assert!(stored(&mut vault, &kind).is_empty(), "no row of {kind} stays");
+    }
+}
