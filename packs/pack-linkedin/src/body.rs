@@ -578,10 +578,18 @@ fn pull_plan(request: PullRequest, view: &dyn View, cx: &ActContext, core: &dyn 
         let other_member = |from: &str| page.members.iter().any(|(_, other)| other.eq_ignore_ascii_case(from));
         attributed.into_iter().filter(|(_, from)| other_member(from)).map(|(message, from)| PulledMessage { id: message.id, from, text: message.text }).collect()
     };
-    // THE CURSOR: what stands up to the message it names was handed on before and is skipped (a cursor the page no
-    // longer shows skips nothing: LinkedIn's own ids land once). The cursor moves only over what is handed on; a
-    // page cut at the ceiling says so (`more`), and the next pull goes on from there.
-    let start = request.cursor.as_ref().and_then(|cursor| seen.iter().position(|message| &message.id == cursor)).map_or(0, |at| at + 1);
+    // THE CURSOR: what stands up to its LAST copy on the page was handed on before and is skipped (two equal lines of
+    // one minute share one page-text id). A cursor the page does not show hands on nothing and stays: what it would
+    // hand on may have been handed on before, and `channels.land` does not take an id twice yet. `more` is then
+    // false: the form has no word for "not known", and a pull that says `more` would only meet the same cursor
+    // again. The cursor moves only over what is handed on; a page cut at the ceiling says so (`more`).
+    let start = match &request.cursor {
+        None => 0,
+        Some(cursor) => match seen.iter().rposition(|message| &message.id == cursor) {
+            Some(at) => at + 1,
+            None => return answer(&Pulled { bytes: encode_form(&PulledPage { thread, messages: Vec::new() }), cursor: request.cursor, more: false }, Batch::new()),
+        },
+    };
     let more = seen.len().saturating_sub(start) > MAX_PULLED_MESSAGES;
     let messages: Vec<PulledMessage> = seen.into_iter().skip(start).take(MAX_PULLED_MESSAGES).collect();
     let cursor = messages.last().map(|message| message.id.clone()).or(request.cursor);

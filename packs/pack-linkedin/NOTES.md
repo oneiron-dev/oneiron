@@ -23,12 +23,17 @@ The send (`encode`), in its order (the first mend run, from the second reading's
    read back.
 2. More than one recipient while `linkedin.sweeps` is off: refused, naming the key.
 3. A journal row of ANOTHER act under the send's key: answered from it, nothing pressed; a row still `Asked` (an end
-   nobody knows) answers `Unknown`: not confirmed, never sent again. ON A RUN AGAIN THE OUTCOME IS READ FIRST (CHANGED,
-   the second mend run, the lead's ruling): the SAME act run again (after the yes of a held inner call) whose row says
-   its press was asked (`press` holds the prepared step, state `Asked`) looks at, types and judges nothing anew: it
-   asks that same press with the same frame, which the Gate answers from the kept answer of that inner act, journals
-   `Pressed` (the ids seen before stay those of the first look) and answers `Leaving`. A row of the same act whose
-   press was never asked goes on from the start.
+   nobody knows) answers `Unknown`: not confirmed, never sent again. ON A RUN AGAIN WHOSE ROW HOLDS THE PREPARED STEP
+   NO PRESS IS ASKED, EVER (CHANGED, the third mend run, the lead's ruling): the Gate names an inner call by the outer
+   act, ITS NUMBER IN THE RUN (from 0 at every run) and the verb (core-gate `call/nested.rs`), NOT by its frame, so a
+   press asked again by a run that skips the looks is a new inner act, asked anew (the second mend run's claim that
+   the Gate answers it from a kept answer was wrong). The SAME act run again (after the Owner's yes or no on its held
+   press) whose row holds the prepared step reads what became of it from the box's own record (`browser.step.list`,
+   a read) and nothing else: still `browser.prepared` (the ask was refused or ran out): `NotPressed
+   { press_not_approved }` and `Failed`; `browser.not_made`: `NotPressed { press_not_made }`; any other state (the
+   press went): `Pressed` (the ids seen before stay those of the first look) and `Leaving`; no answer at hand, or a
+   step the box does not know: `NotKnown { step_not_told }` and `Unknown`, the look-up cannot tell, and a person looks.
+   A row of the same act whose press was never asked goes on from the start.
 4. WHO SENDS: the member's own bound seat row (keyed by the member first, then the identity); `identity.read.own`
    must answer the identity as a live `Delegated` LinkedIn address that speaks for the person the act is for, and the
    request must speak from it; the page must be a signed-in LinkedIn page whose navigation shows THAT account (a link
@@ -49,8 +54,8 @@ The send (`encode`), in its order (the first mend run, from the second reading's
 8. A PRESS IS TWO CALLS: `browser.press.prepare`, then (CHANGED, the second mend run) the journal is written again
    saying the press is asked, with its prepared step (refused: nothing pressed, the box cleared, `journal_not_written`),
    then `browser.press.send` with the prepared step. Every call that may be held names the turn and the seat's row in
-   `ActInput::binds`, the press its step's record too. Held: the act waits; the same act after the yes reads the outcome
-   first (step 3); the journal says `Pressed`.
+   `ActInput::binds`, the press its step's record too. Held: the act waits; the same act run again reads the step
+   (step 3) and asks no press.
 It answers `Leaving`; the outcome is the read-back (`lookup`), asked by the channels pack's look-up, of the SAME
 identity and word only: a message is proved by the box's attributed rows (BA-1: exactly one message from the member's
 own profile with the words whose id was not seen before); a connect only by the TARGET's own control read fresh
@@ -60,8 +65,9 @@ The pull hands on an allowlist: the conversation's id and, of each message of an
 where the box attributes the row, else the page's fallback id), the member's profile key and the words; at most 10,000;
 never the box's look. A display name two members share binds no message. CHANGED, the second mend run: an attributed
 message is handed on only when its sender is the profile key of another member the conversation shows (the seat's own
-turn read by its display name is not); the pull skips what stands up to its cursor, and a page cut at 10,000 answers
-`more` with the cursor at the cut. The cursor moves only over what is handed on.
+turn read by its display name is not); the pull skips what stands up to the LAST copy of its cursor on the page, and a page cut at 10,000
+answers `more` with the cursor at the cut. The cursor moves only over what is handed on. A cursor the page does not
+show (CHANGED, the third mend run) hands on nothing and stays, `more` false (the form has no "not known").
 
 Where it differs from its brief, and why:
 - KINDS: the brief said "no kind". It has two plain tables: `linkedin.seat` (ids: which seat a member's LinkedIn
@@ -82,10 +88,10 @@ Where it differs from its brief, and why:
 ## The gate (the brief, section 6)
 | # | sentence | result | test |
 |---|---|---|---|
-| 1 | one ask, one press, one read-back; delivered | NOT PASSED: G74 (a fill's call of another pack's verb is judged against every pack on the way: `grant.missing_power`); LI-C1 (the fill gets no recipients: refused, fail closed); "one ask" for a member's send: G174; CHANGED: with the REAL box (landed) the member's own seat is not even named: `linkedin.seat.set`'s read through `browser.seat.read` answers `browser.no_such_seat` (lead line LI-RB1) | door pins `today_a_send_through_this_filler_is_refused_at_the_look_at_the_members_seat_need_g74` (stand-in box), `today_the_real_box_answers_this_packs_read_of_the_members_own_seat_as_no_seat` (real box); bench `a_send_journals_what_it_saw_types_and_presses_once_and_a_repeat_under_its_key_presses_nothing`, `after_the_yes_on_a_held_press_the_run_again_reads_the_outcome_first_and_one_message_goes`, `the_read_back_is_proved_only_by_the_attributed_message_and_only_for_its_own_identity` |
+| 1 | one ask, one press, one read-back; delivered | NOT PASSED: G74 (a fill's call of another pack's verb is judged against every pack on the way: `grant.missing_power`); LI-C1 (the fill gets no recipients: refused, fail closed); "one ask" for a member's send: G174; CHANGED: with the REAL box (landed) the member's own seat is not even named: `linkedin.seat.set`'s read through `browser.seat.read` answers `browser.no_such_seat` (lead line LI-RB1) | door pins `today_a_send_through_this_filler_is_refused_at_the_look_at_the_members_seat_need_g74` (stand-in box), `today_the_real_box_answers_this_packs_read_of_the_members_own_seat_as_no_seat` (real box); bench `a_send_journals_what_it_saw_types_and_presses_once_and_a_repeat_under_its_key_presses_nothing`, `after_the_yes_on_a_held_press_the_run_again_asks_no_press_reads_the_step_and_one_message_goes`, `after_the_no_on_a_held_press_the_run_again_asks_no_press_fails_and_a_later_yes_sends_nothing`, `when_the_box_tells_nothing_of_the_step_the_run_again_answers_not_known_and_presses_nothing_again` (bench only), `the_read_back_is_proved_only_by_the_attributed_message_and_only_for_its_own_identity` |
 | 2 | swallowed: unknown; after close, reopen, tick one look-up, no second press | NOT PASSED: G74 and LI-RB1 (as 1) | bench: `the_journal_is_committed_before_the_page_is_touched_and_a_send_without_it_presses_nothing` (a row left `Asked` answers `Unknown`, no second press), `a_swallowed_send_stays_unknown_to_every_look_up_and_a_repeat_presses_nothing`, `a_held_press_makes_the_send_wait_on_it_with_its_journal_committed`, `the_journal_is_written_only_by_the_packs_own_send_and_never_over_another_acts_row` |
 | 3 | the sixteenth waits by the row; after the owner raises it, it goes | NOT PASSED: LI-N1, and the delivery pack applies no pace yet (its G33) | half: `sentence_3_the_pace_rows_of_linkedin_are_taken_by_the_key_of_the_delivery_pack` |
-| 4 | first pull of 7 days; one `channels.event` per message by LinkedIn's ids; a second pull lands nothing; a session that ends stops the pull and the cursor does not move | NOT PASSED: `channels.pull` and `channels.land` are not declared by the channels pack; G74 and LI-RB1 for the pull's look | bench: `a_pull_hands_on_only_the_messages_of_other_members_and_they_decode_the_same_twice`, `a_pull_takes_linkedins_own_ids_and_a_display_name_two_members_share_names_nobody`, `a_pull_hands_on_no_message_whose_sender_is_not_another_members_profile_key`, `a_pull_skips_up_to_its_cursor_and_a_page_past_the_ceiling_says_more`, `a_session_that_ended_presses_nothing_and_the_send_and_the_pull_are_refused_with_linkedin_session_ended` |
+| 4 | first pull of 7 days; one `channels.event` per message by LinkedIn's ids; a second pull lands nothing; a session that ends stops the pull and the cursor does not move | NOT PASSED: `channels.pull` and `channels.land` are not declared by the channels pack; G74 and LI-RB1 for the pull's look | bench: `a_pull_hands_on_only_the_messages_of_other_members_and_they_decode_the_same_twice`, `a_pull_takes_linkedins_own_ids_and_a_display_name_two_members_share_names_nobody`, `a_pull_hands_on_no_message_whose_sender_is_not_another_members_profile_key`, `a_pull_skips_up_to_its_cursor_and_a_page_past_the_ceiling_says_more`, `a_pull_finds_its_cursor_by_its_last_copy_and_a_cursor_off_the_page_hands_on_nothing`, `a_session_that_ended_presses_nothing_and_the_send_and_the_pull_are_refused_with_linkedin_session_ended` |
 | 5 | a request to connect to someone pending or connected presses nothing and reports what exists | NOT PASSED: G74 and LI-RB1; a connected member presses nothing but is reported `connection_state_not_shown` | bench: `a_request_to_connect_to_a_pending_member_presses_nothing_and_reports_already_pending`, `a_connect_presses_the_targets_own_control_and_is_settled_only_by_it`, `after_the_yes_on_a_held_connect_the_run_again_answers_the_press_not_already_pending`, `a_connect_reads_the_targets_control_again_before_the_press_and_a_changed_one_is_not_pressed` |
 | 6 | a member not in the thread reads no event; after an erase of the thread nothing of it is left in this pack | NOT PASSED: no event lands (`channels.land` not declared); no journal row through the door (G74); the journal names only the turn as its source (the thread's row key is not in `EncodeRequest`: NAMES-GAP[channels] LI-C2) | bench: the journal holds no word (first bench test); the pull hands on no value of the look |
 | 7a | a secret leaving: the session is in no body, row, receipt or runner; the member types the password in a takeover | NOT PASSED as a door: G5 and G74; the pack reads, keeps and logs no credential, and a row the box marks secret reaches no answer of the pull | bench: `a_session_that_ended_...`, `a_pull_hands_on_only_...` |
@@ -149,6 +155,14 @@ process alive on a hostile page (`MAX_ROWS_READ`, 100,000 rows; `MAX_PULLED_MESS
   the outside request, or from the port's offerer (`core-gate`, `call/nested.rs`, `never_sent_again`); the press
   leaves through `browser.driver`'s `.press`, sent and offered by browser-automation, which lists none. A line here
   would be read by nobody; a line for browser-automation is in the lead's file.
+- A prepared step whose press the Owner refused is NOT GIVEN UP: the box has no verb that gives a prepared step up
+  (NAMES-GAP[browser-automation], in the lead's file). What stands between it and a later press today: only this act
+  knows its id; a press of it is `browser.press.send` naming its record in the frame, asked anew (an outbound send
+  asks every time); the driver compares the page's generation at dispatch and refuses a step prepared before a
+  takeover (`browser.page_changed`). The run again never asks it.
+- The held press through the base host with the real Gate: NOT REACHED today (G74, and LI-RB1 with the real box).
+  The run again after a yes, a no and no answer at hand is proved on the bench only (`src/tests_body/run_again_and_pull.rs`,
+  whose box names an inner call as the Gate does: the outer act, the call's number in the run, the verb).
 - Opening the conversation before a send: the seat must already show it (`Failed { seat_not_at_conversation }`):
   the box gives one act no step chain (open, then look) (BA-3).
 - A note with a request to connect: refused `linkedin.text_not_sendable`; `describe` says a connect carries no text.
