@@ -13,6 +13,7 @@ use core_pack_api::rows::store::RowKey;
 use pack_lane_economy::arm::{ArmState, InvalidReason, ReviewVerdict, RungEnd, RungState};
 use pack_lane_economy::forms::{InvalidArgs, ProposeArgs, Proposed, AdmitArgs, ArmListArgs, ArmOutcome, ArmSeen, FamilyRef, ForecastArgs, LaneSeen, Nothing, NoticeAbout, PeriodSeen, ReviewArgs, SeatArgs, SeatOutcome, VerdictArgs};
 use pack_lane_economy::policy::{RuleRef, ShareRule, Track};
+use pack_lane_economy::room::{Draw, DrawSource};
 use pack_lane_economy::forecast_score::ForecastScoreRow;
 use pack_lane_economy::{body, declaration, keys, kinds, offer_of_machine, verbs, words};
 use proofs_host::{Build, LetIn, Vault, done, refused};
@@ -404,4 +405,40 @@ fn an_order_with_no_claim_on_an_offer_lane_offers_names_is_skipped_with_lane_off
     let back: OrderOutcome = vault.owner(gpu::ORDER_PLACE, &order(Some(managed), None), lane);
     assert_ne!(back.order, placed.order);
     assert_eq!(orders(&mut vault), 2);
+}
+
+/// The admit's rules of the old door: the arm holds one rung-1 cap from its admit, in its family's floor; the same
+/// ask again answers the same arm and another ask for its contract is refused; an admit whose first allowance does
+/// not fit is refused with the short pool and the largest amount that fits, and the arms that stand stay open; the
+/// room of a closed arm's untouched hold is free again.
+#[test]
+fn an_arm_holds_its_first_allowance_from_its_admit_and_an_admit_that_does_not_fit_is_refused_with_the_short_pool_and_the_largest_amount_that_fits() {
+    const THIRD: &str = "bb2a9c0d5e7b1a4c6d8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4dbb";
+    let (mut vault, lane) = a_lane();
+    let first = an_arm(&mut vault, lane, None);
+    let arms: Vec<ArmSeen> = vault.owner(verbs::ARM_LIST, &ArmListArgs::default(), lane);
+    let hold = arms[0].row.first_allowance.clone().expect("the arm holds its first allowance");
+    assert_eq!((hold.secs, hold.draws), (1_000, vec![Draw { source: DrawSource::Floor, secs: 1_000 }]), "one rung-1 cap, from the family's floor");
+    // The same ask, a new act: the arm already made is answered and no second arm is written.
+    let again: ArmOutcome = vault.owner(verbs::ADMIT, &admit_args(None), lane);
+    assert_eq!(again.arm, first);
+    // Another ask for the contract an open arm pins is a conflict.
+    let other_ask = AdmitArgs { title: "another title for the same contract".into(), ..admit_args(None) };
+    assert_eq!(refused(vault.owner_answer(verbs::ADMIT, &other_ask, lane)).word, words::ADMIT_REFUSED);
+    // A family with no seat in force admits nothing.
+    let unseated = AdmitArgs { family: family(7), contract_sha256: THIRD.into(), ..admit_args(None) };
+    assert_eq!(refused(vault.owner_answer(verbs::ADMIT, &unseated, lane)).word, words::ADMIT_REFUSED);
+    // The floor holds two first allowances (`lane.floor.arms` is 2): the second fits, the third does not.
+    let second: ArmOutcome = vault.owner(verbs::ADMIT, &AdmitArgs { contract_sha256: EVIDENCE.into(), ..admit_args(None) }, lane);
+    let third = AdmitArgs { contract_sha256: THIRD.into(), ..admit_args(None) };
+    let no_room = refused(vault.owner_answer(verbs::ADMIT, &third, lane));
+    assert_eq!(no_room.word, words::NO_ROOM);
+    assert!(no_room.why.contains("Market") && no_room.why.contains("the largest amount that fits is 0 seconds"), "{}", no_room.why);
+    let open: Vec<ArmSeen> = vault.owner(verbs::ARM_LIST, &ArmListArgs { family: None, open_only: true }, lane);
+    assert_eq!(open.iter().map(|seen| seen.arm).collect::<std::collections::BTreeSet<Id>>(), [first, second.arm].into_iter().collect(), "the refused admit wrote nothing and the arms that stand stay open");
+    // The first arm's rung closes with nothing drawn from its hold: its room is free again and the third fits.
+    let _: ArmOutcome = vault.owner(verbs::KILL, &verdict(first, 1), lane);
+    let fits: ArmOutcome = vault.owner(verbs::ADMIT, &third, lane);
+    assert_eq!(fits.arm_state, ArmState::Open);
+    assert_eq!(stored(&mut vault, &kinds::ARM).len(), 3);
 }

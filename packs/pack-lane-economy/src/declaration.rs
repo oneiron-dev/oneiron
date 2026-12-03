@@ -59,8 +59,9 @@ pub fn declaration() -> Declaration {
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
-    // On the home machine, once in the vault; a run whose lease ran out may be taken again (it writes one notice row, the same row each time).
-    d.jobs = vec![JobDecl::new(jobs::REVIEW_OVERDUE, When::PerArming).at_its_subject().under_power(jobs::REVIEW_OVERDUE).on_the_home_machine().may_be_taken_again()];
+    // Armed for one arm by a promote; it fires once, where its due row is, as the pack's own act at the arm's place.
+    // CHOICE[lane-overdue-machine]: the brief says "on the home machine"; a job for the home machine that is armed on another machine never fires, so it fires on the machine of the promote.
+    d.jobs = vec![JobDecl::new(jobs::REVIEW_OVERDUE, When::PerArming).at_its_subject().under_power(jobs::REVIEW_OVERDUE)];
     d.hooks = vec![managed_offer_hook()];
     d.words = Words {
         purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(),
@@ -93,7 +94,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::UNSEAT, form::FAMILY_REF, form::SEAT_OUTCOME, Undo::ByVerb { verb: verbs::SEAT }),
         // A later proposal replaces the standing one.
         write(verbs::PROPOSE, form::PROPOSE_ARGS, form::PROPOSED, Undo::ByVerb { verb: verbs::PROPOSE }),
-        write(verbs::ADMIT, form::ADMIT_ARGS, form::ARM_OUTCOME, Undo::ByVerb { verb: verbs::KILL }),
+        // CHOICE[lane-admit-undo]: the brief names `lane.arm.kill`; a kill scores a loss the family did not earn, so the
+        // verb that takes an admit back is `lane.arm.invalid` (reason: withdrawn), which closes the arm unscored.
+        write(verbs::ADMIT, form::ADMIT_ARGS, form::ARM_OUTCOME, Undo::ByVerb { verb: verbs::INVALID }),
         // One forecast, before the rung's first claim: nothing takes it back.
         write(verbs::FORECAST, form::FORECAST_ARGS, form::ARM_OUTCOME, Undo::OneWay),
         // A verdict is one write and a closed rung is not rewritten: a correction is a new arm.

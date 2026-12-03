@@ -143,6 +143,8 @@ pub mod words {
     /// The family holds a seat on another track.
     pub const SEAT_STANDS: Name = Name::new("lane.seat_stands");
     pub const NO_SUCH_ARM: Name = Name::new("lane.no_such_arm");
+    /// No first allowance fits the period's room now: the refusal names the short pool and the largest amount that fits.
+    pub const NO_ROOM: Name = Name::new("lane.no_room");
     /// The division of a period was refused (too many seats, a pool short).
     pub const DIVISION_REFUSED: Name = Name::new("lane.division_refused");
     /// The shape of an admit, a forecast, a verdict or a review is outside its bounds.
@@ -160,7 +162,7 @@ pub mod words {
     /// An order on an offer `lane.offers` names that is no claim of that lane.
     pub const OFFER_MANAGED: Name = Name::new("lane.offer_managed");
     pub const ALL: &[Name] = &[
-        INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_LANE, POLICY_REFUSED, NO_SEAT_FREE, PINNED_SEAT_IS_OWNERS, NO_SUCH_SEAT, SEAT_STANDS, NO_SUCH_ARM, DIVISION_REFUSED,
+        INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_LANE, POLICY_REFUSED, NO_SEAT_FREE, PINNED_SEAT_IS_OWNERS, NO_SUCH_SEAT, SEAT_STANDS, NO_SUCH_ARM, NO_ROOM, DIVISION_REFUSED,
         ARM_SHAPE, ADMIT_REFUSED, RUNG_STATE, FORECAST_LATE, FORECAST_REFUSED, REVIEWER_NOT_INDEPENDENT, OFFER_MANAGED,
     ];
 }

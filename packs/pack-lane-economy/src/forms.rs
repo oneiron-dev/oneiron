@@ -1,10 +1,11 @@
 //! The pack's forms: the arguments inside the core's frame, the outputs, and the stored rows. Postcard, fields in
 //! the order written. A stored row is written by name (`Draft::in_form`), so a later field joins with a default.
 
-use crate::arm::{ArmState, InvalidReason, LedgerRowRef, ReviewVerdict, RungState};
+use crate::arm::{ArmState, HoldEnd, InvalidReason, LedgerRowRef, ReviewVerdict, RungState};
 use crate::division::{PeriodDivision, SeatTerms};
 use crate::forecast_score::ForecastScoreRow;
 use crate::policy::{RuleRef, Track};
+use crate::room::AllowanceHold;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::Moment;
 use serde::{Deserialize, Serialize};
@@ -97,14 +98,12 @@ pub struct ArmRow {
     pub supersedes: Option<Id>,
     /// The rule the arm was drawn into when the period has two.
     pub cohort: Option<RuleRef>,
-    /// Whether the arm holds a first allowance from its admit (a re-run holds none).
-    pub first_allowance: bool,
-    /// When the first allowance ended (its first rung closed), if it has.
-    pub first_allowance_ended: Option<Moment>,
+    /// The first allowance the arm holds from its admit: one rung-1 cap and the pools it sits in (a re-run holds none).
+    pub first_allowance: Option<AllowanceHold>,
+    /// How the first allowance ended by a write (its first rung left open), if it has.
+    pub first_allowance_ended: Option<HoldEnd>,
     pub admitted_by: Id,
     pub admitted_at: Moment,
-    /// The act that admitted the arm: the same act again answers the arm, another ask for its contract is refused.
-    pub admit_act: Id,
     /// The period the arm was admitted in.
     pub period: u32,
     /// The declared runner: the one actor who may write the arm's forecasts.

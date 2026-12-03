@@ -2,8 +2,10 @@
 //! job that says a review is overdue, and the two reads over arms. The rules are `crate::arm`'s; this module reads
 //! the rows they need and writes what they answer.
 
-use super::{Lane, LaneBody, answer, arm_key, draft, expecting, read_row, rows, unreadable};
-use crate::arm::{self, AdmitAsk, AdmitPlan, ArmRefused, ArmState, Decision, FamilyArm, ForecastAsk, ForecastFacts, ReviewVerdict, RungEnd, RungMove, RungState};
+use super::{Lane, LaneBody, answer, arm_key, draft, expecting, live, read_row, rows, unreadable};
+use crate::arm::{self, AdmitAsk, AdmitPlan, ArmRefused, ArmState, Decision, FamilyArm, ForecastAsk, ForecastFacts, HoldEndCause, ReviewVerdict, RungEnd, RungMove, RungState};
+use crate::division::SeatTerms;
+use crate::room::{AllowanceHold, DrawAsk, DrawPurpose, PeriodRoom, SpendRow, plan_draws};
 use crate::forecast_score::{ForecastSeen, forecast_scores, resolution_of};
 use crate::forms::{AdmitArgs, ArmListArgs, ArmOutcome, ArmRow, ArmSeen, ClaimRow, ForecastArgs, NoticeAbout, NoticeRow, ReviewArgs, ReviewRow, RungRow, SeatRow, VerdictArgs};
 use crate::{PACK, jobs, keys, kinds, purposes, receipts, words};
@@ -70,22 +72,28 @@ impl LaneBody {
         };
         arm::check_admit_shape(&ask).map_err(refused)?;
         let arms = rows::<ArmRow>(view, cx, &kinds::ARM, lane.id);
-        let id_of = |key: &RowKey| key.key.last_chunk::<33>().and_then(|stored| Id::from_stored(stored));
-        let known: Vec<(FamilyArm<'_>, Id)> = arms
+        let id_of = |key: &RowKey| Id::from_stored(&key.key);
+        let known: Vec<FamilyArm<'_>> = arms
             .iter()
             .filter_map(|(key, _, row)| {
-                let id = id_of(key)?;
-                Some((FamilyArm { id, lane: lane.id, family: row.family, open: row.state == ArmState::Open, contract_sha256: &row.contract_sha256, supersedes: row.supersedes, cohort: row.cohort }, row.admit_act))
+                Some(FamilyArm { id: id_of(key)?, lane: lane.id, family: row.family, open: row.state == ArmState::Open, contract_sha256: &row.contract_sha256, supersedes: row.supersedes, cohort: row.cohort })
             })
             .collect();
-        let family_arms: Vec<FamilyArm<'_>> = known.iter().filter(|(arm, _)| arm.family == args.family).map(|(arm, _)| *arm).collect();
-        let target = args.supersedes.and_then(|id| known.iter().find(|(arm, _)| arm.id == id).map(|(arm, _)| arm));
-        // The seat in force: the family's seat is funded in the period that stands, or took a late floor in it.
-        let seat_in_force = rows::<SeatRow>(view, cx, &kinds::SEAT, lane.id).iter().any(|(_, _, seat)| {
-            seat.terms.family == args.family && (seat.terms.funded_in(now.index, lane.policy.new_idea_periods) || seat.terms.late_floor_in(now.index).is_some())
-        });
-        let same_ask = |id: &Id| known.iter().any(|(arm, act)| &arm.id == id && act == &cx.act);
-        let (first_allowance, cohort) = match arm::admit_plan(&ask, &family_arms, seat_in_force, target, same_ask).map_err(refused)? {
+        let family_arms: Vec<FamilyArm<'_>> = known.iter().filter(|arm| arm.family == args.family).copied().collect();
+        let target = args.supersedes.and_then(|id| known.iter().find(|arm| arm.id == id));
+        // The live seat: one no write ended and, a new idea, not lapsed. A seat that counts from a later mint and
+        // took no late floor has no room this period, which the draw plan below refuses.
+        let (period, seats) = (&now.row.division, rows::<SeatRow>(view, cx, &kinds::SEAT, lane.id));
+        let seat = seats.iter().map(|(_, _, seat)| &seat.terms).find(|terms| terms.family == args.family && live(terms, period.policy.new_idea_periods, now.index));
+        // The same ask: every field of it as the open arm keeps it. It answers that arm under any act.
+        let same_ask = |id: &Id| {
+            arms.iter().any(|(key, _, row)| {
+                id_of(key) == Some(*id)
+                    && (&row.title, &row.contract_path, &row.runner_model, &row.ledger_rows, &row.card_digest, row.supersedes) == (&args.title, &args.contract_path, &args.runner_model, &args.ledger_rows, &args.card_digest, args.supersedes)
+                    && args.runner.is_none_or(|runner| runner == row.runner)
+            })
+        };
+        let (holds_first, cohort) = match arm::admit_plan(&ask, &family_arms, seat.is_some(), target, same_ask).map_err(refused)? {
             AdmitPlan::Answer(id) => {
                 let (_, _, row) = self.arm(cx, view, id)?;
                 return Ok(answer(&outcome(id, &row), now.mint));
@@ -93,6 +101,31 @@ impl LaneBody {
             AdmitPlan::Admit { first_allowance, cohort } => (first_allowance, cohort),
         };
         let id = Id::of(purposes::ARM, &[cx.act.as_bytes()]);
+        // The first allowance: one rung-1 cap, held from now in the pools of the seat's draw order. No first
+        // allowance that fits: the admit is refused with the short pool and the largest amount that fits.
+        // CHOICE[LANE-Q1]: the room is counted from this pack's rows of this period; the one count across machines is the Line's hold (need G57).
+        let first_allowance = match (holds_first, seat) {
+            (true, Some(seat)) => {
+                let claims = rows::<ClaimRow>(view, cx, &kinds::CLAIM, lane.id);
+                let holds: Vec<SpendRow> = arms
+                    .iter()
+                    .filter_map(|(key, _, row)| {
+                        let (arm, hold) = (id_of(key)?, row.first_allowance.clone()?);
+                        let claimed = claims.iter().any(|(_, _, claim)| claim.arm == arm && claim.rung == 1);
+                        let ended = arm::hold_ended_at(true, row.first_allowance_ended, row.admitted_at, now.row.end, period.policy.hold_ttl_secs, claimed, cx.at);
+                        Some(SpendRow::Hold { arm, family: row.family, hold, arm_open: ended.is_none() })
+                    })
+                    .collect();
+                let terms: Vec<SeatTerms> = seats.iter().map(|(_, _, seat)| seat.terms.clone()).collect();
+                let room = PeriodRoom::fold(period, &terms, &holds);
+                let secs = period.policy.first_rung_secs();
+                let draws = plan_draws(&room, &DrawAsk { arm: id, family: args.family, track: seat.track, purpose: DrawPurpose::FirstAllowanceHold, secs }).map_err(|no_room| {
+                    Refusal::new(words::NO_ROOM, format!("no first allowance of {secs} seconds fits: the pool {:?} is short; the largest amount that fits is {} seconds", no_room.short, no_room.fits))
+                })?;
+                Some(AllowanceHold { period: now.index, secs, draws })
+            }
+            _ => None,
+        };
         let row = ArmRow {
             family: args.family,
             title: args.title,
@@ -107,7 +140,6 @@ impl LaneBody {
             first_allowance_ended: None,
             admitted_by: cx.actor.id,
             admitted_at: cx.at,
-            admit_act: cx.act,
             period: now.index,
             runner: args.runner.unwrap_or(cx.actor.id),
             state: ArmState::Open,
@@ -155,8 +187,8 @@ impl LaneBody {
             row.rungs[at].scored = Some((won, cx.at));
         }
         row.state = mv.arm_state.clone();
-        if mv.ends_first_allowance && row.first_allowance && row.first_allowance_ended.is_none() {
-            row.first_allowance_ended = Some(cx.at);
+        if mv.ends_first_allowance {
+            row.first_allowance_ended = arm::hold_end_by_write(row.first_allowance.is_some(), row.first_allowance_ended, cx.at, HoldEndCause::RungClosed).or(row.first_allowance_ended);
         }
         if mv.opens_next_rung && row.rungs.len() < lane.policy.rung_caps_secs.len() {
             row.rungs.push(open_rung());

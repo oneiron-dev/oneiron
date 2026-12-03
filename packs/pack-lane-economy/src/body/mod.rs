@@ -9,7 +9,7 @@ mod arms;
 
 use crate::division::{self, ScoredRung, SeatTerms, SettledClaim};
 use crate::forms::{ArmRow, ClaimRow, FamilyRef, LaneSeen, NoticeRow, PeriodRow, PeriodSeen, ProposalRow, ProposeArgs, Proposed, SeatArgs, SeatOutcome, SeatRow};
-use crate::policy::{LanePolicy, PeriodClock, RuleRef, ShareRule, Side, Track};
+use crate::policy::{LanePolicy, PeriodClock, RuleRef, ShareRule, Track};
 use crate::room::PeriodRoom;
 use crate::{arm::RungEnd, arm::RungState, declaration, gpu, hooks, jobs, keys, kinds, purposes, verbs, words};
 use core_pack_api::base::fingerprint::Id;
@@ -78,6 +78,11 @@ impl LaneBody {
             return Err(Refusal::new(words::NO_LANE, "no lane at this place: the Owner sets lane.allowance and lane.period at the lane's project"));
         }
         let list = |key: &Name| self.value(cx, key).as_list().map(<[Value]>::to_vec).ok_or_else(|| policy_refused(key.as_str()));
+        // The offers a lane manages are named once each, none blank (the old line's check).
+        let offers: Vec<String> = list(&keys::OFFERS)?.iter().map(|offer| offer.as_text().unwrap_or("").to_string()).collect();
+        if !crate::policy::offers_valid(&offers) {
+            return Err(policy_refused(keys::OFFERS.as_str()));
+        }
         let rung_caps_secs = list(&keys::RUNGS)?
             .iter()
             .map(|cap| cap.as_int().and_then(|n| u64::try_from(n).ok()).ok_or_else(|| policy_refused(keys::RUNGS.as_str())))
@@ -178,59 +183,69 @@ impl LaneBody {
 
     // ---- the seats and the proposal ----
 
-    /// `lane.family.seat`: the lead seats a family inside the seat keys; a seat beyond a cap is the Owner's.
+    /// `lane.family.seat`: the lead seats a family inside the seat keys; a seat past a lead's cap is the Owner's own
+    /// act. A seat asked after its period began counts from the next mint; it takes a floor at once from its side's
+    /// reserve while one is left, and a new idea takes a free slot of the new-idea pool or is refused.
     fn seat(&self, cx: &ActContext, view: &dyn View, args: SeatArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let lane = self.lane(cx)?;
         let now = self.period_at(cx, view, &lane, cx.at)?;
-        let (policy, next) = (&lane.policy, now.index.saturating_add(1));
+        // A lead's cap and a seat's floor are the policy in force: the minted period's. An edit applies from the next mint.
+        let (period, next) = (&now.row.division, now.index.checked_add(1).ok_or_else(|| policy_refused(keys::PERIOD.as_str()))?);
         let seats = rows::<SeatRow>(view, cx, &kinds::SEAT, lane.id);
         let key = seat_key(lane.id, args.family);
         let stored = seats.iter().find(|(k, _, _)| k == &key);
-        let stands = |terms: &SeatTerms| terms.lapsed_from_period.is_none_or(|lapse| lapse > next) && terms.lapses_from(policy.new_idea_periods).is_none_or(|lapse| lapse > now.index);
         let seat = Id::of(purposes::SEAT, &[lane.id.as_bytes(), args.family.as_bytes()]);
-        let mut terms = match stored {
-            // The first write keeps the row: the same ask again answers it, another track for a seated family is refused.
-            Some((_, _, row)) if stands(&row.terms) && row.terms.asked_track() == args.track => {
+        let others: Vec<SeatTerms> = seats.iter().filter(|(k, _, _)| k != &key).map(|(_, _, row)| row.terms.clone()).collect();
+        let terms = match stored {
+            // The seat's logical key is its family: the same ask answers the seat already made; another track is refused.
+            Some((_, _, row)) if live(&row.terms, period.policy.new_idea_periods, now.index) => {
+                if row.terms.asked_track() != args.track {
+                    return Err(Refusal::new(words::SEAT_STANDS, "the family holds a seat on another track: unseat it first"));
+                }
                 return Ok(answer(&SeatOutcome { seat, from_period: row.terms.first_funded_period() }, now.mint));
             }
-            Some((_, _, row)) if stands(&row.terms) => return Err(Refusal::new(words::SEAT_STANDS, "the family holds a seat on another track: unseat it first")),
             // An unseat of this period taken back: the seat's terms stand as they were.
             Some((_, _, row)) if row.terms.lapsed_from_period == Some(next) && row.terms.asked_track() == args.track => SeatTerms { lapsed_from_period: None, ..row.terms.clone() },
-            _ => SeatTerms { seat, family: args.family, track: args.track, graduated_from: None, lapsed_from_period: None, effective_from_period: next, late_floor: None },
+            _ => {
+                let all: Vec<SeatTerms> = seats.iter().map(|(_, _, row)| row.terms.clone()).collect();
+                let room = PeriodRoom::fold(period, &all, &[]);
+                let floor = period.floor_secs();
+                let late_floor = if args.track == Track::NewIdea {
+                    if room.new_idea_slots_taken() >= usize::try_from(period.policy.new_idea_slots).unwrap_or(usize::MAX) {
+                        return Err(Refusal::new(words::NO_SEAT_FREE, format!("every new-idea slot of this period is taken: {} gives {} a period", keys::NEW_IDEA_SLOTS, period.policy.new_idea_slots)));
+                    }
+                    Some((now.index, floor))
+                } else if room.holds_floor(&args.family) {
+                    // A seat that replaces one which held a floor this period gets no second floor in it: it keeps that one.
+                    stored.and_then(|(_, _, row)| row.terms.late_floor).filter(|(taken_in, _)| *taken_in == now.index)
+                } else if room.reserve_left(period.policy.side_of(args.track)) < floor {
+                    None
+                } else {
+                    Some((now.index, floor))
+                };
+                SeatTerms { seat, family: args.family, track: args.track, graduated_from: None, lapsed_from_period: None, effective_from_period: next, late_floor }
+            }
         };
-        let others: Vec<SeatTerms> = seats.iter().filter(|(k, _, _)| k != &key).map(|(_, _, row)| row.terms.clone()).collect();
-        // The caps count the seats the next division funds, this one with them.
+        // The seats of a track a lead may fill: the pinned track's `lane.pinned_seat_cap`, demand's `lane.seat_cap`,
+        // none on an interest track the lane does not pin, and no cap for new ideas, which the period's slots bound.
+        let cap = match args.track {
+            Track::NewIdea => None,
+            track if track == period.policy.pinned_track => Some((period.policy.pinned_seat_cap, &keys::PINNED_SEAT_CAP, words::PINNED_SEAT_IS_OWNERS)),
+            Track::Demand => Some((period.policy.seat_cap, &keys::SEAT_CAP, words::NO_SEAT_FREE)),
+            Track::Interest => Some((0, &keys::PINNED_TRACK, words::PINNED_SEAT_IS_OWNERS)),
+        };
+        let filled = others.iter().filter(|other| other.lapsed_from_period.is_none() && other.track == args.track).count();
+        if let Some((cap, cap_key, word)) = cap
+            && filled >= usize::try_from(cap).unwrap_or(usize::MAX)
+            && !(cx.actor_is_owner(&core.owners()?) && !core.called_by_a_body())
+        {
+            return Err(Refusal::new(word, format!("{filled} such seats stand and {cap_key} lets a lead fill {cap}: the Owner seats past it, or changes {cap_key}")));
+        }
+        // The seat is listed from the next mint: the policy in force now must fund it.
         let all: Vec<SeatTerms> = others.iter().cloned().chain([terms.clone()]).collect();
-        let counts = division::seat_counts(policy, &all, next);
-        let (filled, cap, cap_key) = match (args.track, policy.side_of(args.track)) {
-            (Track::NewIdea, _) => (counts.new_ideas, u64::from(policy.new_idea_slots), &keys::NEW_IDEA_SLOTS),
-            (_, Side::Pinned) => (counts.pinned, u64::from(policy.pinned_seat_cap), &keys::PINNED_SEAT_CAP),
-            (_, Side::Unpinned) => (counts.unpinned, u64::from(policy.seat_cap), &keys::SEAT_CAP),
-        };
-        if filled > cap {
-            let owners = core.owners()?;
-            let owner = cx.actor_is_owner(&owners) && !core.called_by_a_body();
-            if args.track == Track::NewIdea || !owner {
-                let word = if policy.side_of(args.track) == Side::Pinned && args.track != Track::NewIdea { words::PINNED_SEAT_IS_OWNERS } else { words::NO_SEAT_FREE };
-                return Err(Refusal::new(word, format!("{filled} seats would stand where {cap_key} lets a lead fill {cap}: the Owner seats beyond it, or raises {cap_key}")));
-            }
-        }
-        policy.check(Moment(0), counts).map_err(|refused| policy_refused(refused.key()))?;
-        // A seat asked after the mint takes its floor in this period from its side's reserve or the new-idea pool, when one is left.
-        if terms.late_floor.is_none() && terms.effective_from_period == next {
-            let room = PeriodRoom::fold(&now.row.division, &others, &[]);
-            let floor = now.row.division.floor_secs();
-            let fits = match args.track {
-                Track::NewIdea => room.new_idea_slots_taken() < usize::try_from(policy.new_idea_slots).unwrap_or(usize::MAX),
-                track => room.reserve_left(now.row.division.policy.side_of(track)) >= floor,
-            };
-            if fits && floor > 0 {
-                terms.late_floor = Some((now.index, floor));
-            }
-        }
+        lane.policy.check(Moment(0), division::seat_counts(&lane.policy, &all, terms.effective_from_period.max(next))).map_err(|refused| policy_refused(refused.key()))?;
         let from_period = terms.first_funded_period();
-        let mut batch = now.mint.put(draft(key.clone(), &kinds::SEAT, cx, &SeatRow { terms, seated_by: cx.actor.id }));
-        batch = expecting(batch, key, stored.map(|(_, row, _)| row));
+        let batch = expecting(now.mint.put(draft(key.clone(), &kinds::SEAT, cx, &SeatRow { terms, seated_by: cx.actor.id })), key, stored.map(|(_, row, _)| row));
         Ok(answer(&SeatOutcome { seat, from_period }, batch))
     }
 
@@ -373,6 +388,11 @@ pub(crate) fn machines_of_order(args: &[u8]) -> Option<Vec<Id>> {
 /// An offer as `lane.offers` names it: its machine's id, 32 bytes in lower-case hex (`gpu.offer` is keyed by the machine's id).
 pub fn offer_of_machine(id: &Id) -> String {
     id.as_bytes().iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Whether a seat is live in period `index`: no write ended it and, a new idea, it has not lapsed.
+pub(crate) fn live(terms: &SeatTerms, new_idea_periods: u32, index: u32) -> bool {
+    terms.lapsed_from_period.is_none() && terms.lapses_from(new_idea_periods).is_none_or(|lapse| lapse > index)
 }
 
 fn rule_named(value: &Value) -> Option<ShareRule> {
