@@ -14,6 +14,7 @@
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::roles;
+use core_pack_api::decls::secret::RequestTable;
 use core_pack_api::rows::store::View;
 use core_pack_api::{ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, FarAnswer, HookOutcome, HookPoint, Pin, PortCall, PortDecl, PortOperation, Reach, RequestFrame, RolePreset, VerbDecl, Version, read_input};
 use pack_google_workspace::forms::{ModuleDescribe, ModuleDescribed, ModulePlan, ModulePlanned, ModuleRequestShape, PlannedRequest, ToolClass};
@@ -60,7 +61,13 @@ pub struct CallReply {
     pub is_error: bool,
 }
 
+/// The stand-in with the filler's table copied into its own.
 pub fn declaration() -> Declaration {
+    declaration_with(pack_google_workspace::wire::requests())
+}
+
+/// The stand-in with `requests` as its own table of outside requests.
+pub fn declaration_with(requests: RequestTable) -> Declaration {
     let form = |last: &str| Name::parse(&format!("tools.form.{last}")).expect("a name");
     let mut d = Declaration::new(TOOLS, Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
@@ -80,14 +87,14 @@ pub fn declaration() -> Declaration {
     d.words.error_words = vec![NOT_ADMITTED, NO_SUCH_TOOL, WRONG_CLASS, INPUT_UNREADABLE, REPLY_UNREADABLE];
     // The page: a member holds the call verbs.
     d.words.role_presets = vec![RolePreset { role: roles::MEMBER, powers: vec![verbs::CALL_READ, verbs::PLAN, verbs::DESCRIBE] }];
-    d.requests = pack_google_workspace::wire::requests();
+    d.requests = requests;
     d
 }
 
 pub struct Offerer(Declaration);
 
-pub fn body() -> Offerer {
-    Offerer(declaration())
+pub fn body_of(declaration: Declaration) -> Offerer {
+    Offerer(declaration)
 }
 
 fn read<T: serde::de::DeserializeOwned>(bytes: &[u8], what: &str) -> Result<T, Refusal> {

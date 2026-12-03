@@ -23,5 +23,6 @@ serde_json = { workspace = true }
 # base host behind a stand-in offerer of `tools.module` (`tests/`). Only the tests see these crates.
 [dev-dependencies]
 core-pack = { workspace = true }
+core-secret = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }

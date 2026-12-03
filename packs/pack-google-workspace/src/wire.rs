@@ -81,13 +81,6 @@ pub fn requests() -> RequestTable {
 }
 
 impl Row {
-    /// Whether a request of `host`, `method` and `path` is this row's: the same host and method, the same number of
-    /// segments, each the row's own or under a `*`.
-    pub fn takes(&self, host: &str, method: &str, path: &str) -> bool {
-        let (mine, theirs): (Vec<&str>, Vec<&str>) = (self.path.split('/').collect(), path.split('/').collect());
-        self.host.eq_ignore_ascii_case(host) && self.method.eq_ignore_ascii_case(method) && mine.len() == theirs.len() && mine.iter().zip(&theirs).all(|(m, t)| (*m == "*" && !t.is_empty()) || m == t)
-    }
-
     /// The row as `describe` gives it to the offerer of `tools.module`, whose published fit rule knows a path
     /// itself or a path under a shape that ends in `*`: the pattern is cut after its first `*`.
     // NAMES[tool-connectors]: the fit rule of `ModuleRequestShape`.

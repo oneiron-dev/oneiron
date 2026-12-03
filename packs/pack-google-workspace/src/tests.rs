@@ -8,6 +8,8 @@ use crate::read_back::{ReadBack, read_back};
 use crate::tools::{Tool, describe};
 use crate::wire::{self, rows};
 use crate::{declaration, keys};
+use core_pack_api::decls::secret::{RequestClass, RequestShape};
+use core_secret::broker::{Classified, OutsideRequest, classify, path_matches};
 use proptest::prelude::*;
 use serde_json::{Map, Value, json};
 
@@ -41,6 +43,19 @@ fn fits_a_described_shape(shapes: &[ModuleRequestShape], request: &PlannedReques
         };
         shape.host.eq_ignore_ascii_case(&request.host) && shape.method.eq_ignore_ascii_case(&request.method) && path
     })
+}
+
+/// The rows of the pack's declared table that take a request, as the core's own matcher reads a row.
+fn rows_taking(request: &PlannedRequest) -> Vec<RequestShape> {
+    declaration().requests.shapes.into_iter().filter(|row| row.host.eq_ignore_ascii_case(&request.host) && row.method.eq_ignore_ascii_case(&request.method) && path_matches(&row.path, &request.path)).collect()
+}
+
+/// The class the core sorts a request as by the pack's declared table; `None` when no row lists it.
+fn sorted_as(request: &PlannedRequest) -> Option<RequestClass> {
+    match classify(&declaration().requests, &OutsideRequest { host: request.host.clone(), method: request.method.clone(), path: request.path.clone() }) {
+        Classified::Listed(class) => Some(class),
+        Classified::Unlisted => None,
+    }
 }
 
 fn batch_of(kinds: &[&str]) -> Vec<Map<String, Value>> {
@@ -90,8 +105,9 @@ fn every_request_a_tool_plans_is_one_row_of_the_table_and_fits_a_shape_the_tool_
         assert_eq!(planned.preview.is_some(), tool.writes(), "{}: a write has a preview", tool.name());
         let shapes = tool.described().requests;
         for (at, request) in planned.requests.iter().enumerate() {
-            assert!(tool.rows()[at].takes(&request.host, &request.method, &request.path), "{} request {at}: {} {}", tool.name(), request.method, request.path);
-            assert_eq!(rows::ALL.iter().filter(|row| row.takes(&request.host, &request.method, &request.path)).count(), 1, "{} request {at}: one row of the table and no second", tool.name());
+            assert_eq!(sorted_as(request), Some(tool.rows()[at].class), "{} request {at}: {} {} is sorted by the row the tool names", tool.name(), request.method, request.path);
+            assert_eq!(rows_taking(request).len(), 1, "{} request {at}: one row of the table and no second", tool.name());
+            assert!(core_secret::broker::plain_path(&request.path), "{} request {at}: a plain path", tool.name());
             assert!(fits_a_described_shape(&shapes, request), "{} request {at} fits a described shape", tool.name());
             assert!(request.headers.is_empty(), "{}: no header is planned, so none carries a login", tool.name());
         }
@@ -100,6 +116,24 @@ fn every_request_a_tool_plans_is_one_row_of_the_table_and_fits_a_shape_the_tool_
             assert!(planned.requests[1].body.is_empty());
         }
     }
+}
+
+/// The core's need G17, as the core is today: a pattern cannot name the end of a segment, so the brief's row
+/// `POST /v4/spreadsheets/*:batchUpdate` would take no request. The declared row is every POST of one segment, at
+/// the strictest class; a values write, one segment deeper, keeps its own row and class.
+#[test]
+fn a_pattern_cannot_name_the_end_of_a_segment_so_a_batch_update_is_sorted_by_a_row_of_one_segment() {
+    assert!(!path_matches("/v4/spreadsheets/*:batchUpdate", "/v4/spreadsheets/made-up-sheet-0001:batchUpdate"), "today a `*` is a whole segment");
+    let of = |tool: Tool| plan(tool, &sample(tool), &BOUNDS).expect("a plan").requests.remove(0);
+    assert_eq!(sorted_as(&of(Tool::SpreadsheetBatchUpdate)), Some(RequestClass::Destructive));
+    assert_eq!(sorted_as(&of(Tool::DocumentBatchUpdate)), Some(RequestClass::Destructive));
+    assert_eq!(sorted_as(&of(Tool::PresentationBatchUpdate)), Some(RequestClass::Destructive));
+    assert_eq!(sorted_as(&of(Tool::ValuesBatchUpdate)), Some(RequestClass::Write));
+    let unlisted = PlannedRequest { host: wire::DRIVE.into(), method: "POST".into(), path: "/drive/v3/files".into(), query: Vec::new(), headers: Vec::new(), body: Vec::new() };
+    assert_eq!(sorted_as(&unlisted), None, "a create of a file is no row: Drive is read only");
+    let delete = PlannedRequest { method: "DELETE".into(), path: "/drive/v3/files/made-up-file-0001".into(), ..unlisted.clone() };
+    let share = PlannedRequest { path: "/drive/v3/files/made-up-file-0001/permissions".into(), ..unlisted };
+    assert_eq!((sorted_as(&delete), sorted_as(&share)), (Some(RequestClass::Destructive), Some(RequestClass::Send)), "the two no tool makes are listed, so they are judged");
 }
 
 #[test]
@@ -121,7 +155,7 @@ fn no_tool_plans_a_delete_of_a_file_or_a_share_and_the_table_lists_both() {
     for tool in Tool::ALL {
         assert!(!tool.rows().contains(&rows::FILE_DELETE) && !tool.rows().contains(&rows::FILE_SHARE), "{} names neither row", tool.name());
         for request in plan(tool, &sample(tool), &BOUNDS).expect("a plan").requests {
-            assert!(!rows::FILE_DELETE.takes(&request.host, &request.method, &request.path) && !rows::FILE_SHARE.takes(&request.host, &request.method, &request.path), "{}", tool.name());
+            assert!(rows_taking(&request).iter().all(|row| row.method != "DELETE" && !row.path.ends_with("/permissions")), "{}", tool.name());
             assert!(request.host != wire::DRIVE || request.method == "GET", "{}: every request to Drive is a GET", tool.name());
         }
     }
@@ -296,7 +330,8 @@ proptest! {
             let planned = plan(tool, &json!({ field: id }), &BOUNDS);
             prop_assert_eq!(planned.is_ok(), plain);
             if let Ok(planned) = planned {
-                prop_assert!(tool.rows()[0].takes(&planned.requests[0].host, &planned.requests[0].method, &planned.requests[0].path));
+                prop_assert_eq!(sorted_as(&planned.requests[0]), Some(RequestClass::Read));
+                prop_assert_eq!(planned.requests[0].path.matches('/').count(), tool.rows()[0].path.matches('/').count(), "the id is one segment");
             }
         }
         prop_assert_eq!(plan(Tool::ChangesStartPageToken, &json!({ "driveId": id }), &BOUNDS).is_ok(), plain);

@@ -45,11 +45,23 @@ fn answer<T: Serialize>(value: &T) -> Result<Answer, Refusal> {
     Ok(Answer { output: postcard::to_allocvec(value).expect("plain data"), ..Answer::default() })
 }
 
-/// The tool a request names and its arguments as one JSON object.
+/// The ceiling on the JSON text of a call's arguments and on a read back's reply, in code: it keeps the process
+/// alive and is no policy. A body past the old wire's 8 MiB has no plan anyway; the broker's frame is 16 MiB.
+const MAX_TAKEN_IN_BYTES: usize = 16 << 20;
+
+/// The tool a request names and its arguments as one JSON object. The JSON reader bounds its own depth.
 fn tool_and_arguments(tool: &str, arguments: &str) -> Result<(Tool, serde_json::Value), Refusal> {
     let tool = Tool::parse(tool).ok_or_else(|| Refusal::new(words::NO_SUCH_TOOL, format!("the {PACK} module has no tool of that name")))?;
+    past_the_ceiling(tool, "arguments", arguments.len())?;
     let arguments: serde_json::Value = serde_json::from_str(arguments).map_err(|_| invalid(tool))?;
     Ok((tool, arguments))
+}
+
+fn past_the_ceiling(tool: Tool, what: &str, bytes: usize) -> Result<(), Refusal> {
+    if bytes <= MAX_TAKEN_IN_BYTES {
+        return Ok(());
+    }
+    Err(Refusal::new(words::ARGUMENTS_INVALID, format!("the {what} of {} are {bytes} bytes, past the ceiling of {MAX_TAKEN_IN_BYTES}; nothing was sent", tool.name())))
 }
 
 fn invalid(tool: Tool) -> Refusal {
@@ -83,6 +95,7 @@ impl CompiledBody for GoogleBody {
         } else {
             let asked: ModuleReadBack = args(&input)?;
             let (tool, arguments) = tool_and_arguments(&asked.tool, &asked.arguments)?;
+            past_the_ceiling(tool, "bytes of the read back", asked.reply.len())?;
             // The batch already left under the bounds of its own act: a Setting changed since does not unsettle it.
             let call = crate::plan::Call::parse(tool, &arguments, &Bounds::OF_A_BATCH_THAT_LEFT).map_err(|no_plan| refusal(tool, no_plan))?;
             let proved = crate::read_back::read_back(&call, asked.status, &asked.reply);

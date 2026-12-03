@@ -3,9 +3,11 @@
 use crate::google::{self, CELL, SHEET};
 use crate::offerer::{self, CallArgs, CallReply, verbs};
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::decls::secret::RequestClass;
+use core_pack_api::Declaration;
+use core_pack_api::decls::secret::{RequestClass, RequestTable};
 use core_pack_api::decls::setting::Value as SettingValue;
 use core_pack_api::rows::scope::Place;
+use core_secret::broker::{Classified, OutsideRequest, classify};
 use pack_google_workspace::forms::{ModuleDescribe, ModuleDescribed, ModulePlan, ModulePlanned, ModuleReadBack, ModuleReadBackAnswer, ToolClass};
 use pack_google_workspace::wire::{self, rows};
 use pack_google_workspace::{body, declaration, entries, keys, words};
@@ -25,12 +27,16 @@ fn elsewhere() -> Place {
 /// A rooted vault with the stand-in offerer and the pack, each installed with the core's verb and one tick, on a
 /// base host whose network leads the four hosts to `service`.
 fn vault_reaching(service: &Service) -> Vault {
-    let mut build = Build::default().with_pack(offerer::declaration(), offerer::body()).with_pack(declaration(), body());
+    vault_with(offerer::declaration(), service)
+}
+
+fn vault_with(offerer: Declaration, service: &Service) -> Vault {
+    let mut build = Build::default().with_pack(offerer.clone(), offerer::body_of(offerer.clone())).with_pack(declaration(), body());
     for host in [wire::SHEETS, wire::DOCS, wire::SLIDES, wire::DRIVE] {
         build = build.reaching(host, service);
     }
     let mut vault = Vault::open(build);
-    vault.install(&offerer::declaration());
+    vault.install(&offerer);
     vault.install(&declaration());
     vault
 }
@@ -86,10 +92,23 @@ fn a_read_of_a_range_through_tools_call_leaves_as_a_request_of_the_class_read_an
     assert_eq!(seen.len(), 1, "one request left");
     assert_eq!(seen[0].method, "GET");
     assert!(seen[0].path.starts_with("/v4/spreadsheets/made-up-sheet-0001/values:batchGet?ranges=Sheet1"), "{}", seen[0].path);
-    let path = seen[0].path.split('?').next().expect("a path");
-    let sorted: Vec<_> = rows::ALL.iter().filter(|row| row.takes(wire::SHEETS, &seen[0].method, path)).collect();
-    assert_eq!((sorted.len(), sorted[0].class), (1, RequestClass::Read), "one row of the table takes it, and it is a read");
+    let left = OutsideRequest { host: wire::SHEETS.into(), method: seen[0].method.clone(), path: seen[0].path.clone() };
+    assert_eq!(classify(&declaration().requests, &left), Classified::Listed(RequestClass::Read), "the pack's table sorts what left as a read");
+    assert_eq!(rows::VALUES_BATCH_GET.class, RequestClass::Read);
     assert!(seen[0].header("authorization").is_none() && seen[0].header("cookie").is_none(), "the pack planned no login and the test gave none");
+}
+
+/// The core's need G17, as the core is today: the table that sorts a request is the table of the pack whose verb
+/// sends. With the filler's table alone (the offerer declares none) the same read is refused and nothing leaves.
+/// When the core reads the filler's table this test turns round, and the stand-in's copy of the table goes.
+#[test]
+fn today_the_fillers_own_table_alone_lets_no_request_leave() {
+    let service = google::start();
+    let mut vault = vault_with(offerer::declaration_with(RequestTable::default()), &service);
+    assert!(!declaration().requests.shapes.is_empty(), "the filler declares its table all the same");
+    let refusal = refused(vault.owner_answer(verbs::CALL_READ, &range_read(), home()));
+    assert_eq!(refusal.word.as_str(), "gate.read_outside_not_a_read", "{refusal:?}");
+    assert!(service.seen().is_empty(), "nothing left");
 }
 
 /// Sentence 7 of the gate: every tool is called (a read is sent, a write is planned as a call's plan is), and
@@ -109,7 +128,9 @@ fn no_call_of_any_tool_makes_a_delete_of_a_file_or_a_share() {
     assert!(seen.iter().all(|request| request.method == "GET"), "nothing but a GET left");
     assert!(seen.iter().all(|request| !request.path.contains("/permissions")));
     for request in &planned {
-        assert!(!rows::FILE_DELETE.takes(&request.host, &request.method, &request.path) && !rows::FILE_SHARE.takes(&request.host, &request.method, &request.path), "{} {}", request.method, request.path);
+        let sorted = classify(&declaration().requests, &OutsideRequest { host: request.host.clone(), method: request.method.clone(), path: request.path.clone() });
+        assert!(matches!(sorted, Classified::Listed(RequestClass::Read | RequestClass::Write | RequestClass::Destructive)), "{} {}: {sorted:?}", request.method, request.path);
+        assert!(!request.path.ends_with("/permissions"), "{}", request.path);
         assert!(request.method != "DELETE" && request.host != wire::DRIVE, "no write goes to Drive: {} {}", request.method, request.host);
     }
     // A tool that writes is refused under the read verb, and nothing more left.

@@ -3335,6 +3335,7 @@ version = "0.0.1"
 dependencies = [
  "core-pack",
  "core-pack-api",
+ "core-secret",
  "postcard",
  "proofs-host",
  "proptest",
