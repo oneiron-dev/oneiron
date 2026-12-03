@@ -362,6 +362,15 @@ fn provision_is_declared_one_way_and_not_reversible_work() {
     assert_eq!(provision.access, want);
 }
 
+/// The inherited no-blind-retry rule (FIX 4747 of the old send) for the make, on landing 70's
+/// `Declaration::never_sent_again`: when nobody can tell what became of the make, the core sends it NOT again; the
+/// outcome entry hears it as not confirmed (a doubt) and the offerer's `prove` reads the server back. Declared only:
+/// no make reaches the Gate's send (G19).
+#[test]
+fn the_make_is_declared_never_sent_again() {
+    assert_eq!(crate::declaration().never_sent_again, vec![(crate::server_port::PORT, crate::server_port::MAKE)]);
+}
+
 #[test]
 fn the_declaration_fills_one_port_and_its_two_keys_are_risky_at_one_place() {
     let d = crate::declaration();
@@ -373,7 +382,8 @@ fn the_declaration_fills_one_port_and_its_two_keys_are_risky_at_one_place() {
     assert!(d.files.iter().any(|f| f.path == "skills/setup/SKILL.md"), "the setup skill is declared");
     let text = std::str::from_utf8(crate::declaration::SETUP_SKILL).unwrap();
     assert!(["nativemail.server", "nativemail.domain", "server_login", "nativemail.provision", "nativemail.prove"].iter().all(|n| text.contains(n)));
-    assert!(d.kinds.is_empty() && d.jobs.is_empty() && d.hooks.is_empty());
+    // One kind: the row per make key (no address, no name); no job, no hook.
+    assert!(d.kinds.iter().map(|k| k.name.clone()).eq([crate::kinds::MAKE]) && d.jobs.is_empty() && d.hooks.is_empty());
 }
 
 /// Old `split_email_address` and `normalize_domain`: the address reads as the old driver read it, so one mailbox

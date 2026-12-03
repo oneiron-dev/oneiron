@@ -1,5 +1,27 @@
 # pack-outcome-attribution: notes of the first build and its mends (the spine, on the pure modules of the pre-port)
 
+## The follow-up run on landing 70 (the landed pack; need BIND-CALLER-VIEW answered)
+
+- `tasks.ask` from `attribution.retire.propose` may be held; its request is made from the judgment rows in `evidence`
+  and the `attribution.use` rows that select them. Landing 70 reads a row a body names in `ActInput::binds` through
+  the CALLER's view and shows it on the ask (`OpenAskSeen::named`: the key and the version the caller was shown). The
+  call now names, beside the question's row (absent at its ask): every `attribution.judgment` row of the evidence and
+  every `attribution.use` row of the version asked about whose run is one of those judged tries (by the try's id or its
+  task's, as `skills_of_run` selects them). A label or a withdraw of one of them between the ask and the yes: the yes
+  runs no question. Nothing named in the frame is owed any more.
+- NOT named, and why (no need filed; a reader may judge): a judgment written AFTER the ask (its key is not known at the
+  ask; the question's own row, named absent, still holds one question); the `tasks` entity row of a judged try (an
+  archive of the task between the ask and the yes takes the judgment out of the evidence; a row of the Memory's entity
+  table, not of this pack); the Settings `attribution.retire.under` and `attribution.retire.after` (read at the ask).
+- Doors, each run red before the mend: `skills::an_agents_held_propose_shows_its_judgments_and_their_uses_on_the_ask`,
+  `skills::a_judgment_labelled_again_between_the_held_ask_and_the_yes_sends_no_question`,
+  `skills::a_judgment_withdrawn_between_the_held_ask_and_the_yes_sends_no_question`. An agent's held re-ask after an
+  answered ask still asks once with the evidence named
+  (`skills::an_agents_held_re_ask_after_a_withdrawn_ask_is_asked_and_not_refused_for_its_named_row`, unchanged, green).
+- `core.calling_pack()` (landing 70): these notes name no lack of the calling pack. THE FILLER'S VIEW (below) is a
+  limit of whose view the filler of `skills.rank` reads with (the act's actor), which the calling pack does not answer;
+  the hearing entry is told by the core, not called by a pack. Nothing built for it.
+
 ## The fourth mend (after the fourth reading: its HIGH and MED at retire.rs 86-91, and the LOW at retire.rs 63)
 
 - The question's key holds the call's PLACE (skill, executor, type, place, the answered ask it follows). Its row and
@@ -40,10 +62,8 @@
   the question's row is ABSENT at every ask, the one form of a named row the Gate on this tree takes from a held
   `tasks.ask`: an agent's held re-ask after a settled or withdrawn ask is no longer refused
   `gate.named_row_not_seen`, and of two held proposes the second yes still runs nothing.
-- Still owed, need BIND-CALLER-VIEW (the merge of `rebuild` at 3ec2e297 brought no caller's view; the Gate still
-  reads a named row through the held verb's view, core-gate call/held.rs `naming` at the call of `judged.view`):
-  every `attribution.judgment` row in `evidence` and every `attribution.use` row that selects them, named in
-  `ActInput::binds`. Until then a judgment changed between the ask and the yes still runs the question.
+- Owed then, need BIND-CALLER-VIEW: the judgments and uses of the evidence in `ActInput::binds`. Named since the
+  follow-up run on landing 70 (above).
 - NOT DONE (the minutes): a propose that runs again after its `tasks.ask` was applied (`DoneNotAtHand`) writes
   `ask: None`, and that row stands for good. Since the key chain it is never written over a row that names an ask
   (the key written is absent in the run's view), but no new question goes out at that key after it. (The place of
@@ -59,9 +79,7 @@
   goes out and the row names the new ask. An ask the caller cannot read still stands.
 - `tasks.ask` from `attribution.retire.propose` may be held (an agent's call): its frame names the question's row in
   `ActInput::binds` (absent at the ask), so of two proposes held at once the second yes runs nothing once the first
-  one's question stands. The judgments and the uses the request is made from are NOT named: the Gate reads a named
-  row through the held verb's view (`tasks.ask`'s) and refuses a row of this pack `gate.named_row_not_seen`
-  (need BIND-CALLER-VIEW). Until it lands, a judgment or a use changed between the ask and the yes still runs it.
+  one's question stands. (The judgments and uses the request is made from are named since landing 70, above.)
 - `tasktype.of` reads its place from its input: its frame names the outcome row's place again, so a judgment carries
   its task's type (proved with the real pack task-types installed).
 - The rank clause of sentence 5 left its proof (its assertion could not fail): PART.
@@ -93,7 +111,7 @@
 - THE HELD CALL: `tasks.ask` from `attribution.retire.propose` may be held (it declares a loss) and its request is made
   from the judgment rows in `evidence` (their count is in `what`, and the ask is decided from their estimate). The
   first build's hand-in said it carried no row's content: wrong. `ActInput::binds` does not stand in core-pack-api in
-  this tree, so THIS CALL OWES `binds = evidence`; it is set on the frame when the field lands.
+  this tree, so THIS CALL OWES `binds = evidence`; it is set on the frame when the field lands. (Set since landing 70.)
 - A SPLIT BY HAND: `LabelArgs` gains `shares` at its END (the first form, ending at `label`, still calls): each label
   of the try's lane once, above zero, summing to 1,000 (`attribution.shares_not_one`). A split of a lapse (700) and a
   defect (300) moves the executor's estimate by 700 alone; a changed preference share folds into no estimate (a unit
@@ -174,7 +192,7 @@
 | 6 | an erase of a judged source seals the judgment and the estimate is rebuilt without it; a delete of the skill takes its estimate | PART: the erase of the task takes the judgment with the body switched off and the estimate is read again without it; the judgment is TAKEN, not SEALED for the Owner to open: NOT PASSED on "seals", ATTR-SEAL-ON-ERASE. An erase of a result alone, body off: ATTR-PLAIN-SOURCE. The erase of a version's load takes its use (body off; against the fixture). A delete of the skill: G85. An archive of the task keeps the judgment and a person's label outlives the restore | `gate::an_erase_of_the_judged_outcome_takes_its_judgment_with_the_body_switched_off_and_the_estimate_is_read_again_without_it`; `gate::an_archive_of_a_judged_try_keeps_its_judgment_and_a_persons_label_outlives_the_restore`; `skills::an_erase_of_a_versions_load_takes_its_use_and_no_row_of_this_pack_names_the_version_after` |
 | 7 | a lesson waits; the agent cannot accept it; after an Owner accepts it loads for that agent only | NOT PASSED: G99 and ATTR-LESSON-SUBJECT (the lesson's verbs are not declared until then) | none |
 | 8 | three like corrections make a pattern: a candidate in `skills`, a proposed style in `persona` | NOT PASSED: waits for correction-record's settlements and for the pack skills; the miner is not built (`patterns`, `substitutions` are ported, pure) | none |
-| 9 | money: the judge's question holds below the typed path; owner locked out: a high estimate widens no Grant, under the floor one question to the holders of `skills.archive`, nothing archived | PART: money NOT PASSED, G9 and MW-1. Under the floor ONE question through `tasks.ask` (one while it stands, even as the evidence grows; a new one once it is settled or withdrawn, for the Owner and for an agent's held re-ask; a new one for the Owner once the answered ask is archived or erased, and only on tasks' `tasks.no_such_task` at a place that holds the ask's: any other answer stands; one question for each place, each asked once; still askable after the erase of a judged try; of two held proposes one question), and the REAL version of the landed pack skills stays in use; the pack asks no archive power: PASSED. "To the holders of `skills.archive`": NOT PASSED, the question goes to the Owners (`core.owners()`): a body is told no holder of a power (G64). A judgment or use changed between a held ask and its yes: NOT PASSED, BIND-CALLER-VIEW | `skills_real::under_the_floor_one_question_goes_out_and_the_real_version_stays_in_use`; `skills::under_the_floor_one_question_goes_to_the_owners_and_nothing_is_archived`; `skills::an_erase_of_one_judged_try_leaves_the_question_of_that_version_askable`; `skills::after_the_stored_ask_is_withdrawn_a_new_propose_asks_a_new_question`; `skills::of_two_held_proposes_the_second_yes_runs_nothing_once_the_first_ones_question_stands`; `skills::an_agents_held_re_ask_after_a_withdrawn_ask_is_asked_and_not_refused_for_its_named_row`; `skills::after_the_stored_ask_is_withdrawn_and_archived_the_owners_propose_asks_again`; `skills::after_the_stored_ask_is_withdrawn_and_erased_the_owners_propose_asks_again`; `skills::the_owners_question_at_home_and_at_a_facet_inside_it_is_asked_once_for_each_place_and_follows_its_own_ask`; `body::retire::tests::a_stored_ask_is_gone_only_when_tasks_refuses_it_as_no_such_task_and_every_other_answer_stands` |
+| 9 | money: the judge's question holds below the typed path; owner locked out: a high estimate widens no Grant, under the floor one question to the holders of `skills.archive`, nothing archived | PART: money NOT PASSED, G9 and MW-1. Under the floor ONE question through `tasks.ask` (one while it stands, even as the evidence grows; a new one once it is settled or withdrawn, for the Owner and for an agent's held re-ask; a new one for the Owner once the answered ask is archived or erased, and only on tasks' `tasks.no_such_task` at a place that holds the ask's: any other answer stands; one question for each place, each asked once; still askable after the erase of a judged try; of two held proposes one question), and the REAL version of the landed pack skills stays in use; the pack asks no archive power: PASSED. "To the holders of `skills.archive`": NOT PASSED, the question goes to the Owners (`core.owners()`): a body is told no holder of a power (G64). A judgment or use labelled again or withdrawn between a held ask and its yes runs no question, and the ask shows the rows it names: PASSED (landing 70) | `skills_real::under_the_floor_one_question_goes_out_and_the_real_version_stays_in_use`; `skills::under_the_floor_one_question_goes_to_the_owners_and_nothing_is_archived`; `skills::an_erase_of_one_judged_try_leaves_the_question_of_that_version_askable`; `skills::after_the_stored_ask_is_withdrawn_a_new_propose_asks_a_new_question`; `skills::of_two_held_proposes_the_second_yes_runs_nothing_once_the_first_ones_question_stands`; `skills::an_agents_held_propose_shows_its_judgments_and_their_uses_on_the_ask`; `skills::a_judgment_labelled_again_between_the_held_ask_and_the_yes_sends_no_question`; `skills::a_judgment_withdrawn_between_the_held_ask_and_the_yes_sends_no_question`; `skills::an_agents_held_re_ask_after_a_withdrawn_ask_is_asked_and_not_refused_for_its_named_row`; `skills::after_the_stored_ask_is_withdrawn_and_archived_the_owners_propose_asks_again`; `skills::after_the_stored_ask_is_withdrawn_and_erased_the_owners_propose_asks_again`; `skills::the_owners_question_at_home_and_at_a_facet_inside_it_is_asked_once_for_each_place_and_follows_its_own_ask`; `body::retire::tests::a_stored_ask_is_gone_only_when_tasks_refuses_it_as_no_such_task_and_every_other_answer_stands` |
 
 The four every pack owes: installed and used with no step by hand (sentence 1's test); close, reopen, tick, once
 (sentence 4's); a second reader who must not see (sentence 5's); an erase with the body switched off (sentence 6's).
@@ -209,7 +227,7 @@ answered ask it follows, and nothing else of a person. The result rows themselve
 - The two LOW lines of the second reading: the doer of a try read as the holder of THAT try (judge.rs, `doers_read`
   reads the holder now); the witness's scan of `tasks.result` bound to the load's place (witness.rs). Also its LOW:
   a use witnessed while the try runs is refused `attribution.doer_unknown` until the try ends (fails closed).
-- The binds of the judgments and uses of a held question: need BIND-CALLER-VIEW.
+- The binds of the judgments and uses of a held question: named since landing 70 (BIND-CALLER-VIEW answered).
 - The third reading's LOWs: `DoneNotAtHand` writes `ask: None` (a row that stands for good); the second reading's LOWs
   at judge.rs 203 and witness.rs 50-56 (above). (The key's place is mended in the fourth mend.) The fourth reading's
   LOW at retire.rs 91 (no test that a caller who is not an Owner still sees an archived ask stand) was not in this run.
