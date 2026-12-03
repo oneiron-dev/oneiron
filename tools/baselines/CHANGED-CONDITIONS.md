@@ -425,3 +425,10 @@ its entry in the vault's activity log.
   the raw stored bytes by `first_pattern_in` now NAMES the phrase (its framing-blind finder of recovery phrases reads no
   framing); before, the test asserted that the framing hid it there. The phrases of this test and of
   `a_positional_phrase_is_named_after_a_printable_field_an_id_or_a_number` are now made from their entropy.
+- core-memory `third_pass::the_third_pass_adds_its_kind_words_and_work_to_the_one_lists`: Memory's one list of words
+  holds 25, not 24: `memory.children_need_a_pick` (need TASK-DEL) refuses the delete or erase of a parent asked with
+  no pick for its children.
+- core-memory `unknown_reading::a_row_one_write_made_from_a_source_in_two_states_opens_when_written_again_from_one_at_the_higher_band`:
+  a put again of a plain row REPLACES its sources (need CHID-N8): the summary the write at 40 named is no source of
+  the card written again from the note alone; before, "no source is shed". A source named again still keeps the
+  highest band any write read it at.

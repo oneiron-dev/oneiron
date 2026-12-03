@@ -796,6 +796,16 @@ pub struct Declaration {
     /// It can NOT: stop a look-up, take back a request that left, or give back a hold (not confirmed is never zero).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub never_sent_again: Vec<(Name, Name)>,
+    /// Entity kinds of this pack's own whose entities name their parent (an entity of the same kind, by its id in
+    /// hex) in one of their fields, each as (kind, field) (need TASK-DEL). A delete or erase of such an entity
+    /// takes the caller's pick for its children: the whole subtree goes with it, or the children are handed to its
+    /// parent; a parent asked with no pick is refused (`memory.children_need_a_pick`), a leaf goes at once. A kind
+    /// not named here is deleted and erased as before. A declaration that names none keeps the bytes and the pin
+    /// it had before this item existed.
+    /// It can NOT: name a kind of the core's or of another pack (such an entry marks nothing), reach an entity of
+    /// another kind, or widen who may delete or erase: each row below is judged as its own delete or erase.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parent_fields: Vec<(Name, String)>,
 }
 
 /// A kind of work a pack declares (need G4; DESIGN.md 3.15 Run, direction D4: "a run can be cut at any point and
@@ -862,6 +872,7 @@ impl Declaration {
             agents: Vec::new(),
             named_by_callers: Vec::new(),
             never_sent_again: Vec::new(),
+            parent_fields: Vec::new(),
         }
     }
 
@@ -923,6 +934,7 @@ impl Declaration {
         d.agents.sort_by(|a, b| a.name.cmp(&b.name));
         d.named_by_callers.sort();
         d.never_sent_again.sort();
+        d.parent_fields.sort();
         d
     }
 
