@@ -61,7 +61,8 @@ impl BookingBody {
         Ok(done(&EventTypeStored { event_type, created }, batch))
     }
 
-    /// `booking.page.put`: a page and the event types it offers; each must be shown at the call's place.
+    /// `booking.page.put`: a page and the event types it offers; each must be shown at the call's place. A put of a
+    /// published page takes it back.
     pub(super) fn page_put(&self, call: &Call, args: PagePut) -> Result<Answer, Refusal> {
         let terms = args.terms;
         check_page_terms(&terms)?;
@@ -82,8 +83,17 @@ impl BookingBody {
             written_from: Vec::new(),
         };
         let (EntityId(page), batch) = call.core.memory().put_entity(call.view, self.kind(&kinds::PAGE), &written, new)?;
-        let published = read_row::<PageStateRow>(call, &page_state_key(page)).is_some_and(|(_, state)| state.published);
-        Ok(done(&PageStored { page, published }, batch))
+        // A put of a PUBLISHED page takes it back in the same commit: its token opens nothing any more, and the
+        // terms as they stand now are served only by a new publish (the guarded verb, as the first). The answer
+        // says so: after a put a page is never published.
+        let was_published = read_row::<PageStateRow>(call, &page_state_key(page)).is_some_and(|(_, state)| state.published);
+        let batch = if was_published {
+            let taken_back = PageStateRow { published: false, token_digest: None, changed_at: call.now(), pinned: Vec::new() };
+            batch.put(row(call, page_state_key(page), kinds::PAGE_STATE, &taken_back)?)
+        } else {
+            batch
+        };
+        Ok(done(&PageStored { page, published: false }, batch))
     }
 
     /// `booking.page.publish`: from now a press that proves the page's token is served. The token is answered

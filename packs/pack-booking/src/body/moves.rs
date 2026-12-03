@@ -76,19 +76,22 @@ impl BookingBody {
         // pair the first confirm issued: nothing is minted twice, and no row keeps a token.
         let cancel_token = revision_token(&ask.hold_token, "cancel");
         let move_token = revision_token(&ask.hold_token, "move");
-        // (1) A press again re-presents the same hold token and lands on the RECORDED first answer, found by the
-        // hold token's digest among the booking's own rows (old `transition.rs` 314 to 334): the revision the
-        // confirm recorded, whatever moved the event since, and also after the hold's own row was swept.
-        if let Some((event, first_revision)) = self.booking_of_hold(call, ask.page, digest) {
+        // (2) Holds are keyed by the session, so a token taken from another session finds no live hold; a token that
+        // is not this hold's finds none either.
+        let key = hold_key(ask.page, ask.session);
+        let live = read_row::<HoldRow>(call, &key).map(|(_, hold)| hold).filter(|hold| hold.token_digest == digest && !hold.confirmed);
+        // (1) No live hold answers the token: a press again of a hold that became a booking lands on the RECORDED
+        // first answer, found by the hold token's digest among the booking's own rows (old `transition.rs` 314 to
+        // 334): the revision the confirm recorded, whatever moved the event since, and also after the hold's own row
+        // was swept or replaced by the session's next hold. A first confirm never takes this look-up; a token that
+        // opens nothing ends here in the one word.
+        let Some(hold) = live else {
+            let (event, first_revision) = self.booking_of_hold(call, ask.page, digest).ok_or_else(gone)?;
             let again = Confirmed { outcome: PressOutcome::Done, booking: Some(event), revision: first_revision, cancel_token: Some(cancel_token), move_token: Some(move_token), alternatives: Vec::new() };
             return Ok(done(&again, Batch::new()).ending_in(receipts::CONFIRMED));
-        }
-        // (2) Holds are keyed by the session, so a token taken from another session finds no row at all; a token
-        // that is not this hold's finds the same word. Nothing confirms on a lapsed hold (BOOK-I1), nor on one
-        // whose booking is gone.
-        let key = hold_key(ask.page, ask.session);
-        let (_, hold) = read_row::<HoldRow>(call, &key).ok_or_else(gone)?;
-        if hold.token_digest != digest || hold.confirmed || is_expired(call.now(), hold.expires_at) {
+        };
+        // Nothing confirms on a lapsed hold (BOOK-I1).
+        if is_expired(call.now(), hold.expires_at) {
             return Err(gone());
         }
         if ask.booker.trim().is_empty() || ask.booker.len() > BOOKER_CEILING {

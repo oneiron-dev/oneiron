@@ -102,9 +102,10 @@ fn a_confirm_or_a_move_whose_wall_time_is_not_its_slot_is_refused_before_any_eve
 }
 
 /// A press again of a confirmed hold is answered what the confirm RECORDED, found by the hold token's digest: the
-/// first revision although a move raised the event's since, and also after the sweep deleted the hold's own row.
+/// first revision although a move raised the event's since, also after the session's next hold replaced the hold's
+/// row, and after the sweep deleted it.
 #[test]
-fn a_press_again_is_answered_the_revision_the_confirm_recorded_after_a_move_and_after_its_hold_was_swept() {
+fn a_press_again_is_answered_the_revision_the_confirm_recorded_after_a_move_after_the_sessions_next_hold_replaced_its_hold_and_after_the_sweep() {
     let mut vault = vault();
     let page = published_page(&mut vault);
     let day = tomorrow(&vault);
@@ -115,6 +116,10 @@ fn a_press_again_is_answered_the_revision_the_confirm_recorded_after_a_move_and_
     let moved: Moved = vault.owner(verbs::RESCHEDULE, &move_ask(event, first.move_token.as_deref(), day + 13 * HOUR), home());
     assert!(moved.revision > first.revision, "the move raised the revision");
     assert_eq!(confirm(&mut vault, &page, "ada", &held, nine), first, "the recorded first answer, not today's revision");
+    // The session takes its next hold: the hold's row now keeps another token's digest. The first token still
+    // answers the first booking.
+    hold(&mut vault, &page, "ada", day + 15 * HOUR);
+    assert_eq!(confirm(&mut vault, &page, "ada", &held, nine), first, "answered after the session's next hold replaced the row");
     // The sweep (once an hour) deletes the hold's row; the press again is still answered.
     vault.tick_after(3_600_000);
     vault.ticks(3);
@@ -145,7 +150,8 @@ fn an_edit_of_an_offered_event_type_or_of_a_published_page_opens_nothing_until_a
     let held = hold(&mut vault, &fresh, "bob", nine + HOUR);
     // The page is edited: another type takes the place of the first. The page opens nothing until its new publish.
     let other = event_type(&mut vault, &terms("other-hour"));
-    let _: PageStored = vault.owner(verbs::PAGE_PUT, &PagePut { terms: PageTerms { key: "office-hours".to_owned(), display_name: "Office hours".to_owned(), event_types: vec![other], invite_from: None } }, home());
+    let edited: PageStored = vault.owner(verbs::PAGE_PUT, &PagePut { terms: PageTerms { key: "office-hours".to_owned(), display_name: "Office hours".to_owned(), event_types: vec![other], invite_from: None } }, home());
+    assert!(!edited.published, "the put of a published page takes it back, and its answer says so");
     assert_eq!(refusal_word(vault.owner_answer(verbs::CONFIRM, &confirm_ask(&fresh, "bob", &held, nine + HOUR), home())), words::PAGE_GONE.as_str(), "an edited page needs a new publish");
     let last: Published = vault.owner(verbs::PAGE_PUBLISH, &PageRef { page: page.page }, home());
     let last = Page { page: page.page, token: last.page_token, event_type: page.event_type };
