@@ -508,11 +508,10 @@ fn erased_person(gate: &Gate, unit: &Unit) -> Option<core_people::PersonId> {
 /// Replica's answer for one unit on the run's view, with the two things the Gate adds: a
 /// `run.work` row is settled by Run's rule, not merged by Replica's (run-9); and a row that names
 /// large bytes this machine lacks takes them from the sending machine first (`core_replica::bytes`,
-/// the exchange in order), so that it lands with them or not at all. Gives the answer and the bytes
-/// gathered for it; none when the row waits for its bytes (this receive has no way to ask).
+/// the exchange in order), so that it lands with them or not at all. Gives the answer and the hashes
+/// of the parts staged for it; none when the row waits for its bytes (this receive has no way to ask).
 /// Each part is staged in the Store (sealed on the disk) the moment it is whole and dropped from working memory,
-/// so a row holds at most one part in memory, never all; the hashes of the parts staged are given with the answer,
-/// and when there is no answer they are taken back here.
+/// so a row holds at most one part in memory, never all; when there is no answer the parts are taken back here.
 fn judge(gate: &mut Gate, r: &RowRun, unit: &Unit, cx: &Receiving, ask: &mut Option<AskSender<'_>>) -> Result<Option<(Taken, Vec<BlobHash>)>, Refusal> {
     let mut staged = Vec::new();
     let judged = judge_staging(gate, r, unit, cx, ask, &mut staged);
