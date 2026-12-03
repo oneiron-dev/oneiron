@@ -55,10 +55,10 @@ pub fn declaration() -> Declaration {
 
 /// The table of outside requests. A maker's own address is read from the row an Owner bound (a host known only
 /// at run time): with the maker's token it leaves to the destination the token's binding names, and no row here
-/// can name it. The code host's two shapes are known and declared (ruling (b): its terms are not policed).
+/// can name it. The code host's shape for filing an issue is known and declared (ruling (b): its terms are not
+/// policed). The read of a maker's issues is not built, so its shape is not declared.
 fn declared_requests() -> RequestTable {
-    let shape = |method: &str, class: RequestClass| RequestShape { host: CODE_HOST.into(), method: method.into(), path: "/repos/*/*/issues".into(), class };
-    RequestTable { shapes: vec![shape("POST", RequestClass::Send), shape("GET", RequestClass::Read)] }
+    RequestTable { shapes: vec![RequestShape { host: CODE_HOST.into(), method: "POST".into(), path: "/repos/*/*/issues".into(), class: RequestClass::Send }] }
 }
 
 /// The kinds, each with what it is erased with.

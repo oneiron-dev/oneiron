@@ -76,9 +76,20 @@ fn routes(far: &Arc<Mutex<Far>>) -> Vec<Route> {
     })]
 }
 
+/// A maker's own inbox: a host the pack's request table does not name.
+pub const INBOX_HOST: &str = "maker-inbox.example";
+pub const INBOX_PATH: &str = "/v1/feedback";
+
+/// A maker's inbox as the old open inbox answers a landed body: 202 and `{"received": true}`
+/// (old `crates/oneiron-server/src/api/feedback_inbox.rs`).
+fn inbox_routes() -> Vec<Route> {
+    vec![Route::new("POST", INBOX_PATH, |_: &Seen| Answer::new(202, json!({ "received": true }).to_string()))]
+}
+
 pub struct Vault {
     vault: proofs_host::Vault,
     pub service: Service,
+    pub inbox: Service,
     pub far: Arc<Mutex<Far>>,
     pub held: shelf::Held,
 }
@@ -109,6 +120,7 @@ impl Vault {
     pub fn installed() -> Vault {
         let far = Arc::new(Mutex::new(Far::default()));
         let service = Service::start(routes(&far));
+        let inbox = Service::start(inbox_routes());
         let held = shelf::Held::default();
         let (shelf_decl, shelf_body) = shelf::shelf(&held);
         let build = Build::default()
@@ -117,18 +129,19 @@ impl Vault {
             .with_pack(pack_hubs::declaration(), pack_hubs::body())
             .with_pack(shelf_decl.clone(), shelf_body)
             .with_pack(declaration(), body())
-            .reaching(CODE_HOST, &service);
+            .reaching(CODE_HOST, &service)
+            .reaching(INBOX_HOST, &inbox);
         let mut vault = proofs_host::Vault::open(build);
         for declaration in [pack_tasks::declaration(), pack_self_heal::declaration(), pack_hubs::declaration(), shelf_decl, declaration()] {
             vault.install(&declaration);
         }
         vault.never_ask_for_reversible_work();
-        Vault { vault, service, far, held }
+        Vault { vault, service, inbox, far, held }
     }
 
     /// Closes the vault and opens its folders again; the code host's name leads to the service as before.
     pub fn reopen(&mut self) {
-        self.vault.build = self.vault.build.clone().reaching(CODE_HOST, &self.service);
+        self.vault.build = self.vault.build.clone().reaching(CODE_HOST, &self.service).reaching(INBOX_HOST, &self.inbox);
         self.vault.reopen();
     }
 
@@ -158,6 +171,15 @@ impl Vault {
         let bindings = [verbs::SEND, verbs::RETRY, verbs::INTERVIEW_SETTLE].map(|purpose| Binding { account: maker, destination: Destination { host: CODE_HOST.into(), subdomains: false }, purpose }).to_vec();
         let kept: PutDone = self.owner(Name::new("secret.put"), &PutArgs { bindings, placement: Placement::BearerHeader, paid: false, value: TOKEN.to_vec() }, core_vault::log::log_place());
         let bound: MakerMoved = self.owner(verbs::MAKER_BIND, &MakerBind { maker, host: CODE_HOST.into(), path: ISSUES_PATH.into(), login: Some(kept.secret.0), encrypted: true }, home());
+        assert!(bound.bound);
+    }
+
+    /// The Owner binds the maker at its own inbox instead: a host no row of the request table names, with the
+    /// maker's token bound to that host for the send.
+    pub fn bind_maker_at_its_inbox(&mut self, maker: Id) {
+        let bindings = vec![Binding { account: maker, destination: Destination { host: INBOX_HOST.into(), subdomains: false }, purpose: verbs::SEND }];
+        let kept: PutDone = self.owner(Name::new("secret.put"), &PutArgs { bindings, placement: Placement::BearerHeader, paid: false, value: TOKEN.to_vec() }, core_vault::log::log_place());
+        let bound: MakerMoved = self.owner(verbs::MAKER_BIND, &MakerBind { maker, host: INBOX_HOST.into(), path: INBOX_PATH.into(), login: Some(kept.secret.0), encrypted: true }, home());
         assert!(bound.bound);
     }
 

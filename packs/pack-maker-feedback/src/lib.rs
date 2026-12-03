@@ -27,6 +27,7 @@ pub mod issue_signature;
 pub mod near_duplicates;
 pub mod replay_sources;
 pub mod report_route;
+pub mod text_filter;
 pub mod verbatim_spans;
 
 #[cfg(test)]

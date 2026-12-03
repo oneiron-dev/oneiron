@@ -282,3 +282,44 @@ fn an_issue_erased_while_its_bundles_send_waits_for_the_yes_is_not_sent_by_a_lat
     let left = vault.tables_holding(NOTE.as_bytes());
     assert!(left.is_empty(), "no stored row keeps the note's words: {left:?}");
 }
+
+/// A maker's own inbox is a host no row of the request table names (a host read from a row). With the maker's
+/// token the request leaves to the destination the token's binding names: the kept bytes arrive as they are,
+/// and the inbox's answer proves the taking.
+#[test]
+fn a_send_to_a_makers_own_inbox_with_its_token_carries_the_kept_bytes_as_they_are() {
+    let mut vault = Vault::installed();
+    let kept = vault.with_a_preview(None);
+    vault.bind_maker_at_its_inbox(kept.maker);
+    let shown = vault.read_bundle(None, kept.previewed.bundle);
+    let mut frame = Vault::send_frame(&SendArgs { bundle: kept.previewed.bundle, digest: kept.previewed.digest.clone() }, kept.previewed.bundle);
+    frame.recipients[0].address = format!("https://{INBOX_HOST}{INBOX_PATH}");
+    let answer = vault.call(None, verbs::SEND, frame, home());
+    assert!(matches!(answer, CallAnswer::Done { .. }), "{answer:?}");
+    let (receipts, refusals) = vault.ticks_and_refusals(6);
+    let seen = vault.inbox.seen();
+    assert_eq!(seen.len(), 1, "one request at the maker's inbox: {:?} {refusals:?}", receipts.iter().map(|r| (r.verb.to_string(), r.end, r.word.clone())).collect::<Vec<_>>());
+    assert_eq!((seen[0].method.as_str(), seen[0].path.as_str(), seen[0].header("content-type")), ("POST", INBOX_PATH, Some("application/msgpack")));
+    assert_eq!(seen[0].body, shown.bytes, "the bytes that left are the bytes shown");
+    assert_eq!(seen[0].header("authorization"), Some("Bearer stand-in-token-0001"));
+    assert_eq!(vault.sends_seen(), 0, "nothing went to the code host");
+    assert_eq!(vault.state_of(kept.previewed.bundle), DeliveryState::Sent);
+}
+
+/// Today's limit, need G19: without a token a request to a host no row of the request table names does not
+/// leave. The send is refused at its call, nothing is journalled, and the bundle can still be sent once a token
+/// is bound.
+#[test]
+fn today_a_send_without_a_token_to_a_host_no_row_names_is_refused_and_nothing_leaves() {
+    let mut vault = Vault::installed();
+    let kept = vault.with_a_preview(None);
+    let bound: MakerMoved = vault.owner(verbs::MAKER_BIND, &MakerBind { maker: kept.maker, host: INBOX_HOST.into(), path: INBOX_PATH.into(), login: None, encrypted: true }, home());
+    assert!(bound.bound);
+    let mut frame = Vault::send_frame(&SendArgs { bundle: kept.previewed.bundle, digest: kept.previewed.digest.clone() }, kept.previewed.bundle);
+    frame.recipients[0].address = format!("https://{INBOX_HOST}{INBOX_PATH}");
+    let refusal = refused(vault.call(None, verbs::SEND, frame, home()));
+    assert_eq!(refusal.word.as_str(), "gate.request_not_declared", "{}", refusal.why);
+    vault.ticks_and_refusals(4);
+    assert!(vault.inbox.seen().is_empty(), "nothing left");
+    assert_eq!(vault.state_of(kept.previewed.bundle), DeliveryState::Previewed, "the bundle waits as it was");
+}
