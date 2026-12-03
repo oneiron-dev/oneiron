@@ -142,6 +142,40 @@ pub fn put_record_in_batch(view: &dyn View, side: SideRows<'_>, shown: IsShown<'
     crate::moves::put_record_read(view, kind, cx, new, &|written_from| lineage_read(&reading, written_from, &plain))
 }
 
+/// [`crate::put_entity_with_claims_admitted`] for an entity written FROM a row of the calling pack's own plain table
+/// that stands (need SI-ENTITY-FROM-OWN-ROW: a document written from its import source row). Each source is read and
+/// refused as [`put_table_row_in_batch_judged`] reads a source that stands: a plain one of a kind `own_kind` refuses
+/// is `memory.source_not_memory`, one `shown` does not give is `memory.source_not_shown`. The entity's lineage names
+/// the row at the band every plain row is judged at, with that row's own sources, so only the row's readers read the
+/// entity and an erase of the row (or of a source of it) takes the entity. Every other rule is the entity door's.
+/// It can NOT reach: a row the reader is not shown, a row of another pack's kind, a source the same act puts.
+#[allow(clippy::too_many_arguments)]
+pub fn put_entity_with_claims_from_own_rows(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, could_see: &dyn Fn(Option<&Name>, &Place) -> bool, sees_reading: SeesReading<'_>, own_kind: &dyn Fn(&Name) -> bool, admits: crate::moves::AdmitsImport<'_>, kind: &KindDecl, cx: &WriteContext, new: crate::NewEntity, claims: Vec<(&KindDecl, crate::NewClaim)>) -> Result<(crate::EntityId, Vec<crate::ClaimId>, Batch), Refusal> {
+    let key = crate::entity_key(crate::entity_id(&kind.name, &new.origin));
+    let (reading, _, plain) = read_in_batch(view, side, shown, sees_reading, own_kind, cx, &key, &new.written_from, &Batch::new())?;
+    crate::body_moves::entity_with_claims(view, side, Some(side), shown, could_see, admits, kind, cx, new, claims, &|from| lineage_read(&reading, from, &plain))
+}
+
+/// [`crate::put_edge`] for an edge between two entities of the calling pack's own kinds that the SAME batch puts, or
+/// that stand and `shown` gives (need SI-EDGE: a note's link to another note, imported with both). The edge is written
+/// FROM both ends (and `new.written_from`), each read as [`put_table_row_in_batch_judged`] reads a source, so only a
+/// reader of both ends reads the edge, and an erase of either end takes it. Refused `memory.source_not_shown`: an end
+/// that is no entity of a kind `own_kind` holds, or one `batch` does not put and `shown` does not give; every other
+/// refusal is a source's of [`put_table_row_in_batch_judged`], or `put_edge`'s. It can NOT reach: a row the reader is
+/// not shown, an entity of another pack's kind, a looser reading of an end than `batch` writes.
+#[allow(clippy::too_many_arguments)]
+pub fn put_edge_in_batch(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, sees_reading: SeesReading<'_>, own_kind: &dyn Fn(&Name) -> bool, kind: &KindDecl, cx: &WriteContext, mut new: crate::NewEdge, batch: &Batch) -> Result<Batch, Refusal> {
+    let key = crate::edge_key(new.from, new.to, &new.relation);
+    let ends = [crate::entity_key(new.from), crate::entity_key(new.to)];
+    new.written_from = ends.iter().chain(&new.written_from).cloned().collect::<BTreeSet<RowKey>>().into_iter().collect();
+    let (reading, in_batch, plain) = read_in_batch(view, side, shown, sees_reading, own_kind, cx, &key, &new.written_from, batch)?;
+    let given = |source: &RowKey| in_batch.contains(source) || shown(source);
+    if !new.written_from.iter().all(given) || !ends.iter().all(|end| reading.get(end).is_some_and(|row| own_kind(&row.kind))) {
+        return Err(not_shown());
+    }
+    crate::moves::put_edge_read(&reading, kind, cx, new, &|from| lineage_read(&reading, from, &plain))
+}
+
 /// The reading of the sources of the row at `row` that `batch` puts beside it or that stand in the pack's own plain
 /// table ([`put_table_row_in_batch_judged`] says what it takes and refuses): the reading, the sources `batch` puts,
 /// and the plain sources.

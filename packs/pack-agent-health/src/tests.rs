@@ -59,10 +59,27 @@ fn the_rate_has_its_range_and_a_draw_picks_under_it() {
     assert!(audit::picked(49, 50) && !audit::picked(50, 50));
 }
 
+/// The rate's part over many seals (old `draw_audit`: one uniform sample per seal, picked under the rate): with ONE
+/// fixed stand-in of an act's random bytes, 10,000 seals are picked at about the rate (within 2.5 points, five
+/// standard deviations at worst); the same bytes give each seal the same sample (a run again of the act), and other
+/// bytes give it another, so the seal's id alone tells nobody its pick.
+#[test]
+fn a_draw_picks_about_the_rates_part_of_many_seals_by_the_acts_bytes_and_each_seals_id() {
+    let seals: Vec<Id> = (0u32..10_000).map(|n| Id::of(T, &[b"seal", &n.to_le_bytes()])).collect();
+    let (bytes, other) = ([7u8; 32], [8u8; 32]);
+    for rate in [1u32, 50, 500, 900, 1_000] {
+        let picked = seals.iter().filter(|&&seal| audit::picked(audit::sample_of(&bytes, seal), rate)).count() as i64;
+        assert!((picked - i64::from(rate) * 10).abs() <= 250, "rate {rate}: {picked} of 10,000");
+    }
+    assert!(seals.iter().all(|&seal| audit::sample_of(&bytes, seal) < 1_000 && audit::sample_of(&bytes, seal) == audit::sample_of(&bytes, seal)));
+    let moved = seals.iter().filter(|&&seal| audit::sample_of(&bytes, seal) != audit::sample_of(&other, seal)).count();
+    assert!(moved > 9_900, "other bytes, other samples: {moved}");
+}
+
 proptest! {
-    /// The draw with a random value handed in: a seal is picked at random exactly when its sample falls under the
-    /// rate in force; a doubt is always asked and never takes the seal out of the random audit; with no value handed
-    /// in (HEALTH-RANDOM) nothing is picked at random.
+    /// The draw with a sample handed in: a seal is picked at random exactly when its sample falls under the rate in
+    /// force; a doubt is always asked and never takes the seal out of the random audit; the act that seals, with no
+    /// sample, picks nothing at random.
     #[test]
     fn the_draw_picks_at_random_under_the_rate_and_a_doubt_is_no_escape(needs in proptest::collection::vec(any::<bool>(), 1..8), rate in 1u32..=1000, sample in 0u32..1000) {
         let (for_doubt, at_random) = audit::draw(&needs, rate, Some(sample));

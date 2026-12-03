@@ -149,6 +149,18 @@ pub fn record_key(id: RecordId) -> RowKey {
     RowKey::by_id(TABLE_RECORD, id.0)
 }
 
+/// An edge to put between two entities.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewEdge {
+    pub from: EntityId,
+    pub to: EntityId,
+    pub relation: Name,
+    pub weight: f32,
+    pub place: Place,
+    pub level: u8,
+    pub written_from: Vec<RowKey>,
+}
+
 /// A record to put: immutable evidence.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewRecord {
@@ -497,6 +509,18 @@ pub trait MemoryCalls {
     fn put_record_in_batch(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _new: NewRecord, _batch: &Batch) -> Result<(RecordId, Batch), Refusal> {
         move_not_made("put_record_in_batch")
     }
+    /// Need SI-EDGE: an edge of the calling pack's own kind (a kind in `memory.edge`) between two entities of the
+    /// pack's own kinds that `batch` puts, or that stand and the reader is shown. `batch` is what the act's body has
+    /// so far; the answer is the edge, its lineage and its index entries, to join to `batch`. The edge's lineage
+    /// names both ends (and `new.written_from`), each read as [`MemoryCalls::put_table_row_in_batch`] reads a source,
+    /// so ONLY A READER OF BOTH ENDS reads the edge, and an erase of either end takes it. Refused: an end that is no
+    /// entity of the pack's own kinds, or that `batch` does not put and the reader is not shown
+    /// (`memory.source_not_shown`); every other refusal is that of a source of `put_table_row_in_batch`. It can NOT
+    /// reach: a row the reader is not shown, an entity of another pack's kind, a looser reading of an end than
+    /// `batch` writes. A Memory that does not make it: `memory.move_not_made`.
+    fn put_edge_in_batch(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _new: NewEdge, _batch: &Batch) -> Result<Batch, Refusal> {
+        move_not_made("put_edge_in_batch")
+    }
     /// Deletes the row at `key`, of a kind the calling pack declares, WHOEVER wrote it (the pack's job or a person's
     /// earlier act), with what the kinds in force declare as going with it: one batch the body joins to its own, so
     /// the delete lands in the act's own commit (needs SHARE-PIECE-PURGE, CAL-N3, CE1-N2). One answer,
@@ -652,4 +676,15 @@ mod tests {
         let asked = Query { vector: Some(vec![1.0, 0.0]), vector_space: Some(space), ..plain.clone() };
         assert_ne!(asked, Query { vector_space: None, ..asked.clone() }, "two queries of one vector in two spaces are two questions");
     }
+}
+
+/// What a delete or an erase of an entity with children does with them (need TASK-DEL). One definition, named by
+/// `core-memory` and `core-pack-api` alike.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChildPick {
+    /// The whole subtree goes with it, in the same commit: each row below is in the statement, judged as its own.
+    Cascade,
+    /// Each child's parent becomes the deleted one's parent, or none: the children are written again, not taken.
+    /// Only a parent of the same kind that stands and that the caller is shown is handed them.
+    Promote,
 }

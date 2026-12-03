@@ -229,10 +229,14 @@ pub mod words {
     pub const NOT_BUILT: Name = Name::new("tasks.not_built");
     /// The task's brief has no revision of that number.
     pub const NO_SUCH_REVISION: Name = Name::new("tasks.no_such_revision");
+    /// The tracker's revise named an edit number the task has moved past (or none): its reason names the number it
+    /// expected and the number found; nothing is written (old `task_verb/linear_store.rs`, `Conflict`).
+    pub const MOVED_SINCE_READ: Name = Name::new("tasks.moved_since_read");
 
     pub const ALL: &[Name] = &[
         NOT_HOLDER, CLOSED_TRY, ASSIGNMENT_FORK, NOT_ON_ROSTER, NOT_OWNER, NOT_ASKED, NOT_ASSIGNEE, NO_SUCH_TASK, NOT_IN_THAT_STATE, ROLE_NOT_A_CHILD, ASK_MALFORMED,
         ASK_NAMES_A_SECRET, NO_SUCH_OPTION, REFUSAL_NOT_ALLOWED, INPUT_TOO_LARGE, INPUT_UNREADABLE, ROW_UNREADABLE, NO_SUCH_ENTRY, NOT_BUILT, NO_SUCH_REVISION,
+        MOVED_SINCE_READ,
     ];
 }
 

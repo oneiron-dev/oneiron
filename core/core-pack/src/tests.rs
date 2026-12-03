@@ -88,6 +88,11 @@ pub(crate) fn notes() -> Declaration {
     d
 }
 
+/// The person who installs a pack in these tests.
+pub(crate) fn installer() -> core_decls::grant::Holder {
+    core_decls::grant::Holder::person(Id::of(Purpose::new("test.pack.give"), &[b"installer"]))
+}
+
 pub(crate) fn refused_with(r: Result<impl std::fmt::Debug, Refusal>, word: Name) -> Refusal {
     match r {
         Err(e) => {
@@ -211,6 +216,17 @@ fn validate_refuses_a_name_not_under_the_packs_own() {
     let mut d = mail(Version::new(1, 0, 0));
     d.kinds.push(KindDecl::new(n("mail.thread"), core_rows::memory::TABLE_RECORD, Shape::Record));
     validate(&d).expect("a pack's record kind in Memory's record table");
+}
+
+/// Need SI-EDGE: a pack declares a kind of edge between its entities in Memory's edge table, under its own name only.
+#[test]
+fn validate_takes_a_packs_edge_kind_in_memorys_edge_table() {
+    let mut d = mail(Version::new(1, 0, 0));
+    d.kinds.push(KindDecl::new(n("mail.links_to"), core_rows::memory::TABLE_EDGE, Shape::Table));
+    validate(&d).expect("a pack's edge kind in Memory's edge table");
+    let mut d = mail(Version::new(1, 0, 0));
+    d.kinds.push(KindDecl::new(n("other.links_to"), core_rows::memory::TABLE_EDGE, Shape::Table));
+    refused_with(validate(&d), words::NOT_UNDER_OWN_NAME);
 }
 
 #[test]
@@ -1018,9 +1034,12 @@ fn pk2_pk9_a_reinstall_honours_a_passed_verdict_only_for_the_hash_it_judged() {
     let (row, batch) = install(&store.snapshot(), &m1, place()).unwrap();
     assert_eq!(row.state, PackState::Active);
     assert!(!batch.wants.iter().any(|x| matches!(x, core_rows::store::Want::Owe { work, .. } if *work == WORK_TEST_RUN)));
-    // Other bytes under the same name: a candidate, tested again.
+    // Other bytes under the same name and version: refused, one name and version stand for one hash (CF-13).
     let mut m1b = m1.clone();
     m1b.words.error_words.push(n("mail.refused"));
+    refused_with(install(&store.snapshot(), &m1b, place()), words::ALREADY_INSTALLED);
+    // Other bytes under a new version: a candidate, tested again.
+    m1b.version = Version::new(1, 0, 1);
     let (row, batch) = install(&store.snapshot(), &m1b, place()).unwrap();
     assert_eq!(row.state, PackState::Candidate);
     assert!(batch.wants.iter().any(|x| matches!(x, core_rows::store::Want::Owe { work, .. } if *work == WORK_TEST_RUN)));
