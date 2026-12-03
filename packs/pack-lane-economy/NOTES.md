@@ -122,7 +122,7 @@ NOT kept, each with its reason:
 - The undo of `lane.family.seat` is `lane.family.unseat`: the seat ends from the next mint, and the floor it took in
   the standing period stays the family's (a seat again in that period restores its terms as they were). It is an undo
   from the next period on, not inside the standing one.
-- `lane.offers` names a machine by its id, 32 bytes in lower-case hex (`offer_of_machine`): `gpu.offer` is keyed by
+- `lane.offers` names a machine by its full id as text (`Id::to_hex`, 66 characters; `offer_of_machine`): `gpu.offer` is keyed by
   the machine's id.
 - `// CHOICE[lane-plain-tables]`: ALL SEVEN KINDS ARE PLAIN TABLES of the pack's own. The brief declares
   `lane.period`, `lane.arm` and `lane.claim` as Entities and `lane.seat`, `lane.review`, `lane.notice` as Records of

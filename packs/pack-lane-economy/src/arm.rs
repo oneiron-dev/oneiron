@@ -151,7 +151,7 @@ pub enum ArmRefused {
 
 /// Whether `text` is 64 lower hex characters.
 pub fn is_sha256_hex(text: &str) -> bool {
-    text.len() == 64 && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    core_pack_api::base::hex::is_lower_hex(text, Some(64))
 }
 
 /// What an admit asks, as plain values.

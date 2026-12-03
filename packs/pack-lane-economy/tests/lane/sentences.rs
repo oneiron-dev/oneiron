@@ -534,11 +534,19 @@ fn an_order_with_no_claim_that_could_land_on_an_offer_lane_offers_names_is_skipp
     // An order bound to an offer no lane names runs, also when it wishes for the managed one.
     let placed: OrderOutcome = vault.owner(gpu::ORDER_PLACE, &order(Some(plain), Some(managed)), lane);
     assert_eq!(orders(&mut vault), 1);
+    // The offer's text is the machine's id as `gpu.offer` keys it.
+    assert_eq!(offer_of_machine(&managed), core_pack_api::base::hex::encode(&RowKey::by_id(Name::new("gpu.offer"), managed).key));
+    // Only a lane manages offers: at a project where no lane stands, the same Setting stops no order.
+    let elsewhere = vault.start_project("no lane", world());
+    set_at(&mut vault, elsewhere, keys::OFFERS, Value::List(vec![Value::Text(offer_of_machine(&managed))]));
+    let WorkloadRef { workload: there } = vault.owner(gpu::WORKLOAD_PIN, &pin, elsewhere);
+    let _: OrderOutcome = vault.owner(gpu::ORDER_PLACE, &PlaceArgs { workload: there, ..order(None, None) }, elsewhere);
+    assert_eq!(orders(&mut vault), 2);
     // The Owner takes the offer back by one Setting; his next order with no claim on it runs.
     set_at(&mut vault, lane, keys::OFFERS, Value::List(Vec::new()));
     let back: OrderOutcome = vault.owner(gpu::ORDER_PLACE, &order(Some(managed), None), lane);
     assert_ne!(back.order, placed.order);
-    assert_eq!(orders(&mut vault), 2);
+    assert_eq!(orders(&mut vault), 3);
 }
 
 /// The admit's rules of the old door: the arm holds one rung-1 cap from its admit, in its family's floor; the same

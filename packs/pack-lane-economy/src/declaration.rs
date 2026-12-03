@@ -119,10 +119,11 @@ fn declared_verbs() -> Vec<VerbDecl> {
     ]
 }
 
-/// The Setting keys: the policy of a lane, at the lane's project. A lane exists where `lane.allowance` is set.
+/// The Setting keys: the policy of a lane, at the lane's project and nowhere else (the brief: place, the lane's
+/// project). A lane exists where `lane.allowance` is set.
 /// None is risky: a lane's seconds are no money (the pack's brief, ruling (a)).
 fn declared_keys() -> Vec<KeyDecl> {
-    let at_the_lane = [PlaceKind::Vault, PlaceKind::Project];
+    let at_the_lane = [PlaceKind::Project];
     let key = |name: Name, default: Value| KeyDecl::new(name, default.clone(), default, CompareRule::NotComparable).at(&at_the_lane);
     let int = |name: Name, n: i64| key(name, Value::Int(n));
     vec![

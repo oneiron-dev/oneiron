@@ -330,6 +330,11 @@ impl LaneBody {
         if point.phase != Phase::Before || ![gpu::ORDER_PLACE, gpu::ORDER_PLACE_OPEN].contains(&point.verb) {
             return Err(no_such_entry(&point.verb));
         }
+        // Only a lane manages offers: at a place where no lane stands (no `lane.allowance` or `lane.period`), no
+        // offer is managed and every order goes on.
+        if self.lane(cx).is_err() {
+            return Ok(vec![HookOutcome::Continue]);
+        }
         let offers = self.value(cx, &keys::OFFERS);
         let managed: Vec<&str> = offers.as_list().unwrap_or(&[]).iter().filter_map(Value::as_text).collect();
         if managed.is_empty() {
@@ -421,9 +426,10 @@ pub(crate) fn machines_order_is_bound_to(args: &[u8]) -> Option<Vec<Id>> {
     Some(order.limits.machines)
 }
 
-/// An offer as `lane.offers` names it: its machine's id, 32 bytes in lower-case hex (`gpu.offer` is keyed by the machine's id).
+/// An offer as `lane.offers` names it: its machine's full id as text (`Id::to_hex`, 66 characters): `gpu.offer` is
+/// keyed by the machine's id.
 pub fn offer_of_machine(id: &Id) -> String {
-    id.as_bytes().iter().map(|byte| format!("{byte:02x}")).collect()
+    id.to_hex()
 }
 
 /// Whether a seat is live in period `index`: no write ended it and, a new idea, it has not lapsed.
