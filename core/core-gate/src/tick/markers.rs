@@ -275,8 +275,17 @@ fn is_go(ask: &AskRow) -> bool {
 
 /// `checkin.settled`: the held act of that ask goes on (`call::resume_held`) on a go, and is
 /// dropped (`call::drop_held`) otherwise (step 3, 1.17 rows "resume" and "drop").
+///
+/// The packs' need MR18-1 (the design's rule "an erase leaves nothing", step 3, 1.5): an erase whose ask settled is
+/// taken on FIRST, so a yes given between the Owner's confirm of an erase and this tick is read after the erase's
+/// mark is in the store, and a held act whose chain read the erased row ends dropped below with nothing sent.
 fn settled_asks(gate: &mut Gate, pass: &mut Pass<'_>) {
-    for marker in gate.store.markers(&core_checkin::WORK_SETTLED) {
+    let view = gate.store.snapshot();
+    let asks_an_erase = |marker: &Marker| Id::from_stored(&marker.key).and_then(|id| core_checkin::read_ask(&view, AskId(id)).ok()).is_some_and(|(ask, _)| ask.act.class == core_checkin::classes::ERASE);
+    let mut markers = gate.store.markers(&core_checkin::WORK_SETTLED);
+    markers.sort_by_key(|marker| !asks_an_erase(marker));
+    drop(view);
+    for marker in markers {
         if !pass.take() {
             return;
         }
