@@ -310,7 +310,11 @@ impl BookingBody {
                 batch = batch.put(row(call, deposit_key(ask.booking), kinds::DEPOSIT, &DepositRow { state: next, ..deposit })?);
             }
         }
-        Ok(done(&Cancelled { booking: ask.booking, revision: written.revision, refund_owed_minor }, batch).ending_in(receipts::CANCELLED))
+        let cancelled = done(&Cancelled { booking: ask.booking, revision: written.revision, refund_owed_minor }, batch).ending_in(receipts::CANCELLED);
+        // The booker's invitation is taken back: the invitation's job is armed again (calendar sends the CANCEL only
+        // to a recipient mail says it sent the invitation to).
+        let invites = self.page_terms(call, booking.page).is_some_and(|terms| terms.invite_from.is_some());
+        Ok(if invites { cancelled.arming(jobs::INVITE_SEND, booking_key(ask.booking), call.cx.at) } else { cancelled })
     }
 
     /// The cancel's status as a claim on the event, the newest in force: every earlier status that still stands,

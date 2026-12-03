@@ -55,11 +55,12 @@ fn yes_to_every_ask(vault: &mut Vault) -> Vec<String> {
 /// The brief's sentence 2, its clause "exactly one invitation leaves", as far as a test vault reaches: the confirm
 /// of a booking whose page names a mail account arms ONE invitation; it asks (an outbound send); after the yes,
 /// calendar writes ONE draft of mail's from the event, to the booker the event names, and asks mail's own send; a
-/// press again and a close, a reopen and ticks add none; a move sends the same UID at the next SEQUENCE. NOT PASSED: "leaves, counted at a service": mail's send
+/// press again and a close, a reopen and ticks add none; a move sends the same UID at the next SEQUENCE; a cancel
+/// asks the CANCEL, which calendar sends only where mail says the invitation left (here: nowhere). NOT PASSED: "leaves, counted at a service": mail's send
 /// ends `gate.not_available_here` (no mail service in a pack's test vault, as calendar reports it: CAL4-C-STAND-IN);
 /// and calendar's agreement Setting stands off here, in place of the page Grant (G39; the next door).
 #[test]
-fn a_confirmed_booking_on_a_page_that_names_a_mail_account_asks_one_invitation_to_its_booker_a_press_again_adds_none_and_a_move_sends_the_next_sequence() {
+fn a_confirmed_booking_on_a_page_that_names_a_mail_account_asks_one_invitation_to_its_booker_a_press_again_adds_none_a_move_sends_the_next_sequence_and_a_cancel_takes_back_only_what_left() {
     let (mut vault, account) = vault_with_mail();
     let off = vault.set(None, pack_calendar::keys::INVITE_REQUIRES_AGREEMENT, Value::Bool(false));
     vault.done_or_confirmed(off, &Name::new("setting.set"));
@@ -102,6 +103,14 @@ fn a_confirmed_booking_on_a_page_that_names_a_mail_account_asks_one_invitation_t
     assert!(after.len() == 1 && after[0].sequence == 1 && after[0].event_version != rows[0].event_version && after[0].outgoing != rows[0].outgoing, "the next SEQUENCE of the same invitation, a new draft: {after:?}");
     let draft: pack_mail::forms::DraftView = vault.owner(pack_mail::verbs::DRAFT_READ, &pack_mail::forms::OutgoingRef { outgoing: after[0].outgoing }, home());
     assert_eq!(draft.recipients.iter().map(|recipient| recipient.address.as_str()).collect::<Vec<_>>(), vec![BOOKER]);
+
+    // The host cancels: the invitation's CANCEL is asked, and calendar sends it only to a recipient mail says the
+    // invitation reached. Here none left (no mail service), so nothing is taken back and nothing is written.
+    let _: pack_booking::forms::Cancelled = vault.owner(verbs::CANCEL, &pack_booking::forms::CancelAsk { booking: event, token: None }, home());
+    vault.ticks(3);
+    assert_eq!(yes_to_every_ask(&mut vault), vec!["calendar.not_invited".to_owned()], "calendar's word alone: the job ends with nothing to take back");
+    let last = invitations(&mut vault);
+    assert!(last.len() == 1 && last[0].sequence == 1 && !last[0].cancel, "calendar wrote no CANCEL: {last:?}");
 }
 
 /// Under calendar's agreement Setting at its default, the invitation sends nothing: calendar refuses it

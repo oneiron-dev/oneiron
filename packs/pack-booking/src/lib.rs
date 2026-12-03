@@ -179,6 +179,8 @@ pub mod calendar {
     /// NOT CALLED in this version (the invitation is not built): `calendar.invite.send`: in `InviteArgs`, the
     /// recipients in the frame; out `InviteOutput`.
     pub const INVITE_SEND: Name = Name::new("calendar.invite.send");
+    /// The word `calendar.invite.send` refuses a CANCEL with when mail says no invitation to the recipient left.
+    pub const NOT_INVITED: Name = Name::new("calendar.not_invited");
     /// `calendar.read`: in `EventRef`, out `EventSeen`.
     pub const READ: Name = Name::new("calendar.read");
     /// Heard: `<confirmed|cancelled>;<basis>;<UNIX seconds>`, a claim on the event.
