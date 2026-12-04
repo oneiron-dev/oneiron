@@ -1,4 +1,4 @@
-check_s 0.91 | test_s 39.89 | rust_lines 3499 (tools/crate_seconds.sh import-old, JOBS=5, on the builders' host under load; test_s is the build and the run of `cargo test -p import-old` after a one-line edit)
+check_s 0.36 | test_s 2.29 | rust_lines 4359 (tools/crate_seconds.sh import-old, JOBS=5, on the builders' host at load 27; test_s is the build and the run of `cargo test -p import-old` after a one-line edit)
 
 # import-old: notes (brief 25), one line per point: id | kind | weight | one line
 
