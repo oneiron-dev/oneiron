@@ -3,6 +3,7 @@
 use crate::{answer_of, home, own_acts, owner, room, rows_of_the_pack, turn, vault, who};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::memory::TABLE_ENTITY;
+use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
 use pack_room_participation::forms::{Ballot, CardMoved, CardRef, CardState, ClaimArgs, Claimed, OfferAnswerArgs, OfferPostArgs, OfferReopenArgs, OfferVoteArgs, Offered};
 use pack_room_participation::{PACK, card_id, declaration, verbs};
@@ -58,7 +59,40 @@ fn erasing_a_thread_or_an_agent_erases_its_cards_with_their_answers_and_votes() 
     assert_eq!(rows_of_the_pack(&mut vault), [0, 2, 2, 2], "the erased thread's card went with its answer and its vote");
     vault.erase(&RowKey::by_id(TABLE_ENTITY, of_agent), core_vault::log::log_place());
     assert_eq!(rows_of_the_pack(&mut vault), [0, 1, 1, 1], "the erased agent's card went with its answer and its vote");
-    assert_eq!((holding(&mut vault, lines[0]).len(), holding(&mut vault, lines[1]).len(), holding(&mut vault, lines[2]).len()), (0, 0, 1), "no stored row of any table holds an erased card.s line; the third card stands");
+    assert_eq!((holding(&mut vault, lines[0]).len(), holding(&mut vault, lines[1]).len(), holding(&mut vault, lines[2]).len()), (0, 0, 1), "no stored row of any table holds an erased card's line; the third card stands");
+}
+
+/// The old card's rules at the door: what a card offers is one line; a fixed deadline is a future moment, on a
+/// room-wide card only; one person answers a card's epoch one way (the same answer again is answered as before,
+/// the other way is refused); an answered card takes no vote and does not reopen.
+#[test]
+fn a_card_takes_one_line_a_future_deadline_on_a_room_wide_card_only_and_one_answer_of_each_person() {
+    let mut vault = vault();
+    let agent = vault.let_in_agent("an agent", Some(home())).person.0;
+    let source = turn(&mut vault, "a thread's trunk turn");
+    let draft = |offers: &str, thread: Option<Id>, deadline: Option<Moment>| OfferPostArgs { room: room(), thread, source: source.clone(), agent, offers: offers.to_string(), artifact: None, share: 0, deadline };
+    let word = |vault: &mut Vault, args: &OfferPostArgs| refused(answer_of(vault, verbs::OFFER_POST, args)).word.to_string();
+    assert_eq!(word(&mut vault, &draft("two\nlines", None, None)), "room.input_unreadable");
+    assert_eq!(word(&mut vault, &draft("   ", None, None)), "room.input_unreadable");
+    assert_eq!(word(&mut vault, &draft("offers the chart", None, Some(Moment(1)))), "room.over_bound", "a deadline in the past");
+    assert_eq!(word(&mut vault, &draft("offers the chart", Some(room()), Some(Moment(u64::MAX)))), "room.over_bound", "a thread's card takes no deadline");
+    assert_eq!(rows_of_the_pack(&mut vault)[1], 0, "a refused post writes no card");
+
+    let offered: Offered = owner(&mut vault, verbs::OFFER_POST, &draft("  offers the chart  ", None, None));
+    assert_eq!(who(&mut vault, &[]).cards[0].offers, "offers the chart", "the line is kept trimmed");
+    let no = OfferAnswerArgs { card: card(agent), epoch: offered.epoch, yes: false, with_history: false };
+    for _ in 0..2 {
+        let answer = answer_of(&mut vault, verbs::OFFER_ANSWER, &no);
+        vault.done_or_confirmed(answer, &verbs::OFFER_ANSWER);
+    }
+    assert_eq!(rows_of_the_pack(&mut vault)[2], 1, "the same answer again writes nothing");
+    assert_eq!(refused(answer_of(&mut vault, verbs::OFFER_ANSWER, &OfferAnswerArgs { yes: true, ..no })).word.as_str(), "room.card_not_open", "answered the other way");
+    let seen = who(&mut vault, &[]).cards;
+    assert_eq!((seen[0].state, seen[0].yes, seen[0].no), (CardState::NotNow, 0, 1));
+    let voted: CardMoved = owner(&mut vault, verbs::OFFER_VOTE, &OfferVoteArgs { card: card(agent), epoch: offered.epoch, ballot: Ballot::For });
+    assert_eq!(voted.state, CardState::NotNow, "an answered card takes no ballot");
+    assert_eq!(refused(answer_of(&mut vault, verbs::OFFER_REOPEN, &OfferReopenArgs { card: card(agent), deadline: None })).word.as_str(), "room.card_not_open", "an answered card does not reopen");
+    assert_eq!(own_acts(&vault.tick_after(IDLE_MS).receipts, &verbs::OFFER_AGE), 0, "an answered card has no age");
 }
 
 /// Sentence 4, its last clause: a card's age deadline is armed for its one row and fires once, after a close and a

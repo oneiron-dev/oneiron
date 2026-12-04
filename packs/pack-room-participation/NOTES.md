@@ -2,8 +2,8 @@
 
 The three numbers, on the builders' machine, three runs each while other builds ran:
 - `cargo check -p pack-room-participation` after a one-line edit: 0.35 s (0.34 to 0.40).
-- its tests (`python3 -I tools/test_change.py pack-room-participation`): 2.6 s (2.5 to 2.7), 56 tests (48 in
-  `src/`, 8 doors through the base host in one binary); 60.5 s once under a load of 226.
+- its tests (`python3 -I tools/test_change.py pack-room-participation`): 2.6 s (2.5 to 2.7), 57 tests (48 in
+  `src/`, 9 doors through the base host in one binary); 60.5 s once under a load of 226.
 - lines of Rust: 4,537 (code 2,745: 1,108 ported before this build, 1,637 of this build; tests 1,792: 1,123 beside the
   ported modules, 669 of this build).
 
@@ -48,7 +48,8 @@ another place; and a member who reads a turn reads its line); an erase with the 
 | `lib.rs`, `declaration.rs`, `forms.rs`, `body/mod.rs` | 842 | the declaration (no old file) | 0 |
 | not built: the nudge | 0 | `rooms/upkeep.rs`, `upkeep_voice.rs`, `upkeep_voice_guard.rs`, `context_board/room_verbs/upkeep_posture.rs` | 1,013 |
 
-Rules of the old card kept, each with a case: what it offers is one line, trimmed, not empty, no line break; a
+Rules of the old card kept, each with a case (but a reopen's new deadline and a fixed deadline's firing, for which
+the tests hold no clock): what it offers is one line, trimmed, not empty, no line break; a
 fixed deadline is a future moment on a room-wide card only; only an open room-wide card ages, at its deadline or
 an idle time after its last engagement; a vote on a card that ended is answered with the card as it stands and
 never reopens it; the same ballot again changes nothing; a changed ballot is stamped past the one it replaces (FIX
