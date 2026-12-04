@@ -27,12 +27,15 @@ pub mod kinds {
 /// The names of the fields of a profile's entity (`NewEntity::fields`, text values). The document is the long
 /// reading, a derived one (never `Source::UserStated`).
 ///
-/// THE RULE FOR THE WRITER (proved through the base host): the writer names the person's row (Memory's entity under
-/// the person's id) and the cited claims in `written_from`, on the entity and on its document, and puts the profile
-/// where the person's row is shown (the vault's place, today). Then the erase of a cited claim leaves the profile
-/// read by no one, the Owner included, and the erase of the person takes it; a reader who is not shown one of the
-/// sources reads no profile. A profile written without them outlives the person's erase and is read by the place's
-/// readers; one written at a place where the person's row is not shown is read by no one.
+/// THE RULE FOR THE WRITER (proved through the base host): the writer cites the claims about the person that it read
+/// in `written_from`, on the entity and on its document, at any place. Then the erase of a cited claim leaves the
+/// profile read by no one, the Owner included; the erase of the person takes it, at the vault's place or at a content
+/// place (the person's erase takes every claim about them as its parts, and every row derived from those claims);
+/// a reader not shown one of the sources reads no profile. A profile that cites no claim about the person (the
+/// `person` field alone) outlives the person's erase. Citing the person's row (Memory's entity under the person's id)
+/// adds nothing to the erase, and away from the vault's place it hides the profile from every reader: the writer does
+/// not cite it. No writer is switched on before G82: until then the place's readers, the Owner included, read a
+/// profile whose sources they are shown.
 pub mod fields {
     /// The stored id of the person the profile reads, as text.
     pub const PERSON: &str = "person";
