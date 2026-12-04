@@ -1120,14 +1120,13 @@ fn fold_machine(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>
         let s: &Folded = proved_at.unwrap_or(f);
         signer_proves(s, act).is_some_and(|proves| owner_grade_at(s, act, &proves))
     };
-    // CHOICE[cw-c-switch-join-1]: the fold is a function of the log, and the inventory of capsules is rows, which
-    // travel apart from the acts. So "no live capsule names the record" is judged ONCE, at the door of the machine
-    // that writes the retirement (`machine.retire_key_record` reads the stored inventory and refuses there), and
-    // every machine counts the signed retirement alike. A retired record still opens what names it
-    // (`KeyRecord::opens`), so a retirement that arrives beside a capsule sealed apart closes nothing.
-    let judged_at_the_door = core_machine::LiveCapsules { at: act.body.parents.iter().copied().collect(), records: BTreeSet::new() };
+    // The retirement's guard holds HERE, on every machine alike (the second reading of the switch's join, MED 1):
+    // the inventory's answer is a value of the log. A capsule's naming of key records and its release are signed
+    // acts of Machine's, and the answer handed is what THIS act saw: named among its ancestors, not yet released.
+    // A retirement signed apart from a naming counts, and its record still opens what names it (`KeyRecord::opens`).
+    let seen_by_the_act = f.machine.live_capsules_seen_by(&act.body.parents, ancestry);
     if act.body.kind == core_machine::acts::KIND_KEY_RECORD_RETIRED {
-        h.live_capsules = Some(&judged_at_the_door);
+        h.live_capsules = Some(&seen_by_the_act);
     }
     let lost_before: BTreeMap<ActId, MachineId> = f.machine.ends_lost().map(|(end, (taken, _))| (*end, taken.machine)).collect();
     core_machine::fold_act(&mut f.machine, act, &h)?;
