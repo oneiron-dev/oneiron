@@ -178,6 +178,11 @@ pub struct Gate {
     /// The acts whose body was told, in this run, that an inner act of theirs is held: when such an act ends without
     /// waiting, its held inner acts end with it (`call::end_inner_acts_of`).
     pub(crate) told_held: std::collections::BTreeSet<types::CallId>,
+    /// True until the next tick has owed every act parked for the encryption policy its next run (`call::wake_parked`):
+    /// set by an open (a new build may seal what the build before could not) and when this copy joins by receiving
+    /// (a copy that has not joined is never sealed under). Those two change no Setting row, so the key's change hook
+    /// does not see them. Memory of this open Gate only.
+    pub(crate) parked_seals_owed: bool,
     /// The parts the open acts of this run staged into the Store (need G3), each under the first act that staged it,
     /// in the order they were staged: an act's end removes the ones it holds that no row uses (`call::go_on`).
     /// Memory of this open Gate only; a part a stop left is removed by the Store's next open.
@@ -224,6 +229,7 @@ impl Gate {
             read_inside: None,
             staged_parts: Vec::new(),
             told_held: Default::default(),
+            parked_seals_owed: true,
             fresh: Arc::new(open::SecretFresh),
         }
     }

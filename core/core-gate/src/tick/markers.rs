@@ -159,9 +159,13 @@ pub(super) fn copy_joined(gate: &mut Gate, pass: &mut Pass<'_>) {
         return;
     }
     let view = gate.store.snapshot();
+    let had_joined = gate.copy.joined;
     if let Some((_, row)) = core_replica::copies::copy_state_row(&view) {
         gate.copy = core_rows::replica::CopyState { storage: row.storage, joined: row.joined };
     }
+    // A copy that has just joined may seal to a public key again: the acts parked for the encryption policy are
+    // owed their next run at the next tick (`Gate::parked_seals_owed`), whichever way the join landed.
+    gate.parked_seals_owed |= gate.copy.joined && !had_joined;
     let n = markers.len();
     let mut c = CoreCommit::new(gate, core_replica::copies::WORK_MADE_CURRENT, b"");
     for m in markers {

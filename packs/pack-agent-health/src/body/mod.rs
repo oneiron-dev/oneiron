@@ -3,6 +3,7 @@
 //! ids, counts and states, never words. No verb here stops, slows, narrows or refuses another actor's act.
 
 pub mod seal;
+mod style;
 
 use crate::cards::{self, CardRow};
 use crate::declaration::declaration;
@@ -244,6 +245,7 @@ impl CompiledBody for HealthBody {
             n if n == &verbs::SEAL_CONFESS => self.confess(cx, view, core, self.args(n, cx, input)?),
             n if n == &verbs::SEAL_DRAW => self.draw(cx, view, core, self.args_or_default(n, cx, input)?),
             n if n == &verbs::CHECK_COMPLETE => self.complete(cx, view, core, self.args(n, cx, input)?),
+            n if n == &verbs::STYLE => self.style(cx, view, core, self.args_or_default(n, cx, input)?),
             _ => Err(no_such_entry(name)),
         }
     }

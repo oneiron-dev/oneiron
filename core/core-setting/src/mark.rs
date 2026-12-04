@@ -286,6 +286,21 @@ impl FoldRule for SettingFold {
         ACT_KINDS
     }
     fn fold_act(&self, part: &mut SettingPart, act: &ActParts, h: &SettingHanded<'_>) -> Result<(), Refusal> {
+        self.fold_with_line(part, act, h, None)
+    }
+}
+
+impl SettingFold {
+    /// [`FoldRule::fold_act`] for an act whose OWN signature the Gate's fold judged: `line` is the line that signature
+    /// meets (Secret's `policy::line_met`), kept with each write of a key that names a supplied rule and handed to its
+    /// `check_signed` every time the slot is judged, so the act is judged against the values it replaced, alike in
+    /// every order of arrival. It can NOT widen what an act counts for: a key whose rule supplies no `check_signed`
+    /// is judged by its `check` as before.
+    pub fn fold_act_at_line(&self, part: &mut SettingPart, act: &ActParts, h: &SettingHanded<'_>, line: u8) -> Result<(), Refusal> {
+        self.fold_with_line(part, act, h, Some(line))
+    }
+
+    fn fold_with_line(&self, part: &mut SettingPart, act: &ActParts, h: &SettingHanded<'_>, line: Option<u8>) -> Result<(), Refusal> {
         if act.kind == ACT_MOVE_MARK {
             return fold_mark_act(part, act.id, &act.payload, h.signer_is_owner, h.ancestors);
         }
@@ -309,7 +324,7 @@ impl FoldRule for SettingFold {
             }
         };
         let signer = if h.signer_is_owner { ChangeSigner::Owner } else { ChangeSigner::UnderGrant };
-        fold_act_per_key(part, &SettingAct { id: act.id, kind: &act.kind, payload: &act.payload }, h.keys, &by_key, h.proofs, signer, h.ancestors, h.rootings_batch)
+        fold_act_per_key(part, &SettingAct { id: act.id, kind: &act.kind, payload: &act.payload, line }, h.keys, &by_key, h.proofs, signer, h.ancestors, h.rootings_batch)
     }
 }
 
