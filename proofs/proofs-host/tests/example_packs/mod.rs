@@ -73,6 +73,7 @@ mod role_preset_on_a_joining_machine;
 mod sealed_formats;
 mod sealed_edit_then_erase;
 mod document_with_a_hidden_edit;
+mod claim_indexed_by_words_withdrawn;
 mod claims_and_sources_from_a_body;
 mod writer_from_the_proved_actor;
 mod row_that_goes_with_a_person;
