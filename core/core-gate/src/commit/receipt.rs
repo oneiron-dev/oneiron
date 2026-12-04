@@ -77,7 +77,8 @@ pub fn sign_receipt(receipt: &Receipt, keystore: &Keystore, key: &KeyHandle) -> 
 /// the receipt of an arrival, which stays on this machine and is not signed, and when the key is not kept here.
 #[allow(dead_code)]
 pub(crate) fn signature_row(receipt: &Receipt, keystore: &Keystore, key: &KeyHandle, stamp: &Stamp) -> Option<(RowKey, Row)> {
-    let signed = sign_receipt(receipt, keystore, key).filter(|_| receipt.end != ReceiptEnd::Received)?;
+    // An arrival's receipt is not signed at all: asked before the signature, so no ML-DSA-87 signature is made and dropped.
+    let signed = (receipt.end != ReceiptEnd::Received).then(|| sign_receipt(receipt, keystore, key)).flatten()?;
     let body = core_rows::form::encode(&signed).expect("a receipt's signature encodes: every field is plain data");
     Some((RowKey::by_id(TABLE_RECEIPT_SIGNATURE, receipt.id.0), Row { kind: KIND_RECEIPT_SIGNATURE, place: receipt.place, stamp: *stamp, body }))
 }

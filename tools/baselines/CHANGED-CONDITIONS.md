@@ -497,3 +497,7 @@ another hash under them is refused at install, for a removed pack too.
   registration (`secret.capsule_registration`, the encryption switch's inventory), which TRAVELS and holds no key byte;
   the test still holds SE-2 for the custody's two kinds (each stays on one machine, with its reason) and counts three
   kinds in all. Before, the Gate declared that kind beside the list. The name is kept as the rule asks.
+- core-gate `call::tests_joins::the_steps_not_built_are_refused_with_the_word_that_names_what_is_missing`: the line on
+  `replica.hand_over_home` called with no input asked only that the word was not "not built"; it now asks the word the
+  step gives, `gate.verb_input_unreadable` (any other refusal, a refusal of the Grant among them, no longer passes).
+  A stricter condition; the name is kept as the rule asks.

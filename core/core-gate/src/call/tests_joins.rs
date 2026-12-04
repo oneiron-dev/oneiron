@@ -466,7 +466,7 @@ fn the_steps_not_built_are_refused_with_the_word_that_names_what_is_missing() {
     // refused by the step itself, in the word of an input that does not read, and no longer as a step not built.
     let (refusal, receipt) = refused(b.call("hand over", Name::new("replica.hand_over_home"), &(), at(2_000)));
     println!("J1-HAND-OVER {} ({})", refusal.word, refusal.why);
-    assert_ne!(refusal.word, words::HANDS_NOT_BUILT, "{}", refusal.why);
+    assert_eq!(refusal.word, crate::judge::words::INPUT_UNREADABLE, "{}", refusal.why);
     assert!(receipt.is_some(), "a refusal after the proof leaves a receipt");
     // The owner's word on a copy that has joined: Replica's own word, after the Gate signed it.
     let (refusal, _) = refused(b.call("word", Name::new("replica.no_other_machine_left"), &(), at(2_001)));
