@@ -25,7 +25,14 @@ pub mod kinds {
 }
 
 /// The names of the fields of a profile's entity (`NewEntity::fields`, text values). The document is the long
-/// reading; its sources (`written_from`) are the served versions of the claims it was made from, exactly those.
+/// reading, a derived one (never `Source::UserStated`).
+///
+/// THE RULE FOR THE WRITER (proved through the base host): the writer names the person's row (Memory's entity under
+/// the person's id) and the cited claims in `written_from`, on the entity and on its document, and puts the profile
+/// where the person's row is shown (the vault's place, today). Then the erase of a cited claim leaves the profile
+/// read by no one, the Owner included, and the erase of the person takes it; a reader who is not shown one of the
+/// sources reads no profile. A profile written without them outlives the person's erase and is read by the place's
+/// readers; one written at a place where the person's row is not shown is read by no one.
 pub mod fields {
     /// The stored id of the person the profile reads, as text.
     pub const PERSON: &str = "person";
@@ -58,14 +65,17 @@ pub mod keys {
     use core_pack_api::base::register::Name;
     /// Whether a profile is made for a person; at that person's own place.
     pub const ON: Name = Name::new("care.profile.on");
-    /// After how many milliseconds a profile whose sources moved is made again.
+    /// After how many milliseconds a profile whose sources moved is made again. A reader treats a value at or below 0
+    /// as the default (one day): the core takes no lower bound on a pack's key.
     pub const EVERY: Name = Name::new("care.profile.every");
-    /// The number of claims at which the sureness of a reading stops rising; no cap on what a reading cites.
+    /// The number of claims at which the sureness of a reading stops rising; no cap on what a reading cites. A reader
+    /// treats a value at or below 0 as the default.
     pub const DENSE_AT: Name = Name::new("care.profile.dense_at");
-    /// The size of the compact reading in tokens.
+    /// The size of the compact reading in tokens. A reader treats a value at or below 0 as the default.
     pub const SIZE_COMPACT: Name = Name::new("care.profile.size.compact");
-    /// The size of the text reading in tokens.
+    /// The size of the text reading in tokens. A reader treats a value at or below 0 as the default.
     pub const SIZE_TEXT: Name = Name::new("care.profile.size.text");
-    /// The size of the narrative reading (the document) in tokens.
+    /// The size of the narrative reading (the document) in tokens. A reader treats a value at or below 0 as the
+    /// default.
     pub const SIZE_NARRATIVE: Name = Name::new("care.profile.size.narrative");
 }

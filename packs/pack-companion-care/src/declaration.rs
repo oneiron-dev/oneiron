@@ -28,7 +28,9 @@ pub fn declaration() -> Declaration {
 }
 
 /// The profile: an entity of Memory's with the long reading as its document; it is not indexed (it is found by its
-/// person). Its lineage and archive mark go with it; it goes with the erase of its person.
+/// person). Its lineage and archive mark go with it. It goes with the erase of its person ONLY when its writer named
+/// the person's row in `written_from` (`crate::fields`, the rule for the writer): an entity's key is Memory's id of
+/// (kind, origin) and hangs on no person's key, so the `person` field alone takes it nowhere.
 // CHOICE[care-sealed]: the pack has no code and decides nothing about a sealed profile. The core seals a row whose
 // lineage names an erased source; `KindDecl` can say nothing more today, and the pack builds no rule of its own for
 // who opens a sealed profile (no reader rule by a key's prefix; `SubjectAndOwner` is refused at the install).
