@@ -272,8 +272,11 @@ fn talk_turn_ask_again_takes_no_hold_and_makes_no_paid_call_and_no_verb_touches_
     assert_eq!(refused(answer).word, words::KEEPER_MISSING);
     let after = vault.stored_rows();
     vault.reopen();
-    let paid = |rows: &[(RowKey, Row)]| rows.iter().filter(|(key, _)| key.table.as_str().starts_with("line.") || key.table.as_str().contains("outside") || key.table.as_str().contains("journal")).count();
-    assert_eq!(paid(&before), paid(&after), "no hold on a line and no request to leave the vault");
+    // The tables where a hold on a line, a held act, a journalled effect outside and owed work of a pack would sit.
+    // LIMIT: no line is open in this vault, so a hold could not be taken here; that none can be is the declaration's
+    // half above (no verb names a quote or a payer).
+    let owed = |rows: &[(RowKey, Row)]| ["line.hold", "gate.held", "run.journal", "run.pack_work"].map(|table| rows.iter().filter(|(key, _)| key.table.as_str() == table).count());
+    assert_eq!(owed(&before), owed(&after), "no hold on a line, no held act, no request to leave the vault, no work owed");
     assert!(vault.ticks(3).iter().all(|receipt| receipt.actor.kind != HolderKind::Pack), "and no work of the pack's follows it");
 }
 

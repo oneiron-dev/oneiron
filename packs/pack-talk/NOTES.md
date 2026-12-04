@@ -35,7 +35,7 @@ plan, not a door: it does not pass the sentence.
 | 6 | erasing a turn erases its messages, its rows in `talk.line` and its place in the strips | NOT PASSED | G50 |
 | 7 | a turn with a planted secret meets the scan before it is stored; a stream's saved text is in no change that travels | NOT PASSED | G50 for a turn's text. The second clause PASSES: `the_saved_text_of_a_stream_stays_on_the_machine_that_takes_it_while_a_note_at_the_same_place_travels`. The scan meets a stream's part today: `a_part_whose_text_holds_a_planted_secret_meets_the_cores_scan_before_it_is_stored` |
 | 8 | a stream's saved text exists on one machine until the turn is written; the job writes it at the latest `talk.stream.idle_after` after the last part | NOT PASSED | G50 (the job's write). The first clause as in 7. The deadline itself: `an_open_streams_one_deadline_is_armed_at_the_begin_moved_by_each_append_and_fires_idle_after_the_last_part` |
-| 9 | `talk.turn.ask_again` takes no hold and makes no paid call; no verb touches a Grant, a key or a roster | PASSED, as far as its turn's write | `talk_turn_ask_again_takes_no_hold_and_makes_no_paid_call_and_no_verb_touches_a_grant_a_key_or_a_roster` (the declaration, and the act through the Gate: judged, run, nothing reserved, no work after it). The request turn is planned and NOT written (G50); on values: `ask_again_plans_a_turn_with_no_text_that_addresses_the_author_and_names_the_old_turn` |
+| 9 | `talk.turn.ask_again` takes no hold and makes no paid call; no verb touches a Grant, a key or a roster | PASSED, as far as its turn's write | `talk_turn_ask_again_takes_no_hold_and_makes_no_paid_call_and_no_verb_touches_a_grant_a_key_or_a_roster` (the declaration, and the act through the Gate: judged, run, nothing reserved, no work after it). LIMIT: no line is open in the test's vault, so "no hold" rests on the declaration (no verb names a quote or a payer) and on the act not being held. The request turn is planned and NOT written (G50); on values: `ask_again_plans_a_turn_with_no_text_that_addresses_the_author_and_names_the_old_turn` |
 
 The four every pack owes, for the rows this build writes (a stream's):
 1. Installed and used with no step by hand: `installed_with_no_step_by_hand_a_stream_is_begun_and_each_part_is_saved_in_order_before_it_is_shown`.
@@ -64,9 +64,9 @@ and `the_real_board_builds_a_frame_through_this_packs_entry_and_the_rooms_sectio
 | piece | new lines (code) | old code it stands for | old lines |
 |---|---|---|---|
 | the six ported modules (`PORTED.md`) | 1,018 | stretches of `conversation_dag/` and `workspace_roster/rooms/` (listed there) | about 1,980 |
-| `declaration.rs`, `lib.rs`, `forms.rs` | 725 | `conversation_dag/{mod,tables,types,setting_keys}.rs`, `conversation/{mod,tables,closed}.rs` | 372 |
-| `stream_text.rs`, `body/stream.rs` | 190 | `memory/witness/stream/` (18 files) | 5,144 |
-| `turn_plan.rs` | 416 | `conversation/turn_actions.rs` and `turn_actions/`, `conversation/session.rs` | 1,397 |
+| `declaration.rs`, `lib.rs`, `forms.rs` | 733 | `conversation_dag/{mod,tables,types,setting_keys}.rs`, `conversation/{mod,tables,closed}.rs` | 372 |
+| `stream_text.rs`, `body/stream.rs` | 199 | `memory/witness/stream/` (18 files) | 5,144 |
+| `turn_plan.rs` | 441 | `conversation/turn_actions.rs` and `turn_actions/`, `conversation/session.rs` | 1,397 |
 | `body/mod.rs`, `body/kept.rs` | 195 | the edge of the old doors (no single file) | - |
 | `board_section.rs` | 92 | the board's forms, spelt again (no old code) | - |
 
