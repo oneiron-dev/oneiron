@@ -760,6 +760,9 @@ pub fn judge_guest(pact: PactId, guest: Id, power: GuestPower, place: &Place, pa
         .pact(&pact)
         .filter(|p| p.standing)
         .ok_or_else(|| Refusal::new(words::PACT_NOT_STANDING, "no standing pact"))?;
+    if !crate::pact::lets_guest(p, power, place) {
+        return Err(Refusal::new(words::GUEST_NEVER_WIDENS, "the pact's terms in force do not show this here"));
+    }
     p.guests
         .values()
         .find(|g| g.state == GrantState::Standing && g.guest == guest && g.powers.contains(&power) && place.is_inside(&g.place))
