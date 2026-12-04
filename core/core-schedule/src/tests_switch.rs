@@ -73,3 +73,31 @@ fn a_job_that_lapses_after_one_cadence_takes_the_window_from_its_armed_trigger()
     let refused = arm(&b.view(), &deadline, None, Some(Trigger::At(m(50))), &none(), &arming(0)).unwrap_err();
     assert_eq!(refused.word, words::NOT_A_CADENCE);
 }
+
+/// Need COACH-LAPSE-CADENCE when the cadence key changes: the window follows the new cadence (moved from 7 s to 1 s, a
+/// firing more than 1 s late lapses), and a job that fires once at a moment cannot declare a cadence lapse.
+#[test]
+fn a_cadence_lapse_follows_a_changed_cadence_key_and_a_one_time_job_cannot_declare_it() {
+    let mut b = Bench::new();
+    let job = JobDecl::new(Name::new("coach.tune"), When::Setting(EVERY)).lapse_after(LapseAfter::Cadence);
+    let mut in_force = none();
+    in_force.insert(EVERY, cadence(7_000));
+    let key = DueKey::new(job.name.clone(), None);
+    b.apply(arm(&b.view(), &job, None, None, &in_force, &arming(0)));
+    b.apply(arm_again_from_changed_key(&b.view(), &table(vec![job.clone()]), &EVERY, &cadence(1_000), m(10)));
+    assert_eq!(b.row(&key).unwrap().lapse_after_ms, Some(1_000), "one cadence of the new key");
+    let first_due = b.row(&key).unwrap().next_due.0;
+    assert!(b.tick(first_due + 1_001, &here()).is_empty(), "later than the new cadence: it lapses");
+    let once = JobDecl::new(Name::new("coach.once"), When::Deadline).lapse_after(LapseAfter::Cadence);
+    assert_eq!(once.check().unwrap_err().word, words::BAD_DECLARATION);
+}
+
+/// Need COACH-JOB-SWITCH for a job a body arms for a row: that arming is handed no values in force, so it does not
+/// read the switch (before, it read it as off and refused every such arming); the Gate reads it at each firing.
+#[test]
+fn a_body_arms_its_switched_job_for_a_row_and_the_switch_is_left_to_the_firing() {
+    let b = Bench::new();
+    let job = JobDecl::new(Name::new("coach.follow"), When::PerArming).at_its_subject().switched_by(SWITCH);
+    let about = core_rows::store::RowKey::new(Name::new("coach.row"), b"one".to_vec());
+    assert!(arm_about(&b.view(), &job, &about, m(50), &arming(0)).is_ok());
+}
