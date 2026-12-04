@@ -2,7 +2,7 @@
 //! "harness" of every test is the attaching person's (or the agent's) own calls of take, ack and result: no proof of
 //! a harness's identity is claimed (SEAT-1), and no harness's call of another verb is carried (G34). A door that
 //! hands a try twice runs under `OutsidePark::StaysLiveUnderTheTryLease` and stays NOT PASSED (SEAT-PARK) until
-//! `agent-dispatch` lands that behaviour; one door shows the run failing against the names as published.
+//! `agent-dispatch` lands that behaviour; the doors named `..._against_the_names_as_published_...` run as published.
 
 use crate::stand_ins::*;
 use core_gate::types::CallAnswer;
