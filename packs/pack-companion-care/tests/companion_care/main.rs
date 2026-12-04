@@ -3,17 +3,19 @@
 //! verb. One test per sentence of the gate that can pass on the core as it is (the brief's section 6), named as the
 //! sentence; the sentences that wait are NOT PASSED in `NOTES.md` with their needs, and have no test here.
 
-use core_gate::core_body::part_a::memory::{EDIT_DOCUMENT, EditDocumentInput, PUT_ENTITY, PutEntityInput, READ_DOCUMENT, READ_ROW, SeenRow};
+use core_gate::core_body::part_a::memory::{EDIT_DOCUMENT, EditDocumentInput, PUT_ENTITY, PutEntityInput, READ_DOCUMENT, READ_ROW, STATE_CLAIM, SeenRow, StateClaimInput};
 use core_gate::core_body::part_a::setting::{READ, SET, ValueInForce};
 use core_gate::types::CallAnswer;
 use core_grant::Reach;
+use core_grant::rows::{GrantRow, TABLE_GRANT};
 use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::grant::{Holder, HolderKind, powers};
+use core_pack_api::decls::grant::{Holder, HolderKind, pack_holder, powers};
+use core_pack_api::decls::people::PersonId;
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::{EntityBody, EntityId, Source};
-use core_pack_api::rows::scope::{Place, level};
+use core_pack_api::rows::memory::{EntityBody, EntityId, Source, Stake, TABLE_ENTITY};
+use core_pack_api::rows::scope::{Place, Window, level};
 use core_pack_api::rows::store::RowKey;
 use core_setting::SettingPlace;
 use pack_companion_care::{PACK, declaration, fields, keys, kinds};
@@ -56,10 +58,10 @@ fn person_reads(vault: &mut Vault, person: &LetIn, key: &Name) -> ValueInForce {
     decode(&done(vault.call_signed(&person.key, READ, key, log_place()), &READ).0)
 }
 
-/// Two members, each given the ordinary Grant for Settings (`setting.set`, and `memory.read`, the power of
-/// `setting.read`; reach the vault) by the Owner with the core's own verb, and the Owner's row that lets reversible
-/// work go unasked. The member role alone does not give `setting.set` (need G82): the set-up of the core's own proof
-/// of G194, with the read added so that a person reads their own value in force.
+/// SET-UP, a stand-in for G82 (the person's own right to their key): the Owner gives two members `setting.set` and
+/// `memory.read` (the power of `setting.read`) over the whole vault with the core's own verb, and writes his row
+/// "reversible work never asks". A member holds neither by their role: without this give no person switches their
+/// own `care.profile.on` today. The set-up of the core's own proof of G194, with the read added.
 fn two_members_who_may_set(vault: &mut Vault) -> (LetIn, LetIn) {
     let (first, second) = (vault.let_in("a first member", None), vault.let_in("a second member", None));
     for person in [first.person, second.person] {
@@ -104,12 +106,13 @@ fn assert_nothing_of_the_pack(receipts: &[core_gate::types::Receipt]) {
     }
 }
 
-/// The sentence 6.4, its key part: the person switches `care.profile.on` at their own place, on and then off, and
-/// reads it in force for themselves; another member cannot switch it for them, nor the Owner (ruling (a): the
-/// person's own choice, the Owner's included); and no value at the vault switches anybody's profile on (the key sits
-/// at the person's place alone).
+/// SET-UP, a stand-in for G82 (`two_members_who_may_set`): the Owner gave both members `setting.set` over the vault and
+/// wrote "reversible work never asks". The sentence 6.4, its refusal half: with that give, the person's value lands at
+/// their own place, on and then off, and is in force for them and nobody else; another member holding the same give
+/// and the Owner are refused at the person's place (ruling (a)); no value at the vault switches anybody's profile on.
+/// It does NOT prove "the person switches it": that waits for G82.
 #[test]
-fn the_person_switches_care_profile_on_at_their_own_place_and_another_member_cannot_nor_the_owner() {
+fn with_setting_set_given_by_the_owner_the_persons_value_lands_at_their_own_place_and_another_member_and_the_owner_are_refused() {
     let mut vault = vault();
     let (first, second) = two_members_who_may_set(&mut vault);
     let own = SettingPlace::Person(first.person.0);
@@ -136,11 +139,13 @@ fn the_person_switches_care_profile_on_at_their_own_place_and_another_member_can
 
 /// CARE-Q1, reading C (the lead's ruling for this build): the declared default is off at every person's place; the
 /// Owner's own "on" cannot be said in a declaration, so the Owner sets it once at his own place after the install.
-/// It is then in force for him and for nobody else.
+/// It is then in force for him and for nobody else. SET-UP: the Owner's own set leans on no give; the member is
+/// given `memory.read` alone, the power of `setting.read`, so that they read their own value in force.
 #[test]
 fn the_owner_sets_his_own_profile_on_once_after_the_install_and_it_is_on_for_him_alone() {
     let mut vault = vault();
-    let (member, _) = two_members_who_may_set(&mut vault);
+    let member = vault.let_in("a member", None);
+    vault.give(Holder::person(member.person), None, &[powers::READ], Reach::Vault);
     let owner = vault.owner_person();
     assert_eq!(owner_reads(&mut vault, &keys::ON).value, Value::Bool(false), "off until he sets it");
     let set = vault.set_signed_at(None, keys::ON, SettingPlace::Person(owner.0), Value::Bool(true));
@@ -175,35 +180,115 @@ fn after_a_close_and_a_reopen_a_tick_owes_nothing_of_this_pack_and_every_key_rea
 }
 
 /// The sentence 6.7: the pack declares no verb, no port and no outside request, so it reaches none of the four
-/// losses; through the base host, a call of each name it declares is no verb, and its install asked for no Grant.
+/// losses; after its install through the base host, no Grant of the vault is held by the pack.
 #[test]
-fn the_pack_declares_no_verb_and_no_outside_request_and_reaches_none_of_the_four() {
+fn the_pack_declares_no_verb_and_no_outside_request_and_its_install_leaves_it_holding_no_grant() {
     let d = declaration();
     assert!(d.verbs.is_empty() && d.requests.shapes.is_empty() && d.ports_offered.is_empty() && d.ports_filled.is_empty(), "no verb, no request, no port");
-    assert!(d.grant_asked.powers.is_empty() && d.hears.is_empty(), "no Grant of its own, nothing heard");
     assert!(d.keys.iter().all(|k| k.set_by.is_normal()), "no key stands before a loss (ruling (a))");
     let mut vault = vault();
-    for name in [kinds::PROFILE, Name::new("care.profile.make"), Name::new("care.profile.send")] {
-        assert_eq!(refused(vault.owner_answer(name.clone(), &(), log_place())).word, core_gate::words::NO_SUCH_VERB, "{name}");
-    }
-    assert_eq!(PACK, d.name);
+    let grants: Vec<GrantRow> = vault.rows_of(&TABLE_GRANT);
+    vault.reopen();
+    assert!(!grants.is_empty(), "the vault's grants are read (the Owner's own stands)");
+    let of_the_pack = pack_holder(&PACK);
+    let held: Vec<&GrantRow> = grants.iter().filter(|row| matches!(row, GrantRow::Vault { grant, .. } if grant.holder == of_the_pack)).collect();
+    assert_eq!(held, Vec::<&GrantRow>::new(), "the install gave the pack no Grant");
+    assert!(vault.tables_holding(&of_the_pack.id.to_stored()).iter().all(|table| !table.starts_with("grant.")), "no row of Grant's names the pack as a holder");
 }
 
-// The prototype of what today's core does for the sentence 6.2 (NOT sentence 6.2: two acts are not the one batch the
-// sentence asks for, and the writer is the Owner, not the Dreamer; need CORE-WRITES-PACK-ROWS).
+// A profile written as the writer owes it, through the core's Memory verbs: the prototype of the sentence 6.2 (NOT
+// the sentence: two acts are not the one batch it asks for, and the writer is the Owner, not the Dreamer; need
+// CORE-WRITES-PACK-ROWS), and the halves of the sentences 3 and 6 that pass on the core as it is.
 
 /// A place of the vault's for content rows.
 fn home() -> Place {
     Place::whole_world(Id::of(Purpose::new("care.tests"), &[b"home"]))
 }
 
+/// Another place of the vault's, which a member given a reach at `home` does not reach.
+fn elsewhere() -> Place {
+    Place::whole_world(Id::of(Purpose::new("care.tests"), &[b"elsewhere"]))
+}
+
 /// The frame of one of Memory's own verbs: the verb reads its place from the input.
 fn memory_frame<T: Serialize>(args: &T) -> ActInput {
-    ActInput { place: Some(home()), args: postcard::to_allocvec(args).expect("plain data"), ..ActInput::default() }
+    memory_frame_at(home(), args)
+}
+
+fn memory_frame_at<T: Serialize>(place: Place, args: &T) -> ActInput {
+    ActInput { place: Some(place), args: postcard::to_allocvec(args).expect("plain data"), ..ActInput::default() }
+}
+
+/// Memory's own kind of claim.
+const CLAIM: Name = Name::new("memory.claim");
+
+/// The Owner states one claim about `about` at `place` with the core's own verb: a source a profile is written from.
+/// Its id is made from `origin`, never from its words.
+fn owner_states_claim(vault: &mut Vault, about: PersonId, (origin, value): (&[u8], &str), place: Place) -> RowKey {
+    let claim = StateClaimInput {
+        kind: CLAIM,
+        subject: EntityId(about.0),
+        predicate: Name::new("care.tests_noted"),
+        value: value.into(),
+        holds: Window::ALWAYS,
+        source: Source::UserStated,
+        stake: Stake::Ordinary,
+        level: level::PRIVATE,
+        written_from: Vec::new(),
+        origin: origin.to_vec(),
+    };
+    decode(&done(vault.owner_frame(STATE_CLAIM, memory_frame_at(place, &claim), place), &STATE_CLAIM).0)
+}
+
+/// A person's row: Memory's entity under the person's id (People's `people.person`).
+fn person_row(person: PersonId) -> RowKey {
+    RowKey::by_id(TABLE_ENTITY, person.0)
+}
+
+/// A profile as its writer owes it, written by the Owner at `home` in the core's two Memory verbs: an entity of
+/// `care.profile` with the two short readings as fields, then the long reading as its document, a DERIVED reading
+/// (`Source::Inferred`); both acts name `sources` in `written_from`. Each reading holds `words`.
+fn owner_writes_profile(vault: &mut Vault, origin: &[u8], words: &str, sources: Vec<RowKey>) -> (RowKey, EntityId) {
+    owner_writes_profile_at(vault, home(), origin, words, sources)
+}
+
+/// [`owner_writes_profile`] at `place`.
+fn owner_writes_profile_at(vault: &mut Vault, place: Place, origin: &[u8], words: &str, sources: Vec<RowKey>) -> (RowKey, EntityId) {
+    let readings = [(fields::COMPACT, format!("{words}-compact")), (fields::TEXT, format!("{words}-text")), (fields::STATE, fields::states::FRESH.into())];
+    let input = PutEntityInput { written_from: sources.clone(), ..put(origin, readings.into_iter().map(|(k, v)| (k.to_string(), v)).collect()) };
+    let profile: RowKey = owner_memory_at(vault, place, PUT_ENTITY, &input);
+    let entity = EntityId(Id::from_stored(&profile.key).expect("an entity's key is its id"));
+    let edit = EditDocumentInput { entity, offset: 0, remove: 0, insert: format!("{words}-narrative reading"), source: Source::Inferred, written_from: sources };
+    let edited: RowKey = owner_memory_at(vault, place, EDIT_DOCUMENT, &edit);
+    assert_eq!(edited, profile, "the edit is of the same row");
+    (profile, entity)
+}
+
+/// What the Owner is shown of a row at `home` through Memory's own read.
+fn owner_sees(vault: &mut Vault, key: &RowKey) -> Option<SeenRow> {
+    vault.owner(READ_ROW, key, home())
+}
+
+/// What a member, signed by their own device, is shown of a row at `home` through Memory's own read.
+fn member_sees(vault: &mut Vault, member: &LetIn, key: &RowKey) -> Option<SeenRow> {
+    decode(&done(vault.call_signed(&member.key, READ_ROW, key, home()), &READ_ROW).0)
+}
+
+/// No table holds any of the three readings written with `words`: the scan of every stored row (the guide's part 6).
+fn assert_no_word_of(vault: &mut Vault, words: &str) {
+    for reading in ["compact", "text", "narrative"] {
+        let word = format!("{words}-{reading}");
+        assert_eq!(vault.tables_holding(word.as_bytes()), Vec::<String>::new(), "no table holds {word}");
+        vault.reopen();
+    }
 }
 
 fn owner_memory<T: Serialize, O: DeserializeOwned>(vault: &mut Vault, verb: Name, args: &T) -> O {
-    decode(&done(vault.owner_frame(verb.clone(), memory_frame(args), home()), &verb).0)
+    owner_memory_at(vault, home(), verb, args)
+}
+
+fn owner_memory_at<T: Serialize, O: DeserializeOwned>(vault: &mut Vault, place: Place, verb: Name, args: &T) -> O {
+    decode(&done(vault.owner_frame(verb.clone(), memory_frame_at(place, args), place), &verb).0)
 }
 
 fn put(origin: &[u8], fields: std::collections::BTreeMap<String, String>) -> PutEntityInput {
@@ -216,19 +301,15 @@ fn read_entity(vault: &mut Vault, key: &RowKey) -> EntityBody {
     seen.expect("the profile is shown to the Owner").row.read().expect("an entity's row reads as an entity")
 }
 
-/// PROTOTYPE of 6.2 (not the sentence): the Owner puts an entity of kind `care.profile` with the two short readings
-/// as fields, then writes the long reading as its document, in the core's two Memory verbs (`memory.put_entity`,
-/// `memory.edit_document`). The row reads back with its fields and its document; the Owner's erase of it then leaves
-/// none of its words in any table of the vault.
+/// PROTOTYPE of 6.2 (not the sentence): the Owner states a claim about a member and writes a profile from it as the
+/// writer owes it (`owner_writes_profile`: the long reading is a derived document naming the claim). The row reads
+/// back with its fields and its document; the Owner's erase of it then leaves none of its words in any table.
 #[test]
 fn prototype_of_a_profile_put_and_its_reading_written_in_the_cores_two_memory_verbs() {
     let mut vault = vault();
-    let readings = [(fields::COMPACT, "kestrel-compact"), (fields::TEXT, "kestrel-text"), (fields::STATE, fields::states::FRESH)];
-    let profile: RowKey = owner_memory(&mut vault, PUT_ENTITY, &put(b"person/facet/world", readings.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()));
-    let entity = EntityId(Id::from_stored(&profile.key).expect("an entity's key is its id"));
-    let edit = EditDocumentInput { entity, offset: 0, remove: 0, insert: "kestrel-narrative reading".into(), source: Source::UserStated, written_from: Vec::new() };
-    let edited: RowKey = owner_memory(&mut vault, EDIT_DOCUMENT, &edit);
-    assert_eq!(edited, profile, "the edit is of the same row");
+    let about = vault.let_in("a member", None);
+    let claim = owner_states_claim(&mut vault, about.person, (b"claim/1", "kestrel-claim"), home());
+    let (profile, entity) = owner_writes_profile(&mut vault, b"person/facet/world", "kestrel", vec![claim]);
 
     let body = read_entity(&mut vault, &profile);
     assert_eq!((body.kind.clone(), body.fields.get(fields::COMPACT).map(String::as_str), body.fields.get(fields::TEXT).map(String::as_str)), (kinds::PROFILE, Some("kestrel-compact"), Some("kestrel-text")));
@@ -241,9 +322,96 @@ fn prototype_of_a_profile_put_and_its_reading_written_in_the_cores_two_memory_ve
         vault.reopen();
     }
     vault.erase(&profile, home());
-    vault.ticks(8);
-    for word in [&b"kestrel-compact"[..], b"kestrel-text", b"kestrel-narrative"] {
-        assert_eq!(vault.tables_holding(word), Vec::<String>::new(), "no table holds a word of the erased profile");
-        vault.reopen();
+    assert_no_word_of(&mut vault, "kestrel");
+}
+
+/// The sentence 6, its seal half, for a profile written through the core's Memory verbs (the writer is the Owner,
+/// not the Dreamer: CORE-WRITES-PACK-ROWS): the profile names the claim it was made from; the Owner erases the claim;
+/// the profile then reads as nothing to every reader, the Owner and a member who holds `memory.read` at its place
+/// included, its document too, and no stored row holds a word of it.
+#[test]
+fn an_erase_of_a_claim_a_profile_was_written_from_leaves_the_profile_read_by_no_one_the_owner_included() {
+    let mut vault = vault();
+    let (about, reader) = (vault.let_in("a person", None), vault.let_in("a reader", None));
+    vault.give(Holder::person(reader.person), None, &[powers::READ], Reach::At(home()));
+    let claim = owner_states_claim(&mut vault, about.person, (b"claim/2", "plover-claim"), home());
+    let (profile, entity) = owner_writes_profile(&mut vault, b"seal", "plover", vec![claim.clone()]);
+    assert!(owner_sees(&mut vault, &profile).is_some() && member_sees(&mut vault, &reader, &profile).is_some(), "both read it before the erase");
+
+    vault.erase(&claim, home());
+    assert!(owner_sees(&mut vault, &profile).is_none(), "the Owner reads no profile");
+    let document: Option<String> = vault.owner(READ_DOCUMENT, &entity, home());
+    assert_eq!(document, None, "nor its document");
+    assert!(member_sees(&mut vault, &reader, &profile).is_none(), "nor a member who holds memory.read at its place");
+    assert_no_word_of(&mut vault, "plover");
+}
+
+/// The sentence 6, its person half, for a profile written as the writer owes it (the writer is the Owner, not the
+/// Dreamer: CORE-WRITES-PACK-ROWS): the profile names the PERSON's row beside the claim in `written_from` and stands
+/// where that row is shown (the vault's place); the Owner's erase of that person takes the profile (no row at its
+/// key, no word of it in any table), and another person's profile stands. A profile that names the person in its
+/// `person` field alone, and no source, outlives the erase: the rule is the writer's.
+#[test]
+fn an_erase_of_the_person_named_in_a_profiles_written_from_takes_the_profile_and_leaves_no_word_of_it() {
+    let mut vault = vault();
+    let (about, other) = (vault.let_in("a person", None), vault.let_in("another person", None));
+    let at = log_place();
+    let claim = owner_states_claim(&mut vault, about.person, (b"claim/3", "heron-claim"), at);
+    let (profile, _) = owner_writes_profile_at(&mut vault, at, b"of-the-person", "heron", vec![person_row(about.person), claim]);
+    let other_claim = owner_states_claim(&mut vault, other.person, (b"claim/4", "ibis-claim"), at);
+    let (kept, _) = owner_writes_profile_at(&mut vault, at, b"of-another", "ibis", vec![person_row(other.person), other_claim]);
+    let named_in_a_field = PutEntityInput { written_from: Vec::new(), ..put(b"named-in-a-field", [(fields::PERSON.to_string(), about.person.0.to_string()), (fields::COMPACT.into(), "egret-compact".into())].into()) };
+    let unsourced: RowKey = owner_memory_at(&mut vault, at, PUT_ENTITY, &named_in_a_field);
+    let sees = |vault: &mut Vault, key: &RowKey| -> bool { vault.owner::<_, Option<SeenRow>>(READ_ROW, key, at).is_some() };
+    assert_eq!((sees(&mut vault, &profile), sees(&mut vault, &kept), sees(&mut vault, &unsourced)), (true, true, true), "the three profiles read before the erase");
+
+    vault.erase(&person_row(about.person), at);
+    assert!(!sees(&mut vault, &profile), "the person's profile reads as nothing");
+    let left: Vec<RowKey> = vault.stored_rows().into_iter().filter(|(key, row)| *key == profile && !row.body.is_empty()).map(|(key, _)| key).collect();
+    vault.reopen();
+    assert_eq!(left, Vec::<RowKey>::new(), "no row stands at the profile's key");
+    assert_no_word_of(&mut vault, "heron");
+    assert!(sees(&mut vault, &kept), "another person's profile stands");
+    assert!(sees(&mut vault, &unsourced), "a profile naming the person in a field alone outlives the erase");
+}
+
+/// What the writer owes beside the person's row: the profile stands where that row is shown (the vault's place, where
+/// People keeps it). Written at another place, a profile naming the person's row is shown to no reader at all, the
+/// Owner included, neither at its own place nor at the vault's.
+#[test]
+fn a_profile_naming_the_persons_row_written_away_from_where_that_row_is_shown_is_read_by_no_one() {
+    let mut vault = vault();
+    let about = vault.let_in("a person", None);
+    let (profile, _) = owner_writes_profile(&mut vault, b"away", "stilt", vec![person_row(about.person)]);
+    let at_its_place = owner_sees(&mut vault, &profile).is_some();
+    let at_the_vault: Option<SeenRow> = vault.owner(READ_ROW, &profile, log_place());
+    let the_person_at_the_vault: Option<SeenRow> = vault.owner(READ_ROW, &person_row(about.person), log_place());
+    assert_eq!((at_its_place, at_the_vault.is_some(), the_person_at_the_vault.is_some()), (false, false, true));
+}
+
+/// The sentence 3, its second half: a member who holds `memory.read` at a profile's place reads a profile whose every
+/// source they are shown, and NO profile one of whose sources stands where they do not reach; the same for a member
+/// whose role at the place carries the read; a person without the power is refused at the same place
+/// (`grant.missing_power`). The first half (a reader the person gave no power, the Owner included) waits for G82:
+/// the Owner and the member by role both read the profile whose sources they are shown.
+#[test]
+fn a_member_who_holds_memory_read_at_the_place_and_is_not_shown_one_of_the_sources_reads_no_profile() {
+    let mut vault = vault();
+    let about = vault.let_in("a person", None);
+    let (reader, by_role, without) = (vault.let_in("a reader", None), vault.let_in("a member by role", Some(home())), vault.let_in("a person without the power", None));
+    vault.give(Holder::person(reader.person), None, &[powers::READ], Reach::At(home()));
+    let shown = owner_states_claim(&mut vault, about.person, (b"claim/5", "wren-shown"), home());
+    let hidden = owner_states_claim(&mut vault, about.person, (b"claim/6", "wren-hidden"), elsewhere());
+    let (open, _) = owner_writes_profile(&mut vault, b"every-source-shown", "wren", vec![shown.clone()]);
+    let (narrowed, _) = owner_writes_profile(&mut vault, b"one-source-elsewhere", "finch", vec![shown, hidden]);
+
+    for member in [&reader, &by_role] {
+        assert!(member_sees(&mut vault, member, &open).is_some(), "every source shown: the member reads the profile");
+        assert!(member_sees(&mut vault, member, &narrowed).is_none(), "one source not shown: the member reads no profile");
+    }
+    assert!(owner_sees(&mut vault, &open).is_some(), "the Owner reads a profile at its place (the first half waits for G82)");
+    for profile in [&open, &narrowed] {
+        let refusal = refused(vault.call_signed(&without.key, READ_ROW, profile, home()));
+        assert_eq!(refusal.word, Name::new("grant.missing_power"), "without the power, no read at all");
     }
 }
