@@ -83,8 +83,8 @@ fn answer<T: Serialize>(output: &T, batch: Batch, word: Option<Name>) -> Result<
     })
 }
 
-/// How a save ended. `Stopped`: the reason word, and the change it opened if it got that far (a repeat goes on
-/// under it: FIX 3520).
+/// How a save ended. `Stopped`: the reason word, and the paths left unsaved as far as the filler named them; a
+/// change it opened stays in the row, and a repeat goes on under it (FIX 3520).
 enum SaveEnd {
     Saved,
     Stopped { why: Name, unsaved: Option<Vec<String>> },
@@ -255,59 +255,63 @@ impl Act<'_> {
     /// save stopped; a save that is not a close leaves it ready.
     fn end_or_keep(&self, read: &Row, area: &mut AreaRow, close: bool) -> Result<(Batch, Name), Refusal> {
         let word = match self.save(area) {
-            Ok(SaveEnd::Saved) if close => {
+            SaveEnd::Saved if close => {
                 area.state = AreaState::Closed;
                 words::CLOSED
             }
-            Ok(SaveEnd::Saved) => {
+            SaveEnd::Saved => {
                 area.state = AreaState::Ready;
                 words::SAVED
             }
-            Ok(SaveEnd::Stopped { why, unsaved }) => {
+            SaveEnd::Stopped { why, unsaved } => {
                 area.state = AreaState::Kept { why: why.as_str().to_owned() };
                 if unsaved.is_some() {
                     area.unsaved = unsaved;
                 }
                 words::KEPT
             }
-            Err(refused) => return Err(refused),
         };
         Ok((self.put(area, Some(read))?, word))
     }
 
-    fn save(&self, area: &mut AreaRow) -> Result<SaveEnd, Refusal> {
+    fn save(&self, area: &mut AreaRow) -> SaveEnd {
         let asked = ChangedRequest { area: area.area, repository: area.repository, since: area.commit };
         let changed = match self.call_filler::<_, ChangedSince>(area, port::CHANGED, &asked) {
             Ok(changed) => changed,
-            Err(refused) => return Ok(SaveEnd::Stopped { why: refused.word, unsaved: None }),
+            Err(refused) => return SaveEnd::Stopped { why: refused.word, unsaved: None },
         };
         // An uncertain folder is kept, never assumed clean (CWS-I1; FIX 8654).
         if !changed.certain {
-            return Ok(SaveEnd::Stopped { why: words::SAVE_FAILED, unsaved: None });
+            return SaveEnd::Stopped { why: words::SAVE_FAILED, unsaved: None };
         }
-        let plan = save_plan::plan(&changed.paths, &area.saved).map_err(|why| Refusal::new(words::SAVE_FAILED, why))?;
+        // A filler that names a path outside the repository is not believed: the area is kept, not saved.
+        let Ok(plan) = save_plan::plan(&changed.paths, &area.saved) else { return SaveEnd::Stopped { why: words::SAVE_FAILED, unsaved: None } };
         if plan.is_empty() {
             area.unsaved = None;
-            return Ok(SaveEnd::Saved);
+            return SaveEnd::Saved;
         }
         // The ONE change every save of this area writes under: a repeat names the same change (FIX 3520).
         if area.change.is_none() {
             let frame = ActInput { place: Some(self.cx.place), args: encode(&ChangeOpenArgs { repository: area.repository, base: area.commit, intent: CHANGE_INTENT.to_owned() }), ..ActInput::default() };
             match self.core.call_verb(&CODE_CHANGE_OPEN, &encode(&frame)) {
-                InnerCall::Done(bytes) => area.change = Some(read::<ChangeNamed>(&bytes)?.change),
-                InnerCall::Refused(refused) => return Ok(SaveEnd::Stopped { why: refused.word, unsaved: Some(plan.unsaved()) }),
-                _ => return Ok(SaveEnd::Stopped { why: words::SAVE_FAILED, unsaved: Some(plan.unsaved()) }),
+                InnerCall::Done(bytes) => match read::<ChangeNamed>(&bytes) {
+                    Ok(named) => area.change = Some(named.change),
+                    Err(_) => return SaveEnd::Stopped { why: words::SAVE_FAILED, unsaved: Some(plan.unsaved()) },
+                },
+                InnerCall::Refused(refused) => return SaveEnd::Stopped { why: refused.word, unsaved: Some(plan.unsaved()) },
+                // Held, or applied before and not at hand: the change's id is not in this act's hands.
+                _ => return SaveEnd::Stopped { why: words::SAVE_FAILED, unsaved: Some(plan.unsaved()) },
             }
             area.state = AreaState::Saving;
         }
         let _files: ReadBackAnswer = match self.call_filler(area, port::READ_BACK, &ReadBackRequest { area: area.area, paths: plan.read_back.clone() }) {
             Ok(files) => files,
-            Err(refused) => return Ok(SaveEnd::Stopped { why: refused.word, unsaved: Some(plan.unsaved()) }),
+            Err(refused) => return SaveEnd::Stopped { why: refused.word, unsaved: Some(plan.unsaved()) },
         };
         // NEED[G37]: a file of a repository is not a document of `document-editing` yet (`code`'s names: "Forks
         // under a change: G37"), so `documents.fork` has no entity to fork: the save stops here, half done, under
         // its change; a repeat goes on under the same change.
-        Ok(SaveEnd::Stopped { why: words::SAVE_FAILED, unsaved: Some(plan.unsaved()) })
+        SaveEnd::Stopped { why: words::SAVE_FAILED, unsaved: Some(plan.unsaved()) }
     }
 
     fn drop_area(&self, a: AreaRef) -> Result<Answer, Refusal> {
@@ -336,19 +340,24 @@ impl Act<'_> {
             if !matches!(area.state, AreaState::Filling | AreaState::Ready | AreaState::Saving) {
                 continue;
             }
-            match self.open_try(area.task, Some(read.place)) {
-                // Not read: the job cannot tell whether the try ended, and leaves the area as it is.
-                None => continue,
+            let keep_why = match self.open_try(area.task, Some(read.place)) {
                 Some(Some((_, attempt))) if attempt == area.held_by_try => continue,
-                Some(_) => {}
-            }
-            if at_end_keep {
-                area.state = AreaState::Kept { why: keys::AT_END.as_str().to_owned() };
-                batch = batch.and(self.put(&area, Some(&read))?);
-                counted.kept += 1;
-                continue;
-            }
-            let (put, word) = self.end_or_keep(&read, &mut area, true)?;
+                // The task is not read (erased, or out of the job's reach): nobody can hold the area again, so it
+                // is kept, unsaved and not deleted, for a drop or an adopt; never left filling or ready for ever.
+                None => Some(words::NO_OPEN_TRY),
+                Some(_) if at_end_keep => Some(keys::AT_END),
+                Some(_) => None,
+            };
+            // One area whose row cannot be written (its repository no longer shown) is left for the next run: it
+            // never refuses the whole job, which would stop the salvage of every other area at every run.
+            let ended = match keep_why {
+                Some(why) => {
+                    area.state = AreaState::Kept { why: why.as_str().to_owned() };
+                    self.put(&area, Some(&read)).map(|put| (put, words::KEPT))
+                }
+                None => self.end_or_keep(&read, &mut area, true),
+            };
+            let Ok((put, word)) = ended else { continue };
             batch = batch.and(put);
             if word == words::CLOSED { counted.closed += 1 } else { counted.kept += 1 }
         }
