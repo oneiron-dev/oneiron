@@ -180,6 +180,9 @@ Files: `src/tables.rs`, `src/verbs.rs`. Builder: Claude Opus 5.5, wave 3.
     between machines and no sandbox runner.
   - Built: `tables::ports::*`, each under the notion that reads its answer: `checkin.sure_model`, `checkin.notifier`,
     `memory.index.embedder`, `replica.path`, `gate.sandbox_runner`. The form names are mine.
+  - Need G23, run J1: the runner's part is no longer a trial. `gate.sandbox_runner` is the contract's one declaration
+    (`core_pack_api::runner::port_decl`), and `Ports::runner` (`host::LocalRunner`) is the host's runner that the Gate
+    fills it with (`call/nested/runner.rs`).
 - **TRIAL[gate-g2-3]** The feed retention key.
   - The Store's notes say `feeds.retention` (today `feeds.retention.idle_secs`). That name is under no notion, so
     `validate` refuses it.
@@ -269,7 +272,7 @@ is quoted, not lifted.
 - **People.** Its due rows need a job that some notion declares (People cannot name `JobDecl`).
 - **Store.** A compaction threshold key needs a default with a carrier before it can be declared.
 - **Vault, Setting.** Make `vault.overlay` and `setting.vault_place` reachable, or list them in a `purposes()`.
-- **`types::Ports`.** It lacks the path between machines and the sandbox runner (gate-g2-2).
+- **`types::Ports`.** It lacks the path between machines (gate-g2-2); the runner of guests is `Ports::runner` (need G23).
 - **Outside crates added:** none.
 
 ## Size
