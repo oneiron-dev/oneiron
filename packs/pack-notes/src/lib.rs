@@ -56,13 +56,11 @@ pub mod kinds {
     pub const CITATION: Name = Name::new("notes.citation");
     /// One read of a private note with its reason: the Gate's own row of the recorded read `notes.diary.read`.
     pub const READ_RECORD: Name = Name::new("notes.read_record");
-    /// Whose note a recorded read was of: `<the note's id>/read/<the act>`, beside the Gate's row, so the author
-    /// finds the reads of the note. It goes with its note.
-    pub const READ_OF: Name = Name::new("notes.read_of");
     /// The Dreamer's verdict on one note at one text: `<the note's id>/review`. It goes with its note.
     pub const REVIEW: Name = Name::new("notes.review");
-    /// An ask left with the Owner by the monthly review: `<the note's id>/proposal`. It goes with its note.
-    pub const PROPOSAL: Name = Name::new("notes.tombstone_proposal");
+    /// A note archived by its kind's time: `<the note's id>/aged`: when, and when its deletion was proposed to the
+    /// Owner. Ids and moments only. It goes with its note.
+    pub const AGED: Name = Name::new("notes.aged");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.
@@ -179,7 +177,9 @@ pub mod words {
     pub const REFUSED_BY_RULE: Name = Name::new("notes.refused_by_rule");
     /// The arguments do not read as the verb's input form.
     pub const UNREADABLE: Name = Name::new("notes.unreadable");
+    /// The author reviews each read of their private notes (`notes.diary.read_review` is on).
+    pub const AUTHOR_REVIEWS: Name = Name::new("notes.author_reviews");
     /// The pack has no verb, job or hook of that name.
     pub const NO_SUCH_ENTRY: Name = Name::new("notes.no_such_entry");
-    pub const ALL: [Name; 9] = [KIND_UNKNOWN, TOO_SHORT, SEALED, REASON_MISSING, TOO_LONG, NO_SUCH_NOTE, REFUSED_BY_RULE, UNREADABLE, NO_SUCH_ENTRY];
+    pub const ALL: [Name; 10] = [KIND_UNKNOWN, TOO_SHORT, SEALED, REASON_MISSING, TOO_LONG, NO_SUCH_NOTE, REFUSED_BY_RULE, UNREADABLE, AUTHOR_REVIEWS, NO_SUCH_ENTRY];
 }

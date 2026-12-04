@@ -10,7 +10,7 @@ use core_pack_api::decls::schedule::{DAY_MS, JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{AbsentEnd, ChangeHook, CompareRule, KeyDecl, PlaceKind, Sync, Value, ValueType};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, KindDecl, ReaderRule, Shape};
-use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version};
+use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version};
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 2, 0);
@@ -51,7 +51,7 @@ pub fn declaration() -> Declaration {
 fn declared_kinds() -> Vec<KindDecl> {
     let mut note = KindDecl::new(kinds::NOTE, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
     note.indexed.words = true;
-    note.erased_with = vec![kinds::SEAL, kinds::CITATION, kinds::REVIEW, kinds::PROPOSAL, KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    note.erased_with = vec![kinds::SEAL, kinds::CITATION, kinds::REVIEW, kinds::AGED, KIND_LINEAGE, KIND_ARCHIVE_MARK];
     let hangs_on_its_note = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::ReadersOfSources);
     vec![
         note,
@@ -59,7 +59,8 @@ fn declared_kinds() -> Vec<KindDecl> {
         hangs_on_its_note(kinds::SEAL),
         hangs_on_its_note(kinds::CITATION),
         hangs_on_its_note(kinds::REVIEW),
-        hangs_on_its_note(kinds::PROPOSAL),
+        // Read while its note is archived, by the pack's own job: ids and moments only, no reader rule.
+        KindDecl::new(kinds::AGED, kinds::AGED, Shape::Table),
         // The Gate's own row of a recorded read: a plain table, keyed by the act.
         KindDecl::new(kinds::READ_RECORD, kinds::READ_RECORD, Shape::Table),
     ]
@@ -70,9 +71,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let fx = [EFFECT_ROWS];
     let work = |name: Name, input: Name, output: Name, undo: Undo| VerbDecl::write(name, input, output, classes::REVERSIBLE_WORK, undo, &fx);
     let by = |verb: Name| Undo::ByVerb { verb };
-    // An entry only the core calls: its job's firing or the entry that hears.
-    let core_only = |name: Name, undo: Undo, class: Name| VerbDecl { callers: Callers::HoldersOfPower, ..VerbDecl::write(name, form::CORE_FRAME, form::COUNTED, class, undo, &fx) };
-    let artifact = |name: Name, operation: Name| VerbDecl::read(name, form::NOTHING, form::NOTHING).filling(leans_on::ARTIFACTS_KIND, operation);
+    // A job's verb: its firing is the pack's own act; a call by hand is cut to the call's place.
+    let job = |name: Name, undo: Undo| VerbDecl::write(name, form::CORE_FRAME, form::COUNTED, classes::REVERSIBLE_WORK, undo, &fx);
+    let artifact = |name: Name, operation: Name, asked: Name, answer: Name| VerbDecl::read(name, asked, answer).filling(leans_on::ARTIFACTS_KIND, operation);
     vec![
         work(verbs::CREATE, form::CREATE_ARGS, form::CREATED, by(verbs::ARCHIVE)),
         // A seal is set once and is not taken off: a later change of the text is a fork.
@@ -99,14 +100,14 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::LIST, form::LIST_ARGS, form::NOTES),
         VerbDecl::read(verbs::FIND, form::FIND_ARGS, form::FOUND),
         // The jobs' verbs. An archive by time is undone note by note with `notes.restore`; a proposal names no way back.
-        core_only(jobs::AGE, by(verbs::RESTORE), classes::REVERSIBLE_WORK),
-        core_only(jobs::TOMBSTONE_REVIEW, Undo::Unstated, classes::REVERSIBLE_WORK),
-        VerbDecl::read(verbs::BOARD_SECTION, form::NOTHING, form::NOTHING).filling(leans_on::BOARD_SECTION, leans_on::BOARD_SECTION_FILL),
-        artifact(verbs::ARTIFACT_VERSIONS, leans_on::ARTIFACTS_VERSIONS),
-        artifact(verbs::ARTIFACT_UNITS, leans_on::ARTIFACTS_UNITS),
-        artifact(verbs::ARTIFACT_CARRY, leans_on::ARTIFACTS_CARRY),
-        artifact(verbs::ARTIFACT_FILE, leans_on::ARTIFACTS_FILE),
-        artifact(verbs::ARTIFACT_PIN, leans_on::ARTIFACTS_PIN),
+        job(jobs::AGE, by(verbs::RESTORE)),
+        job(jobs::TOMBSTONE_REVIEW, Undo::Unstated),
+        VerbDecl::read(verbs::BOARD_SECTION, form::SECTION_REQUEST, form::SECTION_ANSWER).filling(leans_on::BOARD_SECTION, leans_on::BOARD_SECTION_FILL),
+        artifact(verbs::ARTIFACT_VERSIONS, leans_on::ARTIFACTS_VERSIONS, form::ARTIFACT_ASKED, form::ARTIFACT_VERSIONS),
+        artifact(verbs::ARTIFACT_UNITS, leans_on::ARTIFACTS_UNITS, form::VERSION_ASKED, form::ARTIFACT_UNITS),
+        artifact(verbs::ARTIFACT_CARRY, leans_on::ARTIFACTS_CARRY, form::CARRY_ASKED, form::CARRIED),
+        artifact(verbs::ARTIFACT_FILE, leans_on::ARTIFACTS_FILE, form::VERSION_ASKED, form::FILE_MADE),
+        artifact(verbs::ARTIFACT_PIN, leans_on::ARTIFACTS_PIN, form::VERSION_ASKED, form::PINNED),
     ]
 }
 

@@ -47,6 +47,17 @@ pub mod names {
     pub const NOTES: Name = Name::new("notes.form.notes");
     pub const FIND_ARGS: Name = Name::new("notes.form.find_args");
     pub const FOUND: Name = Name::new("notes.form.found");
+    /// The forms of the ports this pack fills, by the names their offerers gave them.
+    pub const SECTION_REQUEST: Name = Name::new("board.form.section_request");
+    pub const SECTION_ANSWER: Name = Name::new("board.form.section_answer");
+    pub const ARTIFACT_ASKED: Name = Name::new("artifacts.form.artifact_asked");
+    pub const VERSION_ASKED: Name = Name::new("artifacts.form.version_asked");
+    pub const CARRY_ASKED: Name = Name::new("artifacts.form.carry_asked");
+    pub const ARTIFACT_VERSIONS: Name = Name::new("artifacts.form.versions");
+    pub const ARTIFACT_UNITS: Name = Name::new("artifacts.form.units");
+    pub const CARRIED: Name = Name::new("artifacts.form.carried");
+    pub const FILE_MADE: Name = Name::new("artifacts.form.file_made");
+    pub const PINNED: Name = Name::new("artifacts.form.pinned");
     /// A job's verb and the entry that hears take the core's own frame and answer a count (`u64`).
     pub const CORE_FRAME: Name = Name::new("notes.form.core_frame");
     pub const COUNTED: Name = Name::new("notes.form.counted");

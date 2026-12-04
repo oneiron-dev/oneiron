@@ -123,6 +123,21 @@ pub fn check_kind_registration(pack: &str, kind: &str, defaults: &KindDefaults) 
     Ok(())
 }
 
+/// The check a kind meets before a PERSON registers it (the old person-stamped contract of the brief kind,
+/// `crates/oneiron/src/note/kind_contract.rs`): any valid name, a shipped kind only as it ships, and days that agree.
+pub fn check_person_registration(kind: &str, defaults: &KindDefaults) -> Result<(), KindRefusal> {
+    if !valid_kind_name(kind) {
+        return Err(KindRefusal::NameInvalid);
+    }
+    if shipped_kind_defaults(kind).is_some_and(|shipped| shipped != *defaults) {
+        return Err(KindRefusal::NotUnderPack);
+    }
+    if !retention_days_agree(defaults.retention, defaults.archive_after_days) {
+        return Err(KindRefusal::RetentionDaysMismatch);
+    }
+    Ok(())
+}
+
 /// Every kind in force, by name: the shipped ones and the registered rows; a row of a shipped
 /// kind's name leaves the shipped defaults (registration only takes it when it is equal to them).
 pub fn kinds_in_force<'a>(registered: impl IntoIterator<Item = (&'a str, KindDefaults)>) -> BTreeMap<&'a str, KindDefaults> {

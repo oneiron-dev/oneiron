@@ -1,0 +1,179 @@
+//! The writes on a note: its birth, its seal, its archive, its citations and the Dreamer's review. Each answers
+//! ids, counts and states, never words: the Gate keeps a write's answer.
+// PORTED FROM crates/oneiron/src/note/verbs.rs, birth.rs and saved.rs (the cases; the transaction is the batch).
+
+use super::note::{Note, fields_of, hangs_on, note_key};
+use super::{Act, by_rule, no_such_note, wrote};
+use crate::forms::{CiteArgs, Cited, ClaimNamed, CreateArgs, Created, NoteNamed, NoteState, ReviewArgs, Status, UnciteArgs, Verdict};
+use crate::note_kinds::{NoteOverrides, check_overrides, note_defaults};
+use crate::note_lifecycle::seal_once;
+use crate::note_write_floor::{AUTO_NOTE_MIN_CHARS_DEFAULT, check_note_birth};
+use crate::{keys, kinds, words};
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::register::Refusal;
+use core_pack_api::document::{DocumentId, TextCursor, Version};
+use core_pack_api::rows::memory::{ClaimId, EntityId, NewEntity, WriterClass, claim_key, entity_id};
+use core_pack_api::rows::scope::{Moment, level};
+use core_pack_api::rows::store::{Batch, Draft};
+use core_pack_api::Answer;
+use serde::{Deserialize, Serialize};
+
+/// What makes a citation one of its own: its note, its act.
+const CITATION: Purpose = Purpose::new("notes.citation");
+
+/// The seal of a note: the version of its head when it was sealed, where the core's text door gave one, and when.
+/// It names no person.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SealRow {
+    pub version: Option<Version>,
+    pub at: Moment,
+}
+
+/// A citation: the passage between two cursors of the note's document at a version, and the claims cited there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CitationRow {
+    pub version: Version,
+    pub from: TextCursor,
+    pub to: TextCursor,
+    pub claims: Vec<ClaimNamed>,
+    /// The version (the row's) of each cited claim when it was cited: a claim that moved since is stale.
+    pub cited_at: Vec<Id>,
+}
+
+/// The Dreamer's verdict on a note at one text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewRow {
+    pub text_read: Id,
+    pub verdict: u8,
+    pub importance: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<String>,
+}
+
+pub fn verdict_number(verdict: Verdict) -> u8 {
+    match verdict {
+        Verdict::Promote => 0,
+        Verdict::Extract => 1,
+        Verdict::Skip => 2,
+    }
+}
+
+impl Act<'_> {
+    /// A new note of `kind` at the call's place, written by Memory's move: the entity, its first text, their
+    /// lineage and index entries in one batch. The birth checks are the caller's.
+    #[allow(clippy::too_many_arguments)]
+    pub fn put_note(&self, origin: Vec<u8>, kind: &str, title: String, text: String, tags: &[String], about: &[Id], overrides: &NoteOverrides, run: Option<Id>, source: core_pack_api::rows::memory::Source, written_from: Vec<core_pack_api::rows::store::RowKey>) -> Result<(Id, Batch), Refusal> {
+        let new = NewEntity { origin, place: self.cx.place, label: title, fields: fields_of(kind, tags, about, overrides, run), level: level::PRIVATE, document: Some(text), source, written_from };
+        let (EntityId(note), batch) = self.memory().put_entity(self.view, self.kind(&kinds::NOTE), &self.write_context(), new)?;
+        Ok((note, batch))
+    }
+
+    /// The origin of a note: the caller's own name for it, kept apart per caller, or the act.
+    pub fn origin_of(&self, named: Option<&[u8]>) -> Vec<u8> {
+        match named {
+            Some(origin) => [b"named/".as_slice(), &self.cx.actor.id.to_stored(), origin].concat(),
+            None => [b"act/".as_slice(), &self.cx.act.to_stored()].concat(),
+        }
+    }
+
+    /// A row that hangs on a note, written by Memory's move from the note: its readers are the note's.
+    pub fn put_on_note<T: Serialize>(&self, kind: core_pack_api::base::register::Name, note: &Note, part: &str, row: &T) -> Result<Batch, Refusal> {
+        let draft = Draft::in_form(hangs_on(kind.clone(), note.id, part), kind.clone(), note.row.place, row).map_err(|_| by_rule("the row does not encode"))?;
+        self.memory().put_table_row(self.view, self.kind(&kind), &self.write_context(), draft, &[note_key(note.id)])
+    }
+}
+
+/// `notes.create`. It asks no model and waits for none (NOTE-I1): only an agent's own note has a shortest length,
+/// and only here, at its birth.
+pub fn create(act: &Act, args: CreateArgs) -> Result<Answer, Refusal> {
+    let unknown = || Refusal::new(words::KIND_UNKNOWN, format!("no kind of note {:?} is in force: register it with notes.kind.register", args.kind));
+    let kind = act.kind_in_force(&args.kind).ok_or_else(unknown)?;
+    let overrides: NoteOverrides = args.overrides.into();
+    check_overrides(&overrides).map_err(|_| by_rule("days are named exactly with an archive_after_days override, and are positive"))?;
+    let in_force = note_defaults(kind, &overrides);
+    let bytes = args.text.len() as u64;
+    if let Some(cap) = act.setting_int(&keys::NOTE_MAX_BYTES) {
+        if i64::try_from(bytes).map_or(true, |bytes| bytes > cap) {
+            return Err(Refusal::new(words::TOO_LONG, format!("the note has {bytes} bytes; {} in force is {cap}", keys::NOTE_MAX_BYTES)));
+        }
+    }
+    let min_chars = act.setting_int(&keys::AUTO_MIN_CHARS).map_or(AUTO_NOTE_MIN_CHARS_DEFAULT, |n| u64::try_from(n).unwrap_or(0));
+    let by_agent = act.writer().class == WriterClass::Agent;
+    check_note_birth(by_agent, Some(&in_force), min_chars, &args.text).map_err(|_| Refusal::new(words::TOO_SHORT, format!("an agent's own note holds at least {min_chars} characters at its birth ({})", keys::AUTO_MIN_CHARS)))?;
+    let origin = act.origin_of(args.origin.as_deref());
+    // The same origin is the same note: a landing that runs again answers the note that stands and writes nothing.
+    if args.origin.is_some() {
+        let EntityId(stands) = entity_id(&kinds::NOTE, &origin);
+        if let Ok(note) = act.note_whoever_wrote_it(stands) {
+            return wrote(&Created { note: note.id, bytes }, Batch::new());
+        }
+    }
+    let (note, batch) = act.put_note(origin, &args.kind, args.title, args.text, &args.tags, &args.about, &overrides, None, args.source, args.written_from)?;
+    wrote(&Created { note, bytes }, batch)
+}
+
+/// `notes.seal`: the head and its version are frozen once (FIX 2401): sealing a sealed note keeps the first seal.
+pub fn seal(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
+    let note = act.note(args.note)?;
+    let state = NoteState { note: note.id, status: Status::Sealed };
+    if act.sealed(note.id) {
+        return wrote(&state, Batch::new());
+    }
+    let version = act.memory().read_at(act.view, DocumentId::head(EntityId(note.id)), None).map(|read| read.version);
+    let row = seal_once(None, SealRow { version, at: act.cx.at });
+    wrote(&state, act.put_on_note(kinds::SEAL, &note, "/seal", &row)?)
+}
+
+/// `notes.archive`: Memory's archive mark. The note is out of the lists and the search, and stays.
+pub fn archive(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
+    let note = act.note(args.note)?;
+    wrote(&NoteState { note: note.id, status: Status::Archived }, act.memory().archive(act.view, &act.write_context(), &note_key(note.id))?)
+}
+
+/// `notes.restore`: the archive mark goes. One answer where no archived note of that id is the caller's to read.
+pub fn restore(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
+    let key = note_key(args.note);
+    let row = act.memory().read_archived_row(act.view, &key).ok_or_else(no_such_note)?;
+    let note = act.note_from(&key, row).ok_or_else(no_such_note)?;
+    if act.writer_only(&note) && note.row.stamp.who != act.cx.actor.id {
+        return Err(no_such_note());
+    }
+    let batch = act.memory().restore(act.view, &act.write_context(), &key)?;
+    wrote(&NoteState { note: note.id, status: act.status(note.id) }, batch)
+}
+
+/// `notes.cite`: a citation at an anchor of the core's. The cursors must be places of the note's document at the
+/// version named, and each claim one the caller is shown.
+pub fn cite(act: &Act, args: CiteArgs) -> Result<Answer, Refusal> {
+    let note = act.note(args.note)?;
+    // The core's text door: a read of the document at the version the caller pinned.
+    let read = act.memory().read_at(act.view, DocumentId::head(EntityId(note.id)), Some(&args.version)).ok_or_else(|| by_rule("the note's document gives no read at that version"))?;
+    let (Some(from), Some(to)) = (read.offset(&args.from), read.offset(&args.to)) else { return Err(by_rule("a cursor is no place of the note's document at that version")) };
+    if from > to || args.claims.is_empty() {
+        return Err(by_rule("a citation names a passage from its start to its end, and at least one claim"));
+    }
+    let mut cited_at = Vec::with_capacity(args.claims.len());
+    for claim in &args.claims {
+        let row = act.memory().read_row(act.view, &claim_key(EntityId(claim.subject), ClaimId(claim.claim))).ok_or_else(|| by_rule("a cited claim is not shown at this place"))?;
+        cited_at.push(row.version());
+    }
+    let citation = Id::of(CITATION, &[&note.id.to_stored(), &act.cx.act.to_stored()]);
+    let row = CitationRow { version: args.version, from: args.from, to: args.to, claims: args.claims, cited_at };
+    let part = format!("/cite/{}", super::note::hex_of_id(&citation));
+    wrote(&Cited { note: note.id, citation }, act.put_on_note(kinds::CITATION, &note, &part, &row)?)
+}
+
+/// `notes.uncite`: the citation's row goes.
+pub fn uncite(act: &Act, args: UnciteArgs) -> Result<Answer, Refusal> {
+    let note = act.note(args.note)?;
+    let key = hangs_on(kinds::CITATION, note.id, &format!("/cite/{}", super::note::hex_of_id(&args.citation)));
+    act.view.get(&key).ok_or_else(|| by_rule("the note has no such citation"))?;
+    wrote(&NoteNamed { note: note.id }, Batch::new().delete(key))
+}
+
+/// `notes.review.record`: the Dreamer's verdict on one note at the text it read. A newer review replaces it.
+pub fn review_record(act: &Act, args: ReviewArgs) -> Result<Answer, Refusal> {
+    let note = act.note_whoever_wrote_it(args.note)?;
+    let row = ReviewRow { text_read: args.text_read, verdict: verdict_number(args.verdict), importance: args.importance, topic: args.topic };
+    wrote(&NoteNamed { note: note.id }, act.put_on_note(kinds::REVIEW, &note, "/review", &row)?)
+}

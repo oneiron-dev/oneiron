@@ -1,11 +1,24 @@
 //! The compiled body of the notes pack. Every entry is called by the Gate with one context, a view of one moment
-//! and the input's frame, and answers with output bytes and a batch. The power was judged before the body runs.
+//! and the input's frame, and answers with output bytes and a batch. The power was judged before the body runs:
+//! the body checks none. What a reader may see is the view's to decide; the body cuts to the call's place, and
+//! keeps a writer-only note (a diary, a pad, a reflection) from every reader but its writer.
+
+mod fills;
+mod jobs;
+mod kinds;
+mod note;
+mod pad;
+mod reads;
+mod writes;
 
 use crate::declaration::declaration;
-use crate::words;
+use crate::{jobs as job, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::store::View;
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin};
+use core_pack_api::rows::memory::{MemoryCalls, WriteContext, Writer, WriterClass};
+use core_pack_api::rows::store::{Batch, KindDecl, View};
+use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 /// The compiled body. It holds its own declaration, so its kinds and its verbs are read from the one source the
 /// core carries the pack by.
@@ -13,6 +26,44 @@ use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, Ho
 pub struct NotesBody {
     declaration: Declaration,
     pin: Pin,
+}
+
+/// What every entry is handed.
+pub(crate) struct Act<'a> {
+    pub body: &'a NotesBody,
+    pub cx: &'a ActContext,
+    pub view: &'a dyn View,
+    pub core: &'a dyn CoreCalls,
+}
+
+impl Act<'_> {
+    pub fn memory(&self) -> &dyn MemoryCalls {
+        self.core.memory()
+    }
+
+    /// The proved writer of this act, as Memory's content trust reads it; a Memory made for no act: the actor, as outside.
+    pub fn writer(&self) -> Writer {
+        self.memory().writer().unwrap_or(Writer { id: self.cx.actor.id, class: WriterClass::Outside })
+    }
+
+    pub fn write_context(&self) -> WriteContext {
+        WriteContext { writer: self.writer(), at: self.cx.at }
+    }
+
+    pub fn kind(&self, name: &Name) -> &KindDecl {
+        self.body.declaration.kinds.iter().find(|kind| &kind.name == name).expect("a kind this pack declares")
+    }
+
+    /// A whole-number Setting from the values in force the Gate handed in; `None` where it is unset or no number.
+    pub fn setting_int(&self, key: &Name) -> Option<i64> {
+        self.cx.settings.get(key).and_then(|value| value.as_int())
+    }
+
+    /// A count from a Setting: the key's value in force, or its default; never under 0.
+    pub fn setting_count(&self, key: &Name) -> usize {
+        let default = self.body.declaration.keys.iter().find(|k| &k.name == key).and_then(|k| k.default.as_int());
+        usize::try_from(self.setting_int(key).or(default).unwrap_or(0).max(0)).unwrap_or(usize::MAX)
+    }
 }
 
 impl NotesBody {
@@ -24,6 +75,13 @@ impl NotesBody {
 
     pub fn declaration(&self) -> &Declaration {
         &self.declaration
+    }
+
+    /// The verb's own form: the frame read as the verb's declaration says, then its `args` as the form.
+    fn args_of<T: DeserializeOwned>(&self, verb: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
+        let decl = self.declaration.verbs.iter().find(|v| &v.name == verb).ok_or_else(|| no_such_entry(verb))?;
+        let frame = read_input(decl, &cx.place, input)?;
+        postcard::from_bytes(&frame.args).map_err(|_| Refusal::new(words::UNREADABLE, format!("the arguments of {verb} do not read as its input form")))
     }
 }
 
@@ -38,8 +96,44 @@ impl CompiledBody for NotesBody {
         self.pin.clone()
     }
 
-    fn call(&self, name: &Name, _cx: &ActContext, _view: &dyn View, _input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        Err(no_such_entry(name))
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let act = Act { body: self, cx, view, core };
+        macro_rules! with_args {
+            ($entry:path) => {
+                $entry(&act, self.args_of(name, cx, input)?)
+            };
+        }
+        match name {
+            n if n == &verbs::CREATE => with_args!(writes::create),
+            n if n == &verbs::SEAL => with_args!(writes::seal),
+            n if n == &verbs::ARCHIVE => with_args!(writes::archive),
+            n if n == &verbs::RESTORE => with_args!(writes::restore),
+            n if n == &verbs::CITE => with_args!(writes::cite),
+            n if n == &verbs::UNCITE => with_args!(writes::uncite),
+            n if n == &verbs::REVIEW_RECORD => with_args!(writes::review_record),
+            n if n == &verbs::BRIEF_VIEW => with_args!(reads::brief_view),
+            n if n == &verbs::DIARY_READ => with_args!(reads::diary_read),
+            n if n == &verbs::DIARY_READS => with_args!(reads::diary_reads),
+            n if n == &verbs::REVIEW_NEXT => with_args!(reads::review_next),
+            n if n == &verbs::LIST => with_args!(reads::list),
+            n if n == &verbs::FIND => with_args!(reads::find),
+            n if n == &verbs::KIND_REGISTER => with_args!(kinds::register),
+            n if n == &verbs::KIND_ARCHIVE => with_args!(kinds::archive),
+            n if n == &verbs::KIND_LIST => kinds::list(&act),
+            n if n == &verbs::PAD_OPEN => with_args!(pad::open),
+            n if n == &verbs::PAD_LINE => with_args!(pad::line),
+            n if n == &verbs::PAD_MARK => with_args!(pad::mark),
+            n if n == &verbs::PAD_RECALL => with_args!(pad::recall),
+            n if n == &verbs::BOARD_SECTION => with_args!(pad::board_section),
+            n if n == &verbs::ARTIFACT_VERSIONS => with_args!(fills::versions),
+            n if n == &verbs::ARTIFACT_UNITS => with_args!(fills::units),
+            n if n == &verbs::ARTIFACT_CARRY => with_args!(fills::carry),
+            n if n == &verbs::ARTIFACT_FILE => with_args!(fills::file),
+            n if n == &verbs::ARTIFACT_PIN => with_args!(fills::pin),
+            n if n == &job::AGE => jobs::age(&act),
+            n if n == &job::TOMBSTONE_REVIEW => jobs::tombstone_review(&act),
+            _ => Err(no_such_entry(name)),
+        }
     }
 
     fn hook(&self, hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
@@ -47,6 +141,24 @@ impl CompiledBody for NotesBody {
     }
 }
 
+/// A read's answer: the output and no batch.
+pub(crate) fn read<T: Serialize>(output: &T) -> Result<Answer, Refusal> {
+    wrote(output, Batch::new())
+}
+
+/// A write's answer: ids, counts and states, never words; and the batch.
+pub(crate) fn wrote<T: Serialize>(output: &T, batch: Batch) -> Result<Answer, Refusal> {
+    Ok(Answer { output: postcard::to_allocvec(output).expect("an output form encodes: every field is plain data"), batch, ..Answer::default() })
+}
+
 pub(crate) fn no_such_entry(name: &Name) -> Refusal {
     Refusal::new(words::NO_SUCH_ENTRY, format!("the notes pack has no verb, job or hook {name}"))
+}
+
+pub(crate) fn no_such_note() -> Refusal {
+    Refusal::new(words::NO_SUCH_NOTE, "no note with that id is shown at this place")
+}
+
+pub(crate) fn by_rule(why: &str) -> Refusal {
+    Refusal::new(words::REFUSED_BY_RULE, why)
 }

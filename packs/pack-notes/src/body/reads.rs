@@ -1,0 +1,193 @@
+//! The reads: the view narrows to the reader, so a room's read, an archived read and a source's read are
+//! `notes.list`, `notes.find` and `notes.brief.view` at a place, not doors of their own. A note with no usable
+//! placement matches no selection.
+// PORTED FROM crates/oneiron/src/note/reads.rs, brief_view.rs and memory/diary_read.rs (the cases and the rules).
+
+use super::note::{Note, hangs_on, note_key};
+use super::writes::{CitationRow, ReviewRow};
+use super::{Act, no_such_note, read};
+use crate::brief_citation::{CitedClaimNow, citation_shown};
+use crate::diary_read_reason::diary_read_reason;
+use crate::dreamer_note_text::{DreamerReadMode, dreamer_note_text, note_parts};
+use crate::forms::{BriefView, CitationView, DiaryRead, DiaryReadArgs, FindArgs, ListArgs, NoteForReview, NoteFound, NoteNamed, NoteSeen, ReadMode, ReadRecord, ReviewNextArgs, Status};
+use crate::note_kinds::Level;
+use crate::{keys, kinds, verbs, words};
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::register::Refusal;
+use core_pack_api::document::DocumentId;
+use core_pack_api::rows::memory::{ClaimBody, ClaimId, EntityId, Filter, Query, TABLE_ENTITY, claim_key};
+use core_pack_api::rows::scope::Window;
+use core_pack_api::{Answer, ReadLogged};
+
+/// The text of a note as the Dreamer read it, with the mode's name: what a review is bound to.
+const TEXT_READ: Purpose = Purpose::new("notes.text_read");
+
+impl Act<'_> {
+    /// Every note the view gives inside the call's place, a writer-only one to its writer alone.
+    fn notes(&self) -> Vec<Note> {
+        let filter = Filter { kinds: vec![kinds::NOTE], inside: Some(self.cx.place), written: Window::ALWAYS };
+        self.memory().read_rows(self.view, &TABLE_ENTITY, &filter, 0).into_iter().filter_map(|seen| self.note_from(&seen.key, seen.row)).filter(|note| self.for_this_reader(note, None)).collect()
+    }
+
+    /// Whether a list or a search gives the note to this reader: a writer-only note to its writer alone; a note
+    /// that is read only when asked for by name (`explicit_only`) only when its kind is named.
+    fn for_this_reader(&self, note: &Note, kind_named: Option<&str>) -> bool {
+        match self.defaults_of(note).level {
+            Level::WriterOnly => note.row.stamp.who == self.cx.actor.id,
+            Level::ExplicitOnly => kind_named == Some(note.kind()),
+            Level::Relationship | Level::Vault => true,
+        }
+    }
+
+    fn text_of(&self, note: Id) -> String {
+        self.memory().read_document(self.view, EntityId(note)).unwrap_or_default()
+    }
+}
+
+fn cut<T>(mut rows: Vec<T>, count: Option<u32>) -> Vec<T> {
+    if let Some(count) = count {
+        rows.truncate(count as usize);
+    }
+    rows
+}
+
+/// `notes.list`: the newest first.
+pub fn list(act: &Act, args: ListArgs) -> Result<Answer, Refusal> {
+    let filter = Filter { kinds: vec![kinds::NOTE], inside: Some(act.cx.place), written: Window::ALWAYS };
+    let mut seen: Vec<NoteSeen> = act.memory().read_rows(act.view, &TABLE_ENTITY, &filter, 0).into_iter()
+        .filter_map(|seen| act.note_from(&seen.key, seen.row))
+        .filter(|note| act.for_this_reader(note, args.kind.as_deref()))
+        .filter(|note| args.kind.as_deref().is_none_or(|kind| note.kind() == kind))
+        .filter(|note| args.tag.as_ref().is_none_or(|tag| note.tags().contains(tag)))
+        .filter(|note| args.about.is_none_or(|about| note.about().contains(&about)))
+        .map(|note| note.seen(act.status(note.id)))
+        .collect();
+    seen.sort_by(|a, b| b.written.cmp(&a.written).then_with(|| a.note.cmp(&b.note)));
+    read(&cut(seen, args.count))
+}
+
+/// `notes.find`: the core's plain search over the index rows the view gives, narrowed before any score; the body
+/// keeps the hits that are notes inside the call's place and ranks only those: by score, then the newest first.
+pub fn find(act: &Act, args: FindArgs) -> Result<Answer, Refusal> {
+    let query = Query { words: Some(args.words), tables: vec![TABLE_ENTITY], ..Query::default() };
+    let mut found: Vec<NoteFound> = act.memory().plain_search(act.view, &query).into_iter()
+        .filter_map(|found| act.note_from(&found.hit.row, found.row).map(|note| (note, found.hit.score)))
+        .filter(|(note, _)| act.for_this_reader(note, args.kind.as_deref()))
+        .filter(|(note, _)| args.kind.as_deref().is_none_or(|kind| note.kind() == kind))
+        .map(|(note, score)| NoteFound { note: note.seen(act.status(note.id)), score })
+        .collect();
+    found.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| b.note.written.cmp(&a.note.written)).then_with(|| a.note.note.cmp(&b.note.note)));
+    read(&cut(found, args.count))
+}
+
+/// `notes.brief.view`: the text with each citation resolved NOW, through the reader's view (NOTE-I5, NOTE-I6): how
+/// sure, stale or not, hidden or not. A reader with a narrower view sees a cited passage hidden, and a hidden
+/// citation names nothing of its claims.
+pub fn brief_view(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
+    // An archived note is read by its id: the archive concerns the lists, not this read.
+    let (note, status) = match act.note(args.note) {
+        Ok(note) => (note, None),
+        Err(_) => {
+            let key = note_key(args.note);
+            let row = act.memory().read_archived_row(act.view, &key).ok_or_else(no_such_note)?;
+            let note = act.note_from(&key, row).filter(|note| act.for_this_reader(note, Some(note.kind()))).ok_or_else(no_such_note)?;
+            (note, Some(Status::Archived))
+        }
+    };
+    let head = DocumentId::head(EntityId(note.id));
+    let at = act.memory().read_at(act.view, head, None);
+    let text = match (&at, status) {
+        (Some(read), _) => read.text.clone(),
+        (None, Some(_)) => act.memory().read_archived_document(act.view, EntityId(note.id)).unwrap_or_default(),
+        (None, None) => act.text_of(note.id),
+    };
+    let citations = act.view.scan(&kinds::CITATION, &hangs_on(kinds::CITATION, note.id, "/cite/").key).into_iter().filter_map(|(key, row)| {
+        let stored = row.read_in_form::<CitationRow>().ok()?;
+        let citation = super::note::id_of_hex(std::str::from_utf8(key.get(33 + "/cite/".len()..)?).ok()?)?;
+        // The anchor maps where both cursors are still places of the text as it stands.
+        let span = at.as_ref().and_then(|read| Some((u32::try_from(read.offset(&stored.from)?).ok()?, u32::try_from(read.offset(&stored.to)?).ok()?)));
+        // Each cited claim as this reader's view gives it now; one that is withheld hides the citation whole.
+        let claims: Option<Vec<(ClaimBody, bool)>> = stored.claims.iter().zip(&stored.cited_at).map(|(claim, cited_at)| {
+            let row = act.memory().read_row(act.view, &claim_key(EntityId(claim.subject), ClaimId(claim.claim)))?;
+            let moved = row.version() != *cited_at;
+            Some((row.read::<ClaimBody>()?, moved))
+        }).collect();
+        let now = claims.map(|claims| CitedClaimNow {
+            active: claims.iter().all(|(claim, _)| claim.believed_at(act.cx.at)),
+            confidence: 1.0,
+            source_moved: claims.iter().any(|(_, moved)| *moved),
+            anchor_mapped: span.is_some(),
+        });
+        let shown = citation_shown(now);
+        Some(CitationView {
+            citation,
+            span: span.filter(|_| !shown.hidden),
+            hidden: shown.hidden,
+            stale: shown.stale,
+            drifted: shown.drifted,
+            confidence: shown.confidence.map(|sure| (sure.clamp(0.0, 1.0) * 1000.0) as u16),
+            claims: if shown.hidden { Vec::new() } else { stored.claims },
+        })
+    }).collect();
+    let status = status.unwrap_or_else(|| act.status(note.id));
+    read(&BriefView { note: note.seen(status), text, version: at.map(|read| read.version), citations })
+}
+
+/// `notes.diary.read`: another's private note, read with a stated reason in one line (NOTE-I4). The Gate leaves
+/// the record of the read, with the reason asked, in the act's commit; the body writes nothing.
+pub fn diary_read(act: &Act, args: DiaryReadArgs) -> Result<Answer, Refusal> {
+    diary_read_reason(&args.reason).map_err(|_| Refusal::new(words::REASON_MISSING, "a read of a private note states its reason in one line"))?;
+    let note = act.note_whoever_wrote_it(args.note)?;
+    // With the author's review on, the read does not land: a read never waits, so it cannot ask the author first.
+    if act.core.setting_of_person(&keys::DIARY_READ_REVIEW, note.row.stamp.who).ok().and_then(|value| value.as_bool()).unwrap_or(false) && note.row.stamp.who != act.cx.actor.id {
+        return Err(Refusal::new(words::AUTHOR_REVIEWS, format!("the author reviews each read of their private notes: {} is on for them", keys::DIARY_READ_REVIEW)));
+    }
+    read(&DiaryRead { note: note.seen(act.status(note.id)), text: act.text_of(note.id) })
+}
+
+/// `notes.diary.reads`: the recorded reads of one note, for its author: who read it, when, with which reason.
+pub fn diary_reads(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
+    let note = act.note(args.note)?;
+    if note.row.stamp.who != act.cx.actor.id {
+        return Err(no_such_note());
+    }
+    let mut records: Vec<ReadRecord> = act.view.scan(&kinds::READ_RECORD, b"").into_iter().filter_map(|(_, row)| {
+        let logged = ReadLogged::read(&row).filter(|logged| logged.verb == verbs::DIARY_READ)?;
+        let asked: DiaryReadArgs = postcard::from_bytes(&logged.asked).ok()?;
+        (asked.note == note.id).then(|| ReadRecord { note: note.id, reader: logged.actor.id, at: logged.at, reason: asked.reason.trim().to_owned() })
+    }).collect();
+    records.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.reader.cmp(&b.reader)));
+    read(&records)
+}
+
+/// `notes.review.next`: for the Dreamer. A note whose extraction in force keeps the Dreamer out is not read; a
+/// scratch line of a sealed pad is blank and a keep line is always named; a note reviewed at its text is not given again.
+pub fn review_next(act: &Act, args: ReviewNextArgs) -> Result<Answer, Refusal> {
+    let filter = Filter { kinds: vec![kinds::NOTE], inside: Some(act.cx.place), written: Window::ALWAYS };
+    let cap = act.setting_int(&keys::NOTE_MAX_BYTES).and_then(|cap| usize::try_from(cap).ok());
+    let mut notes: Vec<Note> = act.memory().read_rows(act.view, &TABLE_ENTITY, &filter, 0).into_iter().filter_map(|seen| act.note_from(&seen.key, seen.row)).collect();
+    notes.sort_by(|a, b| a.row.stamp.when.cmp(&b.row.stamp.when).then_with(|| a.id.cmp(&b.id)));
+    let mut next = Vec::new();
+    for note in notes {
+        if args.count.is_some_and(|count| next.len() >= count as usize) {
+            break;
+        }
+        let Some(read) = dreamer_note_text(&act.text_of(note.id), act.defaults_of(&note).extraction, act.sealed(note.id), note.is_pad()) else { continue };
+        let text_read = Id::of(TEXT_READ, &[read.mode.as_str().as_bytes(), read.text.as_bytes()]);
+        let reviewed = act.view.get(&hangs_on(kinds::REVIEW, note.id, "/review")).and_then(|row| row.read_in_form::<ReviewRow>().ok());
+        if reviewed.is_some_and(|review| review.text_read == text_read) {
+            continue;
+        }
+        let mode = match read.mode {
+            DreamerReadMode::Allowed => ReadMode::Allowed,
+            DreamerReadMode::Sealed => ReadMode::Sealed,
+            DreamerReadMode::SealedPad => ReadMode::SealedPad,
+        };
+        let parts = match cap {
+            Some(cap) => note_parts(&read.text, cap).into_iter().map(str::to_owned).collect(),
+            None => vec![read.text.clone()],
+        };
+        next.push(NoteForReview { note: note.id, kind: note.kind().to_owned(), title: note.body.label.clone(), mode, parts, keep: read.keep.iter().map(|range| (range.start as u64, range.end as u64)).collect(), text_read });
+    }
+    read(&next)
+}
