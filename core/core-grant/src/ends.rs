@@ -44,7 +44,9 @@ pub enum Ends {
 /// a widening, a use of a pass, a make). An unreadable payload ends nothing: it counts for nothing.
 /// The seam says per KIND which standing a kind ends ([`crate::rule::GrantRule`]'s
 /// `FoldRule::ends`); this says which Grant, pass, guest Grant or pact one act ends, read from its
-/// payload. The two agree: `ends_of(kind, payload).map(|e| e.standing())` is the seam's answer.
+/// payload. The two agree: `ends_of(kind, payload).map(|e| e.standing())` is the seam's answer, but for one
+/// exception: a `grant.act.pact_end_v2` with the other Owner's proof gives `None`, because it ends the pact only
+/// once the pact is read under terms signed by both that name its key ([`crate::pact::view`]).
 pub fn ends_of(kind: &Name, payload: &[u8]) -> Option<Ends> {
     ENDING_KINDS.iter().find(|(k, ..)| k == kind).and_then(|(_, _, which)| which(payload))
 }
@@ -56,7 +58,7 @@ pub(crate) fn standing_ended_by(kind: &Name) -> Option<Name> {
 
 /// THE ONE MAPPING of Grant's ending kinds: the kind, the standing it ends, and the reader of
 /// which Grant, pass, guest Grant or pact one act of it ends.
-const ENDING_KINDS: [(Name, Name, fn(&[u8]) -> Option<Ends>); 7] = {
+const ENDING_KINDS: [(Name, Name, fn(&[u8]) -> Option<Ends>); 8] = {
     use crate::rule::standing;
     use act_kinds as k;
     [
@@ -69,6 +71,8 @@ const ENDING_KINDS: [(Name, Name, fn(&[u8]) -> Option<Ends>); 7] = {
         (k::PASS_END, standing::PASS, |p| fold::decode::<PassEnd>(p).ok().map(|e| Ends::Pass(e.pass))),
         (k::GUEST_TAKE_BACK, standing::GUEST, |p| fold::decode::<GuestTakeBack>(p).ok().map(|g| Ends::Guest { pact: g.pact, grant: g.grant })),
         (k::PACT_END, standing::PACT, |p| fold::decode::<PactEnd>(p).ok().map(|e| Ends::Pact(e.pact))),
+        // Only this vault's Owner's end is proved by its fold alone; the other Owner's counts when the pact is read.
+        (k::PACT_END_V2, standing::PACT, |p| fold::decode::<crate::pact::PactEndV2>(p).ok().filter(|e| e.proof.is_none()).map(|e| Ends::Pact(e.ending.pact))),
     ]
 };
 

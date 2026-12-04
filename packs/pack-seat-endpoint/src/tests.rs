@@ -1,7 +1,7 @@
 //! The pure parts, and the forms spelt again from the names files compared byte for byte: with model-routing's own
 //! types (a dev-dependency) and, for agent-dispatch's port, with the bytes its names file's form gives.
 
-use crate::body::{endpoints, may_attempt, request};
+use crate::body::{endpoints, leaves_to, may_attempt, request, situation};
 use crate::forms::*;
 use crate::words;
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -138,7 +138,7 @@ fn a_request_carries_the_instructions_and_the_wakes_by_reference_only() {
     let definition = Definition { name: String::new(), description: String::new(), instructions: "be brief".to_string(), skills: Vec::new(), connectors: Vec::new(), models: Vec::new(), voice: None, persona_hole: None, seat: None, bound: Bound { verbs: Vec::new(), places: Vec::new(), propose_only: false }, dials: Vec::new() };
     let wake = WakeCarried { wake: id("wake"), cause: Cause { kind: Name::new("chat.message"), row: RowKey::new(Name::new("chat.message"), vec![0xab, 0x01]) }, class: MessageClass::Steer, caused_by: id("person") };
     let run = SeatRun { run: RunRef::OfAgent { agent: id("agent"), n: 1 }, id: id("try"), agent: id("agent"), number: 1, wakes: vec![wake], line: None, recipe: None, wrap_at: None, child: None, left: None };
-    let messages = request(&definition, &run);
+    let messages = request(&definition, &run, None);
     assert_eq!(messages[0], Message { role: Role::System, parts: vec![Part::Text { text: "be brief".to_string(), signature: None }] });
     let expected = format!("[{{\"wake\":\"{}\",\"kind\":\"chat.message\",\"row\":\"chat.message/ab01\",\"class\":\"steer\"}}]", id("wake").to_hex());
     assert_eq!(messages[1], Message { role: Role::User, parts: vec![Part::Text { text: expected, signature: None }] });
@@ -171,7 +171,7 @@ fn past_the_deadline_at_the_first_run() -> core_pack_api::InnerCall {
 fn try_on(attempt: fn() -> core_pack_api::InnerCall) -> (SeatEnded, Option<Name>, Vec<Name>) {
     let core = RepeatedTry { calls: Default::default(), attempt };
     let run = SeatRun { run: RunRef::OfAgent { agent: id("agent"), n: 1 }, id: id("try"), agent: id("agent"), number: 1, wakes: Vec::new(), line: None, recipe: None, wrap_at: None, child: None, left: None };
-    let answer = crate::body().run(&core, &postcard::to_allocvec(&run).unwrap()).expect("an answer");
+    let answer = crate::body().run(&core, core_pack_api::rows::scope::Place::whole_world(id("world")), &postcard::to_allocvec(&run).unwrap()).expect("an answer");
     (postcard::from_bytes(&answer.output).unwrap(), answer.ends_in, core.calls.into_inner())
 }
 
@@ -231,4 +231,41 @@ fn on_a_hand_written_core_an_attempt_not_confirmed_is_not_tried_again_and_never_
     let (ended, receipt, _) = try_on(past_the_deadline_at_the_first_run);
     assert_eq!(ended.end, SeatEnd::Failed { word: Name::new("model.failure.timeout") });
     assert_eq!(receipt, None);
+}
+
+// ---- The persona hole (the continuity plan, N3) ----
+
+/// The kit this seat asks for and reads is `persona`'s own, byte for byte (NAMES[persona]).
+#[test]
+fn the_kit_this_seat_asks_and_reads_is_personas_kit_byte_for_byte() {
+    use pack_persona::forms as theirs;
+    let row = RowKey::new(Name::new("memory.claim"), vec![7, 8]);
+    for (leaves, mine) in [(theirs::LeavesTo::Home, LeavesTo::Home), (theirs::LeavesTo::OwnMachines, LeavesTo::OwnMachines), (theirs::LeavesTo::Hosted, LeavesTo::Hosted)] {
+        let asked: KitCompileArgs = same_bytes(&theirs::KitCompileArgs { person: id("agent"), situation: "review.code".to_string(), room_tokens: u32::MAX, reader: "offer-a".to_string(), leaves_to: leaves });
+        assert_eq!(asked, KitCompileArgs { person: id("agent"), situation: "review.code".to_string(), room_tokens: u32::MAX, reader: "offer-a".to_string(), leaves_to: mine });
+    }
+    let sections = [theirs::KitSection::Persona, theirs::KitSection::Ruling, theirs::KitSection::Case, theirs::KitSection::Exchange];
+    let kit = theirs::Kit { text: "PERSONA\na fact".to_string(), kit: id("kit"), parts: sections.map(|section| theirs::KitPart { section, row: row.clone(), version: id("v") }).to_vec(), cut: vec![theirs::KitCut { section: theirs::KitSection::Exchange, row: row.clone(), why: Name::new("persona.kit.cut.room") }] };
+    let read: Kit = same_bytes(&kit);
+    assert_eq!((read.text.as_str(), read.kit, read.parts.len(), read.cut[0].why.as_str()), ("PERSONA\na fact", id("kit"), 4, "persona.kit.cut.room"));
+    assert_eq!(crate::outside::PERSONA_KIT_COMPILE, pack_persona::verbs::KIT_COMPILE);
+}
+
+/// What fills the hole is a second system part, after the instructions and before the wakes; an empty kit adds no
+/// part. The situation the kit is asked for is made of names alone: the child's need and the kinds that woke the try.
+/// A kit leaves to where the offer runs, and to a hosted reader when the seat is not shown where.
+#[test]
+fn a_kit_is_the_second_system_part_and_its_situation_is_the_names_of_the_try() {
+    let definition = Definition { name: String::new(), description: String::new(), instructions: "be brief".to_string(), skills: Vec::new(), connectors: Vec::new(), models: Vec::new(), voice: None, persona_hole: Some("persona".to_string()), seat: None, bound: Bound { verbs: Vec::new(), places: Vec::new(), propose_only: false }, dials: Vec::new() };
+    let wake = WakeCarried { wake: id("wake"), cause: Cause { kind: Name::new("chat.message"), row: RowKey::new(Name::new("chat.message"), vec![0xab, 0x01]) }, class: MessageClass::Steer, caused_by: id("person") };
+    let child = ChildStart { definition: id("agent"), version: 1, need: Name::new("review.code"), prompt: RowKey::new(Name::new("chat.message"), vec![1]), narrowing: None, parent: None };
+    let run = SeatRun { run: RunRef::OfAgent { agent: id("agent"), n: 1 }, id: id("try"), agent: id("agent"), number: 1, wakes: vec![wake], line: None, recipe: None, wrap_at: None, child: Some(child), left: None };
+    let system = |text: &str| Message { role: Role::System, parts: vec![Part::Text { text: text.to_string(), signature: None }] };
+    let messages = request(&definition, &run, Some("PERSONA\na fact"));
+    assert_eq!((messages.len(), &messages[0], &messages[1], messages[2].role), (3, &system("be brief"), &system("PERSONA\na fact"), Role::User));
+    assert_eq!(request(&definition, &run, Some("")), request(&definition, &run, None), "an empty kit is no part");
+    assert_eq!(situation(&run), "review.code chat.message");
+    let able = |offer: &str, locality: Locality| OfferAble { offer: offer.to_string(), model: "m".to_string(), provider: "p".to_string(), locality, paid: PaidBy::Free };
+    let shown = OffersShown { role: "seat_endpoint".to_string(), able: vec![able("here", Locality::OnDevice), able("ours", Locality::OwnServer), able("theirs", Locality::ThirdParty)], unable: Vec::new() };
+    assert_eq!(["here", "ours", "theirs", "not shown"].map(|slug| leaves_to(&shown, slug)), [LeavesTo::Home, LeavesTo::OwnMachines, LeavesTo::Hosted, LeavesTo::Hosted]);
 }

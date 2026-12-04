@@ -357,6 +357,7 @@ impl Queue<'_> {
             said_by: said_by.map(str::to_owned),
             tools: Vec::new(),
             alias: None,
+            model: None,
         });
     }
 }
@@ -393,6 +394,7 @@ fn message(value: &Value, fallback_id: &str, role: HistoryRole, text: String) ->
         said_by: None,
         tools: Vec::new(),
         alias: None,
+        model: (role == HistoryRole::Assistant).then(|| value.pointer("/message/model").and_then(Value::as_str).map(str::to_owned)).flatten(),
     }
 }
 

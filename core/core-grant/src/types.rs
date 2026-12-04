@@ -11,6 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 // The forms a pack names (who holds a Grant, where it reaches, its kinds, its id) are the seam's: defined once there.
 pub use core_decls::grant::{EndChoice, GrantId, GrantKind, Holder, HolderKind, Reach};
+// A pact's forms are the seam's too (need G52): the fold of its moves is `crate::pact`.
+pub use core_decls::grant::{GuestPower, PactId};
 
 /// The typed id of the person who holds a Grant.
 pub trait HolderPerson {
@@ -23,10 +25,6 @@ impl HolderPerson for Holder {
     }
 }
 
-core_base::typed_id!(
-    /// The id of a pact with another vault, under which guest Grants are given.
-    pub PactId, "grant.pact"
-);
 
 /// Grant's rule of a reach. The form of a reach is the seam's (`core_decls::grant::Reach`, which a pack names in
 /// the input of `grant.give`); whether it reaches a place is judged here.
@@ -158,14 +156,6 @@ pub struct OwnDataGrant {
     pub reach: Reach,
 }
 
-/// What a guest Grant may give. "Cannot widen is an encoding fact" (ARCH-0043 `#guest-grants`):
-/// the type holds only reading and proposing back.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum GuestPower {
-    Read,
-    Propose,
-}
-
 /// A guest Grant: held by someone of another vault, in the namespace of a pact. The vault's
 /// roster never reads it and it never widens the host vault (the federation page
 /// `#guest-federation`; ARCH-0043 `#guest-grants`).
@@ -185,8 +175,13 @@ pub struct Pact {
     pub id: PactId,
     /// The other vault's id.
     pub peer_vault: Id,
-    /// The Owner who made it.
+    /// The Owner who made it. For a pact of two-Owner terms: the least of this vault's Owners who moved it, or
+    /// the other vault's id while only the other Owner has.
     pub made_by: PersonId,
     pub standing: bool,
     pub guests: BTreeMap<GrantId, GuestGrant>,
+    /// The two-Owner moves folded for it (need G52), read by [`crate::pact::view`]. Empty for a pact made by
+    /// `grant.act.pact_make`. Its row is a stored form with names, so a pact's row may grow.
+    #[serde(default)]
+    pub moves: crate::pact::PactMoves,
 }

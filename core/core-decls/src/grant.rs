@@ -11,6 +11,12 @@ use core_rows::scope::{Moment, Place};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod pact;
+pub use pact::{
+    GuestPower, PURPOSE_PACT_ENDING, PURPOSE_PACT_TERMS, PactEndKind, PactEnding, PactId, PactParty, PactProof, PactShare,
+    PactState, PactTerms, PactView,
+};
+
 /// What sort of thing holds a Grant (DESIGN.md 3.6: "a person or a machine or an installed pack").
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum HolderKind {

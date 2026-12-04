@@ -13,18 +13,18 @@ use core_gate::types::ReceiptEnd;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::{SetBy, Value};
-use pack_notes::forms::{ListArgs, NoteSeen, PutArgs, PutOutput};
+use proofs_test_client::forms::{ListArgs, NoteSeen, PutArgs, PutOutput};
 use proofs_host::{Build, Vault, decode, done, refused, refused_with_receipt};
 
 fn with_notes() -> Build {
-    Build::default().with_pack(pack_notes::declaration(), pack_notes::body())
+    Build::default().with_pack(proofs_test_client::declaration(), proofs_test_client::body())
 }
 
 /// A hosted vault with the notes pack installed, and Mia, a member at `home()` who holds no key.
 fn hosted_with_a_member() -> (Vault, core_people::PersonId) {
     let mut vault = Vault::open_hosted(with_notes());
     assert!(vault.host().gate().open_report().expect("the report of the open").rooted, "our host roots the vault at its first open");
-    vault.install(&pack_notes::declaration());
+    vault.install(&proofs_test_client::declaration());
     let mia = vault.let_in_by_account("Mia", Some(home()));
     (vault, mia)
 }
@@ -32,16 +32,16 @@ fn hosted_with_a_member() -> (Vault, core_people::PersonId) {
 #[test]
 fn a_member_with_no_key_signed_in_on_the_hosted_machine_reads_and_writes_what_their_grant_gives() {
     let (mut vault, mia) = hosted_with_a_member();
-    let (output, receipt) = done(vault.signed_in(mia, pack_notes::verbs::PUT, &PutArgs { text: "buy seeds".into() }, home()), &pack_notes::verbs::PUT);
+    let (output, receipt) = done(vault.signed_in(mia, proofs_test_client::verbs::PUT, &PutArgs { text: "buy seeds".into() }, home()), &proofs_test_client::verbs::PUT);
     let _: PutOutput = decode(&output);
     assert_eq!((receipt.actor, receipt.end), (Holder::person(mia), ReceiptEnd::Applied), "the write is the member's own");
     assert!(!receipt.under.is_empty(), "and it runs under the Grant the Owner gave her");
     assert_eq!(receipt.proved.as_deref(), Some(HowProved::MachineWord.says()), "the receipt says she was proved by the machine's word, never by a key");
-    let (listed, _) = done(vault.signed_in(mia, pack_notes::verbs::LIST, &ListArgs::default(), home()), &pack_notes::verbs::LIST);
+    let (listed, _) = done(vault.signed_in(mia, proofs_test_client::verbs::LIST, &ListArgs::default(), home()), &proofs_test_client::verbs::LIST);
     let notes: Vec<NoteSeen> = decode(&listed);
     assert_eq!(notes.len(), 1, "she reads what she wrote");
     // Outside what her Grant gives she is refused in Grant's word, as a member with a key is.
-    let elsewhere = refused(vault.signed_in(mia, pack_notes::verbs::PUT, &PutArgs { text: "elsewhere".into() }, a_world()));
+    let elsewhere = refused(vault.signed_in(mia, proofs_test_client::verbs::PUT, &PutArgs { text: "elsewhere".into() }, a_world()));
     assert_eq!(elsewhere.word, core_grant::words::MISSING_POWER, "{}", elsewhere.why);
     // A SIGNED act of hers (a normal Setting, under the power the Owner gave her by name): this machine's key signs
     // it and names her as its actor, and the fold counts it as hers on the log.
@@ -54,26 +54,26 @@ fn a_member_with_no_key_signed_in_on_the_hosted_machine_reads_and_writes_what_th
     assert_eq!(read.value, Value::Bool(true), "the act the machine signed for her counts");
     // The same stands after a close and an open: her standing is the log's, not this process's.
     vault.reopen();
-    done(vault.signed_in(mia, pack_notes::verbs::LIST, &ListArgs::default(), home()), &pack_notes::verbs::LIST);
+    done(vault.signed_in(mia, proofs_test_client::verbs::LIST, &ListArgs::default(), home()), &proofs_test_client::verbs::LIST);
 }
 
 #[test]
 fn a_member_put_out_is_nobody_from_the_put_outs_moment_on() {
     let (mut vault, mia) = hosted_with_a_member();
-    done(vault.signed_in(mia, pack_notes::verbs::PUT, &PutArgs { text: "before".into() }, home()), &pack_notes::verbs::PUT);
+    done(vault.signed_in(mia, proofs_test_client::verbs::PUT, &PutArgs { text: "before".into() }, home()), &proofs_test_client::verbs::PUT);
     let put_out = vault.owner_answer(people_verbs::PUT_OUT, &people_verbs::PutOutArgs { person: mia, how: core_people::acts::PutOutHow::Remove }, vault_place());
     vault.done_or_confirmed(put_out, &people_verbs::PUT_OUT);
-    let after = refused(vault.signed_in(mia, pack_notes::verbs::LIST, &ListArgs::default(), home()));
+    let after = refused(vault.signed_in(mia, proofs_test_client::verbs::LIST, &ListArgs::default(), home()));
     assert_eq!(after.word, core_people::words::PERSON_NOT_IN, "her sign-in proves nobody: {}", after.why);
     vault.reopen();
-    let reopened = refused(vault.signed_in(mia, pack_notes::verbs::LIST, &ListArgs::default(), home()));
+    let reopened = refused(vault.signed_in(mia, proofs_test_client::verbs::LIST, &ListArgs::default(), home()));
     assert_eq!(reopened.word, core_people::words::PERSON_NOT_IN, "and nobody after a close and an open");
 }
 
 #[test]
 fn the_same_sign_in_on_a_vault_that_is_not_hosted_proves_nobody() {
     let mut vault = Vault::open(with_notes());
-    vault.install(&pack_notes::declaration());
+    vault.install(&proofs_test_client::declaration());
     let ben = vault.let_in("Ben", Some(home()));
     // No key of our host roots this vault: the Gate gives no vouch, and a made-up one proves nobody.
     let call = core_gate::types::CallId::of(&[b"a sign-in on a vault that is not hosted"]);
@@ -84,10 +84,10 @@ fn the_same_sign_in_on_a_vault_that_is_not_hosted_proves_nobody() {
     let vouch = made_up.sign(&key, core_people::proof::PURPOSE_SIGN_IN_VOUCH, &challenge.sign_in_message(ben.person)).expect("the made-up key signs");
     let presented = core_people::Presented::SignIn { person: ben.person, vouch };
     let input = core_pack_api::ActInput { args: postcard::to_allocvec(&ListArgs::default()).expect("plain data"), ..Default::default() }.encode();
-    let answer = vault.host().call(core_gate::types::CallReq { call, verb: pack_notes::verbs::LIST, input, presented, for_whom: None, place: home() });
+    let answer = vault.host().call(core_gate::types::CallReq { call, verb: proofs_test_client::verbs::LIST, input, presented, for_whom: None, place: home() });
     assert_eq!(refused(answer).word, core_people::words::NOT_HOSTED);
     // The key on his device proves him there, and the receipt says so.
-    let (_, receipt) = done(vault.call_as(&ben.key, pack_notes::verbs::LIST, &ListArgs::default(), home()), &pack_notes::verbs::LIST);
+    let (_, receipt) = done(vault.call_as(&ben.key, proofs_test_client::verbs::LIST, &ListArgs::default(), home()), &proofs_test_client::verbs::LIST);
     assert_eq!(receipt.proved.as_deref(), Some(HowProved::OwnKey.says()));
 }
 
@@ -157,8 +157,8 @@ fn a_packs_change_of_a_risky_setting_at_a_row_inside_the_call_of_an_owner_who_on
 fn a_sign_in_to_another_account_at_the_same_machine_vouched_for_the_same_person_proves_nobody() {
     let (mut vault, mia) = hosted_with_a_member();
     let (hers, another) = (proofs_host::host_account("Mia"), proofs_host::host_account("another account of this machine"));
-    done(vault.signed_in_to(hers, mia, pack_notes::verbs::LIST, &ListArgs::default(), home()), &pack_notes::verbs::LIST);
-    let refusal = refused(vault.signed_in_to(another, mia, pack_notes::verbs::LIST, &ListArgs::default(), home()));
+    done(vault.signed_in_to(hers, mia, proofs_test_client::verbs::LIST, &ListArgs::default(), home()), &proofs_test_client::verbs::LIST);
+    let refusal = refused(vault.signed_in_to(another, mia, proofs_test_client::verbs::LIST, &ListArgs::default(), home()));
     assert_eq!(refusal.word, core_people::words::OTHER_ACCOUNT, "{}", refusal.why);
 
     let (invited, secret) = vault.invite_asking_account("Noa");
