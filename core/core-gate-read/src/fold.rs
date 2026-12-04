@@ -1218,7 +1218,12 @@ fn fold_setting(f: &mut Folded, view: &dyn View, cx: &FoldContext<'_>, act: &Sig
     }
     let handed = SettingHanded { keys: &cx.tables.keys, proofs: &proofs, signer_is_owner, owner_grants: &owner_grants, ancestors: &ancestors, rows: &BTreeMap::new(), rootings_batch: is_the_rootings_batch(f, act, &ancestors) }; // TRIAL[cw2-s1-setting-2]: no row is proved yet (need G80's join): a signed write at a pack's row counts for nothing
     let mut setting = f.setting.clone();
-    SettingFold.fold_act(&mut setting, &parts, &handed)?;
+    // The line the act's own signature meets, kept by Setting for a key whose notion supplies a check of it and judged
+    // again at every fold (the root of the second readings' HIGH): judged only for an act that writes such a key.
+    match payload.iter().flat_map(|p| &p.writes).any(|w| cx.tables.keys.supplied(&w.key).is_some_and(|rule| rule.check_signed.is_some())) {
+        true => SettingFold.fold_act_at_line(&mut setting, &parts, &handed, core_secret::policy::line_met(f.vault.verdict_of(act)))?,
+        false => SettingFold.fold_act(&mut setting, &parts, &handed)?,
+    }
     // Card T23, the owner's addition: once Setting's rule counts the act, a write of a key that was RISKY as the act
     // knew the marks, and a move of a mark, ask for more than a sign-in on a hosted vault (People's rule, with how
     // People says the signer was proved), unless the vault's Setting that lets a sign-in alone through stood on.
