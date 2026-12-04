@@ -1,14 +1,27 @@
-//! The body of the pack `workspace`.
+//! The body of the pack `workspace`: an area is a row; who holds it is the open try of its task, read from `tasks`
+//! in each act (CHOICE[CWS-1]: no holder, fence number or clock of the pack's own); the folder is the filler's
+//! through the port `workspace.form` (G38 for plain files). A row is read at the act's place and nowhere else: an
+//! area out of reach reads as one that is not there.
 
-use core_pack_api::base::fingerprint::Purpose;
+use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::store::View;
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin};
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::memory::{TABLE_ENTITY, WriteContext, Writer, WriterClass};
+use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
+use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, NextMove, Pin, PortCall, WorkTry, read_input};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
-use crate::{declaration, words};
+use crate::forms::{AdoptArgs, AreaNamed, AreaRead, AreaRef, AreaRow, AreaState, ChangedRequest, ChangedSince, Dropped, LayRequest, Laid, ListArgs, Lost, OpenArgs, ReadBackAnswer, ReadBackRequest, Saved, Salvaged};
+use crate::leaned::{CODE_CHANGE_OPEN, ChangeNamed, ChangeOpenArgs, TASKS_GET, TaskHeld, TaskRef};
+use crate::{declaration, keys, kinds, port, save_plan, verbs, words};
 
-/// The purpose of an area's id: made from the act that opened or adopted it.
+/// The purpose of an area's id: made from the act that opened it.
 pub const AREA_ID: Purpose = Purpose::new("workspace.area.id");
+/// The kind of a repository's row (the pack `code`): an area is written from it.
+const REPOSITORY: Name = Name::new("code.repository");
+/// The text of every change a save opens: no word of the area's content.
+const CHANGE_INTENT: &str = "the changed files of a work area";
 
 pub fn body() -> WorkspaceBody {
     WorkspaceBody(declaration())
@@ -21,11 +34,316 @@ impl CompiledBody for WorkspaceBody {
         self.0.pin()
     }
 
-    fn call(&self, _name: &Name, _cx: &ActContext, _view: &dyn View, _input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        Err(Refusal::new(words::INVALID, "the names commit: the body follows"))
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let verb = self.0.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| invalid("no verb of this pack has that name"))?;
+        let act = Act { decl: &self.0, cx, view, core };
+        if name == &verbs::FILL {
+            return act.fill(WorkTry::read(input)?);
+        }
+        let args = read_input(verb, &cx.place, input)?.args;
+        match name {
+            _ if name == &verbs::LIST => act.list(read(&args)?),
+            _ if name == &verbs::READ => act.read(read(&args)?),
+            _ if name == &verbs::OPEN => act.open(read(&args)?),
+            _ if name == &verbs::ADOPT => act.adopt(read(&args)?),
+            _ if name == &verbs::SAVE => act.save_or_close(read(&args)?, false),
+            _ if name == &verbs::CLOSE => act.save_or_close(read(&args)?, true),
+            _ if name == &verbs::DROP => act.drop_area(read(&args)?),
+            _ => act.salvage(),
+        }
     }
 
     fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Ok(Vec::new())
+    }
+}
+
+fn read<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Refusal> {
+    postcard::from_bytes(bytes).map_err(|_| invalid("the arguments do not read as the verb's form"))
+}
+
+fn encode<T: Serialize>(value: &T) -> Vec<u8> {
+    postcard::to_allocvec(value).expect("plain data")
+}
+
+fn invalid(why: &str) -> Refusal {
+    Refusal::new(words::INVALID, why)
+}
+
+fn not_there() -> Refusal {
+    Refusal::new(words::NOT_THERE, "no such area is shown to this caller here")
+}
+
+fn answer<T: Serialize>(output: &T, batch: Batch, word: Option<Name>) -> Result<Answer, Refusal> {
+    let answer = Answer { output: encode(output), batch, ..Answer::default() };
+    Ok(match word {
+        Some(word) => answer.ending_in(word),
+        None => answer,
+    })
+}
+
+/// How a save ended. `Stopped`: the reason word, and the change it opened if it got that far (a repeat goes on
+/// under it: FIX 3520).
+enum SaveEnd {
+    Saved,
+    Stopped { why: Name, unsaved: Option<Vec<String>> },
+}
+
+struct Act<'a> {
+    decl: &'a Declaration,
+    cx: &'a ActContext,
+    view: &'a dyn View,
+    core: &'a dyn CoreCalls,
+}
+
+impl Act<'_> {
+    fn writer(&self) -> WriteContext {
+        let writer = self.core.memory().writer().unwrap_or(Writer { id: self.cx.actor.id, class: WriterClass::Human });
+        WriteContext { writer, at: self.cx.at }
+    }
+
+    fn text(&self, key: &Name, default: &str) -> String {
+        match self.cx.settings.get(key) {
+            Some(Value::Text(text)) => text.clone(),
+            _ => default.to_owned(),
+        }
+    }
+
+    /// The repository's row, shown to this act inside its place.
+    fn repository(&self, repository: Id) -> Option<Row> {
+        self.view.get(&RowKey::by_id(TABLE_ENTITY, repository)).filter(|row| row.kind == REPOSITORY && row.place.is_inside(&self.cx.place))
+    }
+
+    /// An area's row and its stored body, shown to this act inside its place.
+    fn area(&self, area: Id) -> Result<(Row, AreaRow), Refusal> {
+        let row = self.view.get(&RowKey::by_id(kinds::AREA, area)).filter(|row| row.kind == kinds::AREA && row.place.is_inside(&self.cx.place)).ok_or_else(not_there)?;
+        let body = row.read_in_form::<AreaRow>().map_err(|_| invalid("the area's row does not read as its form"))?;
+        Ok((row, body))
+    }
+
+    /// The area's row written again (or first), FROM its repository's row, at that row's place; a row that stood
+    /// is expected unchanged since this act read it, so two acts never both move one area.
+    fn put(&self, row: &AreaRow, read: Option<&Row>) -> Result<Batch, Refusal> {
+        let repository = self.repository(row.repository).ok_or_else(not_there)?;
+        let key = RowKey::by_id(kinds::AREA, row.area);
+        let draft = Draft::in_form(key.clone(), kinds::AREA, repository.place, row).map_err(|_| invalid("the area's row"))?;
+        let kind = self.decl.kinds.iter().find(|kind| kind.name == kinds::AREA).expect("the area's kind");
+        let batch = self.core.memory().put_table_row(self.view, kind, &self.writer(), draft, &[RowKey::by_id(TABLE_ENTITY, row.repository)])?;
+        Ok(match read {
+            Some(read) => batch.expect(key, Expected::Version(read.version())),
+            None => batch,
+        })
+    }
+
+    /// The open try of `task` and its holder, as `tasks` reads them in this act. `None`: the task is not read
+    /// (not shown, not at the place); `Some(None)`: it has no open try.
+    fn open_try(&self, task: Id) -> Option<Option<(Id, Id)>> {
+        let frame = ActInput { place: None, args: encode(&TaskRef { task }), ..ActInput::default() };
+        match self.core.call_verb(&TASKS_GET, &encode(&frame)) {
+            InnerCall::Done(bytes) => postcard::take_from_bytes::<TaskHeld>(&bytes).ok().map(|(seen, _)| seen.holder.zip(seen.attempt)),
+            _ => None,
+        }
+    }
+
+    /// The caller holds the area: the try that holds it is its task's open try, and the caller holds that try.
+    fn caller_holds(&self, area: &AreaRow) -> Result<(), Refusal> {
+        match self.open_try(area.task) {
+            Some(Some((holder, attempt))) if holder == self.cx.actor.id && attempt == area.held_by_try => Ok(()),
+            _ => Err(Refusal::new(words::HELD_BY_ANOTHER, "the area is held by another try: only the holder of the open try it names may save or close it")),
+        }
+    }
+
+    /// The filler of the area's form: plain files are this pack's (G38), a git checkout `git-bridge`'s.
+    fn filler(form: &str) -> Name {
+        if form == keys::FORM_GIT { port::FILLER_GIT } else { port::FILLER_FILES }
+    }
+
+    fn call_filler<R: Serialize, A: DeserializeOwned>(&self, area: &AreaRow, operation: Name, request: &R) -> Result<A, Refusal> {
+        let bytes = self.core.call_port(&PortCall::new(port::FORM, operation).filled_by(Self::filler(&area.form)), &encode(request), None).answered()?;
+        postcard::from_bytes(&bytes).map_err(|_| Refusal::new(words::SAVE_FAILED, "the filler's answer does not read as the port's form"))
+    }
+
+    fn list(&self, a: ListArgs) -> Result<Answer, Refusal> {
+        if self.repository(a.repository).is_none() {
+            return answer(&Vec::<AreaRow>::new(), Batch::new(), None);
+        }
+        let areas: Vec<AreaRow> = self.view.scan(&kinds::AREA, &[]).into_iter().filter(|(_, row)| row.kind == kinds::AREA && row.place.is_inside(&self.cx.place)).filter_map(|(_, row)| row.read_in_form::<AreaRow>().ok()).filter(|area| area.repository == a.repository).collect();
+        answer(&areas, Batch::new(), None)
+    }
+
+    fn read(&self, a: AreaRef) -> Result<Answer, Refusal> {
+        let (_, area) = self.area(a.area)?;
+        let changed = self.call_filler::<_, ChangedSince>(&area, port::CHANGED, &ChangedRequest { area: area.area, repository: area.repository, since: area.commit }).ok();
+        answer(&AreaRead { area, changed }, Batch::new(), None)
+    }
+
+    fn open(&self, a: OpenArgs) -> Result<Answer, Refusal> {
+        if self.repository(a.repository).is_none() {
+            return Err(not_there());
+        }
+        let Some(Some((holder, attempt))) = self.open_try(a.task) else { return Err(Refusal::new(words::NO_OPEN_TRY, "an area is opened for an open try of the task, by its holder: the task has none here")) };
+        if holder != self.cx.actor.id {
+            return Err(Refusal::new(words::NO_OPEN_TRY, "an area is opened by the holder of the task's open try: the caller does not hold it"));
+        }
+        // Each open is a fresh area (old `CV/run.rs`: a fresh id and a fresh private folder for every run).
+        let area = Id::of(AREA_ID, &[&self.cx.act.to_stored()]);
+        let row = AreaRow { area, repository: a.repository, commit: a.commit, form: self.text(&keys::FORM, keys::FORM_FILES), task: a.task, held_by_try: attempt, went_on_from: None, state: AreaState::Filling, change: None, saved: Vec::new(), unsaved: None, opened_at: self.cx.at, machine: None };
+        let lay = LayRequest { area, repository: a.repository, commit: a.commit };
+        Ok(answer(&AreaNamed { area }, self.put(&row, None)?, Some(words::OPENED))?.enqueuing(verbs::FILL, &area.to_stored(), encode(&lay)))
+    }
+
+    /// The fill, owed work of the pack's own: the area's filler lays the version. A refusal leaves the area
+    /// filling (it may hold part of a version: uncertain, never assumed empty) and gives the work up with its word.
+    fn fill(&self, work: WorkTry) -> Result<Answer, Refusal> {
+        let lay: LayRequest = read(&work.bytes)?;
+        let (read, mut area) = self.area(lay.area)?;
+        if area.state != AreaState::Filling {
+            return answer(&Laid { files: 0, bytes: 0 }, Batch::new(), None);
+        }
+        match self.call_filler::<_, Laid>(&area, port::LAY, &lay) {
+            Ok(laid) => {
+                area.state = AreaState::Ready;
+                answer(&laid, self.put(&area, Some(&read))?, Some(words::FILLED))
+            }
+            Err(refused) => Ok(answer(&Laid { files: 0, bytes: 0 }, Batch::new(), None)?.then(NextMove::GiveUp { word: refused.word })),
+        }
+    }
+
+    fn adopt(&self, a: AdoptArgs) -> Result<Answer, Refusal> {
+        let (read, mut area) = self.area(a.area)?;
+        if area.task != a.task {
+            return Err(invalid("an area is taken over only for the task it was opened for"));
+        }
+        if !matches!(area.state, AreaState::Kept { .. }) {
+            return Err(invalid("only a kept area is taken over: its try has ended and it was not deleted"));
+        }
+        let Some(Some((holder, attempt))) = self.open_try(a.task) else { return Err(Refusal::new(words::NO_OPEN_TRY, "a kept area is taken by an open try of its task: the task has none here")) };
+        if holder != self.cx.actor.id || attempt == area.held_by_try {
+            return Err(Refusal::new(words::NO_OPEN_TRY, "a kept area is taken by the holder of a NEW open try of its task"));
+        }
+        area.went_on_from = Some(area.held_by_try);
+        area.held_by_try = attempt;
+        area.state = if area.change.is_some() { AreaState::Saving } else { AreaState::Ready };
+        answer(&AreaNamed { area: area.area }, self.put(&area, Some(&read))?, Some(words::ADOPTED))
+    }
+
+    /// The save, by the holder: the filler names what changed since the commit the area was opened at; the paths
+    /// not yet saved are read back and written as forks under the area's ONE change. `close` then ends the area.
+    fn save_or_close(&self, a: AreaRef, close: bool) -> Result<Answer, Refusal> {
+        let (read, mut area) = self.area(a.area)?;
+        if matches!(area.state, AreaState::Closed | AreaState::Dropped) {
+            return Err(invalid("the area has ended"));
+        }
+        self.caller_holds(&area)?;
+        let (batch, word) = self.end_or_keep(&read, &mut area, close)?;
+        if close {
+            answer(&AreaNamed { area: area.area }, batch, Some(word))
+        } else {
+            answer(&Saved { area: area.area, change: area.change, files: area.saved.len() as u64 }, batch, Some(word))
+        }
+    }
+
+    /// One save of `area`, its row written: closed after a whole save when `close`, kept with the reason when the
+    /// save stopped; a save that is not a close leaves it ready.
+    fn end_or_keep(&self, read: &Row, area: &mut AreaRow, close: bool) -> Result<(Batch, Name), Refusal> {
+        let word = match self.save(area) {
+            Ok(SaveEnd::Saved) if close => {
+                area.state = AreaState::Closed;
+                words::CLOSED
+            }
+            Ok(SaveEnd::Saved) => {
+                area.state = AreaState::Ready;
+                words::SAVED
+            }
+            Ok(SaveEnd::Stopped { why, unsaved }) => {
+                area.state = AreaState::Kept { why: why.as_str().to_owned() };
+                if unsaved.is_some() {
+                    area.unsaved = unsaved;
+                }
+                words::KEPT
+            }
+            Err(refused) => return Err(refused),
+        };
+        Ok((self.put(area, Some(read))?, word))
+    }
+
+    fn save(&self, area: &mut AreaRow) -> Result<SaveEnd, Refusal> {
+        let asked = ChangedRequest { area: area.area, repository: area.repository, since: area.commit };
+        let changed = match self.call_filler::<_, ChangedSince>(area, port::CHANGED, &asked) {
+            Ok(changed) => changed,
+            Err(refused) => return Ok(SaveEnd::Stopped { why: refused.word, unsaved: None }),
+        };
+        // An uncertain folder is kept, never assumed clean (CWS-I1; FIX 8654).
+        if !changed.certain {
+            return Ok(SaveEnd::Stopped { why: words::SAVE_FAILED, unsaved: None });
+        }
+        let plan = save_plan::plan(&changed.paths, &area.saved).map_err(|why| Refusal::new(words::SAVE_FAILED, why))?;
+        if plan.is_empty() {
+            area.unsaved = None;
+            return Ok(SaveEnd::Saved);
+        }
+        // The ONE change every save of this area writes under: a repeat names the same change (FIX 3520).
+        if area.change.is_none() {
+            let frame = ActInput { place: Some(self.cx.place), args: encode(&ChangeOpenArgs { repository: area.repository, base: area.commit, intent: CHANGE_INTENT.to_owned() }), ..ActInput::default() };
+            match self.core.call_verb(&CODE_CHANGE_OPEN, &encode(&frame)) {
+                InnerCall::Done(bytes) => area.change = Some(read::<ChangeNamed>(&bytes)?.change),
+                InnerCall::Refused(refused) => return Ok(SaveEnd::Stopped { why: refused.word, unsaved: Some(plan.unsaved()) }),
+                _ => return Ok(SaveEnd::Stopped { why: words::SAVE_FAILED, unsaved: Some(plan.unsaved()) }),
+            }
+            area.state = AreaState::Saving;
+        }
+        let _files: ReadBackAnswer = match self.call_filler(area, port::READ_BACK, &ReadBackRequest { area: area.area, paths: plan.read_back.clone() }) {
+            Ok(files) => files,
+            Err(refused) => return Ok(SaveEnd::Stopped { why: refused.word, unsaved: Some(plan.unsaved()) }),
+        };
+        // NEED[G37]: a file of a repository is not a document of `document-editing` yet (`code`'s names: "Forks
+        // under a change: G37"), so `documents.fork` has no entity to fork: the save stops here, half done, under
+        // its change; a repeat goes on under the same change.
+        Ok(SaveEnd::Stopped { why: words::SAVE_FAILED, unsaved: Some(plan.unsaved()) })
+    }
+
+    fn drop_area(&self, a: AreaRef) -> Result<Answer, Refusal> {
+        let (read, mut area) = self.area(a.area)?;
+        if !matches!(area.state, AreaState::Kept { .. }) {
+            return Err(invalid("only a kept area is dropped: close an area its try still holds"));
+        }
+        let lost = area.unsaved.clone().map_or(Lost::NotKnown, Lost::Paths);
+        area.state = AreaState::Dropped;
+        // NEED[G38]: the folder itself is the Store's; its delete goes with this row once a folder is a row's.
+        answer(&Dropped { area: area.area, lost }, self.put(&area, Some(&read))?, Some(words::DROPPED))
+    }
+
+    /// The job: every area whose try is no longer open is saved and closed, or kept with the reason. A kept, closed
+    /// or dropped area is not touched: no move of the pack's own deletes a kept area. Called by hand, it reaches
+    /// only the areas of the call's place that the caller is shown.
+    fn salvage(&self) -> Result<Answer, Refusal> {
+        let mut batch = Batch::new();
+        let mut counted = Salvaged::default();
+        let at_end_keep = self.text(&keys::AT_END, keys::AT_END_SAVE_THEN_DELETE) == keys::AT_END_KEEP;
+        for (_, read) in self.view.scan(&kinds::AREA, &[]) {
+            if read.kind != kinds::AREA || !read.place.is_inside(&self.cx.place) {
+                continue;
+            }
+            let Ok(mut area) = read.read_in_form::<AreaRow>() else { continue };
+            if !matches!(area.state, AreaState::Filling | AreaState::Ready | AreaState::Saving) {
+                continue;
+            }
+            match self.open_try(area.task) {
+                // Not read: the job cannot tell whether the try ended, and leaves the area as it is.
+                None => continue,
+                Some(Some((_, attempt))) if attempt == area.held_by_try => continue,
+                Some(_) => {}
+            }
+            if at_end_keep {
+                area.state = AreaState::Kept { why: keys::AT_END.as_str().to_owned() };
+                batch = batch.and(self.put(&area, Some(&read))?);
+                counted.kept += 1;
+                continue;
+            }
+            let (put, word) = self.end_or_keep(&read, &mut area, true)?;
+            batch = batch.and(put);
+            if word == words::CLOSED { counted.closed += 1 } else { counted.kept += 1 }
+        }
+        answer(&counted, batch, None)
     }
 }
