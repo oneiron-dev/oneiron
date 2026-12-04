@@ -14,12 +14,16 @@
 //! pinned transcript. Then the kind's payload, as `decode_op` and `validate_op` read it: twelve kinds are checked
 //! ([`CHECKED_LOG_KINDS`]); every other kind's payload is not checked yet, so a well-formed, well-signed entry of one
 //! of the other 37 kinds is REFUSED by its kind's name
-//! ([`ImportRefusal::NotCheckedYet`]), never passed. A P-256 signature is refused by name as well (its verifier is an
-//! outside crate this workspace does not hold yet).
+//! ([`ImportRefusal::NotCheckedYet`]), never passed. A key is Ed25519 (strong) or P-256 (its canonical compressed
+//! form), and a signature is checked as `crypto.rs` checks it: Ed25519 `verify_strict`, or P-256 ECDSA over SHA-256
+//! with 64 raw bytes r || s whose s lies in the low half. A passkey's assertion in its envelope (a P-256 signature of
+//! another length, `webauthn_assertion.rs`) is refused by name: not checked yet.
 
 use std::io::Cursor;
 
 use ed25519_dalek::{Signature, VerifyingKey};
+use p256::ecdsa::signature::Verifier as _;
+use p256::ecdsa::{Signature as P256Signature, VerifyingKey as P256Key};
 use rmpv::Value;
 
 use crate::refusal::over;
@@ -58,6 +62,26 @@ fn refuse(reason: &'static str) -> ImportRefusal {
     ImportRefusal::OldBodyRefused { body: "signed log entry", reason }
 }
 
+/// A key of the old signed log (`AuthorityKey`): a strong Ed25519 key, or a P-256 key in its canonical compressed
+/// SEC1 form. Ordered as the old key was (every Ed25519 key before every P-256 key, then by bytes): the order of an
+/// entry's co-signers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum OldKey {
+    Ed25519([u8; 32]),
+    P256([u8; 33]),
+}
+
+impl OldKey {
+    /// The key as the old encoder writes it (`key_value`): `{suite, public_key}`.
+    fn value(&self) -> Value {
+        let (suite, bytes): (&str, &[u8]) = match self {
+            Self::Ed25519(bytes) => ("ed25519", bytes),
+            Self::P256(bytes) => ("p256", bytes),
+        };
+        Value::Map(vec![(Value::from("suite"), Value::from(suite)), (Value::from("public_key"), Value::Binary(bytes.to_vec()))])
+    }
+}
+
 /// The BLAKE3 of one old entry's signed bytes: its hash, by which parents name it (`authority_entry_hash`). For a
 /// genesis entry it is the vault's id (`genesis_vault_id`).
 pub fn old_log_entry_hash(bytes: &[u8]) -> [u8; 32] {
@@ -71,14 +95,14 @@ pub struct OldLogEntry {
     /// [`old_log_entry_hash`] of the entry's bytes; for a genesis, the vault's id.
     pub hash: [u8; 32],
     pub seq: u64,
-    /// The signer's Ed25519 key.
-    pub signer: [u8; 32],
+    /// The signer's key.
+    pub signer: OldKey,
     /// Advisory, as it was: never a time to act on.
     pub ts: u64,
     pub op: OldLogOp,
 }
 
-/// The checked payload of an old entry. Keys are Ed25519 keys (a P-256 key is refused by name).
+/// The checked payload of an old entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OldLogOp {
     /// `genesis`: the first device, the nonce, and the commitment to the recovery secret (saved or dismissed).
@@ -90,22 +114,22 @@ pub enum OldLogOp {
     /// The removal-archive door's spend of a one-shot slip, for the removed `member`.
     RemovalArchiveConsume { slip_id: [u8; 32], member: OldEntityId },
     EnrollDevice { device: OldDevice },
-    RevokeDevice { key: [u8; 32] },
-    RotateKey { old_key: [u8; 32], new_device: OldDevice },
+    RevokeDevice { key: OldKey },
+    RotateKey { old_key: OldKey, new_device: OldDevice },
     /// A new root device; it holds the owner or the admin role.
     ReRoot { new_device: OldDevice },
     /// A roster key bound to the store actor it speaks for; `class` is human, agent or system; `epoch` is not zero.
-    BindActor { key: [u8; 32], actor: OldEntityId, class: &'static str, epoch: u64 },
+    BindActor { key: OldKey, actor: OldEntityId, class: &'static str, epoch: u64 },
     /// The live binding of `key` replaced, with the same rules as a binding.
-    RebindActor { key: [u8; 32], actor: OldEntityId, class: &'static str, epoch: u64 },
+    RebindActor { key: OldKey, actor: OldEntityId, class: &'static str, epoch: u64 },
     /// The binding of `key` withdrawn at `epoch` (not zero).
-    RevokeActor { key: [u8; 32], epoch: u64 },
+    RevokeActor { key: OldKey, epoch: u64 },
 }
 
-/// `DeviceAuthority`: an Ed25519 key, its transport binding, its attestation, tier and role bits.
+/// `DeviceAuthority`: a key, its transport binding, its attestation, tier and role bits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OldDevice {
-    pub key: [u8; 32],
+    pub key: OldKey,
     pub transport_key_binding: [u8; 32],
     pub attestation_kind: String,
     pub attestation_evidence: Vec<u8>,
@@ -179,7 +203,7 @@ pub fn decode_old_log_entry(bytes: &[u8]) -> Result<OldLogEntry, ImportRefusal> 
         (false, None) => return Err(refuse("an entry after the genesis names its vault")),
         (false, Some(_)) => {}
     }
-    let mut previous: Option<&[u8; 32]> = None;
+    let mut previous: Option<&OldKey> = None;
     for cosign in &cosigns {
         if cosign.key == signer.key || previous.is_some_and(|previous| previous >= &cosign.key) {
             return Err(refuse("co-signers are not ordered by key, each once, none the signer"));
@@ -190,23 +214,25 @@ pub fn decode_old_log_entry(bytes: &[u8]) -> Result<OldLogEntry, ImportRefusal> 
     // The transcript (`transcript_value`): the entry without its signatures, the signer's key, the co-signers' keys.
     let unsigned: Vec<(Value, Value)> =
         entries.iter().enumerate().filter(|(at, _)| *at != 5 && *at != 6).map(|(_, entry)| entry.clone()).collect();
-    let key_value = |key: &[u8; 32]| {
-        Value::Map(vec![(Value::from("suite"), Value::from("ed25519")), (Value::from("public_key"), Value::Binary(key.to_vec()))])
-    };
     let transcript_value = Value::Map(vec![
         (Value::from("entry"), Value::Map(unsigned)),
-        (Value::from("signer"), key_value(&signer.key)),
-        (Value::from("cosign_keys"), Value::Array(cosigns.iter().map(|cosign| key_value(&cosign.key)).collect())),
+        (Value::from("signer"), signer.key.value()),
+        (Value::from("cosign_keys"), Value::Array(cosigns.iter().map(|cosign| cosign.key.value()).collect())),
     ]);
     let mut transcript = TRANSCRIPT_DOMAIN.to_vec();
     rmpv::encode::write_value(&mut transcript, &transcript_value).map_err(|_| refuse("transcript"))?;
     for signed in std::iter::once(&signer).chain(&cosigns) {
-        let key = VerifyingKey::from_bytes(&signed.key).map_err(|_| refuse("a signing key is not an Ed25519 point"))?;
-        if key.is_weak() {
-            return Err(refuse("a signing key is of small order"));
+        let verified = match (&signed.key, &signed.signature) {
+            (OldKey::Ed25519(key), SignatureBytes::Ed25519(signature)) => VerifyingKey::from_bytes(key)
+                .is_ok_and(|key| key.verify_strict(&transcript, &Signature::from_bytes(signature)).is_ok()),
+            (OldKey::P256(key), SignatureBytes::P256(signature)) => {
+                P256Key::from_sec1_bytes(key).is_ok_and(|key| key.verify(&transcript, signature).is_ok())
+            }
+            _ => false,
+        };
+        if !verified {
+            return Err(refuse("a signature does not verify over the entry"));
         }
-        key.verify_strict(&transcript, &Signature::from_bytes(&signed.signature))
-            .map_err(|_| refuse("a signature does not verify over the entry"))?;
     }
     let op = payload(kind, field(4))?;
     Ok(OldLogEntry { hash: old_log_entry_hash(bytes), seq, signer: signer.key, ts, op })
@@ -317,18 +343,36 @@ fn lower_hex_id(value: &Value) -> Result<OldEntityId, ImportRefusal> {
         .ok_or_else(|| refuse("an id of the op is not 32 lower hex digits"))
 }
 
-/// `decode_key` with `AuthorityKey::validate`: an Ed25519 key that decompresses and is not of small order.
-fn key(value: &Value) -> Result<[u8; 32], ImportRefusal> {
+/// `decode_key`: `{suite, public_key}`, in this order, nothing else, then [`key_of`].
+fn key(value: &Value) -> Result<OldKey, ImportRefusal> {
     let [suite, public_key] = ordered(value, ["suite", "public_key"], "a key's keys are not suite, public_key")?;
-    let key: [u8; 32] = match (suite.as_str(), public_key) {
-        (Some("ed25519"), Value::Binary(bytes)) => bytes.as_slice().try_into().map_err(|_| refuse("an Ed25519 key is 32 bytes"))?,
-        (Some("p256"), _) => return Err(ImportRefusal::NotCheckedYet("a P-256 key of the old signed log".to_owned())),
-        _ => return Err(refuse("a key is ed25519 or p256 with binary bytes")),
+    let Value::Binary(bytes) = public_key else {
+        return Err(refuse("a key is ed25519 or p256 with binary bytes"));
     };
-    if VerifyingKey::from_bytes(&key).map_or(true, |key| key.is_weak()) {
-        return Err(refuse("a key is not a strong Ed25519 point"));
+    key_of(suite.as_str(), bytes)
+}
+
+/// `AuthorityKey::validate`: an Ed25519 key that decompresses and is not of small order (such a key verifies
+/// signatures anyone can forge), or a P-256 key that is a point of the curve, written in its canonical compressed form.
+fn key_of(suite: Option<&str>, bytes: &[u8]) -> Result<OldKey, ImportRefusal> {
+    match suite {
+        Some("ed25519") => {
+            let key: [u8; 32] = bytes.try_into().map_err(|_| refuse("an Ed25519 key is 32 bytes"))?;
+            if VerifyingKey::from_bytes(&key).map_or(true, |key| key.is_weak()) {
+                return Err(refuse("a key is not a strong Ed25519 point"));
+            }
+            Ok(OldKey::Ed25519(key))
+        }
+        Some("p256") => {
+            let key: [u8; 33] = bytes.try_into().map_err(|_| refuse("a P-256 key is 33 bytes, compressed"))?;
+            let point = P256Key::from_sec1_bytes(&key).map_err(|_| refuse("a P-256 key is not a point of the curve"))?;
+            if point.to_encoded_point(true).as_bytes() != key {
+                return Err(refuse("a P-256 key is not in its canonical compressed form"));
+            }
+            Ok(OldKey::P256(key))
+        }
+        _ => Err(refuse("a key is ed25519 or p256 with binary bytes")),
     }
-    Ok(key)
 }
 
 /// `decode_device` with `DeviceAuthority::validate`: a valid key, an attestation of a 1 to 64 byte kind and at most
@@ -370,13 +414,21 @@ fn root_capable(device: OldDevice) -> Result<OldDevice, ImportRefusal> {
     Ok(device)
 }
 
-/// One Ed25519 signature of an entry.
+/// One signature of an entry: its key and its bytes, of the key's suite.
 struct Signed {
-    key: [u8; 32],
-    signature: [u8; 64],
+    key: OldKey,
+    signature: SignatureBytes,
 }
 
-/// `decode_signature`: `{suite, public_key, signature}`, in this order, nothing else.
+enum SignatureBytes {
+    Ed25519([u8; 64]),
+    P256(P256Signature),
+}
+
+/// `decode_signature` with `AuthoritySignature::validate`: `{suite, public_key, signature}`, in this order, nothing
+/// else; the key as [`key_of`] holds it; 64 bytes for Ed25519; for P-256, 64 raw bytes r || s with s in the low half
+/// (a high s is the same signature written twice). A P-256 signature of another length is a passkey's assertion in
+/// its envelope: refused by name, not checked yet.
 fn signature(value: &Value) -> Result<Signed, ImportRefusal> {
     let Value::Map(entries) = value else {
         return Err(refuse("a signature must be a map"));
@@ -384,18 +436,27 @@ fn signature(value: &Value) -> Result<Signed, ImportRefusal> {
     if entries.len() != 3 || entries.iter().zip(SIGNATURE_KEYS).any(|((key, _), want)| key.as_str() != Some(want)) {
         return Err(refuse("a signature's keys are not suite, public_key, signature"));
     }
-    match entries[0].1.as_str() {
-        Some("ed25519") => {}
-        Some("p256") => return Err(ImportRefusal::NotCheckedYet("a P-256 signature of the old signed log".to_owned())),
-        _ => return Err(refuse("a signature's suite is not ed25519 or p256")),
-    }
     let (Value::Binary(key), Value::Binary(signature)) = (&entries[1].1, &entries[2].1) else {
         return Err(refuse("a signature's key and bytes must be binary"));
     };
-    Ok(Signed {
-        key: key.as_slice().try_into().map_err(|_| refuse("an Ed25519 key is 32 bytes"))?,
-        signature: signature.as_slice().try_into().map_err(|_| refuse("an Ed25519 signature is 64 bytes"))?,
-    })
+    let key = key_of(entries[0].1.as_str(), key)?;
+    let signature = match key {
+        OldKey::Ed25519(_) => SignatureBytes::Ed25519(
+            signature.as_slice().try_into().map_err(|_| refuse("an Ed25519 signature is 64 bytes"))?,
+        ),
+        OldKey::P256(_) if signature.len() != 64 => {
+            return Err(ImportRefusal::NotCheckedYet("a passkey assertion of the old signed log".to_owned()));
+        }
+        OldKey::P256(_) => {
+            let signature =
+                P256Signature::from_slice(signature).map_err(|_| refuse("a P-256 signature is not two scalars"))?;
+            if signature.normalize_s().is_some() {
+                return Err(refuse("a P-256 signature's s is not in its low half"));
+            }
+            SignatureBytes::P256(signature)
+        }
+    };
+    Ok(Signed { key, signature })
 }
 
 /// `decode_hash`: 32 binary bytes.

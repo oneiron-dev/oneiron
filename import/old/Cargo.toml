@@ -15,6 +15,11 @@ blake3 = { workspace = true }
 # The old signed log's Ed25519 signatures (crates/oneiron-authority/src/authority/crypto.rs: verify_strict, weak keys
 # refused), at the version and features leaf-crypto already builds.
 ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["alloc", "fast", "zeroize"] }
+# The old signed log's P-256 keys and signatures (crates/oneiron-authority/src/authority/crypto.rs), at the version
+# the old engine's lock pins, with its feature `ecdsa` and no default (no pem, no std): its verifier exists only under
+# that feature. This crate calls the verifier alone; it never signs or makes a key. A P-256 signature is read here and
+# never accepted for anything new.
+p256 = { version = "=0.13.2", default-features = false, features = ["ecdsa"] }
 # The old bodies and the old signed log are MessagePack (crates/oneiron-store/src/write_envelope/claim_body/codec.rs).
 rmpv = { workspace = true }
 # The old recipes' SHA-256 (crates/oneiron-fingerprint/Cargo.toml: sha2 0.10), at the version already in the lock.

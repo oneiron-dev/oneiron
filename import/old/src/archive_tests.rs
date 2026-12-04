@@ -414,7 +414,7 @@ fn an_intent_inside_an_old_archive_stays_bytes_and_nothing_here_can_act_on_it() 
     assert_eq!(written["records/entity/owner_work_request.jsonl"], fixture.records.last().unwrap().2);
     assert_eq!(written.len(), fixture.members().len(), "the read wrote the members and nothing else");
     // Nothing here can act: the crate names no crate of the core, a pack, a host or a proof, and no outside crate
-    // but the eight it reads, checks and writes bytes with.
+    // but the nine it reads, checks and writes bytes with.
     let manifest = include_str!("../Cargo.toml");
     let dependencies = manifest.split("[dependencies]").nth(1).unwrap().split("\n[").next().unwrap();
     let named: Vec<&str> = dependencies
@@ -422,7 +422,7 @@ fn an_intent_inside_an_old_archive_stays_bytes_and_nothing_here_can_act_on_it() 
         .filter(|line| !line.trim_start().starts_with('#') && line.contains('='))
         .map(|line| line.split('=').next().unwrap().trim())
         .collect();
-    assert_eq!(named, ["blake3", "ed25519-dalek", "rmpv", "sha2", "serde", "serde_json", "thiserror", "zip"]);
+    assert_eq!(named, ["blake3", "ed25519-dalek", "p256", "rmpv", "sha2", "serde", "serde_json", "thiserror", "zip"]);
     // And its own code starts no process, thread or connection.
     let shipped = [
         include_str!("lib.rs"), include_str!("archive.rs"), include_str!("identity.rs"), include_str!("claim_body.rs"),
