@@ -163,9 +163,10 @@ fn app_state_clear_deletes_every_key_of_one_app_and_none_of_another() {
     assert_eq!(state(&mut vault, &two).len(), 1);
 }
 
-/// Sentence 1 (NOT PASSED: G23-JOIN). The door as it stands: a request to an app that is on reaches the core's
-/// runner port with the real forms; until the Gate's join of that port lands the call is refused, the act ends,
-/// and nothing is written.
+/// Sentence 1 (NOT PASSED: G23-JOIN). The door as it stands: a request to an app that is on gets past the
+/// backend's check and makes the real call of the core's runner port with the real forms; today it is refused
+/// (`pack.route_halted`: no runner pack is installed, and the Gate's join of the port has not landed), the act
+/// ends, and nothing is written.
 #[test]
 fn app_handle_makes_the_real_call_of_the_runner_port_and_while_the_gate_refuses_it_nothing_is_written() {
     let mut vault = vault();
