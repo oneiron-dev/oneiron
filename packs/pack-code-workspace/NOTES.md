@@ -7,10 +7,10 @@
   the REWRITE rows built so far, and the lease of the DROP row (1,478 lines in `CK/lease/` and
   `task_verb/checkout_facts.rs`), whose invariant is now one inner call of `tasks.get`. The ported pure rules of
   PORTED.md (730 lines for 1,004) stay as they were. Tests: 408 lines (113 in `src/tests.rs`, 295 under `tests/`).
-- GOOD FOR CI: on the builders' machine, `python3 -I tools/test_change.py pack-code-workspace`: 30 tests in 8.7 s
-  (build 5.8 s, run 2.9 s). `cargo check -p pack-code-workspace` after a one-line edit: 1.2 s, 1.16 s, 0.92 s
-  (three runs, load near 93). `tools/crate_seconds.sh`: check 1.33 s, workspace 5.33 s, tests 9.86 s, 2,401 lines
-  with its tests.
+- GOOD FOR CI: on the builders' machine, `python3 -I tools/test_change.py pack-code-workspace`: 39 tests (26 of the
+  crate, 13 under `tests/`), 8.7 s warm at the first mend run; 78.4 s at the third, the first build after a merge of the
+  core (load near 75). `cargo check -p pack-code-workspace` after a one-line edit: 1.2 s, 1.16 s, 0.92 s (three runs,
+  load near 93). `tools/crate_seconds.sh`: check 1.33 s, workspace 5.33 s, tests 9.86 s, 2,401 lines with its tests.
 - UNTANGLED: the crate names `core-pack-api`, `serde` and `postcard`; its tests name `proofs-host`, `core-gate`,
   `core-secret`, `core-pack`, `core-vault`, `proptest` and the landed packs `tasks` and `code` (whose verbs it calls).
   `check_order`: 0 faults; `lint_boundaries`: no line for this crate; `check_budget`: within.
@@ -31,7 +31,8 @@ the brief: the place from the input, the repository's project): the job reads a 
 the Gate refuses its act any other (`gate.outside_the_place`). The open
 reads the commit's tree with `code.read` in the caller's own act: a commit not of the repository, or not readable
 by the caller, is `workspace.not_there`. `code` offers no read of a commit alone, so this read carries the whole
-tree map and reads every manifest of the commit: its cost grows with the repository's tree, at every open (lead L1).
+tree map and reads every manifest of the commit: its cost grows with the repository's tree, at every open (a read of
+a commit alone is a read `code` does not offer yet).
 `LayRequest` names the holder; no door reads through their view yet, and the fill runs as the pack (NEED[G38]).
 
 ## The gate, sentence by sentence (the brief, section 6)
