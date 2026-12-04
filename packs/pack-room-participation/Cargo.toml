@@ -1,0 +1,30 @@
+[package]
+name = "pack-room-participation"
+description = "The room pack: who answers in a room. Whom a turn wakes, the claim line, the offer card."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core. Its pure rules take plain values and give plain
+# values: no row, no call of the core, no clock (PORTED.md says which old file each ported module stands for).
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+
+# The pack's tests: the declaration and the pure rules (`src/tests.rs`), and the pack in a real, rooted vault through
+# the base host (`tests/room/`, one binary). The test client's notes stand where a turn of `talk` will. Only the
+# tests see these crates.
+[dev-dependencies]
+core-gate = { workspace = true }
+core-pack = { workspace = true }
+core-vault = { workspace = true }
+proofs-host = { workspace = true }
+proofs-test-client = { path = "../../proofs/proofs-test-client" }
+# `tasks` gives the test agents the ground the claim door asks for (an open task of the turn's thread).
+pack-tasks = { path = "../pack-tasks" }
+proptest = { workspace = true }

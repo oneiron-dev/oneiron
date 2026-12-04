@@ -346,16 +346,11 @@ impl HybridSecretKey {
     }
 }
 
-/// Stack bytes wiped after a key is built from its seed, one per build, as
+/// Stack bytes wiped after a key is built from its seed, one size for every build, as
 /// `record::sign` sizes its signers' wipes. Stack painting (`keys::tests`, x86_64 Linux,
 /// rustc 1.96, 2026-10-14): the build reached 41,848 bytes below its caller in a release
-/// build and 149,032 in a dev build (this crate at opt-level 0), so about 2.3x and 1.8x
-/// that.
-const SEED_KEY_STACK_WIPE: usize = if cfg!(debug_assertions) {
-    256 * 1024
-} else {
-    96 * 1024
-};
+/// build and 149,032 in a dev build (this crate at opt-level 0), so about 1.8x the deeper.
+const SEED_KEY_STACK_WIPE: usize = 256 * 1024;
 
 /// Out of line, so the stack wipe in [`HybridSecretKey::from_seed`] covers its frames:
 /// the expanded seeds, and the copies the ML-KEM and X25519 constructors take by value

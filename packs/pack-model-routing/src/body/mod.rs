@@ -13,6 +13,7 @@ use crate::{verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::View;
+use core_pack_api::body::MODEL_NAME_BYTES;
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InputRead, Pin, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -93,6 +94,20 @@ fn read_with_last_flag<T: DeserializeOwned>(bytes: &[u8], what: &str) -> Result<
 
 fn encode<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("plain data")
+}
+
+/// The answer of a served call, which names the model that made its words (need N4; the Gate writes it on this act's
+/// receipt and on every later act's of the same try): the model the binding ASKED, by its id in the catalogue,
+/// scanned when its row was put. The model the provider SAID answered (old `models/served.rs`) is outside input that
+/// arrives after the request left: it stays in the call's answer (`ServedBy::model_answered`, cut by the attempt)
+/// and never stands on a receipt, where a name the Gate's secret scan refuses would refuse the act that sent and
+/// lose its answer (the need MR-SAID-DROP). An id a receipt cannot carry (blank, or over `MODEL_NAME_BYTES`) names
+/// nothing, so it never costs the answer.
+pub(crate) fn served_by(answer: Answer, model: &str) -> Answer {
+    if model.trim().is_empty() || model.len() > MODEL_NAME_BYTES {
+        return answer;
+    }
+    answer.served_by(model, None)
 }
 
 /// Refuses a name that is empty or over the bound.
