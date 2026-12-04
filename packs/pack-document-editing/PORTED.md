@@ -1,5 +1,9 @@
 # The pure rules ported ahead of the pack's first build
 
+The first build has since been made: the declaration, the forms and the body are in `src/`, and `NOTES.md` says
+what holds, what waits and where each numbered fix stands. This page stays as the record of the pure modules; its
+last part, "Left for the spine", is answered in `NOTES.md` ("The old code, row by row" and "What is NOT done").
+
 The pack `documents` waits for the core's document handles (need G37: an operation with an id, a version, a cursor,
 a fork at a version, an import, a read at a version). What takes values and gives values is ported now, so that the
 spine finds it done. Old paths are relative to the old repository at commit fc850abbb26. No module keeps state,
