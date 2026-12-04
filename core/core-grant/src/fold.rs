@@ -1531,7 +1531,7 @@ fn pact_end(part: &mut GrantPart, p: PactEnd, d: &Decided, people: &PeoplePart) 
         return Err(refuse(words::NOT_YOURS_TO_TAKE_BACK, "an Owner of the host vault ends a pact"));
     }
     if !pact.moves.is_empty() {
-        crate::pact::end_by_owner(pact);
+        crate::pact::end_by_owner(pact, d);
     }
     pact.standing = false;
     crate::pact::end_guests(pact)

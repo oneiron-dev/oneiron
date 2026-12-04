@@ -83,6 +83,9 @@ pub struct PactMoves {
     /// The acts that brought terms signed by both: a guest Grant is given only by an act that knows one of them.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     signed_in: BTreeSet<core_vault::ActId>,
+    /// The acts by which an Owner of this vault ended the pact: a guest Grant is refused to an act that knows one.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    ended_in: BTreeSet<core_vault::ActId>,
 }
 
 impl PactMoves {
@@ -219,12 +222,16 @@ pub(crate) fn end(part: &mut crate::GrantPart, p: PactEndV2, d: &Decided, people
         }
     };
     let pact = record(part, p.ending.pact, p.peer_vault, by)?;
+    if by.is_some() {
+        pact.moves.ended_in.extend(d.act_id);
+    }
     pact.moves.endings.insert((p.ending.kind, p.proof.map(|e| e.proof)));
     settle(pact)
 }
 
 /// The end of a pact by `grant.act.pact_end`, kept as an end by this vault's Owner, so no later move revives it.
-pub(crate) fn end_by_owner(pact: &mut Pact) {
+pub(crate) fn end_by_owner(pact: &mut Pact, d: &Decided) {
+    pact.moves.ended_in.extend(d.act_id);
     pact.moves.endings.insert((PactEndKind::Dissolve, None));
 }
 
@@ -285,14 +292,17 @@ pub fn view(pact: &Pact) -> PactView {
 
 /// Whether act `d` may give a guest Grant under `pact`, judged on the pact as the act's own ancestors knew it, so
 /// the same in every order of arrival: a pact made by `grant.act.pact_make` while it stands; a pact of two Owners
-/// once the act knows terms signed by both. A suspension can be undone, so it refuses no give: the guest counts
-/// only while the pact stands, inside the terms in force ([`lets_guest`]).
+/// once the act knows terms signed by both and no end by this vault's Owner. On one machine every earlier act is
+/// known: there the pact is judged as folded, and an end by either Owner refuses. A suspension can be undone, so
+/// it refuses no give: the guest counts only while the pact stands, inside the terms in force ([`lets_guest`]).
+/// An end by the other Owner that a rooted give does not know ends the guest at once ([`settle`]).
 pub(crate) fn gives_under(pact: &Pact, d: &Decided) -> bool {
-    if pact.moves.is_empty() {
-        return pact.standing;
-    }
     let m = &pact.moves;
-    !m.signed.is_empty() && (matches!(d.history, History::Linear) || m.signed_in.iter().any(|a| d.history.knows(a)))
+    match d.history {
+        _ if m.is_empty() => pact.standing,
+        History::Linear => !m.signed.is_empty() && !view(pact).state.is_ended(),
+        h => m.signed_in.iter().any(|a| h.knows(a)) && !m.ended_in.iter().any(|a| h.knows(a)),
+    }
 }
 
 /// Whether a STANDING pact's terms in force let the other vault's guests use `power` at `place`: inside what THIS

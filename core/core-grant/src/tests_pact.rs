@@ -382,6 +382,39 @@ fn a_guest_give_folds_alike_before_or_after_a_suspending_match() {
     assert_eq!(t.fold(&blind).unwrap_err().word, words::PACT_NOT_STANDING);
 }
 
+/// Door (the first MED of the third reading): a guest give under an ENDED two-Owner pact is refused again
+/// (`PACT_NOT_STANDING`), never folded and ended at once: in a rooted vault when the give's ancestors know an end
+/// by this vault's Owner, and on one machine (every earlier act known) whichever Owner ended it.
+#[test]
+fn a_guest_give_under_an_ended_pact_is_refused() {
+    let gives = |t: &mut Two| {
+        let gg = GuestGive { pact: t.pact(), guest: id("guest"), powers: [GuestPower::Read].into(), place: project("north") };
+        (gg.clone(), t.act("alice", act_kinds::GUEST_GIVE, payload(&gg)))
+    };
+    let mut t = Two::new();
+    let m = t.matched(&t.terms(1, &[("north", R)], &[]));
+    t.fold(&m).unwrap();
+    let ours = t.end(PactEndKind::Dissolve, false);
+    t.fold(&ours).unwrap();
+    let (_, give) = gives(&mut t);
+    let knows_end: BTreeSet<ActId> = [t.first, m.id(), ours.id()].into();
+    let r = fold_act(&mut t.v.part, &give, &t.v.people, &t.v.table, &no_chain(), &knows_end);
+    assert_eq!(r.unwrap_err().word, words::PACT_NOT_STANDING, "a give that knows our Owner's end");
+    assert!(t.v.part.pact(&t.pact()).unwrap().guests.is_empty(), "no dead guest is written");
+    for by_peer in [false, true] {
+        let mut u = Two::new();
+        let m = u.matched(&u.terms(1, &[("north", R)], &[]));
+        u.fold(&m).unwrap();
+        let end = u.end(PactEndKind::Disconnect, by_peer);
+        u.fold(&end).unwrap();
+        let (gg, _) = gives(&mut u);
+        let alice = u.v.keys["alice"].0;
+        let d = Decided { signer: Some(alice), unsigned: None, seed: id("receipt"), act_id: None, at: core_rows::scope::Moment(0), history: History::Linear, root_holder: None, owning: true };
+        let r = crate::fold::apply(&mut u.v.part, &act_kinds::GUEST_GIVE, &payload(&gg), &d, &u.v.people, &u.v.table, &no_chain());
+        assert_eq!(r.unwrap_err().word, words::PACT_NOT_STANDING, "on one machine, ended by the other Owner: {by_peer}");
+    }
+}
+
 /// Door: either Owner ends a pact alone; the end outranks every epoch, dissolved outranks disconnected, and a
 /// guest Grant under it ends with it. The other Owner's end counts once its key is known, in either order, and
 /// never with a proof by another key.
