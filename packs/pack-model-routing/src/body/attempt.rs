@@ -197,7 +197,18 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
     let limits = ModelLimits { provider_max_output_tokens: provider.max_output_tokens, ..catalogue.models.get(&offer.model).map(ModelLimits::of).unwrap_or_default() };
     // No route is attested: the parameters kept for an own server are stripped for every filler.
     let params = wire_params(&call.params, ATTESTED_ROUTE.unwrap_or(Locality::ThirdParty)).unwrap_or_default();
-    let answered = |answer: SlotAnswer, batch: Batch| Ok(Answer { output: encode(&AttemptAnswered { answer, model: offer.model.clone(), locality, cost: None, attempt: act.cx.act }), batch, ..Answer::default() });
+    // A served answer names its model on the receipt (`super::served_by`); a failure names none.
+    let answered = |answer: SlotAnswer, batch: Batch| {
+        let said = match &answer {
+            SlotAnswer::Served { terminal, .. } => Some(terminal.model_answered.clone()),
+            SlotAnswer::Failed(_) => None,
+        };
+        let done = Answer { output: encode(&AttemptAnswered { answer, model: offer.model.clone(), locality, cost: None, attempt: act.cx.act }), batch, ..Answer::default() };
+        Ok(match said {
+            Some(said) => super::served_by(done, &offer.model, &offer.wire_model, said.as_deref()),
+            None => done,
+        })
+    };
     // A raw spelling of a typed control needs the ability the typed field needs (old `admit_raw_controls`): a
     // parameter this model's row does not admit fails the request before the filler is called.
     let lacks = |ability| !catalogue.models.get(&offer.model).is_some_and(|model| model.abilities.contains(&ability));

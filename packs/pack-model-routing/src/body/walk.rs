@@ -155,8 +155,11 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
                         return Err(Refusal::new(words::SCHEMA_NOT_MET, format!("the reply does not fit its schema after {asking} of {schema_attempts} attempts ({}); an offer is asked again only over a route attested as no third party's, and none is yet", keys::SCHEMA_ATTEMPTS)));
                     }
                     let served = ServedBy { offer: name.clone(), model: answered.model, locality: answered.locality, passed_over: passed, cost: answered.cost, attempt: answered.attempt, model_answered: terminal.model_answered };
-                    // The receipt of a served call ends in the pack's word; who served is in the answer.
-                    return Ok(Answer { output: encode(&CallAnswered { parts, finish: terminal.finish, usage: terminal.usage, served, partial: terminal.partial }), ..Answer::default() }.ending_in(words::SERVED));
+                    // The receipt of a served call ends in the pack's word and names the model; who served is in the answer.
+                    let wire_model = catalogue.offers.get(name).map_or("", |offer| offer.wire_model.as_str());
+                    let (model, said) = (served.model.clone(), served.model_answered.clone());
+                    let done = Answer { output: encode(&CallAnswered { parts, finish: terminal.finish, usage: terminal.usage, served, partial: terminal.partial }), ..Answer::default() }.ending_in(words::SERVED);
+                    return Ok(super::served_by(done, &model, wire_model, said.as_deref()));
                 }
                 SlotAnswer::Failed(failure) => match failure.class.after() {
                     AfterFailure::HandOn => {
