@@ -196,6 +196,11 @@ impl<'v> MarkChain<'v> {
         self.given.insert(mark_key.clone());
     }
 
+    /// True when an erase of `row` stands in the chain's view: held here, or taken in by the chain before.
+    pub(crate) fn erase_stands(&self, row: &RowKey) -> bool {
+        matches!(mark_of(&self.pending, row), Some(Mark::Erased { .. }))
+    }
+
     /// The same batch lands a row of the copy at `key`: the caller judged it against the copy's marks
     /// and this machine's ([`KeptOut`], [`kept_out_here`]), so no delete mark of Replica's in the chain
     /// takes it out again (the row it lands outlives a mark ordered by stamps).

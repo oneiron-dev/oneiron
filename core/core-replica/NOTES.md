@@ -30,11 +30,13 @@ other builds, not on the measuring machine; workspace_s 3.80)
   nothing and kept that key where no erase reaches it. The erase takes it with it (`reach::delete_mark_an_erase_takes`:
   at the door and where an erase mark arrives), and a delete mark that arrives where the row's erase stands is not
   landed. Test: `a_rows_erase_takes_its_delete_mark_with_it_on_the_writer_and_on_a_peer`.
-- cdt-4 | CONTRACT-GAP | medium | half mended: on every bulk way in `MarkChain::take` takes the delete mark held here
-  out with an erase mark it is handed, and a fresh state does not land its own delete mark of a row its erase reaches
-  (`behind::replacement_taken`). Open: an image, an archive and an approval of retained rows land a copy's OWN delete
-  mark row by their own loops, unjudged against an erase of its row. Test:
-  `a_fresh_state_that_holds_a_rows_erase_takes_its_delete_mark_with_it`.
+- cdt-4 | CONTRACT-GAP | medium | mended for the ways in over a live vault: `MarkChain::take` takes the delete mark held
+  here out with an erase mark it is handed; a fresh state (`behind::replacement_taken`), an image over a live vault and
+  an approval of retained rows (`copies::archive::take_mark_of_copy`) do not land a copy's own delete mark of a row whose
+  erase stands. Open: an archive brought in and an image landed into an empty place land a copy's delete mark beside
+  its erase where the copy holds both (a copy made before this run). Tests:
+  `a_fresh_state_that_holds_a_rows_erase_takes_its_delete_mark_with_it`,
+  `an_image_that_holds_a_rows_erase_takes_the_delete_mark_held_here_with_it`.
 - cdt-5 | CONTRACT-GAP | medium | open (fo-replica-24 stands): the delete mark of a row never written again is never
   dropped, so its row's key stays in `replica.delete_mark` for good; Memory's erase is not asked of a key whose row is
   gone. A pack whose key is made of a person's words keeps those words there.

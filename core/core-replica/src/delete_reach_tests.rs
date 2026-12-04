@@ -177,3 +177,38 @@ fn a_fresh_state_that_holds_a_rows_erase_takes_its_delete_mark_with_it() {
     assert!(text(&c).is_none() && matches!(core_memory::mark_of(&c.view(), &note), Some(core_memory::Mark::Erased { .. })), "the erase landed");
     assert_eq!(mark(&c), None, "and took the delete mark with it; the fresh state's delete mark did not land beside it");
 }
+
+/// The same by an image restored over a live vault: the image holds the row's erase (and, written after it, a delete
+/// mark of the row); the vault holds the row written again after a delete, with its delete mark. The erase lands, the
+/// delete mark held here goes with it, and the image's delete mark does not land beside the erase.
+#[test]
+fn an_image_that_holds_a_rows_erase_takes_the_delete_mark_held_here_with_it() {
+    use crate::copies::{ImageForm, KeyCustody, RestoreFacts, restore_over_live, seal_image};
+    let history = |c: &mut Copy| {
+        act(c, 10, put("a note"));
+        let gone = delete(c, &note_key("n1"));
+        act(c, 20, gone);
+        act(c, 30, put("written again"));
+    };
+    let kinds_of = |c: &Copy| -> Vec<core_rows::store::KindDecl> { c.kinds.iter().map(|d| d.what.clone()).collect() };
+    let (mut a, mut z) = (Copy::new("a", true, true), Copy::new("z", true, true));
+    history(&mut a);
+    history(&mut z);
+    let note = note_key("n1");
+    let (_, first) = core_memory::erase_begin(&a.view(), &a.cx(40), &note).expect("the erase begins");
+    act(&mut a, 40, first);
+    let purge = core_memory::purge(&a.view(), &a.cx(41), &note).expect("the purge");
+    act(&mut a, 41, purge);
+    let late = crate::draft_in_form(crate::unit::mark_key_in(crate::TABLE_DELETE_MARK, &note), crate::KIND_DELETE_MARK, world("w1"), &DeleteMark { at: Moment(20), by_stamp: true });
+    a.write(42, core_rows::store::Batch::new().put(late));
+    let key = core_secret::FileKey::generate();
+    let image = seal_image(&a.view(), ImageForm::Backup, &kinds_of(&a), &key, None, Moment(43)).expect("an image");
+    assert!(mark(&z).is_some(), "z holds the delete mark beside the row written again");
+    let (zkinds, custody) = (kinds_of(&z), KeyCustody::default());
+    let facts = RestoreFacts { kinds: &zkinds, custody: &custody, now: Moment(50), by: crate::tests::id("owner"), zones: &core_schedule::NO_ZONE };
+    let restored = restore_over_live(&z.view(), &image, &key, &facts).expect("restores");
+    let stamp = z.stamp(50);
+    z.handle.apply(restored.into_change(&stamp)).expect("applies");
+    assert!(text(&z).is_none() && matches!(core_memory::mark_of(&z.view(), &note), Some(core_memory::Mark::Erased { .. })), "the erase landed");
+    assert_eq!(mark(&z), None, "and took the delete mark held here with it; the image's did not land beside it");
+}

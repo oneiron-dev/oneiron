@@ -1066,6 +1066,16 @@ pub(crate) fn take_mark_of_copy(
     key: &RowKey,
     row: &Row,
 ) -> Result<(Batch, Option<Stamp>), Refusal> {
+    // Replica's delete mark of a row whose erase stands (here, or by an erase mark of the copy taken before it in key
+    // order): the erase takes the mark held here with it and the copy's does not land beside it. The key is given, so
+    // the chain's own removal of it is dropped and this one stands alone.
+    if key.table == crate::TABLE_DELETE_MARK && crate::unit::marked_by(key).is_some_and(|row| chain.erase_stands(&row)) {
+        chain.given(key);
+        if let Some(held) = view.get(key) {
+            b = b.expect(key.clone(), Expected::Version(held.version())).delete(key.clone());
+        }
+        return Ok((b, None));
+    }
     let mark = match view.get(key) {
         None => {
             b = b.expect(key.clone(), Expected::Absent).put(Draft { key: key.clone(), kind: row.kind.clone(), place: row.place, body: row.body.clone() });
