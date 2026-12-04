@@ -240,7 +240,9 @@ pub struct CommitSeen {
     pub reverted_to: Option<Id>,
     pub message: String,
     /// Who recorded it and when: the receipt of the act that wrote it.
-    pub writer: Id,
+    /// Who recorded the commit, while the act is still shown that person's row; `None` for an actor who was
+    /// erased, whom the caller is not shown, or who is no person.
+    pub writer: Option<Id>,
     pub written: Moment,
     pub evidence: Vec<Id>,
     pub tree_hash: [u8; 32],
@@ -334,7 +336,9 @@ pub struct UnitBlame {
     pub path: String,
     pub unit: String,
     pub commit: Id,
-    pub writer: Id,
+    /// Who recorded the commit, while the act is still shown that person's row; `None` for an actor who was
+    /// erased, whom the caller is not shown, or who is no person.
+    pub writer: Option<Id>,
     pub written: Moment,
     pub message: String,
 }

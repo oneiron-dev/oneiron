@@ -1,7 +1,6 @@
 //! The doors a second reading asked for: the advance folds its chain, a file past the ceiling is not read, a
 //! hearer of `code.blob` is told nothing, a walk past its ceiling says so, a restore checks its row.
-//! NOT here (need CODEH-N2): after the erase of an actor, `code.blame` still names their id, because a row's stamp
-//! keeps it; the door was written, failed, and waits for the core.
+//! After the erase of an actor no ANSWER names them; the row's stamp still does (need CODEH-N2).
 
 use super::*;
 use core_pack_api::decls::setting::Value;
@@ -118,4 +117,32 @@ fn a_restore_of_a_repository_that_is_not_archived_or_not_there_answers_not_there
     // From another place the archived repository is not there either.
     assert_eq!(word(vault.owner_frame(verbs::REPO_RESTORE, framed(&named, elsewhere()), elsewhere())), words::NOT_THERE);
     let _: RepositoryNamed = call(&mut vault, verbs::REPO_RESTORE, &named);
+}
+
+/// The old cases FIX 6258, 6868, 7348 and 7390: an erased author is not kept. As far as a read can keep the rule:
+/// an answer names an actor only while the act is still shown that person's row. The stored stamp is the core's
+/// and still names them (need CODEH-N2): "no ROW names them" is not passed.
+#[test]
+fn after_the_erase_of_an_actor_no_answer_of_blame_or_of_a_commits_read_names_them() {
+    let mut vault = vault();
+    let repository = repository(&mut vault);
+    let ada = vault.let_in("Ada", Some(home()));
+    let hers = CommitRecordArgs { repository, parent: None, message: "hers".into(), tree: TreeHanded::Files(files(&[("a.txt", "one")])), evidence: Vec::new() };
+    let first: CommitRecorded = decode(&proofs_host::done(vault.call(Some(ada.key.clone()), verbs::COMMIT_RECORD, framed(&hers, home()), home()), &verbs::COMMIT_RECORD).0);
+    let blame = BlameArgs { repository, at: first.commit, path: None };
+    let tree = ReadArgs { repository, at: At::Commit(first.commit), what: ReadWhat::Tree };
+    let before: Vec<UnitBlame> = call(&mut vault, verbs::BLAME, &blame);
+    let her = before[0].writer.expect("while she is there, the Owner is told who recorded the commit");
+    assert_eq!(tree_at(&mut vault, repository, At::Commit(first.commit)).0.writer, Some(her));
+
+    vault.erase(&core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, ada.person.id()), core_vault::log::log_place());
+    let holds_her = |output: &[u8]| output.windows(32).any(|window| her.to_stored().windows(32).any(|part| part == window));
+    for (verb, args) in [(verbs::BLAME, postcard::to_allocvec(&blame).unwrap()), (verbs::READ, postcard::to_allocvec(&tree).unwrap())] {
+        let frame = ActInput { place: Some(home()), args, ..ActInput::default() };
+        let (output, _) = proofs_host::done(vault.owner_frame(verb.clone(), frame, home()), &verb);
+        assert!(!holds_her(&output), "the erased actor's id is in no answer of {verb}");
+    }
+    let after: Vec<UnitBlame> = call(&mut vault, verbs::BLAME, &blame);
+    assert_eq!(after.iter().map(|blame| (blame.commit, blame.writer)).collect::<Vec<_>>(), [(first.commit, None)], "the unit is still blamed on its commit, with no actor");
+    assert_eq!(tree_at(&mut vault, repository, At::Commit(first.commit)).0.writer, None);
 }

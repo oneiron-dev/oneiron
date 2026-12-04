@@ -38,9 +38,9 @@ impl Act<'_> {
         self.commit(repository, commit)
     }
 
-    fn commit_seen(commit: &Commit) -> CommitSeen {
+    fn commit_seen(&self, commit: &Commit) -> CommitSeen {
         let stored = &commit.stored;
-        CommitSeen { commit: commit.id, kind: stored.kind, parent: stored.parent, reverted_to: stored.reverted_to, message: commit.message.clone(), writer: commit.row.stamp.who, written: commit.row.stamp.when, evidence: stored.evidence.clone(), tree_hash: stored.tree_hash, fold: stored.fold }
+        CommitSeen { commit: commit.id, kind: stored.kind, parent: stored.parent, reverted_to: stored.reverted_to, message: commit.message.clone(), writer: self.actor_shown(commit.row.stamp.who), written: commit.row.stamp.when, evidence: stored.evidence.clone(), tree_hash: stored.tree_hash, fold: stored.fold }
     }
 
     pub(super) fn read(&self, args: ReadArgs) -> Result<Answer, Refusal> {
@@ -59,7 +59,7 @@ impl Act<'_> {
                 let bytes = at.file_bytes(args.repository, &hash, from.min(total), len.min(total.saturating_sub(from)))?;
                 answer(&ReadAnswer::File { commit: commit.id, hash, mode, total, bytes })
             }
-            _ => answer(&ReadAnswer::Tree { commit: Self::commit_seen(&commit), tree }),
+            _ => answer(&ReadAnswer::Tree { commit: at.commit_seen(&commit), tree }),
         }
     }
 
@@ -176,7 +176,7 @@ impl Act<'_> {
                 commits.insert(id, at.commit(args.repository, id)?);
             }
             let commit = &commits[&id];
-            blames.push(UnitBlame { path, unit, commit: id, writer: commit.row.stamp.who, written: commit.row.stamp.when, message: commit.message.clone() });
+            blames.push(UnitBlame { path, unit, commit: id, writer: at.actor_shown(commit.row.stamp.who), written: commit.row.stamp.when, message: commit.message.clone() });
         }
         answer(&blames)
     }

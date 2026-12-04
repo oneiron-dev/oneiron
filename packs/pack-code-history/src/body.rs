@@ -131,6 +131,13 @@ impl Act<'_> {
         self.int(&keys::FILE_DOCUMENT_BYTES, keys::FILE_DOCUMENT_BYTES_DEFAULT)
     }
 
+    /// The actor a row's stamp names, while the act's view still shows that person's row: the old rule "an erased
+    /// author is not kept", as far as a read can keep it. An existence check; no row of People is read.
+    // NEED[CODEH-N2]: the stored stamp is the core's and still names an erased actor.
+    fn actor_shown(&self, who: Id) -> Option<Id> {
+        self.view.get(&RowKey::by_id(TABLE_ENTITY, who)).map(|_| who)
+    }
+
     /// Who writes in this act, as the Gate proved it.
     fn writer(&self) -> WriteContext {
         let writer = self.core.memory().writer().unwrap_or(Writer { id: self.cx.actor.id, class: WriterClass::Human });

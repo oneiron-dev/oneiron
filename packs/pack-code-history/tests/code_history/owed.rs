@@ -80,7 +80,7 @@ fn the_pack_artifacts_is_answered_a_repositorys_commits_under_head_as_its_versio
     let versions: Vec<published::VersionSeen> = vault.owner(pack_artifacts::verbs::VERSIONS, &published::ArtifactAsked { artifact: artifact.clone() }, home());
     let seen: Vec<_> = versions.iter().map(|version| (version.number, version.hash, version.bytes, version.before, version.name.as_str(), version.media_type.as_str(), version.archived)).collect();
     assert_eq!(seen, [(1, BlobHash(trees[0].tree_hash), 3, None, "engine", mine::TREE_MEDIA_TYPE, false), (2, BlobHash(trees[1].tree_hash), 6, Some(1), "engine", mine::TREE_MEDIA_TYPE, false)]);
-    assert_eq!(versions.iter().map(|version| (version.writer, version.written)).collect::<Vec<_>>(), trees.iter().map(|commit| (commit.writer, commit.written)).collect::<Vec<_>>());
+    assert_eq!(versions.iter().map(|version| (Some(version.writer), version.written)).collect::<Vec<_>>(), trees.iter().map(|commit| (commit.writer, commit.written)).collect::<Vec<_>>());
 
     // This crate spells the port's forms a second time (it cannot name that crate): one request and one answer,
     // byte for byte.

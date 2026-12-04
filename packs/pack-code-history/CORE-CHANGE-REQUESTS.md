@@ -5,7 +5,7 @@
 Filed by the mend run after the second reading:
 
 - CODEH-N1 | `MemoryCalls::read_rows` (or `read_rows_after`) that filters on one named field of an Entity, or an Entity's key under a prefix its pack chooses | the ingest reads one repository's symbols, not the project's | none (a cost: the reading's line on the ingest)
-- CODEH-N2 | after the erase of a person, a row they wrote no longer names them: its `stamp.who` reads as an erased actor (or the body is told that the id is erased) | an erased author is still named by blame | the clause "an erased author is not kept" of the commit rules (FIX 6258, 6868, 7348, 7390): NOT PASSED
+- CODEH-N2 | after the erase of a person, a row they wrote no longer names them: its `stamp.who` reads as an erased actor (or the body is told that the id is erased) | an erased author's id stays in every row they wrote | "no ROW names an erased author" (FIX 6258, 6868, 7348, 7390): NOT PASSED; the pack's ANSWERS name an actor only while their row is shown
 
 The needs the pack's brief lists by their id, as they stand against the core today:
 

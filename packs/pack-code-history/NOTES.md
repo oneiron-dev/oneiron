@@ -9,7 +9,7 @@ parts ported before it (`PORTED.md`) and 1,568 tests (856 of them this build's).
 the two grammars: 36.1 s right after a merge of the core (one run), and by the earlier measurement 12.8 s with the Rust
 grammar alone and about 51 s with the CommonJS one; nothing is behind a feature.
 After the mend run of the second reading (same machine): 81 tests (59 of the pure parts and the declaration, 22
-through the base host); the check after a one-line edit 0.43 s (three runs, load about 6); the tests by
+through the base host; 82 with the erased actor's door); the check after a one-line edit 0.43 s (three runs, load about 6); the tests by
 `tools/test_change.py pack-code-history` 2.4 s at a load of 7, 45.8 s at a load of 180; 5,762 lines of Rust (4,838
 under `src/` with the modules' own tests, 924 under `tests/`).
 
@@ -81,8 +81,8 @@ Old paths as in `PORTED.md` (`CD/`, `CR/`, `CS/`, `SN/`). Lines of this build ar
   go with the repository or with an erase of their own. `code.verify` over a chain that passed through the erased
   commit answers `code.fold_differs` and names the commit that is gone. The erase of one FILE at every commit is
   sentence 7 and waits for G37.
-- After the erase of an ACTOR: the stamp of every row they wrote keeps their id (the core's; need CODEH-N2), so a
-  blame and a commit's read still name it.
+- After the erase of an ACTOR: the stamp of every row they wrote keeps their id (the core's; need CODEH-N2). No
+  answer of a blame or of a commit's read names them any more; the versions answered to `artifacts` still do.
 - A write's kept answer holds ids and counts. A refusal's text holds a rule or the short form of an id, never a
   path, a message or a pointer's name. The ingest's row (`code.ingest`) holds an id and three counts.
 - A row a body DELETED comes back from another machine at the next exchange (the guide's limit): the symbols and
@@ -112,10 +112,13 @@ Old paths as in `PORTED.md` (`CD/`, `CR/`, `CS/`, `SN/`). Lines of this build ar
   advance, or one to a commit that is no descendant of it, back to the root). What it does NOT see: a row changed
   below the commit the pointer stands on, and the commit a revert names when that one lies below it (its stored fold
   is taken as it stands). `code.verify` computes the whole chain and finds both.
-- AFTER THE ERASE OF AN ACTOR, `code.blame` and a commit read by `code.read` still name their id: it is the stamp of
-  the commit's row, which the Gate writes and an erase of the person does not change. Need CODEH-N2; the clause "an
-  erased author is not kept" of the old cases (FIX 6258, 6868, 7348, 7390) is NOT PASSED. The door was written and
-  failed; it is not in the tests.
+- AFTER THE ERASE OF AN ACTOR no ANSWER of `code.blame` or of a commit's read names them: an answer carries an
+  actor's id only while the act's view still shows that person's row (`writer` is `None` otherwise: an erased actor,
+  one the caller is not shown, or a writer that is no person), proved by
+  `mends::after_the_erase_of_an_actor_no_answer_of_blame_or_of_a_commits_read_names_them`. The STORED stamp of the
+  commit's row is the core's and still names them: "no row names them" (the old cases FIX 6258, 6868, 7348, 7390) is
+  NOT PASSED, need CODEH-N2. The entry that answers the pack `artifacts` its versions still names the writer: that
+  form is the other pack's and has no empty case (a line for the lead).
 - The ingest reads the symbols of the whole project once for a stretch (not once for each repository that moved) and
   the edges of its own repository by their key's prefix. One repository's symbols alone need a read that filters on
   a field: need CODEH-N1.
