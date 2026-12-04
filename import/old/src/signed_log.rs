@@ -11,9 +11,9 @@
 //! else, the bytes exactly as the old encoder writes them (shortest forms), schema 1; the parents sorted, each once,
 //! at most 32 (a frontier join names any number); at most 8 co-signers, ordered by key, none the signer; a genesis
 //! with no parent, no vault id and no co-signer, every other entry with its vault id; every signature over the
-//! pinned transcript. Then the kind's payload, as `decode_op` and `validate_op` read it: nine kinds are checked
+//! pinned transcript. Then the kind's payload, as `decode_op` and `validate_op` read it: twelve kinds are checked
 //! ([`CHECKED_LOG_KINDS`]); every other kind's payload is not checked yet, so a well-formed, well-signed entry of one
-//! of the other 40 kinds is REFUSED by its kind's name
+//! of the other 37 kinds is REFUSED by its kind's name
 //! ([`ImportRefusal::NotCheckedYet`]), never passed. A P-256 signature is refused by name as well (its verifier is an
 //! outside crate this workspace does not hold yet).
 
@@ -39,9 +39,9 @@ pub const OLD_LOG_KINDS: [&str; 49] = [
 ];
 
 /// The kinds whose payload this reader checks; every other kind of [`OLD_LOG_KINDS`] is refused by its name.
-pub const CHECKED_LOG_KINDS: [&str; 9] = [
+pub const CHECKED_LOG_KINDS: [&str; 12] = [
     "genesis", "slip_revoke", "slip_consume", "slip_grant_revoke", "removal_archive_consume", "enroll_device",
-    "revoke_device", "rotate_key", "re_root",
+    "revoke_device", "rotate_key", "re_root", "bind_actor", "rebind_actor", "revoke_actor",
 ];
 
 /// The keys of an entry, in the old encoder's order (`AUTHORITY_ENTRY_KEYS`).
@@ -94,6 +94,12 @@ pub enum OldLogOp {
     RotateKey { old_key: [u8; 32], new_device: OldDevice },
     /// A new root device; it holds the owner or the admin role.
     ReRoot { new_device: OldDevice },
+    /// A roster key bound to the store actor it speaks for; `class` is human, agent or system; `epoch` is not zero.
+    BindActor { key: [u8; 32], actor: OldEntityId, class: &'static str, epoch: u64 },
+    /// The live binding of `key` replaced, with the same rules as a binding.
+    RebindActor { key: [u8; 32], actor: OldEntityId, class: &'static str, epoch: u64 },
+    /// The binding of `key` withdrawn at `epoch` (not zero).
+    RevokeActor { key: [u8; 32], epoch: u64 },
 }
 
 /// `DeviceAuthority`: an Ed25519 key, its transport binding, its attestation, tier and role bits.
@@ -277,6 +283,26 @@ fn payload(kind: &str, op: &Value) -> Result<OldLogOp, ImportRefusal> {
         "re_root" => {
             let [_, new] = ordered(op, ["kind", "new_device"], shape)?;
             OldLogOp::ReRoot { new_device: root_capable(device(new)?)? }
+        }
+        "bind_actor" | "rebind_actor" => {
+            let [_, authority_key, actor, class, epoch] =
+                ordered(op, ["kind", "authority_key", "actor_ref", "actor_class", "epoch"], shape)?;
+            let class = ["human", "agent", "system"]
+                .into_iter()
+                .find(|known| class.as_str() == Some(known))
+                .ok_or_else(|| refuse("an actor class is exactly human, agent or system"))?;
+            let epoch = epoch.as_u64().filter(|epoch| *epoch != 0).ok_or_else(|| refuse("an actor epoch is not zero"))?;
+            let (key, actor) = (key(authority_key)?, lower_hex_id(actor)?);
+            if kind == "bind_actor" {
+                OldLogOp::BindActor { key, actor, class, epoch }
+            } else {
+                OldLogOp::RebindActor { key, actor, class, epoch }
+            }
+        }
+        "revoke_actor" => {
+            let [_, authority_key, epoch] = ordered(op, ["kind", "authority_key", "epoch"], shape)?;
+            let epoch = epoch.as_u64().filter(|epoch| *epoch != 0).ok_or_else(|| refuse("an actor epoch is not zero"))?;
+            OldLogOp::RevokeActor { key: key(authority_key)?, epoch }
         }
         _ => return Err(ImportRefusal::NotCheckedYet(format!("the old signed log's kind {kind}"))),
     })

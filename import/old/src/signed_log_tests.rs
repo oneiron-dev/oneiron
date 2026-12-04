@@ -323,4 +323,20 @@ fn each_checked_kind_reads_and_holds_its_rules() {
     assert!(matches!(with_op("re_root", vec![("new_device", device_value(&other, 0x02))]), Ok(OldLogOp::ReRoot { .. })));
     assert!(with_op("re_root", vec![("new_device", device_value(&other, 0x04))]).is_err(), "a root holds the owner or the admin role");
     assert!(with_op("slip_revoke", vec![("slip_id", slip()), ("made_up", Value::Nil)]).is_err());
+    let binding = |kind: &str, class: &str, epoch: u64, actor: &str| {
+        with_op(kind, vec![
+            ("authority_key", key_value(&other)),
+            ("actor_ref", Value::from(actor)),
+            ("actor_class", Value::from(class)),
+            ("epoch", Value::from(epoch)),
+        ])
+    };
+    assert!(matches!(binding("bind_actor", "agent", 3, id), Ok(OldLogOp::BindActor { class: "agent", epoch: 3, .. })));
+    assert!(matches!(binding("rebind_actor", "human", 4, id), Ok(OldLogOp::RebindActor { .. })));
+    for (class, epoch, actor) in [("Human", 3, id.to_owned()), ("agent", 0, id.to_owned()), ("agent", 3, id.to_uppercase())] {
+        assert!(binding("bind_actor", class, epoch, &actor).is_err(), "{class} {epoch} {actor}");
+    }
+    let revoke = |epoch: u64| with_op("revoke_actor", vec![("authority_key", key_value(&other)), ("epoch", Value::from(epoch))]);
+    assert!(matches!(revoke(5), Ok(OldLogOp::RevokeActor { epoch: 5, .. })));
+    assert!(revoke(0).is_err());
 }
