@@ -10,7 +10,7 @@ Measured by hand on the builders' machine while other builds ran.
 AFTER THE FIFTH RUN (the seat): `cargo check -p pack-persona` after a one-line edit: 0.65 s (three runs: 0.65, 0.65,
 0.75, with a load of 17 on the builders' machine). `python3 -I tools/test_change.py pack-persona`: 88 tests, none
 failed, none ignored (37 of the pure parts and the declaration, 51 in a real vault): 90.8 s with a first build under
-that selection (build 86.5 s, run 4.3 s). Lines of Rust: 6,918 in the crate by `tools/check_budget.py`, 2,909 of them
+that selection (build 86.5 s, run 4.3 s). Lines of Rust: 6,919 in the crate by `tools/check_budget.py`, 2,909 of them
 tests (5,072 before the run). The run added 1,180 lines of code, 386 of them the forms of two other packs spelt
 again, and 688 of tests. Measured by hand while other builds ran.
 
