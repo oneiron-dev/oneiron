@@ -2,7 +2,7 @@
 
 **Lines of Rust: 4,066, of which 1,038 are tests (3,028 of code; `tools/check_budget.py`), for 6,693 old lines of the pieces carried.**
 **`cargo check -p pack-notes` after a one-line edit: 2.1 s (one run); its tests (`tools/test_change.py pack-notes`, 41 tests):
-5.0 s, 12.5 s and 39.4 s in three runs. Measured on the builders' machine under a load of 25 to 106; the three runs of
+5.0 s, 12.5 s and 39.4 s in three runs (8.6 s after the merge of landing 120). Measured on the builders' machine under a load of 25 to 106; the three runs of
 `tools/crate_seconds.sh` the guide asks for were not made.**
 **Files opened outside the crate: about 61** (the guide, the brief, 6 pages of the core's news, 8 names files, the
 test client and the example packs, the contract's own files for each form, the two packs whose ports are filled, 3 old files).
@@ -109,6 +109,14 @@ writer (FIX 9748); a pinned line is the section's floor (FIX 8146); a seal is se
 - Two machines: the archive mark, a value at a kind's row and a job on the home machine stay on one machine.
 - The byte-for-byte check of the port's forms is the real call in a real vault (the board's frame, the artifacts
   pack's `versions` and `units`); `carry`, `file` and `pin` of `artifacts.kind` are built and not called by a test.
+- NOT READ AGAINST THE OLD FILES in this run (90 minutes): the numbered cases of the REWRITE rows (FIX 1334, 3677,
+  4280, 7783, 9953, 22223, 10345, 6072 in `crates/oneiron/src/note/verbs.rs`, `birth.rs`, `saved.rs`), the old test
+  files the brief lists as cases, and of the PORT rows what `PORTED.md` leaves for the spine and is not named above:
+  the brief's sources the viewer reads (FIX 6054, 6310), masked keys for a reader who is not the Owner (FIX 2967), the
+  renderer's framing of a long line (FIX 9984), the ruling person's stamp (FIX 10930), the pad's readers' line, the
+  board's quoting and shed rank. A next run reads each old file beside its new one and writes each case as a property
+  or a door; until then a second reader should expect dropped rules there.
+- The three runs of `tools/crate_seconds.sh`; a second machine in any test.
 - The stand-in: none. This pack has no wire and sends nothing.
 
 ## 5. Points for the lead (`id | kind | weight | one line`)
