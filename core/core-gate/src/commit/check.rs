@@ -17,6 +17,7 @@ use core_memory::keys::{entity_of_document_key, row_of_archive_key, row_of_linea
 use core_rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, RecordBody, TABLE_CLAIM, TABLE_RECORD};
 use core_memory::shapes::{ClaimBody, DocumentEdit, EdgeBody, KIND_DOCUMENT_EDIT, TABLE_ARCHIVED, TABLE_DOCUMENT, TABLE_EDGE};
 use core_memory::text_ops::{KIND_DOCUMENT_OP, OpRow, op_of_key};
+use core_memory::layout_ops::{KIND_LAYOUT_OP, LayoutOpRow, layout_op_of_key};
 use core_rows::memory::TABLE_ENTITY;
 use core_pack_api::VerbDecl;
 use core_pack::{CORE, CORE_PREFIXES, Tables};
@@ -531,27 +532,44 @@ fn check_put(owner: &Name, power: &Name, core: bool, d: &Draft, tables: &Tables,
     )
 }
 
-/// A row of a document a pack's batch may hold beside its entity: an old-door edit, or a text operation (need G37)
-/// at an operation's key (which enters only as Memory's move made it, `MadeByMemory::only_by_a_move`).
+/// A row of a document a pack's batch may hold beside its entity: an old-door edit, or a text operation (need G37) or
+/// a layout operation (need G48) at an operation's key (each enters only as Memory's move made it,
+/// `MadeByMemory::only_by_a_move`).
 fn is_document_row(d: &Draft) -> bool {
-    d.key.table == TABLE_DOCUMENT && (d.kind == KIND_DOCUMENT_EDIT || (d.kind == KIND_DOCUMENT_OP && op_of_key(&d.key).is_some()))
+    let operation = (d.kind == KIND_DOCUMENT_OP && op_of_key(&d.key).is_some()) || (d.kind == KIND_LAYOUT_OP && layout_op_of_key(&d.key).is_some());
+    d.key.table == TABLE_DOCUMENT && (d.kind == KIND_DOCUMENT_EDIT || operation)
 }
 
-/// The writer a row of Memory's names, for the tables whose bodies carry one; a text operation's (need G37) by its key.
+/// A body read whole as `T`: the bytes are the one form of the value they read as (written again, they are the same
+/// bytes), never a prefix of a longer body or the fields of another form.
+fn read_whole<T: serde::Serialize + serde::de::DeserializeOwned>(body: &[u8]) -> Option<T> {
+    let value: T = postcard::from_bytes(body).ok()?;
+    (postcard::to_allocvec(&value).ok()? == body).then_some(value)
+}
+
+/// The writer a row of Memory's names, for the tables whose bodies carry one, each row read whole by its OWN form: a
+/// row of a document by its key (an old-door edit, a text operation of need G37, a layout operation of need G48; any
+/// other key there reads as no row of Memory's).
 fn writer_of(key: &RowKey, body: &[u8]) -> Option<Option<Id>> {
     let read = |w: Option<core_rows::memory::Writer>| Some(w.map(|w| w.id));
     let table = &key.table;
-    if table == &TABLE_DOCUMENT && op_of_key(key).is_some() {
-        return read(postcard::from_bytes::<OpRow>(body).ok().map(|b| b.writer));
+    if table == &TABLE_DOCUMENT {
+        return if op_of_key(key).is_some() {
+            read(read_whole::<OpRow>(body).map(|b| b.writer))
+        } else if layout_op_of_key(key).is_some() {
+            read(read_whole::<LayoutOpRow>(body).map(|b| b.writer))
+        } else if core_memory::keys::document_key_parts(key).is_some() {
+            read(read_whole::<DocumentEdit>(body).map(|b| b.writer))
+        } else {
+            Some(None)
+        };
     }
     if table == &TABLE_RECORD {
-        read(postcard::from_bytes::<RecordBody>(body).ok().map(|b| b.writer))
+        read(read_whole::<RecordBody>(body).map(|b| b.writer))
     } else if table == &TABLE_CLAIM {
-        read(postcard::from_bytes::<ClaimBody>(body).ok().map(|b| b.writer))
-    } else if table == &TABLE_DOCUMENT {
-        read(postcard::from_bytes::<DocumentEdit>(body).ok().map(|b| b.writer))
+        read(read_whole::<ClaimBody>(body).map(|b| b.writer))
     } else if table == &TABLE_EDGE {
-        read(postcard::from_bytes::<EdgeBody>(body).ok().map(|b| b.writer))
+        read(read_whole::<EdgeBody>(body).map(|b| b.writer))
     } else {
         None
     }

@@ -237,10 +237,11 @@ impl MadeByMemory {
     /// True for a key whose row enters only by a move of Memory's: a claim and an edge carry their approval,
     /// their belief and their writer's class, which the move sets and a draft by hand would choose; an erase-only
     /// bind (need TASK-ABOUT-READ) is judged by the move against the act's view, which a draft by hand passes by; a
-    /// text operation (need G37, at an operation's key whatever kind the draft names) is bound to its content and
-    /// its cause, which a draft by hand would forge, and is judged by the move against the document the view gives.
+    /// text operation (need G37) and a layout operation (need G48), at an operation's key whatever kind the draft
+    /// names, are bound to their content and their cause, which a draft by hand would forge, and are judged by the move
+    /// against the document the view gives.
     pub fn only_by_a_move(key: &RowKey) -> bool {
-        [core_rows::memory::TABLE_CLAIM, core_rows::memory::TABLE_EDGE, core_memory::TABLE_GOES_WITH].contains(&key.table) || core_memory::text_ops::op_of_key(key).is_some()
+        [core_rows::memory::TABLE_CLAIM, core_rows::memory::TABLE_EDGE, core_memory::TABLE_GOES_WITH].contains(&key.table) || core_memory::text_ops::op_of_key(key).is_some() || core_memory::layout_ops::layout_op_of_key(key).is_some()
     }
 }
 

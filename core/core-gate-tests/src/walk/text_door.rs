@@ -21,6 +21,7 @@ const INKS: Name = Name::new("inks");
 const HEAD_MOVE: Name = Name::new("pages.head_move");
 const REMARK: Name = Name::new("pages.remark");
 const NOTE: Name = Name::new("pages.note");
+const SHEET: Name = Name::new("pages.sheet");
 
 /// What every verb of the two packs is handed; each reads its part.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -60,14 +61,15 @@ fn declaration(pack: Name) -> Declaration {
     d.body = BodyForm::Compiled;
     let of = |item: &str| Name::parse(&format!("{pack}.{item}")).expect("a name of a test pack");
     if pack == PAGES {
-        d.kinds = vec![page_kind(), KindDecl::new(HEAD_MOVE, HEAD_MOVE, Shape::Table), remark_kind(), note_kind()];
+        d.kinds = vec![page_kind(), KindDecl::new(HEAD_MOVE, HEAD_MOVE, Shape::Table), remark_kind(), note_kind(), sheet_kind()];
     }
     let (form, keep) = (of("form"), of("keep"));
     d.effects = vec![EffectDecl { name: keep.clone(), guarded: false }];
     let write = |item: &str| VerbDecl::write(of(item), form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of(item) }, std::slice::from_ref(&keep));
-    d.verbs = ["put", "edit", "fork", "import", "forge_beside", "forge_alone", "accept", "accept_half", "cite_none", "remark", "unsay", "edit_two", "keep", "edit_archive", "edit_seal", "edit_delete", "keep_alone", "keep_sealed"].into_iter().map(write).collect();
+    d.verbs = ["put", "edit", "fork", "import", "forge_beside", "forge_alone", "accept", "accept_half", "cite_none", "remark", "unsay", "edit_two", "keep", "edit_archive", "edit_seal", "edit_delete", "keep_alone", "keep_sealed", "fork_edit", "sheet_put", "sheet_set", "sheet_forge"].into_iter().map(write).collect();
     d.verbs.push(VerbDecl::read(of("read"), form.clone(), form.clone()));
-    d.verbs.push(VerbDecl::read(of("mark"), form.clone(), form));
+    d.verbs.push(VerbDecl::read(of("mark"), form.clone(), form.clone()));
+    d.verbs.push(VerbDecl::read(of("sheet_read"), form.clone(), form));
     d.grant_asked.powers.insert(powers::READ);
     d.grant_asked.powers.insert(powers::WORK);
     d
@@ -77,6 +79,15 @@ fn declaration(pack: Name) -> Declaration {
 /// its record (need DOCED-KIND).
 fn note_kind() -> KindDecl {
     KindDecl { writer_admission: ["inks.keep", "inks.keep_alone", "inks.keep_sealed"].map(Name::new).to_vec(), ..KindDecl::new(NOTE, core_rows::memory::TABLE_RECORD, Shape::Record) }
+}
+
+/// A sheet of `pages`: an entity with a text document laid out as a map (need G48). No other pack is admitted.
+fn sheet_kind() -> KindDecl {
+    KindDecl::new(SHEET, core_rows::memory::TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) }).laid_out_as(core_rows::layout::DocumentLayout::Map)
+}
+
+fn sheet(name: &str) -> EntityId {
+    core_memory::entity_id(&SHEET, name.as_bytes())
 }
 
 /// A claim kind of the pack whose words the word index holds.
@@ -187,6 +198,44 @@ impl CompiledBody for PagesBody {
                 let new = core_rows::memory::NewRecord { place: cx.place, text: ask.text.clone(), fields: Default::default(), source: Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: ask.name.clone().into_bytes() };
                 let (id, batch) = memory.put_record(view, &note_kind(), &writer(cx), new)?;
                 answer(encode(&core_rows::memory::record_key(id)), batch)
+            }
+            // Need DOCED-FORK-TEXT: a fork of the head opened with its first change (`ask.text` at `ask.offset`) in ONE batch.
+            "fork_edit" => {
+                let read = memory.read_at(view, head, None).ok_or_else(not_given)?;
+                let change = TextChange { from: read.cursor(ask.offset as usize), to: read.cursor(ask.offset as usize), insert: ask.text.clone() };
+                let (fork, _, batch) = memory.fork_at_and_edit(view, &page_kind(), &writer(cx), head, &read.version, vec![change], Source::UserStated, &[])?;
+                answer(encode(&fork.fork), batch)
+            }
+            // Need G48: a sheet, its title cell set through Memory's layout move, read back; and the move's batch with a
+            // layout operation drafted by hand beside it (Memory's own row again, under another operation's key).
+            "sheet_put" => {
+                let new = NewEntity { origin: ask.name.clone().into_bytes(), place: cx.place, label: "a sheet".into(), fields: Default::default(), level: core_rows::scope::level::PRIVATE, document: Some(String::new()), source: Source::UserStated, written_from: Vec::new() };
+                answer(Vec::new(), memory.put_entity(view, &sheet_kind(), &writer(cx), new)?.1)
+            }
+            "sheet_set" | "sheet_forge" => {
+                let document = DocumentId::head(sheet(&ask.name));
+                let read = memory.read_layout(view, &sheet_kind(), document, None, None)?;
+                let title = core_rows::layout::LayoutChange::Set { map: core_rows::layout::ContainerId::root(document.entity), name: "title".into(), value: Some(core_rows::layout::CellValue::Value(ask.text.clone())) };
+                let (_, batch) = memory.edit_layout(view, &sheet_kind(), &writer(cx), document, &read.version, vec![title], Source::UserStated, &[])?;
+                if name.as_str().ends_with("forge") {
+                    let made = batch.wants.iter().find_map(|w| match w {
+                        Want::Put(d) if core_memory::layout_ops::layout_op_of_key(&d.key).is_some() => Some(d.clone()),
+                        _ => None,
+                    }).ok_or_else(bad)?;
+                    let key = core_memory::layout_ops::layout_op_key(document.entity, OpId::of(&[b"forged"]));
+                    return answer(Vec::new(), batch.put(Draft { key, ..made }));
+                }
+                answer(Vec::new(), batch)
+            }
+            "sheet_read" => {
+                let document = DocumentId::head(sheet(&ask.name));
+                let read = memory.read_layout(view, &sheet_kind(), document, None, None)?;
+                let root = read.containers.get(&core_rows::layout::ContainerId::root(document.entity)).cloned().unwrap_or_default();
+                let cells: std::collections::BTreeMap<String, String> = root.cells.into_iter().filter_map(|(name, value)| match value {
+                    core_rows::layout::CellValue::Value(text) => Some((name, text)),
+                    _ => None,
+                }).collect();
+                answer(encode(&cells), Batch::new())
             }
             // The mark of the row at `ask.key` as the body's view hands it.
             "mark" => {
@@ -407,6 +456,31 @@ fn j3_an_admitted_editor_lands_no_archive_seal_or_delete_of_another_packs_page_b
     let note: RowKey = done_as(ask(&mut gate, "inks.keep", "inks.keep", &Ask { text: "a note in ink".into(), ..named("n") }, 4_500));
     let body: core_rows::memory::RecordBody = gate.store.snapshot().get(&note).and_then(|row| postcard::from_bytes(&row.body).ok()).expect("the note landed");
     assert_eq!(body.level, core_rows::scope::level::PRIVATE, "the note stands at the level Memory's move gave it");
+}
+
+/// Need DOCED-FORK-TEXT's door half and need G48's door (run J3): a fork opened with its first change in ONE batch
+/// reads with that change while the head does not; a sheet's cell set through Memory's layout move reads back; another
+/// pack's layout edit is refused at the door (no admission names a layout), and a layout operation drafted by hand
+/// beside Memory's own is refused at the commit, the sheet unchanged.
+#[test]
+fn j3_a_fork_opens_with_its_first_change_and_a_sheets_layout_changes_only_by_memorys_move() {
+    let f = Folders::new();
+    let mut gate = with_pages(&f);
+    done(ask(&mut gate, "put", "pages.put", &Ask { text: "grey cat".into(), ..named("p") }, 4_000));
+    let fork: Option<OpId> = done_as(ask(&mut gate, "fork with a change", "pages.fork_edit", &Ask { text: "big ".into(), ..named("p") }, 4_100));
+    assert!(fork.is_some(), "a fork was opened");
+    let on_fork = read(&mut gate, "read the fork", "pages.read", &Ask { fork, ..named("p") }, 4_150).expect("the fork reads");
+    assert_eq!(on_fork.text, "big grey cat", "the fork holds its first change");
+    assert_eq!(read(&mut gate, "read the head", "pages.read", &named("p"), 4_160).map(|seen| seen.text), Some("grey cat".to_string()), "the head does not");
+    done(ask(&mut gate, "put a sheet", "pages.sheet_put", &named("s"), 4_200));
+    done(ask(&mut gate, "set the title", "pages.sheet_set", &Ask { text: "Q4".into(), ..named("s") }, 4_300));
+    let cells = |gate: &mut crate::Gate, call: &str, ms: u64| -> std::collections::BTreeMap<String, String> { done_as(ask(gate, call, "pages.sheet_read", &named("s"), ms)) };
+    assert_eq!(cells(&mut gate, "read the sheet", 4_400).get("title").map(String::as_str), Some("Q4"));
+    let (refusal, _) = refused(ask(&mut gate, "inks.sheet_set", "inks.sheet_set", &Ask { text: "ink".into(), ..named("s") }, 4_500));
+    assert_eq!(refusal.word, core_memory::words::WRONG_SHAPE, "{refusal}");
+    let (refusal, _) = refused(ask(&mut gate, "pages.sheet_forge", "pages.sheet_forge", &Ask { text: "forged".into(), ..named("s") }, 4_600));
+    assert_eq!(refusal.word, core_gate_read::words::NOT_MEMORYS_MOVE, "{refusal}");
+    assert_eq!(cells(&mut gate, "read the sheet again", 4_700).get("title").map(String::as_str), Some("Q4"), "nothing of the forged batch landed");
 }
 
 /// A text operation enters only as Memory's move made it in this act: a hand-drafted one beside a real edit, and a

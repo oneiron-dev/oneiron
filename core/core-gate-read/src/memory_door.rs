@@ -371,6 +371,33 @@ impl MemoryCalls for ActMemory<'_> {
         self.document_writable(document.entity, &[])?;
         self.kept_for(&kind.name, core_memory::fork_document(self.0, kind, &self.proved(cx), document, at), |(_, batch)| batch)
     }
+    /// Need DOCED-FORK-TEXT: Memory's `fork_and_edit` (a fork opened with its first changes in ONE batch), judged as
+    /// [`Self::edit`] is: a kind the calling pack declared or one whose `writer_admission` admits the act, a document
+    /// the view gives whole, every source shown; its batch kept for the commit. It can NOT open a fork at a version
+    /// the act's readers could not read, nor reach another entity's line.
+    #[allow(clippy::too_many_arguments)]
+    fn fork_at_and_edit(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, document: DocumentId, at: &Version, changes: Vec<TextChange>, source: Source, written_from: &[RowKey]) -> Result<(DocumentId, Version, Batch), Refusal> {
+        let kind = self.writable_kind(kind)?;
+        self.document_writable(document.entity, written_from)?;
+        self.kept_for(&kind.name, core_memory::fork_and_edit(self.0, kind, &self.proved(cx), document, at, changes, source, written_from), |(_, _, batch)| batch)
+    }
+    /// Need G48: Memory's `read_layout` over the act's own view, under the layout the REGISTERED kind declares (never
+    /// the one a body hands in), only where the view gives the document whole (one withheld row withholds it all).
+    fn read_layout(&self, _handed: &dyn View, kind: &KindDecl, document: DocumentId, at: Option<&Version>, text_at: Option<&Version>) -> Result<core_rows::layout::LayoutRead, Refusal> {
+        let registered = self.0.tables().kinds.get(&kind.name).filter(|_| self.document_given(document.entity));
+        let registered = registered.ok_or_else(|| Refusal::new(words::NOT_SHOWN, "no document this reader is given whole"))?;
+        core_memory::layout_ops::read_layout(self.0, registered, document, at, text_at)
+    }
+    /// Need G48: Memory's `edit_layout` over the act's own view, for a kind the calling pack declared (no other pack's
+    /// kind: `writer_admission` names the text moves and a record only), on a document the view gives whole, every
+    /// source shown, by the proved writer; its batch kept for the commit (a layout operation enters only as Memory's
+    /// move made it in this act).
+    #[allow(clippy::too_many_arguments)]
+    fn edit_layout(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, document: DocumentId, at: &Version, changes: Vec<core_rows::layout::LayoutChange>, source: Source, written_from: &[RowKey]) -> Result<(Version, Batch), Refusal> {
+        let kind = self.own_kind(kind)?;
+        self.document_writable(document.entity, written_from)?;
+        self.kept(core_memory::layout_ops::edit_layout(self.0, kind, &self.proved(cx), document, at, changes, source, written_from), |(_, batch)| batch)
+    }
     /// Need G37: Memory's `import_document`, judged as [`Self::edit`] is, for two lines of ONE entity: a line of
     /// another entity answers the one word, whoever holds its handle.
     fn import(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, into: DocumentId, from: DocumentId, at: &Version) -> Result<(Version, Batch), Refusal> {
