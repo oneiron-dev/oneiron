@@ -7,7 +7,7 @@
 //! worker; a retry is a post that `regenerates`, a go-on a post that `continues`, a session ends by its quiet.
 
 use crate::conversation_shape::{AppendAsk, ConversationShape, SessionPlacement, ShapeRecord, ShapeRefused};
-use crate::forms::{Addressed, AskAgain, End, Message, OnceFor, OnceScope, PartArgs, Turn, TurnPlacing};
+use crate::forms::{Addressed, AskAgain, AskHow, End, Message, OnceFor, OnceScope, PartArgs, Turn, TurnPlacing};
 use crate::stream_text::split_text;
 use crate::turn_messages::{MessageJoin, MessageRefused, check_message_joins_turn};
 use crate::{receipts, words};
@@ -400,6 +400,14 @@ pub fn plan_head_move(standing: &Standing, from: Option<Id>, to: Id) -> Result<H
 /// the old turn's thread and addresses the old turn's author. It calls nobody: the author's seat hears it.
 pub fn ask_again(standing: &Standing, writer: Id, at: Moment, act: Id, room: Id, ask: AskAgain) -> Result<PostAsk, PlanRefused> {
     let old = standing_turn(standing, ask.turn, "ask_again names no turn of this room")?;
+    // Kept from the old turn actions: the turn holds a reply (a request turn holds none), and only an incomplete
+    // reply is gone on with.
+    if old.messages.is_empty() {
+        return Err(PlanRefused::Link("the turn holds no reply to go on with or to make again"));
+    }
+    if ask.how == AskHow::GoOn && old.end == End::Complete {
+        return Err(PlanRefused::Link("the reply is complete; only a retry acts on it"));
+    }
     let thread_tip = |anchor: Id| standing.turns.iter().filter(|turn| turn.live && turn.row.thread == Some(anchor)).max_by_key(|turn| (turn.row.at, turn.id)).map_or(anchor, |turn| turn.id);
     let placing = TurnPlacing {
         room,

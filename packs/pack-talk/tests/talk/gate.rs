@@ -167,6 +167,8 @@ fn nobody_but_its_writer_at_its_room_appends_to_or_ends_a_stream_and_a_person_wi
     }
     assert_eq!(refused(append(&mut vault, Some(member.key), stream.stream, "words of another", home())).word, words::NO_SUCH_STREAM);
     assert_eq!(refused(append(&mut vault, None, stream.stream, "from another place", elsewhere())).word, words::NO_SUCH_STREAM, "the writer in another place reaches no stream of the room");
+    let neighbour = vault.let_in("neighbour-d", Some(elsewhere()));
+    assert_eq!(refused(append(&mut vault, Some(neighbour.key), stream.stream, "from next door", elsewhere())).word, words::NO_SUCH_STREAM, "another person in another place, with the power there, reaches no stream of the room");
     let no_power = refused(begin(&mut vault, Some(outsider.key), home()));
     assert!(!no_power.word.as_str().starts_with("talk."), "a person with no power there is stopped by the Gate, before the body: {no_power:?}");
     let rows = rows_of_the_pack(&mut vault);

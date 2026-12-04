@@ -254,7 +254,13 @@ fn ask_again_plans_a_turn_with_no_text_that_addresses_the_author_and_names_the_o
     let turn = plan.new_turn.expect("a request is a turn");
     assert!(plan.messages.is_empty() && plan.word == receipts::ASKED_AGAIN && plan.expects_no_answer.is_empty());
     assert_eq!((turn.addressed_to, turn.asks_again, turn.follows, turn.author), (vec![id(1)], Some(mark), Some(old.turn), id(2)));
-    assert_eq!(ask_again(&standing, id(2), Moment(9), id(2_001), id(100), AskAgain { turn: id(77), how: AskHow::GoOn }).map_err(|refused| refused.word()), Err(words::LINK_REFUSED));
+    let word = |standing: &Standing, turn: Id, how: AskHow| ask_again(standing, id(2), Moment(9), id(2_001), id(100), AskAgain { turn, how }).map(|_| ()).map_err(|refused| refused.word());
+    assert_eq!(word(&standing, id(77), AskHow::GoOn), Err(words::LINK_REFUSED), "no such turn");
+    assert_eq!(word(&standing, old.turn, AskHow::GoOn), Err(words::LINK_REFUSED), "old rule: the reply is complete; only a retry acts on it");
+    assert_eq!(word(&standing, plan.turn, AskHow::MakeAgain), Err(words::LINK_REFUSED), "old rule: the turn holds a reply; a request turn holds none");
+    let head = standing.head;
+    let cut_short = posted(&mut standing, &PostAsk { end: End::Incomplete, ..ask(1, 7, 20, placing(head), "half an ans") });
+    assert_eq!(word(&standing, cut_short.turn, AskHow::GoOn), Ok(()), "an incomplete reply is gone on with");
 }
 
 #[test]
