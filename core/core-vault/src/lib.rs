@@ -60,6 +60,22 @@ core_base::typed_id!(
 
 /// The purpose under which a signed act is signed.
 pub const PURPOSE_ACT_SIGNATURE: Purpose = Purpose::new("vault.act_signature");
+/// The purpose of the format-2 proof inside a [`part::SignerPinned`].
+pub const PURPOSE_SIGNER_PINNED: Purpose = Purpose::new("vault.signer_pinned");
+
+/// The bytes the proof of a [`part::SignerPinned`] signs: the vault and every key pinned, so a proof is of one vault.
+pub fn signer_pinned_message(vault: VaultId, keys: &SignerKeys) -> Vec<u8> {
+    postcard::to_allocvec(&(vault, keys.classical, &keys.hash_based, &keys.lattice)).expect("the keys pinned encode")
+}
+
+/// The payload of the root's act that pins its post-quantum keys in a vault rooted before format 2: the keys made
+/// from the kept seed of `key` and their proof. The act itself is then signed in format 1 ([`SignedAct::sign`]).
+/// `None` when the key is not kept here.
+pub fn signer_pinned(keystore: &Keystore, key: &KeyHandle, vault: VaultId) -> Option<part::SignerPinned> {
+    let keys = keystore.signer_keys(key)?;
+    let proof = keystore.sign_for_use(key, SignatureUse::Root, PURPOSE_SIGNER_PINNED, &signer_pinned_message(vault, &keys))?;
+    Some(part::SignerPinned { pins: part::PostQuantumPins::of(&keys)?, proof })
+}
 
 /// What is signed in a signed act.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -212,7 +228,26 @@ impl SignedAct {
     /// Card T1: this act as `core_rows`' one plain value, for every notion's `FoldRule`. `None` unless the signature
     /// is the signer's over the body: only Vault's verification hands an act on.
     pub fn parts(&self) -> Option<ActParts> {
-        self.verify().then(|| self.parts_as_framed())
+        self.counts(None).then(|| self.parts_as_framed())
+    }
+
+    /// Whether the frame counts this act's signature. A first act that pins keys ([`Self::own_pins`]) counts only as
+    /// a dual signature under them that meets the root's rule: no pin stands unproven. Any other act counts against
+    /// `pinned`, its signer's pinned keys, when there are any (format 1 as a legacy mark, format 2 by every part),
+    /// else against the classical key alone (format 1).
+    pub fn counts(&self, pinned: Option<&SignerKeys>) -> bool {
+        match (self.own_pins(), pinned) {
+            (Some(own), _) => self.verify_verdict(&own).meets(core_secret::rule_of(SignatureUse::Root)),
+            (None, Some(keys)) => self.verify_verdict(keys) != SignatureVerdict::Refused,
+            (None, None) => self.verify(),
+        }
+    }
+
+    /// The keys a first act made since format 2 pins for its own signer ([`part::PinnedFirstAct`]): the vault's id is
+    /// the act's fingerprint, so the pins are the vault's from its first act on. `None` for any other act.
+    pub fn own_pins(&self) -> Option<SignerKeys> {
+        let first = self.body.vault.is_none() && self.body.kind == part::KIND_FIRST_ACT;
+        first.then(|| self.read::<part::PinnedFirstAct>()).flatten().map(|pinned| pinned.pins.with(self.body.signer))
     }
 
     /// The parts of an act the frame has verified already (`log::append`, `part::fold_frame`).
@@ -278,6 +313,7 @@ pub mod words {
     pub const END_UNREADABLE: Name = Name::new("vault.end_unreadable");
     pub const DELETED: Name = Name::new("vault.deleted");
     pub const NO_ROOT_WAY: Name = Name::new("vault.no_root_way");
+    pub const SIGNER_ALREADY_PINNED: Name = Name::new("vault.signer_already_pinned");
     /// A proof was asked for an act whose kind ends no standing (card T2).
     pub const NOT_AN_END: Name = Name::new("vault.not_an_end");
 }
@@ -290,7 +326,7 @@ pub fn words() -> Vec<Name> {
         FIRST_ACT_NOT_PINNED, NOT_ROOTED, NO_PARENTS, SEQUENCE_REUSED, SEQUENCE_GAP, SEQUENCE_OFF_CHAIN, ALREADY_IN_LOG,
         KEY_NOT_HERE, PAYLOAD_UNREADABLE, NOT_VAULT_KIND, NOT_THE_ROOT, NOT_ON_ROOT_CHAIN, NOT_THE_ANCHOR,
         APPOINTMENT_NOT_HERE, JOIN_MALFORMED, CHECKPOINT_NOT_PINNED, CHECKPOINT_CONTENT, CHECKPOINT_QUORUM,
-        NO_END_ASKED, WAIT_NOT_OVER, ROOT_STAYS, END_UNREADABLE, DELETED, NO_ROOT_WAY, NOT_AN_END,
+        NO_END_ASKED, WAIT_NOT_OVER, ROOT_STAYS, END_UNREADABLE, DELETED, NO_ROOT_WAY, NOT_AN_END, SIGNER_ALREADY_PINNED,
     ]
 }
 
@@ -300,6 +336,7 @@ pub fn purposes() -> Vec<Purpose> {
         ActId::PURPOSE,
         VaultId::PURPOSE,
         PURPOSE_ACT_SIGNATURE,
+        PURPOSE_SIGNER_PINNED,
         log::PURPOSE_LOG_PLACE,
         checkpoint::CheckpointId::PURPOSE,
         checkpoint::PURPOSE_CHECKPOINT_ATTESTATION,

@@ -484,7 +484,12 @@ pub fn append_many(view: &dyn View, acts: &[SignedAct]) -> Result<(Batch, Vec<(A
 fn frame(view: &dyn View, act: &SignedAct, ident: Option<Identity>) -> Result<Option<Vec<HeldReason>>, Refusal> {
     let body = &act.body;
     // TRIAL[vault-13]: the fixed frame carries one signature; co-signatures and the second signature of 8 Oct 2026 have no place.
-    if !act.verify() {
+    // A first act counts by the pins it carries; another act by the pins of the vault's first act when it is its signer's.
+    // TRIAL[cw-c-switch-sig-2]: the pins of a vault rooted before format 2 stand in the fold (`VaultPart::pins_of`), not here yet.
+    // Only a format-2 act needs them: the first act's row is read for no other.
+    let dual = act.signature.format() == core_secret::SIGNATURE_FORMAT_DUAL;
+    let first_pins = ident.filter(|_| dual).and_then(|ident| ident.first).and_then(|first| crate::log::act(view, &first)).and_then(|first| first.own_pins());
+    if !act.counts(first_pins.filter(|pins| pins.classical == body.signer).as_ref()) {
         return Err(Refusal::new(words::BAD_SIGNATURE, "the signature is not the signer's over this act"));
     }
     if !body.parents.windows(2).all(|w| w[0] < w[1]) {
