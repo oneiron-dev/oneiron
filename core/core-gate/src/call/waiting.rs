@@ -167,6 +167,50 @@ pub(super) fn keep(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, 
         let r = Refusal::new(super::words::NESTED_ACT_HELD, format!("the body of {verb} waits on the act {}, which the Gate cannot keep it waiting on (no held inner act of this act, or a read)", inner.0));
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
+    keep_under(gate, f, judged, inner, random, times)
+}
+
+/// The id a PARKED act's row is kept under in `gate.waiting`: of its call, and apart from the held id of that call
+/// ([`judge::held_of`]), under which an act that waits ON this act is found.
+pub fn parked_of(call: CallId) -> HeldId {
+    HeldId::of(&[b"parked until the encryption policy lets its seal through", &call.0.to_stored()])
+}
+
+/// True when the refusal a body ended with is Secret's "the seal waits for the policy" and the act can be parked on
+/// it: one of the core's own bodies (a pack's body seals to no public key, so its use of the word parks nothing), a
+/// write, and neither an entry that hears nor a try of a pack's work (each ends in one commit and is told again).
+pub(super) fn parks_for_policy(f: &Flight, judged: &Judged, refusal: &Refusal) -> bool {
+    refusal.word == core_secret::words::SEAL_WAITS_FOR_POLICY
+        && matches!(f.row.body, crate::verbs::VerbBody::Core(_))
+        && judged.verb.is_write()
+        && f.heard.is_none()
+        && !matches!(f.origin, crate::types::Origin::Work { .. })
+}
+
+/// PARKED (the encryption switch's design, part 8: "Secret seals to a public key only on `Settled`"; part 10: "else
+/// queue the work"): the body of `f` sealed nothing, because the encryption policy does not let a seal through now
+/// (an act on it waits or is held, two acts conflict, this build cannot read it or cannot seal what it writes, or
+/// this copy has not joined). The act is KEPT as it was proved and called, as an act that waits on a held inner act
+/// is ([`keep`]), under [`parked_of`] its call; its caller is answered `CallAnswer::Held`. Nothing was sealed under
+/// another revision, nothing of the body's answer is applied, and the act is neither dropped nor refused: the commit
+/// that changes the policy's row ([`wake_parked`], through the key's change hook), or that joins this copy, owes
+/// its next run, which reads the policy again. A run that must still wait parks again on the same row.
+pub(super) fn park_for_policy(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> CallAnswer {
+    let random = f.random_seed(gate);
+    keep_under(gate, f, judged, parked_of(f.call), random, times)
+}
+
+/// For the commit that changes the encryption policy's row, or that joins this copy: the same commit owes the tick
+/// the next run of every act parked for the policy (`gate.inner_decided`, keyed by the parked id, drained by
+/// `call::run_again` as for an act whose inner act was decided). It names the parked acts and can NOT run one.
+pub(crate) fn wake_parked(view: &dyn View, batch: Batch) -> Batch {
+    let parked = view.scan(&TABLE_WAITING, &[]).into_iter().filter_map(|(_, row)| row.read::<WaitingAct>()).filter(|act| act.inner == parked_of(act.call));
+    parked.fold(batch, |batch, act| batch.owe(WORK_INNER_DECIDED, act.inner.0.to_stored()))
+}
+
+/// The one commit that keeps the act of `f` under `inner` ([`keep`], [`park_for_policy`]).
+fn keep_under(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, random: [u8; 32], times: Times) -> CallAnswer {
+    let view = gate.store.snapshot();
     if let Err(r) = GATE_LIFE.go(ActState::Go, ActMove::WaitOnInner, ActState::Held).and_then(|_| super::refused_for_a_packs_input(&gate.read_state(times), f).map_or(Ok(()), Err)) {
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }

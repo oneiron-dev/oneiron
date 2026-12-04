@@ -32,7 +32,7 @@ dom_query = { version = "0.28.0", features = ["markdown", "mini_selector"] }
 flate2 = { version = "1.1.11", features = ["any_impl", "miniz_oxide", "runtime_detection", "rust_backend"] }
 getrandom = { version = "0.4.3", default-features = false, features = ["std", "sys_rng"] }
 hashbrown = { version = "0.17.2", default-features = false, features = ["allocator-api2", "inline-more"] }
-hybrid-array = { version = "0.4.15", default-features = false, features = ["ctutils", "extra-sizes", "zeroize"] }
+hybrid-array = { version = "0.4.15", default-features = false, features = ["alloc", "ctutils", "extra-sizes", "zeroize"] }
 icu_collections = { version = "2.3.0", default-features = false, features = ["alloc"] }
 icu_locale_core = { version = "2.3.0", default-features = false, features = ["alloc", "zerovec"] }
 icu_provider = { version = "2.3.1", default-features = false, features = ["alloc", "baked"] }
