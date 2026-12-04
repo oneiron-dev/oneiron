@@ -65,7 +65,7 @@ fn the_declaration_validates_and_its_pin_is_stable() {
 fn it_declares_none_of_the_cores_four_kinds_and_every_key_is_normal_at_todays_value() {
     let d = declaration();
     let declared: Vec<_> = d.kinds.iter().map(|kind| kind.name.clone()).collect();
-    assert_eq!(declared, [kinds::HEAD, kinds::LINE, kinds::STREAM, kinds::STREAM_PART]);
+    assert_eq!(declared, [kinds::STREAM, kinds::STREAM_PART], "a kind is declared with the code that writes it");
     assert!(d.hears.is_empty() && d.hooks.is_empty() && d.ports_offered.is_empty());
     assert!(d.keys.iter().all(|key| key.set_by != core_pack_api::decls::setting::SetBy::Risky), "the seven keys are NORMAL");
     let int = |name| d.keys.iter().find(|key| key.name == name).map(|key| key.default.clone());

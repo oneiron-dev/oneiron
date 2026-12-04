@@ -4,7 +4,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Row, RowKey};
-use pack_talk::forms::{AskAgain, AskAgainArgs, AskHow, End, PartArgs, PostArgs, ReadRoomArgs, StreamAppendArgs, StreamBeginArgs, StreamEndArgs, StreamSeen, TurnPlacing};
+use pack_talk::forms::{AskAgain, AskAgainArgs, AskHow, End, PartArgs, PostArgs, ReadRoomArgs, StreamAppendArgs, StreamBeginArgs, StreamEndArgs, StreamEnded, StreamSeen, TurnPlacing};
 use pack_talk::{body, declaration, kinds, receipts, verbs, words};
 use proofs_host::{Build, Vault, decode, done, holds, refused};
 use serde::Serialize;
@@ -43,7 +43,7 @@ fn frame<T: Serialize>(args: &T) -> ActInput {
 type Who = Option<core_secret::KeyHandle>;
 
 fn begin(vault: &mut Vault, who: Who, place: Place) -> CallAnswer {
-    vault.call(who, verbs::STREAM_BEGIN, at_the_room(&StreamBeginArgs { placing: placing() }, place), place)
+    vault.call(who, verbs::STREAM_BEGIN, at_the_room(&StreamBeginArgs { placing: placing(), quote: None }, place), place)
 }
 fn begun(vault: &mut Vault, who: Who) -> StreamSeen {
     decode(&done(begin(vault, who, home()), &verbs::STREAM_BEGIN).0)
@@ -115,6 +115,23 @@ fn an_open_streams_one_deadline_is_armed_at_the_begin_moved_by_each_append_and_f
     assert_eq!(idle_ends_at(&mut vault, moved.idle_at), 1, "the deadline fires once, idle_after after the last part");
     let rows = rows_of_the_pack(&mut vault);
     assert!(in_table(&rows, &kinds::STREAM_PART).iter().any(|(_, row)| holds(&row.body, PARTS[0].as_bytes())), "the saved text stands until its turn is written");
+}
+
+// What a stream's end can do before the keeper: a stream that saved no text ends with no turn. Its row is dropped
+// in the commit of the end, and its deadline ends with the row.
+#[test]
+fn a_stream_that_saved_no_text_ends_with_no_turn_its_row_is_dropped_and_its_deadline_never_fires() {
+    let mut vault = vault();
+    let stream = begun(&mut vault, None);
+    let kept_alive = appended(&mut vault, None, stream.stream, "");
+    assert!(kept_alive.parts == 0 && kept_alive.idle_at >= stream.idle_at, "an empty part saves nothing and moves the deadline");
+    assert_eq!(in_table(&rows_of_the_pack(&mut vault), &kinds::STREAM).len(), 1);
+    let ended: StreamEnded = decode(&done(vault.call(None, verbs::STREAM_CANCEL, frame(&StreamEndArgs { stream: stream.stream }), home()), &verbs::STREAM_CANCEL).0);
+    assert_eq!(ended, StreamEnded { posted: None }, "nothing arrived, so no turn is written");
+    assert!(rows_of_the_pack(&mut vault).is_empty(), "the stream's row is dropped with its end");
+    assert_eq!(idle_ends_at(&mut vault, kept_alive.idle_at), 0, "and no deadline fires for a stream that ended");
+    let gone = vault.call(None, verbs::STREAM_FINISH, frame(&StreamEndArgs { stream: stream.stream }), home());
+    assert_eq!(refused(gone).word, words::NO_SUCH_STREAM, "a stream ends once");
 }
 
 // The second of the four: close, reopen and tick. Sentence 3 as far as the turn's write (need G50).

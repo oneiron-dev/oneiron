@@ -50,14 +50,14 @@ pub fn declaration() -> Declaration {
 
 fn declared_kinds() -> Vec<KindDecl> {
     let one_machine = |why: &str| Travel::StaysOnOneMachine { reason: why.into() };
-    // CHOICE[TALK-Q1]: A, `talk.head` is one machine's own choice of the main line; a room is read by time.
-    let head = KindDecl { travel: one_machine("which branch is the main line is each machine's own choice"), ..KindDecl::new(kinds::HEAD, kinds::HEAD, Shape::Table) };
-    let line = KindDecl::new(kinds::LINE, kinds::LINE, Shape::Table);
+    // NEED[G50]: `talk.head` (one machine's own choice of the main line, CHOICE[TALK-Q1] A) and `talk.line` (derived,
+    // made again from the turns) are declared with the code that writes them, in the keeper's run: both are written
+    // only in the commit of a turn or of a head move, and a kind no code writes is not declared.
     // A stream's row and its saved parts are keyed under the person whose turn arrives and go with an erase of that
     // person; they are dropped in the commit that writes the turn.
     let person = [Name::new("people.person")];
     let stream = |kind: Name| KindDecl { travel: one_machine("a turn that arrives is held, one copy, by the machine that takes it"), ..KindDecl::new(kind.clone(), kind, Shape::Table) }.goes_with(&person);
-    vec![head, line, stream(kinds::STREAM), stream(kinds::STREAM_PART)]
+    vec![stream(kinds::STREAM), stream(kinds::STREAM_PART)]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
@@ -72,10 +72,10 @@ fn declared_verbs() -> Vec<VerbDecl> {
         at_the_room(write(verbs::TURN_ASK_AGAIN, form::ASK_AGAIN_ARGS, form::POSTED, Undo::Unstated, powers::POST)),
         at_the_room(write(verbs::STREAM_BEGIN, form::STREAM_BEGIN_ARGS, form::STREAM_SEEN, Undo::Unstated, powers::POST)),
         write(verbs::STREAM_APPEND, form::STREAM_APPEND_ARGS, form::STREAM_SEEN, Undo::Unstated, powers::POST),
-        write(verbs::STREAM_FINISH, form::STREAM_END_ARGS, form::POSTED, Undo::Unstated, powers::POST),
-        write(verbs::STREAM_CANCEL, form::STREAM_END_ARGS, form::POSTED, Undo::Unstated, powers::POST),
+        write(verbs::STREAM_FINISH, form::STREAM_END_ARGS, form::STREAM_ENDED, Undo::Unstated, powers::POST),
+        write(verbs::STREAM_CANCEL, form::STREAM_END_ARGS, form::STREAM_ENDED, Undo::Unstated, powers::POST),
         // The job's firing, and nothing else: a person ends a stream with `finish` or `cancel`.
-        write(verbs::STREAM_END_IDLE, form::ARMED, form::IDLE_ENDED, Undo::Unstated, verbs::STREAM_END_IDLE),
+        write(verbs::STREAM_END_IDLE, form::ARMED, form::STREAM_ENDED, Undo::Unstated, verbs::STREAM_END_IDLE),
         write(verbs::HEAD_MOVE, form::HEAD_MOVE_ARGS, form::HEAD_MOVED, Undo::ByVerb { verb: verbs::HEAD_MOVE }, powers::READ),
         // The next turn opens a new session: nothing brings the closed one back.
         write(verbs::SESSION_CLOSE, form::SESSION_CLOSE_ARGS, form::SESSION_CLOSED, Undo::Unstated, powers::POST),

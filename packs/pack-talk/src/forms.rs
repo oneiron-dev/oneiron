@@ -18,7 +18,7 @@ pub mod names {
     pub const STREAM_END_ARGS: Name = Name::new("talk.form.stream_end_args");
     pub const STREAM_SEEN: Name = Name::new("talk.form.stream_seen");
     pub const ARMED: Name = Name::new("talk.form.armed");
-    pub const IDLE_ENDED: Name = Name::new("talk.form.idle_ended");
+    pub const STREAM_ENDED: Name = Name::new("talk.form.stream_ended");
     pub const HEAD_MOVE_ARGS: Name = Name::new("talk.form.head_move_args");
     pub const HEAD_MOVED: Name = Name::new("talk.form.head_moved");
     pub const SESSION_CLOSE_ARGS: Name = Name::new("talk.form.session_close_args");
@@ -151,20 +151,23 @@ pub struct AskAgainArgs {
     pub ask: AskAgain,
 }
 
-/// `talk.stream.begin`: the placing of the turn that arrives; no text yet.
+/// `talk.stream.begin`: the placing of the turn that arrives, and the one quote its text carries; no text yet.
+/// The quote is proved when the turn is written: a source that stopped being readable meanwhile refuses there.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamBeginArgs {
     pub placing: TurnPlacing,
+    pub quote: Option<QuoteArgs>,
 }
 
-/// `talk.stream.append`: the next part of the text. It is saved before the caller shows it.
+/// `talk.stream.append`: the next part of the text. It is saved before the caller shows it. An empty text saves
+/// nothing and keeps the stream alive: its deadline moves.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamAppendArgs {
     pub stream: Id,
     pub text: String,
 }
 
-/// `talk.stream.finish` and `talk.stream.cancel`: answer `Posted`.
+/// `talk.stream.finish` and `talk.stream.cancel`: answer `StreamEnded`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamEndArgs {
     pub stream: Id,
@@ -181,11 +184,12 @@ pub struct StreamSeen {
     pub idle_at: Moment,
 }
 
-/// What the firing of a stream's deadline answers: the turn it wrote; `None` when the stream had ended or had
-/// taken a part since.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IdleEnded {
-    pub turn: Option<Id>,
+/// What the end of a stream answers (`finish`, `cancel`, the deadline's firing): the turn written from its saved
+/// text. `None`: the stream had saved no text, so its rows were dropped and no turn was written; for the firing
+/// also when the stream had ended or had taken a part since the deadline was armed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreamEnded {
+    pub posted: Option<Posted>,
 }
 
 /// `talk.head.move`: this machine reads the branch that ends in `to` as the main line. `from` is the head the
