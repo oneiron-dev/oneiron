@@ -5,8 +5,10 @@ A person who holds an agent attaches a harness (their own coding tool, another a
 
 - `seatattach.wakes.take { agent, cursor }`: the ids of the wakes of the try the dispatcher handed this seat, oldest
   first, at most `seatattach.wakes.page` at a time; read on with the cursor it answers. Before a try is handed:
-  nothing. A take is a read the vault records: each one renews the lease, so a take that returns nothing is the
-  harness's keep-alive.
+  nothing. A plain read: it keeps no lease and leaves no row, so a harness may poll it while idle.
+- `seatattach.alive { agent, run }`: the keep-alive WHILE THE HARNESS WORKS ON A TRY. The vault records each one; it
+  is answered only while that try is carried here (refused `seatattach.not_this_try` otherwise, and a refused call
+  leaves no row). Its answer says whether the try's result has landed.
 - `seatattach.wakes.ack { agent, run, wakes }`: the wakes taken, by id. A repeat marks nothing. Before the result
   every ack renews the lease; after it an ack changes nothing.
 - `seatattach.result { agent, run, end, streams }`: how the try ended and what it left (each stream's mark is kept,
@@ -14,7 +16,15 @@ A person who holds an agent attaches a harness (their own coding tool, another a
 - `seatattach.detach { agent }`: the attachment ends; a carried try ends at once as "seat gone" (or with the end the
   harness handed), and an attach may follow at once. The ended try does not come back; the task stays.
 
-A carried try whose harness makes no take, ack or result for `seatattach.lease_ms` ends as "seat gone" at the
-dispatcher's next try.
+A carried try whose harness makes no recorded `alive`, no ack and no result for `seatattach.lease_ms` ends as "seat
+gone" at the dispatcher's next try. A run that ended once on this seat is never carried again.
+
+THE HARNESS'S DUTY. A harness that calls as the agent sees, in the answer of its own ack or result call, whether the
+vault did it at once or HELD it for the Owner's yes (an agent's one-way write asks the Owner when he is silent). A
+held call has not reached the try, and nothing in this pack can see it. So the harness keeps calling
+`seatattach.alive` until its result is answered (done, or `alive` says `result: true`); only then may it stop. A
+harness that stops earlier loses the try as "seat gone" one lease later, and its late result is refused
+`seatattach.not_this_try`.
+
 Today the harness's calls are the attaching person's own: a harness's calls of other verbs as the agent wait for
 the core (G34), and so does the proof that a connection is the agent's (SEAT-1).
