@@ -727,6 +727,17 @@ impl WriteHandle {
         Ok(hash)
     }
 
+    /// The bytes of a staging this handle holds open (staged by [`Self::stage_blob`] or
+    /// [`Self::stage_blob_until_taken_back`], and no hold given back yet), read whole; `None` for any other hash. Need
+    /// G23: the Gate hands a runner the code an act staged. It can NOT read bytes no staging holds, also not bytes a
+    /// row uses ([`Store::blob`] reads those).
+    pub fn staged_blob(&self, hash: &BlobHash) -> Result<Option<Vec<u8>>, Refusal> {
+        if !self.open_stagings.contains_key(hash) {
+            return Ok(None);
+        }
+        self.inner.engine.read_blob(hash)
+    }
+
     /// Writes the file of `bytes` unless it is there. Held also when a row already uses these bytes: an inner act may
     /// drop that row before the holder binds them.
     fn write_staged(&mut self, bytes: &[u8]) -> Result<BlobHash, Refusal> {
