@@ -1,0 +1,103 @@
+# pack-code-workspace (`workspace`): notes of the first build
+
+## The three numbers
+- SMALL CODE: this build added 861 lines of Rust, tests apart (body 366, forms 195, declaration 85, leaned forms 53,
+  the save's plan 49, names 113), for the old `crates/oneiron/src/store/checkout_lease.rs` (360),
+  `crates/oneiron-verb-wire/src/code_view/` (45) and `crates/oneiron/src/code_view/fork.rs` (184): 589 old lines of
+  the REWRITE rows built so far, and the lease of the DROP row (1,478 lines in `CK/lease/` and
+  `task_verb/checkout_facts.rs`), whose invariant is now one inner call of `tasks.get`. The ported pure rules of
+  PORTED.md (730 lines for 1,004) stay as they were. Tests: 408 lines (113 in `src/tests.rs`, 295 under `tests/`).
+- GOOD FOR CI: on the builders' machine, `python3 -I tools/test_change.py pack-code-workspace`: 30 tests in 8.7 s
+  (build 5.8 s, run 2.9 s). `cargo check -p pack-code-workspace` after a one-line edit: 1.2 s, 1.16 s, 0.92 s
+  (three runs, load near 93). The crate: 2,394 lines with its tests (`check_budget`).
+- UNTANGLED: the crate names `core-pack-api`, `serde` and `postcard`; its tests name `proofs-host`, `core-gate`,
+  `core-secret`, `core-pack`, `core-vault`, `proptest` and the landed packs `tasks` and `code` (whose verbs it calls).
+  `check_order`: 0 faults; `lint_boundaries`: no line for this crate; `check_budget`: within.
+
+## What an area is (CHOICE[CWS-1])
+An area is a row of the table `workspace.area`, written FROM its repository's Entity row (`ReaderRule::ReadersOfSources`):
+a reader who is not shown the repository is not shown the area, and the repository's erase takes the row. The row
+holds the repository, the commit it was opened at, its form (`files`, `git`), the TASK and the TRY that holds it, the
+try it goes on from, its state (`Filling`, `Ready`, `Saving`, `Kept { why }`, `Closed`, `Dropped`), the ONE change its
+saves write under, the paths saved, the paths a drop would lose, and the machine (`None` until G38/G13).
+The pack keeps no holder, fence number or clock: who holds an area is the open try of its task, read from `tasks.get`
+in every act that needs it (as `merge-queue` reads a hold's try). A try named in the input proves nothing: open and
+adopt take the try that `tasks` says the CALLER holds; save and close let only that try's holder through.
+
+## The gate, sentence by sentence (the brief, section 6)
+| sentence | state | test or need |
+|---|---|---|
+| 6.1 open at a commit of three files: the files in the folder, the row ready | NOT PASSED | G38 (no filler of plain files; the real port answers `gate.not_a_filler`) |
+| 6.2 change one file, end the try: a fork under one change, the folder gone, no pointer moved | NOT PASSED | G38 (the folder), G37 of `code` (a file is no document: no fork), G89 (the save at the try's end) |
+| 6.3 stop between save and delete: after a reopen and a tick the salvage deletes the folder, no second fork | NOT PASSED | G38 (the folder); the state logic as far as rows carry it: `sentence_6_an_area_whose_save_cannot_be_done_is_kept_with_the_reason_and_no_move_of_the_packs_own_deletes_it` (reopen, two salvages, the row unchanged) and the property `fix_3520_a_repeated_save_writes_no_second_fork_for_a_saved_path` |
+| 6.4 the fill lays only what the holder may see | NOT PASSED | G38 |
+| 6.4 a reader who may not read the repository's project gets no area from `workspace.list` | PASSED | `sentence_4_a_reader_who_may_not_read_the_repositorys_project_gets_no_area_from_workspace_list` |
+| 6.4 a second try that saves an area it does not hold gets `workspace.held_by_another` | PASSED | `sentence_4_a_second_try_that_calls_workspace_save_on_an_area_it_does_not_hold_gets_workspace_held_by_another` |
+| 6.5 erase one source file: its bytes gone from every folder | NOT PASSED | G38 |
+| 6.6 a save that cannot be done keeps the area with the reason; no move of the pack's own deletes it | PASSED (rows) | `sentence_6_an_area_whose_save_cannot_be_done_is_kept_with_the_reason_and_no_move_of_the_packs_own_deletes_it`; the folder itself: G38 |
+| 6.6 `workspace.drop` asks, and its receipt names the files lost | PART | `sentence_6_workspace_drop_is_given_by_name_and_its_receipt_names_what_would_be_lost_as_far_as_rows_can_name_it`: the drop is class `delete_items`, `OneWay`, in no preset; the Owner's own drop goes without an ask by the shipped table, and no test gives a member the power by hand, so the ASK is proved by the declaration only; the files are `Lost::NotKnown` until a filler names them (G38) |
+| 6.7 a blueprint's command and the language server behind the fence | NOT PASSED | G23 (and G179 for the server); `workspace.service.ask` and `workspace.blueprint.set` are not declared |
+| 6.8 `workspace.adopt` names the try it goes on from; a late save of the old holder is refused | PASSED | `sentence_8_workspace_adopt_a_new_try_takes_a_kept_area_and_names_the_try_it_goes_on_from_and_a_late_save_of_the_old_holder_is_refused` |
+
+The four every pack owes: installed and used with no step by hand (every test's set-up: `install` and ticks only);
+close, reopen and tick (6.6's test); a second reader (6.4's list test: a member of another project at their place,
+the same person at the repository's place without the power, a person with no Grant); the erase
+(`an_erase_of_the_repository_takes_its_areas_with_the_body_switched_off`).
+
+## The save (CHOICE[CWS-3]), on values
+The holder's `workspace.save` (and `workspace.close`, and the salvage for an area whose try ended) asks the filler
+`workspace.form.changed` what changed since the commit the area was opened at. An uncertain answer keeps the area
+(CWS-I1; FIX 8654). The plan (`save_plan.rs`) takes each path once, skips a path already saved under the area's change
+(a repeat writes no second fork), refuses a path outside the repository (the one containment grammar of
+`blueprint_values.rs`) by keeping the area. The FIRST save opens ONE change with `code.change.open` (the real call;
+its text names no content) and keeps its id in the row; every later save goes on under it. It then reads the files
+back (`workspace.form.read_back`) and would write each as a fork of its document: NEED[G37] of `code` (a file of a
+repository is not a document yet), so it stops there, half done, and the area is kept with `workspace.save_failed`
+and the unsaved paths. A refusal of the filler or of `code` keeps the area with that word (today
+`gate.not_a_filler`). `workspace.save`'s undo is `code.change.withdraw`.
+
+## Choices
+- CHOICE[CWS-1], [CWS-3], [CWS-9]: as the brief. [CWS-5], [CWS-8]: not reached (G38, G23).
+- CHOICE[CWS-10]: `workspace.salvage.every` is a cadence map, every 60,000 ms by default: the brief's "0: only when the
+  machine starts" cannot be declared (a cadence of 0 is refused, `schedule.never_fires`; CWS-N1). The old code had no
+  cadence; this number is the pack's and a key.
+- The salvage reads `workspace.at_end` at the vault alone (only the job reads it). `keep` keeps an area whose try ended
+  with the reason `workspace.at_end`.
+- An area whose task the salvage cannot read (erased, out of reach) is kept with `workspace.no_open_try`: nobody could
+  hold it again, and a drop or an adopt must reach it.
+- The salvage skips an area whose row it cannot write and goes on: one area never stops the job for the others.
+- `workspace.drop` acts only on a kept area (an area a live try holds is closed by its holder); its answer names
+  paths, so it is not kept by the Gate (`answer_not_kept`).
+- The pack's own acts (the job, the fill) reach an area wherever the view gives it (`cx.is_own_act_of`); a person's
+  call is cut to the call's place. The job names the area's place in its call of `tasks.get` (a verb of `tasks` acts
+  at the call's place).
+- The fill is owed work of the pack's own (`workspace.fill`, keyed by the area): a refusal of the filler gives the
+  work up with its word and leaves the area filling (a filler may have laid part of a version: uncertain, never
+  assumed empty); the holder closes it, or the salvage keeps it when the try ends.
+
+## Old lines
+| piece | old file (lines) | here |
+|---|---|---|
+| the declaration, kinds, life of an area | `store/checkout_lease.rs` (360), `oneiron-verb-wire/src/code_view/` (45) | `declaration.rs`, `forms.rs`, `body.rs` |
+| reading the changes back | `code_view/fork.rs` (184) | `save_plan.rs`, `body.rs` (`save`) |
+| the lease (DROP) | `CK/lease/*` and `task_verb/checkout_facts.rs` (1,478) | the try of `tasks` (`leaned.rs`, `caller_holds`) |
+| laying a version, the language server | `code_view/run.rs`, `mod.rs`, `language_server.rs` | not built: G38, G23, G179 |
+| when a folder may go, the blueprint (PORT) | as PORTED.md | as PORTED.md (the blueprint's row is not declared yet) |
+FIX 22391 (the holder of a kept area still saves and closes) holds: a kept area's holder is let through.
+
+## What stays after an erase
+Nothing of the pack's: an area's row is written from its repository's row and goes with its erase (tested with the
+pack switched off). The Gate keeps the answers of `workspace.open`, `adopt`, `save` and `close` (ids and counts only).
+
+## NOT done, and why
+- The filler of plain files and every clause that needs bytes in a folder: G38. The save's forks: G37 of `code`. The
+  save at the end of a try in that try's commit: G89 (the salvage stands in, at its cadence). A verb sent to the
+  machine of the folder: G13 (`workspace.not_on_this_machine` is declared and not yet answered).
+- `workspace.service.ask` (G23, G179), `workspace.blueprint.set` and the kind `workspace.blueprint` (its pure rules are
+  ported; the row and the verb are the next run's), the kind `workspace.service`, the key `workspace.disk.share` (G38:
+  no code reads a disk) and the word `workspace.disk_full`'s answer.
+- `workspace.open` does not check that the commit is one of the repository's (the filler's lay would refuse it).
+
+## Names other packs lean on
+The port `workspace.form` and its three members, the verbs and the row: NAMES.md of this run (the job folder), the
+same as `src/forms.rs` and `src/lib.rs`. `git-bridge` fills `workspace.form` for the form `git` as the pack `git`.

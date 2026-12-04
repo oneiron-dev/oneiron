@@ -2,7 +2,7 @@
 
 Old paths are in the old repository at commit fc850abbb26. `CK/` is `crates/oneiron/src/checkout/`, `CV/` is
 `crates/oneiron/src/code_view/`. The rows are the PORT rows of the pack's brief, section 3; there is no COPY row.
-No declaration, body, verb, job or test through the Gate is here: the spine builder writes them and calls these.
+The spine (the declaration, the body, the job, the work and the tests through the Gate) was built after this page: NOTES.md.
 
 ## One line per module
 
