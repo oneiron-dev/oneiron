@@ -1,6 +1,6 @@
 [package]
-name = "pack-notes"
-description = "A small pack, the plan's test: added without a change to the core; its own check runs alone."
+name = "proofs-test-client"
+description = "The test client: a small pack of notes that tests install as a client of the core; not the notes pack."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

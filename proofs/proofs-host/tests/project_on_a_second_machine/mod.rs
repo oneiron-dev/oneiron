@@ -8,11 +8,11 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Place;
 use core_secret::KeyHandle;
-use pack_notes::forms::PutArgs;
+use proofs_test_client::forms::PutArgs;
 use proofs_host::{Build, Vault};
 
 fn put(vault: &mut Vault, key: &KeyHandle, text: &str, place: Place) -> CallAnswer {
-    vault.call_as(key, pack_notes::verbs::PUT, &PutArgs { text: text.into() }, place)
+    vault.call_as(key, proofs_test_client::verbs::PUT, &PutArgs { text: text.into() }, place)
 }
 
 /// The rows of `table` as stored (the scan closes the vault), and the vault opened again.
@@ -29,8 +29,8 @@ fn is_done(answer: &CallAnswer) -> bool {
 
 #[test]
 fn a_member_puts_at_a_project_on_a_paired_machine_with_a_full_copy_as_on_the_first() {
-    let mut vault = Vault::open(Build::default().with_pack(pack_notes::declaration(), pack_notes::body()));
-    vault.install(&pack_notes::declaration());
+    let mut vault = Vault::open(Build::default().with_pack(proofs_test_client::declaration(), proofs_test_client::body()));
+    vault.install(&proofs_test_client::declaration());
     let world = Id::of(Purpose::new("proofs.host_test"), &[b"the world of two machines"]);
     let beds = vault.start_project("beds", world);
     let mia = vault.let_in("Mia", Some(beds));
@@ -58,8 +58,8 @@ fn a_member_puts_at_a_project_on_a_paired_machine_with_a_full_copy_as_on_the_fir
 /// open, not only at the next change of the Grant part.
 #[test]
 fn a_grant_at_a_projects_place_has_its_row_on_a_paired_machine_with_a_full_copy() {
-    let mut vault = Vault::open(Build::default().with_pack(pack_notes::declaration(), pack_notes::body()));
-    vault.install(&pack_notes::declaration());
+    let mut vault = Vault::open(Build::default().with_pack(proofs_test_client::declaration(), proofs_test_client::body()));
+    vault.install(&proofs_test_client::declaration());
     let world = Id::of(Purpose::new("proofs.host_test"), &[b"the world of two machines"]);
     let beds = vault.start_project("beds", world);
     let mia = vault.let_in("Mia", Some(beds));

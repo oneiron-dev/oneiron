@@ -77,6 +77,10 @@ pub mod ports {
     pub const EMBEDDER: Name = Name::new("memory.index.embedder");
     /// Further paths between machines (empty: the driver in memory of `core_replica::path`).
     pub const PATH: Name = Name::new("replica.path");
+    /// The slot a model is asked through, offered by the pack that routes models (need N4). Only a verb of that
+    /// pack, or an entry that fills an operation of the slot when that pack called it, names the model that made an
+    /// act's words (`call::made_with`); with no such pack in the build, no receipt names a model.
+    pub const MODEL_SLOT: Name = Name::new("model.slot");
     /// The runner for sandboxed bodies (empty: a sandboxed pack's verbs are not available here).
     pub const SANDBOX_RUNNER: Name = Name::new("gate.sandbox_runner");
 }
@@ -476,7 +480,8 @@ fn gate_part() -> NotionPart {
     // The undo-send window (`Undo::ByVerbWithin` names it): Setting declares the key, the Gate owns its name.
     p.part.keys = vec![core_setting::undo_send_window_key(), keep_what_was_sent_key()];
     p.part.keys.extend(large_bytes_keys());
-    p.part.effects = vec![effect(effects::GATE)];
+    // Need N4: the two effects a pack's verb lists to say that a model answers it, or that it compiles a kit.
+    p.part.effects = vec![effect(effects::GATE), effect(core_pack_api::body::EFFECT_A_MODEL_ANSWERS), effect(core_pack_api::body::EFFECT_COMPILES_A_KIT)];
     p.part.ports_offered = vec![PortDecl::new(ports::SANDBOX_RUNNER, Name::new("gate.sandboxed_call"), Name::new("gate.sandboxed_answer"))];
     p.part.words.error_words = gate_words();
     p.part.words.receipt_words = crate::open::receipt_words();

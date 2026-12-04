@@ -221,11 +221,7 @@ fn first_version(batch: Id, given: &Given) -> Vec<VersionRow> {
 /// and the turns that stood are the first turns now, each the same, with more after them. The answer is the batch
 /// that first landed the document and its versions so far; `None` lands a new document beside the old one.
 fn grows(act: &Act, item: Id, row: &Kept, landed: &LandedRow, given: &Given) -> Option<(Id, Vec<VersionRow>)> {
-    if !given.of_turns || row.state != ItemState::Landed || !act.stands(row.document) {
-        return None;
-    }
-    let text = act.memory().read_document(act.view, EntityId(row.document))?;
-    if ContentHash::of(text.as_bytes()) != landed.hash {
+    if !given.of_turns || row.state != ItemState::Landed || !as_landed(act, row.document, landed) {
         return None;
     }
     let (_, _, bytes) = super::read::stored_of(act, row.document).ok()?;
@@ -241,14 +237,19 @@ fn grows(act: &Act, item: Id, row: &Kept, landed: &LandedRow, given: &Given) -> 
     Some((origin, versions))
 }
 
+/// True when the document stands with the words it landed with: no person edited, archived or deleted it since.
+fn as_landed(act: &Act, document: Id, landed: &LandedRow) -> bool {
+    act.stands(document) && act.memory().read_document(act.view, EntityId(document)).is_some_and(|text| ContentHash::of(text.as_bytes()) == landed.hash)
+}
+
 /// The undo of a batch that grew a document: it goes back to the version before, its turns cut to that version's.
-fn shrink(act: &Act, source: Id, item: Id, document: Id) -> Option<Batch> {
-    let landed = act.landed(document)?;
+/// `None` when a person changed the document after the grow: it is left as he left it, as `grows` leaves it.
+fn shrink(act: &Act, source: Id, item: Id, document: Id) -> Result<Option<Batch>, Refusal> {
+    let Some(landed) = act.landed(document).filter(|landed| as_landed(act, document, landed)) else { return Ok(None) };
     let mut versions = landed.versions.clone();
-    versions.pop()?;
-    let before = *versions.last()?;
-    let origin = versions.first()?.batch;
-    let (_, body, bytes) = super::read::stored_of(act, document).ok()?;
+    versions.pop();
+    let (Some(&before), Some(origin)) = (versions.last(), versions.first().map(|first| first.batch)) else { return refuse(words::NO_SUCH_DOCUMENT, "the document the batch grew holds no version before it") };
+    let (_, body, bytes) = super::read::stored_of(act, document)?;
     let models: BTreeMap<String, String> = landed.models.into_iter().collect();
     let page = hex::encode(&item.to_stored());
     let turns: Vec<Turn> = stored_turns(&bytes).into_iter().take(before.turns as usize).enumerate().map(|(n, turn)| {
@@ -256,7 +257,7 @@ fn shrink(act: &Act, source: Id, item: Id, document: Id) -> Option<Batch> {
         Turn { speaker: turn.speaker.into_owned(), at_ms: turn.at_ms, text: turn.text.into_owned(), model: models.get(&segment).cloned(), segment }
     }).collect();
     let given = adapters::given_turns(String::new(), 0, body.label, &turns);
-    put_document(act, source, item, origin, &given, &[], versions).ok().map(|(_, put)| put)
+    Ok(Some(put_document(act, source, item, origin, &given, &[], versions)?.1))
 }
 
 /// The landed row of a document whose words stand as the source gives them, put again when the source now states
@@ -481,7 +482,7 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
                     }
                     counts.landed += 1;
                     held.insert(row.document);
-                    ItemRow { document: row.document, state: ItemState::Landed, batch: batch_id, before: None, older: row.chain() }
+                    ItemRow { document: row.document, state: ItemState::Landed, batch: batch_id, before: None, older: row.chain(), grew: false }
                 }
                 Err(_) => {
                     counts.known += 1;
@@ -534,7 +535,7 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
                     Some((row, _)) if grew => {
                         counts.superseded += 1;
                         grown += 1;
-                        before = Some(Earlier { document: row.document, batch: row.batch });
+                        before = Some(row.earlier());
                     }
                     Some((row, landed)) => {
                         counts.superseded += 1;
@@ -546,12 +547,12 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
                             let edited = act.memory().read_document(act.view, EntityId(row.document)).is_some_and(|text| Some(ContentHash::of(text.as_bytes())) != landed.map(|landed| landed.hash));
                             if !edited && let Ok(archived) = act.memory().archive(act.view, &writer, &document_key(row.document)) {
                                 batch = batch.and(archived);
-                                before = Some(Earlier { document: row.document, batch: row.batch });
+                                before = Some(row.earlier());
                             }
                         }
                     }
                 }
-                ItemRow { document, state: ItemState::Landed, batch: batch_id, before, older }
+                ItemRow { document, state: ItemState::Landed, batch: batch_id, before, older, grew }
             }
         };
         batch = act.put_item(batch, args.source, item, read, &row)?;
@@ -564,7 +565,7 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
             }
             counts.retracted += 1;
             // The retraction remembers the batch that had landed the row: its undo gives the row back to that batch.
-            let retracted = ItemRow { document: row.document, state: ItemState::Retracted, batch: batch_id, before: Some(Earlier { document: row.document, batch: row.batch }), older: row.chain() };
+            let retracted = ItemRow { document: row.document, state: ItemState::Retracted, batch: batch_id, before: Some(row.earlier()), older: row.chain(), grew: false };
             batch = act.put_item(batch, args.source, *item, Some(row), &retracted)?;
         }
     }
@@ -670,7 +671,7 @@ pub(crate) fn undo(act: &Act, args: BatchNamed) -> Result<Answer, Refusal> {
     }
     let writer = act.writer();
     let mut batch = Batch::new();
-    let mut archived = 0u32;
+    let (mut archived, mut kept_edited) = (0u32, Vec::new());
     for (item, row) in act.ledger(stated.source).into_iter().filter(|(_, row)| row.batch == args.batch) {
         // The fence: a version an erase took left no `import.landed`. Its item's row stays as it is (by it the
         // erased item does not land again from this source) and nothing is brought back in its place.
@@ -680,12 +681,16 @@ pub(crate) fn undo(act: &Act, args: BatchNamed) -> Result<Answer, Refusal> {
         let document = document_key(row.document);
         let mut older = row.older.clone();
         let next = match row.state {
-            // The batch grew the one document: it goes back to the version before, as the row of the batch before.
-            ItemState::Landed if row.before.as_ref().is_some_and(|before| before.document == row.document) => {
-                let Some(put) = shrink(act, stated.source, item, row.document) else { continue };
+            // The batch grew the one document (the row says so): it goes back to the version before, as the row of the
+            // batch before. A document a person changed since is left as he left it, and the answer names it.
+            ItemState::Landed if row.grew && row.before.is_some() => {
+                let Some(put) = shrink(act, stated.source, item, row.document)? else {
+                    kept_edited.push(row.document);
+                    continue;
+                };
                 batch = batch.and(put);
                 let before = row.before.clone().expect("checked above");
-                ItemRow { document: row.document, state: ItemState::Landed, batch: before.batch, before: older.pop(), older }
+                ItemRow { document: row.document, state: ItemState::Landed, batch: before.batch, before: older.pop(), older, grew: before.grew }
             }
             ItemState::Landed => {
                 if let Ok(moved) = act.memory().archive(act.view, &writer, &document) {
@@ -699,9 +704,9 @@ pub(crate) fn undo(act: &Act, args: BatchNamed) -> Result<Answer, Refusal> {
                 match earlier.map(|before| (before, act.memory().restore(act.view, &writer, &document_key(before.document)))) {
                     Some((before, Ok(restored))) => {
                         batch = batch.and(restored);
-                        ItemRow { document: before.document, state: ItemState::Landed, batch: before.batch, before: older.pop(), older }
+                        ItemRow { document: before.document, state: ItemState::Landed, batch: before.batch, before: older.pop(), older, grew: before.grew }
                     }
-                    _ => ItemRow { state: ItemState::Retracted, before: None, ..row.row.clone() },
+                    _ => ItemRow { state: ItemState::Retracted, before: None, grew: false, ..row.row.clone() },
                 }
             }
             // The batch retracted it: it comes back, as the row of the batch that had landed it, so that the undo
@@ -709,8 +714,8 @@ pub(crate) fn undo(act: &Act, args: BatchNamed) -> Result<Answer, Refusal> {
             ItemState::Retracted => match act.memory().restore(act.view, &writer, &document) {
                 Ok(restored) => {
                     batch = batch.and(restored);
-                    let landed_by = row.before.as_ref().filter(|before| before.document == row.document).map_or(row.batch, |before| before.batch);
-                    ItemRow { document: row.document, state: ItemState::Landed, batch: landed_by, before: older.pop(), older }
+                    let landed_by = row.before.clone().filter(|before| before.document == row.document);
+                    ItemRow { document: row.document, state: ItemState::Landed, batch: landed_by.as_ref().map_or(row.batch, |before| before.batch), before: older.pop(), older, grew: landed_by.is_some_and(|before| before.grew) }
                 }
                 Err(_) => continue,
             },
@@ -721,5 +726,5 @@ pub(crate) fn undo(act: &Act, args: BatchNamed) -> Result<Answer, Refusal> {
     }
     stated.state = BatchState::Undone;
     batch = batch.put(act.row(key, kinds::BATCH, &stated)?);
-    Ok(Answer { output: encode(&Undone { batch: args.batch, archived }), batch, ..Answer::default() }.ending_in(receipts::UNDONE))
+    Ok(Answer { output: encode(&Undone { batch: args.batch, archived, kept_edited }), batch, ..Answer::default() }.ending_in(receipts::UNDONE))
 }

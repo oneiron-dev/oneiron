@@ -12,7 +12,7 @@ use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, InnerCall, Pin, Undo, VerbDecl, Version};
 use pack_context_board::forms::{BuildArgs, Cell, CellValue, Count, FoldArgs, Folded, Frame, Part, SectionAnswer, SectionRequest, TypedRow, names as form};
 use pack_context_board::port;
-use pack_notes::forms::{PutArgs, PutOutput};
+use proofs_test_client::forms::{PutArgs, PutOutput};
 use core_gate::types::CallAnswer;
 use proofs_host::{Build, Vault};
 use serde::Serialize;
@@ -88,7 +88,7 @@ impl CompiledBody for Shelf {
         let request: SectionRequest = postcard::from_bytes(&postcard::from_bytes::<ActInput>(input).map_err(|_| refuses())?.args).map_err(|_| refuses())?;
         // On the state part: the notes at the call's place. On the query part: those of them that hold the last
         // word of the new message (a stand-in for a section that is read for the message).
-        let filter = Filter { kinds: vec![pack_notes::kinds::NOTE], inside: Some(cx.place), written: Window::ALWAYS };
+        let filter = Filter { kinds: vec![proofs_test_client::kinds::NOTE], inside: Some(cx.place), written: Window::ALWAYS };
         let text_of = |row: &core_pack_api::rows::store::Row| row.read::<RecordBody>().map(|body| body.text).unwrap_or_default();
         let asked_word = request.message.as_deref().and_then(|message| message.split_whitespace().last()).unwrap_or_default().trim_end_matches('?').to_string();
         let mut seen = core.memory().read_rows(view, &TABLE_RECORD, &filter, 0);
@@ -145,7 +145,7 @@ impl CompiledBody for Folder {
     }
 
     fn call(&self, _name: &Name, cx: &ActContext, view: &dyn View, _input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let filter = Filter { kinds: vec![pack_notes::kinds::NOTE], inside: None, written: Window::ALWAYS };
+        let filter = Filter { kinds: vec![proofs_test_client::kinds::NOTE], inside: None, written: Window::ALWAYS };
         let turns: Vec<RowKey> = core.memory().read_rows(view, &TABLE_RECORD, &filter, 0).into_iter().map(|seen| seen.key).collect();
         let args = postcard::to_allocvec(&FoldArgs { reader: None, run: run(), turns }).expect("plain data");
         let answer = match core.call_verb(&pack_context_board::verbs::FRAME_FOLD, &ActInput { args, ..ActInput::default() }.encode()) {
@@ -175,8 +175,8 @@ pub fn vault_with_a_folding_pack(fillers: &[(Name, Fills)]) -> Vault {
 }
 
 fn vault_of(fillers: &[(Name, Fills)], folds: bool) -> Vault {
-    let mut build = Build::default().with_pack(pack_context_board::declaration(), pack_context_board::body()).with_pack(pack_notes::declaration(), pack_notes::body());
-    let mut declarations = vec![pack_context_board::declaration(), pack_notes::declaration()];
+    let mut build = Build::default().with_pack(pack_context_board::declaration(), pack_context_board::body()).with_pack(proofs_test_client::declaration(), proofs_test_client::body());
+    let mut declarations = vec![pack_context_board::declaration(), proofs_test_client::declaration()];
     for (pack, fills) in fillers {
         let (declaration, body) = shelf(pack.clone(), *fills);
         build = build.with_pack(declaration.clone(), body);
@@ -224,7 +224,7 @@ pub fn switch_the_board_off(vault: &mut Vault) {
 
 /// The Owner writes a note at `place`; the key of its record.
 pub fn note(vault: &mut Vault, text: &str, place: Place) -> RowKey {
-    let put: PutOutput = vault.owner(pack_notes::verbs::PUT, &PutArgs { text: text.to_string() }, place);
+    let put: PutOutput = vault.owner(proofs_test_client::verbs::PUT, &PutArgs { text: text.to_string() }, place);
     record_key(RecordId(put.note))
 }
 

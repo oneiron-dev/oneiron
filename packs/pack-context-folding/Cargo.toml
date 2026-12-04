@@ -22,7 +22,7 @@ serde_json = { workspace = true }
 core-gate = { workspace = true }
 core-pack = { workspace = true }
 core-vault = { workspace = true }
-pack-notes = { path = "../pack-notes" }
+proofs-test-client = { path = "../../proofs/proofs-test-client" }
 pack-context-board = { path = "../pack-context-board" }
 pack-model-routing = { path = "../pack-model-routing" }
 proofs-host = { workspace = true }

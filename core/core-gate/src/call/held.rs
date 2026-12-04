@@ -609,7 +609,8 @@ pub(super) fn hold_act(gate: &mut Gate, read: &ReadState, f: &Flight, judged: &J
         clear: Vec::new(),
         keep_answer: None,
     };
-    match crate::commit::commit_call_at(gate, plan, times, f.request) {
+    // Need N4: the receipt of the hold says what made the words the ask is about, as the try keeps it at the hold.
+    match crate::commit::commit_made_with_at(gate, plan, times, Some(f.request), super::made_with::kept(&read.snapshot, f)) {
         Ok(done) => CallAnswer::Held { held: row.id, receipt: done.receipt },
         Err(r) => CallAnswer::Refused { refusal: r, receipt: None },
     }

@@ -48,6 +48,8 @@ pub mod outside {
     pub const MODEL_OFFERS: Name = Name::new("model.offers");
     /// The attempt whose answer the Gate does not keep: the agent's words leave with the agent (the lead's ERASE-1).
     pub const MODEL_ATTEMPT_FREE_UNKEPT: Name = Name::new("model.attempt.free.unkept");
+    // NAMES[persona]: the kit that fills a definition's persona hole.
+    pub const PERSONA_KIT_COMPILE: Name = Name::new("persona.kit.compile");
     /// The attempt's word when a request may have left and its answer is not at hand: do not send again without looking.
     pub const MODEL_NOT_CONFIRMED: Name = Name::new("model.not_confirmed");
 }
@@ -56,6 +58,9 @@ pub mod outside {
 pub mod words {
     use core_pack_api::base::register::Name;
     pub const ANSWERED: Name = Name::new("seatendpoint.answered");
+    /// The endpoint answered, and the definition names a persona hole that the kit filled with no row: the try ran
+    /// WITHOUT its person (a reader with a host, or a view that gave none of the person's rows).
+    pub const ANSWERED_WITHOUT_PERSON: Name = Name::new("seatendpoint.answered_without_person");
     /// The request left and the endpoint answered with nothing to hand on: a refusal of its own (a limit, a login, a
     /// server error) or an empty answer.
     pub const REFUSED_BY_ENDPOINT: Name = Name::new("seatendpoint.refused_by_endpoint");

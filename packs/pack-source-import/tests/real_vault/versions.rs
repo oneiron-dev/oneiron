@@ -124,3 +124,53 @@ fn the_erase_of_a_grown_document_takes_the_words_of_every_version() {
     vault.erase(&core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, document), home());
     assert_eq!((holding(&mut vault, b"every berth named"), holding(&mut vault, b"The pilot boards")), (Vec::<String>::new(), Vec::<String>::new()), "no row holds a word of either version");
 }
+
+/// One run of a standing source that gives only another session: the live session's document is retracted.
+fn import_other(vault: &mut Vault, source: Id) -> Ran {
+    run(vault, source, session_log(&LIVE[..2]).replace("\"s-1\"", "\"s-2\"").as_bytes(), Some("s-2"))
+}
+
+/// The undo of a batch that only brought a grown document back from the archive grows nothing back: after a
+/// retraction undone, the row names that batch with the grow's version before it, and the undo still archives the
+/// document whole (its versions and turns stand), never cuts it. The fact "this batch grew it" is the row's.
+#[test]
+fn undoing_a_batch_that_brought_a_grown_document_back_archives_it_and_cuts_nothing() {
+    let mut vault = installed();
+    let source = attach(&mut vault, Adapter::Shipped(Format::ClaudeCodeLog), true);
+    let first = import(&mut vault, source, 2);
+    let document = documents_of(&mut vault, first.batch)[0];
+    let grown = import(&mut vault, source, 4);
+    assert_eq!(grown.grown, 1);
+    import_other(&mut vault, source);
+    let back = import(&mut vault, source, 4);
+    assert_eq!((back.counts.landed, back.grown, documents_of(&mut vault, back.batch)), (1, 0, vec![document]), "back from the archive");
+    let retracted = import_other(&mut vault, source);
+    let _: Undone = vault.owner(verbs::BATCH_UNDO, &BatchNamed { batch: retracted.batch }, home());
+    assert_eq!(turns(&mut vault, document).turns.len(), 4, "the retraction undone: the grown document stands");
+    let undone: Undone = vault.owner(verbs::BATCH_UNDO, &BatchNamed { batch: back.batch }, home());
+    assert_eq!(undone.archived, 1, "the batch that brought it back: archived, not cut");
+    let again = import(&mut vault, source, 4);
+    assert_eq!((again.counts.landed, again.grown), (1, 0), "the four turns come back from the archive: nothing was cut");
+    assert_eq!(turns(&mut vault, document).turns.len(), 4);
+    assert_eq!(versions(&mut vault, document), [(1, Some(first.batch), 2), (2, Some(grown.batch), 4)]);
+}
+
+/// The undo of a grow never overwrites a person's later edit: the document a person edited after the batch grew it
+/// stays as he left it, and the undo says so (`Undone::kept_edited`), as a run that finds an edit grows nothing.
+#[test]
+fn undoing_a_grow_leaves_a_document_a_person_edited_since_and_says_so() {
+    use core_gate::core_body::part_a::memory::{EDIT_DOCUMENT, EditDocumentInput};
+    use core_pack_api::rows::memory::{EntityId, Source};
+    let mut vault = installed();
+    let source = attach(&mut vault, Adapter::Shipped(Format::ClaudeCodeLog), false);
+    let first = import(&mut vault, source, 2);
+    let document = documents_of(&mut vault, first.batch)[0];
+    let grown = import(&mut vault, source, 4);
+    let edit = EditDocumentInput { entity: EntityId(document), offset: 0, remove: 0, insert: "Checked by hand. ".into(), source: Source::UserStated, written_from: Vec::new() };
+    let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&edit).expect("plain data"), ..core_pack_api::ActInput::default() };
+    proofs_host::done(vault.owner_frame(EDIT_DOCUMENT, frame, home()), &EDIT_DOCUMENT);
+    let undone: Undone = vault.owner(verbs::BATCH_UNDO, &BatchNamed { batch: grown.batch }, home());
+    assert!(crate::fixtures::document(&mut vault, document).text.starts_with("Checked by hand."), "the person's edit stands");
+    assert_eq!(turns(&mut vault, document).turns.len(), 4, "the grown turns stand");
+    assert_eq!(undone.kept_edited, [document], "the undo says which document it left");
+}
