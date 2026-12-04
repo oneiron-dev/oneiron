@@ -1,4 +1,4 @@
-# pack-notes: notes of the first build
+# pack-notes: notes of the first build and of its mend run
 
 **Lines of Rust: 4,086, of which 1,046 are tests (3,040 of code; `tools/check_budget.py`), for 6,693 old lines of the pieces carried.**
 **`tools/crate_seconds.sh pack-notes`, ONE run on the builders' machine while other builds ran: check 4.19 s after a
@@ -16,11 +16,13 @@ Tests are in `tests/notes/` (one binary, a rooted vault through the base host an
 
 | # | Sentence | State | Test, or the need |
 | --- | --- | --- | --- |
-| 1 | `notes.create` writes one `notes.note` with its text as the first text of its document, no model, no other pack; `notes.find` by a word of its body; a second and a third note in the same place | PASSED | `gate::notes_create_writes_one_note_with_its_text_as_the_first_version_of_its_document_and_notes_find_finds_it_by_a_word_of_its_body_and_a_second_and_a_third_note_in_the_same_place_land_too` |
+| 1 | `notes.create` writes one `notes.note`, no model, no other pack; `notes.find` by a word of its body; a second and a third note in the same place | PASSED IN PART (this row) | `gate::notes_create_writes_one_note_with_its_text_as_the_first_version_of_its_document_and_notes_find_finds_it_by_a_word_of_its_body_and_a_second_and_a_third_note_in_the_same_place_land_too`: the text, the search, three notes in one place; and on the act's own receipt: no model made its words (`made_with` is none), it is a step of no other act (`outer` is none), and beside the Gate's own two rows of every call its commit changed one entity and its document, rows of Memory's, and no row of a pack. No verb of the pack declares a port it may call (`tests::the_declaration_pins_the_same_twice_and_every_undo_and_every_job_names_a_declared_verb`) |
+| 1 | ... with its text as the first version of its document | NOT PASSED | `G37-DOOR`: a body is given no read at a version today, so `BriefView::version` is none and nothing asserts it. When the door joins: assert that the view's version is the document's first |
 | 2 | After `notes.seal` a `documents.edit` lands on a new fork; after `documents.accept` the head has moved | NOT PASSED | G37 (its door for a body is not joined: `G37-DOOR`) and `document-editing`, which is not in this tree. The hook `notes.sealed_head` is declared and its rule proved on the forms of `document-editing` (`tests::fix_2401_an_edit_of_a_sealed_notes_head_is_stopped_and_an_edit_of_its_fork_and_of_an_unsealed_note_continue`); it STOPS an edit of a sealed head and names the fork verbs: a hook cannot open a fork (section 5) |
-| 3 | A pad: open, three lines (keep, scratch, unmarked); `notes.review.next` gives the keep and the unmarked line, not the scratch line; the filler of `board.section` answers the newest lines whole | PASSED without the seal at the try's end | `gate::a_pad_takes_a_keep_a_scratch_and_an_unmarked_line_and_the_filler_of_board_section_answers_the_newest_lines_whole_and_after_its_seal_notes_review_next_gives_the_keep_line_and_the_unmarked_line_and_not_the_scratch_line` (the frame is built by the board's own `board.frame.peek`) |
+| 3 | A pad: open, three lines (keep, scratch, unmarked); `notes.review.next` gives the keep and the unmarked line, not the scratch line; the filler of `board.section` answers the newest lines whole | PASSED without the seal at the try's end | `gate::a_pad_takes_a_keep_a_scratch_and_an_unmarked_line_and_the_filler_of_board_section_answers_the_newest_lines_whole_and_after_its_seal_notes_review_next_gives_the_keep_line_and_the_unmarked_line_and_not_the_scratch_line`. The board's part can fail: with `notes.pad.newest_whole` set to 2 and three lines, the two newest come whole and the oldest as a title of its first words, before them, and not whole |
 | 3 | ... the pad is sealed in the commit that ends the try | NOT PASSED | G89. The test seals the pad with its writer's own `notes.seal` |
-| 4 | A diary: nobody but its writer is given it by the lists, the search and the view; with the Grant of `notes.diary.read` and a reason the read lands and the author reads the record; without a reason `notes.reason_missing` | PASSED | `gate::a_diary_is_given_to_nobody_but_its_writer_and_with_the_grant_notes_diary_read_and_a_reason_the_read_lands_and_the_author_reads_the_notes_read_record_and_without_a_reason_it_ends_in_notes_reason_missing` |
+| 4 | A diary: nobody but its writer is given it by the lists, the search and the view; with the Grant of `notes.diary.read` and a reason the read lands and the author reads the record; without a reason `notes.reason_missing` | PASSED FOR THIS PACK'S OWN READS ONLY | `gate::a_diary_is_given_to_nobody_but_its_writer_and_with_the_grant_notes_diary_read_and_a_reason_the_read_lands_and_the_author_reads_the_notes_read_record_and_without_a_reason_it_ends_in_notes_reason_missing`. WHO IS CUT BY WHOM: `notes.list`, `notes.find`, `notes.brief.view`, `notes.archived.view`, the pad's verbs and a note named as a source are cut to the writer by this pack's body (the row's stamp against the caller). The core cuts nothing here |
+| 4 | ... nobody but its writer is given a diary by ANY read of the vault | NOT PASSED | NOTE-N9 (`NEED-NOW`). A note is stored at the call's place at Memory's level `private`, whatever its kind's level says: the stored row does not say "writer only". Memory's own read and every other pack's view give a diary, a pad and a reflection to every reader of the place who holds the read power, and to the Owner. Today's core has no place and no reader rule that one person alone reads (a place has four axes and none is a person; the reader rules are `AnyoneInThePlace`, `SubjectAndOwner`, `ReadersOfSources`; the level `SEALED` is opened by the Owner, not by the writer) |
 | 4 | ... the vault's Owner with no Grant reads nothing | NOT PASSED for `notes.diary.read` itself | NOTE-N6: the Owner's role holds every power, so his own read with a reason lands with no Grant that names the verb. It is recorded and the author reads it (asserted in the same test). The lists, the search and the view give him nothing |
 | 4 | ... with `notes.diary.read_review` on, the author is asked first | NOT PASSED | NOTE-N4: a read never waits, no ask is addressed to one named person, and another person's value of a key is not read from the reader's act. The key is not declared |
 | 5 | A brief cites a claim; the claim is superseded: stale; a narrower reader: hidden; an edit across the cited span: a claim proposal, the text unchanged | NOT PASSED | `G37-DOOR` (`notes.cite` makes the real call, `read_at` at the pinned version, and is refused today: a body is given no read at a version), G45, NOTE-N8. Built and unproved through the host: `notes.cite`, `notes.uncite`, the resolution in `notes.brief.view` over the pure rule `brief_citation::citation_shown`; the span rule is `brief_citation::edit_crosses_cited_span` |
@@ -28,7 +30,8 @@ Tests are in `tests/notes/` (one binary, a rooted vault through the base host an
 | 6 | ... and back after `notes.restore` | PASSED for `notes.list` and `notes.brief.view`; NOT PASSED for `notes.find` | Memory's restore owes the index entries (the core's needs ENTRES-N5, LENS-N5) |
 | 6 | ... `notes.tombstone.review` leaves an ask with the owner | NOT PASSED as an ask of Check-in | NOTE-N7. The proposal is a mark on the note's aged row, made once for one archive, and the Owner reads it with `notes.tombstone.proposed` (asserted) |
 | 6 | (two machines) | NOT PASSED | Memory's archive mark stays on the machine that set it (the brief, section 5, "NEW"): two machines do not agree that a note is archived |
-| 7 | A second reader who may not see the note's place gets nothing from `notes.list`, `notes.find`, `notes.brief.view`; a note with no usable placement matches no selection | PASSED | `gate::a_second_reader_who_may_not_see_the_notes_place_gets_nothing_from_notes_list_notes_find_and_notes_brief_view_and_a_note_with_no_usable_placement_matches_no_selection` |
+| 7 | A second reader who may not see the note's place gets nothing from `notes.list`, `notes.find`, `notes.brief.view`; a note with no usable placement matches no selection | PASSED | `gate::a_second_reader_who_may_not_see_the_notes_place_gets_nothing_from_notes_list_notes_find_and_notes_brief_view_and_a_note_with_no_usable_placement_matches_no_selection`. WHO IS CUT BY WHOM: a reader without the power by the Gate (`grant.missing_power`); a reader at another place by the core's view (Scope gives him no row of the note's place: this holds for Memory's own reads too); the Owner asking at another place by the body's cut to the call's place |
+| 7 | ... a second reader who MAY see the place and is not the writer of a writer-only note | NOT PASSED beyond this pack's reads | NOTE-N9, as in sentence 4: cut by this pack's reads only; Memory's own read gives a diary to every reader of the place |
 | 8 | Erase a note: its reviews (and its seal) are gone in the erase's commit, and no kept answer of a read holds its words | PASSED, with the body switched off | `owed::with_the_body_switched_off_an_erase_of_a_note_takes_its_words_its_seal_and_its_review_from_every_stored_row_and_no_kept_answer_of_a_read_holds_its_words` |
 | 8 | ... its citations | NOT PASSED | No citation can be written today (`G37-DOOR`). The kind is in the note's `erased_with` and keyed under the note's id, as the seal and the review are |
 | 8 | ... its read records | NOT PASSED | NOTE-N5: the record is the Gate's own row, keyed by the act. It stays (section 3) |
@@ -76,11 +79,46 @@ writes no second note (the old title reservation is dropped: two notes may carry
 writer (FIX 9748); a pinned line is the section's floor (FIX 8146); a seal is set once (FIX 2401) and names no one
 (FIX 3520); a write answers no words.
 
+## 2b. The mend run of the second reading (what changed, and the departures from the brief)
+
+- AN ARCHIVED NOTE'S WORDS HAVE ONE DOOR, AND IT IS RECORDED (old `crates/oneiron/src/note/archive_read.rs`, FIX 2419).
+  `notes.brief.view` answers `notes.archived` for an archived note and names `notes.archived.view`: the same view,
+  declared `.logged_in(notes.read_record)`, so the Gate leaves one row per served read. `notes.tombstone.review`
+  counts those rows with the diary's: a note read since its archive is not proposed
+  (`gate::fix_2419_a_note_read_from_the_archive_with_notes_archived_view_is_recorded_and_is_not_proposed_for_deletion_and_a_read_of_a_live_note_is_not_recorded`).
+  No read of a live note is recorded for this: `notes.archived.view` refuses a live note. The one other answer that
+  holds a word of an archived note is the TITLE in `notes.tombstone.proposed`: it is the Owner's reading of the
+  proposal itself, comes after the proposal was made, and is not recorded.
+- THE HOOK FAILS SHUT. A call of `documents.edit` or `documents.write_whole` that does not read as this pack's copy of
+  the form, to its last byte, is skipped with the declared word `notes.edit_unreadable`
+  (`tests::a_call_of_documents_edit_or_documents_write_whole_that_the_hook_cannot_read_is_skipped_with_notes_edit_unreadable_and_never_continued`).
+  The copies are the SECOND issue of `document-editing`'s names (`sources` last), marked `// NAMES[document-editing]`.
+  THE FIRST LINE OF THE NEXT RUN after `document-editing` lands: name it as a dev-dependency and compare the two
+  forms byte for byte with its own types (encode with its type, read with this copy, and back).
+- "HOW SURE" IS NEVER MADE UP. A citation shows the lowest sureness of its cited claims as read now
+  (`brief_citation::lowest_sureness`, with its test of two claims of unlike sureness). Memory's claim row states
+  belief and approval and no sureness, so the view answers no value today (NOTE-N10).
+- `notes.review.record` refuses a note whose extraction in force keeps the Dreamer out (asserted in sentence 3's test).
+- DEPARTURES FROM THE BRIEF, both kept: (1) the seal is a row of the pack's own table `notes.seal`
+  (`<note>/seal`), where the brief says "a field of the row": Memory hands a body no write of an entity's fields
+  alone, and a second `put_entity` would write the note's text again. (2) `notes.aged` (`<note>/aged`) is a table the
+  brief does not name: when the job archived the note, when a person took it back, when its deletion was proposed.
+  It declares no reader rule (ids and moments only; read by the pack's own job while its note is archived). Both are
+  in the note's `erased_with`.
+- THE PAD'S COST PER LINE: each `notes.pad.line` and `notes.pad.mark` reads the pad's whole text and writes the whole
+  document again, so a pad of n lines costs O(n^2) bytes over its run (the old pad was a side table). Not measured.
+  One `documents.edit` at the end anchor replaces it when `document-editing` joins.
+- THE PAD'S RUN is the caller's word from the input (CHOICE[NOTE-5]): the act's context carries no run, so nothing ties
+  a pad to the caller's own wake (NOTE-N11). A pad is cut by its writer alone.
+- `notes.diary.reads` and the review scan every recorded read of the vault once per call: the Gate keys a logged row
+  by the act (NOTE-N5 asks for the key under the note).
+
 ## 3. What stays after an erase of a note, and why
 
 - No word of the note, its title or its tags, in any stored row (proved by the scan of every stored row).
-- The Gate's row of each recorded read of it (`notes.read_record`): the reader, the moment, and what was asked: the
-  note's id and the READER's own reason. It is the Gate's row, keyed by the act; a pack cannot key it under the note
+- The Gate's row of each recorded read of it (`notes.read_record`), of both recorded reads: for `notes.diary.read`
+  the reader, the moment, and what was asked: the note's id and the READER's own reason; for `notes.archived.view`
+  the reader, the moment and the note's id, nothing else. It is the Gate's row, keyed by the act; a pack cannot key it under the note
   or delete it in the erase's commit (NOTE-N5).
 - The row of a registered kind (`notes.kind`: the kind's name, the name shown to people, its defaults): it hangs on no
   note and holds no note's content.
@@ -103,7 +141,7 @@ writer (FIX 9748); a pinned line is the section's floor (FIX 8146); a seal is se
 - No list of a claim's briefs ("a changed claim finds its briefs"): citations are keyed under their note.
 - An override of a note's defaults is set at its birth only (FIX 2418's "who may" then needs no rule).
 - The receipt words of the brief (`created`, `sealed`, ...) are not declared: no code ends in one.
-- `notes.kind.level`: `writer_only` cuts the lists, the search and the view to the writer; `explicit_only` is given
+- `notes.kind.level` does not say where a note is PUT (NOTE-N9): `writer_only` cuts this pack's lists, search and views to the writer; `explicit_only` is given
   only when the kind is named; `relationship` and `vault` differ in nothing here (the place of a note is the call's).
 - A kind is a row at the place it was registered at: a reader outside that place does not know it.
 - Two machines: the archive mark, a value at a kind's row and a job on the home machine stay on one machine.
@@ -139,7 +177,7 @@ notes-b6 | CHOICE | light | The monthly review's cadence is 30 days (a period), 
 `NAMES.md` of this build (in the builder's job folder, published by the lead) holds every form. In short: the kind
 `notes.note` (an Entity with a text document in `memory.entity`; its `fields`: `kind`, `tags`, `about`, `run`, and the
 note's own overrides); `notes.create` (a brief is the registered kind `brief`), `notes.find`, `notes.list`,
-`notes.brief.view` (the read of any note's text), `notes.cite`, `notes.uncite`, `notes.seal`, `notes.archive`,
+`notes.brief.view` (the read of any LIVE note's text; an archived note answers `notes.archived` and is read with `notes.archived.view`, a recorded read), `notes.cite`, `notes.uncite`, `notes.seal`, `notes.archive`,
 `notes.restore`, `notes.kind.register`; for the Dreamer `notes.review.next` and `notes.review.record` (in no role
 preset: the calling pack asks for both in its own Grant). The entries that fill `board.section` and `artifacts.kind`
 are named by the pack name `notes` (the board's `BuildArgs::filler`; the artifacts pack's key `artifacts.kind.fillers`,
