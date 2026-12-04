@@ -140,7 +140,7 @@ fn a_rows_erase_takes_its_delete_mark_with_it_on_the_writer_and_on_a_peer() {
     assert!(text(&b).is_none() && matches!(core_memory::mark_of(&b.view(), &note), Some(core_memory::Mark::Erased { .. })), "the erase reached the peer");
     assert_eq!(mark(&b), None, "and took the delete mark with it there too");
 
-    let _ = b.take(&v, mid("a"), &mark_unit("a", 20, true));
+    b.take(&v, mid("a"), &mark_unit("a", 20, true)).expect("a late delete mark is taken in as nothing, not refused");
     assert_eq!(mark(&b), None, "a late delete mark does not land beside the erase");
 }
 

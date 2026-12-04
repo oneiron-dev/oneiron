@@ -116,6 +116,8 @@ pub(crate) enum AnyMark {
 
 /// Replica's delete mark of a row outside Memory's tables. It holds the moment and how it is ordered
 /// against a row at its key: never the row's kind, its place below the world, its body or a hash of them.
+/// Its own key is made of the row's key, so it keeps that key until the row's erase takes the mark with it
+/// (`reach::delete_mark_an_erase_takes`); a mark of a row never written again is never dropped.
 ///
 /// `by_stamp` false (every mark stored with no such field, and [`mark_delete`]'s): the row is removed
 /// and never made again by a later arrival, for good (RP-3).
@@ -294,8 +296,9 @@ pub struct TravellingDeletes {
     /// The body's batch with Replica's delete marks joined: the door applies THIS batch.
     pub batch: core_rows::store::Batch,
     /// The least moment the commit's stamp may carry: the moment handed, or one past the delete mark
-    /// ordered by stamps that stands at a key the batch puts a row under. The door stamps the commit
-    /// with it. Stamped earlier, a row written again after its delete (in the same millisecond, or on a
+    /// ordered by stamps that stands at a key the batch puts a row under, or one past the row held at
+    /// such a key where the kind is joined by its later stamp, whichever is latest. The door stamps the
+    /// commit with it. Stamped earlier, a row written again after its delete (in the same millisecond, or on a
     /// machine whose clock is behind the one that deleted) would be ordered before the mark and taken
     /// away on every machine.
     pub stamp_from: core_rows::scope::Moment,
@@ -307,12 +310,14 @@ pub struct TravellingDeletes {
 /// moment the commit is stamped from ([`TravellingDeletes`]). `view` is the Store's whole snapshot,
 /// never an act's narrowed view; `at` is the recording moment of the commit.
 ///
-/// THE DELETE THAT TRAVELS. The mark of a row whose kind is joined by its later stamp (a plain row, an
-/// entity, a kind not known here) is ordered by stamps ([`DeleteMark`]): the row is gone on every
-/// machine, and a row written again later under the same key stands on every machine. Its moment is
+/// THE DELETE THAT TRAVELS. The mark of a row whose kind is KNOWN here to be joined by its later stamp
+/// (a plain row, an entity) is ordered by stamps ([`DeleteMark`]): the row is gone on every machine, and
+/// a row written again later under the same key stands on every machine. Its moment is
 /// the later of `at` and the stamp of the row deleted, so it covers the row it saw on a machine whose
-/// clock is behind. The mark of a row whose kind is joined by identity (a record of a pack's own table)
-/// keeps the key out for good. The delete itself and its expectation stay as the body wrote them. A
+/// clock is behind. The mark of a row whose kind is joined by identity (a record of a pack's own table),
+/// or whose kind is not known here, keeps the key out for good. Beside each mark the batch takes out the
+/// row's lineage, archive mark and index entries, as the mark does on a peer; an erase mark of Memory's in
+/// the batch takes Replica's delete mark of its row with it. The delete itself and its expectation stay as the body wrote them. A
 /// row of a kind that stays on one machine gets no mark. A row the same batch puts again after its
 /// delete stands when the batch has landed (new large bytes for a row are given that way): no mark.
 ///
