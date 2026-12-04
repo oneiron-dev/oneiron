@@ -28,6 +28,10 @@ fn an_agent_takes_the_line_of_a_turn_a_second_finds_it_held_and_takes_it_after_t
     let again: Claimed = owner(&mut vault, verbs::CLAIM, &claim(&turn, first));
     assert_eq!(again, claimed, "the holder's second claim answers the same");
     assert_eq!(who(&mut vault, std::slice::from_ref(&turn)).awaiting, vec![AwaitedSeen { turn: claimed.once_for.turn, holder: Some(first) }]);
+    // A member of the room's place, who reads the turn, reads who holds its line.
+    let member = vault.let_in("a member of the room's place", Some(home()));
+    let told: Who = proofs_host::decode(&proofs_host::done(vault.call_as(&member.key, verbs::WHO, &WhoArgs { room: room(), thread: None, turns: vec![turn.clone()] }, home()), &verbs::WHO).0);
+    assert_eq!(told.awaiting, vec![AwaitedSeen { turn: claimed.once_for.turn, holder: Some(first) }], "a member who reads the turn reads its line");
     assert_eq!(rows_of_the_pack(&mut vault)[0], 1, "one claim row: the refused claim and the second claim wrote none");
 
     let stranger = refused(answer_of(&mut vault, verbs::RELEASE, &ReleaseArgs { room: room(), thread: None, turn: turn.clone(), agent: second, generation: 1 }));
