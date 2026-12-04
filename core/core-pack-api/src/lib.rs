@@ -33,6 +33,9 @@ pub use core_rows as rows;
 /// Need G37: the handles of a text document (`document::{DocumentId, Version, OpId, TextCursor, DocumentOp}`); the calls
 /// are `rows::memory::MemoryCalls::{read_at, read_many_at, edit, fork_at, import}`.
 pub use core_rows::document;
+/// Need G48: the declared layout of a document (`layout::{DocumentLayout, ContainerId, LayoutOp, LayoutChange, LayoutRead}`),
+/// declared by `rows::store::KindDecl::document_layout`.
+pub use core_rows::layout;
 
 pub use body::{
     ActContext, ActInput, ActRun, Amount, Answer, ArmMove, AskedToRead, EnqueueWork, NextMove, WorkAbout, ChildPick, ReadLogged, WorkTry, AttachmentEvidence, Audience, BoundEnvelope, CompiledBody, CoreCalls,
