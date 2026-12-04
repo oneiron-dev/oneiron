@@ -27,7 +27,7 @@ no part: the seat cannot tell an agent with no rows from rows it is not shown. T
 `a_persona_hole_that_cannot_be_filled_ends_the_try_and_no_request_leaves`,
 `the_kit_this_seat_asks_and_reads_is_personas_kit_byte_for_byte`,
 `a_kit_is_the_second_system_part_and_its_situation_is_the_names_of_the_try`. 31 tests now (13 pure, 18 in a vault);
-100 lines of code added (47 of them forms spelt again), 93 of tests.
+92 lines of code added, net (48 of them forms spelt again), 88 of tests.
 
 ## What it is
 A filler of `dispatch.seat`. One try = read the agent's definition (`agentdef.get`), take the ONE slug it names first in
