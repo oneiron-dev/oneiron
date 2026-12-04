@@ -37,6 +37,19 @@ fn a_member_holds_no_drop_and_the_drop_is_declared_one_way_delete_items() {
     let drop = decl.verbs.iter().find(|verb| verb.name == verbs::DROP).expect("the drop");
     let shown = format!("{drop:?}");
     assert!(shown.contains("OneWay") && shown.contains("checkin.class.delete_items"), "{shown}");
+    assert_eq!(drop.losses, vec![core_pack_api::decls::setting::Loss::DataWithNoCopy], "the drop declares the loss of data with no copy");
+}
+
+/// A save that stops with no fresh list of unsaved paths leaves none of an older save's: the drop's receipt then
+/// says `Lost::NotKnown`, never a shorter list read as the whole.
+#[test]
+fn a_save_that_stops_with_no_fresh_list_leaves_no_older_list_of_unsaved_paths() {
+    use crate::forms::{AreaRow, AreaState};
+    let mut area = AreaRow { area: id("area"), repository: id("repository"), commit: id("commit"), form: keys::FORM_FILES.into(), task: id("task"), held_by_try: id("try"), went_on_from: None, state: AreaState::Saving, change: Some(id("change")), saved: Vec::new(), unsaved: Some(vec!["src/old.rs".into()]), opened_at: core_pack_api::rows::scope::Moment::default(), machine: None };
+    body::keep(&mut area, &words::SAVE_FAILED, None);
+    assert_eq!((area.state.clone(), area.unsaved.clone()), (AreaState::Kept { why: words::SAVE_FAILED.as_str().to_owned() }, None));
+    body::keep(&mut area, &words::SAVE_FAILED, Some(vec!["src/new.rs".into()]));
+    assert_eq!(area.unsaved, Some(vec!["src/new.rs".to_owned()]));
 }
 
 /// The start of `tasks.get`'s answer reads as the real pack writes it: the try and its holder.

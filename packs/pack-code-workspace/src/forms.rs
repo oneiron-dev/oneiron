@@ -82,10 +82,20 @@ pub struct ListArgs {
     pub repository: Id,
 }
 
-/// One area by its id: the input of `workspace.read`, `workspace.save`, `workspace.close` and `workspace.drop`.
+/// One area by its id: the input of `workspace.read` and `workspace.drop`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AreaRef {
     pub area: Id,
+}
+
+/// `workspace.save` and `workspace.close`: the area, and the try of its task the caller acts as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldAreaRef {
+    pub area: Id,
+    /// NEED[CWS-N2]: the act's context names no try, so the try is the CALLER'S WORD. Refused when it is not the
+    /// area's try, or not the open try of the area's task that this caller holds; a run that names another try of
+    /// its own person is not told apart from that try until the core names the try in the act.
+    pub acting_as: Id,
 }
 
 /// `workspace.open`: an area of `repository` at `commit`, for the open try of `task` that the caller holds.
@@ -101,6 +111,9 @@ pub struct OpenArgs {
 pub struct AdoptArgs {
     pub area: Id,
     pub task: Id,
+    /// NEED[CWS-N2]: the NEW try the caller acts as, on the caller's word: refused unless it is the task's open
+    /// try, held by this caller, and not the try the area was held by.
+    pub acting_as: Id,
 }
 
 /// The answer of `workspace.open`, `workspace.adopt` and `workspace.close`.

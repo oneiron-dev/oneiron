@@ -13,7 +13,7 @@ use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Decla
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::forms::{AdoptArgs, AreaNamed, AreaRead, AreaRef, AreaRow, AreaState, ChangedRequest, ChangedSince, Dropped, LayRequest, Laid, ListArgs, Lost, OpenArgs, ReadBackAnswer, ReadBackRequest, Saved, Salvaged};
+use crate::forms::{AdoptArgs, AreaNamed, AreaRead, AreaRef, AreaRow, AreaState, ChangedRequest, ChangedSince, Dropped, HeldAreaRef, LayRequest, Laid, ListArgs, Lost, OpenArgs, ReadBackAnswer, ReadBackRequest, Saved, Salvaged};
 use crate::leaned::{CODE_CHANGE_OPEN, ChangeNamed, ChangeOpenArgs, TASKS_GET, TaskHeld, TaskRef};
 use crate::{PACK, declaration, keys, kinds, port, save_plan, verbs, words};
 
@@ -81,6 +81,13 @@ fn answer<T: Serialize>(output: &T, batch: Batch, word: Option<Name>) -> Result<
         Some(word) => answer.ending_in(word),
         None => answer,
     })
+}
+
+/// A save that stopped keeps the area with the reason, and the unsaved paths of THIS save: `None` when it has no
+/// fresh list, so a drop's receipt says `Lost::NotKnown` and never an older, shorter list.
+pub(crate) fn keep(area: &mut AreaRow, why: &Name, unsaved: Option<Vec<String>>) {
+    area.state = AreaState::Kept { why: why.as_str().to_owned() };
+    area.unsaved = unsaved;
 }
 
 /// How a save ended. `Stopped`: the reason word, and the paths left unsaved as far as the filler named them; a
@@ -153,11 +160,12 @@ impl Act<'_> {
         }
     }
 
-    /// The caller holds the area: the try that holds it is its task's open try, and the caller holds that try.
-    fn caller_holds(&self, area: &AreaRow) -> Result<(), Refusal> {
+    /// The caller holds the area as the try it names: that try is the area's, it is its task's open try, and the
+    /// caller holds it. NEED[CWS-N2]: the try is the caller's word; the act's context names none.
+    fn caller_holds(&self, area: &AreaRow, acting_as: Id) -> Result<(), Refusal> {
         match self.open_try(area.task, None) {
-            Some(Some((holder, attempt))) if holder == self.cx.actor.id && attempt == area.held_by_try => Ok(()),
-            _ => Err(Refusal::new(words::HELD_BY_ANOTHER, "the area is held by another try: only the holder of the open try it names may save or close it")),
+            Some(Some((holder, attempt))) if holder == self.cx.actor.id && attempt == area.held_by_try && acting_as == attempt => Ok(()),
+            _ => Err(Refusal::new(words::HELD_BY_ANOTHER, "the area is held by another try: only the holder of the open try it names, acting as that try, may save or close it")),
         }
     }
 
@@ -226,7 +234,7 @@ impl Act<'_> {
             return Err(invalid("only a kept area is taken over: its try has ended and it was not deleted"));
         }
         let Some(Some((holder, attempt))) = self.open_try(a.task, None) else { return Err(Refusal::new(words::NO_OPEN_TRY, "a kept area is taken by an open try of its task: the task has none here")) };
-        if holder != self.cx.actor.id || attempt == area.held_by_try {
+        if holder != self.cx.actor.id || attempt == area.held_by_try || a.acting_as != attempt {
             return Err(Refusal::new(words::NO_OPEN_TRY, "a kept area is taken by the holder of a NEW open try of its task"));
         }
         area.went_on_from = Some(area.held_by_try);
@@ -237,12 +245,12 @@ impl Act<'_> {
 
     /// The save, by the holder: the filler names what changed since the commit the area was opened at; the paths
     /// not yet saved are read back and written as forks under the area's ONE change. `close` then ends the area.
-    fn save_or_close(&self, a: AreaRef, close: bool) -> Result<Answer, Refusal> {
+    fn save_or_close(&self, a: HeldAreaRef, close: bool) -> Result<Answer, Refusal> {
         let (read, mut area) = self.area(a.area)?;
         if matches!(area.state, AreaState::Closed | AreaState::Dropped) {
             return Err(invalid("the area has ended"));
         }
-        self.caller_holds(&area)?;
+        self.caller_holds(&area, a.acting_as)?;
         let (batch, word) = self.end_or_keep(&read, &mut area, close)?;
         if close {
             answer(&AreaNamed { area: area.area }, batch, Some(word))
@@ -264,10 +272,7 @@ impl Act<'_> {
                 words::SAVED
             }
             SaveEnd::Stopped { why, unsaved } => {
-                area.state = AreaState::Kept { why: why.as_str().to_owned() };
-                if unsaved.is_some() {
-                    area.unsaved = unsaved;
-                }
+                keep(area, &why, unsaved);
                 words::KEPT
             }
         };
@@ -357,7 +362,7 @@ impl Act<'_> {
             // never refuses the whole job, which would stop the salvage of every other area at every run.
             let ended = match keep_why {
                 Some(why) => {
-                    area.state = AreaState::Kept { why: why.as_str().to_owned() };
+                    keep(&mut area, &why, None);
                     self.put(&area, Some(&read)).map(|put| (put, words::KEPT))
                 }
                 None => self.end_or_keep(&read, &mut area, true),

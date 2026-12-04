@@ -22,6 +22,9 @@ core-gate = { workspace = true }
 core-pack = { workspace = true }
 core-vault = { workspace = true }
 core-secret = { workspace = true }
+# The drop's ask: a member given `workspace.drop` by name, the Owner's yes and his no.
+core-grant = { workspace = true }
+core-checkin = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
 # The real packs this one leans on: `tasks` holds the try that holds an area; `code` holds the repository and the change.

@@ -5,7 +5,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::grant::{powers, roles};
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, GrantAsked, PlaceFrom, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, WorkDecl, Words};
 
@@ -27,10 +27,13 @@ pub fn declared_verbs() -> Vec<VerbDecl> {
         // CHOICE[CWS-9]: the undo of `workspace.adopt` is `workspace.close` (the design names no verb).
         write(verbs::ADOPT, "adopt", "area_named", verbs::CLOSE),
         // The save's forks are under one change of `code-history`: its withdrawal undoes them.
-        filler_calls(write(verbs::SAVE, "area_ref", "saved", leaned::CODE_CHANGE_OPEN_UNDO)),
-        filler_calls(write(verbs::CLOSE, "area_ref", "area_named", verbs::OPEN)),
+        filler_calls(write(verbs::SAVE, "held_area_ref", "saved", leaned::CODE_CHANGE_OPEN_UNDO)),
+        // The brief's undo of a close is `workspace.open`: it gives back a NEW area at the same commit, whose save
+        // goes on under the closed area's saved change; never the closed row itself. A close loses nothing: an area
+        // whose save could not be done is not closed but kept with the reason (`end_or_keep`).
+        filler_calls(write(verbs::CLOSE, "held_area_ref", "area_named", verbs::OPEN)),
         // Data with no copy: Check-in asks for the class `delete_items`; the answer names paths and is not kept.
-        VerbDecl { answer_not_kept: true, ..at_input(VerbDecl::write(verbs::DROP, form("area_ref"), form("dropped"), DELETE_ITEMS, Undo::OneWay, &[EFFECT_UNSAVED_DELETED])) },
+        VerbDecl { answer_not_kept: true, losses: vec![Loss::DataWithNoCopy], ..at_input(VerbDecl::write(verbs::DROP, form("area_ref"), form("dropped"), DELETE_ITEMS, Undo::OneWay, &[EFFECT_UNSAVED_DELETED])) },
         filler_calls(VerbDecl::write(verbs::SALVAGE, form("salvage"), form("salvaged"), REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS])),
         filler_calls(VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(verbs::FILL, form("work_try"), form("laid"), STANDING_GRANT_WORK, Undo::Unstated, &[EFFECT_ROWS]) }),
     ]

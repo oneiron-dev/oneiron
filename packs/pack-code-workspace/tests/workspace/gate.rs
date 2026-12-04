@@ -1,7 +1,7 @@
 //! The sentences of the gate (the brief, section 6), each test named for the part of its sentence it proves.
 
 use crate::*;
-use pack_code_workspace::forms::{AdoptArgs, AreaRef, AreaState, Dropped, Lost};
+use pack_code_workspace::forms::{AdoptArgs, AreaRef, AreaState, Dropped, HeldAreaRef, Lost};
 use pack_code_workspace::words;
 
 /// The reason a kept area names.
@@ -38,18 +38,39 @@ fn sentence_4_a_second_try_that_calls_workspace_save_on_an_area_it_does_not_hold
     let mut vault = vault();
     let (repository, commit) = repository(&mut vault);
     let member = vault.let_in("a member", Some(home()));
-    let (task, _) = a_try(&mut vault, Some(&member.key), "the member's work");
+    let (task, held) = a_try(&mut vault, Some(&member.key), "the member's work");
     let area = open(&mut vault, Some(&member.key), repository, commit, task);
     // First: the holder's own save is let through (it is kept, because no filler can say what changed).
-    let own = call(&mut vault, Some(&member.key), verbs::SAVE, &AreaRef { area }, home());
+    let own = call(&mut vault, Some(&member.key), verbs::SAVE, &HeldAreaRef { area, acting_as: held }, home());
     assert!(matches!(own, CallAnswer::Done { .. }), "the holder saves: {own:?}");
-    // A second person with an open try of their own (another task) is refused on this area.
+    // A second person with an open try of their own (another task) is refused on this area, naming their try or
+    // naming the holder's.
     let second = vault.let_in("a second member", Some(home()));
-    let _ = a_try(&mut vault, Some(&second.key), "the second member's work");
-    let theirs = call(&mut vault, Some(&second.key), verbs::SAVE, &AreaRef { area }, home());
-    assert_eq!(refused_word(&theirs), words::HELD_BY_ANOTHER.to_string());
+    let (_, theirs) = a_try(&mut vault, Some(&second.key), "the second member's work");
+    for acting_as in [theirs, held] {
+        let saved = call(&mut vault, Some(&second.key), verbs::SAVE, &HeldAreaRef { area, acting_as }, home());
+        assert_eq!(refused_word(&saved), words::HELD_BY_ANOTHER.to_string());
+    }
     // So is the Owner, who holds no try of that task.
-    assert_eq!(refused_word(&call(&mut vault, None, verbs::SAVE, &AreaRef { area }, home())), words::HELD_BY_ANOTHER.to_string());
+    assert_eq!(refused_word(&call(&mut vault, None, verbs::SAVE, &HeldAreaRef { area, acting_as: held }, home())), words::HELD_BY_ANOTHER.to_string());
+}
+
+/// One person holds two tries (of two tasks); the second try's save that names itself is refused. NEED[CWS-N2]:
+/// the try is the caller's word, so this proves the honest run of one person, not one that names the other try.
+#[test]
+fn sentence_4_one_person_with_two_tries_whose_second_try_saves_naming_itself_gets_workspace_held_by_another() {
+    let mut vault = vault();
+    let (repository, commit) = repository(&mut vault);
+    let member = vault.let_in("a member", Some(home()));
+    let (task, first_try) = a_try(&mut vault, Some(&member.key), "the first work");
+    let (_, second_try) = a_try(&mut vault, Some(&member.key), "the second work");
+    let area = open(&mut vault, Some(&member.key), repository, commit, task);
+    let second = call(&mut vault, Some(&member.key), verbs::SAVE, &HeldAreaRef { area, acting_as: second_try }, home());
+    assert_eq!(refused_word(&second), words::HELD_BY_ANOTHER.to_string());
+    let closed = call(&mut vault, Some(&member.key), verbs::CLOSE, &HeldAreaRef { area, acting_as: second_try }, home());
+    assert_eq!(refused_word(&closed), words::HELD_BY_ANOTHER.to_string());
+    // The first try's own save is let through.
+    assert!(matches!(call(&mut vault, Some(&member.key), verbs::SAVE, &HeldAreaRef { area, acting_as: first_try }, home()), CallAnswer::Done { .. }));
 }
 
 #[test]
@@ -109,13 +130,68 @@ fn sentence_8_workspace_adopt_a_new_try_takes_a_kept_area_and_names_the_try_it_g
     // The task is open again; the second member takes it: a NEW try of the same task.
     let second_try = take(&mut vault, Some(&second.key), task);
     assert_ne!(second_try, first_try);
-    let adopted: AreaNamed = done_as(call(&mut vault, Some(&second.key), verbs::ADOPT, &AdoptArgs { area, task }, home()));
+    let adopted: AreaNamed = done_as(call(&mut vault, Some(&second.key), verbs::ADOPT, &AdoptArgs { area, task, acting_as: second_try }, home()));
     assert_eq!(adopted.area, area);
     let row = area_of(&mut vault, repository, area);
     assert_eq!((row.held_by_try, row.went_on_from), (second_try, Some(first_try)));
     // The late save of the old holder is refused; the new holder's is let through.
-    assert_eq!(refused_word(&call(&mut vault, Some(&first.key), verbs::SAVE, &AreaRef { area }, home())), words::HELD_BY_ANOTHER.to_string());
-    assert!(matches!(call(&mut vault, Some(&second.key), verbs::SAVE, &AreaRef { area }, home()), CallAnswer::Done { .. }));
+    assert_eq!(refused_word(&call(&mut vault, Some(&first.key), verbs::SAVE, &HeldAreaRef { area, acting_as: first_try }, home())), words::HELD_BY_ANOTHER.to_string());
+    assert!(matches!(call(&mut vault, Some(&second.key), verbs::SAVE, &HeldAreaRef { area, acting_as: second_try }, home()), CallAnswer::Done { .. }));
+}
+
+/// One person's try ends, the same person takes the task again (a NEW try) and adopts the kept area: a late save
+/// that names the old try is refused. NEED[CWS-N2]: proved for an honest stale run, which names its own try.
+#[test]
+fn sentence_8_after_one_persons_new_try_adopts_the_area_a_late_save_naming_the_old_try_is_refused() {
+    let mut vault = vault();
+    let (repository, commit) = repository(&mut vault);
+    let member = vault.let_in("a member", Some(home()));
+    let (task, old_try) = a_try_taken_by(&mut vault, &member.key, "work taken again");
+    let area = open(&mut vault, Some(&member.key), repository, commit, task);
+    give_back(&mut vault, Some(&member.key), task);
+    salvage(&mut vault);
+    let new_try = take(&mut vault, Some(&member.key), task);
+    assert_ne!(new_try, old_try);
+    // An adopt that names the old try is refused; the new try's is applied.
+    assert_eq!(refused_word(&call(&mut vault, Some(&member.key), verbs::ADOPT, &AdoptArgs { area, task, acting_as: old_try }, home())), words::NO_OPEN_TRY.to_string());
+    let _: AreaNamed = done_as(call(&mut vault, Some(&member.key), verbs::ADOPT, &AdoptArgs { area, task, acting_as: new_try }, home()));
+    assert_eq!(refused_word(&call(&mut vault, Some(&member.key), verbs::SAVE, &HeldAreaRef { area, acting_as: old_try }, home())), words::HELD_BY_ANOTHER.to_string());
+    assert!(matches!(call(&mut vault, Some(&member.key), verbs::SAVE, &HeldAreaRef { area, acting_as: new_try }, home()), CallAnswer::Done { .. }));
+}
+
+/// A member given `workspace.drop` by name: their drop is held for Check-in's ask of the class `delete_items`; after
+/// the Owner's no the area stays kept, after his yes it is dropped.
+#[test]
+fn sentence_6_a_members_workspace_drop_asks_and_the_area_goes_only_after_the_yes() {
+    let mut vault = vault();
+    let (repository, commit) = repository(&mut vault);
+    let member = vault.let_in("a member", Some(home()));
+    let (task, _) = a_try(&mut vault, Some(&member.key), "work that ends");
+    let area = open(&mut vault, Some(&member.key), repository, commit, task);
+    give_back(&mut vault, Some(&member.key), task);
+    salvage(&mut vault);
+    let kept = area_of(&mut vault, repository, area);
+    assert!(kept_why(&kept).is_some());
+    vault.give(core_pack_api::decls::grant::Holder::person(member.person), None, &[verbs::DROP], core_grant::Reach::At(home()));
+    let drop_held = |vault: &mut Vault| match call(vault, Some(&member.key), verbs::DROP, &AreaRef { area }, home()) {
+        CallAnswer::Held { held, .. } => held,
+        other => panic!("a member's drop is held for the ask: {other:?}"),
+    };
+    // The no: the area stays kept, as it was.
+    let held = drop_held(&mut vault);
+    let asks = vault.open_asks();
+    let [ask] = asks.as_slice() else { panic!("the drop opened one ask: {asks:?}") };
+    assert_eq!(ask.ask, core_checkin::AskId::of(&[&held.0.to_stored(), &ask.effect.to_stored()]), "the ask is the held drop's");
+    assert_eq!(ask.class, core_pack_api::decls::checkin::classes::DELETE_ITEMS, "Check-in asks for the class delete_items");
+    let deny = core_gate::core_body::part_b::checkin::AnswerArgs { ask: ask.ask, reply: core_checkin::Reply::Deny, proof: core_checkin::ProofKind::ConfirmByHand, effect: ask.effect };
+    assert!(matches!(vault.owner_answer(core_gate::core_body::part_b::checkin::ANSWER, &deny, core_vault::log::log_place()), CallAnswer::Done { .. }));
+    vault.ticks(8);
+    assert_eq!(area_of(&mut vault, repository, area), kept, "after the no the area stays kept");
+    // The yes: the area is dropped.
+    let held = drop_held(&mut vault);
+    vault.answer_the_ask_of(held);
+    vault.ticks(8);
+    assert_eq!(area_of(&mut vault, repository, area).state, AreaState::Dropped, "after the yes the area is dropped");
 }
 
 /// A tick after the salvage's cadence: its job fires.
