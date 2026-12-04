@@ -44,18 +44,30 @@ a cadence key: an Int is refused by Schedule (`schedule.not_a_cadence`).
 | `coach.model.effort` | Name | `medium` | NORMAL | NotComparable |
 | `coach.line.when_empty` | Name | `wait` | RISKY | NotComparable (COACH-ORDERED-NAME) |
 
-DECLARED WITH G22 (not today): `coach.<job>.on` (8), Bool, NORMAL, FalseIsStricter. Default on, but OFF for three
-jobs whose recipe calls a verb that is not there: `coach.distill` (`skills.from_talk` waits for the pack `talk`;
-`attribution.lesson.propose` was withdrawn until G99), `coach.judgments` and `coach.tune` (their steps on the typed
-path's picks and records are `// NAMES[typed-judgments]`: that pack publishes no verb for them). Until
-COACH-JOB-SWITCH lands, a switch would turn nothing off.
+DECLARED WITH G22 (not today): `coach.<job>.on` (8), Bool, NORMAL, FalseIsStricter. Default on, but OFF for four
+jobs whose recipe reads or calls what is not there: `coach.distill` (the ended sessions and `skills.from_talk` wait
+for the pack `talk`; `attribution.lesson.propose` was withdrawn until G99), `coach.judgments` and `coach.tune` (their
+steps on the typed path's picks and records are `// NAMES[typed-judgments]`: that pack publishes no verb for them),
+`coach.audits` (a check files only on the model read on a receipt after its calls, and no verb reads a receipt for an
+agent: G15; `health.check.complete` refuses an agent until G76). Until COACH-JOB-SWITCH lands, a switch would turn
+nothing off. WHAT WOULD RUN TODAY of the two switched off by the lead's ruling: `judgments` steps 1 and 2
+(`attribution.outcomes`, `attribution.judge`, `tasks.ask`) and `tune` steps 2 to 4 as proposals by `tasks.ask`; their
+whole jobs stay off as ruled.
 
 ## The Grant asked for the Coach (choice 3, `// CHOICE[coach-3]`)
 EVERY POWER IS THE POWER OF A VERB A STEP CALLS (the lead's ruling; the unit test
 `every_power_of_the_coachs_grant_is_the_power_of_a_verb_a_step_calls` holds the list against the steps' texts, and
-the core's power against the core's own declaration of its verbs): `memory.write` (the core's power of
-`memory.put_entity` and `memory.edit_document`, which write the wake's `coach.note`; `// NEED[CORE-WRITES-PACK-ROWS]`:
-the writer admission narrows it to this kind), `heal.observe`, `heal.repair.link`, `skills.fork`, `skills.from_talk`,
+the core's power against the core's own declaration of its verbs) AND THE OTHER WAY (the unit test
+`every_step_that_reads_names_a_verb_the_grant_serves_or_carries_its_mark`: a step that reads names a served verb, or
+carries `// NAMES[<pack>]` or `// NEED[<id>]`; it checks by step, not by clause): `memory.read` (the job's last note
+by `memory.read_by_kind` and `memory.read_document`, a seal's record by `memory.read_row`), `memory.write` (for
+`memory.put_entity` and `memory.edit_document`, which write the wake's `coach.note`; `// NEED[CORE-WRITES-PACK-ROWS]`.
+TODAY IT OPENS EIGHTEEN VERBS at every place the Grant reaches, not this pack's note alone: Memory's
+`memory.put_record`, `memory.put_entity` of any kind, `memory.edit_document`, `memory.state_claim`,
+`memory.supersede_claim`, `memory.withdraw_claim`; Scope's nine roster moves on rooms and threads; Project's
+`project.propose`, `project.dismiss`, `project.revise`. The core's writer admission for a kind will narrow it; until
+then only the definition holds the Coach to its note, and the unit test
+`the_definition_names_every_verb_memory_write_opens_today` holds the definition to the core's list), `tasks.get`, `heal.observe`, `heal.repair.link`, `skills.fork`, `skills.from_talk`,
 `experiment.open`, `.fork`, `.weave`, `.measure`, `.prune`, `.cases.author`, `attribution.judge`,
 `attribution.lesson.propose`, `health.check.complete`, `model.model.put`, `tasks.ask`, and the crafts' read verbs a
 step reads through (a read verb's power is its own name): `heal.issues.list`, `heal.diagnostics.list`,
@@ -79,7 +91,7 @@ definition's text to this list.
 | 6.5 `skills.archive` with no power becomes one proposal | NOT PASSED | G64 |
 | 6.6 the Coach sets an `engine.controls` cadence; a RISKY key goes to the Owner | NOT PASSED (the Coach) | G30, G142 |
 | 6.6 and 6.9 core rule, shown for this pack's keys: a RISKY key refused to the ordinary Grant, set by the Owner | NOT COUNTED | `a_risky_key_of_the_coach_is_refused_to_a_holder_of_the_ordinary_grant_with_setting_risky_needs_owner_and_set_by_the_owner` (the core's `setting.risky_needs_owner` for any RISKY key) |
-| 6.7 a reader not shown a note's sources reads no note | PART | PASSED with the Owner as the writer: `a_reader_who_is_not_shown_one_of_a_notes_sources_reads_no_note`. NOT PASSED: "the Coach is the writer" (CORE-WRITES-PACK-ROWS, G30) and "the Coach reads nothing in a member's private vault" (G30) |
+| 6.7 a reader not shown a note's sources reads no note | PART | PASSED with the Owner as the writer: `a_reader_who_is_not_shown_one_of_a_notes_sources_reads_no_note`, with its positive control `a_reader_who_may_read_every_source_reads_the_note_and_one_who_may_not_read_one_does_not` (a reach over both places reads the note; a reach over the room alone reads a room-only note and not the one citing the world's row). NOT PASSED: "the Coach is the writer" (CORE-WRITES-PACK-ROWS, G30) and "the Coach reads nothing in a member's private vault" (G30) |
 | 6.8 an erase of a source reaches the note | PART | PASSED with the Owner as the writer: `an_erase_of_a_row_a_note_cites_reaches_the_note_and_no_stored_row_holds_a_word_of_it`. NOT PASSED: "the Coach is the writer" (CORE-WRITES-PACK-ROWS, G30) |
 | 6.9 core rule, shown for this pack's key: `coach.line.when_empty` at `wait` holds across a reopen | NOT COUNTED | `coach_line_when_empty_at_wait_holds_across_a_reopen` |
 | 6.9 a due wake waits on an empty line; no model is called | NOT PASSED | G22 and the payer (G83) |
@@ -113,7 +125,14 @@ erase of a cited row leaves no word of the note's fields or lines in any stored 
   verbs `typed-judgments` does not publish (`// NAMES[typed-judgments]`): both jobs ship switched off. Their asks are
   keyed (`tasks.ask` `caller_key`), so a repeat answers the standing ask; the order of the ask and the craft's mark is
   written in each recipe (never "in the same act").
-- `audits` reads the rung's model on the receipt; its place and route wait for COACH-RUNG-ON-RECEIPT.
+- `audits` reads, once after a check's calls, the model that last answered in the check's child try (`made_with`;
+  G15 for the agent's read); a check is one call in its own try, and two calls in one try are inconclusive. Its place
+  and route wait for COACH-RUNG-ON-RECEIPT. The job ships off (G15, G76, `// NAMES[tasks]` for the result's body).
+- The reads no verb serves today, each marked in its step: a try's ancestry, its receipts and requests (`issues`,
+  `cases`), a seat's receipts (`seats`): G15; the ended sessions (`distill`): `// NAMES[talk]`; another holder's
+  Grants (`heal/draft_environment`): COACH-GRANTS-OF-AGENT (filed). Until then each step says what it does without.
+- A wake that stops goes on from its job's last note (the definition's start): a tune batch is the note's list, a
+  judgments pick with a standing ask settles as a conflict unchecked, a `cases` repair left unlinked is linked.
 - `triage` reads sealed feedback: `feedback.arrived.list` answers the Owner alone until `maker-feedback`'s MAKER-N5;
   the recipe says an empty list proves nothing and files nothing.
 - `agent-health`'s key `health.card.drafter` defaults to the definition name `coach`; the agent here is `coach.coach`.

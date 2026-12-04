@@ -271,7 +271,7 @@ fn owner_states_claim(vault: &mut Vault, about: PersonId, origin: &[u8], place: 
 /// A `coach.note` as the definition says a wake writes it: its six fields with `memory.put_entity`, then its plain
 /// lines as its document with `memory.edit_document` (a DERIVED text), both citing `sources` in `written_from`. The
 /// run's id is `run` (hex); the one line holds `line`.
-fn owner_writes_note(vault: &mut Vault, origin: &[u8], (run, line): (&str, &str), sources: Vec<RowKey>) -> (RowKey, EntityId) {
+fn owner_writes_note(vault: &mut Vault, place: Place, origin: &[u8], (run, line): (&str, &str), sources: Vec<RowKey>) -> (RowKey, EntityId) {
     let fields = [
         (fields::JOB, "coach.issues"),
         (fields::OCCURRENCE, "1700000000000"),
@@ -288,19 +288,19 @@ fn owner_writes_note(vault: &mut Vault, origin: &[u8], (run, line): (&str, &str)
         level: level::PRIVATE,
         written_from: sources.clone(),
     };
-    let note: RowKey = owner_memory(vault, home(), PUT_ENTITY, &put);
+    let note: RowKey = owner_memory(vault, place, PUT_ENTITY, &put);
     let entity = EntityId(Id::from_stored(&note.key).expect("an entity's key is its id"));
     let edit = EditDocumentInput { entity, offset: 0, remove: 0, insert: format!("{line}: filed one finding, receipt cited"), source: Source::Inferred, written_from: sources };
-    let edited: RowKey = owner_memory(vault, home(), EDIT_DOCUMENT, &edit);
+    let edited: RowKey = owner_memory(vault, place, EDIT_DOCUMENT, &edit);
     assert_eq!(edited, note, "the lines are the same note's document");
     (note, entity)
 }
 
 /// What a member, signed by their own device, is shown of a row at `home` through Memory's own read, and of its
 /// document.
-fn member_sees(vault: &mut Vault, member: &LetIn, (note, entity): &(RowKey, EntityId)) -> (Option<SeenRow>, Option<String>) {
-    let row = decode(&done(vault.call_signed(&member.key, READ_ROW, note, home()), &READ_ROW).0);
-    let document = decode(&done(vault.call_signed(&member.key, READ_DOCUMENT, entity, home()), &READ_DOCUMENT).0);
+fn member_sees(vault: &mut Vault, member: &LetIn, (note, entity): &(RowKey, EntityId), at: Place) -> (Option<SeenRow>, Option<String>) {
+    let row = decode(&done(vault.call_signed(&member.key, READ_ROW, note, at), &READ_ROW).0);
+    let document = decode(&done(vault.call_signed(&member.key, READ_DOCUMENT, entity, at), &READ_DOCUMENT).0);
     (row, document)
 }
 
@@ -328,8 +328,8 @@ fn a_reader_who_is_not_shown_one_of_a_notes_sources_reads_no_note() {
     let (about, reader) = (vault.let_in("a person", None), vault.let_in("a reader", None));
     let shown = owner_states_claim(&mut vault, about.person, b"claim/shown", home());
     let hidden = owner_states_claim(&mut vault, about.person, b"claim/hidden", elsewhere());
-    let open = owner_writes_note(&mut vault, b"note/every-source-shown", ("0a0b0c0d", "wren-line"), vec![shown.clone()]);
-    let narrowed = owner_writes_note(&mut vault, b"note/one-source-elsewhere", ("0e0f1011", "finch-line"), vec![shown, hidden]);
+    let open = owner_writes_note(&mut vault, home(), b"note/every-source-shown", ("0a0b0c0d", "wren-line"), vec![shown.clone()]);
+    let narrowed = owner_writes_note(&mut vault, home(), b"note/one-source-elsewhere", ("0e0f1011", "finch-line"), vec![shown, hidden]);
     for line in ["wren-line", "finch-line"] {
         let tables = tables_holding(&mut vault, line);
         assert!(tables.iter().any(|t| t.starts_with(&format!("{TABLE_DOCUMENT} "))), "{line} is stored: the look is not blind: {tables:?}");
@@ -339,13 +339,38 @@ fn a_reader_who_is_not_shown_one_of_a_notes_sources_reads_no_note() {
     assert_eq!(refusal.word, core_grant::words::MISSING_POWER, "without the power, no read at all");
 
     vault.give(Holder::person(reader.person), None, &[powers::READ], Reach::At(home()));
-    let (row, document) = member_sees(&mut vault, &reader, &open);
+    let (row, document) = member_sees(&mut vault, &reader, &open, home());
     assert!(row.is_some() && document.is_some_and(|d| d.contains("wren-line")), "every source shown: he reads the note and its lines");
-    let (row, document) = member_sees(&mut vault, &reader, &narrowed);
+    let (row, document) = member_sees(&mut vault, &reader, &narrowed, home());
     assert!(row.is_none() && document.is_none(), "one source not shown: he reads no note and no line");
     let (row, document) = owner_sees(&mut vault, &narrowed);
     assert!(row.is_none() && document.is_none(), "nor the Owner, by a read at the place that does not show the source");
     assert!(owner_sees(&mut vault, &open).0.is_some(), "the Owner reads the note whose source the place shows");
+}
+
+/// 6.7, ITS POSITIVE CONTROL (the reading of coach-2): the note is not hidden from everyone. A note in a room (a
+/// project the Owner starts in `home`'s world) cites a row in that room and a row of the room's whole world. A reader
+/// whose reach covers both places (the world) reads the note and its lines there; a reader whose reach is the room
+/// alone reads a note of the room citing the room alone, but not the note citing the world's row, which he may not
+/// read, though that note sits in his room.
+#[test]
+fn a_reader_who_may_read_every_source_reads_the_note_and_one_who_may_not_read_one_does_not() {
+    let mut vault = vault();
+    let room = vault.start_project("a room", home().world);
+    let (about, wide, narrow) = (vault.let_in("a person", None), vault.let_in("a wide reader", None), vault.let_in("a room reader", None));
+    let in_the_room = owner_states_claim(&mut vault, about.person, b"claim/in-the-room", room);
+    let in_the_world = owner_states_claim(&mut vault, about.person, b"claim/in-the-world", home());
+    let note = owner_writes_note(&mut vault, room, b"note/two-places", ("12131415", "heron-line"), vec![in_the_room.clone(), in_the_world]);
+    let room_only = owner_writes_note(&mut vault, room, b"note/the-room-alone", ("16171819", "teal-line"), vec![in_the_room]);
+    vault.give(Holder::person(wide.person), None, &[powers::READ], Reach::At(home()));
+    vault.give(Holder::person(narrow.person), None, &[powers::READ], Reach::At(room));
+
+    let (row, document) = member_sees(&mut vault, &wide, &note, home());
+    assert!(row.is_some() && document.is_some_and(|d| d.contains("heron-line")), "a reach over both places reads the note and its lines");
+    let (row, document) = member_sees(&mut vault, &narrow, &room_only, room);
+    assert!(row.is_some() && document.is_some_and(|d| d.contains("teal-line")), "the room's reader reads a note of his room whose sources he may read");
+    let (row, document) = member_sees(&mut vault, &narrow, &note, room);
+    assert!(row.is_none() && document.is_none(), "one source he may not read: no note and no line");
 }
 
 /// 6.8, THE HALF THAT PASSES ON THE CORE AS IT IS (the writer is the Owner; "the Coach is the writer" waits:
@@ -359,8 +384,8 @@ fn an_erase_of_a_row_a_note_cites_reaches_the_note_and_no_stored_row_holds_a_wor
     vault.give(Holder::person(reader.person), None, &[powers::READ], Reach::At(home()));
     let claim = owner_states_claim(&mut vault, about.person, b"claim/erased", home());
     let (run, line) = ("5eab1e0f9b1d", "plover-line");
-    let note = owner_writes_note(&mut vault, b"note/erased-with-its-source", (run, line), vec![claim.clone()]);
-    assert!(owner_sees(&mut vault, &note).0.is_some() && member_sees(&mut vault, &reader, &note).0.is_some(), "both read it before the erase");
+    let note = owner_writes_note(&mut vault, home(), b"note/erased-with-its-source", (run, line), vec![claim.clone()]);
+    assert!(owner_sees(&mut vault, &note).0.is_some() && member_sees(&mut vault, &reader, &note, home()).0.is_some(), "both read it before the erase");
     for (word, table) in [(run, TABLE_ENTITY), (line, TABLE_DOCUMENT)] {
         let tables = tables_holding(&mut vault, word);
         assert!(tables.iter().any(|t| t.starts_with(&format!("{table} "))), "{word} sits in {table} before the erase: {tables:?}");
@@ -369,7 +394,7 @@ fn an_erase_of_a_row_a_note_cites_reaches_the_note_and_no_stored_row_holds_a_wor
     vault.erase(&claim, home());
     let (row, document) = owner_sees(&mut vault, &note);
     assert!(row.is_none() && document.is_none(), "the Owner reads no note and no line");
-    let (row, document) = member_sees(&mut vault, &reader, &note);
+    let (row, document) = member_sees(&mut vault, &reader, &note, home());
     assert!(row.is_none() && document.is_none(), "nor the member who read it");
     for word in [run, line] {
         assert_eq!(tables_holding(&mut vault, word), Vec::<String>::new(), "no stored row holds {word}");
