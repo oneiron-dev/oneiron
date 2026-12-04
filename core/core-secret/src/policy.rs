@@ -525,14 +525,7 @@ impl Policy {
 /// format arrives with the switch's piece 11). The refusal says which format this build makes.
 pub fn check(before: &[Value], after: Option<&Value>, signer: ChangeSigner) -> Result<(), Refusal> {
     conditions(before, after, signer, crate::SIGNATURE_FORMAT)?;
-    // Read from the fields every grammar keeps, so the line of a later build's value is held to as well.
-    match after.and_then(kept_fields) {
-        Some((_, signed_as)) if signed_as > crate::SIGNATURE_FORMAT => {
-            let why = format!("the act asks the next act for signature format {signed_as}; this build makes format {} and could sign no act after it", crate::SIGNATURE_FORMAT);
-            Err(refused(words::POLICY_SIGNATURE_FORMAT_NOT_MADE, why))
-        }
-        _ => Ok(()),
-    }
+    line_made(after, crate::SIGNATURE_FORMAT)
 }
 
 /// [`check`] for an act whose own signature the caller judged (the Gate's setting body, which signs an act on this key
@@ -543,9 +536,24 @@ pub fn check_signed(before: &[Value], after: Option<&Value>, signed: ChangeSigna
     let carried = verdict.format().filter(|format| *format == signed.format).unwrap_or(0);
     conditions(before, after, signed.signer, carried)?;
     signed_at_least(before, verdict)?;
+    line_made(after, crate::SIGNATURE_FORMAT_DUAL)
+}
+
+/// The supplied check of a Gate that judges every act on the policy by its OWN signature ([`signed_at_least`] with the
+/// verdict against the signer's pins, in the fold): the eight conditions but condition 2, which needs that verdict,
+/// and the line an act asks of the next act may be any format this build makes, 1 or 2. Handed to Setting in place
+/// of [`check`] only together with that verdict check: alone it would let an act lower the line for itself.
+pub fn check_line_by_verdict(before: &[Value], after: Option<&Value>, signer: ChangeSigner) -> Result<(), Refusal> {
+    conditions(before, after, signer, u8::MAX)?;
+    line_made(after, crate::SIGNATURE_FORMAT_DUAL)
+}
+
+/// Refuses an act that asks the NEXT act for a signature format above `made`, the highest this build signs: this
+/// build could sign no act after it. Read from the fields every grammar keeps, so a later build's line is held to too.
+fn line_made(after: Option<&Value>, made: u8) -> Result<(), Refusal> {
     match after.and_then(kept_fields) {
-        Some((_, asked)) if asked > crate::SIGNATURE_FORMAT_DUAL => {
-            let why = format!("the act asks the next act for signature format {asked}; this build makes formats 1 and 2 and could sign no act after it");
+        Some((_, asked)) if asked > made => {
+            let why = format!("the act asks the next act for signature format {asked}; this build makes format {made} at most and could sign no act after it");
             Err(refused(words::POLICY_SIGNATURE_FORMAT_NOT_MADE, why))
         }
         _ => Ok(()),

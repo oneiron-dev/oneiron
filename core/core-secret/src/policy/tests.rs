@@ -1081,4 +1081,8 @@ fn an_act_signed_format_2_may_ask_format_2_of_the_next_and_the_next_is_held_to_i
     assert_eq!(check_signed(&before, Some(&then.to_value()), Owner.signed_in(2), hash), Ok(()));
     let asks_3 = Policy { signed_as: 3, ..next(&asks) };
     assert_eq!(check_signed(&before, Some(&asks_3.to_value()), Owner.signed_in(2), hash).unwrap_err().word, words::POLICY_SIGNATURE_FORMAT_NOT_MADE);
+    // The supplied check of a Gate that judges the verdict in its fold: condition 2 is left to that verdict alone.
+    assert_eq!(check_line_by_verdict(&before, Some(&then.to_value()), Owner), Ok(()));
+    assert_eq!(check_line_by_verdict(&before, Some(&asks_3.to_value()), Owner).unwrap_err().word, words::POLICY_SIGNATURE_FORMAT_NOT_MADE);
+    assert_eq!(check_line_by_verdict(&[], Some(&then.to_value()), Owner).unwrap_err().word, words::POLICY_NOT_NEXT, "the other conditions hold as in check");
 }
