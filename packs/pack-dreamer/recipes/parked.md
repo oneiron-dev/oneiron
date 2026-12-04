@@ -17,8 +17,9 @@ The keys of every wake.
 1. Take up to eight conflicts after the place the last wake stopped, and wrap to the oldest.
 2. Skip a conflict whose values the page left out, and one whose settlement was reverted: both stay parked for
    the owner. You settle only a conflict that names no revert.
-3. Rule a conflict whole; when one ask does not hold it, rule it in pages and rounds, and land nothing of it until
-   its last round answered.
+3. Rule a conflict whole; when one ask does not hold it, rule it in pages and rounds, in the order of its rows,
+   and land nothing of it until its last round answered. A row wider than a page goes whole on a page of its own.
+   The options of an ask are: hold both, dismiss, or keep one of the rows the ask names.
 4. Each ruling is rechecked when it lands: its marker, its members, its hold and its settlement. One that no
    longer holds is refused and lands nothing; go on with the rest.
 5. A repeat settles nothing twice: a settled conflict no longer opens, so no later page offers it.

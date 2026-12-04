@@ -15,8 +15,9 @@ A suggestion is shown, not pushed: it stands on the board and in the report and 
 2. Read the catalogue of packs with `pack.list_catalogue`. It is a read: nothing is fetched, installed or changed.
 3. For a recurring need a pack of the catalogue answers, write one `dreamer.suggestion`: what, why, the act
    `pack.install` by its name, the need, the reader, the state `open`. You do not call that act.
-4. An offer across worlds (something known in one world that would help in another the same reader may read) is a
-   suggestion too, with the rows of both worlds the reader is shown in `written_from`.
+4. AN OFFER ACROSS WORLDS WAITS: something known in one world that would help in another is not written today. A
+   row that names rows of two worlds is read by no one, and a suggestion that held the words of the other world
+   without naming them would outlive their erase. Write none.
 5. Write the note and end.
 
 ## Cases (old `dreamer_plugin_suggest/mod.rs`)

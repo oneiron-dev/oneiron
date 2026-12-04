@@ -21,6 +21,8 @@ pub const VERSION: Version = Version::new(0, 1, 0);
 const MINUTE_MS: u64 = 60_000;
 const HOUR_MS: u64 = 60 * MINUTE_MS;
 const DAY_MS: u64 = 24 * HOUR_MS;
+/// The old follow-up's "never": the longest interval it took, 2^53 - 1 seconds, in milliseconds.
+const FOLLOWUP_NEVER_MS: i64 = ((1 << 53) - 1) * 1_000;
 
 /// The pack's declaration.
 pub fn declaration() -> Declaration {
@@ -47,7 +49,7 @@ pub fn agent_when_a_bodyless_pack_brings_one() -> AgentBrought {
 /// What a wake did: an entity of Memory's with the lines as its text document, found by its words. ERASE: the erase
 /// of a row it names as a source takes it in the same commit (Memory's lineage); its lineage and archive mark go
 /// with it. THE WRITER OWES: every row a line speaks of in `written_from`, on the entity and on its document, all of
-/// ONE place, the note's own (a row naming sources of two places is read by no one: proved through the base host);
+/// ONE world, the note's own (a row naming sources of two worlds is read by no one: proved through the base host);
 /// a line holds no word of a row that is not named there; a receipt and the wake are ids in fields, never sources.
 fn note() -> KindDecl {
     let mut note = KindDecl::new(kinds::NOTE, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
@@ -58,7 +60,7 @@ fn note() -> KindDecl {
 
 /// One thing found: a claim of Memory's, a node of the graph walk by its subject. ERASE: as a note's, and the erase
 /// of its subject takes it (a claim is keyed by its subject). THE WRITER OWES: every row the finding was found in, in
-/// `written_from`, all of one place, and the write at that place; then a reader not shown a source reads no finding.
+/// `written_from`, all of one world, and the write at their place; then a reader not shown a source reads no finding.
 fn finding() -> KindDecl {
     let mut finding = KindDecl::new(kinds::FINDING, TABLE_CLAIM, Shape::Claim);
     finding.indexed.graph = true;
@@ -67,7 +69,7 @@ fn finding() -> KindDecl {
 }
 
 /// One proposal: an entity of Memory's with no document, not indexed (it is listed, not searched). ERASE: as a
-/// note's. THE WRITER OWES: the rows that show the need, in `written_from`, all of one place, the suggestion's own.
+/// note's. THE WRITER OWES: the rows that show the need, in `written_from`, all of one world, the suggestion's own.
 fn suggestion() -> KindDecl {
     let mut suggestion = KindDecl::new(kinds::SUGGESTION, TABLE_ENTITY, Shape::Entity { document: None });
     suggestion.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
@@ -80,6 +82,7 @@ fn declared_keys() -> Vec<KeyDecl> {
     let int = |name: Name, default: i64, rule: CompareRule| KeyDecl::new(name, Value::Int(default), Value::Int(default), rule);
     let name = |key: Name, default: Name| KeyDecl::new(key, Value::Name(default.clone()), Value::Name(default), CompareRule::NotComparable);
     let ms = |m: u64| i64::try_from(m).unwrap_or(i64::MAX);
+    let interval = |name: Name, default: u64| KeyDecl::new(name, Value::Int(ms(default)), Value::Int(FOLLOWUP_NEVER_MS), CompareRule::LargerIsStricter);
     let ages = Value::Map(BTreeMap::from([("task".to_string(), Value::Int(90))]));
     vec![
         // The one switch of the Dreamer's model; `crate::model` gives each position its row.
@@ -102,9 +105,10 @@ fn declared_keys() -> Vec<KeyDecl> {
         KeyDecl::new(keys::SUGGEST_ON, Value::Bool(true), Value::Bool(false), CompareRule::FalseIsStricter),
         name(keys::RESIDENT_DREAMING, resident_dreaming::OWN_MODEL).at(&[PlaceKind::Vault, PlaceKind::Person]),
         // CHOICE[R1-KEYS]: three intervals of a follow-up and two bounds of a reminder, with the old values.
-        int(keys::FOLLOWUP_REMINDER_AFTER_MS, ms(DAY_MS), CompareRule::NotComparable),
-        int(keys::FOLLOWUP_DIGEST_AFTER_MS, ms(3 * DAY_MS), CompareRule::NotComparable),
-        int(keys::FOLLOWUP_ESCALATION_AFTER_MS, ms(7 * DAY_MS), CompareRule::NotComparable),
+        // The longer is the stricter, and an unreadable row reads as "never" (old `human_task/setting_keys.rs`).
+        interval(keys::FOLLOWUP_REMINDER_AFTER_MS, DAY_MS),
+        interval(keys::FOLLOWUP_DIGEST_AFTER_MS, 3 * DAY_MS),
+        interval(keys::FOLLOWUP_ESCALATION_AFTER_MS, 7 * DAY_MS),
         int(keys::REMINDER_QUOTED_CHARS, 400, CompareRule::SmallerIsStricter),
         int(keys::REMINDER_WORDING_BYTES, 4_096, CompareRule::SmallerIsStricter),
     ]

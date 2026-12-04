@@ -20,7 +20,8 @@ it says and settles the answers.
 5. Write the note and end. When owed spans are left, call `dispatch.wake` once with the first of them as the cause.
 
 ## Cases (old `dreamer_wake/projector.rs`, `statement_material.rs`, `sieve_attempt.rs`, `sieve_decisions.rs`)
-1. The material of a turn is its statements: the final words only, of the turn's own author.
+1. A turn a user wrote makes this wake due; an assistant's turn alone does not. The material of a turn is its
+   statements: the final words only, of the turn's own author.
 2. Compare statements by their words, lowercased, with formatting punctuation trimmed from the edges. A number is
    never changed by this: a sign, a currency, a unit, a percent and a leading decimal point stay.
 3. Each statement carries its evidence class: a user's words are stated, an assistant's are generated. The

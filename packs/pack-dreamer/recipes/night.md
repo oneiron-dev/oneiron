@@ -18,7 +18,8 @@ description: The night's wake. One child run for each thing and each project, th
 5. The review of notes (cases 11 to 15).
 6. For each person whose claims moved since their last profile: follow the file `recipes/profile.md`.
 7. The about lines (cases 16 to 20).
-8. Write the note and end. Work left is owed to the next night; call `dispatch.wake` once when a child did not
+8. The backstop for the summaries of arcs (cases 21 to 23).
+9. Write the note and end. Work left is owed to the next night; call `dispatch.wake` once when a child did not
    return.
 
 ## Cases: the night's things (old `dreamer_wake/nightly.rs`, `nightly/things.rs`)
@@ -45,13 +46,18 @@ description: The night's wake. One child run for each thing and each project, th
     reads either side.
 
 ## Cases: the review of notes (old `dreamer_consolidation/note_review.rs`, `note_classification.rs`, `note_topics.rs`)
-11. Page the notes owed a review with `notes.review.next`, 32 at a time, oldest first.
-12. Class each note: promote, extract or skip, with its importance and its topic. Ask the extraction's question
-    over the one note and read its importance and topic beside the candidates.
+11. Page the notes owed a review with `notes.review.next`, 32 at a time, oldest first. A review cut by the wrap
+    time goes on at the page where it stopped.
+12. Class each note with one verdict: extract (the note grounded at least one belief), skip (nothing in it is
+    worth keeping) or promote (the note itself matters to keep), with its importance and its topic. Ask the
+    extraction's question over the one note and read its importance and topic beside the candidates.
 13. A note promotes at an importance of 0.75 or more.
-14. Before a keep, ask once more; a second keep stands.
-15. Record each verdict with `notes.review.record`, naming the version of the text you read. A note that changed
-    since you read it is owed again. The summary of a topic's notes is asked of `summary.request`.
+14. A sealed pad's lines marked to keep that no belief cites after its first review are asked for once more, and
+    only once, while the pad's text is unchanged.
+15. Record each verdict with `notes.review.record`, naming the version of the text you read. A note whose text is
+    unchanged since its last review is not read again; one that changed is owed again. A step that was asked and
+    answered is not asked again when the wake is taken again. The note's topic is recorded once, with its verdict;
+    the summary of a topic's notes is asked of `summary.request`.
 
 ## Cases: a person's about lines (old `dreamer_consolidation/person_about.rs`)
 16. One line for each person for each sensitivity band, written from only the facts at or below that band.
@@ -62,6 +68,14 @@ description: The night's wake. One child run for each thing and each project, th
     is drawn.
 20. A claim written about the person, or one of its facts dropped, hides the lines at once until the next pass
     writes them again: write no line from facts you did not read in this pass.
+
+## Cases: the backstop for arcs (old `dreamer_wake/arc_backstop.rs`, `night_step.rs`)
+21. The night is the backstop only: ask `summary.request` for each arc that is stale, owed, or has waited one
+    night's cadence since its first change that no summary holds yet.
+22. One sweep serves both: an arc whose earlier request failed is asked again, and one that fell out of the list
+    is found again by the sweep.
+23. A night the owner asked for by hand does what a night at its cadence does, beneath the one wake it answers
+    with: there is no second way to run a night.
 
 ## Verbs
 `setting.read`, `extract.owed.page`, `extract.owed.done`, `dispatch.spawn`, `dispatch.wake`, `consolidate.settle`,

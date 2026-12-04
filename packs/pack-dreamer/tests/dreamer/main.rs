@@ -338,26 +338,33 @@ fn a_second_reader_who_is_not_shown_a_source_reads_neither_the_note_nor_the_sugg
     }
 }
 
-/// What the writer's rule "one row for each place" rests on (the Dreamer's definition, rules 11 and 13): on the core as
-/// it stands a row that names sources of TWO places is read by no one, the Owner included: not at either place and
-/// not at the vault's own, wherever it was written. So a wake writes one note, one finding, one suggestion for each
-/// place, each from that place's rows alone, and links a receipt by its id in a field, never as a source. The day
-/// the core shows such a row to a reader of both places this test turns, and the rule may widen.
+/// What the writer's rule "one row for each world" rests on (the Dreamer's definition, rules 11 and 13): on the core
+/// as it stands a row that names sources of TWO WORLDS is read by no one, the Owner included: not in either world
+/// and not at the vault's own place, wherever it was written; a row that names sources of two projects of ONE world
+/// is read, at the world's place and at a project's. So a wake writes one note, one finding, one suggestion for each
+/// world it worked in, each from that world's rows alone, and links a receipt by its id in a field, never as a
+/// source. The day the core shows a row of two worlds to a reader of both this test turns, and the rule may widen.
 #[test]
-fn a_note_that_names_sources_of_two_places_is_read_by_no_one_the_owner_included_wherever_it_is_written() {
+fn a_note_that_names_sources_of_two_worlds_is_read_by_no_one_the_owner_included_and_one_of_two_projects_of_one_world_is_read() {
     let mut vault = vault();
     let about = EntityId(vault.let_in("a person", None).person.0);
     let here = owner_states_source(&mut vault, about, (b"source/here", "stilt-here"), home());
     let there = owner_states_source(&mut vault, about, (b"source/there", "stilt-there"), elsewhere());
     let sees = |vault: &mut Vault, key: &RowKey, place: Place| -> bool { vault.owner::<_, Option<SeenRow>>(READ_ROW, key, place).is_some() };
-    let (of_one_place, _) = owner_writes_note_at(&mut vault, home(), b"note/one-place", "stilt", vec![here.clone()]);
-    assert!(sees(&mut vault, &of_one_place, home()), "a note from one place's rows is read at that place");
-    for (written_at, origin) in [(home(), &b"note/two-places/home"[..]), (log_place(), &b"note/two-places/vault"[..])] {
-        let (of_two_places, _) = owner_writes_note_at(&mut vault, written_at, origin, "avocet", vec![here.clone(), there.clone()]);
-        let shown = [home(), elsewhere(), log_place()].map(|place| sees(&mut vault, &of_two_places, place));
-        assert_eq!(shown, [false, false, false], "a note of two places' rows is shown to the Owner nowhere");
+    let (of_one_world, _) = owner_writes_note_at(&mut vault, home(), b"note/one-world", "stilt", vec![here.clone()]);
+    assert!(sees(&mut vault, &of_one_world, home()), "a note from one world's rows is read in that world");
+    for (written_at, origin) in [(home(), &b"note/two-worlds/home"[..]), (log_place(), &b"note/two-worlds/vault"[..])] {
+        let (of_two_worlds, _) = owner_writes_note_at(&mut vault, written_at, origin, "avocet", vec![here.clone(), there.clone()]);
+        let shown = [home(), elsewhere(), log_place()].map(|place| sees(&mut vault, &of_two_worlds, place));
+        assert_eq!(shown, [false, false, false], "a note of two worlds' rows is shown to the Owner nowhere");
     }
     assert!(!holding(&mut vault, b"avocet-line").is_empty(), "the unread notes stand in the store: not shown, not gone");
+
+    let (first, second) = (vault.start_project("a first project", home().world), vault.start_project("a second project", home().world));
+    let in_first = owner_states_source(&mut vault, about, (b"source/first", "egret-first"), first);
+    let in_second = owner_states_source(&mut vault, about, (b"source/second", "egret-second"), second);
+    let (of_two_projects, _) = owner_writes_note_at(&mut vault, home(), b"note/two-projects", "egret", vec![in_first, in_second]);
+    assert!(sees(&mut vault, &of_two_projects, home()) && sees(&mut vault, &of_two_projects, first), "a note of two projects of one world is read in that world");
 }
 
 /// The marker for CORE-WRITES-PACK-ROWS (passes no sentence; the finding's halves of the sentences 6.2, 6.6 and 6.7
