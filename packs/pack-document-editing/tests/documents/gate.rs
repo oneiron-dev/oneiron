@@ -16,7 +16,7 @@ use core_grant::Reach;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::document::{DocumentId, OpId};
-use pack_document_editing::forms::{AcceptArgs, AcceptHow, ForkRef};
+use pack_document_editing::forms::{AcceptArgs, AcceptHow, ForkRef, WriteWholeArgs};
 use pack_document_editing::{declaration, verbs};
 use proofs_host::{LetIn, Vault, refused};
 
@@ -57,7 +57,8 @@ fn the_accept_ran_once_up_to_the_merge(vault: &mut Vault) {
 }
 
 /// The four every pack owes, the first: installed by the core's verb and one tick, no step by hand; the body
-/// answers through the Gate with its own words, a member holds what the preset gives and not the power to settle.
+/// answers through the Gate with its own words, a member holds what the preset gives and not the power to settle
+/// nor to write a whole text.
 #[test]
 fn installed_with_no_step_by_hand_the_body_answers_through_the_gate_and_a_member_holds_no_power_to_settle() {
     assert!(declaration().requests.shapes.is_empty() && declaration().ports_offered.is_empty(), "no request leaves the vault");
@@ -74,6 +75,10 @@ fn installed_with_no_step_by_hand_the_body_answers_through_the_gate_and_a_member
         assert_eq!(refused(vault.call_as(&member.key, verb, &fork, home())).word.as_str(), "grant.missing_power");
     }
     assert_eq!(refused(vault.call_as(&member.key, verbs::ACCEPT, &AcceptArgs::Fork { fork: fork.fork, how: AcceptHow::Merge }, home())).word.as_str(), "grant.missing_power");
+    // A whole new text of the head is not a member's by the preset (the brief's list): the Owner holds it.
+    let whole = WriteWholeArgs { entity: head.entity, base: None, text: "the egret".into(), proposal: None, reason: None, sources: Vec::new() };
+    assert_eq!(refused(vault.call_as(&member.key, verbs::WRITE_WHOLE, &whole, home())).word.as_str(), "grant.missing_power");
+    assert_eq!(refused(vault.owner_answer(verbs::WRITE_WHOLE, &whole, home())).word.as_str(), "documents.not_shown", "the Owner's reaches the body (no text is read through the Gate yet)");
     assert!(vault.open_asks().is_empty(), "no refused call opened an ask");
 }
 
