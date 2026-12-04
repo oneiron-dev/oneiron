@@ -143,7 +143,8 @@ pub mod axis {
 /// names (a pack's crate names no other pack's crate). A filler's run is a nested call under a measure or a confirm,
 /// and every holder on the way holds the power of each verb it reaches: the loop's own Grant asks for these, so a
 /// campaign over a model seat can run its probes. The read of the offers and the free attempt whose answer the Gate
-/// keeps not: no paid attempt, no kept answer, no send.
+/// keeps not; that attempt SENDS the run's request (the case) to the model's filler. No paid attempt, no kept
+/// answer, no walk (`model.generate` and its kin).
 pub mod model {
     use core_pack_api::base::register::Name;
     /// Read: the offers that can serve a role here for this caller.

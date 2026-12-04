@@ -3790,6 +3790,7 @@ dependencies = [
  "core-pack",
  "core-pack-api",
  "core-vault",
+ "pack-model-routing",
  "pack-tasks",
  "postcard",
  "proofs-host",

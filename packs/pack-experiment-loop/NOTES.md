@@ -183,15 +183,27 @@ Each mended line has a door through the base host that was run red before its me
   its way, and it named no verb of the pack `model`.
 - THE DOOR. The loop's declaration asks for those two powers and no more (`model::RUN_POWERS` in `src/lib.rs`, spelt
   again from the published names of the pack `model`; no crate of another pack is named): the read of the offers and
-  the free attempt whose answer the Gate does not keep. It asks for no paid attempt, no kept answer and no call that
-  walks (`model.generate` and its twins): a run that needs one is refused by the power the loop does not hold.
+  the free attempt whose answer the Gate does not keep. That attempt SENDS the run's request (the case) to the
+  model's filler, outside the vault when the filler is a provider's (see sentence 7 and G6). It asks for no paid
+  attempt, no kept answer and no call that walks (`model.generate` and its twins): a run that needs one is refused
+  by the power the loop does not hold.
   PACK.md says so with the reason. 22 lines of code, 2 taken away.
-- THE DOORS through the base host (`tests/experiment/model_seat.rs`), with a stand-in of the pack `model` declared as
-  the real one declares those verbs (a read; writes that are one-way, unkept, the paid one with money leaving and
-  quoted from the input) and a filler `seat` whose own Grant names all three attempts:
+- THE DOORS through the base host (`tests/experiment/model_seat.rs`), with a stand-in of the pack `model` with the
+  real pack's names, classes, undo, effects and money for those verbs (a read; writes that are one-way, unkept, the
+  paid one with money leaving and quoted from the input; it does not declare the real `.calling(model.slot, serve)`
+  and keeps each request it is handed) and a filler `seat` whose own Grant names all three attempts and hands the
+  run's case to the attempt:
   `a_campaign_whose_targets_run_asks_the_model_offers_and_a_free_unkept_attempt_passes_the_loops_grant_and_measures`,
-  `a_campaign_whose_targets_run_asks_a_paid_attempt_is_refused_by_the_power_the_loops_grant_does_not_name`, and the
-  promise of the declaration `the_loops_grant_asks_of_the_model_pack_its_read_and_its_free_unkept_attempt_and_no_paid_attempt_kept_answer_or_send`.
+  `a_campaign_whose_targets_run_asks_a_paid_attempt_is_refused_by_the_power_the_loops_grant_does_not_name_and_passes_once_the_loop_holds_it`
+  (its green twin: given the paid verb's power, the loop's holder passes the Grant and the money's judge answers
+  next, `gate.no_line_of_place`), the promise of the declaration
+  `the_loops_grant_asks_of_the_model_pack_its_read_and_its_free_unkept_attempt_and_no_paid_attempt_kept_answer_or_walk`
+  (it pins the loop's two names against `pack_model_routing::verbs`, a dev-dependency), and the pin of today owed to
+  the core (G6) `pinned_today_owed_to_the_core_g6_with_the_route_closed_no_case_leaves_no_route_is_checked_so_a_confirms_run_hands_the_sealed_case_to_the_free_attempt`.
+- A CAMPAIGN OVER A MODEL SEAT MAY WAIT ON A CONFIRM FOR EACH ONE-WAY ATTEMPT: the attempts are one-way, and a one-way
+  verb under the pack's own job (and under a person's measure or confirm, by the asking policy) asks a person. The
+  doors give the Owner's yes for each; a campaign over a seat "through the real loop with no step by hand" (the
+  persona's need N5) waits on those yeses until a row of the Owner's says otherwise.
   Run red: with the two powers taken out of the declaration, the free run is refused `grant.missing_power` on
   `model.offers`, the refusal the need saw in a real vault.
 - NOT DONE: the real pack `model-routing` is not installed in the doors (its walk needs an offer and a filler of
@@ -208,7 +220,7 @@ Each mended line has a door through the base host that was run red before its me
 | 4 | a served cohort is not served again; an unknown candidate goes to a newer cohort; the reference stays | PASSED; "newer" with an older cohort at hand: `second_reading::a_candidate_whose_verdict_was_unknown_is_not_served_on_an_older_cohort_and_is_served_on_a_newer_one`; and | `gate::a_cohort_that_reached_its_servings_is_not_served_as_held_out_again_and_a_candidate_whose_verdict_was_unknown_is_exposed_on_a_newer_cohort_and_the_reference_cohort_is_still_there` |
 | 5 | a tie is not better; a candidate that lost is still a row and a parent | PASSED | `gate::a_tie_on_every_axis_writes_not_better_and_a_candidate_that_lost_was_pruned_or_was_invalid_is_still_a_row_and_can_be_a_parent` |
 | 6 | money leaving: the hold on the campaign's line | NOT PASSED | no paid step is built: the one scorer is fixed code and no verb declares money; a model that scores is a paid call (MW-1), a share for each goal is G56 |
-| 7 | a secret leaving | first half PASSED, second half NOT PASSED | `tests::the_packs_own_table_of_outside_requests_is_empty`; no case leaves to an outside scorer because none is built (MW-1) |
+| 7 | a secret leaving | first half PASSED, second half NOT PASSED (G6) | `tests::the_packs_own_table_of_outside_requests_is_empty`; no outside scorer is built (MW-1), but a case CAN leave another way: the loop's Grant names `model.attempt.free.unkept`, and a confirm's run on a sealed held-out case (`body/scoring.rs` binds the case's key; `run.keep` fills `target.run` with it) may hand the case to that attempt, which sends it to the model's filler (a provider's, outside the vault). The core checks no route at the model verb (the Gate binds the audience with no route, TRIAL[gate-g6-2]: G6), so "with the route closed no case leaves" cannot be proved. Pinned as TODAY'S, owed to the core (EXPLOOP-ROUTE-G6): `model_seat::pinned_today_owed_to_the_core_g6_with_the_route_closed_no_case_leaves_no_route_is_checked_so_a_confirms_run_hands_the_sealed_case_to_the_free_attempt` |
 | 8 | an erase of a case's source; an erase of a campaign | PASSED | `gate::an_erase_of_a_cases_source_reaches_the_case_and_the_verdict_stays_with_one_case_fewer_named_and_an_erase_of_a_campaign_reaches_its_candidates_and_verdicts` |
 | 9 | on a verdict "trade-off" with no earlier pick the typed judgment answers or asks up; the writer cannot answer the ask; the pick is recorded and no goal changed | PASSED but for the typed judgment (NOT PASSED with G9) and for "the responsible role" (the Owners are asked; the role chain of the goal's project is not read): the pick is taken from the ask's settlement (`second_reading::a_pick_is_taken_from_the_settlement_of_the_verdicts_ask_and_no_caller_names_a_choice_of_their_own`) and the goal's own stored row is compared before and after | `gate::on_a_tradeoff_with_no_earlier_pick_the_owners_are_asked_and_the_candidates_writer_cannot_answer_and_the_pick_is_recorded_and_no_goal_changed`, against the real pack `tasks`; `checkin.decide` is no verb a pack can call (G9), so the ladder goes from the goal's preferences straight to the ask |
 
