@@ -565,6 +565,26 @@ pub fn check_line_by_verdict(before: &[Value], after: Option<&Value>, signer: Ch
     line_made(after, crate::SIGNATURE_FORMAT_DUAL)
 }
 
+/// The check Setting hands an act whose own signature the fold judged (`SuppliedRule::check_signed`): all eight
+/// conditions, condition 2 by the line the act's signature meets ([`line_met`]) against the values the act
+/// REPLACED, which Setting works out again at every fold; and the line an act asks of the next act may be any format
+/// this build makes, 1 or 2. What it can NOT reach: the act, a key or a row; it trusts the line it is handed.
+pub fn check_at_line(before: &[Value], after: Option<&Value>, signed: ChangeSignature) -> Result<(), Refusal> {
+    conditions(before, after, signed.signer, signed.format)?;
+    line_made(after, crate::SIGNATURE_FORMAT_DUAL)
+}
+
+/// The signature line an act's OWN signature meets for an act on the policy: format 2 (or above) for a dual record
+/// that meets the rule of acts on this policy ([`crate::SignatureUse::PolicyAct`]: classical and hash-based), 1 for
+/// any other signature that verifies (a legacy format-1 mark, a dual record below the rule), 0 for none.
+pub fn line_met(verdict: crate::SignatureVerdict) -> u8 {
+    match verdict.format() {
+        Some(format) if format >= crate::SIGNATURE_FORMAT_DUAL && verdict.meets(crate::rule_of(crate::SignatureUse::PolicyAct)) => format,
+        Some(_) => crate::SIGNATURE_FORMAT,
+        None => 0,
+    }
+}
+
 /// Refuses an act that asks the NEXT act for a signature format above `made`, the highest this build signs: this
 /// build could sign no act after it. Read from the fields every grammar keeps, so a later build's line is held to too.
 fn line_made(after: Option<&Value>, made: u8) -> Result<(), Refusal> {
@@ -641,8 +661,7 @@ pub fn signed_at_least(before: &[Value], verdict: crate::SignatureVerdict) -> Re
     let asked = before.iter().map(line_of).max().unwrap_or(crate::SIGNATURE_FORMAT);
     let rule = crate::rule_of(crate::SignatureUse::PolicyAct);
     // A line of format 2 or above asks for a dual record of the policy's rule; a line of format 1 takes any that verifies.
-    let meets = verdict.format().is_some_and(|format| format >= asked && (asked < crate::SIGNATURE_FORMAT_DUAL || verdict.meets(rule)));
-    if meets {
+    if line_met(verdict) >= asked {
         return Ok(());
     }
     let carried = match verdict {
@@ -708,7 +727,7 @@ pub const KEY_OWNER: Name = Name::new("core");
 /// table of keys beside the declarations (`core_setting::KeyTable::build_with`), which finds a rule by its owner and
 /// its name, so no key of a pack can name this one.
 pub fn supplied_rules() -> Vec<(Name, Name, SuppliedRule)> {
-    vec![(KEY_OWNER, POLICY_RULE, SuppliedRule { no_wider, check })]
+    vec![(KEY_OWNER, POLICY_RULE, SuppliedRule { no_wider, check, check_signed: None })]
 }
 
 /// [`supplied_rules`] for a Gate whose fold judges every act on the policy by its OWN signature: the same order, and
@@ -717,7 +736,7 @@ pub fn supplied_rules() -> Vec<(Name, Name, SuppliedRule)> {
 /// under [`crate::SignatureUse::PolicyAct`] and refuses it in the fold by [`signed_at_least`] against the heads it
 /// replaces: alone, an act could lower the line for itself. What it can NOT reach: an act, a key or a row.
 pub fn supplied_rules_by_verdict() -> Vec<(Name, Name, SuppliedRule)> {
-    vec![(KEY_OWNER, POLICY_RULE, SuppliedRule { no_wider, check: check_line_by_verdict })]
+    vec![(KEY_OWNER, POLICY_RULE, SuppliedRule { no_wider, check: check_line_by_verdict, check_signed: Some(check_at_line) })]
 }
 
 /// The standing of the policy's slot, as Setting's read gives it (`core_setting::SlotStanding`, name for name:

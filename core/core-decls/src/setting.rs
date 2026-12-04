@@ -229,6 +229,12 @@ pub struct SuppliedRule {
     /// value that cannot be read is handed in as the key's strictest. `Ok` counts; a refusal leaves the change with
     /// no effect.
     pub check: fn(before: &[Value], after: Option<&Value>, signer: ChangeSigner) -> Result<(), Refusal>,
+    /// [`Self::check`] for an act whose OWN signature the fold judged: handed the signer with the line that signature
+    /// meets ([`ChangeSignature::format`]: 0 none, 1 a classical mark or a dual record below the key's rule, 2 a dual
+    /// record of it), so a condition on the signature is judged against the values the act replaced, again at every
+    /// fold, the same in every order of arrival. `None`: every act is judged by `check`. Like `check`, it reaches no
+    /// row, clock, key or Grant.
+    pub check_signed: Option<fn(before: &[Value], after: Option<&Value>, signed: ChangeSignature) -> Result<(), Refusal>>,
 }
 
 /// What a key's rows do when a saved image is restored over a live vault (ARCH-0086 1.2).
