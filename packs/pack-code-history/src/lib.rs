@@ -52,6 +52,11 @@ pub mod kinds {
     /// The bytes of one file content of a repository: a row of the table `code.blob`, keyed
     /// `<the repository's stored id>/<the 32 bytes of the hash>`; its body is the length, and it uses the bytes.
     pub const BLOB: Name = Name::new("code.blob");
+    /// A unit of code (a Rust definition) of the tree green names: an Entity whose label is its name. Made again
+    /// by the ingest at each move of green.
+    pub const SYMBOL: Name = Name::new("code.symbol");
+    /// An edge of Memory's graph between two symbols: one mentions the other, or they are neighbours in a file.
+    pub const EDGE: Name = Name::new("code.edge");
     /// What the ingest last made for a repository: a row of the table `code.ingest`, keyed
     /// `<the repository's stored id>/ingest`; ids and counts only.
     pub const INGEST: Name = Name::new("code.ingest");
@@ -116,6 +121,18 @@ pub mod words {
     pub const RESTORED: Name = Name::new("code.restored");
     pub const RECEIPT_WORDS: &[Name] = &[RESTORED, REGISTERED, CAPTURED, ARCHIVED, OPENED, WITHDRAWN, COMMITTED, ADVANCED, REVERTED, CONFLICT_RECORDED, RESOLVED];
 }
+
+/// The relations of the edges between symbols.
+pub mod relations {
+    use core_pack_api::base::register::Name;
+    /// A definition names another in its body.
+    pub const MENTIONS: Name = Name::new("code.mentions");
+    /// Two definitions stand next to each other in one file.
+    pub const ADJACENT: Name = Name::new("code.adjacent");
+}
+
+/// The purpose of a symbol's id: the repository, the path, the kind, the name and which of its namesakes it is.
+pub const SYMBOL_ID: core_pack_api::base::fingerprint::Purpose = core_pack_api::base::fingerprint::Purpose::new("code.symbol.id");
 
 /// The one effect its writes reach: the pack's rows change. Unguarded.
 pub const EFFECT_ROWS: Name = Name::new("code.rows");

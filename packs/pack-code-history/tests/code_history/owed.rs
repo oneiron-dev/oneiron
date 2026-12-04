@@ -19,7 +19,7 @@ fn an_erase_of_the_repository_takes_its_commits_trees_pointers_changes_conflicts
     let mut vault = vault();
     let named: RepositoryNamed = call(&mut vault, verbs::REPO_REGISTER, &RegisterArgs { name: "marker-avocet".into(), kept: Kept::ByPointer { folder: "/outside/marker-godwit".into() }, came_from: String::new() });
     let repository = named.repository;
-    let first = commit(&mut vault, repository, None, "marker-plover first", &[("src/marker_curlew.rs", "pub fn marker_dunlin() {}\n")]);
+    let first = commit(&mut vault, repository, None, "marker-plover first", &[("src/marker_curlew.rs", "pub fn marker_dunlin() { marker_sanderling(); }\npub fn marker_sanderling() {}\n")]);
     let second = commit(&mut vault, repository, Some(first), "second", &[("src/marker_curlew.rs", "pub fn marker_dunlin() { }\n")]);
     advance(&mut vault, repository, POINTER_GREEN, None, first);
     advance(&mut vault, repository, POINTER_HEAD, None, second);
@@ -31,12 +31,12 @@ fn an_erase_of_the_repository_takes_its_commits_trees_pointers_changes_conflicts
     vault.ticks(3);
 
     // Where the words sit before the erase.
-    let markers = ["marker-avocet", "marker-godwit", "marker-plover", "marker_curlew", "marker-knot"];
+    let markers = ["marker-avocet", "marker-godwit", "marker-plover", "marker_curlew", "marker-knot", "marker_sanderling"];
     for marker in markers {
         assert!(!vault.tables_holding(marker.as_bytes()).is_empty(), "{marker} is stored before the erase");
     }
     let before = rows_of_the_pack(&mut vault);
-    for kind in [kinds::REPOSITORY, kinds::SNAPSHOT, kinds::COMMIT, kinds::CHANGE, kinds::CONFLICT, kinds::POINTER, kinds::INGEST, kinds::BLOB] {
+    for kind in [kinds::REPOSITORY, kinds::SNAPSHOT, kinds::COMMIT, kinds::CHANGE, kinds::CONFLICT, kinds::POINTER, kinds::INGEST, kinds::BLOB, kinds::SYMBOL, kinds::EDGE] {
         assert!(before.iter().any(|row| row.ends_with(&format!("({kind})"))), "a row of {kind} is stored before the erase: {before:?}");
     }
     assert!(!vault.large_bytes_holding(b"marker_dunlin").is_empty(), "the files' bytes are stored before the erase");

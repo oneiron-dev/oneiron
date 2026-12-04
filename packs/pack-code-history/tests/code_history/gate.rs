@@ -262,3 +262,37 @@ fn a_conflict_is_recorded_over_evidence_the_act_is_shown_an_edit_of_a_conflicted
     let ConflictClaim::Resolved(resolution) = &newer.claim else { panic!("the newer claim is the resolution") };
     assert_eq!((resolution.open_conflict(), resolution.resolved_tree(), newer.believed), (open.conflict, OURS, true));
 }
+
+/// The labels of the stored symbols, and the stored edges as (from's label, relation, to's label), each sorted.
+fn symbols_and_edges(vault: &mut Vault) -> (Vec<String>, Vec<(String, String, String)>) {
+    use core_pack_api::rows::memory::EdgeBody;
+    let rows = vault.stored_rows();
+    vault.reopen();
+    let label = |id: Id| rows.iter().find(|(key, row)| row.kind == kinds::SYMBOL && key.key == id.to_stored()).and_then(|(_, row)| row.read::<EntityBody>()).map_or_else(|| "a symbol that is gone".to_owned(), |body| body.label);
+    let mut symbols: Vec<String> = rows.iter().filter(|(_, row)| row.kind == kinds::SYMBOL).filter_map(|(_, row)| row.read::<EntityBody>()).map(|body| body.label).collect();
+    let mut edges: Vec<_> = rows.iter().filter(|(_, row)| row.kind == kinds::EDGE).filter_map(|(_, row)| row.read::<EdgeBody>()).map(|edge| (label(edge.from.0), edge.relation.as_str().to_owned(), label(edge.to.0))).collect();
+    symbols.sort();
+    edges.sort();
+    (symbols, edges)
+}
+
+/// The edges between two entities of the pack's own kinds (the brief's need G45): Memory's edge move puts them in
+/// the batch that puts the symbols, in the ingest's one act; no second act is needed.
+#[test]
+fn the_ingest_writes_the_symbols_of_the_green_tree_and_the_edges_between_them_in_one_act_and_makes_them_again_when_green_moves() {
+    let mut vault = vault();
+    let repository = repository(&mut vault);
+    let first = commit(&mut vault, repository, None, "first", &[("src/lib.rs", "pub fn one() { two(); three(); }\npub fn two() {}\n"), ("src/other.rs", "pub fn three() {}\n")]);
+    advance(&mut vault, repository, POINTER_GREEN, None, first);
+    assert_eq!(ingests(&vault.ticks(3)), 1, "one act wrote the symbols and their edges");
+    let edge = |from: &str, relation: &str, to: &str| (from.to_owned(), relation.to_owned(), to.to_owned());
+    assert_eq!(symbols_and_edges(&mut vault), (vec!["one".to_owned(), "three".into(), "two".into()], vec![edge("one", "code.adjacent", "two"), edge("one", "code.mentions", "three"), edge("one", "code.mentions", "two"), edge("two", "code.adjacent", "one")]));
+    assert_eq!(ingested(&mut vault).map(|kept| (kept.commit, kept.files, kept.symbols)), Some((first, 2, 3)));
+
+    // Green moves to a tree where `two` is gone and `one` mentions nothing: what the tree no longer gives is deleted.
+    let second = commit(&mut vault, repository, Some(first), "second", &[("src/lib.rs", "pub fn one() {}\n"), ("src/other.rs", "pub fn three() {}\n")]);
+    advance(&mut vault, repository, POINTER_GREEN, Some(first), second);
+    assert_eq!(ingests(&vault.ticks(3)), 1);
+    assert_eq!(symbols_and_edges(&mut vault), (vec!["one".to_owned(), "three".into()], Vec::new()));
+    assert_eq!(ingested(&mut vault).map(|kept| (kept.commit, kept.files, kept.symbols)), Some((second, 1, 2)));
+}

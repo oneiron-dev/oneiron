@@ -3,9 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::Refusal;
+use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::{ClaimBody, ClaimId, EntityId, NewClaim, NewEntity, NewRecord, RecordId, Source, Stake, claim_key, record_key};
+use core_pack_api::rows::memory::{ClaimBody, ClaimId, EdgeBody, EntityBody, EntityId, Filter, NewClaim, NewEdge, NewEntity, NewRecord, RecordId, Source, Stake, TABLE_EDGE, TABLE_ENTITY, claim_key, edge_key, record_key};
 use core_pack_api::rows::scope::{Window, level};
 use core_pack_api::rows::store::{Batch, BlobHash, Draft, Expected, RowKey};
 use core_pack_api::{Answer, HeardChanges};
@@ -18,8 +18,8 @@ use crate::file_mode::validate_code_file_mode;
 use crate::forms::*;
 use crate::repository_path::{check_repository_path, check_text_field};
 use crate::rows::{CommitStored, check_tree, hex, id_text, manifest, tree_hash, unhex};
-use crate::rust_symbols::{is_rust_source_path, parse_rust_definitions};
-use crate::{keys, kinds, words};
+use crate::rust_symbols::{ADJACENT_EDGE_WEIGHT, DefinitionsByName, MENTIONS_EDGE_WEIGHT, RustDefinition, adjacent_definition_pairs, is_rust_source_path, parse_rust_definitions};
+use crate::{SYMBOL_ID, keys, kinds, relations, words};
 
 /// The longest name of a repository and the longest text that says where it is or came from (old
 /// `MAX_REPO_REF_BYTES` and the path bound): bounds of the forms' decoders.
@@ -240,7 +240,7 @@ impl Act<'_> {
     /// The entry that hears a pointer's move. For the green pointer of a repository it reads the files that
     /// changed since the commit it last read and keeps what it found, once for the commit green names now.
     // CHOICE[CODEH-8]: the job and its verb are this one entry.
-    // NEED[G37], NEED[G45]: the symbols as entities with cursor spans, and their edges in one batch, are not written.
+    // NEED[G37]: a symbol's span as a cursor on its file's document, and an id that follows a renamed file.
     pub(super) fn ingest(&self, input: &[u8]) -> Result<Answer, Refusal> {
         let heard = HeardChanges::read(input)?;
         let (mut batch, mut seen, mut ran) = (Batch::new(), BTreeSet::new(), 0u64);
@@ -257,19 +257,85 @@ impl Act<'_> {
             }
             let Ok(tree) = at.commit(repository, green.to).and_then(|commit| at.tree(&commit.stored)) else { continue };
             let older = before.and_then(|before| at.commit(repository, before.commit).and_then(|commit| at.tree(&commit.stored)).ok()).unwrap_or_default();
-            let (mut files, mut symbols) = (0, 0);
-            for (path, TreePath::Bytes { hash, bytes, .. }) in tree.iter().filter(|(path, entry)| older.get(*path) != Some(entry)) {
-                files += 1;
-                if is_rust_source_path(path) && *bytes <= PARSED_FILE_CEILING {
-                    let source = at.file_bytes(repository, hash, 0, *bytes).ok();
-                    symbols += source.as_deref().and_then(decoded_text).and_then(|text| parse_rust_definitions(path, text).ok()).map_or(0, |found| found.len() as u64);
+            let changed: Vec<&String> = tree.iter().filter(|(path, entry)| older.get(*path) != Some(entry)).map(|(path, _)| path).chain(older.keys().filter(|path| !tree.contains_key(*path))).collect();
+            // The symbols are made again only when a file the grammar reads changed, came or went.
+            let symbols = match before {
+                Some(before) if !changed.iter().any(|path| is_rust_source_path(path)) => before.symbols,
+                _ => {
+                    let (symbols, with) = at.symbols(repository, &tree, batch)?;
+                    batch = with;
+                    symbols
                 }
-            }
+            };
+            let files = changed.len() as u64;
             let kept = Ingested { commit: green.to, runs: before.map_or(0, |before| before.runs) + 1, files, symbols };
             let draft = Draft::in_form(key, kinds::INGEST, row.place, &kept).map_err(|_| Refusal::new(words::INVALID, "the ingest's row does not encode"))?;
             batch = batch.put(draft);
             ran += 1;
         }
         Ok(Answer { output: postcard::to_allocvec(&ran).expect("plain data"), batch, ..Answer::default() })
+    }
+
+    /// The symbols of a tree and their edges, made again in ONE batch: an Entity for each Rust definition of the
+    /// files the vault holds, an edge of Memory's graph for each mention and each pair of neighbours, and the
+    /// delete of every symbol and edge of the repository that the tree no longer gives.
+    fn symbols(&self, repository: Id, tree: &TreeMap, mut batch: Batch) -> Result<(u64, Batch), Refusal> {
+        let (memory, writer, source) = (self.core.memory(), self.writer(), Self::repository_key(repository));
+        // Every definition in the global order: files by path, each in the order of the walk.
+        let mut files = Vec::new();
+        for (path, TreePath::Bytes { hash, bytes, .. }) in tree.iter().filter(|(path, entry)| is_rust_source_path(path) && matches!(entry, TreePath::Bytes { bytes, .. } if *bytes <= PARSED_FILE_CEILING)) {
+            let held = self.file_bytes(repository, hash, 0, *bytes).ok();
+            if let Some(found) = held.as_deref().and_then(decoded_text).and_then(|text| parse_rust_definitions(path, text).ok()) {
+                files.push((path, found));
+            }
+        }
+        let mut ids = Vec::new();
+        for (path, definition) in files.iter().flat_map(|(path, found)| found.iter().map(move |definition| (*path, definition))) {
+            // The id is made under the repository's identity, from where the unit stands and not from its text:
+            // an edit above a symbol does not move its id.
+            let origin = Id::of(SYMBOL_ID, &[&repository.to_stored(), path.as_bytes(), definition.kind.as_bytes(), definition.name.as_bytes(), &definition.ordinal.to_le_bytes()]);
+            let fields = BTreeMap::from([("repository".to_owned(), id_text(repository)), ("path".to_owned(), path.clone()), ("kind".to_owned(), definition.kind.to_owned()), ("lines".to_owned(), format!("{}-{}", definition.start_line, definition.end_line))]);
+            let new = NewEntity { origin: origin.to_stored().to_vec(), place: self.place, label: definition.name.clone(), fields, level: level::PRIVATE, document: None, source: Source::Inferred, written_from: vec![source.clone()] };
+            let (id, with) = memory.put_entity(self.view, self.kind(&kinds::SYMBOL), &writer, new)?;
+            ids.push(id);
+            batch = batch.and(with);
+        }
+        let definitions: Vec<&RustDefinition> = files.iter().flat_map(|(_, found)| found).collect();
+        let by_name = DefinitionsByName::new(definitions.iter().map(|definition| definition.name.as_str()));
+        let mut edges = BTreeMap::new();
+        let mut first = 0;
+        for (_, found) in &files {
+            for (from, to) in adjacent_definition_pairs(found) {
+                edges.insert(edge_key(ids[first + from], ids[first + to], &relations::ADJACENT), (first + from, first + to, relations::ADJACENT, ADJACENT_EDGE_WEIGHT));
+            }
+            first += found.len();
+        }
+        for (from, definition) in definitions.iter().enumerate() {
+            for to in by_name.mention_targets(from, &definition.mentions) {
+                edges.insert(edge_key(ids[from], ids[to], &relations::MENTIONS), (from, to, relations::MENTIONS, MENTIONS_EDGE_WEIGHT));
+            }
+        }
+        for (from, to, relation, weight) in edges.values().cloned() {
+            let new = NewEdge { from: ids[from], to: ids[to], relation, weight, place: self.place, level: level::PRIVATE, written_from: Vec::new() };
+            let with = memory.put_edge_in_batch(self.view, self.kind(&kinds::EDGE), &writer, new, &batch)?;
+            batch = batch.and(with);
+        }
+        // What the tree no longer gives: the symbols of this repository that were not put again, and every edge
+        // from a symbol of this repository that was not put again.
+        let kept: BTreeSet<Id> = ids.iter().map(|id| id.0).collect();
+        let mut of_repository = kept.clone();
+        let stands = |kind: Name, table: Name| memory.read_rows(self.view, &table, &Filter { kinds: vec![kind], inside: Some(self.place), ..Filter::default() }, 0);
+        for seen in stands(kinds::SYMBOL, TABLE_ENTITY) {
+            let Some(id) = Id::from_stored(&seen.key.key).filter(|_| seen.row.read::<EntityBody>().is_some_and(|body| body.fields.get("repository") == Some(&id_text(repository)))) else { continue };
+            if of_repository.insert(id) {
+                batch = batch.and(memory.delete_own_kind(self.view, &writer, &seen.key)?);
+            }
+        }
+        for seen in stands(kinds::EDGE, TABLE_EDGE) {
+            if !edges.contains_key(&seen.key) && seen.row.read::<EdgeBody>().is_some_and(|edge| of_repository.contains(&edge.from.0)) {
+                batch = batch.and(memory.delete_own_kind(self.view, &writer, &seen.key)?);
+            }
+        }
+        Ok((ids.len() as u64, batch))
     }
 }

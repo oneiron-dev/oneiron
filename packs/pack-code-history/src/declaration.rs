@@ -6,7 +6,7 @@ use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WOR
 use core_pack_api::decls::grant::{powers, roles};
 use core_pack_api::decls::schedule::JobDecl;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
-use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD};
+use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM, TABLE_EDGE, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, GrantAsked, PlaceFrom, RolePreset, Undo, VerbDecl, Version, Words};
 
@@ -29,6 +29,9 @@ pub fn declared_kinds() -> Vec<KindDecl> {
         record(kinds::COMMIT),
         record(kinds::CHANGE),
         KindDecl::new(kinds::CONFLICT, TABLE_CLAIM, Shape::Claim),
+        // CHOICE[CODEH-4]: a symbol is written from its repository and goes with it; its edges go with either end.
+        KindDecl::new(kinds::SYMBOL, TABLE_ENTITY, Shape::Entity { document: None }),
+        KindDecl::new(kinds::EDGE, TABLE_EDGE, Shape::Table),
         KindDecl::new(kinds::POINTER, kinds::POINTER, Shape::Table).read_by(ReaderRule::AnyoneInThePlace),
         KindDecl::new(kinds::INGEST, kinds::INGEST, Shape::Table).read_by(ReaderRule::AnyoneInThePlace),
         KindDecl::new(kinds::BLOB, kinds::BLOB, Shape::Table).read_by(ReaderRule::AnyoneInThePlace),
@@ -81,7 +84,7 @@ pub fn declaration() -> Declaration {
     d.grant_asked = GrantAsked { powers: [verbs::SYMBOLS_INGEST, verbs::ARTIFACT_VERSIONS, powers::READ].into_iter().collect() };
     let member = [verbs::REPO_REGISTER, verbs::REPO_CAPTURE, verbs::REPO_RESTORE, verbs::CHANGE_OPEN, verbs::CHANGE_WITHDRAW, verbs::COMMIT_RECORD, verbs::REVERT, verbs::CONFLICT_RECORD, verbs::CONFLICT_RESOLVE, verbs::READ, verbs::DIFF, verbs::BLAME, verbs::VERIFY, verbs::POINTER_READ];
     d.words = Words {
-        purposes: vec![Name::new(crate::commit_chain::COMMIT_FOLD_PURPOSE.as_str())],
+        purposes: vec![Name::new(crate::commit_chain::COMMIT_FOLD_PURPOSE.as_str()), Name::new(crate::SYMBOL_ID.as_str())],
         receipt_words: words::RECEIPT_WORDS.to_vec(),
         error_words: words::ERROR_WORDS.to_vec(),
         // A member reads and writes code. The archive of a repository and the move of a pointer are given by name.
