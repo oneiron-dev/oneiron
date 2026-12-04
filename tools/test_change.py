@@ -378,6 +378,19 @@ def after_merge_verdict(out, cargo_code, packs, set_aside=()):
     return code, sorted(tests & set(packs)), sorted(set(set_aside) | (build & set(packs))), not_a_pack
 
 
+AFTER_MERGE = "after_merge"  # a test target of this name, `test = false` in its manifest, runs after a merge alone
+
+
+def after_merge_members(metadata):
+    """The members with a program that runs after a merge alone: a test target named `after_merge`."""
+    return sorted(p["name"] for p in metadata["packages"] if any(t["name"] == AFTER_MERGE and "test" in t["kind"] for t in p["targets"]))
+
+
+def after_merge_command(names, metadata):
+    """cargo runs those programs, by name, over the same selection as every build here (`build_selection`)."""
+    return ["cargo", "test", "--locked", "--no-fail-fast", "--test", AFTER_MERGE] + [x for n in build_selection(names, metadata) for x in ("-p", n)]
+
+
 def after_merge(ws, layers, targets, metadata, jobs):
     packs = sorted(n for n in layers if layers[n] == "pack")
     no_build, seconds = [], 0.0
@@ -398,15 +411,28 @@ def after_merge(ws, layers, targets, metadata, jobs):
         print(f"cargo failed outside the packs: {' '.join(not_a_pack) or 'see its output above'}")
     elif not failed and not now_no_build:
         print("every pack's tests pass")
+    late = after_merge_members(metadata)
+    if late:  # the programs that run after a merge alone (a long run, a tail): reported, they block nothing
+        command = after_merge_command(late, metadata)
+        print("$ " + " ".join(command), flush=True)
+        p = subprocess.run(command, cwd=ws, capture_output=True, text=True, errors="replace")
+        print(p.stdout + p.stderr, flush=True)
+        bad = sorted(set().union(*failed_members(p.stdout + p.stderr)))
+        for name in bad:
+            print(f"FAILED (reported, blocks nothing): the program after a merge of {name}")
+        print(f"the programs after a merge pass: {' '.join(late)}" if p.returncode == 0 else
+              f"the programs after a merge: cargo said {p.returncode} ({' '.join(bad) or 'see its output above'})")
     return code
 
 
-def print_commands(names, targets, jobs, metadata):
+def print_commands(names, targets, jobs, metadata, after=False):
     selected = build_selection(names, metadata)
     print(" ".join(build_command(selected)))
     print(f"then the test programs it built for {' '.join(names)}, {jobs} at a time")
     if any(t.endswith("[doc]") for n in names for t in targets[n]):
         print(" ".join(doc_command(selected)))
+    if after and after_merge_members(metadata):
+        print(" ".join(after_merge_command(after_merge_members(metadata), metadata)))
     return 0
 
 
@@ -496,6 +522,12 @@ def self_test():
         pkg("core-top-tests", ("core-top", "dev", ["opened"]), ("core-low", "dev", [])),
         pkg("pack-small", ("core-low", None, []), ("core-top", "dev", [])),
         pkg("tool", ("pack-small", None, []))]}
+    md["packages"][0]["targets"] = [{"name": "after_merge", "kind": ["test"]}, {"name": "core_low", "kind": ["lib"]}]
+    for p in md["packages"][1:]:
+        p["targets"] = [{"name": "after_merge", "kind": ["example"]}]  # another kind of target of that name does not count
+    case("a program after a merge is a test target named after_merge, run by name over the build selection", "core-low",
+         (after_merge_members(md), after_merge_command(after_merge_members(md), md)[4:]),
+         (["core-low"], ["--test", "after_merge", "-p", "core-low", "-p", "hack"]))
     for what, names, want in [
         ("a member whose tests build the opened crate selects the crate that opens it, and the unifier", ["pack-small"], ["core-top-tests", "hack", "pack-small"]),
         ("a member below the opened crate selects the unifier alone", ["core-low"], ["core-low", "hack"]),
@@ -619,7 +651,7 @@ def main(argv):
         if crates or since:
             stop("--after-merge runs every pack's tests: it takes no crate and no --since")
         if "--print" in flags:
-            return print_commands(sorted(n for n in layers if layers[n] == "pack"), targets, jobs, metadata)
+            return print_commands(sorted(n for n in layers if layers[n] == "pack"), targets, jobs, metadata, after=True)
         return after_merge(ws, layers, targets, metadata, jobs)
     no_member = [c for c in crates if c not in layers]
     if no_member:
