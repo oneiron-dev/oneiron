@@ -12,7 +12,7 @@ use core_pack_api::rows::memory::{ApprovalState, ClaimBody, TABLE_ENTITY};
 use core_pack_api::base::fingerprint::Purpose;
 use core_pack_api::rows::scope::{Axis, Moment, Place};
 use core_pack_api::rows::store::RowKey;
-use pack_persona::forms::{CaseArgs, CaseRef, CaseWritten, Cases, ClaimState, ExchangeArgs, ExchangeWritten, Exchanges, OfPerson, Quote, RulingArgs, RulingWritten, Rulings, Signal, TurnListArgs, TurnSeen, Turns};
+use pack_persona::forms::{Kit, KitCompileArgs, LeavesTo, CaseArgs, CaseRef, CaseWritten, Cases, ClaimState, ExchangeArgs, ExchangeWritten, Exchanges, OfPerson, Quote, RulingArgs, RulingWritten, Rulings, Signal, TurnListArgs, TurnSeen, Turns};
 use pack_persona::{PACK, body, declaration, keys, kinds, verbs, words};
 use pack_source_import::forms::{Adapter, Attach, Format, Ran, Read, ReadAnswer, Run, SourceStated, UploadPut, Uploaded};
 use proofs_host::{Build, LetIn, Vault, holds, refused};
@@ -496,6 +496,13 @@ fn a_member_of_one_room_of_the_home_world_reads_no_word_of_a_document_the_view_d
     assert_eq!((exchanges, rulings), (Exchanges::default(), Rulings::default()), "a row written from a document the member is not shown is not given");
     let [control] = cases.cases.as_slice() else { panic!("the member reads the one case that names no turn: {cases:?}") };
     assert!(control.text.starts_with("SITUATION: a case that quotes nobody") && !control.text.contains("zq-quote-token"), "{}", control.text);
+    // THE KIT is read through the same view: the Owner's kit in the room holds the owner's words (the quoted case, the
+    // ruling, the exchange); the member's kit holds the one case that names no turn and no word of the document.
+    let kit_of = |vault: &mut Vault, who: Option<LetIn>| proofs_host::decode::<Kit>(&at_room(vault, who, verbs::KIT_COMPILE, bytes(&KitCompileArgs { person: me, situation: "a long build".into(), room_tokens: 100_000, reader: "stand-in/a@1".into(), leaves_to: LeavesTo::Hosted })));
+    let (owners_kit, members_kit) = (kit_of(&mut vault, None), kit_of(&mut vault, Some(member)));
+    assert!(owners_kit.text.contains("zq-quote-token") && owners_kit.parts.len() == 4, "the Owner's kit: {owners_kit:?}");
+    assert_eq!(members_kit.parts.iter().map(|part| &part.row).collect::<Vec<_>>(), [&control.claim], "the member's kit serves the one row the view gives");
+    assert!(!members_kit.text.contains("zq-quote-token") && !members_kit.text.contains("Did the build") && !members_kit.text.contains("I started it"), "{}", members_kit.text);
     // A stranger whom the Owner gives the four reads BY NAME at the whole home world holds the verbs and no sight of a
     // row: the view gives nothing.
     let named = vault.let_in("named", None);

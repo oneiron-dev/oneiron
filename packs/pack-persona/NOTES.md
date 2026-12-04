@@ -21,7 +21,7 @@ text the next model is handed so that a person stays the same person on other we
 | A1 | a person's casebook is theirs: under `person` a person who is no Owner states and accepts a case about themself alone; a strike is an Owner's, the proposer's while the case waits, or the person's own; a waiting case is listed for those three only | PASSED | `under_person_a_person_states_and_accepts_a_case_into_their_own_casebook_alone` |
 | A2 | a ruling is added by the person it was said to, or by an Owner, and names the turn that holds its words whoever adds it | PASSED | `a_ruling_is_added_by_the_person_it_was_said_to_or_by_an_owner`, `a_reworded_quote_is_refused_and_writes_nothing` (the Owner's reworded ruling too) |
 | A3 | an exchange is its person's own; a signal is an Owner's word and names the owner's next message; a second add that differs is refused, not dropped | PASSED | `an_exchange_is_its_persons_own_its_signal_is_an_owners_and_a_second_add_that_differs_is_refused` |
-| A4 | a second reader of the HOME world who must not see does not: the view, not the lists' own narrowing, stops the words | PASSED | `a_member_of_one_room_of_the_home_world_reads_no_word_of_a_document_the_view_does_not_give` (a member of one room reads the room's one case that names no turn, and no row written from the whole world's document; a reader with the reads by name is shown no row; a member of the whole world is shown all) |
+| A4 | a second reader of the HOME world who must not see does not: the view, not the lists' own narrowing, stops the words | PASSED | `a_member_of_one_room_of_the_home_world_reads_no_word_of_a_document_the_view_does_not_give` (a member of one room reads the room's one case that names no turn, and no row written from the whole world's document; the member's KIT serves that one row and no word of the document, where the Owner's holds the owner's words; a reader with the reads by name is shown no row; a member of the whole world is shown all) |
 | A5 | each named document is read once per call, never per reference | PASSED | `a_document_is_read_once_for_any_number_of_references_and_each_reads_the_bytes_it_names` (a property); measured below |
 | A5 | a session's exchanges are added in one act, all or none | PASSED | `the_exchanges_of_a_session_are_added_in_one_act_all_or_none` |
 | B1 | the kit, in the study's order: persona facts, rulings that stand, the casebook nearest the situation, exchanges nearest it, the approved first | PASSED | `a_kit_is_facts_rulings_cases_and_exchanges_in_that_order_and_the_same_twice_with_nothing_changed` |
@@ -87,6 +87,11 @@ The rules the second reading changed (the records' own rules below are as R1 wro
   `the_bytes_of_a_stored_quote_mark_and_turn_reference_do_not_change` holds their bytes.
 - Two turns of one document with the same bytes (a bare "yes" twice) are ONE segment: a reference reads the first,
   and two exchanges whose asked and said turns have the same bytes are one record.
+
+A TWIN LEFT AS IT IS, for the lead: the kit's PERSONA part is the live standing claims, and `persona.standing.set`
+(the pack's first build, by its brief) lets an Admin write one about any agent, live at once. So an Admin's words
+reach an agent's kit as facts, though no Admin writes an exchange, a ruling or a live case of another. This run
+changes no behaviour of a verb of the first build.
 
 NOT DONE in this run: the receipt does not name the kit (`MadeWith.kit`, the plan's N4, a core run); `may_leave` and
 the judge before a hosted reader (N7); the seats of N5; an agent's accept (CASE-ACCEPT-AGENT); recall of a case through
