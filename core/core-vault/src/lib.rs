@@ -46,7 +46,7 @@ use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_rows::act::{ActParts, ParentRef, VaultRef};
 use core_rows::scope::Moment;
-use core_secret::{KeyHandle, Keystore, PublicKey, Signature};
+use core_secret::{KeyHandle, Keystore, PublicKey, Signature, SignatureUse, SignatureVerdict, SignerKeys};
 use serde::{Deserialize, Serialize};
 
 core_base::typed_id!(
@@ -174,6 +174,28 @@ impl SignedAct {
         }
         let signature = keystore.sign(key, PURPOSE_ACT_SIGNATURE, &body.canonical())?;
         Some(SignedAct { body, signature })
+    }
+
+    /// Signs a body as [`Self::sign`] does, in the format the rule of `use_of` writes (the switch's piece 11;
+    /// `core_secret::SIGNATURE_RULES`): a root act and an act on the policy key in format 2, Ed25519 + SLH-DSA.
+    /// A format-2 act is judged by [`Self::verify_verdict`] against the signer's pinned keys; [`Self::verify`], which
+    /// holds the classical key alone, does not count it, so no fold is handed one before its signer's pins are.
+    pub fn sign_for_use(body: ActBody, keystore: &Keystore, key: &KeyHandle, use_of: SignatureUse) -> Option<SignedAct> {
+        if keystore.public(key)? != body.signer {
+            return None;
+        }
+        let signature = keystore.sign_for_use(key, use_of, PURPOSE_ACT_SIGNATURE, &body.canonical())?;
+        Some(SignedAct { body, signature })
+    }
+
+    /// What the act's signature is against the signer's PINNED keys: a legacy, classical-only mark (format 1), the
+    /// dual record that signed it (format 2), or refused, also when the pinned classical key is not the body's
+    /// signer. Says nothing about standing; reaches no row.
+    pub fn verify_verdict(&self, pinned: &SignerKeys) -> SignatureVerdict {
+        if pinned.classical != self.body.signer {
+            return SignatureVerdict::Refused;
+        }
+        core_secret::verify_verdict(pinned, PURPOSE_ACT_SIGNATURE, &self.body.canonical(), &self.signature)
     }
 
     /// The act's id: the same on every machine.
@@ -317,6 +339,8 @@ pub fn kinds() -> Vec<core_rows::store::KindDecl> {
 mod tests_frame;
 #[cfg(test)]
 mod tests_stored_act;
+#[cfg(test)]
+mod tests_signature_format;
 
 #[cfg(test)]
 mod tests {
