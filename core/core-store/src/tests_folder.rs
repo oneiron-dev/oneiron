@@ -33,7 +33,7 @@ pub(super) fn source(w: &mut WriteHandle, k: &str, path: &str, bytes: &[u8]) -> 
 }
 
 /// The store's files as a proof arms them: removals under `folders/` cut (a crash there), flushes
-/// of `folders/` or renames in it failing, names folded to one case (the stand-in of a volume
+/// of `folders/` or renames in it failing, removals of large bytes failing, names folded to one case (the stand-in of a volume
 /// blind to case), and a log of every call that flushes, renames, walks, reads or removes a tree.
 #[derive(Default)]
 pub(super) struct CutFiles {
@@ -41,6 +41,7 @@ pub(super) struct CutFiles {
     pub(super) cut: AtomicBool,
     pub(super) flushes_fail: AtomicBool,
     pub(super) renames_fail: AtomicBool,
+    pub(super) blob_removals_fail: AtomicBool,
     pub(super) fold_case: AtomicBool,
     pub(super) log: Mutex<Vec<String>>,
 }
@@ -98,6 +99,9 @@ impl StoreFiles for CutFiles {
     }
     fn remove(&self, name: &str) -> io::Result<()> {
         self.refuse(&self.cut, name)?;
+        if self.blob_removals_fail.load(Ordering::SeqCst) && name.starts_with("blobs/") {
+            return Err(io::Error::other("a removal that fails"));
+        }
         self.inner().remove(name)
     }
     fn flush_folder(&self, under: &str) -> io::Result<()> {
@@ -355,6 +359,52 @@ fn g38_a_saves_hold_outlives_another_acts_bind_of_the_same_bytes() {
     ops(&mut w, vec![Op::DropBlobFor { key: key("other"), hash: shared }]).unwrap();
     assert!(blob_file(dir.path(), b"shared bytes").exists(), "the other act's bind and drop took the save's bytes");
     ops(&mut w, vec![Op::UseBlobFor { key: key("area"), hash: shared }]).unwrap();
+}
+
+/// The door of the two holds at an erase: the erase takes the erased bytes back from a folder's
+/// save, never from an act that staged the same bytes itself; the act's hold keeps their file
+/// until the act gives it back, and then they go.
+#[test]
+fn g38_an_erase_takes_back_a_saves_hold_and_never_an_acts() {
+    let dir = tempfile::tempdir().unwrap();
+    let fk = Arc::new(FileKey::generate());
+    let (_store, mut w) = JOURNAL.open(dir.path(), &fk);
+    let (l, place, a) = laid(&mut w);
+    std::fs::copy(place.join("a.txt"), place.join("copy.txt")).unwrap();
+    w.suspend_folder(&l).unwrap();
+    assert_eq!(w.collect_folder(&l).unwrap().staged[0].hash, a.hash, "the save holds the bytes of src-a");
+    assert_eq!(w.stage_blob(b"bytes of a").unwrap(), a.hash);
+    ops(&mut w, vec![Op::Delete { key: key("src-a") }]).unwrap();
+    assert!(blob_file(dir.path(), b"bytes of a").exists(), "the erase took the act's own hold");
+    w.unstage_blob(&a.hash).unwrap();
+    assert!(!blob_file(dir.path(), b"bytes of a").exists(), "the save's hold was not taken back: the bytes outlive the act's");
+    w.revoke_folder(&l).unwrap();
+    assert_eq!(w.folder_copies_of(&key("src-a")).unwrap(), vec![]);
+}
+
+/// The promise of the debt's last part: when the staged copy of erased bytes cannot be removed,
+/// the erase is not done even with every lease ended; the proof refuses, each tick tries again,
+/// and the debt goes only with the file.
+#[test]
+fn g38_staged_bytes_an_erase_cannot_remove_keep_it_owed() {
+    let dir = tempfile::tempdir().unwrap();
+    let fk = Arc::new(FileKey::generate());
+    let (files, _store, mut w) = open_cut(dir.path(), &fk, false);
+    let (l, place, _a) = laid(&mut w);
+    std::fs::copy(place.join("a.txt"), place.join("copy.txt")).unwrap();
+    w.suspend_folder(&l).unwrap();
+    w.collect_folder(&l).unwrap();
+    files.blob_removals_fail.store(true, Ordering::SeqCst);
+    ops(&mut w, vec![Op::Delete { key: key("src-a") }]).unwrap();
+    assert!(w.revoke_folder(&l).unwrap().cleanup_owed.is_none(), "the lease and its tree are gone");
+    assert!(blob_file(dir.path(), b"bytes of a").exists(), "the removal failed");
+    assert_eq!(w.folder_copies_of(&key("src-a")).unwrap_err().word, folder_words::ERASE_OWED, "no lease is left, and the erase is not done");
+    assert!(w.finish_owed_folders().is_err());
+    assert!(dir.path().join("folders/erase-debt").exists(), "the debt stays on disk for the next open");
+    files.blob_removals_fail.store(false, Ordering::SeqCst);
+    w.finish_owed_folders().unwrap();
+    assert!(!blob_file(dir.path(), b"bytes of a").exists() && !dir.path().join("folders/erase-debt").exists());
+    assert_eq!(w.folder_copies_of(&key("src-a")).unwrap(), vec![]);
 }
 
 /// The promise of a save not yet bound (the outside reading of run 3): the tree stays until the
