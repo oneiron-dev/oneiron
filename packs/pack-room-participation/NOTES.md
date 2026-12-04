@@ -4,8 +4,8 @@ The three numbers, on the builders' machine, three runs each while other builds 
 - `cargo check -p pack-room-participation` after a one-line edit: 0.35 s (0.34 to 0.40).
 - its tests (`python3 -I tools/test_change.py pack-room-participation`): 2.6 s (2.5 to 2.7), 57 tests (48 in
   `src/`, 9 doors through the base host in one binary); 60.5 s once under a load of 226.
-- lines of Rust: 4,537 (code 2,745: 1,108 ported before this build, 1,637 of this build; tests 1,792: 1,123 beside the
-  ported modules, 669 of this build).
+- lines of Rust: 4,579 (code 2,753: 1,108 ported before this build, 1,645 of this build; tests 1,826: 1,123 beside the
+  ported modules, 703 of this build).
 
 What this build is: the pack's declaration and body around the pure rules ported earlier (`PORTED.md`). It builds
 everything that needs neither the core's scoped roster read (ROSTER), nor a pack's close hook of a try (G89), nor a
@@ -42,10 +42,10 @@ another place; and a member who reads a turn reads its line); an erase with the 
 | the seven ported modules (`PORTED.md`) | 1,108 | the five PORT rows | 4,067 |
 | `claim_line.rs`, `body/claim.rs` | 241 | `workspace_roster/rooms/mod.rs` (the claim door), `retry_claim.rs` | 931 |
 | `body/hear.rs` (the hook), `claim_line::guard_post` | about 60 | `rooms/witness.rs`, `rooms/witness/` | 1,034 |
-| `card.rs`, `body/offer.rs` | 332 | `rooms/offers.rs`, `offer_settle.rs`, `offer_activity.rs`, `offer_reopen.rs`, `offer_history.rs`, `offer_erase.rs`, `context_board/room_offer.rs`, `genui/offer_card.rs` | 2,701 |
+| `card.rs`, `body/offer.rs` | 337 | `rooms/offers.rs`, `offer_settle.rs`, `offer_activity.rs`, `offer_reopen.rs`, `offer_history.rs`, `offer_erase.rs`, `context_board/room_offer.rs`, `genui/offer_card.rs` | 2,701 |
 | `wake_plan.rs`, `body/hear.rs` (the entry) | about 115 | the staging in `rooms/wake.rs` and `witness.rs` (FIX 15647) | counted above |
 | `body/who.rs` | 49 | `context_board/room_verbs/projection.rs` | 583 |
-| `lib.rs`, `declaration.rs`, `forms.rs`, `body/mod.rs` | 842 | the declaration (no old file) | 0 |
+| `lib.rs`, `declaration.rs`, `forms.rs`, `body/mod.rs` | 845 | the declaration (no old file) | 0 |
 | not built: the nudge | 0 | `rooms/upkeep.rs`, `upkeep_voice.rs`, `upkeep_voice_guard.rs`, `context_board/room_verbs/upkeep_posture.rs` | 1,013 |
 
 Rules of the old card kept, each with a case (but a reopen's new deadline and a fixed deadline's firing, for which
