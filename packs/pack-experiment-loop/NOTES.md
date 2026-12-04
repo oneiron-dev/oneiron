@@ -175,6 +175,29 @@ Each mended line has a door through the base host that was run red before its me
   `experiment.weave`, whose caller names the rows (`ActInput::binds`); to bind the parents' rows too the make
   must move into a nested verb of the pack's own, as the run did (`experiment.run.keep`). Not built in this run.
 
+## What the grow run for a model seat changed (the need PERSONA-N5-RUN-GRANT of the continuity plan's run R6)
+
+- THE NEED. A filler of `experiment.target` whose run calls another pack (a seat's probe asks `model.offers` and
+  `model.attempt.free.unkept`) was refused `grant.missing_power` inside a campaign: the run is a nested call under
+  `experiment.measure` or `experiment.confirm` (through `experiment.run.keep`), the loop's own Grant is a holder on
+  its way, and it named no verb of the pack `model`.
+- THE DOOR. The loop's declaration asks for those two powers and no more (`model::RUN_POWERS` in `src/lib.rs`, spelt
+  again from the published names of the pack `model`; no crate of another pack is named): the read of the offers and
+  the free attempt whose answer the Gate does not keep. It asks for no paid attempt, no kept answer and no call that
+  walks (`model.generate` and its twins): a run that needs one is refused by the power the loop does not hold.
+  PACK.md says so with the reason. 22 lines of code, 2 taken away.
+- THE DOORS through the base host (`tests/experiment/model_seat.rs`), with a stand-in of the pack `model` declared as
+  the real one declares those verbs (a read; writes that are one-way, unkept, the paid one with money leaving and
+  quoted from the input) and a filler `seat` whose own Grant names all three attempts:
+  `a_campaign_whose_targets_run_asks_the_model_offers_and_a_free_unkept_attempt_passes_the_loops_grant_and_measures`,
+  `a_campaign_whose_targets_run_asks_a_paid_attempt_is_refused_by_the_power_the_loops_grant_does_not_name`, and the
+  promise of the declaration `the_loops_grant_asks_of_the_model_pack_its_read_and_its_free_unkept_attempt_and_no_paid_attempt_kept_answer_or_send`.
+  Run red: with the two powers taken out of the declaration, the free run is refused `grant.missing_power` on
+  `model.offers`, the refusal the need saw in a real vault.
+- NOT DONE: the real pack `model-routing` is not installed in the doors (its walk needs an offer and a filler of
+  `model.slot`); the stand-in carries its names and the classes of those verbs. A seat whose probe walks with
+  `model.generate.unkept` needs that power too: not asked, as the need names the attempt verb only.
+
 ## The gate, sentence by sentence (the brief's section 6)
 
 | # | Sentence | State | Test (in `tests/experiment/`) or need |
@@ -377,6 +400,10 @@ its question (an ask anyone else opens with the same words picks nothing); the p
 at the end of the stored row), so an output erased or changed after its run no longer changes that run's grading;
 `experiment.exposure` goes with its campaign's erase, and `experiment.cases.retire` is no longer refused for an
 exposure of a closed campaign; the job's held confirm names no cohort row.
+
+CHANGED FOR A CALLER IN THE GROW RUN FOR A MODEL SEAT, no form of a port or of a verb, no new kind, verb, Setting or
+port: the loop's Grant asks for `model.offers` and `model.attempt.free.unkept`, so a filler's run may call those
+two inside a campaign. A run that calls any other verb of the pack `model` is refused `grant.missing_power`.
 
 ## New limits of the ports run (`case_cut_audit`)
 
