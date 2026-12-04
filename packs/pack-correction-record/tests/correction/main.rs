@@ -46,6 +46,7 @@ pub fn capture(settlement: &RowKey, proposed: &RowKey, final_version: Option<&Ro
         settlement: settlement.clone(),
         proposed: version(proposed),
         final_version: final_version.map(version),
+        model_pin: "stand-in/model@1".into(),
         task_type: "summary".into(),
     }
 }

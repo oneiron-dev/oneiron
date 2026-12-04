@@ -26,6 +26,7 @@ fn args(final_version: bool) -> CaptureArgs {
         settlement: key(b"settlement"),
         proposed: VersionRef { row: key(b"proposed"), version: 1 },
         final_version: final_version.then(|| VersionRef { row: key(b"final"), version: 2 }),
+        model_pin: "stand-in/model@1".into(),
         task_type: "summary".into(),
     }
 }
@@ -185,6 +186,9 @@ fn the_ends_must_fit_the_outcome_the_settlement_proves() {
         assert_eq!(ends_fit(settled, end).unwrap_err().word, words::ENDS_DO_NOT_FIT);
     }
     let long = CaptureArgs { task_type: "x".repeat(crate::forms::NAME_BYTES + 1), ..args(false) };
+    assert_eq!(check_capture(&long).unwrap_err().word, words::OVER_BOUND);
+    // The caller's model pin is a label with the same bound until the pin is read from the receipt (CORR-MADE-WITH).
+    let long = CaptureArgs { model_pin: "x".repeat(crate::forms::NAME_BYTES + 1), ..args(false) };
     assert_eq!(check_capture(&long).unwrap_err().word, words::OVER_BOUND);
 }
 
