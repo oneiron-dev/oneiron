@@ -466,7 +466,7 @@ impl Slot {
     /// machine): an act that gives no value of its own adds none.
     fn replaced_by<'a>(&'a self, decl: &'a KeyDecl, seen: &[Id]) -> (Vec<Value>, Reading<'a>) {
         let mut reading = Reading { slot: self, decl, empty: &SlotRead::NoRow, apart: SlotRead::NoRow, memo: BTreeMap::new(), behind: BTreeSet::new() };
-        let before: BTreeSet<Value> = seen.iter().filter_map(|s| reading.contribution(s, 0).as_value(decl)).collect();
+        let before: BTreeSet<Value> = reading.counted_among(seen).iter().filter_map(|s| reading.contribution(s, 0).as_value(decl)).collect();
         (before.into_iter().collect(), reading)
     }
 
@@ -656,6 +656,7 @@ impl<'a> Reading<'a> {
     fn combine(&mut self, ids: &[Id], depth: usize) -> SlotRead {
         let mut ids = ids.to_vec();
         for stepped_back in 0..=self.slot.acts.len() {
+            ids = self.counted_among(&ids);
             let reads: Vec<SlotRead> = ids.iter().map(|id| self.contribution(id, depth)).collect();
             if self.decl.rule.has_meet() {
                 return self.meet_reads(&reads);
@@ -686,6 +687,36 @@ impl<'a> Reading<'a> {
         self.slot.ancestors(id, false)
     }
 
+    /// The acts of `ids` a value is read from: a pending proposal has no effect (ARCH-0086 1.6, "What the act then
+    /// counts for"), so one written beside an act of `ids` that counts, where every counted act it stands on (through
+    /// the proposals it saw) is one that act or another counted one of `ids` was written after, is left out: what it
+    /// replaced is replaced already, and keeping it would read as a conflict or meet the counted value back down
+    /// (O-016). Where no act of `ids` counts, or a proposal stands on an act none of them replaced, `ids` stay: the
+    /// proposal gives what it replaced, as before. The standing still names every head that is a proposal (`Pending`).
+    fn counted_among(&self, ids: &[Id]) -> Vec<Id> {
+        let proposal = |id: &Id| self.slot.acts.get(id).is_some_and(|a| a.counts == CountsFor::Proposal);
+        let counted: Vec<&Id> = ids.iter().filter(|id| !proposal(id)).collect();
+        if counted.is_empty() || counted.len() == ids.len() {
+            return ids.to_vec();
+        }
+        let replaced: BTreeSet<Id> = counted.iter().flat_map(|id| self.ancestors(id)).collect();
+        ids.iter().filter(|id| !proposal(id) || !self.stands_on(id).is_subset(&replaced)).copied().collect()
+    }
+
+    /// The counted acts a proposal stands on: the acts it saw, through every proposal among them.
+    fn stands_on(&self, proposal: &Id) -> BTreeSet<Id> {
+        let (mut out, mut met, mut todo) = (BTreeSet::new(), BTreeSet::new(), vec![*proposal]);
+        while let Some(next) = todo.pop() {
+            let Some(act) = self.slot.acts.get(&next).filter(|_| met.insert(next)) else { continue };
+            if next != *proposal && act.counts != CountsFor::Proposal {
+                out.insert(next);
+            } else {
+                todo.extend(self.present_seen(act));
+            }
+        }
+        out
+    }
+
     /// The latest acts that every one of `ids` descends from.
     fn latest_common(&self, ids: &[Id]) -> Vec<Id> {
         let mut sets = ids.iter().map(|id| self.ancestors(id));
@@ -699,7 +730,7 @@ impl<'a> Reading<'a> {
             return SlotStanding::Unreadable;
         }
         if !self.decl.rule.has_meet() {
-            let given: Vec<SlotRead> = heads.iter().map(|h| self.contribution(h, 0)).collect();
+            let given: Vec<SlotRead> = self.counted_among(heads).iter().map(|h| self.contribution(h, 0)).collect();
             if given.iter().any(|g| self.normal(g) != self.normal(&given[0])) {
                 return SlotStanding::Conflict;
             }
