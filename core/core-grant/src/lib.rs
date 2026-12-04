@@ -36,6 +36,7 @@ pub mod replay;
 pub mod rule;
 pub mod share;
 pub mod pass;
+pub mod pact;
 pub mod role_table;
 pub mod rows;
 mod types;
@@ -132,6 +133,11 @@ pub mod words {
     pub const NOT_THE_WORKS_HOLDER: Name = Name::new("grant.not_the_works_holder");
     /// The nonce of a presented proof was spent before: the request is a replay (GR11).
     pub const NONCE_SPENT: Name = Name::new("grant.nonce_spent");
+    /// Pact terms that do not hold on their own: one vault twice, out of order, the other vault no party, epoch 0
+    /// (need G52).
+    pub const PACT_TERMS_MALFORMED: Name = Name::new("grant.pact_terms_malformed");
+    /// A pact move without the Owner's own proof it needs, by the key record its terms name (need G52).
+    pub const PACT_PROOF_INVALID: Name = Name::new("grant.pact_proof_invalid");
 
     pub const ALL: &[Name] = &[
         MISSING_POWER, NOT_STANDING, ROLE_TABLE_MISSING, ROLE_TABLE_UNREADABLE, UNKNOWN_ROLE, GIVER_LACKS_POWER,
@@ -141,7 +147,7 @@ pub mod words {
         NO_CHAIN_TO_OWNER, UNKNOWN_PASS, PASS_EXISTS, PASS_NOT_LIVE, PASS_BOUND, PASS_BOUND_ELSEWHERE,
         PASS_WRONG_MACHINE, PASS_MOVES_BY_ROWS, UNKNOWN_PACT, PACT_NOT_STANDING, GUEST_NEVER_WIDENS, ROW_UNREADABLE,
         OWNER_KEY_REQUIRED, HOST_STANDS_FOR_NOBODY, MACHINE_NOT_NAMED, PASS_OF_ANOTHER_ASK, LINE_NOT_THE_GIVERS,
-        NOT_THE_WORKS_HOLDER, NONCE_SPENT,
+        NOT_THE_WORKS_HOLDER, NONCE_SPENT, PACT_TERMS_MALFORMED, PACT_PROOF_INVALID,
     ];
 }
 

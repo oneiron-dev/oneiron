@@ -216,7 +216,8 @@ pub(super) fn keep(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, 
         clear: f.clear.clone(),
         keep_answer: None,
     };
-    match crate::commit::commit_call_at(gate, plan, times, f.request) {
+    // Need N4: as the receipt of a hold says it (`held::hold_act`).
+    match crate::commit::commit_made_with_at(gate, plan, times, Some(f.request), super::made_with::kept(&view, f)) {
         Ok(done) => CallAnswer::Held { held: judge::held_of(f.call), receipt: done.receipt },
         Err(r) => CallAnswer::Refused { refusal: r, receipt: None },
     }

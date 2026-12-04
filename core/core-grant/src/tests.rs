@@ -761,3 +761,5 @@ fn the_first_commit_makes_the_first_person_owner_and_one_machine_reads_its_rows(
 mod tests_for_another;
 #[path = "tests_give_ends.rs"]
 mod tests_give_ends;
+#[path = "tests_pact.rs"]
+mod tests_pact;
