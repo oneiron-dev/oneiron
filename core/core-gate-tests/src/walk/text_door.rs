@@ -47,8 +47,9 @@ struct Seen {
     skipped: Vec<OpId>,
 }
 
+/// A page: an entity kind with a text document, its words in the word index.
 fn page_kind() -> KindDecl {
-    KindDecl::new(PAGE, core_rows::memory::TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) })
+    KindDecl { indexed: core_rows::store::Indexed { words: true, vector: false, graph: false }, ..KindDecl::new(PAGE, core_rows::memory::TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) }) }
 }
 
 fn declaration(pack: Name) -> Declaration {
@@ -61,7 +62,7 @@ fn declaration(pack: Name) -> Declaration {
     let (form, keep) = (of("form"), of("keep"));
     d.effects = vec![EffectDecl { name: keep.clone(), guarded: false }];
     let write = |item: &str| VerbDecl::write(of(item), form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of(item) }, std::slice::from_ref(&keep));
-    d.verbs = ["put", "edit", "fork", "import", "forge_beside", "forge_alone", "accept", "accept_half", "cite_none", "remark", "unsay"].into_iter().map(write).collect();
+    d.verbs = ["put", "edit", "fork", "import", "forge_beside", "forge_alone", "accept", "accept_half", "cite_none", "remark", "unsay", "edit_two"].into_iter().map(write).collect();
     d.verbs.push(VerbDecl::read(of("read"), form.clone(), form));
     d.grant_asked.powers.insert(powers::READ);
     d.grant_asked.powers.insert(powers::WORK);
@@ -163,6 +164,13 @@ impl CompiledBody for PagesBody {
                 let new = core_rows::memory::NewClaim { subject: head.entity, predicate: REMARK, value: ask.text.clone(), holds: core_rows::scope::Window::ALWAYS, place: cx.place, source: Source::UserStated, stake: core_rows::memory::Stake::Ordinary, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin };
                 let (id, batch) = memory.state_claim(view, &remark_kind(), &writer(cx), new)?;
                 answer(encode(&core_rows::memory::claim_key(head.entity, id)), batch)
+            }
+            // Need G45 (one commit naming a version of many documents): an edit of the page `ask.name` and one of the
+            // page `ask.text`, joined in one batch.
+            "edit_two" => {
+                let (_, first) = self.edit(cx, view, core, &Ask { text: "one ".into(), ..ask.clone() })?;
+                let (_, second) = self.edit(cx, view, core, &Ask { name: ask.text.clone(), text: "two ".into(), ..ask.clone() })?;
+                answer(Vec::new(), first.and(second))
             }
             "unsay" => answer(Vec::new(), memory.withdraw_claim(view, &writer(cx), ask.key.as_ref().ok_or_else(bad)?)?),
             // Memory's own edit, and beside it a text operation drafted by hand: the made one's row with other words,
@@ -339,6 +347,12 @@ fn j3_after_an_erase_purges_an_old_door_edit_a_packs_read_waits_on_nothing_and_n
     let _ = ask(&mut gate, "import the erased version", "pages.import", &Ask { at: Some(old), ..named("p") }, 4_800);
     let head = read(&mut gate, "read the head at last", "pages.read", &named("p"), 4_900).expect("the page reads");
     assert!(!head.text.contains("secret"), "{head:?}");
+    // No erased word stays in the word index.
+    let found = |gate: &mut crate::Gate, word: &str, ms: u64| -> usize {
+        let query = crate::core_body::part_a::memory::SearchQuery { words: Some(word.into()), vector: None, tables: vec![core_rows::memory::TABLE_ENTITY], limit: 0 };
+        done_as::<Vec<crate::core_body::part_a::memory::SearchHit>>(call(gate, me, &format!("search {word}"), "memory.search", &query, home(), at(ms))).len()
+    };
+    assert_eq!(found(&mut gate, "secret", 5_000), 0, "an erased word is found by search");
 }
 
 /// Need G45: an accept by merge is ONE commit: the import's operation (the head's move), and the pack's row of that
@@ -406,4 +420,24 @@ fn j3_a_moves_own_delete_and_put_at_one_key_are_not_beside_it_and_a_step_by_hand
     assert_eq!(memory.touched_beside(&made), None, "the move's own steps at one key");
     let by_hand = made.put(Draft::of(posting, Name::new("memory.index_entry"), place, &"an entry by hand"));
     assert!(memory.touched_beside(&by_hand).is_some(), "a step by hand at a key the move wrote");
+}
+
+/// Need G45: one act edits two pages and both edits land in ONE commit, each page indexed with its new words.
+#[test]
+fn j3_one_act_edits_two_pages_and_both_land_in_one_commit() {
+    let f = Folders::new();
+    let mut gate = with_pages(&f);
+    done(ask(&mut gate, "put p", "pages.put", &Ask { text: "grey cat".into(), ..named("p") }, 4_000));
+    done(ask(&mut gate, "put q", "pages.put", &Ask { text: "grey dog".into(), ..named("q") }, 4_010));
+    let (_, receipt) = done(ask(&mut gate, "edit both", "pages.edit_two", &Ask { text: "q".into(), ..named("p") }, 4_100));
+    let ops = receipt.changed.iter().filter(|key| core_memory::text_ops::op_of_key(key).is_some()).count();
+    assert_eq!(ops, 2, "both operations land in the one commit: {:?}", receipt.changed);
+    assert_eq!(read(&mut gate, "read p", "pages.read", &named("p"), 4_200).map(|seen| seen.text), Some("one grey cat".to_string()));
+    assert_eq!(read(&mut gate, "read q", "pages.read", &named("q"), 4_300).map(|seen| seen.text), Some("two grey dog".to_string()));
+    let me = owner(&gate);
+    for (n, (word, name)) in [("cat", "p"), ("one", "p"), ("two", "q")].into_iter().enumerate() {
+        let query = crate::core_body::part_a::memory::SearchQuery { words: Some(word.into()), vector: None, tables: vec![core_rows::memory::TABLE_ENTITY], limit: 0 };
+        let hits: Vec<crate::core_body::part_a::memory::SearchHit> = done_as(call(&mut gate, me, &format!("search {word}"), "memory.search", &query, home(), at(4_400 + n as u64)));
+        assert_eq!(hits.iter().map(|hit| hit.key.clone()).collect::<Vec<_>>(), vec![RowKey::by_id(core_rows::memory::TABLE_ENTITY, page(name).0)], "{word}");
+    }
 }
