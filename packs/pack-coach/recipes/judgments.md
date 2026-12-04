@@ -41,8 +41,11 @@ and no that the rubric now calls for the other option, or {"<id>": null} when th
 3. A rubric past its limits row is read whole and asks whether all is well.
 4. Each re-check has up to 30 minutes; the calls are paid on the Coach's line.
 5. No seat served a call: nothing was asked, nothing changes.
-6. THE ORDER THAT HOLDS (another pack's ask and the craft's settling are two acts, never one): on a conflict, ask
-   first with `tasks.ask` keyed by the pick's id and the rubric's revision (`caller_key`), then settle. A wake that
-   stops between the two leaves the pick pending and the label in: the next wake checks the pick again (one call
-   paid again) and asks with the same key; that REPEAT writes nothing and answers the standing ask
-   (`already_stood`), then the pick is settled. One ask a pick, however many wakes; no pick is settled unasked.
+6. THE ORDER THAT HOLDS (another pack's ask and the craft's settling are two acts, never one): on a conflict, write
+   the line "conflict: <pick>, <rubric revision>" in the note, ask with `tasks.ask` keyed by the pick's id and the
+   rubric's revision (`caller_key`), then settle. A wake that stops between the ask and the settling leaves the pick
+   pending and the label in. A PICK WITH A STANDING KEYED ASK IS SETTLED AS A CONFLICT AND NOT CHECKED AGAIN: the
+   next wake finds the line in the last note (the definition's start), asks with the same key (the REPEAT writes
+   nothing and answers `already_stood`; a key that did not stand makes the ask the stopped wake owed), then settles
+   it as a conflict, with no model call. One ask a pick, however many wakes; no pick is settled unasked; a fit is
+   never found for a pick a person was already asked to grade again.

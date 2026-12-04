@@ -4,6 +4,7 @@ Filed by this build:
 - COACH-ORDERED-NAME | a pack's Setting key of type Name with a declared order whose stricter value wins (`wait` over `local_model` over `overdraw`); today only a notion of the core supplies an ordered rule | the brief marks `coach.line.when_empty` "the stricter wins" | none of the gate (the key is RISKY, so every change is the Owner's); can wait
 - COACH-JOB-SWITCH | a declarative job gated by a Bool key: off means not armed and nothing fires | a recipe whose craft is absent ships switched off | 6.2, 6.3
 - COACH-RUNG-ON-RECEIPT | `MadeWith` names the rung's place (local or far) and route beside the model | old one-rung rule compares model, place and route | none of the gate (audits files nothing on two models; two routes of one model look like one rung); can wait
+- COACH-GRANTS-OF-AGENT | a read verb that shows an agent the Grants another holder holds, with their terms (`grant.show` shows the caller's own) | the environment draft targets the failing agent's actual Grants | none of the gate (the draft names what the case shows and says so); can wait
 - COACH-LAPSE-CADENCE | `LapseAfter` that reads the window from a cadence key's `Trigger::Every` value; `LapseAfter::Setting` reads a whole number of ms and a cadence key holds a map | `coach.tune` lapses after one cadence, the Owner's cadence | 6.3 for `coach.tune` once G22 lands (today the window is a fixed day)
 
 Known by their ids, not filed again:

@@ -8,4 +8,5 @@ author's `draft_producer_fix` in `coach_heal.rs`.
 2. Draft a change against that exact base revision, reading the cause as data.
 3. The draft is filed for the owner, as the repair of the finding (`heal.observe`, `heal.repair.link`), and never
    applied by you. When you cannot draft, the finding files with its fix left out, saying so.
-4. Whether a fix took effect is read later from the producer's revision in force, never from your word.
+4. Whether a fix took effect is read later, by `issues` step 6 through `heal.diagnostics.list`, from the producer's
+   revision in force, never from your word.

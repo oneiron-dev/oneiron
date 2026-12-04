@@ -112,7 +112,9 @@ pub mod verbs {
     pub const MODEL_MODEL_PUT: Name = Name::new("model.model.put");
     /// `tasks`.
     pub const TASKS_ASK: Name = Name::new("tasks.ask");
-    /// The crafts' READ verbs a recipe's step reads through (the "read" of the Grant asked for the Coach).
+    /// The crafts' READ verbs a recipe's step reads through (the "read" of the Grant asked for the Coach, beside
+    /// `memory.read`). `tasks.get`: the agent's task a card names (`card_asked`).
+    pub const TASKS_GET: Name = Name::new("tasks.get");
     pub const HEAL_ISSUES_LIST: Name = Name::new("heal.issues.list");
     pub const HEAL_DIAGNOSTICS_LIST: Name = Name::new("heal.diagnostics.list");
     pub const HEAL_CASE_GET: Name = Name::new("heal.case.get");
@@ -127,10 +129,14 @@ pub mod verbs {
     pub const MODEL_OFFERS: Name = Name::new("model.offers");
 }
 
-/// The core's Memory verbs a wake calls: the end of every wake writes its `coach.note` with them (the definition's
-/// "Every wake ends the same way"). Their power is the core's, not their name: `memory.write` today.
+/// The core's Memory verbs a wake calls: every wake reads its job's last `coach.note` with the two reads and writes
+/// its own with the two writes (the definition's "Every wake starts the same way"); `audits` reads a seal's record by
+/// its key. Their power is the core's, not their name: `memory.read` and `memory.write` today.
 pub mod core_verbs {
     use core_pack_api::base::register::Name;
+    pub const MEMORY_READ_BY_KIND: Name = Name::new("memory.read_by_kind");
+    pub const MEMORY_READ_DOCUMENT: Name = Name::new("memory.read_document");
+    pub const MEMORY_READ_ROW: Name = Name::new("memory.read_row");
     pub const MEMORY_PUT_ENTITY: Name = Name::new("memory.put_entity");
     pub const MEMORY_EDIT_DOCUMENT: Name = Name::new("memory.edit_document");
 }
@@ -222,13 +228,15 @@ pub struct CoachJob {
     pub on_by_default: bool,
 }
 
-/// The eight jobs, in the brief's order. Three ship switched off, each for a craft verb its recipe calls that is not
-/// there: `coach.distill` (`skills.from_talk` waits for the pack `talk`, `attribution.lesson.propose` is withdrawn
-/// until G99); `coach.judgments` and `coach.tune` (their steps that read and settle the typed path's picks and records
-/// name no verb `typed-judgments` publishes: `// NAMES[typed-judgments]`).
+/// The eight jobs, in the brief's order. Four ship switched off, each for a read or a call its recipe needs that is
+/// not there: `coach.distill` (the ended sessions and `skills.from_talk` wait for the pack `talk`,
+/// `attribution.lesson.propose` is withdrawn until G99); `coach.judgments` and `coach.tune` (their steps that read and
+/// settle the typed path's picks and records name no verb `typed-judgments` publishes: `// NAMES[typed-judgments]`);
+/// `coach.audits` (a check is filed only on the model read on a receipt after its calls, and no verb reads a receipt
+/// for an agent: `// NEED[G15]`).
 pub const JOBS: [CoachJob; 8] = [
     CoachJob { name: jobs::ISSUES, every: keys::ISSUES_EVERY, on: keys::ISSUES_ON, recipe: files::ISSUES, lapses_after_one_cadence: false, on_by_default: true },
-    CoachJob { name: jobs::AUDITS, every: keys::AUDITS_EVERY, on: keys::AUDITS_ON, recipe: files::AUDITS, lapses_after_one_cadence: false, on_by_default: true },
+    CoachJob { name: jobs::AUDITS, every: keys::AUDITS_EVERY, on: keys::AUDITS_ON, recipe: files::AUDITS, lapses_after_one_cadence: false, on_by_default: false },
     CoachJob { name: jobs::IMPROVE, every: keys::IMPROVE_EVERY, on: keys::IMPROVE_ON, recipe: files::IMPROVE, lapses_after_one_cadence: false, on_by_default: true },
     CoachJob { name: jobs::CASES_AUTHOR, every: keys::CASES_AUTHOR_EVERY, on: keys::CASES_AUTHOR_ON, recipe: files::CASES_AUTHOR, lapses_after_one_cadence: false, on_by_default: true },
     CoachJob { name: jobs::DISTILL, every: keys::DISTILL_EVERY, on: keys::DISTILL_ON, recipe: files::DISTILL, lapses_after_one_cadence: false, on_by_default: false },

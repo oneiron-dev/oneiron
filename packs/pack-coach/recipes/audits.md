@@ -3,6 +3,9 @@
 Woken by the job `coach.audits` (cadence `coach.audits.every`; off with `coach.audits.on`). From old
 `crates/oneiron-server/src/ai_host/coach_host/seal_checks.rs` and `seal_checks/checker.rs` (the checker's protocol).
 The draw of which results are checked is `agent-health`'s own job (`health.seal.draw`); you do the checks it drew.
+IT SHIPS SWITCHED OFF: a check is filed only on the model read on a receipt after its calls (step 5), and no verb of
+the core's reads a receipt for an agent (`// NEED[G15]`); the result's body is `tasks`' and no verb it publishes
+gives it (`// NAMES[tasks]`); `health.check.complete` refuses an agent until G76. The job is switched on when they are.
 
 ## Steps
 1. Read the checks that wait (`health.cards`, `health.card.get`), the ones asked longest ago, or never, first. Take at
@@ -11,13 +14,18 @@ The draw of which results are checked is `agent-health`'s own job (`health.seal.
    independent of the doer's when the part of its id before `@` differs, whatever revision either names
    (`family/name@revision`). Try, in order, the checker's seat, the Coach's seat, the chat seat; ask on the first
    whose model, as the seat names it, passes that rule.
-3. The judge reads the result WHOLE (its length measured, never cut) and the objectives. A recheck also shows what
+3. Read the seal's record (`memory.read_row`, the seal a card's evidence names): the objectives and the result's id;
+   the result's body (`// NAMES[tasks]`). The judge reads the result WHOLE (its length measured, never cut) and the
+   objectives. A recheck also shows what
    the agent itself said it missed or was unsure of, to examine directly and never to take on its word; a random
    audit shows the objectives' text alone, so the agent's own report does not steer the judge.
 4. Each objective is one question: "Does a flaw keep this objective from being met, judged from the result alone?"
-5. AFTER THE CALLS, read on each call's receipt the model that ACTUALLY served it (`made_with`: its `answered` when
-   the receipt names one, else its `model`), and the doer's model on the receipt of the result. File only when every
-   call of the check was served by ONE rung and that model passes the rule of step 2 (cases 9 and 10).
+5. AFTER THE CALLS of a check, ONE read of the receipt of the check's child try (`// NEED[G15]`): its `made_with`
+   names the model that LAST answered in that try (its `answered` when it names one, else its `model`), not each
+   call's. So a check is put as ONE call in its own child try; a check that took two calls in one try (a result read
+   in parts, a second seat after the first refused) cannot be told apart by that read and is INCONCLUSIVE (case 9).
+   Read the doer's model the same way on the receipt of the result. File only when the check's try was one call and
+   its model passes the rule of step 2 (cases 9 and 10).
 6. File the answers with `health.check.complete` (`flaw_present` per objective, `audit` true for a random audit),
    naming the checker's protocol (the hash of this file) and the model that served.
 
@@ -41,8 +49,9 @@ question asked: {"<id>": {"yes": <weight>, "no": <weight>}}, where yes weighs th
 8. The calls are paid on the Coach's line.
 9. ONE RUNG (old `seal_checks.rs`, the check of the served rungs): the calls of one check served by more than one
    rung (another model, place or route) make the check INCONCLUSIVE: nothing is filed for it, and the next
-   occurrence may take it again. The receipt names the model today; the place and the route of the rung it names
-   once the core does (COACH-RUNG-ON-RECEIPT): until then two calls served by one model are one rung.
+   occurrence may take it again. The receipt names the model that last answered in the try, not each call's: a
+   check whose try holds more than one call is INCONCLUSIVE, since one read cannot show the rungs were one. The
+   place and the route of the rung wait for COACH-RUNG-ON-RECEIPT: until then one call's model is its rung.
 10. A FALLBACK MAY BE THE DOER'S OWN MODEL (old `seal_checks.rs`): independence is tested on the model that served,
    read after the call, never on the seat chosen before it. A served model that fails the rule of step 2 makes the
    check INCONCLUSIVE: nothing is filed.

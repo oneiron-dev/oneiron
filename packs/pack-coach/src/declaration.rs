@@ -150,8 +150,10 @@ pub const AGENT: Name = Name::new("coach.coach");
 /// The powers of the Grant asked for the Coach (the brief's choice 3: the narrower list under the Steward role's name,
 /// not the whole Steward row). `// CHOICE[coach-3]`. EVERY POWER HERE IS THE POWER OF A VERB A STEP CALLS (a test
 /// holds the list against the texts): a craft's verb's power is its own name; a core verb's is the power the core
-/// declares for it. "Read" is each craft's read verb a recipe's step reads through. No step calls a verb under
-/// `memory.read` or `memory.derive`, so the Grant holds neither.
+/// declares for it. "Read" is each craft's read verb a recipe's step reads through, and `memory.read` for the job's
+/// last note (`memory.read_by_kind`, `memory.read_document`) and a seal's record (`memory.read_row`). Every step that
+/// reads names its verb, or a mark where none serves it (a test holds that way too). No step calls a verb under
+/// `memory.derive`: not held.
 /// NOT here: the class of Settings `engine.controls` (G142: no Grant over a class of keys other packs declare; when it
 /// is, the Coach sets the NORMAL keys of that class in either direction, `// CHOICE[coach-ruling-a]`, and a RISKY one
 /// stays the Owner's);
@@ -159,8 +161,15 @@ pub const AGENT: Name = Name::new("coach.coach");
 pub fn agent_powers() -> Vec<Name> {
     vec![
         // NEED[CORE-WRITES-PACK-ROWS]: the power of `memory.put_entity` and `memory.edit_document`, which write the
-        // wake's `coach.note`; the core's writer admission will narrow it to this pack's kind.
+        // wake's `coach.note`. TODAY IT OPENS MORE, at every place the Grant reaches: every verb of the core's under
+        // it, eighteen today: Memory's six writes (a Record, a Claim or an Entity of any kind, not this pack's note
+        // alone), Scope's nine roster moves (rooms and threads) and Project's propose, dismiss and revise. The core's
+        // writer admission for a kind will narrow it; until then only the definition holds the Coach to its note (a
+        // test holds the definition to the core's list).
         powers::WORK,
+        // The reads of the job's last note and of a seal's record: `memory.read_by_kind`, `memory.read_document`,
+        // `memory.read_row` (sentence 6.1: it holds read).
+        powers::READ,
         verbs::HEAL_OBSERVE,
         verbs::HEAL_REPAIR_LINK,
         verbs::SKILLS_FORK,
@@ -176,6 +185,7 @@ pub fn agent_powers() -> Vec<Name> {
         verbs::HEALTH_CHECK_COMPLETE,
         verbs::MODEL_MODEL_PUT,
         verbs::TASKS_ASK,
+        verbs::TASKS_GET,
         verbs::HEAL_ISSUES_LIST,
         verbs::HEAL_DIAGNOSTICS_LIST,
         verbs::HEAL_CASE_GET,

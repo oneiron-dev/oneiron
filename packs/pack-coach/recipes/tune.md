@@ -24,7 +24,7 @@ The dropped `weave_digest/changes.rs` is Setting's verb, the Gate's proposal and
    overrides a person asked for, and the quick picks that a person later changed), in pages; ask once over all of
    them for a threshold; propose it as one step of at most `coach.tune.threshold_step` thousandths (50) and never
    below `coach.tune.threshold_floor` thousandths (500). The value is in (0, 1]; a value outside it proposes nothing.
-   The proposal, then the read mark, in that order (case 2).
+   The note's line naming the records, the proposal, then the read mark, in that order (case 2).
 2. DIGEST SETTINGS of each owner (FIX 5609, FIX 5495): over that owner's own record only, propose at most ONE step:
    the rhythm he asked for, the section he asked to lead, or, on a daily digest he keeps leaving, a weekly one.
 3. RETRIEVAL: run the owner's tuning skill over the engine's brief (a run goes as its counts, signals and reasons,
@@ -51,11 +51,13 @@ false merge is the costlier error. Abstain when the records do not let you tell.
 1. A batch is never refused for its size: the page is how far one read reaches. A limit of 0 reads nothing and
    proposes nothing. Records past the limit stay unread for a later wake.
 2. THE ORDER THAT HOLDS (the proposal is another pack's ask and the read mark the craft's act: two acts, never one):
-   first propose with `tasks.ask` keyed by the records it was drawn from (`caller_key`: the hash of their ids in
-   order), then mark exactly those records read. A failure before the mark marks none read. A wake that stops between
-   the two reads the same records again and asks with the same key: the REPEAT writes nothing and answers the
-   standing ask (`already_stood`), and the records are then marked read. A replayed record never counts twice: it
-   is read once more, never proposed from twice.
+   first write the note's line "drawn from: <the records' ids in order>", then propose with `tasks.ask` keyed by
+   those records (`caller_key`: the hash of their ids in order), then mark exactly those records read. A failure
+   before the mark marks none read. THE BATCH IS THE NOTE'S, NOT A NEW READ: a wake that finds such a line in the
+   last note with no mark after it (the definition's start) takes THAT list, asks with the same key (the REPEAT
+   writes nothing and answers `already_stood`), marks exactly those records read, and only then reads a new batch.
+   So records that arrived meanwhile, which change the unread set, never change the key: the same records never
+   give a second proposal, and a replayed record is read once more, never proposed from twice.
 3. The Coach never sets the live threshold: an accepted proposal does.
 4. Digest (FIX 5495): implicit signals (what he only left unread) never propose a FASTER rhythm or a layout change.
 5. Digest: a daily digest whose last 3 opened periods were each opened a cadence or more late is proposed weekly; one

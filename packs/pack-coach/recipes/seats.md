@@ -6,9 +6,11 @@ with its folder, and the dropped `offer_doors.rs`, `offer_switch.rs` and `offer_
 are cases below). The training branch and its pilot stay `model-training`'s; a switch is `model-routing`'s verb.
 
 ## Steps
-1. For each seat, read its receipts and the offers that serve it (`model.offers`). Compare models on the seat as an
-   experiment campaign (`experiment.open`, `experiment.measure`); write each MEASURED score on the model's row with
-   `model.model.put`. A score you did not measure is not written.
+1. For each seat, read the offers that serve it (`model.offers`). Compare models on the seat as an experiment
+   campaign (`experiment.open`, `experiment.measure`); write each MEASURED score on the model's row with
+   `model.model.put`. A score you did not measure is not written. The seat's receipts (old `offer.rs` read its
+   traffic from them) wait for a verb of the core's that reads receipts (`// NEED[G15]`): until then the comparison
+   stands on the campaign's measures alone, and the offer says so.
 2. Decide whether a case is worth raising: a cheaper stock model, or a trained one, for this seat. How often is your
    judgement, never a fixed wait.
 3. Raise it as ONE offer, a fixed snapshot of what the owner is shown: the seat, today's baseline, the candidate (a
@@ -30,4 +32,5 @@ are cases below). The training branch and its pilot stay `model-training`'s; a s
    binding it replaced; its undo restores that binding only while the seat still holds the one the switch bound
    (`model-routing`'s verb and its undo; you hold no power over `model.roles`).
 6. A trained model still needs its own switch, asked again.
-7. Each offer's prediction is checked against later receipts on or after its check date; say what you found.
+7. Each offer's prediction is checked on or after its check date against a fresh measure of the seat
+   (`experiment.measure`), and against later receipts once G15 lands (`// NEED[G15]`); say what you found.

@@ -141,7 +141,7 @@ fn todays_build_refuses_the_coachs_jobs_for_a_pack_with_no_body() {
     }
     for job in &JOBS {
         let switch = waiting.keys.iter().find(|k| k.name == job.on).expect("each job's switch is declared with it");
-        let off = [jobs::DISTILL, jobs::JUDGMENTS, jobs::TUNE].contains(&job.name);
+        let off = [jobs::AUDITS, jobs::DISTILL, jobs::JUDGMENTS, jobs::TUNE].contains(&job.name);
         assert_eq!(switch.default, Value::Bool(!off), "{} ships {}", job.on, if off { "off" } else { "on" });
     }
     let machine = Machine::new();
