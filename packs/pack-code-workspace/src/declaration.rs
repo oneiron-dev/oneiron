@@ -56,9 +56,11 @@ pub fn declaration() -> Declaration {
     d.verbs = declared_verbs();
     // Ruling (a) of the brief: every key is NORMAL; no value of a key deletes unsaved work. `workspace.disk.share`
     // waits for G38 (a folder the Store knows): no code reads a disk yet.
-    let name = |key: Name, default: &str| KeyDecl::new(key, Value::Text(default.to_owned()), Value::Text(default.to_owned()), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Project]);
+    // A key is offered where its reader reads it: `workspace.open` reads the form at a project; only the job reads
+    // what happens at a try's end, and a job reads the values of its one act at the vault, so that key sits there alone.
+    let name = |key: Name, default: &str| KeyDecl::new(key, Value::Text(default.to_owned()), Value::Text(default.to_owned()), CompareRule::NotComparable);
     d.keys = vec![
-        name(keys::FORM, keys::FORM_FILES),
+        name(keys::FORM, keys::FORM_FILES).at(&[PlaceKind::Vault, PlaceKind::Project]),
         name(keys::AT_END, keys::AT_END_SAVE_THEN_DELETE),
         KeyDecl::new(keys::SALVAGE_EVERY, salvage_every(), salvage_every(), CompareRule::NotComparable),
     ];

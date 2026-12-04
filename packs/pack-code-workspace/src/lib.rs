@@ -79,7 +79,7 @@ pub mod keys {
     pub const FORM: Name = Name::new("workspace.form");
     pub const FORM_FILES: &str = "files";
     pub const FORM_GIT: &str = "git";
-    /// `save_then_delete` or `keep`: what happens to the folder at the end of a try. At the vault and a project.
+    /// `save_then_delete` or `keep`: what the salvage does with an area whose try ended. At the vault alone (the job reads it).
     pub const AT_END: Name = Name::new("workspace.at_end");
     pub const AT_END_SAVE_THEN_DELETE: &str = "save_then_delete";
     pub const AT_END_KEEP: &str = "keep";

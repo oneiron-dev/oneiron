@@ -4,7 +4,7 @@ use crate::*;
 use pack_code_workspace::forms::{AdoptArgs, AreaRef, AreaState, Dropped, Lost};
 use pack_code_workspace::words;
 
-/// Every area of the repository the Owner reads at home, by state.
+/// The reason a kept area names.
 fn kept_why(row: &AreaRow) -> Option<String> {
     match &row.state {
         AreaState::Kept { why } => Some(why.clone()),
@@ -74,7 +74,7 @@ fn sentence_6_an_area_whose_save_cannot_be_done_is_kept_with_the_reason_and_no_m
 }
 
 #[test]
-fn sentence_6_workspace_drop_asks_and_its_receipt_names_what_would_be_lost_as_far_as_rows_can_name_it() {
+fn sentence_6_workspace_drop_is_given_by_name_and_its_receipt_names_what_would_be_lost_as_far_as_rows_can_name_it() {
     let mut vault = vault();
     let (repository, commit) = repository(&mut vault);
     let member = vault.let_in("a member", Some(home()));
@@ -85,7 +85,7 @@ fn sentence_6_workspace_drop_asks_and_its_receipt_names_what_would_be_lost_as_fa
     assert!(kept_why(&area_of(&mut vault, repository, area)).is_some());
     // A member holds no power to drop (it is given by name, in no preset).
     assert!(matches!(call(&mut vault, Some(&member.key), verbs::DROP, &AreaRef { area }, home()), CallAnswer::Refused { .. }));
-    // The Owner's drop: Check-in's ask for the class `delete_items`, then the receipt.
+    // The Owner's drop goes (by the shipped table his own `delete_items` is not asked); the receipt names the loss.
     let dropped = match call(&mut vault, None, verbs::DROP, &AreaRef { area }, home()) {
         CallAnswer::Done { output, .. } => decode::<Dropped>(&output),
         other => panic!("the drop: {other:?}"),
