@@ -311,7 +311,7 @@ fn replay(fk: &Arc<FileKey>, sequence: &[Step]) -> Result<Option<String>, (usize
 /// The promise of the order: across every sequence of up to [`DEPTH`] steps, the three
 /// sentences hold after every step. A broken sentence names the shortest sequence that broke it.
 #[test]
-fn g38_every_order_of_a_folders_steps_keeps_the_three_sentences() {
+fn g38_every_order_of_six_steps_after_two_lays_keeps_the_three_sentences() {
     let started = Instant::now();
     let fk = Arc::new(FileKey::generate());
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();

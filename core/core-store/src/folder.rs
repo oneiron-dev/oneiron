@@ -77,9 +77,10 @@ pub struct FolderDelta {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FolderEnded {
     /// The paths the holder changed or added whose bytes the Store keeps nowhere (no row uses
-    /// them, no act holds them staged): lost with this end. A save bound before the end loses
-    /// none. What goes with an erased row (its file, a copy of its bytes, a new file of an
-    /// erased lease's own row) is erased, and not named.
+    /// them, no act holds them staged): lost with this end, and, of a lease an erase revoked,
+    /// every file not at a laid path of a standing row ([`FolderDelta::lost`]). A save bound
+    /// before the end loses none. What goes with an erased row (its file, a copy of its bytes, a
+    /// new file of an erased lease's own row) is erased, and not named.
     pub lost: Vec<String>,
     /// Set when the folder could not be read in full: what it lost is not named, for this reason.
     pub not_read: Option<String>,
@@ -469,7 +470,9 @@ impl WriteHandle {
     /// refuses the save ([`folder_words::PATH_ESCAPES`]), as does one over
     /// [`crate::FOLDER_FILE_MOST`] bytes or with a second name: none is left out unsaid. Of a
     /// lease an erase revoked, the copies of the erased row are left out: a file laid from it, a
-    /// file holding exactly its bytes, and, when the lease's own row is erased, every new file.
+    /// file holding exactly its bytes, and, when the lease's own row is erased, every new file;
+    /// and every other file not at a laid path of a standing row is named in
+    /// [`FolderDelta::lost`], not staged (it may hold the erased bytes, edited).
     /// It can NOT read a link or a file outside the folder, nor a folder whose holder may run.
     pub fn collect_folder(&mut self, lease: &FolderLease) -> Result<FolderDelta, Refusal> {
         self.inner_alive()?;
@@ -498,6 +501,13 @@ impl WriteHandle {
         let dir = dir_of(&id.to_hex());
         let (gone, erased) = self.erased_now();
         let revoked = self.folder_bytes.erased_owed.revoked.contains(id);
+        // A lease laid after an erase, from a row of that key put back, saves that row's files:
+        // the erased row is gone only for a lease the erase revoked, or while no row stands.
+        let standing: BTreeSet<RowKey> = {
+            let state = hold(self.state());
+            laid.rows().filter(|row| state.rows.contains_key(*row)).cloned().collect()
+        };
+        let gone = |row: &RowKey| gone.contains(row) && (revoked || !standing.contains(row));
         let laid_at: BTreeMap<&str, &FolderEntry> = laid.entries.iter().map(|e| (e.relative_path.as_str(), e)).collect();
         let mut delta = FolderDelta::default();
         let mut seen = BTreeSet::new();
@@ -514,7 +524,7 @@ impl WriteHandle {
             let hash = BlobHash::of(&bytes);
             let source = laid_at.get(text);
             let row = source.map_or(&laid.lease.row, |e| &e.row);
-            if source.is_some_and(|e| e.hash == hash) || gone.contains(row) || erased.contains(&hash) {
+            if source.is_some_and(|e| e.hash == hash) || gone(row) || erased.contains(&hash) {
                 continue;
             }
             // Of a revoked lease only a laid path of a standing row is saved: any other file may
@@ -528,7 +538,7 @@ impl WriteHandle {
             }
             delta.staged.push(FolderEntry { relative_path: text.to_string(), row: row.clone(), hash });
         }
-        delta.removed = laid.entries.iter().filter(|e| !seen.contains(e.relative_path.as_str()) && !gone.contains(&e.row)).cloned().collect();
+        delta.removed = laid.entries.iter().filter(|e| !seen.contains(e.relative_path.as_str()) && !gone(&e.row)).cloned().collect();
         Ok(delta)
     }
 

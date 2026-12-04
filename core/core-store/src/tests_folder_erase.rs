@@ -95,3 +95,30 @@ fn g38_a_tree_whose_live_manifest_cannot_be_read_waits_for_the_host() {
     assert!(!tree.exists());
     assert_eq!(w.folder_copies_of(&key("src-a")).unwrap(), vec![]);
 }
+
+/// The promise of a row put back: a lease laid AFTER an erase, from a row of the erased key put
+/// back with new bytes, saves its holder's edit of that row's file, while the lease the erase
+/// revoked stays revoked and saves none of the erased row's files.
+#[test]
+fn g38_a_lease_laid_from_a_row_put_back_after_an_erase_saves_its_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let fk = Arc::new(FileKey::generate());
+    let (_store, mut w) = JOURNAL.open(dir.path(), &fk);
+    let old = source(&mut w, "src-a", "a.txt", b"bytes before the erase");
+    ops(&mut w, vec![put_op("area-1"), put_op("area-2")]).unwrap();
+    let revoked = lease("area-1", "machine-1", "try-1");
+    w.materialize_folder(&id("machine-1"), &revoked, &[old]).unwrap();
+    ops(&mut w, vec![Op::Delete { key: key("src-a") }]).unwrap();
+    let new = source(&mut w, "src-a", "a.txt", b"bytes of the row put back");
+    let later = lease("area-2", "machine-1", "try-1");
+    w.materialize_folder(&id("machine-1"), &later, &[new]).unwrap();
+    std::fs::write(w.folder_place(&later).unwrap().join("a.txt"), b"the holder's edit").unwrap();
+    std::fs::write(dir.path().join("folders").join(revoked.id().to_hex()).join("a.txt"), b"an edit of the erased bytes").unwrap();
+    for l in [&revoked, &later] {
+        w.suspend_folder(l).unwrap();
+    }
+    let saved: Vec<(String, RowKey)> = w.collect_folder(&later).unwrap().staged.into_iter().map(|e| (e.relative_path, e.row)).collect();
+    assert_eq!(saved, vec![("a.txt".to_string(), key("src-a"))]);
+    assert_eq!(w.collect_folder(&revoked).unwrap(), FolderDelta::default(), "the erased row's file goes with it");
+    assert_eq!(w.folder_place(&revoked).unwrap_err().word, folder_words::REVOKED_BY_ERASE);
+}
