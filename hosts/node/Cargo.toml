@@ -18,6 +18,7 @@ test = false
 core-base = { workspace = true }
 core-gate = { workspace = true }
 core-machine = { workspace = true }
+core-pack = { workspace = true }
 core-pack-api = { workspace = true }
 core-people = { workspace = true }
 core-replica = { workspace = true }
