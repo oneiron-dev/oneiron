@@ -1708,7 +1708,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
     let allowed_pattern = pattern_scan_allows(&read);
     // Need N4: a model or a kit is named only by a verb whose declaration says so, a model only at the model slot,
     // and a model's name is within the bound of a name and holds no secret.
-    let named = match made_with::checked(&judged.verb, made_with::at_the_model_slot(gate, &judged.owner, &judged.verb), std::mem::take(&mut out.named), allowed_pattern.as_ref()) {
+    let named = match made_with::checked(&judged.verb, made_with::at_the_model_slot(gate, &judged.owner, &f.origin), std::mem::take(&mut out.named), allowed_pattern.as_ref()) {
         Ok(named) => named,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
     };

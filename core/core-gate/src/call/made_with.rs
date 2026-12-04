@@ -3,7 +3,8 @@
 //!
 //! A body names a model or a kit only with its answer (`Answer::served_by_model`, `Answer::handed_kit`), and only
 //! the body of a verb whose declaration lists the effect for it; from any other verb the act is refused. A model
-//! is named only AT THE MODEL SLOT ([`at_the_model_slot`]): the effect is a pack's own word, the slot is not. The
+//! is named only AT THE MODEL SLOT ([`at_the_model_slot`]): by the pack that offers the slot, or by the entry that
+//! fills the slot when that pack called it. The effect is a pack's own word; the slot is not. The
 //! Gate keeps the last of each on the try the act is a step of (`core_run::keep_made_with`), in the act's own
 //! commit, and from then on every receipt of that try says it, the receipt of a refusal and of a hold too. An
 //! act that is a step of no try says what its own answer named and hands nothing on: a person's own act says none.
@@ -69,12 +70,15 @@ pub(super) fn kept(view: &dyn View, f: &Flight) -> Option<MadeWith> {
     before_its_answer(view, f).1
 }
 
-/// Whether a verb stands at the model slot (`tables::ports::MODEL_SLOT`): its pack offers the slot, or the verb is
-/// an entry that fills an operation of it, which only the Gate's port call of that operation reaches, for the
-/// filler the calling body named (`callers_admit`). A pack's own list of the ports it fills gives nothing.
-pub(super) fn at_the_model_slot(gate: &Gate, owner: &Name, verb: &core_pack_api::VerbDecl) -> bool {
+/// Whether an act stands at the model slot (`tables::ports::MODEL_SLOT`): its verb is of the pack that offers the
+/// slot, or the act is a fill of an operation of the slot that a verb of that pack called, for the filler its body
+/// named (`Origin::Nested::fills`, which only the Gate's port call makes). A pack's own list of the ports it fills
+/// gives nothing, and neither does a call of the slot by any other pack: a pack cannot fill the slot for itself to
+/// name a model inside the try of the pack that called it.
+pub(super) fn at_the_model_slot(gate: &Gate, owner: &Name, origin: &Origin) -> bool {
     let slot = crate::tables::ports::MODEL_SLOT;
-    gate.tables.ports.owner_of(&slot) == Some(owner) || verb.fills.as_ref().is_some_and(|fills| fills.port == slot)
+    let Some(offers) = gate.tables.ports.owner_of(&slot) else { return false };
+    offers == owner || matches!(origin, Origin::Nested { fills: Some(fill), .. } if fill.line.port == slot && fill.by_pack == *offers)
 }
 
 /// The door of what a body named. A kit from a verb whose declaration does not list the effect for it refuses the
@@ -87,7 +91,7 @@ pub(super) fn at_the_model_slot(gate: &Gate, owner: &Name, verb: &core_pack_api:
 pub(super) fn checked(verb: &core_pack_api::VerbDecl, at_the_slot: bool, named: Named, scan_allows: Option<&Name>) -> Result<Named, Refusal> {
     let not_declared = |why: String| Err(Refusal::new(crate::words::MADE_WITH_NOT_DECLARED, format!("{} answered with {why}", verb.name)));
     if named.model.is_some() && !(at_the_slot && verb.effects.contains(&EFFECT_A_MODEL_ANSWERS)) {
-        return not_declared(format!("the model that made its words: only a verb that lists the effect {EFFECT_A_MODEL_ANSWERS}, of the pack that offers the port {} or filling an operation of it, names a model", crate::tables::ports::MODEL_SLOT));
+        return not_declared(format!("the model that made its words: only a verb that lists the effect {EFFECT_A_MODEL_ANSWERS}, of the pack that offers the port {} or filling an operation of it that this pack called, names a model", crate::tables::ports::MODEL_SLOT));
     }
     if named.kit.is_some() && !verb.effects.contains(&EFFECT_COMPILES_A_KIT) {
         return not_declared(format!("a kit it compiled, and its declaration does not list the effect {EFFECT_COMPILES_A_KIT}"));
