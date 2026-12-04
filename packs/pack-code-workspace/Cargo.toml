@@ -1,6 +1,6 @@
 [package]
 name = "pack-code-workspace"
-description = "Code work areas: a folder of real files made from stored code. This first part holds the pure rules only."
+description = "Code work areas: a folder of real files made from stored code, held by the open try of a task."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -15,3 +15,12 @@ layer = "pack"
 core-pack-api = { workspace = true }
 serde = { workspace = true }
 postcard = { workspace = true }
+
+[dev-dependencies]
+core-gate = { workspace = true }
+core-secret = { workspace = true }
+proofs-host = { workspace = true }
+proptest = { workspace = true }
+# The real packs this one leans on: `tasks` holds the try that holds an area; `code` holds the repository and the change.
+pack-tasks = { path = "../pack-tasks" }
+pack-code-history = { path = "../pack-code-history" }

@@ -3574,8 +3574,14 @@ dependencies = [
 name = "pack-code-workspace"
 version = "0.0.1"
 dependencies = [
+ "core-gate",
  "core-pack-api",
+ "core-secret",
+ "pack-code-history",
+ "pack-tasks",
  "postcard",
+ "proofs-host",
+ "proptest",
  "serde",
 ]
 

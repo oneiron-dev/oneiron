@@ -4,7 +4,7 @@ use crate::{EFFECT_ROWS, EFFECT_UNSAVED_DELETED, PACK, keys, kinds, leaned, port
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::grant::{powers, roles};
-use core_pack_api::decls::schedule::{JobDecl, When};
+use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, GrantAsked, PlaceFrom, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, WorkDecl, Words};
@@ -36,6 +36,15 @@ pub fn declared_verbs() -> Vec<VerbDecl> {
     ]
 }
 
+/// The salvage's cadence. NEED[CWS-N1]: the brief's default is "only when the machine starts", and no job fires at a
+/// machine's start (a cadence of 0 is refused: it never fires). CHOICE[CWS-10]: every minute until then; the old
+/// code had no cadence (it swept at a start), so the number is this pack's and a key.
+pub const SALVAGE_EVERY_MS: u64 = 60_000;
+
+fn salvage_every() -> Value {
+    Trigger::Every { period_ms: SALVAGE_EVERY_MS, first: None }.to_value()
+}
+
 /// The pack's declaration.
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
@@ -51,7 +60,7 @@ pub fn declaration() -> Declaration {
     d.keys = vec![
         name(keys::FORM, keys::FORM_FILES),
         name(keys::AT_END, keys::AT_END_SAVE_THEN_DELETE),
-        KeyDecl::new(keys::SALVAGE_EVERY, Value::Int(0), Value::Int(0), CompareRule::NotComparable),
+        KeyDecl::new(keys::SALVAGE_EVERY, salvage_every(), salvage_every(), CompareRule::NotComparable),
     ];
     d.jobs = vec![JobDecl::new(verbs::SALVAGE, When::Setting(keys::SALVAGE_EVERY)).may_be_taken_again()];
     d.work = vec![WorkDecl::new(verbs::FILL)];

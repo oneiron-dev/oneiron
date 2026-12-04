@@ -6,6 +6,7 @@
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::memory::{TABLE_ENTITY, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, NextMove, Pin, PortCall, WorkTry, read_input};
@@ -14,7 +15,7 @@ use serde::de::DeserializeOwned;
 
 use crate::forms::{AdoptArgs, AreaNamed, AreaRead, AreaRef, AreaRow, AreaState, ChangedRequest, ChangedSince, Dropped, LayRequest, Laid, ListArgs, Lost, OpenArgs, ReadBackAnswer, ReadBackRequest, Saved, Salvaged};
 use crate::leaned::{CODE_CHANGE_OPEN, ChangeNamed, ChangeOpenArgs, TASKS_GET, TaskHeld, TaskRef};
-use crate::{declaration, keys, kinds, port, save_plan, verbs, words};
+use crate::{PACK, declaration, keys, kinds, port, save_plan, verbs, words};
 
 /// The purpose of an area's id: made from the act that opened it.
 pub const AREA_ID: Purpose = Purpose::new("workspace.area.id");
@@ -109,14 +110,20 @@ impl Act<'_> {
         }
     }
 
-    /// The repository's row, shown to this act inside its place.
+    /// A row at `place` is in this act's reach: inside the call's place, or anywhere the view gives it for an act
+    /// the core started for this pack itself (its job, its work).
+    fn reaches(&self, place: &Place) -> bool {
+        place.is_inside(&self.cx.place) || self.cx.is_own_act_of(&PACK)
+    }
+
+    /// The repository's row, shown to this act inside its reach.
     fn repository(&self, repository: Id) -> Option<Row> {
-        self.view.get(&RowKey::by_id(TABLE_ENTITY, repository)).filter(|row| row.kind == REPOSITORY && row.place.is_inside(&self.cx.place))
+        self.view.get(&RowKey::by_id(TABLE_ENTITY, repository)).filter(|row| row.kind == REPOSITORY && self.reaches(&row.place))
     }
 
     /// An area's row and its stored body, shown to this act inside its place.
     fn area(&self, area: Id) -> Result<(Row, AreaRow), Refusal> {
-        let row = self.view.get(&RowKey::by_id(kinds::AREA, area)).filter(|row| row.kind == kinds::AREA && row.place.is_inside(&self.cx.place)).ok_or_else(not_there)?;
+        let row = self.view.get(&RowKey::by_id(kinds::AREA, area)).filter(|row| row.kind == kinds::AREA && self.reaches(&row.place)).ok_or_else(not_there)?;
         let body = row.read_in_form::<AreaRow>().map_err(|_| invalid("the area's row does not read as its form"))?;
         Ok((row, body))
     }
@@ -136,9 +143,10 @@ impl Act<'_> {
     }
 
     /// The open try of `task` and its holder, as `tasks` reads them in this act. `None`: the task is not read
-    /// (not shown, not at the place); `Some(None)`: it has no open try.
-    fn open_try(&self, task: Id) -> Option<Option<(Id, Id)>> {
-        let frame = ActInput { place: None, args: encode(&TaskRef { task }), ..ActInput::default() };
+    /// (not shown, not at the place); `Some(None)`: it has no open try. A verb of `tasks` acts at the call's
+    /// place: a person's act names none; the pack's own job names the place of the area's row it read (`at`).
+    fn open_try(&self, task: Id, at: Option<Place>) -> Option<Option<(Id, Id)>> {
+        let frame = ActInput { place: at, args: encode(&TaskRef { task }), ..ActInput::default() };
         match self.core.call_verb(&TASKS_GET, &encode(&frame)) {
             InnerCall::Done(bytes) => postcard::take_from_bytes::<TaskHeld>(&bytes).ok().map(|(seen, _)| seen.holder.zip(seen.attempt)),
             _ => None,
@@ -147,7 +155,7 @@ impl Act<'_> {
 
     /// The caller holds the area: the try that holds it is its task's open try, and the caller holds that try.
     fn caller_holds(&self, area: &AreaRow) -> Result<(), Refusal> {
-        match self.open_try(area.task) {
+        match self.open_try(area.task, None) {
             Some(Some((holder, attempt))) if holder == self.cx.actor.id && attempt == area.held_by_try => Ok(()),
             _ => Err(Refusal::new(words::HELD_BY_ANOTHER, "the area is held by another try: only the holder of the open try it names may save or close it")),
         }
@@ -181,7 +189,7 @@ impl Act<'_> {
         if self.repository(a.repository).is_none() {
             return Err(not_there());
         }
-        let Some(Some((holder, attempt))) = self.open_try(a.task) else { return Err(Refusal::new(words::NO_OPEN_TRY, "an area is opened for an open try of the task, by its holder: the task has none here")) };
+        let Some(Some((holder, attempt))) = self.open_try(a.task, None) else { return Err(Refusal::new(words::NO_OPEN_TRY, "an area is opened for an open try of the task, by its holder: the task has none here")) };
         if holder != self.cx.actor.id {
             return Err(Refusal::new(words::NO_OPEN_TRY, "an area is opened by the holder of the task's open try: the caller does not hold it"));
         }
@@ -217,7 +225,7 @@ impl Act<'_> {
         if !matches!(area.state, AreaState::Kept { .. }) {
             return Err(invalid("only a kept area is taken over: its try has ended and it was not deleted"));
         }
-        let Some(Some((holder, attempt))) = self.open_try(a.task) else { return Err(Refusal::new(words::NO_OPEN_TRY, "a kept area is taken by an open try of its task: the task has none here")) };
+        let Some(Some((holder, attempt))) = self.open_try(a.task, None) else { return Err(Refusal::new(words::NO_OPEN_TRY, "a kept area is taken by an open try of its task: the task has none here")) };
         if holder != self.cx.actor.id || attempt == area.held_by_try {
             return Err(Refusal::new(words::NO_OPEN_TRY, "a kept area is taken by the holder of a NEW open try of its task"));
         }
@@ -321,14 +329,14 @@ impl Act<'_> {
         let mut counted = Salvaged::default();
         let at_end_keep = self.text(&keys::AT_END, keys::AT_END_SAVE_THEN_DELETE) == keys::AT_END_KEEP;
         for (_, read) in self.view.scan(&kinds::AREA, &[]) {
-            if read.kind != kinds::AREA || !read.place.is_inside(&self.cx.place) {
+            if read.kind != kinds::AREA || !self.reaches(&read.place) {
                 continue;
             }
             let Ok(mut area) = read.read_in_form::<AreaRow>() else { continue };
             if !matches!(area.state, AreaState::Filling | AreaState::Ready | AreaState::Saving) {
                 continue;
             }
-            match self.open_try(area.task) {
+            match self.open_try(area.task, Some(read.place)) {
                 // Not read: the job cannot tell whether the try ended, and leaves the area as it is.
                 None => continue,
                 Some(Some((_, attempt))) if attempt == area.held_by_try => continue,

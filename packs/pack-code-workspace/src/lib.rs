@@ -83,7 +83,7 @@ pub mod keys {
     pub const AT_END: Name = Name::new("workspace.at_end");
     pub const AT_END_SAVE_THEN_DELETE: &str = "save_then_delete";
     pub const AT_END_KEEP: &str = "keep";
-    /// Milliseconds between two runs of `workspace.salvage`; 0: at the first tick after the install alone. Vault.
+    /// The cadence of `workspace.salvage` (`every_ms`; a minute by default). Vault.
     pub const SALVAGE_EVERY: Name = Name::new("workspace.salvage.every");
     /// Per mille of the machine's disk the areas may take; 1000 is no bound. Vault. Read when G38 lands.
     pub const DISK_SHARE: Name = Name::new("workspace.disk.share");
