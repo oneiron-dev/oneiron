@@ -46,6 +46,8 @@ pub(super) struct CutFiles {
     /// Every flush answers at once: a crash of the process (not of the power) loses no write, so
     /// a proof of order alone runs without waiting on the disk.
     pub(super) flushes_skipped: AtomicBool,
+    /// A stat of large bytes fails (`exists` under `blobs/`).
+    pub(super) blob_stats_fail: AtomicBool,
     pub(super) log: Mutex<Vec<String>>,
 }
 
@@ -72,6 +74,9 @@ impl StoreFiles for CutFiles {
         self.inner().read(name)
     }
     fn exists(&self, name: &str) -> io::Result<bool> {
+        if self.blob_stats_fail.load(Ordering::SeqCst) && name.starts_with("blobs/") {
+            return Err(io::Error::other("a stat that fails"));
+        }
         self.inner().exists(&self.fold(name))
     }
     fn list(&self, under: &str) -> io::Result<Vec<String>> {

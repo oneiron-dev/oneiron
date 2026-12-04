@@ -122,3 +122,26 @@ fn g38_a_lease_laid_from_a_row_put_back_after_an_erase_saves_its_files() {
     assert_eq!(w.collect_folder(&revoked).unwrap(), FolderDelta::default(), "the erased row's file goes with it");
     assert_eq!(w.folder_place(&revoked).unwrap_err().word, folder_words::REVOKED_BY_ERASE);
 }
+
+/// The debt fails closed: while a stat of the erased bytes' file fails, the Store cannot tell
+/// that the file is gone, so the erase's debt stays and its proof is refused; once the stat
+/// answers, a tick pays it.
+#[test]
+fn g38_an_erase_debt_stays_while_a_stat_of_its_bytes_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let fk = Arc::new(FileKey::generate());
+    let (files, _store, mut w) = open_cut(dir.path(), &fk, false);
+    let a = source(&mut w, "src-a", "a.txt", b"bytes an erase takes");
+    ops(&mut w, vec![put_op("area")]).unwrap();
+    let l = lease("area", "machine-1", "try-1");
+    w.materialize_folder(&id("machine-1"), &l, &[a]).unwrap();
+    ops(&mut w, vec![Op::Delete { key: key("src-a") }]).unwrap();
+    w.suspend_folder(&l).unwrap();
+    files.blob_stats_fail.store(true, Ordering::SeqCst);
+    w.revoke_folder(&l).unwrap();
+    assert_eq!(w.folder_copies_of(&key("src-a")).unwrap_err().word, folder_words::ERASE_OWED, "a stat that fails reads as a file still there");
+    assert!(dir.path().join("folders/erase-debt").exists());
+    files.blob_stats_fail.store(false, Ordering::SeqCst);
+    w.finish_owed_folders().unwrap();
+    assert_eq!(w.folder_copies_of(&key("src-a")).unwrap(), vec![]);
+}
