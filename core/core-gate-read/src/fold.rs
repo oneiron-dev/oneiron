@@ -1525,6 +1525,7 @@ mod tests {
     use std::sync::Arc;
 
     mod owner_reach;
+    mod pin_order;
     mod policy_line;
 
     const P: Purpose = Purpose::new("test.gate_fold");
