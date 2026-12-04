@@ -3,10 +3,10 @@
 The three numbers, on the builders' machine, three runs each while other builds ran:
 - `cargo check -p pack-room-participation` after a one-line edit: 0.35 s (0.34 to 0.40).
 - its tests (`python3 -I tools/test_change.py pack-room-participation`), after a one-line edit: 5.1 s (4.2 to 7.7),
-  59 tests (48 in `src/`, 11 doors through the base host in one binary). With 57 tests, before the last two doors:
+  60 tests (48 in `src/`, 12 doors through the base host in one binary). With 57 tests, before the last two doors:
   2.6 s (2.5 to 2.7). Once 60.5 s under a load of 226.
-- lines of Rust: 4,629 (code 2,758: 1,108 ported before this build, 1,650 of this build; tests 1,871: 1,123 beside the
-  ported modules, 748 of this build).
+- lines of Rust: 4,665 (code 2,771: 1,108 ported before this build, 1,663 of this build; tests 1,894: 1,123 beside the
+  ported modules, 771 of this build).
 
 What this build is: the pack's declaration and body around the pure rules ported earlier (`PORTED.md`). It builds
 everything that needs neither the core's scoped roster read (ROSTER), nor a pack's close hook of a try (G89), nor a
@@ -34,14 +34,14 @@ real turn of `talk` (G50), and it guesses none of the three: the roster's values
 
 The four every pack owes, on the pack's own rows: installed and used with no step by hand (2's test); close, reopen
 and tick with the same result once (4b, 4c); a second reader (7's test: no power in the same place, the power in
-another place; and a member who reads a turn reads its line); an erase with the body switched off (8).
+another place; and a reader who is not shown an agent's row is told no holder); an erase with the body switched off (8).
 
 ## Old lines each piece stands for (old paths in the old repository, `crates/oneiron/src/`)
 
 | Piece of this crate | Lines | Old code it stands for | Old lines |
 | --- | --- | --- | --- |
 | the seven ported modules (`PORTED.md`) | 1,108 | the five PORT rows | 4,067 |
-| `claim_line.rs`, `body/claim.rs` | 241 | `workspace_roster/rooms/mod.rs` (the claim door), `retry_claim.rs` | 931 |
+| `claim_line.rs`, `body/claim.rs` | 243 | `workspace_roster/rooms/mod.rs` (the claim door), `retry_claim.rs` | 931 |
 | `body/hear.rs` (the hook), `claim_line::guard_post` | about 60 | `rooms/witness.rs`, `rooms/witness/` | 1,034 |
 | `card.rs`, `body/offer.rs` | 342 | `rooms/offers.rs`, `offer_settle.rs`, `offer_activity.rs`, `offer_reopen.rs`, `offer_history.rs`, `offer_erase.rs`, `context_board/room_offer.rs`, `genui/offer_card.rs` | 2,701 |
 | `wake_plan.rs`, `body/hear.rs` (the entry) | about 115 | the staging in `rooms/wake.rs` and `witness.rs` (FIX 15647) | counted above |
@@ -75,6 +75,12 @@ before G50.
 - After the erase of the row a card is written from, or of the card's agent: no card, answer or vote of it. Before
   the erase the card's line sits in ONE stored row of the whole Store (the card); after it, in none (the test scans
   every stored row).
+- After the erase of an agent no ANSWER names it: `room.who`, the refusal `room.line_held` and the hook's reason
+  name the holder of a line only while the act's view shows that agent's own row (an existence check; the old claim
+  scrub, FIX 3520 and FIX 4870, as far as a read can keep it):
+  `after_an_agents_erase_no_answer_names_it_as_the_holder_of_a_line`. The same check tells a reader who is not shown
+  agents' rows no holder: in the tests' set-up a member of the room's world is such a reader (an agent's row stands
+  at the vault's place), and `room.who` lists no held turn to them.
 - STAYS: after the erase of an AGENT, its claim rows on turns that still stand, which hold the agent's id in key and
   body (an id, no name and no word). A claim is written from its turn alone: naming the agent's own row as a second
   source was tried and hides the line from every member, who is not shown that row. Need ROOM-N1.
@@ -119,6 +125,8 @@ before G50.
   long as the room does (the room's own row, once ROSTER gives one to read); a passing row there closes the agent's
   room-wide card in that room with its erase.
 - `room.who` reads at most 4,096 rows of the card table and says nothing of a card past them (need ROOM-N1).
+- A line held by an erased agent stays held: nobody may take it over before the roster's read says who stands
+  there (ROSTER), and the erased agent cannot free it.
 - Two machines: nothing is proved on a second machine.
 
 ## The names other packs lean on

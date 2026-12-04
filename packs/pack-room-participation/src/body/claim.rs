@@ -89,7 +89,9 @@ pub(crate) fn claim(body: &RoomBody, cx: &ActContext, view: &dyn View, core: &dy
             let scope = rows.iter().find(|row| !row.frees && row.agent == args.agent && row.generation == generation).map_or(OnceScope::All, |row| row.scope);
             Ok(Answer { output: encode(&claimed(scope, generation)), ends_in: Some(receipts::CLAIMED), ..Answer::default() })
         }
-        ClaimMove::HeldBy { holder, generation } => Err(Refusal::new(words::LINE_HELD, format!("the line of that turn is held, at generation {generation}, by {}", holder.to_hex()))),
+        // The holder is named only while this act's view shows its row: an erased agent is named by no answer.
+        ClaimMove::HeldBy { holder, generation } if super::shown(view, holder) => Err(Refusal::new(words::LINE_HELD, format!("the line of that turn is held, at generation {generation}, by {}", holder.to_hex()))),
+        ClaimMove::HeldBy { generation, .. } => Err(Refusal::new(words::LINE_HELD, format!("the line of that turn is held, at generation {generation}, by an agent this act is not shown"))),
     }
 }
 

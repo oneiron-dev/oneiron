@@ -28,10 +28,12 @@ fn an_agent_takes_the_line_of_a_turn_a_second_finds_it_held_and_takes_it_after_t
     let again: Claimed = owner(&mut vault, verbs::CLAIM, &claim(&turn, first));
     assert_eq!(again, claimed, "the holder's second claim answers the same");
     assert_eq!(who(&mut vault, std::slice::from_ref(&turn)).awaiting, vec![AwaitedSeen { turn: claimed.once_for.turn, holder: Some(first) }]);
-    // A member of the room's place, who reads the turn, reads who holds its line.
+    // An answer names a holder only to a reader whose view shows that agent's own row. A member of the room's
+    // place holds the read, and is not shown an agent's row (it stands at the vault's place): no answer names the
+    // agent to them, as none names an erased agent.
     let member = vault.let_in("a member of the room's place", Some(home()));
     let told: Who = proofs_host::decode(&proofs_host::done(vault.call_as(&member.key, verbs::WHO, &WhoArgs { room: room(), thread: None, turns: vec![turn.clone()] }, home()), &verbs::WHO).0);
-    assert_eq!(told.awaiting, vec![AwaitedSeen { turn: claimed.once_for.turn, holder: Some(first) }], "a member who reads the turn reads its line");
+    assert_eq!(told.awaiting, Vec::new(), "a reader who is not shown the agent's row is told no holder");
     assert_eq!(rows_of_the_pack(&mut vault)[0], 1, "one claim row: the refused claim and the second claim wrote none");
 
     let stranger = refused(answer_of(&mut vault, verbs::RELEASE, &ReleaseArgs { room: room(), thread: None, turn: turn.clone(), agent: second, generation: 1 }));
@@ -131,4 +133,25 @@ fn an_agent_whose_posture_is_silent_takes_no_line_and_the_refusal_names_the_key(
     proofs_host::done(vault.set(None, keys::POSTURE, Value::Name(Name::new("chime"))), &Name::new("setting.set"));
     let claimed: Claimed = owner(&mut vault, verbs::CLAIM, &claim(&turn, agent));
     assert_eq!(claimed.generation, 1);
+}
+
+/// The old claim scrub, as far as a read can keep it: after an agent's erase no ANSWER names it. Before the erase
+/// `room.who` and the refusal of a second claim name the holder of the line; after it the turn's line is still
+/// held (nobody may take it over before the roster's read says who stands there), and neither answer names the
+/// erased agent. NOT PASSED with need ROOM-N1: the stored claim row of the standing turn still holds the id.
+#[test]
+fn after_an_agents_erase_no_answer_names_it_as_the_holder_of_a_line() {
+    let mut vault = vault();
+    let (erased, second) = (vault.let_in_agent("an agent that is erased", Some(home())).person.0, vault.let_in_agent("a second agent", Some(home())).person.0);
+    let turn = turn(&mut vault, "who can look at the pump");
+    let claimed: Claimed = owner(&mut vault, verbs::CLAIM, &claim(&turn, erased));
+    assert_eq!(who(&mut vault, std::slice::from_ref(&turn)).awaiting, vec![AwaitedSeen { turn: claimed.once_for.turn, holder: Some(erased) }], "before the erase the holder is named");
+    assert!(refused(answer_of(&mut vault, verbs::CLAIM, &claim(&turn, second))).why.ends_with(&erased.to_hex()));
+
+    vault.erase(&core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, erased), core_vault::log::log_place());
+    assert_eq!(who(&mut vault, std::slice::from_ref(&turn)).awaiting, Vec::new(), "no answer of room.who names the erased agent");
+    let held = refused(answer_of(&mut vault, verbs::CLAIM, &claim(&turn, second)));
+    assert_eq!(held.word.as_str(), "room.line_held", "the line is still held: only the roster's read may say that its holder is gone");
+    assert!(!held.why.contains(&erased.to_hex()), "the refusal names no erased agent: {}", held.why);
+    assert_eq!(rows_of_the_pack(&mut vault)[0], 1, "the claim row of the standing turn stays (need ROOM-N1)");
 }

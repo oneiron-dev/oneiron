@@ -87,7 +87,8 @@ pub(crate) fn guard_speech(body: &RoomBody, cx: &ActContext, view: &dyn View, po
         None => return HookOutcome::Continue,
         Some(SkipFor::SlotScope) => format!("{}: the post's once_for is not in the scope of the slot its claim answered with", words::SLOT_SCOPE),
         Some(SkipFor::LineHeld(None)) => format!("{}: the agent does not hold the line of the turn it answers; call room.claim first (the key {} lets a post through)", words::LINE_HELD, keys::CLAIM_BEFORE_SPEAKING),
-        Some(SkipFor::LineHeld(Some(holder))) => format!("{}: the line of the turn it answers is held by {}", words::LINE_HELD, holder.to_hex()),
+        Some(SkipFor::LineHeld(Some(holder))) if super::shown(view, holder) => format!("{}: the line of the turn it answers is held by {}", words::LINE_HELD, holder.to_hex()),
+        Some(SkipFor::LineHeld(Some(_))) => format!("{}: the line of the turn it answers is held by an agent this act is not shown", words::LINE_HELD),
     };
     HookOutcome::Skip { reason }
 }

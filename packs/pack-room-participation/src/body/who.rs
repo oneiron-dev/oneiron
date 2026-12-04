@@ -21,7 +21,9 @@ pub(crate) fn who(body: &RoomBody, cx: &ActContext, view: &dyn View, args: WhoAr
     for key in args.turns.iter().take(turns_max.min(TURNS_READ_CEILING)) {
         let (Some(turn), Some(row)) = (id_of_key(key), view.get(key).filter(|row| row.place.is_inside(&cx.place))) else { continue };
         let claim = match line_of(&line_rows(view, Some(&cx.place), &turn)?)? {
-            Line::Held { holder, .. } => Some(ClaimHolder::Holder(holder)),
+            // A holder this act's view does not show holds the turn and is named by no answer.
+            Line::Held { holder, .. } if super::shown(view, holder) => Some(ClaimHolder::Holder(holder)),
+            Line::Held { .. } => Some(ClaimHolder::NamesNoOne),
             Line::Free { .. } => None,
         };
         let names_reader = row.kind == leans_on::TALK_TURN && row.read_in_form::<Turn>().is_ok_and(|turn| turn.addressed_to.contains(&reader));

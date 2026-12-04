@@ -153,6 +153,14 @@ pub(crate) fn id_of_key(key: &RowKey) -> Option<Id> {
     key.key.get(..33).and_then(Id::from_stored)
 }
 
+/// Whether this act's view still shows the row of `agent` (a person or an agent is one row of Memory's entity table):
+/// an existence check, which decodes nothing. An answer names the holder of a line only while it does: an agent
+/// that was erased, or that this reader is not shown, is named by no answer (the old claim scrub, FIX 3520 and
+/// FIX 4870, as far as a read can keep it; the stored claim row itself waits for need ROOM-N1).
+pub(crate) fn shown(view: &dyn View, agent: Id) -> bool {
+    view.get(&RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, agent)).is_some()
+}
+
 /// The writer of a row: the proved caller, by its kind.
 pub(crate) fn write_context(cx: &ActContext) -> WriteContext {
     let class = match cx.actor.kind {
