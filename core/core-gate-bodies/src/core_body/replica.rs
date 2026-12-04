@@ -235,7 +235,8 @@ pub fn hand_over_outside_body(
 pub const PURPOSE_IMAGE_FOR_NEXT_HOME: Purpose = Purpose::new("gate.image_for_next_home");
 
 /// Secret's seal for a machine, as Replica's hand-over asks for it (card T26): under the receiving key the machine's
-/// SIGNED profile names, read from Machine's part, and under the encryption policy the Gate read for THIS act
+/// SIGNED key records name as active, read from Machine's part (`MachinePart::active_receiving_key`: the stated key,
+/// or after a rotation the active generation of each part), and under the encryption policy the Gate read for THIS act
 /// (`core_gate_read::crypto_policy::policy_read`; the switch's design, part 8): the policy's revision is the capsule's
 /// object epoch. The seal is a fresh key wrapped for that one reader: no key of this machine is used and no file key
 /// travels. A machine whose profile names no receiving key is sealed nothing. A seal that must wait for the policy
@@ -263,12 +264,11 @@ impl<'a> SealedForItsProfile<'a> {
 
 impl SealForMachine for SealedForItsProfile<'_> {
     fn seal_for(&self, to: MachineId, binding: &[u8], plain: &[u8]) -> Result<Vec<u8>, Refusal> {
-        let no_key = || Refusal::new(core_machine::words::NO_RECEIVING_KEY, "the machine's signed profile names no receiving key: nothing is sealed for it");
         // The seal looks the machine's slot up in Machine's folded key records ITSELF and takes the active record of
         // each part: a staged or a retired record is never chosen, and the registration names the records sealed to.
         let receives_sealed = core_machine::PURPOSE_RECEIVES_SEALED;
         let records = CapsuleContext { key_records: Some(self.machines), expected_slot: Some((to.0, receives_sealed.as_str())), ..CapsuleContext::between_machines(Protects::Payload) };
-        let (capsule, registration) = seal_under(self.policy, &records, self.machines.receiving_key(&to).ok_or_else(no_key)?, binding, plain)?;
+        let (capsule, registration) = seal_under(self.policy, &records, &self.machines.active_receiving_key(&to)?, binding, plain)?;
         self.registered.borrow_mut().push(registration);
         Ok(capsule)
     }
@@ -312,9 +312,13 @@ pub fn hand_over_on_compare_outside_body(
     core_replica::copies::judge_compare_as_held_now(whole, facts.machines, facts.compare, held_now.0, held_now.1)?;
     let seal = SealedForItsProfile::new(facts.machines, policy);
     let handed = core_replica::copies::hand_over_on_compare(whole, facts, &seal, keystore, key, cx.at)?;
-    // The image's registration lands with the hand-over's record, in the one batch: the hand-over keeps it.
-    let batch = seal.registrations().iter().fold(handed.batch.clone(), |batch, registration| store_registration(batch, core_vault::log::log_place(), registration));
-    let answer = CoreAnswer { output: Vec::new(), batch, acts: Vec::new() };
+    // The image's registration lands with the hand-over's record, in the one batch: the hand-over keeps it. The key
+    // records the capsule names are said in the LOG too (`machine.key_records_named`, signed with this commit), so a
+    // retirement of one of them is judged alike on every machine.
+    let registrations = seal.registrations();
+    let batch = registrations.iter().fold(handed.batch.clone(), |batch, registration| store_registration(batch, core_vault::log::log_place(), registration));
+    let acts = registrations.iter().filter(|registration| !registration.key_records.is_empty()).map(|registration| super::act(core_machine::key_records_named_draft(registration.capsule, &registration.key_records))).collect();
+    let answer = CoreAnswer { output: Vec::new(), batch, acts };
     Ok((answer, handed))
 }
 
