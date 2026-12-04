@@ -569,13 +569,17 @@ pub(crate) fn run_step(gate: &mut Gate, req: CallReq, origin: Origin, times: Tim
     let mut asked = Vec::new();
     let answer = match origin {
         Origin::HeldResume(held) => return resume_held_step(gate, held, Vec::new(), times),
-        origin => match (req.call, admit(gate, req, origin, FirstProof::default(), times)) {
-            (_, Ok(flight)) => through_the_door(gate, flight, times, &mut asked),
-            // A repeat of a hand-over whose offer's commit did not land, by the host and the first call's actor (`repeat`
-            // judged both): that word is committed now, as after the first commit, and only then is the image handed.
-            (call, Err(Turned { answer: CallAnswer::Refused { refusal, .. }, .. })) if refusal.word == hands::OFFER_NOT_LEFT => hands::offer_leaves_again(gate, call, times).unwrap_or_else(unstored),
-            (_, Err(turned)) => turned.answer,
-        },
+        origin => {
+            let (again, from) = (req.clone(), origin.clone());
+            match admit(gate, req, origin, FirstProof::default(), times) {
+                Ok(flight) => through_the_door(gate, flight, times, &mut asked),
+                // A repeat of a hand-over whose offer's commit did not land: that word is committed now, as after the first
+                // commit, and only then is the image handed. The refusal's word only starts it: `offer_leaves_again`
+                // judges the origin, the actor and the record's state itself.
+                Err(Turned { answer: CallAnswer::Refused { refusal, .. }, .. }) if refusal.word == hands::OFFER_NOT_LEFT => hands::offer_leaves_again(gate, &again, &from, times).unwrap_or_else(unstored),
+                Err(turned) => turned.answer,
+            }
+        }
     };
     (answer, asked)
 }
