@@ -28,7 +28,7 @@ use core_grant::{GrantId, GrantState};
 use core_machine::MachineId;
 use core_base::register::{Name, Refusal, Register, RegisterBuilder};
 use core_run::{EndHow, TryRef, WaitFor, WorkId};
-use core_decls::schedule::{JobDecl, Late, LapseAfter, When};
+use core_decls::schedule::JobDecl;
 use core_schedule::{DueItem, DueKey, InForce, ThisCopy, Verdict};
 use core_rows::scope::Moment;
 use core_rows::store::{Batch, Marker, RowKey, View};
@@ -169,34 +169,50 @@ pub(crate) fn jobs_here(gate: &Gate, core_jobs: &[CoreJob]) -> Register<JobDecl>
 pub(super) fn arm_jobs_in_force(gate: &Gate, pass: &Pass<'_>) -> Result<Batch, Refusal> {
     let view = gate.store.snapshot();
     let jobs = jobs_here(gate, pass.core_jobs);
+    let in_force = in_force_at_vault(gate, &view, jobs.iter().map(|j| &j.what))?;
+    core_schedule::arm_jobs_in_force(&view, &jobs, &in_force, &vault_arming(gate, pass), home_in_force(gate, &view))
+}
+
+/// The values in force at the vault of the keys `jobs` name (cadence, lapse window, switch, what a call reads); a key
+/// the tables do not declare is left out, and Schedule then reads the job that needs it as off or refuses it.
+fn in_force_at_vault<'a>(gate: &Gate, view: &dyn View, jobs: impl Iterator<Item = &'a JobDecl>) -> Result<InForce, Refusal> {
     let keys = &gate.tables.keys;
     let mut in_force = InForce::new();
-    for job in jobs.iter() {
-        let named = [
-            match &job.what.when {
-                When::Setting(k) => Some(k),
-                _ => None,
-            },
-            match &job.what.late {
-                Late::Lapse(LapseAfter::Setting(k)) => Some(k),
-                _ => None,
-            },
-        ];
-        for key in named.into_iter().flatten() {
-            if keys.get(key).is_some() {
-                let v = core_setting::value_in_force(&view, keys, key, &core_setting::ReadAt::vault())?;
-                in_force.insert(key.clone(), v.value);
-            }
+    for key in jobs.flat_map(JobDecl::keys) {
+        if keys.get(&key).is_some() {
+            let v = core_setting::value_in_force(view, keys, &key, &core_setting::ReadAt::vault())?;
+            in_force.insert(key, v.value);
         }
     }
-    let home = home_in_force(gate, &view);
-    let arming = core_schedule::Arming {
-        now: pass.times.recording,
-        place: crate::open::vault_place(),
-        this_copy: gate.copy.storage,
-        armed_by: None,
-    };
-    core_schedule::arm_jobs_in_force(&view, &jobs, &in_force, &arming, home)
+    Ok(in_force)
+}
+
+/// The core's arming of a job about nothing, at the vault's own level, by this copy.
+fn vault_arming(gate: &Gate, pass: &Pass<'_>) -> core_schedule::Arming {
+    core_schedule::Arming { now: pass.times.recording, place: crate::open::vault_place(), this_copy: gate.copy.storage, armed_by: None }
+}
+
+/// Need COACH-JOB-SWITCH, once a tick before what is due is read: the rows of a job switched off are disarmed and a
+/// job switched on is armed, in one commit of the core's. Only the switched jobs' keys are read: no body is called
+/// and no wake is paid to learn a switch.
+fn follow_switches(gate: &mut Gate, pass: &mut Pass<'_>, jobs: &Register<JobDecl>) {
+    if jobs.iter().all(|j| j.what.switch.is_none()) {
+        return;
+    }
+    let view = gate.store.snapshot();
+    let switched = jobs.iter().map(|j| &j.what).filter(|j| j.switch.is_some());
+    let followed = in_force_at_vault(gate, &view, switched).and_then(|in_force| {
+        core_schedule::follow_switches(&view, jobs, &in_force, &vault_arming(gate, pass), home_in_force(gate, &view))
+    });
+    drop(view);
+    match followed {
+        Ok(batch) if batch.wants.is_empty() => {}
+        Ok(batch) => match land(gate, CoreCommit::new(gate, core_schedule::KIND_DUE, b"switches").batch(batch), pass.times) {
+            Ok(done) => pass.landed(done),
+            Err(r) => pass.refuse(r),
+        },
+        Err(r) => pass.refuse(r),
+    }
 }
 
 /// THE one answer of the tick to "is this machine the home in force" (cards T13 and T26; RP-9): for
@@ -248,8 +264,9 @@ pub fn worker(gate: &Gate) -> core_run::Holder {
 // CHOICE[C46]: on a copy that has not joined, tick claims no work that came with the image; the copy's own rows run.
 // TRIAL[gate-g7-tick-16]: Replica's `may_run(Claim)` refuses every claim on a copy that has not joined, the join's own retry included; Schedule and Run leave out only what came with the image (GA-10); built: theirs, and `may_run` is not asked for claims.
 pub(super) fn run_due(gate: &mut Gate, pass: &mut Pass<'_>) {
-    let items = core_schedule::due(&gate.store.snapshot(), pass.now(), &this_copy(gate));
     let jobs = jobs_here(gate, pass.core_jobs);
+    follow_switches(gate, pass, &jobs);
+    let items = core_schedule::due(&gate.store.snapshot(), pass.now(), &this_copy(gate));
     say_no_home_in_force(gate, pass, &jobs);
     for item in &items {
         let Some(job) = jobs.get(&item.key.job).cloned() else { continue };
@@ -376,8 +393,9 @@ fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl)
         Ok(ms) => ms,
         Err(r) => return pass.refuse(r),
     };
-    // SC-7, asked before the hold: a firing whose armer lost the power takes no hold; its row is refused below.
-    let grant_live = armer_grant_live(gate, item, now);
+    // SC-7, asked before the hold: a firing whose armer lost the power takes no hold; its row is refused below. Need
+    // G22: a person who armed the job must still hold the power that arms it, at the firing's level.
+    let grant_live = armer_grant_live(gate, item, now) && armer_holds_power(gate, item, job, now);
     // Card T17 and LN-4: a job declared paid takes its hold on the line of its place before its work is claimed, as
     // every paid act does; with no hold it does not fire, and the report says why.
     let paid = job.paid && grant_live;
@@ -582,6 +600,23 @@ fn armer_grant_live(gate: &Gate, item: &DueItem, now: Moment) -> bool {
     standing == Some(GrantState::Standing) && !core_grant::lapse_due(part, &id, now)
 }
 
+/// Need G22: a row a person armed through `schedule.arm` (an armer, no row it is about) is fired only while that
+/// person still holds the power that arms the job, at the level the firing is judged at; the firing itself is the
+/// pack's act under the pack's own Grant, never under the armer's or an Owner's other powers. A row the core or a
+/// body armed has nothing to look up.
+fn armer_holds_power(gate: &Gate, item: &DueItem, job: &JobDecl, now: Moment) -> bool {
+    let (Some(armer), None, core_decls::schedule::ArmBy::Power(power)) = (item.armed_by, &item.about, &job.arm_by) else { return true };
+    let f = &gate.folded;
+    let place = item.location.place().copied().unwrap_or_else(crate::open::vault_place);
+    let reach = match item.location.place() {
+        Some(place) => core_grant::Reach::At(*place),
+        None => core_grant::Reach::Vault,
+    };
+    let chain = core_scope::ParentChain::alone(place);
+    let person = core_decls::grant::Holder::person(armer.who);
+    core_grant::judge_with(&person, power, &reach, &f.grant, f.role_table(), &f.people, &chain, now).into_result().is_ok()
+}
+
 /// CHOICE[C35]: the armer lost the power: the Schedule's row is refused in its own commit, and no try is made. The
 /// Grant's loss leaves no hold behind: a hold of the firing's act that an earlier tick left held (a stop between the
 /// hold and the claim) is given back in that same commit. Where Line refuses the give-back, the row is refused all
@@ -636,7 +671,7 @@ fn give_back_taken(gate: &Gate, view: &dyn View, hold: Option<&FiringHold>) -> R
 /// the verb the job is run as pays from (for "the line of its place", Line's lookup) and in that verb's quote.
 /// Refused when no line is found, when the line's payer must be asked, and when that verb holds nothing.
 fn paid_hold(gate: &mut Gate, item: &DueItem, job: &JobDecl, act: Id, work: WorkId, times: Times) -> Result<FiringHold, Refusal> {
-    let (req, origin) = firing_call(gate, item, job, act, work);
+    let (req, origin) = firing_call(gate, item, job, act, work)?;
     let taken_now = crate::call::hold_before(gate, req, origin, times)?;
     let row = core_line::read_hold_row(&gate.store.snapshot(), &core_line::HeldFor::Act(act).hold_id()).ok_or_else(|| {
         Refusal::new(core_run::words::HOLD_NOT_HELD, format!("the job {} is declared paid, and the verb it is run as holds nothing on a line", job.name))
@@ -655,24 +690,82 @@ fn owner_of(gate: &Gate, job: &JobDecl) -> Name {
 /// the Gate's place of the vault's own rows. The verb the job is run as says where its place is
 /// read from: the call, or the frame of its input, which then carries the same place (a frame
 /// with no place is refused for such a verb before it is judged).
-fn firing_call(gate: &Gate, item: &DueItem, job: &JobDecl, act: Id, work: WorkId) -> (CallReq, Origin) {
+fn firing_call(gate: &Gate, item: &DueItem, job: &JobDecl, act: Id, work: WorkId) -> Result<(CallReq, Origin), Refusal> {
     let place = item.location.place().copied().unwrap_or_else(crate::open::vault_place);
+    let owner = owner_of(gate, job);
     // Need G81: a job a body armed for a row is handed that row's key (`core_pack_api::armed_about`).
-    let args = match &item.about {
-        Some(about) => postcard::to_allocvec(about).expect("a row's key encodes: a name and bytes"),
-        None => item.cursor.clone().unwrap_or_default(),
+    let args = match (&job.action, &item.about) {
+        (Some(core_decls::schedule::JobAction::Call { verb, args }), _) => declared_call_input(gate, item, job, &owner, verb, args, &place)?,
+        (None, Some(about)) => postcard::to_allocvec(about).expect("a row's key encodes: a name and bytes"),
+        (None, None) => item.cursor.clone().unwrap_or_default(),
     };
-    job_call(gate, job, owner_of(gate, job), place, CallId(act), args, work)
+    Ok(job_call(gate, job, owner, place, CallId(act), args, work))
+}
+
+/// Need G22: the input of a declarative job's call, built at the firing from the sources its declaration pins, in
+/// order, each in the positional stored form. Refused, with nothing called, when the target is not in force here, when
+/// the job declares a power that is not the target's own (the firing is judged under the target's declaration), when
+/// the target can make money leave and the job is not declared paid, and when a source cannot be filled. A Setting is
+/// read at the firing's place; nothing of it is kept in the due row.
+fn declared_call_input(gate: &Gate, item: &DueItem, job: &JobDecl, owner: &Name, verb: &Name, args: &[core_decls::schedule::ArgSource], place: &core_rows::scope::Place) -> Result<Vec<u8>, Refusal> {
+    use core_decls::schedule::ArgSource;
+    let refused = |why: String| Refusal::new(core_schedule::words::CALL_NOT_DECLARED, format!("the job {} of {owner}: {why}", job.name));
+    let target = gate.verbs.get(verb).ok_or_else(|| refused(format!("it calls {verb}, which is not in the table of verbs here")))?;
+    if job.power.as_ref().is_some_and(|p| p != &target.entry.decl.power) {
+        return Err(refused(format!("it declares the power {:?} and {verb} is judged under {}", job.power, target.entry.decl.power)));
+    }
+    if target.entry.decl.money.is_some() && !job.paid {
+        return Err(refused(format!("{verb} can make money leave and the job is not declared paid")));
+    }
+    let encode = |value: &dyn erased::Encode| value.bytes();
+    let view = gate.store.snapshot();
+    let mut input = Vec::new();
+    for arg in args {
+        let field = match arg {
+            ArgSource::Literal(bytes) => bytes.clone(),
+            ArgSource::Subject => encode(&item.key.subject.ok_or_else(|| refused("its call takes the arming's subject, and this arming names none".into()))?),
+            ArgSource::Place => encode(place),
+            // The pin in force's file, on the catalogue row as it stands at the firing (Pack's one lookup).
+            ArgSource::FilePin(path) => encode(&core_pack::files::file_in_force(owner, core_pack::catalogue::read_row(&view, owner)?.as_ref(), path)?.file.hash),
+            ArgSource::Setting(key) => {
+                let at = core_setting::ReadAt { chain: core_scope::ParentChain::alone(*place), ..core_setting::ReadAt::vault() };
+                let value = core_setting::value_in_force(&view, &gate.tables.keys, key, &at)?.value;
+                match value {
+                    core_decls::setting::Value::Bool(b) => encode(&b),
+                    core_decls::setting::Value::Int(i) => encode(&i),
+                    core_decls::setting::Value::Text(t) => encode(&t),
+                    core_decls::setting::Value::Name(n) => encode(&n),
+                    other => return Err(refused(format!("the key {key} holds {other:?}, which a call cannot take"))),
+                }
+            }
+            // TRIAL[cw-c-jobs-1]: the admission of an agent a bodyless pack brings is need G30 (the next slice); until it lands no firing has an admitted agent to name.
+            ArgSource::Agent(name) => return Err(refused(format!("the agent {name} is not admitted (need G30)"))),
+        };
+        input.extend_from_slice(&field);
+    }
+    Ok(input)
+}
+
+/// One field in the positional stored form a verb's input is read in.
+mod erased {
+    pub(super) trait Encode {
+        fn bytes(&self) -> Vec<u8>;
+    }
+    impl<T: serde::Serialize> Encode for T {
+        fn bytes(&self) -> Vec<u8> {
+            postcard::to_allocvec(self).expect("a plain value encodes")
+        }
+    }
 }
 
 /// The request of a job's firing, whoever names the act and its arguments (the due row's firing above, a stretch
 /// of the job that hears): the verb of the job's name, called at `place`, which its frame carries too when the
 /// verb reads its place from its input.
 pub(super) fn job_call(gate: &Gate, job: &JobDecl, pack: Name, place: core_rows::scope::Place, call: CallId, args: Vec<u8>, work: WorkId) -> (CallReq, Origin) {
-    let in_frame = gate.verbs.get(&job.name).is_some_and(|row| row.entry.decl.place == core_pack_api::PlaceFrom::Input);
+    let in_frame = gate.verbs.get(job.verb_called()).is_some_and(|row| row.entry.decl.place == core_pack_api::PlaceFrom::Input);
     let req = CallReq {
         call,
-        verb: job.name.clone(),
+        verb: job.verb_called().clone(),
         input: core_pack_api::ActInput { place: in_frame.then_some(place), args, ..core_pack_api::ActInput::default() }.encode(),
         // TRIAL[gate-g7-tick-8]: a job presents no proof and `CallReq.presented` must hold one; built: `OneMachine`, which `call` must read under `Origin::Job` as "no person": the act runs under the pack's own Grant or the armer's.
         presented: core_people::Presented::OneMachine,
@@ -733,8 +826,14 @@ fn fire(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl, act
             None => return nothing_asked(Fired::Ended(EndHow::Done)),
         }
     } else {
-        let (req, origin) = firing_call(gate, item, job, act, work);
-        crate::call::run_step(gate, req, origin, pass.times)
+        match firing_call(gate, item, job, act, work) {
+            Ok((req, origin)) => crate::call::run_step(gate, req, origin, pass.times),
+            Err(r) => {
+                let cause = r.word.clone();
+                pass.refuse(r);
+                return nothing_asked(Fired::NotRun(cause));
+            }
+        }
     };
     let fired = match answer {
         CallAnswer::Done { receipt, .. } => {

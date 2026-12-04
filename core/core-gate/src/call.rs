@@ -712,8 +712,8 @@ fn flight_of(gate: &Gate, read: &ReadState, mut req: CallReq, origin: Origin, of
     let returns = matches!(origin, Origin::Host) && req.verb == RETURN_DELETED;
     vault_serves_verb(read, returns).map_err(unstored)?;
     if let Origin::Job { job, .. } = &origin {
-        // A due job's body is the pack's `CompiledBody::call` with the JOB's name (`tick`).
-        req.verb = job.clone();
+        // A due job's body is the pack's `CompiledBody::call` with the JOB's name (`tick`), or the verb its declaration calls (need G22).
+        req.verb = read.tables.jobs.get(job).map_or_else(|| job.clone(), |d| d.verb_called().clone());
     }
     let Some(row) = read.verbs.get(&req.verb).cloned() else {
         if let Origin::Job { pack, job, .. } = &origin {
@@ -786,10 +786,12 @@ fn job_not_a_verb(pack: &Name, job: &Name) -> Refusal {
     )
 }
 
-/// A due job is the named pack's own: it declares the job, and the verb of that name is its.
+/// A due job is the named pack's own: it declares the job, and the verb of that name is its, or the job declares the
+/// call of this verb (need G22).
 fn job_is_the_packs(read: &ReadState, row: &VerbRow, pack: &Name, job: &Name) -> Result<(), Refusal> {
-    let declared = read.tables.jobs.declared(job).is_some_and(|d| &d.owner == pack);
-    if !declared || &row.owner != pack {
+    let declared = read.tables.jobs.declared(job).filter(|d| &d.owner == pack);
+    let calls_it = declared.is_some_and(|d| d.what.action.is_some() && d.what.verb_called() == &row.entry.decl.name);
+    if declared.is_none() || (&row.owner != pack && !calls_it) {
         return Err(Refusal::new(words::JOB_NOT_THE_PACKS, format!("{pack} does not declare both a job and a verb named {job}")));
     }
     Ok(())
