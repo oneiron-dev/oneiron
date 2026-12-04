@@ -8,7 +8,7 @@
 //! 4312). What this vault holds from another is known from the delivery history. The place's id,
 //! the rows and the leaving-out of a read (G96) are the core's.
 
-use crate::pact_terms::PactState;
+use core_pack_api::decls::grant::PactState;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Why a received place stopped refreshing.
@@ -28,8 +28,7 @@ impl StaleReason {
         match state {
             PactState::Disconnected => Some(Self::Disconnected),
             PactState::Dissolved => Some(Self::Dissolved),
-            PactState::Promoted => Some(Self::Promoted),
-            PactState::Active | PactState::Suspended => None,
+            PactState::Offered | PactState::Live | PactState::Suspended => None,
         }
     }
 }
@@ -160,7 +159,7 @@ mod tests {
     #[test]
     fn the_first_mark_wins_and_a_live_pact_marks_nothing() {
         let pacts = [
-            PactPlaces { state: PactState::Active, last_epoch: 1, places: vec![1, 2] },
+            PactPlaces { state: PactState::Live, last_epoch: 1, places: vec![1, 2] },
             PactPlaces { state: PactState::Disconnected, last_epoch: 3, places: vec![2, 3] },
             PactPlaces { state: PactState::Dissolved, last_epoch: 7, places: vec![3, 4] },
         ];

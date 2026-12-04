@@ -52,6 +52,20 @@ pub fn split_covered<R: Ord + Clone>(records: &[R], covered: &BTreeSet<R>) -> (V
     records.iter().cloned().partition(|r| covered.contains(r))
 }
 
+/// Whether a delete that arrives from the vault `sender` under the Grant `grant` is admitted for `record` (old
+/// rule FED-I9, `crates/oneiron/src/federation/delete_authority.rs`): with `only_own_delivery` on (the RISKY
+/// Setting `fed.peer_delete.only_own_delivery`), only for a record that same vault delivered under that same
+/// Grant. With it off the ledger refuses nothing; the core's delete or erase still judges the act.
+///
+/// # Errors
+/// The refusal, naming the Setting that would let the delete through.
+pub fn peer_delete_admitted<P, R: PartialEq, G: PartialEq>(ledger: &[Delivery<P, R, G>], sender: &[u8; 32], grant: &G, record: &R, only_own_delivery: bool) -> Result<(), &'static str> {
+    if !only_own_delivery || ledger.iter().any(|d| d.record == *record && d.source_vault == *sender && d.grant == *grant) {
+        return Ok(());
+    }
+    Err("that vault did not deliver this row under this Grant; the Setting fed.peer_delete.only_own_delivery, off, admits it")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

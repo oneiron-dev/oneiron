@@ -40,7 +40,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     vec![
         write(verbs::OFFER_MAKE, form::OFFER_ARGS, form::OFFER_ANSWER, verbs::OFFER_WITHDRAW),
         write(verbs::OFFER_WITHDRAW, form::OFFER_REF, form::OFFER_ANSWER, verbs::OFFER_MAKE),
-        write(verbs::INVITE_MAKE, form::INVITE_ARGS, form::INVITE_ANSWER, verbs::INVITE_REVOKE),
+        write(verbs::INVITE_MAKE, form::INVITE_REF, form::INVITE_ANSWER, verbs::INVITE_REVOKE),
         write(verbs::INVITE_REVOKE, form::INVITE_REF, form::INVITE_ANSWER, verbs::INVITE_MAKE),
         write(verbs::INVITE_REDEEM, form::REDEEM_ARGS, form::OFFER_ANSWER, verbs::OFFER_WITHDRAW),
         // CLOSED: each needs one of Grant's signed acts of a pact. A READ that refuses: a read is never held, so no

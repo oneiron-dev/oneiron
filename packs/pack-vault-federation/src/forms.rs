@@ -12,7 +12,6 @@ pub mod names {
     pub const OFFER_ARGS: Name = Name::new("fed.form.offer_args");
     pub const OFFER_REF: Name = Name::new("fed.form.offer_ref");
     pub const OFFER_ANSWER: Name = Name::new("fed.form.offer_answer");
-    pub const INVITE_ARGS: Name = Name::new("fed.form.invite_args");
     pub const INVITE_REF: Name = Name::new("fed.form.invite_ref");
     pub const INVITE_ANSWER: Name = Name::new("fed.form.invite_answer");
     pub const REDEEM_ARGS: Name = Name::new("fed.form.redeem_args");
@@ -74,17 +73,9 @@ pub struct Offer {
     pub changed_at: Moment,
 }
 
-/// `fed.invite.make` (`fed.form.invite_args`): the HASH of the link's token and the opening the invite is for.
-/// The caller's own client makes the token and keeps it: the pack is never handed a token, only its hash
-/// (a fingerprint of the token made by that client).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InviteArgs {
-    pub link: Id,
-    /// The `PactTerms::opening` an offer under this invite carries.
-    pub opening: Id,
-}
-
-/// `fed.invite.revoke` (`fed.form.invite_ref`): an invite by its link's hash.
+/// `fed.invite.make` and `fed.invite.revoke` (`fed.form.invite_ref`): an invite by the HASH of its link's token.
+/// The caller's own client makes the token and keeps it: the pack is never handed a token, only a fingerprint of
+/// it that the client made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InviteRef {
     pub link: Id,
@@ -107,7 +98,6 @@ pub enum InviteState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Invite {
     pub link: Id,
-    pub opening: Id,
     pub invited_by: Id,
     pub state: InviteState,
     pub changed_at: Moment,
@@ -162,11 +152,13 @@ pub enum LinkStateSeen {
     Removed,
 }
 
-/// One link as `fed.read` shows it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// One link as `fed.read` shows it: the claim's id, the person here, the other vault's id and its id of the person
+/// (as the claim's value holds them: two ids in hex, parted by `/`), and the state.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkSeen {
     pub link: Id,
-    pub persons: LinkArgs,
+    pub here: Id,
+    pub other: String,
     pub state: LinkStateSeen,
 }
 
