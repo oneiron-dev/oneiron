@@ -544,6 +544,7 @@ fn as_installed_a_probes_run_in_a_campaign_passes_the_loops_grant_and_a_paid_off
     let (paid_version, paid) = bed.fork(&mut vault, MODEL_C, OFFER_PAID);
     let refusal = refused(vault.owner_answer(pack_experiment_loop::verbs::MEASURE, &xp::ScoreArgs { candidate: paid, cohort: bed.development }, home()));
     assert_eq!(refusal.word, words::PROBE_NOT_ASKED, "{refusal:?}");
+    assert!(refusal.why.contains("not shown here"), "the model pack shows no offer paid by use as able, and the run asks nothing of it: {refusal:?}");
     assert_eq!(rows_of_kind(&mut vault, &kinds::PROBE_ANSWER), kept, "no answer of the paid candidate was kept");
     assert!(answers_by_version(&mut vault).iter().all(|(by, _)| by != &hex(&paid_version.hash)));
 }
