@@ -7,11 +7,12 @@
 
 use super::edit::{change_to, sources_fit};
 use super::{Act, PURPOSE_HEAD_MOVE, PURPOSE_PROPOSAL, done, head_move_key, not_shown, over_bound, proposal_key, stored};
-use crate::fork_settlement::{HeadAt, HeadChange, SettleRefusal, Settlement, plan_fork_settlement, settle_proposal};
+use crate::fork_settlement::{AcceptStep, ForkToSettle, HeadAt, HeadChange, SettleRefusal, Settlement, plan_accept, plan_fork_settlement};
 use crate::forms::{
-    AcceptArgs, AcceptHow, ForkArgs, ForkRef, ForkRow, ForkSettled, ForkState, Forked, HeadMoveHow, HeadMoveRow, ProposalRow, REASON_BYTES, RewriteArgs, Settled, TEXT_BYTES, UndoAcceptArgs,
-    Verdict,
+    AcceptArgs, AcceptHow, ForkArgs, ForkRef, ForkRow, ForkSettled, ForkState, Forked, HeadMoveHow, HeadMoveRow, ProposalRow, REASON_BYTES, Reopened, RewriteArgs, Settled, TEXT_BYTES,
+    UndoAcceptArgs, Verdict,
 };
+use std::collections::BTreeMap;
 use crate::anchored_edit::whole_text_says_new;
 use crate::{keys, kinds, receipts, words};
 use core_pack_api::Answer;
@@ -25,7 +26,22 @@ use core_pack_api::rows::store::{Batch, KindDecl, RowKey};
 fn refusal_of(why: SettleRefusal) -> Refusal {
     match why {
         SettleRefusal::AlreadySettled => Refusal::new(words::FORK_NOT_OPEN, "the fork is not open: it was merged, switched, rejected or withdrawn"),
-        SettleRefusal::BaseMoved => Refusal::new(words::BASE_MOVED, "the head moved since the fork's base: a switch would lose its edits; a merge still works"),
+        SettleRefusal::BaseMoved => Refusal::new(words::BASE_MOVED, "the head moved since the fork's base (an earlier fork of the same accept moves it too): a switch would lose its edits; a merge still works"),
+    }
+}
+
+/// A refusal of the plan's is the act's, in the pack's words.
+struct Refused(Refusal);
+
+impl From<SettleRefusal> for Refused {
+    fn from(why: SettleRefusal) -> Refused {
+        Refused(refusal_of(why))
+    }
+}
+
+impl From<Refusal> for Refused {
+    fn from(refusal: Refusal) -> Refused {
+        Refused(refusal)
     }
 }
 
@@ -64,7 +80,7 @@ pub(super) fn open_fork(act: &Act, (place, kind): (&Place, &KindDecl), entity: E
         let (_, written) = act.memory.edit(act.view, kind, &writer, fork, &opened, vec![change_to(base, text)], act.source(), sources)?;
         batch = batch.and(written);
     }
-    let row = ForkRow { fork, base: base.version.clone(), proposal, opener: act.cx.actor, rewrite: rewrite.is_some(), state: ForkState::Open, opened_at: act.cx.at };
+    let row = ForkRow { fork, base: base.version.clone(), proposal, opener: act.cx.actor, rewrite: rewrite.is_some(), state: ForkState::Open, opened_at: act.cx.at, reopened: None };
     batch = batch.and(act.put_fork(place, &row)?);
     Ok((Forked { fork, base: row.base, proposal }, batch))
 }
@@ -90,38 +106,6 @@ pub(super) fn rewrite(act: &Act, args: RewriteArgs) -> Result<Answer, Refusal> {
     done(&forked, batch, Some(receipts::REWRITE_FORKED))
 }
 
-/// Settles one open fork by a verdict: the head's move (the core's import), the head move's row and the fork's new
-/// state, as one batch. `head` is the head as this act read it.
-fn settle(act: &Act, (place, kind): (&Place, &KindDecl), head: &DocumentRead, mut row: ForkRow, verdict: Verdict) -> Result<(ForkSettled, Batch, Option<Version>), Refusal> {
-    let head_line = DocumentId::head(row.fork.entity);
-    let settlement = match verdict {
-        Verdict::Accept(AcceptHow::Merge) => Settlement::Merge,
-        Verdict::Accept(AcceptHow::Switch) => Settlement::Switch,
-        Verdict::Reject => Settlement::Reject,
-    };
-    let change = plan_fork_settlement(settlement, row.state == ForkState::Open, HeadAt { document: &head_line, version: &row.base }, HeadAt { document: &head_line, version: &head.version }).map_err(refusal_of)?;
-    let (how, state) = match change {
-        // CHOICE[DOCED-4]: a reject archives the fork; the head stays and nothing is deleted.
-        HeadChange::Kept => {
-            row.state = ForkState::Rejected;
-            return Ok((ForkSettled { fork: row.fork, state: row.state, head_move: None }, act.put_fork(place, &row)?, None));
-        }
-        HeadChange::ForkMergedIn => (HeadMoveHow::Merge, ForkState::Merged),
-        HeadChange::SwitchedToFork => (HeadMoveHow::Switch, ForkState::Switched),
-    };
-    // A merge and a switch are the same move of the core's: the fork's version is brought into the head, and no
-    // edit made on the head after the fork is lost. A switch was let through only on a head that is still the
-    // fork's base, where bringing the fork in makes the head read as the fork does.
-    let fork = act.text(row.fork, None)?;
-    let (after, mut batch) = act.memory.import(act.view, kind, &act.writer(), head_line, row.fork, &fork.version)?;
-    let head_move = Id::of(PURPOSE_HEAD_MOVE, &[&row.fork.entity.id().to_stored(), &row.fork.fork.map(|op| op.id().to_stored()).unwrap_or([0; 33]), &act.cx.act.to_stored()]);
-    let moved = HeadMoveRow { head_move, before: head.version.clone(), after: after.clone(), how, fork: row.fork, at: act.cx.at, undone: false };
-    batch = batch.and(act.put_head_move(place, row.fork.entity, &moved)?);
-    row.state = state;
-    batch = batch.and(act.put_fork(place, &row)?);
-    Ok((ForkSettled { fork: row.fork, state, head_move: Some(head_move) }, batch, Some(after)))
-}
-
 /// The word an accept ends in: the last head move it made, or `rejected` when every verdict was a reject.
 fn word_of(forks: &[ForkSettled]) -> Name {
     match forks.iter().rev().find(|f| f.head_move.is_some()).map(|f| f.state) {
@@ -132,50 +116,87 @@ fn word_of(forks: &[ForkSettled]) -> Name {
 }
 
 pub(super) fn accept(act: &Act, args: AcceptArgs) -> Result<Answer, Refusal> {
-    let (entity, pending, verdict_of): (_, Vec<ForkRow>, Box<dyn Fn(&ForkRow) -> Verdict>) = match args {
-        AcceptArgs::Fork { fork, how } => (fork.entity, vec![act.fork_row(fork)?], Box::new(move |_| Verdict::Accept(how))),
+    let (entity, pending, how, each): (_, Vec<ForkRow>, _, BTreeMap<_, _>) = match args {
+        AcceptArgs::Fork { fork, how } => (fork.entity, vec![act.fork_row(fork)?], how, BTreeMap::new()),
         AcceptArgs::Proposal { entity, proposal, how, each } => {
             // The forks of one proposal settle together: every open fork of it that this act is shown.
             let pending: Vec<ForkRow> = act.rows_of::<ForkRow>(&kinds::FORK, entity).into_iter().filter(|f| f.proposal == proposal && f.state == ForkState::Open).collect();
             if pending.is_empty() {
                 return Err(Refusal::new(words::NO_SUCH_PROPOSAL, "the proposal has no open fork shown to this act"));
             }
-            // No count bounds a proposal (FIX 8822, FIX 9844): the whole set settles in this one batch.
-            if each.iter().any(|(fork, _)| !pending.iter().any(|p| p.fork == *fork)) {
-                return Err(Refusal::new(words::FORK_NOT_OPEN, "a verdict names a fork that is no open fork of this proposal"));
+            // No count bounds a proposal (FIX 8822, FIX 9844): the verdicts are found by their fork, each once.
+            let (named, each): (usize, BTreeMap<_, _>) = (each.len(), each.into_iter().collect());
+            let open: std::collections::BTreeSet<_> = pending.iter().map(|p| p.fork).collect();
+            if each.len() != named || each.keys().any(|fork| !open.contains(fork)) {
+                return Err(Refusal::new(words::FORK_NOT_OPEN, "a verdict names a fork that is no open fork of this proposal, or one fork twice"));
             }
             let each_fork = act.body.setting(act.cx, &keys::REVIEW_EACH_FORK).as_bool().unwrap_or(false);
-            if each_fork && pending.iter().any(|p| !each.iter().any(|(fork, _)| *fork == p.fork)) {
+            if each_fork && each.len() != open.len() {
                 return Err(Refusal::new(words::VERDICT_FOR_EACH_FORK, format!("the Setting {} is on for this reviewer: name a verdict for each open fork of the proposal, or turn it off", keys::REVIEW_EACH_FORK)));
             }
-            (entity, pending, Box::new(move |row: &ForkRow| each.iter().find(|(fork, _)| *fork == row.fork).map_or(Verdict::Accept(how), |(_, verdict)| *verdict)))
+            (entity, pending, how, each)
         }
     };
     let (place, kind) = act.entity(entity)?;
-    let head = act.text(DocumentId::head(entity), None)?;
-    let (mut batch, mut after, mut refused) = (Batch::new(), None, None);
-    // One batch for the whole proposal, or none: the first fork that cannot settle refuses the act.
-    let forks = settle_proposal(false, pending, |row| {
-        let verdict = verdict_of(&row);
-        match settle(act, (&place, &kind), &head, row, verdict) {
-            Ok((settled, wrote, moved)) => {
-                batch = std::mem::take(&mut batch).and(wrote);
-                after = moved.or(after.take());
-                Ok(settled)
-            }
-            Err(refusal) => {
-                refused = Some(refusal);
-                Err(SettleRefusal::AlreadySettled)
-            }
-        }
+    let head_line = DocumentId::head(entity);
+    let head = act.text(head_line, None)?;
+    let to_settle = pending.into_iter().map(|row| {
+        let settlement = match each.get(&row.fork).copied().unwrap_or(Verdict::Accept(how)) {
+            Verdict::Accept(AcceptHow::Merge) => Settlement::Merge,
+            Verdict::Accept(AcceptHow::Switch) => Settlement::Switch,
+            Verdict::Reject => Settlement::Reject,
+        };
+        ForkToSettle { settlement, is_pending: row.state == ForkState::Open, base: HeadAt { document: head_line, version: row.base.clone() }, fork: row }
     });
-    let forks = match (forks, refused) {
-        (Ok(forks), _) => forks,
-        (Err(_), Some(refusal)) => return Err(refusal),
-        (Err(why), None) => return Err(refusal_of(why)),
-    };
+    // One batch for the whole accept, or none: the first fork that cannot settle refuses the act. The plan walks
+    // the forks in order on the head as the accept moves it.
+    let mut imports = Batch::new();
+    let mut brought_in = 0;
+    let steps = plan_accept(&head_line, head.version.clone(), to_settle, |row: &ForkRow, _head_then: &Version| {
+        // A merge and a switch are the same move of the core's: the fork's version is brought into the head, and
+        // no edit made on the head after the fork is lost. A switch was let through only on a head that is still
+        // the fork's base, where bringing the fork in makes the head read as the fork does.
+        //
+        // The core's import reads the head from this act's view: a second import of one batch would not see the
+        // first (two heads, no answered version the head after the batch, the entity's index entry written from
+        // the last alone). Until the core gives that (need DOCED-IMPORT-BATCH), one accept brings ONE fork in.
+        if brought_in > 0 {
+            return Err(Refused(Refusal::new(words::ONE_FORK_IN_AN_ACCEPT, "this accept would bring more than one fork into the head, and the core cannot yet make a second import of one batch see the first (need DOCED-IMPORT-BATCH): accept the forks one by one with AcceptArgs::Fork, or name a reject for all but one")));
+        }
+        brought_in += 1;
+        let fork = act.text(row.fork, None)?;
+        let (after, wrote) = act.memory.import(act.view, &kind, &act.writer(), head_line, row.fork, &fork.version)?;
+        imports = std::mem::take(&mut imports).and(wrote);
+        Ok(after)
+    })
+    .map_err(|Refused(refusal)| refusal)?;
+    let (mut batch, mut forks, mut head_after) = (imports, Vec::new(), None);
+    for AcceptStep { fork: mut row, change, moved } in steps {
+        // A settlement ends what a reopen left open to be taken back.
+        row.reopened = None;
+        row.state = match change {
+            // CHOICE[DOCED-4]: a reject archives the fork; the head stays and nothing is deleted.
+            HeadChange::Kept => ForkState::Rejected,
+            HeadChange::ForkMergedIn => ForkState::Merged,
+            HeadChange::SwitchedToFork => ForkState::Switched,
+        };
+        let head_move = match moved {
+            None => None,
+            // Each head move names the head's true version before and after ITS step.
+            Some((before, after)) => {
+                let head_move = Id::of(PURPOSE_HEAD_MOVE, &[&entity.id().to_stored(), &row.fork.fork.map(|op| op.id().to_stored()).unwrap_or([0; 33]), &act.cx.act.to_stored()]);
+                let how = if change == HeadChange::SwitchedToFork { HeadMoveHow::Switch } else { HeadMoveHow::Merge };
+                let moved = HeadMoveRow { head_move, before, after: after.clone(), how, fork: row.fork, at: act.cx.at, undone: false };
+                batch = batch.and(act.put_head_move(&place, entity, &moved)?);
+                head_after = Some(after);
+                Some(head_move)
+            }
+        };
+        batch = batch.and(act.put_fork(&place, &row)?);
+        forks.push(ForkSettled { fork: row.fork, state: row.state, head_move });
+    }
     let ends_in = word_of(&forks);
-    done(&Settled { forks, head: after }, batch, Some(ends_in))
+    done(&Settled { forks, head: head_after }, batch, Some(ends_in))
 }
 
 // CHOICE[DOCED-6]: an accept can be undone once, while the accepted version is the head.
@@ -220,21 +241,32 @@ pub(super) fn archive(act: &Act, args: ForkRef, how: Archive) -> Result<Answer, 
     let (place, _) = act.entity(args.fork.entity)?;
     let base = HeadAt { document: &row.fork, version: &row.base };
     plan_fork_settlement(Settlement::Reject, row.state == ForkState::Open, base, base).map_err(refusal_of)?;
-    if how == Archive::Withdraw && row.opener != act.cx.actor {
-        return Err(Refusal::new(words::NOT_THE_OPENER, "only the fork's opener withdraws it; a holder of documents.reject rejects it"));
+    // A withdraw takes back what its caller did: the opener its fork, and the one who reopened an archived fork
+    // that reopen, which restores the state the fork had (CHOICE[DOCED-11]).
+    let reopen_taken_back = row.reopened.filter(|reopened| how == Archive::Withdraw && reopened.by == act.cx.actor);
+    if how == Archive::Withdraw && row.opener != act.cx.actor && reopen_taken_back.is_none() {
+        return Err(Refusal::new(words::NOT_THE_OPENER, "only the fork's opener withdraws it, and the one who reopened it takes that reopen back; a holder of documents.reject rejects it"));
     }
-    let (state, word) = if how == Archive::Reject { (ForkState::Rejected, receipts::REJECTED) } else { (ForkState::Withdrawn, receipts::WITHDRAWN) };
+    let state = match (how, reopen_taken_back) {
+        (_, Some(reopened)) => reopened.from,
+        (Archive::Reject, None) => ForkState::Rejected,
+        (Archive::Withdraw, None) => ForkState::Withdrawn,
+    };
+    let word = if state == ForkState::Rejected { receipts::REJECTED } else { receipts::WITHDRAWN };
     row.state = state;
+    row.reopened = None;
     done(&Settled { forks: vec![ForkSettled { fork: row.fork, state, head_move: None }], head: None }, act.put_fork(&place, &row)?, Some(word))
 }
 
-// CHOICE[DOCED-7]: the undo of a reject and of a withdraw is a declared verb.
+// CHOICE[DOCED-7]: the undo of a reject and of a withdraw is a declared verb. The row keeps who reopened the fork
+// and the state it had, so `documents.withdraw` by that caller puts exactly that state back.
 pub(super) fn reopen(act: &Act, args: ForkRef) -> Result<Answer, Refusal> {
     let mut row = act.fork_row(args.fork)?;
     let (place, _) = act.entity(args.fork.entity)?;
     if !row.state.is_archived() {
         return Err(Refusal::new(words::FORK_NOT_ARCHIVED, "only a rejected or a withdrawn fork is opened again"));
     }
+    row.reopened = Some(Reopened { by: act.cx.actor, from: row.state });
     row.state = ForkState::Open;
     done(&Settled { forks: vec![ForkSettled { fork: row.fork, state: row.state, head_move: None }], head: None }, act.put_fork(&place, &row)?, Some(receipts::REOPENED))
 }

@@ -300,10 +300,24 @@ fn on_the_bench_reject_and_withdraw_archive_the_fork_and_reopen_brings_its_text_
         assert_eq!(word(b.call::<_, DocumentSeen>("alder", verbs::READ, &ReadArgs::Text { document: forked.fork, at: None })), words::FORK_NOT_OPEN);
         assert_eq!(word(b.call::<_, Settled>(who, verb, &ForkRef { fork: forked.fork })), words::FORK_NOT_OPEN);
         assert_eq!(word(b.call::<_, Settled>("alder", verbs::ACCEPT, &AcceptArgs::Fork { fork: forked.fork, how: AcceptHow::Merge })), words::FORK_NOT_OPEN);
+        // The undo of a reopen (`documents.withdraw` by the one who reopened) restores the state the reopen undid,
+        // rejected or withdrawn; nobody else but the opener withdraws; and it is taken back once.
+        b.call::<_, Settled>("cedar", verbs::REOPEN, &ForkRef { fork: forked.fork }).expect("the fork is open again");
+        assert_eq!(word(b.call::<_, Settled>("alder", verbs::WITHDRAW, &ForkRef { fork: forked.fork })), words::NOT_THE_OPENER);
+        let taken_back: Settled = b.call("cedar", verbs::WITHDRAW, &ForkRef { fork: forked.fork }).expect("the reopen is taken back");
+        assert_eq!((taken_back.forks[0].state, b.tree(head, true).1[0].state), (state, state), "the fork is archived again as it was");
+        assert_eq!(word(b.call::<_, Settled>("cedar", verbs::WITHDRAW, &ForkRef { fork: forked.fork })), words::FORK_NOT_OPEN);
         let reopened: Settled = b.call("alder", verbs::REOPEN, &ForkRef { fork: forked.fork }).expect("the fork is open again");
         assert_eq!(reopened.forks[0].state, ForkState::Open);
         assert_eq!(b.text(forked.fork).text, fork_text, "its text is back");
     }
+    // A settlement ends what a reopen left open: after a holder's reject, the one who reopened earlier takes
+    // nothing back, and the opener's own withdraw of a reopened fork is a withdraw.
+    b.call::<_, Settled>("alder", verbs::REJECT, &ForkRef { fork: forked.fork }).expect("a holder says no");
+    b.call::<_, Settled>("cedar", verbs::REOPEN, &ForkRef { fork: forked.fork }).unwrap();
+    let own: Settled = b.call("birch", verbs::WITHDRAW, &ForkRef { fork: forked.fork }).expect("the opener takes its fork back");
+    assert_eq!(own.forks[0].state, ForkState::Withdrawn);
+    b.call::<_, Settled>("alder", verbs::REOPEN, &ForkRef { fork: forked.fork }).unwrap();
     b.call::<_, Settled>("alder", verbs::ACCEPT, &AcceptArgs::Fork { fork: forked.fork, how: AcceptHow::Merge }).expect("a reopened fork is accepted");
     assert_eq!(b.text(head).text, fork_text);
 }
@@ -368,12 +382,26 @@ fn on_the_bench_a_whole_new_text_is_one_small_change_and_an_edit_made_on_the_hea
     let read = b.text(head);
     let on_head = b.anchor("alder", head, "heron");
     b.edit("alder", head, Placement::ReplaceQuotedSpan, &on_head, "grey heron").unwrap();
-    let whole = WriteWholeArgs { entity: head.entity, base: Some(read.version.clone()), text: "the heron stood in the shallows at dusk".into(), reason: None, sources: Vec::new() };
+    let whole = WriteWholeArgs { entity: head.entity, base: Some(read.version.clone()), text: "the heron stood in the shallows at dusk".into(), proposal: None, reason: None, sources: Vec::new() };
     let written: WholeWritten = b.call("birch", verbs::WRITE_WHOLE, &whole).expect("the whole text lands");
-    assert!(matches!(written, WholeWritten::MergedIntoHead { .. }), "{written:?}");
+    // Beside a later edit of the head the answer names what was taken out of the version read, and no place at
+    // the version after (the core's to say).
+    assert!(matches!(&written, WholeWritten::MergedIntoHead { before, took: Span { start: 36, end: 39 }, landed: None, .. } if *before == read.version), "{written:?}");
     assert_eq!(b.text(head).text, "the grey heron stood in the shallows at dusk", "the concurrent edit is not overwritten");
-    let same = WriteWholeArgs { entity: head.entity, base: None, text: b.text(head).text, reason: None, sources: Vec::new() };
+    let same = WriteWholeArgs { entity: head.entity, base: None, text: b.text(head).text, proposal: None, reason: None, sources: Vec::new() };
     assert_eq!(b.call::<_, WholeWritten>("birch", verbs::WRITE_WHOLE, &same).unwrap(), WholeWritten::SaysNothingNew);
+
+    // Written on the head as it stands, the declared undo (the inverse edit) is made from the answer alone: an
+    // anchor over what landed at the version after, replaced by what the version before read there.
+    let stood = b.text(head);
+    let again = WriteWholeArgs { entity: head.entity, base: None, text: "the grey heron waded through the shallows at dusk".into(), proposal: None, reason: None, sources: Vec::new() };
+    let WholeWritten::MergedIntoHead { before, after, took, landed: Some(landed) } = b.call("birch", verbs::WRITE_WHOLE, &again).expect("the whole text lands") else { panic!("written on the head as it stood") };
+    assert_eq!((&before, b.text(head).version), (&stood.version, after.clone()));
+    let taken: String = b.text_at(head, &before).chars().skip(took.start as usize).take((took.end - took.start) as usize).collect();
+    let AnchorSeen::Made(over) = b.call("birch", verbs::ANCHOR, &AnchorArgs::Make { document: head, at: Some(after), start: landed.start, end: landed.end }).unwrap() else { panic!("an anchor") };
+    assert_eq!((over.quote.as_str(), taken.as_str()), ("waded through", "stood in"));
+    b.edit("birch", head, Placement::ReplaceQuotedSpan, &over, &taken).expect("the inverse edit lands");
+    assert_eq!(b.text(head).text, stood.text, "the text is back");
 }
 
 /// The numbered fixes of the old edit verbs, on the bench. FIX 9848: the edits of one call are one operation,
@@ -443,10 +471,13 @@ fn on_the_bench_two_settlements_made_from_one_reading_do_not_both_land() {
     assert_eq!((forks[0].state, moves.len()), (ForkState::Rejected, 0));
 }
 
-/// With one verdict for the whole proposal (`documents.review.each_fork` off, the default), every open fork of it
-/// is merged in ONE batch: both forks' edits stand in the head, and each fork has its head move.
+/// An accept walks its forks in order on the head as it moves it. One accept brings ONE fork into the head (the
+/// core cannot yet make a second import of a batch see the first, need DOCED-IMPORT-BATCH): one verdict for a
+/// proposal of two forks is refused by a word that names the need and NOTHING is recorded; a switch of the second
+/// fork meets the head the first moved. Accepted one by one, each head move names the true version before and
+/// after its step, the last one's `after` is the head, and the undo puts back exactly one accept.
 #[test]
-fn on_the_bench_one_verdict_merges_every_open_fork_of_a_proposal_in_one_batch() {
+fn on_the_bench_an_accept_brings_one_fork_in_and_forks_accepted_one_by_one_chain_their_head_moves_and_undo_one() {
     let mut b = Bench::new();
     let head = b.page("page/heron", HERON);
     let first = b.fork("birch", head, None);
@@ -454,10 +485,52 @@ fn on_the_bench_one_verdict_merges_every_open_fork_of_a_proposal_in_one_batch() 
     let (a, c) = (b.anchor("birch", first.fork, "dawn"), b.anchor("birch", second.fork, "heron"));
     b.edit("birch", first.fork, Placement::ReplaceQuotedSpan, &a, "dusk").unwrap();
     b.edit("birch", second.fork, Placement::ReplaceQuotedSpan, &c, "egret").unwrap();
-    let settled: Settled = b.call("alder", verbs::ACCEPT, &AcceptArgs::Proposal { entity: head.entity, proposal: first.proposal, how: AcceptHow::Merge, each: Vec::new() }).expect("the proposal is accepted whole");
-    assert!(settled.forks.len() == 2 && settled.forks.iter().all(|f| f.state == ForkState::Merged && f.head_move.is_some()), "{settled:?}");
+    let start = b.text(head).version;
+    let whole = |how| AcceptArgs::Proposal { entity: head.entity, proposal: first.proposal, how, each: Vec::new() };
+    assert_eq!(word(b.call::<_, Settled>("alder", verbs::ACCEPT, &whole(AcceptHow::Merge))), words::ONE_FORK_IN_AN_ACCEPT);
+    assert_eq!(word(b.call::<_, Settled>("alder", verbs::ACCEPT, &whole(AcceptHow::Switch))), words::BASE_MOVED, "the second switch meets the head the first moved");
+    let twice = AcceptArgs::Proposal { entity: head.entity, proposal: first.proposal, how: AcceptHow::Merge, each: vec![(first.fork, Verdict::Reject), (first.fork, Verdict::Accept(AcceptHow::Merge))] };
+    assert_eq!(word(b.call::<_, Settled>("alder", verbs::ACCEPT, &twice)), words::FORK_NOT_OPEN, "one verdict for a fork");
+    let (now, forks, _, moves) = b.tree(head, true);
+    assert_eq!((b.text(head).text.as_str(), now == start, moves.len()), (HERON, true, 0), "a refused accept records nothing");
+    assert!(forks.len() == 2 && forks.iter().all(|f| f.state == ForkState::Open), "and both forks are open: {forks:?}");
+
+    // One by one: the first merge moves the head; a switch of the second then meets a moved head; its merge
+    // merges onto the head the first left.
+    let one: Settled = b.call("alder", verbs::ACCEPT, &AcceptArgs::Fork { fork: first.fork, how: AcceptHow::Merge }).expect("the first fork comes in");
+    let after_one = b.text(head);
+    assert_eq!((after_one.text.as_str(), one.head.as_ref()), ("the heron stood in the shallows at dusk", Some(&after_one.version)));
+    assert_eq!(word(b.call::<_, Settled>("alder", verbs::ACCEPT, &AcceptArgs::Fork { fork: second.fork, how: AcceptHow::Switch })), words::BASE_MOVED);
+    let two: Settled = b.call("alder", verbs::ACCEPT, &whole(AcceptHow::Merge)).expect("the proposal's last open fork comes in");
+    let (now, _, _, moves) = b.tree(head, true);
     assert_eq!(b.text(head).text, "the egret stood in the shallows at dusk", "both forks' edits stand in the head");
-    assert_eq!(b.tree(head, true).3.len(), 2, "a head move for each fork");
+    let move_of = |settled: &Settled| moves.iter().find(|m| Some(m.head_move) == settled.forks[0].head_move).expect("the accept's head move").clone();
+    let (first_move, second_move) = (move_of(&one), move_of(&two));
+    assert_eq!((&first_move.before, &first_move.after), (&start, &after_one.version), "the first step, as it happened");
+    assert_eq!((&second_move.before, &second_move.after, two.head.as_ref()), (&after_one.version, &now, Some(&now)), "the second starts where the first ended and ends at the head");
+    assert_eq!(moves.len(), 2);
+
+    // The undo puts back exactly one accept: the last. The first is no longer the head and stays.
+    assert_eq!(word(b.call::<_, Settled>("alder", verbs::UNDO_ACCEPT, &UndoAcceptArgs { entity: head.entity, head_move: first_move.head_move })), words::BASE_MOVED);
+    b.call::<_, Settled>("alder", verbs::UNDO_ACCEPT, &UndoAcceptArgs { entity: head.entity, head_move: second_move.head_move }).expect("the last accept is taken back");
+    assert_eq!(b.text(head).text, after_one.text, "the head reads as before the second accept, the first accept's text in it");
+}
+
+/// `documents.write_whole` with `documents.diff.wait` 0: the whole text is kept as a rewrite fork that joins the
+/// CALLER'S proposal (old `verbs.rs` lines 271 to 276), the head is as it was, and the answer names the verb that
+/// takes the fork back. The fork's text in the same act waits for the core (DOCED-FORK-TEXT): a text that says
+/// something new is refused by the core today, and nothing lands.
+#[test]
+fn on_the_bench_a_whole_text_kept_as_a_rewrite_fork_joins_the_callers_proposal_and_names_the_verb_that_takes_it_back() {
+    let mut b = Bench::new();
+    let head = b.page("page/heron", HERON);
+    let first = b.fork("birch", head, None);
+    b.settings.insert(keys::DIFF_WAIT, Value::Int(0));
+    let whole = |text: &str, proposal| WriteWholeArgs { entity: head.entity, base: None, text: text.into(), proposal, reason: None, sources: Vec::new() };
+    let refused = b.call::<_, WholeWritten>("birch", verbs::WRITE_WHOLE, &whole("the egret stood in the shallows at dawn", Some(first.proposal))).expect_err("the fork's text in the act that opens it");
+    assert!(refused.word.as_str().starts_with("memory."), "the core's own word (DOCED-FORK-TEXT): {refused:?}");
+    assert_eq!(word(b.call::<_, WholeWritten>("cedar", verbs::WRITE_WHOLE, &whole("the egret stood", Some(first.proposal)))), words::NO_SUCH_PROPOSAL, "a proposal of its own opener's only");
+    assert_eq!((b.text(head).text.as_str(), b.tree(head, true).1.len()), (HERON, 1), "nothing landed");
 }
 
 /// The words of a text with the place of each, in characters.
@@ -522,6 +595,50 @@ proptest::proptest! {
             proptest::prop_assert_eq!(replaced.expect("the replace follows its span").taken_out, vec![words[anchored].clone()]);
             after[anchored] = "MINE".into();
             proptest::prop_assert_eq!(&b.text(head).text, &spans_of(&after).0);
+        }
+    }
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+
+    /// The declared undo of `documents.edit`, on the core's real text layer: any edits of one call (replaces,
+    /// inserts and appends at any words, also two at one place), then the inverse edit made from the ANSWER ALONE
+    /// (an anchor over each landed span at the version after, replaced by what the edit took out, from the last
+    /// span to the first), gives the text back. Each landed span reads its edit's text at the version after.
+    #[test]
+    fn on_the_bench_the_inverse_edit_made_from_an_edits_answer_alone_gives_the_text_back(
+        words in proptest::collection::vec("[a-zé]{1,6}", 3..9),
+        asked in proptest::collection::vec((proptest::prelude::any::<proptest::sample::Index>(), 0..3usize, "[A-Zé]{0,4}"), 1..6),
+    ) {
+        let (text, spans) = spans_of(&words);
+        let mut b = Bench::new();
+        let head = b.page("page/words", &text);
+        let made = |b: &mut Bench, at: Option<Version>, (start, end): (u32, u32)| match b.call("alder", verbs::ANCHOR, &AnchorArgs::Make { document: head, at, start, end }).expect("the anchor is made") {
+            AnchorSeen::Made(anchor) => anchor,
+            other => panic!("an anchor was asked for: {other:?}"),
+        };
+        let edits: Vec<AnchoredEdit> = asked.iter().map(|(word, placement, text)| AnchoredEdit { placement: [Placement::ReplaceQuotedSpan, Placement::InsertAfterAnchor, Placement::AppendToSection][*placement], anchor: made(&mut b, None, spans[word.index(spans.len())]), text: text.clone() }).collect();
+        match b.call::<_, Edited>("alder", verbs::EDIT, &EditArgs { document: head, edits: edits.clone(), sources: Vec::new() }) {
+            // Two edits of the call met (FIX 9848): the set is rolled back.
+            Err(refusal) => {
+                proptest::prop_assert_eq!(refusal.word, words::ANCHOR_DETACHED);
+                proptest::prop_assert_eq!(&b.text(head).text, &text);
+            }
+            Ok(edited) => {
+                let after: Vec<char> = b.text_at(head, &edited.after).chars().collect();
+                proptest::prop_assert_eq!(edited.landed.iter().map(Option::is_some).collect::<Vec<_>>(), edited.said_new.clone());
+                let mut inverse = Vec::new();
+                for ((edit, landed), taken_out) in edits.iter().zip(&edited.landed).zip(&edited.taken_out) {
+                    let Some(span) = landed else { continue };
+                    proptest::prop_assert_eq!(after[span.start as usize..span.end as usize].iter().collect::<String>(), edit.text.clone(), "the landed span reads the edit's text");
+                    inverse.push((*span, AnchoredEdit { placement: Placement::ReplaceQuotedSpan, anchor: made(&mut b, Some(edited.after.clone()), (span.start, span.end)), text: taken_out.clone() }));
+                }
+                inverse.sort_by_key(|(span, _)| std::cmp::Reverse((span.start, span.end)));
+                let undone: Edited = b.call("alder", verbs::EDIT, &EditArgs { document: head, edits: inverse.into_iter().map(|(_, edit)| edit).collect(), sources: Vec::new() }).expect("the inverse edit lands");
+                proptest::prop_assert_eq!(&undone.before, &edited.after);
+                proptest::prop_assert_eq!(&b.text(head).text, &text, "the text is back");
+            }
         }
     }
 }

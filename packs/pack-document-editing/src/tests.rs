@@ -1,5 +1,5 @@
 //! The declaration and the pure parts on their own. The ported rules are tested beside their code
-//! (`anchored_edit`, `anchor_resolution`, `fork_settlement`, `earliest_opening`, `change_attribution`).
+//! (`anchored_edit`, `anchor_resolution`, `fork_settlement`, `receipt_admission`).
 
 use crate::body::{entity_key, fork_key, head_move_key, proposal_key, smallest_change, strict_decode};
 use crate::forms::{AcceptArgs, AcceptHow, Anchor, EditArgs, ForkRef, ForkState};

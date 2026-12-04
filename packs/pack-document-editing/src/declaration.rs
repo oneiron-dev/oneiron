@@ -20,6 +20,12 @@ pub const DIFF_WAIT_MS: i64 = 2000;
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
 /// The pack's declaration.
+// CHOICE[DOCED-12]: the brief's "Also declared" names two things this declaration does not carry. (1) A `hears`
+// for operations that arrive on a document that is no longer the head: in the core's text layer an operation made
+// on an older version lands beside the later ones and one fold joins them, so nothing strands and nothing is
+// heard (and a declared `hears` wakes nothing today: the need G2). (2) The Grant the pack asks for itself (`documents.fork`, for the proposal it would open for those
+// stranded operations): with nothing heard, the pack opens no proposal of its own and acts under no power of its
+// own. Should the core's text layer one day strand an operation, both are declared then, with its need.
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     // The body is on the path of every edit of a document.
@@ -37,7 +43,9 @@ pub fn declaration() -> Declaration {
 /// may not read the entity is given none of them, and an erase of the entity takes them in its own commit.
 // CHOICE[DOCED-9]: the brief says `Shape::Record`; the entity's kind is another pack's, so no `erased_with` of this
 // pack can name these rows, and a record of Memory's is indexed content. A table read by the readers of its
-// sources, written from the entity, is cut by the view and reached by the entity's erase.
+// sources, written from the entity, is cut by the view and reached by the entity's erase. That reach is the core's
+// erase of rows by their source and is NOT proved here: the test of the gate's sentence 7 will assert the three
+// tables empty under the entity after its erase, in the erase's own commit.
 // CHOICE[DOCED-3]: a pending proposal is a held `documents.accept` of Check-in's; no table of bundles, verdicts or
 // settlements.
 pub fn declared_kinds() -> Vec<KindDecl> {
@@ -47,13 +55,17 @@ pub fn declared_kinds() -> Vec<KindDecl> {
 fn declared_verbs() -> Vec<VerbDecl> {
     let fx = [EFFECT_ROWS];
     let write = |name: Name, input: Name, output: Name, undo: Name| VerbDecl::write(name, input, output, REVERSIBLE_WORK, Undo::ByVerb { verb: undo }, &fx);
-    // An edit is undone by the inverse edit: its answer carries the text it took out, so the Gate does not keep it.
+    // An edit is undone by the inverse edit, made from its answer alone: the answer carries where each text landed
+    // at the version after and the text it took out (content, so the Gate does not keep the answer; a caller that
+    // lost it reads the two versions the receipt's document moved between).
     let mut edit = write(verbs::EDIT, form::EDIT_ARGS, form::EDITED, verbs::EDIT);
     edit.answer_not_kept = true;
     vec![
         edit,
-        // The small change it made on the head is undone by the inverse edit; the rewrite fork it may open instead
-        // is taken back by `documents.withdraw` (the answer says which of the two happened).
+        // The declared undo is of the branch that writes the head: the small change is undone by the inverse edit,
+        // made from the answer's two spans. The other branch (a rewrite fork, with `documents.diff.wait` 0) writes
+        // no head: one declaration names one undo, so that answer itself names the verb that takes the fork back
+        // (`WholeWritten::RewriteFork::taken_back_by`, `documents.withdraw`).
         write(verbs::WRITE_WHOLE, form::WRITE_WHOLE_ARGS, form::WHOLE_WRITTEN, verbs::EDIT),
         write(verbs::FORK, form::FORK_ARGS, form::FORKED, verbs::WITHDRAW),
         // CHOICE[DOCED-1]: a rewrite is not refused because a person is typing: it is a fork, and the head moves
@@ -69,10 +81,10 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // CHOICE[DOCED-7]: the undo of a reject and of a withdraw is a declared verb, `documents.reopen`.
         write(verbs::REJECT, form::FORK_REF, form::SETTLED, verbs::REOPEN),
         write(verbs::WITHDRAW, form::FORK_REF, form::SETTLED, verbs::REOPEN),
-        // CHOICE[DOCED-11]: the brief names `documents.withdraw` as the undo of a reopen, but only the fork's opener
-        // withdraws, and the presets give `documents.reopen` to an Admin: who reopened a fork archives it again
-        // with `documents.reject`, which the same preset gives.
-        write(verbs::REOPEN, form::FORK_REF, form::SETTLED, verbs::REJECT),
+        // CHOICE[DOCED-11]: the undo of a reopen is `documents.withdraw`, as the brief names it: the fork's row keeps
+        // who reopened it and the state it had, and a withdraw by that caller archives the fork again in exactly
+        // that state (rejected or withdrawn). Both presets that give `documents.reopen` give `documents.withdraw`.
+        write(verbs::REOPEN, form::FORK_REF, form::SETTLED, verbs::WITHDRAW),
         VerbDecl::read(verbs::READ, form::READ_ARGS, form::DOCUMENT_SEEN),
         VerbDecl::read(verbs::ANCHOR, form::ANCHOR_ARGS, form::ANCHOR_SEEN),
     ]
@@ -87,10 +99,11 @@ fn declared_keys() -> Vec<KeyDecl> {
 }
 
 /// Member edits, forks and takes its own fork back; Admin also settles (the Owner holds every power). A Grant may
-/// give `documents.accept` to an agent for a place.
+/// give `documents.accept` to an agent for a place. `documents.write_whole` is in neither preset, as the brief's
+/// list gives it to neither: the Owner holds it, and a Grant gives it.
 fn role_presets() -> Vec<RolePreset> {
     use core_pack_api::decls::grant::roles::{ADMIN, MEMBER};
-    let member = vec![verbs::READ, verbs::ANCHOR, verbs::EDIT, verbs::WRITE_WHOLE, verbs::FORK, verbs::REWRITE, verbs::WITHDRAW];
+    let member = vec![verbs::READ, verbs::ANCHOR, verbs::EDIT, verbs::FORK, verbs::REWRITE, verbs::WITHDRAW];
     let admin: Vec<_> = member.iter().cloned().chain([verbs::ACCEPT, verbs::REJECT, verbs::REOPEN, verbs::UNDO_ACCEPT]).collect();
     vec![RolePreset { role: MEMBER, powers: member }, RolePreset { role: ADMIN, powers: admin }]
 }

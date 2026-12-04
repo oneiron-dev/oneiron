@@ -3,9 +3,9 @@
 
 use super::forks::open_fork;
 use super::{Act, done, over_bound};
-use crate::anchored_edit::{AnchorRefusal, DiffRun, EditPlacement, SealedQuote, WholeTextRoute, plan_anchored_edit, quote_hash, route_whole_text, whole_text_says_new};
-use crate::forms::{Anchor, AnchoredEdit, EDITS_IN_ONE_CALL, EditArgs, Edited, ForkState, Placement, SOURCES_IN_ONE_CALL, TEXT_BYTES, WholeWritten, WriteWholeArgs};
-use crate::{keys, receipts, words};
+use crate::anchored_edit::{AnchorRefusal, DiffRun, EarlierEditsOfTheCall, EditPlacement, SealedQuote, WholeTextRoute, landed_spans, plan_anchored_edit, quote_hash, route_whole_text, whole_text_says_new};
+use crate::forms::{Anchor, AnchoredEdit, EDITS_IN_ONE_CALL, EditArgs, Edited, ForkState, Placement, SOURCES_IN_ONE_CALL, Span, TEXT_BYTES, WholeWritten, WriteWholeArgs};
+use crate::{keys, receipts, verbs, words};
 use core_pack_api::Answer;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::document::{DocumentId, DocumentRead, TextChange};
@@ -36,6 +36,12 @@ pub(crate) fn smallest_change(base: &str, text: &str) -> (usize, usize, String) 
 pub(super) fn change_to(read: &DocumentRead, text: &str) -> TextChange {
     let (start, end, insert) = smallest_change(&read.text, text);
     TextChange { from: read.cursor(start), to: read.cursor(end), insert }
+}
+
+/// A span of a text at a version, as a form names it. A text past the form's count of characters is refused.
+fn span((start, end): (usize, usize)) -> Result<Span, Refusal> {
+    let fits = |at: usize| u32::try_from(at).map_err(|_| over_bound("the text after the edit"));
+    Ok(Span { start: fits(start)?, end: fits(end)? })
 }
 
 /// An anchor is sealed by its quote: one whose hash does not prove its quote is no anchor of this pack's making
@@ -74,11 +80,10 @@ pub(super) fn edit(act: &Act, args: EditArgs) -> Result<Answer, Refusal> {
     let (_, kind) = act.entity(args.document.entity)?;
     open_line(act, args.document)?;
     let live = act.text(args.document, None)?;
-    let (mut changes, mut taken_out, mut said_new) = (Vec::new(), Vec::new(), Vec::new());
-    // The spans the earlier edits of this call take out. The old verb applied the edits of a call one after
-    // another: a later edit whose span, or whose cursor's character, an earlier one took out found its anchor
-    // changed and the whole set was rolled back. All are planned on one read here, so that is checked by hand.
-    let mut taken: Vec<(usize, usize)> = Vec::new();
+    let (mut changes, mut taken_out, mut plans) = (Vec::new(), Vec::new(), Vec::new());
+    // The old verb applied the edits of a call one after another: a later edit whose anchor an earlier one had
+    // changed rolled the whole set back. All are planned on one read here, so that is asked of the earlier ones.
+    let mut earlier = EarlierEditsOfTheCall::default();
     for AnchoredEdit { placement, anchor, text } in &args.edits {
         let quote = sealed(anchor)?;
         // The old order: the anchor's document first, then its span, then (for a replace) its quote.
@@ -88,8 +93,7 @@ pub(super) fn edit(act: &Act, args: EditArgs) -> Result<Answer, Refusal> {
         // A cursor that is no character of the live text gives no span: the anchor is detached.
         let detached = || refusal_of(AnchorRefusal::QuotedSpanChanged);
         let span = (live.offset(&anchor.from).ok_or_else(detached)?, live.offset(&anchor.to).ok_or_else(detached)?);
-        let gone = |at: usize| taken.iter().any(|(from, to)| *from <= at && at < *to);
-        if taken.iter().any(|(from, to)| span.0 < *to && *from < span.1) || span.0.checked_sub(1).is_some_and(gone) || span.1.checked_sub(1).is_some_and(gone) {
+        if earlier.changed_the_anchor(span, *placement == Placement::ReplaceQuotedSpan) {
             return Err(detached());
         }
         let placement = match placement {
@@ -100,23 +104,25 @@ pub(super) fn edit(act: &Act, args: EditArgs) -> Result<Answer, Refusal> {
         let plan = plan_anchored_edit(placement, (&anchor.document.entity, &args.document.entity), span, quote, &live.text, text).map_err(refusal_of)?;
         let replaces = placement == EditPlacement::ReplaceQuotedSpan;
         taken_out.push(if replaces { anchor.quote.clone() } else { String::new() });
-        said_new.push(plan.landed_at.is_some());
         // A replace by the very text it replaced says nothing new: no change is made for it.
         if plan.landed_at.is_some() {
-            if plan.delete.0 < plan.delete.1 {
-                taken.push(plan.delete);
-            }
+            earlier.note(&plan);
             changes.push(TextChange { from: live.cursor(plan.delete.0), to: live.cursor(plan.delete.1), insert: text.clone() });
         }
+        plans.push((plan, text.chars().count()));
     }
+    let said_new = plans.iter().map(|(plan, _)| plan.landed_at.is_some()).collect();
+    // Where each text stands at the version after: the edits are made on the line as it stands, so that version
+    // is this read and the one operation, and the inverse edit can be made from the answer alone.
+    let landed = landed_spans(&plans).into_iter().map(|at| at.map(span).transpose()).collect::<Result<Vec<_>, _>>()?;
     let (after, batch) = match changes.is_empty() {
         // Nothing new was said: no operation, and the receipt ends in no word of this pack's.
-        true => return done(&Edited { document: args.document, before: live.version.clone(), after: live.version, taken_out, said_new }, Batch::new(), None),
+        true => return done(&Edited { document: args.document, before: live.version.clone(), after: live.version, taken_out, said_new, landed }, Batch::new(), None),
         // Several edits of one call are ONE operation of the core's, however many: all land or none (FIX 9848).
         // The operation names the rows its writer read for it (FIX 7790).
         false => act.memory.edit(act.view, &kind, &act.writer(), args.document, &live.version, changes, act.source(), &args.sources)?,
     };
-    done(&Edited { document: args.document, before: live.version, after, taken_out, said_new }, batch, Some(receipts::EDITED))
+    done(&Edited { document: args.document, before: live.version, after, taken_out, said_new, landed }, batch, Some(receipts::EDITED))
 }
 
 pub(super) fn write_whole(act: &Act, args: WriteWholeArgs) -> Result<Answer, Refusal> {
@@ -139,12 +145,21 @@ pub(super) fn write_whole(act: &Act, args: WriteWholeArgs) -> Result<Answer, Ref
     match route_whole_text(wait, |_| DiffRun::Finished, true) {
         WholeTextRoute::MergeIntoHead => {
             // The change is made on the version the writer read: an edit made on the head since stands beside it.
-            let (after, batch) = act.memory.edit(act.view, &kind, &act.writer(), head, &base.version, vec![change_to(&base, &args.text)], act.source(), &args.sources)?;
-            done(&WholeWritten::MergedIntoHead { after }, batch, Some(receipts::EDITED))
+            let (start, end, insert) = smallest_change(&base.text, &args.text);
+            let put_in = insert.chars().count();
+            // Where the text stands at the version after is known here only when it was written on the head as it
+            // stood: beside later edits its place is the core's to say (need DOCED-LANDED).
+            let on_the_head_as_it_stood = args.base.is_none() || act.text(head, None)?.version == base.version;
+            let landed = if on_the_head_as_it_stood { Some(span((start, start + put_in))?) } else { None };
+            let change = TextChange { from: base.cursor(start), to: base.cursor(end), insert };
+            let (after, batch) = act.memory.edit(act.view, &kind, &act.writer(), head, &base.version, vec![change], act.source(), &args.sources)?;
+            done(&WholeWritten::MergedIntoHead { before: base.version, after, took: span((start, end))?, landed }, batch, Some(receipts::EDITED))
         }
         WholeTextRoute::ProposedFork | WholeTextRoute::RewriteFork => {
-            let (forked, batch) = open_fork(act, (&place, &kind), args.entity, &base, None, args.reason, Some((&args.text, &args.sources)))?;
-            done(&WholeWritten::RewriteFork(forked), batch, Some(receipts::REWRITE_FORKED))
+            // The whole text that is not turned into a small change in time joins the caller's proposal (old
+            // lines 271 to 276). The head is not written: the answer names the verb that takes the fork back.
+            let (fork, batch) = open_fork(act, (&place, &kind), args.entity, &base, args.proposal, args.reason, Some((&args.text, &args.sources)))?;
+            done(&WholeWritten::RewriteFork { fork, taken_back_by: verbs::WITHDRAW }, batch, Some(receipts::REWRITE_FORKED))
         }
     }
 }

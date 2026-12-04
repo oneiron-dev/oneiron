@@ -6,6 +6,7 @@
 //! `core_pack_api::document::TextCursor`, an entity is `core_pack_api::rows::memory::EntityId`.
 
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::document::{DocumentId, TextCursor, Version};
 use core_pack_api::rows::memory::EntityId;
@@ -91,7 +92,21 @@ pub struct EditArgs {
     pub sources: Vec<RowKey>,
 }
 
+/// The characters `start..end` (Unicode scalars) of a document's text at ONE version, named beside it. A
+/// version is a pin, so the span reads the same text for as long as the document lives; `documents.anchor`
+/// (`AnchorArgs::Make` with `at` that version) gives the anchor over it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Span {
+    pub start: u32,
+    pub end: u32,
+}
+
 /// What `documents.edit` answers. NOT kept by the Gate (`answer_not_kept`): `taken_out` is content.
+///
+/// THE INVERSE EDIT, from this answer alone: for each edit with a `landed` span, an anchor over that span at
+/// `after` (`documents.anchor`, `Make { document, at: Some(after), start, end }`) and a `ReplaceQuotedSpan` by
+/// its `taken_out`; all in ONE `documents.edit`, the spans from the last in the text to the first. On the
+/// version `after` it gives the text of `before` back.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Edited {
     pub document: DocumentId,
@@ -104,6 +119,9 @@ pub struct Edited {
     pub taken_out: Vec<String>,
     /// For each edit, in order: whether it said anything new (a replace by the very text it replaced did not).
     pub said_new: Vec<bool>,
+    /// For each edit, in order: where the text it put in stands at `after` (an empty span where it put in
+    /// nothing and only took out); `None` for an edit that said nothing new.
+    pub landed: Vec<Option<Span>>,
 }
 
 /// `documents.write_whole`: a whole new text for the head of `entity`, written against the version `base` the
@@ -113,7 +131,10 @@ pub struct WriteWholeArgs {
     pub entity: EntityId,
     pub base: Option<Version>,
     pub text: String,
-    /// The reason of the proposal, if the text is kept as a rewrite fork.
+    /// The caller's proposal, if the text is kept as a rewrite fork: the fork joins it (one its opener opened,
+    /// still open), or starts one (`None`), as `ForkArgs::proposal` (old `verbs.rs` lines 271 to 276).
+    pub proposal: Option<Id>,
+    /// The reason of the proposal, if the text is kept as a rewrite fork and starts one.
     pub reason: Option<String>,
     /// The rows the writer read for this text (as `EditArgs::sources`).
     pub sources: Vec<RowKey>,
@@ -124,10 +145,15 @@ pub struct WriteWholeArgs {
 pub enum WholeWritten {
     /// The text equals its base: nothing was written.
     SaysNothingNew,
-    /// The smallest change was made on the head; its version after.
-    MergedIntoHead { after: Version },
-    /// The whole text is kept as a rewrite fork; the head is as it was.
-    RewriteFork(Forked),
+    /// The smallest change was made on the head, on the version `before`: it took out the characters `took`
+    /// of the text at `before`, and what it put in stands at `landed` of the text at `after`. No word is
+    /// answered. The inverse edit (the declared undo, `documents.edit`): an anchor over `landed` at `after`,
+    /// replaced by the text of `took` read at `before`. `landed` is `None` when the head had moved since
+    /// `before`: the change stands beside the later edits, and where is the core's to say (DOCED-LANDED).
+    MergedIntoHead { before: Version, after: Version, took: Span, landed: Option<Span> },
+    /// The whole text is kept as a rewrite fork; the HEAD IS AS IT WAS, so no edit takes this back:
+    /// `taken_back_by` names the verb that does (`documents.withdraw`, by the fork's opener, with `fork.fork`).
+    RewriteFork { fork: Forked, taken_back_by: Name },
 }
 
 /// `documents.fork`: a fork of `entity`'s document that starts at the version `at` of its head (`None`: the head
@@ -196,7 +222,9 @@ pub struct UndoAcceptArgs {
     pub head_move: Id,
 }
 
-/// `documents.reject`, `documents.withdraw`, `documents.reopen`: the fork, by its line.
+/// `documents.reject`, `documents.withdraw`, `documents.reopen`: the fork, by its line. A `documents.withdraw` by
+/// the fork's opener archives it as withdrawn; by the one who reopened it, it takes the reopen back: the fork is
+/// archived again in the state it had (rejected or withdrawn).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForkRef {
     pub fork: DocumentId,
@@ -350,6 +378,17 @@ pub struct ForkRow {
     pub rewrite: bool,
     pub state: ForkState,
     pub opened_at: Moment,
+    /// Set by `documents.reopen` and gone with the next settlement: who opened the archived fork again and the
+    /// state it had (rejected or withdrawn), so that taking the reopen back restores exactly that state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reopened: Option<Reopened>,
+}
+
+/// A reopen that can still be taken back: by whom, and the archived state the fork had before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reopened {
+    pub by: Holder,
+    pub from: ForkState,
 }
 
 impl ForkRow {

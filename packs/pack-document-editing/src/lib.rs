@@ -20,9 +20,7 @@
 pub mod anchor_resolution;
 pub mod anchored_edit;
 mod body;
-pub mod change_attribution;
 mod declaration;
-pub mod earliest_opening;
 pub mod fork_settlement;
 pub mod forms;
 pub mod receipt_admission;
@@ -68,7 +66,8 @@ pub mod verbs {
     pub const UNDO_ACCEPT: Name = Name::new("documents.undo_accept");
     /// A holder of `documents.accept` says no: the fork is archived, the head stays.
     pub const REJECT: Name = Name::new("documents.reject");
-    /// The opener takes its own fork back: the fork is archived.
+    /// The opener takes its own fork back: the fork is archived. The one who reopened a fork takes that reopen
+    /// back: the fork is archived again as it was (rejected or withdrawn).
     pub const WITHDRAW: Name = Name::new("documents.withdraw");
     /// An archived fork (rejected or withdrawn) is open again.
     pub const REOPEN: Name = Name::new("documents.reopen");
@@ -131,12 +130,16 @@ pub mod words {
     pub const FORK_NOT_OPEN: Name = Name::new("documents.fork_not_open");
     /// A reopen of a fork that is not archived (not rejected and not withdrawn).
     pub const FORK_NOT_ARCHIVED: Name = Name::new("documents.fork_not_archived");
-    /// A withdraw by another than the fork's opener: a holder of `documents.accept` rejects instead.
+    /// A withdraw by another than the fork's opener or the one who reopened it: a holder of `documents.reject`
+    /// rejects instead.
     pub const NOT_THE_OPENER: Name = Name::new("documents.not_the_opener");
     /// The proposal named has no open fork shown to this act.
     pub const NO_SUCH_PROPOSAL: Name = Name::new("documents.no_such_proposal");
     /// With `documents.review.each_fork` on, an accept of a proposal that does not name a verdict for each open fork.
     pub const VERDICT_FOR_EACH_FORK: Name = Name::new("documents.verdict_for_each_fork");
+    /// An accept that would bring more than one fork into the head in one batch: the core cannot yet make a
+    /// second import of a batch see the first (need DOCED-IMPORT-BATCH). The forks are accepted one by one.
+    pub const ONE_FORK_IN_AN_ACCEPT: Name = Name::new("documents.one_fork_in_an_accept");
     /// The head move named is not there, or it was undone already (the head goes back once).
     pub const NO_SUCH_HEAD_MOVE: Name = Name::new("documents.no_such_head_move");
     /// The body was called with a name that is not one of its verbs.
@@ -155,6 +158,7 @@ pub mod words {
         NOT_THE_OPENER,
         NO_SUCH_PROPOSAL,
         VERDICT_FOR_EACH_FORK,
+        ONE_FORK_IN_AN_ACCEPT,
         NO_SUCH_HEAD_MOVE,
         NO_SUCH_ENTRY,
     ];

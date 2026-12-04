@@ -79,8 +79,9 @@ fn installed_with_no_step_by_hand_the_body_answers_through_the_gate_and_a_member
 
 /// Sentence 4, as far as the Gate goes before the merge: an agent's `documents.accept` is held and Check-in asks;
 /// an answer from the opener's own run tree is refused (`checkin.own_ask`); one yes from the Owner runs the act
-/// once; after it there is no ask left to say yes to. (The sentence's first words, "an agent with NO `documents.accept`", are NOT
-/// PASSED: with no power the call is refused, not held. The merge is NOT PASSED: no fork can be opened yet.)
+/// once; a second yes is sent and refused, and no accept runs again. (The sentence's first words, "an agent with NO
+/// `documents.accept`", are NOT PASSED: with no power the call is refused, not held (DOC-POLICY). The merge is NOT
+/// PASSED: no fork can be opened yet.)
 #[test]
 fn an_agents_accept_is_held_and_check_in_asks_the_agents_own_answer_is_refused_and_one_yes_runs_it_once() {
     let mut vault = vault();
@@ -108,9 +109,17 @@ fn an_agents_accept_is_held_and_check_in_asks_the_agents_own_answer_is_refused_a
     // One yes from the Owner: the held accept runs once.
     vault.answer_the_ask_of(held);
     the_accept_ran_once_up_to_the_merge(&mut vault);
-    // A second yes has nothing to say yes to, and nothing runs again.
     assert!(vault.open_asks().is_empty(), "the ask is settled");
+    // A second yes is SENT, twice over. The very same yes again is the Gate's repeat of the first call: it is
+    // answered from the kept answer and runs nothing. Another yes to the same ask (a go that would also stop the
+    // asking) is refused as settled. After each, no accept ran again.
+    let yes = |reply| AnswerArgs { ask: ask.ask, reply, proof: ProofKind::ConfirmByHand, effect: ask.effect };
+    let repeated = vault.owner_answer(checkin_verbs::ANSWER, &yes(Reply::ApproveOnce), core_vault::log::log_place());
+    assert!(matches!(&repeated, CallAnswer::Done { receipt, .. } if receipt.verb == checkin_verbs::ANSWER), "the same yes again is the first call's kept answer: {repeated:?}");
     assert!(ran(&mut vault, &verbs::ACCEPT).is_empty(), "the accept does not run a second time");
+    assert_eq!(refused(vault.owner_answer(checkin_verbs::ANSWER, &yes(Reply::StopAsking), core_vault::log::log_place())).word.as_str(), "checkin.already_settled");
+    assert!(ran(&mut vault, &verbs::ACCEPT).is_empty(), "nor on another yes");
+    assert!(vault.open_asks().is_empty(), "and no second yes opened an ask");
 }
 
 /// Sentence 5, as far as the Gate goes before the merge, and the second of the four every pack owes: close the
