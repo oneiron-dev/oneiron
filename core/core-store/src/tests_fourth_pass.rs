@@ -208,6 +208,21 @@ fn a_part_staged_until_taken_back_keeps_its_file_while_any_holder_holds_it() {
     });
 }
 
+/// Need G23, the door of `staged_blob`: the write handle reads back the bytes of a staging it holds open, and nothing
+/// once the last hold is given back, also while a row still uses the bytes; bytes never staged read as none.
+#[test]
+fn the_write_handle_reads_a_staging_only_while_a_hold_stands() {
+    each_engine(|engine, _store, mut w| {
+        let bytes = b"the code a guest runs";
+        let b = w.stage_blob_until_taken_back(bytes).unwrap();
+        assert_eq!(w.staged_blob(&b).unwrap().as_deref(), Some(&bytes[..]), "{engine}");
+        ops(&mut w, vec![put_op("r", "one"), use_for("r", b)]).unwrap();
+        w.unstage_blob(&b).unwrap();
+        assert_eq!(w.staged_blob(&b).unwrap(), None, "{engine}: a row uses the bytes, and no staging holds them");
+        assert_eq!(w.staged_blob(&BlobHash::of(b"never staged")).unwrap(), None, "{engine}");
+    });
+}
+
 /// Need G3 with `stage_blob`: bytes staged again while a row uses them keep their file after the commit that drops the
 /// last use, until a commit binds them; the scrub removes the file all the same. The pilot's landing run, shrunk.
 #[test]

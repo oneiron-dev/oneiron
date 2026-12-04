@@ -37,6 +37,8 @@ use core_rows::scope::Place;
 use core_rows::store::{Batch, BlobHash, ByteRange, Expected, RowKey, View};
 use std::cell::{Cell, RefCell};
 
+pub(crate) mod runner;
+
 #[cfg(feature = "opened_for_its_tests")]
 /// The most calls inside calls that run at one moment: a body's call of a verb, or of a port's filler.
 // TRIAL[gate-g6-13]: the design sets no bound on calls inside calls; without one, two packs that call each other, or a filler that calls the port it fills, recurse until the stack ends. Built: a bound of eight calls inside calls, counted by the Gate where they start (`run_nested`); the holders on the way do not count them, since a pack that is on the way twice is one holder.
@@ -888,6 +890,12 @@ impl GateCalls<'_> {
             // A port that lists no operations is called whole, inside the vault.
             let operation = port.operation(&call.operation);
             let reach = operation.map_or(Reach::Inside, |o| o.reach);
+            if reach == Reach::Inside && call.port == core_pack_api::runner::PORT {
+                // Need G23: the Gate fills the runner port itself, with the host's local runner.
+                drop(gate);
+                let mut gate = self.gate.try_borrow_mut().map_err(|_| lent())?;
+                return self.runner_call(&mut gate, call, slot, request);
+            }
             if reach == Reach::Inside {
                 // Need G1: the one pack the call names fills it. A host fills no port that answers inside.
                 let (filler, entry) = self.filler_entry(&gate, call)?;
