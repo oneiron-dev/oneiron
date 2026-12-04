@@ -415,6 +415,25 @@ fn a_guest_give_under_an_ended_pact_is_refused() {
     }
 }
 
+/// Door (the third LOW of the third reading): a member's end with a foreign proof, folded on a pact of
+/// `grant.act.pact_make` BEFORE the make arrives, ends nothing: the make's record replaces what the end made,
+/// and the pact stands with its guest.
+#[test]
+fn a_bad_end_folded_before_the_pact_make_leaves_the_pact_standing() {
+    let mut t = Two::new();
+    let make = t.act("alice", act_kinds::PACT_MAKE, payload(&PactMake { peer_vault: t.peer }));
+    let made = PactId::of(&[&make.id().0.to_stored()]);
+    let early = t.foreign_end(PactEnding { pact: made, kind: PactEndKind::Dissolve }, "bob");
+    t.fold(&early).unwrap();
+    t.fold(&make).unwrap();
+    let gg = GuestGive { pact: made, guest: id("guest"), powers: [GuestPower::Read].into(), place: project("north") };
+    let give = t.act("alice", act_kinds::GUEST_GIVE, payload(&gg));
+    t.fold(&give).unwrap();
+    let pact = t.v.part.pact(&made).expect("the make is recorded");
+    assert!(pact.standing && pact.moves.is_empty(), "the early end left no mark on the made pact");
+    assert!(judge_guest(made, id("guest"), GuestPower::Read, &project("north"), &t.v.part).is_ok());
+}
+
 /// Door: either Owner ends a pact alone; the end outranks every epoch, dissolved outranks disconnected, and a
 /// guest Grant under it ends with it. The other Owner's end counts once its key is known, in either order, and
 /// never with a proof by another key.
