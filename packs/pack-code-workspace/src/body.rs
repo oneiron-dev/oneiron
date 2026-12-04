@@ -194,8 +194,11 @@ impl Act<'_> {
     }
 
     fn open(&self, a: OpenArgs) -> Result<Answer, Refusal> {
-        if self.repository(a.repository).is_none() {
-            return Err(not_there());
+        let Some(repository) = self.repository(a.repository) else { return Err(not_there()) };
+        // The job reads the task's try at the row's place, the repository's (the Gate refuses its act any other:
+        // `gate.outside_the_place`). A task read here is inside this place: so this place is inside the repository's.
+        if !self.cx.place.is_inside(&repository.place) {
+            return Err(Refusal::new(words::OUTSIDE_THE_REPOSITORY, "an area is opened at its repository's place or inside it, so that its task is inside it too"));
         }
         let Some(Some((holder, attempt))) = self.open_try(a.task, None) else { return Err(Refusal::new(words::NO_OPEN_TRY, "an area is opened for an open try of the task, by its holder: the task has none here")) };
         if holder != self.cx.actor.id {

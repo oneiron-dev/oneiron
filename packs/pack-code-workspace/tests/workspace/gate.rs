@@ -1,7 +1,7 @@
 //! The sentences of the gate (the brief, section 6), each test named for the part of its sentence it proves.
 
 use crate::*;
-use pack_code_workspace::forms::{AdoptArgs, AreaRef, AreaState, Dropped, HeldAreaRef, Lost};
+use pack_code_workspace::forms::{AdoptArgs, AreaRef, AreaState, Dropped, HeldAreaRef, Lost, OpenArgs};
 use pack_code_workspace::words;
 
 /// The reason a kept area names.
@@ -203,3 +203,33 @@ fn area_of(vault: &mut Vault, repository: Id, area: Id) -> AreaRow {
     crate::area(vault, repository, area)
 }
 
+
+/// The repository sits in a started project. An open at the whole world (where a task outside the project is
+/// shown) is refused with its word and writes no row; an area opened in the project for a task there is not kept
+/// by the job while its try is open, and `workspace.drop` cannot reach it.
+#[test]
+fn sentence_6_an_area_whose_task_is_outside_the_repositorys_project_is_never_opened_and_a_live_area_is_not_kept() {
+    use pack_code_history::forms::{CommitRecordArgs, CommitRecorded, FileBytes, Kept, RegisterArgs, RepositoryNamed, TreeHanded};
+    use pack_tasks::forms as tasks;
+    let mut vault = vault();
+    let project = vault.start_project("a project of code", home().world);
+    let named: RepositoryNamed = done_as(call(&mut vault, None, pack_code_history::verbs::REPO_REGISTER, &RegisterArgs { name: "a repository".into(), kept: Kept::InVault, came_from: String::new() }, project));
+    let files = vec![FileBytes { path: "README.md".into(), mode: 0o100644, bytes: b"the bytes\n".to_vec() }];
+    let recorded: CommitRecorded = done_as(call(&mut vault, None, pack_code_history::verbs::COMMIT_RECORD, &CommitRecordArgs { repository: named.repository, parent: None, message: "first".into(), tree: TreeHanded::Files(files), evidence: Vec::new() }, project));
+    let (outside, _) = a_try(&mut vault, None, "work at the whole world");
+    let refused = call(&mut vault, None, verbs::OPEN, &OpenArgs { repository: named.repository, commit: recorded.commit, task: outside }, home());
+    assert_eq!(refused_word(&refused), words::OUTSIDE_THE_REPOSITORY.to_string());
+    let none: Vec<AreaRow> = done_as(list(&mut vault, None, named.repository, home()));
+    assert!(none.is_empty(), "the refused open wrote no area: {none:?}");
+    // A task in the project, taken there: the area opened there stays live through the job's runs.
+    let in_project = |vault: &mut Vault, verb, args: Vec<u8>| vault.call(None, verb, core_pack_api::ActInput { args, ..core_pack_api::ActInput::default() }, project);
+    let create = tasks::CreateArgs { open_to_take: Some(true), ..tasks::CreateArgs::line("work in the project") };
+    let created: tasks::Created = done_as(in_project(&mut vault, pack_tasks::verbs::CREATE, postcard::to_allocvec(&create).unwrap()));
+    let _: tasks::Moved = done_as(in_project(&mut vault, pack_tasks::verbs::TAKE, postcard::to_allocvec(&tasks::TaskRef { task: created.task }).unwrap()));
+    let named_area: AreaNamed = done_as(call(&mut vault, None, verbs::OPEN, &OpenArgs { repository: named.repository, commit: recorded.commit, task: created.task }, project));
+    salvage(&mut vault);
+    salvage(&mut vault);
+    let row = area_of(&mut vault, named.repository, named_area.area);
+    assert_eq!(kept_why(&row), None, "the job read the open try and did not keep the area: {row:?}");
+    assert_eq!(refused_word(&call(&mut vault, None, verbs::DROP, &AreaRef { area: named_area.area }, project)), words::INVALID.to_string());
+}
