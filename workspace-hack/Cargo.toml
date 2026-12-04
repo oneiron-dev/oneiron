@@ -17,10 +17,12 @@ test = false
 doctest = false
 
 [dev-dependencies]
+allocator-api2 = { version = "0.2.21", features = ["alloc", "std"] }
 base64ct = { version = "1.8.3", default-features = false, features = ["alloc"] }
 bit-set = { version = "0.8.0", features = ["std"] }
 bitflags = { version = "2.13.2", default-features = false, features = ["std"] }
 block-buffer = { version = "0.12.1", default-features = false, features = ["zeroize"] }
+bytecount = { version = "0.6.9", default-features = false, features = ["runtime-dispatch-simd"] }
 chacha20 = { version = "0.10.2", default-features = false, features = ["cipher", "rng", "xchacha", "zeroize"] }
 chrono = { version = "0.4.45", features = ["alloc", "clock", "iana-time-zone", "js-sys", "now", "oldtime", "std", "wasm-bindgen", "wasmbind", "winapi", "windows-link"] }
 cipher = { version = "0.5.2", default-features = false, features = ["block-buffer", "block-padding", "stream-wrapper"] }
@@ -29,6 +31,7 @@ crypto-common = { version = "0.2.2", default-features = false, features = ["rand
 dom_query = { version = "0.28.0", features = ["markdown", "mini_selector"] }
 flate2 = { version = "1.1.11", features = ["any_impl", "miniz_oxide", "runtime_detection", "rust_backend"] }
 getrandom = { version = "0.4.3", default-features = false, features = ["std", "sys_rng"] }
+hashbrown = { version = "0.17.2", default-features = false, features = ["allocator-api2", "inline-more"] }
 hybrid-array = { version = "0.4.15", default-features = false, features = ["ctutils", "extra-sizes", "zeroize"] }
 icu_collections = { version = "2.3.0", default-features = false, features = ["alloc"] }
 icu_locale_core = { version = "2.3.0", default-features = false, features = ["alloc", "zerovec"] }
@@ -49,7 +52,7 @@ serde = { version = "1.0.229", features = ["alloc", "derive", "serde_derive", "s
 serde_core = { version = "1.0.229", features = ["alloc", "result", "std"] }
 simd-adler32 = { version = "0.3.10", features = ["const-generics", "std"] }
 similar = { version = "2.7.0", features = ["text"] }
-smallvec = { version = "1.16.6", default-features = false, features = ["const_generics", "union"] }
+smallvec = { version = "1.16.6", default-features = false, features = ["const_generics", "serde", "union"] }
 stable_deref_trait = { version = "1.2.1", features = ["alloc", "std"] }
 subtle = { version = "2.6.1", features = ["const-generics", "i128", "std"] }
 thiserror = { version = "2.0.21", features = ["std"] }
@@ -72,6 +75,9 @@ objc2-foundation = { version = "0.3.2", features = ["FoundationErrors", "Foundat
 
 [build-dependencies]
 fastrand = { version = "2.5.0", features = ["alloc", "std"] }
+foldhash = { version = "0.2.0", features = ["std"] }
+indexmap = { version = "2.14.2", features = ["std"] }
+serde_json = { version = "1.0.154", features = ["alloc", "indexmap", "preserve_order", "raw_value", "std"] }
 syn-2-0-119 = { package = "syn", version = "2.0.119", features = ["clone-impls", "derive", "extra-traits", "full", "parsing", "printing", "proc-macro", "visit"] }
 
 [target.x86_64-unknown-linux-gnu.build-dependencies]
