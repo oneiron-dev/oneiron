@@ -19,18 +19,21 @@ struct Zone {
 }
 
 impl Zone {
-    /// `length` local seconds from local `start`, clamped to the representable range.
-    fn span(self, start: i128, length: i128) -> TimeRange {
+    /// `length` local seconds from local `start`, clamped to the representable range; `None` when the whole span
+    /// is before 1970-01-01T00:00Z (the old reader clamped it to the one second `0..=0` and used it as a window).
+    fn span(self, start: i128, length: i128) -> Option<TimeRange> {
         let clamp = |value: i128| value.clamp(0, i128::from(u64::MAX)) as u64;
-        TimeRange {
+        let end = start - self.offset + length - 1;
+        (end >= 0).then(|| TimeRange {
             start: clamp(start - self.offset),
-            end: clamp(start - self.offset + length - 1),
-        }
+            end: clamp(end),
+        })
     }
 }
 
-/// The range of `expression` against a checked `reference` (its moment at most year 9999, its zone in range).
-pub(super) fn resolve(expression: TemporalExpression, reference: TemporalReference) -> TimeRange {
+/// The range of `expression` against a checked `reference` (its moment at most year 9999, its zone in range);
+/// `None` for a calendar range wholly before 1970.
+pub(super) fn resolve(expression: TemporalExpression, reference: TemporalReference) -> Option<TimeRange> {
     let now = reference.now;
     let zone = Zone {
         offset: i128::from(reference.utc_offset_secs),
@@ -38,10 +41,10 @@ pub(super) fn resolve(expression: TemporalExpression, reference: TemporalReferen
     let local = i128::from(now) + zone.offset;
     let today = local.div_euclid(DAY);
     match expression {
-        Recent => TimeRange {
+        Recent => Some(TimeRange {
             start: now.saturating_sub(RECENT_DAYS * SECONDS_PER_DAY),
             end: now,
-        },
+        }),
         Yesterday => zone.span((today - 1) * DAY, DAY),
         LastWeek => zone.span((today - 7) * DAY, 7 * DAY),
         LastMonth => month_span(zone, today, -1, 1),
@@ -84,7 +87,7 @@ pub(super) fn resolve(expression: TemporalExpression, reference: TemporalReferen
         }
         Rolling { unit, count, ahead } => {
             let length = u64::from(count).saturating_mul(unit.seconds());
-            if ahead {
+            Some(if ahead {
                 TimeRange {
                     start: now,
                     end: now.saturating_add(length),
@@ -94,7 +97,7 @@ pub(super) fn resolve(expression: TemporalExpression, reference: TemporalReferen
                     start: now.saturating_sub(length),
                     end: now,
                 }
-            }
+            })
         }
     }
 }
@@ -105,7 +108,7 @@ fn monday_weekday(day: i128) -> i128 {
 }
 
 /// `months` calendar months starting at the `months`-aligned month that holds local day `today`, moved by `shift`.
-fn month_span(zone: Zone, today: i128, shift: i128, months: i128) -> TimeRange {
+fn month_span(zone: Zone, today: i128, shift: i128, months: i128) -> Option<TimeRange> {
     let (year, month) = civil_from_unix_days(today);
     let index = year * 12 + month - 1;
     let first = index - index.rem_euclid(months) + shift;

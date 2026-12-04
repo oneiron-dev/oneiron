@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::grammar::{Tokens, hint_at, is_numeral, number_word, quantity_at, temporal_tokens};
-use super::{TEMPORAL_MAX_TEXT_BYTES, TemporalRefusal, TemporalUnit};
+use super::{TEMPORAL_MAX_PHRASES, TEMPORAL_MAX_TEXT_BYTES, TemporalRefusal, TemporalUnit};
 
 /// One temporal phrase found in running text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,9 +18,9 @@ pub struct TemporalPhraseSpan {
 }
 
 /// Every temporal phrase [`super::temporal_hints_from_query`] would read in `text`, with its byte range, in reading
-/// order. Refuses a text over [`TEMPORAL_MAX_TEXT_BYTES`].
+/// order. Refuses a text over [`TEMPORAL_MAX_TEXT_BYTES`] or with more than [`TEMPORAL_MAX_PHRASES`] phrases.
 pub fn temporal_phrase_spans(text: &str) -> Result<Vec<TemporalPhraseSpan>, TemporalRefusal> {
-    Ok(
+    let spans: Vec<TemporalPhraseSpan> =
         temporal_phrase_steps(text, 0, usize::MAX, OpenPhrase::default(), true)?
             .into_iter()
             .filter_map(|step| {
@@ -30,8 +30,11 @@ pub fn temporal_phrase_spans(text: &str) -> Result<Vec<TemporalPhraseSpan>, Temp
                     resolved,
                 })
             })
-            .collect(),
-    )
+            .collect();
+    if spans.len() > TEMPORAL_MAX_PHRASES {
+        return Err(TemporalRefusal::TooManyPhrases);
+    }
+    Ok(spans)
 }
 
 /// One step the reader takes through running text: a phrase, a count it reads past, one token it skips, or a part

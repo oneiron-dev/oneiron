@@ -11,6 +11,8 @@ mod calendar;
 mod grammar;
 mod steps;
 #[cfg(test)]
+mod edge_tests;
+#[cfg(test)]
 mod tests;
 
 use serde::{Deserialize, Serialize};
@@ -42,6 +44,10 @@ pub const TEMPORAL_MAX_PHRASE_BYTES: usize = 256;
 /// Most bytes of a query or a running text the reader takes. Every loop of the reader runs over the tokens of the
 /// text once (a constant number of times), so this ceiling bounds each of them.
 pub const TEMPORAL_MAX_TEXT_BYTES: usize = 1 << 20;
+/// Most phrases one whole-text reading reports ([`temporal_hints_from_query`], [`temporal_phrase_spans`]). A text
+/// that holds more is read in parts with [`temporal_phrase_steps`], whose output the text's ceiling bounds (at most
+/// one step a token).
+pub const TEMPORAL_MAX_PHRASES: usize = 4_096;
 
 /// The values a phrase resolves against, handed in by the caller: the reader keeps no clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -184,6 +190,12 @@ pub enum TemporalRefusal {
     PhraseTooLong,
     /// A query or running text over [`TEMPORAL_MAX_TEXT_BYTES`].
     TextTooLong,
+    /// A query or running text holding more than [`TEMPORAL_MAX_PHRASES`] phrases: read it in parts with
+    /// [`temporal_phrase_steps`].
+    TooManyPhrases,
+    /// The phrase names a calendar range wholly before 1970-01-01T00:00Z, which a Unix-second range cannot hold
+    /// (`60 years ago` read in 2024).
+    BeforeEpoch,
 }
 
 impl TemporalExpression {
@@ -211,7 +223,7 @@ impl TemporalExpression {
         if reference.now > TEMPORAL_MAX_REFERENCE_SECS {
             return Err(TemporalRefusal::ReferenceOutOfRange);
         }
-        Ok(calendar::resolve(self, reference))
+        calendar::resolve(self, reference).ok_or(TemporalRefusal::BeforeEpoch)
     }
 
     /// Whether this expression points after `now`, given its resolved `range`.
@@ -264,7 +276,8 @@ pub struct QueryTemporalHints {
 ///
 /// A phrase the reader cannot resolve, or one that points after the moment, is reported and left out of the window.
 /// Two or more used phrases widen the window to cover them all. A moment past [`TEMPORAL_MAX_REFERENCE_SECS`]
-/// resolves nothing. Refuses a query over [`TEMPORAL_MAX_TEXT_BYTES`] and a zone or first day out of range.
+/// resolves nothing; one wholly before 1970 is unresolved. Refuses a query over [`TEMPORAL_MAX_TEXT_BYTES`] or with
+/// more than [`TEMPORAL_MAX_PHRASES`] phrases, and a zone or first day out of range.
 pub fn temporal_hints_from_query(
     query: &str,
     reference: TemporalReference,
@@ -301,6 +314,9 @@ pub fn temporal_hints_from_query(
                 TemporalHintStatus::Used
             }
         };
+        if out.hints.len() == TEMPORAL_MAX_PHRASES {
+            return Err(TemporalRefusal::TooManyPhrases);
+        }
         out.hints.push(TemporalHintReport {
             phrase: tokens[index..end].join(" "),
             status,
