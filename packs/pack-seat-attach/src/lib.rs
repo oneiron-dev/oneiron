@@ -1,0 +1,91 @@
+//! The pack `seatattach`: a seat of `agent-dispatch` for a harness that runs outside the vault (a person's own coding
+//! tool, another agent program). The person who holds an agent ATTACHES a harness on one machine; the dispatcher's
+//! try for that agent is handed to the attachment (the port `dispatch.seat`), and the harness takes the try's wakes,
+//! acknowledges them and hands back how the try ended. The pack carries wakes and results, not the work.
+//!
+//! NOT BUILT, on purpose: a harness's calls of other verbs as the agent's acts (need G34, an open card of the
+//! Owner's) and the proof that a connection is the attached agent's (need SEAT-1). Today the "harness" is the
+//! attaching person's own calls of take, ack and result, and this pack claims no proof of a harness's identity.
+
+pub mod body;
+pub mod declaration;
+pub mod forms;
+pub mod lease;
+
+pub use body::{SeatAttach, body};
+pub use declaration::declaration;
+
+use core_pack_api::base::register::Name;
+
+pub const PACK: Name = Name::new("seatattach");
+
+pub mod verbs {
+    use core_pack_api::base::register::Name;
+    /// A person who holds the agent attaches a harness here, on this machine.
+    pub const ATTACH: Name = Name::new("seatattach.attach");
+    /// The attachment ends; a try it carries ends as "seat gone".
+    pub const DETACH: Name = Name::new("seatattach.detach");
+    /// The carried try's wakes from a cursor on, one page at a time.
+    pub const TAKE: Name = Name::new("seatattach.wakes.take");
+    /// The wakes the harness took, by id; a repeat changes nothing.
+    pub const ACK: Name = Name::new("seatattach.wakes.ack");
+    /// How the harness's try ended and the streams it left; a repeat changes nothing.
+    pub const RESULT: Name = Name::new("seatattach.result");
+    /// The entry of `dispatch.seat.describe`.
+    pub const SEAT_DESCRIBE: Name = Name::new("seatattach.seat.describe");
+    /// The entry of `dispatch.seat.run`: the try is handed to the attachment, and answered at a later try.
+    pub const SEAT_RUN: Name = Name::new("seatattach.seat.run");
+    /// The entry of `dispatch.seat.note`.
+    pub const SEAT_NOTE: Name = Name::new("seatattach.seat.note");
+}
+
+pub mod kinds {
+    use core_pack_api::base::register::Name;
+    /// One attachment of an agent on this machine; key: the agent's stored id, then `/attachment`.
+    pub const ATTACHMENT: Name = Name::new("seatattach.attachment");
+    /// The person row of the core whose erase takes the attachment with it.
+    pub const PERSON: Name = Name::new("people.person");
+}
+
+pub mod keys {
+    use core_pack_api::base::register::Name;
+    /// Wakes in one take (`// CHOICE[DISP-8]`: the old bridge's 256 pending wakes are a page size, never a drop).
+    pub const WAKES_PAGE: Name = Name::new("seatattach.wakes.page");
+    /// How long a carried try waits for the harness's next call before it ends as "seat gone", in milliseconds.
+    pub const LEASE_MS: Name = Name::new("seatattach.lease_ms");
+}
+
+pub mod words {
+    use core_pack_api::base::register::Name;
+    pub const ATTACHED: Name = Name::new("seatattach.attached");
+    pub const DETACHED: Name = Name::new("seatattach.detached");
+    pub const TAKEN: Name = Name::new("seatattach.taken");
+    pub const ENDED: Name = Name::new("seatattach.ended");
+    /// No attachment of that agent stands here, or the caller is neither its attacher nor the agent.
+    pub const NOT_ATTACHED: Name = Name::new("seatattach.not_attached");
+    /// The dispatcher's try names an agent no harness is attached for on this machine ("no seat here").
+    pub const AGENT_NOT_NAMED_HERE: Name = Name::new("seatattach.agent_not_named_here");
+    /// Another person's attachment of that agent stands here.
+    pub const ATTACHED_BY_ANOTHER: Name = Name::new("seatattach.attached_by_another");
+    /// An ack or a result names a try the attachment does not carry.
+    pub const NOT_THIS_TRY: Name = Name::new("seatattach.not_this_try");
+    /// The try ended because its harness made no call within `seatattach.lease_ms`, or it was detached.
+    pub const SEAT_GONE: Name = Name::new("seatattach.seat_gone");
+    pub const UNREADABLE: Name = Name::new("seatattach.unreadable");
+}
+
+/// The names of `agent-dispatch` this pack fills, spelt as its names file writes them.
+pub mod outside {
+    use core_pack_api::base::register::Name;
+    // NAMES[agent-dispatch]
+    pub const DISPATCH_SEAT: Name = Name::new("dispatch.seat");
+    pub const DISPATCH_SEAT_DESCRIBE: Name = Name::new("dispatch.seat.describe");
+    pub const DISPATCH_SEAT_RUN: Name = Name::new("dispatch.seat.run");
+    pub const DISPATCH_SEAT_NOTE: Name = Name::new("dispatch.seat.note");
+}
+
+/// The label a harness's streams carry when the dispatcher keeps them (`dispatch.exhaust`, not built there yet).
+pub const STREAM_OUTSIDE_TOOL: Name = Name::new("seatattach.outside_tool");
+
+#[cfg(test)]
+mod tests;

@@ -3957,6 +3957,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-seat-attach"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "pack-seat-endpoint"
 version = "0.0.1"
 dependencies = [
