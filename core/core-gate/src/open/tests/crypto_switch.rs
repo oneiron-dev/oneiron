@@ -60,8 +60,8 @@ fn seals_for_a_machine(_cx: &ActContext, view: &dyn View, _input: &[u8], facts: 
 }
 
 /// Puts [`seals_for_a_machine`] in the table of verbs, built as `open` builds it, under the name of a core verb the
-/// Owner may call with no ask. A change of the tables builds the table of verbs again from the core's own bodies,
-/// so a test puts it back after one.
+/// Owner may call with no ask. The first tick after an open builds the table of verbs again from the core's own
+/// bodies, so a test puts this one in after that tick.
 fn with_the_body_that_seals(gate: &mut Gate) {
     let mut core = crate::core_body::all();
     core.iter_mut().find(|verb| verb.decl.name == crate::core_body::part_a::setting::SET).expect("the verb").run = seals_for_a_machine;
@@ -110,6 +110,9 @@ fn the_gates_read_of_the_encryption_policy_is_settings_read_of_the_key() {
 #[test]
 fn a_seal_that_waits_for_the_policy_is_parked_and_runs_again_when_the_policy_changes() {
     let mut gate = open(Start::OwnersKey);
+    // The first tick after the open drains what the open owes (it builds the table of verbs again); then the body.
+    let first = gate.tick(at(1_050), crate::tick::TickBudget { max_steps: 64 });
+    assert!(first.refused.is_empty() && !gate.parked_seals_owed, "{:?}", first.refused);
     with_the_body_that_seals(&mut gate);
 
     // Revision 1 is today's policy: the seal goes at once, object epoch 1.
@@ -129,13 +132,21 @@ fn a_seal_that_waits_for_the_policy_is_parked_and_runs_again_when_the_policy_cha
 
     // No change of the policy: a tick runs nothing and the act stays parked.
     let idle = gate.tick(at(1_400), crate::tick::TickBudget { max_steps: 8 });
-    assert!(idle.refused.is_empty(), "{:?}", idle.refused);
+    assert!(idle.refused.is_empty() && idle.receipts.iter().all(|receipt| receipt.call != call), "{idle:?}");
     assert!(crate::call::read_waiting(&gate.store.snapshot(), &parked).is_some(), "still parked");
+    // After an open, and after a copy joined by receiving, the Gate owes every parked act one more run (a new
+    // build may seal what the build before could not). The mark is set here as those two set it: the act runs,
+    // must still wait, and is parked again; nothing is sealed.
+    gate.parked_seals_owed = true;
+    let after_an_open = gate.tick(at(1_450), crate::tick::TickBudget { max_steps: 8 });
+    assert!(after_an_open.refused.is_empty(), "{:?}", after_an_open.refused);
+    assert!(after_an_open.receipts.iter().any(|receipt| receipt.call == call) && !gate.parked_seals_owed, "run again once");
+    assert!(crate::call::read_waiting(&gate.store.snapshot(), &parked).is_some(), "parked again");
+    assert_eq!(epochs_registered(&gate), vec![1], "and still nothing sealed");
 
     // The Owner writes today's list again, revision 3: that commit owes the parked act its next run.
     let third = third_with_todays_list(&second);
     owner_states(&mut gate, b"the Owner states revision 3", &third, 1_500).expect("the Owner's act counts");
-    with_the_body_that_seals(&mut gate);
     let woken = gate.tick(at(1_600), crate::tick::TickBudget { max_steps: 8 });
     assert!(woken.refused.is_empty(), "{:?}", woken.refused);
     assert!(crate::call::read_waiting(&gate.store.snapshot(), &parked).is_none(), "the act ran and its row left");

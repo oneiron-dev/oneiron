@@ -283,8 +283,10 @@ fn activate_key_record(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: 
 /// `machine.retire_key_record`: the draft of `machine.key_record_retired`, REFUSED HERE while a live capsule names
 /// the record: the inventory's stored rows are read on this machine, where the act is written (the fold is a
 /// function of the log and reads no row). A registration that does not read refuses too: what it names is not
-/// known. It reads registrations, which hold no key byte, and opens nothing.
-fn retire_key_record(_cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+/// known. It reads registrations, which hold no key byte, and opens nothing. The Gate runs it over the WHOLE
+/// snapshot (`core-gate`, `call.rs`), not over the caller's view: a caller whose view shows no registration would
+/// pass the door unseen.
+pub fn retire_key_record(_cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     needs_root(&RETIRE_KEY_RECORD, facts)?;
     let named: KeyRecordRef = args(&RETIRE_KEY_RECORD, input)?;
     let inventory = Inventory::read(view);

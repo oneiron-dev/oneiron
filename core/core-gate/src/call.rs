@@ -1468,6 +1468,10 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
                 crate::core_body::part_b::checkin::answer_proved(hands::strength_of(&judged.actor), &cx, &view, &f.input, &facts)?
             } else if *verb == crate::core_body::part_b::checkin::OPEN_SUDO {
                 crate::core_body::part_b::checkin::open_sudo_proved(hands::strength_of(&judged.actor), &cx, &view, &f.input, &facts)?
+            } else if *verb == crate::core_body::part_b::machine::RETIRE_KEY_RECORD {
+                // The door of a retirement reads every registration of the vault, whatever the caller's view shows:
+                // "no live capsule names the record" is a fact of the whole inventory.
+                crate::core_body::part_b::machine::retire_key_record(&cx, &read.snapshot, &f.input, &facts)?
             } else {
                 body(&cx, &view, &f.input, &facts)?
             };
