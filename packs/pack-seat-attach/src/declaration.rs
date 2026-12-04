@@ -19,9 +19,9 @@ pub const WAKES_PAGE: i64 = 256;
 // CHOICE[SEATATTACH-lease]
 pub const LEASE_MS: i64 = 300_000;
 /// Ended tries kept with their end until their run's next try is answered with it (a detach ended them, or a try of
-/// another run came). Under `agent-dispatch`'s mend such a run's next try is due at once (its lease lapsed), so a few
-/// cover every case; past them the oldest goes. Under the names as published a park failed the run already, so no try of
-/// it comes again. A NORMAL key.
+/// another run came), the carried try counted. Under `agent-dispatch`'s mend such a run's next try is due at once (its
+/// lease lapsed), so a few cover every case. No end is ever dropped: while they are full, a new run is given back
+/// (`GaveBack`) until the dispatcher has heard one. A NORMAL key.
 // CHOICE[SEATATTACH-ended-kept]
 pub const ENDED_KEPT: i64 = 8;
 

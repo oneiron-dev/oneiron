@@ -104,7 +104,7 @@ fn a_recorded_alive_renews_the_lease_at_the_hand_over() {
 fn a_run_a_detach_ended_is_answered_with_its_kept_end_after_another_run_ended_and_never_carried_again() {
     let mut row = a_row();
     hand_over(&mut row, a_try(0, 1), Moment(0), 100, kept(), None).expect("run 1 carried");
-    lease::detach(&mut row, kept());
+    lease::detach(&mut row);
     row = lease::attach(Some(&row), row.agent, row.by, "a tool".into(), row.place.clone(), Moment(1)).expect("attached again");
     hand_over(&mut row, a_try(0, 2), Moment(2), 100, kept(), None).expect("run 2 carried");
     assert!(lease::result(&mut row, &a_try(0, 2).id, HarnessEnd::Ended, &[], Moment(3)).expect("run 2's result"));
@@ -124,10 +124,13 @@ fn the_row_stays_the_same_size_however_many_runs_end_on_it() {
     let mut row = a_row();
     let mut sizes = Vec::new();
     for n in 0..1_000u32 {
-        // Every other run is answered with its end; the rest lapse and are closed when the next run comes, never asked again.
+        // Every other run is answered with its end; the rest lapse, are closed when the next run comes, and are heard then.
         let run = 10 + n;
         let at = Moment(u64::from(n) * 1_000);
         hand_over(&mut row, a_try(0, run), at, 100, kept(), None).expect("carried");
+        if n % 2 == 0 && n > 0 {
+            hand_over(&mut row, a_try(1, run - 1), at, 100, kept(), None).expect("the lapsed run is answered with its kept end");
+        }
         if n % 2 == 0 {
             assert!(lease::result(&mut row, &a_try(0, run).id, HarnessEnd::Ended, &[], at).expect("result"));
             hand_over(&mut row, a_try(1, run), at, 100, kept(), None).expect("answered");
@@ -158,8 +161,9 @@ fn a_try_whose_result_landed_is_closed_with_its_end_when_a_try_of_another_run_co
 }
 
 /// The third reading's second LOW: `alive` had no ceiling. A try whose run passes its own end (`wrap_at`) with no
-/// result ends as "seat gone" at the next hand-over though an `alive` came within the lease, and takes no ack or
-/// result after it; a result that landed before the wrap still ends the try as the harness said.
+/// result ends as "seat gone" at the next hand-over though an `alive` came within the lease. The fourth reading's MED:
+/// the wrap stops only what keeps the try alive; an ack and a result past it land until that hand-over, which then
+/// answers the harness's end, by the same rule as after a lapsed lease with no `wrap_at`.
 #[test]
 fn a_try_whose_run_passed_its_wrap_ends_as_seat_gone_whatever_alive_came() {
     let wrapped = |landed: u32| SeatRun { wrap_at: Some(Moment(50)), ..a_try(landed, 2) };
@@ -169,14 +173,58 @@ fn a_try_whose_run_passed_its_wrap_ends_as_seat_gone_whatever_alive_came() {
     assert!(!lease::past_wrap(&c, Moment(50)) && lease::past_wrap(&c, Moment(51)), "one past the wrap");
     let (parked, _) = hand_over(&mut row, wrapped(1), Moment(40), 100, kept(), Some(Moment(39))).expect("answered");
     assert!(matches!(parked.end, SeatEnd::Parked { .. }), "before the wrap the try waits");
-    assert_eq!(lease::result(&mut row, &c.id, HarnessEnd::Ended, &[], Moment(51)).expect_err("past the wrap").word, crate::words::NOT_THIS_TRY);
-    assert_eq!(lease::ack(&mut row, &c.id, &[], Moment(51)).expect_err("past the wrap").word, crate::words::NOT_THIS_TRY);
     let (gone, _) = hand_over(&mut row, wrapped(2), Moment(60), 100, kept(), Some(Moment(58))).expect("answered");
     assert_eq!(gone.end, SeatEnd::Failed { word: crate::words::SEAT_GONE }, "an alive at 58 is within the lease, but the run wrapped at 50");
+    for (wrap_at, late) in [(Some(Moment(50)), Moment(49)), (Some(Moment(50)), Moment(51)), (None, Moment(500))] {
+        // Before the wrap, past it, and past a lapsed lease with no wrap: the ack and the result land the same way.
+        let t = |landed: u32| SeatRun { wrap_at, ..a_try(landed, 2) };
+        let mut row = a_row();
+        hand_over(&mut row, t(0), Moment(0), 100, kept(), None).expect("carried");
+        assert_eq!(lease::ack(&mut row, &c.id, &[id(0)], late).expect("the ack lands").0.marked, 1, "{wrap_at:?} at {late:?}");
+        assert!(lease::result(&mut row, &c.id, HarnessEnd::Ended, &[], late).expect("the result lands"), "{wrap_at:?} at {late:?}");
+        let (end, _) = hand_over(&mut row, t(1), Moment(600), 100, kept(), None).expect("answered");
+        assert_eq!((end.end, end.undone), (SeatEnd::Ended, vec![id(1)]), "the harness's end stands: {wrap_at:?} at {late:?}");
+    }
+}
+
+/// The fourth reading's LOW: a hand-over answered early (a run this seat answered, or one ended unheard) deleted the
+/// recorded `alive` rows of the agent before copying them into ANOTHER run's carried try. Now every answer copies first.
+#[test]
+fn every_early_answer_copies_the_newest_alive_into_the_carried_try_of_another_run() {
+    for answered in [true, false] {
+        let mut row = a_row();
+        hand_over(&mut row, a_try(0, 1), Moment(0), 100, kept(), None).expect("run 1 carried");
+        if answered {
+            assert!(lease::result(&mut row, &a_try(0, 1).id, HarnessEnd::Ended, &[], Moment(1)).expect("result"));
+            hand_over(&mut row, a_try(1, 1), Moment(2), 100, kept(), None).expect("run 1 answered");
+        } else {
+            lease::detach(&mut row);
+            row.attached = true;
+        }
+        hand_over(&mut row, a_try(0, 2), Moment(3), 100, kept(), None).expect("run 2 carried");
+        let (_, wrote) = hand_over(&mut row, a_try(1, 1), Moment(90), 100, kept(), Some(Moment(80))).expect("run 1 answered again");
+        assert!(wrote, "the copy is a change to write (answered before: {answered})");
+        assert_eq!(row.carried.as_ref().expect("run 2 carried").last_call, Moment(80), "answered before: {answered}");
+        let (still, _) = hand_over(&mut row, a_try(1, 2), Moment(150), 100, kept(), None).expect("run 2 answered");
+        assert!(matches!(still.end, SeatEnd::Parked { .. }), "run 2's harness kept calling: its lease runs from 80");
+    }
+}
+
+/// The fourth reading's LOW, the lead's ruling: no end is ever dropped. With `seatattach.ended_kept` at 1, a run ended
+/// unheard fills the kept set: the next new run is given back and nothing changes, until that end is heard.
+#[test]
+fn while_the_kept_ends_are_full_a_new_run_is_given_back_and_no_end_is_dropped() {
     let mut row = a_row();
-    hand_over(&mut row, wrapped(0), Moment(0), 100, kept(), None).expect("carried");
-    assert!(lease::result(&mut row, &c.id, HarnessEnd::Ended, &[], Moment(49)).expect("before the wrap"));
-    assert_eq!(hand_over(&mut row, wrapped(1), Moment(60), 100, kept(), None).expect("answered").0.end, SeatEnd::Ended, "a result before the wrap stands");
+    hand_over(&mut row, a_try(0, 1), Moment(0), 100, 1, None).expect("run 1 carried");
+    let before = row.clone();
+    assert_eq!(hand_over(&mut row, a_try(0, 3), Moment(200), 100, 1, None).expect("not now"), (lease::gave_back(), false), "run 1 lapsed but is unheard");
+    assert_eq!(row, before, "a give-back changes nothing");
+    lease::detach(&mut row);
+    row.attached = true;
+    assert_eq!(hand_over(&mut row, a_try(0, 3), Moment(201), 100, 1, None).expect("not now").0, lease::gave_back(), "run 1's end is kept");
+    let (heard, _) = hand_over(&mut row, a_try(1, 1), Moment(202), 100, 1, None).expect("run 1 answered");
+    assert_eq!(heard.end, SeatEnd::Failed { word: crate::words::SEAT_GONE }, "the kept end");
+    assert!(matches!(hand_over(&mut row, a_try(0, 3), Moment(203), 100, 1, None).expect("carried").0.end, SeatEnd::Parked { .. }), "heard: the seat carries again");
 }
 
 /// An ack after the try's result changes no mark and writes nothing (the `undone` told is what stood at the result).
@@ -220,9 +268,9 @@ enum Move {
 fn a_move() -> impl Strategy<Value = Move> {
     prop_oneof![
         any::<bool>().prop_map(Move::Attach),
-        (0u32..3, 0u32..4).prop_map(|(run, landed)| Move::Hand(run, landed)),
-        (0u32..3, 0u32..3).prop_map(|(run, w)| Move::Ack(run, w)),
-        (0u32..3, any::<bool>()).prop_map(|(run, ok)| Move::Result(run, ok)),
+        (0u32..6, 0u32..4).prop_map(|(run, landed)| Move::Hand(run, landed)),
+        (0u32..6, 0u32..3).prop_map(|(run, w)| Move::Ack(run, w)),
+        (0u32..6, any::<bool>()).prop_map(|(run, ok)| Move::Result(run, ok)),
         Just(Move::Detach),
         (0u64..400).prop_map(Move::Gap),
     ]
@@ -292,9 +340,10 @@ proptest! {
     /// an attach by whoever may attach lands. The dispatcher of the property keeps its own record: it hands no new try
     /// of a run it was answered an end for or refused (that run is over). Every try of a run that ended on the seat
     /// unheard (a detach ended it, or a try of another run came) is answered with its kept end: never refused, never
-    /// carried again. The row keeps at most `seatattach.ended_kept` ends nobody heard.
+    /// carried again. No end is dropped: six runs against a kept set of 1 to 3 reach the bound, where a new run is
+    /// given back (nothing changes, its run may come again), and the kept ends with the carried try stay within it.
     #[test]
-    fn no_order_of_moves_reaches_a_state_from_which_no_attach_lands(moves in proptest::collection::vec(a_move(), 0..40)) {
+    fn no_order_of_moves_reaches_a_state_from_which_no_attach_lands(moves in proptest::collection::vec(a_move(), 0..60), kept in 1usize..4) {
         let (owner, other) = (id(1_001), id(1_009));
         let mut row = a_row();
         let mut at = 0u64;
@@ -308,7 +357,13 @@ proptest! {
                     if !over.contains(&request.id) {
                         let kept_end = unheard.remove(&request.id);
                         let carried_before = row.carried.clone();
-                        match hand_over(&mut row, request.clone(), Moment(at), 100, kept(), None) {
+                        let before = row.clone();
+                        match hand_over(&mut row, request.clone(), Moment(at), 100, kept, None) {
+                            Ok((answer, _)) if answer.end == SeatEnd::GaveBack => {
+                                prop_assert!(kept_end.is_none(), "a run kept with its end is answered with it");
+                                prop_assert_eq!(&row, &before, "a give-back changes nothing");
+                                prop_assert!(row.unanswered.len() + usize::from(row.carried.is_some()) >= kept, "given back only at the bound");
+                            }
                             Ok((answer, _)) => {
                                 if let Some(end) = kept_end.as_ref() {
                                     prop_assert_eq!(&answer, end, "the kept end of a run that ended unheard");
@@ -326,19 +381,19 @@ proptest! {
                 Move::Ack(run, w) => { let _ = lease::ack(&mut row, &a_try(0, run).id, &[id(w)], Moment(at)); }
                 Move::Result(run, ok) => { let end = if ok { HarnessEnd::Ended } else { HarnessEnd::Failed { word: Name::new("seatattach.tests_failed") } }; let _ = lease::result(&mut row, &a_try(0, run).id, end, &[], Moment(at)); }
                 Move::Detach => if row.attached {
-                    lease::detach(&mut row, kept());
+                    lease::detach(&mut row);
                     prop_assert!(row.carried.is_none(), "a detach clears the carry in its own write");
                 },
                 Move::Gap(ms) => at += ms,
             }
             prop_assert!(row.attached || row.carried.is_none(), "a detached attachment carries no try");
-            prop_assert!(row.unanswered.len() <= kept(), "at most the key's ends nobody heard");
+            prop_assert!(row.unanswered.len() + usize::from(row.carried.is_some()) <= kept, "the kept ends and the carried try stay within the key");
             // Every end the row keeps unheard is the end that run's next try is answered with.
             for e in &row.unanswered {
                 unheard.entry(e.id).or_insert_with(|| e.answer.clone());
             }
             let mut probe = row.clone();
-            if probe.attached { lease::detach(&mut probe, kept()); }
+            if probe.attached { lease::detach(&mut probe); }
             for by in [owner, other] {
                 prop_assert!(lease::attach(Some(&probe), probe.agent, by, "a tool".into(), probe.place.clone(), Moment(at)).is_ok(), "after a detach an attach lands");
             }

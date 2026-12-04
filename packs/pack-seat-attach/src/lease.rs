@@ -14,8 +14,9 @@ pub fn lease_of(lease_ms: i64) -> u64 {
     if lease_ms > 0 { lease_ms as u64 } else { crate::declaration::LEASE_MS as u64 }
 }
 
-/// How many ended tries are kept unanswered, computed ONCE from `seatattach.ended_kept`: 0 or below reads as the
-/// default (the key has no range yet).
+/// How many ended tries may wait unanswered, the carried try counted, computed ONCE from `seatattach.ended_kept`: 0
+/// or below reads as the default (the key has no range yet). No end is ever dropped: while they are full, no new run
+/// is carried (`hand_over` gives it back).
 pub fn kept_of(ended_kept: i64) -> usize {
     if ended_kept > 0 { ended_kept as usize } else { crate::declaration::ENDED_KEPT as usize }
 }
@@ -71,17 +72,18 @@ fn close(a: &mut AttachmentRow, c: CarriedTry, end: SeatEnd, landed: u32) -> End
 
 /// A carried try ends with no try of the dispatcher there to hear it (a detach, or a try of another run): with the
 /// harness's end when it handed one, else as "seat gone". Its end is kept until its run's next try is answered with
-/// it; past `kept` such ends the oldest goes (NOTES.md says when that can matter).
-fn close_unanswered(a: &mut AttachmentRow, c: CarriedTry, kept: usize) {
+/// it, and never dropped: `hand_over` carries a new run only while the kept ends and the carried try stay within
+/// `seatattach.ended_kept`, so this push keeps the row within it too.
+fn close_unanswered(a: &mut AttachmentRow, c: CarriedTry) {
     let end = c.end.as_ref().map_or(SeatEnd::Failed { word: words::SEAT_GONE }, harness_end);
     let e = close(a, c, end, 0);
     a.unanswered.push(e);
-    let over = a.unanswered.len().saturating_sub(kept.max(1));
-    a.unanswered.drain(..over);
 }
 
-/// True when the try's run has passed its own end (`wrap_at`) with no result: it ends as "seat gone" whatever
-/// `alive` calls came, and takes no ack, result or `alive` any more.
+/// True when the try's run has passed its own end (`wrap_at`) with no result. It stops only what KEEPS the try
+/// alive: the next hand-over ends it as "seat gone" whatever `alive` calls came, and an `alive` past it renews
+/// nothing (its answer shows `wrap_at`). Ack and result still land while the try is carried, by the one rule that
+/// holds after a lapsed lease too: until the try ends at the dispatcher's next hand-over.
 pub fn past_wrap(c: &CarriedTry, at: Moment) -> bool {
     c.end.is_none() && c.wrap_at.is_some_and(|w| at > w)
 }
@@ -96,21 +98,27 @@ fn harness_end(end: &HarnessEnd) -> SeatEnd {
 /// The attachment ends. A carried try ends IN THIS SAME WRITE, whatever the dispatcher does later: with the harness's
 /// end when it handed one, else as "seat gone"; the carry is cleared and the next hand-over of that run id is
 /// answered with that kept end. Answers the run id ended as "seat gone", if any.
-pub fn detach(a: &mut AttachmentRow, kept: usize) -> Option<Id> {
+pub fn detach(a: &mut AttachmentRow) -> Option<Id> {
     a.attached = false;
     let c = a.carried.take()?;
     let gone_now = c.end.is_none().then_some(c.id);
-    close_unanswered(a, c, kept);
+    close_unanswered(a, c);
     gone_now
+}
+
+/// The port's "not now": the seat did not start the try, and nothing changed.
+pub fn gave_back() -> SeatEnded {
+    SeatEnded { end: SeatEnd::GaveBack, undone: Vec::new(), streams: Vec::new() }
 }
 
 pub fn not_this_try() -> Refusal {
     Refusal::new(words::NOT_THIS_TRY, "the attachment carries no such try")
 }
 
-/// The carried try of `run`, unless its run passed its own end with no result (`past_wrap`).
-fn carried_try<'a>(a: &'a mut AttachmentRow, run: &Id, at: Moment) -> Result<&'a mut CarriedTry, Refusal> {
-    a.carried.as_mut().filter(|c| &c.id == run && !past_wrap(c, at)).ok_or_else(not_this_try)
+/// The carried try of `run`, whether its lease lapsed or its run passed its `wrap_at`: both end it only at the
+/// dispatcher's next hand-over, so an ack or a result before that lands, the same either way.
+fn carried_try<'a>(a: &'a mut AttachmentRow, run: &Id) -> Result<&'a mut CarriedTry, Refusal> {
+    a.carried.as_mut().filter(|c| &c.id == run).ok_or_else(not_this_try)
 }
 
 /// The newest recorded `alive` of the agent, copied into the carried try when it is newer than its `last_call`;
@@ -129,7 +137,7 @@ pub fn renew(a: &mut AttachmentRow, newest: Option<Moment>) -> bool {
 /// and renews the lease (an ack with no ids is a keep-alive). After the result it changes nothing: no mark, no lease
 /// (the lease runs no more), so what the dispatcher is told as `undone` is what stood at the result.
 pub fn ack(a: &mut AttachmentRow, run: &Id, wakes: &[Id], at: Moment) -> Result<(Acked, bool), Refusal> {
-    let c = carried_try(a, run, at)?;
+    let c = carried_try(a, run)?;
     if c.end.is_some() {
         return Ok((Acked { run: *run, marked: 0, taken: c.taken.len() as u32 }, false));
     }
@@ -141,7 +149,7 @@ pub fn ack(a: &mut AttachmentRow, run: &Id, wakes: &[Id], at: Moment) -> Result<
 /// The first result ends the try (the lease runs no more) and keeps each stream's mark, no byte; answers whether it
 /// was the first (a repeat changes nothing).
 pub fn result(a: &mut AttachmentRow, run: &Id, end: HarnessEnd, streams: &[StreamLeft], at: Moment) -> Result<bool, Refusal> {
-    let c = carried_try(a, run, at)?;
+    let c = carried_try(a, run)?;
     if c.end.is_some() {
         return Ok(false);
     }
@@ -159,11 +167,15 @@ pub fn result(a: &mut AttachmentRow, run: &Id, end: HarnessEnd, streams: &[Strea
 /// landed and the try's own was lost) is answered the same and changes nothing; an older try of it is refused. A try
 /// of a run that ended here unanswered (`unanswered`) is answered with its kept end, which is then the last answered:
 /// one carry, one end, never carried again. A carried try of another run that ended (its result landed, its lease
-/// lapsed or its wrap passed) is closed with its kept end before the new try is carried.
+/// lapsed or its wrap passed) is closed with its kept end before the new try is carried. No end is ever dropped:
+/// while the kept ends and the carried try fill `kept`, a new run is given back (`GaveBack`, the port's "not now":
+/// nothing changes) until the dispatcher has heard one. The newest `alive` is copied in FIRST, on every path that
+/// answers, so the caller may delete the recorded calls in the same write.
 pub fn hand_over(a: &mut AttachmentRow, request: SeatRun, at: Moment, lease: u64, kept: usize, last_alive: Option<Moment>) -> Result<(SeatEnded, bool), Refusal> {
     let parked = SeatEnded { end: SeatEnd::Parked { after_ms: lease, left: Vec::new() }, undone: Vec::new(), streams: Vec::new() };
+    let renewed = renew(a, last_alive);
     if let Some(e) = a.ended.as_ref().filter(|e| e.id == request.id) {
-        return if request.landed >= e.landed { Ok((e.answer.clone(), false)) } else { Err(Refusal::new(words::NOT_THIS_TRY, "an older try of a run this seat answered with its end")) };
+        return if request.landed >= e.landed { Ok((e.answer.clone(), renewed)) } else { Err(Refusal::new(words::NOT_THIS_TRY, "an older try of a run this seat answered with its end")) };
     }
     if let Some(i) = a.unanswered.iter().position(|e| e.id == request.id) {
         let e = a.unanswered.remove(i);
@@ -171,7 +183,6 @@ pub fn hand_over(a: &mut AttachmentRow, request: SeatRun, at: Moment, lease: u64
         a.ended = Some(EndedTry { landed: request.landed, ..e });
         return Ok((answer, true));
     }
-    let renewed = renew(a, last_alive);
     let lapsed = |c: &CarriedTry| c.end.is_none() && (gone(c.last_call, at, lease) || past_wrap(c, at));
     match a.carried.take() {
         Some(c) if c.id == request.id => {
@@ -196,9 +207,13 @@ pub fn hand_over(a: &mut AttachmentRow, request: SeatRun, at: Moment, lease: u64
             a.carried = Some(c);
             Err(Refusal::new(words::NOT_THIS_TRY, "the attachment carries another live try of that agent"))
         }
+        old if a.unanswered.len() + usize::from(old.is_some()) >= kept.max(1) => {
+            a.carried = old;
+            Ok((gave_back(), false))
+        }
         old => {
             if let Some(c) = old {
-                close_unanswered(a, c, kept);
+                close_unanswered(a, c);
             }
             let wakes = request.wakes.iter().map(|w| w.wake).collect();
             a.carried = Some(CarriedTry { run: request.run, id: request.id, wakes, taken: BTreeSet::new(), last_call: at, end: None, streams: Vec::new(), wrap_at: request.wrap_at });
