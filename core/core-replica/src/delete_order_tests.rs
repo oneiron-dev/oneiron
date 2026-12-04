@@ -15,31 +15,31 @@ use std::collections::BTreeSet;
 
 /// One act of a body at the commit door: its batch through `deletes_that_travel`, applied with the
 /// stamp that call names. Gives the moment the commit was stamped with.
-fn act(c: &mut Copy, clock: u64, batch: Batch) -> u64 {
+pub(crate) fn act(c: &mut Copy, clock: u64, batch: Batch) -> u64 {
     let door = deletes_that_travel(&c.view(), &c.kinds, batch, Moment(clock)).expect("the batch passes");
     c.write(door.stamp_from.0, door.batch);
     door.stamp_from.0
 }
 
-fn put(text: &str) -> Batch {
+pub(crate) fn put(text: &str) -> Batch {
     Batch::new().put(Draft::of(note_key("n1"), NOTE, world("w1"), &text.to_string()))
 }
 
 /// The plain delete of the row held at `key`, as a body writes it.
-fn delete(c: &Copy, key: &RowKey) -> Batch {
+pub(crate) fn delete(c: &Copy, key: &RowKey) -> Batch {
     let held = c.view().get(key).expect("the row is held");
     Batch::new().expect(key.clone(), Expected::Version(held.version())).delete(key.clone())
 }
 
-fn exchange(v: &Vault, from: &Copy, to: &mut Copy) {
+pub(crate) fn exchange(v: &Vault, from: &Copy, to: &mut Copy) {
     to.take_all(v, from.me, &units_for_peer(&from.view(), &v.machines, &v.full(to.me), None));
 }
 
-fn text(c: &Copy) -> Option<String> {
+pub(crate) fn text(c: &Copy) -> Option<String> {
     c.view().get(&note_key("n1")).and_then(|r| r.read::<String>())
 }
 
-fn mark(c: &Copy) -> Option<DeleteMark> {
+pub(crate) fn mark(c: &Copy) -> Option<DeleteMark> {
     c.view().get(&mark_key_in(TABLE_DELETE_MARK, &note_key("n1"))).and_then(|r| r.read_in_form().ok())
 }
 

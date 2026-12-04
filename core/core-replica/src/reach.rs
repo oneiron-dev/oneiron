@@ -298,6 +298,19 @@ impl<'v> Removal<'v> {
     pub(crate) fn remove(&mut self, key: &RowKey) {
         let first = !self.touched.contains(key);
         self.delete_if_held(key);
+        self.beside(key, first);
+    }
+
+    /// Takes out what stands BESIDE a row whose own delete the caller's batch holds already (a body's plain
+    /// delete, `deletes_that_travel`): its lineage, its archive mark and every index entry, and never a second
+    /// delete of the row. So the writer of a delete that travels holds what a peer holds once the mark has
+    /// reached it ([`Removal::remove`], the one list of what goes with a row).
+    pub(crate) fn remove_beside(&mut self, key: &RowKey) {
+        let first = self.touched.insert(key.clone());
+        self.beside(key, first);
+    }
+
+    fn beside(&mut self, key: &RowKey, first: bool) {
         self.delete_if_held(&lineage_key(key));
         self.delete_if_held(&archive_key_of(key));
         if first {

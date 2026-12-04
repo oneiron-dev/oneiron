@@ -277,11 +277,8 @@ pub fn mark_delete(view: &dyn core_rows::store::View, key: &RowKey, at: core_row
 /// replaced only by one that outranks it ([`DeleteMark::rank`]: the row was written again after it and is
 /// deleted again), so one mark stands for a key. The mark sits at the whole of the row's world.
 fn delete_mark_beside(view: &dyn core_rows::store::View, key: &RowKey, row: &Row, mark: DeleteMark, batch: core_rows::store::Batch) -> core_rows::store::Batch {
-    use core_rows::store::{Expected, Want};
+    use core_rows::store::Expected;
     let mark_key = crate::unit::mark_key_in(TABLE_DELETE_MARK, key);
-    if batch.wants.iter().any(|w| matches!(w, Want::Put(d) if d.key == mark_key)) {
-        return batch;
-    }
     let place = core_rows::scope::Place::whole_world(row.place.world);
     let draft = crate::draft_in_form(mark_key.clone(), crate::KIND_DELETE_MARK, place, &mark);
     match view.get(&mark_key) {
@@ -358,24 +355,36 @@ pub fn deletes_that_travel(
                 );
                 return Err(Refusal::new(words::RECORD_CONTENT_CHANGED, why));
             }
-            Want::Put(put) if kinds.get(&put.kind).is_none_or(|d| d.travels()) => match crate::reach::delete_mark_here(view, &put.key) {
-                Some(mark) if mark.by_stamp => stamp_from = stamp_from.max(Moment(mark.at.0.saturating_add(1))),
-                Some(_) => {
-                    let why = format!(
-                        "the batch puts a row under a key of the table {} that was deleted for good; a deleted record's key is not used again: write the row under a new key, or keep content that is deleted and written again in a plain row",
-                        put.key.table.as_str()
-                    );
-                    return Err(Refusal::new(words::KEY_DELETED_FOR_GOOD, why));
+            Want::Put(put) if kinds.get(&put.kind).is_none_or(|d| d.travels()) => {
+                match crate::reach::delete_mark_here(view, &put.key) {
+                    Some(mark) if mark.by_stamp => stamp_from = stamp_from.max(Moment(mark.at.0.saturating_add(1))),
+                    Some(_) => {
+                        let why = format!(
+                            "the batch puts a row under a key of the table {} that was deleted for good; a deleted record's key is not used again: write the row under a new key, or keep content that is deleted and written again in a plain row",
+                            put.key.table.as_str()
+                        );
+                        return Err(Refusal::new(words::KEY_DELETED_FOR_GOOD, why));
+                    }
+                    None => {}
                 }
-                None => {}
-            },
+                // The row it replaces: two copies of a row joined by the later stamp are ordered by their stamps
+                // alone, so the write this machine makes last is stamped last, past the row held (fo-replica-29).
+                if rule_for(kinds.get(&put.kind), &put.key.table, MergeRule::LaterStamp) == MergeRule::LaterStamp
+                    && let Some(held) = view.get(&put.key)
+                {
+                    stamp_from = stamp_from.max(Moment(held.stamp.when.0.saturating_add(1)));
+                }
+            }
             Want::Delete(key) => deleted.push(key.clone()),
             _ => {}
         }
     }
     let mut batch = batch;
+    let mut beside = crate::reach::Removal::new(view);
     for key in deleted {
-        if is_memory_table(&key.table) || crate::reach::is_mark_table(&key) {
+        // A mark names content: none for a row of Memory's tables or of a table only the core's own moves take out,
+        // which every peer refuses (`receive::take_mark`) at every exchange.
+        if is_memory_table(&key.table) || crate::reach::is_mark_table(&key) || core_rows::store::core_only_table(&key.table).is_some() {
             continue;
         }
         let Some(row) = view.get(&key) else { continue };
@@ -383,10 +392,24 @@ pub fn deletes_that_travel(
         if decl.is_some_and(|d| !d.travels()) {
             continue;
         }
-        let by_stamp = rule_for(decl, &key.table, MergeRule::LaterStamp) == MergeRule::LaterStamp;
+        // A batch that holds a mark of the key already is Replica's own move (`mark_delete`) or Memory's own delete
+        // of the row (it writes Memory's mark, for good): its mark and its removal are whole, and it gets no second
+        // of either (fo-replica-47).
+        let marks = [crate::unit::mark_key_in(TABLE_DELETE_MARK, &key), core_memory::mark_key_of(&key)];
+        if batch.wants.iter().any(|w| matches!(w, Want::Put(d) if marks.contains(&d.key))) {
+            continue;
+        }
+        // Ordered by stamps only where the kind is KNOWN here to be joined by its later stamp. Of a kind not known
+        // here the order is not guessed: on a machine that knows it as a record, two contents are not ordered by
+        // stamps, so the key stays out for good (fo-replica-32).
+        let by_stamp = decl.is_some() && rule_for(decl, &key.table, MergeRule::LaterStamp) == MergeRule::LaterStamp;
         batch = delete_mark_beside(view, &key, &row, DeleteMark { at: at.max(row.stamp.when), by_stamp }, batch);
+        // ONE REMOVAL FOR BOTH SIDES (fo-replica-30): what the mark takes out beside the row on a peer that held it
+        // (its lineage, its archive mark, its index entries) goes here too, so a row made again under the key
+        // meets the same side rows on every machine.
+        beside.remove_beside(&key);
     }
-    Ok(TravellingDeletes { batch, stamp_from })
+    Ok(TravellingDeletes { batch: batch.and(beside.finish()), stamp_from })
 }
 
 /// The batch of [`deletes_that_travel`] alone, for a caller that asks only whether the batch is
