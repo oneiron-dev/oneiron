@@ -1,7 +1,8 @@
 //! The switch review's second HIGH (the switch's design, part 15, R7), the Gate's share: on a copy that joined on the
 //! Owner's word `replica.no_other_machine_left`, the policy its backup held is not sealed under until an act written
-//! after the join states it again ([`crate::crypto_policy::stated_again_after_the_join`], which
-//! `ReadState::crypto_policy` asks on such a copy, reading the policy Unreadable for sealing until then).
+//! after the join states it again ([`crate::crypto_policy::stated_again_after_the_join`]) by an Owner's own act
+//! (`fold::policy_restated_by_an_owner`); `ReadState::crypto_policy` asks both on every machine whose fold holds the
+//! join act, reading the policy Unreadable for sealing until then.
 
 use super::*;
 use core_secret::policy::{KEY_CRYPTO_POLICY, Policy};
@@ -40,12 +41,16 @@ fn after_a_join_on_the_owners_word_the_backups_policy_counts_for_sealing_only_on
     assert_eq!(in_force(), revision_2.to_value());
     let stated_again = |m: &TestMachine, value: &Value| crate::crypto_policy::stated_again_after_the_join(&m.folded.setting, &m.tables.keys, &m.folded.values.ancestry, &join.id(), value);
     assert!(!stated_again(&m, &revision_2.to_value()), "the backup's revision 2 is not sealed under after the join");
+    // The door, through the one read every seal takes, on a machine that holds the join act and no copy row of its
+    // own: the policy reads Unreadable, so `seal_under` waits (`WaitsFor::Unreadable`).
+    assert_eq!(m.read().crypto_policy().standing, core_secret::PolicyStanding::Unreadable, "every seal waits");
 
     let revision_3 = revision_2.next_revision();
     let again = a.s.next(&m, &owner, a.vault, core_setting::ACT_SET, policy_payload(&revision_3, &m.folded.setting.heads(&slot).into_iter().map(ActId).collect::<Vec<_>>()));
     assert_eq!(m.take(&again), FoldOutcome::Counted, "the Owner states the policy again after the join");
     assert_eq!(m.read().crypto_policy().value, revision_3.to_value());
     assert!(stated_again(&m, &revision_3.to_value()), "stated again, one revision up, after the join");
+    assert_eq!(m.read().crypto_policy().standing, core_secret::PolicyStanding::Settled, "seals go on under the Owner's revision 3");
 }
 
 /// The sequences reading's MED on the hold: only an act of an OWNER's written after the join lifts it. A Grant
@@ -75,9 +80,11 @@ fn after_a_join_on_the_owners_word_only_an_owners_act_lifts_the_hold_on_the_back
     assert_eq!(m.take(&by_the_holder), FoldOutcome::Counted, "a Grant holder's act one revision up");
     assert_eq!(m.read().crypto_policy().value, revision_3.to_value());
     assert!(!lifted(&m), "a Grant holder's act lifts no hold");
+    assert_eq!(m.read().crypto_policy().standing, core_secret::PolicyStanding::Unreadable, "every seal still waits");
 
     let revision_4 = revision_3.next_revision();
     let by_the_owner = a.s.next(&m, &owner, a.vault, core_setting::ACT_SET, policy_payload(&revision_4, &heads(&m)));
     assert_eq!(m.take(&by_the_owner), FoldOutcome::Counted, "the Owner states the policy again after the join");
     assert!(lifted(&m), "the Owner's own act after the join lifts it");
+    assert_eq!(m.read().crypto_policy().standing, core_secret::PolicyStanding::Settled);
 }

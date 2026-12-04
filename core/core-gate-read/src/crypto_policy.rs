@@ -49,9 +49,9 @@ fn standing(of_the_slot: SlotStanding) -> PolicyStanding {
 }
 
 impl crate::types::ReadState {
-    /// [`policy_read`] on this read state: its snapshot, its table of keys, and whether its copy has joined. On a copy
-    /// that joined on the Owner's word that no other machine is left, the policy its backup held reads Unreadable FOR
-    /// SEALING ([`stated_again_after_the_join`]) until the Owner states it again on this copy, by an act of his own
+    /// [`policy_read`] on this read state: its snapshot, its table of keys, and whether its copy has joined. In a vault
+    /// whose log holds a join on the Owner's word that no other machine is left (on every machine, not only the copy
+    /// that landed), the policy the backup held reads Unreadable FOR SEALING ([`stated_again_after_the_join`]) until the Owner states it again on this copy, by an act of his own
     /// written after the join (`fold::policy_restated_by_an_owner`); what it covers still opens.
     ///
     /// Under a Conflict it hands the value of every head of the slot as well ([`PolicyRead::heads`], Setting's counted
@@ -63,12 +63,15 @@ impl crate::types::ReadState {
             let heads = self.folded.setting.heads(&slot);
             read.heads = self.folded.setting.values_replaced(&slot, &self.tables.keys, &heads, &BTreeSet::new()).unwrap_or_else(|| vec![Value::Absent]);
         }
-        let join = core_replica::copies::joined_on_owners_word(&self.snapshot);
+        // Every join on the Owner's word the fold holds (Replica's part: alike on every machine that folded the
+        // join act, the first reading of c-switch-join-6), with this copy's own row: a machine that came into the
+        // vault after the join holds as the landed copy does.
+        let joins = self.folded.copies.joined_on_owners_word.values().copied().chain(core_replica::copies::joined_on_owners_word(&self.snapshot));
         let restated = |join: core_vault::ActId| {
             stated_again_after_the_join(&self.folded.setting, &self.tables.keys, &self.folded.values.ancestry, &join, &read.value)
                 && crate::fold::policy_restated_by_an_owner(&self.folded, &self.snapshot, &join)
         };
-        if join.is_some_and(|join| !restated(join)) {
+        if joins.into_iter().any(|join| !restated(join)) {
             read.standing = PolicyStanding::Unreadable;
         }
         read
