@@ -51,12 +51,9 @@ const SLHDSA_STACK_WIPE: usize = if cfg!(debug_assertions) {
 /// signer reached 187,064 bytes below its caller in a release build and 239,960 in a dev
 /// build, the key generation 263,816 and 296,048 (painted by `sign::tests` on x86_64 Linux,
 /// rustc 1.96, 2026-12-04; `rho'` and `K` lay at 209,088 and 248,176), so about 1.7x the
-/// deeper of the two.
-const MLDSA87_STACK_WIPE: usize = if cfg!(debug_assertions) {
-    512 * 1024
-} else {
-    448 * 1024
-};
+/// deeper of the two. One size for both builds, so the size the painted-stack test proves is the
+/// size a release ships.
+const MLDSA87_STACK_WIPE: usize = 512 * 1024;
 
 /// A signing key of one signature suite. Zeroizes on drop.
 pub enum SigningKey {
