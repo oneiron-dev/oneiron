@@ -90,17 +90,13 @@ mod tests_reader_open;
 #[cfg(all(test, unix))]
 mod tests_folder;
 #[cfg(all(test, unix))]
-mod tests_folder_hostile;
-#[cfg(all(test, unix))]
-mod tests_folder_debts;
-#[cfg(all(test, unix))]
 mod tests_folder_crash_points;
 
 pub use carriers::{Carrier, Removal, Scrubbed};
 pub use constraints::{KEY_REFUSE_A_SECOND_OPEN, KEY_REFUSE_A_STALE_CHANGE, KEY_REFUSE_A_TOKEN_USED_TWICE, Relaxed, setting_keys};
 pub use engine::{CommitStep, CompactionStep, StoreStep};
 pub use files::{FOLDER_FILE_MOST, FolderFiles, LockTaken, StoreFiles};
-pub use folder::{FolderDelta, FolderEnd, FolderEnded, FolderEntry, FolderLease, PURPOSE_FOLDER_LEASE, folder_words};
+pub use folder::{FolderDelta, FolderEnded, FolderEntry, FolderLease, PURPOSE_FOLDER_LEASE, folder_words};
 pub use door::{Compacted, FeedPage, OpenedAs, ProofOfCommit, Snapshot, SnapshotMode, Store, WriteHandle};
 pub use life::{
     CHANGE_LIFE, ChangeMove, ChangeState, FEED_PLACE_LIFE, FeedMove, FeedPlace, INVARIANTS, OVERLAY_LIFE,
