@@ -89,6 +89,8 @@ pub mod verbs {
     pub const KIND_REGISTER: Name = Name::new("notes.kind.register");
     pub const KIND_ARCHIVE: Name = Name::new("notes.kind.archive");
     pub const KIND_LIST: Name = Name::new("notes.kind.list");
+    /// The notes the monthly review proposed to delete, for the Owner to read and decide.
+    pub const TOMBSTONE_PROPOSED: Name = Name::new("notes.tombstone.proposed");
     pub const LIST: Name = Name::new("notes.list");
     pub const FIND: Name = Name::new("notes.find");
     /// The entry that fills `board.section.fill` of the port `board.section`; only the core calls it.

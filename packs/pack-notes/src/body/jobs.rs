@@ -5,7 +5,7 @@
 
 use super::note::{Note, hangs_on, note_key};
 use super::{Act, by_rule, wrote};
-use crate::forms::DiaryReadArgs;
+use crate::forms::{DiaryReadArgs, Proposed};
 use crate::note_aging::{ArchivedNote, note_past_its_time, tombstone_proposal_days};
 use crate::{PACK, keys, kinds};
 use core_pack_api::base::fingerprint::Id;
@@ -104,4 +104,21 @@ pub fn tombstone_review(act: &Act) -> Result<Answer, Refusal> {
         proposed += 1;
     }
     wrote(&proposed, batch)
+}
+
+/// `notes.tombstone.proposed`: what the review proposed, inside the call's place, the oldest archive first. The
+/// delete of a proposed note is the Owner's own act with the core's verb; this pack holds no power to delete.
+pub fn proposed(act: &Act) -> Result<Answer, Refusal> {
+    let mut proposed: Vec<Proposed> = act.view.scan(&kinds::AGED, b"").into_iter().filter_map(|(key, row)| {
+        let (id, aged) = (key.get(..33).and_then(Id::from_stored)?, row.read_in_form::<AgedRow>().ok()?);
+        let (proposed_at, days) = (aged.proposed_at?, aged.proposed_days?);
+        if row.kind != kinds::AGED || !row.place.is_inside(&act.cx.place) {
+            return None;
+        }
+        // The title, where this reader is given the archived note; a writer-only note names itself to its writer alone.
+        let title = act.memory().read_archived_row(act.view, &note_key(id)).and_then(|archived| archived.read()).map(|body| Note { id, row: row.clone(), body }).filter(|note| !act.writer_only(note)).map(|note| note.body.label);
+        Some(Proposed { note: id, title, archived_at: aged.archived_at, proposed_at, days })
+    }).collect();
+    proposed.sort_by(|a, b| a.archived_at.cmp(&b.archived_at).then_with(|| a.note.cmp(&b.note)));
+    super::read(&proposed)
 }

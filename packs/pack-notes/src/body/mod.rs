@@ -4,10 +4,10 @@
 //! keeps a writer-only note (a diary, a pad, a reflection) from every reader but its writer.
 
 mod fills;
-mod hooks;
+pub(crate) mod hooks;
 mod jobs;
 mod kinds;
-mod note;
+pub(crate) mod note;
 pub(crate) mod pad;
 mod reads;
 mod writes;
@@ -131,6 +131,7 @@ impl CompiledBody for NotesBody {
             n if n == &verbs::ARTIFACT_CARRY => with_args!(fills::carry),
             n if n == &verbs::ARTIFACT_FILE => with_args!(fills::file),
             n if n == &verbs::ARTIFACT_PIN => with_args!(fills::pin),
+            n if n == &verbs::TOMBSTONE_PROPOSED => jobs::proposed(&act),
             n if n == &job::AGE => jobs::age(&act),
             n if n == &job::TOMBSTONE_REVIEW => jobs::tombstone_review(&act),
             _ => Err(no_such_entry(name)),

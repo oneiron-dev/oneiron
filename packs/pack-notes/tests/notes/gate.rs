@@ -326,9 +326,9 @@ fn after_a_close_a_reopen_and_a_tick_notes_age_archives_a_handoff_past_60_days_o
     vault.ticks(2);
     let by_hand: u64 = vault.owner(jobs::TOMBSTONE_REVIEW, &Nothing {}, home());
     assert_eq!(by_hand, 0, "the job's own run proposed it already: a second review of the same archive proposes nothing");
-    let proposed = vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::AGED).filter(|(_, row)| proofs_host::holds(&row.body, b"proposed_at")).count();
-    vault.reopen();
-    assert_eq!(proposed, 1, "the proposal is marked on the note's aged row");
+    let proposed: Vec<pack_notes::forms::Proposed> = vault.owner(verbs::TOMBSTONE_PROPOSED, &Nothing {}, home());
+    assert_eq!(proposed.iter().map(|p| (p.note, p.title.as_deref(), p.days)).collect::<Vec<_>>(), vec![(handoff, Some("Shift"), 60)], "the Owner reads the one proposal, with the days of its kind");
+    assert!(vault.open_asks().is_empty(), "the proposal is a row the Owner reads, not an ask of Check-in (need NOTE-N7)");
     let view: BriefView = vault.owner(verbs::BRIEF_VIEW, &NoteNamed { note: handoff }, home());
     assert_eq!(view.text, "water the seedlings before noon", "no job deletes: the note stands, archived");
 
@@ -344,7 +344,31 @@ fn after_a_close_a_reopen_and_a_tick_notes_age_archives_a_handoff_past_60_days_o
     let restored: NoteState = vault.owner(verbs::RESTORE, &NoteNamed { note: handoff }, home());
     assert_eq!(restored.status, Status::Active);
     assert_eq!(listed(&mut vault), both, "back after notes.restore");
+    let proposed: Vec<pack_notes::forms::Proposed> = vault.owner(verbs::TOMBSTONE_PROPOSED, &Nothing {}, home());
+    assert!(proposed.is_empty(), "a note taken back is proposed no more: {proposed:?}");
     vault.tick_after(8 * DAY_MS);
     vault.ticks(2);
     assert_eq!(listed(&mut vault), both, "its time counts from the restore: the next run does not archive it again");
+}
+
+/// The filler of `artifacts.kind` for the kind `notes.note`, asked by the artifacts pack's own verbs through the
+/// port: the forms this pack spells again are the offerer's, byte for byte, or the answers would not read.
+#[test]
+fn the_artifacts_pack_reads_a_note_as_an_artifact_through_this_packs_entries_its_one_version_and_its_lines_as_units() {
+    use pack_artifacts::forms::{ArtifactAsked, Unit, VersionAsked, VersionSeen};
+    use std::collections::BTreeMap;
+    let mut vault = proofs_host::Vault::open(proofs_host::Build::default().with_pack(pack_notes::declaration(), pack_notes::body()).with_pack(pack_artifacts::declaration(), pack_artifacts::body()));
+    vault.install(&pack_notes::declaration());
+    vault.install(&pack_artifacts::declaration());
+    // The Owner names this pack as the filler of its kind: the artifacts pack's own risky key.
+    let fillers = Value::Map(BTreeMap::from([(pack_artifacts::kinds::FILE.as_str().to_owned(), Value::Name(pack_artifacts::PACK)), (kinds::NOTE.as_str().to_owned(), Value::Name(pack_notes::PACK))]));
+    done(vault.set(None, pack_artifacts::keys::KIND_FILLERS, fillers), &core_pack_api::base::register::Name::new("setting.set"));
+    let text = "compost warms the beds\nmulch keeps them damp";
+    let note = create(&mut vault, "research", "Soil", text, home());
+    let artifact = crate::set_up::note_key(note);
+    let versions: Vec<VersionSeen> = vault.owner(pack_artifacts::verbs::VERSIONS, &ArtifactAsked { artifact: artifact.clone() }, home());
+    let [version] = versions.as_slice() else { panic!("a note has one version here: {versions:?}") };
+    assert_eq!((version.number, version.bytes, version.name.as_str(), version.media_type.as_str(), version.hash), (1, text.len() as u64, "Soil.md", "text/markdown", core_pack_api::rows::store::BlobHash::of(text.as_bytes())));
+    let units: Vec<Unit> = vault.owner(pack_artifacts::verbs::UNITS, &VersionAsked { artifact, version: 1 }, home());
+    assert_eq!(units.iter().map(|unit| unit.text.as_deref()).collect::<Vec<_>>(), vec![Some("compost warms the beds"), Some("mulch keeps them damp")], "its lines are its units");
 }

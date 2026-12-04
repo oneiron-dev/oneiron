@@ -87,18 +87,15 @@ pub fn line(act: &Act, args: PadLineArgs) -> Result<Answer, Refusal> {
     act.put_pad(&note, run, text)
 }
 
-/// `notes.pad.mark`: the mark and the pin of one line as they stand after the call; its text stays.
-pub fn mark(act: &Act, args: PadMarkArgs) -> Result<Answer, Refusal> {
-    let (note, run, text) = act.own_pad(args.pad)?;
-    let mut seen = 0u32;
+/// A pad's text with the mark and the pin of its line `line` (0 is the oldest non-blank line) set anew: every
+/// other line and the line's own text stay. `None`: the pad has no such line.
+pub(crate) fn with_line_marked(text: &str, line: u32, mark: Option<PadMark>, pin: bool) -> Result<Option<String>, PadRefusal> {
     let mut marked = String::with_capacity(text.len() + 8);
+    let mut seen = 0u32;
     let mut found = false;
-    for stored in text.lines() {
-        if stored.trim().is_empty() {
-            continue;
-        }
-        if seen == args.line {
-            marked.push_str(&format_pad_line(parse_pad_line(stored).text, pad_mark(args.mark), args.pin).map_err(refusal)?);
+    for stored in text.lines().filter(|stored| !stored.trim().is_empty()) {
+        if seen == line {
+            marked.push_str(&format_pad_line(parse_pad_line(stored).text, mark, pin)?);
             found = true;
         } else {
             marked.push_str(stored);
@@ -106,9 +103,13 @@ pub fn mark(act: &Act, args: PadMarkArgs) -> Result<Answer, Refusal> {
         }
         seen += 1;
     }
-    if !found {
-        return Err(by_rule("the pad has no such line"));
-    }
+    Ok(found.then_some(marked))
+}
+
+/// `notes.pad.mark`: the mark and the pin of one line as they stand after the call; its text stays.
+pub fn mark(act: &Act, args: PadMarkArgs) -> Result<Answer, Refusal> {
+    let (note, run, text) = act.own_pad(args.pad)?;
+    let marked = with_line_marked(&text, args.line, pad_mark(args.mark), args.pin).map_err(refusal)?.ok_or_else(|| by_rule("the pad has no such line"))?;
     act.put_pad(&note, run, marked)
 }
 

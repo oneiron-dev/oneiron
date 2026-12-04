@@ -3795,6 +3795,7 @@ dependencies = [
  "core-pack",
  "core-pack-api",
  "core-vault",
+ "pack-artifacts",
  "pack-context-board",
  "postcard",
  "proofs-host",

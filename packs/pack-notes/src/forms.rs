@@ -40,6 +40,7 @@ pub mod names {
     pub const KIND_ARGS: Name = Name::new("notes.form.kind_args");
     pub const KIND_NAMED: Name = Name::new("notes.form.kind_named");
     pub const NOTHING: Name = Name::new("notes.form.nothing");
+    pub const PROPOSED: Name = Name::new("notes.form.proposed");
     pub const KINDS: Name = Name::new("notes.form.kinds");
     pub const LIST_ARGS: Name = Name::new("notes.form.list_args");
     pub const NOTES: Name = Name::new("notes.form.notes");
@@ -384,6 +385,18 @@ pub struct KindSeen {
     pub level: Level,
     pub retention: Retention,
     pub archive_after_days: Option<u32>,
+}
+
+/// One note the monthly review proposed to delete, as `notes.tombstone.proposed` gives it: archived by its kind's
+/// time, long archived, linked from nothing, read by nobody. Its title only where the reader is given the note.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Proposed {
+    pub note: Id,
+    pub title: Option<String>,
+    pub archived_at: Moment,
+    pub proposed_at: Moment,
+    /// The days of its kind's time when it was proposed.
+    pub days: u32,
 }
 
 /// No arguments.
