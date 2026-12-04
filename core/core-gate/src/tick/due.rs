@@ -775,7 +775,6 @@ fn declared_call_input(gate: &Gate, item: &DueItem, job: &JobDecl, owner: &Name,
     if target.entry.decl.money.is_some() && !job.paid {
         return Err(refused(format!("{verb} can make money leave and the job is not declared paid")));
     }
-    let encode = |value: &dyn erased::Encode| value.bytes();
     let view = gate.store.snapshot();
     let mut input = Vec::new();
     for arg in args {
@@ -805,15 +804,8 @@ fn declared_call_input(gate: &Gate, item: &DueItem, job: &JobDecl, owner: &Name,
 }
 
 /// One field in the positional stored form a verb's input is read in.
-mod erased {
-    pub(super) trait Encode {
-        fn bytes(&self) -> Vec<u8>;
-    }
-    impl<T: serde::Serialize> Encode for T {
-        fn bytes(&self) -> Vec<u8> {
-            postcard::to_allocvec(self).expect("a plain value encodes")
-        }
-    }
+fn encode<T: serde::Serialize>(value: &T) -> Vec<u8> {
+    postcard::to_allocvec(value).expect("a plain value encodes")
 }
 
 /// The request of a job's firing, whoever names the act and its arguments (the due row's firing above, a stretch
