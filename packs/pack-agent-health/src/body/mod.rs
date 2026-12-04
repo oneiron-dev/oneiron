@@ -192,8 +192,9 @@ enum Asked {
 /// CARD'S PLACE: the review, the pack's own job at the vault, names in the frame the place of the check rows its view
 /// gave it in this act (the core's page 15). The question allows no effect, names no agent and no word of a seal (the
 /// card's reader opens it under their own Grant). A held ask stands and the Owner's yes runs it alone (the core's page 13).
-/// At the call's own place the frame names none: only the pack's own job may name another (a person's review of the
-/// cards at the place they call from asks there).
+/// Only the pack's own job names the card's place in the frame; any other caller's ask stands at the call's place,
+/// which holds the card (`tasks.ask` acts at the call's place, and refuses `pack.input_frame` a frame of a person's act
+/// that names one: before the reading of w5, an Owner's review that opened or left a concern was refused whole).
 fn ask_the_owners(cx: &ActContext, core: &dyn CoreCalls, owners: &[Id], place: Place, asked: Asked) -> Result<(), Refusal> {
     if owners.is_empty() {
         return Ok(());
@@ -221,7 +222,7 @@ fn ask_the_owners(cx: &ActContext, core: &dyn CoreCalls, owners: &[Id], place: P
         consult: false,
     };
     // NAMES[tasks]: an ask has no source yet (whom it is about); the pack `tasks` gains that field in its next run.
-    let input = ActInput { place: (place != cx.place).then_some(place), args: encode(&tasks::AskArgs { task: None, spec }), ..ActInput::default() }.encode();
+    let input = ActInput { place: cx.is_own_act_of(&crate::PACK).then_some(place), args: encode(&tasks::AskArgs { task: None, spec }), ..ActInput::default() }.encode();
     match core.call_verb(&others::TASKS_ASK, &input) {
         InnerCall::Refused(inner) => Err(Refusal::new(words::NESTED_CALL_REFUSED, format!("tasks.ask refused: {}", inner.word))),
         InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) | InnerCall::Held(_) => Ok(()),
