@@ -253,6 +253,13 @@ impl SignedAct {
         }
     }
 
+    /// Whether the classical part of this act's format-2 signature is its signer's: the one part a log can check before
+    /// it holds the signer's pins ([`core_secret::classical_part_verifies`]). Never a verdict: the act counts only by
+    /// [`Self::counts`].
+    pub fn classical_part_verifies(&self) -> bool {
+        core_secret::classical_part_verifies(&self.body.signer, PURPOSE_ACT_SIGNATURE, &self.body.canonical(), &self.signature)
+    }
+
     /// Whether this act counts among the acts of a vault whose first act is `first`: by the pins `first` carries
     /// when this act is that act's signer's ([`Self::counts`]). For a reader that holds the acts and not the log (an
     /// archive brought in); the log's own frame asks [`log::counts_in_log`].

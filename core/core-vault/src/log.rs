@@ -516,9 +516,10 @@ fn frame(view: &dyn View, act: &SignedAct, ident: Option<Identity>) -> Result<Op
     let bad_signature = || Refusal::new(words::BAD_SIGNATURE, "the signature is not the signer's over this act");
     let pins = signer_pins_of_dual(view, act);
     // A format-2 act whose signer's pins this log does not hold yet may wait for the act that pins them (the first act
-    // above all): it is held when it waits anyway, verified in full when tried again, and refused otherwise.
+    // above all): its classical part, which needs no pin, is verified before it is held; it is held when it waits
+    // anyway, verified in full when tried again, and refused otherwise. So no act forged in a signer's name is held.
     let pins_not_here = act.signature.format() == core_secret::SIGNATURE_FORMAT_DUAL && pins.is_none() && body.vault.is_some();
-    if !act.counts(pins.as_ref()) && !pins_not_here {
+    if (pins_not_here && !act.classical_part_verifies()) || (!pins_not_here && !act.counts(pins.as_ref())) {
         return Err(bad_signature());
     }
     if !body.parents.windows(2).all(|w| w[0] < w[1]) {

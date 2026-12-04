@@ -31,6 +31,29 @@ fn a_format_2_act_that_arrives_before_the_first_act_waits_for_it() {
     assert!(!log::in_log(&paired.view(), &strangers.id()) && log::held(&paired.view(), &strangers.id()).is_none(), "set aside: no pins of its signer");
 }
 
+/// The door (the second readings of the switch's join 2, MED log.rs:520): a format-2 act forged in the root's name, whose
+/// dual record another key signed, is refused when it arrives before the first act: its classical part is verified
+/// before anything is held, so no peer fills the held table with acts in another signer's name. The root's own act is
+/// still held and counts once the first act arrives.
+#[test]
+fn a_format_2_act_forged_in_a_signers_name_is_refused_not_held_before_the_first_act() {
+    let (ks, k, chain, _) = rooted();
+    let mut ks = ks;
+    let (forger, _) = key(&mut ks);
+    let body = chain.next_body(OTHER_KIND, &"a forged act on the policy", Moment(2));
+    let signature = ks.sign_for_use(&forger, SignatureUse::PolicyAct, crate::PURPOSE_ACT_SIGNATURE, &body.canonical()).unwrap();
+    let forged = SignedAct { body, signature };
+    let own = SignedAct::sign_for_use(chain.next_body(OTHER_KIND, &"the root's act on the policy", Moment(2)), &ks, &k, SignatureUse::PolicyAct).unwrap();
+    assert_eq!(forged.body.signer, own.body.signer, "the forged act names the root as its signer");
+    let mut paired = Machine::new();
+    paired.apply(log::pin(&paired.view(), chain.vault()).unwrap());
+    assert_eq!(paired.receive(&forged).map(|_| ()).map_err(|r| r.word), Err(words::BAD_SIGNATURE));
+    assert!(log::held(&paired.view(), &forged.id()).is_none(), "nothing of the forged act is held");
+    assert!(matches!(paired.receive(&own).unwrap(), Arrival::HeldAside(reasons) if reasons.contains(&HeldReason::FirstActMissing)));
+    paired.receive(chain.first()).unwrap();
+    assert!(log::in_log(&paired.view(), &own.id()));
+}
+
 /// The promise: in a vault rooted before format 2, the root's act that pins its keys makes its next format-2 act count
 /// in live append and in an archive's order ([`count_in_order`]), as the fold counts it. The door: a pin act whose
 /// proof is of another vault pins nothing, and the format-2 act after it is refused by both.
