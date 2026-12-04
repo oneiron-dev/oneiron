@@ -66,6 +66,7 @@ pub(crate) use check::check_batch;
 pub(crate) use check::{Within, check_side_rows_over};
 pub(crate) use hook::hook_rows;
 pub use receipt::{ReceiptLine, every_receipt, read_receipt, receipt_as_seen, receipt_key};
+pub use receipt::{KIND_RECEIPT_SIGNATURE, ReceiptSignature, TABLE_RECEIPT_SIGNATURE, read_receipt_signature, sign_receipt, verify_receipt};
 
 use crate::fold::{FoldOutcome, FoldStep};
 use crate::life::{ActMove, ActState, GATE_LIFE};
@@ -105,7 +106,7 @@ pub mod words {
 
 /// The purposes this module makes ids under (for the check that no purpose is declared twice).
 pub fn purposes() -> Vec<core_base::fingerprint::Purpose> {
-    vec![call_key::PURPOSE_REQUEST, crate::types::ReceiptId::PURPOSE, receipt::PURPOSE_LINE]
+    vec![call_key::PURPOSE_REQUEST, crate::types::ReceiptId::PURPOSE, receipt::PURPOSE_LINE, receipt::PURPOSE_RECEIPT_SIGNATURE]
 }
 
 /// The holder of the Store's one write handle, and the proof of the last commit it applied.
@@ -391,6 +392,12 @@ fn land_with_outcomes(
         let rows = receipt::rows(&receipt, &changed, &stamp, &gate.tables.kinds);
         expects.push(Expectation { key: rows[0].0.clone(), is: Expected::Absent });
         ops.extend(rows.into_iter().map(|(key, row)| Op::Put { key, row }));
+        // The owner's ruling ENC-SWITCH-SIGNATURES: the machine signs the receipt's head with its own key, Ed25519 +
+        // ML-DSA-87 (a receipt names the machine; `receipt::sign_receipt` signs only with that machine's key).
+        let machine_key = crate::open::read_machine_key(&before).map(|key| core_secret::KeyHandle(key.id())).filter(|key| gate.keystore.holds(key));
+        if let Some((key, row)) = machine_key.and_then(|key| receipt::signature_row(&receipt, &gate.keystore, &key, &stamp)) {
+            ops.push(Op::Put { key, row });
+        }
     }
 
     let change = Change { expects, ops };
