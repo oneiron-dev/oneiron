@@ -28,7 +28,7 @@ pub mod turn_preview;
 mod tests;
 
 pub use body::TalkBody;
-pub use declaration::{VERSION, declaration};
+pub use declaration::{STREAM_PARTS, STREAM_WHOLE, VERSION, declaration};
 
 use core_pack_api::base::register::Name;
 
@@ -97,12 +97,12 @@ pub mod verbs {
     pub const BOARD_SECTION: Name = Name::new("talk.board_section");
 }
 
-/// The two powers a caller's Grant names: every write that posts is under `talk.post`, every read and the head
-/// move under `talk.read`.
+/// The two powers a caller's Grant names. A power is a verb's name: every write that posts is under the power of
+/// `talk.turn.post`, every read and the head move under the power of `talk.read.room`.
 pub mod powers {
     use core_pack_api::base::register::Name;
-    pub const POST: Name = Name::new("talk.post");
-    pub const READ: Name = Name::new("talk.read");
+    pub const POST: Name = super::verbs::TURN_POST;
+    pub const READ: Name = super::verbs::READ_ROOM;
 }
 
 /// Its Setting keys. Every one is NORMAL.

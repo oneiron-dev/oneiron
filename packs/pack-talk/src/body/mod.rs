@@ -1,19 +1,53 @@
 //! The body: it judges no permission and writes nothing itself; it answers output bytes and a batch, inside the
 //! place the Gate judged for its act.
 
-use crate::{declaration, words};
+mod kept;
+mod stream;
+
+use crate::forms::{AskAgainArgs, HeadMoveArgs, LinkOriginArgs, PostArgs, ReadRepliesArgs, ReadRoomArgs, ReadSpanArgs, ReadThreadArgs, ReadTurnArgs, ReadTurnModelsArgs, SessionCloseArgs};
+use crate::{board_section, declaration, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::store::View;
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin};
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::store::{Batch, View};
+use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
+use kept::Ask;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 /// The compiled body of the pack `talk`.
 pub struct TalkBody {
     decl: Declaration,
 }
 
+/// One call as its verb's code is handed it.
+pub(crate) struct Call<'a> {
+    pub body: &'a TalkBody,
+    pub cx: &'a ActContext,
+    pub view: &'a dyn View,
+    /// The core's calls: the scoped roster read and the keeper's writes go through it (`kept::keep`).
+    #[allow(dead_code)]
+    pub core: &'a dyn CoreCalls,
+}
+
 impl TalkBody {
     pub fn new() -> TalkBody {
         TalkBody { decl: declaration() }
+    }
+
+    /// An Int Setting's value in force for this act, else the declared default.
+    pub(crate) fn int(&self, cx: &ActContext, key: &Name) -> i64 {
+        let declared = || self.decl.keys.iter().find(|k| k.name == *key).map(|k| k.default.clone());
+        match cx.settings.get(key).cloned().or_else(declared) {
+            Some(Value::Int(n)) => n,
+            _ => 0,
+        }
+    }
+
+    /// The verb's arguments, decoded from the core's frame as the verb's form.
+    fn args<T: DeserializeOwned>(&self, verb: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
+        let decl = self.decl.verbs.iter().find(|v| v.name == *verb).ok_or_else(|| no_entry(verb))?;
+        let frame = read_input(decl, &cx.place, input)?;
+        postcard::from_bytes(&frame.args).map_err(|_| refuse(words::INPUT_UNREADABLE, format!("the arguments of {verb} do not decode")))
     }
 }
 
@@ -24,7 +58,7 @@ impl Default for TalkBody {
 }
 
 /// A refusal with one of the pack's words.
-fn refuse(word: Name, why: String) -> Refusal {
+pub(crate) fn refuse(word: Name, why: String) -> Refusal {
     Refusal::new(word, why)
 }
 
@@ -32,15 +66,60 @@ fn no_entry(name: &Name) -> Refusal {
     refuse(words::NO_SUCH_ENTRY, format!("{name} is none of this pack's entries"))
 }
 
+/// An answer with this output and batch.
+pub(crate) fn done<T: Serialize>(output: &T, batch: Batch) -> Answer {
+    Answer { output: postcard::to_allocvec(output).expect("plain data"), batch, ..Answer::default() }
+}
+
 impl CompiledBody for TalkBody {
     fn pin(&self) -> Pin {
         self.decl.pin()
     }
 
-    fn call(&self, name: &Name, _cx: &ActContext, _view: &dyn View, _input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        if self.decl.verbs.iter().any(|verb| verb.name == *name) {
-            // NEED[G50]: the names are declared first; the bodies follow.
-            Err(refuse(words::KEEPER_MISSING, format!("{name} waits for the keeper of the core's kinds of a conversation")))
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let call = Call { body: self, cx, view, core };
+        let is = |verb: &Name| name == verb;
+        if is(&verbs::TURN_POST) {
+            let args: PostArgs = self.args(name, cx, input)?;
+            kept::keep(&call, Ask::post(cx, &args)?)
+        } else if is(&verbs::TURN_ASK_AGAIN) {
+            kept::keep(&call, Ask::AskAgain(self.args::<AskAgainArgs>(name, cx, input)?))
+        } else if is(&verbs::STREAM_BEGIN) {
+            stream::begin(&call, self.args(name, cx, input)?)
+        } else if is(&verbs::STREAM_APPEND) {
+            stream::append(&call, self.args(name, cx, input)?)
+        } else if is(&verbs::STREAM_FINISH) {
+            stream::end_by_its_writer(&call, self.args(name, cx, input)?, crate::forms::End::Complete)
+        } else if is(&verbs::STREAM_CANCEL) {
+            stream::end_by_its_writer(&call, self.args(name, cx, input)?, crate::forms::End::Incomplete)
+        } else if is(&verbs::STREAM_END_IDLE) {
+            stream::end_idle(&call, input)
+        } else if is(&verbs::HEAD_MOVE) {
+            kept::keep(&call, Ask::HeadMove(self.args::<HeadMoveArgs>(name, cx, input)?))
+        } else if is(&verbs::SESSION_CLOSE) {
+            kept::keep(&call, Ask::SessionClose(self.args::<SessionCloseArgs>(name, cx, input)?))
+        } else if is(&verbs::ROOM_LINK_ORIGIN) {
+            kept::keep(&call, Ask::LinkOrigin(self.args::<LinkOriginArgs>(name, cx, input)?))
+        } else if is(&verbs::READ_ROOM) {
+            let args: ReadRoomArgs = self.args(name, cx, input)?;
+            crate::room_pages::served_page_rows(args.rows.map(u64::from), crate::room_pages::ROOM_PAGE_ROWS_MAX, crate::room_pages::ROOM_PAGE_ROWS_MAX as i64).map_err(|refused| refuse(words::PAGE_REFUSED, refused.reason().into()))?;
+            kept::keep(&call, Ask::Read(args.room))
+        } else if is(&verbs::READ_THREAD) {
+            kept::keep(&call, Ask::Read(self.args::<ReadThreadArgs>(name, cx, input)?.room))
+        } else if is(&verbs::READ_REPLIES) {
+            kept::keep(&call, Ask::Read(self.args::<ReadRepliesArgs>(name, cx, input)?.room))
+        } else if is(&verbs::READ_TURN) {
+            kept::keep(&call, Ask::Read(self.args::<ReadTurnArgs>(name, cx, input)?.room))
+        } else if is(&verbs::READ_SPAN) {
+            kept::keep(&call, Ask::Read(self.args::<ReadSpanArgs>(name, cx, input)?.room))
+        } else if is(&verbs::READ_TURN_MODELS) {
+            kept::keep(&call, Ask::Read(self.args::<ReadTurnModelsArgs>(name, cx, input)?.room))
+        } else if is(&verbs::BOARD_SECTION) {
+            // The reader's room, its recent turns as references. The request is read as the board's form; the rows
+            // are turns, which no pack can read before the keeper.
+            // NEED[G50]: the section's rows. Today no turn exists in any vault, and the section says so: no row.
+            let _request: board_section::SectionRequest = self.args(name, cx, input)?;
+            Ok(done(&board_section::SectionAnswer::default(), Batch::new()))
         } else {
             Err(no_entry(name))
         }

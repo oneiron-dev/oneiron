@@ -18,6 +18,7 @@ pub mod names {
     pub const STREAM_END_ARGS: Name = Name::new("talk.form.stream_end_args");
     pub const STREAM_SEEN: Name = Name::new("talk.form.stream_seen");
     pub const ARMED: Name = Name::new("talk.form.armed");
+    pub const IDLE_ENDED: Name = Name::new("talk.form.idle_ended");
     pub const HEAD_MOVE_ARGS: Name = Name::new("talk.form.head_move_args");
     pub const HEAD_MOVED: Name = Name::new("talk.form.head_moved");
     pub const SESSION_CLOSE_ARGS: Name = Name::new("talk.form.session_close_args");
@@ -178,6 +179,13 @@ pub struct StreamSeen {
     pub bytes: u64,
     /// When the stream is ended as idle if no part follows.
     pub idle_at: Moment,
+}
+
+/// What the firing of a stream's deadline answers: the turn it wrote; `None` when the stream had ended or had
+/// taken a part since.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdleEnded {
+    pub turn: Option<Id>,
 }
 
 /// `talk.head.move`: this machine reads the branch that ends in `to` as the main line. `from` is the head the

@@ -75,7 +75,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::STREAM_FINISH, form::STREAM_END_ARGS, form::POSTED, Undo::Unstated, powers::POST),
         write(verbs::STREAM_CANCEL, form::STREAM_END_ARGS, form::POSTED, Undo::Unstated, powers::POST),
         // The job's firing, and nothing else: a person ends a stream with `finish` or `cancel`.
-        write(verbs::STREAM_END_IDLE, form::ARMED, form::POSTED, Undo::Unstated, verbs::STREAM_END_IDLE),
+        write(verbs::STREAM_END_IDLE, form::ARMED, form::IDLE_ENDED, Undo::Unstated, verbs::STREAM_END_IDLE),
         write(verbs::HEAD_MOVE, form::HEAD_MOVE_ARGS, form::HEAD_MOVED, Undo::ByVerb { verb: verbs::HEAD_MOVE }, powers::READ),
         // The next turn opens a new session: nothing brings the closed one back.
         write(verbs::SESSION_CLOSE, form::SESSION_CLOSE_ARGS, form::SESSION_CLOSED, Undo::Unstated, powers::POST),
