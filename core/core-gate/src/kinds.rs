@@ -76,6 +76,7 @@ pub fn kinds() -> Vec<KindDecl> {
     vec![
         KindDecl::new(KIND_RECEIPT, TABLE_RECEIPT, Shape::Table),
         KindDecl::new(crate::commit::KIND_RECEIPT_SIGNATURE, crate::commit::TABLE_RECEIPT_SIGNATURE, Shape::Table),
+        KindDecl::new(crate::commit::KIND_RECEIPT_PLACE_OPENING, crate::commit::TABLE_RECEIPT_PLACE_OPENING, Shape::Table),
         KindDecl::new(KIND_RECEIPT_OF_ARRIVAL, TABLE_RECEIPT_OF_ARRIVAL, Shape::Table)
             .stays_on_one_machine("a receive's own record of what it took in: sent on, each machine would receipt the other's for ever (card T21)"),
         KindDecl::new(KIND_RECEIPT_LINE, TABLE_RECEIPT_LINE, Shape::Table),

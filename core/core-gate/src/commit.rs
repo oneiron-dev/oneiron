@@ -68,7 +68,10 @@ pub(crate) use check::check_batch;
 pub(crate) use check::{Within, check_side_rows_over};
 pub(crate) use hook::hook_rows;
 pub use receipt::{ReceiptLine, every_receipt, read_receipt, receipt_as_seen, receipt_key};
-pub use receipt::{KIND_RECEIPT_SIGNATURE, ReceiptJudged, ReceiptSignature, TABLE_RECEIPT_SIGNATURE, read_receipt_signature, receipt_verdict, sign_receipt, verify_receipt};
+pub use receipt::{
+    KIND_RECEIPT_PLACE_OPENING, KIND_RECEIPT_SIGNATURE, PlaceOpening, ReceiptJudged, ReceiptSignature, TABLE_RECEIPT_PLACE_OPENING, TABLE_RECEIPT_SIGNATURE, read_receipt_signature,
+    receipt_verdict, sign_receipt, verify_receipt,
+};
 
 use crate::fold::{FoldOutcome, FoldStep};
 use crate::life::{ActMove, ActState, GATE_LIFE};
@@ -411,9 +414,8 @@ fn land_with_outcomes(
         let machine_key = crate::open::read_machine_key(&before).or_else(of_the_record).map(|key| core_secret::KeyHandle(key.id())).filter(|key| gate.keystore.holds(key));
         // The signature binds the lines that travel to the head (card T21): what every machine is sent.
         let travelling = receipt::travelling_lines_of(&receipt, &changed, &gate.tables.kinds);
-        if let Some((key, row)) = machine_key.and_then(|key| receipt::signature_row(&receipt, &travelling, &gate.keystore, &key, &stamp)) {
-            ops.push(Op::Put { key, row });
-        }
+        let signed = machine_key.map(|key| receipt::signature_rows(&receipt, &travelling, &gate.keystore, &key, &stamp)).unwrap_or_default();
+        ops.extend(signed.into_iter().map(|(key, row)| Op::Put { key, row }));
     }
 
     let change = Change { expects, ops };
