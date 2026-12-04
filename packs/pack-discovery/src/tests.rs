@@ -1,7 +1,7 @@
 //! The declaration's own checks: it validates with no body, its pin is stable, every name sits under the pack's,
 //! and the six files are pinned by the hash of their bytes.
 
-use crate::{PACK, declaration, files, kinds, watch_job};
+use crate::{PACK, declaration, files, kinds};
 use core_pack_api::{BodyForm, ContentHash};
 
 #[test]
@@ -16,12 +16,4 @@ fn the_declaration_validates_with_no_body_and_its_pin_is_stable() {
     let pinned: Vec<_> = d.files.iter().map(|f| (f.path.as_str(), f.hash, f.len)).collect();
     let bytes: Vec<_> = files::ALL.iter().map(|(path, bytes)| (*path, ContentHash::of(bytes), bytes.len() as u64)).collect();
     assert_eq!(pinned, bytes, "six files, each pinned by the hash of its bytes");
-}
-
-/// The day G22 lands this test turns: a bodyless pack that declares the watch is refused today.
-#[test]
-fn a_bodyless_pack_that_declares_the_watch_is_refused_today_need_g22() {
-    let mut d = declaration();
-    d.jobs = vec![watch_job()];
-    assert_eq!(core_pack::validate(&d).map_err(|r| r.word), Err(core_pack::words::NOTHING_RUNS_IT));
 }

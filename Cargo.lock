@@ -3368,9 +3368,12 @@ name = "pack-discovery"
 version = "0.0.1"
 dependencies = [
  "core-gate",
+ "core-grant",
  "core-pack",
  "core-pack-api",
+ "core-schedule",
  "core-vault",
+ "postcard",
  "proofs-host",
 ]
 
