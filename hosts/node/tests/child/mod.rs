@@ -182,3 +182,27 @@ fn a_process_the_child_started_ends_with_its_lease() {
     }
     assert!(gone(started), "the child's own process ended with the lease");
 }
+
+/// The promise of the organ port (J5): the host's `OrganRunner` starts a declared build under the judged Grant and
+/// budget, holds the lease so the organ runs on after the start, and hands the lease to its caller; a build the host
+/// did not declare starts nothing; a revoke of the Grant ends the organ.
+#[test]
+fn the_organ_port_starts_a_declared_build_and_hands_over_its_lease() {
+    use core_pack::{OrganBuild, OrganRunner};
+    use host_node::child::OrganStarter;
+    let cat = pinned("/bin/cat", &[]);
+    let supervisor = Supervisor::new(vec![cat.clone()], vec![Fence::process()]);
+    let judged = organ(&cat, "a", 10_000, 1 << 20);
+    let build = OrganBuild { platform: "x86_64-unknown-linux-gnu".into(), hash: cat.hash, bytes: 0 };
+    let starter = OrganStarter::new(&supervisor, PROCESS_FENCE, judged.grant, judged.budget.clone());
+    starter.start(&build).expect("a declared build starts");
+    let mut lease = starter.lease().expect("the lease of the organ it started");
+    assert_eq!(lease.step(b"a request of the organ's").expect("the organ answers"), b"a request of the organ's");
+    let unknown = OrganBuild { hash: ContentHash::of(b"no such build"), ..build };
+    let starter = OrganStarter::new(&supervisor, PROCESS_FENCE, judged.grant, judged.budget.clone());
+    assert_eq!(starter.start(&unknown).err().expect("refused").word, CHILD_BUILD_NOT_DECLARED);
+    assert!(starter.lease().is_none());
+    let pid = lease.process_id();
+    assert_eq!(supervisor.revoke(&judged.grant), 1);
+    assert!(gone(pid));
+}

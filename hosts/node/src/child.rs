@@ -404,6 +404,39 @@ impl Supervisor {
     }
 }
 
+/// The host's [`core_pack::OrganRunner`] for one judged call (J5): it starts the organ's build behind the fence
+/// `fence` under the Grant and the budget the Gate judged, and holds the lease it got, so the organ runs on after the
+/// start until the caller takes the lease ([`OrganStarter::lease`]) or drops this. It can NOT start a build the host
+/// did not declare, run behind a fence the host did not prove, or outlive a revoke of its Grant.
+pub struct OrganStarter<'a> {
+    supervisor: &'a Supervisor,
+    fence: Name,
+    grant: Id,
+    budget: ChildBudget,
+    lease: Mutex<Option<ChildLease>>,
+}
+
+impl<'a> OrganStarter<'a> {
+    pub fn new(supervisor: &'a Supervisor, fence: Name, grant: Id, budget: ChildBudget) -> OrganStarter<'a> {
+        OrganStarter { supervisor, fence, grant, budget, lease: Mutex::new(None) }
+    }
+
+    /// The lease of the organ it started; `None` when none started.
+    pub fn lease(self) -> Option<ChildLease> {
+        self.lease.into_inner().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl core_pack::OrganRunner for OrganStarter<'_> {
+    /// Starts `build` (named by its pin) as an organ; a second start ends the organ of the first.
+    fn start(&self, build: &core_pack::OrganBuild) -> Result<(), Refusal> {
+        let (fence, budget) = (self.fence.clone(), self.budget.clone());
+        let lease = self.supervisor.start(&ChildSpec { policy: ChildPolicy::Organ, build: build.hash, fence, grant: self.grant, budget })?;
+        *self.lease.lock().unwrap_or_else(PoisonError::into_inner) = Some(lease);
+        Ok(())
+    }
+}
+
 /// The two threads of a child's pipe: the writer of its requests, and the reader of the one answer a request waits
 /// on (it reads nothing while none waits).
 struct Pipe {
