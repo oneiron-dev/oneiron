@@ -201,16 +201,18 @@ fn follow_switches(gate: &mut Gate, pass: &mut Pass<'_>, jobs: &Register<JobDecl
     }
     let view = gate.store.snapshot();
     let switched = jobs.iter().map(|j| &j.what).filter(|j| j.switch.is_some());
-    let followed = in_force_at_vault(gate, &view, switched).and_then(|in_force| {
-        core_schedule::follow_switches(&view, jobs, &in_force, &vault_arming(gate, pass), home_in_force(gate, &view))
-    });
+    let in_force = match in_force_at_vault(gate, &view, switched) {
+        Ok(in_force) => in_force,
+        Err(r) => return pass.refuse(r),
+    };
+    let (batch, refused) = core_schedule::follow_switches(&view, jobs, &in_force, &vault_arming(gate, pass), home_in_force(gate, &view));
     drop(view);
-    match followed {
-        Ok(batch) if batch.wants.is_empty() => {}
-        Ok(batch) => match land(gate, CoreCommit::new(gate, core_schedule::KIND_DUE, b"switches").batch(batch), pass.times) {
-            Ok(done) => pass.landed(done),
-            Err(r) => pass.refuse(r),
-        },
+    refused.into_iter().for_each(|r| pass.refuse(r));
+    if batch.wants.is_empty() {
+        return;
+    }
+    match land(gate, CoreCommit::new(gate, core_schedule::KIND_DUE, b"switches").batch(batch), pass.times) {
+        Ok(done) => pass.landed(done),
         Err(r) => pass.refuse(r),
     }
 }
@@ -412,8 +414,9 @@ fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl)
     let hold = match paid.then(|| paid_hold(gate, item, job, act, work, pass.times)).transpose() {
         Ok(hold) => hold,
         // SC-7 as the door's judgement finds it (a pack's own job names no Grant in its row): the pack lost the
-        // power. Nothing is held, the report says why, and the Schedule's row is refused as the Grant's loss.
-        Err(r) if r.word == core_grant::words::MISSING_POWER => {
+        // power. Nothing is held, the report says why, and the Schedule's row is refused as the Grant's loss. Need
+        // G22: a declared call that is not the one the firing would make is refused the same way, not every tick.
+        Err(r) if r.word == core_grant::words::MISSING_POWER || r.word == core_schedule::words::CALL_NOT_DECLARED => {
             pass.refuse(r);
             return refuse_row(gate, pass, item, act);
         }
@@ -612,7 +615,11 @@ fn armer_holds_power(gate: &Gate, item: &DueItem, job: &JobDecl, now: Moment) ->
         Some(place) => core_grant::Reach::At(*place),
         None => core_grant::Reach::Vault,
     };
-    let chain = core_scope::ParentChain::alone(place);
+    // The project's real chain, as `schedule.arm` judged it: a Grant at a parent project still reaches.
+    let chain = match place.project {
+        core_rows::scope::Axis::One(project) => core_project::parent_chain(&gate.store.snapshot(), core_project::ProjectId(project)).unwrap_or_else(|_| core_scope::ParentChain::alone(place)),
+        core_rows::scope::Axis::Whole => core_scope::ParentChain::alone(place),
+    };
     let person = core_decls::grant::Holder::person(armer.who);
     core_grant::judge_with(&person, power, &reach, &f.grant, f.role_table(), &f.people, &chain, now).into_result().is_ok()
 }

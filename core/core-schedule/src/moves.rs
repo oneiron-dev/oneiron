@@ -100,22 +100,30 @@ pub fn switched_on(job: &JobDecl, in_force: &InForce) -> bool {
 
 /// Need COACH-JOB-SWITCH, once a tick: every due row of a job whose switch is off in force is disarmed, and a job
 /// the core arms by itself whose switch is on and that has no row here is armed (as [`arm_jobs_in_force`] would at
-/// `open`). Jobs without a switch are not looked at. Nothing fires and no body is called to learn a switch.
-pub fn follow_switches(view: &dyn View, jobs: &Register<JobDecl>, in_force: &InForce, arming: &Arming, home_machine: bool) -> Result<Batch, Refusal> {
+/// `open`). Jobs without a switch are not looked at. Nothing fires and no body is called to learn a switch. Each job
+/// stands alone: a job whose arming is refused (its refusal is in the list) keeps no other job from being disarmed.
+pub fn follow_switches(view: &dyn View, jobs: &Register<JobDecl>, in_force: &InForce, arming: &Arming, home_machine: bool) -> (Batch, Vec<Refusal>) {
     let mut batch = Batch::new();
+    let mut refused = Vec::new();
     for job in jobs.iter().map(|d| &d.what).filter(|job| job.switch.is_some()) {
-        if switched_on(job, in_force) {
-            if armed_when_in_force(job, home_machine, in_force) && find(view, &DueKey::new(job.name.clone(), None))?.is_none() {
-                batch = batch.and(arm_with_zones(view, job, None, None, in_force, arming, &NO_ZONE)?);
+        let followed = if switched_on(job, in_force) {
+            match find(view, &DueKey::new(job.name.clone(), None)) {
+                Ok(None) if armed_when_in_force(job, home_machine, in_force) => arm_with_zones(view, job, None, None, in_force, arming, &NO_ZONE),
+                Ok(_) => Ok(Batch::new()),
+                Err(r) => Err(r),
             }
-            continue;
-        }
-        for (bytes, _) in view.scan(&TABLE_DUE, &job_prefix(&job.name)) {
-            let key = DueKey::parse(&bytes).ok_or_else(unreadable)?;
-            batch = batch.and(disarm(view, &key, arming.now)?);
+        } else {
+            view.scan(&TABLE_DUE, &job_prefix(&job.name)).into_iter().try_fold(Batch::new(), |b, (bytes, _)| {
+                let key = DueKey::parse(&bytes).ok_or_else(unreadable)?;
+                Ok(b.and(disarm(view, &key, arming.now)?))
+            })
+        };
+        match followed {
+            Ok(part) => batch = batch.and(part),
+            Err(r) => refused.push(r),
         }
     }
-    Ok(batch)
+    (batch, refused)
 }
 
 fn arm_new(
