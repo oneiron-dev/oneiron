@@ -746,8 +746,31 @@ impl PolicyRead {
     /// read: this build cannot know which points left. The capsule is not consumed by the refusal; it opens once a
     /// policy that covers its point is in force.
     pub(crate) fn reads(&self, class: CapsuleClass, point: &crate::envelope::CapsulePoint) -> bool {
-        Policy::read(&self.value, &rule::catalogue_facts())
-            .is_ok_and(|policy| policy.payload_cipher.read.contains(&point.cipher) && covered(&point.list, point.epoch, point.epoch, policy.class(class).coverage()))
+        self.covers(class, point, true)
+    }
+
+    /// True when the policy in force reads the capsule `registration` stands for under "read" ALONE: its list at
+    /// its object epoch stands under a span of "read" of its class, and its payload cipher is among those read.
+    /// False for a point that stands under "leaving" only (it opens while the window is open and must be wrapped
+    /// again before the window closes), for a point under neither, and under a value that is no readable policy.
+    /// It reads the registration's stated point and nothing else: it opens nothing, needs no key, and cannot tell a
+    /// registration that lies about its capsule ([`crate::in_inventory`] checks one against its capsule's header).
+    pub fn reads_under_read_alone(&self, registration: &crate::Registration) -> bool {
+        let point = crate::envelope::CapsulePoint {
+            list: registration.list.iter().map(|algorithm| AlgorithmId(*algorithm)).collect(),
+            epoch: registration.epoch,
+            cipher: SuiteId(registration.cipher),
+        };
+        self.covers(crate::inventory::wire_class(registration.class), &point, false)
+    }
+
+    /// The one coverage check: the point under "read", or under "read" and "leaving" together.
+    fn covers(&self, class: CapsuleClass, point: &crate::envelope::CapsulePoint, with_leaving: bool) -> bool {
+        Policy::read(&self.value, &rule::catalogue_facts()).is_ok_and(|policy| {
+            let of_class = policy.class(class);
+            let leaving = of_class.leaving.iter().filter(|_| with_leaving);
+            policy.payload_cipher.read.contains(&point.cipher) && covered(&point.list, point.epoch, point.epoch, of_class.read.iter().chain(leaving))
+        })
     }
 
     /// What a capsule of `class` is sealed under, or why the seal waits. A public key is sealed to only when the

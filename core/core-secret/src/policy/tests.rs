@@ -600,6 +600,27 @@ fn a_capsule_in_an_exchange_this_build_does_not_open_is_refused_at_the_reader_be
     assert!(crate::Envelope::from_bytes(framed(&today.as_bytes()[1 + 16 + 4..])).is_some());
 }
 
+/// The Gate's join asks which live capsules the window must wrap again: a registration whose point stands under
+/// "leaving" alone still opens and is NOT under "read" alone; once wrapped at the new epoch it is. A registration
+/// is found by the public id of its capsule's bytes, and under a value that is no readable policy nothing is read.
+#[test]
+fn a_registration_under_leaving_alone_is_not_under_read_alone() {
+    let to = Keystore::in_memory().receiving_key().unwrap();
+    let default = Policy::default_of_the_build();
+    let again = || class(two(), A, &[(A, 2, 2)], &[(A, 1, 1)]);
+    let window = Policy { classes: [next(&default).classes[0].clone(), again(), again()], ..next(&default) };
+    let open = policy_read(&machine(&Chain::new().then("window", window).heard()));
+    let first = PolicyRead::never_changed();
+    let sealed = |read: &PolicyRead| seal_for_machine(read, &to, T, b"thing", b"plain").unwrap().sealed().unwrap().into_parts();
+    let ((at_1, of_1), (at_2, of_2)) = (sealed(&first), sealed(&open));
+    assert_eq!((crate::capsule_id(&at_1), crate::capsule_id(&at_2)), (of_1.capsule, of_2.capsule));
+    assert!(first.reads_under_read_alone(&of_1), "revision 1 reads its own point");
+    assert_eq!(at_1.every_capsule_point(&|point| open.reads(CapsuleClass::BetweenYourMachines, point)), Some(true), "the leaving point still opens");
+    assert!(!open.reads_under_read_alone(&of_1), "and is not under read alone: the window wraps it again");
+    assert!(open.reads_under_read_alone(&of_2));
+    assert!(!PolicyRead { value: Value::Absent, ..open }.reads_under_read_alone(&of_2));
+}
+
 /// The promise of condition 5 at the open: a point that left does not open again, and the refusal comes before a
 /// private key is derived. While the window is open a capsule of the leaving point still opens; after the close
 /// it does not, although the same list is written and opens at the new epoch. A capsule of a revision this
