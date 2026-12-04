@@ -171,5 +171,6 @@ fn decode_message(message: &Value, skipped: &mut HistorySkips) -> Option<History
         said_by: None,
         tools,
         alias: None,
+        model: None,
     })
 }

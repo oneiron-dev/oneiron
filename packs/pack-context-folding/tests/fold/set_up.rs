@@ -8,7 +8,7 @@ use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
 use pack_context_folding::forms::{FoldKind, FoldList, ListArgs, MarkArgs, Marked};
 use pack_context_folding::verbs;
-use pack_notes::forms::{PutArgs, PutOutput};
+use proofs_test_client::forms::{PutArgs, PutOutput};
 use core_pack_api::Declaration;
 use proofs_host::{Build, Vault};
 
@@ -38,10 +38,10 @@ pub fn vault() -> Vault {
 pub fn vault_with(add: impl FnOnce(Build) -> Build, first: &[Declaration]) -> Vault {
     let build = add(Build::default()
         .with_pack(pack_context_board::declaration(), pack_context_board::body())
-        .with_pack(pack_notes::declaration(), pack_notes::body())
+        .with_pack(proofs_test_client::declaration(), proofs_test_client::body())
         .with_pack(pack_context_folding::declaration(), pack_context_folding::body()));
     let mut vault = Vault::open(build);
-    for declaration in first.iter().cloned().chain([pack_context_board::declaration(), pack_notes::declaration(), pack_context_folding::declaration()]) {
+    for declaration in first.iter().cloned().chain([pack_context_board::declaration(), proofs_test_client::declaration(), pack_context_folding::declaration()]) {
         vault.install(&declaration);
     }
     vault
@@ -49,7 +49,7 @@ pub fn vault_with(add: impl FnOnce(Build) -> Build, first: &[Declaration]) -> Va
 
 /// The Owner writes one turn of the log at `place`; its key.
 pub fn turn(vault: &mut Vault, text: &str, place: Place) -> RowKey {
-    let put: PutOutput = vault.owner(pack_notes::verbs::PUT, &PutArgs { text: text.to_string() }, place);
+    let put: PutOutput = vault.owner(proofs_test_client::verbs::PUT, &PutArgs { text: text.to_string() }, place);
     record_key(RecordId(put.note))
 }
 

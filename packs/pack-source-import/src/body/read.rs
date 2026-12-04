@@ -2,9 +2,10 @@
 //! the check of an archive. Every read is cut to the call's place; the view decides what the reader is given.
 
 use super::run::{FIELD_FORM, FIELD_ITEM, FIELD_ORIGINAL, FIELD_ORIGINAL_LEN, FORM_TURNS};
-use super::{Act, BatchRow, SourceRow, adapters, document_key, done, refuse};
+use super::adapters::StoredTurn;
+use super::{Act, BatchRow, SourceRow, adapters, document_key, done, refuse, turn_segment};
 use core_pack_api::base::hex;
-use crate::forms::{ArchiveChecked, BatchSeen, DocumentSeen, FoundCall, ItemSeen, ItemState, OkfWritten, Read, ReadAnswer, SegmentSeen, SourceSeen, Turn, TurnsSeen, UploadNamed};
+use crate::forms::{ArchiveChecked, BatchSeen, DocumentSeen, FoundCall, ItemSeen, ItemState, OkfWritten, Pair, PairsSeen, Read, ReadAnswer, SegmentSeen, SourceSeen, Turn, TurnsSeen, UploadNamed, VersionSeen, VersionsSeen};
 use crate::okf_form::{OkfRow, bundle_zip};
 use crate::normalized::{docs_extraction_id, docs_semantic_segments};
 use crate::{kinds, words};
@@ -22,6 +23,60 @@ fn document(act: &Act, id: Id) -> Result<(Row, EntityBody), Refusal> {
         Some((body, row)) => Ok((row, body)),
         None => refuse(words::NO_SUCH_DOCUMENT, "no document with that id at this place"),
     }
+}
+
+/// A document landed from turns, with the stored form of its newest version's turns (its original's bytes).
+pub(super) fn stored_of(act: &Act, id: Id) -> Result<(Row, EntityBody, Vec<u8>), Refusal> {
+    let (row, body) = document(act, id)?;
+    let original = (body.fields.get(FIELD_FORM).is_some_and(|form| form == FORM_TURNS)).then(|| Some((hex::decode::<32>(body.fields.get(FIELD_ORIGINAL)?)?, body.fields.get(FIELD_ORIGINAL_LEN)?.parse::<u64>().ok()?))).flatten();
+    let Some((hash, len)) = original else { return refuse(words::NO_SUCH_DOCUMENT, "that document was not landed from turns") };
+    let bytes = act.core.read_blob(act.view, &document_key(id), &BlobHash(hash), ByteRange { from: 0, len })?;
+    Ok((row, body, bytes))
+}
+
+/// The turns of a document landed from turns, each with its segment id and the model its side list states.
+fn turns(act: &Act, id: Id) -> Result<(Row, Vec<Turn>), Refusal> {
+    let (row, body, bytes) = stored_of(act, id)?;
+    let stored: Vec<StoredTurn> = postcard::from_bytes(&bytes).or_else(|_| refuse(words::NO_SUCH_DOCUMENT, "the document's turns do not read"))?;
+    let page = body.fields.get(FIELD_ITEM).cloned().unwrap_or_else(|| hex::encode(&id.to_stored()));
+    let models: BTreeMap<String, String> = act.landed(id).map(|landed| landed.models.into_iter().collect()).unwrap_or_default();
+    let turns = stored.into_iter().enumerate().map(|(n, turn)| {
+        let segment = turn_segment(&page, n as u32);
+        Turn { speaker: turn.speaker.into_owned(), at_ms: turn.at_ms, text: turn.text.into_owned(), model: models.get(&segment).cloned(), segment }
+    });
+    Ok((row, turns.collect()))
+}
+
+/// A slash command the owner typed with its arguments (`/model <name>`, `/compact <words>`), which a history's
+/// decoder lands as an owner's turn (`history/claude_code.rs`, `typed_command`): no answer to a reply, so an exchange
+/// passes over it. A path (`/etc/hosts is wrong`) is words.
+fn typed_command(text: &str) -> bool {
+    let first = text.split_whitespace().next().unwrap_or("");
+    first.len() > 1 && first.starts_with('/') && first[1..].chars().all(|c| c.is_ascii_alphanumeric() || "-_:".contains(c))
+}
+
+/// The exchanges of a history: an owner's turn (`user`), the person's reply (the last `assistant` turn before the
+/// owner speaks again) and the owner's next turn. A turn of anyone else (a delegating agent, a member) ends an
+/// exchange without a next turn: the person's reply was not answered by the owner.
+fn pairs(turns: &[Turn]) -> Vec<Pair> {
+    let (mut pairs, mut asked, mut said): (Vec<Pair>, Option<&Turn>, Option<&Turn>) = (Vec::new(), None, None);
+    let pair = |asked: &Turn, said: &Turn, next: Option<&Turn>| Pair { asked: asked.segment.clone(), said: said.segment.clone(), next: next.map(|next| next.segment.clone()), model: said.model.clone() };
+    for turn in turns {
+        match turn.speaker.as_str() {
+            "user" if typed_command(&turn.text) => {}
+            "user" => {
+                pairs.extend(asked.zip(said).map(|(asked, said)| pair(asked, said, Some(turn))));
+                (asked, said) = (Some(turn), None);
+            }
+            "assistant" => said = asked.map(|_| turn),
+            _ => {
+                pairs.extend(asked.zip(said).map(|(asked, said)| pair(asked, said, None)));
+                (asked, said) = (None, None);
+            }
+        }
+    }
+    pairs.extend(asked.zip(said).map(|(asked, said)| pair(asked, said, None)));
+    pairs
 }
 
 /// `import.read`.
@@ -75,12 +130,16 @@ pub(crate) fn read(act: &Act, args: Read) -> Result<Answer, Refusal> {
             ReadAnswer::Found(found.into_iter().map(|(_, row)| FoundCall { turn: row.turn, tool: row.tool }).collect())
         }
         Read::Turns { document: id } => {
-            let (row, body) = document(act, id)?;
-            let original = (body.fields.get(FIELD_FORM).is_some_and(|form| form == FORM_TURNS)).then(|| Some((hex::decode::<32>(body.fields.get(FIELD_ORIGINAL)?)?, body.fields.get(FIELD_ORIGINAL_LEN)?.parse::<u64>().ok()?))).flatten();
-            let Some((hash, len)) = original else { return refuse(words::NO_SUCH_DOCUMENT, "that document was not landed from turns") };
-            let bytes = act.core.read_blob(act.view, &document_key(id), &BlobHash(hash), ByteRange { from: 0, len })?;
-            let turns: Vec<Turn> = postcard::from_bytes(&bytes).or_else(|_| refuse(words::NO_SUCH_DOCUMENT, "the document's turns do not read"))?;
+            let (row, turns) = turns(act, id)?;
             ReadAnswer::Turns(TurnsSeen { document: id, turns, imported_by: row.stamp.who, imported_at: row.stamp.when })
+        }
+        Read::Pairs { document: id } => ReadAnswer::Pairs(PairsSeen { document: id, pairs: pairs(&turns(act, id)?.1) }),
+        Read::Versions { document: id } => {
+            let count = turns(act, id)?.1.len() as u32;
+            let kept = act.landed(id).map(|landed| landed.versions).unwrap_or_default();
+            // A document landed before versions were kept is its first version.
+            let versions = if kept.is_empty() { vec![VersionSeen { version: 1, batch: None, turns: count }] } else { kept.into_iter().zip(1..).map(|(kept, version)| VersionSeen { version, batch: Some(kept.batch), turns: kept.turns }).collect() };
+            ReadAnswer::Versions(VersionsSeen { document: id, versions })
         }
     };
     done(&answer, Batch::new())

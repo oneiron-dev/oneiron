@@ -646,6 +646,7 @@ fn day_message(id: &str, message: &Value, skipped: &mut HistorySkips) -> Option<
         said_by: Some(speaker.map_or_else(|| UNKNOWN_SPEAKER.to_owned(), said_by)),
         tools: Vec::new(),
         alias: None,
+        model: None,
     })
 }
 

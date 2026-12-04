@@ -41,10 +41,10 @@ pub fn vault() -> Vault {
     let mut vault = Vault::open(
         Build::default()
             .with_pack(declaration(), body())
-            .with_pack(pack_notes::declaration(), pack_notes::body())
+            .with_pack(proofs_test_client::declaration(), proofs_test_client::body())
             .with_pack(board_caller::declaration(), board_caller::BoardCaller),
     );
-    vault.install(&pack_notes::declaration());
+    vault.install(&proofs_test_client::declaration());
     vault.install(&board_caller::declaration());
     vault.install(&declaration());
     vault
@@ -52,7 +52,7 @@ pub fn vault() -> Vault {
 
 /// The Owner's note at `place`: the row an item is about.
 pub fn note(vault: &mut Vault, text: &str, place: Place) -> RowKey {
-    let put: pack_notes::forms::PutOutput = vault.owner(pack_notes::verbs::PUT, &pack_notes::forms::PutArgs { text: text.into() }, place);
+    let put: proofs_test_client::forms::PutOutput = vault.owner(proofs_test_client::verbs::PUT, &proofs_test_client::forms::PutArgs { text: text.into() }, place);
     record_key(RecordId(put.note))
 }
 

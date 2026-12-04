@@ -14,25 +14,25 @@ use core_pack_api::rows::store::RowKey;
 use core_grant::fold::TakeBack;
 use core_grant::{GrantId, Reach};
 use core_secret::KeyHandle;
-use pack_notes::forms::{ArchiveArgs, ArchiveOutput, PutArgs, PutOutput};
+use proofs_test_client::forms::{ArchiveArgs, ArchiveOutput, PutArgs, PutOutput};
 use proofs_host::{Build, Vault, done, refused};
 
 /// The build of these tests: the core, the notes pack and the pack that hears it.
 pub fn build() -> Build {
-    Build::default().with_pack(pack_notes::declaration(), pack_notes::body()).with_pack(labels::declaration(), labels::body())
+    Build::default().with_pack(proofs_test_client::declaration(), proofs_test_client::body()).with_pack(labels::declaration(), labels::body())
 }
 
 /// A rooted vault with both packs installed, each with the core's verb and one tick.
 fn vault() -> Vault {
     let mut vault = Vault::open(build());
-    vault.install(&pack_notes::declaration());
+    vault.install(&proofs_test_client::declaration());
     vault.install(&labels::declaration());
     vault
 }
 
 /// A note written through the notes pack's verb, by the Owner (`None`) or a person: the key of its row.
 pub fn put(vault: &mut Vault, who: Option<KeyHandle>, text: &str) -> RowKey {
-    let put: PutOutput = vault.done_by(who, pack_notes::verbs::PUT, &PutArgs { text: text.to_string() }, home());
+    let put: PutOutput = vault.done_by(who, proofs_test_client::verbs::PUT, &PutArgs { text: text.to_string() }, home());
     record_key(RecordId(put.note))
 }
 
@@ -66,7 +66,7 @@ fn switch(vault: &mut Vault, verb: Name) {
 
 #[test]
 fn a_note_written_through_the_notes_packs_verb_is_heard_at_the_next_tick_and_labelled_once() {
-    assert_eq!(labels::HEARD_KIND, pack_notes::kinds::NOTE, "the kind is spelt as the notes pack publishes it");
+    assert_eq!(labels::HEARD_KIND, proofs_test_client::kinds::NOTE, "the kind is spelt as the notes pack publishes it");
     let mut vault = vault();
     let note = put(&mut vault, None, "buy seeds");
     assert!(labels_of(&mut vault).is_empty(), "nothing is labelled before a tick");
@@ -107,7 +107,7 @@ fn a_note_a_second_person_archived_is_told_to_labels_and_its_label_is_dropped() 
     vault.ticks(8);
     assert_eq!(keys(&labels_of(&mut vault)), vec![kept.key.clone(), archived.key.clone()]);
     let note = Id::from_stored(&archived.key).expect("a note's key is its id");
-    let _: ArchiveOutput = vault.done_by(Some(ben.key), pack_notes::verbs::ARCHIVE, &ArchiveArgs { note }, home());
+    let _: ArchiveOutput = vault.done_by(Some(ben.key), proofs_test_client::verbs::ARCHIVE, &ArchiveArgs { note }, home());
     assert_eq!(heard_in(&vault.ticks(8)), 1, "the archive is told, once");
     assert_eq!(keys(&labels_of(&mut vault)), vec![kept.key], "the archived note's label is gone, the other stays");
 }
@@ -158,7 +158,7 @@ fn a_note_at_a_place_the_labels_pack_may_not_read_is_not_told_to_it() {
     vault.done_or_confirmed(taken, &Name::new("grant.take_back"));
     vault.give(pack, None, &[powers::WORK], Reach::Vault);
     vault.give(pack, None, &[powers::READ], Reach::At(home()));
-    let out_of_reach: PutOutput = vault.owner(pack_notes::verbs::PUT, &PutArgs { text: "elsewhere".to_string() }, elsewhere);
+    let out_of_reach: PutOutput = vault.owner(proofs_test_client::verbs::PUT, &PutArgs { text: "elsewhere".to_string() }, elsewhere);
     let second = put(&mut vault, None, "at home again");
     vault.ticks(8);
     let labelled = keys(&labels_of(&mut vault));
@@ -233,7 +233,7 @@ fn seventy_notes_are_more_than_one_stretch_and_every_one_is_labelled_in_order() 
 #[ignore = "a pack that hears is told nothing of the rows written before it came into force, and a hearing job cannot ask for them: line NEED-NOW U-3 for the lead"]
 fn notes_written_before_the_pack_was_installed_are_told_to_it_at_its_first_tick() {
     let mut vault = Vault::open(build());
-    vault.install(&pack_notes::declaration());
+    vault.install(&proofs_test_client::declaration());
     let notes: Vec<Vec<u8>> = (0..2).map(|n| put(&mut vault, None, &format!("an older note {n}")).key).collect();
     vault.install(&labels::declaration());
     vault.ticks(8);

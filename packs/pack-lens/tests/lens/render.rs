@@ -15,7 +15,7 @@ use pack_lens::wire::atom::{LensAtom, LensNode};
 use pack_lens::wire::self_ui::{ButtonControl, SelfUiAction, SelfUiControl};
 use pack_lens::wire::wire_ids::{LensAtomId, SelfUiActionId, SelfUiControlId};
 use pack_lens::{builtin, keys, verbs};
-use pack_notes::forms::{ArchiveArgs, ListArgs, NoteSeen};
+use proofs_test_client::forms::{ArchiveArgs, ListArgs, NoteSeen};
 use proofs_host::{Build, Vault, decode, done, refused};
 
 fn hex(bytes: &[u8]) -> String {
@@ -74,12 +74,12 @@ fn lens_action_resolve_answers_one_verb_call_for_a_button_and_a_clicker_whose_gr
     let note_id = core_pack_api::base::fingerprint::Id::from_stored(&row.key).expect("a record's key is its stored id");
     let button = ButtonControl { id: SelfUiControlId::new("archive-control").expect("an id"), label: text("Archive"), action: SelfUiAction { command: SelfUiActionId::new("archive_note").expect("a command"), args: Vec::new() } };
     let control = LensNode::with_fallback_text(LensAtomId::new("archive").expect("an id"), LensAtom::SelfUi(SelfUiControl::Button(button)), text("Archive"));
-    let action = ActionDecl { command: "archive_note".into(), verb: pack_notes::verbs::ARCHIVE, input: encoded(&ArchiveArgs { note: note_id }) };
+    let action = ActionDecl { command: "archive_note".into(), verb: proofs_test_client::verbs::ARCHIVE, input: encoded(&ArchiveArgs { note: note_id }) };
     let lens = file("ledger", tree(section("root", "Notes", vec![control])), Vec::new(), vec![action]);
     let version = propose(&mut vault, home(), &lens).version;
     // Carla may draw the lens and resolve its actions; her Grant lacks the notes pack's archive.
     let carla = vault.let_in("Carla", None);
-    vault.give(Holder::person(carla.person), None, &[verbs::RENDER, verbs::ACTION_RESOLVE, core_pack_api::decls::grant::powers::READ, pack_notes::verbs::LIST], Reach::At(home()));
+    vault.give(Holder::person(carla.person), None, &[verbs::RENDER, verbs::ACTION_RESOLVE, core_pack_api::decls::grant::powers::READ, proofs_test_client::verbs::LIST], Reach::At(home()));
 
     // The card shows her the button.
     let drawn: Rendered = decode(&done(vault.call_as(&carla.key, verbs::RENDER, &render_version(version), home()), &verbs::RENDER).0);
@@ -89,8 +89,8 @@ fn lens_action_resolve_answers_one_verb_call_for_a_button_and_a_clicker_whose_gr
     let event = serde_json::json!({ "cardId": "ledger", "elementId": "archive", "actionId": "archive_note", "occurredAt": 0 }).to_string();
     let resolve = ActionArgs { what: RenderWhat::Version(version), event, saw: drawn.fingerprint };
     let action: Action = decode(&done(vault.call_as(&carla.key, verbs::ACTION_RESOLVE, &resolve, home()), &verbs::ACTION_RESOLVE).0);
-    assert_eq!((action.verb.clone(), action.input.clone()), (pack_notes::verbs::ARCHIVE, encoded(&ArchiveArgs { note: note_id })));
-    let listed = |vault: &mut Vault| -> Vec<NoteSeen> { vault.owner(pack_notes::verbs::LIST, &ListArgs::default(), home()) };
+    assert_eq!((action.verb.clone(), action.input.clone()), (proofs_test_client::verbs::ARCHIVE, encoded(&ArchiveArgs { note: note_id })));
+    let listed = |vault: &mut Vault| -> Vec<NoteSeen> { vault.owner(proofs_test_client::verbs::LIST, &ListArgs::default(), home()) };
     assert_eq!(listed(&mut vault).len(), 1, "resolving archived nothing");
     // The host makes the call as the clicker: the Gate refuses Carla, and takes the Owner's.
     let frame = || ActInput { args: action.input.clone(), ..ActInput::default() };

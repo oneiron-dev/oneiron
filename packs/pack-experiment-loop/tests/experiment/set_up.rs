@@ -14,7 +14,7 @@ use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
 use pack_experiment_loop::forms::{names as form, *};
 use pack_experiment_loop::{axis, keys, target, verbs};
-use pack_notes::forms::{PutArgs, PutOutput};
+use proofs_test_client::forms::{PutArgs, PutOutput};
 use core_grant::Reach;
 use core_pack_api::decls::grant::Holder;
 use proofs_host::{Build, LetIn, Vault};
@@ -257,9 +257,9 @@ pub fn bed() -> Bed {
 /// vault starts with.
 pub fn bed_asking(by_default: bool) -> Bed {
     let (bench_declaration, bench_body) = bench();
-    let build = Build::default().with_pack(pack_experiment_loop::declaration(), pack_experiment_loop::body()).with_pack(bench_declaration.clone(), bench_body).with_pack(pack_notes::declaration(), pack_notes::body()).with_pack(pack_tasks::declaration(), pack_tasks::body());
+    let build = Build::default().with_pack(pack_experiment_loop::declaration(), pack_experiment_loop::body()).with_pack(bench_declaration.clone(), bench_body).with_pack(proofs_test_client::declaration(), proofs_test_client::body()).with_pack(pack_tasks::declaration(), pack_tasks::body());
     let mut vault = Vault::open(build);
-    for declaration in [pack_experiment_loop::declaration(), bench_declaration, pack_notes::declaration(), pack_tasks::declaration()] {
+    for declaration in [pack_experiment_loop::declaration(), bench_declaration, proofs_test_client::declaration(), pack_tasks::declaration()] {
         vault.install(&declaration);
     }
     let thing = note(&mut vault, "the skill that is improved", home());
@@ -275,7 +275,7 @@ pub fn bed_asking(by_default: bool) -> Bed {
 
 /// The Owner writes a note at `place`; the key of its record.
 pub fn note(vault: &mut Vault, text: &str, place: Place) -> RowKey {
-    let put: PutOutput = vault.owner(pack_notes::verbs::PUT, &PutArgs { text: text.to_string() }, place);
+    let put: PutOutput = vault.owner(proofs_test_client::verbs::PUT, &PutArgs { text: text.to_string() }, place);
     record_key(RecordId(put.note))
 }
 
