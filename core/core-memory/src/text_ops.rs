@@ -92,10 +92,24 @@ fn ops_of(view: &dyn View, entity: EntityId) -> BTreeMap<OpId, DocumentOp> {
     op_rows(view, entity).into_iter().map(|(id, (_, _, row))| (id, row.op)).collect()
 }
 
-/// The edits of the old door in their order, each with its id: a hash of its key, the `op` of its characters'
-/// places and of its link in the head's line (see [`Loaded::of`]).
-fn legacy_edits(view: &dyn View, entity: EntityId) -> Vec<(OpId, DocumentEdit)> {
-    document_edits(view, entity).into_iter().map(|(key, _, edit)| (OpId::of(&[b"legacy", &key.key]), edit)).collect()
+/// The id of the old door's edit at `key`: the `op` of its characters' places and of its link in the head's line
+/// (see [`Loaded::of`]).
+fn link_id(key: &[u8]) -> OpId {
+    OpId::of(&[b"legacy", key])
+}
+
+/// The edits of the old door that read, in their order, each with its id ([`link_id`]); and the id of every edit
+/// key that stands, in the same order: an edit that reads, and one an erase or a delete took (its mark keeps the
+/// key out, whether its row stands emptied or was purged). Each key is a link of the head's line, so an erase of
+/// one edit never cuts the line that an operation's cause names: the operations stay, without the erased words.
+fn legacy_edits(view: &dyn View, entity: EntityId) -> (Vec<(OpId, DocumentEdit)>, Vec<OpId>) {
+    let edits = document_edits(view, entity);
+    let probe = crate::shapes::key_bytes(&crate::shapes::document_key(entity, 0, entity.0));
+    let marked = view.scan(&crate::shapes::TABLE_MARK, &probe[..probe.len() - 8 - ID_LEN]).into_iter();
+    let marked = marked.filter(|(_, mark)| mark.body::<crate::marks::Mark>().is_some_and(|mark| mark.keeps_out())).filter_map(|(k, _)| crate::shapes::key_from_bytes(&k));
+    let marked = marked.filter(|key| crate::keys::document_key_parts(key).is_some_and(|(of, _, _)| of == entity));
+    let keys: BTreeSet<Vec<u8>> = edits.iter().map(|(key, _, _)| key.key.clone()).chain(marked.map(|key| key.key)).collect();
+    (edits.into_iter().map(|(key, _, edit)| (link_id(&key.key), edit)).collect(), keys.iter().map(|key| link_id(key)).collect())
 }
 
 /// The characters of the old door's `edits`, folded in their order, each with a place of its own: the operation id of
@@ -379,6 +393,8 @@ pub struct Loaded {
     ops: BTreeMap<OpId, DocumentOp>,
     edits: Vec<(OpId, DocumentEdit)>,
     base: Vec<(CharId, Option<char>)>,
+    /// The places of the base the operations of `ops` anchor on ([`anchors`]): the hidden ones `base` keeps.
+    anchored: BTreeSet<CharId>,
 }
 
 impl Loaded {
@@ -399,25 +415,30 @@ impl Loaded {
     }
 
     fn with_links(view: &dyn View, entity: EntityId, mut ops: BTreeMap<OpId, DocumentOp>) -> Loaded {
-        let edits = legacy_edits(view, entity);
-        let base = base_of(&edits, &anchors(&ops));
+        let (edits, links) = legacy_edits(view, entity);
+        let anchored = anchors(&ops);
+        let base = base_of(&edits, &anchored);
         let mut cause = Version::default();
-        for (id, _) in &edits {
+        for id in links {
             let link = DocumentOp { document: DocumentId::head(entity), cause, after: None, insert: String::new(), delete: Vec::new(), emptied: 0, opens_fork: false };
-            ops.entry(*id).or_insert(link);
-            cause = Version::of([*id]);
+            ops.entry(id).or_insert(link);
+            cause = Version::of([id]);
         }
-        Loaded { ops, edits, base }
+        Loaded { ops, edits, base, anchored }
     }
 
-    /// The fold of `set` of `ops` on the base of the old door's edits `set` holds (each a link, the first ones);
-    /// `kept`: see [`fold_places`].
+    /// The fold of `set` of `ops` (the loaded operations and any made beside them) on the base of the old door's
+    /// edits `set` holds (each a link, the first ones), with every hidden place an operation of `ops` anchors on: an
+    /// operation made on a place the loaded base dropped is placed, never skipped. `kept`: see [`fold_places`].
     fn fold(&self, ops: &BTreeMap<OpId, DocumentOp>, set: &BTreeSet<OpId>, kept: Option<&BTreeSet<OpId>>) -> Option<Folded> {
         let held = self.edits.iter().filter(|(id, _)| set.contains(id)).count();
-        if held == self.edits.len() {
+        let anchored = anchors(ops);
+        // A place of an old-door edit (not of an operation) that the loaded base left out.
+        let dropped = |place: &CharId| self.edits.iter().any(|(id, _)| *id == place.op) && !self.base.iter().any(|(p, _)| p == place);
+        if held == self.edits.len() && !anchored.difference(&self.anchored).any(dropped) {
             return fold_places(&self.base, ops, set, kept);
         }
-        fold_places(&base_of(&self.edits[..held], &anchors(&self.ops)), ops, set, kept)
+        fold_places(&base_of(&self.edits[..held], &anchored), ops, set, kept)
     }
 
     /// The number of places of the old door's base: its live characters and the hidden ones an operation names.
