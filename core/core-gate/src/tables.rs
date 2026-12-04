@@ -268,7 +268,8 @@ pub(crate) fn large_bytes_keys() -> [KeyDecl; 2] {
 /// (`vault.crypto_policy`, the encryption switch's join line C1). A key of a pack cannot name one.
 pub(crate) fn supplied_rules() -> Vec<(Name, Name, core_decls::setting::SuppliedRule)> {
     // The switch's piece 11: the policy's line is judged by each act's own signature in the fold (`fold.rs`).
-    core_secret::policy::supplied_rules().into_iter().map(|(key, name, rule)| (key, name, core_decls::setting::SuppliedRule { check: core_secret::policy::check_line_by_verdict, ..rule })).collect()
+    // Secret's one call for it, in the same build as the fold's check and the policy act's signing (`call/sign.rs`).
+    core_secret::policy::supplied_rules_by_verdict()
 }
 
 /// Pack's build of the tables with the supplied rules of the core's notions: the Gate's one way to put tables
