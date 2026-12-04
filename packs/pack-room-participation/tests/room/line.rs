@@ -1,6 +1,6 @@
 //! The claim line through the Gate, and what every pack owes on it.
 
-use crate::{agent, answer_of, elsewhere, home, home_world, id_of, room, rows_of_the_pack, task_from, turn, turn_at, vault, who, write_as, write_as_at};
+use crate::{agent, answer_of, elsewhere, home, home_world, id_of, person, room, rows_of_the_pack, task_from, turn, turn_at, vault, who, write_as, write_as_at};
 use pack_room_participation::forms::{AwaitedSeen, ClaimArgs, OfferPostArgs, ReleaseArgs, Who, WhoArgs};
 use pack_room_participation::verbs;
 use proofs_host::refused;
@@ -109,6 +109,49 @@ fn a_claim_judged_at_a_narrower_place_writes_over_no_row_out_of_its_cut_and_no_g
     let _: Created = vault.owner(pack_tasks::verbs::CREATE, &CreateArgs { assignee: Some(agent), origin: Some(id_of(&fresh)), ..CreateArgs::line("weed the beds") }, beds);
     write_as_at(&mut vault, &resident, verbs::CLAIM, &claim(&fresh, agent), beds).expect("a claim judged at the project, with no row out of its cut");
     assert_eq!(line(&mut vault).len(), 5);
+}
+
+/// On two machines nothing is written at the meeting, and both rows stay. Two people each take the free line of
+/// one turn (it names nobody), each on a machine that has not heard of the other's claim: each machine holds one
+/// row. After the exchange BOTH machines hold the same two rows, the two that were written and no third, and
+/// both settle them to ONE holder by the pure rule over the set (of two claims of one generation the lower
+/// agent): on each machine the holder's second claim is answered and writes nothing, and the other person finds
+/// the line held.
+#[test]
+fn two_machines_each_take_one_free_line_both_rows_stay_at_the_meeting_and_both_read_the_same_holder() {
+    let mut vault = vault();
+    let (here, there) = (person(&mut vault, "a first person"), person(&mut vault, "a second person"));
+    let turn = turn(&mut vault, "who can look at the pump");
+    // The Owner's own row, by the core's verb: reversible work asks nobody (a claim is undone by its release). On
+    // the second machine no Owner sits to say yes, so each claim is written by its own machine at once.
+    vault.never_ask_for_reversible_work();
+    let mut far = vault.pair_a_second_machine();
+    vault.give_a_full_copy(&mut far);
+    far.reopen();
+    let line = |machine: &mut proofs_host::Vault| {
+        let mut keys: Vec<_> = machine.stored_rows().into_iter().map(|(key, _)| key).filter(|key| key.table == pack_room_participation::kinds::CLAIM).collect();
+        machine.reopen();
+        keys.sort();
+        keys
+    };
+
+    write_as(&mut vault, &here, verbs::CLAIM, &claim(&turn, here.person.0)).expect("the first person takes the free line on the first machine");
+    write_as(&mut far, &there, verbs::CLAIM, &claim(&turn, there.person.0)).expect("the second takes it on the second machine, where it is free still");
+    let (ours, theirs) = (line(&mut vault), line(&mut far));
+    assert_eq!((ours.len(), theirs.len()), (1, 1), "each machine wrote one row");
+    assert_ne!(ours, theirs, "two rows, two keys");
+
+    vault.exchange_with(&mut far);
+    let mut both: Vec<_> = ours.into_iter().chain(theirs).collect();
+    both.sort();
+    assert_eq!((line(&mut vault), line(&mut far)), (both.clone(), both.clone()), "both rows stay on both machines, and the meeting wrote none");
+    let (holder, other) = if here.person.0 < there.person.0 { (&here, &there) } else { (&there, &here) };
+    for machine in [&mut vault, &mut far] {
+        write_as(machine, holder, verbs::CLAIM, &claim(&turn, holder.person.0)).expect("the holder's second claim is answered the same");
+        let held = write_as(machine, other, verbs::CLAIM, &claim(&turn, other.person.0)).expect_err("the other person finds the line held");
+        assert_eq!(held.word.as_str(), "room.line_held", "{}", held.why);
+    }
+    assert_eq!((line(&mut vault), line(&mut far)), (both.clone(), both), "one holder, the same on every machine, and no row more");
 }
 
 /// The old claim door, whole (ARCH-0006a), through the Gate. An agent that the turn does not name and that holds

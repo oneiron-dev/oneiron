@@ -123,6 +123,13 @@ pub fn write_as_at<T: Serialize>(vault: &mut Vault, who: &LetIn, verb: Name, arg
     }
 }
 
+/// A person of the room who holds the line by name: a Grant by name holds on a paired machine too.
+pub fn person(vault: &mut Vault, label: &str) -> LetIn {
+    let person = vault.let_in(label, Some(home()));
+    vault.give(Holder::person(person.person), None, &[verbs::CLAIM], Reach::At(home()));
+    person
+}
+
 pub fn who(vault: &mut Vault, turns: &[RowKey]) -> Who {
     vault.owner(verbs::WHO, &WhoArgs { room: room(), thread: None, turns: turns.to_vec() }, home())
 }

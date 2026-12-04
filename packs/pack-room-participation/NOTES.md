@@ -30,10 +30,10 @@ rows that are NEVER CHANGED again: a claim and a release are each a new row with
 third run's one row for each agent, written again, set aside two rules of the pack's brief and is taken back), and
 the key is the published one to the byte. The task ground asks EVERY page of `tasks.list` (it read the first
 only), and is an agent's alone (the old door gave a person none). A claim reads no row of its own from the view.
-The hook's scope lookup scans the line once. Its tests, 71 (57 in `src/`, 14 doors): 2.3 s in one run on the
-builders' machine under a load of 13, and once 33.4 s (the doors' binary took 32.1 s in the run before it; not
-seen again, its cause not found); 3.5 s with 70 of them. Lines this run (`git diff --numstat` of the code
-commits): code 107 added and 51 taken out; tests 171 added and 35 taken out.
+The hook's scope lookup scans the line once. A door on a paired second machine proves that both rows stay at
+the meeting. Its tests, 72 (57 in `src/`, 15 doors): 3.9 and 3.4 s in two runs on the builders' machine under a load of 11; with 71 of them 2.3 s
+in one run under a load of 13, and once 33.4 s (the doors' binary took 32.1 s; not seen again, its cause not
+found). Lines this run (`git diff --numstat` of the code commits): code 107 added and 51 taken out; tests 221 added and 35 taken out.
 
 What this build is: the pack's declaration and body around the pure rules ported earlier (`PORTED.md`). It builds
 everything that needs neither the core's scoped roster read (ROSTER), nor a pack's close hook of a try (G89), nor a
@@ -160,7 +160,7 @@ before G50.
   generation in 8 big-endian bytes, then `/h` (holds) or `/f` (frees). On two machines nothing is written at the
   meeting and both rows stay; the line's winner is the pure rule over the set, the same on every machine
   (`a_claim_and_a_release_each_add_one_row_none_is_changed_and_two_machines_rows_meet_to_one_line`,
-  `the_line_reads_the_same_in_whatever_order_its_rows_arrive`). A release of a generation the agent freed before
+  `the_line_reads_the_same_in_whatever_order_its_rows_arrive`, and the door on a paired second machine below). A release of a generation the agent freed before
   answers "freed already" again, whatever it took since. No vault holds rows of the third run's keys.
 - THE COST, WRITTEN DOWN: a turn's line grows by one row for each claim and each release, and no row of it goes
   before the turn's erase. What bounds it in practice: an agent's write waits for a person's yes, so a line grows
@@ -225,8 +225,13 @@ before G50.
   answer (`AwaitedSeen` carries no word); that takes 4,097 claims and releases on one turn.
 - A line held by an erased agent stays held: nobody may take it over before the roster's read says who stands
   there (ROSTER), and the erased agent cannot free it.
-- Two machines: nothing is proved on a second machine through the base host; that two machines' rows meet to one
-  line is proved on plain values (the fourth run's property over two machines' moves).
+- Two machines, the claim line: proved through the base host with a paired second machine
+  (`two_machines_each_take_one_free_line_both_rows_stay_at_the_meeting_and_both_read_the_same_holder`: two people
+  each take one free line on their own machine; after the exchange both machines hold the same two rows, the
+  meeting wrote none, and both settle to one holder), and on plain values over any moves of two machines. NOT
+  proved: ONE agent that takes the same generation on two machines before they meet writes one key twice (the two
+  copies differ in `at` alone); which copy stays is Replica's rule for a row put on two machines. The cards, the
+  entry that hears and the hook: nothing is proved on a second machine.
 
 ## The names other packs lean on
 
