@@ -1,4 +1,4 @@
-//! The pack's own tests, run alone (`cargo test -p pack-notes --lib`).
+//! The pack's own tests, run alone (`cargo test -p proofs-test-client --lib`).
 //!
 //! [`Bench`] stands where the Gate stands: it makes the context, hands the body its input inside
 //! the core's frame and a plain view of an in-memory store, stamps the body's batch with

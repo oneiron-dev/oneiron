@@ -17,7 +17,7 @@ use core_pack_api::rows::memory::{EntityId, Source};
 use core_pack_api::rows::scope::{Axis, Place, level};
 use core_pack_api::rows::store::RowKey;
 use core_secret::{KeyHandle, Keystore};
-use pack_notes::forms::PutArgs;
+use proofs_test_client::forms::PutArgs;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Whose reads are compared.
@@ -149,7 +149,7 @@ impl Scene {
         base.never_asks(owner, other.0);
         let first = key_of(base.act(&devices, Who::Owner, &memory_verbs::PUT_RECORD, encode(&record("seeds for the garden", "first", level::PRIVATE)), garden))
             .unwrap_or_else(|why| panic!("the Owner's record in the garden: {why}"));
-        crate::done(base.act(&devices, Who::Owner, &pack_notes::verbs::PUT, encode(&PutArgs { text: "buy seeds for the tomatoes".into() }), garden));
+        crate::done(base.act(&devices, Who::Owner, &proofs_test_client::verbs::PUT, encode(&PutArgs { text: "buy seeds for the tomatoes".into() }), garden));
         // A plot in the garden with a value of the plots pack's key set at it: what `setting.read_at_row` answers about.
         crate::done(base.act(&devices, Who::Owner, &crate::plots::PUT, encode(&"garden bed".to_string()), garden));
         crate::done(base.act(&devices, Who::Owner, &setting_verbs::SET_AT_ROW, encode(&water_days_at("garden bed", 5)), garden));
@@ -234,7 +234,7 @@ impl Scene {
                 ("a note of the notes pack at a place the reader's Grant does not reach", "seeds noted in the cellar", cellar),
                 ("a note of the notes pack in another reader's own thread", "seeds noted in the thread", thread),
             ] {
-                match landed(twins.hidden(Who::Owner, &pack_notes::verbs::PUT, encode(&PutArgs { text: text.into() }), place)) {
+                match landed(twins.hidden(Who::Owner, &proofs_test_client::verbs::PUT, encode(&PutArgs { text: text.into() }), place)) {
                     Ok(()) => hidden_notes.push(what),
                     Err(why) => not_woven.push(format!("{what}: {why}")),
                 }

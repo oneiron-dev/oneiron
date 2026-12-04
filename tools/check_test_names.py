@@ -44,6 +44,8 @@ MOVED = {
     "second_pass[tests/second_pass.rs]": (["memory[tests/memory/main.rs]"], "second_pass::"),
     "third_pass[tests/third_pass.rs]": (["memory[tests/memory/main.rs]"], "third_pass::"),
     "fourth_pass[tests/fourth_pass.rs]": (["memory[tests/memory/main.rs]"], "fourth_pass::"),
+    # The stub of the notes pack is the test client since the core wave of 4 Dec 2026: the crate moved, its tests as they were.
+    "pack_notes": (["proofs_test_client"], ""),
     "core_gate[doc]": (["core_gate[doc]", "core-gate[doc]", "core_gate_read[doc]", "core-gate-read[doc]", "core_gate_bodies[doc]", "core-gate-bodies[doc]"], ""),
 }
 

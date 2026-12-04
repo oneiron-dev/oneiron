@@ -54,8 +54,8 @@ pub fn vault_with(platforms: &[(&'static str, Service)]) -> Vault {
 /// The same, with the stand-in of `identity.select` speaking on `speaks` and on no other platform.
 pub fn vault_with_speakers(platforms: &[(&'static str, Service)], speaks: &[&str]) -> Vault {
     let (selector, selecting) = identity::selector(speaks, identity());
-    let mut build = Build::default().with_pack(pack_channels::declaration(), pack_channels::body()).with_pack(pack_notes::declaration(), pack_notes::body()).with_pack(selector.clone(), selecting);
-    let mut declarations = vec![selector, pack_channels::declaration(), pack_notes::declaration()];
+    let mut build = Build::default().with_pack(pack_channels::declaration(), pack_channels::body()).with_pack(proofs_test_client::declaration(), proofs_test_client::body()).with_pack(selector.clone(), selecting);
+    let mut declarations = vec![selector, pack_channels::declaration(), proofs_test_client::declaration()];
     for (pack, service) in platforms {
         let (declaration, body) = platform(pack, *service);
         build = build.with_pack(declaration.clone(), body);
@@ -70,7 +70,7 @@ pub fn vault_with_speakers(platforms: &[(&'static str, Service)], speaks: &[&str
 
 /// A turn: a note with [`WORDS`], written by the Owner at `place`. Its key.
 pub fn a_turn(vault: &mut Vault, place: Place) -> RowKey {
-    let put: pack_notes::forms::PutOutput = vault.owner(pack_notes::verbs::PUT, &pack_notes::forms::PutArgs { text: WORDS.to_string() }, place);
+    let put: proofs_test_client::forms::PutOutput = vault.owner(proofs_test_client::verbs::PUT, &proofs_test_client::forms::PutArgs { text: WORDS.to_string() }, place);
     record_key(RecordId(put.note))
 }
 

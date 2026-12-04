@@ -364,9 +364,9 @@ fn open_beside(provides: Provides, beside: Option<bool>, releases: bool) -> Vaul
     let (provider_declaration, provider_body) = provider(provides, releases);
     let mut build = Build::default()
         .with_pack(pack_channel_identity::declaration(), pack_channel_identity::body())
-        .with_pack(pack_notes::declaration(), pack_notes::body())
+        .with_pack(proofs_test_client::declaration(), proofs_test_client::body())
         .with_pack(provider_declaration.clone(), provider_body);
-    let mut declarations = vec![pack_channel_identity::declaration(), pack_notes::declaration(), provider_declaration];
+    let mut declarations = vec![pack_channel_identity::declaration(), proofs_test_client::declaration(), provider_declaration];
     match beside {
         Some(false) => {
             let (declaration, body) = meddler();
@@ -397,7 +397,7 @@ pub fn owner_id(vault: &mut Vault) -> Id {
 
 /// A row that stands for a thread: a note `who` writes at home. Any row the caller is shown can be one.
 pub fn thread(vault: &mut Vault, who: Option<&LetIn>, words: &str) -> RowKey {
-    let note: pack_notes::forms::PutOutput = vault.done_by(who.map(|who| who.key), pack_notes::verbs::PUT, &pack_notes::forms::PutArgs { text: words.into() }, home());
+    let note: proofs_test_client::forms::PutOutput = vault.done_by(who.map(|who| who.key), proofs_test_client::verbs::PUT, &proofs_test_client::forms::PutArgs { text: words.into() }, home());
     record_key(RecordId(note.note))
 }
 
