@@ -82,7 +82,9 @@ fn wanted_rows(part: &GrantPart, vault_place: &Place) -> BTreeMap<RowKey, Draft>
         add(draft(RowKey::by_id(TABLE_PASS, pass.id.0), KIND_PASS, place_of(&pass.reach, vault_place), pass));
     }
     for pact in part.pacts.values() {
-        add(draft(RowKey::by_id(TABLE_GUEST, pact.id.0), KIND_GUEST, *vault_place, pact));
+        // A pact's row grows with its moves (need G52): the stored form with names, which `read_body` reads first.
+        let key = RowKey::by_id(TABLE_GUEST, pact.id.0);
+        add(Draft::in_form(key, KIND_GUEST, *vault_place, pact).expect("a pact holds ids, sets and bytes, which have a stored form"));
     }
     out
 }

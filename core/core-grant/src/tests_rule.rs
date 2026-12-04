@@ -22,6 +22,7 @@ fn t2_each_kind_of_grant_says_which_standing_it_ends_and_agrees_with_the_act() {
         (act_kinds::PASS_END, payload(&PassEnd { pass, reason: PassEndReason::RanOut })),
         (act_kinds::GUEST_TAKE_BACK, payload(&GuestTakeBack { pact, grant: g })),
         (act_kinds::PACT_END, payload(&PactEnd { pact })),
+        (act_kinds::PACT_END_V2, payload(&crate::pact::PactEndV2 { peer_vault: pact.0, ending: core_decls::grant::PactEnding { pact, kind: core_decls::grant::PactEndKind::Dissolve }, proof: None })),
     ];
     for (kind, bytes) in &ends {
         let said = GrantRule.ends(kind);

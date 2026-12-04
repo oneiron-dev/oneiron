@@ -69,7 +69,8 @@ const ENDING_KINDS: [(Name, Name, fn(&[u8]) -> Option<Ends>); 8] = {
         (k::PASS_END, standing::PASS, |p| fold::decode::<PassEnd>(p).ok().map(|e| Ends::Pass(e.pass))),
         (k::GUEST_TAKE_BACK, standing::GUEST, |p| fold::decode::<GuestTakeBack>(p).ok().map(|g| Ends::Guest { pact: g.pact, grant: g.grant })),
         (k::PACT_END, standing::PACT, |p| fold::decode::<PactEnd>(p).ok().map(|e| Ends::Pact(e.pact))),
-        (k::PACT_END_V2, standing::PACT, |p| fold::decode::<crate::pact::PactEndV2>(p).ok().map(|e| Ends::Pact(e.ending.pact))),
+        // Only this vault's Owner's end is proved by its fold alone; the other Owner's counts when the pact is read.
+        (k::PACT_END_V2, standing::PACT, |p| fold::decode::<crate::pact::PactEndV2>(p).ok().filter(|e| e.proof.is_none()).map(|e| Ends::Pact(e.ending.pact))),
     ]
 };
 

@@ -180,7 +180,7 @@ pub struct Pact {
     pub standing: bool,
     pub guests: BTreeMap<GrantId, GuestGrant>,
     /// The two-Owner moves folded for it (need G52), read by [`crate::pact::view`]. Empty for a pact made by
-    /// `grant.act.pact_make`.
-    #[serde(default, skip_serializing_if = "crate::pact::PactMoves::is_empty")]
+    /// `grant.act.pact_make`. Its row is a stored form with names, so a pact's row may grow.
+    #[serde(default)]
     pub moves: crate::pact::PactMoves,
 }
