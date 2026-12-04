@@ -2,39 +2,46 @@
 //! G32 and G23). One supervisor, two policies: an organ ([`ChildPolicy::Organ`]: a trusted build a declaration pins,
 //! G32) and a guest's runner ([`ChildPolicy::Guest`]: code that is not the engine's own, G23).
 //!
-//! What a child is handed, and nothing else: the bytes of the build this host declared when the supervisor was made
-//! ([`PinnedBuild`], checked against its pin at every start), the host's own arguments for it, behind a fence this
-//! host proved ([`Fence`]), and one private pipe of frames (`core_pack::organ::frames`): its standard input and
-//! output. A call names a build by its pin and a fence by its name; it can NOT name a program, a path, an argument, an
-//! environment variable or a network, so a capability reaches a child only as a message the caller writes into the
-//! pipe from what the Gate judged. The child inherits no environment, its working folder is `/`, its error output goes
-//! nowhere, and every handle the host opened through the standard library (the Store's files, the keystore, a socket)
-//! is closed at its start (the library opens each with close-on-exec).
+//! What a child is handed, and nothing else: a sealed copy in memory of the bytes of the build this host declared when
+//! the supervisor was made ([`PinnedBuild`]; the copy is hashed against its pin at every start, and the copy is what
+//! runs, never the program's path read again), the host's own arguments for it, behind a fence this host proved
+//! ([`Fence`]), and one private pipe of frames (`core_pack::organ::frames`): its standard input and output. A call
+//! names a build by its pin and a fence by its name; it can NOT name a program, a path, an argument, an environment
+//! variable or a network, so a capability reaches a child only as a message the caller writes into the pipe from what
+//! the Gate judged. The child inherits no environment, its working folder is `/`, its error output goes nowhere, and
+//! every descriptor of the host's but the three of the pipe and the error output is closed at its exec, however it
+//! was opened (an allow-list of three, set in the child: a library's descriptor without close-on-exec is closed too).
+//!
+//! Every request carries a tag of 16 random bytes before its message, and the child's answer must begin with the same
+//! tag: an answer to a request it was not asked (written early, or twice) ends the child. The host reads a child's
+//! pipe only while a request waits on its answer, one answer at a time, within the answer's bytes; a frame that
+//! carries nothing and is not the last is refused.
 //!
 //! The deadline of each step and the kill are the host's alone: a step that runs past its time or answers more bytes
 //! than its budget ends the child, killed and reaped before the step answers. A lease dropped, cancelled or revoked
 //! ([`Supervisor::revoke`]) ends its child the same way: a child never outlives its lease or the Grant it ran under.
+//! A Grant taken back stays taken back on this supervisor: a later start under it is refused, and a revoke and a
+//! start are one after the other, so no child of it slips past the revoke.
 //!
 //! What the process fence does NOT do (it is not a sandbox, and a guest is never started behind it): it does not stop
 //! the child from opening a file the host's user can open or a network connection, and a process the child started
-//! that left the child's process group is not killed with it (on Linux the host kills the whole group; elsewhere
-//! only the child). A descriptor that the host's own process was handed open by
-//! whatever started it is not closed. A start resolves the build through `/proc/self/fd`: on a machine without it,
-//! every start is refused. The Landlock fence of Linux ([`Fence::landlock`]) confines a child: it holds a guest.
+//! that left the child's process group is not killed with it (the host kills the whole group). A start needs Linux on
+//! x86_64 or aarch64 (the sealed copy, the close at the exec, the group kill): elsewhere every start is refused. The
+//! Landlock fence of Linux ([`Fence::landlock`]) confines a child: it holds a guest.
 
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
-use core_pack::organ::{FRAME_HEADER, frames, read_message};
+use core_pack::organ::{FRAME_HEADER, frames};
+use core_pack::words::ORGAN_FRAME;
 use core_pack_api::ContentHash;
-use std::collections::BTreeMap;
-use std::fs::File;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
@@ -58,8 +65,43 @@ pub const PROCESS_FENCE: Name = Name::new("host.fence.process");
 /// The name of the Landlock fence of Linux ([`Fence::landlock`]).
 pub const LANDLOCK_FENCE: Name = Name::new("host.fence.linux_landlock");
 
+/// The bytes of the tag before each request and its answer.
+const TAG: usize = 16;
+
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod linux;
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+use linux::{ended_unreaped, enter, kill_group, landlock_version, read_sealed, ruleset, sealed_copy};
+
+/// Elsewhere nothing starts: there is no sealed copy, no close at the exec and no group kill.
+#[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+mod elsewhere {
+    use std::{fs::File, io, os::fd::OwnedFd, os::fd::RawFd, path::PathBuf};
+    fn unsupported<T>() -> io::Result<T> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    pub(super) fn sealed_copy(_: &[u8]) -> io::Result<File> {
+        unsupported()
+    }
+    pub(super) fn read_sealed(_: &mut File) -> io::Result<Vec<u8>> {
+        unsupported()
+    }
+    pub(super) fn ruleset(_: &[PathBuf]) -> io::Result<OwnedFd> {
+        unsupported()
+    }
+    pub(super) fn enter(_: Option<RawFd>) -> io::Result<()> {
+        unsupported()
+    }
+    pub(super) fn ended_unreaped(_: u32) -> bool {
+        false
+    }
+    pub(super) fn kill_group(_: u32) {}
+    pub(super) fn landlock_version() -> Option<u32> {
+        None
+    }
+}
+#[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+use elsewhere::{ended_unreaped, enter, kill_group, landlock_version, read_sealed, ruleset, sealed_copy};
 
 /// One build this host may start: the program's path on this machine, pinned by the plain hash of its bytes (an
 /// organ's `OrganBuild::hash`), and the host's own arguments for it. Declared when the supervisor is made; a call
@@ -111,6 +153,13 @@ impl Fence {
         (no_new_privileges && own_network).then_some(fence)
     }
 
+    /// The version of Landlock this machine's kernel gives (`None`: none). Where it is 6 or later and user namespaces
+    /// are open, [`Fence::landlock`] must be proved: a test on such a machine that finds it not proved has found a
+    /// broken fence.
+    pub fn landlock_version() -> Option<u32> {
+        landlock_version()
+    }
+
     pub fn name(&self) -> &Name {
         &self.name
     }
@@ -120,35 +169,19 @@ impl Fence {
         self.readable.is_some()
     }
 
-    /// Puts this fence's steps into `command`, for `program`; gives what must stay open until the child started.
-    fn confine(&self, command: &mut Command, program: &File) -> std::io::Result<Option<OwnedFd>> {
-        self.readable.as_ref().map(|readable| confine(command, readable, program)).transpose()
+    /// Puts this fence's steps into `command` (behind every fence: the close of the host's descriptors at the exec);
+    /// gives what must stay open until the child started.
+    fn confine(&self, command: &mut Command) -> std::io::Result<Option<OwnedFd>> {
+        let ruleset = self.readable.as_deref().map(ruleset).transpose()?;
+        let raw = ruleset.as_ref().map(AsRawFd::as_raw_fd);
+        #[allow(unsafe_code)] // the steps run in the child between its fork and its exec
+        // SAFETY: `enter` makes system calls only: it allocates nothing and takes no lock.
+        unsafe {
+            command.pre_exec(move || enter(raw));
+        }
+        Ok(ruleset)
     }
 }
-
-#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
-fn confine(command: &mut Command, readable: &[PathBuf], program: &File) -> std::io::Result<OwnedFd> {
-    let ruleset = linux::ruleset(readable, program)?;
-    let raw = ruleset.as_raw_fd();
-    #[allow(unsafe_code)] // the step runs in the child between its fork and its exec
-    // SAFETY: `linux::enter` makes system calls only: it allocates nothing and takes no lock.
-    unsafe {
-        command.pre_exec(move || linux::enter(raw));
-    }
-    Ok(ruleset)
-}
-
-#[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
-fn confine(_: &mut Command, _: &[PathBuf], _: &File) -> std::io::Result<OwnedFd> {
-    Err(std::io::ErrorKind::Unsupported.into())
-}
-
-#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
-use linux::kill_group;
-
-/// Elsewhere the host kills the process it started, not a process that one started in turn.
-#[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
-fn kill_group(_: u32) {}
 
 /// Which of the two policies a child runs under.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,7 +218,8 @@ pub struct ChildSpec {
     pub budget: ChildBudget,
 }
 
-/// The one process of a lease, shared with the supervisor so that a revoke can end it.
+/// The one process of a lease, shared with the supervisor so that a revoke can end it. Dropping the last hold of it
+/// ends it, so a start that fails after the spawn leaves no process.
 struct Running {
     child: Mutex<Child>,
     grant: Id,
@@ -198,8 +232,9 @@ impl Running {
     fn child(&self) -> MutexGuard<'_, Child> {
         self.child.lock().unwrap_or_else(PoisonError::into_inner)
     }
-    /// Kills the process and every process of its group (on Linux), then reaps it. Killing one that was reaped
-    /// already is nothing.
+
+    /// Kills every process of its group and then it, while it is not reaped (so the group's number is still its),
+    /// then reaps it. Killing one that was reaped already is nothing.
     fn kill(&self) {
         let mut child = self.child();
         if !self.reaped.swap(true, Ordering::SeqCst) {
@@ -209,22 +244,41 @@ impl Running {
         }
     }
 
-    /// Its exit status when it ended on its own; then it is reaped, and what is left of its group is killed at once.
+    /// Its exit status when it ended on its own. It is seen ended without being reaped, what is left of its group is
+    /// killed while the number is still its, and then it is reaped.
     fn exited(&self) -> Option<ExitStatus> {
         let mut child = self.child();
-        let status = child.try_wait().ok().flatten()?;
-        if !self.reaped.swap(true, Ordering::SeqCst) {
-            kill_group(child.id());
+        if self.reaped.load(Ordering::SeqCst) {
+            return child.try_wait().ok().flatten();
         }
-        Some(status)
+        if !ended_unreaped(child.id()) {
+            return None;
+        }
+        kill_group(child.id());
+        self.reaped.store(true, Ordering::SeqCst);
+        child.wait().ok()
     }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+/// The Grants taken back on this supervisor and the children it runs, under one lock: a revoke and a start are one
+/// after the other.
+#[derive(Default)]
+struct Children {
+    revoked: BTreeSet<Id>,
+    running: Vec<Weak<Running>>,
 }
 
 /// The host's supervisor: the builds it declared, the fences it proved, and the children it runs.
 pub struct Supervisor {
     builds: BTreeMap<ContentHash, PinnedBuild>,
     fences: BTreeMap<Name, Fence>,
-    running: Mutex<Vec<Weak<Running>>>,
+    children: Mutex<Children>,
 }
 
 impl Supervisor {
@@ -233,81 +287,115 @@ impl Supervisor {
         Supervisor {
             builds: builds.into_iter().map(|b| (b.hash, b)).collect(),
             fences: fences.into_iter().map(|f| (f.name.clone(), f)).collect(),
-            running: Mutex::new(Vec::new()),
+            children: Mutex::new(Children::default()),
         }
     }
 
     /// Starts the child `spec` names. Refused, with nothing started: a fence not proved here, a guest behind a fence
-    /// that does not confine it, a build not declared, a program whose bytes are not its pin's.
+    /// that does not confine it, a build not declared, a program whose bytes are not its pin's, a Grant taken back.
     pub fn start(&self, spec: &ChildSpec) -> Result<ChildLease, Refusal> {
         let fence = self.fences.get(&spec.fence).filter(|f| f.confines() || spec.policy == ChildPolicy::Organ).ok_or_else(|| {
             Refusal::new(FENCE_NOT_PROVED, format!("the fence {} is not proved on this machine for a {:?}", spec.fence, spec.policy))
         })?;
         let build = self.builds.get(&spec.build).ok_or_else(|| Refusal::new(CHILD_BUILD_NOT_DECLARED, format!("this host declared no build {}", spec.build.short())))?;
         let not_started = |why: std::io::Error| Refusal::new(CHILD_NOT_STARTED, format!("the build {} was not started: {why}", build.hash.short()));
-        // The bytes hashed are the bytes started: the program is opened once, hashed through that handle, and the
-        // process is started from the same handle, so a file changed in between is not what runs.
-        let mut program = File::open(&build.program).map_err(not_started)?;
-        let mut bytes = Vec::new();
-        program.read_to_end(&mut bytes).map_err(not_started)?;
-        if ContentHash::of(&bytes) != build.hash {
+        // The bytes hashed are the bytes started: the program is read once into a sealed copy in memory, the sealed
+        // copy is hashed, and the process is started from it. Nothing can change it once it is sealed.
+        let mut copy = sealed_copy(&std::fs::read(&build.program).map_err(not_started)?).map_err(not_started)?;
+        if ContentHash::of(&read_sealed(&mut copy).map_err(not_started)?) != build.hash {
             return Err(Refusal::new(CHILD_BUILD_NOT_PINNED, format!("the program of the build {} is not the pinned bytes", build.hash.short())));
         }
-        drop(bytes);
-        let mut command = Command::new(format!("/proc/self/fd/{}", program.as_raw_fd()));
+        let mut command = Command::new(format!("/proc/self/fd/{}", copy.as_raw_fd()));
         command.args(&build.args).env_clear().current_dir("/").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0);
         if let Some(name) = build.program.file_name() {
             command.arg0(name);
         }
-        let ruleset = fence.confine(&mut command, &program).map_err(not_started)?;
+        let ruleset = fence.confine(&mut command).map_err(not_started)?;
+        let mut children = self.children.lock().unwrap_or_else(PoisonError::into_inner);
+        if children.revoked.contains(&spec.grant) {
+            return Err(revoked());
+        }
         let mut child = command.spawn().map_err(not_started)?;
-        drop((program, ruleset));
+        drop((copy, ruleset));
         let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
         let running = Arc::new(Running { child: Mutex::new(child), grant: spec.grant, revoked: AtomicBool::new(false), reaped: AtomicBool::new(false) });
-        let (Some(mut stdin), Some(stdout)) = (stdin, stdout) else {
-            running.kill();
+        children.running.retain(|r| r.strong_count() > 0);
+        children.running.push(Arc::downgrade(&running));
+        drop(children);
+        let (Some(stdin), Some(stdout)) = (stdin, stdout) else {
             return Err(Refusal::new(CHILD_NOT_STARTED, "the child's pipe was not made"));
         };
-        let (to_child, outgoing) = channel::<Vec<u8>>();
-        std::thread::spawn(move || {
+        let pipe = Pipe::start(stdin, stdout, &spec.budget).map_err(not_started)?;
+        Ok(ChildLease { running, pipe: Some(pipe), budget: spec.budget.clone(), ended: None })
+    }
+
+    /// Takes back the Grant `grant` on this supervisor: every child that runs under it is killed and reaped before
+    /// this returns, its lease answers [`CHILD_REVOKED`] from then on, and a start under it is refused. Gives the
+    /// number of children ended.
+    pub fn revoke(&self, grant: &Id) -> usize {
+        let live: Vec<Arc<Running>> = {
+            let mut children = self.children.lock().unwrap_or_else(PoisonError::into_inner);
+            children.revoked.insert(*grant);
+            let live = children.running.iter().filter_map(Weak::upgrade);
+            live.filter(|r| r.grant == *grant && !r.revoked.swap(true, Ordering::SeqCst)).collect()
+        };
+        live.iter().map(|r| r.kill()).count()
+    }
+}
+
+/// The two threads of a child's pipe: the writer of its requests, and the reader of the one answer a request waits
+/// on (it reads nothing while none waits).
+struct Pipe {
+    requests: SyncSender<Vec<u8>>,
+    awaited: SyncSender<[u8; TAG]>,
+    answers: Receiver<Result<Vec<u8>, Refusal>>,
+}
+
+impl Pipe {
+    fn start(mut stdin: ChildStdin, mut stdout: ChildStdout, budget: &ChildBudget) -> std::io::Result<Pipe> {
+        let (requests, outgoing) = sync_channel::<Vec<u8>>(1);
+        let (awaited, tags) = sync_channel::<[u8; TAG]>(1);
+        let (incoming, answers) = sync_channel(1);
+        let (limit, bound, setting) = (budget.frame_bytes, budget.answer_bytes.saturating_add(TAG as u64), budget.setting.clone());
+        std::thread::Builder::new().name("host-node child writer".into()).spawn(move || {
             for bytes in outgoing {
                 if stdin.write_all(&bytes).and_then(|()| stdin.flush()).is_err() {
                     return;
                 }
             }
-        });
-        let (incoming, from_child) = channel();
-        let budget = spec.budget.clone();
-        let (limit, bound, setting) = (budget.frame_bytes, budget.answer_bytes, budget.setting.clone());
-        std::thread::spawn(move || read_answers(stdout, limit, bound, &setting, &incoming));
-        let mut live = self.running.lock().unwrap_or_else(PoisonError::into_inner);
-        live.retain(|r| r.strong_count() > 0);
-        live.push(Arc::downgrade(&running));
-        Ok(ChildLease { running, to_child: Some(to_child), from_child, budget, ended: None })
-    }
-
-    /// Takes back the Grant `grant` on this host: every child that runs under it is killed and reaped before this
-    /// returns, and its lease answers [`CHILD_REVOKED`] from then on. Gives the number of children ended.
-    pub fn revoke(&self, grant: &Id) -> usize {
-        let live: Vec<Arc<Running>> = self.running.lock().unwrap_or_else(PoisonError::into_inner).iter().filter_map(Weak::upgrade).collect();
-        let ended = live.iter().filter(|r| r.grant == *grant && !r.revoked.swap(true, Ordering::SeqCst));
-        ended.map(|r| r.kill()).count()
+        })?;
+        std::thread::Builder::new().name("host-node child reader".into()).spawn(move || {
+            for tag in tags {
+                let answer = read_answer(&mut stdout, limit, bound, &setting).and_then(|mut answer| {
+                    if !answer.starts_with(&tag) {
+                        return Err(Refusal::new(CHILD_ENDED, "the child answered a request it was not asked"));
+                    }
+                    answer.drain(..TAG);
+                    Ok(answer)
+                });
+                let last = answer.is_err();
+                if incoming.send(answer).is_err() || last {
+                    return;
+                }
+            }
+        })?;
+        Ok(Pipe { requests, awaited, answers })
     }
 }
 
 /// One child the host runs, held by the caller of [`Supervisor::start`]. Dropping it ends the child.
 pub struct ChildLease {
     running: Arc<Running>,
-    to_child: Option<Sender<Vec<u8>>>,
-    from_child: Receiver<Result<Vec<u8>, Refusal>>,
+    pipe: Option<Pipe>,
     budget: ChildBudget,
     ended: Option<Refusal>,
 }
 
 impl ChildLease {
-    /// One step: `message` is sent to the child in frames, and its one answer is read within the step's time and
-    /// bytes. Past either, or on a child that ended or answered no frames, the child is killed and reaped, and this
-    /// and every later step answer that refusal.
+    /// One step: `message` is sent to the child in frames, after a tag of its own, and its one answer, which begins
+    /// with that tag, is read within the step's time and bytes. Past either, on a child that ended, answered no frames
+    /// or answered another tag, or under a Grant taken back, the child is killed and reaped, and this and every later
+    /// step answer that refusal.
     pub fn step(&mut self, message: &[u8]) -> Result<Vec<u8>, Refusal> {
         if let Some(ended) = &self.ended {
             return Err(ended.clone());
@@ -320,17 +408,20 @@ impl ChildLease {
     }
 
     fn exchange(&mut self, message: &[u8]) -> Result<Vec<u8>, Refusal> {
-        // What came before the message was sent: a refusal of the pipe keeps its word; an answer is one not asked.
-        let answer = match self.from_child.try_recv() {
-            Ok(Ok(_)) => Ok(Err(Refusal::new(CHILD_ENDED, "the child answered a step it was not asked"))),
-            Ok(Err(refusal)) => Ok(Err(refusal)),
-            Err(_) if self.to_child.as_ref().is_some_and(|to| to.send(frames(message, self.budget.frame_bytes)).is_ok()) => {
-                self.from_child.recv_timeout(self.budget.step)
-            }
-            Err(_) => Err(RecvTimeoutError::Disconnected),
+        let revoked_now = || self.running.revoked.load(Ordering::SeqCst);
+        if revoked_now() {
+            return Err(revoked());
+        }
+        let mut tag = [0u8; TAG];
+        getrandom::getrandom(&mut tag).map_err(|why| Refusal::new(CHILD_ENDED, format!("no random tag for the request: {why}")))?;
+        let request = frames(&[&tag[..], message].concat(), self.budget.frame_bytes);
+        let sent = self.pipe.as_ref().is_some_and(|pipe| pipe.awaited.send(tag).is_ok() && pipe.requests.send(request).is_ok());
+        let answer = match &self.pipe {
+            Some(pipe) if sent => pipe.answers.recv_timeout(self.budget.step),
+            _ => Err(RecvTimeoutError::Disconnected),
         };
         match answer {
-            _ if self.running.revoked.load(Ordering::SeqCst) => Err(revoked()),
+            _ if revoked_now() => Err(revoked()),
             Ok(answer) => answer,
             Err(RecvTimeoutError::Timeout) => Err(Refusal::new(
                 CHILD_OUT_OF_BUDGET,
@@ -351,7 +442,7 @@ impl ChildLease {
     /// Lets the child end on its own: its input is closed, and it has one step's time to exit; past it, it is
     /// killed. Reaped before this returns, with its exit status; [`CHILD_OUT_OF_BUDGET`] when it had to be killed.
     pub fn reap(mut self) -> Result<ExitStatus, Refusal> {
-        self.to_child = None;
+        self.pipe = None;
         let until = Instant::now() + self.budget.step;
         loop {
             if let Some(status) = self.running.exited() {
@@ -368,7 +459,7 @@ impl ChildLease {
     }
 
     fn end(&mut self, refusal: Refusal) {
-        self.to_child = None;
+        self.pipe = None;
         self.running.kill();
         self.ended = Some(refusal);
     }
@@ -376,7 +467,7 @@ impl ChildLease {
 
 impl Drop for ChildLease {
     fn drop(&mut self) {
-        self.to_child = None;
+        self.pipe = None;
         self.running.kill();
     }
 }
@@ -385,39 +476,28 @@ fn revoked() -> Refusal {
     Refusal::new(CHILD_REVOKED, "the Grant the child ran under was taken back")
 }
 
-/// The reader of a child's pipe: one message after another, until the pipe ends or a message is refused.
-fn read_answers(mut out: ChildStdout, limit: u32, bound: u64, setting: &Name, answers: &Sender<Result<Vec<u8>, Refusal>>) {
-    loop {
-        let answer = read_answer(&mut out, limit, bound, setting);
-        let last = answer.is_err();
-        if answers.send(answer).is_err() || last {
-            return;
-        }
-    }
-}
-
-/// One message from the pipe: a frame over the limit or a flag that is neither 0 nor 1 is refused before its body is
-/// read, and an answer over `bound` bytes before the frame that crosses it is read.
+/// One answer from the pipe, put together as its frames come: a frame over the limit, a flag that is neither 0 nor
+/// 1, or a frame that carries nothing and is not the last is refused before more is read (the codec's word), and an
+/// answer over `bound` bytes before the frame that crosses it is read. It holds at most `bound` bytes.
 fn read_answer(out: &mut impl Read, limit: u32, bound: u64, setting: &Name) -> Result<Vec<u8>, Refusal> {
     let ended = |why: std::io::Error| Refusal::new(CHILD_ENDED, format!("the child's pipe ended: {why}"));
-    let (mut framed, mut body) = (Vec::new(), 0u64);
+    let mut answer = Vec::new();
     loop {
         let mut header = [0u8; FRAME_HEADER];
         out.read_exact(&mut header).map_err(ended)?;
-        let len = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
-        if len > limit || header[4] > 1 {
-            return read_message(&header, limit).map(|(message, _)| message);
+        let (len, more) = (u32::from_le_bytes([header[0], header[1], header[2], header[3]]), header[4]);
+        if len > limit || more > 1 || (more == 1 && len == 0) {
+            let why = format!("a frame of {len} bytes with the flag {more} (limit {limit}; a frame that is not the last carries bytes)");
+            return Err(Refusal::new(ORGAN_FRAME, why));
         }
-        body += u64::from(len);
-        if body > bound {
-            return Err(Refusal::new(CHILD_OUT_OF_BUDGET, format!("{setting}: the answer is over {bound} bytes")));
+        if answer.len() as u64 + u64::from(len) > bound {
+            return Err(Refusal::new(CHILD_OUT_OF_BUDGET, format!("{setting}: the answer is over {} bytes", bound.saturating_sub(TAG as u64))));
         }
-        framed.extend_from_slice(&header);
-        let at = framed.len();
-        framed.resize(at + len as usize, 0);
-        out.read_exact(&mut framed[at..]).map_err(ended)?;
-        if header[4] == 0 {
-            return read_message(&framed, limit).map(|(message, _)| message);
+        let at = answer.len();
+        answer.resize(at + len as usize, 0);
+        out.read_exact(&mut answer[at..]).map_err(ended)?;
+        if more == 0 {
+            return Ok(answer);
         }
     }
 }

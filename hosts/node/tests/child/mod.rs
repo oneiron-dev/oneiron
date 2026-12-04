@@ -13,6 +13,7 @@ use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+mod hostile;
 mod landlock;
 
 const BUDGET_SETTING: Name = Name::new("test.child_step_budget");
@@ -168,7 +169,7 @@ fn a_start_this_host_cannot_hold_to_its_word_is_refused() {
 /// is cancelled, and that process ends with it.
 #[test]
 fn a_process_the_child_started_ends_with_its_lease() {
-    let forks = pinned("/bin/bash", &["-c", "read -r -N 2 x; sleep 30 & printf '\\007\\000\\000\\000\\000%07d' $!; wait"]);
+    let forks = pinned("/bin/bash", &["-c", "head -c 5 >&2; printf '\\027\\000\\000\\000\\000'; head -c 16; sleep 30 & printf '%07d' $!; wait"]);
     let supervisor = Supervisor::new(vec![forks.clone()], vec![Fence::process()]);
     let mut lease = supervisor.start(&organ(&forks, "a", 10_000, 1 << 20)).expect("the pinned build starts");
     let started: u32 = String::from_utf8(lease.step(b"go").expect("the number of its process")).expect("digits").parse().expect("a number");

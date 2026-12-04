@@ -20,7 +20,11 @@ use proofs_host::{Machine, frame, output_of, owner_call};
 use std::path::Path;
 use std::process::{Command, Output};
 
+/// The supervisor where it starts children (procfs, the sealed copy, the group kill); elsewhere, its refusal.
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod child;
+#[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+mod child_elsewhere;
 mod outside;
 mod runner;
 
