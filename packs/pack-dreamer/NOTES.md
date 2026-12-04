@@ -2,7 +2,7 @@
 
 ## The three numbers
 - Lines of Rust: 610 of code (`src/lib.rs` 335, `src/declaration.rs` 160, `src/model.rs` 115) and 626 of tests
-  (`src/tests.rs` 207, `tests/dreamer/main.rs` 419). Beside them 578 lines of text in twelve files (the Dreamer's
+  (`src/tests.rs` 207, `tests/dreamer/main.rs` 419). Beside them 589 lines of text in twelve files (the Dreamer's
   definition, nine recipes, two programs). They stand for 23,303 old lines marked REWRITE (the table below); none is
   carried as a body.
 - `cargo check -p pack-dreamer` after a one-line edit, on the builders' machine under load: 0.32 s and 0.43 s (a
@@ -110,7 +110,7 @@ test: the pack has none).
 | a follow-up and a reminder (2,716) | `stewardship.md`; five keys |
 | the review of notes (1,313) | `night.md`, cases 11 to 15 |
 | the suggestion of a pack (568) | `suggest.md`; the kind `dreamer.suggestion` |
-| the questions about an owed span and the audit (4,405) | `continuous.md`, cases 9 to 11; `weave.md`, cases 1 to 7 |
+| the questions about an owed span and the audit (4,405) | `continuous.md`, cases 9 to 12; `weave.md`, cases 1 to 7 |
 | links across one night's children (861) | `night.md`, cases 7 to 10 |
 | a reader's digest (1,234) | two keys kept ready; no step yet (below) |
 | a task given to the Dreamer (588) | the definition's rules 15 to 18 |

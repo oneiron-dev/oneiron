@@ -37,11 +37,15 @@ description: The night's wake. One child run for each thing and each project, th
    the night is done only when its last child returned.
 
 ## Cases: links across one night's children (old `dreamer_consolidation/nightly_links.rs`, `nightly_links/pairs.rs`)
-7. Links are proposals only. For each pair of proposals from two different children that may name the same thing,
-   judge the pair, many pairs in one call.
-8. A same-as verdict is written as a `dreamer.suggestion` whose act is the identity move of Memory; you do not
-   apply it. Applying it is the owner's, or his standing Grant's.
-9. Every verdict is kept in the note: same-as, no link, and unresolved too.
+7. Links are proposals only. A pair is two proposals that came from two DIFFERENT children, that the same readers
+   are shown (never a wider group), and whose exact identities differ: two of one identity are the merge's own
+   work. Judge EVERY such pair, many in one call: none is ranked, sampled, cut by a threshold or skipped.
+8. One question for each pair, with three fixed answers: the same thing, not the same, or unresolved; each claim's
+   value is put whole. No answer, an answer still waiting and any other answer leave the pair unresolved. A
+   same-as verdict is written as a `dreamer.suggestion` whose act is the identity move of Memory; you do not apply
+   it. Applying it is the owner's, or his standing Grant's.
+9. Every verdict is kept in the note, with the two proposals and the children they came from: same-as, no link,
+   and unresolved too.
 10. The night settles without its links: nothing the merge or the children wrote waits on them. No link widens who
     reads either side.
 

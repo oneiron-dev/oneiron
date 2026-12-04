@@ -19,7 +19,7 @@ it says and settles the answers.
 4. Hand the candidates to `consolidate.settle`. When it answered, mark their spans with `extract.owed.done`.
 5. Write the note and end. When owed spans are left, call `dispatch.wake` once with the first of them as the cause.
 
-## Cases (old `dreamer_wake/projector.rs`, `statement_material.rs`, `sieve_attempt.rs`, `sieve_decisions.rs`)
+## Cases (old `dreamer_wake/projector.rs`, `statement_material.rs`; `dreamer_consolidation/sieve_attempt.rs`, `sieve_decisions.rs`)
 1. A turn a user wrote makes this wake due; an assistant's turn alone does not. The material of a turn is its
    statements: the final words only, of the turn's own author.
 2. Compare statements by their words, lowercased, with formatting punctuation trimmed from the edges. A number is
@@ -36,10 +36,14 @@ it says and settles the answers.
 8. Otherwise the whole window is read: the new turns and the repeats beside them.
 9. A span is asked once, however the wake is cut: mark it done only after its settlement answered, and never ask
    a span that is marked.
-10. Which known thing a span names is not asked here: that is the question of entity resolution.
-11. A refused or unfinished settlement ends the plan for its set with an error that names the set: no partial
+10. Each span gets three answers: is it new (yes or no), its kind (one of the extraction's span kinds), and how
+    sure (a whole percent, 0 to 100). A span with an answer missing, or a sureness that is no whole percent, is
+    unread: it stays owed and is asked again, never guessed. In a call over several spans every question belongs
+    to one span: no two spans share a question or a label.
+11. Which known thing a span names is not asked here: that is the question of entity resolution.
+12. A refused or unfinished settlement ends the plan for its set with an error that names the set: no partial
     plan, no second try in this wake, no other way.
-12. When the provider of a kept message deleted it, every claim drawn from it is judged again in one pass, and a
+13. When the provider of a kept message deleted it, every claim drawn from it is judged again in one pass, and a
     claim drawn from a reopened claim is reopened too: expect them on the owed list again and settle them as new
     work.
 
