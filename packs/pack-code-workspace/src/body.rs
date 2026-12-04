@@ -332,6 +332,7 @@ impl Act<'_> {
         let mut batch = Batch::new();
         let mut counted = Salvaged::default();
         let at_end_keep = self.text(&keys::AT_END, keys::AT_END_SAVE_THEN_DELETE) == keys::AT_END_KEEP;
+        let own = self.cx.is_own_act_of(&PACK);
         for (_, read) in self.view.scan(&kinds::AREA, &[]) {
             if read.kind != kinds::AREA || !self.reaches(&read.place) {
                 continue;
@@ -340,10 +341,14 @@ impl Act<'_> {
             if !matches!(area.state, AreaState::Filling | AreaState::Ready | AreaState::Saving) {
                 continue;
             }
-            let keep_why = match self.open_try(area.task, Some(read.place)) {
+            // A verb of `tasks` acts at the call's place: only the pack's own act names the area's place; a call by
+            // hand names none (a person's frame that names one is refused).
+            let keep_why = match self.open_try(area.task, own.then_some(read.place)) {
                 Some(Some((_, attempt))) if attempt == area.held_by_try => continue,
-                // The task is not read (erased, or out of the job's reach): nobody can hold the area again, so it
-                // is kept, unsaved and not deleted, for a drop or an adopt; never left filling or ready for ever.
+                // Called by hand and the task is not read: the caller cannot tell, and leaves the area as it is.
+                None if !own => continue,
+                // The job does not read the task (erased, or out of its reach): nobody can hold the area again, so
+                // it is kept, unsaved and not deleted, for a drop or an adopt; never left filling or ready for ever.
                 None => Some(words::NO_OPEN_TRY),
                 Some(_) if at_end_keep => Some(keys::AT_END),
                 Some(_) => None,

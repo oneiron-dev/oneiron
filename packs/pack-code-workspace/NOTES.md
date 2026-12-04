@@ -63,8 +63,12 @@ and the unsaved paths. A refusal of the filler or of `code` keeps the area with 
   cadence; this number is the pack's and a key.
 - The salvage reads `workspace.at_end` at the vault alone (only the job reads it). `keep` keeps an area whose try ended
   with the reason `workspace.at_end`.
-- An area whose task the salvage cannot read (erased, out of reach) is kept with `workspace.no_open_try`: nobody could
-  hold it again, and a drop or an adopt must reach it.
+- An area whose task the salvage's own act cannot read (erased, out of reach) is kept with `workspace.no_open_try`:
+  nobody could hold it again, and a drop or an adopt must reach it. A call of `workspace.salvage` by hand (its power
+  is given by name) names no place to `tasks.get`, is cut to its place, and leaves an area whose task it cannot read
+  as it is.
+- The words `workspace.not_on_this_machine` (G13) and `workspace.disk_full` (G38) are named and not declared: no code
+  answers them yet.
 - The salvage skips an area whose row it cannot write and goes on: one area never stops the job for the others.
 - `workspace.drop` acts only on a kept area (an area a live try holds is closed by its holder); its answer names
   paths, so it is not kept by the Gate (`answer_not_kept`).

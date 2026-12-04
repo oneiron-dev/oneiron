@@ -114,5 +114,7 @@ pub mod words {
     pub const INVALID: Name = Name::new("workspace.invalid");
     /// The task named holds no open try of the caller's (an area is opened and adopted only by that try's holder).
     pub const NO_OPEN_TRY: Name = Name::new("workspace.no_open_try");
-    pub const ERRORS: [Name; 7] = [NOT_ON_THIS_MACHINE, HELD_BY_ANOTHER, SAVE_FAILED, DISK_FULL, NOT_THERE, INVALID, NO_OPEN_TRY];
+    /// The declared refusals: the words some code ends in. `NOT_ON_THIS_MACHINE` (G13) and `DISK_FULL` (G38) are named
+    /// for the packs that lean on this one and are declared when code answers them.
+    pub const ERRORS: [Name; 5] = [HELD_BY_ANOTHER, SAVE_FAILED, NOT_THERE, INVALID, NO_OPEN_TRY];
 }
