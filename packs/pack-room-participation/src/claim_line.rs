@@ -1,7 +1,6 @@
-//! The claim line of one turn, read from its rows (the design's part 4.2). The line holds ONE row for each agent:
-//! the generation that agent last took the line at, and whether it freed it since. The rows of different agents
-//! meet as a set, so every reader settles the same way from the same rows ([`crate::claim_settle`]). Values in,
-//! values out: the body reads the rows and writes the move.
+//! The claim line of one turn, read from its rows (the design's part 4.2). A row takes the line at a generation or
+//! frees it; rows are never changed and meet as a set, so every reader, on every machine, settles the same way from
+//! the same rows ([`crate::claim_settle`]). Values in, values out: the body reads the rows and writes the move.
 
 use crate::claim_settle::{ClaimRow, SettleRefusal, claim_that_holds};
 use crate::forms::OnceScope;
@@ -12,7 +11,7 @@ use std::collections::BTreeSet;
 pub struct LineRow<A> {
     pub agent: A,
     pub generation: u64,
-    /// True once the agent freed the line at that generation.
+    /// True for the row that frees the line.
     pub frees: bool,
 }
 
@@ -65,7 +64,7 @@ pub fn claim_move<A: Ord + Clone>(line: &Line<A>, agent: &A, holder_released: bo
 /// What a release of `agent`'s claim of `generation` does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReleaseMove {
-    /// Write the agent's row again as freed.
+    /// Write the row that frees it.
     Free,
     /// It is freed already: answer the same, write nothing.
     FreeAlready,
@@ -75,10 +74,10 @@ pub enum ReleaseMove {
 
 pub fn release_move<A: Ord>(rows: &[LineRow<A>], agent: &A, generation: u64) -> ReleaseMove {
     let mine = |frees: bool| rows.iter().any(|row| &row.agent == agent && row.generation == generation && row.frees == frees);
-    match (mine(true), mine(false)) {
-        (true, _) => ReleaseMove::FreeAlready,
-        (false, true) => ReleaseMove::Free,
-        (false, false) => ReleaseMove::NotTaken,
+    match (mine(false), mine(true)) {
+        (false, _) => ReleaseMove::NotTaken,
+        (true, true) => ReleaseMove::FreeAlready,
+        (true, false) => ReleaseMove::Free,
     }
 }
 
@@ -91,14 +90,42 @@ pub fn slot_scope<A: PartialEq>(addressed: &[A], agent: &A) -> OnceScope {
 /// Whether a turn admits a claim of `claimant` (the old claim door's "not addressed", old
 /// `crates/oneiron/src/workspace_roster/rooms/mod.rs`, ARCH-0006a): an agent speaks only when the turn names it or
 /// it holds an open task of the turn's thread, so it claims no turn that names others and none that names nobody
-/// either. A person still may claim a turn that names nobody; on a turn that names others a person stands as an
-/// agent does. `is_a_person` is the PROVED class of the act's actor: a caller whose class is not proved is no person.
+/// either. A person still may claim a turn that names nobody; on a turn that names others a person is admitted
+/// only when it is named: the task ground is an AGENT's alone and is never asked for a person (the old door gave
+/// a person none, old `workspace_roster/rooms/participation.rs`, `held_task_in_txn`). `is_a_person` is the PROVED
+/// class of the act's actor: a caller whose class is not proved is no person.
 // NEED[ROSTER]: the old door's third ground, "it leads the room" (a project's leader answers a person's turn that
 // names no agent), and which of the named are agents, are the roster's to say. Until its read is there an agent
 // with no name in the turn and no task is refused on EVERY turn, the unnamed one too, and a turn that names
-// anybody admits only the named and a task's holder.
+// anybody admits only the named and an agent that holds a task.
 pub fn addressed_admits<A: PartialEq>(addressed: &[A], claimant: &A, is_a_person: bool, holds_open_task: impl FnOnce() -> bool) -> bool {
-    addressed.contains(claimant) || (is_a_person && addressed.is_empty()) || holds_open_task()
+    addressed.contains(claimant) || if is_a_person { addressed.is_empty() } else { holds_open_task() }
+}
+
+/// What the task ground reads of one answer of a paged list asked for one task. `C`: the list's cursor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskPage<C> {
+    /// The answer holds a task.
+    Holds,
+    /// No task among the rows this answer walked, and more rows stand after the cursor.
+    GoOnAfter(C),
+    /// No task, and no row is left to walk.
+    End,
+}
+
+/// The task ground over EVERY page of a paged list: `page_after` asks the page after a cursor (`None`: the first;
+/// it answers `None` when the read is refused or does not read). True at the first page that holds a task; false
+/// when the last page held none. No page is skipped and none is taken for the whole: a holder whose task sorts
+/// after any number of other rows is found. A cursor that does not move on is no walk in order and ends it.
+pub fn holds_a_task_on_some_page<C: Ord>(mut page_after: impl FnMut(Option<&C>) -> Option<TaskPage<C>>) -> bool {
+    let mut after: Option<C> = None;
+    loop {
+        match page_after(after.as_ref()) {
+            Some(TaskPage::Holds) => return true,
+            Some(TaskPage::GoOnAfter(next)) if after.as_ref().is_none_or(|after| next > *after) => after = Some(next),
+            _ => return false,
+        }
+    }
 }
 
 /// What the hook reads of one agent's post that says which turn it answers.

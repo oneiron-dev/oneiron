@@ -1,6 +1,6 @@
 //! The claim line through the Gate, and what every pack owes on it.
 
-use crate::{agent, answer_of, elsewhere, home, id_of, room, rows_of_the_pack, task_from, turn, turn_at, vault, who, write_as};
+use crate::{agent, answer_of, elsewhere, home, home_world, id_of, room, rows_of_the_pack, task_from, turn, turn_at, vault, who, write_as, write_as_at};
 use pack_room_participation::forms::{AwaitedSeen, ClaimArgs, OfferPostArgs, ReleaseArgs, Who, WhoArgs};
 use pack_room_participation::verbs;
 use proofs_host::refused;
@@ -18,8 +18,8 @@ fn release(turn: &core_pack_api::rows::store::RowKey, agent: core_pack_api::base
 /// claim writes nothing. Nobody frees another agent's claim: the second agent, as itself, names the first agent's
 /// live claim and is refused, and so is the Owner; the line stays held. Nobody takes the line in another's name.
 /// After the holder's own release the second takes the line at the next generation. Each agent holds an open task
-/// made from the turn: its ground to claim a turn that does not name it. The line keeps ONE row for each agent:
-/// claiming and releasing again writes that row again, so a line cannot grow by repeating.
+/// made from the turn: its ground to claim a turn that does not name it. NO ROW IS EVER CHANGED: a claim and a
+/// release are each a new row, so the line of a turn grows by one row for each of them.
 #[test]
 fn an_agent_takes_the_line_of_a_turn_a_second_finds_it_held_cannot_free_it_and_takes_it_after_the_release() {
     let mut vault = vault();
@@ -55,7 +55,7 @@ fn an_agent_takes_the_line_of_a_turn_a_second_finds_it_held_cannot_free_it_and_t
     write_as(&mut vault, &first, verbs::RELEASE, &release(&turn, first.person.0, 1)).expect("the holder frees its own claim");
     write_as(&mut vault, &second, verbs::CLAIM, &claim(&turn, second.person.0)).expect("silence is a valid end: the line is free");
     held_by(&mut vault, second.person.0);
-    assert_eq!(rows_of_the_pack(&mut vault)[0], 2, "one row for each agent: the first's, freed, and the second's");
+    assert_eq!(rows_of_the_pack(&mut vault)[0], 3, "rows are never changed: a claim, the row that frees it, a claim");
     write_as(&mut vault, &second, verbs::RELEASE, &release(&turn, second.person.0, 2)).expect("the next claim was a new generation, the second");
     write_as(&mut vault, &second, verbs::RELEASE, &release(&turn, second.person.0, 2)).expect("a second release is answered the same");
     assert_eq!(write_as(&mut vault, &second, verbs::RELEASE, &release(&turn, second.person.0, 1)).expect_err("the first agent's generation").word.as_str(), "room.slot_scope");
@@ -64,7 +64,51 @@ fn an_agent_takes_the_line_of_a_turn_a_second_finds_it_held_cannot_free_it_and_t
     write_as(&mut vault, &first, verbs::CLAIM, &claim(&turn, first.person.0)).expect("and the first again");
     held_by(&mut vault, first.person.0);
     write_as(&mut vault, &first, verbs::RELEASE, &release(&turn, first.person.0, 4)).expect("at the fourth generation");
-    assert_eq!(rows_of_the_pack(&mut vault)[0], 2, "a line does not grow by repeating: still one row for each agent");
+    assert_eq!(rows_of_the_pack(&mut vault)[0], 8, "one new row for each claim and each release: four generations taken and freed, and the repeated release wrote none");
+}
+
+/// A claim reads no row out of the cut that judged it, and writes over none. An agent takes and frees the line of
+/// a turn with its frame at the world: its two rows stand there. Called again with its frame at the PROJECT the
+/// turn stands in, the claim is judged on the line cut to the project, which shows neither row; the row it would
+/// write there (the first generation again) has a key that stands out of that cut, and a row is never written
+/// again: the Gate refuses the write (`gate.outside_the_place`) and no row of the line changes. At the world the
+/// line still reads free, and the agent's next claim there takes the SECOND generation: no generation goes back,
+/// and the generation it was told is the one it frees.
+#[test]
+fn a_claim_judged_at_a_narrower_place_writes_over_no_row_out_of_its_cut_and_no_generation_goes_back() {
+    use pack_tasks::forms::{CreateArgs, Created};
+    let mut vault = vault();
+    let beds = vault.start_project("beds", home_world());
+    let resident = agent(&mut vault, "an agent");
+    let agent = resident.person.0;
+    let turn = turn_at(&mut vault, "who waters the beds", beds);
+    let _: Created = vault.owner(pack_tasks::verbs::CREATE, &CreateArgs { assignee: Some(agent), origin: Some(id_of(&turn)), ..CreateArgs::line("water the beds") }, beds);
+    let line = |vault: &mut proofs_host::Vault| {
+        let rows: Vec<_> = vault.stored_rows().into_iter().filter(|(key, _)| key.table == pack_room_participation::kinds::CLAIM).collect();
+        vault.reopen();
+        rows
+    };
+    write_as(&mut vault, &resident, verbs::CLAIM, &claim(&turn, agent)).expect("the first generation, at the world");
+    write_as(&mut vault, &resident, verbs::RELEASE, &release(&turn, agent, 1)).expect("freed at the world");
+    let before = line(&mut vault);
+    assert_eq!(before.len(), 2, "a claim and the row that frees it");
+
+    let free = who(&mut vault, std::slice::from_ref(&turn)).awaiting;
+    let narrower = write_as_at(&mut vault, &resident, verbs::CLAIM, &claim(&turn, agent), beds).expect_err("the key of the first generation stands: no row is written again");
+    assert_eq!(narrower.word.as_str(), "gate.outside_the_place", "the Gate lets no act write over a row out of the place it was judged at: {}", narrower.why);
+    assert_eq!(line(&mut vault), before, "no row of the line was changed or added");
+    assert_eq!(who(&mut vault, std::slice::from_ref(&turn)).awaiting, free, "the line reads as it did: free");
+
+    write_as(&mut vault, &resident, verbs::CLAIM, &claim(&turn, agent)).expect("at the world the line is free");
+    write_as(&mut vault, &resident, verbs::RELEASE, &release(&turn, agent, 2)).expect("it took the second generation: none went back");
+    assert_eq!(line(&mut vault).len(), 4, "two generations, each taken and freed, each a row of its own");
+
+    // The frame at the project is no fault by itself: on a turn whose line holds no row out of the cut the same
+    // agent takes the line there.
+    let fresh = turn_at(&mut vault, "who weeds the beds", beds);
+    let _: Created = vault.owner(pack_tasks::verbs::CREATE, &CreateArgs { assignee: Some(agent), origin: Some(id_of(&fresh)), ..CreateArgs::line("weed the beds") }, beds);
+    write_as_at(&mut vault, &resident, verbs::CLAIM, &claim(&fresh, agent), beds).expect("a claim judged at the project, with no row out of its cut");
+    assert_eq!(line(&mut vault).len(), 5);
 }
 
 /// The old claim door, whole (ARCH-0006a), through the Gate. An agent that the turn does not name and that holds
@@ -177,7 +221,7 @@ fn erasing_a_turn_erases_its_claim_rows_with_the_packs_body_switched_off() {
         vault.reopen();
         rows
     };
-    assert_eq!((under(&mut vault, &erased), under(&mut vault, &kept)), (1, 1), "before the erase: a claim that was freed, and a claim");
+    assert_eq!((under(&mut vault, &erased), under(&mut vault, &kept)), (2, 1), "before the erase: a claim and its release, and a claim");
 
     proofs_host::done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_room_participation::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
     vault.erase(&erased, home());

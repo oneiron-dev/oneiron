@@ -9,7 +9,7 @@
 //!   (REWRITE of the old `rooms/witness.rs`).
 //! - [`who`]: `room.who` (REWRITE of the old `context_board/room_verbs/projection.rs`).
 
-mod claim;
+pub(crate) mod claim;
 mod hear;
 mod offer;
 pub(crate) mod who;

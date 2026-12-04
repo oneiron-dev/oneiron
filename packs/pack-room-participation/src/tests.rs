@@ -71,21 +71,18 @@ fn none() -> BTreeSet<u8> {
 }
 
 /// The rows a sequence of moves leaves when each is made by the rule, with what each claim was answered: as the
-/// body keeps them, one row for each agent, written again by each move.
+/// body keeps them, every row ever written, none changed.
 fn play(moves: &[Move]) -> (Vec<LineRow<u8>>, Vec<ClaimMove<u8>>) {
-    play_kept(moves, true)
+    play_from(Vec::new(), moves)
 }
 
-/// `one_row_each`: a move writes its agent's one row again; else every row ever written stays (the line as it was
-/// kept before, a row for each generation taken and one for each freed).
-fn play_kept(moves: &[Move], one_row_each: bool) -> (Vec<LineRow<u8>>, Vec<ClaimMove<u8>>) {
+/// The same, on a machine that already holds `rows`.
+fn play_from(mut rows: Vec<LineRow<u8>>, moves: &[Move]) -> (Vec<LineRow<u8>>, Vec<ClaimMove<u8>>) {
     let write = |rows: &mut Vec<LineRow<u8>>, row: LineRow<u8>| {
-        if one_row_each {
-            rows.retain(|kept| kept.agent != row.agent);
-        }
+        assert!(!rows.contains(&row), "a row is written once: {row:?}");
         rows.push(row);
     };
-    let (mut rows, mut answers) = (Vec::new(), Vec::new());
+    let mut answers = Vec::new();
     for made in moves {
         match made {
             Move::Claim(agent) => {
@@ -127,36 +124,52 @@ proptest! {
         }
         for answer in answers {
             if let ClaimMove::HeldBy { holder, .. } = answer {
-                prop_assert!(rows.iter().any(|row| row.agent == holder), "a holder that is told took the line");
+                prop_assert!(rows.iter().any(|row| !row.frees && row.agent == holder), "a holder that is told took the line");
             }
         }
     }
 
-    /// A line cannot grow by repeating: however often agents claim and release, the line holds one row for each
-    /// agent that took it, and it reads, and answers every claim, as the line of every row ever written does.
+    /// A claim and a release are each ONE NEW ROW and no row is ever changed: every move leaves the rows before it
+    /// as they were and adds at most one, so a line grows by one row for each claim taken and each release. And on
+    /// two machines nothing is written at the meeting: after a shared start each machine plays its own moves, both
+    /// keep every row, and the set they meet to reads as ONE line whichever machine's rows come first. A release
+    /// frees the claim of its own generation alone: a claim that holds one machine's line, and that no row of the
+    /// other machine frees, is live at the meeting, so the line there is held at that generation or a higher one.
     #[test]
-    fn a_line_holds_one_row_for_each_agent_however_often_it_claims_and_releases(moves in prop::collection::vec(prop_oneof![(0u8..4).prop_map(Move::Claim), (0u8..4).prop_map(Move::Release)], 0..400)) {
-        let (rows, answers) = play_kept(&moves, true);
-        let (every_row, every_answer) = play_kept(&moves, false);
-        let agents: BTreeSet<u8> = rows.iter().map(|row| row.agent).collect();
-        prop_assert_eq!(rows.len(), agents.len(), "one row for each agent: {:?}", rows);
-        prop_assert_eq!(read_line(&rows, &none()).expect("under the ceiling"), read_line(&every_row, &none()).expect("under the ceiling"));
-        prop_assert_eq!(answers, every_answer);
+    fn a_claim_and_a_release_each_add_one_row_none_is_changed_and_two_machines_rows_meet_to_one_line(shared in moves(), here in moves(), there in moves()) {
+        let (start, _) = play(&shared);
+        for upto in 0..shared.len() {
+            let (before, after) = (play(&shared[..upto]).0, play(&shared[..=upto]).0);
+            prop_assert!(after.len() <= before.len() + 1 && after[..before.len()] == before[..], "a move adds at most one row and changes none");
+        }
+        let ((ours, _), (theirs, _)) = (play_from(start.clone(), &here), play_from(start.clone(), &there));
+        let meeting = |first: &[LineRow<u8>], second: &[LineRow<u8>]| -> Vec<LineRow<u8>> { first.iter().chain(&second[start.len()..]).cloned().collect() };
+        let met = read_line(&meeting(&ours, &theirs), &none()).expect("under the ceiling");
+        prop_assert_eq!(&met, &read_line(&meeting(&theirs, &ours), &none()).expect("under the ceiling"), "the same line on both machines");
+        for (one, other) in [(&ours, &theirs), (&theirs, &ours)] {
+            if let Line::Held { holder, generation, .. } = read_line(one, &none()).expect("under the ceiling")
+                && !other.iter().any(|row| row.frees && row.agent == holder && row.generation == generation)
+            {
+                prop_assert!(matches!(met, Line::Held { generation: held, .. } if held >= generation), "a claim no row frees stays live at the meeting: {met:?}");
+            }
+        }
     }
 
     /// The old claim door (ARCH-0006a) over turns that name the claimant, others and nobody. In the old door's own
     /// words, with "it leads the room" not yet read: a claim is refused when (the claimant is an agent, or the turn
-    /// names somebody) and the turn does not name the claimant and it holds no open task of the thread. So an agent
-    /// claims no turn that names nobody either, and a person still may. The task is asked only when it decides.
+    /// names somebody) and the turn does not name the claimant and it holds no open task of the thread, where only
+    /// an AGENT holds one: a person is given no task ground and is never asked for one. So an agent claims no turn
+    /// that names nobody either, and a person still may. The task is asked only when it decides.
     #[test]
     fn an_agent_claims_only_a_turn_that_names_it_or_whose_task_it_holds_and_a_person_also_one_that_names_nobody(addressed in prop::collection::vec(0u8..5, 0..4), claimant in 0u8..5, is_a_person in any::<bool>(), task in any::<bool>()) {
         use crate::claim_line::addressed_admits;
         let named = addressed.contains(&claimant);
-        let refused = (!is_a_person || !addressed.is_empty()) && !named && !task;
+        let held_task = task && !is_a_person;
+        let refused = (!is_a_person || !addressed.is_empty()) && !named && !held_task;
         prop_assert_eq!(addressed_admits(&addressed, &claimant, is_a_person, || task), !refused);
-        if named || (is_a_person && addressed.is_empty()) {
-            let not_asked = || -> bool { panic!("the task is not asked when the names decide") };
-            prop_assert!(addressed_admits(&addressed, &claimant, is_a_person, not_asked));
+        if named || is_a_person {
+            let not_asked = || -> bool { panic!("the task is not asked when the names decide, and never for a person") };
+            prop_assert_eq!(addressed_admits(&addressed, &claimant, is_a_person, not_asked), named || addressed.is_empty());
         }
     }
 
@@ -367,8 +380,8 @@ fn with_the_guard_on_an_agents_post_with_no_once_for_or_that_cannot_be_read_is_s
 }
 
 /// The old claim door's "not addressed", case by case: an agent with no name in the turn and no task claims no
-/// turn, the one that names nobody included; a person may claim a turn that names nobody, and stands as an agent
-/// does on a turn that names others.
+/// turn, the one that names nobody included; a person may claim a turn that names nobody, and on a turn that names
+/// others only when it is named: a task is an agent's ground alone.
 #[test]
 fn an_agent_with_no_name_and_no_task_claims_no_turn_and_a_person_claims_one_that_names_nobody() {
     use crate::claim_line::addressed_admits;
@@ -379,7 +392,66 @@ fn an_agent_with_no_name_and_no_task_claims_no_turn_and_a_person_claims_one_that
     assert!(addressed_admits(&[3, 7], &7, agent, || false), "a named agent");
     assert!(!addressed_admits(&[3, 4], &7, agent, || false), "an agent, not named, no task: not addressed");
     assert!(!addressed_admits(&[3, 4], &7, person, || false), "a person, not named, no task, on a turn that names others: not addressed");
+    assert!(!addressed_admits(&[3, 4], &7, person, || true), "a person who holds the thread's task, on a turn that names others: not addressed, as the old door answered (it gave a person no task ground)");
     assert!(addressed_admits(&[3, 4], &7, agent, || true), "not named, an open task of the thread");
+}
+
+/// The task ground reads EVERY page of `tasks.list`, with a stand-in answer in two pages spelt as `tasks`' own
+/// `TasksSeen`: the first page walked its stretch of the place's tasks and holds none of the agent's (`more`, and
+/// `next` names where it goes on); the second, asked with that `next` as `after`, holds the task. The holder is
+/// found. When the last page holds none either, nobody is admitted; a read that is refused admits nobody; and a
+/// cursor that does not move on ends the walk.
+#[test]
+fn the_task_ground_follows_next_through_every_page_of_tasks_list_so_a_holder_behind_other_tasks_is_found() {
+    use crate::claim_line::{TaskPage, holds_a_task_on_some_page};
+    use crate::forms::task_page;
+    use core_pack_api::base::fingerprint::Id;
+    use pack_tasks::forms::TasksSeen;
+    let (cursor, later) = (Id::of(crate::forms::PURPOSE_CARD, &[b"the last task the first page walked"]), Id::of(crate::forms::PURPOSE_CARD, &[b"the last task the second page walked"]));
+    let (cursor, later) = (cursor.min(later), cursor.max(later));
+    let page = |next: Option<Id>| postcard::to_allocvec(&TasksSeen { tasks: Vec::new(), more: next.is_some(), unreadable: 3, next }).expect("plain data");
+    // A page that holds a task: a list of one, whose first bytes are all the ground reads.
+    let with_a_task = [postcard::to_allocvec(&1u32).expect("plain data"), vec![0; 64]].concat();
+    assert_eq!(task_page(&page(Some(cursor))), Some(TaskPage::GoOnAfter(cursor)));
+    assert_eq!(task_page(&page(None)), Some(TaskPage::End));
+    assert_eq!(task_page(&with_a_task), Some(TaskPage::Holds));
+    assert_eq!(task_page(&[]), None, "bytes that are no answer of `tasks`");
+
+    let asked = std::cell::RefCell::new(Vec::new());
+    let two_pages = |last: Vec<u8>| {
+        asked.borrow_mut().clear();
+        holds_a_task_on_some_page(|after: Option<&Id>| {
+            asked.borrow_mut().push(after.copied());
+            task_page(&if after.is_none() { page(Some(cursor)) } else { last.clone() })
+        })
+    };
+    assert!(two_pages(with_a_task.clone()), "the task on the second page admits its holder");
+    assert_eq!(*asked.borrow(), vec![None, Some(cursor)], "the second page is asked after the first page's `next`");
+    assert!(!two_pages(page(None)), "no task on any page: no ground");
+    assert_eq!(asked.borrow().len(), 2, "every page was asked before the answer was no");
+    assert!(!holds_a_task_on_some_page(|_: Option<&Id>| None::<TaskPage<Id>>), "a refused read admits nobody");
+    let mut pages = 0;
+    assert!(!holds_a_task_on_some_page(|_: Option<&Id>| {
+        pages += 1;
+        Some(TaskPage::GoOnAfter(if pages == 1 { later } else { cursor }))
+    }));
+    assert_eq!(pages, 2, "a cursor that does not move on ends the walk");
+}
+
+/// The key of a row of the claim line is the published one: the turn's stored id (33 bytes), `/claim/`, the
+/// agent's stored id, the generation in 8 big-endian bytes, then `/h` (holds) or `/f` (frees). A claim and its
+/// release are two keys, each generation its own, and the keys of one agent sort by generation.
+#[test]
+fn the_key_of_a_claim_row_is_the_published_form_with_the_generation_in_it() {
+    use crate::body::claim::claim_key;
+    use core_pack_api::base::fingerprint::Id;
+    let (turn, agent) = (Id::of(crate::forms::PURPOSE_CARD, &[b"a turn"]), Id::of(crate::forms::PURPOSE_CARD, &[b"an agent"]));
+    let key = |generation: u64, frees: bool| claim_key(&turn, &agent, generation, frees);
+    let published = [turn.to_stored().as_slice(), b"/claim/", agent.to_stored().as_slice(), &[0, 0, 0, 0, 0, 0, 1, 2], b"/h"].concat();
+    assert_eq!(key(258, false), core_pack_api::rows::store::RowKey::new(kinds::CLAIM, published.clone()));
+    assert_eq!(key(258, true).key, [&published[..published.len() - 2], b"/f"].concat());
+    assert_eq!(turn.to_stored().len(), 33);
+    assert!(key(255, true) < key(256, false) && key(256, false) < key(65_536, false), "one agent's keys sort by generation");
 }
 
 /// `room.who` past the ceiling of its card read: the cards part alone carries the refusal word and gives no card

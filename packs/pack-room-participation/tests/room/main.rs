@@ -27,7 +27,11 @@ const TEST: Purpose = Purpose::new("room.real_vault_test");
 
 /// The world the room of these tests is in.
 pub fn home() -> Place {
-    Place::whole_world(Id::of(TEST, &[b"home world"]))
+    Place::whole_world(home_world())
+}
+
+pub fn home_world() -> Id {
+    Id::of(TEST, &[b"home world"])
 }
 
 pub fn elsewhere() -> Place {
@@ -98,7 +102,12 @@ pub fn agent(vault: &mut Vault, label: &str) -> LetIn {
 /// for a person's confirm, and its body runs after the yes: `Ok` when the act was applied, `Err` with the refusal
 /// of the door or of the body.
 pub fn write_as<T: Serialize>(vault: &mut Vault, who: &LetIn, verb: Name, args: &T) -> Result<(), Refusal> {
-    match vault.call(Some(who.key), verb.clone(), at(args, home()), home()) {
+    write_as_at(vault, who, verb, args, home())
+}
+
+/// The same with the call, and the frame, at `place`.
+pub fn write_as_at<T: Serialize>(vault: &mut Vault, who: &LetIn, verb: Name, args: &T, place: Place) -> Result<(), Refusal> {
+    match vault.call(Some(who.key), verb.clone(), at(args, place), place) {
         CallAnswer::Done { .. } => Ok(()),
         CallAnswer::Refused { refusal, .. } => Err(refusal),
         _held => {

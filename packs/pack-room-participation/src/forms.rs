@@ -89,14 +89,14 @@ pub struct Released {
     pub generation: u64,
 }
 
-/// The stored form of an agent's one row of a turn's claim line: the generation it last took the line at, and
-/// whether it freed it since. Ids and numbers: no word. (The try a claim belongs to joins it with the core's close hook of a try, need G89.)
+/// The stored form of one row of the claim line: who took (or freed) the line of which turn, at which generation.
+/// Ids and numbers: no word. (The try a claim belongs to joins it with the core's close hook of a try, need G89.)
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClaimStored {
     pub turn: Id,
     pub agent: Id,
     pub generation: u64,
-    /// True once the agent freed the line at that generation.
+    /// True for the row that frees the line.
     pub frees: bool,
     pub at: Moment,
     /// The scope of the slot the claim answered with.
@@ -370,6 +370,19 @@ pub struct TasksListArgs {
 
 /// `tasks`' `Role::Task`, the first of its roles: a task someone holds, which an ask is not. NAMES[tasks]
 pub const TASKS_ROLE_TASK: u8 = 0;
+
+/// What the task ground reads of `tasks`' `TasksSeen { tasks, more, unreadable, next }`: the length of its list
+/// and, where the list is empty (the three fields after it then follow the length at once), its `next`, the cursor
+/// of the page after. `None`: the bytes do not read as that form. NAMES[tasks]
+pub fn task_page(seen: &[u8]) -> Option<crate::claim_line::TaskPage<Id>> {
+    use crate::claim_line::TaskPage;
+    let (tasks, rest) = postcard::take_from_bytes::<u32>(seen).ok()?;
+    if tasks > 0 {
+        return Some(TaskPage::Holds);
+    }
+    let (_more, _unreadable, next) = postcard::from_bytes::<(bool, u32, Option<Id>)>(rest).ok()?;
+    Some(next.map_or(TaskPage::End, TaskPage::GoOnAfter))
+}
 
 /// `agent-dispatch`'s `Cause` and `WakeArgs`. This pack names the agent and the cause; the line, the class, the
 /// job and `from` are left `None` (their forms are that pack's; `None` is one byte whatever the form).

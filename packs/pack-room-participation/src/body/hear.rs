@@ -86,8 +86,10 @@ pub(crate) fn guard_speech(body: &RoomBody, cx: &ActContext, view: &dyn View, po
             Err(_) => PostRead::LineOverCeiling,
             Ok((read, line)) => {
                 rows = read;
-                let freed = |generation: u64| rows.iter().any(|row| row.frees && row.agent == agent && row.generation == generation);
-                let claimed_scope = rows.iter().filter(|row| !row.frees && row.agent == agent && !freed(row.generation)).max_by_key(|row| row.generation).map(|row| row.scope);
+                // The agent's live claim (no row frees its generation; the highest where two machines left two): one
+                // pass for the generations it freed, one for its claims, never a pass inside a pass.
+                let freed: std::collections::BTreeSet<u64> = rows.iter().filter(|row| row.frees && row.agent == agent).map(|row| row.generation).collect();
+                let claimed_scope = rows.iter().filter(|row| !row.frees && row.agent == agent && !freed.contains(&row.generation)).max_by_key(|row| row.generation).map(|row| row.scope);
                 PostRead::OnALine(line, PostOnALine { agent: &agent, scope: once_for.scope, claimed_scope, claim_before_speaking })
             }
         },
