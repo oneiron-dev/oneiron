@@ -555,3 +555,43 @@ fn a_full_copy_mark_is_signed_by_one_ed25519_key_alone() {
     by_p256.signer = Box::new(P256Signer::from_seed(0x21));
     assert_eq!(frame_refused(&by_p256.bytes()), "a full copy mark is signed by one Ed25519 key alone");
 }
+
+#[test]
+fn an_export_act_names_the_reserved_export_target_and_revision_zero() {
+    // `owner_act_target("vault.export")` of the old engine, written out.
+    let target: String = blake3::derive_key("oneiron owner act target v1", b"vault.export")[..16].iter().map(|b| format!("{b:02x}")).collect();
+    let export = |act: Vec<(&'static str, Value)>, format: &str, digest: Value| {
+        with_op("export_act", vec![
+            ("act", map(act)),
+            ("machine", Value::from("7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d")),
+            ("export", Value::from("7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e")),
+            ("format", Value::from(format)),
+            ("bytes", Value::from(4096)),
+            ("digest", digest),
+        ])
+    };
+    let read = export(owner_act_entries("export", &target), "oneiron-vault-archive", Value::Binary(vec![0x66; 32]));
+    assert!(matches!(read, Ok(OldLogOp::ExportAct { bytes: Some(4096), digest: Some(_), .. })), "{read:?}");
+    // An agent under a Grant may carry an export; an agent may not answer an ask.
+    let mut by_agent = owner_act_entries("export", &target);
+    by_agent[1].1 = Value::from("agent");
+    by_agent[2].1 = Value::from("7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a");
+    by_agent[3].1 = Value::from("797979797979797979797979797979ff");
+    assert!(export(by_agent.clone(), "okf", Value::Nil).is_ok());
+    by_agent[9].1 = Value::from("7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a");
+    assert!(export(by_agent, "okf", Value::Nil).is_err());
+    let mut seen = owner_act_entries("export", &target);
+    seen[8].1 = Value::Binary(vec![1; 32]);
+    for (at, refused) in [
+        export(seen, "okf", Value::Nil),
+        export(owner_act_entries("export", "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c"), "okf", Value::Nil),
+        export(owner_act_entries("export_act", &target), "okf", Value::Nil),
+        export(owner_act_entries("export", &target), "", Value::Nil),
+        export(owner_act_entries("export", &target), &"f".repeat(65), Value::Nil),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(matches!(refused, Err(ImportRefusal::OldBodyRefused { .. })), "case {at}: {refused:?}");
+    }
+}

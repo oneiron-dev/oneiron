@@ -43,10 +43,10 @@ pub const OLD_LOG_KINDS: [&str; 49] = [
 ];
 
 /// The kinds whose payload this reader checks; every other kind of [`OLD_LOG_KINDS`] is refused by its name.
-pub const CHECKED_LOG_KINDS: [&str; 16] = [
+pub const CHECKED_LOG_KINDS: [&str; 17] = [
     "genesis", "slip_revoke", "slip_consume", "slip_grant_revoke", "removal_archive_consume", "enroll_device",
     "revoke_device", "rotate_key", "re_root", "bind_actor", "rebind_actor", "revoke_actor", "device_succession",
-    "origin_cut", "home_node_pick", "full_copy_mark",
+    "origin_cut", "home_node_pick", "full_copy_mark", "export_act",
 ];
 
 /// The kinds of an owner act, by their name on disk (`OwnerActKind::as_str` of
@@ -145,6 +145,9 @@ pub enum OldLogOp {
     HomeNodePick { act: OldOwnerAct, machine: OldEntityId, node_id: Option<u64> },
     /// `machine` holds (or no longer holds) a full copy of the vault; signed by one Ed25519 key, with no co-signer.
     FullCopyMark { machine: OldEntityId, held: bool },
+    /// A whole-vault export `export` of `format` (1 to 64 bytes) made from `machine`, with its length and BLAKE3 when
+    /// known; the act (`export`, by the owner or an agent under a Grant) names the reserved target `vault.export`.
+    ExportAct { act: OldOwnerAct, machine: OldEntityId, export: OldEntityId, format: String, bytes: Option<u64>, digest: Option<[u8; 32]> },
 }
 
 /// `OwnerAct`: one act of an owner, as the op that carries it records it. Read as it was; nothing here acts on it.
@@ -408,6 +411,28 @@ fn payload(kind: &str, op: &Value, vault_id: Option<[u8; 32]>) -> Result<OldLogO
             owners_own_act(&act, kind, vault.ok_or_else(|| refuse("the vault's id is no entity id"))?)?;
             OldLogOp::HomeNodePick { act, machine: lower_hex_id(machine)?, node_id }
         }
+        "export_act" => {
+            // crates/oneiron-authority/src/authority/export_act.rs: `decode_export_act`, `validate` (its target is
+            // `owner_act_target("vault.export")` of policy_setting.rs; it changes nothing, so `seen` is zero).
+            let [_, act, machine, export, format, bytes, digest] =
+                ordered(op, ["kind", "act", "machine", "export", "format", "bytes", "digest"], shape)?;
+            let act = owner_act(act)?;
+            let format = format.as_str().filter(|format| !format.is_empty() && format.len() <= 64);
+            let format = format.ok_or_else(|| refuse("an export's format is 1 to 64 bytes"))?.to_owned();
+            let bytes = match bytes {
+                Value::Nil => None,
+                bytes => Some(bytes.as_u64().ok_or_else(|| refuse("an export's bytes are a non-negative integer"))?),
+            };
+            let digest = match digest {
+                Value::Nil => None,
+                digest => Some(hash(digest)?),
+            };
+            if act.seen != [0; 32] {
+                return Err(refuse("an export changes nothing, so its act saw revision zero"));
+            }
+            carried(&act, "export", act_target("vault.export")?)?;
+            OldLogOp::ExportAct { act, machine: lower_hex_id(machine)?, export: lower_hex_id(export)?, format, bytes, digest }
+        }
         "full_copy_mark" => {
             let [_, machine, held] = ordered(op, ["kind", "machine", "held"], shape)?;
             let held = held.as_bool().ok_or_else(|| refuse("a full copy mark's held is true or false"))?;
@@ -456,13 +481,31 @@ fn owner_act(value: &Value) -> Result<OldOwnerAct, ImportRefusal> {
     })
 }
 
-/// The rule of a kind that carries the owner's own act (`validate` and `validate_carried`): by the owner, answering no
-/// ask, of this kind, on this target.
-fn owners_own_act(act: &OldOwnerAct, kind: &str, target: OldEntityId) -> Result<(), ImportRefusal> {
-    if act.act != kind || act.agent.is_some() || act.answer.is_some() || act.target != target {
-        return Err(refuse("the op carries no owner's own act of its kind on its target"));
+/// `owner_act_target` of crates/oneiron-authority/src/authority/policy_setting.rs: the reserved target of an act on
+/// `name`, the first 16 bytes of BLAKE3 in derive-key mode.
+fn act_target(name: &str) -> Result<OldEntityId, ImportRefusal> {
+    let digest = blake3::derive_key("oneiron owner act target v1", name.as_bytes());
+    let mut id = [0_u8; 16];
+    id.copy_from_slice(&digest[..16]);
+    OldEntityId::from_bytes(id).ok_or_else(|| refuse("an act's reserved target is a sentinel"))
+}
+
+/// `OwnerAct::validate_carried`: the act is of kind `act_kind` on `target`, and only the owner's own say-so answers
+/// an ask.
+fn carried(act: &OldOwnerAct, act_kind: &str, target: OldEntityId) -> Result<(), ImportRefusal> {
+    if act.act != act_kind || act.target != target || (act.answer.is_some() && act.agent.is_some()) {
+        return Err(refuse("the op's act is not of its kind on its target"));
     }
     Ok(())
+}
+
+/// The rule of a kind that carries the owner's own act (its `validate` with `validate_carried`): by the owner,
+/// answering no ask, of the act kind named as the op's kind, on this target.
+fn owners_own_act(act: &OldOwnerAct, kind: &str, target: OldEntityId) -> Result<(), ImportRefusal> {
+    if act.agent.is_some() || act.answer.is_some() {
+        return Err(refuse("the op carries no owner's own act of its kind on its target"));
+    }
+    carried(act, kind, target)
 }
 
 /// `EntityId::derive` of crates/oneiron-contracts/src/entity_id.rs: BLAKE3 in derive-key mode under `domain`, each
