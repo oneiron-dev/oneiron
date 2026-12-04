@@ -98,7 +98,9 @@ fn on_both(first: &mut Vault, second: &mut Vault) -> (Option<String>, Option<Str
     (jot(first), jot(second))
 }
 
-/// Order 1, delete -> exchange: the row is gone on both machines, and no later exchange brings it back.
+/// Order 1, delete -> exchange: the row is gone on both machines, and no later exchange brings it back. In the
+/// exchange right after a drop the other machine's copy crosses the drop on the way once and is refused by the
+/// machine that dropped it (`memory.row_deleted`): `exchange_after_an_erase_with` lets that one refusal through.
 #[test]
 fn a_plain_row_a_body_drops_on_one_machine_is_gone_on_both_and_no_exchange_brings_it_back() {
     let (mut first, mut second) = two_machines();
@@ -106,7 +108,7 @@ fn a_plain_row_a_body_drops_on_one_machine_is_gone_on_both_and_no_exchange_bring
     first.exchange_with(&mut second);
     assert_eq!(on_both(&mut first, &mut second), (Some("three books".into()), Some("three books".into())), "both hold the jot");
     drop_jot(&mut first);
-    first.exchange_with(&mut second);
+    first.exchange_after_an_erase_with(&mut second);
     assert_eq!(on_both(&mut first, &mut second), (None, None), "the drop travelled");
     second.exchange_with(&mut first);
     assert_eq!(on_both(&mut first, &mut second), (None, None), "and no exchange brings the jot back");
@@ -121,14 +123,13 @@ fn a_plain_row_dropped_and_written_again_at_its_key_stands_with_the_later_note_o
     first.exchange_with(&mut second);
     drop_jot(&mut first);
     put(&mut first, "four books");
-    first.exchange_with(&mut second);
+    first.exchange_after_an_erase_with(&mut second);
     assert_eq!(on_both(&mut first, &mut second), (Some("four books".into()), Some("four books".into())), "the drop and the later write travelled together: the write stands");
 
     drop_jot(&mut first);
-    first.exchange_with(&mut second);
+    first.exchange_after_an_erase_with(&mut second);
     assert_eq!(on_both(&mut first, &mut second), (None, None), "a second drop travels");
     put(&mut second, "five books");
-    second.exchange_with(&mut first);
     second.exchange_with(&mut first);
     assert_eq!(on_both(&mut first, &mut second), (Some("five books".into()), Some("five books".into())), "a write after the drop, on the other machine, stands on both");
 }
@@ -144,7 +145,7 @@ fn a_drop_on_one_machine_and_a_write_on_the_other_end_in_one_answer_on_both_by_t
     first.exchange_with(&mut second);
     put(&mut second, "written on the second machine");
     drop_jot(&mut first);
-    first.exchange_with(&mut second);
+    first.exchange_after_an_erase_with(&mut second);
     assert_eq!(on_both(&mut first, &mut second), (None, None), "the later drop stands on both: the jot is gone");
 
     // The drop first, the write later: the write is the later act, and it stands on both.
