@@ -8,6 +8,7 @@
 //! body deletes it with a bare `Delete`, as a pack's take-back does (the artifacts pack's unpublish).
 
 use core_grant::Reach;
+use core_machine::MachineId;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::powers;
@@ -134,27 +135,45 @@ fn a_plain_row_dropped_and_written_again_at_its_key_stands_with_the_later_note_o
     assert_eq!(on_both(&mut first, &mut second), (Some("five books".into()), Some("five books".into())), "a write after the drop, on the other machine, stands on both");
 }
 
+/// One way only: `from` sends what its Gate says it may and `to` takes it in, so a test can choose which of two
+/// crossing changes arrives first. A refusal other than the late copy of a dropped row (`memory.row_deleted`) fails.
+fn one_way(from: &mut Vault, to: &mut Vault) {
+    let there = MachineId(to.host().gate().machine());
+    from.host().send_to(there).expect("the path in memory carries it");
+    let sender = from.host();
+    let received = to.host().receive_asking(&mut |_, ask| sender.piece_for(there, ask));
+    let refused: Vec<_> = received.iter().flat_map(|(_, report)| &report.refused).filter(|r| r.word.as_str() != "memory.row_deleted").collect();
+    assert!(refused.is_empty(), "nothing but a late copy is refused: {refused:?}");
+}
+
 /// Order 3, a write on the second machine while the first drops, neither having seen the other's: ONE answer on
-/// both, by their stamps. In one exchange the drop's mark arrives over the second's row and the second's row
-/// arrives over the mark, so both orders of arrival are met in each case.
+/// both, by their stamps, in both orders of arrival (the drop's mark reaches the second machine first, or the second
+/// machine's row reaches the first machine first), each sent one way through the hosts before the two settle.
 #[test]
 fn a_drop_on_one_machine_and_a_write_on_the_other_end_in_one_answer_on_both_by_their_stamps() {
-    // The write first, the drop later: the drop is the later act, and the jot is gone on both.
-    let (mut first, mut second) = two_machines();
-    put(&mut first, "three books");
-    first.exchange_with(&mut second);
-    put(&mut second, "written on the second machine");
-    drop_jot(&mut first);
-    first.exchange_after_an_erase_with(&mut second);
-    assert_eq!(on_both(&mut first, &mut second), (None, None), "the later drop stands on both: the jot is gone");
-
-    // The drop first, the write later: the write is the later act, and it stands on both.
-    let (mut first, mut second) = two_machines();
-    put(&mut first, "three books");
-    first.exchange_with(&mut second);
-    drop_jot(&mut first);
-    put(&mut second, "written on the second machine");
-    first.exchange_with(&mut second);
-    let later = Some("written on the second machine".to_string());
-    assert_eq!(on_both(&mut first, &mut second), (later.clone(), later), "the later write stands on both");
+    const WRITTEN: &str = "written on the second machine";
+    for drop_is_later in [true, false] {
+        for mark_arrives_first in [true, false] {
+            let (mut first, mut second) = two_machines();
+            put(&mut first, "three books");
+            first.exchange_with(&mut second);
+            if drop_is_later {
+                put(&mut second, WRITTEN);
+                drop_jot(&mut first);
+            } else {
+                drop_jot(&mut first);
+                put(&mut second, WRITTEN);
+            }
+            if mark_arrives_first {
+                one_way(&mut first, &mut second);
+                one_way(&mut second, &mut first);
+            } else {
+                one_way(&mut second, &mut first);
+                one_way(&mut first, &mut second);
+            }
+            first.exchange_after_an_erase_with(&mut second);
+            let end = (!drop_is_later).then(|| WRITTEN.to_string());
+            assert_eq!(on_both(&mut first, &mut second), (end.clone(), end), "the later act stands on both (the drop is the later: {drop_is_later}; the mark arrives first: {mark_arrives_first})");
+        }
+    }
 }
