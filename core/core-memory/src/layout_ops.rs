@@ -14,7 +14,7 @@
 
 use crate::belief::source_fits_writer;
 use crate::lineage::lineage_for;
-use crate::shapes::{Source, TABLE_DOCUMENT, WriteContext, Writer};
+use crate::shapes::{Source, TABLE_DOCUMENT, WriteContext};
 use crate::stored::Body;
 use crate::text_ops::{Caused, closure, complete, depths, frontier};
 use crate::words::{LAYOUT_MISMATCH, LAYOUT_NOT_DECLARED};
@@ -22,9 +22,7 @@ use crate::EntityId;
 use core_base::register::{Name, Refusal};
 use core_rows::document::{CharId, CharSpan, DocumentId, DocumentRead, OpId, Version};
 use core_rows::layout::{CellValue, ChildPlace, ContainerId, ContainerRead, DocumentLayout, LayoutChange, LayoutOp, LayoutRead, MarkRun};
-use core_rows::scope::Moment;
 use core_rows::store::{Batch, KindDecl, RowKey, View};
-use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The kind of a layout operation's row, in `memory.document` beside the text operations.
@@ -33,14 +31,8 @@ pub const KIND_LAYOUT_OP: Name = Name::new("memory.layout_op");
 /// The free part that ends a layout operation's key (after the entity's id and the operation's).
 const LAYOUT_PART: &[u8] = b"/layout";
 
-/// The stored body of a layout operation's row: the operation, who wrote it, where it came from, and when.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LayoutOpRow {
-    pub op: LayoutOp,
-    pub writer: Writer,
-    pub source: Source,
-    pub at: Moment,
-}
+/// The stored body of a layout operation's row (one form with a text operation's row).
+pub type LayoutOpRow = crate::text_ops::OperationRow<LayoutOp>;
 
 impl Caused for LayoutOp {
     fn causes(&self) -> &[OpId] {
