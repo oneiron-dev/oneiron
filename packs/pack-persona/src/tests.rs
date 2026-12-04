@@ -560,7 +560,7 @@ mod kit {
         /// out of the text, only line breaks are left. No adjective and no label can come from the compile.
         #[test]
         fn a_kit_is_inside_its_room_in_the_studys_order_and_holds_only_its_rows_and_the_headings(rows in proptest::collection::vec((section(), "[a-z]{2,9}( [a-z]{2,9}){0,6}"), 0..14), room in 0u32..160) {
-            let mut chosen: Vec<Chosen<usize>> = rows.iter().enumerate().map(|(n, (section, text))| Chosen { section: *section, row: n, text: format!("{text} r{n}") }).collect();
+            let mut chosen: Vec<Chosen<usize>> = rows.iter().enumerate().map(|(n, (section, text))| Chosen { section: *section, row: n, text: format!("{text} r{n}.") }).collect();
             chosen.sort_by_key(|row| row.section);
             let (text, taken) = kit::lay_out(&chosen, room);
             prop_assert!(tokens(&text) <= room, "{} tokens in a room of {room}", tokens(&text));
@@ -580,8 +580,16 @@ mod kit {
                 rest = rest.replacen(heading, "", 1);
             }
             prop_assert!(rest.chars().all(|c| c == '\n'), "the compile wrote words of its own: {rest:?}");
-            // Whatever fits is taken whole: a row left out did not fit the room that was left when its turn came.
-            prop_assert!(room < 4 || chosen.is_empty() || taken.iter().any(|taken| *taken) || chosen.iter().all(|row| tokens(&row.text) + 2 > room));
+            // The first row is taken exactly when it fits the room with its part's heading.
+            if let Some(first) = chosen.first() {
+                let heading = match first.section {
+                    KitSection::Persona => kit::PERSONA,
+                    KitSection::Ruling => kit::RULINGS,
+                    KitSection::Case => kit::CASEBOOK,
+                    KitSection::Exchange => kit::EXCHANGES,
+                };
+                prop_assert_eq!(taken[0], tokens(&format!("{heading}\n{}", first.text)) <= room);
+            }
         }
 
         /// Nearness is by the stems two texts share, the rarer among the candidates the heavier: the one candidate
