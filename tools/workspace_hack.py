@@ -62,9 +62,14 @@ def cargo(ws, args):
     return p.stdout
 
 
-def features(ws, select, target):
-    """(name, version) -> the features `cargo test` with the selection `select` turns on, for the outside crates."""
-    out = cargo(ws, ["tree", "-e", "normal,dev,no-proc-macro", "--target", target, "-f", "{p} [{f}]", "--prefix", "none"] + select)
+def features(ws, select, target, side):
+    """(name, version) -> the features `cargo test` with the selection `select` turns on, for the outside crates.
+
+    `side` "target": normal and dev edges without proc-macros, the crates built for the target; "all": every edge,
+    so that a crate built for the host (under a proc-macro or a build script) shows its features too.
+    """
+    edges = "normal,dev,no-proc-macro" if side == "target" else "normal,build,dev"
+    out = cargo(ws, ["tree", "-e", edges, "--target", target, "-f", "{p} [{f}]", "--prefix", "none"] + select)
     found = {}
     for line in out.splitlines():
         m = LINE.match(line.strip())
@@ -84,16 +89,16 @@ def unifier_name(ws):
                         if p["name"] != name and not any("proc-macro" in t["kind"] for t in p["targets"]))
 
 
-def flipped(ws, members, unifier, target, with_unifier):
+def flipped(ws, members, unifier, target, with_unifier, side):
     """(the workspace's features, crate -> one member whose selection builds it with other features) for one target.
 
     A member's selection is the member alone, or the member and the unifier as it stands on disk (`with_unifier`):
     a crate the unifier names can bring in a crate below it with fewer features than the workspace turns on.
     """
-    whole = features(ws, ["--workspace", "--exclude", unifier], target)
+    whole = features(ws, ["--workspace", "--exclude", unifier], target, side)
     extra = ["-p", unifier] if with_unifier else []
-    with concurrent.futures.ThreadPoolExecutor(8) as pool:
-        alone = dict(zip(members, pool.map(lambda m: features(ws, ["-p", m] + extra, target), members)))
+    with concurrent.futures.ThreadPoolExecutor(16) as pool:
+        alone = dict(zip(members, pool.map(lambda m: features(ws, ["-p", m] + extra, target, side), members)))
     flips = {}
     for m in members:
         for crate, f in alone[m].items():
@@ -111,43 +116,60 @@ def entry(key, crate, f):
 
 
 NAMED = re.compile(r'^(\S+) = \{ (?:package = "(\S+)", )?version = "(\S+)"', re.M)
+TABLES = (("target", "dev-dependencies"), ("host", "build-dependencies"))
 
 
 def named(text):
-    """The (name, version) of every outside crate a written manifest names."""
-    return {(m.group(2) or m.group(1), m.group(3)) for m in NAMED.finditer(text or "")}
+    """side -> the (name, version) of every outside crate a written manifest names on that side."""
+    found, side = {"target": set(), "host": set()}, None
+    for line in (text or "").splitlines():
+        if line.startswith("["):
+            side = next((sd for sd, table in TABLES if line.rstrip("]").endswith(table)), None)
+        m = NAMED.match(line)
+        if m and side:
+            found[side].add((m.group(2) or m.group(1), m.group(3)))
+    return found
 
 
 def manifest_text(name, crates, whole):
-    """The manifest that names `crates`, each with the workspace's features per target (`whole`: target -> features)."""
+    """The manifest that names `crates[side]`, each with the workspace's features per target (`whole[side][target]`):
+    the target side as dev-dependencies, the host side (crates under a proc-macro or a build script) as
+    build-dependencies, which Cargo's resolver unifies with the host's crates though the member has no build script."""
+    every = set().union(*crates.values())
     versions = {}
-    for n, v in crates:
-        versions.setdefault(n, []).append(v)
-    key = {c: c[0] if len(versions[c[0]]) == 1 else f"{c[0]}-{c[1].replace('.', '-')}" for c in crates}
-    common, own = [], {t: [] for t in TARGETS}
-    for c in sorted(crates):
-        fs = {t: whole[t].get(c) for t in TARGETS}
-        if all(fs[t] is not None for t in TARGETS) and len({frozenset(fs[t]) for t in TARGETS}) == 1:
-            common.append(entry(key[c], c, fs[TARGETS[0]]))
-        else:
-            for t in TARGETS:
-                if fs[t] is not None:
-                    own[t].append(entry(key[c], c, fs[t]))
-    text = HEADER.format(name=name) + "\n[dev-dependencies]\n" + "".join(e + "\n" for e in common)
-    for t in TARGETS:
-        if own[t]:
-            text += f"\n[target.{t}.dev-dependencies]\n" + "".join(e + "\n" for e in own[t])
+    for n, v in every:
+        versions.setdefault(n, set()).add(v)
+    key = {c: c[0] if len(versions[c[0]]) == 1 else f"{c[0]}-{c[1].replace('.', '-')}" for c in every}
+    text = HEADER.format(name=name)
+    for side, table in TABLES:
+        common, own = [], {t: [] for t in TARGETS}
+        for c in sorted(crates[side]):
+            fs = {t: whole[side][t].get(c) for t in TARGETS}
+            if all(fs[t] is not None for t in TARGETS) and len({frozenset(fs[t]) for t in TARGETS}) == 1:
+                common.append(entry(key[c], c, fs[TARGETS[0]]))
+            else:
+                for t in TARGETS:
+                    if fs[t] is not None:
+                        own[t].append(entry(key[c], c, fs[t]))
+        if common or side == "target":
+            text += f"\n[{table}]\n" + "".join(e + "\n" for e in common)
+        for t in TARGETS:
+            if own[t]:
+                text += f"\n[target.{t}.{table}]\n" + "".join(e + "\n" for e in own[t])
     return text
 
 
 def one_pass(ws, name, members, with_unifier, show):
-    """(the workspace's features per target, the crates some member's selection flips)."""
-    whole, crates = {}, set()
-    for t in TARGETS:
-        whole[t], flips = flipped(ws, members, name, t, with_unifier)
-        crates |= set(flips)
-        for c, m in sorted(flips.items()) if show else ():
-            print(f"{c[0]} {c[1]} ({t}): {m}" + (f" and {name}" if with_unifier else "") + " builds it with other features", file=sys.stderr)
+    """(side -> target -> the workspace's features, side -> the crates some member's selection flips).
+
+    The host side is what the whole graph flips beyond the target side: a crate built for the host alone."""
+    whole, crates = {"target": {}, "host": {}}, {"target": set(), "host": set()}
+    for side in ("target", "host"):
+        for t in TARGETS:
+            whole[side][t], flips = flipped(ws, members, name, t, with_unifier, "target" if side == "target" else "all")
+            crates[side] |= set(flips) - (crates["target"] if side == "host" else set())
+            for c, m in sorted(flips.items()) if show else ():
+                print(f"{c[0]} {c[1]} ({side}, {t}): {m}" + (f" and {name}" if with_unifier else "") + " builds it with other features", file=sys.stderr)
     return whole, crates
 
 
@@ -181,20 +203,22 @@ def main(argv):
                 f.write(text)
             whole, more = one_pass(ws, name, members, True, show)
             passes += 1
-            if more <= crates:
+            if all(more[sd] <= crates[sd] for sd in crates):
                 break
-            crates |= more
-        print(f"wrote {os.path.relpath(path, ws)}: {len(crates)} outside crates ({passes} passes over {len(members)} members)")
+            crates = {sd: crates[sd] | more[sd] for sd in crates}
+        print(f"wrote {os.path.relpath(path, ws)}: {len(crates['target'])} outside crates for the target, {len(crates['host'])} for the host "
+              f"({passes} passes over {len(members)} members)")
         return 0
     if now is None:
         print(f"{os.path.relpath(path, ws)} is missing: run python3 -I tools/workspace_hack.py --write")
         return 1
     whole, flips = one_pass(ws, name, members, True, show)
     crates = named(now)
-    if flips <= crates and now == manifest_text(name, crates, whole):
-        print(f"{os.path.relpath(path, ws)} holds: {len(crates)} outside crates, and no member's selection with it flips one")
+    if all(flips[sd] <= crates[sd] for sd in crates) and now == manifest_text(name, crates, whole):
+        print(f"{os.path.relpath(path, ws)} holds: {sum(map(len, crates.values()))} outside crates, and no member's selection with it flips one")
         return 0
-    print(f"{os.path.relpath(path, ws)} is stale: {len(flips - crates)} crate(s) flip, or a feature changed: run python3 -I tools/workspace_hack.py --write")
+    print(f"{os.path.relpath(path, ws)} is stale: {sum(len(flips[sd] - crates[sd]) for sd in crates)} crate(s) flip, or a feature changed: "
+          "run python3 -I tools/workspace_hack.py --write")
     return 1
 
 
