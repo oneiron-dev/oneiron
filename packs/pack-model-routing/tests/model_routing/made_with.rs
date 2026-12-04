@@ -4,6 +4,7 @@
 //! later act of the same try. Install and tick only; nothing is written by hand.
 
 use crate::fillers::{ANSWER_WORDS, Script, chat, home, offer_of, offered, served_text, serves, vault_with_also};
+use core_gate::types::CallAnswer;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::grant::powers;
@@ -58,6 +59,8 @@ impl CompiledBody for Drafter {
         let asked = ActInput { args: postcard::to_allocvec(&chat()).expect("plain data"), ..ActInput::default() }.encode();
         let answered: CallAnswered = match core.call_verb(&verbs::GENERATE, &asked) {
             InnerCall::Done(bytes) => postcard::from_bytes(&bytes).map_err(|_| not_answered("the answer does not read".into()))?,
+            // Where reversible work asks, the model call waits for the Owner's yes, and this act waits on it.
+            InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
             other => return Err(not_answered(format!("the model was not asked to the end: {other:?}"))),
         };
         let words = pack_model_routing::schema_fit::text_of(&answered.parts);
@@ -70,10 +73,15 @@ impl CompiledBody for Drafter {
 }
 
 /// The model pack, fillers of these scripts, and the drafter, in a rooted vault; the role `chat` bound to the
-/// first filler's offer.
-fn vault_of(scripts: &[(&'static str, Script)]) -> Vault {
+/// first filler's offer. No row of the Owner's lifts an ask: another pack's call of the hub asks him.
+fn vault_asking(scripts: &[(&'static str, Script)]) -> Vault {
     let offers: Vec<_> = scripts.iter().map(|(pack, script)| offered(pack, *script)).collect();
-    let mut vault = vault_with_also(&offers, Build::default().with_pack(drafter(), Drafter), vec![drafter()]);
+    vault_with_also(&offers, Build::default().with_pack(drafter(), Drafter), vec![drafter()])
+}
+
+/// The same vault, where the Owner's row says reversible work never asks.
+fn vault_of(scripts: &[(&'static str, Script)]) -> Vault {
+    let mut vault = vault_asking(scripts);
     vault.never_ask_for_reversible_work();
     vault
 }
@@ -120,25 +128,73 @@ fn a_try_that_asks_model_a_and_writes_a_note_names_a_on_the_notes_receipt_and_af
     }
 }
 
-fn says_another_model_answered(_: u64, _: Moment) -> SlotAnswer {
-    let SlotAnswer::Served { parts, mut terminal } = served_text(ANSWER_WORDS) else { unreachable!() };
-    terminal.model_answered = Some("stand-in/other@2".to_string());
-    SlotAnswer::Served { parts, terminal }
-}
-
-fn says_its_own_name_for_the_model_asked(_: u64, _: Moment) -> SlotAnswer {
-    let SlotAnswer::Served { parts, mut terminal } = served_text(ANSWER_WORDS) else { unreachable!() };
-    terminal.model_answered = Some(crate::fillers::model_of("filler-a"));
-    SlotAnswer::Served { parts, terminal }
-}
-
-// The plan's test, R5, third sentence: the silent switch of 1 Dec as a row. A filler whose provider says ANOTHER
-// model answered: the receipt's `answered` holds it beside the model asked. Its own name for the model it was
-// asked for (the offer's wire model) is no switch: `answered` is empty.
+// The plan's test, R5, first sentence, where reversible work ASKS (no row of the Owner's lifts it): the try's model
+// call is held for his yes, and TODAY the try's entry may not wait on it ("a try ends in one commit"): the Gate
+// refuses the entry whole (`gate.work_entry_guarded`), nothing is sent, no note is written, and no receipt of the
+// try names a model. So the sentence holds only where reversible work never asks. Pinned as today's: the need
+// MR-HELD-MADE-WITH (a try whose model call waits for a person's yes goes on after it, and the model reaches the
+// receipts of the try's later acts).
 #[test]
-fn a_filler_that_says_another_model_answered_puts_that_model_in_the_receipts_answered_and_its_own_name_for_the_model_asked_puts_none() {
-    let mut vault = vault_of(&[("filler-a", says_another_model_answered)]);
-    assert_eq!(note_written_by_a_try(&mut vault, "switched"), made_with("family/filler-a", Some("stand-in/other@2")));
-    let mut vault = vault_of(&[("filler-a", says_its_own_name_for_the_model_asked)]);
-    assert_eq!(note_written_by_a_try(&mut vault, "same"), made_with("family/filler-a", None));
+fn a_try_whose_model_call_would_wait_for_the_owners_yes_is_refused_whole_today_writes_no_note_and_names_no_model() {
+    let mut vault = vault_asking(&[("filler-a", serves)]);
+    let ordered = vault.owner_answer(ORDER, &b"held".to_vec(), home());
+    vault.done_or_confirmed(ordered, &ORDER);
+    let note = RowKey::new(NOTE, b"held".to_vec());
+    let (receipts, refused) = vault.ticks_and_refusals(3);
+    assert!(refused.iter().any(|refusal| refusal.word.as_str() == "gate.work_entry_guarded"), "the try's entry may not wait on the held model call: {refused:?}");
+    assert!(!receipts.iter().any(|receipt| receipt.changed.contains(&note)), "no note is written: {receipts:?}");
+    assert!(receipts.iter().all(|receipt| receipt.made_with.is_none()), "no receipt names a model: {receipts:?}");
+    let stored = vault.stored_rows();
+    vault.reopen();
+    assert!(!stored.iter().any(|(key, _)| key == &note), "no note stands");
+}
+
+/// A name a provider says answered: 60 characters, longer than the 50 an attempt keeps of it.
+const SIXTY: &str = "stand-in/another-model-whose-name-runs-past-what-is-kept-x60";
+
+fn says_a_long_name_answered(_: u64, _: Moment) -> SlotAnswer {
+    let SlotAnswer::Served { parts, mut terminal } = served_text(ANSWER_WORDS) else { unreachable!() };
+    terminal.model_answered = Some(SIXTY.to_string());
+    SlotAnswer::Served { parts, terminal }
+}
+
+/// The same with a value shaped like an access key id inside the first 50 characters. Made up, and put together here
+/// so that no key-shaped word stands in a file.
+fn says_a_key_shaped_name_answered(_: u64, _: Moment) -> SlotAnswer {
+    let SlotAnswer::Served { parts, mut terminal } = served_text(ANSWER_WORDS) else { unreachable!() };
+    terminal.model_answered = Some(format!("stand-in/{}{}/m", "AKIA", "0123456789ABCDEF"));
+    SlotAnswer::Served { parts, terminal }
+}
+
+// The second reading of run R5: the name a provider SAID answered is outside input that arrives after the request
+// left. On a receipt, a name the Gate's secret scan refuses would refuse the act that sent and lose its answer, so
+// no receipt names it (until a hit of the scan drops the name instead: the need MR-SAID-DROP): the try's receipts
+// and the walk's own name the catalogue's model alone, and the call's answer (`ServedBy::model_answered`) carries
+// the said name, cut to the 50 characters an attempt keeps. The plan's third sentence ("a filler says another model
+// answered; the receipt's `answered` holds it") is NOT PASSED until then.
+#[test]
+fn a_filler_that_says_another_model_answered_is_served_its_receipts_name_the_catalogues_model_alone_and_the_calls_answer_carries_the_said_name() {
+    let mut vault = vault_of(&[("filler-a", says_a_long_name_answered)]);
+    assert_eq!(note_written_by_a_try(&mut vault, "said"), made_with("family/filler-a", None));
+    let (output, receipt) = done(vault.owner_answer(verbs::GENERATE, &chat(), home()), &verbs::GENERATE);
+    assert_eq!(receipt.made_with, made_with("family/filler-a", None), "the walk's own receipt names the catalogue's model alone");
+    let answered: CallAnswered = postcard::from_bytes(&output).expect("the call's answer reads");
+    let kept = &SIXTY[..pack_model_routing::forms::bounds::NAME_BYTES / 4];
+    assert_eq!((answered.served.model.as_str(), answered.served.model_answered.as_deref()), ("family/filler-a", Some(kept)), "the call's answer carries the said name");
+    let holds = |body: &[u8], word: &str| body.windows(word.len()).any(|window| window == word.as_bytes());
+    let receipts = receipt_rows(&mut vault);
+    assert!(receipts.values().any(|row| holds(&row.body, "family/filler-a")), "a stored receipt names the catalogue's model");
+    assert!(!receipts.values().any(|row| holds(&row.body, kept)), "no stored receipt carries the said name");
+}
+
+// TODAY a said name that holds a key-shaped value still refuses the attempt whose request has left: the Gate scans
+// the answer the act keeps (`AttemptAnswered` carries the name), refuses the act whole and keeps nothing of it. The
+// pack cannot leave the name out first (no scan of its own; N7's `first_secret_pattern`). Pinned as today's: the
+// need MR-SAID-DROP (a hit of the scan on the outside name drops that name instead of refusing a sent act).
+#[test]
+fn a_filler_that_says_a_key_shaped_name_answered_still_has_its_call_refused_whole_today_by_the_scan_of_the_kept_answer() {
+    let mut vault = vault_of(&[("filler-a", says_a_key_shaped_name_answered)]);
+    let CallAnswer::Refused { refusal, .. } = vault.owner_answer(verbs::GENERATE, &chat(), home()) else { panic!("the call is refused whole today") };
+    assert_eq!(refusal.word.as_str(), "secret.content_holds_a_secret", "{refusal:?}");
+    assert!(refusal.why.contains("the answer the act keeps"), "the scan of the kept answer refuses it, not the receipt's names: {refusal:?}");
 }

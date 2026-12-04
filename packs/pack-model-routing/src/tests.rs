@@ -339,23 +339,15 @@ fn unable_has_eleven_variants_in_the_published_order_and_an_offer_that_is_not_ma
 }
 
 // Need N4: the Gate refuses a WHOLE act whose model name is blank or over its bound (`gate.model_name_out_of_bounds`).
-// A served answer must never be lost to that: a name the receipt cannot carry is left out or cut, never handed on;
-// the provider's own name for the model it was asked for is no switch.
+// A served answer must never be lost to that: a catalogue id a receipt cannot carry names nothing. The name the
+// provider said never reaches a receipt (the door: `made_with::a_filler_that_says_a_key_shaped_model_answered_…`).
 #[test]
-fn a_served_answer_names_only_what_a_receipt_can_carry_and_the_providers_own_name_for_the_model_asked_is_no_switch() {
+fn a_served_answer_names_the_catalogues_model_only_when_a_receipt_can_carry_it() {
     use core_pack_api::Answer;
     use core_pack_api::body::MODEL_NAME_BYTES;
-    let named = |model: &str, said: Option<&str>| crate::body::served_by(Answer::default(), model, "wire-m", said).served_by_model;
-    let pair = |model: &str, said: Option<&str>| Some((model.to_string(), said.map(str::to_string)));
-    assert_eq!(named("fam/m@1", Some("fam/other@2")), pair("fam/m@1", Some("fam/other@2")), "a switch is named");
-    for same in ["fam/m@1", "wire-m", " wire-m ", "", "   "] {
-        assert_eq!(named("fam/m@1", Some(same)), pair("fam/m@1", None), "{same:?} names no other model");
-    }
-    let long = "é".repeat(MODEL_NAME_BYTES);
-    let (_, cut) = named("fam/m@1", Some(&long)).expect("the model asked is named");
-    let cut = cut.expect("a long name the provider said is kept, cut");
-    assert!(cut.len() <= MODEL_NAME_BYTES && long.starts_with(&cut), "cut on a character's edge to the bound: {} bytes", cut.len());
+    let named = |model: &str| crate::body::served_by(Answer::default(), model).served_by_model;
+    assert_eq!(named("fam/m@1"), Some(("fam/m@1".to_string(), None)));
     for unfit in [String::new(), " ".to_string(), "m".repeat(MODEL_NAME_BYTES + 1)] {
-        assert_eq!(named(&unfit, Some("fam/other@2")), None, "a model id a receipt cannot carry names nothing, and the answer stands");
+        assert_eq!(named(&unfit), None, "a model id a receipt cannot carry names nothing, and the answer stands");
     }
 }
