@@ -72,6 +72,8 @@ pub struct WriteHandle {
     /// The large bytes staged and still held, with their holders (S71's second reading, HIGH): while a hold stands,
     /// no commit removes their file when it drops their last use.
     open_stagings: BTreeMap<BlobHash, Holds>,
+    /// The live materialized folders of this store, by lease id, as their manifests on disk say (need G38).
+    pub(crate) folders: BTreeMap<Id, crate::folder::Laid>,
 }
 
 /// The holders of one staged part. Need G3.
@@ -228,7 +230,7 @@ impl View for Snapshot {
 impl Store {
     fn over(engine: Box<dyn Engine>, state: State, next_record: u64) -> (Store, WriteHandle) {
         let inner = Arc::new(Inner { state: Mutex::new(state), engine });
-        (Store { inner: inner.clone() }, WriteHandle { inner, next_record, witness: None, relaxed: Relaxed::default(), open_stagings: BTreeMap::new() })
+        (Store { inner: inner.clone() }, WriteHandle { inner, next_record, witness: None, relaxed: Relaxed::default(), open_stagings: BTreeMap::new(), folders: BTreeMap::new() })
     }
 
     /// Opens a store that lives only as long as the process. Gives the store and its one write
@@ -329,11 +331,16 @@ impl Store {
             state = state.replay(plain, opened.first_record + i as u64)?;
         }
         // A reader beside the writer removes nothing: a blob it sees unused may be staged by the writer.
-        if !engine.seam().reads_only() {
+        let writes = !engine.seam().reads_only();
+        if writes {
             engine.sweep_blobs(&|h| state.blob_uses.contains_key(h))?;
         }
         let next_record = opened.first_record + opened.records.len() as u64;
-        Ok(Store::over(engine, state, next_record))
+        let (store, mut w) = Store::over(engine, state, next_record);
+        if writes {
+            w.open_folders()?;
+        }
+        Ok((store, w))
     }
 
     fn now(&self) -> State {
@@ -582,6 +589,7 @@ impl WriteHandle {
         let seq = built.next.seq;
         let bodies = if prove { bodies_put(&change.ops, &built.next) } else { BTreeSet::new() };
         let bound: Vec<BlobHash> = change.ops.iter().filter_map(|op| if let Op::UseBlob { hash } | Op::UseBlobFor { hash, .. } = op { Some(*hash) } else { None }).collect();
+        let deleted: BTreeSet<RowKey> = change.ops.iter().filter_map(|op| if let Op::Delete { key } = op { Some(key.clone()) } else { None }).collect();
         self.commit(&Record::Commit { seq, ops: change.ops, any_token: self.relaxed.token_used_twice }, built.next)?;
         // A binding commit gives back the hold of `stage_blob` alone: a hold until taken back stays.
         for hash in &bound {
@@ -595,6 +603,11 @@ impl WriteHandle {
         for hash in built.freed.iter().filter(|hash| !self.open_stagings.contains_key(*hash)) {
             // A file that cannot be removed now is removed by the sweep of the next open.
             let _ = inner.engine.remove_blob(hash);
+        }
+        // A delete reaches every materialized folder (need G38). The commit stands; when the
+        // removal fails the store stops, and the next open finishes it from the moment's rows.
+        if !deleted.is_empty() && self.reach_folders(&|row| deleted.contains(row)).is_err() {
+            inner.engine.seam().stop();
         }
         inner.engine.seam().reached(CommitStep::BlobsFreed)?;
         Ok((Committed { seq }, bodies))
@@ -868,5 +881,20 @@ impl WriteHandle {
     /// The files handed in at open (`None` for a store in memory opened with none).
     pub fn files(&self) -> Option<&Arc<dyn StoreFiles>> {
         self.inner.engine.seam().files()
+    }
+
+    /// Refused once the store stopped or reads only (the check of every call that writes).
+    pub(crate) fn inner_alive(&self) -> Result<(), Refusal> {
+        self.inner.engine.seam().alive()
+    }
+
+    /// The moment readers see.
+    pub(crate) fn state(&self) -> &Mutex<State> {
+        &self.inner.state
+    }
+
+    /// The plain bytes of a blob this store keeps, checked against their hash.
+    pub(crate) fn inner_blob(&self, hash: &BlobHash) -> Result<Option<Vec<u8>>, Refusal> {
+        self.inner.engine.read_blob(hash)
     }
 }

@@ -86,6 +86,8 @@ mod tests_constraints;
 mod tests_sixth_pass;
 #[cfg(test)]
 mod tests_reader_open;
+#[cfg(test)]
+mod tests_folder;
 
 pub use carriers::{Carrier, Removal, Scrubbed};
 pub use constraints::{KEY_REFUSE_A_SECOND_OPEN, KEY_REFUSE_A_STALE_CHANGE, KEY_REFUSE_A_TOKEN_USED_TWICE, Relaxed, setting_keys};

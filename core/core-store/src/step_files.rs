@@ -66,6 +66,15 @@ impl StoreFiles for StepFiles {
     fn flush_folder(&self, under: &str) -> std::io::Result<()> {
         self.folder()?.flush_folder(under)
     }
+    fn list_folders(&self, under: &str) -> std::io::Result<Vec<String>> {
+        self.folder()?.list_folders(under)
+    }
+    fn remove_tree(&self, under: &str) -> std::io::Result<()> {
+        self.folder()?.remove_tree(under)
+    }
+    fn read_beneath(&self, under: &str, name: &str) -> std::io::Result<Option<Vec<u8>>> {
+        self.folder()?.read_beneath(under, name)
+    }
     fn lock_writer(&self) -> Result<Box<dyn Send + Sync>, Refusal> {
         self.folder().map_err(|e| io("take the writer lock", e))?.lock_writer()
     }

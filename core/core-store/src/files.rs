@@ -56,6 +56,25 @@ pub trait StoreFiles: std::any::Any + Send + Sync {
     fn remove(&self, name: &str) -> io::Result<()>;
     /// Makes the list of names of the store's folder (`under` empty) or of its folder `under` durable.
     fn flush_folder(&self, under: &str) -> io::Result<()>;
+    /// The names of the folders directly in `under`. A link is neither a file nor a folder: neither
+    /// this nor [`StoreFiles::list`] names it. Need G38; a value that keeps no folders refuses it.
+    fn list_folders(&self, under: &str) -> io::Result<Vec<String>> {
+        let _ = under;
+        Err(io::Error::from(ErrorKind::Unsupported))
+    }
+    /// Removes the folder `under` and everything in it, durably for the folder that held it; a link
+    /// inside is removed, never followed; a folder that is not there is no error. Need G38.
+    fn remove_tree(&self, under: &str) -> io::Result<()> {
+        let _ = under;
+        Err(io::Error::from(ErrorKind::Unsupported))
+    }
+    /// The whole file `name` (parts joined by `/`) inside the folder `under`, only when it is a
+    /// plain file reached through folders that are not links (checked after the open): `None`
+    /// otherwise, or when it is not there. Need G38.
+    fn read_beneath(&self, under: &str, name: &str) -> io::Result<Option<Vec<u8>>> {
+        let _ = (under, name);
+        Err(io::Error::from(ErrorKind::Unsupported))
+    }
     /// Takes the one writer's lock of the store (ST-1): held as long as the value given lives.
     /// Refused with [`words::WRITER_LOCKED`] while another open store holds it, and when this
     /// value was handed to a store before. The lock's life bounds every handle of the value: what
@@ -272,6 +291,31 @@ impl StoreFiles for FolderFiles {
         let _held = self.writing()?;
         File::open(self.path(under))?.sync_all()
     }
+    fn list_folders(&self, under: &str) -> io::Result<Vec<String>> {
+        let mut out = Vec::new();
+        for entry in fs::read_dir(self.path(under))? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir()
+                && let Some(name) = entry.file_name().to_str()
+            {
+                out.push(name.to_string());
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+    fn remove_tree(&self, under: &str) -> io::Result<()> {
+        let _held = self.writing()?;
+        match fs::remove_dir_all(self.path(under)) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            other => other?,
+        }
+        let parent = self.path(under).parent().map(Path::to_path_buf).unwrap_or_else(|| self.folder.clone());
+        File::open(parent)?.sync_all()
+    }
+    fn read_beneath(&self, under: &str, name: &str) -> io::Result<Option<Vec<u8>>> {
+        read_beneath(&self.path(under), name)
+    }
     fn lock_writer(&self) -> Result<Box<dyn Send + Sync>, Refusal> {
         match self.serve(false)? {
             LockTaken::Writer(lock) => Ok(lock),
@@ -284,6 +328,50 @@ impl StoreFiles for FolderFiles {
     fn folder(&self) -> Option<&Path> {
         Some(&self.folder)
     }
+}
+
+/// Reads `root/name` and keeps the bytes only when the file opened is the plain file reached from
+/// `root` through folders that are not links, walked after the open: a link swapped in before the
+/// open and out after it leaves another file at the path, and is caught (need G38: a holder of a
+/// folder never makes the Store read a file outside it).
+fn read_beneath(root: &Path, name: &str) -> io::Result<Option<Vec<u8>>> {
+    use std::io::Read;
+    let mut file = match File::open(root.join(name)) {
+        Ok(f) => f,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let opened = file.metadata()?;
+    let parts: Vec<&str> = name.split('/').collect();
+    let mut at = root.to_path_buf();
+    for (i, part) in parts.iter().enumerate() {
+        at.push(part);
+        let seen = match fs::symlink_metadata(&at) {
+            Ok(m) => m,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let last = i + 1 == parts.len();
+        let plain = if last { seen.file_type().is_file() && same_file(&seen, &opened) } else { seen.file_type().is_dir() };
+        if !plain {
+            return Ok(None);
+        }
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
+}
+
+#[cfg(unix)]
+fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    a.dev() == b.dev() && a.ino() == b.ino()
+}
+
+/// Without a file's identity to compare, no file is taken for the one opened.
+#[cfg(not(unix))]
+fn same_file(_: &fs::Metadata, _: &fs::Metadata) -> bool {
+    false
 }
 
 pub use core_rows::store::words::STAGING_NOT_WRITTEN;

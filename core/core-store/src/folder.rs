@@ -11,10 +11,15 @@
 //! (the Gate), never to a body; the opaque handle a pack sees and the host's mount are the Gate's
 //! (join J5). Nothing here reads a Setting or judges who may see a row: the Gate does, before.
 
-use crate::{BlobHash, RowKey};
+use crate::files::{StoreFiles, io, write_whole};
+use crate::engine::hold;
+use crate::{BlobHash, RowKey, WriteHandle};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Refusal;
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::sync::Arc;
 
 /// The refusals of a materialized folder.
 pub mod folder_words {
@@ -28,8 +33,11 @@ pub mod folder_words {
     pub const NO_FOLDER: Name = Name::new("store.folder_none");
     /// A folder is already laid for this lease.
     pub const ALREADY_LAID: Name = Name::new("store.folder_already_laid");
-    /// An entry's bytes are not a blob its row uses now: not an admitted source.
+    /// The lease's row does not stand, or an entry's bytes are not a blob its row uses now: not an
+    /// admitted source.
     pub const NOT_ADMITTED: Name = Name::new("store.folder_source_not_admitted");
+    /// Two entries name one path, or one entry's path is a folder of another's.
+    pub const PATHS_CLASH: Name = Name::new("store.folder_paths_clash");
     /// The store keeps no files (the engine in memory opened with none): it lays no folder.
     pub const NO_DISK: Name = Name::new("store.folder_needs_disk");
 }
@@ -92,51 +100,375 @@ pub struct FolderEnded {
     pub salvaged: FolderDelta,
     /// The paths changed, added or removed by the holder whose change was dropped ([`FolderEnd::Drop`]).
     pub lost: Vec<String>,
+    /// Set when the folder could not be read in full ([`FolderEnd::Drop`] only): its changes were
+    /// dropped, the ones not in `lost` unnamed, for this reason.
+    pub not_read: Option<String>,
 }
 
-// SKELETON[c-folder-1]: the signatures first; the bodies refuse until the next commit of this run.
-impl crate::WriteHandle {
+
+/// The folder beside the store's files that holds every materialized folder: `<id>/` is one
+/// folder's files, `<id>.lease` its manifest, `<id>.owed` the mark of a cleanup owed.
+const FOLDERS: &str = "folders";
+
+/// The manifest of one live folder, as kept on disk beside it (`<id>.lease`) and in the handle.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Laid {
+    lease: FolderLease,
+    entries: Vec<FolderEntry>,
+}
+
+fn dir_of(hex: &str) -> String {
+    format!("{FOLDERS}/{hex}")
+}
+
+/// Refuses a path that is empty, absolute, or names `.`, `..`, an empty part, a backslash or a NUL.
+fn check_path(path: &str) -> Result<(), Refusal> {
+    let escapes = path.is_empty()
+        || path.starts_with('/')
+        || path.contains('\\')
+        || path.contains('\0')
+        || path.split('/').any(|part| part.is_empty() || part == "." || part == "..");
+    if escapes {
+        return Err(Refusal::new(folder_words::PATH_ESCAPES, format!("the path {path:?} leaves the folder or names no file in it")));
+    }
+    Ok(())
+}
+
+/// Every path checked, none twice, none a folder of another.
+fn check_paths(entries: &[FolderEntry]) -> Result<(), Refusal> {
+    let mut paths = BTreeSet::new();
+    for entry in entries {
+        check_path(&entry.relative_path)?;
+        if !paths.insert(entry.relative_path.as_str()) {
+            return Err(Refusal::new(folder_words::PATHS_CLASH, format!("two entries name the path {:?}", entry.relative_path)));
+        }
+    }
+    for path in &paths {
+        let mut prefix = String::new();
+        for part in path.split('/') {
+            if !prefix.is_empty() && paths.contains(prefix.as_str()) {
+                return Err(Refusal::new(folder_words::PATHS_CLASH, format!("the path {prefix:?} is a file and a folder of {path:?}")));
+            }
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(part);
+        }
+    }
+    Ok(())
+}
+
+/// Every plain file under `root`, by its path inside it, in path order. A link is not listed.
+fn walk(files: &dyn StoreFiles, root: &str) -> Result<Vec<String>, Refusal> {
+    let mut out = Vec::new();
+    let mut todo = vec![String::new()];
+    while let Some(rel) = todo.pop() {
+        let at = if rel.is_empty() { root.to_string() } else { format!("{root}/{rel}") };
+        let join = |name: &str| if rel.is_empty() { name.to_string() } else { format!("{rel}/{name}") };
+        out.extend(files.list(&at).map_err(|e| io("list a folder's files", e))?.iter().map(|n| join(n)));
+        todo.extend(files.list_folders(&at).map_err(|e| io("list a folder's folders", e))?.iter().map(|n| join(n)));
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// Removes the files, the manifest and the mark of the folder `hex`, each durably; the mark goes
+/// last, so a crash at any step leaves the cleanup owed for the next open.
+fn finish_cleanup(files: &dyn StoreFiles, hex: &str) -> Result<(), Refusal> {
+    files.remove_tree(&dir_of(hex)).map_err(|e| io("remove a folder's bytes", e))?;
+    files.remove(&format!("{FOLDERS}/{hex}.lease")).map_err(|e| io("remove a folder's manifest", e))?;
+    files.flush_folder(FOLDERS).map_err(|e| io("flush the folder of folders", e))?;
+    files.remove(&format!("{FOLDERS}/{hex}.owed")).map_err(|e| io("remove a folder's owed cleanup", e))?;
+    files.flush_folder(FOLDERS).map_err(|e| io("flush the folder of folders", e))
+}
+
+impl WriteHandle {
+    /// The store's files when they keep a folder on disk.
+    fn folder_files(&self) -> Result<Arc<dyn StoreFiles>, Refusal> {
+        match self.files() {
+            Some(files) if files.folder().is_some() => Ok(files.clone()),
+            _ => Err(Refusal::new(folder_words::NO_DISK, "this store keeps no files on a disk; it lays no folder")),
+        }
+    }
+
+    /// The live folder of exactly `lease`; a live folder of its row under another lease refuses.
+    fn live_folder(&self, lease: &FolderLease) -> Result<(Arc<dyn StoreFiles>, Id, Laid), Refusal> {
+        let files = self.folder_files()?;
+        let id = lease.id();
+        match self.folders.get(&id) {
+            Some(laid) if laid.lease == *lease => Ok((files, id, laid.clone())),
+            _ if self.folders.values().any(|l| l.lease.row == lease.row) => {
+                Err(Refusal::new(folder_words::NOT_YOUR_LEASE, "the folder of this row is lent to another machine or try"))
+            }
+            _ => Err(Refusal::new(folder_words::NO_FOLDER, "no live folder holds this lease")),
+        }
+    }
+
     /// Lays the folder of `lease` on this machine (`here`, the host's machine id handed down by the
-    /// Gate): every entry's bytes COPIED from the blob `hash` that the row `row` uses now. Refused
-    /// when `lease.machine` is not `here`, a path escapes the folder, a source is not admitted, or
-    /// a folder is already laid for the lease. It can NOT reach a byte that no row of the manifest
-    /// uses, nor a place outside the store's folder.
+    /// Gate): every entry's bytes COPIED from the blob `hash` that the row `row` uses now, so a
+    /// change in the folder never reaches a file the Store keeps. Refused when `lease.machine` is
+    /// not `here` or a live folder of the row is lent under another lease
+    /// ([`folder_words::NOT_YOUR_LEASE`]), a path escapes the folder or two clash, a source is not
+    /// admitted, or the lease's folder is laid already. The cleanup is owed on disk before the
+    /// first byte, so a crash while laying leaves nothing at the next open. It can NOT reach a
+    /// byte that no row of the manifest uses, nor a place outside the store's folder.
     pub fn materialize_folder(&mut self, here: &Id, lease: &FolderLease, entries: &[FolderEntry]) -> Result<(), Refusal> {
-        let _ = (here, lease, entries);
-        Err(Refusal::new(folder_words::NO_FOLDER, "not built yet"))
+        self.inner_alive()?;
+        let files = self.folder_files()?;
+        if lease.machine != *here {
+            return Err(Refusal::new(folder_words::NOT_YOUR_LEASE, "the lease names another machine; a folder is laid only on its own"));
+        }
+        let id = lease.id();
+        if self.folders.contains_key(&id) {
+            return Err(Refusal::new(folder_words::ALREADY_LAID, "a folder is laid for this lease already"));
+        }
+        if self.folders.values().any(|l| l.lease.row == lease.row) {
+            return Err(Refusal::new(folder_words::NOT_YOUR_LEASE, "the folder of this row is lent to another machine or try"));
+        }
+        check_paths(entries)?;
+        {
+            let state = hold(self.state());
+            if !state.rows.contains_key(&lease.row) {
+                return Err(Refusal::new(folder_words::NOT_ADMITTED, "the lease's row does not stand; a folder is laid for a row the store keeps"));
+            }
+            if let Some(e) = entries.iter().find(|e| !state.rows.contains_key(&e.row) || !state.blob_rows.get(&e.row).is_some_and(|b| b.contains(&e.hash))) {
+                return Err(Refusal::new(folder_words::NOT_ADMITTED, format!("the bytes of {:?} are not a blob its row uses now", e.relative_path)));
+            }
+        }
+        let hex = id.to_hex();
+        let dir = dir_of(&hex);
+        files.make_folder(FOLDERS).map_err(|e| io("make the folder of folders", e))?;
+        // A cleanup of this lease's folder still owed goes first: nothing old is laid over.
+        if files.exists(&format!("{FOLDERS}/{hex}.owed")).map_err(|e| io("look for an owed cleanup", e))? {
+            finish_cleanup(files.as_ref(), &hex)?;
+        }
+        write_whole(files.as_ref(), FOLDERS, &format!("{hex}.owed"), &[])?;
+        let laid = Laid { lease: lease.clone(), entries: entries.to_vec() };
+        let lay = || -> Result<(), Refusal> {
+            files.make_folder(&dir).map_err(|e| io("make a folder", e))?;
+            for entry in entries {
+                if let Some((parent, _)) = entry.relative_path.rsplit_once('/') {
+                    files.make_folder(&format!("{dir}/{parent}")).map_err(|e| io("make a folder", e))?;
+                }
+                let bytes = self.inner_blob(&entry.hash)?.ok_or_else(|| {
+                    Refusal::new(folder_words::NOT_ADMITTED, format!("the bytes of {:?} are not kept on this machine", entry.relative_path))
+                })?;
+                files.write_new(&format!("{dir}/{}", entry.relative_path), &bytes).map_err(|e| io("lay a folder's file", e))?;
+            }
+            let manifest = core_rows::form::encode(&laid).map_err(|e| Refusal::new(crate::words::IO, format!("the manifest has no stored form: {e}")))?;
+            write_whole(files.as_ref(), FOLDERS, &format!("{hex}.lease"), &manifest)?;
+            files.remove(&format!("{FOLDERS}/{hex}.owed")).map_err(|e| io("remove a folder's owed cleanup", e))?;
+            files.flush_folder(FOLDERS).map_err(|e| io("flush the folder of folders", e))
+        };
+        if let Err(refused) = lay() {
+            // What is laid goes now, or at the next open: the mark of the owed cleanup is still there.
+            let _ = finish_cleanup(files.as_ref(), &hex);
+            return Err(refused);
+        }
+        self.folders.insert(id, laid);
+        Ok(())
     }
 
     /// Stages what the holder changed in the folder of `lease` and answers the delta. Moves no
-    /// pointer and commits nothing. It can NOT read a link or a file outside the folder.
+    /// pointer and commits nothing: the Gate's commit binds the staged digests (`stage_blob`'s
+    /// hold). It can NOT read a link or a file outside the folder.
     pub fn collect_folder(&mut self, lease: &FolderLease) -> Result<FolderDelta, Refusal> {
-        let _ = lease;
-        Err(Refusal::new(folder_words::NO_FOLDER, "not built yet"))
+        self.inner_alive()?;
+        let (files, id, laid) = self.live_folder(lease)?;
+        Ok(self.changes(files.as_ref(), &id, &laid, true)?.0)
     }
 
-    /// Ends the lease at once (no call on it is served after the cleanup is owed on disk), then
-    /// removes its bytes; the report comes only once they are gone. A crash in between is finished
-    /// at the next open.
+    /// The changes of a live folder against its manifest, staged when `stage`; with the paths they touch.
+    fn changes(&mut self, files: &dyn StoreFiles, id: &Id, laid: &Laid, stage: bool) -> Result<(FolderDelta, Vec<String>), Refusal> {
+        let dir = dir_of(&id.to_hex());
+        let laid_at: BTreeMap<&str, &FolderEntry> = laid.entries.iter().map(|e| (e.relative_path.as_str(), e)).collect();
+        let mut delta = FolderDelta::default();
+        let mut touched = Vec::new();
+        let mut seen = BTreeSet::new();
+        for path in walk(files, &dir)? {
+            let Some(bytes) = files.read_beneath(&dir, &path).map_err(|e| io("read a folder's file", e))? else { continue };
+            seen.insert(path.clone());
+            let hash = BlobHash::of(&bytes);
+            let source = laid_at.get(path.as_str());
+            if source.is_some_and(|e| e.hash == hash) {
+                continue;
+            }
+            if stage {
+                self.stage_blob(&bytes)?;
+            }
+            let row = source.map_or_else(|| laid.lease.row.clone(), |e| e.row.clone());
+            delta.staged.push(FolderEntry { relative_path: path.clone(), row, hash });
+            touched.push(path);
+        }
+        for entry in laid.entries.iter().filter(|e| !seen.contains(&e.relative_path)) {
+            delta.removed.push(entry.clone());
+            touched.push(entry.relative_path.clone());
+        }
+        touched.sort();
+        Ok((delta, touched))
+    }
+
+    /// Ends the lease: with [`FolderEnd::Salvage`] every change is staged first (when that cannot
+    /// be done, nothing ends); with [`FolderEnd::Drop`] the changes are named in the report. Then
+    /// the cleanup is owed on disk and the lease ends at once (no call on it is served), its bytes
+    /// are removed, and the report comes only once they are gone. A crash after the cleanup was
+    /// owed is finished at the next open, or by [`WriteHandle::finish_owed_folders`].
     pub fn revoke_folder(&mut self, lease: &FolderLease, how: FolderEnd) -> Result<FolderEnded, Refusal> {
-        let _ = (lease, how);
-        Err(Refusal::new(folder_words::NO_FOLDER, "not built yet"))
+        self.inner_alive()?;
+        let (files, id, laid) = self.live_folder(lease)?;
+        let ended = match how {
+            FolderEnd::Salvage => FolderEnded { salvaged: self.changes(files.as_ref(), &id, &laid, true)?.0, ..FolderEnded::default() },
+            // A drop always ends: what cannot be read is said, not a reason to keep the lease.
+            FolderEnd::Drop => match self.changes(files.as_ref(), &id, &laid, false) {
+                Ok((_, lost)) => FolderEnded { lost, ..FolderEnded::default() },
+                Err(refused) => FolderEnded { not_read: Some(refused.why.to_string()), ..FolderEnded::default() },
+            },
+        };
+        self.end_lease(files.as_ref(), &id)?;
+        Ok(ended)
     }
 
-    /// The place on disk of the live folder of `lease`, for the host's mount through the Gate. Never
-    /// handed to a body.
-    pub fn folder_place(&self, lease: &FolderLease) -> Result<std::path::PathBuf, Refusal> {
-        let _ = lease;
-        Err(Refusal::new(folder_words::NO_FOLDER, "not built yet"))
+    /// Owes the cleanup on disk, ends the lease in the handle, and removes the bytes.
+    fn end_lease(&mut self, files: &dyn StoreFiles, id: &Id) -> Result<(), Refusal> {
+        let hex = id.to_hex();
+        write_whole(files, FOLDERS, &format!("{hex}.owed"), &[])?;
+        self.folders.remove(id);
+        finish_cleanup(files, &hex)
+    }
+
+    /// Finishes every cleanup owed on disk (a revoke or an erase that stopped half way). The open
+    /// of a store does it first; the Gate may call it at a tick.
+    pub fn finish_owed_folders(&mut self) -> Result<(), Refusal> {
+        self.inner_alive()?;
+        let Ok(files) = self.folder_files() else { return Ok(()) };
+        if !files.exists(FOLDERS).map_err(|e| io("look for the folder of folders", e))? {
+            return Ok(());
+        }
+        for name in files.list(FOLDERS).map_err(|e| io("list the folder of folders", e))? {
+            if let Some(hex) = name.strip_suffix(".owed") {
+                finish_cleanup(files.as_ref(), hex)?;
+            } else if name.ends_with(".tmp") {
+                files.remove(&format!("{FOLDERS}/{name}")).map_err(|e| io("remove a half-written manifest", e))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// At open, for the writer: finishes every owed cleanup, takes the live folders from their
+    /// manifests, removes a folder no manifest names, and reaches every row the moment no longer
+    /// has (an erase whose cleanup a crash cut).
+    pub(crate) fn open_folders(&mut self) -> Result<(), Refusal> {
+        self.finish_owed_folders()?;
+        let Ok(files) = self.folder_files() else { return Ok(()) };
+        if !files.exists(FOLDERS).map_err(|e| io("look for the folder of folders", e))? {
+            return Ok(());
+        }
+        for name in files.list(FOLDERS).map_err(|e| io("list the folder of folders", e))? {
+            let Some(hex) = name.strip_suffix(".lease") else { continue };
+            let stored = files.read(&format!("{FOLDERS}/{name}")).map_err(|e| io("read a folder's manifest", e))?.unwrap_or_default();
+            match core_rows::form::decode::<Laid>(&stored) {
+                Ok(laid) if laid.lease.id().to_hex() == hex => {
+                    self.folders.insert(laid.lease.id(), laid);
+                }
+                // A manifest that cannot be read names no bytes to keep: the folder goes.
+                _ => {
+                    write_whole(files.as_ref(), FOLDERS, &format!("{hex}.owed"), &[])?;
+                    finish_cleanup(files.as_ref(), hex)?;
+                }
+            }
+        }
+        let named: BTreeSet<String> = self.folders.keys().map(Id::to_hex).collect();
+        for dir in files.list_folders(FOLDERS).map_err(|e| io("list the folder of folders", e))? {
+            if !named.contains(&dir) {
+                files.remove_tree(&dir_of(&dir)).map_err(|e| io("remove a folder no manifest names", e))?;
+            }
+        }
+        let rows = hold(self.state()).rows.clone();
+        self.reach_folders(&|row| !rows.contains_key(row))
+    }
+
+    /// An erase reaches every folder: a live folder whose own row is `gone` ends with its bytes; a
+    /// file laid from a `gone` row, and any file holding the same bytes when no row of the store
+    /// still uses them, is removed, then the manifest drops the entry. Called after every commit
+    /// that deletes a row and at open.
+    pub(crate) fn reach_folders(&mut self, gone: &dyn Fn(&RowKey) -> bool) -> Result<(), Refusal> {
+        if self.folders.is_empty() {
+            return Ok(());
+        }
+        let files = self.folder_files()?;
+        let leases: Vec<(Id, Laid)> = self.folders.iter().map(|(id, laid)| (*id, laid.clone())).collect();
+        for (id, laid) in leases {
+            if gone(&laid.lease.row) {
+                self.end_lease(files.as_ref(), &id)?;
+                continue;
+            }
+            let (erased, kept): (Vec<FolderEntry>, Vec<FolderEntry>) = laid.entries.iter().cloned().partition(|e| gone(&e.row));
+            if erased.is_empty() {
+                continue;
+            }
+            let hex = id.to_hex();
+            let dir = dir_of(&hex);
+            let paths: BTreeSet<&str> = erased.iter().map(|e| e.relative_path.as_str()).collect();
+            let hashes: BTreeSet<BlobHash> = {
+                let state = hold(self.state());
+                erased.iter().map(|e| e.hash).filter(|h| !state.blob_uses.contains_key(h)).collect()
+            };
+            for path in walk(files.as_ref(), &dir)? {
+                let holds_erased = paths.contains(path.as_str())
+                    || (!hashes.is_empty()
+                        && files
+                            .read_beneath(&dir, &path)
+                            .map_err(|e| io("read a folder's file", e))?
+                            .is_some_and(|bytes| hashes.contains(&BlobHash::of(&bytes))));
+                if holds_erased {
+                    files.remove(&format!("{dir}/{path}")).map_err(|e| io("remove an erased file from a folder", e))?;
+                    let parent = path.rsplit_once('/').map_or_else(|| dir.clone(), |(p, _)| format!("{dir}/{p}"));
+                    files.flush_folder(&parent).map_err(|e| io("flush a folder", e))?;
+                }
+            }
+            let laid = Laid { lease: laid.lease, entries: kept };
+            let manifest = core_rows::form::encode(&laid).map_err(|e| Refusal::new(crate::words::IO, format!("the manifest has no stored form: {e}")))?;
+            write_whole(files.as_ref(), FOLDERS, &format!("{hex}.lease"), &manifest)?;
+            self.folders.insert(id, laid);
+        }
+        Ok(())
+    }
+
+    /// The place on disk of the live folder of `lease`, for the host's mount through the Gate (join
+    /// J5). Only the holder of the write handle gets it; it is never handed to a body.
+    pub fn folder_place(&self, lease: &FolderLease) -> Result<PathBuf, Refusal> {
+        let (files, id, _) = self.live_folder(lease)?;
+        let root = files.folder().ok_or_else(|| Refusal::new(folder_words::NO_DISK, "this store keeps no files on a disk"))?;
+        Ok(root.join(dir_of(&id.to_hex())))
     }
 
     /// Every live lease with its manifest, in id order: what a salvage job looks through.
     pub fn folder_leases(&self) -> Vec<(FolderLease, Vec<FolderEntry>)> {
-        Vec::new()
+        self.folders.values().map(|laid| (laid.lease.clone(), laid.entries.clone())).collect()
     }
 
-    /// Every file of a live folder that holds bytes of the row `row` (laid from it, or with the hash
-    /// of a blob it uses): empty once an erase of the row reached every folder.
-    pub fn folder_copies_of(&self, row: &RowKey) -> Vec<(FolderLease, String)> {
-        let _ = row;
-        Vec::new()
+    /// Every file of a live folder that holds bytes of the row `row`: laid from it, or holding the
+    /// bytes of a blob the row uses now or of an entry laid from it. Empty once an erase of the row
+    /// reached every folder: the Gate reports the erase done only then.
+    pub fn folder_copies_of(&self, row: &RowKey) -> Result<Vec<(FolderLease, String)>, Refusal> {
+        if self.folders.is_empty() {
+            return Ok(Vec::new());
+        }
+        let files = self.folder_files()?;
+        let mut hashes: BTreeSet<BlobHash> = hold(self.state()).blob_rows.get(row).cloned().unwrap_or_default();
+        hashes.extend(self.folders.values().flat_map(|l| l.entries.iter()).filter(|e| e.row == *row).map(|e| e.hash));
+        let mut out = Vec::new();
+        for (id, laid) in &self.folders {
+            let dir = dir_of(&id.to_hex());
+            for path in walk(files.as_ref(), &dir)? {
+                let laid_from_row = laid.entries.iter().any(|e| e.row == *row && e.relative_path == path);
+                let holds = laid_from_row
+                    || files.read_beneath(&dir, &path).map_err(|e| io("read a folder's file", e))?.is_some_and(|b| hashes.contains(&BlobHash::of(&b)));
+                if holds {
+                    out.push((laid.lease.clone(), path));
+                }
+            }
+        }
+        Ok(out)
     }
 }
