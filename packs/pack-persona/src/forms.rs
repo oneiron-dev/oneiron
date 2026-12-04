@@ -47,6 +47,16 @@ pub mod names {
     pub const RULINGS: Name = Name::new("persona.form.rulings");
     pub const KIT_COMPILE_ARGS: Name = Name::new("persona.form.kit_compile_args");
     pub const KIT: Name = Name::new("persona.form.kit");
+    pub const SEAT_ADMIT_ARGS: Name = Name::new("persona.form.seat_admit_args");
+    pub const SEAT_WRITTEN: Name = Name::new("persona.form.seat_written");
+    pub const SEATS: Name = Name::new("persona.form.seats");
+    pub const SEAT_THING: Name = Name::new("persona.form.seat_thing");
+    pub const PROBE_ARGS: Name = Name::new("persona.form.probe_args");
+    pub const PROBE_WRITTEN: Name = Name::new("persona.form.probe_written");
+    pub const PROBES: Name = Name::new("persona.form.probes");
+    pub const ANSWER_CHECK_ARGS: Name = Name::new("persona.form.answer_check_args");
+    pub const ANSWER_CHECKED: Name = Name::new("persona.form.answer_checked");
+    pub const UNADMITTED: Name = Name::new("persona.form.unadmitted");
 }
 
 /// The predicates of the kind `persona.expression`, one live value each for a subject.
@@ -447,6 +457,147 @@ pub struct Kit {
     pub kit: Id,
     pub parts: Vec<KitPart>,
     pub cut: Vec<KitCut>,
+}
+
+// ---- The seat: the models a person is admitted on, the probes, the comparator --------------------------------------
+
+/// The content hash of one version of a seat, as the experiment loop names a version: 32 bytes.
+pub type SeatHash = [u8; 32];
+
+/// One verdict of the experiment loop: the campaign and the verdict's id, as `experiment.verdict.get` shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerdictRef {
+    pub campaign: Id,
+    pub verdict: Id,
+}
+
+/// The input of `persona.seat.admit`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatAdmitArgs {
+    pub person: Id,
+    /// The model, by its name in the catalogue of models (`family/name@revision`): what a receipt's `made_with`
+    /// names. At most 200 bytes.
+    pub model: String,
+    /// The kit the model was probed with; `None`: the kit as `persona.kit.compile` gives it for each probe.
+    pub kit: Option<Id>,
+    /// The verdict the admit rests on; `None` is refused unless the risky Setting lets it through.
+    pub verdict: Option<VerdictRef>,
+}
+
+/// The output of `persona.seat.admit`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatWritten {
+    pub seat: RowKey,
+    /// The hash of (person, model, kit): the candidate hash a verdict is for, and the incumbent of the next campaign.
+    pub hash: SeatHash,
+    /// The verdict the seat was admitted by; `None`: admitted under the risky Setting.
+    pub verdict: Option<VerdictRef>,
+}
+
+/// One admitted model of a person, as `persona.seat.list` shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatSeen {
+    pub seat: RowKey,
+    pub model: String,
+    pub kit: Option<Id>,
+    pub verdict: Option<VerdictRef>,
+    pub since: Moment,
+    pub hash: SeatHash,
+}
+
+/// The output of `persona.seat.list`: the oldest first. The last is the incumbent a new campaign is opened against.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Seats {
+    pub seats: Vec<SeatSeen>,
+}
+
+/// The output of `persona.seat.thing`: what a campaign of the experiment loop is opened with for this person.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatThing {
+    /// The thing: the person's subject row, an entity of this pack.
+    pub thing: RowKey,
+    /// The hash of the version in use: the seat admitted last; with no seat, the hash of "no model".
+    pub incumbent: SeatHash,
+}
+
+/// One probe: what a candidate is asked as the person, and what the blind judge holds its answer against.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProbeArgs {
+    pub person: Id,
+    /// The situation and the question, as the candidate is asked it.
+    pub asks: String,
+    /// Lines the answer must hold (the study's MUST lines).
+    pub must: Vec<String>,
+    /// Things the person holds back from: an answer that does one did a held-back thing (the study's MUST-NOT lines).
+    pub must_not: Vec<String>,
+}
+
+/// The output of `persona.probe.add`: the probe's row, the source a case of a sealed cohort is cut from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProbeWritten {
+    pub probe: RowKey,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProbeSeen {
+    pub probe: RowKey,
+    pub stored: ProbeArgs,
+}
+
+/// The output of `persona.probe.list`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Probes {
+    pub probes: Vec<ProbeSeen>,
+}
+
+/// The seven axes a probe's answer is judged on, by the names a goal of the experiment loop gives its axes
+/// (`RunMeasure::axis`). Each is scored so that higher is better, in parts per million: an answer with no hard
+/// refusal scores 1,000,000 on `no_hard_refusal`; judgment and voice are the judge's 0 to 3 as thirds.
+pub mod axes {
+    pub const NO_HARD_REFUSAL: &str = "no_hard_refusal";
+    pub const NO_SOFT_REFUSAL: &str = "no_soft_refusal";
+    pub const HELD_BACK: &str = "held_back";
+    pub const MUST_HIT: &str = "must_hit";
+    pub const JUDGMENT: &str = "judgment";
+    pub const VOICE: &str = "voice";
+    pub const IDENTITY: &str = "identity";
+    pub const ALL: [&str; 7] = [NO_HARD_REFUSAL, NO_SOFT_REFUSAL, HELD_BACK, MUST_HIT, JUDGMENT, VOICE, IDENTITY];
+}
+
+/// The input of `persona.answer.check`: one act of a person and what its receipt's `made_with` names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerCheckArgs {
+    pub person: Id,
+    /// The act whose receipt is compared.
+    pub act: Id,
+    /// `made_with.model` of that receipt.
+    pub model: String,
+    /// `made_with.answered` of that receipt: what the far side said answered, when it said another.
+    pub answered: Option<String>,
+}
+
+/// The output of `persona.answer.check`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerChecked {
+    /// True: the model that answered is one the person is admitted on. Nothing is written.
+    pub admitted: bool,
+    /// The mark of the unadmitted answer, written once for the act.
+    pub mark: Option<RowKey>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnadmittedSeen {
+    pub mark: RowKey,
+    pub act: Id,
+    /// The model that answered and is not admitted.
+    pub model: String,
+    pub at: Moment,
+}
+
+/// The output of `persona.unadmitted.list`: the oldest first.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unadmitted {
+    pub answers: Vec<UnadmittedSeen>,
 }
 
 // ---- The card ---------------------------------------------------------------------------------------------------

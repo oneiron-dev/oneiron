@@ -43,6 +43,19 @@ pub mod kinds {
     pub const CASE: Name = Name::new("persona.case");
     /// One ruling a person was given, in the words it was said in: a record written once, never edited.
     pub const RULING: Name = Name::new("persona.ruling");
+    /// One model a person is ADMITTED on: a record, one for each (person, model), with the verdict it was admitted by.
+    pub const SEAT: Name = Name::new("persona.seat");
+    /// One candidate (model, offer, kit) of a person's seat, made for a campaign of the experiment loop: a record
+    /// that is NOT in use; it admits nothing.
+    pub const SEAT_VERSION: Name = Name::new("persona.seat.version");
+    /// One probe of a person: what the candidate is asked, and the lines its answer must and must not hold. A
+    /// record at the sealed level: held out of the casebook and of every kit, shown to nobody but an Owner.
+    pub const PROBE: Name = Name::new("persona.probe");
+    /// What one version of a seat said to one probe, with the blind judgment of it: a record, the output of a run.
+    pub const PROBE_ANSWER: Name = Name::new("persona.probe.answer");
+    /// The mark of one UNADMITTED answer: an act of a person whose receipt names a model that person is not
+    /// admitted on. A record, one for each act; it holds no words of the answer.
+    pub const UNADMITTED: Name = Name::new("persona.unadmitted");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.
@@ -84,6 +97,45 @@ pub mod verbs {
     /// The text the next model is handed so that `person` stays the same person: facts, rulings, the cases and the
     /// exchanges nearest a situation, with the fingerprint of every row served.
     pub const KIT_COMPILE: Name = Name::new("persona.kit.compile");
+    /// Admits a person on a model: refused without a PASS verdict of the experiment loop for the candidate hash of
+    /// (model, kit) against the person's incumbent, unless the risky Setting `persona.seat.admit_without_verdict`
+    /// is on.
+    pub const SEAT_ADMIT: Name = Name::new("persona.seat.admit");
+    /// The models a person is admitted on, each with its verdict.
+    pub const SEAT_LIST: Name = Name::new("persona.seat.list");
+    /// The three entries that fill the port `experiment.target` for a seat: only the experiment loop calls them.
+    pub const SEAT_MAKE: Name = Name::new("persona.seat.make");
+    pub const SEAT_RUN: Name = Name::new("persona.seat.run");
+    pub const SEAT_COMPARE: Name = Name::new("persona.seat.compare");
+    /// The row a campaign names as its thing: the person's seat. A read; it writes nothing.
+    pub const SEAT_THING: Name = Name::new("persona.seat.thing");
+    /// Authors one sealed probe of a person. Refused when its question is a case of the casebook.
+    pub const PROBE_ADD: Name = Name::new("persona.probe.add");
+    /// The probes of a person: an Owner's read.
+    pub const PROBE_LIST: Name = Name::new("persona.probe.list");
+    /// THE COMPARATOR: compares the model one receipt names with the models its person is admitted on; an
+    /// unadmitted answer is marked and the Owner is told (the Setting `persona.seat.unadmitted_answer`).
+    pub const ANSWER_CHECK: Name = Name::new("persona.answer.check");
+    /// The marks of a person's unadmitted answers.
+    pub const UNADMITTED_LIST: Name = Name::new("persona.unadmitted.list");
+}
+
+/// The port `experiment.target` this pack fills for a seat, and the one verb of the experiment loop it reads a
+/// verdict by: spelt as the pack `experiment` publishes them. NAMES[experiment-loop]
+pub mod experiment {
+    use core_pack_api::base::register::Name;
+    pub const PACK: Name = Name::new("experiment");
+    pub const TARGET: Name = Name::new("experiment.target");
+    pub const MAKE: Name = Name::new("experiment.target.make");
+    pub const RUN: Name = Name::new("experiment.target.run");
+    pub const COMPARE: Name = Name::new("experiment.target.compare");
+    pub const VERDICT_GET: Name = Name::new("experiment.verdict.get");
+    pub const MAKE_REQUEST: Name = Name::new("experiment.form.make_request");
+    pub const MADE: Name = Name::new("experiment.form.made");
+    pub const RUN_REQUEST: Name = Name::new("experiment.form.run_request");
+    pub const RAN: Name = Name::new("experiment.form.ran");
+    pub const COMPARE_REQUEST: Name = Name::new("experiment.form.compare_request");
+    pub const COMPARE_BYTES: Name = Name::new("experiment.form.compare_bytes");
 }
 
 /// The port it fills, spelt as the offering pack `context-board` publishes it.
@@ -128,6 +180,13 @@ pub mod keys {
     /// names, each id as it is stored, in hex, one space between. Empty (the default): nobody else. Risky: the
     /// Owner's alone to change.
     pub const BOOKS_READERS: Name = Name::new("persona.books.readers");
+    /// RISKY: `persona.seat.admit` admits a person on a model with no PASS verdict of the experiment loop behind
+    /// it. Off (the default): every admit needs the verdict. The Owner's alone to change.
+    pub const SEAT_ADMIT_WITHOUT_VERDICT: Name = Name::new("persona.seat.admit_without_verdict");
+    /// What happens when a model a person is not admitted on answered as them (the owner's card
+    /// UNADMITTED-MODEL-ANSWERS). `tell` (the default, the card's A): the answer is marked and the Owner is told;
+    /// the person goes on. Any other value reads as `tell`: the card's B and C are not built.
+    pub const UNADMITTED_ANSWER: Name = Name::new("persona.seat.unadmitted_answer");
 }
 
 /// The effects its writes reach: Memory's rows of this pack change. Unguarded.
@@ -206,8 +265,30 @@ pub mod words {
     /// is refused: the quote door proves that words sit in a turn, not who said them.
     pub const RULING_IS_THE_OWNERS: Name = Name::new("persona.ruling_is_the_owners");
 
-    pub const RECEIPTS: &[Name] = &[PROPOSED, EXPORTED];
-    pub const ERRORS: &[Name] = &[STALE_STAMP, INPUT_UNREADABLE, NO_SUCH_ENTRY, VALUE_REFUSED, FROM_LATER, NO_SUCH_ROW, NOT_A_PERSON, NOT_THE_SUBJECT, CONTACT_CARD_NOT_BUILT, QUOTE_NOT_VERBATIM, TURN_NOT_SHOWN, ACCEPT_IS_THE_OWNERS, AGENT_ACCEPT_NOT_BUILT, EXCHANGE_STANDS, SIGNAL_IS_THE_OWNERS, RULING_IS_THE_OWNERS];
+    /// `persona.seat.admit` without a PASS verdict of the experiment loop for the candidate hash of (model, kit)
+    /// against the person's incumbent: none named, one that is not `better`, a voided one, one of another
+    /// candidate, another thing or another incumbent. The risky Setting `persona.seat.admit_without_verdict` lets
+    /// the admit through.
+    pub const SEAT_NEEDS_VERDICT: Name = Name::new("persona.seat_needs_verdict");
+    /// A probe whose question is a case of the casebook: the probes are held out of it. Nothing is written.
+    pub const PROBE_IS_A_CASE: Name = Name::new("persona.probe_is_a_case");
+    /// A probe is sealed: an Owner authors and reads the probes; anyone else is refused.
+    pub const PROBE_IS_SEALED: Name = Name::new("persona.probe_is_sealed");
+    /// The version named is no version of this person's seat: not made by `persona.seat.make`, and not a model the
+    /// person is admitted on.
+    pub const NO_SUCH_SEAT_VERSION: Name = Name::new("persona.no_such_seat_version");
+    /// A run could not ask the candidate or the judge: the model pack is not in the build, the offer is not there,
+    /// or its answer did not read. No measure is kept from it.
+    pub const PROBE_NOT_ASKED: Name = Name::new("persona.probe_not_asked");
+    /// Receipt: a person was admitted on a model by a PASS verdict; the answer and the seat's row name the verdict.
+    pub const SEAT_ADMITTED: Name = Name::new("persona.seat_admitted");
+    /// Receipt: a person was admitted on a model with NO verdict, under the risky Setting.
+    pub const SEAT_ADMITTED_WITHOUT_VERDICT: Name = Name::new("persona.seat_admitted_without_verdict");
+    /// Receipt: the receipt checked names a model its person is not admitted on; the answer was marked.
+    pub const UNADMITTED_ANSWER: Name = Name::new("persona.unadmitted_answer");
+
+    pub const RECEIPTS: &[Name] = &[PROPOSED, EXPORTED, SEAT_ADMITTED, SEAT_ADMITTED_WITHOUT_VERDICT, UNADMITTED_ANSWER];
+    pub const ERRORS: &[Name] = &[STALE_STAMP, INPUT_UNREADABLE, NO_SUCH_ENTRY, VALUE_REFUSED, FROM_LATER, NO_SUCH_ROW, NOT_A_PERSON, NOT_THE_SUBJECT, CONTACT_CARD_NOT_BUILT, QUOTE_NOT_VERBATIM, TURN_NOT_SHOWN, ACCEPT_IS_THE_OWNERS, AGENT_ACCEPT_NOT_BUILT, EXCHANGE_STANDS, SIGNAL_IS_THE_OWNERS, RULING_IS_THE_OWNERS, SEAT_NEEDS_VERDICT, PROBE_IS_A_CASE, PROBE_IS_SEALED, NO_SUCH_SEAT_VERSION, PROBE_NOT_ASKED];
 }
 
 /// The compiled body a host adds beside [`declaration`].
