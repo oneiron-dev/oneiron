@@ -124,3 +124,27 @@ fn a_row_written_again_after_its_unseen_source_was_saved_again_keeps_it_with_the
     assert_eq!(lineage_of(&v.view(), &card(22).key).expect("the card's lineage").sources, read.sources, "the act's own reading, no byte of the old one");
     assert!(erase_takes(&v, &file, &card(22).key), "the erase of the source the act was not shown takes the card");
 }
+
+/// The door that stays (the band of a source read again): the unseen source is saved again at a LOWER band and a new
+/// history written from it; the card written again from that history by an act not shown the source would keep the
+/// old, higher band as its floor, a byte of the old lineage in the batch. It is refused with the one word.
+#[test]
+fn a_row_written_again_from_an_unseen_source_read_at_a_lower_band_is_refused_with_the_one_word() {
+    let mut v = Vault::new();
+    let page = super::body_moves::page_kind();
+    let ids = |origin: &[u8]| entity_id(&page.name, origin);
+    let write = |v: &mut Vault, at: u64, subject: EntityId, level: u8, from: &[RowKey]| {
+        let body = EntityBody { level, ..EntityBody::new(page.name.clone(), &format!("words at {at}")) };
+        let batch = put_entity(&v.view(), &page, &human(at), subject, whole(), &body, from).expect("the entity");
+        v.apply(&human(at), batch);
+    };
+    let (file, first, second) = (ids(b"act-1/f"), ids(b"act-1/h1"), ids(b"act-1/h2"));
+    write(&mut v, 1, file, 2, &[]);
+    write(&mut v, 2, first, 2, &[shapes::entity_key(file)]);
+    v.apply(&human(10), put(&v, 10, &|_| true, &[shapes::entity_key(first)]).expect("the card, from the first history"));
+    write(&mut v, 20, file, 0, &[]);
+    write(&mut v, 21, second, 0, &[shapes::entity_key(file)]);
+    let not_the_file = |key: &RowKey| *key != shapes::entity_key(file);
+    assert_eq!(word(put(&v, 22, &not_the_file, &[shapes::entity_key(second)])), w::NOT_SHOWN);
+    assert!(erase_takes(&v, &shapes::entity_key(file), &card(10).key), "the old lineage stands");
+}
