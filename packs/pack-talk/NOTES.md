@@ -10,6 +10,8 @@
 2. Turn each sentence of the gate into its door through the base host. The plan-level tests in `src/tests.rs` are
    named after the sentences they hold and give the cases.
 3. Then the two hooks (`talk.save_notice`, `talk.link_new_room`) and the content of the board's section.
+4. For the author of a turn, ask the core for the act's proved writer and its class (`core.memory().writer()`: a
+   human, an agent, or outside): the plan takes the writer as a value, and today the body hands in `cx.actor.id`.
 
 ## The three numbers (on the builders' machine, shared with other builds)
 - Lines of Rust: 2,678 of code, tests apart (1,018 of them the six modules ported before this build, `PORTED.md`),
@@ -167,7 +169,9 @@ Rules of the old stream code, case by case:
   published as NAMES lines during this build (the powers; the stream's begin and ends).
 - The saved text of a stream is content in a plain table with NO reader rule (TALK-N1 in
   `CORE-CHANGE-REQUESTS.md`). No verb of this pack answers it, and only its writer's own call or the pack's own
-  deadline finds the row; whether another door of the core gives such a row to another reader was not checked.
+  deadline finds the row. By the core's news pages for pack builders, a plain row with no reader rule is given to
+  no other pack's entry that hears and to no other pack's hook; whether a door of the core's own hands such a row
+  to a person at that place was not checked in code.
 - The author of a turn is the proved actor of the act (`cx.actor`), so an agent that acts for a person writes as
   itself.
 - `once_for`: an answer of the same author to the same turn stands in the way in both scopes; an answer of another
