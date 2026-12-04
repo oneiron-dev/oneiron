@@ -13,7 +13,8 @@
 //! was opened (an allow-list of three, set in the child: a library's descriptor without close-on-exec is closed too).
 //!
 //! Every request carries a tag of 16 random bytes before its message, and the child's answer must begin with the same
-//! tag: an answer to a request it was not asked (written early, or twice) ends the child. The host reads a child's
+//! tag: an answer to a request it was not asked (written early, or twice) ends the child. The tag only correlates an
+//! answer with its request: an answer taken also needs its request written whole within the step. The host reads a child's
 //! pipe only while a request waits on its answer, one answer at a time, within the answer's bytes; a frame that
 //! carries nothing and is not the last is refused.
 //!
@@ -311,16 +312,26 @@ struct Children {
 
 /// The host's supervisor: the builds it declared, the fences it proved, and the children it runs.
 pub struct Supervisor {
-    builds: BTreeMap<ContentHash, PinnedBuild>,
+    /// The builds by pin; `None` for a pin declared twice with another program path or other arguments, which starts
+    /// nothing (one pin with two meanings).
+    builds: BTreeMap<ContentHash, Option<PinnedBuild>>,
     fences: BTreeMap<Name, Fence>,
     children: Mutex<Children>,
 }
 
 impl Supervisor {
-    /// A supervisor of these builds behind these fences, and nothing else.
+    /// A supervisor of these builds behind these fences, and nothing else. Two builds of one pin that differ in
+    /// their program path or their arguments are one pin with two meanings: a start of it is refused.
     pub fn new(builds: Vec<PinnedBuild>, fences: Vec<Fence>) -> Supervisor {
+        let mut declared: BTreeMap<ContentHash, Option<PinnedBuild>> = BTreeMap::new();
+        for build in builds {
+            let entry = declared.entry(build.hash).or_insert_with(|| Some(build.clone()));
+            if entry.as_ref().is_some_and(|known| (&known.program, &known.args) != (&build.program, &build.args)) {
+                *entry = None;
+            }
+        }
         Supervisor {
-            builds: builds.into_iter().map(|b| (b.hash, b)).collect(),
+            builds: declared,
             fences: fences.into_iter().map(|f| (f.name.clone(), f)).collect(),
             children: Mutex::new(Children::default()),
         }
@@ -332,7 +343,10 @@ impl Supervisor {
         let fence = self.fences.get(&spec.fence).filter(|f| f.confines() || spec.policy == ChildPolicy::Organ).ok_or_else(|| {
             Refusal::new(FENCE_NOT_PROVED, format!("the fence {} is not proved on this machine for a {:?}", spec.fence, spec.policy))
         })?;
-        let build = self.builds.get(&spec.build).ok_or_else(|| Refusal::new(CHILD_BUILD_NOT_DECLARED, format!("this host declared no build {}", spec.build.short())))?;
+        let declared = self.builds.get(&spec.build).ok_or_else(|| Refusal::new(CHILD_BUILD_NOT_DECLARED, format!("this host declared no build {}", spec.build.short())))?;
+        let build = declared.as_ref().ok_or_else(|| {
+            Refusal::new(CHILD_BUILD_NOT_DECLARED, format!("this host declared the pin {} twice, with other programs or arguments", spec.build.short()))
+        })?;
         let not_started = |why: std::io::Error| Refusal::new(CHILD_NOT_STARTED, format!("the build {} was not started: {why}", build.hash.short()));
         // The bytes hashed are the bytes started: the program is read once into a sealed copy in memory, the sealed
         // copy is hashed, and the process is started from it. Nothing can change it once it is sealed.
@@ -394,6 +408,8 @@ impl Supervisor {
 /// on (it reads nothing while none waits).
 struct Pipe {
     requests: SyncSender<Vec<u8>>,
+    /// Whether each request was written whole, one word per request.
+    written: Receiver<bool>,
     awaited: SyncSender<[u8; TAG]>,
     answers: Receiver<Result<Vec<u8>, Refusal>>,
 }
@@ -401,12 +417,14 @@ struct Pipe {
 impl Pipe {
     fn start(mut stdin: ChildStdin, mut stdout: ChildStdout, budget: &ChildBudget) -> std::io::Result<Pipe> {
         let (requests, outgoing) = sync_channel::<Vec<u8>>(1);
+        let (whole, written) = sync_channel::<bool>(1);
         let (awaited, tags) = sync_channel::<[u8; TAG]>(1);
         let (incoming, answers) = sync_channel(1);
         let (limit, bound, setting) = (budget.frame_bytes, budget.answer_bytes.saturating_add(TAG as u64), budget.setting.clone());
         std::thread::Builder::new().name("host-node child writer".into()).spawn(move || {
             for bytes in outgoing {
-                if stdin.write_all(&bytes).and_then(|()| stdin.flush()).is_err() {
+                let sent = stdin.write_all(&bytes).and_then(|()| stdin.flush()).is_ok();
+                if whole.send(sent).is_err() || !sent {
                     return;
                 }
             }
@@ -426,7 +444,7 @@ impl Pipe {
                 }
             }
         })?;
-        Ok(Pipe { requests, awaited, answers })
+        Ok(Pipe { requests, written, awaited, answers })
     }
 }
 
@@ -440,9 +458,11 @@ pub struct ChildLease {
 
 impl ChildLease {
     /// One step: `message` is sent to the child in frames, after a tag of its own, and its one answer, which begins
-    /// with that tag, is read within the step's time and bytes. Past either, on a child that ended, answered no frames
-    /// or answered another tag, or under a Grant taken back, the child is killed and reaped, and this and every later
-    /// step answer that refusal.
+    /// with that tag, is read within the step's time and bytes; the request must also be written whole within that
+    /// time (the tag correlates the answer with its request; it does not prove the child read the request). Past
+    /// either, on a child that ended, answered no frames, answered another tag or answered before its request was
+    /// written whole, or under a Grant taken back, the child is killed and reaped, and this and every later step
+    /// answer that refusal.
     pub fn step(&mut self, message: &[u8]) -> Result<Vec<u8>, Refusal> {
         if let Some(ended) = &self.ended {
             return Err(ended.clone());
@@ -459,6 +479,7 @@ impl ChildLease {
         if revoked_now() {
             return Err(revoked());
         }
+        let began = Instant::now();
         let mut tag = [0u8; TAG];
         getrandom::getrandom(&mut tag).map_err(|why| Refusal::new(CHILD_ENDED, format!("no random tag for the request: {why}")))?;
         let request = frames(&[&tag[..], message].concat(), self.budget.frame_bytes);
@@ -468,9 +489,14 @@ impl ChildLease {
             Some(pipe) if sent => pipe.answers.recv_timeout(self.budget.step),
             _ => Err(RecvTimeoutError::Disconnected),
         };
+        let whole = match (&self.pipe, &answer) {
+            (Some(pipe), Ok(Ok(_))) => pipe.written.recv_timeout(self.budget.step.saturating_sub(began.elapsed())) == Ok(true),
+            _ => true,
+        };
         self.running.hold(false);
         match answer {
             _ if revoked_now() => Err(revoked()),
+            Ok(Ok(_)) if !whole => Err(Refusal::new(CHILD_ENDED, "the child answered a request that was not written whole within the step")),
             Ok(answer) => answer,
             Err(RecvTimeoutError::Timeout) => Err(Refusal::new(
                 CHILD_OUT_OF_BUDGET,

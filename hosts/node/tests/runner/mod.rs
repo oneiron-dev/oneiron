@@ -19,6 +19,8 @@ const A: Caller = Caller([1; 32]);
 const B: Caller = Caller([2; 32]);
 
 struct Lines {
+    /// The steps of the interpreter's guests, counted: a guest that is never entered adds none.
+    stepped: Arc<AtomicUsize>,
     ops: Vec<String>,
     at: usize,
     value: Vec<u8>,
@@ -26,6 +28,7 @@ struct Lines {
 
 impl InProgramGuest for Lines {
     fn step(&mut self, answer: Option<ImportAnswer>, fuel: &mut u64) -> GuestStep {
+        self.stepped.fetch_add(1, Ordering::SeqCst);
         match answer {
             Some(ImportAnswer::Answered { output }) => self.value = output,
             Some(ImportAnswer::Refused { word } | ImportAnswer::DoneNotAtHand { word }) => self.value = word.as_str().as_bytes().to_vec(),
@@ -57,10 +60,12 @@ impl InProgramGuest for Lines {
 #[derive(Default)]
 struct LinesFence {
     loaded: AtomicUsize,
+    stepped: Arc<AtomicUsize>,
 }
 
 impl InProgramFence for LinesFence {
-    /// The load spends one unit of fuel per line, and outlasts a step's time when the code begins `load slowly`.
+    /// The load spends one unit of fuel per line, outlasts a step's time when the code begins `load slowly`, and
+    /// gives a word when a line is `fail`.
     fn load(&self, code: &[u8], input: &[u8], fuel: &mut u64) -> Result<Box<dyn InProgramGuest>, Name> {
         self.loaded.fetch_add(1, Ordering::SeqCst);
         let text = std::str::from_utf8(code).map_err(|_| Name::new("test.not_a_program"))?;
@@ -68,7 +73,10 @@ impl InProgramFence for LinesFence {
         if text.starts_with("load slowly") {
             std::thread::sleep(Duration::from_millis(60));
         }
-        Ok(Box::new(Lines { ops: text.lines().map(str::to_string).collect(), at: 0, value: input.to_vec() }))
+        if text.lines().any(|line| line == "fail") {
+            return Err(Name::new("test.not_a_program"));
+        }
+        Ok(Box::new(Lines { stepped: self.stepped.clone(), ops: text.lines().map(str::to_string).collect(), at: 0, value: input.to_vec() }))
     }
 }
 
@@ -212,4 +220,22 @@ fn an_interpreter_cannot_take_the_name_of_a_native_fence() {
         let refused = Runner::new(vec![(LINES, interpreter.clone()), (name.clone(), interpreter)]).err().expect("refused");
         assert!(refused.word == FENCE_NOT_PROVED && refused.why.contains(name.as_str()), "{refused:?}");
     }
+}
+
+/// The door of a late or spent load: a load that ends past the first step's time is out of budget whatever it gave
+/// (a word or a guest), and the guest it gave is never entered; a load that spent all its fuel and gave a word is out
+/// of budget, not a trap.
+#[test]
+fn a_late_or_spent_load_is_out_of_budget_and_its_guest_is_never_entered() {
+    let (mut runner, fence) = runner();
+    let out = RunnerStep::OutOfBudget { setting: BUDGET_SETTING };
+    let late = RunnerBudget { step: Duration::from_millis(30), ..budget(100) };
+    let slow_word = "load slowly\nfail";
+    assert_eq!(runner.start(A, handle(1), &start(slow_word, &[]), slow_word.as_bytes(), &late), out, "a late word");
+    let slow_guest = "load slowly\ndone";
+    assert_eq!(runner.start(A, handle(2), &start(slow_guest, &[]), slow_guest.as_bytes(), &late), out, "a late guest");
+    assert_eq!(fence.stepped.load(Ordering::SeqCst), 0, "a guest loaded past the step's time is never entered");
+    let spent = "fail\n".repeat(50);
+    assert_eq!(runner.start(A, handle(3), &start(&spent, &[]), spent.as_bytes(), &budget(20)), out, "a word after all the fuel");
+    assert_eq!(runner.waiting(), 0);
 }

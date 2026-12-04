@@ -122,11 +122,16 @@ impl Runner {
         }
         // The load is the first step's: its time and its fuel count from here.
         let (started, mut fuel) = (Instant::now(), budget.fuel);
-        match fence.load(code, &start.input, &mut fuel) {
+        let loaded = fence.load(code, &start.input, &mut fuel);
+        // A load that ends past the step's time, whatever it gave, or that spent all its fuel and gave a word, is out
+        // of budget: the guest it gave is never entered.
+        match loaded {
+            _ if started.elapsed() > budget.step => RunnerStep::OutOfBudget { setting: budget.setting.clone() },
             Ok(guest) => {
                 let waiting = Waiting { caller, imports: start.imports.clone(), guest, waits: None, asked: 0 };
                 self.run(instance, waiting, None, (started, fuel), budget)
             }
+            Err(_) if fuel == 0 => RunnerStep::OutOfBudget { setting: budget.setting.clone() },
             Err(word) => RunnerStep::Trapped { word },
         }
     }

@@ -216,3 +216,29 @@ fn a_second_revoke_of_the_same_grant_waits_for_its_children_to_end() {
         drop(leases);
     }
 }
+
+/// The door of a request written whole: a child that answers with the request's tag before it read the rest of the
+/// request, and then closes its input, is ended; the tag correlates an answer with its request, it does not prove the
+/// request was read.
+#[test]
+fn an_answer_before_the_whole_request_was_written_ends_the_child() {
+    let early = python("import time\nsys.stdin.buffer.read(5); tag = sys.stdin.buffer.read(16)\nanswer(tag, b'early'); os.close(0); time.sleep(30)\n");
+    let supervisor = Supervisor::new(vec![early.clone()], vec![Fence::process()]);
+    let mut lease = supervisor.start(&organ(&early, "a", 10_000, 1 << 20)).expect("the pinned build starts");
+    let pid = lease.process_id();
+    let refusal = lease.step(&vec![7u8; 1 << 20]).expect_err("an answer to a request the child did not read is no answer");
+    assert_eq!(refusal.word, CHILD_ENDED, "{refusal:?}");
+    assert!(gone(pid));
+}
+
+/// The door of a build's arguments: two declared builds of the same bytes with other arguments are one pin with two
+/// meanings, so a start of that pin is refused and nothing runs; the same build declared twice is one build.
+#[test]
+fn a_pin_declared_twice_with_other_arguments_starts_nothing() {
+    let (short, long) = (pinned("/bin/sleep", &["1"]), pinned("/bin/sleep", &["30"]));
+    let supervisor = Supervisor::new(vec![short.clone(), long], vec![Fence::process()]);
+    let refused = supervisor.start(&organ(&short, "a", 10_000, 1 << 20)).err().expect("refused");
+    assert_eq!(refused.word, host_node::child::CHILD_BUILD_NOT_DECLARED, "{refused:?}");
+    let twice = Supervisor::new(vec![short.clone(), short.clone()], vec![Fence::process()]);
+    twice.start(&organ(&short, "a", 10_000, 1 << 20)).expect("the same build declared twice starts");
+}
