@@ -1,10 +1,10 @@
 //! What a delete that travels reaches at the commit door (`deletes_that_travel`): on its writer exactly what its
 //! mark takes out on a peer (the row's side rows too), no second mark beside Memory's own delete, the stamp of a
-//! write over a row that stands, and a kind not known here kept out for good. Ported from the kept replica line
-//! (fo-replica-29, 30, 32, 47).
+//! write over a row that stands, and a kind not known here kept out for good (ported from the kept replica line:
+//! fo-replica-29, 30, 32, 47); and a row's erase, which takes the row's delete mark with it.
 
 use crate::DeleteMark;
-use crate::delete_order_tests::{act, delete, exchange, mark, put, text};
+use crate::delete_order_tests::{act, delete, exchange, mark, mark_unit, put, text};
 use crate::tests::{Copy, Vault, mid, note_key, note_unit, world};
 use core_memory::{Lineage, SourceMark, lineage_key, mark_key_of};
 use core_rows::memory::KIND_LINEAGE;
@@ -110,4 +110,33 @@ fn the_delete_of_a_row_whose_kind_is_not_known_here_keeps_its_key_out_for_good()
     let gone = delete(&a, &note_key("n1"));
     act(&mut a, 20, gone);
     assert_eq!(mark(&a), Some(DeleteMark { at: Moment(20), by_stamp: false }), "no order by stamps for a kind not known here");
+}
+
+/// A marker is erased with its row's erase: a row written again after a delete that travelled, then erased, leaves
+/// no delete mark on its writer nor on a peer (the mark would keep the row's key where no erase reaches it), and a
+/// delete mark that comes later from a machine that has not seen the erase does not land beside it.
+#[test]
+fn a_rows_erase_takes_its_delete_mark_with_it_on_the_writer_and_on_a_peer() {
+    let v = Vault::of(&["a", "b"]);
+    let (mut a, mut b) = (Copy::new("a", true, false), Copy::new("b", true, false));
+    let note = note_key("n1");
+    act(&mut a, 10, put("a note"));
+    let gone = delete(&a, &note);
+    act(&mut a, 20, gone);
+    act(&mut a, 30, put("written again"));
+    exchange(&v, &a, &mut b);
+    assert!(mark(&a).is_some() && mark(&b).is_some() && text(&b).is_some(), "the row written again stands beside its delete mark on both");
+
+    let (_, first) = core_memory::erase_begin(&a.view(), &a.cx(40), &note).expect("the erase begins");
+    act(&mut a, 40, first);
+    let purge = core_memory::purge(&a.view(), &a.cx(41), &note).expect("the purge");
+    act(&mut a, 41, purge);
+    assert!(matches!(core_memory::mark_of(&a.view(), &note), Some(core_memory::Mark::Erased { .. })), "the erase stands on its writer");
+    assert_eq!(mark(&a), None, "and took the delete mark with it there");
+    exchange(&v, &a, &mut b);
+    assert!(text(&b).is_none() && matches!(core_memory::mark_of(&b.view(), &note), Some(core_memory::Mark::Erased { .. })), "the erase reached the peer");
+    assert_eq!(mark(&b), None, "and took the delete mark with it there too");
+
+    let _ = b.take(&v, mid("a"), &mark_unit("a", 20, true));
+    assert_eq!(mark(&b), None, "a late delete mark does not land beside the erase");
 }

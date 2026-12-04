@@ -44,7 +44,7 @@ pub(crate) fn mark(c: &Copy) -> Option<DeleteMark> {
 }
 
 /// Replica's delete mark of the note as a unit, written by `machine` at `at`.
-fn mark_unit(machine: &str, at: u64, by_stamp: bool) -> Unit {
+pub(crate) fn mark_unit(machine: &str, at: u64, by_stamp: bool) -> Unit {
     let mut mark = row_by(machine, at, KIND_DELETE_MARK, Place::whole_world(world("w1").world), "");
     mark.body = core_rows::form::encode(&DeleteMark { at: Moment(at), by_stamp }).unwrap();
     Unit::DeleteMark(MarkUnit::new(mark_key_in(TABLE_DELETE_MARK, &note_key("n1")), mark))

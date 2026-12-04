@@ -283,7 +283,7 @@ impl<'v> Removal<'v> {
         Removal { view, ix: Upkeep::new(view), batch: Batch::new(), touched: BTreeSet::new() }
     }
 
-    fn delete_if_held(&mut self, key: &RowKey) {
+    pub(crate) fn delete_if_held(&mut self, key: &RowKey) {
         if self.touched.contains(key) {
             return;
         }
@@ -327,6 +327,15 @@ impl<'v> Removal<'v> {
     pub(crate) fn finish(self) -> Batch {
         self.batch.and(self.ix.finish())
     }
+}
+
+/// The key of Replica's delete mark that goes with an erase: `mark_key` and `body` are a mark of Memory's that reads
+/// as the erase of a row, and the answer is the key of Replica's delete mark of that same row. An erase keeps the row's key out for good, so a delete mark beside it orders
+/// nothing any more and would only keep the row's key where no erase reaches it. Asked at the commit door
+/// (`deletes_that_travel`) and where an erase mark arrives (`receive::take_mark`).
+pub(crate) fn delete_mark_an_erase_takes(mark_key: &RowKey, body: &[u8]) -> Option<RowKey> {
+    let erase = mark_key.table == TABLE_MARK && matches!(postcard::from_bytes::<Mark>(body), Ok(Mark::Erased { .. }));
+    erase.then(|| core_memory::row_of_mark_key(mark_key)).flatten().map(|marked| mark_key_in(TABLE_DELETE_MARK, &marked))
 }
 
 /// True when `key` is a row of a mark's table.

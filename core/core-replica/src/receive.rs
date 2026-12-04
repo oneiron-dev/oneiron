@@ -805,6 +805,12 @@ fn take_mark(view: &dyn View, m: &MarkUnit, erase: bool, h: &Handed<'_>, cuts: C
             return refuse(words::PURGE_UNDER_HOLD, "a row this erase reaches here is under a hold of the engine's own; the purge waits until the hold ends");
         }
     }
+    // Replica's delete mark of a row whose erase stands here orders nothing: it is not landed beside the erase, which
+    // took the mark of this machine with it (`reach::delete_mark_an_erase_takes`).
+    if matches!(mark, AnyMark::Replica(_)) && matches!(core_memory::mark_of(view, &marked), Some(Mark::Erased { .. })) {
+        ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, AS::Unchanged)?;
+        return Ok(Taken::unchanged());
+    }
     let mut taken = Taken::unchanged();
     // The mark that stands here after the join: what it keeps out is judged on it, not on the unit's.
     let mut stands = m.mark.clone();
@@ -842,6 +848,12 @@ fn take_mark(view: &dyn View, m: &MarkUnit, erase: bool, h: &Handed<'_>, cuts: C
             removal.remove(&marked);
             taken.batch = taken.batch.and(removal.finish());
         }
+    }
+    // The erase takes Replica's delete mark of its row with it, as at the commit door of the machine that erased.
+    if let Some(gone) = crate::reach::delete_mark_an_erase_takes(&m.key, &stands.body)
+        && let Some(held) = view.get(&gone)
+    {
+        taken.batch = taken.batch.expect(gone.clone(), Expected::Version(held.version())).delete(gone);
     }
     // This machine's confirmation (memory-20): where bytes of the erase were taken out here, it
     // comes after this machine's sweep of its old carriers (Memory's `sweep_step` says

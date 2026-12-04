@@ -379,8 +379,14 @@ pub fn deletes_that_travel(
             _ => {}
         }
     }
-    let mut batch = batch;
     let mut beside = crate::reach::Removal::new(view);
+    // A row's erase in this batch takes Replica's delete mark of the row with it (`reach::delete_mark_an_erase_takes`).
+    for put in batch.wants.iter().filter_map(|w| if let Want::Put(d) = w { Some(d) } else { None }) {
+        if let Some(mark_key) = crate::reach::delete_mark_an_erase_takes(&put.key, &put.body) {
+            beside.delete_if_held(&mark_key);
+        }
+    }
+    let mut batch = batch;
     for key in deleted {
         // A mark names content: none for a row of Memory's tables or of a table only the core's own moves take out,
         // which every peer refuses (`receive::take_mark`) at every exchange.
