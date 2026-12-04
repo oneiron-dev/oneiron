@@ -22,6 +22,7 @@ use std::process::{Command, Output};
 
 mod child;
 mod outside;
+mod runner;
 
 /// The Owner asks who is in the vault.
 fn who_is_in(host: &mut Host, name: &str) -> Vec<u8> {
