@@ -74,6 +74,8 @@ pub struct WriteHandle {
     open_stagings: BTreeMap<BlobHash, Holds>,
     /// The live materialized folders of this store, by lease id, as their manifests on disk say (need G38).
     pub(crate) folders: BTreeMap<Id, crate::folder::Laid>,
+    /// The folders a delete of their own row ended, with what was dropped, until the Gate takes them.
+    pub(crate) folders_ended: Vec<(crate::FolderLease, crate::FolderEnded)>,
 }
 
 /// The holders of one staged part. Need G3.
@@ -230,7 +232,7 @@ impl View for Snapshot {
 impl Store {
     fn over(engine: Box<dyn Engine>, state: State, next_record: u64) -> (Store, WriteHandle) {
         let inner = Arc::new(Inner { state: Mutex::new(state), engine });
-        (Store { inner: inner.clone() }, WriteHandle { inner, next_record, witness: None, relaxed: Relaxed::default(), open_stagings: BTreeMap::new(), folders: BTreeMap::new() })
+        (Store { inner: inner.clone() }, WriteHandle { inner, next_record, witness: None, relaxed: Relaxed::default(), open_stagings: BTreeMap::new(), folders: BTreeMap::new(), folders_ended: Vec::new() })
     }
 
     /// Opens a store that lives only as long as the process. Gives the store and its one write

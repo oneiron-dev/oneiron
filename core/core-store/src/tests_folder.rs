@@ -320,10 +320,15 @@ fn g38_after_an_erase_no_byte_of_the_erased_row_stays_in_any_folder() {
     manifests.sort();
     assert_eq!(manifests, vec![(b"area-1".to_vec(), 1), (b"area-2".to_vec(), 0)], "each manifest drops the erased entry");
 
-    // The erase of the folder's own row ends its lease with its bytes.
+    // The erase of the folder's own row ends its lease with its bytes, and names what it dropped.
     let place = w.folder_place(&two).unwrap();
+    std::fs::write(place.join("unsaved.txt"), b"unsaved").unwrap();
+    assert!(w.take_folders_ended().is_empty());
     ops(&mut w, vec![Op::Delete { key: key("area-2") }]).unwrap();
     assert!(!place.exists());
+    let ended = w.take_folders_ended();
+    assert_eq!(ended.len(), 1);
+    assert_eq!((&ended[0].0, &ended[0].1.lost), (&two, &vec!["unsaved.txt".to_string()]));
     assert_eq!(w.collect_folder(&two).unwrap_err().word, folder_words::NO_FOLDER);
     assert_eq!(w.folder_leases().len(), 1);
 }

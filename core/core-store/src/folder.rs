@@ -399,7 +399,13 @@ impl WriteHandle {
         let leases: Vec<(Id, Laid)> = self.folders.iter().map(|(id, laid)| (*id, laid.clone())).collect();
         for (id, laid) in leases {
             if gone(&laid.lease.row) {
+                // The holder's changes go with its row; they are named for the Gate, not dropped unsaid.
+                let ended = match self.changes(files.as_ref(), &id, &laid, false) {
+                    Ok((_, lost)) => FolderEnded { lost, ..FolderEnded::default() },
+                    Err(refused) => FolderEnded { not_read: Some(refused.why.to_string()), ..FolderEnded::default() },
+                };
                 self.end_lease(files.as_ref(), &id)?;
+                self.folders_ended.push((laid.lease, ended));
                 continue;
             }
             let (erased, kept): (Vec<FolderEntry>, Vec<FolderEntry>) = laid.entries.iter().cloned().partition(|e| gone(&e.row));
@@ -432,6 +438,13 @@ impl WriteHandle {
             self.folders.insert(id, laid);
         }
         Ok(())
+    }
+
+    /// The folders that a delete of their own row ended since the last call (after a commit, or at
+    /// an open that finished such an end), each with the holder's changes that were dropped: the
+    /// Gate names them in the erase's receipt.
+    pub fn take_folders_ended(&mut self) -> Vec<(FolderLease, FolderEnded)> {
+        std::mem::take(&mut self.folders_ended)
     }
 
     /// The place on disk of the live folder of `lease`, for the host's mount through the Gate (join
