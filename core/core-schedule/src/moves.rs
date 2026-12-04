@@ -223,11 +223,16 @@ pub fn arm_again_from_changed_key_with_zones(
         }
         let new_trigger = if cadence { Some(armable(Trigger::from_value(value)?, zones)?) } else { None };
         let new_window = if window { Some(window_from_value(value)?) } else { None };
+        // Need COACH-LAPSE-CADENCE: a job that lapses after one cadence takes its window from the new cadence too.
+        let window_is_the_cadence = cadence && job.late == Late::Lapse(LapseAfter::Cadence);
         for (bytes, stored) in view.scan(&TABLE_DUE, &job_prefix(&job.name)) {
             let row_key = DueKey::parse(&bytes).ok_or_else(unreadable)?;
             let found = Found::read(stored)?;
             let trigger = new_trigger.clone().unwrap_or_else(|| found.due.trigger.clone());
-            let lapse = new_window.map_or(found.due.lapse_after_ms, Some);
+            let lapse = match trigger.period_ms() {
+                Some(period) if window_is_the_cadence => Some(period),
+                _ => new_window.map_or(found.due.lapse_after_ms, Some),
+            };
             batch = batch.and(arm_again(&found, &row_key, job, trigger, lapse, now, zones)?);
         }
     }
@@ -308,7 +313,10 @@ pub fn arm_about_by_its_own_firing(view: &dyn View, job: &JobDecl, about: &RowKe
 
 fn arm_about_as(view: &dyn View, job: &JobDecl, about: &RowKey, due_at: Moment, arming: &Arming, own_firing: bool) -> Result<Batch, Refusal> {
     let key = due_key_about(&job.name, about);
-    let (trigger, lapse) = armed_with(job, Some(Trigger::At(due_at)), &InForce::new(), &NO_ZONE)?;
+    // Need COACH-JOB-SWITCH: a body's arming is handed no values in force, so it does not read the switch; the Gate
+    // reads it at each firing where the job fires, and the tick's pass disarms a row whose switch is off.
+    let unread: InForce = job.switch.iter().map(|key| (key.clone(), Value::Bool(true))).collect();
+    let (trigger, lapse) = armed_with(job, Some(Trigger::At(due_at)), &unread, &NO_ZONE)?;
     match find(view, &key)? {
         // Armed again while its run is in flight (the firing arms its own job again, or another act arms it while
         // the firing waits for a person): the run's end keeps the row, due then at the time of this arming (need CHID-N3):

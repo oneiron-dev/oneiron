@@ -49,6 +49,10 @@ impl JobDeclRules for JobDecl {
         if self.hears() && (self.runs_on != RunsOn::HomeMachine || self.place != JobPlace::Vault || self.arm_by != core_decls::schedule::ArmBy::Core) {
             return bad("the job that hears runs on one machine of the vault, at the vault's level, and only the core arms it");
         }
+        // Need COACH-LAPSE-CADENCE: a job that only ever fires once has no cadence to lapse after.
+        if self.late == Late::Lapse(LapseAfter::Cadence) && matches!(self.when, When::Deadline | When::Heard { .. }) {
+            return bad("a job that fires once at a moment has no cadence to lapse after");
+        }
         // SC-9: a back-off of zero would make a failing job fire in a loop.
         if self.backoff.first_ms == 0 || self.backoff.cap_ms == Some(0) {
             return bad("a back-off waits at least one millisecond");
