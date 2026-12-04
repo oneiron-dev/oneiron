@@ -58,39 +58,47 @@ fn a_receipt_that_travels_is_judged_on_the_other_machine_by_the_signers_trusted_
     let other = every_receipt(&view).into_iter().find(|receipt| receipt.id != receipts[0].id).expect("another receipt");
     assert_eq!(crate::commit::verify_receipt(&other, &signed, &pins), SignatureVerdict::Refused, "another receipt's head");
 
-    // The door of the lines (the second readings of the switch's join 2, MED receipt.rs:62): the keys of the lines
-    // that travel are signed with the head, so a reader that holds one line fewer is told the lines are not proved.
-    let travelling = |id: &crate::types::ReceiptId| core_rows::store::View::scan(&view, &crate::kinds::TABLE_RECEIPT_LINE, &id.0.to_stored());
-    let with_a_line = receipts.iter().find(|receipt| !travelling(&receipt.id).is_empty()).expect("a receipt of B's with a line that travels");
-    let (dropped, _) = travelling(&with_a_line.id).remove(0);
-    let one_line_fewer = WithOneRowAltered { view: &view, table: crate::kinds::TABLE_RECEIPT_LINE, key: dropped.clone(), instead: None };
-    assert_eq!(receipt_verdict(&view, &a.folded, with_a_line), ReceiptJudged::By(dual), "every line here");
-    assert_eq!(receipt_verdict(&one_line_fewer, &a.folded, with_a_line), ReceiptJudged::LinesNotProved(dual), "a line dropped on the way");
+    // The door of the lines (the second readings of the switch's join 2, MED receipt.rs:62; of join 3, MED
+    // receipt.rs:160): the lines that travel are signed with the head place by place, so a reader that holds one line
+    // fewer at a place it holds is told the lines are not proved, and one that holds no line of a place is told that
+    // place is not here, never that the receipt is proved.
+    let at_places = |id: &crate::types::ReceiptId| {
+        let mut by_place: std::collections::BTreeMap<core_rows::scope::Place, Vec<Vec<u8>>> = Default::default();
+        for (key, row) in core_rows::store::View::scan(&view, &crate::kinds::TABLE_RECEIPT_LINE, &id.0.to_stored()) {
+            by_place.entry(row.place).or_default().push(key);
+        }
+        by_place
+    };
+    let (crowded, place) = receipts.iter().find_map(|receipt| at_places(&receipt.id).into_values().find(|keys| keys.len() >= 2).map(|keys| (receipt, keys))).expect("a receipt of B's with two lines that travel at one place");
+    let dropped = place[0].clone();
+    let altered = |keys: Vec<Vec<u8>>, instead| WithRowsAltered { view: &view, table: crate::kinds::TABLE_RECEIPT_LINE, keys, instead };
+    assert_eq!(receipt_verdict(&view, &a.folded, crowded), ReceiptJudged::By(dual), "every line here");
+    assert_eq!(receipt_verdict(&altered(vec![dropped.clone()], None), &a.folded, crowded), ReceiptJudged::LinesNotProved(dual), "a line dropped on the way");
+    assert_eq!(receipt_verdict(&altered(place, None), &a.folded, crowded), ReceiptJudged::PlacesNotHere(dual), "a place whose lines are not here");
     // The lines' kind and read class are signed too (the second readings of the switch's join 3, MED receipt.rs:72):
     // a line whose read class was changed on the way, which would narrow what a reader is shown, is not proved.
     let row = core_rows::store::View::get(&view, &core_rows::store::RowKey::new(crate::kinds::TABLE_RECEIPT_LINE, dropped.clone())).expect("the line");
     let mut line: crate::commit::ReceiptLine = row.read().expect("a line");
     line.read_class = Some(line.read_class.map_or(1, |class| class.wrapping_add(1)));
     let instead = core_rows::store::Row { body: postcard::to_allocvec(&line).expect("a line encodes"), ..row };
-    let reclassed = WithOneRowAltered { view: &view, table: crate::kinds::TABLE_RECEIPT_LINE, key: dropped, instead: Some(instead) };
-    assert_eq!(receipt_verdict(&reclassed, &a.folded, with_a_line), ReceiptJudged::LinesNotProved(dual), "a line's read class changed on the way");
+    assert_eq!(receipt_verdict(&altered(vec![dropped], Some(instead)), &a.folded, crowded), ReceiptJudged::LinesNotProved(dual), "a line's read class changed on the way");
 }
 
-/// A view with one row of one table left out (`instead` none), as a line dropped on the way would leave it, or
-/// given as another row, as a line changed on the way would be.
-struct WithOneRowAltered<'a> {
+/// A view with some rows of one table left out (`instead` none), as lines dropped on the way would leave it, or
+/// each given as another row, as a line changed on the way would be.
+struct WithRowsAltered<'a> {
     view: &'a dyn core_rows::store::View,
     table: core_base::register::Name,
-    key: Vec<u8>,
+    keys: Vec<Vec<u8>>,
     instead: Option<core_rows::store::Row>,
 }
 
-impl core_rows::store::View for WithOneRowAltered<'_> {
+impl core_rows::store::View for WithRowsAltered<'_> {
     fn get(&self, key: &core_rows::store::RowKey) -> Option<core_rows::store::Row> {
-        if key.table == self.table && key.key == self.key { self.instead.clone() } else { self.view.get(key) }
+        if key.table == self.table && self.keys.contains(&key.key) { self.instead.clone() } else { self.view.get(key) }
     }
     fn scan(&self, table: &core_base::register::Name, prefix: &[u8]) -> Vec<(Vec<u8>, core_rows::store::Row)> {
-        let altered = |(key, row): (Vec<u8>, core_rows::store::Row)| if *table == self.table && key == self.key { self.instead.clone().map(|row| (key, row)) } else { Some((key, row)) };
+        let altered = |(key, row): (Vec<u8>, core_rows::store::Row)| if *table == self.table && self.keys.contains(&key) { self.instead.clone().map(|row| (key, row)) } else { Some((key, row)) };
         self.view.scan(table, prefix).into_iter().filter_map(altered).collect()
     }
     fn seq(&self) -> u64 {
