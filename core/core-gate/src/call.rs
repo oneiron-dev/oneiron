@@ -42,6 +42,7 @@ pub(crate) mod heard;
 mod held;
 pub(crate) use held::read_stands;
 mod hooks;
+mod made_with;
 #[cfg(feature = "opened_for_its_tests")]
 #[doc(hidden)]
 pub mod invitee;
@@ -459,6 +460,16 @@ impl Flight {
         }
     }
 
+    /// Need N4: the work whose open try this act is a step of: its own for a job's firing and for a try of a pack's
+    /// work, the calling act's for an act a body called. `None`: a step of no try, as a person's own call is and
+    /// every act inside it, and an act that is resumed after it was held.
+    pub(crate) fn work_of_try(&self) -> Option<core_run::WorkId> {
+        match &self.origin {
+            Origin::Job { work, .. } | Origin::Work { work, .. } => Some(core_run::WorkId(*work)),
+            _ => self.from_outer.work_of_try,
+        }
+    }
+
     fn header(&self, place: Place, under: Vec<Id>) -> ActHeader {
         let actor = self.actor.holder();
         ActHeader {
@@ -492,6 +503,8 @@ pub(crate) struct FromOuter {
     pub(crate) random: Option<[u8; 32]>,
     /// The run the act whose body called this one belongs to (need CRIT-RUN-ACTOR; [`Flight::run_of_act`]).
     pub(crate) run: Option<core_pack_api::ActRun>,
+    /// Need N4: the work whose open try the act whose body called this one is a step of ([`Flight::work_of_try`]).
+    pub(crate) work_of_try: Option<core_run::WorkId>,
     /// The seed of this act's own random bytes, once its body ran and used it ([`Flight::random_seed`]): a refusal
     /// after the body keeps it with the call id ([`seed_kept`]).
     pub(crate) drawn: std::cell::Cell<Option<[u8; 32]>>,
@@ -1429,6 +1442,8 @@ pub(crate) struct BodyOut {
     made: crate::view::MadeByMemory,
     /// The declared word a pack's body says its done act's receipt ends in (`Answer::ends_in`).
     ends_in: Option<Name>,
+    /// Need N4: the model and the kit a pack's body named with its answer (`Answer::served_by_model`, `Answer::handed_kit`).
+    named: made_with::Named,
 }
 
 /// How a body's run ended, when it did not refuse.
@@ -1478,7 +1493,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             let acts = sign::sign_drafts(gate, &read, &judged.actor, &answer.acts, times)?;
             // Card T13: the Grant a signed give of a catalogue move made is recorded against the hash it came with, in this commit.
             let batch = crate::core_body::part_a::pack::signed_gives_came_with(answer.batch, &acts).and(last_uses_at_give(&read, &acts, times));
-            Ok(Ran::Answered(BodyOut { output: answer.output, batch, acts, outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: view.served(), read_inside: Vec::new(), asked: Vec::new(), after: hands::After::Nothing, staged: Default::default(), read_bytes: false, arms: Vec::new(), work: Vec::new(), work_about: Vec::new(), next: Default::default(), made: Default::default(), ends_in: None }))
+            Ok(Ran::Answered(BodyOut { output: answer.output, batch, acts, outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: view.served(), read_inside: Vec::new(), asked: Vec::new(), after: hands::After::Nothing, staged: Default::default(), read_bytes: false, arms: Vec::new(), work: Vec::new(), work_about: Vec::new(), next: Default::default(), made: Default::default(), ends_in: None, named: Default::default() }))
         }
         VerbBody::Pack(body) => {
             let body = body.clone();
@@ -1513,7 +1528,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), read: Box::new(|| view.served().into_iter().map(|served| (served.key, served.version)).collect()), gives: Box::new(|key| view.get(key).is_some()), own_work, on_the_way, audience, memory: view.memory_admitting(crate::memory_door::ImportFacts { machine: read.machine, owners: read.folded.owners().iter().map(|owner| owner.0).collect() }), owners: Box::new(|| read.folded.owners().iter().map(|owner| owner.0).collect()), cover: f.resumed.as_ref().and_then(|(held, _)| held::Cover::of(held, judged, &f.origin)).or_else(|| f.from_outer.cover.clone().filter(|_| f.from_outer.covered.get())) };
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
             let (random, run) = (f.random_seed(gate), f.run_of_act(gate));
-            let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.actor.carries(), f.for_whom, judged.input.place, times, dropped, handed, ports).of_act(random, f.from_outer.by_pack.clone(), run);
+            let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.actor.carries(), f.for_whom, judged.input.place, times, dropped, handed, ports).of_act(random, f.from_outer.by_pack.clone(), run).in_try_of(f.work_of_try());
             let answer = body.call(verb, &cx, &view, &f.input, &calls);
             f.from_outer.drawn.set(calls.used_the_seed().then_some(random));
             let (outside, bound, inside, staged, read_bytes) = calls.finish()?;
@@ -1523,7 +1538,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
                 return Ok(Ran::WaitsOn(HeldId(held.0), random));
             }
             let read_inside = inside.iter().flat_map(|inner| inner.served.iter().cloned()).collect();
-            Ok(Ran::Answered(BodyOut { output: answer.output, batch: answer.batch, acts: Vec::new(), outside, bound, shown: view.shown(), sources: InnerRead::joined(view.sources(), &inside), served: view.served(), read_inside, asked: answer.asked, after: hands::After::Nothing, staged, read_bytes, arms: answer.arms, work: answer.work, work_about: answer.work_about, next: answer.next, made: view.made_by_memory(), ends_in: answer.ends_in }))
+            Ok(Ran::Answered(BodyOut { output: answer.output, batch: answer.batch, acts: Vec::new(), outside, bound, shown: view.shown(), sources: InnerRead::joined(view.sources(), &inside), served: view.served(), read_inside, asked: answer.asked, after: hands::After::Nothing, staged, read_bytes, arms: answer.arms, work: answer.work, work_about: answer.work_about, next: answer.next, made: view.made_by_memory(), ends_in: answer.ends_in, named: made_with::Named { model: answer.served_by_model, kit: answer.handed_kit } }))
         }
     }
 }
@@ -1688,6 +1703,11 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
     };
     let allowed_pattern = pattern_scan_allows(&read);
+    // Need N4: a model or a kit is named only by a verb whose declaration says so, and a model's name holds no secret.
+    let named = match made_with::checked(&judged.verb, std::mem::take(&mut out.named), allowed_pattern.as_ref()) {
+        Ok(named) => named,
+        Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
+    };
     let under: Vec<Id> = allowed.under.iter().filter_map(|u| u.basis.grant()).map(|g| g.0).collect();
     let grants_used = last_uses(&read, &under, times);
     // Need G81: the due rows the body arms and disarms, judged on this same state and written with its batch.
@@ -1711,6 +1731,11 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
     let armed = armed.and(work::batch_of_hooks(gate, &read, f, judged, &hook_work, allowed_pattern.as_ref(), times, &mut notes));
     let served = match served_to_the_try(gate, &read, f, &out.served, times) {
         Ok(batch) => batch,
+        Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
+    };
+    // Need N4: what made the act's words, for its receipt, and the try's row that keeps it for the acts after this one.
+    let (made_with, served) = match made_with::of_act(gate, &read, f, named, times) {
+        Ok((made_with, kept)) => (made_with, served.and(kept)),
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
     };
     // GR11: the nonce of the caller's proof is spent in this, the admitting commit, in the act's own batch.
@@ -1834,11 +1859,8 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
     // Need G3: the used parts lie in the Store's staging, sealed beside the rows, and the commit pins each to its
     // row as it lies: no part is read back or joined to another. A commit that does not land binds none; the act's
     // end removes them (`go_on`), and a stop before that leaves files no row uses, which the Store's next open removes.
-    let committed = if read_only && !f.went_on_before() {
-        commit::commit_at(gate, plan.clone(), times)
-    } else {
-        commit::commit_call_at(gate, plan.clone(), times, f.request)
-    };
+    // A read that did not go on from a hold has no key of a call.
+    let committed = commit::commit_made_with_at(gate, plan.clone(), times, (!read_only || f.went_on_before()).then_some(f.request), made_with);
     match committed {
         Ok(done) => {
             after_commit(gate, &done, times);
@@ -1996,7 +2018,9 @@ fn give_back(gate: &Gate, f: &Flight, times: Times) -> Batch {
 /// Lands a refusal's plan. A fresh act writes it with the key of its call (an open stage of the
 /// same request ends with it); a resumed act without, so its key stays "held" with its held row.
 fn land_refusal(gate: &mut Gate, f: &Flight, plan: CommitPlan, times: Times) -> Option<Receipt> {
-    let landed = if f.resumed.is_some() { commit::commit_at(gate, plan, times) } else { commit::commit_call_at(gate, plan, times, f.request) };
+    // Need N4: a refused act of a try says what made the words of its try so far, as the act would have said done.
+    let made_with = made_with::kept(&gate.store.snapshot(), f);
+    let landed = commit::commit_made_with_at(gate, plan, times, f.resumed.is_none().then_some(f.request), made_with);
     landed.ok().map(|done| done.receipt)
 }
 

@@ -476,7 +476,8 @@ fn gate_part() -> NotionPart {
     // The undo-send window (`Undo::ByVerbWithin` names it): Setting declares the key, the Gate owns its name.
     p.part.keys = vec![core_setting::undo_send_window_key(), keep_what_was_sent_key()];
     p.part.keys.extend(large_bytes_keys());
-    p.part.effects = vec![effect(effects::GATE)];
+    // Need N4: the two effects a pack's verb lists to say that a model answers it, or that it compiles a kit.
+    p.part.effects = vec![effect(effects::GATE), effect(core_pack_api::body::EFFECT_A_MODEL_ANSWERS), effect(core_pack_api::body::EFFECT_COMPILES_A_KIT)];
     p.part.ports_offered = vec![PortDecl::new(ports::SANDBOX_RUNNER, Name::new("gate.sandboxed_call"), Name::new("gate.sandboxed_answer"))];
     p.part.words.error_words = gate_words();
     p.part.words.receipt_words = crate::open::receipt_words();
