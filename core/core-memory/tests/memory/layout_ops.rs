@@ -287,3 +287,26 @@ fn the_erase_of_the_entity_takes_its_layout_rows() {
     assert!(row.is_none_or(|row| row.body.is_empty()), "the layout row is taken with its entity");
     assert!(read_layout(&v.view(), &kind(DocumentLayout::Map), doc, Some(&v1), None).is_err(), "and no old version reads");
 }
+
+/// Through a reader's door: a layout operation whose words came from a record above the reader's band withholds the
+/// whole document from that reader, its layout and its text; a reader of that band reads both.
+#[test]
+fn a_layout_row_the_reader_is_not_given_withholds_the_document_whole() {
+    use core_memory::narrowed::{ReaderScope, ScopedMemory};
+    use core_rows::memory::MemoryCalls;
+    use core_rows::scope::{Moment, Sight, Window, level};
+    let mut v = Vault::new();
+    let doc = super::text_ops::a_page(&mut v, "act-1/book", "book");
+    let root = ContainerId::root(doc.entity);
+    let restricted = NewRecord { place: super::body_moves::whole(), text: "seen at dusk".into(), fields: BTreeMap::new(), source: Source::UserStated, level: level::RESTRICTED, written_from: vec![], origin: b"act-2/1".to_vec() };
+    let (source, batch) = put_record(&v.view(), &super::body_moves::record_kind(), &human(20), restricted).expect("the record");
+    v.apply(&human(20), batch);
+    let (_, batch) = edit_layout(&v.view(), &kind(DocumentLayout::Map), &human(30), doc, &Version::default(), vec![set(root, "A1", value("at dusk"))], Source::UserStated, &[record_key(source)]).expect("the layout edit");
+    v.apply(&human(30), batch);
+    let door = |floor: u8| ScopedMemory::for_reader(ReaderScope::sealed(core_rows::scope::ScopeValue { reader: super::body_moves::id("reader"), at: Moment(1000), sights: vec![Sight { place: super::body_moves::whole(), window: Window::ALWAYS, floor }] }));
+    let low = door(level::SENSITIVE).read_layout(&v.view(), &kind(DocumentLayout::Map), doc, None, None).expect_err("withheld");
+    assert_eq!(low.word, NOT_SHOWN);
+    assert_eq!(door(level::SENSITIVE).read_at(&v.view(), doc, None), None, "and its text with it, never a part of it");
+    let high = door(level::RESTRICTED).read_layout(&v.view(), &kind(DocumentLayout::Map), doc, None, None).expect("a reader of the band reads it");
+    assert_eq!(cells(&high, root).get("A1"), value("at dusk").as_ref());
+}

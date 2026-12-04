@@ -6,6 +6,7 @@
 //! those rules only through [`MemoryCalls`], which the Gate hands it and Memory implements.
 
 use crate::document::{DocumentId, DocumentRead, TextChange, Version};
+use crate::layout::{LayoutChange, LayoutRead};
 use crate::scope::{Moment, Place, Window};
 use crate::store::{Batch, Draft, KindDecl, Row, RowKey, View};
 use core_base::fingerprint::Id;
@@ -689,6 +690,29 @@ pub trait MemoryCalls {
     /// entity, a row of another kind than `kind`.
     fn import(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _into: DocumentId, _from: DocumentId, _at: &Version) -> Result<(Version, Batch), Refusal> {
         move_not_made("import")
+    }
+    /// Need G48: the layout of `document` (`crate::layout`) at the layout version `at` (`None`: its head as it stands,
+    /// with what waits named), and for a marked text the text at `text_at` (`None`: its head) with the marks over it.
+    /// `kind` is the entity's kind and declares its ONE layout. Refused: a kind that declares no layout fitting its
+    /// shape (`memory.layout_not_declared`); an entity of another kind, a row written under another layout or under
+    /// one this build does not read (`memory.layout_mismatch`: never read as a weaker form); one answer,
+    /// `memory.not_shown`, for an entity not there or not shown, a fork, a document one of whose rows the reader is not
+    /// given, and a version with an erased operation (missing, never read without it). It can NOT reach: another
+    /// entity's document, a word an erase emptied, a child taken out (no move brings it back), the writer or the
+    /// sources of an operation. A Memory that reads no layout: `memory.move_not_made`.
+    fn read_layout(&self, _view: &dyn View, _kind: &KindDecl, _document: DocumentId, _at: Option<&Version>, _text_at: Option<&Version>) -> Result<LayoutRead, Refusal> {
+        move_not_made("read_layout")
+    }
+    /// Need G48: `changes` to `document`'s layout made at the layout version `at`, each one operation caused by the one
+    /// before, in ONE batch. A change at an older version lands beside the later ones and the ONE fold joins them; a
+    /// cell's value is replaced whole (no merge of text inside a cell). Refused as [`MemoryCalls::read_layout`] is, and:
+    /// a change the kind's layout does not hold (`memory.layout_mismatch`), a mark over a character the text's head
+    /// does not give the reader (`memory.not_shown`). It can NOT reach: another entity's document, a row of another kind
+    /// than `kind` (the Gate judges the kind), a word an erase emptied. A Memory that does not make it:
+    /// `memory.move_not_made`.
+    #[allow(clippy::too_many_arguments)]
+    fn edit_layout(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _document: DocumentId, _at: &Version, _changes: Vec<LayoutChange>, _source: Source, _written_from: &[RowKey]) -> Result<(Version, Batch), Refusal> {
+        move_not_made("edit_layout")
     }
 }
 
