@@ -570,3 +570,40 @@ fn notes_create_at_the_origin_of_an_archived_note_and_notes_pad_open_of_an_archi
     let view: BriefView = vault.owner(verbs::ARCHIVED_VIEW, &NoteNamed { note: first.note }, home());
     assert_eq!(view.text, "the east bed drains well", "the archived note holds its own words");
 }
+
+/// The third reading's LOW 2: a named origin is the caller's, and a note is placed. The same origin landed at
+/// ANOTHER place is another note there: nothing lands on the first place's note, live or archived, and its text stands.
+#[test]
+fn notes_create_under_the_same_named_origin_at_another_place_writes_another_note_there_and_the_first_places_live_and_archived_notes_keep_their_text() {
+    let mut vault = vault();
+    // At home a handoff (archived after 60 days), elsewhere an observation (kept).
+    let landing = |kind: &str, text: &str| pack_notes::forms::CreateArgs { origin: Some(b"transcript-0002".to_vec()), ..a_note(kind, "Call", text) };
+    let at_home: Created = vault.owner(verbs::CREATE, &landing("handoff", "minutes at home"), home());
+    let away: Created = vault.owner(verbs::CREATE, &landing("observation", "minutes elsewhere"), elsewhere());
+    assert_ne!(at_home.note, away.note, "the same origin at another place is another note");
+    let home_view: BriefView = vault.owner(verbs::BRIEF_VIEW, &NoteNamed { note: at_home.note }, home());
+    assert_eq!(home_view.text, "minutes at home", "the first place's text stands");
+    // Archived at home, the origin lands again elsewhere: the archived text is not written over.
+    vault.tick_after(61 * DAY_MS);
+    vault.ticks(2);
+    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::AGED), 1, "the handoff at home is archived");
+    let again: Created = vault.owner(verbs::CREATE, &landing("observation", "minutes elsewhere again"), elsewhere());
+    assert_eq!(again.note, away.note, "at its own place the same origin is the same note");
+    let archived: BriefView = vault.owner(verbs::ARCHIVED_VIEW, &NoteNamed { note: at_home.note }, home());
+    assert_eq!(archived.text, "minutes at home", "the archived text is not written over");
+}
+
+/// The same fault's twin in the pad: the pad of one run is the writer's at one place. Opened for the same run at
+/// another place it is another pad, and a line there lands on it, not on the first place's pad.
+#[test]
+fn notes_pad_open_for_the_same_run_at_another_place_opens_another_pad_and_its_line_lands_there() {
+    let mut vault = vault();
+    let run = an_id("one run at two places");
+    let at_home: PadState = vault.owner(verbs::PAD_OPEN, &PadOpenArgs { run }, home());
+    let away: PadState = vault.owner(verbs::PAD_OPEN, &PadOpenArgs { run }, elsewhere());
+    assert_ne!(at_home.pad, away.pad, "the same run at another place is another pad");
+    let line: PadState = vault.owner(verbs::PAD_LINE, &PadLineArgs { pad: away.pad, text: "seen elsewhere".into(), mark: Some(Mark::Keep), pin: false }, elsewhere());
+    assert_eq!((line.pad, line.lines), (away.pad, 1));
+    let home_again: PadState = vault.owner(verbs::PAD_OPEN, &PadOpenArgs { run }, home());
+    assert_eq!((home_again.pad, home_again.lines), (at_home.pad, 0), "the first place's pad holds no line of the other's");
+}

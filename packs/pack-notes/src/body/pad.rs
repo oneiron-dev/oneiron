@@ -12,7 +12,7 @@ use crate::{keys, kinds, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{EntityId, Filter, Source, TABLE_ENTITY, WriterClass, entity_id};
-use core_pack_api::rows::scope::{Moment, Window};
+use core_pack_api::rows::scope::{Moment, Place, Window};
 use core_pack_api::rows::store::{Batch, RowKey};
 use core_pack_api::Answer;
 use serde::{Deserialize, Serialize};
@@ -31,9 +31,9 @@ fn refusal(why: PadRefusal) -> Refusal {
     })
 }
 
-/// The origin of the pad of one run of one writer.
-fn pad_origin(writer: Id, run: Id) -> Vec<u8> {
-    [b"pad/".as_slice(), &writer.to_stored(), &run.to_stored()].concat()
+/// The origin of the pad of one run of one writer at one place (the same run at another place is another pad).
+fn pad_origin(writer: Id, place: &Place, run: Id) -> Vec<u8> {
+    [b"pad/".as_slice(), &writer.to_stored(), &super::writes::place_bytes(place), &run.to_stored()].concat()
 }
 
 fn line_count(text: &str) -> u32 {
@@ -57,7 +57,7 @@ impl Act<'_> {
     fn put_pad(&self, note: &Note, run: Id, text: String) -> Result<Answer, Refusal> {
         let lines = line_count(&text);
         let source = if self.writer().class == WriterClass::Human { Source::UserStated } else { Source::Generated };
-        let (pad, batch) = self.put_note(pad_origin(self.cx.actor.id, run), PAD_KIND, note.body.label.clone(), text, &note.tags(), &note.about(), &note.overrides(), Some(run), source, Vec::new())?;
+        let (pad, batch) = self.put_note(pad_origin(self.cx.actor.id, &note.row.place, run), PAD_KIND, note.body.label.clone(), text, &note.tags(), &note.about(), &note.overrides(), Some(run), source, Vec::new())?;
         wrote(&PadState { pad, lines }, batch)
     }
 }
@@ -67,7 +67,7 @@ impl Act<'_> {
 // ties a pad to the caller's OWN wake (need NOTE-N11). Until then a pad is cut by its writer alone: the run only
 // names which of the writer's own pads, and gives no reach to another's.
 pub fn open(act: &Act, args: PadOpenArgs) -> Result<Answer, Refusal> {
-    let origin = pad_origin(act.cx.actor.id, args.run);
+    let origin = pad_origin(act.cx.actor.id, &act.cx.place, args.run);
     let EntityId(pad) = entity_id(&kinds::NOTE, &origin);
     if act.memory().read_row(act.view, &note_key(pad)).is_some() {
         let text = act.memory().read_document(act.view, EntityId(pad)).unwrap_or_default();

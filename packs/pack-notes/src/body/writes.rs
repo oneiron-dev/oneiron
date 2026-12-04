@@ -72,6 +72,11 @@ pub fn verdict_number(verdict: Verdict) -> u8 {
     }
 }
 
+/// A place as a part of an origin: its stored form, which ends where it ends (each field has one length or says it).
+pub(super) fn place_bytes(place: &core_pack_api::rows::scope::Place) -> Vec<u8> {
+    postcard::to_allocvec(place).unwrap_or_default()
+}
+
 impl Act<'_> {
     /// A new note of `kind` at the call's place, written by Memory's move: the entity, its first text, their
     /// lineage and index entries in one batch. The birth checks are the caller's.
@@ -82,10 +87,11 @@ impl Act<'_> {
         Ok((note, batch))
     }
 
-    /// The origin of a note: the caller's own name for it, kept apart per caller, or the act.
+    /// The origin of a note: the caller's own name for it, kept apart per caller and per place (a note is placed:
+    /// the same name at another place is another note, never a put on the first place's), or the act.
     pub fn origin_of(&self, named: Option<&[u8]>) -> Vec<u8> {
         match named {
-            Some(origin) => [b"named/".as_slice(), &self.cx.actor.id.to_stored(), origin].concat(),
+            Some(origin) => [b"named/".as_slice(), &self.cx.actor.id.to_stored(), &place_bytes(&self.cx.place), origin].concat(),
             None => [b"act/".as_slice(), &self.cx.act.to_stored()].concat(),
         }
     }

@@ -121,6 +121,13 @@ writer (FIX 9748); a pinned line is the section's floor (FIX 8146); a seal is se
   the port (`gate::through_the_port_artifacts_kind_a_writer_reads_her_own_diary_as_an_artifact_and_another_member_and_the_owner_are_given_no_such_note`);
   an act FOR another person than its actor cannot be started through the test host, so the cut by `for_whom` is
   PROVED BY READING ONLY (the core's `call/nested.rs`), until the proofs' host can start an act for another person.
+- AN ORIGIN IS THE CALLER'S AT ONE PLACE. Traced through the base host before the mend: the same named origin landed
+  at another place gave the same entity id, Memory's put aimed at the first place's entity, and the Gate refused the
+  act (`gate.outside_the_place`): nothing was written over, but that origin could never land at another place, and
+  the pad of one run the same. The place's stored form is now part of a named origin and of a pad's origin
+  (`gate::notes_create_under_the_same_named_origin_at_another_place_writes_another_note_there_and_the_first_places_live_and_archived_notes_keep_their_text`,
+  `gate::notes_pad_open_for_the_same_run_at_another_place_opens_another_pad_and_its_line_lands_there`). A note made
+  under a named origin before this change is not found again by its origin (no vault holds one yet).
 - A REVIEW IS BOUND TO THE TEXT AS IT STANDS. `notes.review.record` computes the text read again, as
   `notes.review.next` does, and refuses another id (asserted in sentence 3's test).
 - A RECORD NOBODY CAN READ IS A READ. A row of `notes.read_record` that does not read as a read of one note counts
