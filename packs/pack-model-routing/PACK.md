@@ -11,4 +11,6 @@ the pack that fills the port `model.slot` for it, and on a failure that says "ha
   `remove` for each. Which offers a role is bound to is the Setting `model.roles`.
 - An offer that answered "rate limited" or "usage spent" rests until its reset (`model.cooldown`); an Owner puts it
   back with `model.cooldown.clear`.
+- The receipt of a served call, and of every later act of the same try, names the model asked and, when the provider
+  said another one answered, that one too (`made_with`).
 - This pack sends nothing outside the vault and holds no key: a filler of `model.slot` shapes the request.

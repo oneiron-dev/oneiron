@@ -952,3 +952,38 @@ opened outside this folder in this run: 1 (`proofs/proofs-host/src/vault.rs`). O
 - THE WORD OF A VOICE'S CALL READS TODAY'S ROWS (the reading's LOW): the comment in `src/body/walk.rs` now says that
   the offers of the voice's provider among the passed ones are told from the rows as they stand at that run. Only
   the word of a call that sent nothing reads them; which offers are asked comes from the kept binding alone.
+
+## The nineteenth run (the core wave's run R5 of the continuity plan, after landing 116): the receipt names the model
+The numbers, measured on the builders' machine: 37 lines of code added and 5 taken out (`src/body/mod.rs`,
+`src/body/attempt.rs`, `src/body/walk.rs`, `src/declaration.rs`), 175 lines of tests added and 2 taken out (two doors
+through the base host in `tests/model_routing/made_with.rs`, with a small test pack whose try asks the model; one unit
+test; the vault set-up takes other packs beside the fillers). No old line is newly ported. `tools/test_change.py` for
+this pack and `pack-correction-record`: 189 passed, 0 failed (build 94 s on a loaded machine, run 6 s).
+- WHAT IT DOES. Landing 116 gave every receipt `made_with` (need N4, `Answer::served_by`), honoured only at the
+  model slot. The pack offers `model.slot`, so its verbs stand there: every kind of call (`verbs::CALLS`) and the four
+  attempt verbs now list the core's effect `gate.a_model_answers`, and a SERVED attempt and a served walk answer with
+  `served_by(the catalogue's model id, what the provider said answered)`. The Gate writes it on the receipt of that
+  act and of every later act of the same try: a try that asks and then writes a note has the model on the note's
+  receipt with no word of the writer. A failed attempt names nothing; a call no offer served names nothing.
+- `answered` IS A SWITCH, NOT A SPELLING. The request goes out with the offer's `wire_model` (the provider's own
+  name); a provider that answers with that same name, or with the catalogue id, or with a blank word, names no other
+  model (`answered` stays empty). Any other name it says is kept: an alias the provider moved, a fallback model, the
+  silent switch of 1 Dec (old `models/served.rs`; `ServedBy::model_answered` in the answer is unchanged).
+- A NAME NEVER COSTS THE ANSWER. The Gate refuses a WHOLE act whose model name is blank or over
+  `MODEL_NAME_BYTES` (200). A paid model's answer refused for its name would be money spent and words lost: a
+  catalogue id a receipt cannot carry names nothing (the answer stands, the receipt is silent), and a longer name the
+  provider said is cut to the bound on a character's edge (the attempt already cut it to 50 characters).
+- THE DOORS. `made_with::a_try_that_asks_model_a_and_writes_a_note_names_a_on_the_notes_receipt_and_after_the_offer_moves_to_b_the_next_receipt_names_b_and_the_first_keeps_its_bytes`
+  (the plan's first two sentences; every stored receipt keeps its bytes across the move) and
+  `made_with::a_filler_that_says_another_model_answered_puts_that_model_in_the_receipts_answered_and_its_own_name_for_the_model_asked_puts_none`
+  (the third). Both fail with the model left off the answer (checked by hand in this run). Unit:
+  `tests::a_served_answer_names_only_what_a_receipt_can_carry_and_the_providers_own_name_for_the_model_asked_is_no_switch`.
+- WHAT A CALLER OF A TRY NEEDS, found by the doors: (1) a call of `model.generate` BY NAME inside a pack's work is held
+  for an ask unless the Owner's row "reversible work never asks" stands (the test writes it with the core's verb, as
+  other packs' tests do); a held call that goes on names the model on its own receipt only (a limit of landing 116 the
+  core states), so the note written after it would say nothing; (2) the caller's Grant must hold `model.bind`
+  and the attempt verbs beside `model.generate` (as `pack-tagging` asks), else `grant.missing_power`.
+- NOT DONE. `model.choose` names no model itself: in a try its receipt says the model by the try; called by a person
+  outside a try, the receipts of the `model.generate` and the attempt below it say it, and the choice's does not. A
+  model name of a provider shaped like a key is refused by Secret's scan as the core does (the whole attempt is
+  refused); the pack cannot call the scan to leave it out (need N7's `first_secret_pattern`).
