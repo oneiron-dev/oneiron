@@ -675,8 +675,9 @@ pub trait CoreCalls {
     /// was for) whose receipts name a model, oldest first by (moment, receipt), strictly after `after` (a page's last
     /// `(at, receipt)`; `None` from the first), at most [`MODELS_OF_ACTS_PAGE`] of them. Judged as the person's
     /// own data: answered only when this act's proved actor is `person` or an Owner of the vault and no body
-    /// called it ([`CoreCalls::called_by_a_body`]), or when the calling pack holds a Grant given by `person`;
-    /// otherwise refused `pack.persons_models_not_shown`, the same for a person who has no such act.
+    /// called it ([`CoreCalls::called_by_a_body`]), or when the calling pack holds a standing yes of `person`'s over
+    /// their own data that names [`READ_MODELS_OF_ACTS`] for the whole vault (no Owner gives that yes for them);
+    /// otherwise refused `pack.persons_models_not_shown`, alike for a person who is not in the vault.
     /// It can NOT tell anything of the acts of anyone else, nor a row an act wrote, its input, its answer or any word
     /// of its receipt but the verb, the moment and the model's names. The default body refuses
     /// (`pack.no_receipt_read`): a stand-in of a test hands its own.
@@ -699,6 +700,10 @@ pub trait CoreCalls {
 
 /// The most acts [`CoreCalls::models_of_persons_acts`] answers in one page.
 pub const MODELS_OF_ACTS_PAGE: usize = 256;
+
+/// The power a person names in a yes over their own data (the core's verb `grant.give_own_data`, reach the whole
+/// vault) to let ONE pack read the models of their acts ([`CoreCalls::models_of_persons_acts`]).
+pub const READ_MODELS_OF_ACTS: Name = Name::new("gate.read_models_of_acts");
 
 /// One act of a person's whose receipt names a model ([`CoreCalls::models_of_persons_acts`]; need
 /// PERSONA-N5-RECEIPT-READ): the receipt's id, the verb, the moment and what made the words.

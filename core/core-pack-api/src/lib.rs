@@ -37,7 +37,7 @@ pub use core_rows::document;
 pub use body::{
     ActContext, ActInput, ActRun, Amount, Answer, ArmMove, AskedToRead, EnqueueWork, NextMove, WorkAbout, ChildPick, ReadLogged, WorkTry, AttachmentEvidence, Audience, BoundEnvelope, CompiledBody, CoreCalls,
     AnswerNotAtHand, HeardChange, HeardChanges, HeardHow, HeldAct, HookEnd, HookOutcome, HookPoint, InnerCall, InputRead, LineRead, MoneyRead, OutcomeTold, OutsideOutcome, Recipient,
-    RecipientRole, SettingsInForce, TestRun, armed_about, check_outcomes, read_input, ModelOfAct, MODELS_OF_ACTS_PAGE,
+    RecipientRole, SettingsInForce, TestRun, armed_about, check_outcomes, read_input, ModelOfAct, MODELS_OF_ACTS_PAGE, READ_MODELS_OF_ACTS,
 };
 pub use agents::{ADMIT_AGENT, ADMIT_AGENT_OF_ACT, AGENTS_BROUGHT, AdmitAgentArgs, AdmitOfActArgs, AgentBrought, AgentOnScreen};
 pub use setting_read::{SettingOrigin, SigningAct};

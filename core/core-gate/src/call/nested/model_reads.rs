@@ -1,0 +1,47 @@
+//! The three doors by which a body reads which model made a thing (needs CORR-MADE-WITH, PERSONA-N5-RECEIPT-READ and
+//! MR-SAID-DROP of the core wave): the model on the receipt of the act that wrote a row at a version the act is
+//! shown, the models of a person's acts as that person's own data, and Secret's scan run for a body before it puts.
+//! Each reads the receipt heads (`Receipt::made_with`, need N4) through the Gate's own snapshot and hands on no other
+//! word of a receipt.
+
+use crate::types::{Receipt, ReceiptId};
+use core_base::fingerprint::Id;
+use core_base::register::{Name, Refusal};
+use core_decls::grant::{Holder, Reach};
+use core_pack_api::{MODELS_OF_ACTS_PAGE, ModelOfAct, READ_MODELS_OF_ACTS};
+use core_rows::act::MadeWith;
+use core_rows::scope::{Moment, Place};
+use core_rows::store::View;
+
+/// The model named on the head of the receipt `basis` (a row's `Stamp::basis`), read through `store`. A receipt
+/// that travels is read whether it was signed here or on another machine of the vault.
+pub(super) fn made_with_of_receipt(store: &dyn View, basis: Id) -> Option<MadeWith> {
+    store.get(&crate::commit::receipt_key(&ReceiptId(basis)))?.read_in_form::<Receipt>().ok()?.made_with
+}
+
+/// Whether the act may read the models of `person`'s acts: the person themself or an Owner as the proved actor,
+/// with no body calling (`by_hand`), or the calling `pack` under a standing yes of the person's over their own data
+/// that names [`READ_MODELS_OF_ACTS`] for the whole vault (Grant's own judgement, `core_grant::judge_own_data`).
+/// No Owner, role or Grant given by anyone else lets a pack through.
+pub(super) fn may_read_models_of(folded: &crate::folded::Folded, actor: &Holder, by_hand: bool, owners: &[Id], pack: &Name, person: Id, place: Place) -> Result<(), Refusal> {
+    let own = by_hand && actor.person_id().is_some_and(|actor| actor == person || owners.contains(&actor));
+    let chain = core_scope::ParentChain::alone(place);
+    let yes = || core_grant::judge_own_data(&core_decls::grant::pack_holder(pack), &READ_MODELS_OF_ACTS, core_people::PersonId(person), &Reach::Vault, &folded.grant, &folded.people, &chain);
+    if own || matches!(yes(), core_grant::Verdict::Yes(_)) {
+        return Ok(());
+    }
+    let why = format!("the models of a person's acts are that person's own data: read by them, an Owner, or a pack they gave {READ_MODELS_OF_ACTS}");
+    Err(Refusal::new(core_pack_api::words::PERSONS_MODELS_NOT_SHOWN, why))
+}
+
+/// The acts of `person` (proved actor, or the one the act was for) whose receipt heads name a model, by (moment,
+/// receipt) strictly after `after`, at most [`MODELS_OF_ACTS_PAGE`]. As built, every travelling receipt head is
+/// read for each page.
+pub(super) fn models_of_acts(store: &dyn View, person: Id, after: Option<(Moment, Id)>) -> Vec<ModelOfAct> {
+    let heads = store.scan(&crate::kinds::TABLE_RECEIPT, b"").into_iter().filter_map(|(_, row)| row.read_in_form::<Receipt>().ok());
+    let theirs = heads.filter(|r| [r.actor, r.for_whom].iter().any(|h| h.person_id() == Some(person)));
+    let mut acts: Vec<ModelOfAct> = theirs.filter_map(|r| Some(ModelOfAct { receipt: r.id.0, verb: r.verb, at: r.at, made_with: r.made_with? })).filter(|m| after.is_none_or(|after| (m.at, m.receipt) > after)).collect();
+    acts.sort_by_key(|m| (m.at, m.receipt));
+    acts.truncate(MODELS_OF_ACTS_PAGE);
+    acts
+}
