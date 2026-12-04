@@ -16,6 +16,15 @@ in three runs on the builders' machine under a load of 13 to 16; the check after
 again. Lines this run (`git diff --numstat` over the three code commits): code 202 added and 74 taken out; tests 220 added
 and 105 taken out (44 and 4 of them in `src/tests.rs`).
 
+THE THIRD RUN, a second mend (five lines of a reading; the hand-in names each): the old claim door is whole again
+(an agent with no name in the turn and no task claims no turn, the unnamed one included; a person still may); the
+task ground asks `tasks` with the turn's own origin and for a task the agent holds, and the pack's Grant asks for
+`tasks.list` (the read was refused inside every claim before); the line keeps one row for each agent and turn;
+`room.who` answers its line part when the card read is over its bound. The test agents hold a real task of the
+pack `tasks` (a dev-dependency of the tests). Its tests, 67 (54 in `src/`, 13 doors): 5.8 s in one run on the
+builders' machine under a load of 13; the first run, which built `tasks` for the tests, 11.2 s. Lines this run
+(`git diff --numstat` of the code commit): code 87 added and 55 taken out; tests 152 added and 25 taken out.
+
 What this build is: the pack's declaration and body around the pure rules ported earlier (`PORTED.md`). It builds
 everything that needs neither the core's scoped roster read (ROSTER), nor a pack's close hook of a try (G89), nor a
 real turn of `talk` (G50), and it guesses none of the three: the roster's values enter at ONE marked place
@@ -26,7 +35,7 @@ real turn of `talk` (G50), and it guesses none of the three: the roster's values
 | # | Sentence | State | Test, or the need |
 | --- | --- | --- | --- |
 | 1 | two named agents, two wakes; the speaker none; the same feed entry twice, no third | NOT PASSED | ROSTER, G50. The rule is proved on plain values: `a_turn_that_names_two_agents_gives_two_wakes_the_speaker_none_and_the_same_entry_heard_twice_no_third`, `a_stretch_wakes_no_speaker_nobody_twice_for_one_turn_and_one_agent_once_for_a_burst` |
-| 2 | two named agents answer one after the other; a second post is not written | NOT PASSED | G50 (a real post and `talk.already_answered`), ROSTER (the hook's ground), G34 (an agent that acts through a seat is not the proved actor: its claim is refused today). Through the Gate today, the line alone, each agent calling AS ITSELF: `an_agent_takes_the_line_of_a_turn_a_second_finds_it_held_cannot_free_it_and_takes_it_after_the_release` (a second agent and the Owner fail to free the first agent's live claim; the line stays held); the hook's rule on plain values: `the_hook_lets_only_the_holder_of_the_line_post_and_only_in_the_scope_of_its_claim`, `with_the_guard_on_an_agents_post_with_no_once_for_or_that_cannot_be_read_is_skipped`; "not addressed" on plain values: `a_turn_that_names_others_admits_only_the_named_and_a_holder_of_an_open_task` |
+| 2 | two named agents answer one after the other; a second post is not written | NOT PASSED | G50 (a real post and `talk.already_answered`), ROSTER (the hook's ground), G34 (an agent that acts through a seat is not the proved actor: its claim is refused today). Through the Gate today, the line alone, each agent calling AS ITSELF: `an_agent_takes_the_line_of_a_turn_a_second_finds_it_held_cannot_free_it_and_takes_it_after_the_release` (a second agent and the Owner fail to free the first agent's live claim; the line stays held); the hook's rule on plain values: `the_hook_lets_only_the_holder_of_the_line_post_and_only_in_the_scope_of_its_claim`, `with_the_guard_on_an_agents_post_with_no_once_for_or_that_cannot_be_read_is_skipped`; "not addressed": through the Gate on a turn that names nobody, an agent with no task is refused, a person may, and the holder of a task made from the turn may (`an_agent_with_no_task_claims_no_turn_that_names_nobody_a_person_may_and_the_holder_of_its_task_may`); the door of a turn that NAMES agents waits for G50; the whole rule on plain values: `an_agent_claims_only_a_turn_that_names_it_or_whose_task_it_holds_and_a_person_also_one_that_names_nobody`, `an_agent_with_no_name_and_no_task_claims_no_turn_and_a_person_claims_one_that_names_nobody`; a line cannot grow by repeating: `a_line_holds_one_row_for_each_agent_however_often_it_claims_and_releases` |
 | 3 | a burst of three human turns wakes the host once; `asked_only` and `nobody` wake nobody | NOT PASSED | ROSTER, G50. On plain values: `a_burst_of_three_human_turns_that_name_nobody_wakes_the_host_once_and_nobody_under_asked_only_or_nobody` |
 | 4a | when the holder's try ends, the line is free in that commit | NOT PASSED | G89 |
 | 4b | after a close, a reopen and a tick no claim comes back held | PASSED | `after_a_close_a_reopen_and_a_tick_no_released_claim_comes_back_held_and_a_held_one_stays_held_once` |
@@ -111,16 +120,36 @@ before G50.
   agent is refused `room.not_the_actor`, the Owner's call included. An agent that acts through a seat is not the
   proved actor today, so its claim and its card are REFUSED until G34: no agent id is read from the input "for a
   seat". The old door's "or its principal" for a card waits for People's read of an agent's principal.
-- "Not addressed": a turn that names others admits the named and a holder of an open task of its thread
-  (`tasks.list` as the actor's own call: `asked` the actor, `origin` the turn's thread, or its room for a trunk
-  turn; a refused or held read admits nobody). "It leads the room", and which of the named are agents, wait for
-  ROSTER (one marked place, `claim_line::addressed_admits`): a turn that names only people admits no unnamed agent
-  today. No door proves it before G50 (no real turn names anybody); the rule is proved on plain values.
+- "Not addressed" (the old claim door, ARCH-0006a, kept whole): an agent claims a turn only when the turn names
+  it or it holds an open task of the turn's thread; so it claims no turn that names others and none that names
+  nobody. A person (the PROVED class of the act's actor, `MemoryCalls::writer`; a class that is not proved is no
+  person) still may claim a turn that names nobody, and stands as an agent does on a turn that names others. The
+  task ground is `tasks.list` as the actor's own call at the claim's place: `asked` the actor, `origin` the turn's
+  thread, or the turn's own id where it opens one, `role` Task: a task it HOLDS. An open ask that names it is no
+  ground, and neither is a goal, a milestone or a habit assigned to it (`ListArgs` filters by one role). A
+  refused or held read admits nobody, and the Gate lets the read through only where the actor's Grant AND the
+  pack's own give `tasks.list`: the declaration asks for it since the third run (before it, the read was refused
+  inside every claim and the ground admitted nobody). "It leads the room" (a project's leader answers a person's
+  turn that names no agent), and which of the named are agents, wait for ROSTER (one marked place,
+  `claim_line::addressed_admits`): until then a leader with no name and no task is refused `room.not_addressed` on
+  an unnamed turn, and a turn that names only people admits no unnamed agent and no unnamed person. Doors today:
+  the unnamed turn and the task ground, through the Gate with a real task of `tasks`
+  (`an_agent_with_no_task_claims_no_turn_that_names_nobody_a_person_may_and_the_holder_of_its_task_may`). The door
+  of a turn that NAMES agents waits for G50 (no real turn names anybody); its rule is proved on plain values.
+- THE LINE KEEPS ONE ROW FOR EACH AGENT AND TURN (the lead's ruling in the third run; no new cap). Its key is the
+  turn's id, `/claim/`, the agent's id; it holds the generation the agent last took the line at and whether it
+  freed it since. A claim and a release write that row again, so a line grows with the agents that took it and
+  never by repeating: claim and release in a loop cannot fill a line (it held a row for each generation taken and
+  one for each freed, and past 4,096 rows every claim and every post on that turn was refused). A line over its
+  ceiling now takes 4,097 agents on one turn. One answer changed: a release of an EARLIER generation of the same
+  agent, after it took the line again, is refused `room.slot_scope` (it was answered "freed already"); the
+  release of its current generation, repeated, is answered the same. No vault holds rows of the earlier keys.
 - A line freed because its holder's try ended, parked or lost its lease, and a takeover of a holder that left the
   roster: G89, ROSTER (one marked place in `body/claim.rs`). Only a row that frees a line frees it.
 - "An answer seals its claim" and "an answered turn waits for nobody" in `room.who`: read from `talk`'s turns that
   carry `once_for` (G50); no answer is known today.
-- One holder of a line is exact per agent and generation (the batch expects its row absent). Two AGENTS that claim
+- One holder of a line is exact per agent (a claim or a release writes the agent's one row again, and the batch
+  expects the row this act read, or none). Two AGENTS that claim
   one free line in the same instant both write; every reader settles them the same way and the hook lets one post
   (G186 would make it exact at the claim).
 - The money of `room.offer.post` (ROOM-I8) is NOT declared: the payer and Line's hold wait for the plan's subject
@@ -158,8 +187,14 @@ before G50.
   is the thread's trunk turn. For a room-wide card the caller names the source: it should be a row that stands as
   long as the room does (the room's own row, once ROSTER gives one to read); a passing row there closes the agent's
   room-wide card in that room with its erase.
-- `room.who` reads the whole card table and REFUSES (`room.over_bound`) when it holds more than 4,096 cards: it
-  never cuts in silence (need ROOM-N1 for cards read by room).
+- `room.who` reads the whole card table (need ROOM-N1: cards read by room). THE COST IS VAULT-WIDE: this pack
+  never erases a withdrawn or an aged-out card (a card goes with its source row or its agent), so once the vault
+  holds more than 4,096 cards, in all rooms together, the cards part of `room.who` gives no card in ANY room:
+  `Who::cards_refused` carries `room.over_bound` and `cards` is empty, never a cut list. The line part
+  (`awaiting`) still answers. Until ROOM-N1 the way back under the bound is the erase of old cards' source rows.
+  Proved on plain values (`the_cards_part_of_who_carries_the_word_of_the_bound_alone_when_the_card_read_is_over_its_ceiling`):
+  a door would take 4,097 posts, each held for a person's yes. One line over its ceiling still refuses the whole
+  answer (`AwaitedSeen` carries no word); with one row for each agent that takes 4,097 agents on one turn.
 - A line held by an erased agent stays held: nobody may take it over before the roster's read says who stands
   there (ROSTER), and the erased agent cannot free it.
 - Two machines: nothing is proved on a second machine.
@@ -171,7 +206,11 @@ before G50.
   both under the power `room.claim`, place from the input's frame. `agent` MUST be the proved actor of the call
   (`room.not_the_actor` otherwise). `agent-loop` puts `Claimed::once_for` into its post unchanged. Refusals:
   `room.not_the_actor`, `room.not_addressed`, `room.line_held` (the holder's hex id is the text after the last
-  space), `room.not_in_thread`, `room.posture_holds`, `room.slot_scope`.
+  space), `room.not_in_thread`, `room.posture_holds`, `room.slot_scope`. An AGENT's claim is refused
+  `room.not_addressed` unless the turn names it or it holds an open task (`tasks`, role Task) whose `origin` is the
+  turn's thread, or the turn's own id where it opens one; the caller needs `tasks.list` at the claim's place.
+- `Who` gained `cards_refused: Option<Name>` AT ITS END (third run): `Some(room.over_bound)` when the vault holds
+  more cards than one read takes; `cards` is then empty. The pack's own Grant asks for `tasks.list` (third run).
 - `room.who`, the card's five verbs, the kinds, the five keys and every form: `src/forms.rs` and `src/lib.rs`.
 - It leans on: `talk` (the kind `talk.turn` and its form `Turn`; the first fields of `TurnPlacing`; the verbs
   `talk.turn.post`, `talk.stream.begin`), `agent-dispatch` (`dispatch.wake`, `WakeArgs`), `tasks` (`tasks.list`, `ListArgs`, the head of `TasksSeen`), each spelt again in
