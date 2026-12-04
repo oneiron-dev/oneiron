@@ -3,9 +3,9 @@
 The three numbers, on the builders' machine while other builds ran (load 19 to 77): `cargo check -p pack-code-history`
 after a one-line edit 0.67 s (the median of three, one run of `tools/crate_seconds.sh`; the whole workspace's check after
 such an edit 4.04 s); the tests 2.42 s by the same tool, and 2.1 to 8.2 s over fourteen runs of
-`tools/test_change.py pack-code-history` (68 tests: 53 of the pure parts and the declaration, 15 through the base host);
-5,171 lines of Rust. Of them 1,568 are the spine built here (declaration, forms, stored forms, body), 2,132 the pure
-parts ported before it (`PORTED.md`) and 1,471 tests (759 of them this build's). The COLD check is over 10 s because of
+`tools/test_change.py pack-code-history` (69 tests: 54 of the pure parts and the declaration, 15 through the base host);
+5,184 lines of Rust. Of them 1,569 are the spine built here (declaration, forms, stored forms, body), 2,132 the pure
+parts ported before it (`PORTED.md`) and 1,483 tests (771 of them this build's). The COLD check is over 10 s because of
 the two grammars: 36.1 s right after a merge of the core (one run), and by the earlier measurement 12.8 s with the Rust
 grammar alone and about 51 s with the CommonJS one; nothing is behind a feature.
 
@@ -86,6 +86,8 @@ Old paths as in `PORTED.md` (`CD/`, `CR/`, `CS/`, `SN/`). Lines of this build ar
 - An advance computes ONE link again (the commit's tree hash and its fold from its parent's stored fold);
   `code.verify` computes the whole chain.
 - A stranded advance does not become a change by itself: the caller that was answered `code.pointer_moved` opens one.
+- An ingest that Memory refuses for one repository leaves that repository as it was and is not tried again until its
+  green pointer moves again (one refusal would stop the stretch for every other repository).
 - The trees of a conflict claim are 40-hex object ids (the ported rule); the vault's own tree hash is 32 bytes.
 - The evidence of a commit is kept, never judged (`CHOICE[CODEH-2]`). The undo verbs of capture, withdraw and
   resolve are the brief's and are doubted (a line for the lead).
@@ -109,4 +111,4 @@ archive's true undo). `CHOICE[CODEH-10]` bytes that are gone are a missing versi
 `code.pointer`; `artifacts` calls the entry `code.artifact.versions` once the Owner names this pack as the filler
 of the kind `code.repository`. A pointer's row: table `code.pointer`, key the repository's stored id, `/`, the name.
 The power of a pointer's move is the verb's own name, `code.pointer.advance` (the brief's `code.head.advance`): it
-and `code.repo.archive` are not in the member's preset and are given by name.
+`code.repo.archive` and `code.repo.restore` are not in the member's preset and are given by name.
