@@ -56,6 +56,10 @@ pub mod kinds {
     /// The upkeep's cursor at one place: the moment up to which claims were counted. Numbers only.
     pub const CURSOR: Name = Name::new("consolidate.cursor");
     pub const TABLE_CURSOR: Name = Name::new("consolidate.cursor");
+    /// The mark that a claim was restored, until the next run of the upkeep folds it into the claim's strength row
+    /// as a fresh quiet window (or drops it when the claim is gone). A moment only; its key hangs on the claim's.
+    pub const RESTORED: Name = Name::new("consolidate.restored");
+    pub const TABLE_RESTORED: Name = Name::new("consolidate.restored");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.

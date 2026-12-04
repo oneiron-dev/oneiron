@@ -34,6 +34,8 @@ pub mod names {
     pub const STRENGTH_ROW: Name = Name::new("consolidate.form.strength_row");
     /// The stored form of a `consolidate.cursor` row.
     pub const CURSOR_ROW: Name = Name::new("consolidate.form.cursor_row");
+    /// The stored form of a `consolidate.restored` row.
+    pub const RESTORED_ROW: Name = Name::new("consolidate.form.restored_row");
 }
 
 // ---- The candidate: the form `extract.candidates` of the pack `extract` answers, field for field. A caller hands
@@ -425,4 +427,11 @@ pub struct CursorRow {
     pub counted_until: u64,
     pub claims: u64,
     pub edges: u64,
+}
+
+/// The stored form of a `consolidate.restored` row: the moment of the restore. Its key: the claim's stored key, then
+/// `/restored`.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RestoredRow {
+    pub restored_at: u64,
 }

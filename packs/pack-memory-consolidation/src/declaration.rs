@@ -40,6 +40,9 @@ pub mod defaults {
     pub const UPKEEP_EVERY_MS: u64 = 3_600_000;
 }
 
+/// The core's kind of a claim: the kind of the claims this pack counts, archives and restores.
+pub const CLAIM_KIND: Name = Name::new("memory.claim");
+
 /// Why a strength row and the cursor do not travel.
 pub const COUNTED_HERE: &str = "counted by the home machine's job from the claims and sources that machine holds";
 
@@ -61,6 +64,9 @@ pub fn declared_kinds() -> Vec<KindDecl> {
         // The cursor holds a moment and two totals of the vault's level: no source, no reader rule (it is given to
         // this pack's body alone and no verb answers it to a caller below the vault).
         KindDecl::new(kinds::CURSOR, kinds::TABLE_CURSOR, Shape::Table).stays_on_one_machine(COUNTED_HERE),
+        // The mark of a restore lives until the next run of the upkeep, which folds it into the strength row or
+        // drops it. A moment only, keyed under its claim's key: it goes with the claim's erase or delete.
+        KindDecl::new(kinds::RESTORED, kinds::TABLE_RESTORED, Shape::Table).stays_on_one_machine(COUNTED_HERE).goes_with(&[CLAIM_KIND]),
     ]
 }
 
@@ -138,9 +144,10 @@ pub fn declaration() -> Declaration {
             RolePreset { role: roles::MEMBER, powers: reads.iter().cloned().chain([verbs::REVERT]).collect() },
         ],
     };
-    // The job runs under the pack's own Grant: its own power, the read that gives its scope sight, and Memory's
-    // write that states a marker.
-    d.grant_asked = GrantAsked { powers: [JOB_UPKEEP, powers::READ, powers::WORK].into_iter().collect() };
+    // The job runs under the pack's own Grant: its own power and the read that gives its scope sight. A call the
+    // body makes runs with the pack among its holders, so the Grant also names Memory's archive, the power of the
+    // two verbs of Memory that `consolidate.archive` and `consolidate.restore` call.
+    d.grant_asked = GrantAsked { powers: [JOB_UPKEEP, powers::READ, powers::ARCHIVE].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }

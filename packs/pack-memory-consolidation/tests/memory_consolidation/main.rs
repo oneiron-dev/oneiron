@@ -1,0 +1,392 @@
+//! The pack in a real, rooted vault through the base host: `open`, `call`, `tick` only. Every claim, record and
+//! entity is written by the core's own verbs; the pack is installed by the core's verb and one tick. Each test is
+//! named for the part of its sentence of the gate that it proves (the brief's section 6); the parts that wait for
+//! the core are in `NOTES.md`.
+
+use core_gate::core_body::part_a::memory::{PUT_ENTITY, PUT_RECORD, PutEntityInput, PutRecordInput, REDACT, Redaction, STATE_CLAIM, StateClaimInput};
+use core_gate::types::CallId;
+use core_gate::{CallAnswer, Receipt, ReceiptEnd};
+use core_memory::contact::KIND_CONTACT;
+use core_pack_api::ActInput;
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::grant::{Holder, pack_holder, powers};
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::memory::{ClaimBody, EntityId, Source, Stake, TABLE_CLAIM};
+use core_pack_api::rows::scope::{Place, Window, level};
+use core_pack_api::rows::store::RowKey;
+use pack_memory_consolidation::forms::*;
+use pack_memory_consolidation::{PACK, body, declaration, keys, kinds, verbs, words};
+use proofs_host::{Build, LetIn, Vault, decode, done, refused};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+const TEST: Purpose = Purpose::new("consolidate.test");
+const HOUR: u64 = 3_600_000;
+const DAY: u64 = 24 * HOUR;
+
+fn world() -> Id {
+    Id::of(TEST, &[b"home"])
+}
+fn home() -> Place {
+    Place::whole_world(world())
+}
+fn elsewhere() -> Place {
+    Place::whole_world(Id::of(TEST, &[b"elsewhere"]))
+}
+
+fn vault() -> Vault {
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()));
+    vault.install(&declaration());
+    vault
+}
+
+/// A call of one of the core's own verbs at `place`, by the Owner (`None`) or by one let in, done: its output.
+fn core_verb_by<T: Serialize, O: DeserializeOwned>(vault: &mut Vault, who: Option<&LetIn>, verb: Name, args: &T, place: Place) -> O {
+    let frame = ActInput { place: Some(place), args: postcard::to_allocvec(args).expect("plain data"), ..ActInput::default() };
+    decode(&done(vault.call(who.map(|w| w.key.clone()), verb.clone(), frame, place), &verb).0)
+}
+
+fn core_verb<T: Serialize, O: DeserializeOwned>(vault: &mut Vault, verb: Name, args: &T, place: Place) -> O {
+    core_verb_by(vault, None, verb, args, place)
+}
+
+fn entity(vault: &mut Vault, origin: &str, place: Place) -> EntityId {
+    let new = PutEntityInput { kind: KIND_CONTACT, origin: origin.as_bytes().to_vec(), label: format!("contact {origin}"), fields: Default::default(), level: level::PRIVATE, written_from: Vec::new() };
+    let key: RowKey = core_verb(vault, PUT_ENTITY, &new, place);
+    EntityId(Id::from_stored(&key.key).expect("an entity's key is its id"))
+}
+
+fn record(vault: &mut Vault, origin: &str, text: &str, sensitivity: u8) -> RowKey {
+    let new = PutRecordInput { kind: Name::new("memory.record"), text: text.into(), fields: Default::default(), source: Source::UserStated, level: sensitivity, written_from: Vec::new(), origin: origin.as_bytes().to_vec() };
+    core_verb(vault, PUT_RECORD, &new, home())
+}
+
+/// A claim of the core's own kind stated with the core's own verb, by the Owner (`None`) or by one let in. Its key.
+fn claim_by(vault: &mut Vault, who: Option<&LetIn>, subject: EntityId, value: &str, source: Source, from: &[RowKey], origin: &str, place: Place) -> RowKey {
+    let new = StateClaimInput { kind: Name::new("memory.claim"), subject, predicate: Name::new("fact.drinks"), value: value.into(), holds: Window::ALWAYS, source, stake: Stake::Ordinary, level: level::PRIVATE, written_from: from.to_vec(), origin: format!("stated/{origin}/0001").into_bytes() };
+    core_verb_by(vault, who, STATE_CLAIM, &new, place)
+}
+
+fn claim(vault: &mut Vault, subject: EntityId, value: &str, source: Source, from: &[RowKey], origin: &str, place: Place) -> RowKey {
+    claim_by(vault, None, subject, value, source, from, origin, place)
+}
+
+/// An agent of the vault, let in by the Owner as a member at `home()`, to whom the Owner gives by name the powers of
+/// the archive pass: this pack's archive and restore, Memory's archive and Memory's write (it states its own claims).
+fn dreamer(vault: &mut Vault) -> LetIn {
+    // The Owner's own row at the vault, by the core's verb: reversible work asks nobody (an agent's start is "ask").
+    vault.never_ask_for_reversible_work();
+    let agent = vault.let_in_agent("Dreamer", Some(home()));
+    vault.give(Holder::person(agent.person.0), None, &[verbs::ARCHIVE, verbs::RESTORE, powers::ARCHIVE, powers::WORK], core_grant::Reach::Vault);
+    agent
+}
+
+/// How a held call ends once the Owner has confirmed every ask it opens: its own, then the ask of the act of
+/// Memory's that its body calls (an agent's acts ask at each depth). The receipt that is applied or refused.
+fn ended_after_confirms(vault: &mut Vault, held: &Receipt) -> Receipt {
+    let mut seen = Vec::new();
+    for _round in 0..4 {
+        let (receipts, _) = vault.confirm_every_open_ask();
+        if let Some(ended) = receipts.iter().find(|r| r.call == held.call && matches!(r.end, ReceiptEnd::Applied | ReceiptEnd::Refused)) {
+            return ended.clone();
+        }
+        seen.extend(receipts);
+    }
+    panic!("the held {} ends after the Owner's confirms: {seen:?}", held.verb)
+}
+
+/// An act of the agent's that is done at once, or held for asks that the Owner confirms and then applied.
+fn applied(vault: &mut Vault, answer: CallAnswer, verb: &Name) {
+    match answer {
+        CallAnswer::Done { .. } => {}
+        CallAnswer::Held { receipt, .. } => {
+            let ended = ended_after_confirms(vault, &receipt);
+            assert_eq!(ended.end, ReceiptEnd::Applied, "the held {verb} is applied: {:?}", ended.word);
+        }
+        other => panic!("the agent's {verb} is done or held for the Owner's confirm: {other:?}"),
+    }
+}
+
+/// The word an act of the agent's is refused with, at once or after the Owner confirmed its ask.
+fn agent_is_refused<T: Serialize>(vault: &mut Vault, agent: &LetIn, verb: Name, args: &T) -> Name {
+    match vault.call_as(&agent.key, verb.clone(), args, home()) {
+        CallAnswer::Refused { refusal, .. } => refusal.word,
+        CallAnswer::Held { receipt, .. } => {
+            let ended = ended_after_confirms(vault, &receipt);
+            assert_eq!(ended.end, ReceiptEnd::Refused, "the held {verb} ends refused");
+            ended.word.expect("a refusal's receipt names its word")
+        }
+        other => panic!("the agent's {verb} is refused: {other:?}"),
+    }
+}
+
+fn agent_does<T: Serialize>(vault: &mut Vault, agent: &LetIn, verb: Name, args: &T) {
+    let answer = vault.call_as(&agent.key, verb.clone(), args, home());
+    applied(vault, answer, &verb);
+}
+
+/// The agent states a claim labelled Generated with the core's own verb (held for the Owner's confirm where the
+/// vault asks). The claim's key, found among the stored rows by its label.
+fn generated_claim(vault: &mut Vault, agent: &LetIn, subject: EntityId, value: &str, from: &[RowKey]) -> RowKey {
+    let new = StateClaimInput { kind: Name::new("memory.claim"), subject, predicate: Name::new("fact.drinks"), value: value.into(), holds: Window::ALWAYS, source: Source::Generated, stake: Stake::Ordinary, level: level::PRIVATE, written_from: from.to_vec(), origin: b"stated/by-the-agent/0001".to_vec() };
+    let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&new).expect("plain data"), ..ActInput::default() };
+    let answer = vault.call(Some(agent.key.clone()), STATE_CLAIM, frame, home());
+    applied(vault, answer, &STATE_CLAIM);
+    let rows = vault.stored_rows();
+    vault.reopen();
+    let found: Vec<RowKey> = rows.into_iter().filter(|(key, row)| key.table == TABLE_CLAIM && row.read::<ClaimBody>().is_some_and(|claim| claim.source == Source::Generated)).map(|(key, _)| key).collect();
+    assert_eq!(found.len(), 1, "the agent's one generated claim");
+    found[0].clone()
+}
+
+/// The firings of the upkeep in `receipts`: the pack's own act under its own Grant.
+fn firings(receipts: &[Receipt]) -> Vec<&Receipt> {
+    receipts.iter().filter(|r| r.verb == verbs::UPKEEP && r.actor == pack_holder(&PACK) && !r.under.is_empty()).collect()
+}
+
+/// The rows of one of the pack's tables as stored, read in their stored form. The vault is opened again after.
+fn stored<T: Serialize + DeserializeOwned>(vault: &mut Vault, table: &Name) -> Vec<(RowKey, T)> {
+    let rows = vault.stored_rows();
+    vault.reopen();
+    rows.into_iter().filter(|(key, _)| &key.table == table).filter_map(|(key, row)| row.read_in_form::<T>().ok().map(|read| (key, read))).collect()
+}
+
+fn page(vault: &mut Vault, offered_to_archive: bool) -> Vec<StrengthSeen> {
+    let page: StrengthPage = vault.owner(verbs::STRENGTH_PAGE, &StrengthPageAsked { after: None, limit: 0, offered_to_archive }, home());
+    page.rows
+}
+
+/// The first of the four every pack owes: installed and used with no step by hand.
+#[test]
+fn installed_and_used_with_no_step_by_hand() {
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()));
+    let report = vault.install(&declaration());
+    let fired = firings(&report.receipts);
+    assert_eq!(fired.len(), 1, "the upkeep fires at the first tick after the install, with no ask and no Grant by hand: {:?}", report.refused);
+    assert_eq!(fired[0].end, ReceiptEnd::Applied);
+    let ana = entity(&mut vault, "ana", home());
+    let tea = claim(&mut vault, ana, "Tea", Source::UserStated, &[], "tea-1", home());
+    let found: CohortsFound = vault.owner(verbs::COHORTS, &CohortsAsked { subject: RowKey::new(core_pack_api::rows::memory::TABLE_ENTITY, ana.0.to_stored().to_vec()) }, home());
+    assert_eq!(found.cohorts.iter().map(|c| c.claims.clone()).collect::<Vec<_>>(), vec![vec![tea]]);
+    // The round is declared and answers its word for "not built here yet": nothing is written in its place.
+    let refusal = refused(vault.owner_answer(verbs::SETTLE, &SettleAsked { candidates: Vec::new() }, home()));
+    assert_eq!(refusal.word, words::NOT_BUILT, "{refusal:?}");
+}
+
+/// Sentence 5, the parts that stand today: after a close, a reopen and a tick the upkeep has counted the claims and
+/// the sources they name that were written since its cursor, and a repeat of an earlier act returns its first
+/// answer. NOT proved here: the marker where one claim has two live replacements (one machine's Gate closes the
+/// replaced claim, so two live replacements arise only between two machines; its rule is a unit test).
+#[test]
+fn after_a_close_a_reopen_and_a_tick_the_upkeep_has_counted_the_claims_and_sources_since_its_cursor_and_a_repeated_act_answers_its_first_answer() {
+    let mut vault = vault();
+    let ana = entity(&mut vault, "ana", home());
+    let (first, second) = (record(&mut vault, "r1", "Ana ordered tea.", level::PRIVATE), record(&mut vault, "r2", "Ana asked for tea again.", level::PRIVATE));
+    let tea = claim(&mut vault, ana, "tea", Source::UserStated, &[first.clone(), second], "tea", home());
+    let mate = claim(&mut vault, ana, "mate", Source::UserStated, &[first], "mate", home());
+    vault.close();
+    vault.reopen();
+    let report = vault.tick_after(HOUR);
+    let fired = firings(&report.receipts);
+    assert_eq!((fired.len(), fired[0].end.clone()), (1, ReceiptEnd::Applied), "{:?}", report.refused);
+    // The job's own cursor row (the only one so far): its totals are what the run counted.
+    let cursor = |vault: &mut Vault| -> CursorRow {
+        let cursors: Vec<(RowKey, CursorRow)> = stored(vault, &kinds::TABLE_CURSOR);
+        assert_eq!(cursors.len(), 1);
+        cursors[0].1.clone()
+    };
+    let counted = cursor(&mut vault);
+    assert_eq!((counted.claims, counted.edges), (2, 3), "two claims and the three sources they name");
+    let rows: Vec<(RowKey, StrengthRow)> = stored(&mut vault, &kinds::TABLE_STRENGTH);
+    let sources_of = |claim: &RowKey| rows.iter().find(|(key, _)| key.key.starts_with(&claim.key)).map(|(_, row)| row.distinct_sources);
+    assert_eq!((rows.len(), sources_of(&tea), sources_of(&mate)), (2, Some(2), Some(1)));
+    // Since its cursor: the next run counts nothing again, and its cursor has moved on.
+    let again = vault.tick_after(HOUR);
+    assert_eq!(firings(&again.receipts).len(), 1, "{:?}", again.refused);
+    let later = cursor(&mut vault);
+    assert_eq!((later.claims, later.edges), (2, 3));
+    assert!(later.counted_until > counted.counted_until);
+    // A repeat of one act (one call id told twice through the base host) answers its first answer, though a claim
+    // was written in between; a new act counts that claim.
+    let frame = ActInput { args: postcard::to_allocvec(&()).expect("plain data"), ..ActInput::default() }.encode();
+    let tell = |vault: &mut Vault, id: &[u8]| -> UpkeepRun {
+        let answer = vault.host().call_with_this_machines_key(CallId::of(&[id]), verbs::UPKEEP, frame.clone(), home());
+        decode(&done(answer.expect("this machine keeps the Owner's key"), &verbs::UPKEEP).0)
+    };
+    let once = tell(&mut vault, b"one upkeep");
+    assert_eq!(once.claims, 2, "a run by hand at a place keeps its own cursor: a full pass of that place");
+    claim(&mut vault, ana, "water", Source::UserStated, &[], "water", home());
+    assert_eq!(tell(&mut vault, b"one upkeep"), once, "the repeat answers the first answer");
+    assert_eq!(tell(&mut vault, b"another upkeep").claims, 1, "a new act counts what was written since the cursor");
+}
+
+/// Sentence 6: a reader who may not read every source behind a strength row gets no such row; and no cohort joins
+/// claims of two places (a world and a project inside it), while equal claims of one place are one cohort.
+#[test]
+fn a_reader_who_may_not_read_every_source_behind_a_strength_row_gets_no_such_row_and_no_cohort_joins_claims_of_two_places() {
+    let mut vault = vault();
+    let ana = entity(&mut vault, "ana", home());
+    let open = record(&mut vault, "open", "Ana ordered tea.", level::PRIVATE);
+    let closed = record(&mut vault, "closed", "Ana told her doctor she drinks mate.", level::PRIVATE);
+    let tea = claim(&mut vault, ana, "tea", Source::UserStated, &[open.clone()], "tea", home());
+    let mate = claim(&mut vault, ana, "mate", Source::UserStated, &[open, closed.clone()], "mate", home());
+    let report = vault.tick_after(HOUR);
+    assert_eq!(firings(&report.receipts).len(), 1, "{:?}", report.refused);
+    // Bea is a member at the same place with the pack's read power. While she reads every source she is given both.
+    let bea = vault.let_in("Bea", Some(home()));
+    let hers = |vault: &mut Vault| -> Vec<RowKey> {
+        let answer = vault.call_as(&bea.key, verbs::STRENGTH_PAGE, &StrengthPageAsked { after: None, limit: 0, offered_to_archive: false }, home());
+        let page: StrengthPage = decode(&done(answer, &verbs::STRENGTH_PAGE).0);
+        page.rows.into_iter().map(|row| row.claim).collect()
+    };
+    let both = hers(&mut vault);
+    assert!(both.contains(&tea) && both.contains(&mate), "she is given both rows while she reads every source: {both:?}");
+    // The Owner redacts the second source: it is sealed. She may no longer read every source behind the second
+    // row, and is given the first row only.
+    let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&Redaction { key: closed, text: "[redacted]".into() }).expect("plain data"), ..ActInput::default() };
+    let redacted = vault.owner_frame(REDACT, frame, home());
+    vault.done_or_confirmed(redacted, &REDACT);
+    assert_eq!(hers(&mut vault), vec![tea.clone()], "the row behind which she reads every source, and no other");
+
+    // Cohorts: two equal claims at the world, one equal claim at a project inside it.
+    let project = vault.start_project("garden", world());
+    let ben = entity(&mut vault, "ben", project);
+    let (a, b) = (claim(&mut vault, ben, "Tea", Source::UserStated, &[], "a", home()), claim(&mut vault, ben, " tea ", Source::UserStated, &[], "b", home()));
+    let inside = claim(&mut vault, ben, "tea", Source::UserStated, &[], "c", project);
+    let found: CohortsFound = vault.owner(verbs::COHORTS, &CohortsAsked { subject: RowKey::new(core_pack_api::rows::memory::TABLE_ENTITY, ben.0.to_stored().to_vec()) }, home());
+    let mut groups: Vec<Vec<RowKey>> = found.cohorts.iter().map(|c| c.claims.clone()).collect();
+    groups.sort();
+    let mut together = vec![a, b];
+    together.sort();
+    let mut wanted = vec![together, vec![inside]];
+    wanted.sort();
+    assert_eq!(groups, wanted, "the two claims of the world are one cohort; the claim of the project is its own");
+    assert!(found.cohorts.iter().all(|c| c.place == home() || c.place == project) && found.cohorts[0].place != found.cohorts[1].place);
+}
+
+/// Sentence 8, its first half: a weak, quiet, generated claim of the caller is archived and restored and the next
+/// pass leaves it alone; a stated claim with the same score is untouched; no row is deleted.
+#[test]
+fn a_weak_quiet_generated_claim_of_the_caller_is_archived_and_restored_and_the_next_pass_leaves_it_alone_and_no_row_is_deleted() {
+    let mut vault = vault();
+    let ana = entity(&mut vault, "ana", home());
+    let said = record(&mut vault, "said", "Ana ordered tea.", level::PRIVATE);
+    let agent = dreamer(&mut vault);
+    let generated = generated_claim(&mut vault, &agent, ana, "tea", &[said.clone()]);
+    let stated = claim(&mut vault, ana, "mate", Source::UserStated, &[said], "stated", home());
+    vault.tick_after(HOUR);
+    assert!(page(&mut vault, true).is_empty(), "nothing is offered before the quiet time has passed");
+    assert_eq!(agent_is_refused(&mut vault, &agent, verbs::ARCHIVE, &ClaimNamed { claim: generated.clone() }), words::NOT_ARCHIVABLE, "not quiet yet");
+    vault.tick_after(31 * DAY);
+    let all = page(&mut vault, false);
+    let score_of = |claim: &RowKey| all.iter().find(|row| &row.claim == claim).map(|row| (row.score, row.offered_to_archive));
+    let (weak, offered) = score_of(&generated).expect("the generated claim's row");
+    assert!(weak < 400 && offered, "weak and quiet: {weak}");
+    assert_eq!(score_of(&stated), Some((weak, false)), "a stated claim with the same score is not offered");
+    assert_eq!(page(&mut vault, true).into_iter().map(|row| row.claim).collect::<Vec<_>>(), vec![generated.clone()]);
+    let not_stated = refused(vault.owner_answer(verbs::ARCHIVE, &ClaimNamed { claim: stated.clone() }, home()));
+    assert_eq!(not_stated.word, words::NOT_ARCHIVABLE, "a stated claim is untouched: {not_stated:?}");
+    let not_his = refused(vault.owner_answer(verbs::ARCHIVE, &ClaimNamed { claim: generated.clone() }, home()));
+    assert_eq!(not_his.word, words::NOT_ARCHIVABLE, "the archive is for the caller's OWN generated claim: {not_his:?}");
+
+    let claims_stored = |vault: &mut Vault| -> Vec<RowKey> {
+        let rows = vault.stored_rows();
+        vault.reopen();
+        rows.into_iter().map(|(key, _)| key).filter(|key| key.table == TABLE_CLAIM).collect()
+    };
+    let before = claims_stored(&mut vault);
+    agent_does(&mut vault, &agent, verbs::ARCHIVE, &ClaimNamed { claim: generated.clone() });
+    assert!(page(&mut vault, false).iter().all(|row| row.claim != generated), "an archived claim is shown no more");
+    assert_eq!(claims_stored(&mut vault), before, "no row is deleted: the archived claim's row stands");
+
+    agent_does(&mut vault, &agent, verbs::RESTORE, &ClaimNamed { claim: generated.clone() });
+    assert!(page(&mut vault, false).iter().any(|row| row.claim == generated), "the restored claim is shown again");
+    assert!(page(&mut vault, true).is_empty(), "the next pass leaves it alone: it is not offered again");
+    assert_eq!(agent_is_refused(&mut vault, &agent, verbs::ARCHIVE, &ClaimNamed { claim: generated.clone() }), words::NOT_ARCHIVABLE, "restored: not archived again");
+    // The upkeep folds the restore into the strength row as a fresh quiet window and drops its mark.
+    vault.tick_after(HOUR);
+    assert!(page(&mut vault, true).is_empty(), "nor after the upkeep's next run");
+    let row = page(&mut vault, false).into_iter().find(|row| row.claim == generated).expect("its row");
+    assert!(row.quiet_until.is_some_and(|until| until.0 > vault.now()), "a fresh quiet window: {row:?}");
+    assert!(stored::<RestoredRow>(&mut vault, &kinds::TABLE_RESTORED).is_empty(), "the mark of the restore is gone");
+    assert_eq!(claims_stored(&mut vault), before, "no row is deleted");
+}
+
+fn changes_of(vault: &mut Vault, key: &Name) -> usize {
+    let rows = vault.stored_rows();
+    vault.reopen();
+    rows.iter().filter(|(row_key, _)| row_key.table == core_setting::TABLE_CHANGE).filter_map(|(_, row)| row.read_in_form::<core_setting::ChangeRow>().ok()).filter(|change| &change.key == key).count()
+}
+
+/// Sentence 9, the half about the key: `consolidate.conflict.may_lift_restriction` is false by default, it is
+/// changed by the Owner only, and his change stands in the list of changes. (That no settlement lifts a
+/// restriction while it is false is the plan's test; the settlement's write waits for the core.)
+#[test]
+fn the_key_that_lets_a_settlement_lift_a_restriction_is_false_and_is_changed_by_the_owner_only_and_the_change_stands_in_the_list_of_changes() {
+    let mut vault = vault();
+    let key = declaration().keys.into_iter().find(|k| k.name == keys::MAY_LIFT_RESTRICTION).expect("declared");
+    assert_eq!(key.default, Value::Bool(false));
+    let bea = vault.let_in("Bea", Some(home()));
+    // She may set a NORMAL key of the pack (the Owner gives her the core's `setting.set`); her set of the risky
+    // one is refused by its exact word.
+    vault.give(Holder::person(bea.person.0), None, &[Name::new("setting.set")], core_grant::Reach::Vault);
+    let normal = vault.set_signed(Some(bea.key.clone()), keys::COHORT_FLOOR, Value::Int(800));
+    assert!(!matches!(normal, CallAnswer::Refused { .. }), "her change of a normal key is admitted: {normal:?}");
+    let refusal = refused(vault.set_signed(Some(bea.key.clone()), keys::MAY_LIFT_RESTRICTION, Value::Bool(true)));
+    assert_eq!(refusal.word.as_str(), "setting.risky_needs_owner", "{refusal:?}");
+    assert_eq!(changes_of(&mut vault, &keys::MAY_LIFT_RESTRICTION), 0, "her refused change is not in the list of changes");
+    let answer = vault.set_signed(None, keys::MAY_LIFT_RESTRICTION, Value::Bool(true));
+    vault.done_or_confirmed(answer, &Name::new("setting.set"));
+    assert_eq!(changes_of(&mut vault, &keys::MAY_LIFT_RESTRICTION), 1, "the Owner's change stands in the list of changes");
+}
+
+/// The third of the four every pack owes: a second reader who must not see does not see. In another place with the
+/// power she is given no row; in the same place without the power she is refused.
+#[test]
+fn a_second_reader_who_must_not_see_is_given_no_strength_row_and_no_cohort() {
+    let mut vault = vault();
+    let ana = entity(&mut vault, "ana", home());
+    let said = record(&mut vault, "said", "Ana ordered tea.", level::PRIVATE);
+    let tea = claim(&mut vault, ana, "tea", Source::UserStated, &[said], "tea", home());
+    vault.tick_after(HOUR);
+    let subject = RowKey::new(core_pack_api::rows::memory::TABLE_ENTITY, ana.0.to_stored().to_vec());
+    assert_eq!(page(&mut vault, false).into_iter().map(|row| row.claim).collect::<Vec<_>>(), vec![tea], "the Owner is given the row");
+    let bea = vault.let_in("Bea", Some(elsewhere()));
+    let answer = vault.call_as(&bea.key, verbs::STRENGTH_PAGE, &StrengthPageAsked { after: None, limit: 0, offered_to_archive: false }, elsewhere());
+    let hers: StrengthPage = decode(&done(answer, &verbs::STRENGTH_PAGE).0);
+    assert!(hers.rows.is_empty(), "{hers:?}");
+    let answer = vault.call_as(&bea.key, verbs::COHORTS, &CohortsAsked { subject: subject.clone() }, elsewhere());
+    let found: CohortsFound = decode(&done(answer, &verbs::COHORTS).0);
+    assert!(found.cohorts.is_empty(), "{found:?}");
+    let cal = vault.let_in("Cal", None);
+    let refusal = refused(vault.call_as(&cal.key, verbs::COHORTS, &CohortsAsked { subject }, home()));
+    assert_eq!(refusal.word.as_str(), "grant.missing_power", "{refusal:?}");
+}
+
+/// The fourth: an erase reaches every row the pack writes today, with its body switched off. The strength row and
+/// the mark of a restore hang on the claim's key and go with the erase of the claim's source; the cursor holds a
+/// moment and two totals and stays.
+#[test]
+fn an_erase_of_a_source_takes_the_strength_row_and_the_mark_of_a_restore_with_the_body_switched_off() {
+    let mut vault = vault();
+    let ana = entity(&mut vault, "ana", home());
+    let said = record(&mut vault, "said", "Ana ordered tea.", level::PRIVATE);
+    let agent = dreamer(&mut vault);
+    let generated = generated_claim(&mut vault, &agent, ana, "tea", &[said.clone()]);
+    vault.tick_after(HOUR);
+    vault.tick_after(31 * DAY);
+    agent_does(&mut vault, &agent, verbs::ARCHIVE, &ClaimNamed { claim: generated.clone() });
+    agent_does(&mut vault, &agent, verbs::RESTORE, &ClaimNamed { claim: generated.clone() });
+    let holding = |vault: &mut Vault| -> Vec<String> { vault.tables_holding(&generated.key).into_iter().filter(|table| table.starts_with("consolidate.")).collect() };
+    let mut before = holding(&mut vault);
+    before.sort();
+    vault.reopen();
+    assert_eq!(before, vec!["consolidate.restored (consolidate.restored)".to_string(), "consolidate.strength (consolidate.strength)".to_string()], "the claim's key stands in the two tables before the erase");
+    done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
+    vault.erase(&said, home());
+    assert_eq!(holding(&mut vault), Vec::<String>::new(), "no row of the pack's holds the claim's key after the erase, the body off");
+    vault.reopen();
+    let cursors: Vec<(RowKey, CursorRow)> = stored(&mut vault, &kinds::TABLE_CURSOR);
+    assert!(!cursors.is_empty(), "the cursor stays: a moment and two totals, no key of any claim");
+}
