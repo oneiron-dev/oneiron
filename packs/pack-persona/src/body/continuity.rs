@@ -254,7 +254,7 @@ impl ClaimWrite<'_> {
     }
 
     /// `persona.ruling.add`: the words as they were said, written once under the fingerprint of (person, said at,
-    /// words), into the book of the person they were said to (`own_book`), behind the quote door whoever adds them.
+    /// words), into the book of the person they were said to, by an Owner alone, behind the quote door.
     /// The same three again answer the row that stands and write nothing. No verb changes a ruling: a later one
     /// names the one it stands in for, and the older row is not touched.
     pub fn ruling_add(&self, kind: &KindDecl, args: RulingArgs, owner: bool) -> Result<Answer, Refusal> {

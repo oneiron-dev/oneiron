@@ -594,4 +594,23 @@ fn a_ruling_no_verb_of_the_pack_wrote_is_served_by_no_read_and_named_in_cut() {
     let kit: Kit = did(&mut vault, Some(wren), verbs::KIT_COMPILE, &KitCompileArgs { person, situation: "a long build".into(), room_tokens: 100_000, reader: "stand-in/a@1".into(), leaves_to: LeavesTo::Home });
     assert!(kit.text.contains(SAID) && !kit.text.contains("zq-forged"), "{}", kit.text);
     assert!(kit.cut.iter().any(|cut| cut.row == rulings.cut[0].row && cut.why == words::NOT_THE_PACKS_ROW), "{:?}", kit.cut);
+
+    // An exchange the agent puts the same way, marked `Approved` (an Owner's signal), is served by no read either.
+    let exchange = exchange(person, &turns);
+    let fields = [("person", hex(&person.to_stored())), ("asked", hex(&postcard::to_allocvec(&exchange.asked).expect("plain data"))), ("said", hex(&postcard::to_allocvec(&exchange.said).expect("plain data"))), ("next", hex(&postcard::to_allocvec(&exchange.next).expect("plain data"))), ("signal", hex(&postcard::to_allocvec(&Signal::Approved).expect("plain data"))), ("at", "1796378402000".to_string())];
+    let forged = PutRecordInput { kind: kinds::EXCHANGE, text: String::new(), fields: fields.into_iter().map(|(name, value)| (name.to_string(), value)).collect(), origin: b"zq-forged exchange".to_vec(), ..forged };
+    match vault.call(Some(wren.key), memory_verbs::PUT_RECORD, framed(&forged, home()), home()) {
+        core_gate::types::CallAnswer::Held { held, .. } => {
+            if vault.open_asks().is_empty() {
+                vault.tick_after(86_400_001);
+            }
+            vault.answer_the_ask_of(held);
+            assert_eq!(vault.ticks_and_refusals(8).1, [], "the agent's put is driven to its end");
+        }
+        other => {
+            super::done(other, &memory_verbs::PUT_RECORD);
+        }
+    }
+    let listed: Exchanges = did(&mut vault, None, verbs::EXCHANGE_LIST, &OfPerson { person });
+    assert!(listed.exchanges.is_empty() && listed.cut.iter().map(|cut| &cut.why).eq([&words::NOT_THE_PACKS_ROW]), "{listed:?}");
 }

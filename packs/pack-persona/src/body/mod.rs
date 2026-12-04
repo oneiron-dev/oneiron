@@ -47,12 +47,10 @@ impl PersonaBody {
     }
 }
 
-/// True when an Owner who is in decided this call: the act's person is one of them and no other body called the verb
-/// (the core's own reading, `CoreCalls::called_by_a_body`). A card is of its caller (G116), so this is the card's
-/// person. A core that tells of no Owner (a stand-in) reads "no".
 /// WHO READS A PERSON'S BOOK (its exchanges, cases, rulings and kit): the person, an Owner (in his own act or in a
 /// body's act he started: a read decides nothing), and the persons he names in the risky Setting
-/// `persona.books.readers`. Any other member of the world is refused, whatever its view would give.
+/// `persona.books.readers`. Any other member of the world is refused at these four verbs; the core's own reads of the
+/// kinds (`memory.read_by_kind`, `memory.search`) are not stopped by it (need PERSON-BOOK-BAND).
 fn may_read_the_book_of(cx: &ActContext, core: &dyn CoreCalls, person: &Id) -> Result<(), Refusal> {
     let reader = cx.actor.id;
     let named = || cx.settings.get(&keys::BOOKS_READERS).and_then(Value::as_text).is_some_and(|ids| ids.split(' ').any(|id| id == claims::subject_field(&reader)));
@@ -62,6 +60,9 @@ fn may_read_the_book_of(cx: &ActContext, core: &dyn CoreCalls, person: &Id) -> R
     Err(Refusal::new(words::NOT_THE_SUBJECT, format!("a person's exchanges, cases, rulings and kit are read by the person, an Owner, or a reader the Owner names in {}", keys::BOOKS_READERS)))
 }
 
+/// True when an Owner who is in decided this call: the act's person is one of them and no other body called the verb
+/// (the core's own reading, `CoreCalls::called_by_a_body`). A card is of its caller (G116), so this is the card's
+/// person. A core that tells of no Owner (a stand-in) reads "no".
 pub(crate) fn of_a_live_owner(cx: &ActContext, core: &dyn CoreCalls) -> bool {
     core.owners().is_ok_and(|owners| cx.actor_is_owner(&owners)) && !core.called_by_a_body()
 }

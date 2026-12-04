@@ -11,15 +11,28 @@ The pack puts a subject into words for one reader: an agent's standing block, ho
 person's card. Every write goes through one move of Memory's; every read decodes the claims the act's view gives, at
 the place of the act.
 
+## The fourth run: the mends of the reading of the third (one HIGH, two MED, two LOW)
+
+| # | Sentence | State | Test |
+| --- | --- | --- | --- |
+| H | the kit, `persona.ruling.list` and `persona.exchange.list` serve ONLY rows a verb of this pack could have written: a ruling whose writer is an Owner; an exchange whose writer is the person or an Owner, with a signal only from an Owner who named the next message. Any other record of the kinds (put through the core's `memory.put_record`) is served to no one and named in `cut` with `persona.not_the_packs_row`; a forged ruling naming the Owner's in `replaces` takes nothing out | PASSED at the pack's reads; the core's guard is PACK-RECORD-KIND-GUARD (a later Gate run) | `a_ruling_no_verb_of_the_pack_wrote_is_served_by_no_read_and_named_in_cut` |
+| L | the kit's `cut` names EVERY row left out: `persona.kit.cut.replaced`, `.not_named`, `.most` (past `persona.kit.cases` or `persona.kit.exchanges`), `.not_an_example` (corrected, or its turns not shown), `.said_before`, besides `.room` and `persona.may_leave_not_built` | PASSED | `a_kit_is_facts_rulings_cases_and_exchanges_in_that_order_and_the_same_twice_with_nothing_changed` |
+| M | the seat's comment and PACK.md say what the code does: a kit with no row does not end a try (its receipt is `seatendpoint.answered_without_person`); a hosted endpoint gets no row until the may-leave rule; the seat's `read` is for `persona.kit.compile` alone | PASSED (words only) | the third run's seat test |
+
+M2 and M4 of the third run below hold AT THE PACK'S VERBS. M2: `persona.ruling.add` refuses every writer but an
+Owner, and since this run the pack's reads serve no ruling another wrote; the core's `memory.put_record` still writes
+the kind (PACK-RECORD-KIND-GUARD). M4: the pack's four reads refuse every other member; the core's
+`memory.read_by_kind` and `memory.search` still show the rows to every member of the world (PERSON-BOOK-BAND).
+
 ## The third run: the mends of the reading of R3 (one HIGH, four MED, one HALF)
 
 | # | Sentence | State | Test |
 | --- | --- | --- | --- |
 | H | FAIL CLOSED until the may-leave rule (the plan's N7): a kit for `LeavesTo::Hosted` serves NO row; every chosen row is in `cut` with `persona.may_leave_not_built` and the text is empty; `Home` and `OwnMachines` get the whole kit | PASSED | the Hosted block of `a_kit_is_facts_rulings_cases_and_exchanges_in_that_order_and_the_same_twice_with_nothing_changed`; in pack-seat-endpoint `a_hosted_endpoint_is_handed_none_of_the_owners_words_and_the_try_says_it_ran_without_its_person` |
 | M1 | an empty kit is never dropped silently: the seat's try ends in `seatendpoint.answered_without_person` | PASSED | the same seat test |
-| M2 | a ruling is an Owner's: any other writer is refused `persona.ruling_is_the_owners` (the quote door proves where words sit, not who said them; no mark says whose a turn is) | PASSED | `a_ruling_is_added_by_the_person_it_was_said_to_or_by_an_owner` (the person itself is refused) |
+| M2 | a ruling is an Owner's: any other writer is refused `persona.ruling_is_the_owners` (the quote door proves where words sit, not who said them; no mark says whose a turn is) | HALF: at the pack's verbs; the core's `memory.put_record` writes the kind (PACK-RECORD-KIND-GUARD), which the pack's reads leave out since the fourth run | `a_ruling_is_added_by_the_person_it_was_said_to_or_by_an_owner` (the person itself is refused) |
 | M3 | a standing fact is set by the person it is about or by an Owner: an Admin's `persona.standing.set` about another is refused `persona.not_the_subject`, so no Admin's words reach a kit as facts | PASSED | the same ruling test |
-| M4 | a person's exchanges, cases, rulings and kit are read by the person, an Owner, and the readers he names in the risky Setting `persona.books.readers`; every other member of the world is refused `persona.not_the_subject` | PASSED | `a_member_of_one_room_of_the_home_world_reads_no_word_of_a_document_the_view_does_not_give` (a member of the whole home world is refused the three lists and the kit, then reads them once named; the room's member is named so the view is still what it proves), `a_member_of_another_world_is_shown_no_turn_no_exchange_no_case_and_no_ruling`, `under_person_a_person_states_and_accepts_a_case_into_their_own_casebook_alone` |
+| M4 | a person's exchanges, cases, rulings and kit are read by the person, an Owner, and the readers he names in the risky Setting `persona.books.readers`; every other member of the world is refused `persona.not_the_subject` | HALF: at the pack's four verbs; the core's `memory.read_by_kind` and `memory.search` show the rows to every member (PERSON-BOOK-BAND) | `a_member_of_one_room_of_the_home_world_reads_no_word_of_a_document_the_view_does_not_give` (a member of the whole home world is refused the three lists and the kit, then reads them once named; the room's member is named so the view is still what it proves), `a_member_of_another_world_is_shown_no_turn_no_exchange_no_case_and_no_ruling`, `under_person_a_person_states_and_accepts_a_case_into_their_own_casebook_alone` |
 | HALF | `persona.exchange.add_all` finds the exchanges its own call added by their origin in a map, not by a scan | PASSED | `the_exchanges_of_a_session_are_added_in_one_act_all_or_none`; measured: 2,000 exchanges in one act 0.99 s with the scan, 0.66 s with the map; 10,000: 6.0 to 9.1 s with the scan, 5.0 s with the map (on the builders' machine at a load of 31 to 43; the rest of the time is the records' own writes) |
 
 The proposer of a waiting case who is not the person, an Owner or a named reader no longer lists it (M4 wins over A1's

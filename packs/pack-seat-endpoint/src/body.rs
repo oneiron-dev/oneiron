@@ -187,9 +187,11 @@ impl SeatEndpoint {
         }
         // THE PERSONA HOLE (the continuity plan, N3): a definition that names one is sent the kit of its agent, as
         // `persona` compiles it for this try, in every request: a try of this seat is ONE request, the first model
-        // call of its session, and nothing folds inside it. A kit that cannot be compiled ends the try before any
-        // send: an agent without its kit is not sent out as that agent. The seat knows no window of the endpoint, so
-        // it names no room: the kit's own Setting bounds it.
+        // call of its session, and nothing folds inside it. A kit that cannot be compiled (a refusal) ends the try
+        // before any send. A kit that serves NO row does not: the try runs without its person and its receipt says
+        // so (below). An endpoint with a host is served no row until the may-leave rule (the plan's N7), so today
+        // every try at a hosted endpoint runs without its person. The seat knows no window of the endpoint, so it
+        // names no room: the kit's own Setting bounds it.
         let kit = match &seen.fields.persona_hole {
             None => None,
             Some(_) => {
