@@ -3225,6 +3225,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-companion-care"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-setting",
+ "core-vault",
+ "proofs-host",
+]
+
+[[package]]
 name = "pack-compliance"
 version = "0.0.1"
 dependencies = [
