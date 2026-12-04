@@ -78,7 +78,9 @@ pub fn rebase(view: &dyn View, now: Moment) -> Result<Batch, Refusal> {
 /// The trigger and the lapse window an arming of `job` copies into its row, once the declaration keeps its rules.
 fn armed_with(job: &JobDecl, given: Option<Trigger>, in_force: &InForce, zones: &KnownZones) -> Result<(Trigger, Option<u64>), Refusal> {
     job.check()?;
-    Ok((job.trigger_for(given, in_force, zones)?, job.lapse_for(in_force)?))
+    let trigger = job.trigger_for(given, in_force, zones)?;
+    let lapse = job.lapse_for(in_force, &trigger)?;
+    Ok((trigger, lapse))
 }
 
 /// True for a job the core arms by itself when its declaration comes into force on this machine: it repeats by
@@ -219,7 +221,7 @@ pub fn arm_retry(
     let tries = prior.as_ref().and_then(|f| f.due.retry.as_ref()).map_or(1, |r| r.tries.saturating_add(1));
     let wait = job.backoff.delay(tries, &Trigger::At(arming.now));
     let at = Moment(arming.now.0.saturating_add(wait));
-    let lapse = job.lapse_for(in_force)?;
+    let lapse = job.lapse_for(in_force, &Trigger::At(at))?;
     let retry = Retry { reason, tries };
     let Some(found) = prior else {
         return arm_new(&key, job, Trigger::At(at), lapse, arming, Some(retry), &KnownZones::NONE);

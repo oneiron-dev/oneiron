@@ -45,6 +45,10 @@ pub enum LapseAfter {
     Fixed { ms: u64 },
     /// ARCH-0086 1.3: "names a Setting for how late is too late". Its value is a whole number of ms.
     Setting(Name),
+    /// One period of the trigger the row is armed with (need COACH-LAPSE-CADENCE): a job whose cadence is a key
+    /// lapses after one cadence, whatever the key holds. An arming whose trigger fires once has no cadence and is
+    /// refused. Added last, so the bytes of the two above do not move.
+    Cadence,
 }
 
 /// What happens to an occurrence that comes late (DESIGN.md 3.14 "After downtime or a restore").
@@ -112,6 +116,40 @@ fn is_false(flag: &bool) -> bool {
     !*flag
 }
 
+/// What a firing of a declarative job does (need G22): the core calls `verb` and builds its input from `args`, so a
+/// pack with no body can declare a job. A job without one is run as the verb of its own name (its pack's body).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum JobAction {
+    /// One call of `verb` (a verb of the core's or of another pack's in force), judged where any caller's call of
+    /// that verb is judged: its own power, class, place and line, under the job's Grant at the firing. Its input's
+    /// `args` are the bytes of `args`, one after another, each in the positional stored form a verb's input is read
+    /// in: a source per field of the verb's input, in the field order. It can NOT name a verb only the core calls,
+    /// carry a caller's words or a source the declaration does not pin.
+    Call { verb: Name, args: Vec<ArgSource> },
+}
+
+/// Where one field of a declarative job's call comes from, pinned in the declaration (need G22). Each is read at the
+/// firing, never at the arming, and none is stored in the due row: a reader of the due rows sees no recipe and no
+/// value of a Setting. A source can NOT reach a row, a file or a key of another pack, nor a caller's words.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ArgSource {
+    /// Bytes the declaration fixes, already in the positional form (one field or more, an option's tag included).
+    Literal(#[serde(with = "core_rows::form::bytes")] Vec<u8>),
+    /// The subject the arming named and the Gate judged visible to the armer (an `Id`); a firing with none is refused.
+    Subject,
+    /// The place the firing is judged at (a `Place`).
+    Place,
+    /// The pinned hash (`ContentHash`) of the file the pack itself declares at this path in its `files`.
+    FilePin(String),
+    /// The value in force of the pack's own Setting key, at the firing's place, as its plain type: a Bool, an Int
+    /// (`i64`), a Text or a Name (a string). The key is NORMAL and of one of those four types (need
+    /// DREAM-MODEL-FROM-KEY: the one switch of a pack reaches the call).
+    Setting(Name),
+    /// The id (`Id`) of the agent the pack brings under this name, once admitted (need G30); a firing before the
+    /// admission is refused.
+    Agent(Name),
+}
+
 /// The declaration of one job.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobDecl {
@@ -139,6 +177,13 @@ pub struct JobDecl {
     /// that can make money leave.
     #[serde(default, skip_serializing_if = "is_false")]
     pub paid: bool,
+    /// Need G22: the call a firing makes. `None`: the verb of the job's name, in its pack's body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<JobAction>,
+    /// Need COACH-JOB-SWITCH: a Bool key of the pack's own that switches the job. While its value in force is false
+    /// the job is not armed and nothing fires; switched on, it is armed as its declaration says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch: Option<Name>,
 }
 
 impl JobDecl {
@@ -157,6 +202,8 @@ impl JobDecl {
             power: None,
             place: JobPlace::Vault,
             paid: false,
+            action: None,
+            switch: None,
         }
     }
     /// The job that hears (need G2): armed by the core when a kind its pack hears has changes the pack was not told,
@@ -185,6 +232,23 @@ impl JobDecl {
     pub fn at_its_subject(mut self) -> JobDecl {
         self.place = JobPlace::Subject;
         self
+    }
+    /// Need G22: a firing calls `verb` with the input built from `args`, in place of a body's verb of the job's name.
+    pub fn calls(mut self, verb: Name, args: Vec<ArgSource>) -> JobDecl {
+        self.action = Some(JobAction::Call { verb, args });
+        self
+    }
+    /// Need COACH-JOB-SWITCH: armed only while the pack's own Bool key `key` is true in force.
+    pub fn switched_by(mut self, key: Name) -> JobDecl {
+        self.switch = Some(key);
+        self
+    }
+    /// The verb a firing calls: the declared call's, or the job's own name.
+    pub fn verb_called(&self) -> &Name {
+        match &self.action {
+            Some(JobAction::Call { verb, .. }) => verb,
+            None => &self.name,
+        }
     }
     /// A run of it can make money leave.
     pub fn paid(mut self) -> JobDecl {
@@ -222,7 +286,7 @@ impl JobDecl {
         matches!(self.when, When::Every { .. } | When::Setting(_))
     }
 
-    /// The Setting keys this job names: its cadence and its lapse window.
+    /// The Setting keys this job names: its cadence, its lapse window, its switch and the keys its call reads.
     pub fn keys(&self) -> Vec<Name> {
         let mut keys = Vec::new();
         if let When::Setting(key) = &self.when {
@@ -230,6 +294,13 @@ impl JobDecl {
         }
         if let Late::Lapse(LapseAfter::Setting(key)) = &self.late {
             keys.push(key.clone());
+        }
+        keys.extend(self.switch.iter().cloned());
+        if let Some(JobAction::Call { args, .. }) = &self.action {
+            keys.extend(args.iter().filter_map(|a| match a {
+                ArgSource::Setting(key) => Some(key.clone()),
+                _ => None,
+            }));
         }
         keys
     }

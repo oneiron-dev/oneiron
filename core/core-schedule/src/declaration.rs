@@ -61,8 +61,8 @@ impl JobDeclRules for JobDecl {
 pub(crate) trait JobDeclArming {
     /// The trigger an arming of this job is armed with.
     fn trigger_for(&self, given: Option<Trigger>, in_force: &InForce, zones: &KnownZones) -> Result<Trigger, Refusal>;
-    /// The lapse window copied into the row; `None`: it never lapses.
-    fn lapse_for(&self, in_force: &InForce) -> Result<Option<u64>, Refusal>;
+    /// The lapse window copied into the row for an arming with `trigger`; `None`: it never lapses.
+    fn lapse_for(&self, in_force: &InForce, trigger: &Trigger) -> Result<Option<u64>, Refusal>;
 }
 
 impl JobDeclArming for JobDecl {
@@ -83,11 +83,15 @@ impl JobDeclArming for JobDecl {
     }
 
     /// A window that is a Setting is copied into the row like the trigger: firing reads no Setting (ARCH-0086 1.3, 1.4).
-    fn lapse_for(&self, in_force: &InForce) -> Result<Option<u64>, Refusal> {
+    fn lapse_for(&self, in_force: &InForce, trigger: &Trigger) -> Result<Option<u64>, Refusal> {
         match &self.late {
             Late::Run => Ok(None),
             Late::Lapse(LapseAfter::Fixed { ms }) => Ok(Some(*ms)),
             Late::Lapse(LapseAfter::Setting(key)) => window_from_value(value_in_force(in_force, key)?).map(Some),
+            // Need COACH-LAPSE-CADENCE: one period of the trigger this arming copies into its row.
+            Late::Lapse(LapseAfter::Cadence) => trigger.period_ms().map(Some).ok_or_else(|| {
+                Refusal::new(words::NOT_A_CADENCE, format!("the job {} lapses after one cadence, and {trigger:?} fires once", self.name))
+            }),
         }
     }
 }
