@@ -4,7 +4,7 @@
 //! Owner: Memory (`core-memory`). A text document belongs to an entity whose kind declares one. Its words are a
 //! set of immutable operations ([`DocumentOp`]) kept as rows; each names the operations it was made on (its
 //! cause), and its id is a hash of its content, its cause and its writer, so two machines that hold the same
-//! operations hold the same document. ONE fold (`core_memory::text_ops::fold`) makes the text of any set of
+//! operations hold the same document. ONE fold (`core_memory::text_ops::Loaded`) makes the text of any set of
 //! operations closed under cause; a machine that takes in operations from another unions the rows and folds
 //! with the same function. A fork is a second line of operations of the same entity that starts at a version;
 //! an import brings a fork's operations into another line of the same entity by one more operation whose cause

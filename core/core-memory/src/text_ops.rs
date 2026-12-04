@@ -6,8 +6,9 @@
 //! the base every line starts from: their live characters get places of their own ([`base_of`]), each edit a link of the head's line
 //! ([`Loaded::of`]), and once an
 //! entity holds an operation the old door's splice is written as an operation at the head (`crate::moves`), so
-//! the document has one head and one writer of it. [`fold`] is a pure function of a set of operations closed
-//! under cause, so two machines that hold the same rows read the same text, whatever order the rows came in.
+//! the document has one head and one writer of it. The fold ([`Loaded`], then `fold_places`) is a pure function of a
+//! set of operations closed under cause, so two machines that hold the same rows read the same text, whatever order
+//! the rows came in.
 
 use crate::moves::{document_edits, no_such_row};
 use crate::shapes::{DocumentEdit, Source, TABLE_DOCUMENT, WriteContext, Writer};
@@ -275,15 +276,11 @@ fn depths(ops: &BTreeMap<OpId, &DocumentOp>) -> Option<BTreeMap<OpId, u64>> {
 /// so the text is the same whatever order the operations came in. An operation that cannot be placed (its anchor is
 /// no character placed before it, or it holds more than [`MOST_CHARS_OF_ONE_OP`]) is left out whole and named in
 /// [`Folded::skipped`]: one arrived row never ends the read. A read walks the characters that exist, never a stored
-/// span. `None` only when the set is not closed.
-pub fn fold(base: &[(CharId, Option<char>)], ops: &BTreeMap<OpId, DocumentOp>, set: &BTreeSet<OpId>) -> Option<Folded> {
-    fold_places(base, ops, set, None)
-}
-
-/// [`fold`]; with `kept` (`None`: every place), an operation every character of which is hidden (emptied, or each one
-/// deleted), on which no operation of the set anchors and that is not in `kept` (the operations a write's cursors
-/// name) is left out of `order` and of the walk: it adds no character and no run hangs on it, so the text, `places`
-/// and every kept cursor's place are the same, and a read or a write costs the characters that can still show.
+/// span. `None` only when the set is not closed. With `kept` (`None`: every place), an operation every character of
+/// which is hidden (emptied, or each one deleted), on which no operation of the set anchors and that is not in `kept`
+/// (the operations a write's cursors name) is left out of `order` and of the walk: it adds no character and no run
+/// hangs on it, so the text, `places` and every kept cursor's place are the same, and a read or a write costs the
+/// characters that can still show. [`Loaded`] gives it the base of the old door's edits the set holds.
 fn fold_places(base: &[(CharId, Option<char>)], ops: &BTreeMap<OpId, DocumentOp>, set: &BTreeSet<OpId>, kept: Option<&BTreeSet<OpId>>) -> Option<Folded> {
     let chosen: BTreeMap<OpId, &DocumentOp> = set.iter().map(|id| ops.get(id).map(|op| (*id, op))).collect::<Option<_>>()?;
     let depth = depths(&chosen)?;
