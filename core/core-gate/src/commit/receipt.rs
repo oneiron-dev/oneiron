@@ -26,9 +26,16 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The purpose a line's key is made under.
 pub(super) const PURPOSE_LINE: Purpose = Purpose::new("gate.receipt_line");
 /// The purpose a receipt's head is signed under.
-// TRIAL[cw-c-switch-sig-1]: named in the Gate's `purposes()` (commit.rs) once the lead wires the signature (NEED-NOW in the builder's LEAD.md).
+// TRIAL[cw-c-switch-sig-2]: named in the Gate's `purposes()` (commit.rs) by the Gate's next run (GATE-LINES.patch).
 #[allow(dead_code)]
 pub(super) const PURPOSE_RECEIPT_SIGNATURE: Purpose = Purpose::new("gate.receipt_signature");
+/// The kind and table of a receipt's signature: a row of its own beside the head, keyed by the receipt's id, at the
+/// head's place. Only a receipt that travels is signed, so the row travels too.
+// TRIAL[cw-c-switch-sig-2]: declared in kinds.rs's list by the Gate's next run (GATE-LINES.patch).
+#[allow(dead_code)]
+pub const KIND_RECEIPT_SIGNATURE: Name = Name::new("gate.receipt_signature");
+#[allow(dead_code)]
+pub const TABLE_RECEIPT_SIGNATURE: Name = Name::new("gate.receipt_signature");
 
 /// A machine's signature over one receipt's head as stored. It names the receipt and the signer; the parts that
 /// signed it are named by the signature itself ([`ReceiptSignature::parts_named`]) and proved by [`verify_receipt`].
@@ -62,6 +69,22 @@ fn head_bytes(receipt: &Receipt) -> Vec<u8> {
 pub fn sign_receipt(receipt: &Receipt, keystore: &Keystore, key: &KeyHandle) -> Option<ReceiptSignature> {
     let signature = keystore.sign_for_use(key, SignatureUse::Receipt, PURPOSE_RECEIPT_SIGNATURE, &head_bytes(receipt))?;
     Some(ReceiptSignature { receipt: receipt.id, signer: keystore.public(key)?, signature })
+}
+
+/// The row of a receipt's signature, made with the machine's kept key in the commit that stores the head; `None` for
+/// the receipt of an arrival, which stays on this machine and is not signed, and when the key is not kept here.
+#[allow(dead_code)]
+pub(crate) fn signature_row(receipt: &Receipt, keystore: &Keystore, key: &KeyHandle, stamp: &Stamp) -> Option<(RowKey, Row)> {
+    let signed = sign_receipt(receipt, keystore, key).filter(|_| receipt.end != ReceiptEnd::Received)?;
+    let body = core_rows::form::encode(&signed).expect("a receipt's signature encodes: every field is plain data");
+    Some((RowKey::by_id(TABLE_RECEIPT_SIGNATURE, receipt.id.0), Row { kind: KIND_RECEIPT_SIGNATURE, place: receipt.place, stamp: *stamp, body }))
+}
+
+/// The stored signature of a receipt, when the view holds it: judge it with [`verify_receipt`] against the pins of
+/// the machine that signed it.
+#[allow(dead_code)]
+pub fn read_receipt_signature(view: &dyn View, id: &ReceiptId) -> Option<ReceiptSignature> {
+    view.get(&RowKey::by_id(TABLE_RECEIPT_SIGNATURE, id.0))?.read_in_form().ok()
 }
 
 /// Judges a receipt's signature against the signer's PINNED keys: `Dual` for a new receipt, `LegacyClassicalOnly`
