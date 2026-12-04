@@ -162,6 +162,10 @@ pub struct VaultPart {
     /// root's [`KIND_SIGNER_PINNED`]. A pin is made once and never replaced.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pins: BTreeMap<Id, PostQuantumPins>,
+    /// The act that made each pin, by the signer's key id: an act is judged by the pins among its own ancestors
+    /// ([`VaultPart::verdict_among`]). A pin with no act here was made before this field and stands for every act.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pinned_by: BTreeMap<Id, ActId>,
     /// The hand-over of the root the frame verified last as a dual signature under the root's rule ([`fold_frame`]),
     /// for the rule that reads an act's parts alone ([`VaultRule`]). Never stored: the frame runs before every fold.
     #[serde(skip)]
@@ -195,6 +199,7 @@ impl VaultPart {
             seqs: BTreeMap::new(),
             keys: BTreeMap::new(),
             pins: BTreeMap::new(),
+            pinned_by: BTreeMap::new(),
             root_dual_framed: None,
         }
     }
@@ -252,6 +257,15 @@ impl VaultPart {
     /// since judges by the classical key alone, so every verdict of it says legacy.
     pub fn verdict_of(&self, act: &SignedAct) -> SignatureVerdict {
         act.verify_verdict(&self.pins_of(&act.body.signer).unwrap_or_else(|| SignerKeys::classical_only(act.body.signer)))
+    }
+    /// The same verdict against the signer's pins made AMONG THE ACT'S OWN ANCESTORS (`ancestry`, the whole log's): a
+    /// pin made by an act it did not see is not its pin, so the verdict, and the line it meets, are a function of the
+    /// act's ancestry alone and alike in every order of arrival.
+    pub fn verdict_among(&self, act: &SignedAct, ancestry: &crate::Ancestry) -> SignatureVerdict {
+        let signer = act.body.signer.id();
+        let seen = self.pinned_by.get(&signer).is_none_or(|by| ancestry.is_ancestor(by, &act.id()));
+        let pins = self.pins_of(&act.body.signer).filter(|_| seen);
+        act.verify_verdict(&pins.unwrap_or_else(|| SignerKeys::classical_only(act.body.signer)))
     }
     /// The signer's last sequence number in the fold, and its act.
     pub fn seq_of(&self, signer: &PublicKey) -> Option<(u64, ActId)> {
@@ -365,6 +379,7 @@ fn fold_parts(part: &mut VaultPart, act: &ActParts, handed: &Handed<'_>, root_du
         part.root = Some(RootKey { key: act.signer, since: id });
         if let Ok(pinned) = read::<PinnedFirstAct>(act) {
             part.pins.insert(act.signer, pinned.pins);
+            part.pinned_by.insert(act.signer, id);
         }
         Ok(())
     } else if *kind == KIND_SIGNER_PINNED {
@@ -380,6 +395,7 @@ fn fold_parts(part: &mut VaultPart, act: &ActParts, handed: &Handed<'_>, root_du
             return Err(Refusal::new(words::BAD_SIGNATURE, "the proof is not the root's dual signature over the vault and the keys it pins"));
         }
         part.pins.insert(root.key, pinned.pins);
+        part.pinned_by.insert(root.key, id);
         Ok(())
     } else if *kind == KIND_ROOT_HANDED_ON {
         let handed_on: RootHandedOn = read(act)?;
@@ -424,6 +440,7 @@ fn fold_parts(part: &mut VaultPart, act: &ActParts, handed: &Handed<'_>, root_du
         part.root = Some(RootKey { key: handed_on.to.id(), since: id });
         if let Some(incoming) = incoming {
             part.pins.insert(handed_on.to.id(), incoming.pinned.pins);
+            part.pinned_by.entry(handed_on.to.id()).or_insert(id);
         }
         Ok(())
     } else if *kind == KIND_ROOT_APPOINTED {

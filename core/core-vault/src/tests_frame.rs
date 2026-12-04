@@ -16,6 +16,7 @@ use core_rows::store::{Batch, Change, Stamp};
 use core_store::{Store, WriteHandle};
 use std::collections::BTreeSet;
 
+mod pins_among_ancestors;
 mod pins_in_log;
 mod proof;
 mod refusal_words;

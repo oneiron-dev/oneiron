@@ -1214,14 +1214,14 @@ fn fold_setting(f: &mut Folded, view: &dyn View, cx: &FoldContext<'_>, act: &Sig
     // of its OWN signature against its signer's pins (a vault rooted before format 2 and not pinned: legacy).
     if crate::crypto_policy::writes_the_policy(&act.body.kind, &act.body.payload) {
         let before = crate::crypto_policy::policy_heads_replaced(view, &f.setting, ancestry, &ancestors);
-        core_secret::policy::signed_at_least(&before, f.vault.verdict_of(act))?;
+        core_secret::policy::signed_at_least(&before, f.vault.verdict_among(act, ancestry))?;
     }
     let handed = SettingHanded { keys: &cx.tables.keys, proofs: &proofs, signer_is_owner, owner_grants: &owner_grants, ancestors: &ancestors, rows: &BTreeMap::new(), rootings_batch: is_the_rootings_batch(f, act, &ancestors) }; // TRIAL[cw2-s1-setting-2]: no row is proved yet (need G80's join): a signed write at a pack's row counts for nothing
     let mut setting = f.setting.clone();
     // The line the act's own signature meets, kept by Setting for a key whose notion supplies a check of it and judged
     // again at every fold (the root of the second readings' HIGH): judged only for an act that writes such a key.
     match payload.iter().flat_map(|p| &p.writes).any(|w| cx.tables.keys.supplied(&w.key).is_some_and(|rule| rule.check_signed.is_some())) {
-        true => SettingFold.fold_act_at_line(&mut setting, &parts, &handed, core_secret::policy::line_met(f.vault.verdict_of(act)))?,
+        true => SettingFold.fold_act_at_line(&mut setting, &parts, &handed, core_secret::policy::line_met(f.vault.verdict_among(act, ancestry)))?,
         false => SettingFold.fold_act(&mut setting, &parts, &handed)?,
     }
     // Card T23, the owner's addition: once Setting's rule counts the act, a write of a key that was RISKY as the act
