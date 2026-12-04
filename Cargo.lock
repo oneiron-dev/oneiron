@@ -2212,6 +2212,7 @@ name = "import-old"
 version = "0.0.1"
 dependencies = [
  "blake3",
+ "rmpv",
  "serde",
  "serde_json",
  "sha2 0.10.9",

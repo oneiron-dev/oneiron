@@ -62,6 +62,9 @@ pub enum ImportRefusal {
     /// The archive names no vault, or names it in a form that is not a vault id.
     #[error("the archive names no vault id that can be read: {0}")]
     IdentityUnreadable(String),
+    /// An old body (a claim, a Grant, an entry of the signed log) is not the pinned form: the reason names the rule.
+    #[error("the old {body} body is refused: {reason}")]
+    OldBodyRefused { body: &'static str, reason: &'static str },
     /// Old bytes of a kind this importer cannot check yet: refused by its name, never passed.
     #[error("{0} is not checked by this importer yet: refused by name, never passed")]
     NotCheckedYet(String),
@@ -71,4 +74,9 @@ pub enum ImportRefusal {
     /// Writing the new folder failed: the folder this call made is removed.
     #[error("writing the new folder failed: {0}")]
     WriteFailed(String),
+}
+
+/// Refuses `found` over `ceiling`, naming `what`.
+pub(crate) fn over(what: &'static str, found: u64, ceiling: u64) -> Result<(), ImportRefusal> {
+    if found > ceiling { Err(ImportRefusal::OverCeiling { what, found, ceiling }) } else { Ok(()) }
 }

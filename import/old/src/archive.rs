@@ -14,6 +14,7 @@ use serde::de::IgnoredAny;
 use zip::{CompressionMethod, ZipArchive};
 
 use crate::ImportRefusal;
+use crate::refusal::over;
 
 /// The manifest's `format` of the one whole-vault archive shape.
 pub const ARCHIVE_FORMAT: &str = "oneiron-vault-archive";
@@ -46,6 +47,9 @@ pub struct Ceilings {
     pub row_bytes: u64,
     /// Rows of one record file.
     pub rows: u64,
+    /// Bytes of one old body decoded whole (a claim body, a Grant body, an entry of the signed log). A MessagePack
+    /// value takes at least one byte, so a body under this ceiling decodes into at most as many values.
+    pub body_bytes: u64,
 }
 
 /// The one set of ceilings. A whole vault of today's engine fits under each by a wide margin; a ZIP that declares
@@ -58,6 +62,7 @@ pub const CEILINGS: Ceilings = Ceilings {
     member_bytes: 64 << 30,
     row_bytes: 256 << 20,
     rows: 1 << 32,
+    body_bytes: 4 << 20,
 };
 
 /// A record file's kind, as the manifest names it (`ArchiveRecordKind` of
@@ -182,10 +187,6 @@ const VAULT_FOLDER_MARKERS: [&str; 2] = ["oneiron.format", "oneiron.writer.lock"
 
 /// The bytes one read or write moves at a time.
 const CHUNK: usize = 64 * 1024;
-
-fn over(what: &'static str, found: u64, ceiling: u64) -> Result<(), ImportRefusal> {
-    if found > ceiling { Err(ImportRefusal::OverCeiling { what, found, ceiling }) } else { Ok(()) }
-}
 
 /// The destination does not exist, its parent does, and neither the parent nor any folder above it is a vault's.
 fn check_destination(destination: &Path) -> Result<(), ImportRefusal> {

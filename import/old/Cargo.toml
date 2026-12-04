@@ -12,6 +12,8 @@ layer = "import"
 
 [dependencies]
 blake3 = { workspace = true }
+# The old bodies and the old signed log are MessagePack (crates/oneiron-store/src/write_envelope/claim_body/codec.rs).
+rmpv = { workspace = true }
 # The old recipes' SHA-256 (crates/oneiron-fingerprint/Cargo.toml: sha2 0.10), at the version already in the lock.
 sha2 = "=0.10.9"
 serde = { workspace = true }

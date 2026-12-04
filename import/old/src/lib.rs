@@ -15,6 +15,7 @@
 //! exported, and nothing new ever uses them.
 
 mod archive;
+mod claim_body;
 mod identity;
 // The recipes are called by the readers of each old kind as they come (brief 25, pieces 4 and 5) and by their tests.
 #[allow(dead_code)]
@@ -28,10 +29,16 @@ pub use archive::{
     ARCHIVE_FORMAT, ARCHIVE_VERSIONS, CEILINGS, Ceilings, FILES_DIR, MANIFEST_PATH, MemberKind, RECORDS_DIR,
     RecordKind, VerifiedArchive, VerifiedMember, read_archive_into_new_folder,
 };
+pub use claim_body::{
+    OLD_CLAIM_BODY_KEYS, OLD_EDGE_KINDS, OldApproval, OldClaimBody, OldClaimSource, OldClaimSubject,
+    OldConfidenceBand, OldEntityId, OldLifecycle, OldVerdictBasis, decode_old_claim_body,
+};
 pub use identity::{OldVaultId, check_identity};
 pub use refusal::ImportRefusal;
 
 #[cfg(test)]
 mod archive_tests;
+#[cfg(test)]
+mod claim_body_tests;
 #[cfg(test)]
 mod legacy_tests;
