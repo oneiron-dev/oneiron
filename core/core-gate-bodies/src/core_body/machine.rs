@@ -15,7 +15,8 @@ use core_decls::grant::powers as grant_powers;
 use core_grant::Reach;
 use core_machine::acts::{AgentNamed, HomePick, KIND_AGENT_NAMED, KIND_HOME_PICKED, KIND_PROFILE, ProfileAnswer, RemovalReason};
 use core_machine::pairing::{ChallengeBoundPin, LinkAnswer, PairingAnswer, TemporaryUse};
-use core_machine::{MachineClass, MachineId, ResidenceLevel, powers};
+use core_gate_read::crypto_policy::Inventory;
+use core_machine::{KeyRecordRef, KeyStated, MachineClass, MachineId, ResidenceLevel, powers};
 use core_pack_api::{ActContext, Undo};
 use core_people::PersonId;
 use core_base::register::{Name, Refusal};
@@ -33,6 +34,10 @@ pub const PICK_HOME: Name = Name::new("machine.pick_home");
 pub const SET_RESIDENCE: Name = Name::new("machine.set_residence");
 pub const NAME_AGENT: Name = Name::new("machine.name_agent");
 pub const READ: Name = Name::new("machine.read");
+/// The three verbs of a recipient's key record (the encryption switch's piece 6; `core_machine::key_records`).
+pub const PUBLISH_KEY_RECORD: Name = Name::new("machine.publish_key_record");
+pub const ACTIVATE_KEY_RECORD: Name = Name::new("machine.activate_key_record");
+pub const RETIRE_KEY_RECORD: Name = Name::new("machine.retire_key_record");
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShowLinkArgs {
@@ -107,6 +112,21 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
             run: name_agent,
         },
         CoreVerb { decl: read(READ, "machine.nothing", "machine.machines_seen", grant_powers::READ), run: read_machines },
+        // A recipient's key is a signed record, one for each algorithm (the encryption switch's design, rule R3).
+        // A published record is staged: no sender takes it, so publishing reaches no loss.
+        CoreVerb {
+            decl: write(PUBLISH_KEY_RECORD, "machine.key_record_published", "machine.key_record_id", classes::REVERSIBLE_WORK, Undo::ByVerb { verb: RETIRE_KEY_RECORD }, &machines, &[], PUBLISH_KEY_RECORD),
+            run: publish_key_record,
+        },
+        // From its activation on, senders seal to this key: a key that secrets go to.
+        CoreVerb {
+            decl: write(ACTIVATE_KEY_RECORD, "machine.key_record_ref", "machine.nothing", classes::REVERSIBLE_WORK, Undo::OneWay, &machines, &to_a_machine, ACTIVATE_KEY_RECORD),
+            run: activate_key_record,
+        },
+        CoreVerb {
+            decl: write(RETIRE_KEY_RECORD, "machine.key_record_ref", "machine.nothing", classes::REVERSIBLE_WORK, Undo::OneWay, &machines, &[], RETIRE_KEY_RECORD),
+            run: retire_key_record,
+        },
     ]
 }
 
@@ -231,6 +251,47 @@ fn name_agent(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFact
         return Err(Refusal::new(words::MACHINE_NOT_IN, "the machine is not a machine of the vault"));
     }
     Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: vec![draft(KIND_AGENT_NAMED, &a)] })
+}
+
+/// `machine.publish_key_record`: the draft of `machine.key_record_published` for the record the input states; the
+/// record enters STAGED, and the answer is its id. Refused at the door when the record names another vault than
+/// this one, an algorithm the catalogue does not hold, or key bytes of another length than that algorithm's key.
+/// Who may state a recipient's key (the trust path of its kind) and its generation are the fold's to judge, in the
+/// commit of the act, with the Owner's verdict the fold hands: the same answer on every machine. It can NOT make a
+/// record active: a staged key is chosen by no sender.
+fn publish_key_record(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    needs_root(&PUBLISH_KEY_RECORD, facts)?;
+    let stated: KeyStated = args(&PUBLISH_KEY_RECORD, input)?;
+    if facts.folded.vault.vault() != Some(stated.vault) {
+        return Err(Refusal::new(core_machine::words::KEY_RECORD_OTHER_VAULT, "the key record names another vault than this one"));
+    }
+    let of_the_catalogue = core_secret::rule::catalogue_facts().into_iter().find(|algorithm| algorithm.id == stated.algorithm);
+    if of_the_catalogue.is_none_or(|algorithm| algorithm.sizes.public_key as u64 != stated.material.length()) {
+        return Err(Refusal::new(core_machine::words::KEY_RECORD_OTHER_ALGORITHM, "the key record states an algorithm the catalogue does not hold, or a key of another length than that algorithm's"));
+    }
+    Ok(CoreAnswer { output: output(&stated.id()), batch: Batch::new(), acts: vec![act(core_machine::key_record_draft(&stated))] })
+}
+
+/// `machine.activate_key_record`: the draft of `machine.key_record_activated`. The fold judges it: only a staged
+/// record, by its recipient's trust path or an Owner, and a machine's later generation on the Owner's act alone.
+fn activate_key_record(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    needs_root(&ACTIVATE_KEY_RECORD, facts)?;
+    let named: KeyRecordRef = args(&ACTIVATE_KEY_RECORD, input)?;
+    Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: vec![act(core_machine::key_activation_draft(named.record))] })
+}
+
+/// `machine.retire_key_record`: the draft of `machine.key_record_retired`, REFUSED HERE while a live capsule names
+/// the record: the inventory's stored rows are read on this machine, where the act is written (the fold is a
+/// function of the log and reads no row). A registration that does not read refuses too: what it names is not
+/// known. It reads registrations, which hold no key byte, and opens nothing.
+fn retire_key_record(_cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    needs_root(&RETIRE_KEY_RECORD, facts)?;
+    let named: KeyRecordRef = args(&RETIRE_KEY_RECORD, input)?;
+    let inventory = Inventory::read(view);
+    if !inventory.unreadable.is_empty() || inventory.live.iter().any(|registration| registration.key_records.contains(&named.record.0)) {
+        return Err(Refusal::new(core_machine::words::KEY_RECORD_NAMED_BY_LIVE_CAPSULE, "a live capsule still names this key record: what it holds is wrapped again and proven first"));
+    }
+    Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: vec![act(core_machine::key_retirement_draft(named.record))] })
 }
 
 fn read_machines(_cx: &ActContext, _view: &dyn View, _input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {

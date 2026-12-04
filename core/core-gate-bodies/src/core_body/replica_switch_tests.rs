@@ -6,6 +6,9 @@ use super::*;
 use core_secret::PolicyStanding;
 use core_secret::policy::{Policy, Span};
 
+/// No state of key records is handed: the recipient's receiving key stands in its signed profile alone.
+const NO_RECORDS: CapsuleContext<'static> = CapsuleContext::between_machines(Protects::Payload);
+
 /// The next revision of a policy that changes nothing: each class's written list read one revision on.
 fn next(before: &Policy) -> Policy {
     let mut after = Policy { revision: before.revision + 1, closes: None, ..before.clone() };
@@ -25,16 +28,16 @@ fn the_hand_overs_seal_waits_for_the_policy_and_stamps_the_revision_in_force() {
     let standing_at = |standing| PolicyRead { value: default.to_value(), standing, restored_copy: false };
     let a_restored_copy = PolicyRead { restored_copy: true, ..PolicyRead::never_changed() };
     for waits in [standing_at(PolicyStanding::Pending), standing_at(PolicyStanding::Held), standing_at(PolicyStanding::Conflict), standing_at(PolicyStanding::Unreadable), a_restored_copy] {
-        assert_eq!(word(seal_under(&waits, &receives, b"this hand-over", b"the image")), core_secret::words::SEAL_WAITS_FOR_POLICY, "{waits:?}");
+        assert_eq!(word(seal_under(&waits, &NO_RECORDS, &receives, b"this hand-over", b"the image")), core_secret::words::SEAL_WAITS_FOR_POLICY, "{waits:?}");
     }
     let never_changed = PolicyRead::never_changed();
     let second = PolicyRead { value: next(&default).to_value(), standing: PolicyStanding::Settled, restored_copy: false };
-    let (at_two, registration) = seal_under(&second, &receives, b"this hand-over", b"the image").expect("sealed under revision 2");
+    let (at_two, registration) = seal_under(&second, &NO_RECORDS, &receives, b"this hand-over", b"the image").expect("sealed under revision 2");
     assert_eq!(registration.epoch, 2, "the revision is the object epoch");
     let opens = |policy: &PolicyRead, sealed: &[u8]| OpenedByThisMachine(&next_home, policy).open_sealed(b"this hand-over", sealed);
     assert_eq!(opens(&second, &at_two).as_deref(), Some(&b"the image"[..]));
     assert_eq!(opens(&never_changed, &at_two), None, "revision 1 reads no capsule of epoch 2");
-    let (at_one, _) = seal_under(&never_changed, &receives, b"this hand-over", b"the image").expect("sealed under revision 1");
+    let (at_one, _) = seal_under(&never_changed, &NO_RECORDS, &receives, b"this hand-over", b"the image").expect("sealed under revision 1");
     assert_eq!(opens(&second, &at_one).as_deref(), Some(&b"the image"[..]), "revision 2 still reads epoch 1");
     let no_policy = PolicyRead { value: core_decls::setting::Value::Absent, standing: PolicyStanding::Unreadable, restored_copy: false };
     assert_eq!(opens(&no_policy, &at_one), None, "under a value that is no policy no capsule opens");

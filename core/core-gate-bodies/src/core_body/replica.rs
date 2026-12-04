@@ -34,7 +34,7 @@ use core_replica::copies::{
     SavedImage, SealForMachine, SignedFullCopyMark, TakeOut, VaultArchive, WholeView,
 };
 use core_gate_read::crypto_policy::store_registration;
-use core_secret::{FileKey, KeyHandle, Keystore, PolicyRead, PublicKey, ReceivingKey, Registration};
+use core_secret::{CapsuleContext, FileKey, KeyHandle, Keystore, PolicyRead, Protects, PublicKey, ReceivingKey, Registration};
 use core_decls::setting::Loss;
 use core_rows::store::{Batch, KindDecl, View};
 use core_vault::SignedAct;
@@ -264,14 +264,18 @@ impl<'a> SealedForItsProfile<'a> {
 impl SealForMachine for SealedForItsProfile<'_> {
     fn seal_for(&self, to: MachineId, binding: &[u8], plain: &[u8]) -> Result<Vec<u8>, Refusal> {
         let no_key = || Refusal::new(core_machine::words::NO_RECEIVING_KEY, "the machine's signed profile names no receiving key: nothing is sealed for it");
-        let (capsule, registration) = seal_under(self.policy, self.machines.receiving_key(&to).ok_or_else(no_key)?, binding, plain)?;
+        // The seal looks the machine's slot up in Machine's folded key records ITSELF and takes the active record of
+        // each part: a staged or a retired record is never chosen, and the registration names the records sealed to.
+        let receives_sealed = core_machine::PURPOSE_RECEIVES_SEALED;
+        let records = CapsuleContext { key_records: Some(self.machines), expected_slot: Some((to.0, receives_sealed.as_str())), ..CapsuleContext::between_machines(Protects::Payload) };
+        let (capsule, registration) = seal_under(self.policy, &records, self.machines.receiving_key(&to).ok_or_else(no_key)?, binding, plain)?;
         self.registered.borrow_mut().push(registration);
         Ok(capsule)
     }
 }
 
-fn seal_under(policy: &PolicyRead, key: &ReceivingKey, binding: &[u8], plain: &[u8]) -> Result<(Vec<u8>, Registration), Refusal> {
-    let (capsule, registration) = core_secret::seal_for_machine(policy, key, PURPOSE_IMAGE_FOR_NEXT_HOME, binding, plain)?.sealed()?.into_parts();
+fn seal_under(policy: &PolicyRead, records: &CapsuleContext<'_>, key: &ReceivingKey, binding: &[u8], plain: &[u8]) -> Result<(Vec<u8>, Registration), Refusal> {
+    let (capsule, registration) = core_secret::seal_for(policy, records, key, PURPOSE_IMAGE_FOR_NEXT_HOME, binding, plain)?.sealed()?.into_parts();
     Ok((capsule.into_bytes(), registration))
 }
 
@@ -365,6 +369,7 @@ mod tests {
     /// opens with that machine's keystore, for that hand-over only, and with no other machine's.
     #[test]
     fn the_image_of_a_hand_over_is_sealed_for_the_next_homes_receiving_key_alone() {
+        const NO_RECORDS: CapsuleContext<'static> = CapsuleContext::between_machines(Protects::Payload);
         use core_machine::{MachineClass, MachineRecord, MachineStanding, Residence};
         let mut bed = Bed::with_owner("ann");
         let mut next = Keystore::in_memory();
@@ -376,7 +381,7 @@ mod tests {
         let never_changed = PolicyRead::never_changed();
         assert_eq!(word(SealedForItsProfile::new(&bed.folded.machine, &never_changed).seal_for(m, b"this hand-over", b"the image")), core_machine::words::NO_RECEIVING_KEY);
         let receives = next.receiving_key().expect("the next home's receiving key");
-        let (sealed, registration) = seal_under(&never_changed, &receives, b"this hand-over", b"the image").expect("sealed for the next home");
+        let (sealed, registration) = seal_under(&never_changed, &NO_RECORDS, &receives, b"this hand-over", b"the image").expect("sealed for the next home");
         assert!(!sealed.windows(9).any(|w| w == b"the image"));
         assert_eq!((registration.epoch, registration.recipient), (1, receives.id()), "revision 1 is the object epoch of a vault whose policy never changed");
         assert_eq!(OpenedByThisMachine(&next, &never_changed).open_sealed(b"this hand-over", &sealed).as_deref(), Some(&b"the image"[..]));
