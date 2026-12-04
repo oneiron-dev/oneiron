@@ -38,7 +38,9 @@ impl DocumentId {
 
 /// A version of a document: the operations that no other operation of the version names as its cause (its
 /// frontier), sorted by value and without a repeat. The version holds them and every operation their causes
-/// reach. The empty version is the document before its first operation. A version is a pin: the text at it
+/// reach. The empty version is the document before its first operation; each edit of the old door
+/// (`core_memory::shapes::DocumentEdit`) stands in the head's line as an operation of no text of its own, caused by
+/// the edit before it, so a version names the old door's edits it was read on. A version is a pin: the text at it
 /// never changes, and once an operation of it is erased, a read at it answers that it is missing.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Version {

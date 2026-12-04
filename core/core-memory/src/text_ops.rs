@@ -3,7 +3,8 @@
 //! An operation ([`DocumentOp`]) is a row of `memory.document` under its entity's id and its own id; its id is a
 //! hash of its content, its cause, its writer and its moment ([`op_id`]), and a row whose id does not match is
 //! read as no operation. The edits written before operations (`crate::shapes::DocumentEdit`, offset splices) are
-//! the base every line starts from: their live characters get places of their own ([`legacy_base`]), and once an
+//! the base every line starts from: their live characters get places of their own ([`base_of`]), each edit a link of the head's line
+//! ([`Loaded::of`]), and once an
 //! entity holds an operation the old door's splice is written as an operation at the head (`crate::moves`), so
 //! the document has one head and one writer of it. [`fold`] is a pure function of a set of operations closed
 //! under cause, so two machines that hold the same rows read the same text, whatever order the rows came in.
@@ -91,21 +92,27 @@ fn ops_of(view: &dyn View, entity: EntityId) -> BTreeMap<OpId, DocumentOp> {
     op_rows(view, entity).into_iter().map(|(id, (_, _, row))| (id, row.op)).collect()
 }
 
-/// The characters of the edits of the old door, folded in their order, each with a place of its own: the
-/// operation id of an edit is a hash of its key, and a character's index is its index in that edit's text. A
-/// character an edit took out stays where it stood, hidden (`None`), only where an operation anchors on it
-/// (`anchored`, see [`anchors`]): that operation keeps its place whatever edit of the old door arrives later, and
-/// every other hidden place is dropped, so the base costs the live text, never every character the document held.
-/// The text is the same either way: a hidden place no run hangs on adds nothing to the fold.
-pub fn legacy_base(view: &dyn View, entity: EntityId, anchored: &BTreeSet<CharId>) -> Vec<(CharId, Option<char>)> {
+/// The edits of the old door in their order, each with its id: a hash of its key, the `op` of its characters'
+/// places and of its link in the head's line (see [`Loaded::of`]).
+fn legacy_edits(view: &dyn View, entity: EntityId) -> Vec<(OpId, DocumentEdit)> {
+    document_edits(view, entity).into_iter().map(|(key, _, edit)| (OpId::of(&[b"legacy", &key.key]), edit)).collect()
+}
+
+/// The characters of the old door's `edits`, folded in their order, each with a place of its own: the operation id of
+/// an edit is a hash of its key, and a character's index is its index in that edit's text. A character an edit took
+/// out stays where it stood, hidden (`None`), only where an operation anchors on it (`anchored`, see [`anchors`]):
+/// that operation keeps its place whatever edit of the old door arrives later, and every other hidden place is
+/// dropped, so the base costs the live text, never every character the document held. The text is the same either
+/// way: a hidden place no run hangs on adds nothing to the fold.
+fn base_of(edits: &[(OpId, DocumentEdit)], anchored: &BTreeSet<CharId>) -> Vec<(CharId, Option<char>)> {
     let mut seq: Vec<(CharId, Option<char>)> = Vec::new();
     let mut hidden = 0;
     // The index in `seq` of the shown character at `offset` (past the end: the end); hidden places stand before it.
     let index = |seq: &[(CharId, Option<char>)], hidden: usize, offset: usize| {
         if hidden == 0 { offset.min(seq.len()) } else { seq.iter().enumerate().filter(|(_, (_, c))| c.is_some()).nth(offset).map_or(seq.len(), |(i, _)| i) }
     };
-    for (key, _, edit) in document_edits(view, entity) {
-        let op = OpId::of(&[b"legacy", &key.key]);
+    for (op, edit) in edits {
+        let op = *op;
         let start = edit.offset.min(seq.len() - hidden);
         let end = start.saturating_add(edit.remove).min(seq.len() - hidden);
         let (from, to) = (index(&seq, hidden, start), index(&seq, hidden, end));
@@ -118,7 +125,7 @@ pub fn legacy_base(view: &dyn View, entity: EntityId, anchored: &BTreeSet<CharId
 }
 
 /// Every character an operation of `ops` anchors on: the hidden places of the old door's base that stay.
-pub fn anchors(ops: &BTreeMap<OpId, DocumentOp>) -> BTreeSet<CharId> {
+fn anchors(ops: &BTreeMap<OpId, DocumentOp>) -> BTreeSet<CharId> {
     ops.values().filter_map(|op| op.after).collect()
 }
 
@@ -183,12 +190,7 @@ fn line_and_waits(ops: &BTreeMap<OpId, DocumentOp>, document: DocumentId) -> Opt
     Some((frontier(ops, &all), waits))
 }
 
-/// The version a line stands at now (see [`line_and_waits`]).
-pub fn line_version(ops: &BTreeMap<OpId, DocumentOp>, document: DocumentId) -> Option<Version> {
-    line_and_waits(ops, document).map(|(version, _)| version)
-}
-
-/// [`line_version`] judged on the view: `None` also where an operation of the line waits and a cause some
+/// The version a line stands at now ([`line_and_waits`]) judged on the view: `None` also where an operation of the line waits and a cause some
 /// operation names was taken by an erase (a mark keeps its key out): a line that holds an erased operation is
 /// missing, never read without it.
 fn line_now(view: &dyn View, ops: &BTreeMap<OpId, DocumentOp>, document: DocumentId) -> Option<Version> {
@@ -330,48 +332,67 @@ pub fn fold(base: &[(CharId, Option<char>)], ops: &BTreeMap<OpId, DocumentOp>, s
 /// entity reads at its key (an erased path is missing, never an empty text).
 pub fn read_at(view: &dyn View, document: DocumentId, at: Option<&Version>) -> Option<DocumentRead> {
     entity_of(view, document)?;
-    let Loaded { ops, base } = Loaded::of(view, document.entity);
+    let loaded = Loaded::of(view, document.entity);
     let (version, waiting) = match at {
         Some(at) => (at.clone(), Vec::new()),
-        None => line_now_waiting(view, &ops, document)?,
+        None => line_now_waiting(view, &loaded.ops, document)?,
     };
-    let set = closure(&ops, &version)?;
-    let folded = fold(&base, &ops, &set)?;
+    let set = closure(&loaded.ops, &version)?;
+    let folded = loaded.fold(&loaded.ops, &set)?;
     Some(DocumentRead { text: folded.text, version, places: folded.places, skipped: folded.skipped, waiting })
 }
 
 /// The text of an entity's document at its head: the one text every read of it gives.
 pub fn head_text(view: &dyn View, entity: EntityId) -> String {
-    head_text_with(view, entity, &[])
+    Loaded::of(view, entity).head_text_with(view, entity, &[])
 }
 
-/// The head's text once `made` is written beside the operations the view gives.
-pub fn head_text_with(view: &dyn View, entity: EntityId, made: &[(OpId, OpRow)]) -> String {
-    Loaded::of(view, entity).head_text_with(view, entity, made)
-}
 
 /// One document's rows read once for a move: its operations (each row scanned and its hash checked once) and the
-/// old door's base. Every question a move asks of the document is asked of this, so one edit scans the entity's
-/// operation rows once, not once per question.
+/// old door's edits and base. Every question a move asks of the document is asked of this, so one edit scans the
+/// entity's operation rows once, not once per question.
 pub struct Loaded {
     ops: BTreeMap<OpId, DocumentOp>,
+    edits: Vec<(OpId, DocumentEdit)>,
     base: Vec<(CharId, Option<char>)>,
 }
 
 impl Loaded {
-    /// The document of `entity` as the view gives it.
+    /// The document of `entity` as the view gives it. Each edit of the old door stands among the operations as a
+    /// LINK of the head's line: no text of its own, caused by the edit before it. So a version names the old door's
+    /// edits it was read on, and a read at it folds the base of those edits alone: a pinned version's text never
+    /// changes when an edit of the old door arrives after its pin (the second reading of run 2, its HALF line).
     pub fn of(view: &dyn View, entity: EntityId) -> Loaded {
-        let ops = ops_of(view, entity);
-        let base = legacy_base(view, entity, &anchors(&ops));
-        Loaded { ops, base }
+        Loaded::with_links(view, entity, ops_of(view, entity))
     }
 
     /// The document of `entity` when an operation stands for it (a row [`op_rows`] reads as one, not any row at an
-    /// operation's key): then the document is the fold, and the old door writes one. `None` (and the old door's base
-    /// not read) when not.
+    /// operation's key, and not a link): then the document is the fold, and the old door writes one. `None` (and the
+    /// old door's base not read) when not.
     pub fn of_if_ops(view: &dyn View, entity: EntityId) -> Option<Loaded> {
         let ops = ops_of(view, entity);
-        (!ops.is_empty()).then(|| Loaded { base: legacy_base(view, entity, &anchors(&ops)), ops })
+        (!ops.is_empty()).then(|| Loaded::with_links(view, entity, ops))
+    }
+
+    fn with_links(view: &dyn View, entity: EntityId, mut ops: BTreeMap<OpId, DocumentOp>) -> Loaded {
+        let edits = legacy_edits(view, entity);
+        let base = base_of(&edits, &anchors(&ops));
+        let mut cause = Version::default();
+        for (id, _) in &edits {
+            let link = DocumentOp { document: DocumentId::head(entity), cause, after: None, insert: String::new(), delete: Vec::new(), emptied: 0, opens_fork: false };
+            ops.entry(*id).or_insert(link);
+            cause = Version::of([*id]);
+        }
+        Loaded { ops, edits, base }
+    }
+
+    /// The fold of `set` of `ops` on the base of the old door's edits `set` holds (each a link, the first ones).
+    fn fold(&self, ops: &BTreeMap<OpId, DocumentOp>, set: &BTreeSet<OpId>) -> Option<Folded> {
+        let held = self.edits.iter().filter(|(id, _)| set.contains(id)).count();
+        if held == self.edits.len() {
+            return fold(&self.base, ops, set);
+        }
+        fold(&base_of(&self.edits[..held], &anchors(&self.ops)), ops, set)
     }
 
     /// The number of places of the old door's base: its live characters and the hidden ones an operation names.
@@ -385,24 +406,26 @@ impl Loaded {
         ops
     }
 
-    /// The version `document`'s line stands at now (see [`line_version`]), judged on the view.
+    /// The version `document`'s line stands at now, judged on the view (see [`line_now`]).
     pub fn line_now(&self, view: &dyn View, document: DocumentId) -> Option<Version> {
         line_now(view, &self.ops, document)
     }
 
-    /// See [`head_text_with`].
+    /// The head's text once `made` is written beside the operations the view gives.
     pub fn head_text_with(&self, view: &dyn View, entity: EntityId, made: &[(OpId, OpRow)]) -> String {
         let ops = self.with(made);
-        let folded = line_now(view, &ops, DocumentId::head(entity)).and_then(|at| fold(&self.base, &ops, &closure(&ops, &at)?));
+        let folded = line_now(view, &ops, DocumentId::head(entity)).and_then(|at| self.fold(&ops, &closure(&ops, &at)?));
         folded.map(|f| f.text).unwrap_or_default()
     }
 
-    /// See [`version_after`].
+    /// The version of `document` once `made` is written: its line's operations, the new ones among them.
     pub fn version_after(&self, view: &dyn View, document: DocumentId, made: &[(OpId, OpRow)]) -> Option<Version> {
         line_now(view, &self.with(made), document)
     }
 
-    /// See [`folded_at`].
+    /// The fold of `at` for a write on the line `document`: refused as missing where `at` is not a version of that
+    /// line (every operation of it reached from the line as it stands: an edit of the head at a fork's version would
+    /// join the fork without an import's check) or is not here whole.
     pub fn folded_at(&self, view: &dyn View, document: DocumentId, at: &Version) -> Result<Folded, Refusal> {
         let ops = &self.ops;
         let line = closure(ops, &line_now(view, ops, document).ok_or_else(missing)?).ok_or_else(missing)?;
@@ -410,10 +433,11 @@ impl Loaded {
             return Err(missing());
         }
         let set = closure(ops, at).ok_or_else(missing)?;
-        fold(&self.base, ops, &set).ok_or_else(missing)
+        self.fold(ops, &set).ok_or_else(missing)
     }
 
-    /// See [`import_op`].
+    /// The operation that brings `at` of the line `from` into the line `into`: refused where `from` is another
+    /// entity's line, `at` is no version of `from` this view holds whole, or `into` is not open.
     pub fn import_op(&self, view: &dyn View, into: DocumentId, from: DocumentId, at: &Version, cx: &WriteContext) -> Result<(OpId, OpRow), Refusal> {
         if into.entity != from.entity {
             return Err(missing());
@@ -431,7 +455,7 @@ impl Loaded {
         Ok((op_id(&row), row))
     }
 
-    /// See [`ops_for_splice`].
+    /// The old door's splice as operations at the head: `edit`'s offset and length, read on the head as it stands.
     pub fn ops_for_splice(&self, view: &dyn View, edit: &DocumentEdit, cx: &WriteContext) -> Result<Vec<(OpId, OpRow)>, Refusal> {
         let head = DocumentId::head(edit.entity);
         let at = self.line_now(view, head).ok_or_else(no_such_row)?;
@@ -501,29 +525,6 @@ pub fn fork_op(document: DocumentId, at: &Version, cx: &WriteContext) -> (Docume
     let row = OpRow { op, writer: cx.writer, source: Source::UserStated, at: cx.at };
     let id = op_id(&row);
     (DocumentId { entity: document.entity, fork: Some(id) }, id, row)
-}
-
-/// The operation that brings `at` of the line `from` into the line `into`: refused where `from` is another
-/// entity's line, `at` is no version of `from` this view holds whole, or `into` is not open.
-pub fn import_op(view: &dyn View, into: DocumentId, from: DocumentId, at: &Version, cx: &WriteContext) -> Result<(OpId, OpRow), Refusal> {
-    Loaded::of(view, into.entity).import_op(view, into, from, at, cx)
-}
-
-/// The version of `document` once `made` is written: its line's operations, the new ones among them.
-pub fn version_after(view: &dyn View, document: DocumentId, made: &[(OpId, OpRow)]) -> Option<Version> {
-    Loaded::of(view, document.entity).version_after(view, document, made)
-}
-
-/// The fold of `at` for a write on the line `document`: refused as missing where `at` is not a version of that line
-/// (every operation of it reached from the line as it stands: an edit of the head at a fork's version would join the
-/// fork without an import's check) or is not here whole.
-pub fn folded_at(view: &dyn View, document: DocumentId, at: &Version) -> Result<Folded, Refusal> {
-    Loaded::of(view, document.entity).folded_at(view, document, at)
-}
-
-/// The old door's splice as operations at the head: `edit`'s offset and length, read on the head as it stands.
-pub fn ops_for_splice(view: &dyn View, edit: &DocumentEdit, cx: &WriteContext) -> Result<Vec<(OpId, OpRow)>, Refusal> {
-    Loaded::of(view, edit.entity).ops_for_splice(view, edit, cx)
 }
 
 /// The entity of a document, read as the view gives it.

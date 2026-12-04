@@ -343,7 +343,7 @@ fn next_edit_key(view: &dyn View, entity: EntityId, writer: Id) -> RowKey {
 /// and its lineage.
 ///
 /// ONE writable head (need G37): once the entity holds a text operation, the splice is written as operations at the
-/// head ([`crate::text_ops::ops_for_splice`]), never as an edit beside them.
+/// head ([`crate::text_ops::Loaded::ops_for_splice`]), never as an edit beside them.
 fn with_edit(batch: Batch, view: &dyn View, cx: &WriteContext, place: Place, edit: &DocumentEdit, lineage: &Lineage) -> Result<Batch, Refusal> {
     if let Some(doc) = crate::text_ops::Loaded::of_if_ops(view, edit.entity) {
         let made = doc.ops_for_splice(view, edit, cx)?;

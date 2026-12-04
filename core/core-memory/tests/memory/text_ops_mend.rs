@@ -6,7 +6,7 @@ use super::body_moves::{Vault, everyone, human, id, page_kind};
 use super::text_ops::{a_page, edit, op_rows_of, read, replace, two_machines};
 use core_memory::narrowed::{NarrowedMemory, ScopeSeal, ScopedMemory};
 use core_memory::shapes::TABLE_DOCUMENT;
-use core_memory::text_ops::{KIND_DOCUMENT_OP, OpRow, op_id, op_key, op_of_key, op_rows};
+use core_memory::text_ops::{KIND_DOCUMENT_OP, OpRow, op_id, op_key, op_of_key};
 use core_memory::*;
 use core_rows::document::{CharId, CharSpan, DocumentId, OpId, Version};
 use core_rows::memory::MemoryCalls;
@@ -72,9 +72,7 @@ fn an_unplaceable_operation_is_skipped_and_named_and_the_head_still_reads() {
     assert_eq!(head.text, "the plan holds", "the head reads without the operation that cannot be placed");
     assert_eq!(head.version, Version::of([bad]), "the version names it: a pin is a pin");
     assert_eq!(head.skipped, vec![bad], "the read names the operation it could not place");
-    let ops = op_rows(&v.view(), doc.entity).into_iter().map(|(id, (_, _, row))| (id, row.op)).collect();
-    let set = core_memory::text_ops::closure(&ops, &head.version).expect("closed");
-    let folded = core_memory::text_ops::fold(&core_memory::text_ops::legacy_base(&v.view(), doc.entity, &core_memory::text_ops::anchors(&ops)), &ops, &set).expect("the set folds");
+    let folded = core_memory::text_ops::Loaded::of(&v.view(), doc.entity).folded_at(&v.view(), doc, &head.version).expect("the set folds");
     assert_eq!(folded.skipped, vec![bad], "the fold names the operation it skipped");
     edit(&mut v, 70, doc, &head.version, vec![replace(&head, 0, 3, "a")]);
     assert_eq!(read(&v, doc, None).text, "a plan holds", "the document still takes an edit on top of it");
@@ -258,4 +256,23 @@ fn a_head_that_leaves_out_a_waiting_operation_names_it() {
     let head = read(&v, doc, None);
     assert_eq!((head.text.as_str(), head.waiting.clone()), ("the plan holds", vec![waiting]), "the older text, with the operation that waits named");
     assert!(read(&v, doc, Some(&v1)).waiting.is_empty(), "a pinned read names none");
+}
+
+/// HALF of the second reading of run 2: a pinned version's text never changes after its pin. An edit of the old door
+/// that arrives later from a machine without operations moves the head, never a version read before it.
+#[test]
+fn a_late_edit_of_the_old_door_leaves_a_pinned_version_as_it_was() {
+    let (mut a, mut b, doc) = two_machines("the heron stands");
+    let r = read(&a, doc, None);
+    let (v1, _) = edit(&mut a, 20, doc, &r.version, vec![replace(&r, 0, 3, "a")]);
+    let pinned = read(&a, doc, Some(&v1));
+    assert_eq!(pinned.text, "a heron stands");
+    let change = DocumentChange { offset: 16, remove: 0, insert: " still".into(), source: Source::UserStated, written_from: vec![] };
+    let late = edit_document(&b.view(), &page_kind(), &human(30), doc.entity, change).expect("the old door on a machine without operations");
+    b.apply(&human(30), late.clone());
+    a.apply(&human(40), op_rows_of(&late));
+    assert_eq!(read(&a, doc, Some(&v1)), pinned, "the pinned version reads as it did: its text, places and all");
+    assert_eq!(read(&a, doc, None).text, "a heron stands still", "the head takes the late edit");
+    let before_the_late_edit = read(&b, doc, None);
+    assert_eq!(before_the_late_edit.text, "the heron stands still", "the machine without operations reads its own edit");
 }
