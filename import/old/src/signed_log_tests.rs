@@ -6,7 +6,7 @@
 use ed25519_dalek::{Signer, SigningKey};
 use rmpv::Value;
 
-use crate::{ImportRefusal, OLD_LOG_KINDS, decode_old_log_entry, old_log_entry_hash};
+use crate::{ImportRefusal, OLD_LOG_KINDS, OldLogOp, decode_old_log_entry, old_log_entry_hash};
 
 const VAULT: [u8; 32] = [0x7f; 32];
 
@@ -20,13 +20,39 @@ struct Entry {
     ts: u64,
 }
 
+/// A genesis's payload as the old encoder lays it out (`op_value`, `device_value`), the device being the signer.
+fn genesis_op(signer: &SigningKey) -> Vec<(Value, Value)> {
+    let map = |entries: Vec<(&str, Value)>| Value::Map(entries.into_iter().map(|(k, v)| (Value::from(k), v)).collect());
+    vec![
+        (Value::from("kind"), Value::from("genesis")),
+        (Value::from("device"), map(vec![
+            ("key", key_value(signer)),
+            ("transport_key_binding", Value::Binary(vec![0; 32])),
+            ("attestation", map(vec![("kind", Value::from("made-up-attestation")), ("evidence", Value::Binary(vec![]))])),
+            ("tier", Value::from("software")),
+            ("roles", Value::from(0x01_u64)),
+        ])),
+        (Value::from("genesis_nonce"), Value::Binary(vec![0x42; 32])),
+        (Value::from("recovery_secret_step"), map(vec![
+            ("commitment", Value::Binary(vec![0x43; 32])),
+            ("outcome", Value::from("saved")),
+        ])),
+    ]
+}
+
+/// The bytes of a well-signed genesis (for the identity check's tests).
+pub(crate) fn genesis_bytes() -> Vec<u8> {
+    entry("genesis").bytes()
+}
+
 fn entry(kind: &str) -> Entry {
+    let signer = SigningKey::from_bytes(&[7; 32]);
     Entry {
         vault: (kind != "genesis").then_some(VAULT),
         seq: 5,
         parents: if kind == "genesis" { vec![] } else { vec![[0x11; 32], [0x22; 32]] },
-        op: vec![(Value::from("kind"), Value::from(kind))],
-        signer: SigningKey::from_bytes(&[7; 32]),
+        op: if kind == "genesis" { genesis_op(&signer) } else { vec![(Value::from("kind"), Value::from(kind))] },
+        signer,
         cosigners: vec![],
         ts: 1_700_000_000,
     }
@@ -96,13 +122,52 @@ fn frame_refused(bytes: &[u8]) -> &'static str {
 }
 
 #[test]
-fn every_one_of_the_49_kinds_is_refused_by_its_name_and_never_passed() {
+fn every_kind_but_the_genesis_is_refused_by_its_name_and_never_passed() {
     assert_eq!(OLD_LOG_KINDS.len(), 49);
-    for kind in OLD_LOG_KINDS {
+    for kind in OLD_LOG_KINDS.into_iter().filter(|kind| *kind != "genesis") {
         let answer = decode_old_log_entry(&entry(kind).bytes());
         assert_eq!(answer, Err(ImportRefusal::NotCheckedYet(format!("the old signed log's kind {kind}"))));
     }
     refused_unknown_kind();
+}
+
+#[test]
+fn a_well_signed_genesis_reads_with_its_device() {
+    let read = decode_old_log_entry(&genesis_bytes()).unwrap();
+    let signer = SigningKey::from_bytes(&[7; 32]).verifying_key().to_bytes();
+    assert_eq!(read.signer, signer);
+    let OldLogOp::Genesis { device, recovery_saved, .. } = read.op;
+    assert_eq!((device.key, device.roles, device.tier, recovery_saved), (signer, 0x01, "software", true));
+}
+
+#[test]
+fn a_genesis_payload_that_breaks_a_rule_is_refused() {
+    let edits: [(&str, fn(&mut Vec<(Value, Value)>)); 7] = [
+        ("a zero nonce", |op| op[2].1 = Value::Binary(vec![0; 32])),
+        ("an outcome not saved or dismissed", |op| {
+            let Value::Map(step) = &mut op[3].1 else { unreachable!() };
+            step[1].1 = Value::from("lost");
+        }),
+        ("roles with neither owner nor admin", |op| set_device(op, 4, Value::from(0x04_u64))),
+        ("an undefined role bit", |op| set_device(op, 4, Value::from(0x21_u64))),
+        ("an unknown tier", |op| set_device(op, 3, Value::from("made_up_tier"))),
+        ("a key of small order", |op| {
+            let mut identity = vec![0_u8; 32];
+            identity[0] = 1;
+            set_device(op, 0, Value::Map(vec![(Value::from("suite"), Value::from("ed25519")), (Value::from("public_key"), Value::Binary(identity))]));
+        }),
+        ("a key out of order", |op| op.swap(1, 2)),
+    ];
+    for (what, edit) in edits {
+        let mut genesis = entry("genesis");
+        edit(&mut genesis.op);
+        assert!(matches!(decode_old_log_entry(&genesis.bytes()), Err(ImportRefusal::OldBodyRefused { .. })), "{what}");
+    }
+}
+
+fn set_device(op: &mut [(Value, Value)], at: usize, value: Value) {
+    let Value::Map(device) = &mut op[1].1 else { unreachable!() };
+    device[at].1 = value;
 }
 
 fn refused_unknown_kind() {
@@ -113,8 +178,9 @@ fn refused_unknown_kind() {
 
 #[test]
 fn the_hash_of_a_genesis_is_the_blake3_of_its_signed_bytes() {
-    let bytes = entry("genesis").bytes();
+    let bytes = genesis_bytes();
     assert_eq!(old_log_entry_hash(&bytes), *blake3::hash(&bytes).as_bytes());
+    assert_eq!(decode_old_log_entry(&bytes).unwrap().hash, old_log_entry_hash(&bytes));
 }
 
 #[test]

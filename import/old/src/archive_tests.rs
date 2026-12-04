@@ -402,18 +402,27 @@ fn an_intent_inside_an_old_archive_stays_bytes_and_nothing_here_can_act_on_it() 
 }
 
 #[test]
-fn the_identity_check_refuses_another_vault_and_never_passes_on_the_manifests_word() {
-    use crate::{OldVaultId, check_identity};
+fn the_identity_check_holds_the_manifests_vault_against_the_genesis() {
+    use crate::{OldVaultId, check_identity, old_log_entry_hash};
     let at = place(&zip_of(&Fixture::standard().members()));
     let read = read_archive_into_new_folder(&at.source, &at.destination).unwrap();
+    let genesis = crate::signed_log_tests::genesis_bytes();
+    let vault = OldVaultId(old_log_entry_hash(&genesis));
+    let named = crate::VerifiedArchive { source_vault: Some(vault.to_hex()), ..read.clone() };
+    assert_eq!(check_identity(&named, &vault, &genesis), Ok(vault));
+    // The manifest names another vault than the one expected.
+    assert!(matches!(check_identity(&read, &vault, &genesis), Err(ImportRefusal::IdentityDisagrees { .. })));
+    // The manifest and the expectation agree, the genesis is another vault's.
     let other = OldVaultId([0x11; 32]);
-    assert_eq!(
-        check_identity(&read, &other),
-        Err(ImportRefusal::IdentityDisagrees { claimed: VAULT.to_owned(), expected: other.to_hex() })
-    );
-    assert!(matches!(check_identity(&read, &OldVaultId::from_hex(VAULT).unwrap()), Err(ImportRefusal::NotCheckedYet(_))));
+    let claims_other = crate::VerifiedArchive { source_vault: Some(other.to_hex()), ..read.clone() };
+    assert!(matches!(check_identity(&claims_other, &other, &genesis), Err(ImportRefusal::IdentityDisagrees { .. })));
+    // A genesis whose bytes changed is no genesis.
+    let mut broken = genesis.clone();
+    let last = broken.len() - 1;
+    broken[last] ^= 1;
+    assert!(check_identity(&named, &vault, &broken).is_err());
     let unnamed = crate::VerifiedArchive { source_vault: None, ..read.clone() };
-    assert!(matches!(check_identity(&unnamed, &other), Err(ImportRefusal::IdentityUnreadable(_))));
-    let upper = crate::VerifiedArchive { source_vault: Some(VAULT.to_uppercase()), ..read };
-    assert!(matches!(check_identity(&upper, &other), Err(ImportRefusal::IdentityUnreadable(_))));
+    assert!(matches!(check_identity(&unnamed, &vault, &genesis), Err(ImportRefusal::IdentityUnreadable(_))));
+    let upper = crate::VerifiedArchive { source_vault: Some(vault.to_hex().to_uppercase()), ..read };
+    assert!(matches!(check_identity(&upper, &vault, &genesis), Err(ImportRefusal::IdentityUnreadable(_))));
 }

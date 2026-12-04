@@ -1,6 +1,6 @@
 //! The identity check: the archive is the vault the person said they bring over.
 
-use crate::{ImportRefusal, VerifiedArchive};
+use crate::{ImportRefusal, OldLogOp, VerifiedArchive, decode_old_log_entry};
 
 /// An old vault's id: the 32 bytes of BLAKE3 over its signed genesis entry
 /// (crates/oneiron-authority/src/authority/log_entry_op.rs, `genesis_vault_id`). Written in an archive's manifest
@@ -33,14 +33,18 @@ impl OldVaultId {
     }
 }
 
-/// Holds that `archive` is the vault `expected`.
+/// Holds that `archive` is the vault `expected`, and answers that id.
 ///
-/// Two facts make it: the manifest the archive's members were checked against names `expected`, and the archive's
-/// signed genesis hashes to it. The first is checked here: a manifest that names no vault, or another one, is
-/// refused. The second needs the genesis entry's payload checked (the old signed log's reader holds every kind's
-/// payload as not checked yet), so an archive whose manifest agrees is still refused by that name: this check never
-/// passes on the manifest's word alone.
-pub fn check_identity(archive: &VerifiedArchive, expected: &OldVaultId) -> Result<(), ImportRefusal> {
+/// Two facts make it, both checked here: the manifest the archive's members were checked against names `expected`,
+/// and `genesis`, the bytes of the archive's first signed log entry, is a genesis whose frame, signatures and payload
+/// hold and whose hash is `expected`. A manifest that names no vault or another one, or a genesis that is not one or
+/// hashes to another id, is refused. What it can NOT do yet: find the genesis inside the archive (the reader of the
+/// archive's signed log rows comes with the join); the caller hands the bytes in.
+pub fn check_identity(
+    archive: &VerifiedArchive,
+    expected: &OldVaultId,
+    genesis: &[u8],
+) -> Result<OldVaultId, ImportRefusal> {
     let claimed = archive
         .source_vault
         .as_deref()
@@ -49,5 +53,10 @@ pub fn check_identity(archive: &VerifiedArchive, expected: &OldVaultId) -> Resul
     if claimed != *expected {
         return Err(ImportRefusal::IdentityDisagrees { claimed: claimed.to_hex(), expected: expected.to_hex() });
     }
-    Err(ImportRefusal::NotCheckedYet("the vault id derived from the archive's signed genesis".to_owned()))
+    let entry = decode_old_log_entry(genesis)?;
+    let OldLogOp::Genesis { .. } = entry.op;
+    if entry.hash != expected.0 {
+        return Err(ImportRefusal::IdentityDisagrees { claimed: OldVaultId(entry.hash).to_hex(), expected: expected.to_hex() });
+    }
+    Ok(claimed)
 }

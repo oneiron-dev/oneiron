@@ -11,9 +11,11 @@
 //! else, the bytes exactly as the old encoder writes them (shortest forms), schema 1; the parents sorted, each once,
 //! at most 32 (a frontier join names any number); at most 8 co-signers, ordered by key, none the signer; a genesis
 //! with no parent, no vault id and no co-signer, every other entry with its vault id; every signature over the
-//! pinned transcript. Then the kind's payload: no kind's payload is checked yet, so every well-formed, well-signed
-//! entry is REFUSED by its kind's name ([`ImportRefusal::NotCheckedYet`]), never passed. A P-256 signature is
-//! refused by name as well (its verifier is an outside crate this workspace does not hold yet).
+//! pinned transcript. Then the kind's payload: the genesis's is checked (`decode_op`'s genesis arm with
+//! `validate_op`: its device, nonce and recovery step); every other kind's payload is not checked yet, so a
+//! well-formed, well-signed entry of one of the other 48 kinds is REFUSED by its kind's name
+//! ([`ImportRefusal::NotCheckedYet`]), never passed. A P-256 signature is refused by name as well (its verifier is an
+//! outside crate this workspace does not hold yet).
 
 use std::io::Cursor;
 
@@ -56,10 +58,44 @@ pub fn old_log_entry_hash(bytes: &[u8]) -> [u8; 32] {
     *blake3::hash(bytes).as_bytes()
 }
 
+/// One entry of the old signed log whose frame, signatures and payload were checked. Only a genesis comes out
+/// today; an entry of another kind is refused by its name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OldLogEntry {
+    /// [`old_log_entry_hash`] of the entry's bytes; for a genesis, the vault's id.
+    pub hash: [u8; 32],
+    pub seq: u64,
+    /// The signer's Ed25519 key.
+    pub signer: [u8; 32],
+    /// Advisory, as it was: never a time to act on.
+    pub ts: u64,
+    pub op: OldLogOp,
+}
+
+/// The checked payload of an old entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OldLogOp {
+    /// `genesis`: the first device, the nonce, and the commitment to the recovery secret (saved or dismissed).
+    Genesis { device: OldDevice, genesis_nonce: [u8; 32], recovery_commitment: [u8; 32], recovery_saved: bool },
+}
+
+/// `DeviceAuthority`: an Ed25519 key, its transport binding, its attestation, tier and role bits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OldDevice {
+    pub key: [u8; 32],
+    pub transport_key_binding: [u8; 32],
+    pub attestation_kind: String,
+    pub attestation_evidence: Vec<u8>,
+    /// One of software, hardware, cloud_custodial.
+    pub tier: &'static str,
+    /// Owner 0x01, admin 0x02, agent 0x04, cloud 0x08, recovery 0x10.
+    pub roles: u16,
+}
+
 /// Reads one entry of the old signed log: the frame and its signatures as described above, then its kind's payload.
-/// Today every kind's payload is refused by name: `Err(NotCheckedYet("the old signed log's kind <name>"))` is the
-/// answer for an entry whose frame and signatures hold, and every other answer names what broke.
-pub fn decode_old_log_entry(bytes: &[u8]) -> Result<std::convert::Infallible, ImportRefusal> {
+/// A genesis whose payload holds comes out; an entry of any other kind whose frame and signatures hold is answered
+/// `Err(NotCheckedYet("the old signed log's kind <name>"))`; every other answer names what broke.
+pub fn decode_old_log_entry(bytes: &[u8]) -> Result<OldLogEntry, ImportRefusal> {
     over("an old signed log entry's bytes", bytes.len() as u64, CEILINGS.body_bytes)?;
     let mut cursor = Cursor::new(bytes);
     let value = rmpv::decode::read_value(&mut cursor).map_err(|_| refuse("entry is not valid MessagePack"))?;
@@ -87,7 +123,7 @@ pub fn decode_old_log_entry(bytes: &[u8]) -> Result<std::convert::Infallible, Im
         Value::Nil => None,
         value => Some(hash(value)?),
     };
-    field(2).as_u64().ok_or_else(|| refuse("seq must be a non-negative integer"))?;
+    let seq = field(2).as_u64().ok_or_else(|| refuse("seq must be a non-negative integer"))?;
     let Value::Array(parents) = field(3) else {
         return Err(refuse("parent_hashes must be an array"));
     };
@@ -105,7 +141,7 @@ pub fn decode_old_log_entry(bytes: &[u8]) -> Result<std::convert::Infallible, Im
         return Err(refuse("cosigns must be an array"));
     };
     let cosigns = cosigns.iter().map(signature).collect::<Result<Vec<_>, _>>()?;
-    field(7).as_u64().ok_or_else(|| refuse("ts must be a non-negative integer"))?;
+    let ts = field(7).as_u64().ok_or_else(|| refuse("ts must be a non-negative integer"))?;
 
     // `validate_shape`, the frame's part.
     if (*kind != "frontier_join" && parents.len() > MAX_PARENTS) || cosigns.len() > MAX_COSIGNS {
@@ -149,7 +185,83 @@ pub fn decode_old_log_entry(bytes: &[u8]) -> Result<std::convert::Infallible, Im
         key.verify_strict(&transcript, &Signature::from_bytes(&signed.signature))
             .map_err(|_| refuse("a signature does not verify over the entry"))?;
     }
-    Err(ImportRefusal::NotCheckedYet(format!("the old signed log's kind {kind}")))
+    let op = match *kind {
+        "genesis" => genesis(field(4))?,
+        _ => return Err(ImportRefusal::NotCheckedYet(format!("the old signed log's kind {kind}"))),
+    };
+    Ok(OldLogEntry { hash: old_log_entry_hash(bytes), seq, signer: signer.key, ts, op })
+}
+
+/// The values of a map whose keys are exactly `keys`, in this order (the encoder's order: the bytes were already
+/// held to be the encoder's own).
+fn ordered<'a, const N: usize>(value: &'a Value, keys: [&str; N], reason: &'static str) -> Result<[&'a Value; N], ImportRefusal> {
+    match value {
+        Value::Map(entries) if entries.len() == N && entries.iter().zip(keys).all(|((key, _), want)| key.as_str() == Some(want)) => {
+            let mut out = [&Value::Nil; N];
+            for (slot, (_, value)) in out.iter_mut().zip(entries) {
+                *slot = value;
+            }
+            Ok(out)
+        }
+        _ => Err(refuse(reason)),
+    }
+}
+
+/// The genesis arm of `decode_op` with its `validate_op`: a non-zero nonce, a non-zero recovery commitment, a valid
+/// device that can consent for the vault (owner or admin).
+fn genesis(op: &Value) -> Result<OldLogOp, ImportRefusal> {
+    let [_, device, nonce, recovery] =
+        ordered(op, ["kind", "device", "genesis_nonce", "recovery_secret_step"], "a genesis's keys")?;
+    let [commitment, outcome] = ordered(recovery, ["commitment", "outcome"], "a genesis's recovery step's keys")?;
+    let recovery_saved = match outcome.as_str() {
+        Some("saved") => true,
+        Some("dismissed") => false,
+        _ => return Err(refuse("a recovery step's outcome is saved or dismissed")),
+    };
+    let (genesis_nonce, recovery_commitment) = (hash(nonce)?, hash(commitment)?);
+    if genesis_nonce == [0; 32] || recovery_commitment == [0; 32] {
+        return Err(refuse("a genesis's nonce and recovery commitment are not zero"));
+    }
+    let [key, binding, attestation, tier, roles] =
+        ordered(device, ["key", "transport_key_binding", "attestation", "tier", "roles"], "a device's keys")?;
+    let [suite, public_key] = ordered(key, ["suite", "public_key"], "a device key's keys")?;
+    let key: [u8; 32] = match (suite.as_str(), public_key) {
+        (Some("ed25519"), Value::Binary(bytes)) => bytes.as_slice().try_into().map_err(|_| refuse("an Ed25519 key is 32 bytes"))?,
+        (Some("p256"), _) => return Err(ImportRefusal::NotCheckedYet("a P-256 device key of the old signed log".to_owned())),
+        _ => return Err(refuse("a device key is ed25519 or p256 with binary bytes")),
+    };
+    if VerifyingKey::from_bytes(&key).map_or(true, |key| key.is_weak()) {
+        return Err(refuse("a device key is not a strong Ed25519 point"));
+    }
+    let [attestation_kind, evidence] = ordered(attestation, ["kind", "evidence"], "an attestation's keys")?;
+    let attestation_kind = attestation_kind.as_str().filter(|kind| !kind.is_empty() && kind.len() <= 64);
+    let (Some(attestation_kind), Value::Binary(evidence)) = (attestation_kind, evidence) else {
+        return Err(refuse("an attestation is a kind of 1 to 64 bytes and binary evidence"));
+    };
+    if evidence.len() > 4096 {
+        return Err(refuse("an attestation's evidence is over 4096 bytes"));
+    }
+    let tier = ["software", "hardware", "cloud_custodial"]
+        .into_iter()
+        .find(|known| tier.as_str() == Some(known))
+        .ok_or_else(|| refuse("a tier is software, hardware or cloud_custodial"))?;
+    let roles = roles.as_u64().and_then(|roles| u16::try_from(roles).ok()).ok_or_else(|| refuse("roles are 16 bits"))?;
+    if roles == 0 || roles & !0x1F != 0 || roles & 0x03 == 0 {
+        return Err(refuse("a genesis device holds defined roles, owner or admin among them"));
+    }
+    Ok(OldLogOp::Genesis {
+        device: OldDevice {
+            key,
+            transport_key_binding: hash(binding)?,
+            attestation_kind: attestation_kind.to_owned(),
+            attestation_evidence: evidence.clone(),
+            tier,
+            roles,
+        },
+        genesis_nonce,
+        recovery_commitment,
+        recovery_saved,
+    })
 }
 
 /// One Ed25519 signature of an entry.
