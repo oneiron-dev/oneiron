@@ -3,12 +3,13 @@
 //! host put before each request, as an honest organ does.
 
 use super::{BUDGET_SETTING, gone, grant, handles_beyond_the_first_three, organ, pinned};
+use core_pack::words::ORGAN_FRAME;
 use core_pack_api::ContentHash;
-use host_node::child::{CHILD_ENDED, CHILD_OUT_OF_BUDGET, CHILD_REVOKED, ChildBudget, ChildPolicy, ChildSpec, Fence, LANDLOCK_FENCE, PROCESS_FENCE, Supervisor};
+use host_node::child::{CHILD_ENDED, CHILD_REVOKED, ChildBudget, ChildPolicy, ChildSpec, Fence, LANDLOCK_FENCE, PROCESS_FENCE, Supervisor};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The Python of a child that reads one request (its tag is the first 16 bytes) and answers with that tag.
 pub(super) const ASK: &str = "import os, sys\n\
@@ -142,12 +143,12 @@ fn an_answer_to_a_request_not_asked_ends_the_child() {
 fn frames_that_carry_nothing_end_the_child_at_once() {
     let empty = python("ask()\nwhile True:\n    sys.stdout.buffer.write(b'\\0\\0\\0\\0\\1' * 4096)\n");
     let supervisor = Supervisor::new(vec![empty.clone()], vec![Fence::process()]);
-    let budget = ChildBudget { step: Duration::from_secs(3), answer_bytes: 1 << 20, frame_bytes: 4096, setting: BUDGET_SETTING };
-    let mut lease = supervisor.start(&ChildSpec { budget, ..organ(&empty, "a", 3_000, 1 << 20) }).expect("the pinned build starts");
-    let (pid, began) = (lease.process_id(), Instant::now());
+    let budget = ChildBudget { step: Duration::from_secs(20), answer_bytes: 1 << 20, frame_bytes: 4096, setting: BUDGET_SETTING };
+    let mut lease = supervisor.start(&ChildSpec { budget, ..organ(&empty, "a", 20_000, 1 << 20) }).expect("the pinned build starts");
+    let pid = lease.process_id();
     let refusal = lease.step(REQUEST).expect_err("frames that carry nothing are no answer");
-    assert_ne!(refusal.word, CHILD_OUT_OF_BUDGET, "ended at the first empty frame, not at the step's end: {refusal:?}");
-    assert!(began.elapsed() < Duration::from_secs(2) && gone(pid));
+    assert_eq!(refusal.word, ORGAN_FRAME, "ended at the first empty frame, not at the step's end: {refusal:?}");
+    assert!(gone(pid));
 }
 
 /// The door of a revoke against starts on other threads, whatever order they meet in: once the revoke returns, every
