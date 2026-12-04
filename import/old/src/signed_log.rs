@@ -43,9 +43,10 @@ pub const OLD_LOG_KINDS: [&str; 49] = [
 ];
 
 /// The kinds whose payload this reader checks; every other kind of [`OLD_LOG_KINDS`] is refused by its name.
-pub const CHECKED_LOG_KINDS: [&str; 13] = [
+pub const CHECKED_LOG_KINDS: [&str; 15] = [
     "genesis", "slip_revoke", "slip_consume", "slip_grant_revoke", "removal_archive_consume", "enroll_device",
     "revoke_device", "rotate_key", "re_root", "bind_actor", "rebind_actor", "revoke_actor", "device_succession",
+    "origin_cut", "home_node_pick",
 ];
 
 /// The kinds of an owner act, by their name on disk (`OwnerActKind::as_str` of
@@ -137,6 +138,11 @@ pub enum OldLogOp {
     /// The owner's own act that `successor` takes over client `client` of `machine` from the device whose key was
     /// `device_key`; the act's target is the id the old engine derives from the client and that key.
     DeviceSuccession { act: OldOwnerAct, machine: OldEntityId, client: u64, device_key: [u8; 32], successor: OldEntityId },
+    /// The owner's own act that cuts repository `repo` at `epoch` (not zero) to the single writer `writer`; the act's
+    /// target is the id the old engine derives from the repository.
+    OriginCut { act: OldOwnerAct, machine: OldEntityId, repo: [u8; 32], epoch: u64, writer: OldEntityId },
+    /// The owner's own pick of the vault's home node (`None`: no pick; never node 0); the act's target is the vault.
+    HomeNodePick { act: OldOwnerAct, machine: OldEntityId, node_id: Option<u64> },
 }
 
 /// `OwnerAct`: one act of an owner, as the op that carries it records it. Read as it was; nothing here acts on it.
@@ -267,7 +273,7 @@ pub fn decode_old_log_entry(bytes: &[u8]) -> Result<OldLogEntry, ImportRefusal> 
             return Err(refuse("a signature does not verify over the entry"));
         }
     }
-    let op = payload(kind, field(4))?;
+    let op = payload(kind, field(4), vault_id)?;
     Ok(OldLogEntry { hash: old_log_entry_hash(bytes), seq, signer: signer.key, ts, op })
 }
 
@@ -286,8 +292,9 @@ fn ordered<'a, const N: usize>(value: &'a Value, keys: [&str; N], reason: &'stat
     }
 }
 
-/// `decode_op` and `validate_op` for the kinds of [`CHECKED_LOG_KINDS`]; any other kind is refused by its name.
-fn payload(kind: &str, op: &Value) -> Result<OldLogOp, ImportRefusal> {
+/// `decode_op` and `validate_op` for the kinds of [`CHECKED_LOG_KINDS`], with the payload's part of `validate_entry`
+/// (`vault_id` is the entry's); any other kind is refused by its name.
+fn payload(kind: &str, op: &Value, vault_id: Option<[u8; 32]>) -> Result<OldLogOp, ImportRefusal> {
     let shape = "the op's keys are not its kind's keys in the encoder's order";
     let nonzero = |value: &Value| hash(value).and_then(|id| if id == [0; 32] { Err(refuse("an id of the op is zero")) } else { Ok(id) });
     Ok(match kind {
@@ -371,11 +378,29 @@ fn payload(kind: &str, op: &Value) -> Result<OldLogOp, ImportRefusal> {
             let act = owner_act(act)?;
             let client = client.as_u64().filter(|client| *client != 0).ok_or_else(|| refuse("a succession's client is not zero"))?;
             let device_key = hash(device_key)?;
-            let target = derived_id("oneiron/device-succession-target/v1", &[&client.to_le_bytes(), &device_key]);
-            if act.act != kind || act.agent.is_some() || act.answer.is_some() || act.target != target {
-                return Err(refuse("a succession carries the owner's own act on the client's derived id"));
-            }
+            owners_own_act(&act, kind, derived_id("oneiron/device-succession-target/v1", &[&client.to_le_bytes(), &device_key]))?;
             OldLogOp::DeviceSuccession { act, machine: lower_hex_id(machine)?, client, device_key, successor: lower_hex_id(successor)? }
+        }
+        "origin_cut" => {
+            // crates/oneiron-authority/src/authority/origin_cut.rs: `decode_origin_cut`, `validate`, `validate_entry`.
+            let [_, act, machine, repo, epoch, writer] = ordered(op, ["kind", "act", "machine", "repo", "epoch", "writer"], shape)?;
+            let (act, repo) = (owner_act(act)?, hash(repo)?);
+            let epoch = epoch.as_u64().filter(|epoch| *epoch != 0).ok_or_else(|| refuse("an origin cut's epoch is not zero"))?;
+            owners_own_act(&act, kind, derived_id("oneiron/origin-cut-target/v1", &[&repo]))?;
+            OldLogOp::OriginCut { act, machine: lower_hex_id(machine)?, repo, epoch, writer: lower_hex_id(writer)? }
+        }
+        "home_node_pick" => {
+            // crates/oneiron-authority/src/authority/home_pick.rs: the target is the vault's id read as an entity id
+            // (`authority_log_entity_id_from_hash`: its first 16 bytes, not a sentinel).
+            let [_, act, machine, node_id] = ordered(op, ["kind", "act", "machine", "node_id"], shape)?;
+            let node_id = match node_id {
+                Value::Nil => None,
+                node_id => Some(node_id.as_u64().filter(|node| *node != 0).ok_or_else(|| refuse("a home node is not node 0"))?),
+            };
+            let vault = vault_id.and_then(|id| OldEntityId::from_bytes(id[..16].try_into().ok()?));
+            let act = owner_act(act)?;
+            owners_own_act(&act, kind, vault.ok_or_else(|| refuse("the vault's id is no entity id"))?)?;
+            OldLogOp::HomeNodePick { act, machine: lower_hex_id(machine)?, node_id }
         }
         _ => return Err(ImportRefusal::NotCheckedYet(format!("the old signed log's kind {kind}"))),
     })
@@ -418,6 +443,15 @@ fn owner_act(value: &Value) -> Result<OldOwnerAct, ImportRefusal> {
         seen: hash(seen)?,
         answer: optional(answer)?,
     })
+}
+
+/// The rule of a kind that carries the owner's own act (`validate` and `validate_carried`): by the owner, answering no
+/// ask, of this kind, on this target.
+fn owners_own_act(act: &OldOwnerAct, kind: &str, target: OldEntityId) -> Result<(), ImportRefusal> {
+    if act.act != kind || act.agent.is_some() || act.answer.is_some() || act.target != target {
+        return Err(refuse("the op carries no owner's own act of its kind on its target"));
+    }
+    Ok(())
 }
 
 /// `EntityId::derive` of crates/oneiron-contracts/src/entity_id.rs: BLAKE3 in derive-key mode under `domain`, each

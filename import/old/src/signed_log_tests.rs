@@ -492,3 +492,49 @@ fn a_device_succession_carries_the_owners_own_act_on_the_clients_derived_id() {
         assert!(matches!(succession(act, client), Err(ImportRefusal::OldBodyRefused { .. })), "break {at}");
     }
 }
+
+/// `EntityId::derive` of the old engine, written out: BLAKE3 derive-key under `domain`, each part with its length.
+fn derived_hex(domain: &str, parts: &[&[u8]]) -> String {
+    let mut hasher = blake3::Hasher::new_derive_key(domain);
+    for part in parts {
+        hasher.update(&(part.len() as u64).to_le_bytes());
+        hasher.update(part);
+    }
+    let mut id = hasher.finalize().as_bytes()[..16].to_vec();
+    id[6] = (id[6] & 0x0F) | 0x80;
+    id[8] = (id[8] & 0x3F) | 0x80;
+    id.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[test]
+fn an_origin_cut_and_a_home_node_pick_carry_the_owners_own_act_on_their_target() {
+    let repo = [0x55_u8; 32];
+    let cut_target = derived_hex("oneiron/origin-cut-target/v1", &[&repo]);
+    let cut = |act: &str, target: &str, epoch: u64| {
+        with_op("origin_cut", vec![
+            ("act", map(owner_act_entries(act, target))),
+            ("machine", Value::from("7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d")),
+            ("repo", Value::Binary(repo.to_vec())),
+            ("epoch", Value::from(epoch)),
+            ("writer", Value::from("7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e")),
+        ])
+    };
+    assert!(matches!(cut("origin_cut", &cut_target, 2), Ok(OldLogOp::OriginCut { epoch: 2, .. })));
+    assert!(matches!(cut("origin_cut", &cut_target, 0), Err(ImportRefusal::OldBodyRefused { .. })));
+    assert!(matches!(cut("origin_cut", "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c", 2), Err(ImportRefusal::OldBodyRefused { .. })));
+    assert!(matches!(cut("home_node_pick", &cut_target, 2), Err(ImportRefusal::OldBodyRefused { .. })));
+
+    // A home node pick's target is the entry's vault id read as an entity id: its first 16 bytes.
+    let vault_target: String = VAULT[..16].iter().map(|byte| format!("{byte:02x}")).collect();
+    let pick = |target: &str, node: Value| {
+        with_op("home_node_pick", vec![
+            ("act", map(owner_act_entries("home_node_pick", target))),
+            ("machine", Value::from("7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d")),
+            ("node_id", node),
+        ])
+    };
+    assert!(matches!(pick(&vault_target, Value::from(4)), Ok(OldLogOp::HomeNodePick { node_id: Some(4), .. })));
+    assert!(matches!(pick(&vault_target, Value::Nil), Ok(OldLogOp::HomeNodePick { node_id: None, .. })));
+    assert!(matches!(pick(&vault_target, Value::from(0)), Err(ImportRefusal::OldBodyRefused { .. })));
+    assert!(matches!(pick(&cut_target, Value::from(4)), Err(ImportRefusal::OldBodyRefused { .. })));
+}
