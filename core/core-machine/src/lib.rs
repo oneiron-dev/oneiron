@@ -69,6 +69,8 @@ mod tests_full_copy_survives_two_moments;
 mod tests_key_records;
 #[cfg(test)]
 mod tests_key_records_second_run;
+#[cfg(test)]
+mod tests_active_set;
 
 pub use acts::{ACT_KINDS, Answer, AnswerProof, END_KINDS, Handed, JobEnded, MachineFold, STANDING_MACHINE, SignerProves, ends, fold_act};
 pub use hand_over::NextHome;

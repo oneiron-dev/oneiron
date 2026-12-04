@@ -426,6 +426,27 @@ impl MachinePart {
     }
 }
 
+/// Machine's folded key records as a seal asks them (Secret's seam for the inventory): the ACTIVE record of each
+/// algorithm of a recipient's purpose, each with its id, what it states and its public bytes. A staged record, one
+/// that only opens and a retired one are never answered, so a sender cannot choose them; a machine that is not in
+/// answers nothing; a record whose key travels as a digest answers nothing until its bytes are fetched. Two kinds
+/// of recipient that share an id are answered together, which the seal refuses as no one set. It gives ids and
+/// public bytes and can NOT reach a private half.
+impl core_secret::ActiveKeyRecords for MachinePart {
+    fn active_set(&self, recipient: Id, purpose: &str) -> Vec<core_secret::HandedKeyRecord<'_>> {
+        let of_the_slot = self.key_records.slots.iter().filter(|(slot, _)| slot.recipient.id == recipient && slot.purpose.as_str() == purpose);
+        of_the_slot
+            .filter(|(slot, _)| slot.recipient.role != RecipientRole::Machine || self.is_in(&MachineId(slot.recipient.id)))
+            .filter_map(|(slot, facts)| {
+                let active = facts.records().find(|record| record.state == KeyRecordState::Active)?.id;
+                let (stated, _) = facts.published.get(&active)?;
+                let KeyMaterial::Bytes(public) = &stated.material else { return None };
+                Some(core_secret::HandedKeyRecord { id: active.0, recipient, purpose: stated.purpose.as_str(), algorithm: slot.algorithm, public })
+            })
+            .collect()
+    }
+}
+
 /// The draft of `machine.key_record_published`: the record enters staged. Signed by the trust
 /// path of the recipient's kind ([`RecipientRole`]).
 pub fn key_record_draft(stated: &KeyStated) -> ActDraft {
