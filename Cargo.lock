@@ -1898,6 +1898,7 @@ name = "host-node"
 version = "0.0.1"
 dependencies = [
  "core-base",
+ "core-checkin",
  "core-gate",
  "core-grant",
  "core-machine",
@@ -3801,6 +3802,24 @@ dependencies = [
  "sha2 0.10.9",
  "url",
  "x509-cert",
+]
+
+[[package]]
+name = "pack-dreamer"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-memory",
+ "core-pack",
+ "core-pack-api",
+ "core-schedule",
+ "core-setting",
+ "core-vault",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
 ]
 
 [[package]]
