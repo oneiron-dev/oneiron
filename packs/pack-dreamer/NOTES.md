@@ -2,7 +2,7 @@
 
 ## The three numbers
 - Lines of Rust: 630 of code (`src/lib.rs` 354, `src/declaration.rs` 161, `src/model.rs` 115) and 643 of tests
-  (`src/tests.rs` 224, `tests/dreamer/main.rs` 419). Beside them 640 lines of text in twelve files (the Dreamer's
+  (`src/tests.rs` 224, `tests/dreamer/main.rs` 419). Beside them 641 lines of text in twelve files (the Dreamer's
   definition, nine recipes, two programs). They stand for 23,303 old lines marked REWRITE (the table below); none is
   carried as a body.
 - `cargo check -p pack-dreamer` after a one-line edit, on the builders' machine under load: 0.32 s and 0.43 s (a
