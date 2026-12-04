@@ -1,0 +1,25 @@
+[package]
+name = "import-old"
+description = "The reader of the bytes today's engine wrote: an old vault's archive comes over into a new folder, checked, its source untouched."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Outside the core (brief 25, `import/old/`): no core crate, pack or host names this crate, and it names none of them.
+# It reads old bytes and writes a new folder; it dispatches nothing it reads (it has no crate that could).
+[package.metadata.order]
+layer = "import"
+
+[dependencies]
+blake3 = { workspace = true }
+# The old recipes' SHA-256 (crates/oneiron-fingerprint/Cargo.toml: sha2 0.10), at the version already in the lock.
+sha2 = "=0.10.9"
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+# The whole-vault archive is a ZIP of deflated members (crates/oneiron/src/batch/export/archive_project.rs), read as
+# the workspace already reads an import archive (zip 0.6.6, deflate only).
+zip = { version = "=0.6.6", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
