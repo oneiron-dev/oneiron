@@ -22,7 +22,8 @@
 //! START with the same request starts a new guest under a NEW instance (an old instance, kept or journalled, reaches
 //! nothing), and each import is asked again at the same step. The Gate keeps the FIRST answer given at each step of
 //! a START while the vault is open and until the act ends for good: a re-run's RESUME at that step hands the guest
-//! that first answer whatever the re-run answers (a `DoneNotAtHand` or a read that changed during the hold), and an
+//! that first answer whatever the re-run answers (a `DoneNotAtHand` or a read that changed during the hold; a refusal,
+//! which is no effect, stands only until another answer is given at its step), and an
 //! import that is not the one first asked at its step ends the guest ([`REPLAY_DIVERGED`]) before the caller answers
 //! it. A RESUME answers one import by its instance and step: any other is refused [`STEP_NOT_WAITING`].
 //!

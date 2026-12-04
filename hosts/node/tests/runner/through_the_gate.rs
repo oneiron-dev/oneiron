@@ -34,6 +34,8 @@ enum Do {
     StartFlips,
     /// RESUMEs the last import with the output `run-<n>`, n the number of this body's run.
     Answer,
+    /// RESUMEs the last import refused in the body's first run, else as [`Do::Answer`].
+    RefuseOnFirstRunElseAnswer,
     /// RESUMEs the last instance at `step` (a step the guest may not wait on), output `run-<n>`.
     AnswerAt { step: u32 },
     /// RESUMEs a made-up instance at step 1.
@@ -170,8 +172,12 @@ impl CompiledBody for Body {
                     let start = RunnerStart::new(guest, b"in".to_vec(), fence, vec![SEARCH]);
                     last = call(runner::START, start.encode(), &mut seen).or(last);
                 }
-                Do::Answer => {
-                    let resume = last.as_ref().and_then(|step| step.resume_with(ImportAnswer::Answered { output: output.clone() })).expect("a guest waits");
+                Do::Answer | Do::RefuseOnFirstRunElseAnswer => {
+                    let answer = match does {
+                        Do::RefuseOnFirstRunElseAnswer if run == 1 => ImportAnswer::Refused { word: Name::new("guests.import_refused") },
+                        _ => ImportAnswer::Answered { output: output.clone() },
+                    };
+                    let resume = last.as_ref().and_then(|step| step.resume_with(answer)).expect("a guest waits");
                     last = call(runner::RESUME, resume.encode(), &mut seen).or(last);
                 }
                 Do::AnswerAt { step } => last = call(runner::RESUME, resume(instance(&last), step), &mut seen).or(last),
@@ -317,6 +323,25 @@ fn a_guest_never_outlives_the_run_of_its_act() {
     let seen = act(&m, &mut host, "left waiting", &plan(vec![Do::Start, Do::Start])).expect("done");
     assert!(seen.iter().all(|s| matches!(step(s), RunnerStep::Import { .. })), "two guests waited while the body ran: {seen:?}");
     assert_eq!(guests.in_the_runner.load(Ordering::SeqCst), 0, "none waits after the act answered");
+}
+
+/// The replay rule's one exception: a refusal is no effect, so a re-run that answers a step the first run refused
+/// hands the guest its own answer (a Grant given since, say); a later step that then differs ends the guest, as in
+/// any replay that diverges.
+#[test]
+fn a_refused_first_answer_gives_way_to_the_answer_of_a_rerun() {
+    // Each plan in a vault of its own: the body's first run is the act's first run.
+    let twice = |plan: &Plan| {
+        let (m, guests) = (Machine::new(), Arc::new(Guests::default()));
+        let mut host = installed(&m, &guests);
+        assert_eq!(act(&m, &mut host, "refused first", plan), Err(Name::new("guests.first_run_refused")));
+        act(&m, &mut host, "refused first", plan).expect("done")
+    };
+    let does = vec![Do::Start, Do::RefuseOnFirstRunElseAnswer, Do::RefuseOnFirstRun];
+    let seen = twice(&Plan { code: "import code.tool.search\ndone".into(), does: does.clone() });
+    assert_eq!(step(&seen[1]), RunnerStep::Done { output: b"run-2".to_vec() }, "the re-run's answer, not the first run's refusal");
+    let seen = twice(&plan(does));
+    assert_eq!(step(&seen[1]), RunnerStep::Trapped { word: runner::REPLAY_DIVERGED }, "the guest asked step 2 otherwise: {seen:?}");
 }
 
 /// The door of a replay that diverges: when the same act runs again and its guest asks at a step another import or

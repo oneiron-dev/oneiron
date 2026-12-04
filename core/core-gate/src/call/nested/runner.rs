@@ -43,7 +43,8 @@ struct Binding {
     instance: RunnerInstance,
     /// The step the live guest waits on; `None` when no guest of this slot waits.
     waits: Option<u32>,
-    /// The first import asked (its digest with its arguments) and the first answer given, at each step.
+    /// The first import asked (its digest with its arguments) and the first answer given, at each step (a refusal
+    /// only until another answer is given there).
     steps: BTreeMap<u32, (Id, Option<ImportAnswer>)>,
 }
 
@@ -134,8 +135,14 @@ impl GateCalls<'_> {
             if binding.waits != Some(resume.step) {
                 return Err(not_waiting("the guest waits on another step, or on none"));
             }
-            // The first answer at the step stands: a replay hands it again, whatever the re-run answered.
-            let kept = binding.steps.get_mut(&resume.step).map(|(_, answer)| answer.get_or_insert_with(|| resume.import_answer.clone()).clone());
+            // The first answer at the step stands: a replay hands it again, whatever the re-run answered. A refusal is
+            // no effect and stands only until another answer comes: a later step that then differs is ended by `after`.
+            let kept = binding.steps.get_mut(&resume.step).map(|(_, answer)| {
+                if matches!(answer, None | Some(ImportAnswer::Refused { .. })) {
+                    *answer = Some(resume.import_answer.clone());
+                }
+                answer.clone().expect("set above")
+            });
             binding.waits = None;
             let resume = RunnerResume { import_answer: kept.unwrap_or(resume.import_answer), ..resume };
             (handle, local.resume(act, &resume))
