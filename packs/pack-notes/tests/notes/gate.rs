@@ -9,9 +9,9 @@ fn find(words: &str) -> FindArgs {
     FindArgs { words: words.into(), kind: None, count: None }
 }
 
-/// Sentence 1.
+/// Sentence 1, without "as the first version of its document": a body is given no version today (G37-DOOR).
 #[test]
-fn notes_create_writes_one_note_with_its_text_as_the_first_version_of_its_document_and_notes_find_finds_it_by_a_word_of_its_body_and_a_second_and_a_third_note_in_the_same_place_land_too() {
+fn notes_create_writes_one_note_with_its_text_and_calls_no_model_and_no_other_pack_and_notes_find_finds_it_by_a_word_of_its_body_and_a_second_and_a_third_note_in_the_same_place_land_too() {
     let mut vault = vault();
     let (output, receipt) = proofs_host::done(vault.owner_answer(verbs::CREATE, &a_note("observation", "Garden", "the heirloom tomatoes ripen in august"), home()), &verbs::CREATE);
     let first = proofs_host::decode::<pack_notes::forms::Created>(&output).note;

@@ -57,7 +57,7 @@ pub mod names {
     pub const CARRIED: Name = Name::new("artifacts.form.carried");
     pub const FILE_MADE: Name = Name::new("artifacts.form.file_made");
     pub const PINNED: Name = Name::new("artifacts.form.pinned");
-    /// A job's verb and the entry that hears take the core's own frame and answer a count (`u64`).
+    /// A job's verb takes the core's own frame and answers a count (`u64`).
     pub const CORE_FRAME: Name = Name::new("notes.form.core_frame");
     pub const COUNTED: Name = Name::new("notes.form.counted");
 }
@@ -215,14 +215,16 @@ pub struct CitationView {
     pub stale: bool,
     /// The anchor no longer maps onto the text.
     pub drifted: bool,
-    /// How sure the least sure cited claim is, in thousandths; none for a hidden citation.
+    /// How sure the least sure cited claim is as read now, in thousandths; none for a hidden citation and where a
+    /// cited claim states no sureness (Memory's claim states none today: always none). Never a made-up number.
     pub confidence: Option<u16>,
     /// The cited claims; empty for a hidden citation.
     pub claims: Vec<ClaimNamed>,
 }
 
-/// What `notes.brief.view` answers: the note, its text, and each citation resolved now through the reader's view.
-/// A note with no citation reads the same way.
+/// What `notes.brief.view` answers for a live note, and `notes.archived.view` (the recorded read) for an archived
+/// one: the note, its text, and each citation resolved now through the reader's view. A note with no citation
+/// reads the same way. `notes.brief.view` of an archived note ends in `notes.archived`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BriefView {
     pub note: NoteSeen,
