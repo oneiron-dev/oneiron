@@ -216,7 +216,11 @@ fn opened_with_pages(f: &Folders, start: crate::open::Start, t: u64) -> crate::G
 }
 
 fn with_pages(f: &Folders) -> crate::Gate {
-    let mut gate = opened_with_pages(f, crate::open::Start::OwnersKey, 1_000);
+    install_pages(opened_with_pages(f, crate::open::Start::OwnersKey, 1_000))
+}
+
+/// Installs `pages` and `inks` by the Owner's `pack.install` and brings them into force by the tick.
+fn install_pages(mut gate: crate::Gate) -> crate::Gate {
     let me = owner(&gate);
     for (n, pack) in [PAGES, INKS].into_iter().enumerate() {
         done(call_raw(&mut gate, me, &format!("install {pack}"), "pack.install", declaration(pack).encode(), vault_place(), at(3_300 + n as u64)));
