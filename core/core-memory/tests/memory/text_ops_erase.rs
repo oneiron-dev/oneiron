@@ -5,6 +5,7 @@ use super::body_moves::{everyone, human, page_kind};
 use super::text_ops::{a_page, edit, op_rows_of, read, replace, two_machines};
 use core_memory::shapes::TABLE_DOCUMENT;
 use core_memory::*;
+use core_memory::shapes::{Writer, WriterClass};
 use core_rows::memory::Query;
 use core_rows::store::{Batch, RowKey, View};
 
@@ -69,4 +70,34 @@ fn a_write_at_a_pin_on_a_place_a_later_old_door_edit_took_out_is_found_at_once()
     assert!(read(&a, doc, None).text.contains("quiet"), "the head holds the words");
     let found = plain_search(&a.view(), &everyone(), &Query { words: Some("quiet".into()), limit: 5, ..Query::default() });
     assert!(found.iter().any(|f| f.hit.row == entity_key(doc.entity)), "the write's index entry holds the words it wrote");
+}
+
+/// A writer other than the pages' own whose old-door edit at a number the pages' writer also used sorts BEFORE that
+/// writer's edit: an edit made by a machine that is behind lands in the middle of the old door's order.
+fn a_writer_sorting_first(entity: EntityId, number: u64) -> WriteContext {
+    let own = core_memory::shapes::document_key(entity, number, super::body_moves::id("alder"));
+    let names = ["birch", "cedar", "elm", "fir", "oak", "pine", "rowan", "willow"];
+    let name = names.into_iter().find(|n| core_memory::shapes::document_key(entity, number, super::body_moves::id(n)).key < own.key).expect("one of eight sorts first");
+    WriteContext { writer: Writer { id: super::body_moves::id(name), class: WriterClass::Human }, at: core_rows::scope::Moment(30) }
+}
+
+/// HALF of the reading of run 3: a version pinned on A (an edit of the old door, then an operation) reads as it did
+/// after an edit of the old door that B made behind A arrives and sorts before A's edit.
+#[test]
+fn a_late_old_door_edit_in_the_middle_of_the_order_leaves_a_pin_as_it_was() {
+    let (mut a, mut b, doc) = two_machines("the heron stands");
+    let on_a = edit_document(&a.view(), &page_kind(), &human(20), doc.entity, DocumentChange { offset: 16, remove: 0, insert: " still".into(), source: Source::UserStated, written_from: vec![] }).expect("A's edit of the old door");
+    a.apply(&human(20), on_a);
+    let r = read(&a, doc, None);
+    let (v1, _) = edit(&mut a, 21, doc, &r.version, vec![replace(&r, 0, 3, "a")]);
+    let pinned = read(&a, doc, Some(&v1));
+    assert_eq!(pinned.text, "a heron stands still");
+
+    let cx = a_writer_sorting_first(doc.entity, 1);
+    let late = edit_document(&b.view(), &page_kind(), &cx, doc.entity, DocumentChange { offset: 0, remove: 0, insert: "see ".into(), source: Source::UserStated, written_from: vec![] }).expect("B's edit, behind A");
+    b.apply(&cx, late.clone());
+    a.apply(&human(40), op_rows_of(&late));
+    assert_eq!(read(&a, doc, Some(&v1)), pinned, "the pinned version reads as it did: its text, places and all");
+    let head = read(&a, doc, None).text;
+    assert!(head.contains("see ") && head.contains("still"), "the head takes the late edit beside its own: {head:?}");
 }
