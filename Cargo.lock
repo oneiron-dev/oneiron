@@ -1854,6 +1854,7 @@ name = "host-node"
 version = "0.0.1"
 dependencies = [
  "core-base",
+ "core-checkin",
  "core-gate",
  "core-grant",
  "core-machine",
