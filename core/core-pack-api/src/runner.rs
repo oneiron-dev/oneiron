@@ -82,6 +82,10 @@ pub const GUEST_NOT_STAGED: Name = Name::new("gate.runner_guest_not_staged");
 /// arguments than the guest of the same START asked there first: the replay cannot go on, and the caller is never
 /// handed that import (a second effect the first run never asked for).
 pub const REPLAY_DIVERGED: Name = Name::new("gate.runner_replay_diverged");
+/// The fence of a guest that runs in an interpreter compiled into the host ([`InProgramFence`]), the name a host
+/// hands its in-program interpreter in under and a [`RunnerStart`] asks for. The core names no interpreter for it: a
+/// host that hands in none under this name runs nothing behind it ([`RunnerStep::Trapped`] with its word).
+pub const FENCE_IN_PROGRAM: Name = Name::new("sandbox.fence.in_program");
 /// The word of [`ImportAnswer::DoneNotAtHand`] for [`AnswerNotAtHand::NotKept`].
 pub const ANSWER_NOT_KEPT: Name = Name::new("gate.runner_answer_not_kept");
 /// The word of [`ImportAnswer::DoneNotAtHand`] for [`AnswerNotAtHand::Withheld`].
@@ -140,7 +144,7 @@ impl RunnerInstance {
 ///
 /// ```text
 /// let guest = ContentHash(core.stage_blob(&code)?.0); // the bytes this act staged, by their plain hash
-/// let start = RunnerStart::new(guest, input, Name::new("sandbox.fence.in_program"), vec![Name::new("code.tool.search")]);
+/// let start = RunnerStart::new(guest, input, runner::FENCE_IN_PROGRAM, vec![Name::new("code.tool.search")]);
 /// let call = PortCall::new(runner::PORT, runner::START);
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -318,7 +322,7 @@ pub trait InProgramGuest: Send {
 ///
 /// ```text
 /// impl InProgramFence for MyInterpreter { fn load(&self, code: &[u8], input: &[u8], fuel: &mut u64) -> Result<Box<dyn InProgramGuest>, Name> { .. } }
-/// let runner = host_node::runner::Runner::new(vec![(Name::new("sandbox.fence.in_program"), Arc::new(MyInterpreter))])?;
+/// let runner = host_node::runner::Runner::new(vec![(runner::FENCE_IN_PROGRAM, Arc::new(MyInterpreter))])?;
 /// ```
 pub trait InProgramFence: Send + Sync {
     /// A guest of `code` with `input`; the word when the code is no program of this interpreter. The load is part of
