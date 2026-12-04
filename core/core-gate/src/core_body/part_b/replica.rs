@@ -128,8 +128,9 @@ impl Gate {
     /// key it receives sealed things with (`machine.receiving_key`, card T26: until then nothing can be sealed for
     /// it, the hand-over's image included) and the ML-DSA-87 key its receipts are signed with
     /// (`machine.signing_key_pinned`: until then another machine judges its receipts by the classical key alone).
-    /// The private halves never leave this machine's keystore. A host calls it ONCE on each machine: neither key is
-    /// replaced by a second statement (Machine's fold), and what a second call answers is proved by no test.
+    /// The private halves never leave this machine's keystore. A host calls it once on each machine; called again
+    /// it states the same two keys again, which changes nothing (the same records, the same pin). It can NOT
+    /// replace a key: a new receiving key is a new generation of the machine's key records.
     pub fn state_this_machines_keys(&mut self, times: Times) -> Result<(), Refusal> {
         let me = MachineId(self.machine);
         let key = machine_key_here(&self.keystore, &self.folded.machine, me)?;

@@ -40,6 +40,14 @@ fn a_receipt_that_travels_is_judged_on_the_other_machine_by_the_signers_trusted_
     let of_b_on_a = judged(&a, m);
     assert!(!of_b_on_a.is_empty() && of_b_on_a.iter().all(|judged| *judged == ReceiptJudged::By(dual)), "B's receipts on A: {of_b_on_a:?}");
 
+    // Stated a second time, the same keys change nothing: the same pin and the same receiving key stand on A, and
+    // nothing either machine sends is refused (`in_step` asserts it).
+    let (pin_before, key_before) = (a.folded.machine.signing_keys_of(&m), a.folded.machine.active_receiving_key(&m).ok());
+    b.gate.state_this_machines_keys(at(4_200)).unwrap_or_else(|r| panic!("B states the same keys again: {r}"));
+    in_step(&mut a, &mut b.gate, 4_300);
+    assert!(pin_before.is_some() && key_before.is_some());
+    assert_eq!((a.folded.machine.signing_keys_of(&m), a.folded.machine.active_receiving_key(&m).ok()), (pin_before, key_before));
+
     // The doors, on A, with B's trusted pins.
     let view = a.store.snapshot();
     let receipts: Vec<_> = every_receipt(&view).into_iter().filter(|receipt| receipt.machine == m.0 && crate::commit::read_receipt_signature(&view, &receipt.id).is_some()).collect();
