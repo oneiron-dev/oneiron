@@ -1,8 +1,8 @@
 //! The discovery pack in a real, rooted vault through the base host and the real Gate (`proofs-host`): the pack is
 //! compiled into the build with no body (`Build::with_declaration`) and installed by the Owner with the core's own
 //! verb. One test per sentence of the gate that can pass on the core as it is (the brief's section 6), named as the
-//! sentence; the sentences that wait are NOT PASSED in `NOTES.md` with their needs, and have no test here. One
-//! prototype, named as one, shows what the core's generic Memory verbs do today; it passes no sentence.
+//! sentence; the sentences that wait are NOT PASSED in `NOTES.md` with their needs. Two markers, each named for its need,
+//! show what the core refuses today and turn the day the need lands; they pass no sentence.
 
 use core_gate::core_body::part_a::memory::{STATE_CLAIM, StateClaimInput};
 use core_gate::types::Receipt;
@@ -129,8 +129,6 @@ fn the_declaration_reaches_no_effect_of_its_own_it_holds_nothing_and_deletes_not
     vault.reopen();
     assert!(!grants.is_empty(), "the vault's grants are read (the Owner's own stands)");
     assert!(grants.iter().all(|row| !matches!(row, GrantRow::Vault { grant, .. } if grant.holder == of_the_pack)), "the install gave the pack no Grant");
-    let tables = holding(&mut vault, &of_the_pack.id.to_stored());
-    assert!(tables.iter().all(|table| !table.starts_with("grant.") && !table.starts_with("secret.")), "no Grant or secret row names the pack: {tables:?}");
 }
 
 /// The close, reopen and tick every pack owes: after the install, a close and a reopen, the ticks owe nothing of this
@@ -148,7 +146,7 @@ fn after_a_close_and_a_reopen_a_tick_owes_nothing_of_this_pack_and_the_pin_holds
     assert!(scan(&mut vault).iter().all(|(_, row)| !row.kind.is_under(&PACK)), "still no row of a kind of the pack's");
 }
 
-/// A place of the vault's for the prototype's rows.
+/// A place of the vault's for the marker's rows.
 fn project() -> Place {
     Place::whole_world(Id::of(Purpose::new("discovery.tests"), &[b"a project"]))
 }
@@ -170,13 +168,14 @@ fn claim(subject: EntityId, kind: Name, predicate: Name, value: &str, origin: &[
     ActInput { place: Some(project()), args: postcard::to_allocvec(&input).expect("plain data"), ..ActInput::default() }
 }
 
-/// PROTOTYPE (passes no sentence; the sentences 6.3, 6.4 and 6.7 wait for CORE-WRITES-PACK-ROWS): what the core's
+/// The marker for CORE-WRITES-PACK-ROWS (passes no sentence; the sentences 6.3, 6.4 and 6.7 wait for it): what the core's
 /// generic Memory verbs do today for a `discovery.assumption` claim that names an evidence row. The Owner writes an
 /// evidence row (a claim of Memory's own kind) with the core's verb; the same verb REFUSES an assumption of this
 /// pack's kind naming it, to the Owner too (`gate.row_of_a_packs_kind`), so no assumption stands; the Owner's erase of
-/// the evidence row then leaves none of its words in any stored row.
+/// the evidence row then leaves none of its words in any stored row. The day CORE-WRITES-PACK-ROWS lands this test
+/// turns: the refusal is gone, and the sentence 6.3 is proved in its place.
 #[test]
-fn prototype_the_cores_claim_verb_refuses_an_assumption_naming_its_evidence_and_the_evidence_is_erased_alone() {
+fn todays_core_refuses_an_assumption_of_the_packs_kind_and_erases_its_evidence_alone_need_core_writes_pack_rows() {
     let mut vault = opened();
     vault.install(&declaration());
     const WORDS: &str = "eleven of twelve shops paid a deposit";

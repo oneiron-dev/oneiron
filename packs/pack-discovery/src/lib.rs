@@ -41,11 +41,13 @@ pub mod predicates {
     pub mod assumption {
         use core_pack_api::base::register::Name;
         pub const UNTESTED: Name = Name::new("discovery.assumption.untested");
+        // NEED[CORE-WRITES-PACK-ROWS]: SUPPORTED, REFUTED and ALL are used by the first test that writes a graded assumption.
         pub const SUPPORTED: Name = Name::new("discovery.assumption.supported");
         pub const REFUTED: Name = Name::new("discovery.assumption.refuted");
         pub const ALL: [Name; 3] = [UNTESTED, SUPPORTED, REFUTED];
     }
     /// The three calls.
+    // NEED[CORE-WRITES-PACK-ROWS]: used by the first test that writes a person's call (the gate's sentence 4).
     pub mod call {
         use core_pack_api::base::register::Name;
         pub const FIT: Name = Name::new("discovery.call.fit");
@@ -86,7 +88,9 @@ pub mod jobs {
     pub const WATCH: Name = Name::new("discovery.watch");
     /// The verb it calls when due: `agent-dispatch`'s wake (`WakeArgs` in, `Woken` out), under the armer's power.
     // NAMES[agent-dispatch]: `dispatch.wake`, as its published names give it.
+    // NEED[G22]: used by the watch's declaration the day a job can name the verb it calls and run for its armer.
     pub const CALLS: Name = Name::new("dispatch.wake");
     /// The skill the woken agent runs.
+    // NEED[G22]: handed to the woken agent by the watch's call, the day the watch is declared.
     pub const SKILL: &str = "market-watch";
 }
