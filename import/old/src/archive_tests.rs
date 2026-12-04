@@ -505,7 +505,23 @@ fn as_zip64(archive: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn an_archive_with_the_old_writers_zip64_end_is_read_as_the_same_archive() {
+fn the_old_writers_own_zip64_end_passes_the_end_records_check() {
+    // Past 65,535 members the old writer (zip 0.6.6, `large_file(true)`) ends the archive with a ZIP64 end record and
+    // its locator. Such an archive, written by that writer, gets past the end records and the directory: it is
+    // refused only later, for its members (here: no manifest first).
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Stored).large_file(true);
+    for at in 0..65_536_u32 {
+        out.start_file(format!("files/{at:064x}"), options).unwrap();
+    }
+    let archive = out.finish().unwrap().into_inner();
+    assert_eq!(le(&archive, archive.len() - 42, 4), 0x0706_4b50, "the writer wrote no ZIP64 locator");
+    let refused = refused_with_nothing_written(&archive);
+    assert!(matches!(refused, ImportRefusal::OutOfOrder { position: 0, .. }), "{refused:?}");
+}
+
+#[test]
+fn an_archive_with_a_zip64_end_in_the_old_writers_layout_is_read_as_the_same_archive() {
     let fixture = Fixture::standard();
     let plain = place(&zip_of(&fixture.members()));
     let zip64 = place(&as_zip64(&zip_of(&fixture.members())));

@@ -36,7 +36,8 @@ pub const FILES_DIR: &str = "files/";
 pub struct Ceilings {
     /// Bytes of the archive file.
     pub archive_bytes: u64,
-    /// Bytes of the ZIP's central directory, which the ZIP reader parses whole before any member is read.
+    /// Bytes of the ZIP's central directory, which the ZIP reader parses whole before any member is read (into a few
+    /// times its bytes in memory).
     pub directory_bytes: u64,
     /// Members of the ZIP (the manifest, the record files and the attached files together).
     pub members: u64,
@@ -64,7 +65,7 @@ pub struct Ceilings {
 /// more is refused before its bytes are read.
 pub const CEILINGS: Ceilings = Ceilings {
     archive_bytes: 1 << 40,
-    directory_bytes: 1 << 30,
+    directory_bytes: 512 << 20,
     members: 1 << 22,
     name_bytes: 255,
     manifest_bytes: 256 << 20,
@@ -413,7 +414,7 @@ fn check_directory_end(file: &mut File, length: u64, ceilings: &Ceilings) -> Res
     if start.checked_add(bytes) != Some(directory_end) {
         return Err(refuse("the directory does not end where its end records begin"));
     }
-    if entries * CENTRAL_HEADER > bytes {
+    if entries.saturating_mul(CENTRAL_HEADER) > bytes {
         return Err(refuse("more entries are declared than the directory's bytes can hold"));
     }
     Ok(())
