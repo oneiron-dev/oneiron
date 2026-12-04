@@ -162,7 +162,7 @@ the artifact's erase, and stays (with its other versions) after the erase of one
   without its bytes (G108).
 - A masked reader: what a reader from outside is shown of a file with secret marks, and a pick judged on shown words
   only (requests ART-N1, ART-N2).
-- A pointer to a tree of files (`Pinned::Tree`): refused `artifacts.form_refused`; the code kinds' pack brings it.
+- ~~A pointer to a tree of files~~: built in the core wave (below, "A pinned tree is read").
 - A serve by a pinned version, and a read of which pointers an artifact has: no verb of the brief names them.
 - The binding of a thread to a turn of a conversation (old `anchored_annotation/conversation.rs`): the old
   conversation store is replaced and no brief names its successor's row.
@@ -227,3 +227,39 @@ Calls that may be held, and the rows each names in `ActInput::binds` (the cover 
 - OWED by a caller, and not checked by this pack: a call that names no row is still held and applied under the yes
   as its rows then stand (the Gate does not fold the rows a held verb reads into its ask). The body's own guards
   stay: the pointer must still name the version expected, and the pointer's row must be the one read.
+
+## A pinned tree is read, and the tier answers another pack (the core wave, Sat 5 Dec 2026)
+
+The chief's item ARTIFACTS-PINNED-TREE: the pack `app-runtime` reads an app's handler and manifest from the
+artifact's pinned tree and admits a caller as the pointer's tier says. Every published verb and form stays byte for
+byte; what was added is new verbs, a sixth operation of the port, a kind and a word.
+
+- `artifacts.publish` and `artifacts.repoint` of a version whose filler pins `Pinned::Tree` now write the pointer:
+  each path is judged as the old route judged a path (`check_artifact_path`: relative, normalized, at most
+  `PATH_BYTES_CEILING` bytes) and named once; each entry's bytes are asked of the filler with the new operation
+  `artifacts.kind.entry`, staged, and must be exactly the bytes the tree names (`artifacts.filler_unreadable`, and
+  nothing written, otherwise). The entries live in a row of the new kind `artifacts.pointer_tree` at the pointer's
+  key then `/t`, which uses every entry's bytes, is written from the same row as its pointer and goes with it (an
+  erase of that row, an unpublish, a repoint to a file). The pointer's own row names the tree by the hash of its
+  entries' form and their summed length, with no name or media type, and uses no bytes.
+- `artifacts.tree.read`: one entry by its path, at a pointer (judged by the tier, as the serve judges, from the
+  pinned bytes) or at a version (judged as `artifacts.read` judges, from the filler, hash and length checked). The
+  path is judged first. Every miss is the one word `artifacts.no_tree_entry`. No verb lists a tree.
+- `artifacts.admits`: whether the pointer's stored tier lets the proved actor through; `false` for a pointer that is
+  not there or not let through. The serve and both new verbs share one judgement (`lets_through`).
+- `artifacts.serve` of a pointer to a tree, for a reader the tier lets through, is refused `artifacts.form_refused`
+  and names `artifacts.tree.read`; every other reader gets `artifacts.not_published`, as before.
+
+| Sentence of the item | Test |
+|---|---|
+| an entry of a pinned tree read by its owner | `an_entry_of_a_pinned_tree_is_read_by_its_owner_at_the_pointer_and_at_the_version_with_the_hash_and_length_of_the_whole_entry` |
+| a member under each of the three tiers; without the power at the place; with it at another place | `a_member_reads_an_entry_of_a_pinned_tree_only_as_its_tier_says_and_neither_without_the_power_nor_with_it_at_another_place` |
+| one answer for "not there" | `a_path_not_in_the_tree_a_tree_the_caller_may_not_read_and_an_artifact_that_is_not_there_are_one_answer` |
+| the tier's read for the same callers | `the_tiers_answer_for_another_pack_admits_exactly_the_callers_its_tier_lets_through_and_tells_nothing_more` |
+| after a close and a reopen, the same answers | `after_a_close_and_a_reopen_a_pinned_trees_entries_and_the_tiers_answers_are_the_same` |
+| an erase takes the tree's bytes (scan) | `an_erase_of_the_artifact_takes_the_pinned_trees_row_and_every_entrys_bytes_with_the_body_switched_off` |
+
+Numbers on the builders' machine: Rust added 223 lines of code (src), 224 of tests; `test_change.py pack-artifacts`
+109 passed in 88.2 s (build 85.5 s under a shared load, run 2.6 s). Not built, with the reason: the `Link` and
+`Public` tiers (G8, G16; a publish still refuses them `artifacts.tier_not_built`); a count bound on a tree's entries
+beyond the act's own large-bytes bound (the old route kept none we could find in the minutes of this run).
