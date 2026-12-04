@@ -123,12 +123,15 @@ test: the pack has none).
   declared with the jobs: nine cadences and the two keys of a reader's digest.
 - `dreamer.weave.longest_ms` is the brief's name and type: an Int of milliseconds (a day), declared today and read
   by `weave.md`. It is no cadence map. The weave's job has its own trigger behind `// NEED[G22]` (a fixed day, the
-  key's default): a job whose period is read from an Int key is G22's to give.
+  key's default): a job whose period is read from an Int key is G22's to give. UNTIL THEN a value of the key below
+  a day changes nothing (the job fires once a day), and a value above it is kept by the recipe's own check.
 - AN UNREADABLE ROW reads as the key's `strictest`. For the two keys whose default acts that is the careful value:
   `dreamer.cleanup.mode` reads as `dreamer.cleanup.list_first` (archive nothing) and `dreamer.resident.dreaming`
   as `dreamer.resident.off` (no dream, no paid call); the defaults stay today's. The definition's rule 1 reads a
   value that names none of the key's values the same way. Test:
-  `an_unreadable_row_of_the_cleanup_mode_lists_first_and_of_a_residents_dreaming_is_off`.
+  `the_strictest_of_the_cleanup_mode_is_list_first_and_of_a_residents_dreaming_is_off_and_the_defaults_stay`
+  (it reads the declared values and the three texts; that the core reads an unreadable row as `strictest` is the
+  core's promise and is not proved again here).
 - From the brief's section 2 ("today's values"): the wrap time 180,000 ms, the landing 15,000 ms, the planned spend
   400,000, a child's reserve 8,000, one turn, 128 spans, 16 partitions, 50 records, one hour quiet, 5 in a hundred.
   NOT READ FROM THE OLD FILES: the old code ships these in three JSON files

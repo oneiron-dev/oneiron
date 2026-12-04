@@ -311,11 +311,12 @@ fn tasks_finish_is_named_only_by_the_rule_that_finishes_a_task_given_to_the_drea
     assert!(!agent::CALLS.iter().any(|(verb, _, _)| ["tasks.cancel", "tasks.answer", "tasks.fail", "tasks.redo"].contains(verb)), "no other verb that ends a task is in the Grant");
 }
 
-/// An unreadable row of a key reads as the key's `strictest`: for the two keys whose default acts, that is the careful
+/// The core reads an unreadable row of a key as the key's declared `strictest` (its promise, not proved again here):
+/// this test reads the declared values. For the two keys whose default acts, `strictest` is the careful
 /// value (list first and archive nothing; no dream and no paid call), and the defaults stay today's. The definition
 /// reads a value that names none of the key's values the same way.
 #[test]
-fn an_unreadable_row_of_the_cleanup_mode_lists_first_and_of_a_residents_dreaming_is_off() {
+fn the_strictest_of_the_cleanup_mode_is_list_first_and_of_a_residents_dreaming_is_off_and_the_defaults_stay() {
     let d = declaration();
     let key = |name: &Name| d.keys.iter().find(|k| k.name == *name).expect("declared");
     let (cleanup, dreaming) = (key(&keys::CLEANUP_MODE), key(&keys::RESIDENT_DREAMING));
@@ -326,6 +327,8 @@ fn an_unreadable_row_of_the_cleanup_mode_lists_first_and_of_a_residents_dreaming
     assert_eq!(key(&keys::SUGGEST_ON).strictest, Value::Bool(false));
     let definition = one_line(texts().into_iter().find(|(path, _)| *path == files::DREAMER).expect("the definition").1);
     assert!(definition.contains("`dreamer.cleanup.mode` as `dreamer.cleanup.list_first`") && definition.contains("`dreamer.resident.dreaming` as `dreamer.resident.off`"), "the definition reads an unknown value of the two keys as the careful one");
+    let text_of = |file: &str| one_line(texts().into_iter().find(|(path, _)| *path == file).expect("a pinned file").1);
+    assert!(text_of(files::CLEANUP).contains("Any other value reads as `dreamer.cleanup.list_first`") && text_of(files::RESIDENT).contains("Any other value reads as `dreamer.resident.off`"), "and so do the two files that read the keys");
 }
 
 /// The weave's longest wait is the brief's name and type: an Int of milliseconds, a day by default, read by the

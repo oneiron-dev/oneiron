@@ -131,7 +131,8 @@ fn declared_keys() -> Vec<KeyDecl> {
 }
 
 /// The ten jobs and the keys their declarations alone read, ready for the day G22 lands. Eight fire at their cadence
-/// key and the weave at its own trigger (below), all nine on the home machine, and may be taken again; when late each runs once and counts on from now (`Late::Run`, the
+/// key and the weave at its own trigger (below), all nine on the home machine, and may be taken again; when late
+/// each runs once and counts on from now (`Late::Run`, the
 /// default). The resident's is armed once for each resident whose dreaming is not off, by the Owner or the resident
 /// under the power of the job's own name, and fires on the machine where it was armed. When due each calls
 /// [`jobs::CALLS`]: the target verb and its input are G22's to declare (`JobDecl` names neither today). The build

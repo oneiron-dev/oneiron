@@ -15,7 +15,7 @@ hides a row, keeps it whole and comes back by `memory.restore`.
 2. Read each candidate again right before its archive; one that no longer passes its test is left alone.
 3. At `dreamer.cleanup.act_and_report`: archive each with `memory.archive`, then write ONE note for the whole run
    with the key of every archived row in its field `archived`. At `dreamer.cleanup.list_first`: archive nothing;
-   write the note with the list, for the owner first.
+   write the note with the list, for the owner first. Any other value reads as `dreamer.cleanup.list_first`.
 4. End.
 
 ## Cases (old `vault_cleanup/mod.rs`, `tripwire.rs`, `person_provenance.rs`, `scan.rs`, `retention.rs`)

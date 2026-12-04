@@ -154,7 +154,8 @@ pub mod keys {
     pub const REMINDER_WORDING_BYTES: Name = Name::new("dreamer.stewardship.reminder.wording_bytes");
 }
 
-/// The keys that a job's declaration alone reads: nine cadences (the weave's job has its own trigger), and the two keys of a reader's digest (the job
+/// The keys that a job's declaration alone reads: nine cadences (the weave's job has its own trigger), and the two
+/// keys of a reader's digest (the job
 /// armed for one reader reads them).
 // NEED[G22]: declared with the ten jobs, the day a bodyless pack's job may name the verb it calls.
 pub mod cadence_keys {

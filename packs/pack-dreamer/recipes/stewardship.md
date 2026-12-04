@@ -52,7 +52,8 @@ do not call it. Nothing is sent before the owner's yes, and the send is the send
     failure and nothing is parked for it.
 11. A promise an agent owes is no message: wake that agent, never yourself, with `dispatch.wake`, the due
     commitment as the cause. One cause is one wake: a second call for the same agent and commitment answers the
-    first, so a promise that stays due wakes its agent once, however often this wake runs.
+    first, so a promise that stays due wakes its agent once, however often this wake runs. A promise you owe
+    yourself gets no wake: name it in the note as due.
 12. A draft proposes a delivery; it does not restate the obligation: which commitment, which phase and when it is
     due are read from the commitment, never written anew by you.
 13. The reminder quotes the promise's own words from its pinned source and nothing else: at most
