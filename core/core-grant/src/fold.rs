@@ -41,6 +41,12 @@ pub mod act_kinds {
     pub const GUEST_GIVE: Name = Name::new("grant.act.guest_give");
     pub const GUEST_TAKE_BACK: Name = Name::new("grant.act.guest_take_back");
     pub const PACT_END: Name = Name::new("grant.act.pact_end");
+    /// The two-Owner moves of a pact (need G52; `crate::pact`).
+    pub const PACT_OFFER: Name = Name::new("grant.act.pact_offer");
+    pub const PACT_MATCH: Name = Name::new("grant.act.pact_match");
+    pub const PACT_NARROW: Name = Name::new("grant.act.pact_narrow");
+    pub const PACT_RESIGN: Name = Name::new("grant.act.pact_resign");
+    pub const PACT_END_V2: Name = Name::new("grant.act.pact_end_v2");
     /// "approve once" landing on the pass of the ask that was answered: the pass's id is the ask's
     /// ([`crate::pass::pass_of_ask`]), so one ask carries at most one pass (second pass, item 7).
     pub const PASS_MAKE_FOR_ASK: Name = Name::new("grant.act.pass_make_for_ask");
@@ -64,6 +70,11 @@ pub const ACT_KINDS: &[Name] = &[
     act_kinds::GUEST_TAKE_BACK,
     act_kinds::PACT_END,
     act_kinds::PASS_MAKE_FOR_ASK,
+    act_kinds::PACT_OFFER,
+    act_kinds::PACT_MATCH,
+    act_kinds::PACT_NARROW,
+    act_kinds::PACT_RESIGN,
+    act_kinds::PACT_END_V2,
 ];
 
 // --- Payloads -----------------------------------------------------------------------------------
@@ -712,7 +723,7 @@ fn refuse(word: Name, why: impl Into<String>) -> Refusal {
     Refusal::new(word, why)
 }
 
-fn signer(d: &Decided) -> Result<PersonId, Refusal> {
+pub(crate) fn signer(d: &Decided) -> Result<PersonId, Refusal> {
     d.signer.ok_or_else(|| d.unsigned.clone().unwrap_or_else(signer_unknown))
 }
 
@@ -735,7 +746,7 @@ fn holds_a_key(person: &PersonId, people: &PeoplePart, d: &Decided) -> bool {
 
 /// The part on which the signer's authority for this act is judged: as the act's own ancestors
 /// knew it ([`GrantPart::as_known`]), never as folded so far; on one machine, the part itself.
-fn authority<'a>(part: &'a GrantPart, d: &Decided) -> std::borrow::Cow<'a, GrantPart> {
+pub(crate) fn authority<'a>(part: &'a GrantPart, d: &Decided) -> std::borrow::Cow<'a, GrantPart> {
     match d.history {
         History::Ancestors(known) => std::borrow::Cow::Owned(part.as_known(known)),
         History::Linear => std::borrow::Cow::Borrowed(part),
@@ -792,6 +803,16 @@ pub(crate) fn apply(
         guest_take_back(part, decode(bytes)?, d, people)
     } else if *kind == k::PACT_END {
         pact_end(part, decode(bytes)?, d, people)
+    } else if *kind == k::PACT_OFFER {
+        crate::pact::offer(part, decode(bytes)?, d, people)
+    } else if *kind == k::PACT_MATCH {
+        crate::pact::sign(part, decode(bytes)?, d, people, true)
+    } else if *kind == k::PACT_RESIGN {
+        crate::pact::sign(part, decode(bytes)?, d, people, false)
+    } else if *kind == k::PACT_NARROW {
+        crate::pact::narrow(part, decode(bytes)?, d, people)
+    } else if *kind == k::PACT_END_V2 {
+        crate::pact::end(part, decode(bytes)?, d, people)
     } else {
         Err(refuse(words::NOT_A_KIND_OF_GRANT, format!("{kind} is not one of Grant's kinds of signed act")))
     }
@@ -1460,7 +1481,7 @@ fn pact_make(part: &mut GrantPart, p: PactMake, d: &Decided, people: &PeoplePart
         return Err(refuse(words::OWNER_ONLY, "only an Owner makes a pact with another vault"));
     }
     let id = PactId::of(&[&d.seed.to_stored()]);
-    part.pacts.insert(id, Pact { id, peer_vault: p.peer_vault, made_by: by, standing: true, guests: BTreeMap::new() });
+    part.pacts.insert(id, Pact { id, peer_vault: p.peer_vault, made_by: by, standing: true, guests: BTreeMap::new(), moves: Default::default() });
     Ok(())
 }
 
@@ -1503,6 +1524,9 @@ fn pact_end(part: &mut GrantPart, p: PactEnd, d: &Decided, people: &PeoplePart) 
     let pact = part.pacts.get_mut(&p.pact).ok_or_else(|| refuse(words::UNKNOWN_PACT, "no such pact"))?;
     if !is_owner && pact.made_by != by {
         return Err(refuse(words::NOT_YOURS_TO_TAKE_BACK, "an Owner of the host vault ends a pact"));
+    }
+    if !pact.moves.is_empty() {
+        crate::pact::end_by_owner(pact);
     }
     pact.standing = false;
     for g in pact.guests.values_mut().filter(|g| g.state == GrantState::Standing) {

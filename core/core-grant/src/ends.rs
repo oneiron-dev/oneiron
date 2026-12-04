@@ -56,7 +56,7 @@ pub(crate) fn standing_ended_by(kind: &Name) -> Option<Name> {
 
 /// THE ONE MAPPING of Grant's ending kinds: the kind, the standing it ends, and the reader of
 /// which Grant, pass, guest Grant or pact one act of it ends.
-const ENDING_KINDS: [(Name, Name, fn(&[u8]) -> Option<Ends>); 7] = {
+const ENDING_KINDS: [(Name, Name, fn(&[u8]) -> Option<Ends>); 8] = {
     use crate::rule::standing;
     use act_kinds as k;
     [
@@ -69,6 +69,7 @@ const ENDING_KINDS: [(Name, Name, fn(&[u8]) -> Option<Ends>); 7] = {
         (k::PASS_END, standing::PASS, |p| fold::decode::<PassEnd>(p).ok().map(|e| Ends::Pass(e.pass))),
         (k::GUEST_TAKE_BACK, standing::GUEST, |p| fold::decode::<GuestTakeBack>(p).ok().map(|g| Ends::Guest { pact: g.pact, grant: g.grant })),
         (k::PACT_END, standing::PACT, |p| fold::decode::<PactEnd>(p).ok().map(|e| Ends::Pact(e.pact))),
+        (k::PACT_END_V2, standing::PACT, |p| fold::decode::<crate::pact::PactEndV2>(p).ok().map(|e| Ends::Pact(e.ending.pact))),
     ]
 };
 

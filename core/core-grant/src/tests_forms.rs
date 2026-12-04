@@ -30,7 +30,7 @@ fn gr29_every_body_of_grants_rows_reads_back_from_either_writer_by_the_one_reade
     reads_back(RowKey::by_id(TABLE_GRANT, own.id.0), KIND_GRANT, &GrantRow::OwnData { grant: own, state: GrantState::Ended });
     let pass = Pass::make(PassId::of(&[b"p"]), bob, crate::role_table::powers::READ, Reach::Vault, id("effect"), id("machine"), None, None).expect("a pass");
     reads_back(RowKey::by_id(TABLE_PASS, pass.id.0), KIND_PASS, &pass);
-    let pact = Pact { id: PactId::of(&[b"pact"]), peer_vault: id("another vault"), made_by: alice, standing: true, guests: BTreeMap::new() };
+    let pact = Pact { id: PactId::of(&[b"pact"]), peer_vault: id("another vault"), made_by: alice, standing: true, guests: BTreeMap::new(), moves: Default::default() };
     reads_back(RowKey::by_id(TABLE_GUEST, pact.id.0), KIND_GUEST, &pact);
     let nonce = SpentNonce { proof: id("proof"), nonce: id("nonce"), request: id("request"), machine: id("machine") };
     let key = nonce_key(nonce.proof, nonce.nonce);
