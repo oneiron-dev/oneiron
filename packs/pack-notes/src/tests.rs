@@ -40,8 +40,10 @@ fn the_declaration_pins_the_same_twice_and_every_undo_and_every_job_names_a_decl
     for job in &d.jobs {
         assert!(d.verbs.iter().any(|v| v.name == job.name) && d.grant_asked.powers.contains(&job.name), "the job {} is a verb and a power the pack asks for", job.name);
     }
-    // Every key is NORMAL (the brief's ruling), and no verb of the pack is one-way but the seal.
+    // Every key is NORMAL (the brief's ruling).
     assert!(d.keys.iter().all(|key| key.set_by.is_normal()));
+    // No job deletes: the pack asks for no power to delete or erase a row of Memory's.
+    assert!(d.grant_asked.powers.iter().all(|power| !matches!(power.as_str(), "memory.delete" | "memory.delete_own" | "memory.erase")), "{:?}", d.grant_asked.powers);
 }
 
 /// A view of one row, for the hook: the seal's row of one note, or nothing.
@@ -67,8 +69,8 @@ fn fix_2401_an_edit_of_a_sealed_notes_head_is_stopped_and_an_edit_of_its_fork_an
     let (sealed, open) = (id(10), id(11));
     let view = Rows(vec![(hangs_on(kinds::SEAL, sealed, "/seal"), a_row(kinds::SEAL, Vec::new()))]);
     let anchor = |document| Anchor { document, version: Version::default(), from: TextCursor { after: None }, to: TextCursor { after: None }, quote: String::new(), quote_hash: [0; 32] };
-    let edit = |document: DocumentId, edits: usize| HookPoint { verb: leans_on::DOCUMENTS_EDIT, phase: Phase::Before, args: postcard::to_allocvec(&EditArgs { document, edits: (0..edits).map(|_| AnchoredEdit { placement: Placement::InsertAfterAnchor, anchor: anchor(document), text: "more".into() }).collect() }).expect("plain data"), result: None };
-    let whole = |entity| HookPoint { verb: leans_on::DOCUMENTS_WRITE_WHOLE, phase: Phase::Before, args: postcard::to_allocvec(&WriteWholeArgs { entity: EntityId(entity), base: None, text: "all new".into(), reason: None }).expect("plain data"), result: None };
+    let edit = |document: DocumentId, edits: usize| HookPoint { verb: leans_on::DOCUMENTS_EDIT, phase: Phase::Before, args: postcard::to_allocvec(&EditArgs { document, edits: (0..edits).map(|_| AnchoredEdit { placement: Placement::InsertAfterAnchor, anchor: anchor(document), text: "more".into() }).collect(), sources: Vec::new() }).expect("plain data"), result: None };
+    let whole = |entity| HookPoint { verb: leans_on::DOCUMENTS_WRITE_WHOLE, phase: Phase::Before, args: postcard::to_allocvec(&WriteWholeArgs { entity: EntityId(entity), base: None, text: "all new".into(), reason: None, sources: Vec::new() }).expect("plain data"), result: None };
     let head = |entity| DocumentId::head(EntityId(entity));
     let fork = DocumentId { entity: EntityId(sealed), fork: Some(OpId::of(&[b"a fork"])) };
     let stopped = |point: &HookPoint| matches!(sealed_head(&view, point), HookOutcome::Skip { .. });

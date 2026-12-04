@@ -2,7 +2,7 @@
 //! freezes the head and its version once; a later change lands on a fork (FIX 2401). A hook writes nothing and
 //! opens no fork: it stops the edit of a sealed note's head and names the verbs that open one.
 // CHOICE[NOTE-4] a note is edited with `documents.edit`; this pack adds no `notes.edit`.
-// NAMES[document-editing]: the two input forms, copied field for field from its names.
+// NAMES[document-editing]: the two input forms, copied field for field from the second issue of its names.
 
 use super::note::hangs_on;
 use crate::kinds;
@@ -10,7 +10,7 @@ use crate::leans_on::{DOCUMENTS_EDIT, DOCUMENTS_WRITE_WHOLE};
 use crate::note_lifecycle::{SealedHeadAnswer, sealed_head_answer};
 use core_pack_api::document::{DocumentId, TextCursor, Version};
 use core_pack_api::rows::memory::EntityId;
-use core_pack_api::rows::store::View;
+use core_pack_api::rows::store::{RowKey, View};
 use core_pack_api::{HookOutcome, HookPoint};
 use serde::{Deserialize, Serialize};
 
@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 pub struct EditArgs {
     pub document: DocumentId,
     pub edits: Vec<AnchoredEdit>,
+    pub sources: Vec<RowKey>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +51,7 @@ pub struct WriteWholeArgs {
     pub base: Option<Version>,
     pub text: String,
     pub reason: Option<String>,
+    pub sources: Vec<RowKey>,
 }
 
 /// The entity whose HEAD the call would move, and whether it moves it; `None` for an edit of a fork, for another
