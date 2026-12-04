@@ -43,3 +43,18 @@ fn a_key_this_build_does_not_know_has_no_values_replaced() {
     let unknown = SlotId { key: Name::new("test.not_declared"), place: SettingPlace::Vault };
     assert_eq!(SettingPart::new().values_replaced(&unknown, &keys, &[], &BTreeSet::new()), None);
 }
+
+/// The Gate's early check refuses an act outright, once: what it reads must not hang on an act the act was not written
+/// after. Here an Owner's act beside an act under a Grant overrules it at a read; the act that followed the Grant's act
+/// alone is handed the Grant's value on a machine that holds the Owner's act and on one that does not yet.
+#[test]
+fn the_values_an_act_replaced_are_the_same_whatever_act_beside_its_ancestry_is_held() {
+    let keys = supplied_rule::policy_table();
+    let (k0, g1, o1) = (level("k0", 7, &[]), level("g1", 9, &["k0"]), level("o1", 8, &["k0"]));
+    let ancestors: BTreeSet<Id> = ["k0", "g1"].iter().map(|n| id(n)).collect();
+    let without = folded_after(&keys, &[(&k0, true, &[]), (&g1, false, &[])]);
+    let with = folded_after(&keys, &[(&k0, true, &[]), (&g1, false, &[]), (&o1, true, &[])]);
+    let slot = vault_slot(&POLICY);
+    assert_eq!(without.values_replaced(&slot, &keys, &[id("g1")], &ancestors), Some(vec![Value::Int(9)]));
+    assert_eq!(with.values_replaced(&slot, &keys, &[id("g1")], &ancestors), Some(vec![Value::Int(9)]));
+}

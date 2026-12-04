@@ -349,20 +349,26 @@ impl SettingPart {
 
     /// THE ONE READ of the counted values an act REPLACED, through refused acts: the latest acts of the slot that the
     /// act names as `seen` or was written after (`ancestors`, as the Gate proved its ancestry), taken as the check of
-    /// the key's owning notion leaves the slot (a refused act stands for the counting acts it saw; a proposal beside a
-    /// counted act for nothing), each read as a supplied check is handed it: sorted, each once, none for a clear.
-    /// Setting's judge of every act hands its check exactly these, and the Gate's early check of an act on the crypto
-    /// policy reads them, so the two never judge one act on other values (SETTING-ONE-JUDGE). A function of the acts
-    /// held and the act's ancestry, in every order of arrival. `None` for a key this build does not know. What it can
-    /// NOT reach: a row, the log, or any write.
+    /// the key's owning notion leaves those acts (a refused act stands for the counting acts it saw; a proposal beside
+    /// a counted act for nothing), each read as a supplied check is handed it: sorted, each once, none for a clear.
+    /// Setting's judge of every act ([`Slot::judged`]) and the Gate's early check of an act on the crypto policy read
+    /// it by the same steps (SETTING-ONE-JUDGE). Only the acts the act was written after are judged, so the answer is
+    /// the same on every machine whatever else it holds, in every order of arrival: the early check refuses once. The
+    /// one place the judge at a read may find other values: an act under a Grant among them that an Owner's act the
+    /// act was NOT written after overrules ([`Slot::overruled`]); the judge then stands on what that act saw. An act
+    /// that saw every head (`check_next`) is written after every act, and the two are one. `None` for a key this
+    /// build does not know. What it can NOT reach: a row, the log, or any write.
     pub fn values_replaced(&self, slot: &SlotId, keys: &KeyTable, seen: &[Id], ancestors: &BTreeSet<Id>) -> Option<Vec<Value>> {
         let decl = keys.get(&slot.key)?;
-        let none = Slot::default();
-        let held = self.slots.get(slot).unwrap_or(&none);
-        let saw: BTreeSet<Id> = held.latest_among(ancestors).into_iter().chain(seen.iter().copied()).collect();
+        let held = self.slots.get(slot).map(|held| {
+            let saw: BTreeSet<Id> = held.latest_among(ancestors).into_iter().chain(seen.iter().copied()).filter(|s| held.acts.contains_key(s)).collect();
+            let behind: BTreeSet<Id> = saw.iter().flat_map(|s| held.ancestors(s, true)).chain(saw.iter().copied()).collect();
+            (saw, Slot { acts: held.acts.iter().filter(|(id, _)| behind.contains(id)).map(|(id, act)| (*id, act.clone())).collect() })
+        });
+        let Some((saw, held)) = held else { return Some(Vec::new()) };
         let judged = keys.supplied(&slot.key).map(|rule| held.judged(decl, rule));
         let no_refusal = BTreeMap::new();
-        let (kept, refused) = judged.as_ref().map_or((held, &no_refusal), |j| (&j.kept, &j.refused));
+        let (kept, refused) = judged.as_ref().map_or((&held, &no_refusal), |j| (&j.kept, &j.refused));
         Some(kept.replaced_by(decl, &replaced_through(kept, refused, saw.iter())).0)
     }
 
