@@ -2,6 +2,7 @@
 
 use super::*;
 use core_rows::act::MadeWith;
+use proptest::prelude::*;
 
 fn keep(a: &Bench, t: TryId, model: Option<(&str, Option<&str>)>, kit: Option<Id>, now: u64) -> Result<Batch, Refusal> {
     let model = model.map(|(model, named)| (model.to_string(), named.map(str::to_string)));
@@ -31,4 +32,30 @@ fn a_try_keeps_the_last_model_and_the_last_kit_and_a_closed_try_keeps_nothing_mo
     a.apply(end(&a.view(), &a.here(6), a.tr(t).reference(), &worker(ma(), "boot 1"), EndHow::Done), 6);
     assert_eq!(word(keep(&a, t, Some(("stand-in/c@1", None)), None, 7)), words::TRY_CLOSED);
     assert_eq!(a.tr(t).made_with(), says("stand-in/b@1", None, "kit 2"), "the closed try says what made its words");
+}
+
+proptest! {
+    /// "The last of each", for every order of steps: after any run of steps that name a model, a kit, both or
+    /// neither, the try says the model of the last step that named one, with the other model that same step
+    /// named, and the kit of the last step that handed one.
+    #[test]
+    fn after_any_steps_a_try_says_the_last_model_named_and_the_last_kit_handed(
+        steps in proptest::collection::vec((proptest::option::of((0u8..3, proptest::option::of(0u8..3))), proptest::option::of(0u8..3)), 0..12),
+    ) {
+        let mut a = Bench::a();
+        let t = a.running(new_work("w", effect()), 0);
+        let (mut model, mut kit) = (None, None);
+        for (n, (named, handed)) in steps.into_iter().enumerate() {
+            let now = n as u64 + 1;
+            let named = named.map(|(asked, said)| (format!("stand-in/{asked}@1"), said.map(|said| format!("stand-in/{said}@1"))));
+            let handed = handed.map(|kit| id(&format!("kit {kit}")));
+            let batch = keep_made_with(&a.view(), &a.here(now), a.tr(t).reference(), named.clone(), handed).expect("the move is allowed");
+            if !batch.wants.is_empty() {
+                a.apply(Ok(batch), now);
+            }
+            (model, kit) = (named.or(model), handed.or(kit));
+        }
+        prop_assert_eq!(a.tr(t).handed_kit(), kit);
+        prop_assert_eq!(a.tr(t).made_with(), model.map(|(model, answered)| MadeWith { model, answered, kit }));
+    }
 }

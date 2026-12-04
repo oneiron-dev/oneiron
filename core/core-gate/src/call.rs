@@ -1588,7 +1588,7 @@ fn served_to_the_try(gate: &Gate, read: &ReadState, f: &Flight, served: &[crate:
     let Origin::Job { work, .. } = &f.origin else { return Ok(Batch::new()) };
     // Run checks the try and its fence whatever the step read: a step that read nothing lands beside no closed try either.
     let view = &read.snapshot;
-    let open = core_run::read_work(view, core_run::WorkId(*work)).and_then(|w| w.open_try()).and_then(|t| core_run::read_try(view, t));
+    let open = core_run::open_try_of(view, core_run::WorkId(*work));
     let Some(tr) = open else { return Ok(Batch::new()) };
     let here = core_run::Here { machine: MachineId(gate.machine), copy: gate.copy, now: times.authority };
     let rows: Vec<core_run::Served> =

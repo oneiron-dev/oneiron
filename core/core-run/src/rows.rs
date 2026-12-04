@@ -491,6 +491,10 @@ pub fn read_work(view: &dyn View, work: WorkId) -> Option<WorkRow> {
 pub fn read_try(view: &dyn View, try_id: TryId) -> Option<TryRow> {
     view.get(&try_key(try_id))?.read_in_form().ok()
 }
+/// The try of `work` that is open on this machine, when the work is here and has one.
+pub fn open_try_of(view: &dyn View, work: WorkId) -> Option<TryRow> {
+    read_try(view, read_work(view, work)?.open_try()?)
+}
 
 /// A row as read, with the value it holds: its version goes into the batch's expectation.
 #[derive(Clone, Debug)]

@@ -30,7 +30,7 @@ pub(super) struct Named {
 
 /// The try this act is a step of, while it is open on this machine.
 fn open_try(view: &dyn View, f: &Flight) -> Option<core_run::TryRow> {
-    core_run::read_work(view, f.work_of_try()?).and_then(|work| work.open_try()).and_then(|open| core_run::read_try(view, open))
+    core_run::open_try_of(view, f.work_of_try()?)
 }
 
 /// What the try of this act keeps: what the receipt of a refusal or of a hold of the act says.

@@ -104,7 +104,7 @@ pub use record::{
 };
 pub use rows::{
     ClosedAs, EndHow, Executor, Holder, JournalEntry, NewWork, RunRecord, StartedUnder, TriedAgain, TryRef, TryRow,
-    TryStatus, WorkKind, WorkOutcome, WorkRow, read_try, read_work, try_id_of, try_key, work_body, work_key,
+    TryStatus, WorkKind, WorkOutcome, WorkRow, open_try_of, read_try, read_work, try_id_of, try_key, work_body, work_key,
 };
 pub use tree::{RunTree, children_of, run_tree};
 pub use tries::{
