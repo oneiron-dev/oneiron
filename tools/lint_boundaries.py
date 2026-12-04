@@ -22,7 +22,10 @@ What it does
   (e) HARD  no `todo!()`, `unimplemented!()` or `dbg!(` in code, tests included;
   (f) HARD  the one word that the builders' rules ban by name appears nowhere in core/, packs/, proofs/,
             hosts/, import/, tools/ or any *.md file of the workspace (any case, inside other words); the
-            copied leaves (leaves/) keep the old engine's text and are not scanned for it;
+            copied leaves (leaves/) keep the old engine's text and are not scanned for it; one named
+            exception (card COMPLIANCE-SEED-WORD): in packs/pack-compliance/seed_v1.json a line that is
+            nothing but the `requirement` field of a seed row QUOTES LAW, and the word there is an info
+            line; the word in any other field, key or line of that file, and in every other file, is HARD;
   (g) soft  no `HashMap` or `HashSet` in a type that derives `Serialize` (or in an `impl Serialize`);
   (h) soft  no core or pack code reads a clock or random numbers (`SystemTime::now`,
             `Instant::now`, `getrandom`, `rand::`, ...), except Secret for random numbers; tests are
@@ -43,7 +46,7 @@ What it does
 Arguments
   --workspace PATH   the workspace root (default: the folder above this tools folder)
   --json             print a JSON object instead of the table
-  --self-test        rule (j) over fixed lines; no workspace read
+  --self-test        rules (f) and (j) over fixed lines; no workspace read
 
 Exit codes
   0  no hard rule broken    1  a hard rule (a, b, c, e, f, j) is broken    2  the workspace cannot be read
@@ -63,6 +66,8 @@ Limits
   (`.signing_key`); seven items whose words packs use for their own (`read_outside`, `read_state`, `vault_place`,
   ...) only in a file that names `core_gate`; `let g = &mut gate; g.machine = ..` escapes it, and the compiler refuses it in any
   build without the feature (`cargo test -p <member>`), which is where the feature does the closing.
+  (f)'s exception reads the field, not the sense: a new seed row whose `requirement` uses the word in the
+  pack's own voice passes; its second reading is the place that tells a quote from a use.
 """
 
 from __future__ import annotations
@@ -225,6 +230,13 @@ UNSAFE = re.compile(r"\bunsafe\b")
 ALLOW_UNSAFE = re.compile(r"#\s*(!?)\s*\[\s*allow\s*\([^\]]*\bunsafe_code\b[^\]]*\)\s*\]")
 FORBIDDEN_MACROS = re.compile(r"\b(todo|unimplemented|dbg)!\s*[(\[{]")
 BANNED_WORD = re.compile("con" + "sent", re.IGNORECASE)
+# (f) The one named exception (card COMPLIANCE-SEED-WORD, the chief's ruling of 5 Dec 2026). The compliance pack's seed
+# rows quote the statutes that govern outreach (UK PECR reg 22, ePrivacy directive art. 13, UWG §7, CAN-SPAM, ...); a
+# statute's own word for the lawful basis is kept as the statute writes it, so the outreach verdicts keep their source.
+# The exception is that file and that field alone: a line holding only the `requirement` field of an entry of `rows`.
+QUOTED_LAW_FILE = "packs/pack-compliance/seed_v1.json"
+QUOTED_LAW_FIELD = "requirement"
+QUOTED_LAW_LINE = re.compile(r'^\s*"' + QUOTED_LAW_FIELD + r'"\s*:\s*(".*")\s*,?\s*$')
 DERIVE = re.compile(r"#\s*\[\s*derive\s*\(([^\]]*)\)\s*\]")
 SERIALIZE_IMPL = re.compile(r"\bimpl\b[^{;]*?\bSerialize\s+for\b")
 HASH_COLLECTION = re.compile(r"\bHash(Map|Set)\b")
@@ -453,11 +465,13 @@ class Linter:
             if b"\0" in raw[:8192]:
                 continue
             text = raw.decode("utf-8", errors="replace")
-            for number, line in enumerate(text.split("\n"), start=1):
-                if BANNED_WORD.search(line):
-                    member = self.ws.member_of(path)
-                    self.add("f", "HARD", None, number, "the banned word", file=self.ws.relative(path),
-                             crate=member.name if member else "", text=line.strip())
+            relative = self.ws.relative(path)
+            lines = text.split("\n")
+            for number, level in banned_word_lines(relative, text):
+                member = self.ws.member_of(path)
+                what = "the banned word" if level == "HARD" else "the word in quoted law (card COMPLIANCE-SEED-WORD)"
+                self.add("f", level, None, number, what, file=relative, crate=member.name if member else "",
+                         text=lines[number - 1].strip())
 
     def rule_g(self) -> None:
         for f in self.files:
@@ -547,6 +561,33 @@ class Linter:
         return self.findings
 
 
+def quoted_law_lines(text: str) -> set[int]:
+    """(f) The lines of QUOTED_LAW_FILE that hold nothing but a seed row's `requirement`: the key and one JSON string
+    that is the `requirement` of an entry of `rows`. A text that is not a JSON object with rows has none."""
+    try:
+        rows = json.loads(text).get("rows", [])
+        quotes = {r[QUOTED_LAW_FIELD] for r in rows if isinstance(r, dict) and isinstance(r.get(QUOTED_LAW_FIELD), str)}
+    except (ValueError, AttributeError, TypeError):
+        return set()
+    found = set()
+    for number, line in enumerate(text.split("\n"), start=1):
+        m = QUOTED_LAW_LINE.match(line)
+        try:
+            if m and json.loads(m.group(1)) in quotes:
+                found.add(number)
+        except ValueError:  # a second pair on the line: not the field alone
+            continue
+    return found
+
+
+def banned_word_lines(relative: str, text: str) -> list[tuple[int, str]]:
+    """(f) The lines of a file (by its path from the workspace root) that hold the banned word, each with its level:
+    info for quoted law under the one named exception, HARD everywhere else."""
+    quoted = quoted_law_lines(text) if relative == QUOTED_LAW_FILE else set()
+    return [(number, "info" if number in quoted else "HARD")
+            for number, line in enumerate(text.split("\n"), start=1) if BANNED_WORD.search(line)]
+
+
 def opened_in_manifest(text: str) -> list[tuple[int, str]]:
     """(j) The lines of a manifest that turn on core-gate's OPENED_FEATURE (comments cut)."""
     return [(number, f"turns on {OPENED_FEATURE} outside core-gate-tests")
@@ -608,6 +649,30 @@ def self_test() -> int:
         found = len(opened_in_manifest(text)) if manifest else len(opened_in_code(mask_rust(text), mask_rust(text, keep_strings=True), reaches))
         held.append(found == expected)
         print(f"  {'holds' if found == expected else 'FAILS'}  {what}: {found} found, {expected} expected")
+    # (f) The quoted law of the compliance seed is let through; the word anywhere else stays HARD.
+    word = "Con" + "sent"
+    quote = f"Reg 22: prior {word.lower()} of an individual subscriber."
+    seed = json.dumps({"warning": "seed", "rows": [{"rule_kind": "lawful_basis", QUOTED_LAW_FIELD: quote,
+                                                    "penalty_note": "none"}]}, indent=2)
+    word_cases = [  # what, the file's path, its text, HARD lines expected, info lines expected
+        ("a statute quoted in a seed row's requirement", QUOTED_LAW_FILE, seed, 0, 1),
+        ("the word in another field of the seed", QUOTED_LAW_FILE, seed.replace('"none"', f'"{word} given"'), 1, 1),
+        ("the word as a key of the seed", QUOTED_LAW_FILE, seed.replace('"rule_kind"', f'"{word.lower()}_kind"'), 1, 1),
+        ("a second pair on the requirement's line", QUOTED_LAW_FILE,
+         seed.replace(f'"{quote}",', f'"{quote}", "verdict": "{word}",'), 1, 0),
+        ("a requirement outside the rows", QUOTED_LAW_FILE, json.dumps({QUOTED_LAW_FIELD: quote}, indent=2), 1, 0),
+        ("the seed when it is not JSON", QUOTED_LAW_FILE, seed + "\n}", 1, 0),
+        ("the same quote in another pack's seed", "packs/pack-mail/seed_v1.json", seed, 1, 0),
+        ("the same file name under another pack", "packs/pack-compliance-copy/seed_v1.json", seed, 1, 0),
+        ("the word in the compliance pack's code", "packs/pack-compliance/src/lib.rs", f"// {word} rows\nfn f() {{}}", 1, 0),
+        ("the word in a note", "packs/pack-compliance/NOTES.md", f"Asks for {word.lower()}.", 1, 0),
+    ]
+    for what, relative, text, hard, info in word_cases:
+        levels = [level for _, level in banned_word_lines(relative, text)]
+        found = (levels.count("HARD"), levels.count("info"))
+        held.append(found == (hard, info))
+        print(f"  {'holds' if found == (hard, info) else 'FAILS'}  (f) {what}: {found[0]} HARD and {found[1]} info found, "
+              f"{hard} and {info} expected")
     print(f"self-test: {sum(held)} of {len(held)} hold")
     return 0 if all(held) else 1
 

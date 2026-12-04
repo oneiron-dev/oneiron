@@ -490,3 +490,74 @@ fn verifying_keys_parse_per_suite() {
         Err(Error::UnknownSuite(0x7777))
     );
 }
+
+const MLDSA_ID: &[u8] = b"mldsa-1";
+const DUAL_MLDSA: SuiteId = SuiteId::SIG_DUAL_ED25519_MLDSA87_V1;
+const MLDSA: SuiteId = SuiteId::SIG_MLDSA87_V1;
+
+/// The dual record of frequent signatures, `0x0205`: Ed25519 and ML-DSA-87, both
+/// required. It signs, parses back to the same canonical bytes and verifies; a record
+/// without its ML-DSA-87 part, or with that part changed, is refused; a verifier that
+/// asks for the hash-based dual (`0x0203`) does not take it.
+#[test]
+fn the_ed25519_mldsa87_dual_record_needs_both_parts() {
+    let ed = SigningKey::generate_ed25519(&mut getrandom::SysRng).expect("ed25519");
+    let mldsa = SigningKey::generate_mldsa87(&mut getrandom::SysRng).expect("ml-dsa-87");
+    let (ed_vk, mldsa_vk) = (ed.verifying_key(), mldsa.verifying_key());
+    let keys = [(ED_ID, &ed_vk), (MLDSA_ID, &mldsa_vk)];
+    let signed = |suite| {
+        sign(suite, SigPurpose::Receipt, 2, SIGNER, SUBJECT, &[(ED_ID, &ed), (MLDSA_ID, &mldsa)], &mut getrandom::SysRng)
+    };
+    let policy = |suite| VerifyPolicy { suite, purpose: SigPurpose::Receipt, signer: SIGNER, min_epoch: 1 };
+    for suite in [MLDSA, DUAL_MLDSA] {
+        let record = signed(suite).expect("signs");
+        let bytes = record.to_bytes();
+        let parsed = SignatureRecord::parse(&bytes).expect("parses");
+        assert_eq!((parsed.to_bytes(), &parsed), (bytes, &record), "canonical");
+        parsed.verify(SUBJECT, &policy(suite), &keys).expect("verifies");
+    }
+    let bytes = signed(DUAL_MLDSA).expect("signs").to_bytes();
+    assert_eq!(bytes.len(), body_at() + 2 + entry_len(ED_ID, 64) + entry_len(MLDSA_ID, 4_627));
+
+    let count_at = body_at() + 1;
+    let mut no_mldsa = bytes[..count_at + 1 + entry_len(ED_ID, 64)].to_vec();
+    no_mldsa[count_at] = 1;
+    assert_eq!(SignatureRecord::parse(&no_mldsa), Err(Error::SignatureMissing("sig-mldsa87-v1")));
+
+    let mut changed = bytes.clone();
+    *changed.last_mut().expect("a signature byte") ^= 1;
+    let record = SignatureRecord::parse(&changed).expect("structurally whole");
+    assert!(matches!(
+        record.verify(SUBJECT, &policy(DUAL_MLDSA), &keys),
+        Err(Error::SignatureInvalid("sig-mldsa87-v1") | Error::SignatureInvalid("sig-ed25519-v1"))
+    ));
+    let record = SignatureRecord::parse(&bytes).expect("parses");
+    assert_eq!(record.verify(SUBJECT, &policy(DUAL), &keys), Err(Error::SuiteNotAccepted("sig-dual-ed25519-mldsa87-v1")));
+    assert_eq!(
+        sign(DUAL_MLDSA, SigPurpose::Receipt, 2, SIGNER, SUBJECT, &[(ED_ID, &ed)], &mut getrandom::SysRng),
+        Err(Error::SigningKeyMissing("sig-mldsa87-v1"))
+    );
+}
+
+/// Every ML-DSA-87 size is exact: a public key of 2,591 or 2,593 bytes and a signature
+/// declared at 4,626 or 4,628 bytes are refused by their length, before a key is decoded
+/// or a signature read.
+#[test]
+fn mldsa87_sizes_one_byte_over_and_under_are_refused() {
+    for len in [2_591, 2_593] {
+        assert_eq!(
+            VerifyingKey::from_bytes(MLDSA, &vec![0; len]),
+            Err(Error::FieldLength { field: "ml-dsa-87 public key", len, min: 2_592, max: 2_592 })
+        );
+    }
+    let mldsa = SigningKey::generate_mldsa87(&mut getrandom::SysRng).expect("ml-dsa-87");
+    let bytes = sign(MLDSA, SigPurpose::Receipt, 2, SIGNER, SUBJECT, &[(MLDSA_ID, &mldsa)], &mut getrandom::SysRng)
+        .expect("signs")
+        .to_bytes();
+    let len_at = body_at() + 2 + 2 + 1 + MLDSA_ID.len();
+    for declared in [4_626u32, 4_628] {
+        let mut b = bytes.clone();
+        b[len_at..len_at + 4].copy_from_slice(&declared.to_be_bytes());
+        assert!(matches!(SignatureRecord::parse(&b), Err(Error::FieldLength { field: "signature", .. })));
+    }
+}

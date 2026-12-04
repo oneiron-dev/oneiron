@@ -31,10 +31,11 @@ const DESCRIPTION: &str = "For agents: Quillmoor Ledger keeps a small studio's i
 /// The tables of the core's own bookkeeping that the Owner's act of install writes beside the catalogue's row of
 /// the pack, each with why: what every act of the Gate leaves, none of it a row of this pack or a word of its files.
 /// Any other table in the install's writes fails sentence 1.
-const BOOKKEEPING_OF_AN_ACT: [(Name, &str); 6] = [
+const BOOKKEEPING_OF_AN_ACT: [(Name, &str); 7] = [
     (TABLE_RECEIPT, "the receipt every act leaves: verb, actor, place, end and the keys it changed"),
     (TABLE_RECEIPT_LINE, "one line of that receipt for each row the act's commit put, at that row's place"),
     (TABLE_RECEIPT_LINE_HERE, "the lines of that receipt that stay on this machine"),
+    (core_gate::commit::TABLE_RECEIPT_SIGNATURE, "the machine's signature of that receipt, Ed25519 + ML-DSA-87"),
     (TABLE_CALL, "the key of the call already made, so a repeat of it is answered and not run again"),
     (TABLE_MEASUREMENT, "what was observed of the act and is no part of what replays"),
     (core_grant::replay::TABLE_NONCE, "the nonce of the Owner's signed act, so the same signed call is not taken twice"),
