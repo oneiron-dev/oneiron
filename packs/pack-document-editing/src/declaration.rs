@@ -61,12 +61,18 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::REWRITE, form::REWRITE_ARGS, form::FORKED, verbs::WITHDRAW),
         // CHOICE[DOCED-6]: an accept can be undone once, while the accepted version is the head.
         write(verbs::ACCEPT, form::ACCEPT_ARGS, form::SETTLED, verbs::UNDO_ACCEPT),
-        write(verbs::UNDO_ACCEPT, form::UNDO_ACCEPT_ARGS, form::SETTLED, verbs::ACCEPT),
+        // CHOICE[DOCED-10]: the brief names `documents.accept` as the undo of an undo. The undo is one change of the
+        // core's that makes the head read as before; the fork's operations stay in the head, so a second accept of
+        // the same fork would bring nothing in. What does take an undo back is the inverse edit of that change.
+        write(verbs::UNDO_ACCEPT, form::UNDO_ACCEPT_ARGS, form::SETTLED, verbs::EDIT),
         // CHOICE[DOCED-4]: a reject archives the fork; nothing is deleted.
         // CHOICE[DOCED-7]: the undo of a reject and of a withdraw is a declared verb, `documents.reopen`.
         write(verbs::REJECT, form::FORK_REF, form::SETTLED, verbs::REOPEN),
         write(verbs::WITHDRAW, form::FORK_REF, form::SETTLED, verbs::REOPEN),
-        write(verbs::REOPEN, form::FORK_REF, form::SETTLED, verbs::WITHDRAW),
+        // CHOICE[DOCED-11]: the brief names `documents.withdraw` as the undo of a reopen, but only the fork's opener
+        // withdraws, and the presets give `documents.reopen` to an Admin: who reopened a fork archives it again
+        // with `documents.reject`, which the same preset gives.
+        write(verbs::REOPEN, form::FORK_REF, form::SETTLED, verbs::REJECT),
         VerbDecl::read(verbs::READ, form::READ_ARGS, form::DOCUMENT_SEEN),
         VerbDecl::read(verbs::ANCHOR, form::ANCHOR_ARGS, form::ANCHOR_SEEN),
     ]

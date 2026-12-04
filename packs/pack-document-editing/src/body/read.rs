@@ -20,19 +20,6 @@ fn answer(seen: &impl serde::Serialize) -> Result<Answer, Refusal> {
     Ok(Answer { output: encode(seen), ..Answer::default() })
 }
 
-/// A line that is read: the head, or a fork whose row this act is shown and that is not archived. The text of a
-/// rejected or a withdrawn fork is kept by the core and is read again after `documents.reopen`.
-fn readable(act: &Act, document: DocumentId) -> Result<Option<ForkRow>, Refusal> {
-    if document.fork.is_none() {
-        return Ok(None);
-    }
-    let row = act.fork_row(document)?;
-    if row.state.is_archived() {
-        return Err(Refusal::new(words::FORK_NOT_OPEN, "the fork is archived: documents.reopen opens it again and its text is read again"));
-    }
-    Ok(Some(row))
-}
-
 fn text(act: &Act, document: DocumentId, at: Option<&Version>) -> Result<TextSeen, Refusal> {
     Ok(seen(document, act.text(document, at)?))
 }
@@ -42,12 +29,12 @@ pub(super) fn read(act: &Act, args: ReadArgs) -> Result<Answer, Refusal> {
         ReadArgs::Text { document, at } => {
             // The entity's row first: one answer for an entity that is not there and one that is not shown.
             act.entity(document.entity)?;
-            readable(act, document)?;
+            act.line_is_read(document)?;
             answer(&DocumentSeen::Text(text(act, document, at.as_ref())?))
         }
         ReadArgs::ForkAgainstHead { fork } => {
             act.entity(fork.entity)?;
-            let row = readable(act, fork)?.ok_or_else(|| Refusal::new(words::NOT_A_FORK, "the document named is the head, not a fork"))?;
+            let row = act.line_is_read(fork)?.ok_or_else(|| Refusal::new(words::NOT_A_FORK, "the document named is the head, not a fork"))?;
             let head = DocumentId::head(fork.entity);
             answer(&DocumentSeen::ForkAgainstHead { fork: text(act, fork, None)?, head: text(act, head, None)?, base: text(act, row.from, Some(&row.base))?, state: row.state })
         }
@@ -66,7 +53,7 @@ pub(super) fn anchor(act: &Act, args: AnchorArgs) -> Result<Answer, Refusal> {
     match args {
         AnchorArgs::Make { document, at, start, end } => {
             act.entity(document.entity)?;
-            readable(act, document)?;
+            act.line_is_read(document)?;
             let read = act.text(document, at.as_ref())?;
             let (start, end) = (start as usize, end as usize);
             let quote = quote_of_span(&read.text, start, end).map_err(refusal_of)?;
@@ -76,7 +63,7 @@ pub(super) fn anchor(act: &Act, args: AnchorArgs) -> Result<Answer, Refusal> {
         AnchorArgs::Resolve { anchor, document, at } => {
             sealed(&anchor)?;
             act.entity(document.entity)?;
-            readable(act, document)?;
+            act.line_is_read(document)?;
             let read = act.text(document, at.as_ref())?;
             // Where the anchor's cursors point at this version is the core's answer; a cursor that is no character
             // of the version gives no span.

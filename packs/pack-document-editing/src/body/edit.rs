@@ -99,7 +99,8 @@ pub(super) fn edit(act: &Act, args: EditArgs) -> Result<Answer, Refusal> {
         }
     }
     let (after, batch) = match changes.is_empty() {
-        true => (live.version.clone(), Batch::new()),
+        // Nothing new was said: no operation, and the receipt ends in no word of this pack's.
+        true => return done(&Edited { document: args.document, before: live.version.clone(), after: live.version, taken_out, said_new }, Batch::new(), None),
         // Several edits of one call are ONE operation of the core's, however many: all land or none (FIX 9848).
         // The operation names the rows its writer read for it (FIX 7790).
         false => act.memory.edit(act.view, &kind, &act.writer(), args.document, &live.version, changes, act.source(), &args.sources)?,

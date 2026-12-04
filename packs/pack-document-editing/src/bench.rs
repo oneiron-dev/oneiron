@@ -17,7 +17,7 @@ use core_pack_api::document::{DocumentId, Version};
 use core_pack_api::rows::memory::{MemoryCalls, NewEntity, Source, TABLE_ENTITY, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::{Axis, Moment, Place, ScopeValue, Sight, Window, level};
 use core_pack_api::rows::store::{BlobHash, ByteRange, Change, DocumentForm, KindDecl, RowKey, Shape, Stamp, View};
-use core_pack_api::{ActContext, ActInput, BoundEnvelope, CompiledBody, CoreCalls, InnerCall, PortAnswer, PortCall, SettingsInForce};
+use core_pack_api::{ActContext, ActInput, Answer, BoundEnvelope, CompiledBody, CoreCalls, InnerCall, PortAnswer, PortCall, SettingsInForce};
 use core_store::{Store, WriteHandle};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -90,9 +90,10 @@ impl Bench {
         DocumentId::head(entity)
     }
 
-    /// One call of a verb by the person `who`, who sees the whole world (`sees`) or another room only: the body
-    /// runs on the core's door, and its batch is applied.
-    fn call_seeing<A: Serialize, O: DeserializeOwned>(&mut self, who: &str, sees: bool, verb: Name, args: &A) -> Result<O, Refusal> {
+    /// One run of a verb's body by the person `who`, who sees the whole world (`sees`) or another room only, on the
+    /// core's door over the store as it stands: the answer and the stamp its batch would be applied under. Nothing
+    /// is applied.
+    fn run<A: Serialize>(&mut self, who: &str, sees: bool, verb: Name, args: &A) -> Result<(Answer, Stamp), Refusal> {
         self.acts += 1;
         let (actor, at) = (Holder::person(id(who)), Moment(1_000 + self.acts));
         let place = if sees { world() } else { Place { relationship: Axis::One(id("another room")), ..world() } };
@@ -102,9 +103,14 @@ impl Bench {
         let view = self.store.snapshot();
         let core = Core(ScopedMemory::for_reader_with_side_rows(ReaderScope::sealed(scope), SideRows(&view), PACK));
         let answer = self.body.call(&verb, &cx, &view, &input, &core)?;
-        let output = postcard::from_bytes(&answer.output).expect("the output reads as its form");
-        self.apply(actor.id, at, cx.act, answer.batch);
-        Ok(output)
+        Ok((answer, Stamp { who: actor.id, when: at, basis: cx.act, machine: id("machine") }))
+    }
+
+    /// One call: the body runs, and its batch is applied whole as the Gate's commit will.
+    fn call_seeing<A: Serialize, O: DeserializeOwned>(&mut self, who: &str, sees: bool, verb: Name, args: &A) -> Result<O, Refusal> {
+        let (answer, stamp) = self.run(who, sees, verb, args)?;
+        self.write.apply(Change::from_batch(answer.batch, &stamp)).expect("the batch applies whole");
+        Ok(postcard::from_bytes(&answer.output).expect("the output reads as its form"))
     }
 
     fn call<A: Serialize, O: DeserializeOwned>(&mut self, who: &str, verb: Name, args: &A) -> Result<O, Refusal> {
@@ -292,6 +298,7 @@ fn on_the_bench_reject_and_withdraw_archive_the_fork_and_reopen_brings_its_text_
         assert!(b.tree(head, false).1.is_empty(), "an archived fork is out of the open forks");
         assert_eq!(b.tree(head, true).1[0].state, state, "and is listed with the archived");
         assert_eq!(word(b.call::<_, DocumentSeen>("alder", verbs::READ, &ReadArgs::Text { document: forked.fork, at: None })), words::FORK_NOT_OPEN);
+        assert_eq!(word(b.call::<_, Forked>("alder", verbs::FORK, &ForkArgs { document: forked.fork, at: None, proposal: None, reason: None })), words::FORK_NOT_OPEN, "nor read by a fork of it");
         assert_eq!(word(b.call::<_, Settled>(who, verb, &ForkRef { fork: forked.fork })), words::FORK_NOT_OPEN);
         assert_eq!(word(b.call::<_, Settled>("alder", verbs::ACCEPT, &AcceptArgs::Fork { fork: forked.fork, how: AcceptHow::Merge })), words::FORK_NOT_OPEN);
         let reopened: Settled = b.call("alder", verbs::REOPEN, &ForkRef { fork: forked.fork }).expect("the fork is open again");
@@ -309,12 +316,14 @@ fn on_the_bench_the_forks_of_one_proposal_settle_together_and_each_fork_asks_a_v
     let mut b = Bench::new();
     let head = b.page("page/heron", HERON);
     let first = b.fork("birch", head, None);
-    let second = b.fork("cedar", head, Some(first.proposal));
+    // A fork joins a proposal of its own opener's only (old `forks.rs` line 617).
+    assert_eq!(word(b.call::<_, Forked>("cedar", verbs::FORK, &ForkArgs { document: head, at: None, proposal: Some(first.proposal), reason: None })), words::NO_SUCH_PROPOSAL);
+    let second = b.fork("birch", head, Some(first.proposal));
     assert_eq!(second.proposal, first.proposal, "the second fork joined the proposal");
     assert_eq!(word(b.call::<_, Forked>("cedar", verbs::FORK, &ForkArgs { document: head, at: None, proposal: Some(id("no such proposal")), reason: None })), words::NO_SUCH_PROPOSAL);
-    let (a, c) = (b.anchor("birch", first.fork, "dawn"), b.anchor("cedar", second.fork, "heron"));
+    let (a, c) = (b.anchor("birch", first.fork, "dawn"), b.anchor("birch", second.fork, "heron"));
     b.edit("birch", first.fork, Placement::ReplaceQuotedSpan, &a, "dusk").unwrap();
-    b.edit("cedar", second.fork, Placement::ReplaceQuotedSpan, &c, "egret").unwrap();
+    b.edit("birch", second.fork, Placement::ReplaceQuotedSpan, &c, "egret").unwrap();
     let proposal = |each| AcceptArgs::Proposal { entity: head.entity, proposal: first.proposal, how: AcceptHow::Merge, each };
 
     b.settings.insert(keys::REVIEW_EACH_FORK, Value::Bool(true));
@@ -326,6 +335,8 @@ fn on_the_bench_the_forks_of_one_proposal_settle_together_and_each_fork_asks_a_v
     assert_eq!(settled.forks.len(), 2);
     assert_eq!(b.text(head).text, "the heron stood in the shallows at dusk", "the accepted fork landed, the rejected one did not");
     assert_eq!(word(b.call::<_, Settled>("alder", verbs::ACCEPT, &proposal(Vec::new()))), words::NO_SUCH_PROPOSAL, "a settled proposal has no open fork");
+    // A settled proposal is closed: no fork joins it again (old `forks.rs` line 617).
+    assert_eq!(word(b.call::<_, Forked>("birch", verbs::FORK, &ForkArgs { document: head, at: None, proposal: Some(first.proposal), reason: None })), words::NO_SUCH_PROPOSAL);
 }
 
 /// Sentence 6 of the gate, on the bench, for the texts: a reader the core does not show the entity gets nothing
@@ -405,4 +416,40 @@ fn on_the_bench_the_edits_of_one_call_land_as_one_or_not_at_all_and_name_their_s
     // A span past the end makes no anchor.
     assert_eq!(word(b.call::<_, AnchorSeen>("alder", verbs::ANCHOR, &AnchorArgs::Make { document: head, at: None, start: 3, end: 999 })), words::SPAN_OUT_OF_BOUNDS);
     assert_eq!(word(b.call::<_, AnchorSeen>("alder", verbs::ANCHOR, &AnchorArgs::Make { document: head, at: None, start: 5, end: 3 })), words::SPAN_OUT_OF_BOUNDS);
+}
+
+/// One settlement for each fork, also for two acts that read the fork open at the same moment (a held accept
+/// that resumes beside a reject): each batch holds only while the fork's row is as its act read it, so the second
+/// does not land and the head moves once.
+#[test]
+fn on_the_bench_two_settlements_made_from_one_reading_do_not_both_land() {
+    let mut b = Bench::new();
+    let head = b.page("page/heron", HERON);
+    let forked = b.fork("birch", head, None);
+    let on_fork = b.anchor("birch", forked.fork, "dawn");
+    b.edit("birch", forked.fork, Placement::ReplaceQuotedSpan, &on_fork, "dusk").unwrap();
+    let (merge, merge_stamp) = b.run("alder", true, verbs::ACCEPT, &AcceptArgs::Fork { fork: forked.fork, how: AcceptHow::Merge }).expect("the merge is planned");
+    let (reject, reject_stamp) = b.run("cedar", true, verbs::REJECT, &ForkRef { fork: forked.fork }).expect("the reject is planned from the same reading");
+    b.write.apply(Change::from_batch(reject.batch, &reject_stamp)).expect("the first lands");
+    assert!(b.write.apply(Change::from_batch(merge.batch, &merge_stamp)).is_err(), "the second was made on a row that changed since: it does not land");
+    assert_eq!(b.text(head).text, HERON, "the head did not move");
+    let (_, forks, _, moves) = b.tree(head, true);
+    assert_eq!((forks[0].state, moves.len()), (ForkState::Rejected, 0));
+}
+
+/// With one verdict for the whole proposal (`documents.review.each_fork` off, the default), every open fork of it
+/// is merged in ONE batch: both forks' edits stand in the head, and each fork has its head move.
+#[test]
+fn on_the_bench_one_verdict_merges_every_open_fork_of_a_proposal_in_one_batch() {
+    let mut b = Bench::new();
+    let head = b.page("page/heron", HERON);
+    let first = b.fork("birch", head, None);
+    let second = b.fork("birch", head, Some(first.proposal));
+    let (a, c) = (b.anchor("birch", first.fork, "dawn"), b.anchor("birch", second.fork, "heron"));
+    b.edit("birch", first.fork, Placement::ReplaceQuotedSpan, &a, "dusk").unwrap();
+    b.edit("birch", second.fork, Placement::ReplaceQuotedSpan, &c, "egret").unwrap();
+    let settled: Settled = b.call("alder", verbs::ACCEPT, &AcceptArgs::Proposal { entity: head.entity, proposal: first.proposal, how: AcceptHow::Merge, each: Vec::new() }).expect("the proposal is accepted whole");
+    assert!(settled.forks.len() == 2 && settled.forks.iter().all(|f| f.state == ForkState::Merged && f.head_move.is_some()), "{settled:?}");
+    assert_eq!(b.text(head).text, "the egret stood in the shallows at dusk", "both forks' edits stand in the head");
+    assert_eq!(b.tree(head, true).3.len(), 2, "a head move for each fork");
 }

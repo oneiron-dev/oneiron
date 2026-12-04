@@ -27,7 +27,7 @@ use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::document::{DocumentId, DocumentRead, Version};
 use core_pack_api::rows::memory::{EntityId, MemoryCalls, Source, TABLE_ENTITY, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::{Batch, DocumentForm, Draft, KindDecl, Row, RowKey, Shape, View};
+use core_pack_api::rows::store::{Batch, DocumentForm, Draft, Expected, KindDecl, Row, RowKey, Shape, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -165,6 +165,19 @@ impl Act<'_> {
         stored(self.view.get(&key).ok_or_else(not_shown)?)
     }
 
+    /// A line that is read and forked: the head, or a fork whose row this act is shown and that is not archived.
+    /// The text of a rejected or a withdrawn fork is kept by the core and is read again after `documents.reopen`.
+    pub fn line_is_read(&self, document: DocumentId) -> Result<Option<ForkRow>, Refusal> {
+        if document.fork.is_none() {
+            return Ok(None);
+        }
+        let row = self.fork_row(document)?;
+        if row.state.is_archived() {
+            return Err(Refusal::new(words::FORK_NOT_OPEN, "the fork is archived: documents.reopen opens it again and its text is read again"));
+        }
+        Ok(Some(row))
+    }
+
     /// Every row of one of the pack's tables under an entity that this act's view gives.
     pub fn rows_of<T: Serialize + DeserializeOwned>(&self, table: &Name, entity: EntityId) -> Vec<T> {
         self.view.scan(table, &under(entity, &[])).into_iter().filter_map(|(_, row)| row.read_in_form().ok()).collect()
@@ -172,8 +185,11 @@ impl Act<'_> {
 
     /// The batch that puts one row of the pack's, written from its entity.
     pub fn put<T: Serialize>(&self, kind: &Name, key: RowKey, place: &Place, entity: EntityId, row: &T) -> Result<Batch, Refusal> {
-        let draft = Draft::in_form(key, kind.clone(), place.clone(), row).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the row does not encode in its stored form"))?;
-        self.memory.put_table_row(self.view, self.body.kind(kind), &self.writer(), draft, &[entity_key(entity)])
+        // The put holds only if the row is still as this act read it (there, with these bytes, or not there): two
+        // acts that settle one fork from the same reading cannot both land.
+        let expected = self.view.get(&key).map_or(Expected::Absent, |row| Expected::Version(row.version()));
+        let draft = Draft::in_form(key.clone(), kind.clone(), place.clone(), row).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the row does not encode in its stored form"))?;
+        Ok(self.memory.put_table_row(self.view, self.body.kind(kind), &self.writer(), draft, &[entity_key(entity)])?.expect(key, expected))
     }
 
     pub fn put_fork(&self, place: &Place, row: &ForkRow) -> Result<Batch, Refusal> {

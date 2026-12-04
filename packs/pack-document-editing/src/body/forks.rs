@@ -38,8 +38,17 @@ pub(super) fn open_fork(act: &Act, (place, kind): (&Place, &KindDecl), document:
     let writer = act.writer();
     let (fork, mut batch) = act.memory.fork_at(act.view, kind, &writer, document, &base.version)?;
     let proposal = match proposal {
-        // A fork joins a proposal this act is shown; the proposal's opener and reason stay.
-        Some(id) => act.view.get(&proposal_key(entity, id)).map(|_| id).ok_or_else(|| Refusal::new(words::NO_SUCH_PROPOSAL, "no such proposal of this entity is shown to this act"))?,
+        // A fork joins a proposal of its own opener's that is not closed (old lines 615 to 619): one this act is
+        // shown, opened by this act's caller, with a fork of it still open. One answer for every other.
+        Some(id) => {
+            let closed = || Refusal::new(words::NO_SUCH_PROPOSAL, "no open proposal of this opener's with that id is shown to this act");
+            let joined: ProposalRow = stored(act.view.get(&proposal_key(entity, id)).ok_or_else(closed)?).map_err(|_| closed())?;
+            let open = act.rows_of::<ForkRow>(&kinds::FORK, entity).iter().any(|f| f.proposal == id && f.state == ForkState::Open);
+            if joined.opener != act.cx.actor || !open {
+                return Err(closed());
+            }
+            id
+        }
         None => {
             let id = Id::of(PURPOSE_PROPOSAL, &[&entity.id().to_stored(), &act.cx.act.to_stored()]);
             batch = batch.and(act.put_proposal(place, entity, &ProposalRow { proposal: id, opener: act.cx.actor, reason })?);
@@ -61,6 +70,7 @@ pub(super) fn open_fork(act: &Act, (place, kind): (&Place, &KindDecl), document:
 
 pub(super) fn fork(act: &Act, args: ForkArgs) -> Result<Answer, Refusal> {
     let (place, kind) = act.entity(args.document.entity)?;
+    act.line_is_read(args.document)?;
     let base = act.text(args.document, args.at.as_ref())?;
     let (forked, batch) = open_fork(act, (&place, &kind), args.document, &base, args.proposal, args.reason, None)?;
     done(&forked, batch, Some(receipts::FORKED))
