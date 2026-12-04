@@ -9,6 +9,26 @@
   rewritten; `dispatcher.rs` 616, `mod.rs` 192, `error.rs` 246, `tables.rs` 11 dropped). The codec, the side table, the
   slug map and the hosted bound are not carried: they are model-routing's rows and walk, or gone (the brief, part 3).
 
+## The persona hole (the continuity plan, N3; the run that built `persona.kit.compile`)
+A definition whose `persona_hole` is named is sent the kit of the try's agent as a SECOND SYSTEM PART, after the
+instructions and before the wakes. The seat calls `persona.kit.compile` (NAMES[persona], forms spelt again in
+`forms.rs` and compared byte for byte with that pack's own) with: the person = the try's agent; the situation = the
+names of the child's need and of the kinds that woke the try (names alone: the seat still reads no row's words); no
+room of its own (`u32::MAX`: the seat knows no window of the endpoint, `persona.kit.room` bounds the kit); the reader =
+the slug; `leaves_to` from the offer's locality, hosted where the seat is not shown it. A try is ONE request, the
+first model call of its session, and nothing folds inside it: every request of such an agent carries the kit, and
+"the first call after a fold" has no case here (it is the agent loop's). A compile that is refused ends the try before
+any request (with no `persona` pack: `gate.no_such_verb`). The pack asks two more powers: `persona.kit.compile` and
+the core's `read`, the second because the compile runs INSIDE the try and is shown a row only where every holder on
+the way may read; with the verb held by name alone the kit came back empty and the try went out without it (seen in
+the first run of the test). So the pack that runs a try (`agent-dispatch`) must hold both as well. An empty kit adds
+no part: the seat cannot tell an agent with no rows from rows it is not shown. Tests:
+`a_definition_with_a_persona_hole_is_sent_its_agents_kit_as_a_second_system_part_of_the_one_request`,
+`a_persona_hole_that_cannot_be_filled_ends_the_try_and_no_request_leaves`,
+`the_kit_this_seat_asks_and_reads_is_personas_kit_byte_for_byte`,
+`a_kit_is_the_second_system_part_and_its_situation_is_the_names_of_the_try`. 31 tests now (13 pure, 18 in a vault);
+100 lines of code added (47 of them forms spelt again), 93 of tests.
+
 ## What it is
 A filler of `dispatch.seat`. One try = read the agent's definition (`agentdef.get`), take the ONE slug it names first in
 `models`, read whether the role `seat_endpoint` binds that slug here (`model.offers`), and make ONE attempt at that offer
