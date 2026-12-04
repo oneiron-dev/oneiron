@@ -16,16 +16,16 @@ fn the_declaration_validates_its_pin_is_stable_and_its_bytes_read_back() {
     }
 }
 
-/// A member's preset holds the reads and the writes of code, and not the move of a pointer, the archive of a
-/// repository, its restore, or an entry only the core calls.
+/// A member's preset holds the reads and the writes of code, and not the move of a pointer, a repository's
+/// registration, capture, archive or restore, or an entry only the core calls.
 #[test]
-fn a_members_preset_holds_no_pointer_move_no_archive_and_no_entry_of_the_cores() {
+fn a_members_preset_holds_no_pointer_move_no_power_over_a_repository_and_no_entry_of_the_cores() {
     let decl = declaration();
     let member = &decl.words.role_presets.iter().find(|preset| preset.role == core_pack_api::decls::grant::roles::MEMBER).expect("a member's preset").powers;
-    for held_back in [verbs::POINTER_ADVANCE, verbs::REPO_ARCHIVE, verbs::REPO_RESTORE, verbs::SYMBOLS_INGEST, verbs::ARTIFACT_VERSIONS] {
+    for held_back in [verbs::POINTER_ADVANCE, verbs::REPO_REGISTER, verbs::REPO_CAPTURE, verbs::REPO_ARCHIVE, verbs::REPO_RESTORE, verbs::SYMBOLS_INGEST, verbs::ARTIFACT_VERSIONS] {
         assert!(!member.contains(&held_back), "{held_back} is given by name");
     }
-    assert_eq!(member.len() + 5, decl.verbs.len(), "every other verb is a member's");
+    assert_eq!(member.len() + 7, decl.verbs.len(), "every other verb is a member's");
 }
 
 /// Sentence 8, its second half: no verb moves money, calls a port or sends a request; no key is risky.

@@ -82,13 +82,13 @@ pub fn declaration() -> Declaration {
     // The work no person starts: the ingest that hears a pointer's move, the filler's entry, and the read that
     // reaches the rows both look at.
     d.grant_asked = GrantAsked { powers: [verbs::SYMBOLS_INGEST, verbs::ARTIFACT_VERSIONS, powers::READ].into_iter().collect() };
-    let member = [verbs::REPO_REGISTER, verbs::REPO_CAPTURE, verbs::CHANGE_OPEN, verbs::CHANGE_WITHDRAW, verbs::COMMIT_RECORD, verbs::REVERT, verbs::CONFLICT_RECORD, verbs::CONFLICT_RESOLVE, verbs::READ, verbs::DIFF, verbs::BLAME, verbs::VERIFY, verbs::POINTER_READ];
+    let member = [verbs::CHANGE_OPEN, verbs::CHANGE_WITHDRAW, verbs::COMMIT_RECORD, verbs::REVERT, verbs::CONFLICT_RECORD, verbs::CONFLICT_RESOLVE, verbs::READ, verbs::DIFF, verbs::BLAME, verbs::VERIFY, verbs::POINTER_READ];
     d.words = Words {
         purposes: vec![Name::new(crate::commit_chain::COMMIT_FOLD_PURPOSE.as_str()), Name::new(crate::SYMBOL_ID.as_str())],
         receipt_words: words::RECEIPT_WORDS.to_vec(),
         error_words: words::ERROR_WORDS.to_vec(),
-        // A member reads and writes code. The archive of a repository, its restore and the move of a pointer are
-        // given by name.
+        // A member reads and writes code. What the design gives by name, not by a role: a repository's registration,
+        // capture, archive and restore (its `code.admin`) and the move of a pointer (its `code.head.advance`).
         role_presets: vec![RolePreset { role: roles::MEMBER, powers: member.to_vec() }],
     };
     d
