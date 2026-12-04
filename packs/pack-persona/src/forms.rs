@@ -43,6 +43,8 @@ pub mod names {
     pub const RULING_ARGS: Name = Name::new("persona.form.ruling_args");
     pub const RULING_WRITTEN: Name = Name::new("persona.form.ruling_written");
     pub const RULINGS: Name = Name::new("persona.form.rulings");
+    pub const KIT_COMPILE_ARGS: Name = Name::new("persona.form.kit_compile_args");
+    pub const KIT: Name = Name::new("persona.form.kit");
 }
 
 /// The predicates of the kind `persona.expression`, one live value each for a subject.
@@ -367,6 +369,64 @@ pub struct RulingSeen {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Rulings {
     pub rulings: Vec<RulingSeen>,
+}
+
+// ---- The kit: what the next model is handed ----------------------------------------------------------------------
+
+/// Where the reader of a kit runs: on this machine, on the Owner's machines, or at a provider with a host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum LeavesTo {
+    Home,
+    OwnMachines,
+    Hosted,
+}
+
+/// `persona.kit.compile`: the kit of `person` at the place of the call for one `situation` (the words of what is
+/// asked now), cut to `room_tokens`. `reader`: the model the kit is handed to, as the model pack names it
+/// (`family/name@revision`); it changes no byte of the text. `leaves_to`: where that reader runs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KitCompileArgs {
+    pub person: Id,
+    pub situation: String,
+    pub room_tokens: u32,
+    pub reader: String,
+    pub leaves_to: LeavesTo,
+}
+
+/// The part of a kit a row was served in, in the kit's order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum KitSection {
+    Persona,
+    Ruling,
+    Case,
+    Exchange,
+}
+
+/// One row served: its part, its key and the version of the row as read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KitPart {
+    pub section: KitSection,
+    pub row: RowKey,
+    pub version: Id,
+}
+
+/// One row chosen and left out, and the word that says why (`persona.kit.cut.room`: it did not fit the room).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KitCut {
+    pub section: KitSection,
+    pub row: RowKey,
+    pub why: Name,
+}
+
+/// The kit. `text`: persona facts, then rulings, then the casebook, then the exchanges; no adjective and no trait
+/// label is written by the compile. `kit`: the fingerprint of the (key, version) of every row served, in order, and
+/// of the text: two calls with nothing changed answer the same `kit`. `parts`: the rows served, in the text's order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kit {
+    pub text: String,
+    pub kit: Id,
+    pub parts: Vec<KitPart>,
+    pub cut: Vec<KitCut>,
 }
 
 // ---- The card ---------------------------------------------------------------------------------------------------

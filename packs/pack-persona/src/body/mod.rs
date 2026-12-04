@@ -200,6 +200,8 @@ impl CompiledBody for PersonaBody {
             write.ruling_add(self.kind(&kinds::RULING), self.args(name, cx, input)?)
         } else if name == &verbs::RULING_LIST {
             write.ruling_list(self.args::<OfPerson>(name, cx, input)?.person)
+        } else if name == &verbs::KIT_COMPILE {
+            write.kit_compile(self.args(name, cx, input)?, of_a_live_owner(cx, core))
         } else if name == &verbs::BOARD_SECTION {
             self.board_section(&claims, self.args(name, cx, input)?)
         } else {

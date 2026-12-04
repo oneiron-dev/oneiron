@@ -258,3 +258,10 @@ impl ClaimWrite<'_> {
         read(&Cases { cases: rows.filter_map(|row| seen(row.key, row.row.read::<ClaimBody>()?)).collect() })
     }
 }
+
+impl ClaimWrite<'_> {
+    /// `persona.kit.compile`: declared; the body is built in the next commit.
+    pub fn kit_compile(&self, _args: crate::forms::KitCompileArgs, _owner: bool) -> Result<Answer, Refusal> {
+        Err(Refusal::new(words::NO_SUCH_ENTRY, "persona.kit.compile is declared and not built yet"))
+    }
+}

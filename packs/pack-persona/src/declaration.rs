@@ -21,6 +21,10 @@ pub const SNAPSHOT_PER_RELATION: i64 = 4;
 /// Thirty days, in seconds: a card older than this carries a hint (old `persona_snapshot/copy.rs`).
 pub const SNAPSHOT_STALE_AFTER: i64 = 2_592_000;
 
+/// How many cases and exchanges a kit chooses before the room cuts.
+pub const KIT_CASES: i64 = 8;
+pub const KIT_EXCHANGES: i64 = 20;
+
 /// The two values of `persona.case.accept_by`.
 pub const ACCEPT_BY_PERSON: &str = "person";
 pub const ACCEPT_BY_OWNER: &str = "owner";
@@ -88,6 +92,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         read(verbs::CASE_LIST, form::OF_PERSON, form::CASES),
         write(verbs::RULING_ADD, form::RULING_ARGS, form::RULING_WRITTEN, Undo::Unstated),
         read(verbs::RULING_LIST, form::OF_PERSON, form::RULINGS),
+        read(verbs::KIT_COMPILE, form::KIT_COMPILE_ARGS, form::KIT),
     ]
 }
 
@@ -110,6 +115,10 @@ fn declared_keys() -> Vec<KeyDecl> {
         // The owner's open card WHO-PROMOTES-A-CASE: his answer changes this default and no code. A normal key. The
         // default is what the core carries whole today: `owner`.
         KeyDecl::new(keys::CASE_ACCEPT_BY, Value::Text(ACCEPT_BY_OWNER.into()), Value::Text(ACCEPT_BY_OWNER.into()), CompareRule::NotComparable),
+        // CHOICE[persona-kit-counts]: the study's kit held 20 to 40 exchanges and a casebook of worked cases; the room
+        // cuts first, these two say how many of the nearest are chosen.
+        int(keys::KIT_CASES, KIT_CASES),
+        int(keys::KIT_EXCHANGES, KIT_EXCHANGES),
     ]
 }
 
@@ -117,7 +126,7 @@ fn declared_keys() -> Vec<KeyDecl> {
 /// preferences (states, accepts a proposed one, retracts); an admin also sets and accepts standing claims. The Owner
 /// holds every power by his own proof.
 fn role_presets() -> Vec<RolePreset> {
-    let reads = [verbs::STANDING_COMPILE, verbs::EXPRESSION_GET, verbs::SNAPSHOT_PREVIEW, verbs::SNAPSHOT_GET, verbs::TURN_LIST, verbs::EXCHANGE_LIST, verbs::CASE_LIST, verbs::RULING_LIST];
+    let reads = [verbs::STANDING_COMPILE, verbs::EXPRESSION_GET, verbs::SNAPSHOT_PREVIEW, verbs::SNAPSHOT_GET, verbs::TURN_LIST, verbs::EXCHANGE_LIST, verbs::CASE_LIST, verbs::RULING_LIST, verbs::KIT_COMPILE];
     // An agent keeps its own exchanges, cases and rulings, and accepts a case where the Setting lets it; an admin
     // also strikes a case. The Owner holds every power by his own proof.
     let keeps = [verbs::EXCHANGE_ADD, verbs::CASE_PROPOSE, verbs::CASE_ACCEPT, verbs::RULING_ADD];

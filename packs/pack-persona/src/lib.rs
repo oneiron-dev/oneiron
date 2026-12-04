@@ -77,6 +77,9 @@ pub mod verbs {
     pub const CASE_LIST: Name = Name::new("persona.case.list");
     pub const RULING_ADD: Name = Name::new("persona.ruling.add");
     pub const RULING_LIST: Name = Name::new("persona.ruling.list");
+    /// The text the next model is handed so that `person` stays the same person: facts, rulings, the cases and the
+    /// exchanges nearest a situation, with the fingerprint of every row served.
+    pub const KIT_COMPILE: Name = Name::new("persona.kit.compile");
 }
 
 /// The port it fills, spelt as the offering pack `context-board` publishes it.
@@ -111,6 +114,10 @@ pub mod keys {
     /// another's proposal; an AGENT's accept of one is not built (`persona.agent_accept_not_built`). Any other
     /// value reads as `owner`.
     pub const CASE_ACCEPT_BY: Name = Name::new("persona.case.accept_by");
+    /// The most cases a kit serves: the nearest to the situation.
+    pub const KIT_CASES: Name = Name::new("persona.kit.cases");
+    /// The most exchanges a kit serves: the approved ones first, then the nearest to the situation.
+    pub const KIT_EXCHANGES: Name = Name::new("persona.kit.exchanges");
 }
 
 /// The effects its writes reach: Memory's rows of this pack change. Unguarded.
@@ -156,8 +163,15 @@ pub mod words {
     /// person's accept is taken; the case goes on waiting.
     pub const AGENT_ACCEPT_NOT_BUILT: Name = Name::new("persona.agent_accept_not_built");
 
+    /// An exchange stands under these two turns of this person with another `next` or another signal: an exchange is
+    /// written once, and a second add that differs changes nothing.
+    pub const EXCHANGE_STANDS: Name = Name::new("persona.exchange_stands");
+    /// A signal other than `Unmarked` is an Owner's own word about the owner's next message: it needs `next`, and an
+    /// Owner decides the call.
+    pub const SIGNAL_IS_THE_OWNERS: Name = Name::new("persona.signal_is_the_owners");
+
     pub const RECEIPTS: &[Name] = &[PROPOSED, EXPORTED];
-    pub const ERRORS: &[Name] = &[STALE_STAMP, INPUT_UNREADABLE, NO_SUCH_ENTRY, VALUE_REFUSED, FROM_LATER, NO_SUCH_ROW, NOT_A_PERSON, NOT_THE_SUBJECT, CONTACT_CARD_NOT_BUILT, QUOTE_NOT_VERBATIM, TURN_NOT_SHOWN, ACCEPT_IS_THE_OWNERS, AGENT_ACCEPT_NOT_BUILT];
+    pub const ERRORS: &[Name] = &[STALE_STAMP, INPUT_UNREADABLE, NO_SUCH_ENTRY, VALUE_REFUSED, FROM_LATER, NO_SUCH_ROW, NOT_A_PERSON, NOT_THE_SUBJECT, CONTACT_CARD_NOT_BUILT, QUOTE_NOT_VERBATIM, TURN_NOT_SHOWN, ACCEPT_IS_THE_OWNERS, AGENT_ACCEPT_NOT_BUILT, EXCHANGE_STANDS, SIGNAL_IS_THE_OWNERS];
 }
 
 /// The compiled body a host adds beside [`declaration`].
