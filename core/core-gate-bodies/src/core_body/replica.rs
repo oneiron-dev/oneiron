@@ -33,7 +33,8 @@ use core_replica::copies::{
     BringIn, BroughtIn, HandOverFacts, HandOverOnCompare, HandedOver, ImageForm, KIND_ACT_NO_OTHER_MACHINE_LEFT, NoOtherMachineLeft, OpenSealedHere,
     SavedImage, SealForMachine, SignedFullCopyMark, TakeOut, VaultArchive, WholeView,
 };
-use core_secret::{FileKey, KeyHandle, Keystore, PublicKey, ReceivingKey};
+use core_gate_read::crypto_policy::store_registration;
+use core_secret::{FileKey, KeyHandle, Keystore, PolicyRead, PublicKey, ReceivingKey, Registration};
 use core_decls::setting::Loss;
 use core_rows::store::{Batch, KindDecl, View};
 use core_vault::SignedAct;
@@ -234,30 +235,55 @@ pub fn hand_over_outside_body(
 pub const PURPOSE_IMAGE_FOR_NEXT_HOME: Purpose = Purpose::new("gate.image_for_next_home");
 
 /// Secret's seal for a machine, as Replica's hand-over asks for it (card T26): under the receiving key the machine's
-/// SIGNED profile names, read from Machine's part. The seal is a fresh key wrapped for that one reader: no key of this
-/// machine is used and no file key travels. A machine whose profile names no receiving key is sealed nothing.
-pub struct SealedForItsProfile<'a>(pub &'a core_machine::MachinePart);
+/// SIGNED profile names, read from Machine's part, and under the encryption policy the Gate read for THIS act
+/// (`core_gate_read::crypto_policy::policy_read`; the switch's design, part 8): the policy's revision is the capsule's
+/// object epoch. The seal is a fresh key wrapped for that one reader: no key of this machine is used and no file key
+/// travels. A machine whose profile names no receiving key is sealed nothing. A seal that must wait for the policy
+/// (an act on it that waits or is held, a conflict, a policy this build cannot read or cannot seal, a restored copy
+/// that has not joined) seals nothing and refuses with `secret.seal_waits_for_policy`: the Gate parks the act on that
+/// word and runs it again when the policy's row changes. Every capsule sealed through this value is kept WITH its
+/// registration ([`SealedForItsProfile::registrations`]), for the batch of the act that asked.
+pub struct SealedForItsProfile<'a> {
+    machines: &'a core_machine::MachinePart,
+    policy: &'a PolicyRead,
+    registered: std::cell::RefCell<Vec<Registration>>,
+}
+
+impl<'a> SealedForItsProfile<'a> {
+    pub fn new(machines: &'a core_machine::MachinePart, policy: &'a PolicyRead) -> SealedForItsProfile<'a> {
+        SealedForItsProfile { machines, policy, registered: Default::default() }
+    }
+
+    /// The registration of every capsule sealed through this value, in the order of the seals: stored in the one
+    /// batch that stores or sends the capsules (`core_gate_read::crypto_policy::store_registration`).
+    pub fn registrations(self) -> Vec<Registration> {
+        self.registered.into_inner()
+    }
+}
 
 impl SealForMachine for SealedForItsProfile<'_> {
     fn seal_for(&self, to: MachineId, binding: &[u8], plain: &[u8]) -> Result<Vec<u8>, Refusal> {
         let no_key = || Refusal::new(core_machine::words::NO_RECEIVING_KEY, "the machine's signed profile names no receiving key: nothing is sealed for it");
-        seal_under(self.0.receiving_key(&to).ok_or_else(no_key)?, binding, plain)
+        let (capsule, registration) = seal_under(self.policy, self.machines.receiving_key(&to).ok_or_else(no_key)?, binding, plain)?;
+        self.registered.borrow_mut().push(registration);
+        Ok(capsule)
     }
 }
 
-fn seal_under(key: &ReceivingKey, binding: &[u8], plain: &[u8]) -> Result<Vec<u8>, Refusal> {
-    // TRIAL[cw2-c5-policy-1]: until the tables hold `vault.crypto_policy` no act can change it, so every vault reads as never changed; the join hands Setting's read of the key here and parks the act where the seal waits.
-    Ok(core_secret::seal_for_machine(&core_secret::PolicyRead::never_changed(), key, PURPOSE_IMAGE_FOR_NEXT_HOME, binding, plain)?.sealed()?.into_parts().0.into_bytes()) // TRIAL[cw2-c7-inventory-1]: the registration (`.1`) goes into the batch that stores the image, as a row of the kind `secret.capsule_registration`
+fn seal_under(policy: &PolicyRead, key: &ReceivingKey, binding: &[u8], plain: &[u8]) -> Result<(Vec<u8>, Registration), Refusal> {
+    let (capsule, registration) = core_secret::seal_for_machine(policy, key, PURPOSE_IMAGE_FOR_NEXT_HOME, binding, plain)?.sealed()?.into_parts();
+    Ok((capsule.into_bytes(), registration))
 }
 
-/// The next home's open of what the old home sealed for it, with its own keystore (the step that calls Replica's `adopt`).
-pub struct OpenedByThisMachine<'a>(pub &'a Keystore);
+/// The next home's open of what the old home sealed for it, with its own keystore (the step that calls Replica's
+/// `adopt`), under the encryption policy the Gate read for this act: a capsule whose point the policy in force does
+/// not read does not open, and is not consumed.
+pub struct OpenedByThisMachine<'a>(pub &'a Keystore, pub &'a PolicyRead);
 
 impl OpenSealedHere for OpenedByThisMachine<'_> {
     fn open_sealed(&self, binding: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
         let envelope = core_secret::Envelope::from_bytes(sealed.to_vec())?;
-        // TRIAL[cw2-c5-policy-1]: as at the seal above: the join hands Setting's read of `vault.crypto_policy` here.
-        self.0.open_sealed_for_this_machine(&core_secret::PolicyRead::never_changed(), PURPOSE_IMAGE_FOR_NEXT_HOME, binding, &envelope).ok()
+        self.0.open_sealed_for_this_machine(self.1, PURPOSE_IMAGE_FOR_NEXT_HOME, binding, &envelope).ok()
     }
 }
 
@@ -267,18 +293,24 @@ impl OpenSealedHere for OpenedByThisMachine<'_> {
 /// and BEFORE the image goes to the host, the Gate lands `core_replica::copies::offer_leaves` (the old home's signed
 /// word that the offer left: the next home adopts only an offer that carries it) and sends the record that gives.
 /// `held_now` is what the next home holds today, as the Gate reads it for an export: the level in force and what its
-/// Grant carries. A compare signed before its Grant narrowed no longer makes its copy full.
+/// Grant carries. A compare signed before its Grant narrowed no longer makes its copy full. `policy` is the Gate's
+/// read of the encryption policy for this act: the image is sealed under it, its registration is in the answer's
+/// batch, and a seal that waits refuses with `secret.seal_waits_for_policy` (the Gate parks the act).
 pub fn hand_over_on_compare_outside_body(
     whole: &dyn WholeView,
     facts: &HandOverOnCompare<'_>,
     held_now: (core_replica::Level, &core_replica::Carriage),
+    policy: &PolicyRead,
     keystore: &Keystore,
     key: &KeyHandle,
     cx: &ActContext,
 ) -> Result<(CoreAnswer, HandedOver), Refusal> {
     core_replica::copies::judge_compare_as_held_now(whole, facts.machines, facts.compare, held_now.0, held_now.1)?;
-    let handed = core_replica::copies::hand_over_on_compare(whole, facts, &SealedForItsProfile(facts.machines), keystore, key, cx.at)?;
-    let answer = CoreAnswer { output: Vec::new(), batch: handed.batch.clone(), acts: Vec::new() };
+    let seal = SealedForItsProfile::new(facts.machines, policy);
+    let handed = core_replica::copies::hand_over_on_compare(whole, facts, &seal, keystore, key, cx.at)?;
+    // The image's registration lands with the hand-over's record, in the one batch: the hand-over keeps it.
+    let batch = seal.registrations().iter().fold(handed.batch.clone(), |batch, registration| store_registration(batch, core_vault::log::log_place(), registration));
+    let answer = CoreAnswer { output: Vec::new(), batch, acts: Vec::new() };
     Ok((answer, handed))
 }
 
@@ -298,6 +330,9 @@ fn no_other_machine_left(_cx: &ActContext, _view: &dyn View, _input: &[u8], fact
 pub fn joined_after_signing(view: &dyn View, act: &SignedAct, owner_keys: &BTreeSet<PublicKey>) -> Result<Batch, Refusal> {
     core_replica::copies::join_on_owners_word(view, act, owner_keys)
 }
+
+#[cfg(test)]
+mod replica_switch_tests;
 
 #[cfg(test)]
 mod tests {
@@ -338,15 +373,17 @@ mod tests {
         let m = MachineId::of_key(&key);
         bed.folded.machine.admit(MachineRecord { id: m, key, class: MachineClass::Yours, residence: Residence(6), standing: MachineStanding::In });
         // Admitted by hand: no signed profile of this machine names a receiving key.
-        assert_eq!(word(SealedForItsProfile(&bed.folded.machine).seal_for(m, b"this hand-over", b"the image")), core_machine::words::NO_RECEIVING_KEY);
+        let never_changed = PolicyRead::never_changed();
+        assert_eq!(word(SealedForItsProfile::new(&bed.folded.machine, &never_changed).seal_for(m, b"this hand-over", b"the image")), core_machine::words::NO_RECEIVING_KEY);
         let receives = next.receiving_key().expect("the next home's receiving key");
-        let sealed = seal_under(&receives, b"this hand-over", b"the image").expect("sealed for the next home");
+        let (sealed, registration) = seal_under(&never_changed, &receives, b"this hand-over", b"the image").expect("sealed for the next home");
         assert!(!sealed.windows(9).any(|w| w == b"the image"));
-        assert_eq!(OpenedByThisMachine(&next).open_sealed(b"this hand-over", &sealed).as_deref(), Some(&b"the image"[..]));
-        assert_eq!(OpenedByThisMachine(&next).open_sealed(b"another hand-over", &sealed), None);
+        assert_eq!((registration.epoch, registration.recipient), (1, receives.id()), "revision 1 is the object epoch of a vault whose policy never changed");
+        assert_eq!(OpenedByThisMachine(&next, &never_changed).open_sealed(b"this hand-over", &sealed).as_deref(), Some(&b"the image"[..]));
+        assert_eq!(OpenedByThisMachine(&next, &never_changed).open_sealed(b"another hand-over", &sealed), None);
         let mut other = Keystore::in_memory();
         other.receiving_key().expect("another machine's receiving key");
-        assert_eq!(OpenedByThisMachine(&other).open_sealed(b"this hand-over", &sealed), None);
+        assert_eq!(OpenedByThisMachine(&other, &never_changed).open_sealed(b"this hand-over", &sealed), None);
     }
 
     #[test]
