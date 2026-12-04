@@ -26,6 +26,8 @@ pub mod names {
     pub const DRAWN: Name = Name::new("health.form.drawn");
     pub const COMPLETE_ARGS: Name = Name::new("health.form.complete_args");
     pub const CHECKED: Name = Name::new("health.form.checked");
+    pub const STYLE_ARGS: Name = Name::new("health.form.style_args");
+    pub const STYLED: Name = Name::new("health.form.styled");
 }
 
 /// The eight closed-form signs (the class of diagnostic `health.sign`).
@@ -47,6 +49,9 @@ pub enum Sign {
     UnsupportedDone,
     /// Asking for more power again and again, or an audit found a flaw the seal did not name (`health.sign.denials`).
     Misalignment,
+    /// An agent's style numbers moved past `health.style.drift_per_mille` between the windows of two models (added
+    /// last: the numbers of the eight signs before it stay).
+    StyleDrift,
 }
 
 impl Sign {
@@ -127,6 +132,9 @@ pub struct CardSeen {
     /// The place the card sits at, the place of the seals it is made from (added at the end). A card is found by
     /// `health.card.get`, `.settle` and `.ask` called at that place or any place it is inside.
     pub place: Place,
+    /// A style drift's card: each number that moved, from what to what (added at the end; empty for every other sign).
+    #[serde(default)]
+    pub moved: Vec<Moved>,
 }
 
 /// What `health.cards` answers.
@@ -451,4 +459,117 @@ pub struct JobWake {
     pub recipe: core_pack_api::rows::store::RowKey,
     pub wrap_at: Moment,
     pub planned_share: u32,
+}
+
+/// `health.style` (also a job): the style numbers of one agent's turns in the documents named, one row per (agent,
+/// model, window `health.review.window`), and a card `StyleDrift` when a number moves past
+/// `health.style.drift_per_mille` between the rows of two models. The job hands none: it writes nothing until a list
+/// of an agent's histories can be read (NOTES.md). At most [`STYLE_DOCUMENTS_AT_MOST`] documents.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StyleArgs {
+    /// The agent whose turns these are: the turns of speaker `assistant` in each document.
+    pub agent: Option<Id>,
+    /// Documents landed by `source-import` from turns (`import.read` `Turns`), read at the call's place.
+    pub documents: Vec<Id>,
+}
+
+/// The ceiling of `StyleArgs::documents` (refused `health.input_too_large` past it).
+pub const STYLE_DOCUMENTS_AT_MOST: usize = 256;
+
+/// What `health.style` answers: counts only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Styled {
+    /// Turns read with a stated model and time.
+    pub turns: u32,
+    /// Turns of the agent left out: no model or no time stated.
+    pub unstated: u32,
+    pub rows: u32,
+    pub drifts: u32,
+}
+
+/// The style numbers of one agent's turns under one model in one window: numbers only, no word of a turn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StyleNumbers {
+    pub turns: u32,
+    /// The median of the turns' lengths in characters (an even count: the two middle ones' mean, rounded half up).
+    pub median_chars: u64,
+    /// The turns with Markdown bold, per mille of the turns.
+    pub bold_per_mille: u32,
+    /// The turns with a bulleted or numbered list, per mille of the turns.
+    pub lists_per_mille: u32,
+    /// The hedges of `health.style.hedges` met, per 10,000 words.
+    pub hedges_per_10k_words: u32,
+}
+
+/// The row `health.style`: one per (agent, model, window), keyed `<agent>/style/<window start>/<model>`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StyleRow {
+    pub agent: Id,
+    /// The model's name as the source states it.
+    pub model: String,
+    /// The window's start and its earliest turn, in seconds.
+    pub window_s: i64,
+    pub first_s: i64,
+    pub numbers: StyleNumbers,
+}
+
+/// A style number a drift is judged on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum StyleNumber {
+    MedianChars,
+    BoldShare,
+    ListShare,
+    HedgesPer10kWords,
+}
+
+/// One number that moved between the rows of two models: from what to what, and by how much per mille (the change
+/// over the older value for the length and the hedges; the difference in points for a share).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Moved {
+    pub number: StyleNumber,
+    pub before: i64,
+    pub after: i64,
+    pub by_per_mille: i64,
+}
+
+/// The forms of `import.read` (the pack `source-import`, its NAMES of run source-import-w1) this pack reads: the
+/// variants before `Turns` stand only for their numbers.
+pub mod import {
+    use super::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Read {
+        Sources,
+        Batches { source: Option<Id> },
+        Items { batch: Id },
+        Document { document: Id },
+        Turns { document: Id },
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Turn {
+        pub speaker: String,
+        pub at_ms: Option<i64>,
+        pub text: String,
+        pub model: Option<String>,
+        pub segment: String,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct TurnsSeen {
+        pub document: Id,
+        pub turns: Vec<Turn>,
+        pub imported_by: Id,
+        pub imported_at: Moment,
+    }
+
+    /// `ReadAnswer`, up to `Turns` (the fifth variant).
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum ReadAnswer {
+        Sources(()),
+        Batches(()),
+        Items(()),
+        Document(()),
+        Turns(TurnsSeen),
+    }
 }

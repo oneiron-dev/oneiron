@@ -1,0 +1,134 @@
+//! `health.style`: an agent's turns in the histories named, read through `import.read` with each turn's model, put
+//! into one row of numbers per (agent, model, window), and a card `StyleDrift` when a number moves past
+//! `health.style.drift_per_mille` between the rows of two models. The rows written before for the agent at the call's
+//! place stand beside the new ones (a row of the same key is written again), so a switch is seen across runs.
+
+use super::{HealthBody, answer, card_key, encode, nested_read, unencodable, writer_of};
+use crate::cards::{self, CardRow, Finding};
+use crate::forms::{CardRef, Sign, STYLE_DOCUMENTS_AT_MOST, StyleArgs, StyleRow, Styled, import};
+use crate::style::{self, StyledTurn, Window};
+use crate::{keys, kinds, others, receipts, words};
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::register::Refusal;
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
+use core_pack_api::{ActContext, Answer, CoreCalls};
+
+/// The speaker of an imported history whose turns are the agent's own.
+const AGENT_SPEAKER: &str = "assistant";
+const STYLE_ROW: Purpose = Purpose::new("health.style_row");
+
+impl HealthBody {
+    pub(super) fn style(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: StyleArgs) -> Result<Answer, Refusal> {
+        if args.documents.len() > STYLE_DOCUMENTS_AT_MOST {
+            return Err(Refusal::new(words::INPUT_TOO_LARGE, format!("at most {STYLE_DOCUMENTS_AT_MOST} documents in one call")));
+        }
+        let Some(agent) = args.agent else {
+            return answer(&Styled::default(), Batch::new());
+        };
+        let mut read = Vec::new();
+        for &document in &args.documents {
+            match nested_read::<_, import::ReadAnswer>(core, &others::IMPORT_READ, &import::Read::Turns { document })? {
+                Ok(import::ReadAnswer::Turns(seen)) => read.push(seen),
+                Ok(_) => return Err(Refusal::new(words::NESTED_CALL_REFUSED, "import.read did not answer turns")),
+                Err(held) => return Ok(Answer::waiting_on(held)),
+            }
+        }
+        let (mut turns, mut out) = (Vec::new(), Styled::default());
+        for turn in read.iter().flat_map(|seen| &seen.turns).filter(|t| t.speaker == AGENT_SPEAKER) {
+            match (&turn.model, turn.at_ms) {
+                (Some(model), Some(at_ms)) => turns.push(StyledTurn { agent, model, at_s: at_ms.div_euclid(1000), text: &turn.text }),
+                _ => out.unstated += 1,
+            }
+        }
+        out.turns = turns.len() as u32;
+        let new = style::windows(&turns, self.int(cx, &keys::REVIEW_WINDOW), &self.hedges(cx));
+        // The agent's rows at the call's place: those stored, with each new one in place of a stored one of its key.
+        let mut rows: Vec<Window> = view
+            .scan(&kinds::TABLE_STYLE, &agent_prefix(agent))
+            .into_iter()
+            .filter(|(_, row)| row.kind == kinds::STYLE && row.place == cx.place)
+            .filter_map(|(_, row)| row.read_in_form::<StyleRow>().ok())
+            .map(|r| Window { agent: r.agent, model: r.model, start_s: r.window_s, first_s: r.first_s, numbers: r.numbers })
+            .filter(|stored| !new.iter().any(|n| n.start_s == stored.start_s && n.model == stored.model))
+            .chain(new.iter().cloned())
+            .collect();
+        rows.sort_by(|a, b| (a.first_s, &a.model, a.start_s).cmp(&(b.first_s, &b.model, b.start_s)));
+        let kind = |name| self.declaration.kinds.iter().find(|k| k.name == name).expect("declared");
+        let writer = writer_of(cx, core);
+        let mut batch = Batch::new();
+        for row in &new {
+            let stored = StyleRow { agent, model: row.model.clone(), window_s: row.start_s, first_s: row.first_s, numbers: row.numbers };
+            if view.get(&style_key(agent, row.start_s, &row.model)).and_then(|r| r.read_in_form::<StyleRow>().ok()).as_ref() == Some(&stored) {
+                continue;
+            }
+            let draft = Draft::in_form(style_key(agent, row.start_s, &row.model), kinds::STYLE, cx.place, &stored).map_err(|_| unencodable())?;
+            batch = batch.and(core.memory().put_table_row(view, kind(kinds::STYLE), &writer, draft, &[])?);
+            out.rows += 1;
+        }
+        let drift = self.int(cx, &keys::STYLE_DRIFT);
+        let owners = core.owners().unwrap_or_default();
+        let owner_copy = matches!(cx.settings.get(&keys::CARD_OWNER_COPY), Some(Value::Bool(true)));
+        let reference = CardRef { agent, sign: Sign::StyleDrift, task: None };
+        let key = card_key(&reference, cx.place);
+        let mut card: Option<CardRow> = view.get(&key).and_then(|row| row.read_in_form::<CardRow>().ok());
+        let before = card.clone();
+        let mut sources = Vec::new();
+        for found in style::drifts(&rows, drift) {
+            let (from, to) = (style_key(agent, found.before.1, &found.before.0), style_key(agent, found.after.1, &found.after.0));
+            let finding = Finding {
+                card: reference,
+                measured: found.moved.iter().map(|m| m.by_per_mille).max().unwrap_or(0),
+                dial: drift,
+                evidence: vec![row_id(&from), row_id(&to)],
+                diagnostic: None,
+                seals: Vec::new(),
+            };
+            let (told, owner) = cards::route(&reference, None, None, owner_copy);
+            let (mut merged, _) = cards::merge(card.take(), &finding, &told, owner, &owners, cx.at);
+            merged.moved = found.moved;
+            card = Some(merged);
+            sources.extend([from, to]);
+            out.drifts += 1;
+        }
+        if let Some(card) = card.filter(|c| before.as_ref().is_none_or(|b| CardRow { updated_at: b.updated_at, ..c.clone() } != *b)) {
+            let draft = Draft::in_form(key, kinds::CARD, cx.place, &card).map_err(|_| unencodable())?;
+            batch = batch.and(core.memory().put_table_row(view, kind(kinds::CARD), &writer, draft, &sources)?);
+            let done = Answer { output: encode(&out), batch, ..Answer::default() };
+            return Ok(done.ending_in(receipts::CARD_OPENED));
+        }
+        let done = Answer { output: encode(&out), batch, ..Answer::default() };
+        Ok(if out.rows > 0 { done.ending_in(receipts::STYLED) } else { done })
+    }
+
+    /// The hedge list in force (`health.style.hedges`): its texts; a value of another type reads as the default.
+    fn hedges(&self, cx: &ActContext) -> Vec<String> {
+        let texts = |v: &Value| match v {
+            Value::List(items) => Some(items.iter().filter_map(|i| if let Value::Text(t) = i { Some(t.clone()) } else { None }).collect()),
+            _ => None,
+        };
+        cx.settings.get(&keys::STYLE_HEDGES).and_then(texts).unwrap_or_else(|| texts(&crate::declaration::hedges()).unwrap_or_default())
+    }
+}
+
+/// `<agent>/style/`: the start of an agent's style rows.
+fn agent_prefix(agent: Id) -> Vec<u8> {
+    let mut key = agent.to_stored().to_vec();
+    key.extend_from_slice(b"/style/");
+    key
+}
+
+/// The key of a style row: `<agent>/style/<window start, big-endian>/<model>`, under the agent so that it goes with
+/// the agent's erase.
+pub fn style_key(agent: Id, window_s: i64, model: &str) -> RowKey {
+    let mut key = agent_prefix(agent);
+    key.extend_from_slice(&window_s.to_be_bytes());
+    key.push(b'/');
+    key.extend_from_slice(model.as_bytes());
+    RowKey::new(kinds::TABLE_STYLE, key)
+}
+
+/// A style row as a card's evidence: an id of its key.
+fn row_id(key: &RowKey) -> Id {
+    Id::of(STYLE_ROW, &[&key.key])
+}
