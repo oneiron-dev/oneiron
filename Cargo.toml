@@ -51,7 +51,10 @@ ed25519-dalek = "2.2"
 getrandom = "0.2"
 chacha20poly1305 = "0.10"
 tempfile = "3"
-proptest = "1.12"
+# proptest and serde_json carry the features any member turns on, so that every selection builds them alike
+# (Cargo unifies features over the members one command selects; a member that named a feature of its own made
+# `cargo test -p <member>` and `cargo test --workspace` build them, and everything above them, in two variants).
+proptest = { version = "1.12", features = ["handle-panics"] }
 proptest-state-machine = "0.9"
 # core-base: the canonical record bytes (named MessagePack, written one way)
 rmp = "0.8"
@@ -64,7 +67,7 @@ syn = "2"
 # The leaves (leaves/): outside crates that two of them share.
 thiserror = "2"
 zeroize = { version = "=1.9.0", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 # hosts/node alone (TLS of the outside port), and the stand-in service of the tests: synchronous, one crypto provider.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1"

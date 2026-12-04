@@ -24,5 +24,5 @@ lmdb = ["core-store/lmdb"]
 # The one tool of the pilot (the lead's choice): call-sequence fuzzing with a reference model.
 # proptest 1.12 and proptest-state-machine 0.9, from the workspace.
 [dev-dependencies]
-proptest = { workspace = true, features = ["handle-panics"] }
+proptest = { workspace = true }
 proptest-state-machine = { workspace = true }
