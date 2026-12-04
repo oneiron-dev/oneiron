@@ -47,6 +47,8 @@ pub mod names {
     pub const RULINGS: Name = Name::new("persona.form.rulings");
     pub const KIT_COMPILE_ARGS: Name = Name::new("persona.form.kit_compile_args");
     pub const KIT: Name = Name::new("persona.form.kit");
+    pub const SEAT_PROPOSE_ARGS: Name = Name::new("persona.form.seat_propose_args");
+    pub const SEAT_PROPOSED: Name = Name::new("persona.form.seat_proposed");
     pub const SEAT_ADMIT_ARGS: Name = Name::new("persona.form.seat_admit_args");
     pub const SEAT_WRITTEN: Name = Name::new("persona.form.seat_written");
     pub const SEATS: Name = Name::new("persona.form.seats");
@@ -469,6 +471,30 @@ pub type SeatHash = [u8; 32];
 pub struct VerdictRef {
     pub campaign: Id,
     pub verdict: Id,
+}
+
+/// The input of `persona.seat.propose`: one candidate version of a person's seat.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatProposeArgs {
+    pub person: Id,
+    /// The model, by its name in the catalogue of models: what the offer serves and a receipt names.
+    pub model: String,
+    /// The offer the model is asked at, by its name at the model pack, and the role that binds the offer.
+    pub offer: String,
+    pub role: String,
+    /// The kit the version is probed with; `None`: the kit as `persona.kit.compile` gives it for each probe.
+    pub kit: Option<Id>,
+}
+
+/// The output of `persona.seat.propose`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatProposed {
+    /// The version's row: the `change` a fork of the experiment loop names.
+    pub version: RowKey,
+    pub hash: SeatHash,
+    /// The person's seat as a campaign names it, and the hash of the version in use.
+    pub thing: RowKey,
+    pub incumbent: SeatHash,
 }
 
 /// The input of `persona.seat.admit`.

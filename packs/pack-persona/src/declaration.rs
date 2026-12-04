@@ -50,8 +50,9 @@ pub fn declaration() -> Declaration {
     d.words = Words { purposes: Vec::new(), receipt_words: words::RECEIPTS.to_vec(), error_words: words::ERRORS.to_vec(), role_presets: role_presets() };
     // The filler's entry reads the room's expression claims, rows of Memory's, under the pack's own power narrowed
     // by the caller's audience (the board hands a filler no row): it asks the core's read power beside its entry.
-    // The three entries of the target's port run under the pack's own Grant, and so does what a run calls: the kit.
-    d.grant_asked = GrantAsked { powers: [verbs::BOARD_SECTION, READ, verbs::SEAT_MAKE, verbs::SEAT_RUN, verbs::SEAT_COMPARE, verbs::KIT_COMPILE].into_iter().collect() };
+    // The three entries of the target's port run under the pack's own Grant, and so do the calls of other packs a
+    // body of this pack makes: the verdict an admit reads, the offers and the attempt a probe's run asks.
+    d.grant_asked = GrantAsked { powers: [verbs::BOARD_SECTION, READ, verbs::SEAT_MAKE, verbs::SEAT_RUN, verbs::SEAT_COMPARE, experiment::VERDICT_GET, crate::model_forms::OFFERS, crate::model_forms::ATTEMPT_FREE_UNKEPT].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -107,6 +108,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // No verb takes a seat back: the core's delete and erase do.
         write(verbs::SEAT_ADMIT, form::SEAT_ADMIT_ARGS, form::SEAT_WRITTEN, Undo::Unstated),
         read(verbs::SEAT_LIST, form::OF_PERSON, form::SEATS),
+        write(verbs::SEAT_PROPOSE, form::SEAT_PROPOSE_ARGS, form::SEAT_PROPOSED, Undo::Unstated),
         read(verbs::SEAT_THING, form::OF_PERSON, form::SEAT_THING),
         write(verbs::PROBE_ADD, form::PROBE_ARGS, form::PROBE_WRITTEN, Undo::Unstated),
         read(verbs::PROBE_LIST, form::OF_PERSON, form::PROBES),
@@ -163,7 +165,7 @@ fn role_presets() -> Vec<RolePreset> {
     // holds every power by his own proof.
     // The strike is the undo `case.propose` names: the proposer takes back its own case while it waits (the body
     // refuses every other strike of an agent's).
-    let keeps = [verbs::EXCHANGE_ADD, verbs::EXCHANGE_ADD_ALL, verbs::CASE_PROPOSE, verbs::CASE_ACCEPT, verbs::CASE_STRIKE, verbs::RULING_ADD];
+    let keeps = [verbs::EXCHANGE_ADD, verbs::EXCHANGE_ADD_ALL, verbs::CASE_PROPOSE, verbs::CASE_ACCEPT, verbs::CASE_STRIKE, verbs::RULING_ADD, verbs::SEAT_PROPOSE, verbs::ANSWER_CHECK];
     // `expression.propose` is in no preset: the pack that measures corrections calls it under its own Grant.
     let member = [verbs::EXPRESSION_SET, verbs::EXPRESSION_ACCEPT, verbs::EXPRESSION_RETRACT, verbs::SNAPSHOT_EXPORT];
     vec![

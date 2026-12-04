@@ -3846,9 +3846,13 @@ dependencies = [
  "core-pack-api",
  "core-vault",
  "pack-context-board",
+ "pack-experiment-loop",
+ "pack-model-routing",
  "pack-source-import",
+ "pack-tasks",
  "postcard",
  "proofs-host",
+ "proofs-test-client",
  "proptest",
  "serde",
 ]
