@@ -94,6 +94,9 @@ impl StoreFiles for CutFiles {
     fn hash_beneath(&self, under: &str, name: &str) -> io::Result<Option<BlobHash>> {
         self.inner.hash_beneath(under, name)
     }
+    fn walk_beneath(&self, under: &str) -> io::Result<Vec<String>> {
+        self.inner.walk_beneath(under)
+    }
     fn remove_beneath(&self, under: &str, name: &str) -> io::Result<()> {
         self.refuse(under)?;
         self.inner.remove_beneath(under, name)

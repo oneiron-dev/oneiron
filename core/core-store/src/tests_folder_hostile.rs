@@ -106,6 +106,9 @@ impl StoreFiles for HostileFiles {
         self.act(under);
         self.inner.hash_beneath(under, name)
     }
+    fn walk_beneath(&self, under: &str) -> io::Result<Vec<String>> {
+        self.inner.walk_beneath(under)
+    }
     fn remove_beneath(&self, under: &str, name: &str) -> io::Result<()> {
         self.act(under);
         self.inner.remove_beneath(under, name)

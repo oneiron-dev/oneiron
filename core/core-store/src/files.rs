@@ -84,6 +84,14 @@ pub trait StoreFiles: std::any::Any + Send + Sync {
         let _ = (under, name);
         Err(io::Error::from(ErrorKind::Unsupported))
     }
+    /// Every plain file in the tree of the folder `under`, by its path inside it (parts joined by
+    /// `/`), in path order: each folder is opened from its held parent with no link followed, so a
+    /// folder the holder swaps for a link while the walk runs is neither listed nor entered. A
+    /// link, a FIFO or a device is not listed. Need G38.
+    fn walk_beneath(&self, under: &str) -> io::Result<Vec<String>> {
+        let _ = under;
+        Err(io::Error::from(ErrorKind::Unsupported))
+    }
     /// Removes the file `name` inside the folder `under`, durably, from a handle of the folder that
     /// holds it: a link in a parent part is refused, never followed; a file not there is no error.
     /// Need G38.
@@ -364,6 +372,9 @@ impl StoreFiles for FolderFiles {
         }
         Ok(Some(BlobHash(*hasher.finalize().as_bytes())))
     }
+    fn walk_beneath(&self, under: &str) -> io::Result<Vec<String>> {
+        beneath::walk(&self.path(under))
+    }
     fn remove_beneath(&self, under: &str, name: &str) -> io::Result<()> {
         let _held = self.writing()?;
         beneath::remove_file(&self.path(under), name)
@@ -470,6 +481,47 @@ mod beneath {
         Ok(Some((file, len)))
     }
 
+    /// Every plain file of the tree under `root`, each folder read from a handle opened on its held
+    /// parent with no link followed. An entry whose kind the listing does not give is read with
+    /// statat, never followed.
+    pub(super) fn walk(root: &Path) -> io::Result<Vec<String>> {
+        let mut out = Vec::new();
+        let mut todo = match open_dir(root) {
+            Ok(dir) => vec![(dir, String::new())],
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(out),
+            Err(e) => return Err(e),
+        };
+        while let Some((dir, rel)) = todo.pop() {
+            for entry in rustix::fs::Dir::read_from(&dir)? {
+                let entry = entry?;
+                let Ok(name) = entry.file_name().to_str() else { continue };
+                if name == "." || name == ".." {
+                    continue;
+                }
+                let kind = match entry.file_type() {
+                    FileType::Unknown => match rustix::fs::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+                        Ok(seen) => FileType::from_raw_mode(seen.st_mode as _),
+                        Err(Errno::NOENT) => continue,
+                        Err(e) => return Err(e.into()),
+                    },
+                    kind => kind,
+                };
+                let path = if rel.is_empty() { name.to_string() } else { format!("{rel}/{name}") };
+                match kind {
+                    FileType::RegularFile => out.push(path),
+                    FileType::Directory => match open_folder_at(&dir, name) {
+                        Ok(child) => todo.push((child, path)),
+                        Err(e) if e == Errno::NOENT || not_plain(e) => {}
+                        Err(e) => return Err(e.into()),
+                    },
+                    _ => {}
+                }
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+
     /// Removes the file `name` under `root` with unlinkat on its held folder (a link itself, never
     /// its target), then makes that folder's list durable. Not there: no error. A link in a
     /// parent part: refused.
@@ -534,6 +586,9 @@ mod beneath {
         Err(io::Error::from(ErrorKind::Unsupported))
     }
     pub(super) fn remove_file(_: &Path, _: &str) -> io::Result<()> {
+        Err(io::Error::from(ErrorKind::Unsupported))
+    }
+    pub(super) fn walk(_: &Path) -> io::Result<Vec<String>> {
         Err(io::Error::from(ErrorKind::Unsupported))
     }
 }

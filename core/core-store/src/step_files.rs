@@ -78,6 +78,9 @@ impl StoreFiles for StepFiles {
     fn hash_beneath(&self, under: &str, name: &str) -> std::io::Result<Option<crate::BlobHash>> {
         self.folder()?.hash_beneath(under, name)
     }
+    fn walk_beneath(&self, under: &str) -> std::io::Result<Vec<String>> {
+        self.folder()?.walk_beneath(under)
+    }
     fn remove_beneath(&self, under: &str, name: &str) -> std::io::Result<()> {
         self.folder()?.remove_beneath(under, name)
     }

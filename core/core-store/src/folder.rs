@@ -166,18 +166,10 @@ fn check_paths(entries: &[FolderEntry]) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Every plain file under `root`, by its path inside it, in path order. A link is not listed.
+/// Every plain file under `root`, by its path inside it, in path order, walked from held handles
+/// ([`StoreFiles::walk_beneath`]): a link is neither listed nor entered.
 fn walk(files: &dyn StoreFiles, root: &str) -> Result<Vec<String>, Refusal> {
-    let mut out = Vec::new();
-    let mut todo = vec![String::new()];
-    while let Some(rel) = todo.pop() {
-        let at = if rel.is_empty() { root.to_string() } else { format!("{root}/{rel}") };
-        let join = |name: &str| if rel.is_empty() { name.to_string() } else { format!("{rel}/{name}") };
-        out.extend(files.list(&at).map_err(|e| io("list a folder's files", e))?.iter().map(|n| join(n)));
-        todo.extend(files.list_folders(&at).map_err(|e| io("list a folder's folders", e))?.iter().map(|n| join(n)));
-    }
-    out.sort();
-    Ok(out)
+    files.walk_beneath(root).map_err(|e| io("list a folder's files", e))
 }
 
 /// Removes the files, the manifest and the mark of the folder `hex`, each durably; the mark goes
