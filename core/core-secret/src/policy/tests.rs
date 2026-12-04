@@ -548,13 +548,10 @@ fn the_first_act_is_judged_against_revision_1_and_a_later_grammar_stops_the_seal
     assert!(part.check_next(&slot(), &keys(), Some(&follows), ChangeSigner::Owner).is_ok());
 }
 
-/// The door at the reader of the format: a well-formed capsule in the list form, which the leaf parses and this
-/// build does not open yet, is no `Envelope`, read from bytes or from a stored form. Every open of a keystore
-/// takes an `Envelope` and nothing else, so the refusal comes before any private key is derived.
-#[test]
-fn a_capsule_in_an_exchange_this_build_does_not_open_is_refused_at_the_reader_before_any_key_is_asked() {
+/// One part of an envelope in the list form (`0x0110`) over `parts`, written by a test from the leaf's table, as
+/// anyone who holds the public keys could write it: the leaf parses it whole.
+fn hand_made_list_part(parts: &[AlgorithmId]) -> Vec<u8> {
     let sizes = |id| leaf_crypto::facts_of(id).unwrap().sizes.encapsulation;
-    // One part of an envelope, written by this test from the leaf's table: today's two parts as a LIST (`0x0110`).
     let mut part = b"ONEV".to_vec();
     part.extend_from_slice(&1u16.to_be_bytes());
     part.extend_from_slice(&SuiteId::XCHACHA20POLY1305_V1.0.to_be_bytes());
@@ -568,11 +565,11 @@ fn a_capsule_in_an_exchange_this_build_does_not_open_is_refused_at_the_reader_be
     part.push(1);
     part.extend_from_slice(&[0xa5; 32]);
     part.extend_from_slice(&SuiteId::KEM_PART_LIST_V1.0.to_be_bytes());
-    part.extend_from_slice(&[CapsuleClass::BetweenYourMachines as u8, A.len() as u8]);
+    part.extend_from_slice(&[CapsuleClass::BetweenYourMachines as u8, parts.len() as u8]);
     // The list's own extent: the bytes all its parts take (per part: id 2, key record reference 16, length 4, encapsulation).
-    let extent: usize = A.iter().map(|algorithm| 2 + 16 + 4 + sizes(*algorithm)).sum();
+    let extent: usize = parts.iter().map(|algorithm| 2 + 16 + 4 + sizes(*algorithm)).sum();
     part.extend_from_slice(&(extent as u32).to_be_bytes());
-    for algorithm in A {
+    for algorithm in parts {
         part.extend_from_slice(&algorithm.0.to_be_bytes());
         part.extend_from_slice(&[7; 16]);
         part.extend_from_slice(&(sizes(*algorithm) as u32).to_be_bytes());
@@ -581,16 +578,44 @@ fn a_capsule_in_an_exchange_this_build_does_not_open_is_refused_at_the_reader_be
     part.extend_from_slice(&[0x11; 24]);
     part.extend_from_slice(&(5u32 + 16).to_be_bytes());
     part.extend_from_slice(&[0x77; 5 + 16]);
+    part
+}
+
+/// A part framed as a stored envelope of this crate.
+fn framed(part: &[u8]) -> Vec<u8> {
+    [&[crate::ENVELOPE_FORMAT][..], &[9; 16], &(part.len() as u32).to_le_bytes(), part].concat()
+}
+
+/// The door at the reader of the format: a well-formed capsule in the list form, which the leaf parses and this
+/// build does not open yet, is no `Envelope`, read from bytes or from a stored form. Every open of a keystore
+/// takes an `Envelope` and nothing else, so the refusal comes before any private key is derived.
+#[test]
+fn a_capsule_in_an_exchange_this_build_does_not_open_is_refused_at_the_reader_before_any_key_is_asked() {
+    // Today's two parts as a LIST (`0x0110`).
+    let part = hand_made_list_part(A);
     let parsed = leaf_crypto::Envelope::parse(&part).expect("the leaf reads the list form");
     assert_eq!(parsed.header().wrap_params.exchange(), Some(SuiteId(0x0110)));
-
-    let framed = |part: &[u8]| [&[crate::ENVELOPE_FORMAT][..], &[9; 16], &(part.len() as u32).to_le_bytes(), part].concat();
     assert!(crate::Envelope::from_bytes(framed(&part)).is_none(), "no envelope is made of it");
     assert!(postcard::from_bytes::<crate::Envelope>(&postcard::to_allocvec(&framed(&part)).unwrap()).is_err(), "nor from a stored form");
     // The same framing around a capsule of today's exchange reads: the refusal is the exchange's.
     let to = Keystore::in_memory().receiving_key().unwrap();
     let today = seal_for_machine(&PolicyRead::never_changed(), &to, T, b"thing", b"plain").unwrap().sealed().unwrap().into_parts().0;
     assert!(crate::Envelope::from_bytes(framed(&today.as_bytes()[1 + 16 + 4..])).is_some());
+}
+
+/// The outside review of the combiner, F3: the leaf admits a list capsule by its exchange, not by an authorised
+/// roster, so anyone with the public keys can write a well-formed `0x0110` capsule over any supported ordered subset,
+/// X25519 alone among them. Such a hand-made capsule is refused at this crate's reader whatever its roster (X25519
+/// alone, today's two parts, the two with a third part), so no permission is ever inferred from its header: the
+/// roster, exchange and epoch a capsule is opened under come from the policy read alone.
+#[test]
+fn a_hand_made_list_capsule_over_any_roster_is_refused_at_the_reader() {
+    for roster in [&[X25519][..], A, F] {
+        let part = hand_made_list_part(roster);
+        let parsed = leaf_crypto::Envelope::parse(&part).expect("the leaf reads the list form");
+        assert_eq!(parsed.header().wrap_params.exchange(), Some(SuiteId(0x0110)), "{roster:?}");
+        assert!(crate::Envelope::from_bytes(framed(&part)).is_none(), "{roster:?}: no envelope is made of it");
+    }
 }
 
 /// The Gate's join asks which live capsules the window must wrap again: a registration whose point stands under
