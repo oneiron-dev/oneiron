@@ -8,7 +8,7 @@ use crate::index::{self, Hit, Query};
 use crate::life::PresenceState;
 use crate::lineage::{admits, lineage_held};
 use crate::marks::presence;
-use crate::moves::{claim_row, document_edits, splice};
+use crate::moves::claim_row;
 use crate::shapes::{ClaimBody, ClaimId, RecordBody, RecordId, TABLE_CLAIM, TABLE_DOCUMENT, claim_key, is_content_table, level_of, record_key};
 use crate::{EntityBody, EntityId, TABLE_ENTITY};
 use core_base::register::Name;
@@ -238,18 +238,24 @@ pub fn read_document(view: &dyn View, scope: &ScopeValue, entity: EntityId) -> O
 }
 
 /// THE fold of a document for a read: the entity as the reader was given it (`None`: not given), then every edit
-/// in order, each judged by `admitted` at the entity's level with the edit's own lineage; one edit that is not
+/// and text operation, each judged by `admitted` at the entity's level with the edit's own lineage; one edit that is not
 /// admitted withholds the document whole.
 fn document_where(view: &dyn View, entity: EntityId, given: Option<Row>, admitted: &dyn Fn(&Row, u8, &crate::lineage::Held) -> bool) -> Option<String> {
     let level = given?.body::<EntityBody>()?.level;
-    let mut text = String::new();
-    for (key, edit_row, edit) in document_edits(view, entity) {
+    for (key, edit_row) in crate::moves::document_rows(view, entity) {
         if !admitted(&edit_row, level, &lineage_held(view, &key)) {
             return None;
         }
-        text = splice(&text, edit.offset, edit.remove, &edit.insert);
     }
-    Some(text)
+    Some(crate::text_ops::head_text(view, entity))
+}
+
+/// Need G37: the document `document` at `at` (`None`: its line as it stands), through the reader's scope: given
+/// only where [`read_document`] gives the entity's document (every edit and operation of it admits the reader), and
+/// `None` where the version is missing (an operation of it erased, not of this entity, or not here).
+pub fn read_document_at(view: &dyn View, scope: &ScopeValue, document: core_rows::document::DocumentId, at: Option<&core_rows::document::Version>) -> Option<core_rows::document::DocumentRead> {
+    read_document(view, scope, document.entity)?;
+    crate::text_ops::read_at(view, document, at)
 }
 
 /// [`read_document`] with the archive mark ignored, as [`read_row_ignoring_archive`] is to [`read_row`]: the

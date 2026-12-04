@@ -83,7 +83,7 @@ pub struct CharSpan {
 
 /// The one operation on a text document, as it is stored: immutable, bound to its content and its cause. It
 /// inserts `insert` just after `after` and deletes the characters `delete` names; an operation with neither
-/// opens a fork (on a fork's line) or joins lines (an import, whose cause names a version of each). An erase
+/// opens a fork (`opens_fork`) or joins lines (an import, whose cause names a version of each). An erase
 /// that reaches the operation empties `insert` and keeps its length in `emptied`, so the places of the
 /// characters after it stand and no version, fork or cursor shows or brings back the erased words.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,10 +104,18 @@ pub struct DocumentOp {
     /// The number of characters an erase took out of `insert`; 0 for an operation no erase reached.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub emptied: u32,
+    /// True for the operation that opens a fork of `document` at `cause`: the fork is the line
+    /// `DocumentId { entity, fork: Some(<this operation's id>) }`, and this operation is of that line, not of `document`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub opens_fork: bool,
 }
 
 fn is_zero(n: &u32) -> bool {
     *n == 0
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// A change a body asks for at a version it read: the characters between two cursors are replaced by

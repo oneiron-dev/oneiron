@@ -72,6 +72,7 @@ pub mod read;
 pub mod shapes;
 mod source_in_batch;
 pub mod stored;
+pub mod text_ops;
 pub mod words;
 
 #[cfg(test)]
