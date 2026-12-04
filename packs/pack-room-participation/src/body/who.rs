@@ -7,7 +7,7 @@ use super::{RoomBody, encode, id_of_key};
 use crate::claim_line::Line;
 use crate::declaration::WHO_TURNS_MAX;
 use crate::forms::{AwaitedSeen, CardRef, CardSeen, OfferStored, ROWS_READ_CEILING, Turn, Who, WhoArgs};
-use crate::turns_awaiting_answer::{ClaimHolder, RecentTurn, turns_awaiting_answer};
+use crate::turns_awaiting_answer::{ClaimHolder, RecentTurn, TURNS_READ_CEILING, turns_awaiting_answer};
 use crate::{keys, kinds, leans_on};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::store::View;
@@ -18,7 +18,7 @@ pub(crate) fn who(body: &RoomBody, cx: &ActContext, view: &dyn View, args: WhoAr
     let reader = cx.for_whom.id;
     // The turns the reader named, newest first: each as the view gives it, with the claim that holds its line now.
     let mut recent = Vec::new();
-    for key in args.turns.iter().take(turns_max) {
+    for key in args.turns.iter().take(turns_max.min(TURNS_READ_CEILING)) {
         let (Some(turn), Some(row)) = (id_of_key(key), view.get(key).filter(|row| row.place.is_inside(&cx.place))) else { continue };
         let claim = match line_of(&line_rows(view, Some(&cx.place), &turn)?)? {
             Line::Held { holder, .. } => Some(ClaimHolder::Holder(holder)),

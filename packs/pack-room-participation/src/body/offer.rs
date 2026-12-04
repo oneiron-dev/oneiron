@@ -6,7 +6,7 @@
 use super::{RoomBody, encode, over_bound, unreadable, write_context};
 use crate::card::{VoteMove, age_due, one_line, state, tally, vote_move};
 use crate::declaration::OFFER_IDLE_AFTER_S;
-use crate::forms::{AnswerStored, CardEnd, CardMoved, CardRef, CardState, OfferAnswerArgs, OfferPostArgs, OfferReopenArgs, OfferStored, OfferVoteArgs, Offered, PURPOSE_CARD, ROWS_READ_CEILING, SHARE_MAX, VoteStored};
+use crate::forms::{AnswerStored, CardEnd, OFFER_LINE_CEILING, CardMoved, CardRef, CardState, OfferAnswerArgs, OfferPostArgs, OfferReopenArgs, OfferStored, OfferVoteArgs, Offered, PURPOSE_CARD, ROWS_READ_CEILING, SHARE_MAX, VoteStored};
 use crate::{PACK, keys, kinds, receipts, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -125,6 +125,9 @@ fn moved(card: &CardRef, epoch: u32, state: CardState, batch: Batch, word: Optio
 /// `room.offer.post`: the card, or the next epoch of a card that stands (a newer card of the same agent for the
 /// same thread takes the place of the old one; its old answers and votes do not count).
 pub(crate) fn post(body: &RoomBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: OfferPostArgs) -> Result<Answer, Refusal> {
+    if args.offers.len() > OFFER_LINE_CEILING {
+        return Err(over_bound("what a card offers is read up to the ceiling of 65536 bytes"));
+    }
     let offers = one_line(&args.offers).ok_or_else(|| unreadable("what a card offers is one line of text"))?.to_string();
     check_deadline(cx, args.thread.is_none(), args.deadline)?;
     if args.share > SHARE_MAX {
@@ -213,7 +216,9 @@ pub(crate) fn vote(body: &RoomBody, cx: &ActContext, view: &dyn View, core: &dyn
             let draft = Draft::in_form(vote_key(&args.card, stored.epoch, &by), kinds::VOTE, cx.place, &ballot).map_err(|_| unreadable("the vote does not encode"))?;
             let engaged = OfferStored { engaged_at: stored.engaged_at.max(cx.at), ..stored };
             let card = put_card(body, cx, view, core, &engaged, Some(&row))?;
-            let batch = core.memory().put_table_row_in_batch(view, body.kind(&kinds::VOTE), &write_context(cx), draft, &[card_key(&args.card)], &card)?.and(card);
+            // The vote is written from the card this same batch puts: the batch handed in, then the vote's rows.
+            let vote = core.memory().put_table_row_in_batch(view, body.kind(&kinds::VOTE), &write_context(cx), draft, &[card_key(&args.card)], &card)?;
+            let batch = card.and(vote);
             Ok(with_age(body, cx, moved(&args.card, engaged.epoch, state, batch, None), &engaged, state, true))
         }
     }

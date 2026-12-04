@@ -49,7 +49,8 @@ another place; and a member who reads a turn reads its line); an erase with the 
 | not built: the nudge | 0 | `rooms/upkeep.rs`, `upkeep_voice.rs`, `upkeep_voice_guard.rs`, `context_board/room_verbs/upkeep_posture.rs` | 1,013 |
 
 Rules of the old card kept, each with a case (but a reopen's new deadline and a fixed deadline's firing, for which
-the tests hold no clock): what it offers is one line, trimmed, not empty, no line break; a
+the tests hold no clock): what it offers is one line, trimmed, not empty, no line break (read up to a ceiling
+in code of 65,536 bytes: the old card had no cap); a
 fixed deadline is a future moment on a room-wide card only; only an open room-wide card ages, at its deadline or
 an idle time after its last engagement; a vote on a card that ended is answered with the card as it stands and
 never reopens it; the same ballot again changes nothing; a changed ballot is stamped past the one it replaces (FIX
@@ -102,6 +103,12 @@ holder; of two live claims the higher generation, then the lower row; an answer 
 - Shared pins: in no design; none is declared (the lead's ruling).
 - The receipt word `held` of the brief is not declared: a line that is held is a refusal (`room.line_held`), and a
   refusal carries its own word.
+- A key an erase closed stays closed (Memory's rule): after the erase of the row a card was written from, that
+  agent's card for that thread cannot be posted again (`memory.row_erased`). Right for a thread's card, whose source
+  is the thread's trunk turn. For a room-wide card the caller names the source: it should be a row that stands as
+  long as the room does (the room's own row, once ROSTER gives one to read); a passing row there closes the agent's
+  room-wide card in that room with its erase.
+- `room.who` reads at most 4,096 rows of the card table and says nothing of a card past them (need ROOM-N1).
 - Two machines: nothing is proved on a second machine.
 
 ## The names other packs lean on

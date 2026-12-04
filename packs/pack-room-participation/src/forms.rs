@@ -28,6 +28,9 @@ pub mod names {
     pub const ARMED: Name = Name::new("room.form.armed");
 }
 
+/// The most bytes of the one line a card offers that a post is read with: a ceiling in code, set high (the old card
+/// kept its line whole and had no cap; this one keeps the process alive and is no policy).
+pub const OFFER_LINE_CEILING: usize = 1 << 16;
 /// A share is thousandths of the payer's line: at most the whole line.
 pub const SHARE_MAX: u32 = 1000;
 /// The most rows of one card (answers, votes) or of one turn's claim line a verb reads: a ceiling in code.
