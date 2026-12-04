@@ -5,10 +5,8 @@
 //! A drift is a number that moved past `health.style.drift_per_mille` between the rows of two models of one agent.
 
 use crate::forms::{Moved, StyleNumber, StyleNumbers};
-use crate::words;
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::Refusal;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One turn of an agent, as the job reads it: who wrote it, under which model, when, and its words (read in the act,
 /// never stored).
@@ -92,18 +90,30 @@ fn word(w: &str) -> String {
     w.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'').to_lowercase()
 }
 
-/// One row per (agent, model, window): turns are put in windows of `window_s` seconds from the epoch. The rows come
-/// in the order (agent, first turn, model), the same for the turns in any order.
-/// One style act reads at most `at_most` histories in all: the call's (`called`) and those the stored rows it reaches
-/// name, read again (`again`). Past it the act is refused `health.input_too_large`, before the re-read (the second
-/// reading of w4: the re-read had no ceiling).
-pub fn reads_within(at_most: usize, called: usize, again: usize) -> Result<(), Refusal> {
-    if called.saturating_add(again) > at_most {
-        return Err(Refusal::new(words::INPUT_TOO_LARGE, format!("at most {at_most} histories read in one call, the stored rows' read again included")));
+/// The stored rows a style act reads again, within the one ceiling of `at_most` histories in all (the second readings
+/// of w4 and w5): each reached row comes with its stored histories (`None`: a row that cannot be counted whole) and
+/// is taken in order while the call's own histories (`called`) and those taken stay within the ceiling. A row that
+/// would pass it, or cannot be counted whole, is left as it stood; the act refuses only when its own histories pass
+/// the ceiling, before this. Answers the histories to read again and the rows left.
+pub fn read_again_within<R: Ord>(at_most: usize, called: &BTreeSet<Id>, rows: impl IntoIterator<Item = (R, Option<Vec<Id>>)>) -> (BTreeSet<Id>, BTreeSet<R>) {
+    let (mut again, mut left) = (BTreeSet::new(), BTreeSet::new());
+    for (row, histories) in rows {
+        let Some(histories) = histories else {
+            left.insert(row);
+            continue;
+        };
+        let added: BTreeSet<Id> = histories.into_iter().filter(|d| !called.contains(d) && !again.contains(d)).collect();
+        if called.len().saturating_add(again.len()).saturating_add(added.len()) > at_most {
+            left.insert(row);
+        } else {
+            again.extend(added);
+        }
     }
-    Ok(())
+    (again, left)
 }
 
+/// One row per (agent, model, window): turns are put in windows of `window_s` seconds from the epoch. The rows come
+/// in the order (agent, first turn, model), the same for the turns in any order.
 pub fn windows(turns: &[StyledTurn<'_>], window_s: i64, hedges: &[String]) -> Vec<Window> {
     let window_s = window_s.max(1);
     let mut groups: BTreeMap<(Id, &str, i64), Vec<&StyledTurn<'_>>> = BTreeMap::new();

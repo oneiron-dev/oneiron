@@ -414,13 +414,23 @@ fn health_style_declares_no_undo_that_would_undo_nothing() {
     assert!(matches!(style.access, core_pack_api::Access::Write { undo: core_pack_api::Undo::Unstated, .. }), "{:?}", style.access);
 }
 
-/// The second reading of w4: one style act reads at most the ceiling's histories IN ALL, the stored rows' histories
-/// read again counted with the call's (before, the re-read had no ceiling). Past it the act is refused
-/// `health.input_too_large`; the body asks before the re-read.
+/// The second readings of w4 and w5: one style act reads at most the ceiling's histories IN ALL, the stored rows'
+/// histories read again counted with the call's. A row whose re-read would pass the ceiling is LEFT and the rows
+/// after it are still read again within it (before w5: the whole act was refused, for ever once a day's row passed
+/// it); a row that cannot be counted whole is left; a history named twice counts once.
 #[test]
-fn a_style_act_that_would_read_again_past_the_ceiling_is_refused_input_too_large() {
-    assert!(style::reads_within(4, 2, 2).is_ok(), "at the ceiling");
-    assert_eq!(style::reads_within(4, 2, 3).map_err(|r| r.word), Err(crate::words::INPUT_TOO_LARGE), "the re-read passes it");
-    assert_eq!(style::reads_within(4, 0, 5).map_err(|r| r.word), Err(crate::words::INPUT_TOO_LARGE), "the re-read alone passes it");
-    assert_eq!(style::reads_within(4, usize::MAX, 1).map_err(|r| r.word), Err(crate::words::INPUT_TOO_LARGE), "no overflow");
+fn a_row_whose_read_again_would_pass_the_ceiling_is_left_and_the_other_rows_are_read_again() {
+    let id = |n: u8| Id::of(Purpose::new("health.unit_test"), &[&[n]]);
+    let called: std::collections::BTreeSet<Id> = [id(0), id(1)].into();
+    let rows = [
+        ("within", Some(vec![id(0), id(2)])),
+        ("past the ceiling", Some(vec![id(3), id(4), id(5)])),
+        ("not counted whole", None),
+        ("one more within", Some(vec![id(2), id(6)])),
+    ];
+    let (again, left) = style::read_again_within(4, &called, rows);
+    assert_eq!(again, [id(2), id(6)].into(), "the call's two, then 2 and 6: four in all");
+    assert_eq!(left, ["not counted whole", "past the ceiling"].into());
+    let (again, left) = style::read_again_within(usize::MAX, &called, [("no overflow", Some(vec![id(9)]))]);
+    assert_eq!((again.len(), left.len()), (1, 0));
 }

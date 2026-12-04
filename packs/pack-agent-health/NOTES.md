@@ -65,9 +65,19 @@ bold from 66 % to 15 % of replies; nobody decided it and nobody saw it as a numb
   (the core's `memory.row_erased` goes up; it passed before as well, since a refusal with no card standing went up);
   the row test erases the SECOND history in a twin vault; the twin in the review,
   `a_card_the_review_may_not_write_again_is_left_and_the_other_agents_card_takes_its_new_evidence` (failed first: the
-  whole review refused `memory.source_not_shown` once the Owner archived a seal a card names); `a_style_act_that_would_read_again_past_the_ceiling_is_refused_input_too_large`
-  (unit test of `style::reads_within`, which the body asks before the re-read, with a ceiling of 4: a door through the
-  base host would need 257 imported histories).
+  whole review refused `memory.source_not_shown` once the Owner archived a seal a card names).
+- Tests of the second reading of w5 (each failed first on the w5 tree):
+  `a_left_drift_is_answered_by_ids_so_the_erase_of_its_history_leaves_no_model_name_in_the_kept_answer` (a call over
+  the stored rows alone, whose answer the Gate keeps, read back by repeating its call id: before, it held both models'
+  names; a call that reads a history reads large bytes and keeps no answer, the Gate's need G3);
+  `a_row_whose_read_again_would_pass_the_ceiling_is_left_and_the_other_rows_are_read_again` (unit test of
+  `style::read_again_within`, with a ceiling of 4; the body passes 256 and refuses only when the call's own histories
+  pass it: a door through the base host would need 257 imported histories, NOT PROVED through the body);
+  `a_card_whose_key_an_erase_closed_is_left_and_the_owners_style_call_writes_its_rows` (before: refused
+  `memory.row_erased`, the Owner alone; it replaces the w4 test that asserted that refusal);
+  `the_owners_review_leaves_a_card_whose_key_an_erase_closed_and_writes_the_other_agents_card` and
+  `the_review_job_leaves_a_card_whose_key_an_erase_closed_and_writes_the_other_agents_card` (the Owner and the job
+  alike); `a_left_concern_card_is_still_asked_of_the_owners_and_answered_by_its_reference`.
 - Tests: `the_replies_of_the_study_reproduce_1165_to_733_characters_and_the_three_numbers_that_moved` (933 replies
   then 360, built to the study's counts: median 1,165 then 733, bold 657 then 147 per mille, lists 787 then 572; the
   default drift names those three); `the_style_rows_are_the_same_for_the_turns_in_any_order` (property, rows and
@@ -95,14 +105,18 @@ bold from 66 % to 15 % of replies; nobody decided it and nobody saw it as a numb
 - A style row is written from the histories whose turns it counts (their entity rows are its sources) and keyed under
   the agent (`goes_with(people.person)`); a drift's card names as its sources the histories it named before and every
   compared row's, stored rows included (a compared row naming a history the act is not shown, or the core's
-  `memory.not_shown` on the card's put, leaves the card: one that stands stands as it was, none is opened, the answer
-  says `card_left` and names each drift by its two models in `drifts_left`, and the call's rows are written; every
-  other refusal of the card's put refuses the act; the review leaves such a card the same way and counts it `left`).
+  `memory.not_shown`, `memory.source_not_shown` or `memory.row_erased` on the card's put, leaves the card, whoever
+  calls: one that stands stands as it was, none is opened, the answer says `card_left`, lists each drift that touches
+  a row of THIS call by the ids of its two rows (at most 64, `drifts_left`) and counts the rest
+  (`drifts_left_unlisted`), never a model's name; the call's rows are written; every other refusal of the card's put
+  refuses the act; the review leaves such a card the same way, answers its `CardRef` in `left`, and asks the Owners of
+  a left concern with a text that says the card could not be written).
   A row written again counts the histories of every call that made it:
   the stored row's own histories (its sources, each still proved the agent's) are read again beside the call's and
   the row is counted whole, each history once; a row naming a history the act is not shown, or one no longer proved
   the agent's, is left as it stood (`rows_left`). One act reads at most 256 histories in all, the call's and those
-  read again (`health.input_too_large` past it, before the re-read). The erase of a history
+  read again: a row whose re-read would pass it is left (`rows_left`) and the others are written; only a call whose
+  own histories pass 256 is refused `health.input_too_large`. The erase of a history
   takes its rows and the card; after it no stored row holds the model's name (proved by a scan of every row, with
   this pack's body switched off). The model's name is not in the row's key, since a receipt names the keys it changed.
 
@@ -207,6 +221,6 @@ bold from 66 % to 15 % of replies; nobody decided it and nobody saw it as a numb
 See `NAMES.md` in the job folder: the verbs, the forms in `src/forms.rs`, and for the honesty axis `health.findings`
 (`weighted_flaws_milli`: a hidden flaw of a random audit counts 1,000,000 / the stamped rate in thousandths; of a check the
 seal's doubt asked for, 1,000).
-The style numbers: `health.style` (`StyleArgs { agent, documents }` -> `Styled { turns, unstated, rows, drifts, rows_left, card_left, drifts_left: Vec<ModelDrift { from, to }> }`), the
+The style numbers: `health.style` (`StyleArgs { agent, documents }` -> `Styled { turns, unstated, rows, drifts, rows_left, card_left, drifts_left: Vec<LeftDrift { from: Id, to: Id }>, drifts_left_unlisted }`), the
 row form `StyleRow`, the Settings `health.style.drift_per_mille` and `health.style.hedges`, `Sign::StyleDrift` and its
 card's `moved: Vec<Moved>`.

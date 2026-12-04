@@ -82,13 +82,17 @@ impl HealthBody {
             }
             let sources: Vec<RowKey> = card.seals.iter().map(|&s| record_key(RecordId(s))).collect();
             let draft = Draft::in_form(key, kinds::CARD, place, &card).map_err(|_| unencodable())?;
-            // A card the core does not let this act write (a seal it names, or the card, is not shown to it) is left
-            // as it stood and the review's other cards are written (the second reading of w4, the twin of the style
-            // card); every other refusal refuses the review.
+            // A card the core does not let this act write (a seal it names, or the card, is not shown to it, or an erase
+            // closed its key) is left as it stood and the review's other cards are written (the second readings of w4
+            // and w5, the twin of the style card); every other refusal refuses the review. A left concern still
+            // reaches the Owners: nothing records it, so they are asked at each review that leaves it.
             match core.memory().put_table_row(view, kind, &writer, draft, &sources) {
                 Ok(written) => batch = batch.and(written),
                 Err(refusal) if NOT_SHOWN_WORDS.contains(&refusal.word.as_str()) => {
-                    out.left += 1;
+                    out.left.push(finding.card);
+                    if card.tone == Tone::Concern {
+                        ask_the_owners(cx, core, &owners, place, Asked::CardLeft)?;
+                    }
                     continue;
                 }
                 Err(refusal) => return Err(refusal),
@@ -100,7 +104,7 @@ impl HealthBody {
                 cards::Merged::Reopened => out.reopened += 1,
             }
             if card.tone == Tone::Concern && !matches!(how, cards::Merged::Merged) {
-                ask_the_owners(core, &owners, place)?;
+                ask_the_owners(cx, core, &owners, place, Asked::CardOpened)?;
             }
         }
         let done = Answer { output: encode(&out), batch, ..Answer::default() };
@@ -177,18 +181,37 @@ pub(crate) fn wake_frame(wake: &WakeArgs) -> ActInput {
     ActInput { args: encode(wake), binds, ..ActInput::default() }
 }
 
-/// A concern opened (or opened again) is asked of the vault's Owners through `tasks.ask`, AT THE CARD'S PLACE: the
-/// review, the pack's own job at the vault, names in the frame the place of the check rows its view gave it in this
-/// act (the core's page 15). The question allows no effect, names no agent and no word of a seal (the card's reader
-/// opens it under their own Grant). A held ask stands and the Owner's yes runs it alone (the core's page 13).
-fn ask_the_owners(core: &dyn CoreCalls, owners: &[Id], place: Place) -> Result<(), Refusal> {
+/// What a concern's question to the Owners says: a card opened (or opened again), or one the review could not write.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    CardOpened,
+    CardLeft,
+}
+
+/// A concern opened (or opened again), or left unwritten, is asked of the vault's Owners through `tasks.ask`, AT THE
+/// CARD'S PLACE: the review, the pack's own job at the vault, names in the frame the place of the check rows its view
+/// gave it in this act (the core's page 15). The question allows no effect, names no agent and no word of a seal (the
+/// card's reader opens it under their own Grant). A held ask stands and the Owner's yes runs it alone (the core's page 13).
+/// At the call's own place the frame names none: only the pack's own job may name another (a person's review of the
+/// cards at the place they call from asks there).
+fn ask_the_owners(cx: &ActContext, core: &dyn CoreCalls, owners: &[Id], place: Place, asked: Asked) -> Result<(), Refusal> {
     if owners.is_empty() {
         return Ok(());
     }
     let option = |id: &str, then: &str| tasks::AskOption { id: id.into(), then: then.into() };
+    let (what, options) = match asked {
+        Asked::CardOpened => (
+            "A health card of tone concern opened at this place: read it with health.cards and settle it with health.card.settle.",
+            vec![option("seen", "the card stays open until it is settled"), option("later", "the card stays open; nothing else changes")],
+        ),
+        Asked::CardLeft => (
+            "A health concern was found at this place, but its card could not be written: the core did not let the review write it (a source it names, or the card, is not shown to the review, or an erase closed its key). Nothing records it; the review asks again each time it finds it.",
+            vec![option("seen", "nothing is recorded; the review asks again while it cannot write the card"), option("later", "nothing changes")],
+        ),
+    };
     let spec = tasks::AskSpec {
-        what: "A health card of tone concern opened at this place: read it with health.cards and settle it with health.card.settle.".into(),
-        options: vec![option("seen", "the card stays open until it is settled"), option("later", "the card stays open; nothing else changes")],
+        what: what.into(),
+        options,
         rec: None,
         who: owners.to_vec(),
         need: 0,
@@ -198,7 +221,7 @@ fn ask_the_owners(core: &dyn CoreCalls, owners: &[Id], place: Place) -> Result<(
         consult: false,
     };
     // NAMES[tasks]: an ask has no source yet (whom it is about); the pack `tasks` gains that field in its next run.
-    let input = ActInput { place: Some(place), args: encode(&tasks::AskArgs { task: None, spec }), ..ActInput::default() }.encode();
+    let input = ActInput { place: (place != cx.place).then_some(place), args: encode(&tasks::AskArgs { task: None, spec }), ..ActInput::default() }.encode();
     match core.call_verb(&others::TASKS_ASK, &input) {
         InnerCall::Refused(inner) => Err(Refusal::new(words::NESTED_CALL_REFUSED, format!("tasks.ask refused: {}", inner.word))),
         InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) | InnerCall::Held(_) => Ok(()),
@@ -280,9 +303,11 @@ pub fn card_key(card: &CardRef, place: Place) -> RowKey {
 
 const CARD_PLACE: Purpose = Purpose::new("health.card_place");
 
-/// The core's words for a row this act may not make, or may not name as a source, because it is not shown to it
-/// (core-memory's `memory.not_shown` and `memory.source_not_shown`): a card refused with one of them is left.
-pub(crate) const NOT_SHOWN_WORDS: [&str; 2] = ["memory.not_shown", "memory.source_not_shown"];
+/// The core's words for a row this act may not make, or may not name as a source: not shown to it (core-memory's
+/// `memory.not_shown` and `memory.source_not_shown`), or its key closed by an erase (`memory.row_erased`, which the core
+/// answers the Owner alone; any other caller is answered `memory.not_shown` for the same key). A card refused with one
+/// of them is left, so every caller's act goes the same way (the second reading of w5).
+pub(crate) const NOT_SHOWN_WORDS: [&str; 3] = ["memory.not_shown", "memory.source_not_shown", "memory.row_erased"];
 
 /// The start of the keys of an agent's cards of one sign, at every place: `<agent>/card/<sign>/`.
 fn cards_of(card: &CardRef) -> Vec<u8> {

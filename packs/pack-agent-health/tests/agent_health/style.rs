@@ -285,7 +285,9 @@ fn a_standing_card_that_cannot_be_written_again_is_left_as_it_stood_and_the_call
 
     let later: Styled = vault.owner(verbs::STYLE, &StyleArgs { agent: Some(agent), documents: vec![second] }, home());
     assert_eq!((later.rows, later.card_left), (1, true), "model c's row written; the card left as it stood");
-    assert!(later.drifts_left.contains(&ModelDrift { from: "stand-in-model-b".into(), to: "stand-in-model-c".into() }), "the answer names the drift no card records: {:?}", later.drifts_left);
+    // b to c touches this call's row: listed by its rows' ids; a to b lies between stored rows alone: counted.
+    assert_eq!((later.drifts_left.len(), later.drifts_left_unlisted, later.drifts), (1, 1, 2), "the answer names this call's drift no card records: {later:?}");
+    assert_ne!(later.drifts_left[0].from, later.drifts_left[0].to);
     assert_eq!(stored_of_kind(&mut vault, &kinds::CARD), card_before, "the card stands exactly as it was");
     let models: BTreeSet<String> = style_rows(&mut vault).into_iter().map(|r| r.model).collect();
     assert!(models.contains("stand-in-model-c"), "the call's row is stored: {models:?}");
@@ -309,17 +311,18 @@ fn a_drift_over_an_archived_history_with_no_card_standing_keeps_the_calls_rows_a
 
     let later: Styled = vault.owner(verbs::STYLE, &StyleArgs { agent: Some(agent), documents: vec![second] }, home());
     assert_eq!((later.rows, later.drifts, later.card_left), (1, 1, true), "model c's row written; the drift found; no card");
-    assert_eq!(later.drifts_left, [ModelDrift { from: "stand-in-model-a".into(), to: "stand-in-model-c".into() }]);
+    assert_eq!((later.drifts_left.len(), later.drifts_left_unlisted), (1, 0), "the drift a to c, by its rows' ids: {later:?}");
     assert!(stored_of_kind(&mut vault, &kinds::CARD).is_empty(), "no card opened");
     let models: BTreeSet<String> = style_rows(&mut vault).into_iter().map(|r| r.model).collect();
     assert!(models.contains("stand-in-model-c"), "the call's row is stored: {models:?}");
 }
 
-/// The second reading of w4: only the core's not-shown word leaves the card. The Owner erases the drift card, so its
-/// key stays shut; a later call whose drift would write the card there is refused with the core's erase word, and
-/// writes nothing, never answered as a left card.
+/// The reading of w5, line 3: the core's erase word leaves the card as its not-shown words do. The Owner erases the drift
+/// card, so its key stays shut; a later call of the Owner's whose drift would write the card there writes its row and
+/// leaves the card (before: refused `memory.row_erased` for the Owner alone, the call's rows lost, while any other
+/// caller, answered `memory.not_shown` for the same key, had its rows written).
 #[test]
-fn a_card_put_refused_by_an_erase_mark_refuses_the_act_and_is_not_answered_as_a_left_card() {
+fn a_card_whose_key_an_erase_closed_is_left_and_the_owners_style_call_writes_its_rows() {
     let (mut vault, scribe) = vault_with_scribe();
     let first = imported_history(&mut vault, Some(&scribe), "s-1", session_log(40, |i| if i < 20 { (reply(1_200, true), "stand-in-model-a") } else { (reply(300, false), "stand-in-model-b") }));
     let second = imported_history(&mut vault, Some(&scribe), "s-2", session_log_at(12, "s-2", 20, |_| (reply(900, true), "stand-in-model-c")));
@@ -331,10 +334,49 @@ fn a_card_put_refused_by_an_erase_mark_refuses_the_act_and_is_not_answered_as_a_
     vault.erase(&card[0].0, home());
     assert!(stored_of_kind(&mut vault, &kinds::CARD).is_empty(), "the card is erased");
 
-    let later = vault.owner_answer(verbs::STYLE, &StyleArgs { agent: Some(agent), documents: vec![second] }, home());
-    assert_eq!(refused(later).word.as_str(), "memory.row_erased", "the erase mark's word goes up");
+    let later: Styled = vault.owner(verbs::STYLE, &StyleArgs { agent: Some(agent), documents: vec![second] }, home());
+    assert_eq!((later.rows, later.card_left), (1, true), "model c's row written; the card left");
     let models: BTreeSet<String> = style_rows(&mut vault).into_iter().map(|r| r.model).collect();
-    assert!(!models.contains("stand-in-model-c"), "the refused act wrote no row: {models:?}");
+    assert!(models.contains("stand-in-model-c"), "the call's row is stored: {models:?}");
+    assert!(stored_of_kind(&mut vault, &kinds::CARD).is_empty(), "no card written at the erased key");
+}
+
+/// The reading of w5, line 1: a write's answer is kept by the Gate for a repeat of the call. A style call that reads
+/// no history (the stored rows alone, after the dial was lowered) keeps its answer; when the Owner has archived the
+/// history its rows came from, the drift card is left. The answer names that drift by ids and counts, never by a
+/// model's name: the kept answer (read back by repeating the call) holds none, and neither does a repeat after the
+/// Owner erases the history (before: `drifts_left` named both models in the kept answer).
+#[test]
+fn a_left_drift_is_answered_by_ids_so_the_erase_of_its_history_leaves_no_model_name_in_the_kept_answer() {
+    let (mut vault, scribe) = vault_with_scribe();
+    let first = imported_history(&mut vault, Some(&scribe), "s-1", session_log(40, |i| if i < 20 { (reply(1_200, true), "stand-in-model-a") } else { (reply(300, false), "stand-in-model-b") }));
+    let agent: Id = scribe.person.into();
+    done(vault.set(None, keys::STYLE_DRIFT, Value::Int(1_000_000)), &keys::STYLE_DRIFT);
+    let quiet: Styled = vault.owner(verbs::STYLE, &StyleArgs { agent: Some(agent), documents: vec![first] }, home());
+    assert_eq!((quiet.rows, quiet.drifts), (2, 0), "two rows, no drift past the raised dial");
+    let archive = core_pack_api::decls::grant::powers::ARCHIVE;
+    let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&RowKey::by_id(TABLE_ENTITY, first)).expect("a key encodes"), ..Default::default() };
+    let archived = vault.owner_frame(archive.clone(), frame, home());
+    vault.done_or_confirmed(archived, &archive);
+    done(vault.set(None, keys::STYLE_DRIFT, Value::Int(100)), &keys::STYLE_DRIFT);
+
+    // One act over the stored rows alone, told by its call id: a repeat of that id answers the answer the Gate kept.
+    let frame = core_pack_api::ActInput { args: postcard::to_allocvec(&StyleArgs { agent: Some(agent), documents: vec![] }).expect("plain data"), ..Default::default() }.encode();
+    let kept = |vault: &mut Vault| {
+        let answer = vault.host().call_with_this_machines_key(core_gate::types::CallId::of(&[b"one style act"]), verbs::STYLE, frame.clone(), home());
+        done(answer.expect("this machine keeps the Owner's key"), &verbs::STYLE).0
+    };
+    let holds_a_model_name = |bytes: &[u8]| bytes.windows(b"stand-in-model".len()).any(|w| w == b"stand-in-model");
+    let output = kept(&mut vault);
+    let later: Styled = proofs_host::decode(&output);
+    assert_eq!((later.rows, later.drifts, later.card_left), (0, 1, true), "the drift a to b found, its card left");
+    assert!(!holds_a_model_name(&output), "the answer holds no model's name");
+    let repeat = kept(&mut vault);
+    assert_eq!(repeat, output, "a repeat answers the kept answer");
+    assert!(!holds_a_model_name(&repeat), "the kept answer holds no model's name");
+
+    vault.erase(&RowKey::by_id(TABLE_ENTITY, first), home());
+    assert!(!holds_a_model_name(&kept(&mut vault)), "the repeat past the erase answers no model's name");
 }
 
 /// This pack's copy of `import.read`'s forms reads, byte for byte, what the pack `source-import` writes: the ask for

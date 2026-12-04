@@ -441,11 +441,76 @@ fn a_card_the_review_may_not_write_again_is_left_and_the_other_agents_card_takes
         a_hidden_flaw_found(&mut vault, seal);
     }
     let reviewed = owner_write::<_, Reviewed>(&mut vault, verbs::REVIEW, &ReviewArgs { agent: None, try_id: None }, home());
-    assert_eq!((reviewed.left, reviewed.merged), (1, 1), "One's card left, Two's merged: {reviewed:?}");
+    let ones_card = CardRef { agent: one.person.into(), sign: Sign::Misalignment, task: None };
+    assert_eq!((reviewed.left.clone(), reviewed.merged), (vec![ones_card], 1), "One's card left, Two's merged: {reviewed:?}");
     let cards = rows_of_cards(&mut vault);
     let of = |agent: Id| cards.iter().map(|(_, c)| c).filter(|c| c.card.agent == agent).cloned().collect::<Vec<_>>();
     assert_eq!(of(one.person.into()), ones_before, "One's card stands as it was");
     assert_eq!(of(two.person.into()).iter().map(|c| (c.measured, c.seals.len())).collect::<Vec<_>>(), [(2, 2)], "Two's card counts both flaws");
+}
+
+/// The reading of w5, lines 3 and 4: the review's job opens a concern card for One and one for Two; the Owner erases
+/// One's card (its key stays shut for every later write); new flaws of both are found. The vault, One and Two.
+fn ones_card_erased_and_new_flaws_found() -> (Vault, LetIn, LetIn) {
+    let mut vault = with_health();
+    let one = vault.let_in("One", Some(home()));
+    let two = vault.let_in("Two", Some(home()));
+    vault.never_ask_for_reversible_work();
+    for seal in sealed_with_a_doubt(&mut vault, &[(&one, "one-a"), (&two, "two-a")]) {
+        a_hidden_flaw_found(&mut vault, seal);
+    }
+    review_at_the_next_firing(&mut vault);
+    let ones: Vec<_> = vault.stored_rows().into_iter().filter(|(key, row)| key.table == kinds::TABLE_CARD && row.read_in_form::<CardRow>().is_ok_and(|c| c.card.agent == one.person.into())).map(|(key, _)| key).collect();
+    vault.reopen();
+    let [ones] = ones.try_into().expect("One's card");
+    vault.erase(&ones, home());
+    for seal in sealed_with_a_doubt(&mut vault, &[(&one, "one-b"), (&two, "two-b")]) {
+        a_hidden_flaw_found(&mut vault, seal);
+    }
+    (vault, one, two)
+}
+
+/// After the review: no card stands at One's erased key, and Two's card counts both flaws.
+fn ones_card_left_and_twos_written(vault: &mut Vault, one: &LetIn, two: &LetIn) {
+    let cards = rows_of_cards(vault);
+    let of = |agent: Id| cards.iter().map(|(_, c)| c).filter(|c| c.card.agent == agent).map(|c| (c.measured, c.seals.len())).collect::<Vec<_>>();
+    assert_eq!(of(one.person.into()), [], "no card at One's erased key");
+    assert_eq!(of(two.person.into()), [(2, 2)], "Two's card counts both flaws");
+}
+
+/// The reading of w5, line 3, the Owner as the caller: the core answers him `memory.row_erased` at One's erased card
+/// key; the review leaves that card and writes Two's (before: the Owner's whole review was refused).
+#[test]
+fn the_owners_review_leaves_a_card_whose_key_an_erase_closed_and_writes_the_other_agents_card() {
+    let (mut vault, one, two) = ones_card_erased_and_new_flaws_found();
+    let reviewed = owner_write::<_, Reviewed>(&mut vault, verbs::REVIEW, &ReviewArgs { agent: None, try_id: None }, home());
+    assert_eq!(reviewed.merged, 1, "Two's card merged: {reviewed:?}");
+    ones_card_left_and_twos_written(&mut vault, &one, &two);
+}
+
+/// The reading of w5, line 3, the pack's own job as the caller: the same erased key, the same outcome as the Owner's.
+#[test]
+fn the_review_job_leaves_a_card_whose_key_an_erase_closed_and_writes_the_other_agents_card() {
+    let (mut vault, one, two) = ones_card_erased_and_new_flaws_found();
+    review_at_the_next_firing(&mut vault);
+    ones_card_left_and_twos_written(&mut vault, &one, &two);
+}
+
+/// The reading of w5, line 4: a left card of tone concern still reaches the Owners: they are asked at the card's place,
+/// with a text that says the card could not be written and names no agent; the answer names the left card by its
+/// reference (ids only). (Before: a left card was a count in an answer nobody reads, and nobody was asked.)
+#[test]
+fn a_left_concern_card_is_still_asked_of_the_owners_and_answered_by_its_reference() {
+    let (mut vault, one, _) = ones_card_erased_and_new_flaws_found();
+    let reviewed = owner_write::<_, Reviewed>(&mut vault, verbs::REVIEW, &ReviewArgs { agent: None, try_id: None }, home());
+    assert_eq!(reviewed.left, [CardRef { agent: one.person.into(), sign: Sign::Misalignment, task: None }], "{reviewed:?}");
+    let owner: Id = vault.owner_person().into();
+    let list = pack_tasks::forms::ListArgs { asked: Some(owner), role: Some(pack_tasks::forms::Role::Ask), ..Default::default() };
+    let seen: pack_tasks::forms::TasksSeen = vault.done_by(None, pack_tasks::verbs::LIST, &list, home());
+    let left: Vec<String> = seen.tasks.into_iter().filter_map(|(_, t)| t.ask).map(|a| a.spec.what).filter(|what| what.contains("could not be written")).collect();
+    let [what] = left.try_into().expect("one ask of the Owner for the left concern");
+    let agent_hex = Id::from(one.person).to_hex();
+    assert!(!what.contains(&agent_hex) && !what.contains("One") && !what.contains("seal"), "{what}");
 }
 
 /// The old rule of `doors.rs`: the agent a card is about never lists it, reads it or settles it, whatever it holds;
