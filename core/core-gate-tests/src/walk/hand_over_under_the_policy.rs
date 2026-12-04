@@ -89,6 +89,10 @@ fn the_owners_hand_over_seals_under_the_policy_parks_while_it_must_wait_and_name
     let args = compared(&a, &b.gate, m, 5_000);
     let (image, _) = done(hand_over(&mut a, "hand over", &args, 5_010));
     assert!(core_replica::copies::SavedImage::from_bytes(&image).is_some(), "the sealed image for B, for the host");
+    // The image is kept with its call (the second readings of the switch's join 2, MED hands.rs:609): a host that lost
+    // the answer, or whose offer's commit failed, calls again and is handed the same image, not an empty output.
+    let (again, _) = done(hand_over(&mut a, "hand over", &args, 5_020));
+    assert_eq!(again, image, "a repeat of the call hands the image again");
     assert!(!core_replica::copies::home_work_allowed(&a.store.snapshot(), &a.folded.machine, here), "A is frozen");
     let inventory = Inventory::read(&a.store.snapshot());
     assert_eq!(inventory.live.iter().map(|registration| (registration.epoch, registration.key_records.clone())).collect::<Vec<_>>(), vec![(3, records.clone())], "one capsule, of epoch 3, naming B's two active records");
