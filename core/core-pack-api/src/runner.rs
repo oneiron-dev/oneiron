@@ -17,12 +17,14 @@
 //! RESUME or DROP reaches no guest. An instance lives in memory only: a reopen of the vault ends every instance, and
 //! the caller journals the answers it gave, never an instance.
 //!
-//! A re-run of the caller (its body runs again after a hold, a refusal or a reopen) REPLAYS its guest: START with the
-//! same request ends the guest the first run left and starts a new one under a NEW instance (an old instance, kept
-//! or journalled, reaches nothing), and each import is asked again at the same step. The Gate keeps the FIRST answer
-//! given at each step of a START while the vault is open: a re-run's RESUME at that step hands the guest that first
-//! answer whatever the re-run answers (a `DoneNotAtHand` or a read that changed during the hold), and an import that
-//! is not the one first asked at its step ends the guest ([`REPLAY_DIVERGED`]) before the caller answers it. A RESUME
+//! No guest outlives the run of the body that started it: the Gate ends every guest the body left waiting when it
+//! returns. A re-run of the caller (its body runs again after a hold, a refusal or a reopen) REPLAYS its guest:
+//! START with the same request starts a new guest under a NEW instance (an old instance, kept or journalled, reaches
+//! nothing), and each import is asked again at the same step. The Gate keeps the FIRST answer given at each step of
+//! a START while the vault is open and until the act ends for good: a re-run's RESUME at that step hands the guest
+//! that first answer whatever the re-run answers (a `DoneNotAtHand` or a read that changed during the hold), and an
+//! import that is not the one first asked at its step ends the guest ([`REPLAY_DIVERGED`]) before the caller answers
+//! it. A RESUME
 //! answers one import by its instance and step: any other is refused [`STEP_NOT_WAITING`].
 //!
 //! No privileged default: the core names no interpreter and runs no guest by itself; a host that hands the Gate no
@@ -101,8 +103,9 @@ pub fn port_decl() -> PortDecl {
 ///
 /// The Gate makes the handle from the calling act's seed, the START's slot and the generation of that slot: a
 /// re-run's START (same act, same slot) ends the guest the first run left and starts the new one under a new
-/// instance, so a late RESUME of the old guest never answers the new one. A caller that answers
-/// [`crate::Answer::waiting_on`] DROPs its instance first, to free it while the hold lasts.
+/// instance, so a late RESUME of the old guest never answers the new one. No guest outlives the run of the body
+/// that started it: when the body returns (an answer, [`crate::Answer::waiting_on`] or a refusal), the Gate ends
+/// every guest it left waiting; a DROP ends one sooner.
 ///
 /// ```text
 /// let Some(RunnerStep::Import { instance, .. }) = RunnerStep::read(&started) else { /* done, trapped, out of budget */ };

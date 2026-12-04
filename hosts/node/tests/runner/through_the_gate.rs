@@ -6,7 +6,7 @@ use super::{LINES, LinesFence, SEARCH};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
 use core_gate::tick::TickBudget;
-use core_gate::types::{CallAnswer, CallId};
+use core_gate::types::{CallAnswer, CallId, LocalRunner};
 use core_pack_api::rows::store::View;
 use core_pack_api::runner::{self, GUEST_NOT_STAGED, STEP_NOT_WAITING};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, ContentHash, CoreCalls, Declaration, HookOutcome, HookPoint, ImportAnswer, Pin, PortAnswer, PortCall, RunnerDrop, RunnerInstance, RunnerResume, RunnerStart, RunnerStep, VerbDecl, Version};
@@ -15,7 +15,7 @@ use host_node::Host;
 use host_node::runner::{BoundedRunner, Runner, RunnerBudget};
 use proofs_host::Machine;
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -54,11 +54,39 @@ struct Plan {
 /// What each port call answered: the step's bytes (empty for a DROP), or the refusal's word.
 type Seen = Vec<Result<Vec<u8>, String>>;
 
-/// The test pack's body: it keeps the number of its runs and the instance [`Do::KeepFirst`] kept.
+/// The test pack's body: it keeps the number of its runs and the instance [`Do::KeepFirst`] kept; and the number of
+/// guests the host's runner holds after its last step ([`Watched`]).
 #[derive(Default)]
 struct Guests {
     runs: AtomicU32,
     kept: Mutex<Option<RunnerInstance>>,
+    in_the_runner: AtomicUsize,
+}
+
+/// The host's runner, watched: after each call the number of guests it holds is written down.
+struct Watched(BoundedRunner, Arc<Guests>);
+
+impl Watched {
+    fn count(&self) {
+        self.1.in_the_runner.store(self.0.runner.waiting(), Ordering::SeqCst);
+    }
+}
+
+impl LocalRunner for Watched {
+    fn start(&mut self, act: [u8; 32], instance: RunnerInstance, start: &RunnerStart, code: &[u8]) -> RunnerStep {
+        let step = self.0.start(act, instance, start, code);
+        self.count();
+        step
+    }
+    fn resume(&mut self, act: [u8; 32], resume: &RunnerResume) -> RunnerStep {
+        let step = self.0.resume(act, resume);
+        self.count();
+        step
+    }
+    fn drop_guest(&mut self, act: [u8; 32], drop: &RunnerDrop) {
+        self.0.drop_guest(act, drop);
+        self.count();
+    }
 }
 
 fn declaration() -> Declaration {
@@ -151,7 +179,7 @@ fn open(m: &Machine, guests: &Arc<Guests>) -> Host {
     opening.bodies = vec![Arc::new(Body(guests.clone()))];
     let runner = Runner::new(vec![(LINES, Arc::new(LinesFence::default()))]).expect("an interpreter's name");
     let budget = RunnerBudget { fuel: 1_000, step: Duration::from_secs(5), setting: Name::new("test.runner_step_budget") };
-    opening.ports.runner = Some(Box::new(BoundedRunner { runner, budget }));
+    opening.ports.runner = Some(Box::new(Watched(BoundedRunner { runner, budget }, guests.clone())));
     proofs_host::open(opening)
 }
 
@@ -246,6 +274,19 @@ fn a_rerun_replaces_its_guest_under_a_new_instance_and_hands_each_step_its_first
     assert_eq!(args, b"run-1".to_vec(), "the guest was handed the first run's answer at step 1, not the second's");
     refused_with(&seen[2], STEP_NOT_WAITING);
     assert_eq!(step(&seen[3]), RunnerStep::Done { output: b"run-2".to_vec() });
+}
+
+/// The promise: no guest outlives the run of the act that started it. A guest left waiting by an act that answers,
+/// or by one that is refused, is ended when the act's body returns.
+#[test]
+fn a_guest_never_outlives_the_run_of_its_act() {
+    let (m, guests) = (Machine::new(), Arc::new(Guests::default()));
+    let mut host = installed(&m, &guests);
+    assert_eq!(act(&m, &mut host, "refused", &plan(vec![Do::Start, Do::RefuseOnFirstRun])), Err(Name::new("guests.first_run_refused")));
+    assert_eq!(guests.in_the_runner.load(Ordering::SeqCst), 0, "none waits after the act was refused");
+    let seen = act(&m, &mut host, "left waiting", &plan(vec![Do::Start, Do::Start])).expect("done");
+    assert!(seen.iter().all(|s| matches!(step(s), RunnerStep::Import { .. })), "two guests waited while the body ran: {seen:?}");
+    assert_eq!(guests.in_the_runner.load(Ordering::SeqCst), 0, "none waits after the act answered");
 }
 
 /// The door of a reopen: every instance ends with the open Gate. The same act run again after a reopen meets its

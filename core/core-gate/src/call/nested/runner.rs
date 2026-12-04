@@ -7,7 +7,8 @@
 //! made for that START's generation; a RESUME answers the step the guest waits on; the code is bytes this act staged;
 //! an import the runner hands back is one the START names, and, in a replay, the one first asked at its step. The
 //! first answer given at each step of a START is kept while the vault is open, and a replay's RESUME hands the guest
-//! that answer, whatever the re-run answers. Memory of this open Gate only: a reopen ends every instance.
+//! that answer, whatever the re-run answers. No guest outlives the run of the body that started it, and the steps of
+//! an act that ended for good are forgotten. Memory of this open Gate only: a reopen ends every instance.
 //!
 //! What it can NOT do: hand an import to a runner or a pack (it goes back as the answer of the caller's own call),
 //! keep a guest past a reopen, or run code by a hash alone.
@@ -69,6 +70,26 @@ impl GateCalls<'_> {
         let first = self.chain.first().map(|h| h.id);
         let bound = core_rows::form::encode(&(&self.pack, pin, &self.place, first, &self.work_of_try, &self.run)).expect("plain data: names, ids and a place");
         *Id::of(PURPOSE_RUNNER_ACT, &[&self.slot_base(&[]), &bound]).as_bytes()
+    }
+
+    /// Need G23: at the end of the body's run, no guest it started is left waiting in the runner (a re-run replays it
+    /// under a new instance); when the act `ended` for good (answered, neither waiting nor refused), the Gate also
+    /// forgets the steps of its guests.
+    pub(crate) fn end_guests(&self, ended: bool) {
+        if !self.header.declared.contains(&PortCall::new(runner::PORT, runner::START)) {
+            return;
+        }
+        let Ok(mut gate) = self.gate.try_borrow_mut() else { return };
+        let act = self.runner_act(&gate);
+        let Gate { ports, runner, .. } = &mut **gate;
+        for binding in runner.0.values_mut().filter(|b| b.act == act) {
+            if let (Some(_), Some(local)) = (binding.waits.take(), ports.runner.as_deref_mut()) {
+                local.drop_guest(act, &RunnerDrop { instance: binding.instance });
+            }
+        }
+        if ended {
+            runner.0.retain(|_, b| b.act != act);
+        }
     }
 
     /// One call of the runner port, after its line was found declared and its slot taken.
