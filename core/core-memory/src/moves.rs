@@ -359,10 +359,15 @@ fn with_edit(batch: Batch, view: &dyn View, cx: &WriteContext, place: Place, edi
 }
 
 /// Text operations in a batch, each under its own key, expected absent, with its lineage.
-fn with_ops(mut batch: Batch, entity: EntityId, place: Place, made: &[(OpId, OpRow)], lineage: &Lineage) -> Batch {
-    for (id, row) in made {
-        let key = crate::text_ops::op_key(entity, *id);
-        batch = batch.expect(key.clone(), Expected::Absent).put(crate::stored::draft(key.clone(), KIND_DOCUMENT_OP, place, row));
+fn with_ops(batch: Batch, entity: EntityId, place: Place, made: &[(OpId, OpRow)], lineage: &Lineage) -> Batch {
+    with_op_rows(batch, &KIND_DOCUMENT_OP, place, made.iter().map(|(id, row)| (crate::text_ops::op_key(entity, *id), row)), lineage)
+}
+
+/// Rows of a document's operations of `kind` (text operations, layout operations) in a batch, each under its key,
+/// expected absent, with its lineage: the one way an operation's row is written.
+pub(crate) fn with_op_rows<'a, T: serde::Serialize + 'a>(mut batch: Batch, kind: &Name, place: Place, rows: impl IntoIterator<Item = (RowKey, &'a T)>, lineage: &Lineage) -> Batch {
+    for (key, row) in rows {
+        batch = batch.expect(key.clone(), Expected::Absent).put(crate::stored::draft(key.clone(), kind.clone(), place, row));
         batch = with_lineage(batch, &key, place, lineage);
     }
     batch
