@@ -3,12 +3,12 @@
 //! Each test is named as the sentence it proves.
 
 use super::continuity::{agent, attached, cases, imported, installed};
-use super::{confirmed, did};
+use super::{confirmed, did, framed, home};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
-use pack_persona::forms::{CaseArgs, CaseRef, CaseWritten, ClaimState, ExchangeArgs, ExchangeWritten, Kit, KitCompileArgs, KitSection, LeavesTo, Quote, RulingArgs, RulingWritten, Signal, StandingClaimArgs, StandingWritten, TurnListArgs, Turns};
+use pack_persona::forms::{OfPerson, CaseArgs, CaseRef, CaseWritten, ClaimState, ExchangeArgs, ExchangeWritten, Exchanges, ExchangesArgs, ExchangesWritten, Kit, KitCompileArgs, KitSection, LeavesTo, Quote, RulingArgs, RulingWritten, Signal, StandingClaimArgs, StandingWritten, TurnListArgs, Turns};
 use pack_persona::{kit, standing, verbs, words};
 use proofs_host::Vault;
 
@@ -188,4 +188,42 @@ fn a_kit_is_facts_rulings_cases_and_exchanges_in_that_order_and_the_same_twice_w
     let _: StandingWritten = did(&mut vault, None, verbs::STANDING_SET, &fact("Wren writes down where each log is."));
     let later = compiled(&mut vault, None, person, situation, 100_000, "stand-in/a@1", LeavesTo::Home);
     assert!(later.kit != kit.kit && later.text.contains("Wren writes down where each log is."), "a new fact is another kit");
+}
+
+/// A session's exchanges are added in ONE act (`persona.exchange.add_all`), each through every door of the single
+/// add: three exchanges of the imported session are written by one call and read back with their words; the same
+/// call again answers the same three records and writes nothing; one exchange that is refused (a signal with no next
+/// message; the same two turns twice with another signal; a turn that is not shown) refuses the whole call, and
+/// nothing of it is written.
+#[test]
+fn the_exchanges_of_a_session_are_added_in_one_act_all_or_none() {
+    let mut vault = installed();
+    let me: Id = vault.owner_person().into();
+    let source = attached(&mut vault);
+    let document = imported(&mut vault, source, &TALK).expect("the run landed the session");
+    let turns = did::<Turns>(&mut vault, None, verbs::TURN_LIST, &TurnListArgs { document }).turns;
+    let one = |asked: usize, signal: Signal| ExchangeArgs { person: me, asked: turns[asked].turn.clone(), said: turns[asked + 1].turn.clone(), next: Some(turns[asked + 2].turn.clone()), signal, model: "stand-in/a@1".into(), session: "s-1".into(), at: Moment(1_796_378_400_000 + asked as u64) };
+    let listed = |vault: &mut Vault| did::<Exchanges>(vault, None, verbs::EXCHANGE_LIST, &OfPerson { person: me }).exchanges;
+    let refused = [(ExchangeArgs { next: None, ..one(2, Signal::Approved) }, words::SIGNAL_IS_THE_OWNERS), (one(0, Signal::Corrected), words::EXCHANGE_STANDS), (ExchangeArgs { said: TurnRefOf::stale(&turns[3].turn), ..one(2, Signal::Unmarked) }, words::TURN_NOT_SHOWN)];
+    for (refused_one, with) in refused {
+        let word = proofs_host::refused(vault.call(None, verbs::EXCHANGE_ADD_ALL, framed(&ExchangesArgs { exchanges: vec![one(0, Signal::Unmarked), refused_one] }, home()), home())).word;
+        assert_eq!(word, with);
+        assert_eq!(listed(&mut vault), [], "one refused exchange refuses the call: nothing is written");
+    }
+    let session = ExchangesArgs { exchanges: vec![one(0, Signal::Unmarked), one(2, Signal::Approved), one(4, Signal::Corrected)] };
+    let written: ExchangesWritten = did(&mut vault, None, verbs::EXCHANGE_ADD_ALL, &session);
+    let seen = listed(&mut vault);
+    assert_eq!(seen.iter().map(|exchange| &exchange.exchange).collect::<Vec<_>>(), written.exchanges.iter().collect::<Vec<_>>(), "three records, in the order of their moments");
+    assert_eq!(seen.iter().map(|exchange| (exchange.stored.signal, exchange.said.as_deref())).collect::<Vec<_>>(), [(Signal::Unmarked, Some(turns[1].text.as_str())), (Signal::Approved, Some(turns[3].text.as_str())), (Signal::Corrected, Some(turns[5].text.as_str()))]);
+    let again: ExchangesWritten = did(&mut vault, None, verbs::EXCHANGE_ADD_ALL, &session);
+    let single: ExchangeWritten = did(&mut vault, None, verbs::EXCHANGE_ADD, &one(2, Signal::Approved));
+    assert_eq!((again, listed(&mut vault).len(), &single.exchange), (written.clone(), 3, &written.exchanges[1]), "the same call again, and the single add of one of them, answer the records that stand");
+}
+
+/// A reference to a turn at a version its document does not have.
+struct TurnRefOf;
+impl TurnRefOf {
+    fn stale(turn: &pack_persona::forms::TurnRef) -> pack_persona::forms::TurnRef {
+        pack_persona::forms::TurnRef { version: turn.segment, ..turn.clone() }
+    }
 }

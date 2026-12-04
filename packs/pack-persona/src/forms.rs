@@ -34,6 +34,8 @@ pub mod names {
     pub const TURNS: Name = Name::new("persona.form.turns");
     pub const EXCHANGE_ARGS: Name = Name::new("persona.form.exchange_args");
     pub const EXCHANGE_WRITTEN: Name = Name::new("persona.form.exchange_written");
+    pub const EXCHANGES_ARGS: Name = Name::new("persona.form.exchanges_args");
+    pub const EXCHANGES_WRITTEN: Name = Name::new("persona.form.exchanges_written");
     pub const OF_PERSON: Name = Name::new("persona.form.of_person");
     pub const EXCHANGES: Name = Name::new("persona.form.exchanges");
     pub const CASE_ARGS: Name = Name::new("persona.form.case_args");
@@ -262,6 +264,19 @@ pub struct ExchangeArgs {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExchangeWritten {
     pub exchange: RowKey,
+}
+
+/// `persona.exchange.add_all`: the exchanges of one call, each as `persona.exchange.add` takes it. One that is
+/// refused refuses the call, and nothing is written.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExchangesArgs {
+    pub exchanges: Vec<ExchangeArgs>,
+}
+
+/// The answer of `persona.exchange.add_all`: the record's key of each exchange, in the order given.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExchangesWritten {
+    pub exchanges: Vec<RowKey>,
 }
 
 /// `persona.exchange.list`, `persona.case.list`, `persona.ruling.list`: whose.

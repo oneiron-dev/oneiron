@@ -7,7 +7,7 @@ use super::writes::{ClaimWrite, Stance, written};
 use super::read;
 use crate::card::{hex, unhex};
 use crate::declaration::{ACCEPT_BY_OWNER, ACCEPT_BY_PERSON};
-use crate::forms::{CaseArgs, CaseRef, CaseSeen, CaseWritten, Cases, ClaimState, ExchangeArgs, ExchangeSeen, ExchangeWritten, Exchanges, RulingArgs, RulingSeen, RulingWritten, Rulings, Signal, TurnListArgs, TurnRef, TurnSeen, Turns, predicates};
+use crate::forms::{CaseArgs, CaseRef, CaseSeen, CaseWritten, Cases, ClaimState, ExchangeArgs, ExchangeSeen, ExchangeWritten, Exchanges, ExchangesArgs, ExchangesWritten, RulingArgs, RulingSeen, RulingWritten, Rulings, Signal, TurnListArgs, TurnRef, TurnSeen, Turns, predicates};
 use crate::turn::Shelf;
 use crate::{case, keys, kinds, turn, words};
 use core_pack_api::Answer;
@@ -28,6 +28,17 @@ const CASE_ID: Purpose = Purpose::new("persona.case.id");
 const PERSON: &str = "person";
 
 type Fields = BTreeMap<String, String>;
+
+/// The most exchanges one call adds: a ceiling in code that keeps an act bounded, set high; no policy.
+pub const EXCHANGES_MAX: usize = 1 << 16;
+
+/// What the adds of ONE call share: the documents named, each read once; the exchanges that stand, read once for a
+/// person when an add meets one; and the exchanges this call has added so far.
+struct Adding<'a> {
+    shelf: Shelf<'a>,
+    standing: BTreeMap<Id, Vec<(RowKey, ExchangeArgs)>>,
+    added: Vec<(RowKey, ExchangeArgs)>,
+}
 
 fn enc<T: Serialize>(value: &T) -> String {
     hex(&postcard::to_allocvec(value).expect("plain data encodes"))
@@ -135,36 +146,63 @@ impl ClaimWrite<'_> {
     /// that message named. The asked and said turns of a person are ONE record, written once: the same add again
     /// answers it, and an add that differs in `next` or in the signal is refused and changes nothing.
     pub fn exchange_add(&self, kind: &KindDecl, args: ExchangeArgs, owner: bool) -> Result<Answer, Refusal> {
+        let (exchange, batch) = self.exchange_one(kind, &args, owner, &mut Adding { shelf: self.shelf(), standing: BTreeMap::new(), added: Vec::new() })?;
+        done(&ExchangeWritten { exchange }, batch)
+    }
+
+    /// `persona.exchange.add_all`: the exchanges of a session in ONE act. Each passes every door of
+    /// `persona.exchange.add`; the documents they name are read once for the call, so a session of any length is
+    /// added with one read of its document where one add for each exchange reads it once for each.
+    pub fn exchange_add_all(&self, kind: &KindDecl, args: ExchangesArgs, owner: bool) -> Result<Answer, Refusal> {
+        if args.exchanges.len() > EXCHANGES_MAX {
+            return Err(Refusal::new(words::VALUE_REFUSED, format!("one call adds at most {EXCHANGES_MAX} exchanges (the ceiling EXCHANGES_MAX)")));
+        }
+        let mut adding = Adding { shelf: self.shelf(), standing: BTreeMap::new(), added: Vec::new() };
+        let (mut exchanges, mut batch) = (Vec::with_capacity(args.exchanges.len()), Batch::default());
+        for one in &args.exchanges {
+            let (exchange, put) = self.exchange_one(kind, one, owner, &mut adding)?;
+            exchanges.push(exchange);
+            batch = batch.and(put);
+        }
+        done(&ExchangesWritten { exchanges }, batch)
+    }
+
+    /// One exchange of a call: every door, then the record. `adding` holds what the adds of one call share.
+    fn exchange_one(&self, kind: &KindDecl, args: &ExchangeArgs, owner: bool, adding: &mut Adding) -> Result<(RowKey, Batch), Refusal> {
         self.own_book(&args.person, owner, "an exchange")?;
         if args.signal != Signal::Unmarked && !(owner && args.next.is_some()) {
             return Err(Refusal::new(words::SIGNAL_IS_THE_OWNERS, "a signal says what the owner's next message meant: an Owner states it, with that message named in `next`; anyone else adds the exchange unmarked"));
         }
-        let shelf = self.shelf();
         let turns: Vec<&TurnRef> = [Some(&args.asked), Some(&args.said), args.next.as_ref()].into_iter().flatten().collect();
         for turn in &turns {
-            self.turn_named(&shelf, turn)?;
+            self.turn_named(&adding.shelf, turn)?;
+        }
+        // An exchange is its two turns, by the BYTES named (document and segment), not by the document's version:
+        // the same two turns named again after the document grew are the same exchange.
+        let same = |a: &TurnRef, b: &TurnRef| a.document == b.document && a.segment == b.segment;
+        let the_one = |stored: &ExchangeArgs| stored.person == args.person && same(&stored.asked, &args.asked) && same(&stored.said, &args.said);
+        let as_added = |stored: &ExchangeArgs| stored.signal == args.signal && match (&stored.next, &args.next) {
+            (Some(a), Some(b)) => same(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        let stands = |standing: Option<&(RowKey, ExchangeArgs)>| match standing {
+            Some((exchange, stored)) if as_added(stored) => Ok((exchange.clone(), Batch::default())),
+            _ => Err(Refusal::new(words::EXCHANGE_STANDS, "an exchange of these two turns stands with another `next` or another signal: an exchange is written once")),
+        };
+        if let Some(earlier) = adding.added.iter().find(|(_, stored)| the_one(stored)) {
+            return stands(Some(earlier));
         }
         let stored = fields(&args.person, &[("asked", Some(enc(&args.asked))), ("said", Some(enc(&args.said))), ("next", args.next.as_ref().map(enc)), ("signal", Some(enc(&args.signal))), ("model", Some(args.model.clone())), ("session", Some(args.session.clone())), ("at", Some(args.at.0.to_string()))]);
-        // The record's key is made of the BYTES named (document and segment), not of the document's version: the
-        // same two turns named again after the document grew are the same exchange.
         let named = |turn: &TurnRef| enc(&(&turn.document, &turn.segment));
         let origin = Id::of(EXCHANGE_ID, &[&args.person.to_stored(), named(&args.asked).as_bytes(), named(&args.said).as_bytes()]);
         // Memory refuses a second record of one origin: the add of a new exchange reads no other exchange, and only
-        // an add that meets a standing one looks for it.
+        // an add that meets a standing one reads the person's exchanges, once for the call.
         match self.record(kind, String::new(), stored, &turns, origin) {
-            Ok((exchange, batch)) => done(&ExchangeWritten { exchange }, batch),
-            Err(refusal) if refusal.word.as_str() == "memory.row_exists" => {
-                let same = |a: &TurnRef, b: &TurnRef| a.document == b.document && a.segment == b.segment;
-                let same_next = |a: &Option<TurnRef>, b: &Option<TurnRef>| match (a, b) {
-                    (Some(a), Some(b)) => same(a, b),
-                    (a, b) => a.is_none() && b.is_none(),
-                };
-                let standing = self.exchanges(&args.person).into_iter().find(|(_, stored)| same(&stored.asked, &args.asked) && same(&stored.said, &args.said));
-                match standing {
-                    Some((exchange, stored)) if stored.signal == args.signal && same_next(&stored.next, &args.next) => done(&ExchangeWritten { exchange }, Batch::default()),
-                    _ => Err(Refusal::new(words::EXCHANGE_STANDS, "an exchange of these two turns stands with another `next` or another signal: an exchange is written once")),
-                }
+            Ok((exchange, batch)) => {
+                adding.added.push((exchange.clone(), args.clone()));
+                Ok((exchange, batch))
             }
+            Err(refusal) if refusal.word.as_str() == "memory.row_exists" => stands(adding.standing.entry(args.person).or_insert_with(|| self.exchanges(&args.person)).iter().find(|(_, stored)| the_one(stored))),
             Err(refusal) => Err(refusal),
         }
     }

@@ -88,6 +88,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // An exchange and a ruling are written once and no verb takes one back: the core's delete and erase do.
         read(verbs::TURN_LIST, form::TURN_LIST_ARGS, form::TURNS),
         write(verbs::EXCHANGE_ADD, form::EXCHANGE_ARGS, form::EXCHANGE_WRITTEN, Undo::Unstated),
+        write(verbs::EXCHANGE_ADD_ALL, form::EXCHANGES_ARGS, form::EXCHANGES_WRITTEN, Undo::Unstated),
         read(verbs::EXCHANGE_LIST, form::OF_PERSON, form::EXCHANGES),
         write(verbs::CASE_PROPOSE, form::CASE_ARGS, form::CASE_WRITTEN, Undo::ByVerb { verb: verbs::CASE_STRIKE }),
         // A strike withdraws the case; it does not return an accepted case to waiting: the accept names no undo.
@@ -136,7 +137,7 @@ fn role_presets() -> Vec<RolePreset> {
     // write lands in is the body's rule (`own_book`). The Owner holds every power by his own proof.
     // The strike is the undo `case.propose` names: the proposer takes back its own case while it waits (the body
     // refuses every other strike of an agent's).
-    let keeps = [verbs::EXCHANGE_ADD, verbs::CASE_PROPOSE, verbs::CASE_ACCEPT, verbs::CASE_STRIKE, verbs::RULING_ADD];
+    let keeps = [verbs::EXCHANGE_ADD, verbs::EXCHANGE_ADD_ALL, verbs::CASE_PROPOSE, verbs::CASE_ACCEPT, verbs::CASE_STRIKE, verbs::RULING_ADD];
     // `expression.propose` is in no preset: the pack that measures corrections calls it under its own Grant.
     let member = [verbs::EXPRESSION_SET, verbs::EXPRESSION_ACCEPT, verbs::EXPRESSION_RETRACT, verbs::SNAPSHOT_EXPORT];
     vec![

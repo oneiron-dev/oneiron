@@ -187,6 +187,8 @@ impl CompiledBody for PersonaBody {
             write.turn_list(self.args(name, cx, input)?)
         } else if name == &verbs::EXCHANGE_ADD {
             write.exchange_add(self.kind(&kinds::EXCHANGE), self.args(name, cx, input)?, of_a_live_owner(cx, core))
+        } else if name == &verbs::EXCHANGE_ADD_ALL {
+            write.exchange_add_all(self.kind(&kinds::EXCHANGE), self.args(name, cx, input)?, of_a_live_owner(cx, core))
         } else if name == &verbs::EXCHANGE_LIST {
             write.exchange_list(self.args::<OfPerson>(name, cx, input)?.person)
         } else if name == &verbs::CASE_PROPOSE {

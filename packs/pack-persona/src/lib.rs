@@ -69,6 +69,9 @@ pub mod verbs {
     /// The turns of a landed document the caller is shown, each with the reference a quote or an exchange names.
     pub const TURN_LIST: Name = Name::new("persona.turn.list");
     pub const EXCHANGE_ADD: Name = Name::new("persona.exchange.add");
+    /// Many exchanges in ONE act, each as `persona.exchange.add` takes it, all or none: a session read by an import
+    /// is added with one read of its document.
+    pub const EXCHANGE_ADD_ALL: Name = Name::new("persona.exchange.add_all");
     pub const EXCHANGE_LIST: Name = Name::new("persona.exchange.list");
     pub const CASE_PROPOSE: Name = Name::new("persona.case.propose");
     /// Who accepts a case that waits is the Setting `persona.case.accept_by`.
