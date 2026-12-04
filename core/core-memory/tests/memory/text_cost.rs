@@ -55,6 +55,28 @@ fn a_page_saved_many_times_holds_its_live_places_only() {
     assert_eq!(read(&v, doc, Some(&v1)).text, format!("{}[note]{}", &live[..10], &live[10..]));
 }
 
+/// PROMISE: a read leaves out an operation that is hidden whole and that no run hangs on, and gives the same text and
+/// places as the fold of every place a write uses; a run hung on a deleted operation still shows.
+#[test]
+fn a_read_skips_wholly_hidden_operations_and_reads_the_same() {
+    let mut v = Vault::new();
+    let doc = a_page(&mut v, "act-1/page", "the first page");
+    for n in 0..30 {
+        let r = read(&v, doc, None);
+        edit(&mut v, 40 + n, doc, &r.version, vec![replace(&r, 0, r.text.chars().count(), &format!("save {n} of the page"))]);
+    }
+    let r = read(&v, doc, None);
+    // An insert hung on the first character of the last save, then that save deleted under it.
+    let (_, _) = edit(&mut v, 80, doc, &r.version, vec![replace(&r, 1, 1, "[kept]")]);
+    let r = read(&v, doc, None);
+    let (_, _) = edit(&mut v, 81, doc, &r.version, vec![replace(&r, 0, 1, ""), replace(&r, 7, r.text.chars().count(), "")]);
+    let head = read(&v, doc, None);
+    let whole = Loaded::of(&v.view(), doc.entity).folded_at(&v.view(), doc, &head.version).expect("the fold of every place");
+    assert_eq!((head.text.as_str(), &head.places), (whole.text.as_str(), &whole.places), "the same text and places");
+    assert_eq!(head.text, "[kept]");
+    assert!(whole.order.len() > 30 * 10, "the write's fold keeps every place: {}", whole.order.len());
+}
+
 /// A measurement, not a promise: a read of the head and one more edit of a document of many edits, by the old door
 /// and by an operation, in milliseconds on this build.
 #[test]

@@ -259,6 +259,14 @@ fn depths(ops: &BTreeMap<OpId, &DocumentOp>) -> Option<BTreeMap<OpId, u64>> {
 /// [`Folded::skipped`]: one arrived row never ends the read. A read walks the characters that exist, never a stored
 /// span. `None` only when the set is not closed.
 pub fn fold(base: &[(CharId, Option<char>)], ops: &BTreeMap<OpId, DocumentOp>, set: &BTreeSet<OpId>) -> Option<Folded> {
+    fold_places(base, ops, set, true)
+}
+
+/// [`fold`]; with `every_place` false (a read, which needs no cursor's place), an operation every character of which
+/// is hidden (emptied, or each one deleted) and on which no operation of the set anchors is left out of `order`
+/// and of the walk: it adds no character and no run hangs on it, so the text and `places` are the same, and a read
+/// costs the characters that can still show, not every one the document held.
+fn fold_places(base: &[(CharId, Option<char>)], ops: &BTreeMap<OpId, DocumentOp>, set: &BTreeSet<OpId>, every_place: bool) -> Option<Folded> {
     let chosen: BTreeMap<OpId, &DocumentOp> = set.iter().map(|id| ops.get(id).map(|op| (*id, op))).collect::<Option<_>>()?;
     let depth = depths(&chosen)?;
     // Each character: its anchor's place, its own (depth, op) priority, and its char when shown.
@@ -273,12 +281,39 @@ pub fn fold(base: &[(CharId, Option<char>)], ops: &BTreeMap<OpId, DocumentOp>, s
     // In causal order, so an anchor is placed before every run that hangs on it.
     let mut in_order: Vec<(u64, OpId)> = chosen.keys().map(|id| (depth[id], *id)).collect();
     in_order.sort();
-    let (mut placed, mut skipped) = (Vec::new(), Vec::new());
+    // Which operations are placed: an anchor is a character of the base or of an operation placed before.
+    let (mut lens, mut placed, mut skipped) = (BTreeMap::new(), Vec::new(), Vec::new());
     for (d, id) in in_order {
         let op = chosen[&id];
         let len = if op.emptied > 0 { op.emptied } else { u32::try_from(op.insert.chars().count()).unwrap_or(u32::MAX) };
-        if len > MOST_CHARS_OF_ONE_OP || op.after.is_some_and(|after| !chars.contains_key(&after)) {
+        if len > MOST_CHARS_OF_ONE_OP || op.after.is_some_and(|after| !chars.contains_key(&after) && lens.get(&after.op).is_none_or(|l| after.index >= *l)) {
             skipped.push(id);
+            continue;
+        }
+        lens.insert(id, len);
+        placed.push((d, id, op, len));
+    }
+    // Every span of every placed operation, merged: the characters of each operation it hides.
+    let mut spans: Vec<(OpId, u32, u32)> = placed.iter().flat_map(|(_, _, op, _)| &op.delete).map(|s| (s.op, s.from, s.to)).collect();
+    spans.sort();
+    let (mut merged, mut hidden): (Vec<(OpId, u32, u32)>, BTreeMap<OpId, u32>) = (Vec::new(), BTreeMap::new());
+    let mut walked: Option<(OpId, u32)> = None;
+    for (op, from, to) in spans {
+        let from = match walked {
+            Some((of, until)) if of == op => from.max(until),
+            _ => from,
+        };
+        if from < to {
+            let len = lens.get(&op).copied().unwrap_or(0);
+            *hidden.entry(op).or_default() += to.min(len).saturating_sub(from);
+            merged.push((op, from, to));
+            walked = Some((op, to));
+        }
+    }
+    let hangs: BTreeSet<OpId> = chosen.values().filter_map(|op| op.after.map(|a| a.op)).collect();
+    for (d, id, op, len) in placed {
+        let gone = op.emptied > 0 || hidden.get(&id).is_some_and(|h| *h >= len);
+        if !every_place && gone && !hangs.contains(&id) {
             continue;
         }
         let mut anchor = op.after;
@@ -289,21 +324,10 @@ pub fn fold(base: &[(CharId, Option<char>)], ops: &BTreeMap<OpId, DocumentOp>, s
             children.entry(anchor).or_default().push((d, id, place));
             anchor = Some(place);
         }
-        placed.push(op);
     }
-    // Every span of every placed operation, merged, then walked over the characters that exist.
-    let mut spans: Vec<(OpId, u32, u32)> = placed.iter().flat_map(|op| &op.delete).map(|s| (s.op, s.from, s.to)).collect();
-    spans.sort();
-    let mut walked: Option<(OpId, u32)> = None;
-    for (op, from, to) in spans {
-        let from = match walked {
-            Some((of, until)) if of == op => from.max(until),
-            _ => from,
-        };
-        if from < to {
-            chars.range_mut(CharId { op, index: from }..CharId { op, index: to }).for_each(|(_, c)| *c = None);
-            walked = Some((op, to));
-        }
+    // The merged spans, walked over the characters that exist.
+    for (op, from, to) in merged {
+        chars.range_mut(CharId { op, index: from }..CharId { op, index: to }).for_each(|(_, c)| *c = None);
     }
     let mut folded = Folded { skipped, ..Folded::default() };
     let mut stack: Vec<CharId> = Vec::new();
@@ -338,7 +362,7 @@ pub fn read_at(view: &dyn View, document: DocumentId, at: Option<&Version>) -> O
         None => line_now_waiting(view, &loaded.ops, document)?,
     };
     let set = closure(&loaded.ops, &version)?;
-    let folded = loaded.fold(&loaded.ops, &set)?;
+    let folded = loaded.fold(&loaded.ops, &set, false)?;
     Some(DocumentRead { text: folded.text, version, places: folded.places, skipped: folded.skipped, waiting })
 }
 
@@ -386,13 +410,14 @@ impl Loaded {
         Loaded { ops, edits, base }
     }
 
-    /// The fold of `set` of `ops` on the base of the old door's edits `set` holds (each a link, the first ones).
-    fn fold(&self, ops: &BTreeMap<OpId, DocumentOp>, set: &BTreeSet<OpId>) -> Option<Folded> {
+    /// The fold of `set` of `ops` on the base of the old door's edits `set` holds (each a link, the first ones);
+    /// `every_place` for a write, whose cursors need the place of every hidden character (see [`fold_places`]).
+    fn fold(&self, ops: &BTreeMap<OpId, DocumentOp>, set: &BTreeSet<OpId>, every_place: bool) -> Option<Folded> {
         let held = self.edits.iter().filter(|(id, _)| set.contains(id)).count();
         if held == self.edits.len() {
-            return fold(&self.base, ops, set);
+            return fold_places(&self.base, ops, set, every_place);
         }
-        fold(&base_of(&self.edits[..held], &anchors(&self.ops)), ops, set)
+        fold_places(&base_of(&self.edits[..held], &anchors(&self.ops)), ops, set, every_place)
     }
 
     /// The number of places of the old door's base: its live characters and the hidden ones an operation names.
@@ -414,7 +439,7 @@ impl Loaded {
     /// The head's text once `made` is written beside the operations the view gives.
     pub fn head_text_with(&self, view: &dyn View, entity: EntityId, made: &[(OpId, OpRow)]) -> String {
         let ops = self.with(made);
-        let folded = line_now(view, &ops, DocumentId::head(entity)).and_then(|at| self.fold(&ops, &closure(&ops, &at)?));
+        let folded = line_now(view, &ops, DocumentId::head(entity)).and_then(|at| self.fold(&ops, &closure(&ops, &at)?, false));
         folded.map(|f| f.text).unwrap_or_default()
     }
 
@@ -433,7 +458,7 @@ impl Loaded {
             return Err(missing());
         }
         let set = closure(ops, at).ok_or_else(missing)?;
-        self.fold(ops, &set).ok_or_else(missing)
+        self.fold(ops, &set, true).ok_or_else(missing)
     }
 
     /// The operation that brings `at` of the line `from` into the line `into`: refused where `from` is another
