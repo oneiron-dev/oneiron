@@ -256,6 +256,9 @@ pub struct Undone {
     pub batch: Id,
     /// The rows of the batch that were archived.
     pub archived: u32,
+    /// The documents the batch grew that a person edited, archived or deleted since: left as he left them, never cut
+    /// back (a run grows no document a person edited either). Their items stay the batch's.
+    pub kept_edited: Vec<Id>,
 }
 
 /// `import.read`: what to read, at the call's place.

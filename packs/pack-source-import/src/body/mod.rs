@@ -62,6 +62,9 @@ pub(crate) struct BatchRow {
 pub(crate) struct Earlier {
     pub document: Id,
     pub batch: Id,
+    /// The `grew` of the row it names: that batch grew the document (its undo cuts it), not landed it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub grew: bool,
 }
 
 /// One item of a source, keyed by the source and the source's own id of it (as a fingerprint: the id itself, a
@@ -81,12 +84,21 @@ pub(crate) struct ItemRow {
     /// batches undone in order walk back one version at a time. Ids alone, as the rest of the row.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub older: Vec<Earlier>,
+    /// The batch GREW the document (one version more of the same document): its undo cuts it back to the version
+    /// before. A fact kept when the batch writes the row, never read from the row's shape.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub grew: bool,
 }
 
 impl ItemRow {
     /// Every earlier state of the item this row remembers, oldest first.
     pub fn chain(&self) -> Vec<Earlier> {
         self.older.iter().cloned().chain(self.before.clone()).collect()
+    }
+
+    /// This row as the version a later batch's undo brings back.
+    pub fn earlier(&self) -> Earlier {
+        Earlier { document: self.document, batch: self.batch, grew: self.grew }
     }
 }
 
