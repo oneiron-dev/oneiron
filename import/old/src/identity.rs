@@ -54,7 +54,9 @@ pub fn check_identity(
         return Err(ImportRefusal::IdentityDisagrees { claimed: claimed.to_hex(), expected: expected.to_hex() });
     }
     let entry = decode_old_log_entry(genesis)?;
-    let OldLogOp::Genesis { .. } = entry.op;
+    if !matches!(entry.op, OldLogOp::Genesis { .. }) {
+        return Err(ImportRefusal::IdentityUnreadable("the entry handed in as the genesis is of another kind".to_owned()));
+    }
     if entry.hash != expected.0 {
         return Err(ImportRefusal::IdentityDisagrees { claimed: OldVaultId(entry.hash).to_hex(), expected: expected.to_hex() });
     }

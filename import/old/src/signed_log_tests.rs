@@ -6,7 +6,7 @@
 use ed25519_dalek::{Signer, SigningKey};
 use rmpv::Value;
 
-use crate::{ImportRefusal, OLD_LOG_KINDS, OldLogOp, decode_old_log_entry, old_log_entry_hash};
+use crate::{CHECKED_LOG_KINDS, ImportRefusal, OLD_LOG_KINDS, OldLogOp, decode_old_log_entry, old_log_entry_hash};
 
 const VAULT: [u8; 32] = [0x7f; 32];
 
@@ -20,18 +20,26 @@ struct Entry {
     ts: u64,
 }
 
-/// A genesis's payload as the old encoder lays it out (`op_value`, `device_value`), the device being the signer.
+fn map(entries: Vec<(&str, Value)>) -> Value {
+    Value::Map(entries.into_iter().map(|(k, v)| (Value::from(k), v)).collect())
+}
+
+/// A device as the old encoder lays it out (`device_value`).
+fn device_value(key: &SigningKey, roles: u64) -> Value {
+    map(vec![
+        ("key", key_value(key)),
+        ("transport_key_binding", Value::Binary(vec![0; 32])),
+        ("attestation", map(vec![("kind", Value::from("made-up-attestation")), ("evidence", Value::Binary(vec![]))])),
+        ("tier", Value::from("software")),
+        ("roles", Value::from(roles)),
+    ])
+}
+
+/// A genesis's payload as the old encoder lays it out (`op_value`), the device being the signer.
 fn genesis_op(signer: &SigningKey) -> Vec<(Value, Value)> {
-    let map = |entries: Vec<(&str, Value)>| Value::Map(entries.into_iter().map(|(k, v)| (Value::from(k), v)).collect());
     vec![
         (Value::from("kind"), Value::from("genesis")),
-        (Value::from("device"), map(vec![
-            ("key", key_value(signer)),
-            ("transport_key_binding", Value::Binary(vec![0; 32])),
-            ("attestation", map(vec![("kind", Value::from("made-up-attestation")), ("evidence", Value::Binary(vec![]))])),
-            ("tier", Value::from("software")),
-            ("roles", Value::from(0x01_u64)),
-        ])),
+        (Value::from("device"), device_value(signer, 0x01)),
         (Value::from("genesis_nonce"), Value::Binary(vec![0x42; 32])),
         (Value::from("recovery_secret_step"), map(vec![
             ("commitment", Value::Binary(vec![0x43; 32])),
@@ -43,6 +51,13 @@ fn genesis_op(signer: &SigningKey) -> Vec<(Value, Value)> {
 /// The bytes of a well-signed genesis (for the identity check's tests).
 pub(crate) fn genesis_bytes() -> Vec<u8> {
     entry("genesis").bytes()
+}
+
+/// The bytes of a well-signed slip revocation (for the identity check's tests).
+pub(crate) fn slip_revoke_bytes() -> Vec<u8> {
+    let mut entry = entry("slip_revoke");
+    entry.op.push((Value::from("slip_id"), Value::Binary(vec![0x31; 32])));
+    entry.bytes()
 }
 
 fn entry(kind: &str) -> Entry {
@@ -122,9 +137,9 @@ fn frame_refused(bytes: &[u8]) -> &'static str {
 }
 
 #[test]
-fn every_kind_but_the_genesis_is_refused_by_its_name_and_never_passed() {
+fn every_kind_not_checked_yet_is_refused_by_its_name_and_never_passed() {
     assert_eq!(OLD_LOG_KINDS.len(), 49);
-    for kind in OLD_LOG_KINDS.into_iter().filter(|kind| *kind != "genesis") {
+    for kind in OLD_LOG_KINDS.into_iter().filter(|kind| !CHECKED_LOG_KINDS.contains(kind)) {
         let answer = decode_old_log_entry(&entry(kind).bytes());
         assert_eq!(answer, Err(ImportRefusal::NotCheckedYet(format!("the old signed log's kind {kind}"))));
     }
@@ -136,7 +151,7 @@ fn a_well_signed_genesis_reads_with_its_device() {
     let read = decode_old_log_entry(&genesis_bytes()).unwrap();
     let signer = SigningKey::from_bytes(&[7; 32]).verifying_key().to_bytes();
     assert_eq!(read.signer, signer);
-    let OldLogOp::Genesis { device, recovery_saved, .. } = read.op;
+    let OldLogOp::Genesis { device, recovery_saved, .. } = read.op else { panic!("not a genesis") };
     assert_eq!((device.key, device.roles, device.tier, recovery_saved), (signer, 0x01, "software", true));
 }
 
@@ -201,7 +216,7 @@ fn a_changed_entry_or_a_signature_by_another_key_is_refused() {
         signer[1].1 = Value::Binary(identity.to_vec());
     });
     assert_eq!(frame_refused(&weak), "a signing key is of small order");
-    let mut cosigned = entry("enroll_device");
+    let mut cosigned = entry("machine_profile");
     cosigned.cosigners = vec![SigningKey::from_bytes(&[9; 32])];
     assert!(matches!(decode_old_log_entry(&cosigned.bytes()), Err(ImportRefusal::NotCheckedYet(_))));
     let forged_cosign = cosigned.bytes_with(|fields| {
@@ -269,4 +284,43 @@ fn a_p256_signature_is_refused_by_name() {
         decode_old_log_entry(&bytes),
         Err(ImportRefusal::NotCheckedYet("a P-256 signature of the old signed log".to_owned()))
     );
+}
+
+/// An entry of `kind` whose op is `entries` after the kind.
+fn with_op(kind: &str, entries: Vec<(&str, Value)>) -> Result<OldLogOp, ImportRefusal> {
+    let mut entry = entry(kind);
+    entry.op.extend(entries.into_iter().map(|(k, v)| (Value::from(k), v)));
+    decode_old_log_entry(&entry.bytes()).map(|read| read.op)
+}
+
+#[test]
+fn each_checked_kind_reads_and_holds_its_rules() {
+    let slip = || Value::Binary(vec![0x31; 32]);
+    let id = "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a";
+    let other = SigningKey::from_bytes(&[9; 32]);
+    assert!(matches!(with_op("slip_revoke", vec![("slip_id", slip())]), Ok(OldLogOp::SlipRevoke { .. })));
+    assert!(matches!(with_op("slip_consume", vec![("slip_id", slip())]), Ok(OldLogOp::SlipConsume { .. })));
+    assert!(matches!(with_op("slip_consume", vec![("slip_id", Value::Binary(vec![0; 32]))]), Err(ImportRefusal::OldBodyRefused { .. })));
+    assert!(with_op("slip_grant_revoke", vec![("grant_ref", Value::from(id)), ("membership_receipt", Value::Nil)]).is_ok());
+    assert!(with_op("slip_grant_revoke", vec![("grant_ref", Value::from(id)), ("membership_receipt", Value::from(id))]).is_ok());
+    for (grant, receipt) in [(id.to_uppercase(), Value::Nil), (id.to_owned(), Value::from(id.to_uppercase())), ("0".repeat(32), Value::Nil)] {
+        let read = with_op("slip_grant_revoke", vec![("grant_ref", Value::from(grant.as_str())), ("membership_receipt", receipt)]);
+        assert!(matches!(read, Err(ImportRefusal::OldBodyRefused { .. })), "{grant}");
+    }
+    assert!(with_op("removal_archive_consume", vec![("slip_id", slip()), ("member", Value::from(id))]).is_ok());
+    assert!(with_op("removal_archive_consume", vec![("slip_id", slip()), ("member", Value::from(id.to_uppercase()))]).is_err());
+    assert!(matches!(with_op("enroll_device", vec![("device", device_value(&other, 0x04))]), Ok(OldLogOp::EnrollDevice { .. })));
+    assert!(with_op("enroll_device", vec![("device", device_value(&other, 0))]).is_err());
+    assert!(matches!(with_op("revoke_device", vec![("revoked_key", key_value(&other))]), Ok(OldLogOp::RevokeDevice { .. })));
+    let p256 = map(vec![("suite", Value::from("p256")), ("public_key", Value::Binary(vec![2; 33]))]);
+    assert_eq!(
+        with_op("revoke_device", vec![("revoked_key", p256)]),
+        Err(ImportRefusal::NotCheckedYet("a P-256 key of the old signed log".to_owned()))
+    );
+    let signer = SigningKey::from_bytes(&[7; 32]);
+    assert!(with_op("rotate_key", vec![("old_key", key_value(&signer)), ("new_device", device_value(&other, 0x01))]).is_ok());
+    assert!(with_op("rotate_key", vec![("old_key", key_value(&other)), ("new_device", device_value(&other, 0x01))]).is_err());
+    assert!(matches!(with_op("re_root", vec![("new_device", device_value(&other, 0x02))]), Ok(OldLogOp::ReRoot { .. })));
+    assert!(with_op("re_root", vec![("new_device", device_value(&other, 0x04))]).is_err(), "a root consents");
+    assert!(with_op("slip_revoke", vec![("slip_id", slip()), ("made_up", Value::Nil)]).is_err());
 }

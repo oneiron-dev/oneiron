@@ -11,9 +11,9 @@
 //! else, the bytes exactly as the old encoder writes them (shortest forms), schema 1; the parents sorted, each once,
 //! at most 32 (a frontier join names any number); at most 8 co-signers, ordered by key, none the signer; a genesis
 //! with no parent, no vault id and no co-signer, every other entry with its vault id; every signature over the
-//! pinned transcript. Then the kind's payload: the genesis's is checked (`decode_op`'s genesis arm with
-//! `validate_op`: its device, nonce and recovery step); every other kind's payload is not checked yet, so a
-//! well-formed, well-signed entry of one of the other 48 kinds is REFUSED by its kind's name
+//! pinned transcript. Then the kind's payload, as `decode_op` and `validate_op` read it: nine kinds are checked
+//! ([`CHECKED_LOG_KINDS`]); every other kind's payload is not checked yet, so a well-formed, well-signed entry of one
+//! of the other 40 kinds is REFUSED by its kind's name
 //! ([`ImportRefusal::NotCheckedYet`]), never passed. A P-256 signature is refused by name as well (its verifier is an
 //! outside crate this workspace does not hold yet).
 
@@ -23,7 +23,7 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use rmpv::Value;
 
 use crate::refusal::over;
-use crate::{CEILINGS, ImportRefusal};
+use crate::{CEILINGS, ImportRefusal, OldEntityId};
 
 /// The 49 kinds of the old signed log, by their name on disk (`AuthorityOp`; LIFT-MAP section 6).
 pub const OLD_LOG_KINDS: [&str; 49] = [
@@ -36,6 +36,12 @@ pub const OLD_LOG_KINDS: [&str; 49] = [
     "export_supplement_imported", "custody_permit_piece", "export_act", "machine_profile", "checkpoint_policy",
     "home_node_pick", "home_candidacy", "full_copy_mark", "frontier_join", "origin_cut", "policy_setting",
     "setting_copy", "setting_pack_head", "conversation_training", "conversation_training_vault",
+];
+
+/// The kinds whose payload this reader checks; every other kind of [`OLD_LOG_KINDS`] is refused by its name.
+pub const CHECKED_LOG_KINDS: [&str; 9] = [
+    "genesis", "slip_revoke", "slip_consume", "slip_grant_revoke", "removal_archive_consume", "enroll_device",
+    "revoke_device", "rotate_key", "re_root",
 ];
 
 /// The keys of an entry, in the old encoder's order (`AUTHORITY_ENTRY_KEYS`).
@@ -72,11 +78,22 @@ pub struct OldLogEntry {
     pub op: OldLogOp,
 }
 
-/// The checked payload of an old entry.
+/// The checked payload of an old entry. Keys are Ed25519 keys (a P-256 key is refused by name).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OldLogOp {
     /// `genesis`: the first device, the nonce, and the commitment to the recovery secret (saved or dismissed).
     Genesis { device: OldDevice, genesis_nonce: [u8; 32], recovery_commitment: [u8; 32], recovery_saved: bool },
+    SlipRevoke { slip_id: [u8; 32] },
+    SlipConsume { slip_id: [u8; 32] },
+    /// A Grant withdrawn, with the membership execution's receipt it belongs to.
+    SlipGrantRevoke { grant: OldEntityId, membership_receipt: Option<OldEntityId> },
+    /// The removal-archive door's spend of a one-shot slip, for the removed `member`.
+    RemovalArchiveConsume { slip_id: [u8; 32], member: OldEntityId },
+    EnrollDevice { device: OldDevice },
+    RevokeDevice { key: [u8; 32] },
+    RotateKey { old_key: [u8; 32], new_device: OldDevice },
+    /// A new root device; it can consent for the vault (owner or admin).
+    ReRoot { new_device: OldDevice },
 }
 
 /// `DeviceAuthority`: an Ed25519 key, its transport binding, its attestation, tier and role bits.
@@ -185,10 +202,7 @@ pub fn decode_old_log_entry(bytes: &[u8]) -> Result<OldLogEntry, ImportRefusal> 
         key.verify_strict(&transcript, &Signature::from_bytes(&signed.signature))
             .map_err(|_| refuse("a signature does not verify over the entry"))?;
     }
-    let op = match *kind {
-        "genesis" => genesis(field(4))?,
-        _ => return Err(ImportRefusal::NotCheckedYet(format!("the old signed log's kind {kind}"))),
-    };
+    let op = payload(kind, field(4))?;
     Ok(OldLogEntry { hash: old_log_entry_hash(bytes), seq, signer: signer.key, ts, op })
 }
 
@@ -207,32 +221,95 @@ fn ordered<'a, const N: usize>(value: &'a Value, keys: [&str; N], reason: &'stat
     }
 }
 
-/// The genesis arm of `decode_op` with its `validate_op`: a non-zero nonce, a non-zero recovery commitment, a valid
-/// device that can consent for the vault (owner or admin).
-fn genesis(op: &Value) -> Result<OldLogOp, ImportRefusal> {
-    let [_, device, nonce, recovery] =
-        ordered(op, ["kind", "device", "genesis_nonce", "recovery_secret_step"], "a genesis's keys")?;
-    let [commitment, outcome] = ordered(recovery, ["commitment", "outcome"], "a genesis's recovery step's keys")?;
-    let recovery_saved = match outcome.as_str() {
-        Some("saved") => true,
-        Some("dismissed") => false,
-        _ => return Err(refuse("a recovery step's outcome is saved or dismissed")),
-    };
-    let (genesis_nonce, recovery_commitment) = (hash(nonce)?, hash(commitment)?);
-    if genesis_nonce == [0; 32] || recovery_commitment == [0; 32] {
-        return Err(refuse("a genesis's nonce and recovery commitment are not zero"));
-    }
-    let [key, binding, attestation, tier, roles] =
-        ordered(device, ["key", "transport_key_binding", "attestation", "tier", "roles"], "a device's keys")?;
-    let [suite, public_key] = ordered(key, ["suite", "public_key"], "a device key's keys")?;
+/// `decode_op` and `validate_op` for the kinds of [`CHECKED_LOG_KINDS`]; any other kind is refused by its name.
+fn payload(kind: &str, op: &Value) -> Result<OldLogOp, ImportRefusal> {
+    let shape = "the op's keys are not its kind's keys in the encoder's order";
+    let nonzero = |value: &Value| hash(value).and_then(|id| if id == [0; 32] { Err(refuse("an id of the op is zero")) } else { Ok(id) });
+    Ok(match kind {
+        "genesis" => {
+            let [_, device_value, nonce, recovery] = ordered(op, ["kind", "device", "genesis_nonce", "recovery_secret_step"], shape)?;
+            let [commitment, outcome] = ordered(recovery, ["commitment", "outcome"], "a genesis's recovery step's keys")?;
+            let recovery_saved = match outcome.as_str() {
+                Some("saved") => true,
+                Some("dismissed") => false,
+                _ => return Err(refuse("a recovery step's outcome is saved or dismissed")),
+            };
+            OldLogOp::Genesis {
+                device: consenting(device(device_value)?)?,
+                genesis_nonce: nonzero(nonce)?,
+                recovery_commitment: nonzero(commitment)?,
+                recovery_saved,
+            }
+        }
+        "slip_revoke" | "slip_consume" => {
+            let [_, slip] = ordered(op, ["kind", "slip_id"], shape)?;
+            let slip_id = nonzero(slip)?;
+            if kind == "slip_revoke" { OldLogOp::SlipRevoke { slip_id } } else { OldLogOp::SlipConsume { slip_id } }
+        }
+        "slip_grant_revoke" => {
+            let [_, grant, receipt] = ordered(op, ["kind", "grant_ref", "membership_receipt"], shape)?;
+            let membership_receipt = match receipt {
+                Value::Nil => None,
+                receipt => Some(lower_hex_id(receipt)?),
+            };
+            OldLogOp::SlipGrantRevoke { grant: lower_hex_id(grant)?, membership_receipt }
+        }
+        "removal_archive_consume" => {
+            let [_, slip, member] = ordered(op, ["kind", "slip_id", "member"], shape)?;
+            OldLogOp::RemovalArchiveConsume { slip_id: nonzero(slip)?, member: lower_hex_id(member)? }
+        }
+        "enroll_device" => {
+            let [_, device_value] = ordered(op, ["kind", "device"], shape)?;
+            OldLogOp::EnrollDevice { device: device(device_value)? }
+        }
+        "revoke_device" => {
+            let [_, revoked] = ordered(op, ["kind", "revoked_key"], shape)?;
+            OldLogOp::RevokeDevice { key: key(revoked)? }
+        }
+        "rotate_key" => {
+            let [_, old, new] = ordered(op, ["kind", "old_key", "new_device"], shape)?;
+            let (old_key, new_device) = (key(old)?, device(new)?);
+            if old_key == new_device.key {
+                return Err(refuse("a rotation names the same key twice"));
+            }
+            OldLogOp::RotateKey { old_key, new_device }
+        }
+        "re_root" => {
+            let [_, new] = ordered(op, ["kind", "new_device"], shape)?;
+            OldLogOp::ReRoot { new_device: consenting(device(new)?)? }
+        }
+        _ => return Err(ImportRefusal::NotCheckedYet(format!("the old signed log's kind {kind}"))),
+    })
+}
+
+/// An id written as 32 lower hex digits, not a sentinel (`EntityId::from_hex` and `to_hex() == text`).
+fn lower_hex_id(value: &Value) -> Result<OldEntityId, ImportRefusal> {
+    value
+        .as_str()
+        .filter(|text| !text.bytes().any(|b| b.is_ascii_uppercase()))
+        .and_then(OldEntityId::from_hex_any_case)
+        .ok_or_else(|| refuse("an id of the op is not 32 lower hex digits"))
+}
+
+/// `decode_key` with `AuthorityKey::validate`: an Ed25519 key that decompresses and is not of small order.
+fn key(value: &Value) -> Result<[u8; 32], ImportRefusal> {
+    let [suite, public_key] = ordered(value, ["suite", "public_key"], "a key's keys are not suite, public_key")?;
     let key: [u8; 32] = match (suite.as_str(), public_key) {
         (Some("ed25519"), Value::Binary(bytes)) => bytes.as_slice().try_into().map_err(|_| refuse("an Ed25519 key is 32 bytes"))?,
-        (Some("p256"), _) => return Err(ImportRefusal::NotCheckedYet("a P-256 device key of the old signed log".to_owned())),
-        _ => return Err(refuse("a device key is ed25519 or p256 with binary bytes")),
+        (Some("p256"), _) => return Err(ImportRefusal::NotCheckedYet("a P-256 key of the old signed log".to_owned())),
+        _ => return Err(refuse("a key is ed25519 or p256 with binary bytes")),
     };
     if VerifyingKey::from_bytes(&key).map_or(true, |key| key.is_weak()) {
-        return Err(refuse("a device key is not a strong Ed25519 point"));
+        return Err(refuse("a key is not a strong Ed25519 point"));
     }
+    Ok(key)
+}
+
+/// `decode_device` with `DeviceAuthority::validate`: a valid key, an attestation of a 1 to 64 byte kind and at most
+/// 4096 bytes of evidence, a known tier, roles not zero and within the five defined bits.
+fn device(value: &Value) -> Result<OldDevice, ImportRefusal> {
+    let [key_value, binding, attestation, tier, roles] =
+        ordered(value, ["key", "transport_key_binding", "attestation", "tier", "roles"], "a device's keys")?;
     let [attestation_kind, evidence] = ordered(attestation, ["kind", "evidence"], "an attestation's keys")?;
     let attestation_kind = attestation_kind.as_str().filter(|kind| !kind.is_empty() && kind.len() <= 64);
     let (Some(attestation_kind), Value::Binary(evidence)) = (attestation_kind, evidence) else {
@@ -246,22 +323,25 @@ fn genesis(op: &Value) -> Result<OldLogOp, ImportRefusal> {
         .find(|known| tier.as_str() == Some(known))
         .ok_or_else(|| refuse("a tier is software, hardware or cloud_custodial"))?;
     let roles = roles.as_u64().and_then(|roles| u16::try_from(roles).ok()).ok_or_else(|| refuse("roles are 16 bits"))?;
-    if roles == 0 || roles & !0x1F != 0 || roles & 0x03 == 0 {
-        return Err(refuse("a genesis device holds defined roles, owner or admin among them"));
+    if roles == 0 || roles & !0x1F != 0 {
+        return Err(refuse("a device's roles are not zero and within the five defined bits"));
     }
-    Ok(OldLogOp::Genesis {
-        device: OldDevice {
-            key,
-            transport_key_binding: hash(binding)?,
-            attestation_kind: attestation_kind.to_owned(),
-            attestation_evidence: evidence.clone(),
-            tier,
-            roles,
-        },
-        genesis_nonce,
-        recovery_commitment,
-        recovery_saved,
+    Ok(OldDevice {
+        key: key(key_value)?,
+        transport_key_binding: hash(binding)?,
+        attestation_kind: attestation_kind.to_owned(),
+        attestation_evidence: evidence.clone(),
+        tier,
+        roles,
     })
+}
+
+/// `can_authority_consent`: the owner or the admin role.
+fn consenting(device: OldDevice) -> Result<OldDevice, ImportRefusal> {
+    if device.roles & 0x03 == 0 {
+        return Err(refuse("a root device holds the owner or the admin role"));
+    }
+    Ok(device)
 }
 
 /// One Ed25519 signature of an entry.

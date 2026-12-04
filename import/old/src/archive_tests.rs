@@ -416,6 +416,9 @@ fn the_identity_check_holds_the_manifests_vault_against_the_genesis() {
     let other = OldVaultId([0x11; 32]);
     let claims_other = crate::VerifiedArchive { source_vault: Some(other.to_hex()), ..read.clone() };
     assert!(matches!(check_identity(&claims_other, &other, &genesis), Err(ImportRefusal::IdentityDisagrees { .. })));
+    // An entry of another kind is no genesis, though it reads.
+    let revoke = crate::signed_log_tests::slip_revoke_bytes();
+    assert!(matches!(check_identity(&named, &vault, &revoke), Err(ImportRefusal::IdentityUnreadable(_))));
     // A genesis whose bytes changed is no genesis.
     let mut broken = genesis.clone();
     let last = broken.len() - 1;
