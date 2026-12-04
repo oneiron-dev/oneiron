@@ -46,7 +46,7 @@ pub fn hand_over_step(gate: &mut Gate, read: &ReadState, cx: &ActContext, input:
 }
 
 /// This machine's own key, by Machine's record of it in the fold, when the keystore here holds it.
-fn machine_key_here(keystore: &Keystore, machines: &MachinePart, me: MachineId) -> Result<KeyHandle, Refusal> {
+pub(crate) fn machine_key_here(keystore: &Keystore, machines: &MachinePart, me: MachineId) -> Result<KeyHandle, Refusal> {
     machines
         .record(&me)
         .map(|r| KeyHandle(r.key.id()))
@@ -78,4 +78,68 @@ pub(crate) fn fullness_here(read: &ReadState) -> Fullness {
     let level = crate::receive::handed::level_in_force(&read.snapshot, &read.tables, &read.folded.grant, me, read.times.authority);
     let carries = core_replica::Carriage::of(&read.folded.grant, me);
     core_replica::copies::export_fullness(&read.snapshot, &read.folded.machine, me, level, &carries)
+}
+
+/// The hand-over's step by card T26, for `call`'s route of `replica.hand_over_home` (`call/hands.rs`, step
+/// `HandOverHome`): the record of the compare both machines signed, judged against what the next home holds NOW
+/// (its level in force and what its Grant carries); the image sealed for the next home's ACTIVE receiving key
+/// under the encryption policy read on this act's snapshot; the image's registration and the draft that names its
+/// key records in the answer. A seal that must wait refuses with `secret.seal_waits_for_policy`, on which `call`
+/// parks the act. It reads this machine's rows and can NOT reach another machine's.
+pub(crate) fn hand_over_on_compare_step(gate: &Gate, read: &ReadState, cx: &ActContext, input: &[u8]) -> Result<(CoreAnswer, HandedOver), Refusal> {
+    let a: HandOverOnCompareArgs = args(&HAND_OVER_HOME, input)?;
+    let kinds: Vec<KindDecl> = read.tables.kinds.iter().map(|d| d.what.clone()).collect();
+    let me = MachineId(read.machine);
+    let key = machine_key_here(&gate.keystore, &read.folded.machine, me)?;
+    let facts = core_replica::copies::HandOverOnCompare { kinds: &kinds, local: LOCAL_TO_ONE_MACHINE, machines: &read.folded.machine, me, to: a.to, compare: &a.compare };
+    let level = crate::receive::handed::level_in_force(&read.snapshot, &read.tables, &read.folded.grant, a.to, read.times.authority);
+    let carries = core_replica::Carriage::of(&read.folded.grant, a.to);
+    hand_over_on_compare_outside_body(&read.snapshot, &facts, (level, &carries), &read.crypto_policy(), &gate.keystore, &key, cx)
+}
+
+/// The kinds the Gate writes for one machine alone though they are declared to travel, left out of a compare with
+/// the home on both sides: none today (a receipt of an arrival has a kind of its own that stays, card T21).
+pub(crate) const LOCAL_TO_ONE_MACHINE: &[core_base::register::Name] = &[];
+
+impl Gate {
+    /// On the home: what it holds of the kinds that travel, at this commit (Replica's point of card T26). The host
+    /// carries it to the copy that compares. It reads every row and writes nothing.
+    pub fn home_point(&self, times: Times) -> core_replica::copies::HomePoint {
+        let kinds: Vec<KindDecl> = self.tables.kinds.iter().map(|d| d.what.clone()).collect();
+        core_replica::copies::point_at_home_leaving_out(&self.store.snapshot(), &kinds, LOCAL_TO_ONE_MACHINE, MachineId(self.machine), times.authority)
+    }
+
+    /// On the copy: compares what it holds with the home's point and signs the record with this machine's own key
+    /// when it lacks no row of it (Replica's `compare_with_home`). Refused with the count of the rows it lacks.
+    pub fn compare_with_home(&self, point: &core_replica::copies::HomePoint) -> Result<core_replica::copies::CompareRecord, Refusal> {
+        let kinds: Vec<KindDecl> = self.tables.kinds.iter().map(|d| d.what.clone()).collect();
+        let me = MachineId(self.machine);
+        let key = machine_key_here(&self.keystore, &self.folded.machine, me)?;
+        core_replica::copies::compare_with_home_leaving_out(&self.store.snapshot(), &kinds, LOCAL_TO_ONE_MACHINE, point, me, &self.keystore, &key)
+    }
+
+    /// On the home: checks that the record is of this point and signed by the copy it names, then signs too.
+    pub fn countersign_compare(&self, point: &core_replica::copies::HomePoint, record: &core_replica::copies::CompareRecord) -> Result<core_replica::copies::CompareRecord, Refusal> {
+        let key = machine_key_here(&self.keystore, &self.folded.machine, MachineId(self.machine))?;
+        core_replica::copies::countersign_compare(point, record, &self.folded.machine, &self.keystore, &key)
+    }
+
+    /// This machine states the key it receives sealed things with (card T26): the signed act `machine.receiving_key`
+    /// of its own key, through the commit door. Until it has, nothing can be sealed for it, the hand-over's image
+    /// included. The key's private half never leaves this machine's keystore; the act carries the public half.
+    pub fn state_receiving_key(&mut self, times: Times) -> Result<(), Refusal> {
+        let me = MachineId(self.machine);
+        let receives = self.keystore.receiving_key()?;
+        if !self.keystore.is_saved() {
+            self.keystore.save()?;
+        }
+        let read = self.read_state(times);
+        let actor = crate::judge::ProvedActor::Machine(me);
+        let draft = crate::core_body::part_b::act(core_machine::pairing::receiving_key_draft(me, receives));
+        let acts = crate::call::sign::sign_drafts(self, &read, &actor, &[draft], times)?;
+        let call = crate::CallId::of(&[b"this machine states its receiving key", &me.0.to_stored()]);
+        let mut plan = crate::open::plan_of(call, crate::open::VERB_RECEIVING_KEY_STATED, core_decls::grant::Holder::machine(me.0), crate::types::Origin::Host, crate::types::ReceiptEnd::Applied, core_rows::store::Batch::new());
+        plan.acts = acts;
+        crate::commit::commit_at(self, plan, times).map(|_| ())
+    }
 }

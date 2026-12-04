@@ -456,12 +456,18 @@ fn an_export_goes_out_of_the_whole_view_and_an_image_is_sealed_for_the_host() {
 #[test]
 fn the_steps_not_built_are_refused_with_the_word_that_names_what_is_missing() {
     let mut b = open_a();
-    for (verb, what) in [("replica.export_with_secrets", "no door opens the owner's values"), ("replica.hand_over_home", "no type")] {
+    for (verb, what) in [("replica.export_with_secrets", "no door opens the owner's values")] {
         let (refusal, receipt) = refused(b.call(verb, Name::new(verb), &(), at(2_000)));
         assert_eq!(refusal.word, words::HANDS_NOT_BUILT, "{verb}: {}", refusal.why);
         assert!(refusal.why.contains(what), "{verb}: {}", refusal.why);
         assert!(receipt.is_some(), "{verb}: a refusal after the proof leaves a receipt");
     }
+    // The hand-over's step is built (card T26, the record of the compare): an input that is no such record is
+    // refused by the step itself, in the word of an input that does not read, and no longer as a step not built.
+    let (refusal, receipt) = refused(b.call("hand over", Name::new("replica.hand_over_home"), &(), at(2_000)));
+    println!("J1-HAND-OVER {} ({})", refusal.word, refusal.why);
+    assert_ne!(refusal.word, words::HANDS_NOT_BUILT, "{}", refusal.why);
+    assert!(receipt.is_some(), "a refusal after the proof leaves a receipt");
     // The owner's word on a copy that has joined: Replica's own word, after the Gate signed it.
     let (refusal, _) = refused(b.call("word", Name::new("replica.no_other_machine_left"), &(), at(2_001)));
     println!("J1-OWNERS-WORD {} ({})", refusal.word, refusal.why);

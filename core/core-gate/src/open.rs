@@ -287,6 +287,8 @@ pub const VERB_ROOTING: Name = Name::new("gate.rooting");
 pub const VERB_OPEN: Name = Name::new("gate.open");
 /// The verb a receipt of the joining machine's answer to a pairing names.
 pub const VERB_PAIRING_ANSWERED: Name = Name::new("gate.pairing_answered");
+/// The verb a receipt of this machine's statement of its receiving key names.
+pub const VERB_RECEIVING_KEY_STATED: Name = Name::new("gate.receiving_key_stated");
 /// The verb a receipt of Run's `after_restart` for one try names.
 pub const VERB_AFTER_RESTART: Name = Name::new("gate.after_restart");
 /// The verb a receipt of the jobs armed on a machine that became the home names.
@@ -294,7 +296,7 @@ pub const VERB_HOME_JOBS_ARMED: Name = Name::new("gate.home_jobs_armed");
 
 /// The names the receipts of `open` carry as their verb: none is a verb of the table of verbs.
 pub fn receipt_words() -> Vec<Name> {
-    vec![VERB_FIRST_COMMIT, VERB_ROOTING, VERB_OPEN, VERB_PAIRING_ANSWERED, VERB_AFTER_RESTART, VERB_HOME_JOBS_ARMED]
+    vec![VERB_FIRST_COMMIT, VERB_ROOTING, VERB_OPEN, VERB_PAIRING_ANSWERED, VERB_RECEIVING_KEY_STATED, VERB_AFTER_RESTART, VERB_HOME_JOBS_ARMED]
 }
 
 /// The purpose of the fingerprint that turns a piece sealed under a new file key into fresh bytes.

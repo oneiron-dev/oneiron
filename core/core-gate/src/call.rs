@@ -1734,7 +1734,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
     };
     // Need G3: an act that read large bytes keeps no answer either. A kept answer is a stored row, and the erase of
     // the row the bytes went with frees their file and no kept answer.
-    let keeps = !read_only && !judged.verb.answer_not_kept && !out.read_bytes && !matches!(out.after, hands::After::ForHost(_));
+    let keeps = !read_only && !judged.verb.answer_not_kept && !out.read_bytes && !matches!(out.after, hands::After::ForHost(_) | hands::After::OfferLeaves(_));
     // Need SKILL-N4: a put a pack caused (the act's pack, or one that wrote its input) whose content holds a value of a
     // pattern of Secret's scan is refused, naming the pattern and the put, before any byte reaches the Store; the core's
     // own acts are not scanned. The answer is read when the act keeps it or an act waits on it (c-gate-18b's MED 3).
@@ -1850,7 +1850,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
         Ok(done) => {
             after_commit(gate, &done, times);
             // SE-7, SE-1: a ticket is spent only now, against the proof of this commit.
-            match hands::after_commit(gate, after, output) {
+            match hands::after_commit(gate, after, output, times) {
                 Ok(output) => CallAnswer::Done { output, receipt: done.receipt },
                 // The act stands; its bytes did not leave (an open lend ends at its cutoff).
                 Err(refusal) => CallAnswer::Refused { refusal, receipt: Some(done.receipt) },

@@ -479,3 +479,7 @@ another hash under them is refused at install, for a removed pack too.
   the library's card (a plain row read by the readers of its sources) is now told to the hearing pack and read, beside
   the shelf, because the pack may read its page (need CHID-N4 = CRM-N1); before, a kind with that rule was told to no
   hearer. The name is kept as the rule asks.
+- core-gate `call::tests_joins::the_steps_not_built_are_refused_with_the_word_that_names_what_is_missing`: the step of
+  `replica.hand_over_home` is built (card T26, the hand-over on the record of the compare, sealed under the encryption
+  policy), so a call with an input that is no such record is refused `gate.verb_input_unreadable` by the step itself
+  and no longer `gate.hands_not_built`; `replica.export_with_secrets` still is. The name is kept as the rule asks.
