@@ -18,7 +18,7 @@ use core_pack_api::{ActContext, Answer, CoreCalls};
 
 /// The speaker of an imported history whose turns are the agent's own.
 const AGENT_SPEAKER: &str = "assistant";
-/// The longest model's name a row keeps, in bytes; a turn stating a longer one counts as unstated.
+/// The longest model's name a row keeps, in bytes; a turn stating a longer one counts as unstated (a row is small).
 const MODEL_AT_MOST: usize = 200;
 const STYLE_ROW: Purpose = Purpose::new("health.style_row");
 
@@ -135,15 +135,18 @@ fn agent_prefix(agent: Id) -> Vec<u8> {
     key
 }
 
-/// The key of a style row: `<agent>/style/<window start, big-endian>/<model>`, under the agent so that it goes with
-/// the agent's erase.
+/// The key of a style row: `<agent>/style/<window start, big-endian>/<an id of the model's name>`, under the agent so
+/// that it goes with the agent's erase. The name itself is not in the key: a receipt names the keys it changed, and
+/// the name must go with the row.
 pub fn style_key(agent: Id, window_s: i64, model: &str) -> RowKey {
     let mut key = agent_prefix(agent);
     key.extend_from_slice(&window_s.to_be_bytes());
     key.push(b'/');
-    key.extend_from_slice(model.as_bytes());
+    key.extend_from_slice(&Id::of(STYLE_MODEL, &[model.as_bytes()]).to_stored());
     RowKey::new(kinds::TABLE_STYLE, key)
 }
+
+const STYLE_MODEL: Purpose = Purpose::new("health.style_model");
 
 /// A style row as a card's evidence: an id of its key.
 fn row_id(key: &RowKey) -> Id {

@@ -1,14 +1,14 @@
 //! The style numbers through the base host (the continuity plan's need N8): an imported history with each reply's
 //! model, read by `health.style` through `import.read`.
 
-use crate::home;
+use crate::{home, vault_place};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::RowKey;
 use pack_agent_health::forms::*;
 use pack_agent_health::{body, declaration, kinds, verbs};
 use pack_source_import::forms::{Adapter, Format, Read, ReadAnswer, Run};
-use proofs_host::{Build, Vault};
+use proofs_host::{Build, Vault, done};
 
 const STYLE_TEST: Purpose = Purpose::new("health.style_test");
 
@@ -39,7 +39,7 @@ fn reply(len: usize, bold: bool) -> String {
 /// 200 replies of model A (long, bold, a list), then 200 of model B (short, plain), in one window: two rows, and the
 /// card of the drift names the numbers that moved, from what to what. A second run over the same turns writes nothing.
 #[test]
-fn two_hundred_long_bold_replies_of_one_model_then_two_hundred_short_of_another_make_two_rows_and_a_card_naming_what_moved() {
+fn two_hundred_long_bold_replies_of_one_model_then_two_hundred_short_of_another_make_two_rows_a_card_naming_what_moved_and_the_erase_of_the_history_takes_them() {
     let mut vault = Vault::open(Build::default().with_pack(pack_source_import::declaration(), pack_source_import::body()).with_pack(declaration(), body()));
     vault.install(&pack_source_import::declaration());
     vault.install(&declaration());
@@ -75,9 +75,28 @@ fn two_hundred_long_bold_replies_of_one_model_then_two_hundred_short_of_another_
     let again: Styled = vault.owner(verbs::STYLE, &args, home());
     assert_eq!((again.rows, again.drifts), (0, 1), "the same turns: no row written again, the same drift found");
 
-    // The rows are written from the history: its erase takes them, and the card written from them.
+    // The rows are written from the history: its erase, with this pack's body switched off, takes them and the card
+    // written from them; no stored row holds the model's name after it.
+    assert!(vault.tables_holding(b"stand-in-model-a").iter().any(|t| t.contains("health.style")), "the row holds the model's name before");
+    vault.reopen();
+    let off = core_pack::verbs::SWITCH_OFF;
+    done(vault.owner_answer(off.clone(), &pack_agent_health::PACK, vault_place()), &off);
     vault.erase(&RowKey::by_id(TABLE_ENTITY, document), home());
     let left: Vec<_> = vault.stored_rows().into_iter().filter(|(_, row)| row.kind == kinds::STYLE || row.kind == kinds::CARD).collect();
     vault.reopen();
     assert!(left.is_empty(), "the history's erase took its style rows and their card: {left:?}");
+    assert_eq!(vault.tables_holding(b"stand-in-model-a"), Vec::<String>::new());
+}
+
+/// This pack's copy of `import.read`'s forms reads, byte for byte, what the pack `source-import` writes: the ask for
+/// a document's turns and its answer (the guide's mistake 15).
+#[test]
+fn the_copied_forms_of_import_read_match_the_pack_source_import_byte_for_byte() {
+    let document = Id::of(STYLE_TEST, &[b"document"]);
+    assert_eq!(postcard::to_allocvec(&import::Read::Turns { document }).unwrap(), postcard::to_allocvec(&Read::Turns { document }).unwrap());
+    let turn = pack_source_import::forms::Turn { speaker: "assistant".into(), at_ms: Some(7), text: "**b**".into(), model: Some("stand-in-model-a".into()), segment: "s/1".into() };
+    let theirs = ReadAnswer::Turns(pack_source_import::forms::TurnsSeen { document, turns: vec![turn], imported_by: document, imported_at: core_pack_api::rows::scope::Moment(9) });
+    let bytes = postcard::to_allocvec(&theirs).unwrap();
+    let ours: import::ReadAnswer = postcard::from_bytes(&bytes).expect("reads as this pack's copy");
+    assert_eq!(postcard::to_allocvec(&ours).unwrap(), bytes);
 }
