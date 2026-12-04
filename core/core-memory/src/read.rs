@@ -222,8 +222,9 @@ pub fn succession(view: &dyn View, scope: &ScopeValue, subject: EntityId, from: 
 /// True when `scope` is shown one edit of a document: its entity is shown, and the edit's own sources admit
 /// the reader. The one rule of an edit, for [`read_document`] and for a body's write of the document.
 pub(crate) fn edit_shown(view: &dyn View, scope: &ScopeValue, key: &RowKey) -> bool {
-    let Some((row, edit)) = view.get(key).and_then(|row| row.body::<crate::shapes::DocumentEdit>().map(|edit| (row, edit))) else { return false };
-    read_entity_seen(view, scope, edit.entity).is_some_and(|(_, body)| edit_admits(view, scope, key, &row, body.level))
+    let reads = |row: &Row| row.body::<crate::shapes::DocumentEdit>().is_some() || row.body::<crate::text_ops::OpRow>().is_some();
+    let Some((row, entity)) = view.get(key).filter(reads).zip(crate::keys::entity_of_document_key(key)) else { return false };
+    read_entity_seen(view, scope, entity).is_some_and(|(_, body)| edit_admits(view, scope, key, &row, body.level))
 }
 
 /// The rule of one edit once its entity is shown: the edit is judged at the entity's level, with its own sources.

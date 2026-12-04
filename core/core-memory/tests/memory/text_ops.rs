@@ -229,3 +229,26 @@ fn a_hidden_operation_withholds_every_version_and_a_forged_one_reads_as_none() {
     assert_eq!(read_at(&v.view(), head, Some(&before)).map(|r| r.text), Some("the plan".into()));
     let _ = Cursor { after: None };
 }
+
+#[test]
+fn an_erase_of_the_entity_takes_every_line_of_its_document_in_the_erase_commit() {
+    let kinds = super::erased_with::register(kinds().into_iter().chain([page_kind()]).collect());
+    let mut v = Vault::new();
+    let head = a_page(&mut v, "act-1/page", "alpha beta");
+    let r = read(&v, head, None);
+    let (v1, _) = edit(&mut v, 20, head, &r.version, vec![replace(&r, 0, 0, "zebra-quartz ")]);
+    let (fork, batch) = fork_document(&v.view(), &page_kind(), &human(21), head, &v1).expect("the fork");
+    v.apply(&human(21), batch);
+    let rf = read(&v, fork, None);
+    edit(&mut v, 22, fork, &rf.version, vec![replace(&rf, 0, 0, "heron-onyx ")]);
+
+    let (statement, batch) = erase_taken_with(&v.view(), &kinds, &human(50), &entity_key(head.entity)).expect("the erase");
+    let ops: Vec<_> = v.view().scan(&TABLE_DOCUMENT, &head.entity.0.to_stored()).into_iter().map(|(k, _)| core_rows::store::RowKey::new(TABLE_DOCUMENT, k)).collect();
+    assert_eq!(ops.iter().filter(|k| core_memory::text_ops::op_of_key(k).is_some()).count(), 3, "an edit of the head, the fork's opening and an edit of the fork");
+    assert!(ops.iter().all(|k| statement.keys().contains(k)), "the erase reaches every row of every line");
+    v.apply(&human(50), batch);
+    assert_eq!(read_at(&v.view(), head, None), None);
+    assert_eq!(read_at(&v.view(), fork, None), None);
+    let holds = |word: &[u8]| v.view().raw_rows().any(|(_, row)| row.body.windows(word.len()).any(|w| w == word));
+    assert!(!holds(b"zebra-quartz") && !holds(b"heron-onyx"), "no row keeps a word of the head or of the fork after the erase's commit");
+}

@@ -241,8 +241,10 @@ pub fn fold(base: &[(CharId, char)], ops: &BTreeMap<OpId, DocumentOp>, set: &BTr
 }
 
 /// The text and the places of `document` at `at` (`None`: its line as it stands), through the view as given:
-/// whether the reader is given the document whole is the caller's to judge first (`crate::read`).
+/// whether the reader is given the document whole is the caller's to judge first (`crate::read`). `None` where no
+/// entity reads at its key (an erased path is missing, never an empty text).
 pub fn read_at(view: &dyn View, document: DocumentId, at: Option<&Version>) -> Option<DocumentRead> {
+    entity_of(view, document)?;
     let ops = ops_of(view, document.entity);
     let version = match at {
         Some(at) => at.clone(),

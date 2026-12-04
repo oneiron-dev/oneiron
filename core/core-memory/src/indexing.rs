@@ -233,7 +233,8 @@ pub fn index_arrived_many(view: &dyn View, rows: &[RowKey], kinds: &Register<Kin
 /// entity's; any other row its own. `None` for an edit that does not read as one.
 fn indexed_key_of(view: &dyn View, row: &RowKey) -> Option<RowKey> {
     if row.table == TABLE_DOCUMENT {
-        return view.get(row).and_then(|r| r.body::<DocumentEdit>()).map(|edit| entity_key(edit.entity));
+        let reads = view.get(row).is_some_and(|r| r.body::<DocumentEdit>().is_some() || r.body::<crate::text_ops::OpRow>().is_some());
+        return crate::keys::entity_of_document_key(row).filter(|_| reads).map(entity_key);
     }
     Some(row.clone())
 }
