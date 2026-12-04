@@ -320,7 +320,12 @@ fn secret_part() -> NotionPart {
     // The inventory of capsules (the encryption switch's design, part 9): a registration is stored beside what
     // carries its capsule and travels with the vault's rows, so each machine answers the question "which live rows
     // are not under read" from the same rows. It holds no key byte and no plain byte.
-    p.part.kinds.push(KindDecl::new(core_secret::inventory::KIND_CAPSULE_REGISTRATION, core_gate_read::crypto_policy::TABLE_CAPSULE_REGISTRATION, Shape::Table));
+    // A restore over a live vault keeps the LIVE vault's registrations, as it keeps every other kind of Secret's:
+    // the inventory says which capsules are live now. An image's rows would bring back the registration of a
+    // capsule that ended since, and drop the one of a capsule sealed since: the question would answer the past.
+    let mut registration = KindDecl::new(core_secret::inventory::KIND_CAPSULE_REGISTRATION, core_gate_read::crypto_policy::TABLE_CAPSULE_REGISTRATION, Shape::Table);
+    registration.over_live = OverLive::Live;
+    p.part.kinds.push(registration);
     p.part.keys = core_secret::settings::setting_keys().into_iter().chain([core_secret::renewal::renew_ahead_key(), core_secret::scan::scan_allows_pattern_key()]).collect();
     p.part.effects = vec![effect(effects::SECRET)];
     p.part.words.error_words = core_secret::words();

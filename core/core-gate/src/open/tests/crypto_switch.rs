@@ -170,3 +170,14 @@ fn a_seal_that_waits_for_the_policy_is_parked_and_runs_again_when_the_policy_cha
     let view = gate.store.snapshot();
     assert_eq!((registration_of(&view, gone.capsule), view.scan(&TABLE_CAPSULE_REGISTRATION, &[]).len()), (None, 1));
 }
+
+/// The second reading of the join's first run (MED 3): the kind of a registration says by name what a restore over
+/// a live vault does with it. The live vault's rows stand, as for every other kind of Secret's, and the kind
+/// travels, so each machine answers the question from the same rows.
+#[test]
+fn a_restore_over_a_live_vault_keeps_the_live_vaults_registrations() {
+    let gate = open(Start::OwnersKey);
+    let kind = gate.tables.kinds.iter().map(|declared| &declared.what).find(|kind| kind.name == core_secret::inventory::KIND_CAPSULE_REGISTRATION).expect("the kind is declared");
+    assert_eq!(kind.over_live, core_rows::store::OverLive::Live, "an image's inventory is the past: the live vault's stands");
+    assert!(kind.travels());
+}
