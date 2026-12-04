@@ -74,3 +74,45 @@ fn a_retirement_that_saw_a_live_capsule_name_the_record_is_refused_by_the_fold()
     let record = w.part.key_record(&two.id()).unwrap();
     assert!(record.state == KeyRecordState::Retired && record.opens(&w.part.live_capsules_now()));
 }
+
+/// The promise (the second readings of the switch's join 2, MED of `key_records.rs`): a capsule's release is
+/// PROVED, not claimed. It counts from the machine that named the capsule (it sealed it), from a machine whose key
+/// records the capsule names (it opens it) and from an Owner. Another machine of the vault releases nothing, so the
+/// retirement's guard holds; and a naming of the same capsule id with other records counts for nothing.
+#[test]
+fn a_capsule_is_released_only_by_its_namer_a_machine_it_names_or_an_owner() {
+    let mut w = World::start_a();
+    let owner = w.owner_key.clone();
+    let (_, laptop_key, _) = w.pair(1, Reach::Vault, None, None);
+    let (phone, phone_key, _) = w.pair(2, Reach::Vault, None, None);
+    let (one, two) = (stated(&w, escrow(), THIRD_PART, 1, b"key one"), stated(&w, escrow(), THIRD_PART, 2, b"key two"));
+    for draft in [key_record_draft(&one), key_activation_draft(one.id()), key_record_draft(&two), key_activation_draft(two.id())] {
+        let act = w.sign_next(&owner, draft);
+        w.fold(&act, PLAIN).unwrap();
+    }
+    let said = w.sign_next(&phone_key, receiving_key_draft(phone, core_secret::Keystore::in_memory().receiving_key().unwrap()));
+    w.fold(&said, PLAIN).unwrap();
+    let phones: Vec<Id> = w.part.key_records_of(&Recipient::machine(phone)).iter().map(|r| r.id.0).collect();
+    let (sealed, to_the_phone, by_the_owner) = (capsule(b"sealed by the laptop"), capsule(b"sealed to the phone"), capsule(b"ended by an owner"));
+    for draft in [key_records_named_draft(sealed, &[one.id().0]), key_records_named_draft(to_the_phone, &phones), key_records_named_draft(by_the_owner, &[two.id().0])] {
+        let naming = w.sign_next(&laptop_key, draft);
+        w.fold(&naming, PLAIN).unwrap();
+    }
+
+    // Another machine of the vault neither releases what the laptop sealed nor names it again with other records.
+    let claimed = w.sign_next(&phone_key, key_records_released_draft(sealed));
+    assert_eq!(word(w.fold(&claimed, PLAIN)), words::KEY_SIGNER_NOT_ON_TRUST_PATH);
+    let renamed = w.sign_next(&phone_key, key_records_named_draft(sealed, &[two.id().0]));
+    assert_eq!(word(w.fold(&renamed, PLAIN)), words::CAPSULE_NAMED_OTHERWISE);
+    let retire = w.sign_next(&owner, key_retirement_draft(one.id()));
+    assert_eq!(word(fold_by_the_log(&mut w, &retire)), words::KEY_RECORD_NAMED_BY_LIVE_CAPSULE, "the guard holds");
+
+    // The namer, the machine whose records a capsule names, and an Owner each release.
+    for (key, ended) in [(laptop_key, sealed), (phone_key, to_the_phone), (owner.clone(), by_the_owner)] {
+        let release = w.sign_next(&key, key_records_released_draft(ended));
+        w.fold(&release, PLAIN).unwrap();
+    }
+    assert!(w.part.live_capsules_now().records.is_empty(), "every capsule released");
+    let retire = w.sign_next(&owner, key_retirement_draft(one.id()));
+    fold_by_the_log(&mut w, &retire).unwrap();
+}

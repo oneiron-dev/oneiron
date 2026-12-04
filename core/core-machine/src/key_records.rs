@@ -338,6 +338,10 @@ pub(crate) struct CapsuleFacts {
     records: BTreeSet<KeyRecordId>,
     named: BTreeSet<ActId>,
     released: BTreeSet<ActId>,
+    /// The machines that signed a naming of the capsule, the machines that sealed it: with the machines whose key
+    /// records it names and an Owner, the only signers whose release counts. Left out of the bytes when empty.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    namers: BTreeSet<MachineId>,
 }
 
 /// One recipient, purpose and algorithm: the unit that has at most one active record.
@@ -679,30 +683,47 @@ pub(crate) fn retired(p: &mut MachinePart, act: &Seen<'_>, x: KeyRecordRef, h: &
     })
 }
 
-/// Who may say that a capsule names key records, or that it ended: a machine of the vault, for what it sealed or
-/// opened (its own key, standing at the act's parents), or an Owner. A naming binds no key byte and changes no
-/// record's state: all it can do is hold a retirement back until the capsule's release, which an Owner may sign.
-fn seals_or_owns(p: &MachinePart, act: &Seen<'_>, h: &Handed<'_>) -> Result<(), Refusal> {
-    let a_machine_in = p.machine_of_key(&act.signer).is_some_and(|machine| p.stood_for(&machine, &act.id, act.parents, h.ancestry));
-    if a_machine_in || h.signer_acts_as_owner {
-        Ok(())
+/// Who may say that a capsule names key records: a machine of the vault, for what it sealed (its own key, standing
+/// at the act's parents), or an Owner. A naming binds no key byte and changes no record's state: all it can do is
+/// hold a retirement back until the capsule's release. Gives the signer's machine, `None` for an Owner's key.
+fn seals_or_owns(p: &MachinePart, act: &Seen<'_>, h: &Handed<'_>) -> Result<Option<MachineId>, Refusal> {
+    let machine_in = p.machine_of_key(&act.signer).filter(|machine| p.stood_for(machine, &act.id, act.parents, h.ancestry));
+    if machine_in.is_some() || h.signer_acts_as_owner {
+        Ok(machine_in)
     } else {
         refuse(words::KEY_SIGNER_NOT_ON_TRUST_PATH, "a capsule's naming of key records is signed by a machine of the vault or by an Owner")
     }
 }
 
-/// `machine.key_records_named`: the capsule names these records from this act on, for every act that saw it.
+/// `machine.key_records_named`: the capsule names these records from this act on, for every act that saw it. A
+/// capsule's id is the digest of its bytes, so a naming of an id already named with OTHER records is refused.
 pub(crate) fn named_by_capsule(p: &mut MachinePart, act: &Seen<'_>, x: KeyRecordsNamed, h: &Handed<'_>) -> Result<(), Refusal> {
-    seals_or_owns(p, act, h)?;
+    let namer = seals_or_owns(p, act, h)?;
+    let records: BTreeSet<KeyRecordId> = x.records.into_iter().collect();
+    if p.capsule_names.get(&x.capsule).is_some_and(|facts| !facts.named.is_empty() && facts.records != records) {
+        return refuse(words::CAPSULE_NAMED_OTHERWISE, "this capsule is already named with other key records; its id is the digest of its bytes, so it names one set");
+    }
     let facts = p.capsule_names.entry(x.capsule).or_default();
-    facts.records.extend(x.records);
+    facts.records = records;
     facts.named.insert(act.id);
+    facts.namers.extend(namer);
     Ok(())
 }
 
-/// `machine.key_records_released`: the capsule ended; an act that saw this names it live no more.
+/// `machine.key_records_released`: the capsule ended; an act that saw this names it live no more. PROVED, NOT
+/// CLAIMED: the release counts from a machine that named the capsule (it sealed it), from a machine whose key
+/// records the capsule names (it opens it), or from an Owner; a release of a capsule not yet named here, from an
+/// Owner alone. Any other machine of the vault releases nothing, so no machine lifts the retirement's guard on what
+/// another machine sealed.
 pub(crate) fn released_by_capsule(p: &mut MachinePart, act: &Seen<'_>, x: KeyRecordsReleased, h: &Handed<'_>) -> Result<(), Refusal> {
-    seals_or_owns(p, act, h)?;
+    let machine = seals_or_owns(p, act, h)?;
+    let opens = |facts: &CapsuleFacts, m: &MachineId| {
+        facts.records.iter().filter_map(|r| p.key_records.slot_of(r)).any(|(slot, _)| slot.recipient.role == RecipientRole::Machine && slot.recipient.id == m.0)
+    };
+    let proved = h.signer_acts_as_owner || machine.is_some_and(|m| p.capsule_names.get(&x.capsule).is_some_and(|facts| facts.namers.contains(&m) || opens(facts, &m)));
+    if !proved {
+        return refuse(words::KEY_SIGNER_NOT_ON_TRUST_PATH, "a capsule's release is signed by the machine that named it, by a machine whose key records it names, or by an Owner");
+    }
     p.capsule_names.entry(x.capsule).or_default().released.insert(act.id);
     Ok(())
 }
