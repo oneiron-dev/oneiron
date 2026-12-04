@@ -134,11 +134,11 @@ fn a_try_that_asks_model_a_and_writes_a_note_names_a_on_the_notes_receipt_and_af
 // model call's ask stands for the Owner. TODAY, after his first yes the core runs the try again and its model call
 // is held again (a second ask); after his second yes the call is applied ALONE: the request is sent once, the filler
 // serves, the call's receipt names the catalogue's model, and the try never runs again: no note, no refusal, no
-// ask, an hour later too. The served answer is lost. Pinned as today's: the needs MR-HELD-TRY-RESUME (the try runs
+// ask, an hour later too. The try never gets the served answer (the Gate keeps the kept call's answer). Pinned as today's: the needs MR-HELD-TRY-RESUME (the try runs
 // again after its held model call is applied, and finds its answer) and MR-HELD-MADE-WITH (the held call's model
 // reaches the receipts of the try's later acts).
 #[test]
-fn a_try_whose_model_call_waits_for_the_owners_yes_has_its_request_sent_after_his_second_yes_and_today_writes_no_note_and_loses_the_served_answer() {
+fn a_try_whose_model_call_waits_for_the_owners_yes_has_its_request_sent_after_his_second_yes_and_today_never_runs_again_and_writes_no_note() {
     use core_gate::types::{Receipt, ReceiptEnd};
     let mut vault = vault_asking(&[("filler-a", serves)]);
     let ordered = vault.owner_answer(ORDER, &b"held".to_vec(), home());

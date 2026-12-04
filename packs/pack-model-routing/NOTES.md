@@ -1021,9 +1021,9 @@ Tests and words only; no body changed.
   refusal: the held model call's ask stands (class `checkin.class.reversible_work`); the Owner's first yes runs the
   try again and its model call is held again (a second ask); his second yes applies the model call ALONE: the
   request is sent once, the filler serves, the call's receipt names `family/filler-a`; the try never runs again (no
-  note, no refusal, no ask, an hour of ticks later too). The served answer is lost. The reading expected the yes to
+  note, no refusal, no ask, an hour of ticks later too). The try never gets the served answer. The reading expected the yes to
   lead to the note ("that next run finds the inner act"); the door shows it does not today. Pinned as TODAY'S by
-  `made_with::a_try_whose_model_call_waits_for_the_owners_yes_has_its_request_sent_after_his_second_yes_and_today_writes_no_note_and_loses_the_served_answer`;
+  `made_with::a_try_whose_model_call_waits_for_the_owners_yes_has_its_request_sent_after_his_second_yes_and_today_never_runs_again_and_writes_no_note`;
   new need MR-HELD-TRY-RESUME; MR-HELD-MADE-WITH is cut to its second half (the held call's model reaches the
   receipts of the try's later acts).
 - THE UNKEPT PATH, WHERE THE RECEIPT MEND MATTERS (reading MED made_with.rs:194-199):
