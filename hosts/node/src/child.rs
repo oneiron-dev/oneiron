@@ -16,8 +16,9 @@
 //! ([`Supervisor::revoke`]) ends its child the same way: a child never outlives its lease or the Grant it ran under.
 //!
 //! What the process fence does NOT do (it is not a sandbox, and a guest is never started behind it): it does not stop
-//! the child from opening a file the host's user can open or a network connection, and the host kills the process it
-//! started, not a process that one started in turn. A descriptor that the host's own process was handed open by
+//! the child from opening a file the host's user can open or a network connection, and a process the child started
+//! that left the child's process group is not killed with it (on Linux the host kills the whole group; elsewhere
+//! only the child). A descriptor that the host's own process was handed open by
 //! whatever started it is not closed. A start resolves the build through `/proc/self/fd`: on a machine without it,
 //! every start is refused.
 
@@ -54,6 +55,15 @@ pub const CHILD_REVOKED: Name = Name::new("host.child_revoked");
 
 /// The name of the process fence ([`Fence::process`]).
 pub const PROCESS_FENCE: Name = Name::new("host.fence.process");
+
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+mod linux;
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+use linux::kill_group;
+
+/// Elsewhere the host kills the process it started, not a process that one started in turn.
+#[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+fn kill_group(_: u32) {}
 
 /// One build this host may start: the program's path on this machine, pinned by the plain hash of its bytes (an
 /// organ's `OrganBuild::hash`), and the host's own arguments for it. Declared when the supervisor is made; a call
@@ -130,17 +140,33 @@ struct Running {
     child: Mutex<Child>,
     grant: Id,
     revoked: AtomicBool,
+    /// Whether the child was reaped: from then on its number is not its own, and its group is killed no more.
+    reaped: AtomicBool,
 }
 
 impl Running {
     fn child(&self) -> MutexGuard<'_, Child> {
         self.child.lock().unwrap_or_else(PoisonError::into_inner)
     }
-    /// Kills the process and reaps it. Killing one that ended already is nothing.
+    /// Kills the process and every process of its group (on Linux), then reaps it. Killing one that was reaped
+    /// already is nothing.
     fn kill(&self) {
         let mut child = self.child();
-        let _ = child.kill();
-        let _ = child.wait();
+        if !self.reaped.swap(true, Ordering::SeqCst) {
+            kill_group(child.id());
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    /// Its exit status when it ended on its own; then it is reaped, and what is left of its group is killed at once.
+    fn exited(&self) -> Option<ExitStatus> {
+        let mut child = self.child();
+        let status = child.try_wait().ok().flatten()?;
+        if !self.reaped.swap(true, Ordering::SeqCst) {
+            kill_group(child.id());
+        }
+        Some(status)
     }
 }
 
@@ -186,7 +212,7 @@ impl Supervisor {
         let mut child = command.spawn().map_err(not_started)?;
         drop(program);
         let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
-        let running = Arc::new(Running { child: Mutex::new(child), grant: spec.grant, revoked: AtomicBool::new(false) });
+        let running = Arc::new(Running { child: Mutex::new(child), grant: spec.grant, revoked: AtomicBool::new(false), reaped: AtomicBool::new(false) });
         let (Some(mut stdin), Some(stdout)) = (stdin, stdout) else {
             running.kill();
             return Err(Refusal::new(CHILD_NOT_STARTED, "the child's pipe was not made"));
@@ -277,7 +303,7 @@ impl ChildLease {
         self.to_child = None;
         let until = Instant::now() + self.budget.step;
         loop {
-            if let Ok(Some(status)) = self.running.child().try_wait() {
+            if let Some(status) = self.running.exited() {
                 self.ended = Some(Refusal::new(CHILD_ENDED, "the child was reaped"));
                 return Ok(status);
             }

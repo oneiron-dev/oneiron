@@ -13,7 +13,6 @@ use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-
 const BUDGET_SETTING: Name = Name::new("test.child_step_budget");
 
 fn pinned(program: &str, args: &[&str]) -> PinnedBuild {
@@ -161,4 +160,21 @@ fn a_start_this_host_cannot_hold_to_its_word_is_refused() {
     assert_eq!(refused(&ChildSpec { build: ContentHash::of(b"no such build"), ..organ(&cat, "a", 10_000, 1 << 20) }), CHILD_BUILD_NOT_DECLARED);
     let swapped = Supervisor::new(vec![sleep_as_cat], vec![Fence::process()]);
     assert_eq!(swapped.start(&organ(&cat, "a", 10_000, 1 << 20)).err().expect("refused").word, CHILD_BUILD_NOT_PINNED);
+}
+
+/// The promise that no process outlives its lease: a child that left a process of its own running in the background
+/// is cancelled, and that process ends with it.
+#[test]
+fn a_process_the_child_started_ends_with_its_lease() {
+    let forks = pinned("/bin/bash", &["-c", "read -r -N 2 x; sleep 30 & printf '\\007\\000\\000\\000\\000%07d' $!; wait"]);
+    let supervisor = Supervisor::new(vec![forks.clone()], vec![Fence::process()]);
+    let mut lease = supervisor.start(&organ(&forks, "a", 10_000, 1 << 20)).expect("the pinned build starts");
+    let started: u32 = String::from_utf8(lease.step(b"go").expect("the number of its process")).expect("digits").parse().expect("a number");
+    assert!(!gone(started), "the child's own process runs");
+    lease.cancel();
+    let until = Instant::now() + Duration::from_secs(5);
+    while !gone(started) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(gone(started), "the child's own process ended with the lease");
 }
