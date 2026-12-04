@@ -1,0 +1,409 @@
+//! The pack's forms: the arguments inside the core's frame and the output bytes of each verb, and the rows other
+//! packs read. All are postcard, fields in the order written here. A caller in another pack spells a form again
+//! from `NOTES.md` (its crate cannot name this one). Ten packs call the post and the reads: a field is only ever
+//! ADDED, last, with `#[serde(default)]`.
+
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::rows::scope::Moment;
+use serde::{Deserialize, Serialize};
+
+/// The names of the forms, as the declaration lists them.
+pub mod names {
+    use core_pack_api::base::register::Name;
+    pub const POST_ARGS: Name = Name::new("talk.form.post_args");
+    pub const POSTED: Name = Name::new("talk.form.posted");
+    pub const ASK_AGAIN_ARGS: Name = Name::new("talk.form.ask_again_args");
+    pub const STREAM_BEGIN_ARGS: Name = Name::new("talk.form.stream_begin_args");
+    pub const STREAM_APPEND_ARGS: Name = Name::new("talk.form.stream_append_args");
+    pub const STREAM_END_ARGS: Name = Name::new("talk.form.stream_end_args");
+    pub const STREAM_SEEN: Name = Name::new("talk.form.stream_seen");
+    pub const ARMED: Name = Name::new("talk.form.armed");
+    pub const HEAD_MOVE_ARGS: Name = Name::new("talk.form.head_move_args");
+    pub const HEAD_MOVED: Name = Name::new("talk.form.head_moved");
+    pub const SESSION_CLOSE_ARGS: Name = Name::new("talk.form.session_close_args");
+    pub const SESSION_CLOSED: Name = Name::new("talk.form.session_closed");
+    pub const LINK_ORIGIN_ARGS: Name = Name::new("talk.form.link_origin_args");
+    pub const LINKED: Name = Name::new("talk.form.linked");
+    pub const READ_ROOM_ARGS: Name = Name::new("talk.form.read_room_args");
+    pub const ROOM_PAGE: Name = Name::new("talk.form.room_page");
+    pub const READ_THREAD_ARGS: Name = Name::new("talk.form.read_thread_args");
+    pub const THREAD_PAGE: Name = Name::new("talk.form.thread_page");
+    pub const READ_REPLIES_ARGS: Name = Name::new("talk.form.read_replies_args");
+    pub const REPLIES_PAGE: Name = Name::new("talk.form.replies_page");
+    pub const READ_TURN_ARGS: Name = Name::new("talk.form.read_turn_args");
+    pub const TURN_READ: Name = Name::new("talk.form.turn_read");
+    pub const READ_SPAN_ARGS: Name = Name::new("talk.form.read_span_args");
+    pub const SPAN_READ: Name = Name::new("talk.form.span_read");
+    pub const READ_TURN_MODELS_ARGS: Name = Name::new("talk.form.read_turn_models_args");
+    pub const TURN_MODELS: Name = Name::new("talk.form.turn_models");
+    pub const SECTION_REQUEST: Name = Name::new("board.form.section_request");
+    pub const SECTION_ANSWER: Name = Name::new("board.form.section_answer");
+}
+
+/// How a turn ends: on its last message. `Incomplete` is an interrupted reply that holds only what arrived.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum End {
+    Complete,
+    Incomplete,
+}
+
+/// The scope of `once_for`: one answer of this author, or one answer in all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OnceScope {
+    Author,
+    All,
+}
+
+/// "This post is the one answer to `turn`": of its author (scope author), or of anybody (scope all).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnceFor {
+    pub turn: Id,
+    pub scope: OnceScope,
+}
+
+/// One of the people a turn addresses: by id, or by a handle as it was typed (resolved under the room's roster).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Addressed {
+    Person(Id),
+    Handle(String),
+}
+
+/// A selection of an earlier message's text, kept as a reference: half-open Unicode scalar indices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuoteArgs {
+    pub message: Id,
+    pub start: u32,
+    pub end: u32,
+}
+
+/// One part of a post: one message of the turn. A text longer than `talk.message.split_at` goes on in further
+/// messages of the same turn.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartArgs {
+    pub text: String,
+    pub quote: Option<QuoteArgs>,
+}
+
+/// Where a turn is written. The place of the act is the room's place.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnPlacing {
+    /// The room (Scope's): the conversation is keyed by it and is born with its first turn.
+    pub room: Id,
+    /// The trunk turn whose thread it is written in; `None`: on the trunk.
+    pub thread: Option<Id>,
+    /// The head the writer read: the turn this one follows. `None`: the conversation is empty. In a thread: the
+    /// thread's last turn, or the trunk turn itself for the first reply. When this machine's head is still that
+    /// turn the head moves to the new turn; else the turn lands as a second child and no head moves.
+    pub head: Option<Id>,
+    /// The message it answers.
+    pub answers: Option<Id>,
+    /// The people it addresses.
+    pub addressed: Vec<Addressed>,
+    pub once_for: Option<OnceFor>,
+    /// The writer's own incomplete turn this post goes on with: its messages join THAT turn, no new turn.
+    pub continues: Option<Id>,
+    /// The turn this one is made again from. The old turn stays.
+    pub regenerates: Option<Id>,
+    /// The session of a child run this turn started (a link, never a copy).
+    pub started_session: Option<Id>,
+}
+
+/// `talk.turn.post`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PostArgs {
+    pub placing: TurnPlacing,
+    pub parts: Vec<PartArgs>,
+    pub end: End,
+}
+
+/// What a write that makes or goes on with a turn answers: ids and states, never words.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Posted {
+    pub turn: Id,
+    /// The messages this act wrote, in order.
+    pub messages: Vec<Id>,
+    pub session: Id,
+    /// This machine's head after the act, and whether the act moved it.
+    pub head: Option<Id>,
+    pub head_moved: bool,
+    pub end: End,
+}
+
+/// What `talk.turn.ask_again` asks of the author.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AskHow {
+    GoOn,
+    MakeAgain,
+}
+
+/// The mark on a request turn: which turn its author is asked about, and how.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskAgain {
+    pub turn: Id,
+    pub how: AskHow,
+}
+
+/// `talk.turn.ask_again`: answers `Posted` (the request turn, no message).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskAgainArgs {
+    pub room: Id,
+    pub ask: AskAgain,
+}
+
+/// `talk.stream.begin`: the placing of the turn that arrives; no text yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreamBeginArgs {
+    pub placing: TurnPlacing,
+}
+
+/// `talk.stream.append`: the next part of the text. It is saved before the caller shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreamAppendArgs {
+    pub stream: Id,
+    pub text: String,
+}
+
+/// `talk.stream.finish` and `talk.stream.cancel`: answer `Posted`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreamEndArgs {
+    pub stream: Id,
+}
+
+/// What `begin` and `append` answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreamSeen {
+    pub stream: Id,
+    /// Parts saved so far, and the bytes of text they hold.
+    pub parts: u32,
+    pub bytes: u64,
+    /// When the stream is ended as idle if no part follows.
+    pub idle_at: Moment,
+}
+
+/// `talk.head.move`: this machine reads the branch that ends in `to` as the main line. `from` is the head the
+/// writer read; another head refuses with `talk.stale_head`. Its undo is the same verb with the two swapped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeadMoveArgs {
+    pub room: Id,
+    pub from: Option<Id>,
+    pub to: Id,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeadMoved {
+    pub head: Id,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionCloseArgs {
+    pub room: Id,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionClosed {
+    /// The session that was open; `None`: none was.
+    pub session: Option<Id>,
+}
+
+/// `talk.room.link_origin`: the home room `room` was born from the turn `origin` (a turn of another room).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkOriginArgs {
+    pub room: Id,
+    pub origin: Id,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Linked {
+    pub room: Id,
+}
+
+/// The row of the kind `talk.turn`, as a hearer reads it with `view.get(&change.key)`: the key's stored id is the
+/// turn's id. Written once; it holds no word of the turn's text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Turn {
+    pub room: Id,
+    pub session: Id,
+    pub author: Id,
+    pub at: Moment,
+    /// The turn it follows.
+    pub follows: Option<Id>,
+    /// The trunk turn whose thread it sits in.
+    pub thread: Option<Id>,
+    /// The message it answers.
+    pub answers: Option<Id>,
+    /// The people it addresses, resolved under the room's roster.
+    pub addressed_to: Vec<Id>,
+    pub once_for: Option<OnceFor>,
+    pub regenerates: Option<Id>,
+    /// Set on a request turn of `talk.turn.ask_again`.
+    pub asks_again: Option<AskAgain>,
+    pub started_session: Option<Id>,
+    /// The end it was first written with. A later post that `continues` it writes messages; the newest end is on
+    /// the turn's last message.
+    pub end: End,
+}
+
+/// The row of the kind `talk.message`: one ordered part of a turn, written once.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Message {
+    pub turn: Id,
+    /// Its place in the turn, from 0.
+    pub order: u32,
+    /// The message before it in the turn.
+    pub parent: Option<Id>,
+    /// The message it answers.
+    pub answers: Option<Id>,
+    /// What it quotes, as a reference (the text is read again under each reader's own view).
+    pub quote: Option<QuoteArgs>,
+    /// Set on the last message a write gave the turn.
+    pub end: Option<End>,
+}
+
+/// A message as a read gives it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageSeen {
+    pub message: Id,
+    pub row: Message,
+    /// `None`: the reader's view does not give the text.
+    pub text: Option<String>,
+}
+
+/// A turn as a read gives it: its row and its messages in order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnSeen {
+    pub turn: Id,
+    pub row: Turn,
+    pub messages: Vec<MessageSeen>,
+    /// The end on its last message.
+    pub end: End,
+}
+
+/// Where a page of a room starts: after this time and turn.
+// CHOICE[TALK-Q1]: A, a room is read by time and id, not by walking the head, so no branch hides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomAfter {
+    pub at: Moment,
+    pub turn: Id,
+}
+
+/// `talk.read.room`: the room's turns by time then id. `rows`: at most 256; `None`: 256.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadRoomArgs {
+    pub room: Id,
+    pub after: Option<RoomAfter>,
+    pub rows: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomPage {
+    pub turns: Vec<TurnSeen>,
+    /// `Some`: more follows; hand it in as `after`.
+    pub next_after: Option<RoomAfter>,
+    /// This machine's head.
+    pub head: Option<Id>,
+}
+
+/// `talk.read.thread`: the thread of the trunk turn `thread`, root first, with no forks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadThreadArgs {
+    pub room: Id,
+    pub thread: Id,
+    pub after: Option<Id>,
+    pub rows: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadPage {
+    pub turns: Vec<TurnSeen>,
+    pub next_after: Option<Id>,
+    /// The turns in the thread, and when the last was written.
+    pub count: u64,
+    pub last_at: Option<Moment>,
+}
+
+/// `talk.read.replies`: the turns that answer `turn` (also those that make it again), and the strips of what they
+/// quote, paged by `talk.reply_strips.page_max`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadRepliesArgs {
+    pub room: Id,
+    pub turn: Id,
+    pub after: Option<Id>,
+    pub rows: Option<u32>,
+}
+
+/// How the text a quote names reads now, for this reader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StripState {
+    /// The selection reads as it was quoted.
+    Fresh,
+    /// The quoted message has changed since.
+    Stale,
+    /// The quoted message is gone.
+    Gone,
+    /// The reader's view does not give the quoted message.
+    Withheld,
+}
+
+/// One strip: the message that quotes, what it quotes, and the quoted text under the READER's own view.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuoteStrip {
+    pub by_message: Id,
+    pub quote: QuoteArgs,
+    pub state: StripState,
+    pub text: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepliesPage {
+    pub replies: Vec<TurnSeen>,
+    pub strips: Vec<QuoteStrip>,
+    pub next_after: Option<Id>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadTurnArgs {
+    pub room: Id,
+    pub turn: Id,
+}
+
+/// `None`: no such turn in the reader's view (not there and out of reach read the same).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnRead {
+    pub turn: Option<TurnSeen>,
+}
+
+/// `talk.read.span`: the turns after `after` through `through` on one branch, oldest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadSpanArgs {
+    pub room: Id,
+    pub after: Id,
+    pub through: Id,
+    pub session: Option<Id>,
+    pub include_forks: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpanRead {
+    pub turns: Vec<TurnSeen>,
+}
+
+/// `talk.read.turn_models`: the turns of a room's main line (or of one thread), in the order shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadTurnModelsArgs {
+    pub room: Id,
+    pub thread: Option<Id>,
+    pub after: Option<Id>,
+}
+
+/// Which model answered a turn: its name and nothing else (no route, login, credential or seat).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnModel {
+    pub turn: Id,
+    pub model: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnModels {
+    pub turns: Vec<TurnModel>,
+    pub next_after: Option<Id>,
+}
