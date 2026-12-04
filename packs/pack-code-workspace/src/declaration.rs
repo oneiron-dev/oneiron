@@ -75,9 +75,9 @@ pub fn declaration() -> Declaration {
             .with(PortOperation::new(port::CHANGED, Reach::Inside, port::FORM_CHANGED, port::FORM_CHANGED_SINCE))
             .with(PortOperation::new(port::READ_BACK, Reach::Inside, port::FORM_READ_BACK, port::FORM_READ_BACKS)),
     ];
-    // The Grant it asks for itself: its job and its work, the reads of a task's try and the opening of a change.
-    // Not `workspace.drop`.
-    d.grant_asked = GrantAsked { powers: [verbs::SALVAGE, verbs::FILL, leaned::TASKS_GET, leaned::CODE_CHANGE_OPEN, powers::READ].into_iter().collect() };
+    // The Grant it asks for itself: its job and its work, the reads of a task's try and of a commit's tree (the open
+    // checks the commit in the caller's act) and the opening of a change. Not `workspace.drop`.
+    d.grant_asked = GrantAsked { powers: [verbs::SALVAGE, verbs::FILL, leaned::TASKS_GET, leaned::CODE_READ, leaned::CODE_CHANGE_OPEN, powers::READ].into_iter().collect() };
     d.words = Words {
         purposes: vec![Name::new(crate::body::AREA_ID.as_str())],
         receipt_words: words::RECEIPTS.to_vec(),

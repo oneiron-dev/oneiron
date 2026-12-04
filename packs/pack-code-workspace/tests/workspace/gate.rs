@@ -233,3 +233,21 @@ fn sentence_6_an_area_whose_task_is_outside_the_repositorys_project_is_never_ope
     assert_eq!(kept_why(&row), None, "the job read the open try and did not keep the area: {row:?}");
     assert_eq!(refused_word(&call(&mut vault, None, verbs::DROP, &AreaRef { area: named_area.area }, project)), words::INVALID.to_string());
 }
+
+/// A holder who may read the repository names a commit of a repository they may not read: the open is refused and
+/// writes no area.
+#[test]
+fn sentence_4_an_open_that_names_a_commit_of_a_repository_the_holder_may_not_read_is_refused_and_writes_no_area() {
+    use pack_code_history::forms::{CommitRecordArgs, CommitRecorded, FileBytes, Kept, RegisterArgs, RepositoryNamed, TreeHanded};
+    let mut vault = vault();
+    let (repository, _) = repository(&mut vault);
+    let hidden: RepositoryNamed = done_as(call(&mut vault, None, pack_code_history::verbs::REPO_REGISTER, &RegisterArgs { name: "a hidden repository".into(), kept: Kept::InVault, came_from: String::new() }, elsewhere()));
+    let files = vec![FileBytes { path: "secret.md".into(), mode: 0o100644, bytes: b"not for the member\n".to_vec() }];
+    let theirs: CommitRecorded = done_as(call(&mut vault, None, pack_code_history::verbs::COMMIT_RECORD, &CommitRecordArgs { repository: hidden.repository, parent: None, message: "hidden".into(), tree: TreeHanded::Files(files), evidence: Vec::new() }, elsewhere()));
+    let member = vault.let_in("a member", Some(home()));
+    let (task, _) = a_try(&mut vault, Some(&member.key), "the member's work");
+    let refused = call(&mut vault, Some(&member.key), verbs::OPEN, &OpenArgs { repository, commit: theirs.commit, task }, home());
+    assert_eq!(refused_word(&refused), words::NOT_THERE.to_string());
+    let none: Vec<AreaRow> = done_as(list(&mut vault, None, repository, home()));
+    assert!(none.is_empty(), "the refused open wrote no area: {none:?}");
+}

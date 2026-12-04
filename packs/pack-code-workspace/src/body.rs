@@ -14,7 +14,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::forms::{AdoptArgs, AreaNamed, AreaRead, AreaRef, AreaRow, AreaState, ChangedRequest, ChangedSince, Dropped, HeldAreaRef, LayRequest, Laid, ListArgs, Lost, OpenArgs, ReadBackAnswer, ReadBackRequest, Saved, Salvaged};
-use crate::leaned::{CODE_CHANGE_OPEN, ChangeNamed, ChangeOpenArgs, TASKS_GET, TaskHeld, TaskRef};
+use crate::leaned::{CODE_CHANGE_OPEN, CODE_READ, ChangeNamed, ChangeOpenArgs, CodeAt, CodeReadArgs, CodeReadWhat, TASKS_GET, TaskHeld, TaskRef};
 use crate::{PACK, declaration, keys, kinds, port, save_plan, verbs, words};
 
 /// The purpose of an area's id: made from the act that opened it.
@@ -204,10 +204,15 @@ impl Act<'_> {
         if holder != self.cx.actor.id {
             return Err(Refusal::new(words::NO_OPEN_TRY, "an area is opened by the holder of the task's open try: the caller does not hold it"));
         }
+        // The commit is one of the repository's and the caller may read it: `code` reads its tree in THIS act.
+        let tree = ActInput { place: Some(self.cx.place), args: encode(&CodeReadArgs { repository: a.repository, at: CodeAt::Commit(a.commit), what: CodeReadWhat::Tree }), ..ActInput::default() };
+        if !matches!(self.core.call_verb(&CODE_READ, &encode(&tree)), InnerCall::Done(_)) {
+            return Err(Refusal::new(words::NOT_THERE, "no such commit of this repository is shown to this caller"));
+        }
         // Each open is a fresh area (old `CV/run.rs`: a fresh id and a fresh private folder for every run).
         let area = Id::of(AREA_ID, &[&self.cx.act.to_stored()]);
         let row = AreaRow { area, repository: a.repository, commit: a.commit, form: self.text(&keys::FORM, keys::FORM_FILES), task: a.task, held_by_try: attempt, went_on_from: None, state: AreaState::Filling, change: None, saved: Vec::new(), unsaved: None, opened_at: self.cx.at, machine: None };
-        let lay = LayRequest { area, repository: a.repository, commit: a.commit };
+        let lay = LayRequest { area, repository: a.repository, commit: a.commit, holder: self.cx.actor.id };
         Ok(answer(&AreaNamed { area }, self.put(&row, None)?, Some(words::OPENED))?.enqueuing(verbs::FILL, &area.to_stored(), encode(&lay)))
     }
 

@@ -14,6 +14,8 @@ pub struct LayRequest {
     pub area: Id,
     pub repository: Id,
     pub commit: Id,
+    /// The holder who opened the area: a filler reads the commit through THEIR view, never the pack's own.
+    pub holder: Id,
 }
 
 /// What a filler laid: the files and their bytes.

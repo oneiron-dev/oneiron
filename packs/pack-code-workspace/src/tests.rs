@@ -62,6 +62,15 @@ fn the_start_of_tasks_get_reads_the_real_packs_try_and_holder() {
     assert_eq!((held.holder, held.attempt), (Some(id("holder")), Some(id("try"))));
 }
 
+/// `code.read`'s request of a commit's tree is the real pack's bytes.
+#[test]
+fn the_read_of_a_commits_tree_is_the_real_code_packs_bytes() {
+    use pack_code_history::forms as code;
+    let ours = leaned::CodeReadArgs { repository: id("repository"), at: leaned::CodeAt::Commit(id("commit")), what: leaned::CodeReadWhat::Tree };
+    let theirs = code::ReadArgs { repository: id("repository"), at: code::At::Commit(id("commit")), what: code::ReadWhat::Tree };
+    assert_eq!(postcard::to_allocvec(&ours).unwrap(), postcard::to_allocvec(&theirs).unwrap());
+}
+
 /// `code.change.open`'s request and answer are the real pack's bytes.
 #[test]
 fn the_change_forms_are_the_real_code_packs_bytes() {

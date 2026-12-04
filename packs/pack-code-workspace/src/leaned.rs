@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 pub const TASKS_GET: Name = Name::new("tasks.get");
 pub const CODE_CHANGE_OPEN: Name = Name::new("code.change.open");
+pub const CODE_READ: Name = Name::new("code.read");
 
 /// `tasks.get`: one task by its id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,3 +52,23 @@ pub struct ChangeNamed {
 
 /// The undo of a save: the change's withdrawal (`code.change.withdraw`).
 pub const CODE_CHANGE_OPEN_UNDO: Name = Name::new("code.change.withdraw");
+
+/// `code.read`: the open reads the commit's tree in the caller's own act, so the commit is one of the repository's and
+/// the caller may read it. The variants are spelt up to the ones used: postcard writes a variant's index.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodeReadArgs {
+    pub repository: Id,
+    pub at: CodeAt,
+    pub what: CodeReadWhat,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CodeAt {
+    Pointer(String),
+    Commit(Id),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CodeReadWhat {
+    Tree,
+}
