@@ -13,20 +13,16 @@
 //! The layout of a fork is not built yet: a layout operation is of the head's line only.
 
 use crate::belief::source_fits_writer;
-use crate::keys::ID_LEN;
 use crate::lineage::lineage_for;
-use crate::shapes::{Source, TABLE_DOCUMENT, WriteContext, Writer};
+use crate::shapes::{Source, TABLE_DOCUMENT, WriteContext};
 use crate::stored::Body;
 use crate::text_ops::{Caused, closure, complete, depths, frontier};
 use crate::words::{LAYOUT_MISMATCH, LAYOUT_NOT_DECLARED};
 use crate::EntityId;
-use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_rows::document::{CharId, CharSpan, DocumentId, DocumentRead, OpId, Version};
 use core_rows::layout::{CellValue, ChildPlace, ContainerId, ContainerRead, DocumentLayout, LayoutChange, LayoutOp, LayoutRead, MarkRun};
-use core_rows::scope::Moment;
-use core_rows::store::{Batch, Expected, KindDecl, RowKey, View};
-use serde::{Deserialize, Serialize};
+use core_rows::store::{Batch, KindDecl, RowKey, View};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The kind of a layout operation's row, in `memory.document` beside the text operations.
@@ -35,14 +31,8 @@ pub const KIND_LAYOUT_OP: Name = Name::new("memory.layout_op");
 /// The free part that ends a layout operation's key (after the entity's id and the operation's).
 const LAYOUT_PART: &[u8] = b"/layout";
 
-/// The stored body of a layout operation's row: the operation, who wrote it, where it came from, and when.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LayoutOpRow {
-    pub op: LayoutOp,
-    pub writer: Writer,
-    pub source: Source,
-    pub at: Moment,
-}
+/// The stored body of a layout operation's row (one form with a text operation's row).
+pub type LayoutOpRow = crate::text_ops::OperationRow<LayoutOp>;
 
 impl Caused for LayoutOp {
     fn causes(&self) -> &[OpId] {
@@ -55,22 +45,17 @@ pub fn layout_op_id(row: &LayoutOpRow) -> OpId {
     OpId::of(&[b"layout", &crate::stored::bytes(row)])
 }
 
-/// The key of a layout operation's row: its entity's id, its own, then `/layout`.
+/// The key of a layout operation's row: a text operation's key (`crate::text_ops::op_key`), then `/layout`.
 pub fn layout_op_key(entity: EntityId, op: OpId) -> RowKey {
-    let mut k = entity.0.to_stored().to_vec();
-    k.extend_from_slice(&op.0.to_stored());
-    k.extend_from_slice(LAYOUT_PART);
-    RowKey::new(TABLE_DOCUMENT, k)
+    let mut key = crate::text_ops::op_key(entity, op);
+    key.key.extend_from_slice(LAYOUT_PART);
+    key
 }
 
 /// The entity and the operation of a layout operation's key: the inverse of [`layout_op_key`].
 pub fn layout_op_of_key(key: &RowKey) -> Option<(EntityId, OpId)> {
-    if key.table != TABLE_DOCUMENT || key.key.len() != 2 * ID_LEN + LAYOUT_PART.len() {
-        return None;
-    }
-    let entity = EntityId(Id::from_stored(&key.key[..ID_LEN])?);
-    let op = OpId(Id::from_stored(&key.key[ID_LEN..2 * ID_LEN])?);
-    (layout_op_key(entity, op) == *key).then_some((entity, op))
+    let op = key.key.strip_suffix(LAYOUT_PART)?;
+    crate::text_ops::op_of_key(&RowKey::new(key.table.clone(), op.to_vec()))
 }
 
 /// True when `layout` holds `change`: a marked text only marks; a map only sets cells; a list and a tree put, move
@@ -107,10 +92,13 @@ pub fn layout_ops(view: &dyn View, entity: EntityId, layout: DocumentLayout) -> 
             continue;
         }
         let body = row.body::<LayoutOpRow>().ok_or_else(|| mismatch("a layout operation of a layout this build does not read"))?;
+        if layout_op_id(&body) != id {
+            continue;
+        }
         if body.op.layout != layout || !fits(layout, &body.op.change) {
             return Err(mismatch("a layout operation written under another layout than the kind's"));
         }
-        if of == entity && body.op.document == DocumentId::head(entity) && layout_op_id(&body) == id {
+        if of == entity && body.op.document == DocumentId::head(entity) {
             ops.insert(id, body.op);
         }
     }
@@ -133,13 +121,13 @@ struct Folding<'a> {
 }
 
 impl<'a> Folding<'a> {
-    /// Takes a map out and every map named in its cells, so a cell set to a map again starts empty.
+    /// Takes a map out and every map named in its cells, so a cell set to a map again starts empty. One walk with a
+    /// list of maps to take, so a map nested as deep as one writer likes ends no reader's fold.
     fn drop_map(&mut self, map: ContainerId) {
-        let Some(cells) = self.maps.remove(&map) else { return };
-        for (name, value) in cells {
-            if value == CellValue::Map {
-                self.drop_map(ContainerId::named(map, &name));
-            }
+        let mut todo = vec![map];
+        while let Some(map) = todo.pop() {
+            let Some(cells) = self.maps.remove(&map) else { continue };
+            todo.extend(cells.into_iter().filter(|(_, value)| *value == CellValue::Map).map(|(name, _)| ContainerId::named(map, &name)));
         }
     }
     /// True when `node` stands under `under` (or is it), by the parents as they are now.
@@ -337,7 +325,7 @@ pub fn read_layout(view: &dyn View, kind: &KindDecl, document: DocumentId, at: O
 pub fn edit_layout(view: &dyn View, kind: &KindDecl, cx: &WriteContext, document: DocumentId, at: &Version, changes: Vec<LayoutChange>, source: Source, written_from: &[RowKey]) -> Result<(Version, Batch), Refusal> {
     source_fits_writer(cx.writer.class, source)?;
     let layout = declared(kind)?;
-    let (row, _) = crate::moves::document_entity(view, kind, document.entity)?;
+    let (row, body) = crate::moves::document_entity(view, kind, document.entity)?;
     if document.fork.is_some() {
         return Err(crate::text_ops::missing());
     }
@@ -348,7 +336,7 @@ pub fn edit_layout(view: &dyn View, kind: &KindDecl, cx: &WriteContext, document
         _ => BTreeSet::new(),
     };
     let lineage = lineage_for(view, written_from)?;
-    let (mut batch, mut cause) = (Batch::new(), at.clone());
+    let (mut made, mut cause) = (Vec::new(), at.clone());
     for change in changes {
         if !fits(layout, &change) {
             return Err(mismatch("a change the kind's layout does not hold"));
@@ -359,12 +347,17 @@ pub fn edit_layout(view: &dyn View, kind: &KindDecl, cx: &WriteContext, document
                 return Err(crate::text_ops::missing());
             }
         }
-        let made = LayoutOpRow { op: LayoutOp { document, layout, cause, change }, writer: cx.writer, source, at: cx.at };
-        let id = layout_op_id(&made);
-        let key = layout_op_key(document.entity, id);
-        batch = batch.expect(key.clone(), Expected::Absent).put(crate::stored::draft(key.clone(), KIND_LAYOUT_OP, row.place, &made));
-        batch = crate::moves::with_lineage(batch, &key, row.place, &lineage);
+        let op = LayoutOpRow { op: LayoutOp { document, layout, cause, change }, writer: cx.writer, source, at: cx.at };
+        let id = layout_op_id(&op);
+        made.push((layout_op_key(document.entity, id), op));
         cause = Version::of([id]);
+    }
+    let mut batch = crate::moves::with_op_rows(Batch::new(), &KIND_LAYOUT_OP, row.place, made.iter().map(|(key, op)| (key.clone(), op)), &lineage);
+    // The new rows are sources of the entity's entry as every row of its document is (`crate::indexing::entity_sources`):
+    // a reader not given their sources finds the entity by no word, as `read_layout` withholds the document from them.
+    if cause != *at {
+        let words = crate::indexing::entity_text(view, document.entity, &body, None);
+        batch = batch.and(crate::moves::entry_with_document_rows(view, kind, cx, document.entity, (&row, &body), words, &lineage));
     }
     Ok((cause, batch))
 }
