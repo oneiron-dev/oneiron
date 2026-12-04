@@ -23,6 +23,7 @@ fn a_vault_rooted_now_pins_its_root_in_a_first_act_signed_format_2() {
     assert!(first.parts().is_some() && checkpoint::check_first_act(first, &PairingPin { vault: chain.vault(), checkpoint: None, quorum: QuorumPolicy::owner_roots([first.body.signer]) }).is_ok());
     let policy_act = next_for_use(&ks, &k, &chain, SignatureUse::PolicyAct);
     assert!(matches!(m.receive(&policy_act).unwrap(), Arrival::Framed), "the log counts it by the first act's pins");
+    assert!(policy_act.counts_after(Some(first)) && !policy_act.counts_after(None) && !policy_act.verify(), "a reader of an archive counts it by the same pins, and no reader without them");
     let (part, verdicts) = fold(&[first.clone(), policy_act.clone()], None);
     assert!(verdicts.iter().all(|(_, r)| r.is_ok()));
     assert_eq!(part.pins_of(&first.body.signer), ks.signer_keys(&k));

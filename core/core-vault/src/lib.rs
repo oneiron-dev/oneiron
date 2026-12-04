@@ -245,6 +245,13 @@ impl SignedAct {
         }
     }
 
+    /// Whether this act counts among the acts of a vault whose first act is `first`: by the pins `first` carries
+    /// when this act is that act's signer's ([`Self::counts`]). For a reader that holds the acts and not the log (an
+    /// archive brought in); the log's own frame asks [`log::counts_in_log`].
+    pub fn counts_after(&self, first: Option<&SignedAct>) -> bool {
+        self.counts(first.and_then(SignedAct::own_pins).filter(|pins| pins.classical == self.body.signer).as_ref())
+    }
+
     /// The keys a first act made since format 2 pins for its own signer ([`part::PinnedFirstAct`]): the vault's id is
     /// the act's fingerprint, so the pins are the vault's from its first act on. `None` for any other act.
     pub fn own_pins(&self) -> Option<SignerKeys> {

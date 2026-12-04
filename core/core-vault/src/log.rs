@@ -480,16 +480,21 @@ pub fn append_many(view: &dyn View, acts: &[SignedAct]) -> Result<(Batch, Vec<(A
     Ok((out, arrivals))
 }
 
+/// Whether an act counts by what the log holds: a first act by the pins it carries, another act by the pins of the
+/// vault's first act when it is that act's signer's ([`SignedAct::counts_after`]); the first act's row is read only
+/// for a format-2 act.
+// TRIAL[cw-c-switch-sig-2]: the pins of a vault rooted before format 2 stand in the fold (`VaultPart::pins_of`), not here yet.
+pub fn counts_in_log(view: &dyn View, act: &SignedAct) -> bool {
+    let dual = act.signature.format() == core_secret::SIGNATURE_FORMAT_DUAL;
+    let first = identity(view).filter(|_| dual).and_then(|ident| ident.first).and_then(|first| self::act(view, &first));
+    act.counts_after(first.as_ref())
+}
+
 /// The frame. `Ok(None)`: it holds. `Ok(Some(reasons))`: hold the act aside. `Err`: refused.
 fn frame(view: &dyn View, act: &SignedAct, ident: Option<Identity>) -> Result<Option<Vec<HeldReason>>, Refusal> {
     let body = &act.body;
     // TRIAL[vault-13]: the fixed frame carries one signature; co-signatures and the second signature of 8 Oct 2026 have no place.
-    // A first act counts by the pins it carries; another act by the pins of the vault's first act when it is its signer's.
-    // TRIAL[cw-c-switch-sig-2]: the pins of a vault rooted before format 2 stand in the fold (`VaultPart::pins_of`), not here yet.
-    // Only a format-2 act needs them: the first act's row is read for no other.
-    let dual = act.signature.format() == core_secret::SIGNATURE_FORMAT_DUAL;
-    let first_pins = ident.filter(|_| dual).and_then(|ident| ident.first).and_then(|first| crate::log::act(view, &first)).and_then(|first| first.own_pins());
-    if !act.counts(first_pins.filter(|pins| pins.classical == body.signer).as_ref()) {
+    if !counts_in_log(view, act) {
         return Err(Refusal::new(words::BAD_SIGNATURE, "the signature is not the signer's over this act"));
     }
     if !body.parents.windows(2).all(|w| w[0] < w[1]) {
