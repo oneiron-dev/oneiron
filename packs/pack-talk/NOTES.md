@@ -121,7 +121,7 @@ Twins of the reading's lines that this run found and left, each for the keeper's
   (`tools/test_change.py pack-talk`), three runs: 61.1 s (the first, which built the test programs again), 7.1 s, 5.5 s.
   After the mend run: the check 0.5 s, the tests 6.9 s. 65 tests: 51 in the crate (properties and the
   declaration), 14 through the base host in ONE binary. After the second mend run: 70 tests, 54 in the crate and
-  16 through the base host; that run added 160 lines of code (205 in, 45 out) and 144 of tests.
+  16 through the base host; that run added 162 lines of code (208 in, 46 out) and 144 of tests.
   `tools/crate_seconds.sh` was not run: it checks the whole workspace, on a machine seven builders share.
 - Files opened outside the crate: about 75 (see the hand-in).
 
