@@ -541,3 +541,28 @@ fn g22_a_declared_call_upgraded_to_be_armed_by_the_core_alone_ends_a_persons_arm
     }
     assert!(rung(&gate).is_empty(), "the verb was never called: {:?}", rung(&gate));
 }
+
+/// "A replayed wake pays once" for a PAID declared job: its firing holds on the line of its place; cut off by a crash
+/// right after its act landed and taken again after the reopen, it calls the verb once, holds once and spends once.
+#[test]
+fn g22_a_paid_declared_job_taken_again_after_a_crash_holds_once_and_spends_once() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let job = chime_calling(PAY).paid();
+    let mut v = installed(&dir, job.clone());
+    let unit = core_line::Unit::new(core_line::UnitClass::Credit, Name::new("bell.credit"));
+    let spec = core_line::LineSpec { payer: judge::pack_holder(&CLOCK).id, unit, place: home(), issuer: Some(core_machine::MachineId(v.gate.machine)) };
+    let line: core_line::LineId = postcard::from_bytes(&done(call(&mut v.gate, "the clock's line", "line.open", &spec, vault_place(), at(1_700))).0).expect("the line's id");
+    done(bobs_call(&mut v, "bob arms", "schedule.arm", &arming(Trigger::At(Moment(5_000))), home(), 2_000));
+    crate::tick::tick_until(&mut v.gate, at(5_000), &crate::tick::CORE_JOBS, b"act");
+    assert_eq!(rung(&v.gate).len(), 1, "the act landed before the crash");
+    drop(v);
+    let mut gate = open(&dir, at(5_100), &job);
+    for ms in [5_100, 70_000, 200_000] {
+        gate.tick(at(ms), TickBudget::default());
+    }
+    assert_eq!(rung(&gate).len(), 1, "taken again, the same act: once");
+    let holds = gate.store.snapshot().scan(&core_line::TABLE_HOLD, b"").len();
+    assert_eq!(holds, 1, "one hold");
+    let seen: crate::core_body::part_b::line::LineSeen = postcard::from_bytes(&done(call(&mut gate, "read the line", "line.read", &line, vault_place(), at(300_000))).0).expect("the line");
+    assert_eq!((seen.held, seen.spent), (0, 5), "one spend of the price");
+}
