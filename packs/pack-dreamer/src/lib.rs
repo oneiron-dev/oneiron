@@ -8,11 +8,12 @@
 //! names the verb it calls (need G22) and are kept ready in [`jobs_when_a_job_names_its_verb`].
 
 mod declaration;
+pub mod model;
 
 #[cfg(test)]
 mod tests;
 
-pub use declaration::{VERSION, declaration, jobs_when_a_job_names_its_verb};
+pub use declaration::{VERSION, agent_when_a_bodyless_pack_brings_one, declaration, jobs_when_a_job_names_its_verb};
 
 use core_pack_api::base::register::Name;
 
@@ -149,10 +150,15 @@ pub mod keys {
     pub const REMINDER_WORDING_BYTES: Name = Name::new("dreamer.stewardship.reminder.wording_bytes");
 }
 
-/// The cadence keys: each is read by its job's declaration alone.
+/// The keys that a job's declaration alone reads: the ten cadences, and the two keys of a reader's digest (the job
+/// armed for one reader reads them).
 // NEED[G22]: declared with the ten jobs, the day a bodyless pack's job may name the verb it calls.
 pub mod cadence_keys {
     use core_pack_api::base::register::Name;
+    /// The owner's own digest: its rhythm (`daily` or `weekly`), its sections and its first moment; at the vault.
+    pub const DIGEST_OWN: Name = Name::new("dreamer.digest.own");
+    /// Another reader's digest, the same three; at that reader's own place.
+    pub const DIGEST_READER: Name = Name::new("dreamer.digest.reader");
     pub const CONTINUOUS_EVERY: Name = Name::new("dreamer.continuous.every");
     pub const NIGHT_EVERY: Name = Name::new("dreamer.night.every");
     pub const WEAVE_LONGEST_MS: Name = Name::new("dreamer.weave.longest_ms");
@@ -215,11 +221,115 @@ pub mod jobs {
     pub const CALLS: Name = Name::new("dispatch.wake");
 }
 
-/// The agent the pack brings: the Dreamer, by its name under the pack's own.
+/// The files, by their paths inside the pack's folder: the Dreamer's definition, nine recipes and two programs. The
+/// table of the Dreamer's model is a thirteenth file of the declaration, rendered from the one table
+/// ([`model::FILE`], [`model::table_text`]).
+pub mod files {
+    pub const DREAMER: &str = "agents/dreamer/AGENT.md";
+    pub const CONTINUOUS: &str = "recipes/continuous.md";
+    pub const NIGHT: &str = "recipes/night.md";
+    pub const WEAVE: &str = "recipes/weave.md";
+    pub const CURATE: &str = "recipes/curate.md";
+    pub const PARKED: &str = "recipes/parked.md";
+    pub const STEWARDSHIP: &str = "recipes/stewardship.md";
+    pub const SUGGEST: &str = "recipes/suggest.md";
+    pub const RESIDENT: &str = "recipes/resident.md";
+    // CHOICE[7670]: the profile is a recipe the night calls for each person, not an eleventh job.
+    pub const PROFILE: &str = "recipes/profile.md";
+    /// The two programs: closed-form passes that ask no model.
+    // CHOICE[DREAM-8]: settling parked conflicts and archiving weak claims are files here; their verbs stay in the
+    // consolidation pack.
+    pub const CLEANUP: &str = "programs/cleanup.md";
+    pub const ARCHIVE: &str = "programs/archive.md";
+
+    /// Every file on disk with its bytes, in the order the declaration pins them.
+    pub const ALL: [(&str, &[u8]); 12] = [
+        (DREAMER, include_bytes!("../agents/dreamer/AGENT.md")),
+        (CONTINUOUS, include_bytes!("../recipes/continuous.md")),
+        (NIGHT, include_bytes!("../recipes/night.md")),
+        (WEAVE, include_bytes!("../recipes/weave.md")),
+        (CURATE, include_bytes!("../recipes/curate.md")),
+        (PARKED, include_bytes!("../recipes/parked.md")),
+        (STEWARDSHIP, include_bytes!("../recipes/stewardship.md")),
+        (SUGGEST, include_bytes!("../recipes/suggest.md")),
+        (RESIDENT, include_bytes!("../recipes/resident.md")),
+        (PROFILE, include_bytes!("../recipes/profile.md")),
+        (CLEANUP, include_bytes!("../programs/cleanup.md")),
+        (ARCHIVE, include_bytes!("../programs/archive.md")),
+    ];
+
+    /// The file a job's wake is handed: the recipe or the program of that job.
+    pub fn of_job(job: &core_pack_api::base::register::Name) -> Option<&'static str> {
+        use super::jobs;
+        [
+            (jobs::CONTINUOUS, CONTINUOUS),
+            (jobs::NIGHT, NIGHT),
+            (jobs::WEAVE, WEAVE),
+            (jobs::CURATE, CURATE),
+            (jobs::PARKED, PARKED),
+            (jobs::ARCHIVE, ARCHIVE),
+            (jobs::CLEANUP, CLEANUP),
+            (jobs::STEWARDSHIP, STEWARDSHIP),
+            (jobs::SUGGEST, SUGGEST),
+            (jobs::RESIDENT, RESIDENT),
+        ]
+        .into_iter()
+        .find_map(|(name, path)| (name == *job).then_some(path))
+    }
+}
+
+/// The agent the pack brings: the Dreamer, by its name under the pack's own, and what it may call.
 pub mod agent {
     use core_pack_api::base::register::Name;
     // NEED[G30]: named by `Declaration::agents` the day a pack with no body may bring an agent.
     pub const DREAMER: Name = Name::new("dreamer.dreamer");
     /// The name people see.
     pub const LABEL: &str = "Dreamer";
+
+    /// Every verb a file of the pack tells the Dreamer to call, with the power it is called under and where its owner
+    /// publishes it. A power of a pack's verb is the verb's own name; the core's verbs sit under the core's powers.
+    /// The Dreamer's Grant is the powers of this list and no other: it holds no power to delete, to erase or to send.
+    pub const CALLS: [(&str, &str, &str); 31] = [
+        ("setting.read", "memory.read", "the core's Setting verbs"),
+        ("memory.search", "memory.read", "the core's Memory verbs"),
+        ("memory.read_row", "memory.read", "the core's Memory verbs"),
+        ("memory.read_by_kind", "memory.read", "the core's Memory verbs"),
+        ("memory.read_document", "memory.read", "the core's Memory verbs"),
+        ("pack.list_catalogue", "memory.read", "the core's pack verbs"),
+        ("memory.put_entity", "memory.write", "the core's Memory verbs"),
+        ("memory.edit_document", "memory.write", "the core's Memory verbs"),
+        ("memory.state_claim", "memory.write", "the core's Memory verbs"),
+        ("memory.archive", "memory.archive", "the core's Memory verbs"),
+        ("memory.restore", "memory.archive", "the core's Memory verbs"),
+        ("dispatch.wake", "dispatch.wake", "agent-dispatch's published names"),
+        ("dispatch.spawn", "dispatch.spawn", "agent-dispatch's published names"),
+        ("extract.owed.page", "extract.owed.page", "claim-extraction's published names"),
+        ("extract.candidates", "extract.candidates", "claim-extraction's published names"),
+        ("extract.owed.done", "extract.owed.done", "claim-extraction's published names"),
+        ("summary.request", "summary.request", "span-summary's published names"),
+        ("summary.read", "summary.read", "span-summary's published names"),
+        ("summary.covers", "summary.covers", "span-summary's published names"),
+        ("notes.review.next", "notes.review.next", "notes' published names"),
+        ("notes.review.record", "notes.review.record", "notes' published names"),
+        ("notes.create", "notes.create", "notes' published names"),
+        ("tasks.list", "tasks.list", "tasks' published names"),
+        ("tasks.get", "tasks.get", "tasks' published names"),
+        ("commitments.get_due", "commitments.get_due", "commitments' published names"),
+        // NAMES[memory-consolidation]: no names page yet; these are the verbs its brief's section 2 declares.
+        ("consolidate.settle", "consolidate.settle", "memory-consolidation's brief, section 2"),
+        ("consolidate.conflict.page", "consolidate.conflict.page", "memory-consolidation's brief, section 2"),
+        ("consolidate.conflict.settle", "consolidate.conflict.settle", "memory-consolidation's brief, section 2"),
+        ("consolidate.strength.page", "consolidate.strength.page", "memory-consolidation's brief, section 2"),
+        ("consolidate.archive", "consolidate.archive", "memory-consolidation's brief, section 2"),
+        ("consolidate.revert", "consolidate.revert", "memory-consolidation's brief, section 2"),
+    ];
+
+    /// Verbs a file names as the act a yes would start (the `act` field of a suggestion) and never tells the Dreamer
+    /// to call: none is a power of the Dreamer's.
+    pub const NAMED_NEVER_CALLED: [&str; 3] = ["channels.send", "pack.install", "setting.set"];
+
+    /// The Dreamer's Grant: the powers of [`CALLS`], each once.
+    pub fn powers() -> std::collections::BTreeSet<Name> {
+        CALLS.iter().map(|(_, power, _)| Name::new(power)).collect()
+    }
 }

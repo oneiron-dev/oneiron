@@ -1,14 +1,18 @@
-//! The declaration of the dreamer pack: a name, no body, three kinds of Memory's rows and the keys a wake reads. No
-//! verb, no hook, nothing heard, no port offered, no role preset, no words of its own, no outside request. The ten
-//! jobs and their cadence keys wait for need G22 ([`jobs_when_a_job_names_its_verb`]).
+//! The declaration of the dreamer pack: a name, no body, three kinds of Memory's rows, the keys a wake reads and
+//! thirteen files pinned by hash (the Dreamer's definition, nine recipes, two programs and the table of the
+//! Dreamer's model). No verb, no hook, nothing heard, no port offered, no role preset, no words of its own, no
+//! outside request. The ten jobs with the keys they alone read wait for need G22
+//! ([`jobs_when_a_job_names_its_verb`]); the Dreamer as a brought agent waits for need G30
+//! ([`agent_when_a_bodyless_pack_brings_one`]).
 
-use crate::{PACK, cadence_keys, cleanup_modes, jobs, keys, kinds, line_when_empty, model_switch, resident_dreaming};
+use crate::{PACK, agent, cadence_keys, cleanup_modes, files, jobs, keys, kinds, line_when_empty, model, model_switch, resident_dreaming};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, KindDecl, Shape};
-use core_pack_api::{BodyForm, Declaration, Version};
+use core_pack_api::agents::AgentBrought;
+use core_pack_api::{BodyForm, Declaration, FileDecl, GrantAsked, Version};
 use std::collections::BTreeMap;
 
 /// The version of this pack's declaration.
@@ -24,9 +28,20 @@ pub fn declaration() -> Declaration {
     d.body = BodyForm::None;
     d.kinds = vec![note(), finding(), suggestion()];
     d.keys = declared_keys();
+    d.files = files::ALL.iter().map(|(path, bytes)| FileDecl::of(path, bytes)).chain([FileDecl::of(model::FILE, model::table_text().as_bytes())]).collect();
     // NEED[G22]: `let (jobs, cadences) = jobs_when_a_job_names_its_verb(); d.jobs = jobs; d.keys.extend(cadences);` and
     // `d.grant_asked.powers = vec![jobs::CALLS]` the day a bodyless pack may declare a job that calls another pack's verb.
+    // NEED[G30]: `d.agents = vec![agent_when_a_bodyless_pack_brings_one()]` the day a pack with no body may bring an agent.
     d
+}
+
+/// The Dreamer as the agent the pack brings, ready for the day G30 lands: its definition is the pinned file
+/// [`files::DREAMER`], so the digest the Owner taps is that file's hash, and its Grant is the powers of the verbs its
+/// files tell it to call ([`agent::powers`]) and no other. Today a pack with no body has nothing that admits a
+/// brought agent, so the declaration does not call this: no Dreamer is on the roster after the install.
+pub fn agent_when_a_bodyless_pack_brings_one() -> AgentBrought {
+    let definition = files::ALL.iter().find(|(path, _)| *path == files::DREAMER).map(|(_, bytes)| String::from_utf8_lossy(bytes).into_owned()).unwrap_or_default();
+    AgentBrought { name: agent::DREAMER, label: agent::LABEL.to_string(), definition, grant: GrantAsked { powers: agent::powers() } }
 }
 
 /// What a wake did: an entity of Memory's with the lines as its text document, found by its words. ERASE: the erase
@@ -94,7 +109,7 @@ fn declared_keys() -> Vec<KeyDecl> {
     ]
 }
 
-/// The ten jobs and the cadence keys their declarations read, ready for the day G22 lands. Nine fire at their cadence
+/// The ten jobs and the keys their declarations alone read, ready for the day G22 lands. Nine fire at their cadence
 /// key on the home machine and may be taken again; when late each runs once and counts on from now (`Late::Run`, the
 /// default). The resident's is armed once for each resident whose dreaming is not off, by the Owner or the resident
 /// under the power of the job's own name, and fires on the machine where it was armed. When due each calls
@@ -129,6 +144,10 @@ pub fn jobs_when_a_job_names_its_verb() -> (Vec<JobDecl>, Vec<KeyDecl>) {
         every(cadence_keys::STEWARDSHIP_EVERY, DAY_MS),
         every(cadence_keys::SUGGEST_EVERY, 7 * DAY_MS),
         every(cadence_keys::RESIDENT_EVERY, DAY_MS).at(&[PlaceKind::Vault, PlaceKind::Person]),
+        // A reader's digest (the brief's section 9): no digest until its reader sets one, as the old code kept no
+        // schedule before its owner wrote one. The owner's at the vault, another reader's at that reader's place.
+        KeyDecl::new(cadence_keys::DIGEST_OWN, Value::Map(BTreeMap::new()), Value::Map(BTreeMap::new()), CompareRule::NotComparable),
+        KeyDecl::new(cadence_keys::DIGEST_READER, Value::Map(BTreeMap::new()), Value::Map(BTreeMap::new()), CompareRule::NotComparable).at(&[PlaceKind::Person]),
     ];
     (jobs, cadences)
 }
