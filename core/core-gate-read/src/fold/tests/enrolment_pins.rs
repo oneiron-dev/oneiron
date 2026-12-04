@@ -126,7 +126,12 @@ fn a_key_that_signed_before_it_pinned_is_never_pinned_after() {
     let late = own_pins(&mut a, &m, &key);
     m.take(&late);
     assert_eq!(verdict_of(&m, &late), Some(Verdict::CountsForNothing(core_vault::words::PIN_NOT_AT_ENROLMENT)));
-    assert!(m.folded.vault.pins_of(&a.s.ks.public(&key).expect("a key of this test")).is_none(), "no pin stands");
+    let key_pub = a.s.ks.public(&key).expect("a key of this test");
+    assert!(m.folded.vault.pins_of(&key_pub).is_none(), "no pin stands in the fold");
+    // The log keeps the refused pin (its append reads any proved pin), so a machine signs by the FOLD's pins
+    // (core-gate call/sign.rs): by the log's, every later act of this key on the policy would be a dual record the
+    // fold refuses, at every line.
+    assert!(log::signer_pins(&m.view(), &key_pub).is_some(), "the log holds what the fold refused");
 
     let (mut m, mut a, _, _) = raised_by_the_pinned_root();
     let (fresh, _, enrol) = enrolment(&mut a, first_person());

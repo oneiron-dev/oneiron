@@ -879,15 +879,22 @@ fn host_word_ended(f: &Folded, act: &SignedAct) -> bool {
     f.rooting() == (core_people::Rooting::Hosted { host: act.body.signer }) && f.people.owner_key_required()
 }
 
-/// The switch review's second HIGH, the sequences reading's MED: the value of `vault.crypto_policy` in force was
-/// written AFTER the join act `join` BY AN OWNER: every head of the slot descends from `join`, and its signer acted as
-/// an Owner for it (People's proof at owner grade, an Owner as the act knew the Grants: [`owner_grade_at`]). A Grant
-/// holder's tightening lifts no hold on a backup's policy. What it can NOT reach: a row other than the log's acts.
+/// The switch review's second HIGH, the sequences reading's MED: the policy was stated again AFTER the join act
+/// `join` BY AN OWNER: every head of the slot is, or descends from, a counted act on the policy written after `join`
+/// whose signer acted as an Owner for it (People's proof at owner grade, an Owner as the act knew the Grants:
+/// [`owner_grade_at`]). A Grant holder's tightening lifts no hold on a backup's policy, and one written after the
+/// Owner's restatement brings no hold back. Walks the acts after the join (a vault restored from a backup only).
+/// What it can NOT reach: a row other than the log's acts and verdicts.
 pub(crate) fn policy_restated_by_an_owner(f: &Folded, view: &dyn View, join: &ActId) -> bool {
     let slot = core_setting::SlotId { key: core_secret::policy::KEY_CRYPTO_POLICY, place: core_setting::SettingPlace::Vault };
+    let ancestry = &f.values.ancestry;
+    let by_an_owner = |id: &ActId| {
+        ancestry.is_ancestor(join, id)
+            && log::verdict(view, id) == Some(Verdict::Counted)
+            && log::act(view, id).is_some_and(|act| crate::crypto_policy::writes_the_policy(&act.body.kind, &act.body.payload) && signer_proves(f, &act).is_some_and(|p| owner_grade_at(f, &act, &p)))
+    };
     let heads = f.setting.heads(&slot);
-    let by_an_owner = |act: &SignedAct| signer_proves(f, act).is_some_and(|p| owner_grade_at(f, act, &p));
-    !heads.is_empty() && heads.into_iter().map(ActId).all(|head| f.values.ancestry.is_ancestor(join, &head) && log::act(view, &head).is_some_and(|act| by_an_owner(&act)))
+    !heads.is_empty() && heads.into_iter().map(ActId).all(|head| by_an_owner(&head) || ancestry.ancestors(&head).iter().any(by_an_owner))
 }
 
 /// Grant's judgement of `person` for `power` over the whole vault, as the act knew the Grants.

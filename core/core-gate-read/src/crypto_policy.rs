@@ -51,8 +51,9 @@ fn standing(of_the_slot: SlotStanding) -> PolicyStanding {
 impl crate::types::ReadState {
     /// [`policy_read`] on this read state: its snapshot, its table of keys, and whether its copy has joined. In a vault
     /// whose log holds a join on the Owner's word that no other machine is left (on every machine, not only the copy
-    /// that landed), the policy the backup held reads Unreadable FOR SEALING ([`stated_again_after_the_join`]) until the Owner states it again on this copy, by an act of his own
-    /// written after the join (`fold::policy_restated_by_an_owner`); what it covers still opens.
+    /// that landed), the policy the backup held reads Unreadable FOR SEALING ([`stated_again_after_the_join`]) until
+    /// the Owner states it again by an act of his own written after the join (`fold::policy_restated_by_an_owner`);
+    /// what it covers still opens.
     ///
     /// Under a Conflict it hands the value of every head of the slot as well ([`PolicyRead::heads`], Setting's counted
     /// values of the heads through refused acts): a point opens only where every head covers it.

@@ -56,7 +56,8 @@ fn after_a_join_on_the_owners_word_the_backups_policy_counts_for_sealing_only_on
 /// The sequences reading's MED on the hold: only an act of an OWNER's written after the join lifts it. A Grant
 /// holder's counted act one revision up (the backup's revision 2, the join, then his revision 3) states a revision
 /// above the join, and before the mend that lifted the hold, so the copy sealed under the backup's lists without the
-/// Owner having seen them. Now the hold stands until the Owner's own revision 4 after it.
+/// Owner having seen them. Now the hold stands until the Owner's own revision 4 after it, and the holder's revision 5
+/// after the Owner's brings no hold back.
 #[test]
 fn after_a_join_on_the_owners_word_only_an_owners_act_lifts_the_hold_on_the_backups_policy() {
     let (mut m, mut a, holder, _) = super::policy_line::pinned_root_and_a_grant_holder();
@@ -87,4 +88,11 @@ fn after_a_join_on_the_owners_word_only_an_owners_act_lifts_the_hold_on_the_back
     assert_eq!(m.take(&by_the_owner), FoldOutcome::Counted, "the Owner states the policy again after the join");
     assert!(lifted(&m), "the Owner's own act after the join lifts it");
     assert_eq!(m.read().crypto_policy().standing, core_secret::PolicyStanding::Settled);
+
+    // The hold does not come back: the Grant holder's revision 5 after the Owner's restatement.
+    let revision_5 = revision_4.next_revision();
+    let later = a.s.next(&m, &holder, a.vault, core_setting::ACT_SET, policy_payload(&revision_5, &heads(&m)));
+    assert_eq!(m.take(&later), FoldOutcome::Counted, "a Grant holder's act after the Owner's");
+    assert_eq!(m.read().crypto_policy().value, revision_5.to_value());
+    assert_eq!(m.read().crypto_policy().standing, core_secret::PolicyStanding::Settled, "seals go on: the Owner restated it");
 }
