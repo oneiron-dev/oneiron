@@ -3234,7 +3234,9 @@ dependencies = [
  "core-pack-api",
  "core-setting",
  "core-vault",
+ "postcard",
  "proofs-host",
+ "serde",
 ]
 
 [[package]]
