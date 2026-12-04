@@ -88,6 +88,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         work(verbs::CITE, form::CITE_ARGS, form::CITED, by(verbs::UNCITE)),
         work(verbs::UNCITE, form::UNCITE_ARGS, form::NOTE_NAMED, by(verbs::CITE)),
         VerbDecl::read(verbs::BRIEF_VIEW, form::NOTE_NAMED, form::BRIEF_VIEW),
+        // The one door to an archived note's words, recorded: the tombstone review counts its rows (FIX 2419).
+        VerbDecl::read(verbs::ARCHIVED_VIEW, form::NOTE_NAMED, form::BRIEF_VIEW).logged_in(kinds::READ_RECORD),
         // A read that is recorded: the Gate leaves one row per answered call, with the reason asked.
         VerbDecl::read(verbs::DIARY_READ, form::DIARY_READ_ARGS, form::DIARY_READ).logged_in(kinds::READ_RECORD),
         VerbDecl::read(verbs::DIARY_READS, form::NOTE_NAMED, form::READ_RECORDS),
@@ -150,7 +152,7 @@ fn declared_keys() -> Vec<KeyDecl> {
 /// A member writes and reads notes and pads; an admin also registers kinds and reads the review's proposals. `notes.diary.read` and the Dreamer's
 /// two verbs are in no preset: each is given by a Grant that names it.
 fn role_presets() -> Vec<RolePreset> {
-    let member = [verbs::CREATE, verbs::SEAL, verbs::ARCHIVE, verbs::RESTORE, verbs::CITE, verbs::UNCITE, verbs::BRIEF_VIEW, verbs::DIARY_READS, verbs::PAD_OPEN, verbs::PAD_LINE, verbs::PAD_MARK, verbs::PAD_RECALL, verbs::KIND_LIST, verbs::LIST, verbs::FIND];
+    let member = [verbs::CREATE, verbs::SEAL, verbs::ARCHIVE, verbs::RESTORE, verbs::CITE, verbs::UNCITE, verbs::BRIEF_VIEW, verbs::ARCHIVED_VIEW, verbs::DIARY_READS, verbs::PAD_OPEN, verbs::PAD_LINE, verbs::PAD_MARK, verbs::PAD_RECALL, verbs::KIND_LIST, verbs::LIST, verbs::FIND];
     let admin = member.iter().cloned().chain([verbs::KIND_REGISTER, verbs::KIND_ARCHIVE, verbs::TOMBSTONE_PROPOSED]).collect();
     vec![RolePreset { role: roles::MEMBER, powers: member.to_vec() }, RolePreset { role: roles::ADMIN, powers: admin }]
 }

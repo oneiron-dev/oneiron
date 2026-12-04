@@ -59,7 +59,8 @@ pub mod kinds {
     /// A citation: `<the note's id>/cite/<the citation's id>`: an anchor in the note's document and the claims
     /// cited there. Read by the readers of its note; it goes with its note.
     pub const CITATION: Name = Name::new("notes.citation");
-    /// One read of a private note with its reason: the Gate's own row of the recorded read `notes.diary.read`.
+    /// One recorded read: the Gate's own row of `notes.diary.read` (a private note, with its reason) and of
+    /// `notes.archived.view` (an archived note's words). Keyed by the act; it holds the note's id, no word of it.
     pub const READ_RECORD: Name = Name::new("notes.read_record");
     /// The Dreamer's verdict on one note at one text: `<the note's id>/review`. It goes with its note.
     pub const REVIEW: Name = Name::new("notes.review");
@@ -78,6 +79,9 @@ pub mod verbs {
     pub const CITE: Name = Name::new("notes.cite");
     pub const UNCITE: Name = Name::new("notes.uncite");
     pub const BRIEF_VIEW: Name = Name::new("notes.brief.view");
+    /// The one read that serves an ARCHIVED note's words. It is recorded (`kinds::READ_RECORD`): a note read from
+    /// the archive is not proposed for deletion.
+    pub const ARCHIVED_VIEW: Name = Name::new("notes.archived.view");
     pub const DIARY_READ: Name = Name::new("notes.diary.read");
     pub const DIARY_READS: Name = Name::new("notes.diary.reads");
     pub const REVIEW_NEXT: Name = Name::new("notes.review.next");
@@ -186,5 +190,11 @@ pub mod words {
     pub const UNREADABLE: Name = Name::new("notes.unreadable");
     /// The pack has no verb, job or hook of that name.
     pub const NO_SUCH_ENTRY: Name = Name::new("notes.no_such_entry");
-    pub const ALL: [Name; 9] = [KIND_UNKNOWN, TOO_SHORT, SEALED, REASON_MISSING, TOO_LONG, NO_SUCH_NOTE, REFUSED_BY_RULE, UNREADABLE, NO_SUCH_ENTRY];
+    /// The note is archived: `notes.brief.view` does not serve it. Its words are read with `notes.archived.view`,
+    /// the read that is recorded.
+    pub const ARCHIVED: Name = Name::new("notes.archived");
+    /// The hook `notes.sealed_head` cannot read a call of `documents.edit` or `documents.write_whole`: the call is
+    /// not run.
+    pub const EDIT_UNREADABLE: Name = Name::new("notes.edit_unreadable");
+    pub const ALL: [Name; 11] = [KIND_UNKNOWN, TOO_SHORT, SEALED, REASON_MISSING, TOO_LONG, NO_SUCH_NOTE, REFUSED_BY_RULE, UNREADABLE, NO_SUCH_ENTRY, ARCHIVED, EDIT_UNREADABLE];
 }

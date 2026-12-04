@@ -101,10 +101,10 @@ mod tests {
     #[test]
     fn issue_7876_the_value_goes_back_wherever_its_handle_stands() {
         let text = "é key ⟦h1⟧ and ⟦h1⟧.";
-        let edits = value_restore_edits(text, "⟦h1⟧", "sk-stand-in-0001").unwrap();
+        let edits = value_restore_edits(text, "⟦h1⟧", "stand-in-value-0001").unwrap();
         assert_eq!(edits.len(), 2);
         assert_eq!(edits[1].chars, 6..10, "characters, not bytes, before the first handle");
-        assert_eq!(apply(text, &edits), "é key sk-stand-in-0001 and sk-stand-in-0001.");
+        assert_eq!(apply(text, &edits), "é key stand-in-value-0001 and stand-in-value-0001.");
         assert_eq!(restore_values(text, &[("⟦h1⟧", "v")]).unwrap(), "é key v and v.");
         assert_eq!(value_restore_edits(text, "", "v"), Err(RestoreRefusal::HandleEmpty));
         assert_eq!(restore_values(text, &vec![("a", "b"); 257]), Err(RestoreRefusal::TooManyPairs));

@@ -13,8 +13,20 @@ fn find(words: &str) -> FindArgs {
 #[test]
 fn notes_create_writes_one_note_with_its_text_as_the_first_version_of_its_document_and_notes_find_finds_it_by_a_word_of_its_body_and_a_second_and_a_third_note_in_the_same_place_land_too() {
     let mut vault = vault();
-    let first = create(&mut vault, "observation", "Garden", "the heirloom tomatoes ripen in august", home());
+    let (output, receipt) = proofs_host::done(vault.owner_answer(verbs::CREATE, &a_note("observation", "Garden", "the heirloom tomatoes ripen in august"), home()), &verbs::CREATE);
+    let first = proofs_host::decode::<pack_notes::forms::Created>(&output).note;
+    // "No call of a model and of no other pack", on the act's own receipt: no model made its words, it is a step
+    // of no other act, and its commit changed the note's rows of Memory's and no row of a pack (another's or this
+    // pack's own tables).
+    assert!(receipt.made_with.is_none(), "no model answered in the act: {:?}", receipt.made_with);
+    assert!(receipt.outer.is_none(), "the create is no step of another act");
+    let tables: std::collections::BTreeSet<&str> = receipt.changed.iter().map(|key| key.table.as_str()).collect();
+    assert!(tables.iter().all(|table| ["memory.", "gate.", "grant."].iter().any(|core| table.starts_with(core))), "beside the Gate's own rows of every call (its call row, the caller's nonce) the commit holds rows of Memory's and of no pack: {tables:?}");
+    let entities: Vec<_> = receipt.changed.iter().filter(|key| key.table == core_pack_api::rows::memory::TABLE_ENTITY).collect();
+    assert_eq!(entities, vec![&crate::set_up::note_key(first)], "one note, and no other entity");
     let view: BriefView = vault.owner(verbs::BRIEF_VIEW, &NoteNamed { note: first }, home());
+    // NOT PROVED HERE: "as the first version of its document". A body is given no read at a version today
+    // (need G37-DOOR), so `view.version` is none and nothing can be said of it.
     assert_eq!((view.text.as_str(), view.note.title.as_str(), view.note.kind.as_str(), view.note.status), ("the heirloom tomatoes ripen in august", "Garden", "observation", Status::Active));
     let found: Vec<NoteFound> = vault.owner(verbs::FIND, &find("heirloom"), home());
     assert_eq!(found.iter().map(|f| f.note.note).collect::<Vec<_>>(), vec![first], "found by a word of its body");
@@ -79,7 +91,10 @@ fn an_archived_note_is_out_of_the_lists_and_the_search_and_back_after_notes_rest
     let listed: Vec<NoteSeen> = vault.owner(verbs::LIST, &ListArgs::default(), home());
     let found: Vec<NoteFound> = vault.owner(verbs::FIND, &find("seedlings"), home());
     assert!(listed.is_empty() && found.is_empty(), "an archived note is in no list and no search: {listed:?} {found:?}");
-    let view: BriefView = vault.owner(verbs::BRIEF_VIEW, &NoteNamed { note }, home());
+    let not_served = refused(vault.owner_answer(verbs::BRIEF_VIEW, &NoteNamed { note }, home()));
+    assert_eq!(not_served.word, words::ARCHIVED, "{not_served}");
+    assert!(not_served.why.contains(verbs::ARCHIVED_VIEW.as_str()), "the refusal names the read that serves it: {not_served}");
+    let view: BriefView = vault.owner(verbs::ARCHIVED_VIEW, &NoteNamed { note }, home());
     assert_eq!((view.note.status, view.text.as_str()), (Status::Archived, "water the seedlings before noon"), "it is still read by its id");
     let restored: NoteState = vault.owner(verbs::RESTORE, &NoteNamed { note }, home());
     assert_eq!(restored.status, Status::Sealed, "the seal stands through the archive");
@@ -127,14 +142,21 @@ fn a_pad_takes_a_keep_a_scratch_and_an_unmarked_line_and_the_filler_of_board_sec
     let recalled: PadRecalled = vault.owner(verbs::PAD_RECALL, &PadRecallArgs { pad: pad.pad, query: "fence beans".into() }, home());
     assert_eq!(recalled.lines, vec![(2, PLAIN.to_string())]);
 
-    // The board's frame, built by the board's own verb, asks this pack's entry through the port.
+    // The board's frame, built by the board's own verb, asks this pack's entry through the port. With three lines
+    // and the newest TWO whole, the oldest line comes as a title of its first three words and not whole.
+    let set = core_pack_api::base::register::Name::new("setting.set");
+    done(vault.set(None, keys::PAD_NEWEST_WHOLE, Value::Int(2)), &set);
+    done(vault.set(None, keys::PAD_FOLD_WORDS, Value::Int(3)), &set);
     let build = BuildArgs { run, step: an_id("step one"), turn: None, part: Part::State, message: None, budget_tokens: None, base: None, filler: Some(pack_notes::PACK) };
     let frame: Frame = vault.owner(pack_context_board::verbs::FRAME_PEEK, &build, home());
     let section = frame.sections.iter().find(|section| section.key == "notes").unwrap_or_else(|| panic!("the frame holds the pad's section: {frame:?}"));
     let shown: Vec<&str> = section.lines.iter().map(|line| line.text.as_str()).collect();
-    for whole in [KEEP, SCRATCH, PLAIN] {
+    for whole in [SCRATCH, PLAIN] {
         assert!(shown.iter().any(|line| line.contains(whole)), "the newest lines are shown whole: {whole:?} in {shown:?}");
     }
+    assert!(shown.iter().all(|line| !line.contains(KEEP)), "an older line is not shown whole: {shown:?}");
+    let title = shown.iter().position(|line| line.contains("remember the frost…")).unwrap_or_else(|| panic!("the older line comes as its title: {shown:?}"));
+    assert!(title < shown.iter().position(|line| line.contains(SCRATCH)).expect("shown above"), "the title stands before the whole lines, oldest first: {shown:?}");
     assert_eq!(section.total, 3);
 
     // Another person's call does not reach the pad: it is its writer's alone.
@@ -144,6 +166,10 @@ fn a_pad_takes_a_keep_a_scratch_and_an_unmarked_line_and_the_filler_of_board_sec
 
     let before_the_seal: Vec<NoteForReview> = vault.owner(verbs::REVIEW_NEXT, &ReviewNextArgs::default(), home());
     assert!(before_the_seal.is_empty(), "a pad is read for a review only after its seal: {before_the_seal:?}");
+    // And it takes no review while its extraction keeps the Dreamer out, from a holder of the power either.
+    let kept_out = refused(vault.owner_answer(verbs::REVIEW_RECORD, &ReviewArgs { note: pad.pad, text_read: an_id("a text nobody was given"), verdict: Verdict::Extract, importance: 3, topic: None }, home()));
+    assert_eq!(kept_out.word, words::REFUSED_BY_RULE, "{kept_out}");
+    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::REVIEW), 0, "the refused review left no row");
     let _: NoteState = vault.owner(verbs::SEAL, &NoteNamed { note: pad.pad }, home());
     let sealed = refused(vault.owner_answer(verbs::PAD_LINE, &line("one more", None), home()));
     assert_eq!(sealed.word, words::SEALED, "{sealed}");
@@ -332,8 +358,9 @@ fn after_a_close_a_reopen_and_a_tick_notes_age_archives_a_handoff_past_60_days_o
     vault.tick_after(8 * DAY_MS);
     vault.ticks(2);
     assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::AGED), 1, "archived once: one aged row after a second run of the job");
-    let view: BriefView = vault.owner(verbs::BRIEF_VIEW, &NoteNamed { note: handoff }, home());
-    assert_eq!(view.note.status, Status::Archived);
+    // Archived: the plain view no longer serves it (and leaves no record of a read).
+    let archived = refused(vault.owner_answer(verbs::BRIEF_VIEW, &NoteNamed { note: handoff }, home()));
+    assert_eq!(archived.word, words::ARCHIVED, "{archived}");
 
     // Long archived (more than twice its kind's time), linked from nothing, read by nobody: proposed once, and it stands.
     vault.tick_after(125 * DAY_MS);
@@ -343,8 +370,8 @@ fn after_a_close_a_reopen_and_a_tick_notes_age_archives_a_handoff_past_60_days_o
     let proposed: Vec<pack_notes::forms::Proposed> = vault.owner(verbs::TOMBSTONE_PROPOSED, &Nothing {}, home());
     assert_eq!(proposed.iter().map(|p| (p.note, p.title.as_deref(), p.days)).collect::<Vec<_>>(), vec![(handoff, Some("Shift"), 60)], "the Owner reads the one proposal, with the days of its kind");
     assert!(vault.open_asks().is_empty(), "the proposal is a row the Owner reads, not an ask of Check-in (need NOTE-N7)");
-    let view: BriefView = vault.owner(verbs::BRIEF_VIEW, &NoteNamed { note: handoff }, home());
-    assert_eq!(view.text, "water the seedlings before noon", "no job deletes: the note stands, archived");
+    let view: BriefView = vault.owner(verbs::ARCHIVED_VIEW, &NoteNamed { note: handoff }, home());
+    assert_eq!((view.text.as_str(), view.note.status), ("water the seedlings before noon", Status::Archived), "no job deletes: the note stands, archived");
 
     // Back after `notes.restore`: in the lists and the view. (Back in `notes.find` is NOT proved: Memory's restore
     // owes the index entries, the core's needs ENTRES-N5 and LENS-N5.)
@@ -363,6 +390,42 @@ fn after_a_close_a_reopen_and_a_tick_notes_age_archives_a_handoff_past_60_days_o
     vault.tick_after(8 * DAY_MS);
     vault.ticks(2);
     assert_eq!(listed(&mut vault), both, "its time counts from the restore: the next run does not archive it again");
+}
+
+/// FIX 2419 (old `note/archive_read.rs`): every door that serves an archived note's words leaves a record, and the
+/// monthly review proposes no note that was read since its archive. Of two handoffs archived by their time, the
+/// one read from the archive is not proposed; the other is. A read of a LIVE note leaves no record.
+#[test]
+fn fix_2419_a_note_read_from_the_archive_with_notes_archived_view_is_recorded_and_is_not_proposed_for_deletion_and_a_read_of_a_live_note_is_not_recorded() {
+    let mut vault = vault();
+    let read_again = create(&mut vault, "handoff", "Keys", "the shed key hangs behind the door", home());
+    let forgotten = create(&mut vault, "handoff", "Hose", "the hose leaks at the second joint", home());
+    // Live: the plain view serves it and nothing is recorded; the archive's read refuses a live note.
+    let live: BriefView = vault.owner(verbs::BRIEF_VIEW, &NoteNamed { note: read_again }, home());
+    assert_eq!(live.note.status, Status::Active);
+    let not_archived = refused(vault.owner_answer(verbs::ARCHIVED_VIEW, &NoteNamed { note: read_again }, home()));
+    assert_eq!(not_archived.word, words::REFUSED_BY_RULE, "{not_archived}");
+    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::READ_RECORD), 0, "no read of a live note is recorded");
+    vault.tick_after(61 * DAY_MS);
+    vault.ticks(2);
+    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::AGED), 2, "both are archived by their kind's time");
+    // The plain view refuses and records nothing; the archive's read serves the words and leaves ONE row.
+    let refused_view = refused(vault.owner_answer(verbs::BRIEF_VIEW, &NoteNamed { note: read_again }, home()));
+    assert_eq!(refused_view.word, words::ARCHIVED, "{refused_view}");
+    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::READ_RECORD), 0, "a refused read leaves no record");
+    let served: BriefView = vault.owner(verbs::ARCHIVED_VIEW, &NoteNamed { note: read_again }, home());
+    assert_eq!((served.text.as_str(), served.note.status), ("the shed key hangs behind the door", Status::Archived));
+    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::READ_RECORD), 1, "one recorded read for the one served view");
+    // Long archived: only the note nobody read is proposed.
+    vault.tick_after(125 * DAY_MS);
+    vault.ticks(2);
+    let proposed: Vec<pack_notes::forms::Proposed> = vault.owner(verbs::TOMBSTONE_PROPOSED, &Nothing {}, home());
+    assert_eq!(proposed.iter().map(|p| p.note).collect::<Vec<_>>(), vec![forgotten], "the note read from the archive is not proposed");
+    // Another member of the place without the power is refused by the Gate, and that leaves no record either.
+    let guest = vault.let_in("Gil", None);
+    let no_power = refused(vault.call_as(&guest.key, verbs::ARCHIVED_VIEW, &NoteNamed { note: forgotten }, home()));
+    assert_eq!(no_power.word.as_str(), "grant.missing_power", "{no_power}");
+    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::READ_RECORD), 1);
 }
 
 /// The filler of `artifacts.kind` for the kind `notes.note`, asked by the artifacts pack's own verbs through the

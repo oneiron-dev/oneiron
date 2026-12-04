@@ -3,10 +3,10 @@
 //! placement matches no selection.
 // PORTED FROM crates/oneiron/src/note/reads.rs, brief_view.rs and memory/diary_read.rs (the cases and the rules).
 
-use super::note::{Note, hangs_on, note_key};
+use super::note::{Note, hangs_on, note_and_part, note_key};
 use super::writes::{CitationRow, ReviewRow};
-use super::{Act, no_such_note, read};
-use crate::brief_citation::{CitedClaimNow, citation_shown};
+use super::{Act, by_rule, no_such_note, read};
+use crate::brief_citation::{CitedClaimNow, citation_shown, lowest_sureness};
 use crate::diary_read_reason::diary_read_reason;
 use crate::dreamer_note_text::{DreamerReadMode, dreamer_note_text, note_parts};
 use crate::forms::{BriefView, CitationView, DiaryRead, DiaryReadArgs, FindArgs, ListArgs, NoteForReview, NoteFound, NoteNamed, NoteSeen, ReadMode, ReadRecord, ReviewNextArgs, Status};
@@ -16,7 +16,8 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::document::DocumentId;
 use core_pack_api::rows::memory::{ClaimBody, ClaimId, EntityId, Filter, Query, TABLE_ENTITY, claim_key};
-use core_pack_api::rows::scope::Window;
+use core_pack_api::rows::scope::{Moment, Window};
+use core_pack_api::rows::store::Row;
 use core_pack_api::{Answer, ReadLogged};
 
 /// The text of a note as the Dreamer read it, with the mode's name: what a review is bound to.
@@ -36,8 +37,50 @@ impl Act<'_> {
     /// The whole text of a note as this act's view gives it. A note whose document is not here yet, or holds an
     /// edit this reader is not shown, has no text to read: the read answers a note that is not there, never an
     /// empty text, and a read with a reason then leaves no record.
-    fn text_of(&self, note: Id) -> Result<String, Refusal> {
+    pub(super) fn text_of(&self, note: Id) -> Result<String, Refusal> {
         self.memory().read_document(self.view, EntityId(note)).ok_or_else(no_such_note)
+    }
+
+    /// An ARCHIVED note by its id, where this reader is given it: Memory's archived row inside the call's place,
+    /// cut as a read by name is (a writer-only note to its writer alone).
+    fn archived_note(&self, id: Id) -> Option<Note> {
+        let key = note_key(id);
+        let row = self.memory().read_archived_row(self.view, &key)?;
+        self.note_from(&key, row).filter(|note| self.for_this_reader(note, Some(note.kind())))
+    }
+}
+
+/// One row of `notes.read_record` as the Gate wrote it: the note it was a read of, and the record. The two
+/// recorded reads of this pack are `notes.diary.read` and `notes.archived.view`; a row of neither reads as none.
+pub(super) fn recorded_read(row: &Row) -> Option<(Id, ReadLogged)> {
+    let logged = ReadLogged::read(row)?;
+    let note = if logged.verb == verbs::DIARY_READ {
+        postcard::from_bytes::<DiaryReadArgs>(&logged.asked).ok()?.note
+    } else if logged.verb == verbs::ARCHIVED_VIEW {
+        postcard::from_bytes::<NoteNamed>(&logged.asked).ok()?.note
+    } else {
+        return None;
+    };
+    Some((note, logged))
+}
+
+/// How sure Memory holds one claim, as a body reads it now. Memory's claim row states belief and approval and no
+/// sureness (need NOTE-N10): no value, never a made-up one.
+fn sureness_read_now(_claim: &ClaimBody) -> Option<f32> {
+    None
+}
+
+impl Act<'_> {
+    /// The latest recorded read of each note in the rows this act is shown: built with ONE scan of the table.
+    pub(super) fn latest_recorded_reads(&self) -> std::collections::BTreeMap<Id, Moment> {
+        let mut latest = std::collections::BTreeMap::new();
+        for (_, row) in self.view.scan(&kinds::READ_RECORD, b"") {
+            if let Some((note, logged)) = recorded_read(&row) {
+                let at = latest.entry(note).or_insert(logged.at);
+                *at = (*at).max(logged.at);
+            }
+        }
+        latest
     }
 }
 
@@ -79,18 +122,28 @@ pub fn find(act: &Act, args: FindArgs) -> Result<Answer, Refusal> {
 
 /// `notes.brief.view`: the text with each citation resolved NOW, through the reader's view (NOTE-I5, NOTE-I6): how
 /// sure, stale or not, hidden or not. A reader with a narrower view sees a cited passage hidden, and a hidden
-/// citation names nothing of its claims.
+/// citation names nothing of its claims. An ARCHIVED note is not served here: the answer names the one read that
+/// serves it and is recorded (FIX 2419), so no door gives an archived note's words without a trace.
 pub fn brief_view(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
-    // An archived note is read by its id: the archive concerns the lists, not this read.
-    let (note, status) = match act.note(args.note) {
-        Ok(note) => (note, None),
-        Err(_) => {
-            let key = note_key(args.note);
-            let row = act.memory().read_archived_row(act.view, &key).ok_or_else(no_such_note)?;
-            let note = act.note_from(&key, row).filter(|note| act.for_this_reader(note, Some(note.kind()))).ok_or_else(no_such_note)?;
-            (note, Some(Status::Archived))
-        }
-    };
+    match act.note(args.note) {
+        Ok(note) => view_of(act, note, None),
+        Err(not_there) if act.archived_note(args.note).is_none() => Err(not_there),
+        Err(_) => Err(Refusal::new(words::ARCHIVED, format!("the note is archived: read it with {}, the read that is recorded", verbs::ARCHIVED_VIEW))),
+    }
+}
+
+/// `notes.archived.view`: the same view of an ARCHIVED note, by its id. The Gate leaves one row of
+/// `notes.read_record` per answered call; `notes.tombstone.review` proposes no note read since its archive. A live
+/// note is refused here, so no read of a live note is recorded.
+pub fn archived_view(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
+    if act.note(args.note).is_ok() {
+        return Err(by_rule(&format!("the note is not archived: read it with {}", verbs::BRIEF_VIEW)));
+    }
+    let note = act.archived_note(args.note).ok_or_else(no_such_note)?;
+    view_of(act, note, Some(Status::Archived))
+}
+
+fn view_of(act: &Act, note: Note, status: Option<Status>) -> Result<Answer, Refusal> {
     let head = DocumentId::head(EntityId(note.id));
     let at = act.memory().read_at(act.view, head, None);
     let text = match (&at, status) {
@@ -100,7 +153,7 @@ pub fn brief_view(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
     };
     let citations = act.view.scan(&kinds::CITATION, &hangs_on(kinds::CITATION, note.id, "/cite/").key).into_iter().filter_map(|(key, row)| {
         let stored = row.read_in_form::<CitationRow>().ok()?;
-        let citation = super::note::id_of_hex(std::str::from_utf8(key.get(33 + "/cite/".len()..)?).ok()?)?;
+        let citation = super::note::id_of_hex(std::str::from_utf8(note_and_part(&key)?.1.strip_prefix(b"/cite/")?).ok()?)?;
         // The anchor maps where both cursors are still places of the text as it stands.
         let span = at.as_ref().and_then(|read| Some((u32::try_from(read.offset(&stored.from)?).ok()?, u32::try_from(read.offset(&stored.to)?).ok()?)));
         // Each cited claim as this reader's view gives it now; one that is withheld hides the citation whole.
@@ -111,7 +164,7 @@ pub fn brief_view(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
         }).collect();
         let now = claims.map(|claims| CitedClaimNow {
             active: claims.iter().all(|(claim, _)| claim.believed_at(act.cx.at)),
-            confidence: 1.0,
+            confidence: lowest_sureness(claims.iter().map(|(claim, _)| sureness_read_now(claim))),
             source_moved: claims.iter().any(|(_, moved)| *moved),
             anchor_mapped: span.is_some(),
         });
@@ -144,10 +197,12 @@ pub fn diary_reads(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
     if note.row.stamp.who != act.cx.actor.id {
         return Err(no_such_note());
     }
+    // COST: one scan of every recorded read of the vault per call. The Gate keys a logged row by the act, so no
+    // prefix names the note: need NOTE-N5 asks for the row keyed under the note it is a read of.
     let mut records: Vec<ReadRecord> = act.view.scan(&kinds::READ_RECORD, b"").into_iter().filter_map(|(_, row)| {
-        let logged = ReadLogged::read(&row).filter(|logged| logged.verb == verbs::DIARY_READ)?;
+        let (read_note, logged) = recorded_read(&row).filter(|(read_note, logged)| *read_note == note.id && logged.verb == verbs::DIARY_READ)?;
         let asked: DiaryReadArgs = postcard::from_bytes(&logged.asked).ok()?;
-        (asked.note == note.id).then(|| ReadRecord { note: note.id, reader: logged.actor.id, at: logged.at, reason: asked.reason.trim().to_owned() })
+        Some(ReadRecord { note: read_note, reader: logged.actor.id, at: logged.at, reason: asked.reason.trim().to_owned() })
     }).collect();
     records.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.reader.cmp(&b.reader)));
     read(&records)

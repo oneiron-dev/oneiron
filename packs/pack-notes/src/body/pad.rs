@@ -63,6 +63,9 @@ impl Act<'_> {
 }
 
 /// `notes.pad.open`: the caller's own pad of one run, at the call's place. Opening it again answers the same pad.
+// CHOICE[NOTE-5] the run is the caller's word, from the input: the act's context carries no run or wake, so nothing
+// ties a pad to the caller's OWN wake (need NOTE-N11). Until then a pad is cut by its writer alone: the run only
+// names which of the writer's own pads, and gives no reach to another's.
 pub fn open(act: &Act, args: PadOpenArgs) -> Result<Answer, Refusal> {
     let origin = pad_origin(act.cx.actor.id, args.run);
     let EntityId(pad) = entity_id(&kinds::NOTE, &origin);
@@ -77,6 +80,8 @@ pub fn open(act: &Act, args: PadOpenArgs) -> Result<Answer, Refusal> {
 }
 
 /// `notes.pad.line`: one more line, its mark in its head.
+// COST: each line reads the pad's whole text and writes the whole document again (Memory's `put_entity`): a pad of
+// n lines costs O(n^2) bytes over its run. One `documents.edit` at the end anchor replaces it when that pack joins.
 pub fn line(act: &Act, args: PadLineArgs) -> Result<Answer, Refusal> {
     let (note, run, mut text) = act.own_pad(args.pad)?;
     let line = format_pad_line(&args.text, pad_mark(args.mark), args.pin).map_err(refusal)?;

@@ -12,7 +12,8 @@
 pub struct CitedClaimNow {
     /// The claim is in force (not superseded, retracted or otherwise out of force).
     pub active: bool,
-    pub confidence: f32,
+    /// How sure the least sure cited claim is, as read now ([`lowest_sureness`]); none where it cannot be read.
+    pub confidence: Option<f32>,
     /// The claim's source document is at another version than when the citation was made.
     pub source_moved: bool,
     /// The citation's anchor still maps onto a span of the text.
@@ -33,8 +34,14 @@ pub struct CitationShown {
 pub fn citation_shown(seen: Option<CitedClaimNow>) -> CitationShown {
     match seen {
         None => CitationShown { hidden: true, stale: false, drifted: false, confidence: None },
-        Some(now) => CitationShown { hidden: false, stale: now.source_moved || !now.active, drifted: !now.anchor_mapped, confidence: Some(now.confidence) },
+        Some(now) => CitationShown { hidden: false, stale: now.source_moved || !now.active, drifted: !now.anchor_mapped, confidence: now.confidence },
     }
+}
+
+/// How sure a citation is: the LOWEST sureness of its cited claims, each as read at this moment. No value where
+/// any cited claim gives none (or none is cited): a number is never made up for a claim that states none.
+pub fn lowest_sureness(claims: impl IntoIterator<Item = Option<f32>>) -> Option<f32> {
+    claims.into_iter().try_fold(None, |lowest: Option<f32>, sure| sure.filter(|sure| sure.is_finite()).map(|sure| Some(lowest.map_or(sure, |lowest| lowest.min(sure))))).flatten()
 }
 
 /// The rule of the hook `notes.cited_span` (NOTE-I6, `crates/oneiron/src/note/operations.rs` 685-739): an edit
@@ -64,10 +71,22 @@ mod tests {
     fn fix_18270_a_hidden_citation_reveals_nothing_and_a_superseded_claim_is_stale() {
         let hidden = citation_shown(None);
         assert_eq!(hidden, CitationShown { hidden: true, stale: false, drifted: false, confidence: None });
-        let live = CitedClaimNow { active: true, confidence: 0.75, source_moved: false, anchor_mapped: true };
+        let live = CitedClaimNow { active: true, confidence: Some(0.75), source_moved: false, anchor_mapped: true };
         assert_eq!(citation_shown(Some(live)), CitationShown { hidden: false, stale: false, drifted: false, confidence: Some(0.75) });
         assert!(citation_shown(Some(CitedClaimNow { active: false, ..live })).stale, "a superseded claim");
         assert!(citation_shown(Some(CitedClaimNow { source_moved: true, ..live })).stale, "its source moved");
         assert!(citation_shown(Some(CitedClaimNow { anchor_mapped: false, ..live })).drifted);
+    }
+
+    #[test]
+    fn a_citation_of_two_claims_of_unlike_sureness_shows_the_lower_one_and_no_value_where_one_claim_states_none() {
+        assert_eq!(lowest_sureness([Some(0.9), Some(0.4)]), Some(0.4));
+        assert_eq!(lowest_sureness([Some(0.4), Some(0.9)]), Some(0.4), "the order of the claims does not matter");
+        assert_eq!(lowest_sureness([Some(0.9), None]), None, "a claim that states no sureness: no value, not the other claim's");
+        assert_eq!(lowest_sureness([Some(0.9), Some(f32::NAN)]), None, "a sureness that is no number is none");
+        assert_eq!(lowest_sureness([]), None);
+        let shown = citation_shown(Some(CitedClaimNow { active: true, confidence: lowest_sureness([Some(0.9), Some(0.4)]), source_moved: false, anchor_mapped: true }));
+        assert_eq!(shown.confidence, Some(0.4));
+        assert_eq!(citation_shown(Some(CitedClaimNow { active: true, confidence: None, source_moved: false, anchor_mapped: true })).confidence, None, "never a made-up number");
     }
 }

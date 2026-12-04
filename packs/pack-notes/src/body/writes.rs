@@ -6,6 +6,7 @@ use super::jobs::AgedRow;
 use super::note::{Note, fields_of, hangs_on, note_key};
 use super::{Act, by_rule, no_such_note, wrote};
 use crate::forms::{CiteArgs, Cited, ClaimNamed, CreateArgs, Created, NoteNamed, NoteState, ReviewArgs, Status, UnciteArgs, Verdict};
+use crate::dreamer_note_text::dreamer_note_text;
 use crate::note_kinds::{NoteOverrides, check_overrides, note_defaults};
 use crate::note_lifecycle::seal_once;
 use crate::note_write_floor::{AUTO_NOTE_MIN_CHARS_DEFAULT, check_note_birth};
@@ -206,6 +207,12 @@ pub fn uncite(act: &Act, args: UnciteArgs) -> Result<Answer, Refusal> {
 /// `notes.review.record`: the Dreamer's verdict on one note at the text it read. A newer review replaces it.
 pub fn review_record(act: &Act, args: ReviewArgs) -> Result<Answer, Refusal> {
     let note = act.note_whoever_wrote_it(args.note)?;
+    // A review is of a text `notes.review.next` gave: a note whose extraction in force keeps the Dreamer out
+    // (a diary; a pad or a handoff before its seal) takes none, from a holder of the power either.
+    let text = act.text_of(note.id)?;
+    if dreamer_note_text(&text, act.defaults_of(&note).extraction, act.sealed(note.id), note.is_pad()).is_none() {
+        return Err(by_rule("the note's extraction in force keeps the Dreamer out: it takes no review"));
+    }
     let row = ReviewRow { text_read: args.text_read, verdict: verdict_number(args.verdict), importance: args.importance, topic: args.topic };
     wrote(&NoteNamed { note: note.id }, act.put_on_note(kinds::REVIEW, &note, "/review", &row)?)
 }

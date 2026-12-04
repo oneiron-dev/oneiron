@@ -113,6 +113,7 @@ impl CompiledBody for NotesBody {
             n if n == &verbs::UNCITE => with_args!(writes::uncite),
             n if n == &verbs::REVIEW_RECORD => with_args!(writes::review_record),
             n if n == &verbs::BRIEF_VIEW => with_args!(reads::brief_view),
+            n if n == &verbs::ARCHIVED_VIEW => with_args!(reads::archived_view),
             n if n == &verbs::DIARY_READ => with_args!(reads::diary_read),
             n if n == &verbs::DIARY_READS => with_args!(reads::diary_reads),
             n if n == &verbs::REVIEW_NEXT => with_args!(reads::review_next),

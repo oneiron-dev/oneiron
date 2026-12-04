@@ -3,9 +3,9 @@
 //! for a multiple of that time, linked from nothing and read by nobody. Neither deletes a row.
 // PORTED FROM crates/oneiron/src/note/tombstone_review.rs and vault_cleanup/retention.rs (the scan; the rules are `note_aging`).
 
-use super::note::{Note, hangs_on, note_key};
+use super::note::{Note, hangs_on, note_and_part, note_key};
 use super::{Act, by_rule, wrote};
-use crate::forms::{DiaryReadArgs, Proposed};
+use crate::forms::Proposed;
 use crate::note_aging::{ArchivedNote, note_past_its_time, tombstone_proposal_days};
 use crate::{PACK, keys, kinds};
 use core_pack_api::base::fingerprint::Id;
@@ -13,7 +13,7 @@ use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{Filter, TABLE_ENTITY};
 use core_pack_api::rows::scope::{Moment, Window};
 use core_pack_api::rows::store::{Batch, Draft};
-use core_pack_api::{Answer, ReadLogged};
+use core_pack_api::Answer;
 use serde::{Deserialize, Serialize};
 
 /// What stands beside a note that `notes.age` archived: when, and when its deletion was proposed to the Owner for
@@ -80,13 +80,11 @@ pub fn tombstone_review(act: &Act) -> Result<Answer, Refusal> {
     let propose_after = u64::try_from(act.setting_int(&keys::TOMBSTONE_PROPOSE_AFTER).unwrap_or(2)).unwrap_or(0);
     let mut batch = Batch::new();
     let mut proposed = 0u64;
-    // The recorded reads: a note somebody read since its archive is not proposed.
-    let reads: Vec<(Id, Moment)> = act.view.scan(&kinds::READ_RECORD, b"").into_iter().filter_map(|(_, row)| {
-        let logged = ReadLogged::read(&row)?;
-        Some((postcard::from_bytes::<DiaryReadArgs>(&logged.asked).ok()?.note, logged.at))
-    }).collect();
+    // The recorded reads: a note somebody read since its archive is not proposed (FIX 2419). Every door that serves
+    // an archived note's words is a recorded read; the map of each note's latest is built once.
+    let latest_read = act.latest_recorded_reads();
     for (key, row) in act.view.scan(&kinds::AGED, b"") {
-        let (Some(id), Ok(aged)) = (key.get(..33).and_then(Id::from_stored), row.read_in_form::<AgedRow>()) else { continue };
+        let (Some((id, _)), Ok(aged)) = (note_and_part(&key), row.read_in_form::<AgedRow>()) else { continue };
         if row.kind != kinds::AGED || (!own && !row.place.is_inside(&act.cx.place)) {
             continue;
         }
@@ -97,7 +95,7 @@ pub fn tombstone_review(act: &Act) -> Result<Answer, Refusal> {
         // Linked: another row of this pack's was written from it (a note made from it). What hangs on the note itself is no link.
         let own = [kinds::SEAL, kinds::CITATION, kinds::REVIEW, kinds::AGED];
         let linked = act.memory().rows_written_from(act.view, &note_key(id)).iter().any(|from| !own.contains(&from.table));
-        let read_since_archive = reads.iter().any(|(read, at)| *read == id && *at > aged.archived_at);
+        let read_since_archive = latest_read.get(&id).is_some_and(|at| *at > aged.archived_at);
         let seen = ArchivedNote { archived_by_age: true, archived_at: secs(aged.archived_at), defaults: act.defaults_of(&note), linked, read_since_archive, asked_in_this_archive: aged.proposed_at.is_some() };
         let Some(days) = tombstone_proposal_days(&seen, secs(act.cx.at), propose_after) else { continue };
         batch = batch.put(act.aged_draft(&note, &AgedRow { proposed_at: Some(act.cx.at), proposed_days: Some(days), ..aged })?);
@@ -110,7 +108,7 @@ pub fn tombstone_review(act: &Act) -> Result<Answer, Refusal> {
 /// delete of a proposed note is the Owner's own act with the core's verb; this pack holds no power to delete.
 pub fn proposed(act: &Act) -> Result<Answer, Refusal> {
     let mut proposed: Vec<Proposed> = act.view.scan(&kinds::AGED, b"").into_iter().filter_map(|(key, row)| {
-        let (id, aged) = (key.get(..33).and_then(Id::from_stored)?, row.read_in_form::<AgedRow>().ok()?);
+        let (id, aged) = (note_and_part(&key)?.0, row.read_in_form::<AgedRow>().ok()?);
         let (proposed_at, days) = (aged.proposed_at?, aged.proposed_days?);
         if row.kind != kinds::AGED || !row.place.is_inside(&act.cx.place) {
             return None;

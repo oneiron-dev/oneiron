@@ -30,6 +30,15 @@ pub fn note_key(note: Id) -> RowKey {
     RowKey::by_id(TABLE_ENTITY, note)
 }
 
+/// The bytes of a stored id (`Id::to_stored`): the head of the key of every row that hangs on a note.
+pub const STORED_ID_BYTES: usize = 33;
+
+/// The note a hanging row's key names, and the part after its id (`/seal`, `/cite/<id>`, `/aged`).
+pub fn note_and_part(key: &[u8]) -> Option<(Id, &[u8])> {
+    let (id, part) = key.split_at_checked(STORED_ID_BYTES)?;
+    Some((Id::from_stored(id)?, part))
+}
+
 /// The key of a row that hangs on a note: the note's stored id, then a part that begins with `/`.
 pub fn hangs_on(kind: core_pack_api::base::register::Name, note: Id, part: &str) -> RowKey {
     RowKey::new(kind, [note.to_stored().as_slice(), part.as_bytes()].concat())
@@ -111,7 +120,9 @@ pub fn fields_of(kind: &str, tags: &[String], about: &[Id], overrides: &NoteOver
     fields
 }
 
-/// An id as a field holds it: the hex of its stored form.
+/// An id as a field holds it: the hex of its stored form. The core's `Id::to_hex` and `Id::from_stored` are there,
+/// but `core-pack-api` hands a pack no reader of an id from its hex outside a readable serde form, and a field of
+/// an entity is a plain string: the pair is written here once, and a property test reads each id back.
 pub fn hex_of_id(id: &Id) -> String {
     id.to_stored().iter().map(|byte| format!("{byte:02x}")).collect()
 }

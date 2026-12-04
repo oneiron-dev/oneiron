@@ -42,6 +42,13 @@ fn the_declaration_pins_the_same_twice_and_every_undo_and_every_job_names_a_decl
     }
     // Every key is NORMAL (the brief's ruling).
     assert!(d.keys.iter().all(|key| key.set_by.is_normal()));
+    // `notes.create` calls no model and no other pack: it declares no port its body may call, and the Gate lets a
+    // body call no port its verb does not declare. The pack declares none at all, and offers none.
+    assert!(d.verbs.iter().all(|verb| verb.ports.is_empty()), "no verb of the pack calls a port");
+    // The two reads the Gate records are the diary's and the archive's, into the pack's own table.
+    let logged: Vec<&Name> = d.verbs.iter().filter(|verb| verb.logged_in.is_some()).map(|verb| &verb.name).collect();
+    assert_eq!(logged, vec![&crate::verbs::ARCHIVED_VIEW, &crate::verbs::DIARY_READ]);
+    assert!(d.verbs.iter().all(|verb| verb.logged_in.as_ref().is_none_or(|kind| kind == &kinds::READ_RECORD)));
     // No job deletes: the pack asks for no power to delete or erase a row of Memory's.
     assert!(d.grant_asked.powers.iter().all(|power| !matches!(power.as_str(), "memory.delete" | "memory.delete_own" | "memory.erase")), "{:?}", d.grant_asked.powers);
 }
@@ -79,7 +86,34 @@ fn fix_2401_an_edit_of_a_sealed_notes_head_is_stopped_and_an_edit_of_its_fork_an
     assert!(!stopped(&edit(head(open), 1)) && !stopped(&whole(open)), "an unsealed note is edited");
     assert!(!stopped(&edit(head(sealed), 0)), "an edit that moves nothing continues");
     assert!(!stopped(&HookPoint { verb: Name::new("documents.read"), ..edit(head(sealed), 1) }), "another verb continues");
-    assert!(!stopped(&HookPoint { args: vec![0xff; 3], ..edit(head(sealed), 1) }), "arguments that do not read are the verb's own to refuse");
+}
+
+/// The hook fails SHUT: a call of `documents.edit` or `documents.write_whole` that does not read as the form this
+/// pack holds, to its last byte, is not run and the reason names the declared word. So a field `document-editing`
+/// adds to a form (as it added `sources`) stops every edit loudly, and never lets a sealed head move in silence.
+#[test]
+fn a_call_of_documents_edit_or_documents_write_whole_that_the_hook_cannot_read_is_skipped_with_notes_edit_unreadable_and_never_continued() {
+    let sealed = id(10);
+    let view = Rows(vec![(hangs_on(kinds::SEAL, sealed, "/seal"), a_row(kinds::SEAL, Vec::new()))]);
+    let whole = postcard::to_allocvec(&WriteWholeArgs { entity: EntityId(sealed), base: None, text: "all new".into(), reason: None, sources: Vec::new() }).expect("plain data");
+    let edit = postcard::to_allocvec(&EditArgs { document: DocumentId::head(EntityId(id(11))), edits: Vec::new(), sources: Vec::new() }).expect("plain data");
+    // The form as a later issue might send it: one more field after the last one this copy knows.
+    let with_one_more_field = |bytes: &[u8]| [bytes, &[0u8]].concat();
+    let without_its_last_field = |bytes: &[u8]| bytes[..bytes.len() - 1].to_vec();
+    for (verb, args) in [(leans_on::DOCUMENTS_WRITE_WHOLE, &whole), (leans_on::DOCUMENTS_EDIT, &edit)] {
+        for unreadable in [vec![0xff; 3], Vec::new(), with_one_more_field(args), without_its_last_field(args)] {
+            let point = HookPoint { verb: verb.clone(), phase: Phase::Before, args: unreadable.clone(), result: None };
+            match sealed_head(&view, &point) {
+                HookOutcome::Skip { reason } => assert!(reason.starts_with(crate::words::EDIT_UNREADABLE.as_str()), "{reason}"),
+                other => panic!("{verb} with {unreadable:?} was not stopped: {other:?}"),
+            }
+        }
+        let readable = HookPoint { verb: verb.clone(), phase: Phase::Before, args: args.clone(), result: None };
+        assert_eq!(matches!(sealed_head(&view, &readable), HookOutcome::Skip { .. }), verb == leans_on::DOCUMENTS_WRITE_WHOLE, "the form as it stands reads: the sealed head stops, the empty edit of an open note continues");
+    }
+    // A verb the hook is not declared before is none of its business, whatever its bytes.
+    assert_eq!(sealed_head(&view, &HookPoint { verb: Name::new("documents.read"), phase: Phase::Before, args: vec![0xff; 3], result: None }), HookOutcome::Continue);
+    assert!(declaration().words.error_words.contains(&crate::words::EDIT_UNREADABLE), "the word is declared");
 }
 
 fn overrides() -> impl Strategy<Value = NoteOverrides> {

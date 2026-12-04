@@ -2,16 +2,19 @@
 //! freezes the head and its version once; a later change lands on a fork (FIX 2401). A hook writes nothing and
 //! opens no fork: it stops the edit of a sealed note's head and names the verbs that open one.
 // CHOICE[NOTE-4] a note is edited with `documents.edit`; this pack adds no `notes.edit`.
-// NAMES[document-editing]: the two input forms, copied field for field from the second issue of its names.
+// NAMES[document-editing]: the two input forms, copied field for field from the SECOND issue of its names (both
+// gained `sources` as their last field). The copies are compared byte for byte with that pack's own types in a test
+// once it is in the tree; until then a call that does not read as a copy is stopped, never let through.
 
 use super::note::hangs_on;
-use crate::kinds;
+use crate::{kinds, words};
 use crate::leans_on::{DOCUMENTS_EDIT, DOCUMENTS_WRITE_WHOLE};
 use crate::note_lifecycle::{SealedHeadAnswer, sealed_head_answer};
 use core_pack_api::document::{DocumentId, TextCursor, Version};
 use core_pack_api::rows::memory::EntityId;
 use core_pack_api::rows::store::{RowKey, View};
 use core_pack_api::{HookOutcome, HookPoint};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,23 +57,41 @@ pub struct WriteWholeArgs {
     pub sources: Vec<RowKey>,
 }
 
-/// The entity whose HEAD the call would move, and whether it moves it; `None` for an edit of a fork, for another
-/// verb and for arguments that do not read (the verb's own body refuses those).
-fn head_moved(point: &HookPoint) -> Option<(EntityId, bool)> {
+/// What a call would do to a document's head, as the hook reads it.
+enum HeadMove {
+    /// Another verb, or an edit of a fork: no head is in question.
+    NoHead,
+    /// The head of this entity, and whether the call moves it.
+    Head(EntityId, bool),
+    /// A call of one of the two verbs whose arguments do not read as the copied form, to their last byte.
+    Unreadable,
+}
+
+/// The whole of `bytes` as one form: bytes left over are a field this copy does not know, so the call does not read.
+fn read_whole<T: DeserializeOwned>(bytes: &[u8]) -> Option<T> {
+    postcard::take_from_bytes(bytes).ok().and_then(|(form, rest)| rest.is_empty().then_some(form))
+}
+
+fn head_moved(point: &HookPoint) -> HeadMove {
     if point.verb == DOCUMENTS_EDIT {
-        let edit: EditArgs = postcard::from_bytes(&point.args).ok()?;
-        edit.document.fork.is_none().then_some((edit.document.entity, !edit.edits.is_empty()))
+        let Some(edit) = read_whole::<EditArgs>(&point.args) else { return HeadMove::Unreadable };
+        if edit.document.fork.is_some() { HeadMove::NoHead } else { HeadMove::Head(edit.document.entity, !edit.edits.is_empty()) }
     } else if point.verb == DOCUMENTS_WRITE_WHOLE {
-        let whole: WriteWholeArgs = postcard::from_bytes(&point.args).ok()?;
-        Some((whole.entity, true))
+        read_whole::<WriteWholeArgs>(&point.args).map_or(HeadMove::Unreadable, |whole| HeadMove::Head(whole.entity, true))
     } else {
-        None
+        HeadMove::NoHead
     }
 }
 
-/// The hook's answer: an edit of the head of a sealed note is not run; every other call continues.
+/// The hook's answer: an edit of the head of a sealed note is not run, and a call of the two verbs that the hook
+/// cannot read is not run either (it could be an edit of a sealed head: the hook fails shut, with the word
+/// `notes.edit_unreadable`, so a drift of the copied forms is loud); every other call continues.
 pub fn sealed_head(view: &dyn View, point: &HookPoint) -> HookOutcome {
-    let Some((EntityId(entity), moves)) = head_moved(point) else { return HookOutcome::Continue };
+    let (EntityId(entity), moves) = match head_moved(point) {
+        HeadMove::NoHead => return HookOutcome::Continue,
+        HeadMove::Unreadable => return HookOutcome::Skip { reason: format!("{}: the hook {} cannot read this call of {} as the form it holds, so it cannot tell whether a sealed note's head would move: the call is not run", words::EDIT_UNREADABLE, crate::HOOK_SEALED_HEAD, point.verb) },
+        HeadMove::Head(entity, moves) => (entity, moves),
+    };
     let sealed = view.get(&hangs_on(kinds::SEAL, entity, "/seal")).is_some();
     match sealed_head_answer(sealed, moves) {
         SealedHeadAnswer::Continue => HookOutcome::Continue,
