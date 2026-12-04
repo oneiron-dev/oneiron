@@ -68,10 +68,13 @@ impl Landed {
     }
 }
 
+/// Reads one document through the act's view: the version of its row and its whole text.
+type Load<'a> = dyn Fn(&RowKey) -> Option<(Id, String)> + 'a;
+
 /// The documents ONE call names. Each is read once, through `load`, however many references name it, and its blocks
 /// are found by their id: a list over a long session costs one read of its document, not one for each reference.
 pub struct Shelf<'a> {
-    load: Box<dyn Fn(&RowKey) -> Option<(Id, String)> + 'a>,
+    load: Box<Load<'a>>,
     held: RefCell<BTreeMap<RowKey, Option<Rc<Landed>>>>,
 }
 

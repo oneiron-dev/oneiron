@@ -227,7 +227,12 @@ impl ClaimWrite<'_> {
             return Err(Refusal::new(words::VALUE_REFUSED, "a ruling has words"));
         }
         self.quoted(&self.shelf(), &args.words, &args.said_in)?;
-        if args.replaces.as_ref().is_some_and(|old| !self.rulings(&args.person).iter().any(|(key, _)| key == old)) {
+        // The ruling to stand in for is read by its key: an add reads no other ruling.
+        let stands_here = |old: &RowKey| {
+            let row = self.memory.read_row(self.view, old).filter(|row| row.kind == kinds::RULING && row.place.is_inside(&self.cx.place));
+            row.and_then(|row| row.read::<RecordBody>()).is_some_and(|body| body.fields.get(PERSON) == Some(&subject_field(&args.person)))
+        };
+        if args.replaces.as_ref().is_some_and(|old| !stands_here(old)) {
             return Err(Refusal::new(words::NO_SUCH_ROW, "the ruling to stand in for is no ruling of this person shown here"));
         }
         let about = args.about.iter().map(Name::as_str).collect::<Vec<_>>().join(" ");
