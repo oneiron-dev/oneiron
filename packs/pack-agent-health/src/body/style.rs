@@ -93,7 +93,9 @@ impl HealthBody {
         }
         if let Some(card) = card.filter(|c| before.as_ref().is_none_or(|b| CardRow { updated_at: b.updated_at, ..c.clone() } != *b)) {
             let draft = Draft::in_form(key, kinds::CARD, cx.place, &card).map_err(|_| unencodable())?;
-            batch = batch.and(core.memory().put_table_row(view, kind(kinds::CARD), &writer, draft, &sources)?);
+            // Its sources are the two rows of each drift, some written by this act: the move reads them in its batch.
+            let beside = core.memory().put_table_row_in_batch(view, kind(kinds::CARD), &writer, draft, &sources, &batch)?;
+            batch = batch.and(beside);
             let done = Answer { output: encode(&out), batch, ..Answer::default() };
             return Ok(done.ending_in(receipts::CARD_OPENED));
         }
