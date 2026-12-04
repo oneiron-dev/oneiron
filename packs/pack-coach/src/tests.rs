@@ -3,6 +3,7 @@
 
 use crate::declaration::{FILES, agent_powers, agent_waiting_for_g30, jobs_waiting_for_g22};
 use crate::{JOBS, PACK, declaration, files, keys, kinds, verbs};
+
 use core_pack_api::decls::grant::powers;
 use core_pack_api::{BodyForm, ContentHash};
 
@@ -55,4 +56,20 @@ fn the_coachs_grant_holds_no_delete_no_admit_and_no_archive() {
     }
     assert!(agent.name.is_under(&PACK));
     assert_eq!(agent.digest(), ContentHash::of(FILES[0].1));
+}
+
+/// The definition a person opens says the truth: it names every power of the Grant asked for the Coach, every job
+/// with its recipe, and every recipe file of the pack.
+#[test]
+fn the_definition_names_every_power_of_the_grant_and_every_jobs_recipe() {
+    let definition = String::from_utf8_lossy(FILES[0].1).into_owned();
+    for power in agent_powers() {
+        assert!(definition.contains(&format!("`{power}`")), "the definition names {power}");
+    }
+    for job in &JOBS {
+        assert!(definition.contains(&format!("the job `{}`: `{}`", job.name, job.recipe)), "the definition names {} with its recipe", job.name);
+    }
+    for (path, _) in FILES.iter().skip(1) {
+        assert!(definition.contains(&format!("`{path}`")), "the definition names {path}");
+    }
 }

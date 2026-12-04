@@ -110,6 +110,8 @@ fn name(value: &'static str) -> Value {
 /// the declaration does not call this. The day G22 lands each job also names the verb it calls and its input:
 /// `dispatch.wake` for the Coach (the agent this pack brings, G30) with the cause "this job's occurrence" and the
 /// recipe `job.recipe` by its pinned hash. A change of a cadence arms its job again from the new value.
+// CHOICE[coach-7]: the audit draw and the closed-form health review are `agent-health`'s own jobs, with no agent woken;
+// `coach.audits` only does the checks that draw asked for (the brief's section 9, against ARCH-0079 `#dreamer`).
 pub fn jobs_waiting_for_g22(mut d: Declaration) -> Declaration {
     d.jobs = JOBS
         .iter()
@@ -138,7 +140,9 @@ pub const AGENT: Name = Name::new("coach.coach");
 /// The powers of the Grant asked for the Coach (the brief's choice 3: the narrower list under the Steward role's name,
 /// not the whole Steward row). `// CHOICE[coach-3]`. Read and derive over the vault, and the crafts' proposing verbs.
 /// "Read" also names each craft's read verb a recipe reads through: a read verb's power is its own name.
-/// NOT here: the class of Settings `engine.controls` (G142: no Grant over a class of keys other packs declare);
+/// NOT here: the class of Settings `engine.controls` (G142: no Grant over a class of keys other packs declare; when it
+/// is, the Coach sets the NORMAL keys of that class in either direction, `// CHOICE[coach-ruling-a]`, and a RISKY one
+/// stays the Owner's);
 /// `skills.admit`, `skills.archive` and every delete (the Coach proposes; sentences 1, 4, 5).
 pub fn agent_powers() -> Vec<Name> {
     vec![
