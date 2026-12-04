@@ -586,8 +586,10 @@ fn grown(mut held: Lineage, arriving: Lineage) -> Lineage {
 /// landed as a new version, or no lineage is held, the row is sealed (by the cause the lineage
 /// carries, else as by a redaction, the seal the Owner opens): the words that landed came from
 /// sources nobody here can prove, and the lineage held, grown by what it carried
-/// (`Lineage::grown_by`), stands sealed. A lineage sealed or joined here is this machine's own: it
-/// is written in the batch.
+/// (`Lineage::grown_by`), stands sealed. Where the row that stands after the unit (the unit's, or
+/// the one held) and the lineage the later stamp picks are of two writes, the two lineages are
+/// joined, so a row never stands beside another write's lineage alone. A lineage sealed or joined
+/// here is this machine's own: it is written in the batch.
 // TRIAL[replica-17]: the lineage travels inside its row's unit; a lineage sealed on arrival is written under this machine's stamp, so lineage rows may differ by machine (ME-7).
 fn take_companion(view: &dyn View, mut taken: Taken, key: &RowKey, row: &Row, landed: bool, cuts: Cuts<'_>) -> Result<Taken, Refusal> {
     if let Some(carried) = row.read::<Lineage>() {
@@ -622,9 +624,24 @@ fn take_companion(view: &dyn View, mut taken: Taken, key: &RowKey, row: &Row, la
             taken.carried.push(Op::Put { key: key.clone(), row: row.clone() });
         }
         Some(held) => {
-            if let Merged::Take(r) = merge_arrival(MergeRule::LaterStamp, key, &held, row)? {
-                taken.batch = taken.batch.expect(key.clone(), Expected::Version(held.version()));
-                taken.carried.push(Op::Put { key: key.clone(), row: r });
+            let later = merge_arrival(MergeRule::LaterStamp, key, &held, row)?;
+            // The row that stands and the lineage the later stamp picks are of two writes (Memory's put again that
+            // adds nothing to its lineage leaves the lineage under its older stamp): neither lineage alone is that
+            // row's, so the two are written joined, the standing row's own as the later write (`Lineage::join`).
+            let crossed = landed != matches!(later, Merged::Take(_));
+            match (later, row.read::<Lineage>().zip(held.read::<Lineage>()).filter(|_| crossed)) {
+                (_, Some((arriving, held_lineage))) => {
+                    let (mut joined, other, place) = if landed { (arriving, held_lineage.clone(), row.place) } else { (held_lineage.clone(), arriving, held.place) };
+                    joined.join(other);
+                    if joined != held_lineage {
+                        taken.batch = expect_as_now(taken.batch, view, key).put(Draft::of(key.clone(), row.kind.clone(), place, &joined));
+                    }
+                }
+                (Merged::Take(r), None) => {
+                    taken.batch = taken.batch.expect(key.clone(), Expected::Version(held.version()));
+                    taken.carried.push(Op::Put { key: key.clone(), row: r });
+                }
+                _ => {}
             }
         }
     }

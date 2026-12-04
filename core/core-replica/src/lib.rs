@@ -97,6 +97,8 @@ mod bytes_tests;
 mod merge_ring_tests;
 #[cfg(test)]
 mod opened_one_row_tests;
+#[cfg(test)]
+mod lineage_of_two_writes_tests;
 
 pub use residence::{RESIDENCE_LEVELS, ResidenceLevelRow, level_row, residence_level};
 
