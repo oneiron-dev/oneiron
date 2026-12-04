@@ -97,7 +97,7 @@ struct Taught {
     measures: Vec<RunMeasure>,
 }
 
-fn bytes<T: Serialize>(value: &T) -> Vec<u8> {
+pub fn bytes<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("plain data")
 }
 

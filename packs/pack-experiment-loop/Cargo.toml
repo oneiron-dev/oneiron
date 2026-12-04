@@ -29,6 +29,8 @@ core-pack = { workspace = true }
 core-vault = { workspace = true }
 proofs-test-client = { path = "../../proofs/proofs-test-client" }
 pack-tasks = { path = "../pack-tasks" }
+# The real pack `model`'s published names, against which the loop's copies of two of its verbs are pinned.
+pack-model-routing = { path = "../pack-model-routing" }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
 
