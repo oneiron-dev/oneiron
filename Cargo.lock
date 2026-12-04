@@ -2447,6 +2447,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "leaf-temporal"
+version = "0.0.1"
+dependencies = [
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"

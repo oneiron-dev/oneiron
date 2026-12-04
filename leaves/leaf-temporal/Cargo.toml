@@ -1,0 +1,20 @@
+[package]
+name = "leaf-temporal"
+description = "The temporal phrase reader: finds `last 2 weeks`, `3 days ago`, `next monday` in a query or in running text, with each phrase's byte span, and resolves it to an inclusive Unix-second range against a moment, a zone offset and a first day of the week that the caller hands in. Reads no clock. Ported from the old engine's contracts crate (temporal.rs). Names no crate of the workspace."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Layer `values`, not `leaf`: it holds values and pure functions over text and names no crate of the workspace, so
+# `core-pack-api` (a crate of values) may re-export it and a pack reaches it through its one seam (check_order rules 3, 6).
+[package.metadata.order]
+layer = "values"
+
+[lib]
+doctest = false
+
+[dependencies]
+serde = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
