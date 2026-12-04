@@ -102,10 +102,10 @@ fn change() -> impl Strategy<Value = PathChange> {
 }
 
 proptest! {
-    /// FIX 3520: a path saved under the area's change is never read back or written again, and every other
-    /// changed path is, once.
+    /// The save's plan: a path saved under the area's change is never read back or written again, and every other
+    /// changed path is, once. (Not the old FIX 3520, which erases an actor from forks: not carried, see NOTES.md.)
     #[test]
-    fn fix_3520_a_repeated_save_writes_no_second_fork_for_a_saved_path(changed in prop::collection::vec((path(), change()), 0..12), saved in prop::collection::vec(path(), 0..4)) {
+    fn a_repeated_save_plans_no_second_fork_for_a_saved_path(changed in prop::collection::vec((path(), change()), 0..12), saved in prop::collection::vec(path(), 0..4)) {
         let changed: Vec<ChangedPath> = changed.into_iter().map(|(path, change)| ChangedPath { path, change }).collect();
         let planned = plan(&changed, &saved).expect("paths inside the repository");
         let written: Vec<&String> = planned.read_back.iter().chain(&planned.removed).collect();

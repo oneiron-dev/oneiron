@@ -39,8 +39,10 @@ The spine (the declaration, the body, the job, the work and the tests through th
   138 to 183): the new form has no task class; the area's form is the Setting `workspace.form` (`files` or `git`) and
   a git checkout's depth is the filler `git-bridge`'s; (5) `thiserror`: a Display by hand with the same texts;
   (6) the wire form: the old adjacent `kind`/`value` tags of `EnvValue` and `KnowledgeInput` are plain serde enums,
-  encoded by postcard | added: the ceilings, one linear pass before the rest, the refusal `OverCeiling { what,
-  ceiling }` names which.
+  encoded by postcard | added, NEW (the old route has none of them and took a blueprint of any size): the six
+  ceilings above are bounds of THIS parser (a parser's bound, the design's part 5 "Not limits"), checked in one linear
+  pass before the rest; the refusal `OverCeiling { what, ceiling }` names which. A blueprint the old code took over
+  one of them is refused here. No verb reads a blueprint yet (`workspace.blueprint` is not declared).
 - `src/teardown.rs` | PORTED FROM `CK/lease/teardown.rs` lines 42 to 113 (the decision; lines 1 to 41, the steps
   around it, are the spine's), with the values it reads from `crates/oneiron/src/store/checkout_lease.rs`
   (`PushedHeadReceipt`, `CheckoutRetainReason`, `CheckoutTeardownInspection`, `TeardownReceiptMatch`) and

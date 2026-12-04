@@ -1,7 +1,7 @@
 //! The plan of a save, on values (`CV/fork.rs`, REWRITE): which paths of an area become forks under its ONE change.
 //!
 //! The old fork table kept one fork per file with a revision count and wrote a second save into the same fork
-//! (FIX 3520: a repeat names the same change and writes no second fork). Here a path already saved under the
+//! (the brief: a repeated save names the same change and writes no second fork). Here a path already saved under the
 //! area's change is not read back again; every path a filler names must lie inside the repository (the one
 //! containment grammar, `RepoRelativePath`), else the whole answer is refused: a filler names no path outside.
 

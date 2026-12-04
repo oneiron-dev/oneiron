@@ -1,4 +1,4 @@
-# pack-code-workspace (`workspace`): notes of the first build
+# pack-code-workspace (`workspace`): notes of the first build and of the mend run
 
 ## The three numbers
 - SMALL CODE: this build added 861 lines of Rust, tests apart (body 366, forms 195, declaration 85, leaned forms 53,
@@ -22,23 +22,31 @@ holds the repository, the commit it was opened at, its form (`files`, `git`), th
 try it goes on from, its state (`Filling`, `Ready`, `Saving`, `Kept { why }`, `Closed`, `Dropped`), the ONE change its
 saves write under, the paths saved, the paths a drop would lose, and the machine (`None` until G38/G13).
 The pack keeps no holder, fence number or clock: who holds an area is the open try of its task, read from `tasks.get`
-in every act that needs it (as `merge-queue` reads a hold's try). A try named in the input proves nothing: open and
-adopt take the try that `tasks` says the CALLER holds; save and close let only that try's holder through.
+in every act that needs it (as `merge-queue` reads a hold's try). The act's context names no try (CWS-N2), so save,
+close and adopt take the try the caller acts as (`acting_as`) as the CALLER'S WORD: refused unless it is the area's
+try (for adopt: a NEW try), the open try of the task, and held by this caller. The word alone proves nothing: a run
+that names ANOTHER of its own person's open tries is not told apart from that try until the core names the try.
+An area is opened at its repository's place or inside it (`workspace.outside_the_repository` otherwise): the job
+reads a task's try at the row's place, and the Gate refuses its act any other (`gate.outside_the_place`). The open
+reads the commit's tree with `code.read` in the caller's own act: a commit not of the repository, or not readable
+by the caller, is `workspace.not_there`; `LayRequest` carries the holder for the filler's read.
 
 ## The gate, sentence by sentence (the brief, section 6)
 | sentence | state | test or need |
 |---|---|---|
 | 6.1 open at a commit of three files: the files in the folder, the row ready | NOT PASSED | G38 (no filler of plain files; the real port answers `gate.not_a_filler`) |
 | 6.2 change one file, end the try: a fork under one change, the folder gone, no pointer moved | NOT PASSED | G38 (the folder), G37 of `code` (a file is no document: no fork), G89 (the save at the try's end) |
-| 6.3 stop between save and delete: after a reopen and a tick the salvage deletes the folder, no second fork | NOT PASSED | G38 (the folder); the state logic as far as rows carry it: `sentence_6_an_area_whose_save_cannot_be_done_is_kept_with_the_reason_and_no_move_of_the_packs_own_deletes_it` (reopen, two salvages, the row unchanged) and the property `fix_3520_a_repeated_save_writes_no_second_fork_for_a_saved_path` |
+| 6.3 stop between save and delete: after a reopen and a tick the salvage deletes the folder, no second fork | NOT PASSED | G38 (the folder); the state logic as far as rows carry it: `sentence_6_an_area_whose_save_cannot_be_done_is_kept_with_the_reason_and_no_move_of_the_packs_own_deletes_it` (reopen, two salvages, the row unchanged) and the property `a_repeated_save_plans_no_second_fork_for_a_saved_path` (the plan's dedup only; the old FIX 3520, the erase of an actor from forks, is not carried) |
 | 6.4 the fill lays only what the holder may see | NOT PASSED | G38 |
 | 6.4 a reader who may not read the repository's project gets no area from `workspace.list` | PASSED | `sentence_4_a_reader_who_may_not_read_the_repositorys_project_gets_no_area_from_workspace_list` |
-| 6.4 a second try that saves an area it does not hold gets `workspace.held_by_another` | PASSED | `sentence_4_a_second_try_that_calls_workspace_save_on_an_area_it_does_not_hold_gets_workspace_held_by_another` |
+| 6.4 the open checks the commit against the repository and the holder's read | PASSED (the check) | `sentence_4_an_open_that_names_a_commit_of_a_repository_the_holder_may_not_read_is_refused_and_writes_no_area`; the fill's own read through the holder's view: G38 |
+| 6.4 a second try that saves an area it does not hold gets `workspace.held_by_another` | PART (CWS-N2) | proved for two persons, `sentence_4_a_second_try_that_calls_workspace_save_on_an_area_it_does_not_hold_gets_workspace_held_by_another`, and for one person's honest second try, `sentence_4_one_person_with_two_tries_whose_second_try_saves_naming_itself_gets_workspace_held_by_another`; a run that names another of its own person's tries is not told apart before CWS-N2 |
 | 6.5 erase one source file: its bytes gone from every folder | NOT PASSED | G38 |
 | 6.6 a save that cannot be done keeps the area with the reason; no move of the pack's own deletes it | PASSED (rows) | `sentence_6_an_area_whose_save_cannot_be_done_is_kept_with_the_reason_and_no_move_of_the_packs_own_deletes_it`; the folder itself: G38 |
-| 6.6 `workspace.drop` asks, and its receipt names the files lost | PART | `sentence_6_workspace_drop_is_given_by_name_and_its_receipt_names_what_would_be_lost_as_far_as_rows_can_name_it`: the drop is class `delete_items`, `OneWay`, in no preset; the Owner's own drop goes without an ask by the shipped table, and no test gives a member the power by hand, so the ASK is proved by the declaration only; the files are `Lost::NotKnown` until a filler names them (G38) |
+| 6.6 `workspace.drop` asks, and its receipt names the files lost | PASSED as far as rows name the loss | `sentence_6_a_members_workspace_drop_asks_and_the_area_goes_only_after_the_yes` (a member given the power by `Vault::give`: held for Check-in's ask of `delete_items`; after the no the area stays kept, after the yes it is dropped); `sentence_6_workspace_drop_is_given_by_name_and_its_receipt_names_what_would_be_lost_as_far_as_rows_can_name_it`; the drop declares `Loss::DataWithNoCopy` (unit test); a save that stops with no fresh list leaves none (`a_save_that_stops_with_no_fresh_list_leaves_no_older_list_of_unsaved_paths`); the files are `Lost::NotKnown` until a filler names them (G38) |
+| 6.6 a live area is never kept for a drop | PASSED (rows) | `sentence_6_an_area_whose_task_is_outside_the_repositorys_project_is_never_opened_and_a_live_area_is_not_kept` |
 | 6.7 a blueprint's command and the language server behind the fence | NOT PASSED | G23 (and G179 for the server); `workspace.service.ask` and `workspace.blueprint.set` are not declared |
-| 6.8 `workspace.adopt` names the try it goes on from; a late save of the old holder is refused | PASSED | `sentence_8_workspace_adopt_a_new_try_takes_a_kept_area_and_names_the_try_it_goes_on_from_and_a_late_save_of_the_old_holder_is_refused` |
+| 6.8 `workspace.adopt` names the try it goes on from; a late save of the old holder is refused | PART (CWS-N2) | proved for two persons, `sentence_8_workspace_adopt_a_new_try_takes_a_kept_area_and_names_the_try_it_goes_on_from_and_a_late_save_of_the_old_holder_is_refused`, and for one person's honest stale run, `sentence_8_after_one_persons_new_try_adopts_the_area_a_late_save_naming_the_old_try_is_refused`; a stale run that names its person's NEW try is not told apart before CWS-N2 |
 
 The four every pack owes: installed and used with no step by hand (every test's set-up: `install` and ticks only);
 close, reopen and tick (6.6's test); a second reader (6.4's list test: a member of another project at their place,
@@ -62,7 +70,10 @@ and the unsaved paths. A refusal of the filler or of `code` keeps the area with 
 - CHOICE[CWS-10]: `workspace.salvage.every` is a cadence map, every 60,000 ms by default: the brief's "0: only when the
   machine starts" cannot be declared (a cadence of 0 is refused, `schedule.never_fires`; CWS-N1). The old code had no
   cadence; this number is the pack's and a key.
-- The salvage reads `workspace.at_end` at the vault alone (only the job reads it). `keep` keeps an area whose try ended
+- The salvage reads `workspace.at_end` at the vault alone (only the job reads it). The brief offers it at a project too;
+  the core can offer a key at a project (`workspace.form` is), but the job's one act reads Settings at the vault, so a
+  project's value would be offered and never read: it stays at the vault until a job reads at an area's place.
+- `workspace.disk.share` is NOT declared: no verb reads a disk until G38. The salvage's cadence stays 60 s (CWS-N1). `keep` keeps an area whose try ended
   with the reason `workspace.at_end`.
 - An area whose task the salvage's own act cannot read (erased, out of reach) is kept with `workspace.no_open_try`:
   nobody could hold it again, and a drop or an adopt must reach it. A call of `workspace.salvage` by hand (its power
@@ -101,7 +112,11 @@ pack switched off). The Gate keeps the answers of `workspace.open`, `adopt`, `sa
 - `workspace.service.ask` (G23, G179), `workspace.blueprint.set` and the kind `workspace.blueprint` (its pure rules are
   ported; the row and the verb are the next run's), the kind `workspace.service`, the key `workspace.disk.share` (G38:
   no code reads a disk) and the word `workspace.disk_full`'s answer.
-- `workspace.open` does not check that the commit is one of the repository's (the filler's lay would refuse it).
+- A save after a failed outer batch can open a second change for one area: `code.change.open` takes no id (its record
+  is made from the inner act), `InnerCall::DoneNotAtHand` carries no answer, and no filler in the base host reaches the
+  call to prove a mend. A save after the change was withdrawn goes on under it (same reason: no filler reaches it).
+- The close's undo is the brief's `workspace.open`: it gives back a NEW area at the same commit, never the closed row;
+  a close of an area whose save could not be done does not close it: it is kept with the reason, so a close loses nothing.
 
 ## Names other packs lean on
 The port `workspace.form` and its three members, the verbs and the row: NAMES.md of this run (the job folder), the

@@ -172,7 +172,7 @@ pub enum AreaState {
     Filling,
     /// The filler laid the version.
     Ready,
-    /// A save began under `AreaRow::change` and has not ended: a repeat goes on under the same change (FIX 3520).
+    /// A save began under `AreaRow::change` and has not ended: a repeat goes on under the same change.
     Saving,
     /// Kept with the reason, a declared word (a refusal's word, or `workspace.at_end`). No move of the pack's own
     /// deletes a kept area; `workspace.adopt` takes it, `workspace.drop` deletes it after Check-in's ask.

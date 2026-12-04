@@ -91,7 +91,7 @@ pub(crate) fn keep(area: &mut AreaRow, why: &Name, unsaved: Option<Vec<String>>)
 }
 
 /// How a save ended. `Stopped`: the reason word, and the paths left unsaved as far as the filler named them; a
-/// change it opened stays in the row, and a repeat goes on under it (FIX 3520).
+/// change it opened stays in the row, and a repeat goes on under it.
 enum SaveEnd {
     Saved,
     Stopped { why: Name, unsaved: Option<Vec<String>> },
@@ -303,7 +303,7 @@ impl Act<'_> {
             area.unsaved = None;
             return SaveEnd::Saved;
         }
-        // The ONE change every save of this area writes under: a repeat names the same change (FIX 3520).
+        // The ONE change every save of this area writes under: a repeat names the same change.
         if area.change.is_none() {
             let frame = ActInput { place: Some(self.cx.place), args: encode(&ChangeOpenArgs { repository: area.repository, base: area.commit, intent: CHANGE_INTENT.to_owned() }), ..ActInput::default() };
             match self.core.call_verb(&CODE_CHANGE_OPEN, &encode(&frame)) {
