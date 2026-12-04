@@ -107,7 +107,9 @@ pub struct FolderDelta {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FolderEnded {
     /// The paths the holder changed or added whose bytes the Store keeps nowhere (no row uses
-    /// them, no act holds them staged): lost with this end. A save bound before the end loses none.
+    /// them, no act holds them staged): lost with this end. A save bound before the end loses
+    /// none. What goes with an erased row (its file, a copy of its bytes, a new file of an
+    /// erased lease's own row) is erased, and not named.
     pub lost: Vec<String>,
     /// Set when the folder could not be read in full: what it lost is not named, for this reason.
     pub not_read: Option<String>,
