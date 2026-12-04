@@ -196,3 +196,24 @@ fn a_project_member_who_reads_the_repository_is_told_the_commit_and_its_message_
     let her = ada.person.id();
     assert_eq!((told(None), told(Some(bea.key)), told(Some(ada.key))), (Some(her), None, None), "the Owner; another member; the writer herself");
 }
+
+/// The chain's ceiling is none by default, and a walk still ends: two commit rows changed below the Gate to name
+/// each other as parents (what another machine's rows could say too) end every walk with an answer.
+#[test]
+fn with_no_ceiling_a_chain_whose_rows_name_a_cycle_ends_the_walk_of_a_revert_of_the_versions_of_a_verify_and_of_a_blame() {
+    let mut vault = owed::vault_with_artifacts();
+    let repository = repository(&mut vault);
+    let first = commit(&mut vault, repository, None, "first", &[("a.txt", "one")]);
+    let second = commit(&mut vault, repository, Some(first), "second", &[("a.txt", "two")]);
+    let other = commit(&mut vault, repository, None, "other", &[("b.txt", "other")]);
+    advance(&mut vault, repository, POINTER_HEAD, None, second);
+    gate::change_a_commit_below_the_gate(&mut vault, first, |changed| drop(changed.fields.insert("parent".to_owned(), pack_code_history::rows::id_text(second))));
+
+    // `other` is no ancestor of `second`: the walk meets `second` again and ends.
+    assert_eq!(word(asked(&mut vault, verbs::REVERT, &RevertArgs { repository, parent: second, to: other })), words::INVALID);
+    assert_eq!(word(asked(&mut vault, verbs::VERIFY, &VerifyArgs { repository, head: second })), words::FOLD_DIFFERS);
+    let asked_for = reads::ArtifactAsked { artifact: core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, repository) };
+    assert_eq!(word(vault.owner_answer(pack_artifacts::verbs::VERSIONS, &asked_for, home())), words::FOLD_DIFFERS);
+    let blamed: Vec<UnitBlame> = call(&mut vault, verbs::BLAME, &BlameArgs { repository, at: second, path: None });
+    assert_eq!(blamed.iter().map(|blame| blame.commit).collect::<Vec<_>>(), [second], "the blame ends where it meets a commit again");
+}

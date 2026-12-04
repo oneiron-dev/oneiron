@@ -53,6 +53,11 @@ fn of_two_advances_from_one_old_value_one_lands_naming_both_commits_the_other_an
 
 /// One commit row changed below the Gate: its message, with every stored hash left as it was.
 pub fn change_a_commits_message_below_the_gate(vault: &mut Vault, commit: Id) {
+    change_a_commit_below_the_gate(vault, commit, |changed| changed.text.push_str(", rewritten"));
+}
+
+/// One commit row changed below the Gate, as `change` says.
+pub fn change_a_commit_below_the_gate(vault: &mut Vault, commit: Id, change: impl FnOnce(&mut RecordBody)) {
     vault.close();
     {
         // The Store's folder opened with the machine's own keystore, as the host opens it: no verb is in the way.
@@ -62,7 +67,7 @@ pub fn change_a_commits_message_below_the_gate(vault: &mut Vault, commit: Id) {
         let key = record_key(RecordId(commit));
         let row = store.snapshot().get(&key).expect("the commit's row is stored");
         let mut changed: RecordBody = row.read().expect("a record");
-        changed.text.push_str(", rewritten");
+        change(&mut changed);
         let draft = Draft::new(key, row.kind.clone(), row.place, postcard::to_allocvec(&changed).expect("plain data"));
         write.apply(Change::from_batch(Batch::new().put(draft), &row.stamp)).expect("the row is written below the Gate");
     }

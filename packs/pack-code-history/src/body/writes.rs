@@ -162,16 +162,17 @@ impl Act<'_> {
         let parent = at.commit(args.repository, args.parent)?;
         let to = at.commit(args.repository, args.to)?;
         // The old rule: a revert names its parent or an ancestor of it.
-        let (mut walk, mut steps, ceiling) = (Some(parent.id), 0, at.chain_ceiling());
-        while let Some(commit) = walk.filter(|commit| *commit != to.id) {
-            steps += 1;
+        // With no ceiling the walk still ends: a commit met twice ends it (rows changed below the Gate, or another
+        // machine's, can name each other as parents).
+        let (mut walk, mut walked, ceiling) = (Some(parent.id), BTreeSet::new(), at.chain_ceiling());
+        while let Some(commit) = walk.filter(|commit| *commit != to.id && walked.insert(*commit)) {
             // A walk cut short does not say "no ancestor": the word is the ceiling's own.
-            if steps > ceiling {
+            if walked.len() > ceiling {
                 return Err(at.chain_too_long());
             }
             walk = at.commit_of_any(commit).and_then(|commit| commit.stored.parent);
         }
-        if walk.is_none() {
+        if walk != Some(to.id) {
             return Err(Refusal::new(words::INVALID, "a revert names its parent or an ancestor of it"));
         }
         let message = format!("revert to {}", to.id.to_hex());

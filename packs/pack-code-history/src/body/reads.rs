@@ -226,11 +226,15 @@ impl Act<'_> {
         let name = at.row(&artifact, &kinds::REPOSITORY).and_then(|row| row.read::<EntityBody>()).ok_or_else(|| not_there("the repository"))?.label;
         let mut chain = Vec::new();
         let mut next = at.pointer(repository, POINTER_HEAD).map(|(_, seen)| seen.to);
-        let ceiling = at.chain_ceiling();
+        let (ceiling, mut walked) = (at.chain_ceiling(), HashSet::new());
         while let Some(commit) = next.and_then(|id| at.commit(repository, id).ok()) {
             // Versions are numbered from the oldest: a walk cut short would number them wrongly.
             if chain.len() >= ceiling {
                 return Err(at.chain_too_long());
+            }
+            // With no ceiling the walk still ends: a commit met twice is a chain that does not fold.
+            if !walked.insert(commit.id) {
+                return Err(Refusal::new(words::FOLD_DIFFERS, "the chain under head names a commit twice"));
             }
             next = commit.stored.parent;
             chain.push(commit);
