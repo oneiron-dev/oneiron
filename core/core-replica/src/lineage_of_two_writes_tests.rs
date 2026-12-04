@@ -1,7 +1,7 @@
-//! A row and its lineage are merged each by its own later stamp. Memory's put again that adds nothing to a row's
-//! lineage (need HEALTH-PUT-AGAIN) writes the row under a new stamp and leaves the lineage under its older one; where
-//! that row meets another machine's write of the same row, the row that stands is never left beside the other
-//! write's lineage alone: the two lineages are joined, so an erase of any source of the words that stand takes it.
+//! Memory's put again that adds nothing to a row's lineage (need HEALTH-PUT-AGAIN) writes the row under a new stamp
+//! and leaves the lineage under its older one; where that row meets another machine's write of the same row, the row
+//! that stands is never left beside the other write's lineage alone: the lineage beside it is its own write's,
+//! whatever the two stamps say, so an erase of any source of the words that stand takes it.
 
 use crate::behind::units_for_peer;
 use crate::tests::{Copy, NOTE, Vault, memo, mid, note_key, pack_kinds, world};
@@ -22,8 +22,8 @@ fn put_card(c: &mut Copy, at: u64, shown: &dyn Fn(&RowKey) -> bool, from: &[RowK
 
 /// A and B hold the card written from S and U. B writes it again from N alone (its lineage is N's); A writes it
 /// again, later, from S by an act not shown U (the write adds nothing to its lineage, which keeps its older stamp).
-/// They exchange in the order given. On both the row that stands is A's, and the erase of S, which its words came
-/// from, takes it.
+/// They exchange in the order given. On both the row that stands is A's, beside A's lineage: the two machines name
+/// the same sources, N (which only B's replaced write named) is not one of them, and the erase of S takes the card.
 fn two_writes_meet(a_first: bool) {
     let v = Vault::of(&["a", "b"]);
     let (mut a, mut b) = (Copy::new("a", true, true), Copy::new("b", true, true));
@@ -55,7 +55,10 @@ fn two_writes_meet(a_first: bool) {
         let lineage = lineage_of(&view, &note_key("card")).expect("the card's lineage");
         assert!([&s, &u].iter().all(|key| lineage.sources.contains_key(*key)), "on {name} the lineage names what A's words came from: {lineage:?}");
         assert!(erase_statement(&view, &s).keys().contains(&note_key("card")), "on {name} the erase of S takes the card");
+        assert!(!lineage.sources.contains_key(&n), "on {name} N, which only B's replaced write named, is no source: {lineage:?}");
     }
+    let sources = |c: &Copy| lineage_of(&c.view(), &note_key("card")).map(|l| l.sources);
+    assert_eq!(sources(&a), sources(&b), "the two machines name the same sources");
 }
 
 #[test]
