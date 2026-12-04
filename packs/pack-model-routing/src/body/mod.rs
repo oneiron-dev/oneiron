@@ -102,7 +102,7 @@ fn encode<T: Serialize>(value: &T) -> Vec<u8> {
 /// for the model it was asked for (`wire_model`) is no other model; a blank word is no name. A name a receipt
 /// cannot carry (empty, or over `MODEL_NAME_BYTES`) never costs the answer: the model asked is then not named,
 /// and a longer name the provider said is cut to the bound.
-fn served_by(answer: Answer, model: &str, wire_model: &str, said: Option<&str>) -> Answer {
+pub(crate) fn served_by(answer: Answer, model: &str, wire_model: &str, said: Option<&str>) -> Answer {
     if model.trim().is_empty() || model.len() > MODEL_NAME_BYTES {
         return answer;
     }

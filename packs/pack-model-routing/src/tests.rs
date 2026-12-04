@@ -337,3 +337,25 @@ fn unable_has_eleven_variants_in_the_published_order_and_an_offer_that_is_not_ma
     assert_eq!(stored(false), as_its_offer, "the stored bytes of a row with no mark are those of the six-field offer");
     assert_ne!(stored(true), as_its_offer);
 }
+
+// Need N4: the Gate refuses a WHOLE act whose model name is blank or over its bound (`gate.model_name_out_of_bounds`).
+// A served answer must never be lost to that: a name the receipt cannot carry is left out or cut, never handed on;
+// the provider's own name for the model it was asked for is no switch.
+#[test]
+fn a_served_answer_names_only_what_a_receipt_can_carry_and_the_providers_own_name_for_the_model_asked_is_no_switch() {
+    use core_pack_api::Answer;
+    use core_pack_api::body::MODEL_NAME_BYTES;
+    let named = |model: &str, said: Option<&str>| crate::body::served_by(Answer::default(), model, "wire-m", said).served_by_model;
+    let pair = |model: &str, said: Option<&str>| Some((model.to_string(), said.map(str::to_string)));
+    assert_eq!(named("fam/m@1", Some("fam/other@2")), pair("fam/m@1", Some("fam/other@2")), "a switch is named");
+    for same in ["fam/m@1", "wire-m", " wire-m ", "", "   "] {
+        assert_eq!(named("fam/m@1", Some(same)), pair("fam/m@1", None), "{same:?} names no other model");
+    }
+    let long = "é".repeat(MODEL_NAME_BYTES);
+    let (_, cut) = named("fam/m@1", Some(&long)).expect("the model asked is named");
+    let cut = cut.expect("a long name the provider said is kept, cut");
+    assert!(cut.len() <= MODEL_NAME_BYTES && long.starts_with(&cut), "cut on a character's edge to the bound: {} bytes", cut.len());
+    for unfit in [String::new(), " ".to_string(), "m".repeat(MODEL_NAME_BYTES + 1)] {
+        assert_eq!(named(&unfit, Some("fam/other@2")), None, "a model id a receipt cannot carry names nothing, and the answer stands");
+    }
+}
