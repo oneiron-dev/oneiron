@@ -5,6 +5,7 @@
 //! what is indexed, what an erase takes, what a reader is shown) stays in `core-memory`; a pack's body reaches
 //! those rules only through [`MemoryCalls`], which the Gate hands it and Memory implements.
 
+use crate::document::{DocumentId, DocumentRead, TextChange, Version};
 use crate::scope::{Moment, Place, Window};
 use crate::store::{Batch, Draft, KindDecl, Row, RowKey, View};
 use core_base::fingerprint::Id;
@@ -645,6 +646,49 @@ pub trait MemoryCalls {
     }
     /// The one plain search over the index rows the view gives, each hit read back through the view.
     fn plain_search(&self, view: &dyn View, query: &Query) -> Vec<Found>;
+    /// Need G37: the text document `document` at the version `at` (`None`: as it stands now), with the version read
+    /// and the place of each character. `None`, one answer for all of these: the entity is not there, withheld or not
+    /// shown; an operation of the version is not shown to the act's reader (one hidden operation withholds the read
+    /// whole, as [`MemoryCalls::read_document`] does); an operation of the version is gone (erased, or never of this
+    /// entity): an erased version is missing, never read without the operation. It can NOT reach: an operation of
+    /// another entity, a word an erase emptied, the writer or the sources of an operation. A Memory that reads no
+    /// document answers `None`.
+    fn read_at(&self, _view: &dyn View, _document: DocumentId, _at: Option<&Version>) -> Option<DocumentRead> {
+        None
+    }
+    /// Need G37: [`MemoryCalls::read_at`] for many documents through the ONE view of the act, so every answer is of
+    /// the same moment (a pin of many files); one answer per pair, in order, `None` where that one is missing. It
+    /// reaches nothing `read_at` does not reach.
+    fn read_many_at(&self, view: &dyn View, at: &[(DocumentId, Option<Version>)]) -> Vec<Option<DocumentRead>> {
+        at.iter().map(|(document, version)| self.read_at(view, *document, version.as_ref())).collect()
+    }
+    /// Need G37: one operation on `document` that makes `changes` (each between two cursors of a read at `at`) on the
+    /// version `at`, written by `cx`'s writer with `source`: the operation's row, its lineage (its entity and
+    /// `written_from`) and the entity's index entry, in one batch; the answer is the document's version after it.
+    /// An edit at an older version than the line's newest lands beside the later operations and the ONE fold joins
+    /// them. Refused: an entity the reader is not shown, a version or a cursor the reader is not given
+    /// (`memory.not_shown`), a fork that is not open, a kind whose shape is not an entity with a text document. It
+    /// can NOT reach: another entity's document, a word an erase emptied, a row of another kind than `kind` (the Gate
+    /// judges the kind). A Memory that does not make it: `memory.move_not_made`.
+    fn edit(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _document: DocumentId, _at: &Version, _changes: Vec<TextChange>, _source: Source, _written_from: &[RowKey]) -> Result<(Version, Batch), Refusal> {
+        move_not_made("edit")
+    }
+    /// Need G37: opens a fork of `document`'s entity that starts at the version `at` of `document`: one operation that
+    /// inserts and deletes nothing, on the new line. The head stays as it is. Refused as [`MemoryCalls::edit`] is, and
+    /// where `at` is missing for the reader (an erased or hidden operation): a fork never brings back what a read at
+    /// `at` would not give. It can NOT reach more than a read at `at`.
+    fn fork_at(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _document: DocumentId, _at: &Version) -> Result<(DocumentId, Batch), Refusal> {
+        move_not_made("fork_at")
+    }
+    /// Need G37: brings the version `at` of the line `from` into the line `into` of the SAME entity (an accept by
+    /// merge): one operation on `into` whose cause names `into`'s version now and `at`; the ONE fold joins both. Checked
+    /// on the source itself, never on who holds a handle: `at` must be a version of `from` that the reader is given
+    /// whole, and `from` a line of `into`'s entity. Refused: another entity's line (`memory.not_shown`), a version
+    /// with an operation that is erased or not shown. It can NOT reach: a word an erase emptied, a line of another
+    /// entity, a row of another kind than `kind`.
+    fn import(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _into: DocumentId, _from: DocumentId, _at: &Version) -> Result<(Version, Batch), Refusal> {
+        move_not_made("import")
+    }
 }
 
 #[cfg(test)]
