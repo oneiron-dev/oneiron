@@ -111,6 +111,34 @@ def graph_of(metadata):
     return layers, deps, folders, set(canaries)
 
 
+def build_selection(names, metadata):
+    """The members one build selects for the tests of `names` (which alone run), sorted.
+
+    Cargo unifies features over the members ONE command selects. So the build and the doc tests select, beside
+    `names`: every member that turns a feature of another member on when that member is built (core-gate-tests turns
+    on the feature of core-gate that opens its steps to those tests), and the member named by `unify_features_with`
+    in the root manifest's `[workspace.metadata.tests]`, which names the outside crates with the workspace's features
+    (tools/workspace_hack.py).
+    Left out, a selection builds those crates again in another variant than `cargo test --workspace` and the other
+    selections do, and every crate above them with it: measured on the builders' host, the doc tests of a change below
+    the Gate built core-gate and every crate above it a second time in the same run.
+    """
+    pkgs = {p["name"]: p for p in metadata["packages"]}
+    unifier = ((metadata.get("metadata") or {}).get("tests") or {}).get("unify_features_with")
+    chosen = set(names) | ({unifier} if unifier in pkgs else set())
+    while True:
+        built, todo = set(chosen), [d["name"] for n in chosen for d in pkgs[n]["dependencies"] if d["name"] in pkgs]
+        while todo:  # the members it builds: every dependency of a chosen one, then normal and build ones below
+            n = todo.pop()
+            if n not in built:
+                built.add(n)
+                todo += [d["name"] for d in pkgs[n]["dependencies"] if d["name"] in pkgs and d.get("kind") != "dev"]
+        more = {n for n, p in pkgs.items() if n not in chosen and any(d["name"] in built and d.get("features") for d in p["dependencies"])}
+        if not more:
+            return sorted(chosen)
+        chosen |= more
+
+
 ROOT_FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml")  # at the root: a change of one rebuilds every member
 RAN = "members run:"
 
@@ -291,20 +319,26 @@ def run_build(ws, names):
     return p.wait(), "".join(said), json_lines
 
 
-def run_tests(ws, names, targets, packages, jobs):
-    """Builds once, then runs the test programs and the doc tests of `names`; (exit code, the output, seconds)."""
-    with_docs = [n for n in names if any(t.endswith("[doc]") for t in targets[n])]
-    print("$ " + " ".join(build_command(names)))
-    print(f"$ then the test programs it built, {jobs} at a time" + (", and " + " ".join(doc_command(with_docs)) if with_docs else ""))
+def run_tests(ws, names, targets, metadata, jobs):
+    """Builds once, then runs the test programs and the doc tests of `names`; (exit code, the output, seconds).
+
+    The build and the doc tests select `build_selection(names, metadata)`; the doc tests run only when one of `names`
+    has doc tests, and the members added to the selection have none (doctest = false).
+    """
+    packages = metadata["packages"]
+    selected = build_selection(names, metadata)
+    with_docs = any(t.endswith("[doc]") for n in names for t in targets[n])
+    print("$ " + " ".join(build_command(selected)))
+    print(f"$ then the test programs it built, {jobs} at a time" + (", and " + " ".join(doc_command(selected)) if with_docs else ""))
     print(ran_line(names, targets), flush=True)
     t0 = time.monotonic()
-    code, out, json_lines = run_build(ws, names)
+    code, out, json_lines = run_build(ws, selected)
     built = time.monotonic() - t0
     if code != 0:
         return code, out, built
     programs = programs_built(json_lines, packages, ws, names)
     if with_docs:
-        programs.append({"member": "doc tests", "argv": doc_command(with_docs), "cwd": ws, "first": True})
+        programs.append({"member": "doc tests", "argv": doc_command(selected), "cwd": ws, "first": True})
     code, ran, took = run_side_by_side(programs, jobs)
     seconds = time.monotonic() - t0
     slowest = ", ".join(f"{p['member']} {p['title'].split(' (')[0] if p.get('title') else ''} {s:.1f} s".replace("  ", " ") for s, p in took[:5])
@@ -331,12 +365,12 @@ def after_merge_verdict(out, cargo_code, packs, set_aside=()):
     return code, sorted(tests & set(packs)), sorted(set(set_aside) | (build & set(packs))), not_a_pack
 
 
-def after_merge(ws, layers, targets, packages, jobs):
+def after_merge(ws, layers, targets, metadata, jobs):
     packs = sorted(n for n in layers if layers[n] == "pack")
     no_build, seconds = [], 0.0
     while True:  # a pack that does not compile stops cargo's build: it is set aside and the rest run again
         names = [p for p in packs if p not in no_build]
-        cargo_code, out, s = run_tests(ws, names, targets, packages, jobs) if names else (0, "", 0.0)
+        cargo_code, out, s = run_tests(ws, names, targets, metadata, jobs) if names else (0, "", 0.0)
         seconds += s
         code, failed, now_no_build, not_a_pack = after_merge_verdict(out, cargo_code, packs, no_build)
         if now_no_build == no_build or not_a_pack:
@@ -354,12 +388,12 @@ def after_merge(ws, layers, targets, packages, jobs):
     return code
 
 
-def print_commands(names, targets, jobs):
-    print(" ".join(build_command(names)))
-    print(f"then the test programs it built, {jobs} at a time")
-    with_docs = [n for n in names if any(t.endswith("[doc]") for t in targets[n])]
-    if with_docs:
-        print(" ".join(doc_command(with_docs)))
+def print_commands(names, targets, jobs, metadata):
+    selected = build_selection(names, metadata)
+    print(" ".join(build_command(selected)))
+    print(f"then the test programs it built for {' '.join(names)}, {jobs} at a time")
+    if any(t.endswith("[doc]") for n in names for t in targets[n]):
+        print(" ".join(doc_command(selected)))
     return 0
 
 
@@ -435,6 +469,21 @@ def self_test():
     case("the line of the members run reads back as written", "core-low host",
          members_run(["$ cargo test\n", ran_line(["core-low", "host"], targets) + "\n"]), targets)
     case("a log without that line is a whole workspace's log", "no line", members_run(["test a ... ok\n"]), None)
+
+    # the build selection: the members that turn a feature on, and the member that unifies the outside crates
+    def pkg(name, *deps):
+        return {"name": name, "dependencies": [{"name": d, "kind": k, "features": f} for d, k, f in deps]}
+    md = {"metadata": {"tests": {"unify_features_with": "hack"}}, "packages": [
+        pkg("core-low"), pkg("core-top", ("core-low", None, [])), pkg("hack"),
+        pkg("core-top-tests", ("core-top", "dev", ["opened"]), ("core-low", "dev", [])),
+        pkg("pack-small", ("core-low", None, []), ("core-top", "dev", [])),
+        pkg("tool", ("pack-small", None, []))]}
+    for what, names, want in [
+        ("a member whose tests build the opened crate selects the crate that opens it, and the unifier", ["pack-small"], ["core-top-tests", "hack", "pack-small"]),
+        ("a member below the opened crate selects the unifier alone", ["core-low"], ["core-low", "hack"]),
+        ("a dev-dependency of a member that is not selected is not built: nothing is opened", ["tool"], ["hack", "tool"]),
+    ]:
+        case(what, " ".join(names), build_selection(names, md), want)
 
     # the run side by side: made-up programs, no process
     def program(member, rerun):
@@ -552,8 +601,8 @@ def main(argv):
         if crates or since:
             stop("--after-merge runs every pack's tests: it takes no crate and no --since")
         if "--print" in flags:
-            return print_commands(sorted(n for n in layers if layers[n] == "pack"), targets, jobs)
-        return after_merge(ws, layers, targets, metadata["packages"], jobs)
+            return print_commands(sorted(n for n in layers if layers[n] == "pack"), targets, jobs, metadata)
+        return after_merge(ws, layers, targets, metadata, jobs)
     no_member = [c for c in crates if c not in layers]
     if no_member:
         stop(f"no member of this workspace: {' '.join(no_member)}")
@@ -573,8 +622,8 @@ def main(argv):
     names = tests_reached(changed, deps, layers, canaries, "--every-dependent" in flags)
     print(f"changed: {' '.join(sorted(changed))}")
     if "--print" in flags:
-        return print_commands(names, targets, jobs)
-    code, out, seconds = run_tests(ws, names, targets, metadata["packages"], jobs)
+        return print_commands(names, targets, jobs, metadata)
+    code, out, seconds = run_tests(ws, names, targets, metadata, jobs)
     last_line("the tests this change reaches", names, test_counts(out), seconds)
     if code != 0:
         print(f"FAILED: {' '.join(sorted(set().union(*failed_members(out)))) or 'cargo (see its output above)'}")
