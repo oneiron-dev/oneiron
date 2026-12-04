@@ -27,6 +27,8 @@ pub mod fork_settlement;
 pub mod forms;
 
 #[cfg(test)]
+mod bench;
+#[cfg(test)]
 mod tests;
 
 pub use body::DocumentsBody;

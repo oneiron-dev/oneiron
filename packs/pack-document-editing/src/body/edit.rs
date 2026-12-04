@@ -58,6 +58,10 @@ pub(super) fn edit(act: &Act, args: EditArgs) -> Result<Answer, Refusal> {
     let live = act.text(args.document, None)?;
     let (mut changes, mut taken_out, mut said_new) = (Vec::new(), Vec::new(), Vec::new());
     for AnchoredEdit { placement, anchor, text } in &args.edits {
+        // The old order: the anchor's document first, then its span, then (for a replace) its quote.
+        if anchor.document.entity != args.document.entity {
+            return Err(refusal_of(AnchorRefusal::AnotherDocument));
+        }
         // A cursor that is no character of the live text gives no span: the anchor is detached.
         let detached = || refusal_of(AnchorRefusal::QuotedSpanChanged);
         let span = (live.offset(&anchor.from).ok_or_else(detached)?, live.offset(&anchor.to).ok_or_else(detached)?);

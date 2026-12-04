@@ -145,14 +145,14 @@ impl Act<'_> {
     /// entity's OWN kind (another pack's), named by its row. The core judges whether that kind holds a text
     /// document and whether this act may write it; this body trusts neither.
     pub fn entity(&self, entity: EntityId) -> Result<(Place, KindDecl), Refusal> {
-        let row = self.view.get(&entity_key(entity)).ok_or_else(not_shown)?;
+        let row = self.view.get(&entity_key(entity)).ok_or_else(|| Refusal::new(words::NOT_SHOWN, "no such entity is shown to this act"))?;
         let kind = KindDecl::new(row.kind.clone(), TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
         Ok((row.place, kind))
     }
 
     /// A read of the core's text layer; one answer where it gives nothing.
     pub fn text(&self, document: DocumentId, at: Option<&Version>) -> Result<DocumentRead, Refusal> {
-        self.memory.read_at(self.view, document, at).ok_or_else(not_shown)
+        self.memory.read_at(self.view, document, at).ok_or_else(|| Refusal::new(words::NOT_SHOWN, "the core's text layer gives this act no read of that document at that version"))
     }
 
     /// The fork's row, for a line that is a fork and whose row this act is shown.
