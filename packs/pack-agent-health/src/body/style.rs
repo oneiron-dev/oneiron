@@ -3,13 +3,13 @@
 //! `health.style.drift_per_mille` between the rows of two models. The rows written before for the agent at the call's
 //! place stand beside the new ones (a row of the same key is written again), so a switch is seen across runs.
 
-use super::{HealthBody, answer, card_key, encode, nested_read, unencodable, writer_of};
+use super::{HealthBody, NOT_SHOWN_WORDS, answer, card_key, encode, nested_read, unencodable, writer_of};
 use crate::cards::{self, CardRow, Finding};
 use crate::forms::{CardRef, ModelDrift, Sign, STYLE_DOCUMENTS_AT_MOST, StyleArgs, StyleRow, Styled, import};
 use crate::style::{self, StyledTurn, Window};
 use crate::{keys, kinds, others, receipts, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
@@ -21,8 +21,7 @@ const AGENT_SPEAKER: &str = "assistant";
 /// The longest model's name a row keeps, in bytes; a turn stating a longer one counts as unstated (a row is small).
 const MODEL_AT_MOST: usize = 200;
 const STYLE_ROW: Purpose = Purpose::new("health.style_row");
-/// The core's word for a row this act may not make or name as a source (core-memory's `memory.not_shown`).
-const MEMORY_NOT_SHOWN: Name = Name::new("memory.not_shown");
+
 
 impl HealthBody {
     pub(super) fn style(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: StyleArgs) -> Result<Answer, Refusal> {
@@ -160,14 +159,14 @@ impl HealthBody {
                 let draft = Draft::in_form(key, kinds::CARD, cx.place, &card).map_err(|_| unencodable())?;
                 sources.sort();
                 sources.dedup();
-                // The core's not-shown word alone leaves the card (a history it names, or the card that stands, is not
+                // The core's not-shown words alone leave the card (a history it names, or the card that stands, is not
                 // shown to this act) and the call's rows are written all the same; every other refusal refuses the act.
                 match core.memory().put_table_row(view, kind(kinds::CARD), &writer, draft, &sources) {
                     Ok(written) => {
                         let done = Answer { output: encode(&out), batch: batch.and(written), ..Answer::default() };
                         return Ok(done.ending_in(receipts::CARD_OPENED));
                     }
-                    Err(refusal) if refusal.word == MEMORY_NOT_SHOWN => {}
+                    Err(refusal) if NOT_SHOWN_WORDS.contains(&refusal.word.as_str()) => {}
                     Err(refusal) => return Err(refusal),
                 }
             }

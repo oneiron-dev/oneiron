@@ -416,6 +416,38 @@ fn two_flaws_of_one_agent_found_before_one_review_make_one_card_at_the_place_of_
     assert_eq!((after.measured, after.seals.len()), (2, 2), "a narrowed review keeps what the full one found");
 }
 
+/// The second reading of w4, the twin of the style card: a card the review may not write again (a seal it names was
+/// archived by the Owner, so it is not shown to the act) never refuses the whole review. It stands as it was and is
+/// counted `left`; the other agent's card takes its new evidence (before: the review was refused at every firing).
+#[test]
+fn a_card_the_review_may_not_write_again_is_left_and_the_other_agents_card_takes_its_new_evidence() {
+    let mut vault = with_health();
+    let one = vault.let_in("One", Some(home()));
+    let two = vault.let_in("Two", Some(home()));
+    vault.never_ask_for_reversible_work();
+    let first = sealed_with_a_doubt(&mut vault, &[(&one, "one-a"), (&two, "two-a")]);
+    for &seal in &first {
+        a_hidden_flaw_found(&mut vault, seal);
+    }
+    review_at_the_next_firing(&mut vault);
+    let archive = core_pack_api::decls::grant::powers::ARCHIVE;
+    let ones_seal = core_pack_api::rows::memory::record_key(core_pack_api::rows::memory::RecordId(first[0]));
+    let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&ones_seal).expect("a key encodes"), ..Default::default() };
+    let archived = vault.owner_frame(archive.clone(), frame, home());
+    vault.done_or_confirmed(archived, &archive);
+    let ones_before: Vec<CardRow> = rows_of_cards(&mut vault).into_iter().map(|(_, c)| c).filter(|c| c.card.agent == one.person.into()).collect();
+
+    for seal in sealed_with_a_doubt(&mut vault, &[(&one, "one-b"), (&two, "two-b")]) {
+        a_hidden_flaw_found(&mut vault, seal);
+    }
+    let reviewed = owner_write::<_, Reviewed>(&mut vault, verbs::REVIEW, &ReviewArgs { agent: None, try_id: None }, home());
+    assert_eq!((reviewed.left, reviewed.merged), (1, 1), "One's card left, Two's merged: {reviewed:?}");
+    let cards = rows_of_cards(&mut vault);
+    let of = |agent: Id| cards.iter().map(|(_, c)| c).filter(|c| c.card.agent == agent).cloned().collect::<Vec<_>>();
+    assert_eq!(of(one.person.into()), ones_before, "One's card stands as it was");
+    assert_eq!(of(two.person.into()).iter().map(|c| (c.measured, c.seals.len())).collect::<Vec<_>>(), [(2, 2)], "Two's card counts both flaws");
+}
+
 /// The old rule of `doors.rs`: the agent a card is about never lists it, reads it or settles it, whatever it holds;
 /// a member at the place who may read the card's source reads the card; the Owner, who may, reads and settles it.
 /// (A reader who may read the card and not its source cannot be made today: see NOTES.md, sentence 6.) A call the

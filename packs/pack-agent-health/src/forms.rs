@@ -92,6 +92,9 @@ pub struct Reviewed {
     pub opened: u32,
     pub merged: u32,
     pub reopened: u32,
+    /// Cards left as they stood: the core does not let this act write them (`memory.not_shown`: a card that stands
+    /// unseen, archived for one, or a seal it names not shown). The review's other cards are written.
+    pub left: u32,
 }
 
 /// One card: an agent, a sign and a task (`None`: the agent's work with no task).

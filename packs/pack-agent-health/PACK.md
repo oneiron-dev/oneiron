@@ -5,8 +5,9 @@ slows, narrows or refuses another actor's act.
 
 - `health.review` (also a job): runs the eight closed-form signs (loop, failed check repeat, cost spike, long wait,
   silent, duplicate work, unsupported done, misalignment) for one agent over the window `health.review.window`;
-  writes or merges one card per agent, sign and task. A card holds ids, numbers and a state; its reader opens the
-  refs under their own Grant.
+  writes or merges one card per agent, sign and task; a card it may not write (a seal it names is not shown to it)
+  is left as it stood and counted `left`. A card holds ids, numbers and a state; its reader opens the refs under
+  their own Grant.
 - `health.cards`, `health.card.get`: read cards at the call's place. `health.card.settle`: one who was told says
   confirmed, dismissed or unresolved; a settled card opens again on new evidence only.
 - `health.card.ask`: wakes the agent `health.card.drafter` names, with the card as the cause; changes no card.

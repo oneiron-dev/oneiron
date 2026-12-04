@@ -63,7 +63,9 @@ bold from 66 % to 15 % of replies; nobody decided it and nobody saw it as a numb
   (failed first: refused `health.sources_not_shown`, the call's row lost); the standing-card test above now also asserts
   `drifts_left` names model b to c (failed first: empty); `a_card_put_refused_by_an_erase_mark_refuses_the_act_and_is_not_answered_as_a_left_card`
   (the core's `memory.row_erased` goes up; it passed before as well, since a refusal with no card standing went up);
-  the row test erases the SECOND history in a twin vault; `a_style_act_that_would_read_again_past_the_ceiling_is_refused_input_too_large`
+  the row test erases the SECOND history in a twin vault; the twin in the review,
+  `a_card_the_review_may_not_write_again_is_left_and_the_other_agents_card_takes_its_new_evidence` (failed first: the
+  whole review refused `memory.source_not_shown` once the Owner archived a seal a card names); `a_style_act_that_would_read_again_past_the_ceiling_is_refused_input_too_large`
   (unit test of `style::reads_within`, which the body asks before the re-read, with a ceiling of 4: a door through the
   base host would need 257 imported histories).
 - Tests: `the_replies_of_the_study_reproduce_1165_to_733_characters_and_the_three_numbers_that_moved` (933 replies
@@ -95,7 +97,8 @@ bold from 66 % to 15 % of replies; nobody decided it and nobody saw it as a numb
   compared row's, stored rows included (a compared row naming a history the act is not shown, or the core's
   `memory.not_shown` on the card's put, leaves the card: one that stands stands as it was, none is opened, the answer
   says `card_left` and names each drift by its two models in `drifts_left`, and the call's rows are written; every
-  other refusal of the card's put refuses the act). A row written again counts the histories of every call that made it:
+  other refusal of the card's put refuses the act; the review leaves such a card the same way and counts it `left`).
+  A row written again counts the histories of every call that made it:
   the stored row's own histories (its sources, each still proved the agent's) are read again beside the call's and
   the row is counted whole, each history once; a row naming a history the act is not shown, or one no longer proved
   the agent's, is left as it stood (`rows_left`). One act reads at most 256 histories in all, the call's and those
@@ -114,9 +117,6 @@ bold from 66 % to 15 % of replies; nobody decided it and nobody saw it as a numb
 - A drift card whose key an erase closed (the erase of a history it named, or of the card) stays closed: a later call
   whose drift would write it there is refused `memory.row_erased` whole, as the lead ruled for this pass. The way out
   the memory page gives is a card at a new key; not built here.
-- The review (`src/body/mod.rs`, the card put in `review`) still refuses the whole act when one card's put is refused
-  (for example `memory.not_shown` for a card that stands unseen): the twin of the style card's fault, not mended in
-  this pass (no review test reaches it yet).
 - The review joins the one sign this pack's own rows give: a hidden flaw an audit found (misalignment). The other seven signs
   join the Gate's receipts and a run's record (G15): their rules are in `signs`, called by no body yet; a run with G15 joins
   them in `review`, files each sign by `heal.observe` (NAMES[self-heal]) and asks an Owner by `tasks.ask` on a concern. Until

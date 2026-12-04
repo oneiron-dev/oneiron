@@ -80,6 +80,19 @@ impl HealthBody {
             if before.as_ref().is_some_and(|b| CardRow { updated_at: b.updated_at, ..card.clone() } == *b) {
                 continue;
             }
+            let sources: Vec<RowKey> = card.seals.iter().map(|&s| record_key(RecordId(s))).collect();
+            let draft = Draft::in_form(key, kinds::CARD, place, &card).map_err(|_| unencodable())?;
+            // A card the core does not let this act write (a seal it names, or the card, is not shown to it) is left
+            // as it stood and the review's other cards are written (the second reading of w4, the twin of the style
+            // card); every other refusal refuses the review.
+            match core.memory().put_table_row(view, kind, &writer, draft, &sources) {
+                Ok(written) => batch = batch.and(written),
+                Err(refusal) if NOT_SHOWN_WORDS.contains(&refusal.word.as_str()) => {
+                    out.left += 1;
+                    continue;
+                }
+                Err(refusal) => return Err(refusal),
+            }
             out.signs += 1;
             match how {
                 cards::Merged::Opened => out.opened += 1,
@@ -89,9 +102,6 @@ impl HealthBody {
             if card.tone == Tone::Concern && !matches!(how, cards::Merged::Merged) {
                 ask_the_owners(core, &owners, place)?;
             }
-            let sources: Vec<RowKey> = card.seals.iter().map(|&s| record_key(RecordId(s))).collect();
-            let draft = Draft::in_form(key, kinds::CARD, place, &card).map_err(|_| unencodable())?;
-            batch = batch.and(core.memory().put_table_row(view, kind, &writer, draft, &sources)?);
         }
         let done = Answer { output: encode(&out), batch, ..Answer::default() };
         Ok(if out.opened + out.reopened > 0 { done.ending_in(receipts::CARD_OPENED) } else { done })
@@ -269,6 +279,10 @@ pub fn card_key(card: &CardRef, place: Place) -> RowKey {
 }
 
 const CARD_PLACE: Purpose = Purpose::new("health.card_place");
+
+/// The core's words for a row this act may not make, or may not name as a source, because it is not shown to it
+/// (core-memory's `memory.not_shown` and `memory.source_not_shown`): a card refused with one of them is left.
+pub(crate) const NOT_SHOWN_WORDS: [&str; 2] = ["memory.not_shown", "memory.source_not_shown"];
 
 /// The start of the keys of an agent's cards of one sign, at every place: `<agent>/card/<sign>/`.
 fn cards_of(card: &CardRef) -> Vec<u8> {
