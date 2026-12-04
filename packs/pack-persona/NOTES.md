@@ -1,4 +1,4 @@
-# pack-persona: notes after the continuity runs R1 (exchanges, cases, rulings) and R3 (the kit)
+# pack-persona: notes after the continuity runs R1 (exchanges, cases, rulings), R3 (the kit) and R6 (the seat)
 
 `cargo check -p pack-persona` after a one-line edit: 0.75 s (three runs: 0.75, 0.68, 0.83, with the builders' machine
 under a load of 100 on 30 threads; 0.44 s after R1 on a quieter machine). `cargo test -p pack-persona`: 74 tests (31 of
@@ -7,9 +7,73 @@ of Rust: 4,834 in the crate by `tools/check_budget.py` (3,836 after R1, 2,745 be
 second reading added 481 lines of code and 517 of tests, net.
 Measured by hand on the builders' machine while other builds ran.
 
+AFTER THE FIFTH RUN (the seat): `cargo check -p pack-persona` after a one-line edit: 0.65 s (three runs: 0.65, 0.65,
+0.75, with a load of 17 on the builders' machine). `python3 -I tools/test_change.py pack-persona`: 88 tests, none
+failed, none ignored (37 of the pure parts and the declaration, 51 in a real vault): 90.8 s with a first build under
+that selection (build 86.5 s, run 4.3 s). Lines of Rust: 6,835 in the crate by `tools/check_budget.py`, 2,859 of them
+tests (5072 before the run). The run added 1,141 lines of code, 386 of them the forms of two other packs spelt
+again, and 640 of tests. Measured by hand while other builds ran.
+
 The pack puts a subject into words for one reader: an agent's standing block, how a person wants to be spoken to, and a
 person's card. Every write goes through one move of Memory's; every read decodes the claims the act's view gives, at
 the place of the act.
+
+## The fifth run: the seat (the continuity plan, run R6: need N5, a model change for a person is a gated act)
+
+Five routes move the model under a person (a new definition version, the Setting of the roles, an offer or a model
+row put again, the walk's hand-on to the next offer, the provider answering with another model). This run gates none
+of the five. It keeps ONE list, the models a person is ADMITTED on, behind ONE act, and compares what answered with it.
+
+| # | Sentence (the plan's N5 and its test list) | State | Test |
+| --- | --- | --- | --- |
+| 1 | `persona.seat`: one row for each model a person is admitted on, with the verdict it was admitted by | PASSED | `seat::an_admit_without_a_verdict_is_refused_and_names_the_risky_setting_that_lets_it_through`, `seat::a_persons_seats_and_marks_stand_after_a_reopen_and_are_read_by_the_person_and_an_owner_alone` |
+| 2 | an admit without a verdict is refused and names the risky Setting `persona.seat.admit_without_verdict`; with the Setting on, the Owner's admit goes through and its receipt says it had none | PASSED | `seat::an_admit_without_a_verdict_is_refused_and_names_the_risky_setting_that_lets_it_through` |
+| 3 | a FAIL verdict is refused; a PASS admits and the receipt names the verdict | NOT PASSED AS INSTALLED (PERSONA-N5-RUN-GRANT). Proved through the real experiment loop and the real model pack only after the Owner gives the loop two verbs of the model pack with the core's own verb: a step install does not make | `seat::with_the_owners_give_of_the_model_verbs_to_the_loop_a_pass_verdict_admits_and_a_fail_verdict_is_refused`; the limit is pinned by `seat::todays_limit_as_installed_a_probes_run_in_a_campaign_is_refused_the_loops_grant_names_no_model_verb`; the rule itself by the property `tests::seat::a_verdict_admits_only_when_it_stands_is_of_this_seat_this_candidate_this_incumbent_and_says_better` |
+| 4 | persona fills `experiment.target` for a seat: a candidate is a proposed version; each probe is asked at the candidate's offer with the kit compiled for it | PASSED for make, compare and the run's own steps, with the limit of 3 | the two tests of 3; `tests::seat::the_forms_and_names_of_the_experiment_loop_are_spelt_byte_for_byte`, `tests::seat::the_forms_and_names_of_the_model_pack_are_spelt_byte_for_byte` |
+| 5 | the study's seven axes judged blind | NOT PASSED (G9: `checkin.decide` is not built, and no pack calls the judge by a verb). Fixed code measures two of the seven, `must_hit` and `held_back`; hard and soft refusals, judgment, voice and identity are not measured | `tests::seat::the_two_measures_of_fixed_code_are_the_share_of_lines_held_and_no_held_back_line` |
+| 6 | the probes are held out of the casebook: a probe that is also a case is refused at authoring, and no kit holds a probe | PASSED | `seat::a_probe_that_is_also_a_case_is_refused_at_authoring_and_no_kit_holds_a_probe`, `tests::seat::a_question_that_says_a_situation_again_is_the_case_and_a_seats_hash_names_person_model_and_kit` |
+| 7 | an answer by a model outside the admitted list is an unadmitted answer, whichever route caused it: it is marked and the Owner is told; the person goes on | PART. Marked once for its act, the check's receipt ends in `persona.unadmitted_answer`, nothing is held: PASSED. "Whichever route": the comparator is TOLD a receipt's model and reads no receipt (PERSONA-N5-RECEIPT-READ). "Told": the Owner reads the marks; nothing reaches him by itself (PERSONA-N5-TELL) | `seat::an_answer_by_a_model_outside_the_admitted_list_is_marked_once_and_the_person_goes_on` |
+| 8 | the four a pack owes, for the new rows | PASSED | `seat::a_persons_seats_and_marks_stand_after_a_reopen_and_are_read_by_the_person_and_an_owner_alone`, `seat::the_owners_erase_of_a_probe_with_the_pack_switched_off_leaves_no_row_holding_its_words` |
+
+What a reader should know of the seat:
+- A VERSION of a seat is (person, model, kit) and its hash is `seat::hash`: the candidate hash a verdict is for. The
+  seat in use is the one admitted last; a person admitted on no model has the hash of "no model" as incumbent, and no
+  run answers for it: the first model of a person (the one the person runs on today) is admitted by the Owner under
+  the risky Setting, and its receipt says so (`persona.seat_admitted_without_verdict`).
+- THE ADMIT'S FIVE CHECKS, in `seat::verdict_refuses`: the verdict stands (not voided); it is of this pack and this
+  person's seat; it is for this candidate's hash; it compared the candidate with the seat in use NOW (a verdict
+  against an earlier incumbent admits nothing once another model was admitted); it says `better`. The verdict is
+  read with `experiment.verdict.get` at the admit, never taken from the caller.
+- An admit is an Owner's own act and no role preset holds it; a seat row counts only when an Owner wrote it, a
+  candidate version when the person or an Owner did, a probe when an Owner did (the same judgment of the proved
+  writer as the book's rows, since the core's `memory.put_record` writes a pack's record kind with no door).
+- CHOICE[persona-seat-per-kit]: the plan says one row for each model; a seat is keyed by (person, model, kit), so
+  the same model admitted again with a kit that did better is a second row (the plan's section 6 admits "(model id,
+  kit id)"). The comparator reads the model names only.
+- CHOICE[persona-probe-band]: a probe's row stands at the private band, not the sealed one. A row at the sealed
+  band is given to the Owner's scope alone, and the run that asks a probe is this pack's entry under its own Grant:
+  it could not read its own probe. What seals the probes is the experiment loop's sealed cohort (shown to nobody
+  until its verdict) and this pack's two verbs, which are an Owner's. The core's own reads of the kind show a probe
+  to a member of the world, as they do the book (PERSON-BOOK-BAND).
+- A probe is the case when it says nothing the case's situation does not say, or the reverse, by the stems the kit
+  compares texts by. The check runs at `persona.probe.add` only: a case proposed AFTER a probe with the probe's
+  question is not refused (a refusal there would tell an agent that a probe exists).
+- THE RUN (`persona.seat.run`), in order: the version by its hash; the probe read under the entry's own view (an
+  Owner's row of this person); `model.offers` for where the version's offer runs (an offer the model pack does not
+  show is treated as hosted); the kit compiled for the probe's question and that reader; a hosted offer is NOT
+  probed (the kit serves it no row until the may-leave rule, N7, and a probe without the kit would be a verdict on
+  another candidate); one `model.attempt.free.unkept` at the offer with the kit as the system part and the question
+  as the user's; an offer that served another model than the version names, or a far side that said another model
+  answered, is no run; the answer is kept as a `persona.probe.answer` record written from the probe; `must_hit`
+  and `held_back` are reported by the axes' names.
+- The comparator counts `made_with.model` AND `made_with.answered`: an admitted offer whose far side said another
+  model answered is unadmitted (the silent switch). A person with no seat has no admitted model: every checked answer
+  of theirs is marked.
+- A mark is taken from any holder of `persona.answer.check` at the place (an agent's preset holds it, so that the
+  one who reads a receipt can check it): it says what its caller says the receipt names, and it holds nobody.
+- The Setting `persona.seat.unadmitted_answer` is the owner's open card UNADMITTED-MODEL-ANSWERS: its recommended A
+  (`tell`) is the default and the one value built; his answer changes the value. B (the person's writes wait) and C
+  (bind only admitted models) are not built.
 
 ## The fourth run: the mends of the reading of the third (one HIGH, two MED, two LOW)
 
@@ -221,6 +285,17 @@ run. An agent's write is held for a person's confirm; the tests drive it to its 
 
 ## What the core lacks (CORE-CHANGE-REQUESTS.md)
 
+- PERSONA-N5-RUN-GRANT (this run): inside a campaign the run entry's first call of the model pack is refused
+  `grant.missing_power`. The experiment loop's own Grant is a holder on the way of the entry's act, and it names no
+  verb of the model pack. Either that pack's Grant asks for `model.offers` and `model.attempt.free.unkept`, or the
+  core judges a filler's onward calls under the filler's Grant and the first caller's. Seen in a real vault and
+  pinned by a test; with the Owner's give of the two verbs to the loop the whole gate runs.
+- PERSONA-N5-RECEIPT-READ (this run): a pack reads no receipt and hears none, so the comparator is told the model
+  of an act and cannot find an unadmitted answer by itself. `core_run::made_with_so_far` is a host's read.
+- PERSONA-N5-TELL (this run): a pack has no way to tell the Owner a line that owes no answer. An ask of `tasks` is a
+  decision that waits, which the card's A does not ask for.
+- G9 (known by its id): `checkin.decide`, the one way a pack has a typed question judged. Five of the seven axes of
+  a probe's answer wait for it.
 - P1-CLAIM: three rows about a person do not go with that person's erase: the Claim, its Entity, the card's Record.
   The landed `goes_with` reaches only a row keyed under the person's id or one naming the person's row as a source;
   Memory keys all three, and naming the person's row as a source refuses a member's own write
@@ -292,6 +367,7 @@ run. An agent's write is held for a person's confirm; the tests drive it to its 
 
 | Piece (brief, section 3) | Old lines | New lines | State |
 | --- | --- | --- | --- |
+| The seat (the continuity plan, N5; no old code: the study's gate was a script outside the engine) | 0 | 1,141 of code: `body/seat.rs` 355, `seat.rs` 81, the forms 177, names and declaration 121, the dispatch 21, and the forms of two other packs spelt again 386 (`model_forms.rs` 254, `experiment_forms.rs` 132); 640 of tests | DONE: the seat, the admit behind the verdict, propose, the probes, make, compare, run, the comparator's mark. PART: the axes (2 of 7), the comparator's reach, the telling (see "What is NOT done") |
 | The declaration (REWRITE): `PS/types.rs`, `mod.rs`, `setting_keys.rs`, `tables.rs`, `codec.rs` | 288 | 590 (`lib.rs` 129, `declaration.rs` 109, `forms.rs` 352, of which the board's forms spelt again 85) | DONE but `persona.snapshot.edit`, which is not declared |
 | The standing block (PORT): `PS/standing.rs`, server `context_board/standing.rs` | 734 | 70 (`standing.rs`) + the compile in `body/mod.rs` + the shared writes | DONE: propose, set, accept, compile, the order (salience replaced by the ruling's order) |
 | The card's clamp, strikes and stamp (PORT): `PS/compile.rs` | 782 | 206 (`card.rs`, with the renderings) + 156 (`body/cards.rs`) | PART: the rules; in a vault a card holds the expression values that stand. No row about a third person, no relation, no claim of another pack reaches it |
@@ -316,6 +392,13 @@ person accepts it (the brief's sentences 1 and 3 ask for the proposal).
 
 ## What stays after an erase
 
+- THE SEAT'S ROWS (this run). The Owner's erase of a probe, with the pack switched off, leaves no row holding its
+  question or its lines (proved by a scan of every stored row), and takes the answers every version gave to it: an
+  answer is written from its probe. A seat, a candidate version and a mark of an unadmitted answer are records of
+  ground truth (written from no row): each goes by its own erase; none holds a word of an answer (a seat and a
+  version hold the model's name, an offer's and a role's; a mark holds the model's name and the act's id). What the
+  experiment loop keeps of a campaign (its run rows, the verdict) is that pack's. NOT proved: the erase of a PERSON
+  takes none of these rows (P1-CLAIM, as for the book).
 - The Owner's erase of a claim, with the pack switched off, leaves no row holding its words (the door above).
 - A kept card is one record, written from every claim a row of it holds: the erase of such a claim seals the card from
   other readers (proved for a member); the Owner is not shown it through `persona.snapshot.get` either (SEALED-OPEN).
@@ -338,6 +421,21 @@ person accepts it (the brief's sentences 1 and 3 ask for the proposal).
 
 ## What is NOT done
 
+THE FIFTH RUN (the seat):
+a. Five of the seven axes (hard and soft refusals, judgment, voice, identity): a blind judge's, which waits for G9.
+   A goal for a seat today names `must_hit` and `held_back`; the names of the other five are published and no run
+   reports them.
+b. A verdict through the loop as installed: PERSONA-N5-RUN-GRANT.
+c. The comparator by itself on every receipt (PERSONA-N5-RECEIPT-READ), and telling the Owner (PERSONA-N5-TELL).
+d. A candidate at a provider with a host: not probed until the may-leave rule (the plan's N7, run R8).
+e. No verb takes a seat back or retires a probe: the core's delete and erase do. The brief names neither.
+f. A case proposed after a probe with the probe's question is not refused (see the rules above).
+g. The plan's section 6 (the kit's choice tuned for one model, the shadow period on real turns, the campaign after
+   the move): a version carries a kit's id and its hash names it, and the run compiles the kit by the Settings'
+   counts for every version: no version changes which cases and exchanges a kit holds yet.
+h. The card's B and C of UNADMITTED-MODEL-ANSWERS (a person's writes wait; bind only admitted models).
+i. The plan's section 3 (the switch as one test, run R10).
+
 1. `persona.snapshot.edit` (a new record of a kept card with other strikes). Its name and forms stand; it is not
    declared and no preset holds it.
 2. Sentence 6 (G116), the second part of sentence 8 (P1-CLAIM) and the Owner's side of its first (SEALED-OPEN), the
@@ -356,6 +454,21 @@ person accepts it (the brief's sentences 1 and 3 ask for the proposal).
    line as ONE reference.
 
 ## The names other packs lean on
+
+THE FIFTH RUN (the whole page is `NAMES.md` in that run's job folder; no form that stood changed): the kinds
+`persona.seat`, `persona.seat.version`, `persona.probe`, `persona.probe.answer`, `persona.unadmitted`; the verbs
+`persona.seat.propose`, `.admit`, `.list`, `.thing`, `persona.probe.add`, `.list`, `persona.answer.check`,
+`persona.unadmitted.list`, and the entries `persona.seat.make`, `.run`, `.compare` that fill `experiment.target`; the
+Settings `persona.seat.admit_without_verdict` (risky) and `persona.seat.unadmitted_answer`; the refusals
+`persona.seat_needs_verdict`, `persona.seat_is_the_owners`, `persona.probe_is_a_case`, `persona.probe_is_sealed`,
+`persona.no_such_seat_version`, `persona.probe_not_asked`; the receipt words `persona.seat_admitted`,
+`persona.seat_admitted_without_verdict`, `persona.unadmitted_answer`. WHO OPENS A CAMPAIGN FOR A SEAT (the Coach's
+recipe, an Owner): `persona.seat.propose` for the incumbent's version and the candidate's; `experiment.open` with
+`Target { filler: "persona", thing }` and the incumbent from `persona.seat.thing`, axes from `Run` named `must_hit`
+and `held_back`; the probes' rows as the sources of `experiment.cases.author`, the held-out cohort sealed;
+`experiment.fork` with the candidate's version row as `change`; after the verdict, `persona.seat.admit` with
+`VerdictRef { campaign, verdict }`. WHO READS RECEIPTS (a host, the model pack's run R5): `persona.answer.check`
+with the act's id and its receipt's `made_with`.
 
 `NAMES.md` in the job folder of this run is the whole page. No form that stood changed. New in this run: the kinds
 `persona.exchange`, `persona.case`, `persona.ruling`; the verbs `persona.turn.list`, `persona.exchange.add` and
