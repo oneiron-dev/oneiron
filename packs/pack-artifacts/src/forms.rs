@@ -46,6 +46,11 @@ pub mod names {
     pub const POINTER_NAMED: Name = Name::new("artifacts.form.pointer_named");
     pub const POINTED: Name = Name::new("artifacts.form.pointed");
     pub const SERVE: Name = Name::new("artifacts.form.serve");
+    pub const ENTRY_ASKED: Name = Name::new("artifacts.form.entry_asked");
+    pub const ENTRY_MADE: Name = Name::new("artifacts.form.entry_made");
+    pub const TREE_READ_ASKED: Name = Name::new("artifacts.form.tree_read_asked");
+    pub const ENTRY_READ: Name = Name::new("artifacts.form.entry_read");
+    pub const ADMISSION: Name = Name::new("artifacts.form.admission");
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -144,6 +149,21 @@ pub struct TreeEntry {
     pub path: String,
     pub hash: BlobHash,
     pub bytes: u64,
+}
+
+/// The request of `artifacts.kind.entry`: the entry at `path` of the tree that version `version` pins.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntryAsked {
+    pub artifact: RowKey,
+    pub version: u64,
+    pub path: String,
+}
+
+/// The answer of `artifacts.kind.entry`: the entry's bytes, whole. Their hash and length are the ones the `pin`
+/// operation names for that path, or the answer is refused `artifacts.filler_unreadable`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntryMade {
+    pub bytes: Vec<u8>,
 }
 
 /// The locator of a plain text file, as this pack's own filler reads and answers it: a half-open span in
@@ -417,6 +437,42 @@ pub struct Serve {
     pub path: String,
     pub from: u64,
     pub len: Option<u64>,
+}
+
+/// Where `artifacts.tree.read` finds the tree: the one a version pins (the kind's filler answers it, for a reader
+/// of the artifact), or the one a pointer pins (for a reader the pointer's tier lets through now).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TreeAt {
+    Version(u64),
+    Pointer(Pointer),
+}
+
+/// `artifacts.tree.read`: a stretch of the entry at `path` (`len` none: to the end).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TreeReadAsked {
+    pub artifact: RowKey,
+    pub at: TreeAt,
+    pub path: String,
+    pub from: u64,
+    pub len: Option<u64>,
+}
+
+/// What `artifacts.tree.read` answers: the version the tree is of, the entry's path, the hash and the length of the
+/// WHOLE entry, and the stretch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntryRead {
+    pub version: u64,
+    pub path: String,
+    pub hash: BlobHash,
+    pub total: u64,
+    pub bytes: Vec<u8>,
+}
+
+/// What `artifacts.admits` answers for a pointer (`PointerNamed`): whether its tier lets the proved actor of the
+/// call through now. A pointer that is not there is `false`, as a pointer that lets this actor through not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Admission {
+    pub admitted: bool,
 }
 
 // ---------------------------------------------------------------------------------------------------------------
