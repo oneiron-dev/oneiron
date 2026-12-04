@@ -20,6 +20,9 @@ fn notes_create_writes_one_note_with_its_text_and_calls_no_model_and_no_other_pa
     // pack's own tables).
     assert!(receipt.made_with.is_none(), "no model answered in the act: {:?}", receipt.made_with);
     assert!(receipt.outer.is_none(), "the create is no step of another act");
+    // "No other pack" ALSO rests on the source: a body reaches another pack's verb with `call_verb` or `call_port`
+    // and needs no line of its declaration for the first; the pack's source holds neither call. This test does
+    // not read every receipt of the vault for one that names this call as its `outer`.
     let tables: std::collections::BTreeSet<&str> = receipt.changed.iter().map(|key| key.table.as_str()).collect();
     assert!(tables.iter().all(|table| ["memory.", "gate.", "grant."].iter().any(|core| table.starts_with(core))), "beside the Gate's own rows of every call (its call row, the caller's nonce) the commit holds rows of Memory's and of no pack: {tables:?}");
     let entities: Vec<_> = receipt.changed.iter().filter(|key| key.table == core_pack_api::rows::memory::TABLE_ENTITY).collect();
@@ -184,11 +187,14 @@ fn a_pad_takes_a_keep_a_scratch_and_an_unmarked_line_and_the_filler_of_board_sec
     let _: NoteNamed = vault.owner(verbs::REVIEW_RECORD, &ReviewArgs { note: pad.pad, text_read: review.text_read, verdict: Verdict::Extract, importance: 3, topic: Some("garden".into()) }, home());
     let after: Vec<NoteForReview> = vault.owner(verbs::REVIEW_NEXT, &ReviewNextArgs::default(), home());
     assert!(after.is_empty(), "{after:?}");
-    // A newer review replaces the one before it (the verb's declared undo): one review row stands, and a review
-    // of another text than the pad's leaves the pad owed a review again.
-    let _: NoteNamed = vault.owner(verbs::REVIEW_RECORD, &ReviewArgs { note: pad.pad, text_read: an_id("an older text"), verdict: Verdict::Skip, importance: 0, topic: None }, home());
-    let owed_again: Vec<NoteForReview> = vault.owner(verbs::REVIEW_NEXT, &ReviewNextArgs::default(), home());
-    assert_eq!(owed_again.iter().map(|review| review.note).collect::<Vec<_>>(), vec![pad.pad]);
+    // A review bound to another text than `notes.review.next` gives for the pad as it stands (an older text, a
+    // text nobody was given) is refused: the body computes the text read again and compares.
+    let another_text = refused(vault.owner_answer(verbs::REVIEW_RECORD, &ReviewArgs { note: pad.pad, text_read: an_id("an older text"), verdict: Verdict::Skip, importance: 0, topic: None }, home()));
+    assert_eq!(another_text.word, words::REFUSED_BY_RULE, "{another_text}");
+    // A newer review of the same text replaces the one before it (the verb's declared undo): one review row stands.
+    let _: NoteNamed = vault.owner(verbs::REVIEW_RECORD, &ReviewArgs { note: pad.pad, text_read: review.text_read, verdict: Verdict::Skip, importance: 0, topic: None }, home());
+    let still_reviewed: Vec<NoteForReview> = vault.owner(verbs::REVIEW_NEXT, &ReviewNextArgs::default(), home());
+    assert!(still_reviewed.is_empty(), "{still_reviewed:?}");
     assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::REVIEW), 1, "one review of one note");
 }
 
@@ -448,4 +454,73 @@ fn the_artifacts_pack_reads_a_note_as_an_artifact_through_this_packs_entries_its
     assert_eq!((version.number, version.bytes, version.name.as_str(), version.media_type.as_str(), version.hash), (1, text.len() as u64, "Soil.md", "text/markdown", core_pack_api::rows::store::BlobHash::of(text.as_bytes())));
     let units: Vec<Unit> = vault.owner(pack_artifacts::verbs::UNITS, &VersionAsked { artifact, version: 1 }, home());
     assert_eq!(units.iter().map(|unit| unit.text.as_deref()).collect::<Vec<_>>(), vec![Some("compost warms the beds"), Some("mulch keeps them damp")], "its lines are its units");
+}
+
+/// `notes.tombstone.proposed` serves a word of an archived note with no record (a record would end the proposal):
+/// so it names the title only where a list would name the note to this reader.
+#[test]
+fn notes_tombstone_proposed_gives_the_id_and_no_title_of_another_members_diary_and_of_an_explicit_only_note_and_gives_a_writer_the_title_of_their_own_diary() {
+    use pack_notes::forms::{CreateArgs, Overrides, Proposed};
+    use std::collections::BTreeMap;
+    let mut vault = vault();
+    let bea = vault.let_in("Bea", Some(home()));
+    vault.give(Holder::person(bea.person), None, &[verbs::TOMBSTONE_PROPOSED], Reach::At(home()));
+    let aging = |level| Overrides { level, retention: Some(Retention::ArchiveAfterDays), archive_after_days: Some(60), ..Overrides::default() };
+    let diary: Created = done_as(&mut vault, &bea, verbs::CREATE, &CreateArgs { overrides: aging(None), ..a_note("diary", "Tuesday", "i doubt the frost forecast") }, home());
+    let by_name: Created = vault.owner(verbs::CREATE, &CreateArgs { overrides: aging(Some(Level::ExplicitOnly)), ..a_note("observation", "Only by name", "the cellar key is under the third pot") }, home());
+    let handoff = create(&mut vault, "handoff", "Shift", "water the seedlings before noon", home());
+    for days in [68, 8, 130] {
+        vault.tick_after(days * DAY_MS);
+        vault.ticks(2);
+    }
+    let _: u64 = vault.owner(jobs::TOMBSTONE_REVIEW, &Nothing {}, home());
+    let titles = |proposed: Vec<Proposed>| -> BTreeMap<_, Option<String>> { proposed.into_iter().map(|p| (p.note, p.title)).collect() };
+    let the_owners = titles(vault.owner(verbs::TOMBSTONE_PROPOSED, &Nothing {}, home()));
+    assert_eq!(the_owners, BTreeMap::from([(diary.note, None), (by_name.note, None), (handoff, Some("Shift".to_owned()))]), "another's diary and a note read only by name are proposed by their ids alone");
+    let her_own = titles(done_as(&mut vault, &bea, verbs::TOMBSTONE_PROPOSED, &Nothing {}, home()));
+    assert_eq!(her_own, BTreeMap::from([(diary.note, Some("Tuesday".to_owned())), (by_name.note, None), (handoff, Some("Shift".to_owned()))]), "the writer is named her own diary");
+}
+
+/// The entries that fill `artifacts.kind` cut a writer-only note by the person the answer is for, as the board's
+/// filler cuts a pad. By hand that person is the caller: the writer reads her diary as an artifact, and another
+/// member and the Owner are given no such note. (An act FOR another person than its actor cannot be started
+/// through this test's host: that half is read in the code, `Act::answer_is_for`.)
+#[test]
+fn through_the_port_artifacts_kind_a_writer_reads_her_own_diary_as_an_artifact_and_another_member_and_the_owner_are_given_no_such_note() {
+    use pack_artifacts::forms::{ArtifactAsked, VersionSeen};
+    use std::collections::BTreeMap;
+    let mut vault = proofs_host::Vault::open(proofs_host::Build::default().with_pack(pack_notes::declaration(), pack_notes::body()).with_pack(pack_artifacts::declaration(), pack_artifacts::body()));
+    vault.install(&pack_notes::declaration());
+    vault.install(&pack_artifacts::declaration());
+    let fillers = Value::Map(BTreeMap::from([(pack_artifacts::kinds::FILE.as_str().to_owned(), Value::Name(pack_artifacts::PACK)), (kinds::NOTE.as_str().to_owned(), Value::Name(pack_notes::PACK))]));
+    done(vault.set(None, pack_artifacts::keys::KIND_FILLERS, fillers), &core_pack_api::base::register::Name::new("setting.set"));
+    let (bea, cal) = (vault.let_in("Bea", Some(home())), vault.let_in("Cal", Some(home())));
+    let diary: Created = done_as(&mut vault, &bea, verbs::CREATE, &a_note("diary", "Tuesday", "i doubt the frost forecast"), home());
+    let asked = ArtifactAsked { artifact: crate::set_up::note_key(diary.note) };
+    let hers: Vec<VersionSeen> = done_as(&mut vault, &bea, pack_artifacts::verbs::VERSIONS, &asked, home());
+    assert_eq!(hers.iter().map(|version| version.name.as_str()).collect::<Vec<_>>(), vec!["Tuesday.md"], "the writer reads her own diary through the port");
+    for not_the_writer in [vault.call_as(&cal.key, pack_artifacts::verbs::VERSIONS, &asked, home()), vault.owner_answer(pack_artifacts::verbs::VERSIONS, &asked, home())] {
+        let no_note = refused(not_the_writer);
+        assert!(no_note.word == words::NO_SUCH_NOTE || no_note.why.contains(words::NO_SUCH_NOTE.as_str()), "{no_note}");
+    }
+}
+
+/// A new text does not land under an archived note: the same origin again, and the pad of the same run again,
+/// are refused with `notes.archived` before any put, and the archived words stand.
+#[test]
+fn notes_create_at_the_origin_of_an_archived_note_and_notes_pad_open_of_an_archived_pad_are_refused_with_notes_archived_and_the_archived_text_stands() {
+    use pack_notes::forms::CreateArgs;
+    let mut vault = vault();
+    let landing = CreateArgs { origin: Some("import/42".into()), ..a_note("observation", "Landed", "the east bed drains well") };
+    let first: Created = vault.owner(verbs::CREATE, &landing, home());
+    let _: NoteState = vault.owner(verbs::ARCHIVE, &NoteNamed { note: first.note }, home());
+    let again = refused(vault.owner_answer(verbs::CREATE, &CreateArgs { text: "another text under the same origin".into(), ..landing }, home()));
+    assert_eq!(again.word, words::ARCHIVED, "{again}");
+    let run = an_id("a run");
+    let pad: PadState = vault.owner(verbs::PAD_OPEN, &PadOpenArgs { run }, home());
+    let _: NoteState = vault.owner(verbs::ARCHIVE, &NoteNamed { note: pad.pad }, home());
+    let opened_again = refused(vault.owner_answer(verbs::PAD_OPEN, &PadOpenArgs { run }, home()));
+    assert_eq!(opened_again.word, words::ARCHIVED, "{opened_again}");
+    let view: BriefView = vault.owner(verbs::ARCHIVED_VIEW, &NoteNamed { note: first.note }, home());
+    assert_eq!(view.text, "the east bed drains well", "the archived note holds its own words");
 }

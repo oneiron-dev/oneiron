@@ -9,7 +9,7 @@ mod jobs;
 mod kinds;
 pub(crate) mod note;
 pub(crate) mod pad;
-mod reads;
+pub(crate) mod reads;
 mod writes;
 
 use crate::declaration::declaration;

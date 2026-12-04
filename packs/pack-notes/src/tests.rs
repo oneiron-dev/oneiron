@@ -104,6 +104,20 @@ fn the_hook_reads_the_frame_and_the_leading_id_alone_so_no_later_byte_stops_an_e
     assert!(declaration().words.error_words.contains(&crate::words::EDIT_UNREADABLE) && declaration().words.error_words.contains(&crate::words::SEALED), "both words are declared");
 }
 
+/// FIX 2419, the review's side: a row of `notes.read_record` that this pack cannot read as a read of one note
+/// counts as a read of EVERY note at its moment, so no note is proposed for deletion on a record nobody can read;
+/// and a read in the very millisecond of the archive counts.
+#[test]
+fn a_read_record_that_does_not_decode_counts_as_a_read_of_every_note_from_its_moment_on_and_a_read_in_the_millisecond_of_the_archive_counts() {
+    let mut reads = crate::body::reads::RecordedReads::default();
+    assert!(!reads.read_since(id(10), Moment(0)), "no record, no read");
+    // `a_row` stamps its rows at moment 7.
+    reads.count(&a_row(kinds::READ_RECORD, vec![0xff; 5]));
+    assert!(reads.read_since(id(10), Moment(3)) && reads.read_since(id(11), Moment(3)), "every note counts as read since an earlier archive");
+    assert!(reads.read_since(id(10), Moment(7)), "the same millisecond counts");
+    assert!(!reads.read_since(id(10), Moment(8)), "a record from before the archive is no read since it");
+}
+
 fn overrides() -> impl Strategy<Value = NoteOverrides> {
     (proptest::option::of(0usize..4), proptest::option::of(0usize..4), proptest::option::of(0usize..3), proptest::option::of(1u32..5000)).prop_map(|(e, l, r, days)| NoteOverrides {
         extraction: e.map(|i| EXTRACTIONS[i].1),

@@ -12,7 +12,7 @@ fn the_pack_is_installed_and_a_note_is_written_and_listed_with_no_step_by_hand()
     assert_eq!(listed.iter().map(|n| n.note).collect::<Vec<_>>(), vec![note]);
 }
 
-use crate::set_up::{a_note, an_id, done_as, holding, rows_in, switch_notes_off, note_key};
+use crate::set_up::{a_note, done_as, holding, rows_in, switch_notes_off, note_key};
 use core_pack_api::decls::grant::{Holder, Reach};
 use pack_notes::forms::{BriefView, Created, CreateArgs, DiaryRead, DiaryReadArgs, FindArgs, NoteFound, NoteNamed, NoteState, ReviewArgs, Verdict};
 use pack_notes::kinds;
@@ -48,7 +48,9 @@ fn with_the_body_switched_off_an_erase_of_a_note_takes_its_words_its_seal_and_it
     let created: Created = done_as(&mut vault, &bea, verbs::CREATE, &a_note("reflection", TITLE, WORDS), home());
     let note = created.note;
     let _: NoteState = done_as(&mut vault, &bea, verbs::SEAL, &NoteNamed { note }, home());
-    let _: NoteNamed = vault.owner(verbs::REVIEW_RECORD, &ReviewArgs { note, text_read: an_id("the text as read"), verdict: Verdict::Skip, importance: 1, topic: None }, home());
+    let owed: Vec<pack_notes::forms::NoteForReview> = vault.owner(verbs::REVIEW_NEXT, &pack_notes::forms::ReviewNextArgs::default(), home());
+    let text_read = owed.iter().find(|review| review.note == note).expect("the sealed reflection is owed a review").text_read;
+    let _: NoteNamed = vault.owner(verbs::REVIEW_RECORD, &ReviewArgs { note, text_read, verdict: Verdict::Skip, importance: 1, topic: None }, home());
     // Reads whose answers held the words: none is kept.
     let view: BriefView = done_as(&mut vault, &bea, verbs::BRIEF_VIEW, &NoteNamed { note }, home());
     let found: Vec<NoteFound> = done_as(&mut vault, &bea, verbs::FIND, &FindArgs { words: "marmalade".into(), kind: None, count: None }, home());

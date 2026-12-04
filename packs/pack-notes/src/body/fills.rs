@@ -91,7 +91,8 @@ const MEDIA_TYPE: &str = "text/markdown";
 /// The note behind an artifact's key, with its text as it stands, at version 1.
 fn note_text(act: &Act, artifact: &RowKey, version: Option<u64>) -> Result<(super::note::Note, String), Refusal> {
     let id = (artifact.table == TABLE_ENTITY).then(|| Id::from_stored(&artifact.key)).flatten().ok_or_else(super::no_such_note)?;
-    let note = act.note(id)?;
+    // Cut by the person the answer is for, as the board's filler is: never by the calling pack.
+    let note = act.note_read_by(id, act.answer_is_for())?;
     if version.is_some_and(|version| version != 1) {
         return Err(by_rule("a note has one version here, number 1: its text as it stands"));
     }

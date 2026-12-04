@@ -73,6 +73,7 @@ pub fn open(act: &Act, args: PadOpenArgs) -> Result<Answer, Refusal> {
         let text = act.memory().read_document(act.view, EntityId(pad)).unwrap_or_default();
         return wrote(&PadState { pad, lines: line_count(&text) }, Batch::new());
     }
+    act.not_archived(pad)?;
     let source = if act.writer().class == WriterClass::Human { Source::UserStated } else { Source::Generated };
     let title = format!("Scratchpad {}", &hex_of_id(&args.run)[2..10]);
     let (pad, batch) = act.put_note(origin, PAD_KIND, title, String::new(), &[], &[], &NoteOverrides::default(), Some(args.run), source, Vec::new())?;
@@ -232,7 +233,7 @@ pub fn board_section(act: &Act, request: SectionRequest) -> Result<Answer, Refus
     if request.part != Part::State {
         return read(&SectionAnswer::default());
     }
-    let reader = act.cx.for_whom.id;
+    let reader = act.answer_is_for();
     let filter = Filter { kinds: vec![kinds::NOTE], inside: Some(act.cx.place), written: Window::ALWAYS };
     let pad = act.memory().read_rows(act.view, &TABLE_ENTITY, &filter, 0).into_iter()
         .filter_map(|seen| act.note_from(&seen.key, seen.row))

@@ -95,7 +95,7 @@ pub fn tombstone_review(act: &Act) -> Result<Answer, Refusal> {
         // Linked: another row of this pack's was written from it (a note made from it). What hangs on the note itself is no link.
         let own = [kinds::SEAL, kinds::CITATION, kinds::REVIEW, kinds::AGED];
         let linked = act.memory().rows_written_from(act.view, &note_key(id)).iter().any(|from| !own.contains(&from.table));
-        let read_since_archive = latest_read.get(&id).is_some_and(|at| *at > aged.archived_at);
+        let read_since_archive = latest_read.read_since(id, aged.archived_at);
         let seen = ArchivedNote { archived_by_age: true, archived_at: secs(aged.archived_at), defaults: act.defaults_of(&note), linked, read_since_archive, asked_in_this_archive: aged.proposed_at.is_some() };
         let Some(days) = tombstone_proposal_days(&seen, secs(act.cx.at), propose_after) else { continue };
         batch = batch.put(act.aged_draft(&note, &AgedRow { proposed_at: Some(act.cx.at), proposed_days: Some(days), ..aged })?);
@@ -113,8 +113,11 @@ pub fn proposed(act: &Act) -> Result<Answer, Refusal> {
         if row.kind != kinds::AGED || !row.place.is_inside(&act.cx.place) {
             return None;
         }
-        // The title, where this reader is given the archived note; a writer-only note names itself to its writer alone.
-        let title = act.memory().read_archived_row(act.view, &note_key(id)).and_then(|archived| archived.read()).map(|body| Note { id, row: row.clone(), body }).filter(|note| !act.writer_only(note)).map(|note| note.body.label);
+        // The title, where a LIST would name the archived note to this reader: a writer-only note names itself to
+        // its writer alone and a note read only by name (`explicit_only`) to nobody; for those the proposal holds
+        // the id, the moments and the days of the kind, and no word. This is the one door that serves a word of an
+        // archived note with no record: a record here would count as a read and end the proposal it lists.
+        let title = act.archived_note_as(id, false).map(|note| note.body.label);
         Some(Proposed { note: id, title, archived_at: aged.archived_at, proposed_at, days })
     }).collect();
     proposed.sort_by(|a, b| a.archived_at.cmp(&b.archived_at).then_with(|| a.note.cmp(&b.note)));

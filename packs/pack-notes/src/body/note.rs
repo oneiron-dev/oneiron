@@ -151,8 +151,20 @@ impl Act<'_> {
     /// One note by its id, as this act's view gives it inside the call's place; a note out of reach is one that
     /// is not there. A writer-only note is given to its writer alone.
     pub fn note(&self, id: Id) -> Result<Note, Refusal> {
+        self.note_read_by(id, self.cx.actor.id)
+    }
+
+    /// The person a port's answer is for. The Gate hands a port's entry the first holder of the chain of calls
+    /// as `cx.actor` (the calling pack, when its job asked) and the person the outer act is for as `cx.for_whom`:
+    /// a fill is cut by the second. In a call by hand of a person the two are one.
+    pub fn answer_is_for(&self) -> Id {
+        self.cx.for_whom.id
+    }
+
+    /// One note by its id, cut for `reader`: a writer-only note is given when `reader` wrote it, and to nobody else.
+    pub fn note_read_by(&self, id: Id, reader: Id) -> Result<Note, Refusal> {
         let note = self.note_whoever_wrote_it(id)?;
-        if self.writer_only(&note) && note.row.stamp.who != self.cx.actor.id {
+        if self.writer_only(&note) && note.row.stamp.who != reader {
             return Err(no_such_note());
         }
         Ok(note)

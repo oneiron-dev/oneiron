@@ -135,6 +135,7 @@ pub fn create(act: &Act, args: CreateArgs) -> Result<Answer, Refusal> {
         if let Ok(note) = act.note_whoever_wrote_it(stands) {
             return wrote(&Created { note: note.id, bytes }, Batch::new());
         }
+        act.not_archived(stands)?;
     }
     let (note, batch) = act.put_note(origin, &args.kind, args.title, args.text, &args.tags, &args.about, &overrides, None, args.source, args.written_from)?;
     wrote(&Created { note, bytes }, batch)
@@ -210,8 +211,13 @@ pub fn review_record(act: &Act, args: ReviewArgs) -> Result<Answer, Refusal> {
     // A review is of a text `notes.review.next` gave: a note whose extraction in force keeps the Dreamer out
     // (a diary; a pad or a handoff before its seal) takes none, from a holder of the power either.
     let text = act.text_of(note.id)?;
-    if dreamer_note_text(&text, act.defaults_of(&note).extraction, act.sealed(note.id), note.is_pad()).is_none() {
+    let Some(read) = dreamer_note_text(&text, act.defaults_of(&note).extraction, act.sealed(note.id), note.is_pad()) else {
         return Err(by_rule("the note's extraction in force keeps the Dreamer out: it takes no review"));
+    };
+    // A review is bound to the text `notes.review.next` gives for the note as it stands, computed again here: a
+    // review of a text nobody was given, or of a text the note no longer has, is refused, and the note is asked again.
+    if args.text_read != super::reads::text_read_of(&read) {
+        return Err(by_rule("the review names another text than notes.review.next gives for this note as it stands: ask for the note again"));
     }
     let row = ReviewRow { text_read: args.text_read, verdict: verdict_number(args.verdict), importance: args.importance, topic: args.topic };
     wrote(&NoteNamed { note: note.id }, act.put_on_note(kinds::REVIEW, &note, "/review", &row)?)
