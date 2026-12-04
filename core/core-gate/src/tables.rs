@@ -316,6 +316,10 @@ fn scope_part() -> NotionPart {
 fn secret_part() -> NotionPart {
     let mut p = empty("secret");
     p.part.kinds = core_secret::kinds().into_iter().map(secret_kind).collect();
+    // The inventory of capsules (the encryption switch's design, part 9): a registration is stored beside what
+    // carries its capsule and travels with the vault's rows, so each machine answers the question "which live rows
+    // are not under read" from the same rows. It holds no key byte and no plain byte.
+    p.part.kinds.push(KindDecl::new(core_secret::inventory::KIND_CAPSULE_REGISTRATION, core_gate_read::crypto_policy::TABLE_CAPSULE_REGISTRATION, Shape::Table));
     p.part.keys = core_secret::settings::setting_keys().into_iter().chain([core_secret::renewal::renew_ahead_key(), core_secret::scan::scan_allows_pattern_key()]).collect();
     p.part.effects = vec![effect(effects::SECRET)];
     p.part.words.error_words = core_secret::words();

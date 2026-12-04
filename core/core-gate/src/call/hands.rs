@@ -454,7 +454,8 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
             let word = acts.first().ok_or_else(|| not_built(route, "the owner's word made no signed act"))?;
             let owner_keys: BTreeSet<PublicKey> = read.folded.owners().iter().flat_map(|p| read.folded.people.owner_keys_of(p)).collect();
             let joined = replica::joined_after_signing(&read.snapshot, word, &owner_keys)?;
-            let mut out = plain(answer.output, answer.batch.and(joined), &view);
+            // A copy that joins lets its parked seals through: the commit that joins owes each its next run.
+            let mut out = plain(answer.output, super::wake_parked(&read.snapshot, answer.batch.and(joined)), &view);
             out.acts = acts;
             Ok(out)
         }

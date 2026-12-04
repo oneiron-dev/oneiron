@@ -42,6 +42,7 @@ pub(super) fn owed(view: &dyn View, tables: &Tables, batch: &Batch, arrived: &[O
         }
     }
     let mut out = Batch::new();
+    let mut woken = false;
     for (key, body) in changes {
         if key.table != TABLE_VALUE {
             continue;
@@ -51,8 +52,15 @@ pub(super) fn owed(view: &dyn View, tables: &Tables, batch: &Batch, arrived: &[O
         if decl.on_change.is_empty() {
             continue;
         }
+        // The one named kind of wait the Gate keeps: an act parked because its seal waits for the encryption policy
+        // (`secret.seal_waits_for_policy`). ANY change of the row of a key that clears it (its value or what stands
+        // on it) owes each parked act its next run, in this commit; that run reads the policy again.
+        if !woken && decl.on_change.waits_cleared.contains(&core_secret::policy::WAIT_SEAL_FOR_POLICY) && view.get(key).map(|row| row.body) != body.map(<[u8]>::to_vec) {
+            out = crate::call::wake_parked(view, out);
+            woken = true;
+        }
         let Some(value) = new_value(view, decl, key, body) else { continue };
-        // TRIAL[gate-g5-6]: Run has no named kind of wait, so `waits_cleared` matches nothing; a wait on the key's own row wakes at tick from this change's feed entry.
+        // TRIAL[gate-g5-6]: Run has no named kind of wait, so any other name in `waits_cleared` matches nothing; a wait on the key's own row wakes at tick from this change's feed entry.
         out = out.and(arm_named_jobs(view, tables, decl, &value, now)?);
     }
     Ok(out)

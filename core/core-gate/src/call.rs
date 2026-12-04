@@ -80,7 +80,8 @@ pub use held::{FrozenActor, FrozenOrigin, HeldAct, held_key, read_held};
 pub(crate) use held::owed_by_a_redaction;
 pub(crate) use measurement::drop_kept_of_rows_read;
 pub use measurement::{HookNote, Measurement, measurement_key, read_measurement};
-pub use waiting::{WaitingAct, read_waiting, waiting_key};
+pub use waiting::{WaitingAct, parked_of, read_waiting, waiting_key};
+pub(crate) use waiting::wake_parked;
 
 use crate::commit::{self, KeptCall};
 use core_pack_api::{AnswerNotAtHand, AskedToRead};
@@ -1260,6 +1261,8 @@ fn to_the_end(gate: &mut Gate, mut f: Flight, times: Times, asked: &mut Vec<Aske
             return refuse(gate, &f, Some(&judged), r, Stage::Body, times);
         }
         Ok(Ran::WaitsOn(inner, random)) => return waiting::keep(gate, &f, &judged, inner, random, times),
+        // The encryption switch: a seal that must wait for the policy parks its act; it is never refused for good.
+        Err(r) if waiting::parks_for_policy(&f, &judged, &r) => return waiting::park_for_policy(gate, &f, &judged, times),
         Err(r) => return refuse(gate, &f, Some(&judged), r, Stage::Body, times),
     };
     if let Some(cover) = f.from_outer.cover.as_ref().filter(|_| f.from_outer.covered.get() && !out.outside.is_empty()) {
