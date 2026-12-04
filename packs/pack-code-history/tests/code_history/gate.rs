@@ -171,8 +171,8 @@ fn a_reader_who_may_not_read_the_repositorys_project_gets_nothing_from_read_diff
         shown += usize::from(holds_a_marker(&output));
     }
     assert_eq!(shown, 5, "the tree twice, the file, the diff and the blame hold a path, a symbol or a message");
-    let blamed: Vec<PathBlame> = call(&mut vault, verbs::BLAME, &blame);
-    assert_eq!(blamed.iter().map(|blame| (blame.path.as_str(), blame.commit)).collect::<Vec<_>>(), [("src/marker_curlew.rs", second)]);
+    let blamed: Vec<UnitBlame> = call(&mut vault, verbs::BLAME, &blame);
+    assert!(blamed.iter().all(|blame| blame.path == "src/marker_curlew.rs") && blamed.iter().any(|blame| blame.unit.ends_with("marker_dunlin") && blame.commit == second), "the unit that changed names the second commit: {blamed:?}");
 
     // Bo is a member of another place. In the repository's project he holds no power: the Gate refuses him.
     // In his own place he holds the power, and the repository is not there for him.

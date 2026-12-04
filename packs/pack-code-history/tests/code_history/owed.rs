@@ -9,7 +9,9 @@ use pack_code_history::{PACK, kinds, leaned};
 
 fn rows_of_the_pack(vault: &mut Vault) -> Vec<String> {
     let rows = vault.stored_rows().into_iter().filter(|(key, row)| key.table.is_under(&PACK) || row.kind.is_under(&PACK));
-    rows.map(|(key, row)| format!("{} ({})", key.table, row.kind)).collect()
+    let named = rows.map(|(key, row)| format!("{} ({})", key.table, row.kind)).collect();
+    vault.reopen();
+    named
 }
 
 /// An erase of the repository takes everything: its commits, trees, pointers, changes, conflicts, the ingest's
@@ -86,4 +88,68 @@ fn the_pack_artifacts_is_answered_a_repositorys_commits_under_head_as_its_versio
     let spelt: Vec<mine::VersionSeen> = versions.iter().map(|v| mine::VersionSeen { number: v.number, hash: v.hash, bytes: v.bytes, before: v.before, made_from: None, name: v.name.clone(), media_type: v.media_type.clone(), archived: v.archived, writer: v.writer, written: v.written }).collect();
     assert_eq!(postcard::to_allocvec(&spelt).unwrap(), postcard::to_allocvec(&versions).unwrap());
     assert_eq!((leaned::ARTIFACTS_KIND, leaned::ARTIFACTS_KIND_VERSIONS), (pack_artifacts::port::KIND, pack_artifacts::port::VERSIONS));
+}
+
+/// `code.blame` over recorded trees: each unit names the commit that last changed it, with who recorded that
+/// commit and why; a unit nobody touched since stays with its older commit and its own actor.
+#[test]
+fn a_blame_names_for_each_unit_the_commit_that_last_changed_it_and_who_recorded_it() {
+    let mut vault = vault();
+    let repository = repository(&mut vault);
+    let ada = vault.let_in("Ada", Some(home()));
+    let first = commit(&mut vault, repository, None, "the first two", &[("src/lib.rs", "pub fn one() {}\n\npub fn two() {}\n"), ("notes.txt", "plain\n")]);
+    // Ada changes `two` alone, and adds a line above `one` that is no part of it.
+    let hers = CommitRecordArgs { repository, parent: Some(first), message: "two answers".into(), tree: TreeHanded::Files(files(&[("src/lib.rs", "\n\npub fn one() {}\n\npub fn two() { 2; }\n"), ("notes.txt", "plain\n")])), evidence: Vec::new() };
+    let second: CommitRecorded = decode(&proofs_host::done(vault.call(Some(ada.key.clone()), verbs::COMMIT_RECORD, framed(&hers, home()), home()), &verbs::COMMIT_RECORD).0);
+    let (owner, member) = (tree_at(&mut vault, repository, At::Commit(first)).0.writer, tree_at(&mut vault, repository, At::Commit(second.commit)).0.writer);
+    assert_ne!(owner, member, "two actors recorded the two commits");
+
+    let blamed: Vec<UnitBlame> = call(&mut vault, verbs::BLAME, &BlameArgs { repository, at: second.commit, path: None });
+    let of = |path: &str, unit_ends: &str| blamed.iter().find(|blame| blame.path == path && blame.unit.ends_with(unit_ends)).unwrap_or_else(|| panic!("a unit {unit_ends} of {path}: {blamed:?}"));
+    assert_eq!(blamed.len(), 4, "two definitions, the text between them and one plain file: {blamed:?}");
+    assert_eq!((of("src/lib.rs", "file-residual").commit, of("src/lib.rs", "file-residual").writer), (second.commit, member), "the lines she added above are hers");
+    assert_eq!((of("src/lib.rs", "one").commit, of("src/lib.rs", "one").writer, of("src/lib.rs", "one").message.as_str()), (first, owner, "the first two"));
+    assert_eq!((of("src/lib.rs", "two").commit, of("src/lib.rs", "two").writer, of("src/lib.rs", "two").message.as_str()), (second.commit, member, "two answers"));
+    assert_eq!((of("notes.txt", "file").commit, of("notes.txt", "file").writer), (first, owner));
+    let one_path: Vec<UnitBlame> = call(&mut vault, verbs::BLAME, &BlameArgs { repository, at: second.commit, path: Some("notes.txt".into()) });
+    assert_eq!(one_path.iter().map(|blame| blame.path.as_str()).collect::<Vec<_>>(), ["notes.txt"]);
+}
+
+/// The key `code.snapshot.files` refuses nothing: a tree with more paths is kept in parts of that size, read
+/// whole, and its chain folds.
+#[test]
+fn a_tree_with_more_paths_than_the_snapshot_keys_value_is_kept_in_parts_and_read_whole() {
+    use core_pack_api::decls::setting::Value;
+    let mut vault = vault();
+    proofs_host::done(vault.set(None, pack_code_history::keys::SNAPSHOT_FILES, Value::Int(2)), &Name::new("setting.set"));
+    let repository = repository(&mut vault);
+    let of = [("a.txt", "a"), ("b.txt", "b"), ("c/d.txt", "d"), ("c/e.txt", "e"), ("f.txt", "f")];
+    let recorded = commit(&mut vault, repository, None, "five paths", &of);
+    assert_eq!(tree_at(&mut vault, repository, At::Commit(recorded)).1, hashes(&of));
+    let verified: Verified = call(&mut vault, verbs::VERIFY, &VerifyArgs { repository, head: recorded });
+    assert_eq!(verified.commits, 1);
+    let parts = rows_of_the_pack(&mut vault).into_iter().filter(|row| row.ends_with(&format!("({})", kinds::SNAPSHOT))).count();
+    assert_eq!(parts, 3, "five paths in parts of two");
+}
+
+/// The undo verbs: an archived repository is out of reach and comes back whole with the restore; a withdrawn
+/// change is archived, and nothing of either is deleted.
+#[test]
+fn an_archived_repository_is_out_of_reach_until_its_restore_and_a_withdrawn_change_is_archived_not_deleted() {
+    let mut vault = vault();
+    let repository = repository(&mut vault);
+    let first = commit(&mut vault, repository, None, "first", &[("a.txt", "one")]);
+    let change: ChangeNamed = call(&mut vault, verbs::CHANGE_OPEN, &ChangeOpenArgs { repository, base: first, intent: "marker-knot intent".into() });
+    assert_eq!(word(asked(&mut vault, verbs::CHANGE_OPEN, &ChangeOpenArgs { repository, base: repository, intent: "no such base".into() })), pack_code_history::words::NOT_THERE);
+    let _: ChangeNamed = call(&mut vault, verbs::CHANGE_WITHDRAW, &change);
+    assert_eq!(word(asked(&mut vault, verbs::CHANGE_WITHDRAW, &change)), pack_code_history::words::NOT_THERE, "a withdrawn change is withdrawn once");
+    assert!(!vault.tables_holding(b"marker-knot intent").is_empty(), "the withdrawn change's intent is kept");
+    vault.reopen();
+
+    let named = RepositoryNamed { repository };
+    let _: RepositoryNamed = call(&mut vault, verbs::REPO_ARCHIVE, &named);
+    let read = ReadArgs { repository, at: At::Commit(first), what: ReadWhat::Tree };
+    assert_eq!(word(asked(&mut vault, verbs::READ, &read)), pack_code_history::words::NOT_THERE);
+    let _: RepositoryNamed = call(&mut vault, verbs::REPO_RESTORE, &named);
+    assert_eq!(file_at(&mut vault, repository, first, "a.txt"), b"one", "nothing was deleted");
 }

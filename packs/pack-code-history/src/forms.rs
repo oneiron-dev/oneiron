@@ -292,8 +292,8 @@ pub struct PathDiff {
     pub units: String,
 }
 
-/// `code.blame`: for each path of the tree at `at` (or `path` alone), the commit that last changed its bytes.
-// NEED[G37]: by unit and by operation, over the file's document.
+/// `code.blame`: for each unit of code of the tree at `at` (or of `path` alone), the commit that last changed it.
+// NEED[G37]: by operation (who wrote each surviving character) over the file's document.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlameArgs {
     pub repository: Id,
@@ -301,9 +301,12 @@ pub struct BlameArgs {
     pub path: Option<String>,
 }
 
+/// One unit and the commit that last changed it: who recorded that commit, when, and why (its message). `unit` is
+/// the identity the semantic change list gives a definition; a file the grammar does not read is one unit, `file`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PathBlame {
+pub struct UnitBlame {
     pub path: String,
+    pub unit: String,
     pub commit: Id,
     pub writer: Id,
     pub written: Moment,

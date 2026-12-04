@@ -1,7 +1,7 @@
 //! The reads: a tree and a file at a commit, the conflicts, a diff, a blame, the fold of a chain, a pointer, and
 //! the entry that tells the pack `artifacts` the versions of a repository.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
@@ -18,7 +18,7 @@ use crate::commit_chain::{CommitLink, fold_chain};
 use crate::conflict_claim::{ConflictResolution, OpenConflict};
 use crate::forms::*;
 use crate::rows::{tree_hash, unhex};
-use crate::semantic_diff::code_text_diff;
+use crate::semantic_diff::{code_text_diff, semantic_code_diff};
 use crate::{kinds, words};
 
 impl Act<'_> {
@@ -107,27 +107,49 @@ impl Act<'_> {
         answer(&diffs)
     }
 
-    /// For each path at a commit, the commit that last changed its bytes: who and why, from that commit's Record.
-    // NEED[G37]: by unit and by operation needs the file's document; a snapshot of bytes names no operation, and
-    // no authorship is made up: the writer is the one who recorded the commit.
+    /// The units of one file content, each with the hash of its text: the definitions the semantic change list
+    /// names; a file that is no text, is not parsed or is not in the vault is one unit, named by its bytes' hash.
+    fn units(&self, repository: Id, path: &str, entry: &TreePath) -> BTreeMap<String, [u8; 32]> {
+        let TreePath::Bytes { hash, .. } = entry;
+        let parsed = self.text(repository, Some(entry)).and_then(|text| semantic_code_diff(path, "", &text).ok());
+        let units: BTreeMap<String, [u8; 32]> = parsed.into_iter().flatten().filter_map(|change| Some((change.symbol, change.after?.content_hash))).collect();
+        if units.is_empty() { BTreeMap::from([(WHOLE_FILE_UNIT.to_owned(), *hash)]) } else { units }
+    }
+
+    /// By unit and by who and why, not by line: for each unit at a commit, the commit that last changed it, with
+    /// who recorded that commit and its message. A unit that moved to another path is a removal and an addition.
+    // NEED[G37]: by operation needs the file's document; a snapshot of bytes names no operation, and no
+    // authorship is made up: the writer is the one who recorded the commit.
     pub(super) fn blame(&self, args: BlameArgs) -> Result<Answer, Refusal> {
         self.repository(args.repository)?;
         let at = self.commit(args.repository, args.at)?;
         let tree = self.tree(&at.stored)?;
-        let mut open: BTreeSet<&String> = tree.keys().filter(|path| args.path.as_ref().is_none_or(|only| only == *path)).collect();
-        let mut last: HashMap<&String, Id> = open.iter().map(|path| (*path, at.id)).collect();
+        // Each unit that is still followed, with the hash of its text at `at`, and the last commit that holds it so.
+        let mut open: BTreeMap<(&String, String), [u8; 32]> = BTreeMap::new();
+        for (path, entry) in tree.iter().filter(|(path, _)| args.path.as_ref().is_none_or(|only| only == *path)) {
+            open.extend(self.units(args.repository, path, entry).into_iter().map(|(unit, hash)| ((path, unit), hash)));
+        }
+        let mut last: BTreeMap<(&String, String), Id> = open.keys().map(|unit| (unit.clone(), at.id)).collect();
         let mut commits: HashMap<Id, Commit> = HashMap::new();
         let mut next = at.stored.parent;
         commits.insert(at.id, at);
         while let Some(commit) = next.filter(|_| !open.is_empty() && commits.len() < CHAIN_CEILING).and_then(|id| self.commit(args.repository, id).ok()) {
             let older = self.tree(&commit.stored)?;
-            open.retain(|path| older.get(*path) == tree.get(*path));
-            last.extend(open.iter().map(|path| (*path, commit.id)));
+            let paths: BTreeSet<&String> = open.keys().map(|(path, _)| *path).collect();
+            for path in paths {
+                // The same bytes hold the same units; other bytes are read for the units they hold; no file, none.
+                let held = match older.get(path) {
+                    Some(entry) if Some(entry) == tree.get(path) => continue,
+                    Some(entry) => self.units(args.repository, path, entry),
+                    None => BTreeMap::new(),
+                };
+                open.retain(|(of, unit), hash| *of != path || held.get(unit) == Some(hash));
+            }
+            last.extend(open.keys().map(|unit| (unit.clone(), commit.id)));
             next = commit.stored.parent.filter(|parent| !commits.contains_key(parent));
             commits.insert(commit.id, commit);
         }
-        let mut blames: Vec<PathBlame> = last.into_iter().map(|(path, id)| (path, &commits[&id])).map(|(path, commit)| PathBlame { path: path.clone(), commit: commit.id, writer: commit.row.stamp.who, written: commit.row.stamp.when, message: commit.message.clone() }).collect();
-        blames.sort_by(|a, b| a.path.cmp(&b.path));
+        let blames: Vec<UnitBlame> = last.into_iter().map(|((path, unit), id)| (path, unit, &commits[&id])).map(|(path, unit, commit)| UnitBlame { path: path.clone(), unit, commit: commit.id, writer: commit.row.stamp.who, written: commit.row.stamp.when, message: commit.message.clone() }).collect();
         answer(&blames)
     }
 
@@ -183,6 +205,9 @@ impl Act<'_> {
         answer(&versions)
     }
 }
+
+/// The one unit of a file the grammar does not read (the semantic change list's name for it).
+pub const WHOLE_FILE_UNIT: &str = "file";
 
 /// The media type of a version that is a tree of files.
 pub const TREE_MEDIA_TYPE: &str = "inode/directory";

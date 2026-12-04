@@ -58,7 +58,7 @@ pub fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::CONFLICT_RESOLVE, "conflict_resolve", "conflict", verbs::CONFLICT_RECORD),
         read(verbs::READ, "read", "read_answer"),
         read(verbs::DIFF, "diff", "path_diffs"),
-        read(verbs::BLAME, "blame", "path_blames"),
+        read(verbs::BLAME, "blame", "unit_blames"),
         read(verbs::VERIFY, "verify", "verified"),
         read(verbs::POINTER_READ, "pointer_read", "pointer_seen"),
         // CHOICE[CODEH-8]: the design's job `code.symbols.refresh` and its verb are one entry of this name.
