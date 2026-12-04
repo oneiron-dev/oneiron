@@ -31,7 +31,8 @@ fn g2_a_firing_tried_again_after_a_refusal_is_the_same_act_though_its_stretch_gr
     // The entry's applied acts: the receipts that name a line the entry wrote to its log.
     let wrote_the_log = |receipt: &crate::types::Receipt| receipt.end == crate::types::ReceiptEnd::Applied && receipt.changed.iter().any(|key| key.table == LOG);
     let applied: Vec<_> = crate::commit::every_receipt(&gate.store.snapshot()).into_iter().filter(wrote_the_log).map(|receipt| receipt.call).collect();
+    // `every_receipt` lists receipts by their ids, not in the order they landed.
     assert_eq!(applied.len(), 2, "{applied:?}");
-    assert_eq!(applied[0], refusals[0].call, "the stretch that landed is the act that was refused");
+    assert!(applied.contains(&refusals[0].call), "the stretch that landed is the act that was refused");
     assert_ne!(applied[0], applied[1], "the next stretch is another act");
 }
