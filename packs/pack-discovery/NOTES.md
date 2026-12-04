@@ -9,7 +9,7 @@
   one test binary, 4 unit tests (the mend run: build 2.2 s, run 2.3 s, 9 tests). `tools/crate_seconds.sh` was not run: it checks
   the whole workspace and builds the tests with this crate's features alone, on a host shared by eight builders.
 - UNTANGLED: the crate names `core-pack-api` alone; `tools/check_order.py` 0 faults; `tools/lint_boundaries.py` names
-  nothing of this crate; `tools/check_budget.py` ok (369 lines). Dev-dependencies: the core crates the tests name,
+  nothing of this crate; `tools/check_budget.py` ok (425 lines, 282 of them tests). Dev-dependencies: the core crates the tests name,
   `proofs-host`, `postcard`, and `pack-skills` (landed) for its own reader of the skill-file form.
 
 ## What it is
