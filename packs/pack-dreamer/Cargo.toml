@@ -1,0 +1,27 @@
+[package]
+name = "pack-dreamer"
+description = "The Dreamer's agenda: three kinds of row a wake leaves, the keys a wake reads, the Dreamer's definition and its recipes as files, and the one switch of the Dreamer's model."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack of words and data with no body: a declaration and files, nothing that runs. It names `core-pack-api` and
+# nothing else of the core.
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+
+# The tests: the declaration's own checks, and the pack in a real, rooted vault through the base host (`proofs-host`).
+[dev-dependencies]
+core-gate = { workspace = true }
+core-grant = { workspace = true }
+core-memory = { workspace = true }
+core-pack = { workspace = true }
+core-setting = { workspace = true }
+core-vault = { workspace = true }
+proofs-host = { workspace = true }
+postcard = { workspace = true }
+serde = { workspace = true }
