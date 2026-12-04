@@ -287,9 +287,7 @@ impl MemoryCalls for ActMemory<'_> {
     /// Over the act's own view, never the view handed in. That view gives every edit of a document or none, so a
     /// document with an edit its readers are not shown is answered `None`, not as an empty text.
     fn read_document(&self, _handed: &dyn View, entity: EntityId) -> Option<String> {
-        let edits_of = entity.0.to_stored();
-        let every_edit_given = self.0.whole().scan(&TABLE_DOCUMENT, &edits_of).len() == self.0.scan(&TABLE_DOCUMENT, &edits_of).len();
-        every_edit_given.then(|| narrowed::read_document(self.0, entity)).flatten()
+        self.document_given(entity).then(|| narrowed::read_document(self.0, entity)).flatten()
     }
     /// Over the act's own view, and for a kind the calling pack declared. Memory's rule "a person accepts" reads a
     /// class no body can raise to a person's ([`Self::proved`]): an agent's act accepts nothing, whatever its body wrote.

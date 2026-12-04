@@ -475,3 +475,16 @@ fn j3_one_act_edits_two_pages_and_both_land_in_one_commit() {
         assert_eq!(hits.iter().map(|hit| hit.key.clone()).collect::<Vec<_>>(), vec![RowKey::by_id(core_rows::memory::TABLE_ENTITY, page(name).0)], "{word}");
     }
 }
+
+/// Need DOCED-KIND, the stored form: a kind that admits no other writer keeps the bytes it had before the field
+/// (`writer_admission` is left out), and one that admits a writer reads back as declared.
+#[test]
+fn j3_a_kinds_writer_admission_is_left_out_when_empty_and_reads_back_when_declared() {
+    let plain = KindDecl::new(PAGE, core_rows::memory::TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
+    let bytes = core_rows::form::encode(&plain).expect("a kind encodes");
+    assert!(!bytes.windows(b"writer_admission".len()).any(|w| w == b"writer_admission"), "an empty admission is stored");
+    let admitting = page_kind();
+    let read: KindDecl = core_rows::form::decode(&core_rows::form::encode(&admitting).expect("a kind encodes")).expect("it reads back");
+    assert_eq!(read, admitting);
+    assert!(read.admits_writer(&INKS, &Name::new("inks.edit")) && !read.admits_writer(&INKS, &Name::new("inks.fork")) && !read.admits_writer(&PAGES, &Name::new("inks.edit")));
+}
