@@ -23,12 +23,12 @@ fn contains(bytes: &[u8], part: &[u8]) -> bool {
 #[test]
 fn each_runner_form_is_a_stored_form_with_names() {
     let start = RunnerStart::new(ContentHash::of(b"guest code"), b"in".to_vec(), n("sandbox.fence.in_program"), vec![n("code.tool.search")]);
-    let resume = RunnerResume { instance: instance(), import_answer: ImportAnswer::Answered { output: b"found".to_vec() } };
-    let refused = RunnerResume { instance: instance(), import_answer: ImportAnswer::Refused { word: n("grant.missing_power") } };
+    let resume = RunnerResume { instance: instance(), step: 1, import_answer: ImportAnswer::Answered { output: b"found".to_vec() } };
+    let refused = RunnerResume { instance: instance(), step: 1, import_answer: ImportAnswer::Refused { word: n("grant.missing_power") } };
     let drop = RunnerDrop { instance: instance() };
     let steps = [
         RunnerStep::Done { output: b"out".to_vec() },
-        RunnerStep::Import { instance: instance(), import: n("code.tool.search"), args: b"q".to_vec() },
+        RunnerStep::Import { instance: instance(), step: 1, import: n("code.tool.search"), args: b"q".to_vec() },
         RunnerStep::Trapped { word: n("sandbox.no_fence_here") },
         RunnerStep::OutOfBudget { setting: n("sandbox.step.fuel") },
     ];
@@ -76,6 +76,7 @@ enum LaterAnswer {
 #[derive(Serialize, Deserialize)]
 struct LaterResume {
     instance: RunnerInstance,
+    step: u32,
     import_answer: LaterAnswer,
 }
 
@@ -88,9 +89,9 @@ fn an_unknown_variant_of_a_runner_form_is_refused() {
     let unknown = form::encode(&LaterStep::Paused { word: n("sandbox.paused") }).expect("plain data");
     assert_eq!(RunnerStep::read(&unknown), None);
 
-    let known = form::encode(&LaterResume { instance: instance(), import_answer: LaterAnswer::Answered { output: b"a".to_vec() } }).expect("plain data");
-    assert_eq!(RunnerResume::read(&known), Some(RunnerResume { instance: instance(), import_answer: ImportAnswer::Answered { output: b"a".to_vec() } }));
-    let unknown = form::encode(&LaterResume { instance: instance(), import_answer: LaterAnswer::Deferred { until: 9 } }).expect("plain data");
+    let known = form::encode(&LaterResume { instance: instance(), step: 1, import_answer: LaterAnswer::Answered { output: b"a".to_vec() } }).expect("plain data");
+    assert_eq!(RunnerResume::read(&known), Some(RunnerResume { instance: instance(), step: 1, import_answer: ImportAnswer::Answered { output: b"a".to_vec() } }));
+    let unknown = form::encode(&LaterResume { instance: instance(), step: 1, import_answer: LaterAnswer::Deferred { until: 9 } }).expect("plain data");
     assert_eq!(RunnerResume::read(&unknown), None);
 }
 
