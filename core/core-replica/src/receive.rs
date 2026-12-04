@@ -849,12 +849,10 @@ fn take_mark(view: &dyn View, m: &MarkUnit, erase: bool, h: &Handed<'_>, cuts: C
             taken.batch = taken.batch.and(removal.finish());
         }
     }
-    // The erase takes Replica's delete mark of its row with it, as at the commit door of the machine that erased.
-    if let Some(gone) = crate::reach::delete_mark_an_erase_takes(&m.key, &stands.body)
-        && let Some(held) = view.get(&gone)
-    {
-        taken.batch = taken.batch.expect(gone.clone(), Expected::Version(held.version())).delete(gone);
-    }
+    // The erase takes Replica's delete mark of its row with it, and those of the rows it reaches here, as at the commit
+    // door of the machine that erased.
+    let erases = crate::reach::puts_of(&taken.batch).chain([(&m.key, stands.body.as_slice())]);
+    taken.batch = taken.batch.clone().and(crate::reach::delete_marks_erases_take(view, erases));
     // This machine's confirmation (memory-20): where bytes of the erase were taken out here, it
     // comes after this machine's sweep of its old carriers (Memory's `sweep_step` says
     // `confirm_here`; the Gate's tick then calls `crate::confirm_here`); where none were held,

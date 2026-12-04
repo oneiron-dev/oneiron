@@ -216,10 +216,7 @@ impl<'v> MarkChain<'v> {
         let Some(marked) = crate::unit::marked_by(mark_key) else { return Ok(()) };
         let batch = if mark_key.table == TABLE_MARK {
             // A row's erase takes Replica's delete mark of the row with it, as at the door and on an arriving unit.
-            let gone = match delete_mark_an_erase_takes(mark_key, &row.body).and_then(|k| self.pending.get(&k).map(|held| (k, held))) {
-                Some((gone, held)) => Batch::new().expect(gone.clone(), Expected::Version(held.version())).delete(gone),
-                None => Batch::new(),
-            };
+            let gone = delete_marks_erases_take(&self.pending, [(mark_key, row.body.as_slice())]);
             let Some(a) = memory_mark_arrived(&self.pending, self.kinds, mark_key, row)? else {
                 let gone = self.pending.take(gone);
                 self.batch = std::mem::take(&mut self.batch).and(gone);
@@ -234,10 +231,9 @@ impl<'v> MarkChain<'v> {
             }
             self.reached.extend(a.sealed.iter().cloned());
             self.retire.extend(a.retire);
-            a.batch.and(gone)
-        } else if matches!(mark_of(&self.pending, &marked), Some(Mark::Erased { .. })) {
-            // Replica's delete mark of a row whose erase stands orders nothing: it is not landed beside the erase.
-            return Ok(());
+            // And those of the rows Memory's erase reaches with it here (each gets an erase mark of its own).
+            let reached = delete_marks_erases_take(&self.pending, puts_of(&a.batch).filter(|(k, _)| *k != mark_key));
+            a.batch.and(gone).and(reached)
         } else if self.lands.contains(&marked) || self.pending.get(&marked).is_some_and(|held| !delete_mark_of(row).keeps_out(&held.stamp)) {
             // The row at the key was written again after the mark: the mark lands, the row stands.
             Batch::new()
@@ -300,7 +296,7 @@ impl<'v> Removal<'v> {
         Removal { view, ix: Upkeep::new(view), batch: Batch::new(), touched: BTreeSet::new() }
     }
 
-    pub(crate) fn delete_if_held(&mut self, key: &RowKey) {
+    fn delete_if_held(&mut self, key: &RowKey) {
         if self.touched.contains(key) {
             return;
         }
@@ -354,6 +350,19 @@ impl<'v> Removal<'v> {
 pub(crate) fn delete_mark_an_erase_takes(mark_key: &RowKey, body: &[u8]) -> Option<RowKey> {
     let erase = mark_key.table == TABLE_MARK && matches!(postcard::from_bytes::<Mark>(body), Ok(Mark::Erased { .. }));
     erase.then(|| core_memory::row_of_mark_key(mark_key)).flatten().map(|marked| mark_key_in(TABLE_DELETE_MARK, &marked))
+}
+
+/// The removal of every delete mark of Replica's held in `view` that the erase marks `puts` takes with them
+/// ([`delete_mark_an_erase_takes`]): the erased row's own and those of the rows Memory's erase reaches with it.
+pub(crate) fn delete_marks_erases_take<'a>(view: &dyn View, puts: impl IntoIterator<Item = (&'a RowKey, &'a [u8])>) -> Batch {
+    let keys: BTreeSet<RowKey> = puts.into_iter().filter_map(|(key, body)| delete_mark_an_erase_takes(key, body)).collect();
+    let held = keys.into_iter().filter_map(|key| view.get(&key).map(|row| (key, row)));
+    held.fold(Batch::new(), |b, (key, row)| b.expect(key.clone(), Expected::Version(row.version())).delete(key))
+}
+
+/// The marks a batch puts, as the pairs [`delete_marks_erases_take`] reads.
+pub(crate) fn puts_of(batch: &Batch) -> impl Iterator<Item = (&RowKey, &[u8])> {
+    batch.wants.iter().filter_map(|w| if let Want::Put(d) = w { Some((&d.key, d.body.as_slice())) } else { None })
 }
 
 /// True when `key` is a row of a mark's table.

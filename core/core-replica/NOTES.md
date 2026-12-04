@@ -29,7 +29,10 @@ other builds, not on the measuring machine; workspace_s 3.80)
 - cdt-3 | FAULT | medium | mended: a delete mark keeps its row's KEY; once Memory's erase of the row stands the mark orders
   nothing and kept that key where no erase reaches it. The erase takes it with it (`reach::delete_mark_an_erase_takes`:
   at the door and where an erase mark arrives), and a delete mark that arrives where the row's erase stands is not
-  landed. Test: `a_rows_erase_takes_its_delete_mark_with_it_on_the_writer_and_on_a_peer`.
+  landed. So do the delete marks of the rows Memory's erase reaches with it (one helper,
+  `reach::delete_marks_erases_take`, at the door, on an arriving unit and in `MarkChain::take`). Tests:
+  `a_rows_erase_takes_its_delete_mark_with_it_on_the_writer_and_on_a_peer`,
+  `an_erase_that_reaches_a_derived_row_takes_that_rows_delete_mark_on_both_machines`.
 - cdt-4 | CONTRACT-GAP | medium | mended for the ways in over a live vault: `MarkChain::take` takes the delete mark held
   here out with an erase mark it is handed; a fresh state (`behind::replacement_taken`), an image over a live vault and
   an approval of retained rows (`copies::archive::take_mark_of_copy`) do not land a copy's own delete mark of a row whose

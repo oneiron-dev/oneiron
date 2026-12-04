@@ -212,3 +212,43 @@ fn an_image_that_holds_a_rows_erase_takes_the_delete_mark_held_here_with_it() {
     assert!(text(&z).is_none() && matches!(core_memory::mark_of(&z.view(), &note), Some(core_memory::Mark::Erased { .. })), "the erase landed");
     assert_eq!(mark(&z), None, "and took the delete mark held here with it; the image's did not land beside it");
 }
+
+/// The erase of a SOURCE reaches a row derived from it (by its lineage): that row's delete mark goes too. On the
+/// machine that erased (its erase marks for the rows it reaches are in the same batch), and on a machine where the row
+/// was derived, deleted and written again ALONE, which the erase of the source reaches when it arrives there.
+#[test]
+fn an_erase_that_reaches_a_derived_row_takes_that_rows_delete_mark_on_both_machines() {
+    let v = Vault::of(&["a", "b"]);
+    let source = note_key("a source");
+    let derived_then_written_again = |c: &mut Copy| {
+        act(c, 10, put_derived("a note"));
+        let gone = delete(c, &note_key("n1"));
+        act(c, 20, gone);
+        act(c, 30, put_derived("written again"));
+    };
+    let erase_source = |c: &mut Copy| {
+        let (_, first) = core_memory::erase_begin(&c.view(), &c.cx(40), &source).expect("the erase begins");
+        act(c, 40, first);
+        let purge = core_memory::purge(&c.view(), &c.cx(41), &source).expect("the purge");
+        act(c, 41, purge);
+    };
+    let source_row = || core_rows::store::Batch::new().put(Draft::of(source.clone(), crate::tests::NOTE, world("w1"), &"the source".to_string()));
+    // On the machine that erases.
+    let mut a = Copy::new("a", true, true);
+    act(&mut a, 5, source_row());
+    derived_then_written_again(&mut a);
+    assert!(mark(&a).is_some(), "the derived row written again stands beside its delete mark");
+    erase_source(&mut a);
+    assert!(text(&a).is_none(), "the erase of the source reached the derived row");
+    assert_eq!(mark(&a), None, "and took its delete mark");
+    // On a machine where the row was derived alone: the arriving erase of the source reaches it there.
+    let (mut a, mut b) = (Copy::new("a", true, true), Copy::new("b", true, true));
+    act(&mut a, 5, source_row());
+    exchange(&v, &a, &mut b);
+    derived_then_written_again(&mut b);
+    assert!(mark(&b).is_some() && text(&b).is_some(), "b derived the row, deleted it and wrote it again, alone");
+    erase_source(&mut a);
+    exchange(&v, &a, &mut b);
+    assert!(text(&b).is_none(), "the arriving erase of the source reached the row derived on b");
+    assert_eq!(mark(&b), None, "and took its delete mark there");
+}
