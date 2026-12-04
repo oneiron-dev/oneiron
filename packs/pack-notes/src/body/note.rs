@@ -120,16 +120,15 @@ pub fn fields_of(kind: &str, tags: &[String], about: &[Id], overrides: &NoteOver
     fields
 }
 
-/// An id as a field holds it: the hex of its stored form. The core's `Id::to_hex` and `Id::from_stored` are there,
-/// but `core-pack-api` hands a pack no reader of an id from its hex outside a readable serde form, and a field of
-/// an entity is a plain string: the pair is written here once, and a property test reads each id back.
+/// An id as a field holds it: the core's hex of its stored form (`Id::to_hex`: the rule's byte, then the hash).
 pub fn hex_of_id(id: &Id) -> String {
-    id.to_stored().iter().map(|byte| format!("{byte:02x}")).collect()
+    id.to_hex()
 }
 
+/// An id from the hex a field holds, read by the core's own decoder: a word that is not the lower-case hex of a
+/// stored id reads as none.
 pub fn id_of_hex(hex: &str) -> Option<Id> {
-    let bytes: Vec<u8> = (0..hex.len()).step_by(2).map(|i| hex.get(i..i + 2).and_then(|pair| u8::from_str_radix(pair, 16).ok())).collect::<Option<_>>()?;
-    Id::from_stored(&bytes)
+    Id::from_stored(&core_pack_api::base::hex::decode::<STORED_ID_BYTES>(hex)?)
 }
 
 fn note_of(id: Id, row: Row) -> Option<Note> {
