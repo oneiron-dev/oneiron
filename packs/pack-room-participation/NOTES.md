@@ -2,9 +2,9 @@
 
 The three numbers, on the builders' machine, three runs each while other builds ran:
 - `cargo check -p pack-room-participation` after a one-line edit: 0.35 s (0.34 to 0.40).
-- its tests (`python3 -I tools/test_change.py pack-room-participation`), after a one-line edit: 5.1 s (4.2 to 7.7),
-  60 tests (48 in `src/`, 12 doors through the base host in one binary). With 57 tests, before the last two doors:
-  2.6 s (2.5 to 2.7). Once 60.5 s under a load of 226.
+- its tests (`python3 -I tools/test_change.py pack-room-participation`), after a one-line edit: 5.1 s (4.2 to 7.7)
+  with 59 tests; 4.9 s in one run with the 60 of the tip (48 in `src/`, 12 doors through the base host in one
+  binary). With 57 tests, before three of the doors: 2.6 s (2.5 to 2.7). Once 60.5 s under a load of 226.
 - lines of Rust: 4,665 (code 2,771: 1,108 ported before this build, 1,663 of this build; tests 1,894: 1,123 beside the
   ported modules, 771 of this build).
 
