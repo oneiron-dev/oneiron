@@ -20,6 +20,11 @@ fn a_devices_act_on_the_policy_is_judged_by_the_devices_pins_for_that_use() {
     let policy = core_secret::policy::Policy::default_of_the_build().to_value();
     let payload = SettingActPayload { writes: vec![SlotWrite::set(core_secret::policy::KEY_CRYPTO_POLICY, SettingPlace::Vault, &policy, Vec::new())] }.encode();
     assert_eq!(signature_use_of(&core_setting::ACT_SET, &payload), SignatureUse::PolicyAct);
+    // A batch that states the policy (the rooting's batch among them) is a policy act too (the second readings of the
+    // switch's join 3, LOW crypto_policy.rs:60): one answer, `writes_the_policy`, for the signer and the fold.
+    assert_eq!(signature_use_of(&core_setting::ACT_BATCH, &payload), SignatureUse::PolicyAct);
+    let other_key = SettingActPayload { writes: vec![SlotWrite::set(core_base::register::Name::new("vault.another_key"), SettingPlace::Vault, &policy, Vec::new())] }.encode();
+    assert_eq!(signature_use_of(&core_setting::ACT_BATCH, &other_key), SignatureUse::FrequentAct, "a batch of other keys stays a frequent act");
     let vault = core_vault::VaultId(core_base::fingerprint::Id::of(core_base::fingerprint::Purpose::new("gate.a_vault_in_a_test"), &[b"v"]));
     let frame = ActBody { vault: Some(vault), kind: core_setting::ACT_SET, payload, signer, seq: 1, parents: Vec::new(), at: Moment(10), actor: None };
     let dual = SignedAct::sign_for_use(frame.clone(), &device, &key, SignatureUse::PolicyAct).expect("the device signs");
