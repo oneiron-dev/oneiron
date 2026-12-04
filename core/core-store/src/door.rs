@@ -489,6 +489,29 @@ impl WriteHandle {
         self.apply_change(change, false).map(|(committed, _)| committed)
     }
 
+    /// Applies a change whose deletes are ERASES (the Gate's erase, need G38), as [`Self::apply`]
+    /// does, after one more check: no use of bytes in the change (to any row) names bytes a row it
+    /// deletes uses now, or that a folder was laid with from it. Refused with
+    /// [`folder_words::ERASE_BINDS_ERASED_BYTES`] before anything is written. An ordinary change
+    /// that deletes a row and binds its bytes to another (a move) stands under [`Self::apply`].
+    /// It can NOT tell a copy of those bytes made outside the Store (edited, under other bytes).
+    pub fn apply_erase(&mut self, change: Change) -> Result<Committed, Refusal> {
+        let erased: BTreeSet<BlobHash> = {
+            let state = hold(&self.inner.state);
+            let deleted: BTreeSet<&RowKey> = change.ops.iter().filter_map(|op| if let Op::Delete { key } = op { Some(key) } else { None }).collect();
+            let laid = self.laid_hashes_of(&deleted);
+            deleted.iter().flat_map(|key| state.blob_rows.get(*key).into_iter().flatten().copied()).chain(laid).collect()
+        };
+        let binds = change.ops.iter().filter_map(|op| if let Op::UseBlob { hash } | Op::UseBlobFor { hash, .. } = op { Some(hash) } else { None });
+        if let Some(hash) = binds.into_iter().find(|hash| erased.contains(*hash)) {
+            return Err(Refusal::new(
+                core_rows::store::folder_words::ERASE_BINDS_ERASED_BYTES,
+                format!("the erase binds the bytes {} of a row it erases; an erase moves no erased byte", &hash.to_hex()[..12]),
+            ));
+        }
+        self.apply(change)
+    }
+
     // CHOICE[T20]: the held writer is this handle under `&mut`: the judgement reads the newest moment and the change
     // lands before any other write can, because every write of the store goes through the one handle.
     /// The held writer (card T20: the power is live at the moment of the write). Reads the newest
@@ -582,7 +605,7 @@ impl WriteHandle {
         // Bytes that an unpaid erase debt names bind only under an act's own staging (need G38): a
         // save of a folder made while the debt is owed brings nothing back.
         let staged = |h: &BlobHash| {
-            inner.engine.has_blob(h) && (self.open_stagings.contains_key(h) || !self.folder_bytes.erased_owed.values().any(|owed| owed.contains(h)))
+            inner.engine.has_blob(h) && (self.open_stagings.contains_key(h) || !self.folder_bytes.erased_owed.owes(h))
         };
         let built = match current.build(&change, &staged, self.relaxed) {
             Ok(built) => built,
@@ -598,8 +621,9 @@ impl WriteHandle {
         let bound: Vec<BlobHash> = change.ops.iter().filter_map(|op| if let Op::UseBlob { hash } | Op::UseBlobFor { hash, .. } = op { Some(*hash) } else { None }).collect();
         let deleted: BTreeSet<RowKey> = change.ops.iter().filter_map(|op| if let Op::Delete { key } = op { Some(key.clone()) } else { None }).collect();
         // The debt of the erase is durable before the delete lands (need G38): a crash after the
-        // record, or a reach that fails, leaves it owed for the next tick or open.
-        self.owe_erase(&deleted)?;
+        // record, or a reach that fails, leaves it owed for the next tick or open. A row the
+        // change puts back is not erased.
+        self.owe_erase(&deleted.iter().filter(|key| !built.next.rows.contains_key(*key)).cloned().collect())?;
         self.commit(&Record::Commit { seq, ops: change.ops, any_token: self.relaxed.token_used_twice }, built.next)?;
         // A binding commit gives back the hold of `stage_blob` alone: a hold until taken back stays, and so does
         // the hold of a folder's save, which its lease's next save or end gives back.
@@ -768,9 +792,9 @@ impl WriteHandle {
         self.open_stagings.contains_key(hash) || self.folder_bytes.stagings.values().any(|held| held.contains(hash))
     }
 
-    /// True when the file of `hash` is on the disk and no act holds it staged.
-    pub(crate) fn blob_file_unheld(&self, hash: &BlobHash) -> bool {
-        !self.open_stagings.contains_key(hash) && self.inner.engine.has_blob(hash)
+    /// True while an act holds the staged file of `hash` ([`Self::stage_blob`] and its kin).
+    pub(crate) fn act_holds(&self, hash: &BlobHash) -> bool {
+        self.open_stagings.contains_key(hash)
     }
 
     /// Writes the file of `bytes` for a folder's save; the hold is the lease's (`folder.rs`). Need G38.

@@ -797,6 +797,12 @@ impl BlobFiles {
         self.files.exists(&Self::name(hash)).unwrap_or(false)
     }
 
+    /// True when the file of `hash` may be on the disk: a stat that fails answers true, so a
+    /// debt that waits for the file's removal fails closed (need G38).
+    pub fn may_be_on_disk(files: &dyn StoreFiles, hash: &BlobHash) -> bool {
+        files.exists(&Self::name(hash)).unwrap_or(true)
+    }
+
     pub fn read(&self, hash: &BlobHash) -> Result<Option<Vec<u8>>, Refusal> {
         let Some(sealed) = self.files.read(&Self::name(hash)).map_err(|e| io("read large bytes", e))? else {
             return Ok(None);

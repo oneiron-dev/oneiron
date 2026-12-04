@@ -20,48 +20,14 @@
 use crate::engine::hold;
 use crate::files::{BlobFiles, StoreFiles, io, write_whole};
 use crate::{BlobHash, RowKey, WriteHandle};
-use core_base::fingerprint::{Id, Purpose};
+use core_base::fingerprint::Id;
 use core_base::register::Refusal;
+use core_rows::store::{PURPOSE_FOLDER_LEASE, folder_words};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// The refusals of a materialized folder.
-pub mod folder_words {
-    use core_base::register::Name;
-    /// A relative path is empty, absolute, or names `.`, `..`, an empty part, a backslash or a NUL.
-    pub const PATH_ESCAPES: Name = Name::new("store.folder_path_escapes");
-    /// The lease named is not the one the folder was laid for (another row, machine or try), or
-    /// the folder is to be laid for a machine that is not this one.
-    pub const NOT_YOUR_LEASE: Name = Name::new("store.folder_not_your_lease");
-    /// No live folder holds this lease (never laid, or ended).
-    pub const NO_FOLDER: Name = Name::new("store.folder_none");
-    /// A folder is already laid for this lease.
-    pub const ALREADY_LAID: Name = Name::new("store.folder_already_laid");
-    /// The lease's row does not stand, or an entry's bytes are not a blob its row uses now: not an
-    /// admitted source.
-    pub const NOT_ADMITTED: Name = Name::new("store.folder_source_not_admitted");
-    /// Two entries name one path, or one entry's path is a folder of another's.
-    pub const PATHS_CLASH: Name = Name::new("store.folder_paths_clash");
-    /// The store keeps no files (the engine in memory opened with none): it lays no folder.
-    pub const NO_DISK: Name = Name::new("store.folder_needs_disk");
-    /// A file is over [`crate::FOLDER_FILE_MOST`] bytes at the moment of the act: a holder's file is
-    /// not read, so not staged (remove or shorten it, then save again); a source is not laid.
-    pub const FILE_TOO_LARGE: Name = Name::new("store.folder_file_too_large");
-    /// The host has not said that every process of the lease's holder is stopped
-    /// ([`crate::WriteHandle::suspend_folder`]): the Store reads nothing in a folder a holder may write.
-    pub const HOLDER_NOT_STOPPED: Name = Name::new("store.folder_holder_not_stopped");
-    /// A row the folder was laid from, or its own row, is erased: the lease is revoked. It is
-    /// neither mounted nor resumed; it is saved and ended.
-    pub const REVOKED_BY_ERASE: Name = Name::new("store.folder_revoked_by_erase");
-    /// An erase is not done in every folder yet: a lease that names the erased row stands (stop its
-    /// holder and end it), or bytes of an ended folder or of a save are not removed.
-    pub const ERASE_OWED: Name = Name::new("store.folder_erase_owed");
-}
-
-/// The purpose of the id of a lease ([`FolderLease::id`]).
-pub const PURPOSE_FOLDER_LEASE: Purpose = Purpose::new("store.folder_lease");
 
 /// Who a folder is lent to: the row that owns it (a workspace's area), on which machine, for which
 /// try. Every call on a folder names the whole lease; a lease of another row, machine or try is
@@ -96,10 +62,14 @@ pub struct FolderEntry {
 /// or added, its bytes staged as a blob ([`crate::WriteHandle::stage_blob`]) under `hash`, with
 /// `row` the source row it was laid from (the lease's row for a new file); a commit of the Gate's
 /// binds them, nothing here moves a pointer. `removed`: the laid entries whose file is gone.
+/// `lost`: of a lease an erase revoked, the files the save does not stage because they are not
+/// at a laid path of a standing row (a new or renamed file may hold an erased row's bytes, edited).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FolderDelta {
     pub staged: Vec<FolderEntry>,
     pub removed: Vec<FolderEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lost: Vec<String>,
 }
 
 /// The report of an ended lease ([`crate::WriteHandle::revoke_folder`]): the lease ended; its
@@ -130,13 +100,40 @@ const FOLDERS: &str = "folders";
 /// BEFORE the change that deletes a row lands, a row's part removed only once its erase is done.
 const ERASE_DEBT: &str = "erase-debt";
 
+/// The debt of the erases not yet done in every folder, as kept on disk ([`ERASE_DEBT`]) and in
+/// the handle: written durably BEFORE the change that erases a row lands.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct EraseDebt {
+    /// By erased row: the bytes the row used, or that a folder was laid with from it, when its
+    /// erase was asked. No commit binds these bytes without an act's own staging. A row of the
+    /// same key put back later is another row: its debt stays until the erase is done.
+    rows: BTreeMap<RowKey, BTreeSet<BlobHash>>,
+    /// By erased row with bytes: every lease live on this machine at its erase (a holder may
+    /// have copied the bytes from another's tree: nothing here isolates two holders). The row's
+    /// debt waits until each has ended.
+    waits_for: BTreeMap<RowKey, BTreeSet<Id>>,
+    /// The leases an erase revoked (laid from the erased row, or its own row): never mounted
+    /// nor resumed again, and saved only at their laid paths of standing rows, until their end.
+    revoked: BTreeSet<Id>,
+}
+
+impl EraseDebt {
+    fn is_empty(&self) -> bool {
+        self.rows.is_empty() && self.waits_for.is_empty() && self.revoked.is_empty()
+    }
+
+    /// True when an unpaid erase names `hash`.
+    pub(crate) fn owes(&self, hash: &BlobHash) -> bool {
+        self.rows.values().any(|owed| owed.contains(hash))
+    }
+}
+
 /// What the folders of a write handle track beside the manifests of the live leases.
 #[derive(Debug, Default)]
 pub(crate) struct FolderBytes {
-    /// The debt of every erase not done, by erased row: the bytes the row used, or that a folder
-    /// was laid with from it, when its delete was asked. The same as [`ERASE_DEBT`] on disk,
-    /// which is written first. No commit binds these bytes without an act's own staging.
-    pub(crate) erased_owed: BTreeMap<RowKey, BTreeSet<BlobHash>>,
+    /// The debt of every erase not done ([`EraseDebt`]): the same as [`ERASE_DEBT`] on disk,
+    /// which is written first.
+    pub(crate) erased_owed: EraseDebt,
     /// The bytes the last save of a live lease staged, by lease: the save's OWN hold, apart from
     /// any act's ([`WriteHandle::stage_blob`]). Given back by the lease's next save or its end,
     /// never by a commit of another act that binds the same bytes; an erase takes its bytes back.
@@ -146,6 +143,12 @@ pub(crate) struct FolderBytes {
     pub(crate) owed_trees: BTreeMap<String, Option<Laid>>,
     /// The live leases whose holder the host stopped: only these are read. Empty at every open.
     pub(crate) stopped: BTreeSet<Id>,
+    /// Owed trees whose end (the rename to `.owed`) is not known durable: a power cut could bring
+    /// their live manifest back, so the tree is not removed until a flush of the folder succeeds.
+    pub(crate) unflushed: BTreeSet<String>,
+    /// Trees whose live manifest could not be read at the open: their holder may run, so the
+    /// tree is not removed until the host says it is stopped ([`WriteHandle::suspend_folder`]).
+    pub(crate) unread_live: BTreeSet<String>,
 }
 
 /// The manifest of one folder, as kept on disk beside it and in the handle.
@@ -231,7 +234,7 @@ fn finish_cleanup(files: &dyn StoreFiles, hex: &str) -> Result<(), Refusal> {
 }
 
 /// Writes the debt of the erases durably ([`ERASE_DEBT`]); an empty debt removes the file, durably.
-fn write_debt(files: &dyn StoreFiles, debt: &BTreeMap<RowKey, BTreeSet<BlobHash>>) -> Result<(), Refusal> {
+fn write_debt(files: &dyn StoreFiles, debt: &EraseDebt) -> Result<(), Refusal> {
     if debt.is_empty() {
         files.remove(&format!("{FOLDERS}/{ERASE_DEBT}")).map_err(|e| io("remove the debt of the erases", e))?;
         return flush_folders(files);
@@ -290,15 +293,21 @@ impl WriteHandle {
         self.folders.values().chain(self.folder_bytes.owed_trees.values().flatten())
     }
 
-    /// The rows named by a manifest or by the debt that do not stand, and the debt's bytes of
-    /// those rows that no row uses now: the erased bytes.
+    /// The erased rows: each row of the debt (put back or not: a row of that key put back later
+    /// is another row) and each row a manifest names that does not stand; and the debt's bytes
+    /// that no row uses now: the erased bytes.
     fn erased_now(&self) -> (BTreeSet<RowKey>, BTreeSet<BlobHash>) {
         let state = hold(self.state());
-        let named = self.manifests().flat_map(Laid::rows).chain(self.folder_bytes.erased_owed.keys());
-        let gone: BTreeSet<RowKey> = named.filter(|row| !state.rows.contains_key(*row)).cloned().collect();
-        let owed = self.folder_bytes.erased_owed.iter().filter(|(row, _)| gone.contains(*row)).flat_map(|(_, hashes)| hashes.iter().copied());
-        let erased = owed.filter(|h| !state.blob_uses.contains_key(h)).collect();
+        let debt = &self.folder_bytes.erased_owed;
+        let unstanding = self.manifests().flat_map(Laid::rows).filter(|row| !state.rows.contains_key(*row));
+        let gone: BTreeSet<RowKey> = unstanding.chain(debt.rows.keys()).cloned().collect();
+        let erased = debt.rows.values().flatten().filter(|h| !state.blob_uses.contains_key(*h)).copied().collect();
         (gone, erased)
+    }
+
+    /// The bytes any folder on disk was laid with from one of `rows`.
+    pub(crate) fn laid_hashes_of(&self, rows: &BTreeSet<&RowKey>) -> Vec<BlobHash> {
+        self.manifests().flat_map(|l| l.entries.iter()).filter(|e| rows.contains(&e.row)).map(|e| e.hash).collect()
     }
 
     /// True when a folder, an owed tree or an unpaid debt could carry erased bytes.
@@ -401,9 +410,15 @@ impl WriteHandle {
             flush_folders(files.as_ref())
         };
         if let Err(refused) = lay() {
-            // What is laid goes now, or at the next open; a manifest already made live is owed again first.
-            let _ = files.rename(&live_manifest(&hex), &owed_manifest(&hex)).map(|()| flush_folders(files.as_ref()));
-            if finish_cleanup(files.as_ref(), &hex).is_ok() {
+            // What is laid goes now, or at the next open; a manifest already made live is owed
+            // again first, and the tree is removed only once that is durable.
+            let owed_again = match files.rename(&live_manifest(&hex), &owed_manifest(&hex)) {
+                Ok(()) => flush_folders(files.as_ref()).is_ok(),
+                Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+            };
+            if !owed_again {
+                self.folder_bytes.unflushed.insert(hex.clone());
+            } else if finish_cleanup(files.as_ref(), &hex).is_ok() {
                 self.folder_bytes.owed_trees.remove(&hex);
             }
             return Err(refused);
@@ -417,25 +432,31 @@ impl WriteHandle {
     /// is stopped (killed or frozen by the host's supervisor) and stays so until
     /// [`Self::resume_folder`]. The Store cannot check it and never assumes it: it is kept in the
     /// handle only, so after an open every folder waits for it again. It can NOT stop a process.
+    /// For a lease whose live manifest could not be read at the open, it is the word that lets
+    /// the Store remove that tree.
     pub fn suspend_folder(&mut self, lease: &FolderLease) -> Result<(), Refusal> {
+        if self.folder_bytes.unread_live.remove(&lease.id().to_hex()) {
+            return Ok(());
+        }
         let (_, id, _) = self.live_folder(lease)?;
         self.folder_bytes.stopped.insert(id);
         Ok(())
     }
 
     /// The host is about to let the holder of `lease` run again: from now on the folder is not
-    /// read. Refused for a lease an erase revoked ([`folder_words::REVOKED_BY_ERASE`]).
+    /// read. Refused for a lease an erase revoked ([`folder_words::REVOKED_BY_ERASE`]) until its end.
     pub fn resume_folder(&mut self, lease: &FolderLease) -> Result<(), Refusal> {
         let (_, id, laid) = self.live_folder(lease)?;
-        self.not_revoked(&laid)?;
+        self.not_revoked(&id, &laid)?;
         self.folder_bytes.stopped.remove(&id);
         Ok(())
     }
 
-    /// Refuses a lease that names a row which does not stand: an erase revoked it.
-    fn not_revoked(&self, laid: &Laid) -> Result<(), Refusal> {
+    /// Refuses a lease an erase revoked, as the debt on disk records it (a row of the erased key
+    /// put back later does not lift it), or one that names a row which does not stand.
+    fn not_revoked(&self, id: &Id, laid: &Laid) -> Result<(), Refusal> {
         let state = hold(self.state());
-        if laid.rows().any(|row| !state.rows.contains_key(row)) {
+        if self.folder_bytes.erased_owed.revoked.contains(id) || laid.rows().any(|row| !state.rows.contains_key(row)) {
             return Err(Refusal::new(folder_words::REVOKED_BY_ERASE, "a row this folder holds bytes of is erased; the lease is saved and ended, not served"));
         }
         Ok(())
@@ -476,6 +497,7 @@ impl WriteHandle {
     fn changes_staging(&mut self, files: &dyn StoreFiles, id: &Id, laid: &Laid, stage: bool, staged: &mut BTreeSet<BlobHash>) -> Result<FolderDelta, Refusal> {
         let dir = dir_of(&id.to_hex());
         let (gone, erased) = self.erased_now();
+        let revoked = self.folder_bytes.erased_owed.revoked.contains(id);
         let laid_at: BTreeMap<&str, &FolderEntry> = laid.entries.iter().map(|e| (e.relative_path.as_str(), e)).collect();
         let mut delta = FolderDelta::default();
         let mut seen = BTreeSet::new();
@@ -493,6 +515,12 @@ impl WriteHandle {
             let source = laid_at.get(text);
             let row = source.map_or(&laid.lease.row, |e| &e.row);
             if source.is_some_and(|e| e.hash == hash) || gone.contains(row) || erased.contains(&hash) {
+                continue;
+            }
+            // Of a revoked lease only a laid path of a standing row is saved: any other file may
+            // hold the erased row's bytes, edited, and is named, not staged.
+            if revoked && source.is_none() {
+                delta.lost.push(text.to_string());
                 continue;
             }
             if stage {
@@ -526,7 +554,9 @@ impl WriteHandle {
         let mut ended = match self.changes(files.as_ref(), &id, &laid, false) {
             Ok((delta, _)) => {
                 let kept = |hash: &BlobHash| self.held_staged(hash) || hold(self.state()).blob_uses.contains_key(hash);
-                FolderEnded { lost: delta.staged.into_iter().filter(|e| !kept(&e.hash)).map(|e| e.relative_path).collect(), ..FolderEnded::default() }
+                let mut lost: Vec<String> = delta.staged.into_iter().filter(|e| !kept(&e.hash)).map(|e| e.relative_path).chain(delta.lost).collect();
+                lost.sort();
+                FolderEnded { lost, ..FolderEnded::default() }
             }
             Err(refused) => FolderEnded { not_read: Some(refused.why.to_string()), ..FolderEnded::default() },
         };
@@ -537,7 +567,12 @@ impl WriteHandle {
         self.folders.remove(&id);
         self.folder_bytes.stopped.remove(&id);
         self.folder_bytes.owed_trees.insert(hex.clone(), Some(laid));
-        match flush_folders(files.as_ref()).and_then(|()| finish_cleanup(files.as_ref(), &hex)) {
+        // The tree goes only once the end is durable: a power cut must not bring the lease back over a partial tree.
+        let flushed = flush_folders(files.as_ref());
+        if flushed.is_err() {
+            self.folder_bytes.unflushed.insert(hex.clone());
+        }
+        match flushed.and_then(|()| finish_cleanup(files.as_ref(), &hex)) {
             Ok(()) => drop(self.folder_bytes.owed_trees.remove(&hex)),
             Err(refused) => ended.cleanup_owed = Some(refused.why.to_string()),
         }
@@ -588,7 +623,12 @@ impl WriteHandle {
             let stored = files.read(&format!("{FOLDERS}/{name}")).map_err(|e| io("read a folder's manifest", e))?.unwrap_or_default();
             match core_rows::form::decode::<Laid>(&stored).ok().filter(|laid| laid.lease.id().to_hex() == hex) {
                 Some(laid) if live => drop(self.folders.insert(laid.lease.id(), laid)),
-                // A manifest that cannot be read names no lease to serve: the folder goes.
+                // A live manifest that cannot be read names no lease to serve, but its holder may
+                // run: the tree is owed, and removed only once the host says it is stopped.
+                None if live => {
+                    self.folder_bytes.unread_live.insert(hex.to_string());
+                    self.folder_bytes.owed_trees.insert(hex.to_string(), None);
+                }
                 laid => drop(self.folder_bytes.owed_trees.insert(hex.to_string(), laid)),
             }
         }
@@ -601,10 +641,12 @@ impl WriteHandle {
         Ok(())
     }
 
-    /// Records on disk, BEFORE a change that deletes `rows` lands, the debt of their erase: each
-    /// row with the bytes it uses now and the bytes any folder was laid with from it (only while
-    /// a folder, an owed tree or a debt could carry them). Refused when the debt cannot be made
-    /// durable: the change then does not land.
+    /// Records on disk, BEFORE a change that erases `rows` (deletes them, and does not put them
+    /// back) lands, the debt of their erase: each row with the bytes it uses now and the bytes
+    /// any folder was laid with from it; the leases that name it, revoked; and, for a row with
+    /// bytes, every lease live now, which the debt waits for (only while a folder, an owed tree
+    /// or a debt could carry them). Refused when the debt cannot be made durable: the change
+    /// then does not land.
     pub(crate) fn owe_erase(&mut self, rows: &BTreeSet<RowKey>) -> Result<(), Refusal> {
         if rows.is_empty() || !self.folders_may_carry() {
             return Ok(());
@@ -614,7 +656,12 @@ impl WriteHandle {
             let state = hold(self.state());
             for row in rows {
                 let laid = self.manifests().flat_map(|l| l.entries.iter()).filter(|e| e.row == *row).map(|e| e.hash);
-                debt.entry(row.clone()).or_default().extend(state.blob_rows.get(row).into_iter().flatten().copied().chain(laid));
+                let bytes = debt.rows.entry(row.clone()).or_default();
+                bytes.extend(state.blob_rows.get(row).into_iter().flatten().copied().chain(laid));
+                if !bytes.is_empty() && !self.folders.is_empty() {
+                    debt.waits_for.entry(row.clone()).or_default().extend(self.folders.keys().copied());
+                }
+                debt.revoked.extend(self.folders.iter().filter(|(_, l)| l.rows().any(|r| r == row)).map(|(id, _)| *id));
             }
         }
         write_debt(self.folder_files()?.as_ref(), &debt)?;
@@ -631,13 +678,23 @@ impl WriteHandle {
     /// [`Self::folder_copies_of`], until the Gate ends it. Called after every commit that deletes
     /// a row, at the end of a lease, at a tick and at open.
     pub(crate) fn reach_folders(&mut self) -> Result<(), Refusal> {
-        let (gone, erased) = self.erased_now();
+        let (_, erased) = self.erased_now();
         for holds in self.folder_bytes.stagings.values_mut() {
             holds.retain(|hash| !erased.contains(hash));
         }
         let mut first = self.release_stagings(erased.iter().copied()).err();
         let Ok(files) = self.folder_files() else { return first.map_or(Ok(()), Err) };
+        if !self.folder_bytes.unflushed.is_empty() {
+            match flush_folders(files.as_ref()) {
+                Ok(()) => self.folder_bytes.unflushed.clear(),
+                Err(refused) => drop(first.get_or_insert(refused)),
+            }
+        }
         for hex in self.folder_bytes.owed_trees.keys().cloned().collect::<Vec<_>>() {
+            // A tree whose end is not durable, or whose holder may run, waits.
+            if self.folder_bytes.unflushed.contains(&hex) || self.folder_bytes.unread_live.contains(&hex) {
+                continue;
+            }
             match finish_cleanup(files.as_ref(), &hex) {
                 Ok(()) => drop(self.folder_bytes.owed_trees.remove(&hex)),
                 Err(refused) => drop(first.get_or_insert(refused)),
@@ -645,10 +702,24 @@ impl WriteHandle {
         }
         let unnamed = self.folder_bytes.owed_trees.values().any(Option::is_none);
         let mut debt = self.folder_bytes.erased_owed.clone();
-        debt.retain(|row, hashes| {
-            gone.contains(row) && (unnamed || self.manifests().any(|l| l.rows().any(|r| r == row)) || hashes.iter().any(|h| erased.contains(h) && self.blob_file_unheld(h)))
+        debt.revoked.retain(|id| self.folders.contains_key(id));
+        debt.waits_for.retain(|_, ids| {
+            ids.retain(|id| self.folders.contains_key(id));
+            !ids.is_empty()
         });
-        if debt.len() != self.folder_bytes.erased_owed.len() {
+        // A file a stat cannot see is taken as there: the debt fails closed.
+        let on_disk = |h: &BlobHash| !self.act_holds(h) && BlobFiles::may_be_on_disk(files.as_ref(), h);
+        let rows = std::mem::take(&mut debt.rows);
+        debt.rows = rows
+            .into_iter()
+            .filter(|(row, hashes)| {
+                unnamed
+                    || debt.waits_for.contains_key(row)
+                    || self.manifests().any(|l| l.rows().any(|r| r == row))
+                    || hashes.iter().any(|h| erased.contains(h) && on_disk(h))
+            })
+            .collect();
+        if debt != self.folder_bytes.erased_owed {
             match write_debt(files.as_ref(), &debt) {
                 Ok(()) => self.folder_bytes.erased_owed = debt,
                 Err(refused) => drop(first.get_or_insert(refused)),
@@ -668,7 +739,7 @@ impl WriteHandle {
     /// for a lease an erase revoked.
     pub fn folder_place(&self, lease: &FolderLease) -> Result<PathBuf, Refusal> {
         let (files, id, laid) = self.live_folder(lease)?;
-        self.not_revoked(&laid)?;
+        self.not_revoked(&id, &laid)?;
         let root = files.folder().ok_or_else(|| Refusal::new(folder_words::NO_DISK, "this store keeps no files on a disk"))?;
         Ok(root.join(dir_of(&id.to_hex())))
     }
@@ -678,9 +749,10 @@ impl WriteHandle {
         self.folders.values().map(|laid| (laid.lease.clone(), laid.entries.clone())).collect()
     }
 
-    /// The proof of an erase, read from the manifests alone: every lease whose folder is still on
-    /// disk (live, or ended with its removal owed) and holds bytes of the row `row`, laid from
-    /// it or its own. A holder is handed bytes only by a lay, so no other folder holds the row's.
+    /// The proof of an erase, read from the manifests and the debt alone: every lease whose
+    /// folder is still on disk (live, or ended with its removal owed) and holds bytes of the row
+    /// `row`, laid from it or its own, and every lease live at its erase while a folder held its
+    /// bytes (a holder may have copied them from another's tree: nothing here isolates holders).
     /// Empty once every such folder is gone and the row's debt is paid: the Gate reports the
     /// erase done only then. Refused while a folder no manifest names is on disk, or while only
     /// staged bytes of the row are left to remove ([`folder_words::ERASE_OWED`]): a tick removes both.
@@ -688,8 +760,12 @@ impl WriteHandle {
         if self.folder_bytes.owed_trees.values().any(Option::is_none) {
             return Err(Refusal::new(folder_words::ERASE_OWED, "a folder no manifest names is still on disk; a tick removes it"));
         }
-        let leases: Vec<FolderLease> = self.manifests().filter(|l| l.rows().any(|r| r == row)).map(|l| l.lease.clone()).collect();
-        if leases.is_empty() && self.folder_bytes.erased_owed.contains_key(row) && !hold(self.state()).rows.contains_key(row) {
+        let waits = self.folder_bytes.erased_owed.waits_for.get(row);
+        let holds = |id: Id, l: &Laid| l.rows().any(|r| r == row) || waits.is_some_and(|ids| ids.contains(&id));
+        let live = self.folders.iter().map(|(id, l)| (*id, l));
+        let owed = self.folder_bytes.owed_trees.values().flatten().map(|l| (l.lease.id(), l));
+        let leases: Vec<FolderLease> = live.chain(owed).filter(|(id, l)| holds(*id, l)).map(|(_, l)| l.lease.clone()).collect();
+        if leases.is_empty() && self.folder_bytes.erased_owed.rows.contains_key(row) {
             return Err(Refusal::new(folder_words::ERASE_OWED, "staged bytes of the erased row are not removed yet; a tick removes them"));
         }
         Ok(leases)

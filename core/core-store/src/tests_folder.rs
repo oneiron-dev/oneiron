@@ -282,8 +282,11 @@ fn g38_a_folder_whose_holder_may_run_is_never_read() {
         let (lease, place, _a) = laid(&mut w);
         l = lease;
         std::fs::write(place.join("new.txt"), b"the holder writes").unwrap();
+        w.suspend_folder(&l).unwrap();
+        assert_eq!(w.collect_folder(&l).unwrap().staged.len(), 1);
+        w.resume_folder(&l).unwrap();
         files.log.lock().unwrap().clear();
-        assert_eq!(w.collect_folder(&l).unwrap_err().word, folder_words::HOLDER_NOT_STOPPED);
+        assert_eq!(w.collect_folder(&l).unwrap_err().word, folder_words::HOLDER_NOT_STOPPED, "a resumed holder may write again");
         assert_eq!(w.revoke_folder(&l).unwrap_err().word, folder_words::HOLDER_NOT_STOPPED);
         ops(&mut w, vec![Op::Delete { key: key("src-a") }]).unwrap();
         assert_eq!(w.finish_owed_folders().unwrap_err().word, folder_words::ERASE_OWED, "the erase waits for the host; it does not go in");
@@ -291,11 +294,13 @@ fn g38_a_folder_whose_holder_may_run_is_never_read() {
             assert_eq!(files.logged(act), Vec::<String>::new(), "the Store went into a folder whose holder may run");
         }
         assert_eq!(std::fs::read(place.join("a.txt")).unwrap(), b"bytes of a", "nothing was picked out of a live tree");
+        // A row of the erased key put back later is another row: the revocation stands until the end.
         ops(&mut w, vec![put_op("src-a")]).unwrap();
+        assert_eq!(w.folder_place(&l).unwrap_err().word, folder_words::REVOKED_BY_ERASE);
         w.suspend_folder(&l).unwrap();
-        assert_eq!(w.collect_folder(&l).unwrap().staged.len(), 1);
-        w.resume_folder(&l).unwrap();
-        assert_eq!(w.collect_folder(&l).unwrap_err().word, folder_words::HOLDER_NOT_STOPPED, "a resumed holder may write again");
+        assert_eq!(w.resume_folder(&l).unwrap_err().word, folder_words::REVOKED_BY_ERASE);
+        let delta = w.collect_folder(&l).unwrap();
+        assert_eq!((delta.staged, delta.lost), (vec![], vec!["new.txt".to_string()]), "a revoked lease saves no new file");
     }
     let (files, _store, mut w) = open_cut(dir.path(), &fk, false);
     assert_eq!(w.folder_leases().len(), 1);
@@ -685,7 +690,7 @@ fn g38_after_an_erase_no_byte_of_the_erased_row_stays_in_any_folder() {
         w.resume_folder(&one).unwrap();
 
         ops(&mut w, vec![Op::Delete { key: key("src-a") }]).unwrap();
-        assert_eq!(w.folder_copies_of(&key("src-a")).unwrap().len(), 2, "the erase is not done while a lease laid from the row stands");
+        assert_eq!(w.folder_copies_of(&key("src-a")).unwrap().len(), 3, "the erase is not done while a lease live at it stands");
         assert!(!blob_file(dir.path(), erased).exists(), "the erase took the erased bytes back from the save");
         assert_eq!(ops(&mut w, vec![Op::UseBlobFor { key: key("area-1"), hash: a.hash }]).unwrap_err().word, words::BLOB_MISSING, "no commit binds them");
         for revoked in [&one, &two] {
@@ -693,31 +698,32 @@ fn g38_after_an_erase_no_byte_of_the_erased_row_stays_in_any_folder() {
             w.suspend_folder(revoked).unwrap();
             assert_eq!(w.resume_folder(revoked).unwrap_err().word, folder_words::REVOKED_BY_ERASE, "nor resumed");
         }
+        assert!(w.folder_place(&three).is_ok(), "a lease not laid from the row is not revoked");
         assert_eq!(w.finish_owed_folders().unwrap_err().word, folder_words::ERASE_OWED);
     }
     // A reopen forgets no part of the erase, and takes no holder for stopped.
     let (_store, mut w) = JOURNAL.open(dir.path(), &fk);
     let mut named = w.folder_copies_of(&key("src-a")).unwrap();
     named.sort_by_key(|l| l.row.key.clone());
-    assert_eq!(named, vec![one.clone(), two.clone()]);
+    assert_eq!(named, vec![one.clone(), two.clone(), three.clone()]);
+    assert_eq!(w.folder_place(&one).unwrap_err().word, folder_words::REVOKED_BY_ERASE, "the revocation is kept on disk");
     assert!(any_file_holds(&folders, erased));
     assert_eq!(w.revoke_folder(&one).unwrap_err().word, folder_words::HOLDER_NOT_STOPPED);
 
     w.suspend_folder(&one).unwrap();
     let delta = w.collect_folder(&one).unwrap();
     let kept: Vec<(&str, RowKey)> = delta.staged.iter().map(|e| (e.relative_path.as_str(), e.row.clone())).collect();
-    assert_eq!(kept, vec![("b.txt", key("src-b")), ("note.txt", key("area-1"))], "the save leaves out the erased row's file and its copy");
+    assert_eq!(kept, vec![("b.txt", key("src-b"))], "the save leaves out the erased row's file and its copy");
+    assert_eq!(delta.lost, vec!["note.txt".to_string()], "a file at no laid path of a standing row is named, not saved");
     assert_eq!(delta.removed, vec![], "the erased row's entry is not a removal to bind");
     ops(&mut w, delta.staged.iter().map(|e| Op::UseBlobFor { key: e.row.clone(), hash: e.hash }).collect()).unwrap();
-    assert_eq!(w.revoke_folder(&one).unwrap().lost, Vec::<String>::new());
-    assert_eq!(w.folder_copies_of(&key("src-a")).unwrap(), vec![two.clone()]);
+    assert_eq!(w.revoke_folder(&one).unwrap().lost, vec!["note.txt".to_string()]);
+    let mut named = w.folder_copies_of(&key("src-a")).unwrap();
+    named.sort_by_key(|l| l.row.key.clone());
+    assert_eq!(named, vec![two.clone(), three.clone()]);
     w.suspend_folder(&two).unwrap();
     assert!(w.revoke_folder(&two).unwrap().cleanup_owed.is_none());
-
-    assert_eq!(w.folder_copies_of(&key("src-a")).unwrap(), vec![]);
-    w.finish_owed_folders().unwrap();
-    assert!(!any_file_holds(&folders, erased), "no byte of the erased row in any folder");
-    assert!(!folders.join("erase-debt").exists(), "the debt is paid");
+    assert_eq!(w.folder_copies_of(&key("src-a")).unwrap(), vec![three.clone()], "the lease live at the erase may hold a copy");
     assert_eq!(on_disk(&w, &three), vec![("b.txt".into(), b"bytes of b".to_vec())], "a lease that never held the row is not touched");
 
     // The erase of the folder's own row: the proof names it until it is ended.
@@ -728,6 +734,9 @@ fn g38_after_an_erase_no_byte_of_the_erased_row_stays_in_any_folder() {
     assert_eq!(w.collect_folder(&three).unwrap(), FolderDelta::default(), "what the holder added goes with the erased row");
     w.revoke_folder(&three).unwrap();
     assert_eq!(w.folder_copies_of(&key("area-3")).unwrap(), vec![]);
+    assert_eq!(w.folder_copies_of(&key("src-a")).unwrap(), vec![]);
+    w.finish_owed_folders().unwrap();
+    assert!(!any_file_holds(&folders, erased), "no byte of the erased row in any folder");
     assert_eq!(std::fs::read_dir(&folders).unwrap().count(), 0, "no tree, no manifest, no debt is left");
 }
 
