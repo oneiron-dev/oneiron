@@ -39,7 +39,7 @@ pub(super) fn batch_of(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judge
     }
     let Origin::Work { work, .. } = &f.origin else { return Ok(out) };
     let work = WorkId(*work);
-    let open = core_run::read_work(view, work).and_then(|w| w.open_try()).and_then(|t| core_run::read_try(view, t));
+    let open = core_run::open_try_of(view, work);
     let Some((tr, holder)) = open.and_then(|tr| Some((tr.reference(), tr.holder()?))) else {
         return Err(Refusal::new(core_run::words::NO_SUCH_TRY, "this act is a try of work that has no running try here"));
     };

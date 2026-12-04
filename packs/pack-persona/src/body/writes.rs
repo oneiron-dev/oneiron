@@ -11,7 +11,7 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{ApprovalState, ClaimBody, EntityId, MemoryCalls, NewClaim, NewEntity, Source, Stake, WriteContext, Writer, WriterClass, claim_key, claim_of_key};
 use core_pack_api::rows::scope::{Moment, Window, level};
 use core_pack_api::rows::store::{Batch, KindDecl, RowKey, View, Want};
-use core_pack_api::{ActContext, Answer};
+use core_pack_api::{ActContext, Answer, CoreCalls};
 
 /// The most sources one claim names: a ceiling in code that keeps the act's reads bounded, set high; no policy.
 pub const SOURCES_MAX: usize = 4096;
@@ -22,12 +22,14 @@ pub struct ClaimWrite<'a> {
     pub view: &'a dyn View,
     pub memory: &'a dyn MemoryCalls,
     pub subject_kind: &'a KindDecl,
+    /// The core of the call: who the Owners are, read when a book's rows are judged.
+    pub core: &'a dyn CoreCalls,
 }
 
 /// How a claim is labelled and how much hangs on it.
-struct Stance {
-    source: Source,
-    stake: Stake,
+pub(super) struct Stance {
+    pub source: Source,
+    pub stake: Stake,
 }
 
 /// The stance of each verb that states a claim, for the act's PROVED writer: its id and its class come from the
@@ -70,14 +72,19 @@ impl ClaimWrite<'_> {
         WriteContext { writer, at: self.cx.at }
     }
 
-    fn claims(&self) -> Claims<'_> {
+    pub(super) fn claims(&self) -> Claims<'_> {
         Claims { cx: self.cx, view: self.view, memory: self.memory }
     }
 
     /// `persona.standing.propose` and `persona.standing.set`.
-    pub fn standing(&self, verb: &Name, kind: &KindDecl, args: StandingClaimArgs) -> Result<Answer, Refusal> {
+    pub fn standing(&self, verb: &Name, kind: &KindDecl, args: StandingClaimArgs, owner: bool) -> Result<Answer, Refusal> {
         if args.text.trim().is_empty() {
             return Err(Refusal::new(words::VALUE_REFUSED, "a standing claim has words"));
+        }
+        // A standing fact about a person is that person's word or an Owner's: no Admin sets words into another's
+        // facts (an agent's kit serves them as what it is).
+        if verb == &verbs::STANDING_SET && !owner && args.agent != self.write_context().writer.id {
+            return Err(Refusal::new(words::NOT_THE_SUBJECT, "a standing fact is set by the person it is about or by an Owner; another proposes nothing into it"));
         }
         if verb == &verbs::STANDING_PROPOSE && args.agent != self.cx.actor.id {
             return Err(Refusal::new(words::VALUE_REFUSED, "an agent proposes a standing claim about itself only"));
@@ -105,6 +112,12 @@ impl ClaimWrite<'_> {
         }
         let cx = self.write_context();
         let stance = stance(verb, &cx.writer, &subject)?;
+        self.state_as(kind, subject, predicate, value, from, sources, cx, stance)
+    }
+
+    /// [`ClaimWrite::state`] with the writer and the stance handed in.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn state_as(&self, kind: &KindDecl, subject: Id, predicate: Name, value: String, from: Moment, sources: Vec<RowKey>, cx: WriteContext, stance: Stance) -> Result<(RowKey, ClaimState, Batch), Refusal> {
         let entity = NewEntity {
             origin: [subject.to_stored().as_slice(), &postcard::to_allocvec(&self.cx.place).expect("plain data encodes")].concat(),
             place: self.cx.place,

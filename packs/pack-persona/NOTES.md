@@ -1,13 +1,184 @@
-# pack-persona: notes after the third mend run
+# pack-persona: notes after the continuity runs R1 (exchanges, cases, rulings) and R3 (the kit)
 
-`cargo check -p pack-persona` after a one-line edit: 0.29 s (0.32 s the run before). `cargo test -p pack-persona`:
-1.63 s (47 tests: 21 of the pure parts and the declaration, 26 in a real vault).
-Lines of Rust: 2,745 in the crate by `tools/check_budget.py`. Measured with `tools/crate_seconds.sh pack-persona` on the
-builders' machine while other builds ran.
+`cargo check -p pack-persona` after a one-line edit: 0.75 s (three runs: 0.75, 0.68, 0.83, with the builders' machine
+under a load of 100 on 30 threads; 0.44 s after R1 on a quieter machine). `cargo test -p pack-persona`: 74 tests (31 of
+the pure parts and the declaration, 43 in a real vault); the vault tests run in 5 to 22 s by the machine's load. Lines
+of Rust: 4,834 in the crate by `tools/check_budget.py` (3,836 after R1, 2,745 before it). R3 and the mends of the
+second reading added 481 lines of code and 517 of tests, net.
+Measured by hand on the builders' machine while other builds ran.
 
 The pack puts a subject into words for one reader: an agent's standing block, how a person wants to be spoken to, and a
 person's card. Every write goes through one move of Memory's; every read decodes the claims the act's view gives, at
 the place of the act.
+
+## The fourth run: the mends of the reading of the third (one HIGH, two MED, two LOW)
+
+| # | Sentence | State | Test |
+| --- | --- | --- | --- |
+| H | the kit, `persona.ruling.list` and `persona.exchange.list` serve ONLY rows a verb of this pack could have written: a ruling whose writer is an Owner; an exchange whose writer is the person or an Owner, with a signal only from an Owner who named the next message. Any other record of the kinds (put through the core's `memory.put_record`) is served to no one and named in `cut` with `persona.not_the_packs_row`; a forged ruling naming the Owner's in `replaces` takes nothing out | PASSED at the pack's reads; the core's guard is PACK-RECORD-KIND-GUARD (a later Gate run) | `a_ruling_no_verb_of_the_pack_wrote_is_served_by_no_read_and_named_in_cut` |
+| L | the kit's `cut` names EVERY row left out: `persona.kit.cut.replaced`, `.not_named`, `.most` (past `persona.kit.cases` or `persona.kit.exchanges`), `.not_an_example` (corrected, or its turns not shown), `.said_before`, besides `.room` and `persona.may_leave_not_built` | PASSED | `a_kit_is_facts_rulings_cases_and_exchanges_in_that_order_and_the_same_twice_with_nothing_changed` |
+| M | the seat's comment and PACK.md say what the code does: a kit with no row does not end a try (its receipt is `seatendpoint.answered_without_person`); a hosted endpoint gets no row until the may-leave rule; the seat's `read` is for `persona.kit.compile` alone | PASSED (words only) | the third run's seat test |
+
+M2 and M4 of the third run below hold AT THE PACK'S VERBS. M2: `persona.ruling.add` refuses every writer but an
+Owner, and since this run the pack's reads serve no ruling another wrote; the core's `memory.put_record` still writes
+the kind (PACK-RECORD-KIND-GUARD). M4: the pack's four reads refuse every other member; the core's
+`memory.read_by_kind` and `memory.search` still show the rows to every member of the world (PERSON-BOOK-BAND).
+
+## The third run: the mends of the reading of R3 (one HIGH, four MED, one HALF)
+
+| # | Sentence | State | Test |
+| --- | --- | --- | --- |
+| H | FAIL CLOSED until the may-leave rule (the plan's N7): a kit for `LeavesTo::Hosted` serves NO row; every chosen row is in `cut` with `persona.may_leave_not_built` and the text is empty; `Home` and `OwnMachines` get the whole kit | PASSED | the Hosted block of `a_kit_is_facts_rulings_cases_and_exchanges_in_that_order_and_the_same_twice_with_nothing_changed`; in pack-seat-endpoint `a_hosted_endpoint_is_handed_none_of_the_owners_words_and_the_try_says_it_ran_without_its_person` |
+| M1 | an empty kit is never dropped silently: the seat's try ends in `seatendpoint.answered_without_person` | PASSED | the same seat test |
+| M2 | a ruling is an Owner's: any other writer is refused `persona.ruling_is_the_owners` (the quote door proves where words sit, not who said them; no mark says whose a turn is) | HALF: at the pack's verbs; the core's `memory.put_record` writes the kind (PACK-RECORD-KIND-GUARD), which the pack's reads leave out since the fourth run | `a_ruling_is_added_by_the_person_it_was_said_to_or_by_an_owner` (the person itself is refused) |
+| M3 | a standing fact is set by the person it is about or by an Owner: an Admin's `persona.standing.set` about another is refused `persona.not_the_subject`, so no Admin's words reach a kit as facts | PASSED | the same ruling test |
+| M4 | a person's exchanges, cases, rulings and kit are read by the person, an Owner, and the readers he names in the risky Setting `persona.books.readers`; every other member of the world is refused `persona.not_the_subject` | HALF: at the pack's four verbs; the core's `memory.read_by_kind` and `memory.search` show the rows to every member (PERSON-BOOK-BAND) | `a_member_of_one_room_of_the_home_world_reads_no_word_of_a_document_the_view_does_not_give` (a member of the whole home world is refused the three lists and the kit, then reads them once named; the room's member is named so the view is still what it proves), `a_member_of_another_world_is_shown_no_turn_no_exchange_no_case_and_no_ruling`, `under_person_a_person_states_and_accepts_a_case_into_their_own_casebook_alone` |
+| HALF | `persona.exchange.add_all` finds the exchanges its own call added by their origin in a map, not by a scan | PASSED | `the_exchanges_of_a_session_are_added_in_one_act_all_or_none`; measured: 2,000 exchanges in one act 0.99 s with the scan, 0.66 s with the map; 10,000: 6.0 to 9.1 s with the scan, 5.0 s with the map (on the builders' machine at a load of 31 to 43; the rest of the time is the records' own writes) |
+
+The proposer of a waiting case who is not the person, an Owner or a named reader no longer lists it (M4 wins over A1's
+"three readers"). Lines this run, in the two packs: code 82 added and 23 taken out (net 59), tests 102 added and 29 taken out (net 73).
+
+## The kit, and the mends of the second reading (the continuity plan, run R3: need N3)
+
+`persona.kit.compile { person, situation, room_tokens, reader, leaves_to }` answers `{ text, kit, parts, cut }`: the
+text the next model is handed so that a person stays the same person on other weights.
+
+| # | Sentence of the run | State | Test or need |
+| --- | --- | --- | --- |
+| A1 | a person's casebook is theirs: under `person` a person who is no Owner states and accepts a case about themself alone; a strike is an Owner's, the proposer's while the case waits, or the person's own; a waiting case is listed for those three only | PASSED | `under_person_a_person_states_and_accepts_a_case_into_their_own_casebook_alone` |
+| A2 | a ruling is added by the person it was said to, or by an Owner, and names the turn that holds its words whoever adds it (since the third run: by an Owner alone, M2) | PASSED | `a_ruling_is_added_by_the_person_it_was_said_to_or_by_an_owner`, `a_reworded_quote_is_refused_and_writes_nothing` (the Owner's reworded ruling too) |
+| A3 | an exchange is its person's own; a signal is an Owner's word and names the owner's next message; a second add that differs is refused, not dropped | PASSED | `an_exchange_is_its_persons_own_its_signal_is_an_owners_and_a_second_add_that_differs_is_refused` |
+| A4 | a second reader of the HOME world who must not see does not: the view, not the lists' own narrowing, stops the words | PASSED | `a_member_of_one_room_of_the_home_world_reads_no_word_of_a_document_the_view_does_not_give` (a member of one room reads the room's one case that names no turn, and no row written from the whole world's document; the member's KIT serves that one row and no word of the document, where the Owner's holds the owner's words; a reader with the reads by name is shown no row; a member of the whole world was shown all: refused since the third run, M4) |
+| A5 | each named document is read once per call, never per reference | PASSED | `a_document_is_read_once_for_any_number_of_references_and_each_reads_the_bytes_it_names` (a property); measured below |
+| A5 | a session's exchanges are added in one act, all or none | PASSED | `the_exchanges_of_a_session_are_added_in_one_act_all_or_none` |
+| B1 | the kit, in the study's order: persona facts, rulings that stand, the casebook nearest the situation, exchanges nearest it, the approved first | PASSED | `a_kit_is_facts_rulings_cases_and_exchanges_in_that_order_and_the_same_twice_with_nothing_changed` |
+| B2 | no adjective and no trait label: the compile writes rows' own words and four headings, no other word | PASSED | `a_kit_is_inside_its_room_in_the_studys_order_and_holds_only_its_rows_and_the_headings` (a property: with every row and heading taken out, line breaks are left), and line by line in the vault test of B1 |
+| B3 | `kit` is the fingerprint of every row served; the same text and kit twice with nothing changed; the same for another reader | PASSED | the vault test of B1 (twice; another reader that runs hosted; the agent's own read; fewer rows and a new fact are another kit) |
+| B4 | 30 accepted cases, 10 situations worded unlike every rule line: the judged case in the top 3 | PASSED | `of_thirty_accepted_cases_the_judged_one_is_among_the_first_three_for_ten_situations_worded_unlike_every_rule_line`: the judged case is served FIRST for all ten. The test itself proves the wording: no situation shares a stem of five letters or more with any of the thirty rule lines |
+| B4 | a case is not recalled before its accept | PASSED through the kit (the proposed case is served for no situation until the Owner accepts it); through `recall.ask` NOT PASSED, CASE-INDEX-STRIKE (the kind is not in the word index) |
+| B5 | `pack-seat-endpoint` fills the persona hole at a session's first model call | PASSED | that pack's `a_definition_with_a_persona_hole_is_sent_its_agents_kit_as_a_second_system_part_of_the_one_request`, `a_persona_hole_that_cannot_be_filled_ends_the_try_and_no_request_leaves` |
+| B5 | ... and at the first call after a fold | NOT PASSED here: a try of that seat is ONE request and nothing folds inside it; the plan's test "after `fold.compact` the next window holds the kit again" is the agent loop's, which is not landed |
+| B6 | the vector index empty: the same text | holds by construction: the kit uses no vector (words only, inside the pack) |
+
+Measured on the builders' machine, one session log landed by the import's own run, the Owner calling:
+
+| | before (the code of R1) | after |
+| --- | --- | --- |
+| `persona.exchange.list`, 1,000 exchanges of a 2,000-turn session | 8.3 s (three runs: 8.30, 8.62, 8.35) | 0.083 s (0.103, 0.082, 0.083) |
+| 1,000 exchanges added, one `persona.exchange.add` each | 45.7 s; the last 100: 7.4 s | 36.0 s; the last 100: 2.3 s (an add no longer grows with the exchanges that stand) |
+| the same 1,000 exchanges in one `persona.exchange.add_all` | no such verb | 0.71 s |
+| 10,000 exchanges of a 20,000-turn session in one `add_all`; their list | | 6.4 s; 1.1 s |
+
+The rules of the kit:
+
+- FOUR KINDS AND NO OTHER, through the act's view at the place of the call: every live standing claim about the person
+  (a person's own word first, as the standing block ranks them); the rulings that stand (no later ruling names them in
+  `replaces`) and that are about nothing in particular or about a subject the situation names (a word of the name's
+  parts is a word of the situation); the live cases, the nearest first, at most `persona.kit.cases` (8); the exchanges
+  whose words the reader is shown, the approved first, then the nearest, then the newest, at most
+  `persona.kit.exchanges` (20). A corrected exchange is never an example; a case that waits is never served.
+- NEARNESS is by words, inside the pack (`kit::nearness`): the stems the situation and a row share, each weighted by how
+  rare it is among the candidates, in whole numbers, so the order is the same on every machine. A stem is a run of
+  letters and digits of three characters or more without its plural, past or progressive ending. LIMITS, said plainly:
+  a situation that shares no word with a case's own text does not find it; text outside ASCII is matched by whole runs
+  only (no word cut for Japanese); the plan's `recall.ask` with a vector would mend both, and waits for
+  CASE-INDEX-STRIKE (with the kind in the word index today, the Gate refuses the strike of a live case). When the core
+  takes that batch: one field of the kind, and `nearness` over the cases gives way to the rows recall answers.
+- THE TEXT: `PERSONA`, `RULINGS`, `CASEBOOK`, `EXCHANGES`, each heading only where a row follows; a fact and a ruling
+  (`[moment] "words"`) one line each; a case as `persona.case.list` gives it, the owner's words read from their turn;
+  an exchange as `<START>`, the asked turn, the said turn, as the import landed them. Nothing else is written.
+- THE ROOM: the smaller of the caller's `room_tokens` and `persona.kit.room` (8,000). A row is taken whole or named in
+  `cut` with `persona.kit.cut.room`; a later, smaller row may still be taken. The count is `standing::tokens`, which
+  never counts too few.
+- `kit` is the fingerprint of the part, key and version of every row served, in order, and of the text. `reader` and
+  `leaves_to` change no byte today: no row carries a mark of where it may go until the plan's N7.
+- WHO READS: whoever holds the verb, through their own view (the reads' preset: a delegate, a member, an admin). A kit
+  compiled inside another pack's act is shown a row only where every holder on the way holds the core's read power:
+  with the verb held by name alone it comes back EMPTY, and the caller cannot tell that from a person with no rows.
+
+The rules the second reading changed (the records' own rules below are as R1 wrote them, but for these):
+
+- A PERSON'S BOOK IS THEIRS (`own_book`): `persona.exchange.add`, `persona.exchange.add_all` and `persona.ruling.add`
+  take the person named from the proved writer, or from an Owner who decided the call; anyone else is refused
+  `persona.not_the_subject`. A job of a pack is neither: an importer's pairs are added by the Owner's own act or by
+  the agent they are of.
+- A RULING NAMES ITS TURN, whoever adds it: the form's `said_in` is no longer optional, and a stored ruling with no
+  turn does not read. A ruling holds its words, so it reads on when its document is archived for a newer one.
+- AN EXCHANGE is its two turns BY THE BYTES NAMED (document and segment): the same turns named again after the
+  document grew are the same record. The same add again answers it; one that differs in `next` or in the signal is
+  refused `persona.exchange_stands`. A signal other than `Unmarked` needs an Owner and `next`
+  (`persona.signal_is_the_owners`). So an exchange an agent wrote as it happened stays unmarked: no verb marks it later.
+- A STRIKE is an Owner's (any case), the proposer's (its own case while it waits) or a person's (a case of their own
+  casebook). The delegate's preset holds the verb for the second of these. `persona.case.accept` names no undo.
+- THE MARKS ARE FROZEN: a quote's mark and a turn's reference are stored as postcard, which names no field; the test
+  `the_bytes_of_a_stored_quote_mark_and_turn_reference_do_not_change` holds their bytes.
+- Two turns of one document with the same bytes (a bare "yes" twice) are ONE segment: a reference reads the first,
+  and two exchanges whose asked and said turns have the same bytes are one record.
+
+A TWIN LEFT AS IT IS, for the lead: the kit's PERSONA part is the live standing claims, and `persona.standing.set`
+(the pack's first build, by its brief) lets an Admin write one about any agent, live at once. So an Admin's words
+reach an agent's kit as facts, though no Admin writes an exchange, a ruling or a live case of another. This run
+changes no behaviour of a verb of the first build.
+
+NOT DONE in this run: the receipt does not name the kit (`MadeWith.kit`, the plan's N4, a core run); `may_leave` and
+the judge before a hosted reader (N7); the seats of N5; an agent's accept (CASE-ACCEPT-AGENT); recall of a case through
+`recall.ask` (CASE-INDEX-STRIKE); the kit after a fold (the agent loop).
+
+## The continuity records (the continuity plan, run R1: needs N1 and N2)
+
+A person must stay the same person when the model under them is changed. The study behind the plan measured that a
+person crosses as text: facts, verbatim dialogue and worked cases. This run builds the three records that hold that
+text beside the standing block, and the door that makes "verbatim" a fact of the code.
+
+| # | Sentence of the run | State | Test or need |
+| --- | --- | --- | --- |
+| 1 | the names: three kinds, their verbs, the Setting, the refusal | PASSED | `the_three_kinds_are_declared_and_who_accepts_a_case_is_one_normal_setting_that_defaults_to_owner` |
+| 2 | an exchange holds no words, only turn references; it reads the exact bytes of its turns; signal, model, session, moment read back | PASSED | `an_exchange_holds_no_words_and_reads_back_the_exact_bytes_of_its_turns_after_a_reopen` |
+| 2 | ... after a re-import | PART | `across_a_re_import_an_exchange_reads_the_bytes_it_named_or_nothing_and_added_again_reads_them`: the same file again: the same bytes. A file that grew: the bytes named or nothing, the same segment ids in the standing document, and added again it reads them. Today the import lands a grown log as a new document and the old exchange reads nothing (TURN-AFTER-SUPERSEDE); the lead's answer: the import will keep one document for a log that only grew, and the references stay as they are. The test holds on both |
+| 3 | a case: the situation first, the rule last, the owner's words as quotes with a turn reference and a moment | PASSED | `a_cases_text_has_the_situation_first_the_rule_last_and_marks_for_the_owners_words`, `a_cases_own_text_cannot_hold_a_quote_mark_and_its_rule_is_one_line`, and in the vault the erase test below |
+| 3 | THE QUOTE DOOR: a quote that is not a byte-for-byte part of the turn it names, read through the act's view, refuses the call | PASSED | `a_reworded_quote_is_refused_and_writes_nothing` (a case and a ruling; one word more, one letter's case, one byte more; a version the document does not have; an agent's ruling that names no turn), `a_part_of_a_turn_reads_back_byte_for_byte_and_a_changed_one_is_no_part`, `a_segment_names_the_bytes_of_one_block` |
+| 4 | rulings are append-only: any sequence of add and replace leaves every earlier ruling byte-identical; the older one stays readable and names the later ones | PASSED | `any_sequence_of_add_and_replace_leaves_every_earlier_ruling_byte_identical` (a property, six vaults); a row of another kind named as replaced is refused (in the exchange's test) |
+| 4 | only the core's erase removes a ruling | PASSED | `the_owners_erase_of_a_ruling_with_the_pack_switched_off_leaves_no_row_holding_its_words`; no verb of the pack edits or retracts one |
+| 5 | who accepts a case is ONE Setting, `persona.case.accept_by` (`owner` by default, `person`) | PART | `who_makes_a_case_live_is_the_setting_accept_by`: under `owner` the person's own case waits, an admin's accept and an admin's own case are refused with the Setting's name, the Owner's accept makes it live; once the Owner sets `person`, the person's own case is live at once. NOT PASSED: under `person`, an agent's accept of a case ANOTHER proposed: CASE-ACCEPT-AGENT, refused at the pack's door as `persona.agent_accept_not_built` (`under_person_an_agents_accept_of_anothers_case_is_refused_as_not_built_and_the_case_waits`) |
+| 6 | an erased turn takes its exchanges and the quotes of its cases | PASSED | `an_erased_turn_takes_its_exchanges_and_the_quotes_of_its_cases` |
+| 6 | a case is not served before its accept | PART | `a_case_is_not_served_before_its_accept`: Memory holds it as proposed and the pack lists it as waiting; the Owner's accept makes it live; a strike takes it out. Through `recall.ask`: NOT PASSED, CASE-INDEX-STRIKE (seen to hold with the kind indexed, which the strike does not survive today) |
+| 6 | a second reader who must not see does not | PASSED | `a_member_of_another_world_is_shown_no_turn_no_exchange_no_case_and_no_ruling`, and for a reader of the home world the test of A4 above |
+
+The history of every vault test is landed by the import pack's own run (a session log of three turns, the pack a
+dev-dependency); the agents are let in by the Owner and given the delegate's role with the core's own verb; an agent's
+write is held for a person's confirm and driven to its end with the Owner's yes.
+
+The rules of these records:
+
+- A TURN is one block of a landed document's text between blank lines: an import lands one block for each turn. A
+  reference (`TurnRef`) names the document's entity row, the version of that row when the turn was read, and the
+  SEGMENT: the fingerprint of the block's bytes (`turn::segment_id`). So a reference reads back the bytes it named or
+  nothing. A write checks the version named against the row as the act's view gives it (`persona.turn_not_shown`:
+  read the turns again); a read finds the block by its fingerprint in the document as it stands. A turn that holds a
+  blank line is several segments. `persona.turn.list` gives a document's references.
+- AN EXCHANGE holds no words: three references, the signal, the model, the session, the moment, as plain fields of one
+  record written from the documents named. The same asked and said turns of a person are one record (see the rules
+  the second reading changed, above).
+- A CASE is one claim of Memory's about the person. Its stored text has one MARK for each quote (the turn, the span of
+  bytes inside it, the moment) and none of the owner's words; `persona.case.list` puts the words in from the turn, or
+  `[the words are not shown]`. The case's own text may not hold a mark. Each case has a predicate of its own
+  (`persona.case.holds.c<24 hex>`): two cases are two beliefs, never two values of one, so an agent's case does not
+  wait beside a person's.
+- CHOICE[who-promotes-a-case], the owner's open card WHO-PROMOTES-A-CASE, built with ONE Setting, so his answer
+  changes a default and no code. `persona.case.accept_by` = `owner` (the default, by the lead's answer of this run:
+  what the core carries whole today): every case of an agent waits; an Owner alone accepts; a person who is no Owner
+  states none (Memory would approve a person's word at birth). `person` (the card's answer B): a case the person
+  states about itself is handed to Memory as ordinary, which approves it at birth; every other agent's case is
+  critical and waits; a PERSON who holds `persona.case.accept` accepts it. B's other half, the accept by the person
+  itself or by a companion, both agents, NEEDS THE CORE: Memory takes an accept from a human alone
+  (CASE-ACCEPT-AGENT), so this pack refuses an agent's accept at its own door, `persona.agent_accept_not_built`.
+  Any other value of the key reads as `owner`. `persona.case.strike` withdraws a live case or one that waits (who
+  may: above). The key is a NORMAL Setting: the pack's test of its risky keys names two and
+  no other, and the run's line asks no risky mark. If who promotes a case should be the Owner's alone to change, that
+  is one `.risky()` and a line of that test.
+- A RULING holds its words once, as a record under the fingerprint of (person, said at, words). It names the turn that
+  holds the words and passes the quote door, whoever adds it. `replaces`
+  names an older ruling of the same person, which is not touched; the list names for each ruling the later ones.
 
 ## The gate (the pack brief, section 6)
 
@@ -66,6 +237,20 @@ run. An agent's write is held for a person's confirm; the tests drive it to its 
   expecting its key absent; `state_claim` refuses a subject not shown. The pack cannot state the claim beside it.
 - G116 (the brief's): an act that names the person it is about and waits for that person's own yes.
 - Token counting for a pack: filed by the lead for this pack and the board. Until then the rule below.
+- CASE-ACCEPT-AGENT: Memory's accept refuses every writer who is no human (`memory.model_over_person`). Under
+  `persona.case.accept_by = person` the person itself or a companion would accept a case another proposed; until the
+  core takes an agent's accept, the pack refuses it at its own door (`persona.agent_accept_not_built`). No way round
+  is in the code (the pack does not state the case a second time).
+- TURN-AFTER-SUPERSEDE: the import lands a session log that grew as a NEW document and archives the old one; a pack
+  cannot read an archived document of another pack's kind. Every reference into the old document then reads nothing,
+  though its turns stand byte for byte in the new document under the same segment ids. The lead's answer: mended in
+  the import (it will keep one document for a log that only grew); the references of this pack stay as they are.
+- CASE-INDEX-STRIKE: the kind `persona.case` is NOT indexed, so recall finds no case by its words yet. Tried in this
+  run with `indexed.words` declared: `recall.ask` with `kinds: [persona.case]` served no case that waited and served
+  the accepted one, and then the strike of that live case was refused `gate.not_memorys_move` at a key of
+  `memory.index.words.posting`, though the body answers with Memory's withdraw batch alone. The cause, read from the
+  batch: at the word document's key and at each posting key the withdraw holds a delete AND a put, and the Gate's
+  check takes the move's own second step at a key for a step beside the move. When it is mended: one field of the kind.
 - C1, A1, R1, W1 are answered and built on; P1 is answered for a row a pack keys itself.
 
 ## The rules a reader should know
@@ -142,6 +327,14 @@ person accepts it (the brief's sentences 1 and 3 ask for the proposal).
   the values of the rows not struck, the keys and predicates of the struck rows, the rendering without refs); (4) the
   Gate's kept answers of their writes and exports (keys, states and stamps, no word).
 - A write's kept answer holds a key and a state; an export's a key and a stamp. Never a word.
+- AN EXCHANGE AND A CASE hold none of the owner's words, before or after an erase. The Owner's erase of the landed
+  document leaves no stored row with the words (a scan of every row), and Memory seals the exchange record and the
+  case's claim, which were written from it: neither list serves them. The sealed rows stay: the exchange's references,
+  model and session; the case's own text (situation, tempting move, call, why, rule) with its marks.
+- A RULING holds its words. The Owner's erase of a ruling, with the pack switched off, leaves no row holding them. The
+  erase of the document a ruling was quoted from seals the ruling; the sealed record still holds the words (not read
+  back; SEALED-OPEN is the Owner's way to it).
+- The three kinds are about a person and do not go with that person's erase (P1-CLAIM, as the pack's other rows).
 
 ## What is NOT done
 
@@ -156,10 +349,20 @@ person accepts it (the brief's sentences 1 and 3 ask for the proposal).
 6. The card's record is written at the private band whatever the highest band of its rows: no test can be red before
    it through the base host while every claim is written private, and Memory reads a row written from sources at the
    higher band.
+7. Of the continuity plan, LATER runs: `persona.kit.compile` (N3), `persona.seat` (N5), `may_leave` (N7). Of this run:
+   an agent's accept of another's case (CASE-ACCEPT-AGENT); an exchange across a log that grew, until the import
+   keeps one document for it (TURN-AFTER-SUPERSEDE); the case's word index and "not recalled" through `recall.ask` (CASE-INDEX-STRIKE); a
+   vector for a case (one more field of the kind, for the run that brings an embedder); a turn that holds a blank
+   line as ONE reference.
 
 ## The names other packs lean on
 
-`NAMES.md` in the job folder of this run is the whole page. No form changed. A caller meets three new things: a card
+`NAMES.md` in the job folder of this run is the whole page. No form that stood changed. New in this run: the kinds
+`persona.exchange`, `persona.case`, `persona.ruling`; the verbs `persona.turn.list`, `persona.exchange.add` and
+`.list`, `persona.case.propose`, `.accept`, `.strike` and `.list`, `persona.ruling.add` and `.list`; the Setting
+`persona.case.accept_by`; the refusals `persona.quote_not_verbatim`, `persona.turn_not_shown`,
+`persona.accept_is_the_owners`, `persona.agent_accept_not_built`. A pack that pairs turns (the import's run of this plan) hands them on as `TurnRef`s
+from `persona.turn.list`. Of the forms that stood: A caller meets three new things: a card
 for a contact is refused `persona.contact_card_not_built`; a struck row in a kept card answers its key and predicate
 with an empty value and no sources; the identity line is struck by `card::identity_key(subject)` in `strike`. A person
 proposing a preference about another is refused `persona.not_the_subject`; a pack's accepted proposal acts and is
