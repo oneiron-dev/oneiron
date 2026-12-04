@@ -18,7 +18,7 @@ pub use crate::marks::{archive_key_of, mark_key_of};
 pub use crate::shapes::{claim_key, document_key, edge_key, entity_key, record_key};
 
 /// The length of a stored id inside a key.
-const ID_LEN: usize = 33;
+pub(crate) const ID_LEN: usize = 33;
 
 fn about(key: &RowKey, table: &Name, forward: fn(&RowKey) -> RowKey) -> Option<RowKey> {
     if &key.table != table {
@@ -79,9 +79,9 @@ pub fn document_key_parts(key: &RowKey) -> Option<(EntityId, u64, Id)> {
     (document_key(entity, number, writer) == *key).then_some((entity, number, writer))
 }
 
-/// The entity a document edit belongs to, from the edit's key.
+/// The entity a document edit or a text operation (need G37) belongs to, from its key.
 pub fn entity_of_document_key(key: &RowKey) -> Option<EntityId> {
-    document_key_parts(key).map(|(entity, _, _)| entity)
+    document_key_parts(key).map(|(entity, _, _)| entity).or_else(|| crate::text_ops::op_of_key(key).map(|(entity, _)| entity))
 }
 
 /// The entities a part hangs from, from the part's key: an edit's entity, a claim's subject, an
