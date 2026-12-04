@@ -465,7 +465,13 @@ pub fn firing_power(read: &ReadState, origin: &Origin, verb: &VerbDecl, place: &
     let Origin::Job { pack, job, .. } = origin else { return None };
     let decl = read.tables.jobs.get(job).filter(|_| *pack != core_pack::CORE)?;
     let reach = if decl.place == core_decls::schedule::JobPlace::Vault { Reach::Vault } else { Reach::At(*place) };
-    Some(FiringPower { power: decl.power.clone().unwrap_or_else(|| verb.power.clone()), reach })
+    // Need G22: a job that declares its call is judged under that verb's own power, whatever power the job names: a
+    // job can NOT lend a power its pack holds to reach a verb whose power it lacks, by any way to the door.
+    let power = match (&decl.action, &decl.power) {
+        (None, Some(power)) => power.clone(),
+        _ => verb.power.clone(),
+    };
+    Some(FiringPower { power, reach })
 }
 
 /// [`judge_power`] under a power and a reach handed in (a pack's firing, [`firing_power`]); every
@@ -737,6 +743,22 @@ pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader
 pub fn reader_at(read: &ReadState, holder: &Holder, place: &Place) -> Option<Reader> {
     let chain = parent_chain_of(read, place).ok()?;
     Some(scope_of(read, holder, &role_table_in_force(read, &chain).ok()?))
+}
+
+/// Need G22: the scope `holder` reads with NOW in an act at `place` with no other holder on the way, the value
+/// `Judged::context` hands a body for such a call. What a person who armed a job is shown when it fires. `None`: the
+/// place's chain or its role table does not read, and the holder is shown nothing.
+pub fn scope_now(read: &ReadState, holder: &Holder, place: &Place) -> Option<ScopeValue> {
+    Some(reader_at(read, holder, place)?.value_over(&[place.world].into_iter().collect()))
+}
+
+/// Need G22, the subject a person's arming of a job names (`schedule.arm`): true when the Memory entity of that id
+/// (`memory.entity`, the id claims are stated under) stands and a reader of `scope` is shown it by Memory's rule for
+/// one reader. ONE answer for an entity that does not stand and for one the reader may not see (another project's,
+/// sealed, archived, deleted, erased). The Gate asks it with the armer's proved scope at the arming and with
+/// [`scope_now`] at every firing. It can NOT tell its caller anything of the row but that yes.
+pub fn subject_shown(view: &dyn core_rows::store::View, scope: &ScopeValue, subject: Id) -> bool {
+    core_memory::read_row_by_one_reader(view, scope, &core_rows::store::RowKey::by_id(core_rows::memory::TABLE_ENTITY, subject)).is_some()
 }
 
 /// The key of a Scope row the Gate writes (a room, a thread, a contact's scope): by the id.
