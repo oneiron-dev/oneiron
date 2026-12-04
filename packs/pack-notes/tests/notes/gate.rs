@@ -158,6 +158,12 @@ fn a_pad_takes_a_keep_a_scratch_and_an_unmarked_line_and_the_filler_of_board_sec
     let _: NoteNamed = vault.owner(verbs::REVIEW_RECORD, &ReviewArgs { note: pad.pad, text_read: review.text_read, verdict: Verdict::Extract, importance: 3, topic: Some("garden".into()) }, home());
     let after: Vec<NoteForReview> = vault.owner(verbs::REVIEW_NEXT, &ReviewNextArgs::default(), home());
     assert!(after.is_empty(), "{after:?}");
+    // A newer review replaces the one before it (the verb's declared undo): one review row stands, and a review
+    // of another text than the pad's leaves the pad owed a review again.
+    let _: NoteNamed = vault.owner(verbs::REVIEW_RECORD, &ReviewArgs { note: pad.pad, text_read: an_id("an older text"), verdict: Verdict::Skip, importance: 0, topic: None }, home());
+    let owed_again: Vec<NoteForReview> = vault.owner(verbs::REVIEW_NEXT, &ReviewNextArgs::default(), home());
+    assert_eq!(owed_again.iter().map(|review| review.note).collect::<Vec<_>>(), vec![pad.pad]);
+    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::REVIEW), 1, "one review of one note");
 }
 
 /// How a call ends that may be held first: an agent's write waits for the Owner's yes before the body runs, so
