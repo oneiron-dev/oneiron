@@ -44,25 +44,26 @@ fn entry_of(label: &str, path: &str) -> Vec<u8> {
     sketches::tree_of(label).into_iter().find(|(at, _)| at == path).map(|(_, bytes)| bytes).expect("an entry of the test tree")
 }
 
-/// Three trees, one at each built tier (the named one names Ned), with Ned a member of `home`, Gus holding no
-/// Grant and Mia holding the pack's powers at `elsewhere` only.
+/// Three trees, one at each built tier (the named one names Ned), with Ned and Ula members of `home` (the named
+/// tree does not name Ula), Gus holding no Grant and Mia holding the pack's powers at `elsewhere` only.
 struct Tiers {
     vault: Vault,
     private: RowKey,
     named: RowKey,
     members: RowKey,
     ned: proofs_host::LetIn,
+    ula: proofs_host::LetIn,
     gus: proofs_host::LetIn,
     mia: proofs_host::LetIn,
 }
 
 fn three_tiers() -> Tiers {
     let mut vault = vault_with_trees();
-    let (ned, gus, mia) = (vault.let_in("Ned", Some(home())), vault.let_in("Gus", None), vault.let_in("Mia", Some(elsewhere())));
+    let (ned, ula, gus, mia) = (vault.let_in("Ned", Some(home())), vault.let_in("Ula", Some(home())), vault.let_in("Gus", None), vault.let_in("Mia", Some(elsewhere())));
     let private = published_tree(&mut vault, "private tree", Tier::Private, Vec::new());
     let named = published_tree(&mut vault, "named tree", Tier::Named, vec![Audience::Person(ned.person.0)]);
     let members = published_tree(&mut vault, &format!("{MARKER} of the place"), Tier::PlaceMembers, Vec::new());
-    Tiers { vault, private, named, members, ned, gus, mia }
+    Tiers { vault, private, named, members, ned, ula, gus, mia }
 }
 
 #[test]
@@ -84,7 +85,11 @@ fn an_entry_of_a_pinned_tree_is_read_by_its_owner_at_the_pointer_and_at_the_vers
 
 #[test]
 fn a_member_reads_an_entry_of_a_pinned_tree_only_as_its_tier_says_and_neither_without_the_power_nor_with_it_at_another_place() {
-    let Tiers { mut vault, private, named, members, ned, gus, mia } = three_tiers();
+    let Tiers { mut vault, private, named, members, ned, ula, gus, mia } = three_tiers();
+    // Ula, a member of the place the named tree does not name, reads the place's tree and neither of the others.
+    assert_eq!(word(vault.call_as(&ula.key, verbs::TREE_READ, &at_pointer(&private, "manifest.json"), home())), words::NO_TREE_ENTRY);
+    assert_eq!(word(vault.call_as(&ula.key, verbs::TREE_READ, &at_pointer(&named, "manifest.json"), home())), words::NO_TREE_ENTRY);
+    assert_eq!(vault.done_by::<_, EntryRead>(Some(ula.key), verbs::TREE_READ, &at_pointer(&members, "src/handler.js"), home()).bytes, entry_of(&format!("{MARKER} of the place"), "src/handler.js"));
     // Ned is a member of the place: the private tree is not his, the named one names him, the place's is his place's.
     assert_eq!(word(vault.call_as(&ned.key, verbs::TREE_READ, &at_pointer(&private, "manifest.json"), home())), words::NO_TREE_ENTRY);
     let read: EntryRead = vault.done_by(Some(ned.key), verbs::TREE_READ, &at_pointer(&named, "src/handler.js"), home());
@@ -140,13 +145,14 @@ fn a_path_not_in_the_tree_a_tree_the_caller_may_not_read_and_an_artifact_that_is
 
 #[test]
 fn the_tiers_answer_for_another_pack_admits_exactly_the_callers_its_tier_lets_through_and_tells_nothing_more() {
-    let Tiers { mut vault, private, named, members, ned, gus, mia } = three_tiers();
+    let Tiers { mut vault, private, named, members, ned, ula, gus, mia } = three_tiers();
     let admitted = |vault: &mut Vault, key: &proofs_host::LetIn, artifact: &RowKey, place| vault.done_by::<_, Admission>(Some(key.key), verbs::ADMITS, &admits(artifact), place).admitted;
     let by_owner = |vault: &mut Vault, asked: PointerNamed| vault.owner::<_, Admission>(verbs::ADMITS, &asked, home()).admitted;
     for tree in [&private, &named, &members] {
         assert!(by_owner(&mut vault, admits(tree)), "the one who published");
     }
     assert_eq!([&private, &named, &members].map(|tree| admitted(&mut vault, &ned, tree, home())), [false, true, true], "Ned, as each tier says");
+    assert_eq!([&private, &named, &members].map(|tree| admitted(&mut vault, &ula, tree, home())), [false, false, true], "Ula, whom the named tree does not name");
     let gone = sketches::key_of(Id::of(TEST, &[b"no sketch was drawn here"]));
     assert!(!by_owner(&mut vault, admits(&gone)), "an artifact that is not there: the same answer as a pointer not let through");
     assert!(!by_owner(&mut vault, PointerNamed { artifact: private.clone(), pointer: Pointer::Preview }), "a pointer that is not there");
@@ -183,7 +189,7 @@ fn an_erase_of_the_artifact_takes_the_pinned_trees_row_and_every_entrys_bytes_wi
     let Tiers { mut vault, members, .. } = three_tiers();
     let held = vault.large_bytes_holding(MARKER.as_bytes());
     assert!(held.iter().any(|used| used.contains("artifacts.pointer")), "the tree's row uses the entries' bytes: {held:?}");
-    assert!(vault.stored_rows().iter().any(|(_, row)| row.kind == kinds::POINTER_TREE), "a tree's row is stored");
+    assert!(vault.stored_rows().iter().any(|(key, row)| row.kind == kinds::POINTER_TREE && key.key.starts_with(&members.key)), "the sketch's tree row is stored under its key");
     vault.reopen();
     done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
     vault.erase(&members, home());
