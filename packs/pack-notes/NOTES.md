@@ -1,9 +1,9 @@
 # pack-notes: notes of the first build
 
-**Lines of Rust: 4,066, of which 1,038 are tests (3,028 of code; `tools/check_budget.py`), for 6,693 old lines of the pieces carried.**
-**`cargo check -p pack-notes` after a one-line edit: 2.1 s (one run); its tests (`tools/test_change.py pack-notes`, 41 tests):
-5.0 s, 12.5 s and 39.4 s in three runs (8.6 s after the merge of landing 120). Measured on the builders' machine under a load of 25 to 106; the three runs of
-`tools/crate_seconds.sh` the guide asks for were not made.**
+**Lines of Rust: 4,086, of which 1,046 are tests (3,040 of code; `tools/check_budget.py`), for 6,693 old lines of the pieces carried.**
+**`tools/crate_seconds.sh pack-notes`, ONE run on the builders' machine while other builds ran: check 4.19 s after a
+one-line edit, tests 15.53 s. By hand: check 2.1 s; `tools/test_change.py pack-notes` (41 tests) 5.0 s, 5.3 s, 8.6 s,
+12.5 s and 39.4 s under a load of 25 to 106. The three runs with their spread that the guide asks for were not made.**
 **Files opened outside the crate: about 61** (the guide, the brief, 6 pages of the core's news, 8 names files, the
 test client and the example packs, the contract's own files for each form, the two packs whose ports are filled, 3 old files).
 
@@ -122,7 +122,7 @@ writer (FIX 9748); a pinned line is the section's floor (FIX 8146); a seal is se
   renderer's framing of a long line (FIX 9984), the ruling person's stamp (FIX 10930), the pad's readers' line, the
   board's quoting and shed rank. A next run reads each old file beside its new one and writes each case as a property
   or a door; until then a second reader should expect dropped rules there.
-- The three runs of `tools/crate_seconds.sh`; a second machine in any test.
+- Three runs of `tools/crate_seconds.sh` with their spread (one was made); a second machine in any test.
 - The stand-in: none. This pack has no wire and sends nothing.
 
 ## 5. Points for the lead (`id | kind | weight | one line`)
