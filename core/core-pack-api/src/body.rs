@@ -676,8 +676,10 @@ pub trait CoreCalls {
     /// `(at, receipt)`; `None` from the first), at most [`MODELS_OF_ACTS_PAGE`] of them. Judged as the person's
     /// own data: answered only when this act's proved actor is `person` or an Owner of the vault and no body
     /// called it ([`CoreCalls::called_by_a_body`]), or when the calling pack holds a standing yes of `person`'s over
-    /// their own data that names [`READ_MODELS_OF_ACTS`] for the whole vault (no Owner gives that yes for them);
-    /// otherwise refused `pack.persons_models_not_shown`, alike for a person who is not in the vault.
+    /// their own data that names [`READ_MODELS_OF_ACTS`] for the whole vault (no Owner gives that yes for them)
+    /// and the act is `person`'s own or the pack's own work; otherwise refused `pack.persons_models_not_shown`,
+    /// alike for a person who is not in the vault. A receipt that arrives later from another machine with an
+    /// earlier moment sorts before a page already read: read again from a moment back to see it.
     /// It can NOT tell anything of the acts of anyone else, nor a row an act wrote, its input, its answer or any word
     /// of its receipt but the verb, the moment and the model's names. The default body refuses
     /// (`pack.no_receipt_read`): a stand-in of a test hands its own.
