@@ -79,4 +79,18 @@ fn measure_a_document_of_many_edits() {
         let op_ms = started.elapsed().as_millis();
         println!("{name}: {edits} edits, {} live characters: read {read_ms} ms, old-door edit {old_door_ms} ms, operation {op_ms} ms", live.chars().count());
     }
+    // The same page saved by operations: each save replaces the whole text at the head.
+    let mut v = Vault::new();
+    let doc = a_page(&mut v, "act-1/page", "the first page");
+    let saves = 200;
+    for n in 0..saves {
+        let r = read(&v, doc, None);
+        edit(&mut v, 40 + n, doc, &r.version, vec![replace(&r, 0, r.text.chars().count(), &whole_save(n, 0).2)]);
+    }
+    let started = Instant::now();
+    let r = read_at(&v.view(), doc, None).expect("the head reads");
+    let read_ms = started.elapsed().as_millis();
+    let started = Instant::now();
+    edit_text(&v.view(), &page_kind(), &human(300), doc, &r.version, vec![replace(&r, 5, 6, "z")], Source::UserStated, &[]).expect("an operation");
+    println!("whole saves by operations: {saves} saves, {} live characters: read {read_ms} ms, operation {} ms", r.text.chars().count(), started.elapsed().as_millis());
 }
