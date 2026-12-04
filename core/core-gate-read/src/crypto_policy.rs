@@ -15,8 +15,8 @@ use core_base::register::Name;
 use core_decls::setting::{SlotStanding, Value};
 use core_rows::scope::Place;
 use core_rows::store::{Batch, Draft, RowKey, View};
-use core_secret::inventory::{KIND_CAPSULE_REGISTRATION, wire_class};
-use core_secret::policy::{KEY_CRYPTO_POLICY, Policy};
+use core_secret::inventory::KIND_CAPSULE_REGISTRATION;
+use core_secret::policy::KEY_CRYPTO_POLICY;
 use core_secret::{PolicyRead, PolicyStanding, Registration};
 use core_setting::{KeyTable, ReadAt};
 
@@ -112,15 +112,7 @@ impl Inventory {
 /// rows alone: nothing is opened and no key is asked for.
 pub fn not_under_read(view: &dyn View, policy: &PolicyRead) -> Inventory {
     let mut inventory = Inventory::read(view);
-    if let Ok(policy) = Policy::read(&policy.value, &core_secret::rule::catalogue_facts()) {
-        inventory.live.retain(|registration| !under_read(&policy, registration));
-    }
+    // Secret's one rule of "read alone" (`PolicyRead::reads_under_read_alone`): false under an unreadable policy.
+    inventory.live.retain(|registration| !policy.reads_under_read_alone(registration));
     inventory
-}
-
-// TRIAL[cw-c-switch-join-1]: Secret holds the rule "a point is read" for an open (`PolicyRead::reads`, private to its crate, over "read" and "leaving" together); the question needs the half over "read" alone for a registration. One public function of Secret's policy for it would make this the one place.
-fn under_read(policy: &Policy, registration: &Registration) -> bool {
-    let list_is = |list: &[core_secret::AlgorithmId]| list.iter().map(|algorithm| algorithm.0).eq(registration.list.iter().copied());
-    policy.payload_cipher.read.iter().any(|cipher| cipher.0 == registration.cipher)
-        && policy.class(wire_class(registration.class)).read.iter().any(|span| span.from <= registration.epoch && registration.epoch <= span.to && list_is(&span.list))
 }
