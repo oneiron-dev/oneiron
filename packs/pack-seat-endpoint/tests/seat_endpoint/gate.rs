@@ -296,3 +296,48 @@ fn an_endpoint_marked_as_an_outside_agent_is_served_by_the_seats_try_and_reads_r
     assert_eq!(seen.endpoints.iter().map(|e| (e.slug.as_str(), e.ready, e.why_not.clone())).collect::<Vec<_>>(), vec![(SLUG, true, Some(pack_seat_endpoint::forms::Unable::OutsideAgent))]);
     assert_eq!(requests(&mut vault), 1);
 }
+
+// ---- The persona hole (the continuity plan, N3: recall by case) ----
+
+fn with_a_persona_hole(persona: bool) -> Setup {
+    let mut named = definition(Some("seatendpoint"), &[SLUG]);
+    named.persona_hole = Some("persona".to_string());
+    Setup { definition: named, persona, ..setup(answers) }
+}
+
+/// A call of `persona`'s at the home world by the Owner: its output.
+fn persona<T: serde::Serialize, O: serde::de::DeserializeOwned>(vault: &mut Vault, verb: Name, args: &T) -> O {
+    let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(args).expect("plain data"), ..Default::default() };
+    proofs_host::decode(&proofs_host::done(vault.call(None, verb.clone(), frame, home()), &verb).0)
+}
+
+/// A definition that names a persona hole is sent the kit of its agent, as the real `persona` compiles it, as a second
+/// system part between the instructions and the wakes: the facts and the worked case the Owner stated about the agent
+/// reach the endpoint in the try's ONE request (the first model call of its session; nothing folds inside a try), and
+/// the part is byte for byte what `persona.kit.compile` answers for that agent, that situation and that offer.
+#[test]
+fn a_definition_with_a_persona_hole_is_sent_its_agents_kit_as_a_second_system_part_of_the_one_request() {
+    use pack_persona::forms::{CaseArgs, CaseWritten, Kit, KitCompileArgs, LeavesTo, StandingClaimArgs, StandingWritten};
+    let mut vault = vault(with_a_persona_hole(true));
+    let _: StandingWritten = persona(&mut vault, pack_persona::verbs::STANDING_SET, &StandingClaimArgs { agent: agent(), text: "zq-kit-fact: this agent keeps the build machines.".to_string(), sources: Vec::new() });
+    let case = CaseArgs { person: agent(), situation: "a long build was wanted in one message".to_string(), tempting: "wait for the build to end".to_string(), call: "started it detached and said where its log is".to_string(), quotes: Vec::new(), why: "the owner waits for the answer".to_string(), rule: "start long work so that it outlives the turn".to_string() };
+    let _: CaseWritten = persona(&mut vault, pack_persona::verbs::CASE_PROPOSE, &case);
+    let ended = try_once(&mut vault);
+    assert_eq!(ended.end, SeatEnd::Ended);
+    let kit: Kit = persona(&mut vault, pack_persona::verbs::KIT_COMPILE, &KitCompileArgs { person: agent(), situation: String::new(), room_tokens: u32::MAX, reader: SLUG.to_string(), leaves_to: LeavesTo::Hosted });
+    assert!(kit.text.contains("zq-kit-fact") && kit.text.contains("SITUATION: a long build was wanted") && kit.text.lines().last().is_some_and(|line| line.starts_with("RULE: ")), "{}", kit.text);
+    assert_eq!(handed(&mut vault), vec![Handed { host: Some("endpoint.example.com".to_string()), texts: vec!["answer the wake".to_string(), kit.text, "[]".to_string()] }]);
+}
+
+/// A persona hole that cannot be filled ends the try before any request: with no `persona` in the vault the kit's
+/// verb is no verb, the try fails with the Gate's own word for that, and the endpoint is handed nothing. An agent is
+/// not sent out without its kit.
+#[test]
+fn a_persona_hole_that_cannot_be_filled_ends_the_try_and_no_request_leaves() {
+    let mut vault = vault(with_a_persona_hole(false));
+    let ended = try_once(&mut vault);
+    let SeatEnd::Failed { word } = &ended.end else { panic!("the try fails: {ended:?}") };
+    assert!(ended.streams.is_empty(), "{word}");
+    assert_eq!(word, &Name::new("gate.no_such_verb"));
+    assert_eq!(requests(&mut vault), 0);
+}

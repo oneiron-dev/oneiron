@@ -48,6 +48,8 @@ pub mod outside {
     pub const MODEL_OFFERS: Name = Name::new("model.offers");
     /// The attempt whose answer the Gate does not keep: the agent's words leave with the agent (the lead's ERASE-1).
     pub const MODEL_ATTEMPT_FREE_UNKEPT: Name = Name::new("model.attempt.free.unkept");
+    // NAMES[persona]: the kit that fills a definition's persona hole.
+    pub const PERSONA_KIT_COMPILE: Name = Name::new("persona.kit.compile");
     /// The attempt's word when a request may have left and its answer is not at hand: do not send again without looking.
     pub const MODEL_NOT_CONFIRMED: Name = Name::new("model.not_confirmed");
 }

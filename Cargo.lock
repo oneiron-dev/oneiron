@@ -3964,6 +3964,7 @@ dependencies = [
  "core-gate",
  "core-pack-api",
  "pack-model-routing",
+ "pack-persona",
  "pack-tasks",
  "postcard",
  "proofs-host",

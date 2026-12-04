@@ -5,6 +5,7 @@
 use crate::forms::names as form;
 use crate::{PACK, outside, verbs, words};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+use core_pack_api::decls::grant::powers::READ;
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, Undo, VerbDecl, Version, Words};
 
 pub const VERSION: Version = Version::new(0, 1, 0);
@@ -32,8 +33,10 @@ pub fn declaration() -> Declaration {
     };
     // The entries run inside `agent-dispatch`'s try; what they call is called under these powers. The brief names
     // `model.generate`: the lead's ruling sends a try to ONE offer, so the attempt verbs stand in its place.
+    // The core's read power is for the kit alone: `persona.kit.compile` runs inside the try and is shown a row only
+    // where every holder on the way may read (a verb held by name shows none). The seat's own body reads no row.
     d.grant_asked = GrantAsked {
-        powers: [verbs::SEAT_DESCRIBE, verbs::SEAT_RUN, verbs::SEAT_NOTE, outside::AGENTDEF_GET, outside::MODEL_OFFERS, outside::MODEL_ATTEMPT_FREE_UNKEPT].into_iter().collect(),
+        powers: [verbs::SEAT_DESCRIBE, verbs::SEAT_RUN, verbs::SEAT_NOTE, outside::AGENTDEF_GET, outside::MODEL_OFFERS, outside::MODEL_ATTEMPT_FREE_UNKEPT, outside::PERSONA_KIT_COMPILE, READ].into_iter().collect(),
     };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d

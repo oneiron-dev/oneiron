@@ -63,7 +63,7 @@ pub fn dispatch() -> Declaration {
     d.words.role_presets = vec![RolePreset { role: MEMBER, powers: vec![TRY] }];
     // Every holder on the way narrows the onward calls: the try's pack holds the powers its seat's entry calls, and
     // the power of the verb an endpoint's answer names (sentence 4), so that a seat that obeyed it would not be stopped here.
-    d.grant_asked.powers = [outside::AGENTDEF_GET, outside::MODEL_OFFERS, outside::MODEL_ATTEMPT_FREE_UNKEPT, pack_tasks::verbs::CANCEL_FORCE].into_iter().collect();
+    d.grant_asked.powers = [outside::AGENTDEF_GET, outside::MODEL_OFFERS, outside::MODEL_ATTEMPT_FREE_UNKEPT, outside::PERSONA_KIT_COMPILE, core_pack_api::decls::grant::powers::READ, pack_tasks::verbs::CANCEL_FORCE].into_iter().collect();
     d
 }
 
@@ -219,10 +219,12 @@ pub struct Setup {
     pub keeps_its_answer: bool,
     /// The Owner marks the endpoint's offer as an outside agent (`OfferRow.outside_agent`): no walk hands a call to it.
     pub marked: bool,
+    /// The real `persona` is installed beside the seat: it compiles the kit that fills a definition's persona hole.
+    pub persona: bool,
 }
 
 pub fn setup(script: Script) -> Setup {
-    Setup { definition: definition(Some("seatendpoint"), &[SLUG]), script, paid: PaidBy::Free, asks_first: false, keeps_its_answer: false, marked: false }
+    Setup { definition: definition(Some("seatendpoint"), &[SLUG]), script, paid: PaidBy::Free, asks_first: false, keeps_its_answer: false, marked: false, persona: false }
 }
 
 /// A rooted vault with model-routing, the endpoint's filler, the two stand-ins, tasks and this pack, each installed
@@ -237,9 +239,13 @@ pub fn vault(setup: Setup) -> Vault {
         .with_pack(dispatch(), Dispatch(dispatch()))
         .with_pack(pack_tasks::declaration(), pack_tasks::body())
         .with_pack(pack_seat_endpoint::declaration(), pack_seat_endpoint::body());
+    let build = if setup.persona { build.with_pack(pack_persona::declaration(), pack_persona::body()) } else { build };
     let mut vault = Vault::open(build);
     for declaration in [pack_model_routing::declaration(), wire_d, agentdef(), dispatch(), pack_tasks::declaration(), pack_seat_endpoint::declaration()] {
         vault.install(&declaration);
+    }
+    if setup.persona {
+        vault.install(&pack_persona::declaration());
     }
     let provider = provider("endpoint.example.com");
     let model = Model { id: "family/wire".to_string(), kinds: vec![CallKind::Generate], takes_images: false, takes_audio: false, context_tokens: 100_000, max_output_tokens: 1_000, prices: Prices::default(), descriptions: ["an endpoint".to_string(), String::new(), String::new(), String::new()], scores: Vec::new(), retires_at: None, abilities: Vec::new() };
