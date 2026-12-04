@@ -450,7 +450,8 @@ impl WriteHandle {
         let (files, id, laid) = self.quiescent_folder(lease)?;
         let (delta, staged) = self.changes(files.as_ref(), &id, &laid, true)?;
         let before = self.folder_bytes.stagings.insert(id, staged).unwrap_or_default();
-        self.release_stagings(before)?;
+        // A file of the last save that cannot be removed now refuses no save: the next open sweeps it.
+        let _ = self.release_stagings(before);
         Ok(delta)
     }
 
