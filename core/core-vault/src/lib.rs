@@ -40,7 +40,7 @@ pub mod start;
 pub use life::INVARIANTS;
 pub use log::{Appended, Arrival, HeldAside, HeldReason, Verdict, append, append_many};
 pub use order::{Ancestry, Order, fold_order, refold_from};
-pub use part::{ACT_KINDS, Handed, RootKey, RootedBy, VaultPart, VaultRule, end_spares_root, fold_act, fold_frame};
+pub use part::{ACT_KINDS, Handed, RootKey, RootedBy, VaultPart, VaultRule, end_spares_root, fold_act, fold_frame, fold_own_pins};
 
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
@@ -68,8 +68,9 @@ pub fn signer_pinned_message(vault: VaultId, keys: &SignerKeys) -> Vec<u8> {
     postcard::to_allocvec(&(vault, keys.classical, &keys.hash_based, &keys.lattice)).expect("the keys pinned encode")
 }
 
-/// The payload of the root's act that pins its post-quantum keys in a vault rooted before format 2: the keys made
-/// from the kept seed of `key` and their proof. The act itself is then signed in format 1 ([`SignedAct::sign`]).
+/// The payload of the act that pins a key's post-quantum keys: the root's in a vault rooted before format 2, or a
+/// key's own first act at its enrolment ([`part::fold_own_pins`]): the keys made from the kept seed of `key` and their
+/// proof. The act itself is then signed in format 1 ([`SignedAct::sign`]).
 /// `None` when the key is not kept here.
 pub fn signer_pinned(keystore: &Keystore, key: &KeyHandle, vault: VaultId) -> Option<part::SignerPinned> {
     let keys = keystore.signer_keys(key)?;
@@ -372,6 +373,8 @@ pub mod words {
     pub const DELETED: Name = Name::new("vault.deleted");
     pub const NO_ROOT_WAY: Name = Name::new("vault.no_root_way");
     pub const SIGNER_ALREADY_PINNED: Name = Name::new("vault.signer_already_pinned");
+    /// A key that is not the root pins its own keys only by its first act, at its enrolment: never after it signed.
+    pub const PIN_NOT_AT_ENROLMENT: Name = Name::new("vault.pin_not_at_enrolment");
     /// A root whose keys are pinned hands over only by its dual signature, naming the incoming root's proved pins.
     pub const ROOT_HAND_OVER_UNPROVEN: Name = Name::new("vault.root_hand_over_unproven");
     /// A proof was asked for an act whose kind ends no standing (card T2).

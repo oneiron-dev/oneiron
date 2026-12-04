@@ -472,6 +472,34 @@ fn fold_parts(part: &mut VaultPart, act: &ActParts, handed: &Handed<'_>, root_du
     }
 }
 
+/// The switch's piece 11 at a key's ENROLMENT (the switch review's first HIGH): a key People enrolled for a person,
+/// that is not the root, pins its own post-quantum keys by its FIRST act in the vault, a [`KIND_SIGNER_PINNED`] signed
+/// both ways ([`SignerPinned`]: its proof is the key's own dual signature over the vault and the keys). The Gate calls
+/// it for such a signer (who may pin is People's answer; the pin is Vault's), and every act of that key after it has
+/// the pin among its ancestors (the signer's chain), so it is judged by its pins from its first word on. A key that
+/// signed any act before is never pinned after it: whoever breaks a classical key later can NOT give it pins. What it
+/// can NOT reach: the root's pins, another key's pins, or a pin made before (never replaced).
+pub fn fold_own_pins(part: &mut VaultPart, act: &SignedAct) -> Result<(), Refusal> {
+    let parts = act.parts_as_framed();
+    if parts.kind != KIND_SIGNER_PINNED {
+        return Err(Refusal::new(words::NOT_VAULT_KIND, format!("{} pins no key", parts.kind)));
+    }
+    let pinned: SignerPinned = read(&parts)?;
+    if part.pins.contains_key(&parts.signer) {
+        return Err(Refusal::new(words::SIGNER_ALREADY_PINNED, "the key's post-quantum keys are pinned already; a pin is never replaced"));
+    }
+    if parts.seq != 1 {
+        return Err(Refusal::new(words::PIN_NOT_AT_ENROLMENT, "a key pins its own keys only by its first act, at its enrolment"));
+    }
+    let vault = part.vault.ok_or_else(|| Refusal::new(words::NOT_ROOTED, "the vault has no first act yet"))?;
+    if !crate::pins_proved(vault, act.body.signer, &pinned) {
+        return Err(Refusal::new(words::BAD_SIGNATURE, "the proof is not the key's own dual signature over the vault and the keys it pins"));
+    }
+    part.pins.insert(parts.signer, pinned.pins);
+    part.pinned_by.insert(parts.signer, ActId(parts.id));
+    Ok(())
+}
+
 /// The owner's ruling of 1 Dec 2026: the holder of the root always stays. An end of standing (card T2) that would
 /// take standing from the key that is the root now counts for nothing: the root leaves only by a hand-over, which
 /// settles by VA-6. So two Owners removing each other never leave the vault without an Owner: the root's holder
