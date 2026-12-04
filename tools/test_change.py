@@ -233,11 +233,23 @@ def failed_members(out):
     return set(re.findall(r"`-p (\S+) --", out)), set(re.findall(r"could not compile `([^`]+)`", out))
 
 
-def programs_built(json_lines, packages, ws, names):
+# The variable of the loader's search path, as cargo sets it for a test program it runs.
+DYLIB_VAR = {"darwin": "DYLD_FALLBACK_LIBRARY_PATH", "win32": "PATH"}.get(sys.platform, "LD_LIBRARY_PATH")
+
+
+def toolchain_libdir(ws):
+    """The folder of the toolchain's own libraries (`rustc --print target-libdir`, under the workspace's pin)."""
+    p = subprocess.run(["rustc", "--print", "target-libdir"], cwd=ws, capture_output=True, text=True)
+    return p.stdout.strip() if p.returncode == 0 else ""
+
+
+def programs_built(json_lines, packages, ws, names, libdir=""):
     """The test programs one `cargo test --no-run` built for the members `names`, in cargo's order of running.
 
     `json_lines`: cargo's standard output; `packages`: the packages of `cargo metadata`. One dict for each program:
     `member`, `title` (what cargo prints after `Running`), `rerun` (cargo's words to run it again), `argv`, `cwd`, `env`.
+    The loader's path holds, as when cargo runs a program, the program's own folder and `libdir`: the test program of
+    a proc-macro crate links the standard library dynamically and does not start without it.
     """
     by_manifest = {p["manifest_path"]: p for p in packages}
     found = []
@@ -257,7 +269,8 @@ def programs_built(json_lines, packages, ws, names):
             "title": ("unittests " if kind in ("lib", "bin") else "") + f"{os.path.relpath(t['src_path'], folder)} ({os.path.relpath(m['executable'], ws)})",
             "rerun": f"-p {p['name']} " + ("--lib" if kind == "lib" else f"--{kind} {t['name']}"),
             "argv": [m["executable"]], "cwd": folder,
-            "env": dict(os.environ, CARGO_MANIFEST_DIR=folder, CARGO_MANIFEST_PATH=p["manifest_path"], CARGO_PKG_NAME=p["name"],
+            "env": dict(os.environ, **{DYLIB_VAR: os.pathsep.join(x for x in (os.path.dirname(m["executable"]), libdir, os.environ.get(DYLIB_VAR, "")) if x)},
+                        CARGO_MANIFEST_DIR=folder, CARGO_MANIFEST_PATH=p["manifest_path"], CARGO_PKG_NAME=p["name"],
                         CARGO_PKG_VERSION=p["version"], CARGO_PKG_VERSION_MAJOR=version[0], CARGO_PKG_VERSION_MINOR=version[1],
                         CARGO_PKG_VERSION_PATCH=version[2]),
         })
@@ -336,7 +349,7 @@ def run_tests(ws, names, targets, metadata, jobs):
     built = time.monotonic() - t0
     if code != 0:
         return code, out, built
-    programs = programs_built(json_lines, packages, ws, names)
+    programs = programs_built(json_lines, packages, ws, names, toolchain_libdir(ws))
     if with_docs:
         programs.append({"member": "doc tests", "argv": doc_command(selected), "cwd": ws, "first": True})
     code, ran, took = run_side_by_side(programs, jobs)
@@ -469,6 +482,11 @@ def self_test():
     case("the line of the members run reads back as written", "core-low host",
          members_run(["$ cargo test\n", ran_line(["core-low", "host"], targets) + "\n"]), targets)
     case("a log without that line is a whole workspace's log", "no line", members_run(["test a ... ok\n"]), None)
+    built = programs_built(['{"reason": "compiler-artifact", "manifest_path": "/w/core-low/Cargo.toml", "executable": "/w/target/debug/deps/core_low-0", '
+                            '"profile": {"test": true}, "target": {"name": "core_low", "kind": ["proc-macro"], "src_path": "/w/core-low/src/lib.rs"}}'],
+                           [{"name": "core-low", "version": "0.0.1", "manifest_path": "/w/core-low/Cargo.toml"}], "/w", ["core-low"], "/toolchain/lib")
+    case("a program starts with its own folder and the toolchain's libraries on the loader's path, as under cargo", "proc-macro",
+         built[0]["env"][DYLIB_VAR].split(os.pathsep)[:2], ["/w/target/debug/deps", "/toolchain/lib"])
 
     # the build selection: the members that turn a feature on, and the member that unifies the outside crates
     def pkg(name, *deps):
