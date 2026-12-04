@@ -9,6 +9,7 @@
 use crate::forms::*;
 use crate::{PACK, ROLE, STREAM_ANSWER, outside, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::View;
 use core_pack_api::{ActContext, ActInput, Answer, AnswerNotAtHand, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, Pin, read_input};
 use serde::Serialize;
@@ -34,6 +35,23 @@ fn decode<T: DeserializeOwned>(bytes: &[u8], what: &str) -> Result<T, Refusal> {
 /// The frame of a nested call: the arguments alone, at the act's own place.
 fn frame<T: Serialize>(args: &T) -> Vec<u8> {
     ActInput { args: encode(args), ..ActInput::default() }.encode()
+}
+
+/// What a try is about, as far as the seat may say it: the names of its child's need and of the kinds that woke it.
+/// The seat reads no row's words (JUDGE-N1), so these names are the situation the persona's kit is compiled for.
+pub fn situation(run: &SeatRun) -> String {
+    let names = run.child.iter().map(|child| child.need.as_str()).chain(run.wakes.iter().map(|wake| wake.cause.kind.as_str()));
+    names.collect::<Vec<_>>().join(" ")
+}
+
+/// Where a kit handed to `slug` leaves to, from the offer's locality as `model-routing` shows it. An offer whose
+/// locality the seat is not shown (one marked as an outside agent) reads as hosted: the side on which less leaves.
+pub fn leaves_to(shown: &OffersShown, slug: &str) -> LeavesTo {
+    match shown.able.iter().find(|offer| offer.offer == slug).map(|offer| offer.locality) {
+        Some(Locality::OnDevice) => LeavesTo::Home,
+        Some(Locality::OwnServer) => LeavesTo::OwnMachines,
+        Some(Locality::ThirdParty) | None => LeavesTo::Hosted,
+    }
 }
 
 /// A try that ends with `word`, with no stream: no word of the endpoint's is handed on.
@@ -122,9 +140,10 @@ pub fn receipt_of_an_attempts_word(word: &Name) -> Option<Name> {
     (word == &outside::MODEL_NOT_CONFIRMED || word == &words::ANSWER_NOT_AT_HAND).then_some(words::END_NOT_KNOWN)
 }
 
-/// The one request of a try: the definition's instructions, then the try's wakes and its child's prompt BY
-/// REFERENCE (kind and key), never a row's words: the seat reads no other pack's rows (JUDGE-N1).
-pub fn request(definition: &Definition, run: &SeatRun) -> Vec<Message> {
+/// The one request of a try: the definition's instructions, then what fills its persona hole (`kit`: the text
+/// `persona.kit.compile` answered, a second system part), then the try's wakes and its child's prompt BY REFERENCE
+/// (kind and key), never a row's words: the seat reads no other pack's rows (JUDGE-N1).
+pub fn request(definition: &Definition, run: &SeatRun, kit: Option<&str>) -> Vec<Message> {
     let text = |text: String| Part::Text { text, signature: None };
     let key = |row: &core_pack_api::rows::store::RowKey| format!("{}/{}", row.table.as_str(), row.key.iter().map(|b| format!("{b:02x}")).collect::<String>());
     let mut references: Vec<String> = run.wakes.iter().map(|wake| format!("{{\"wake\":\"{}\",\"kind\":\"{}\",\"row\":\"{}\",\"class\":\"{}\"}}", wake.wake.to_hex(), wake.cause.kind.as_str(), key(&wake.cause.row), class_word(wake.class))).collect();
@@ -133,12 +152,15 @@ pub fn request(definition: &Definition, run: &SeatRun) -> Vec<Message> {
     if !definition.instructions.is_empty() {
         messages.push(Message { role: Role::System, parts: vec![text(definition.instructions.clone())] });
     }
+    if let Some(kit) = kit.filter(|kit| !kit.is_empty()) {
+        messages.push(Message { role: Role::System, parts: vec![text(kit.to_string())] });
+    }
     messages.push(Message { role: Role::User, parts: vec![text(format!("[{}]", references.join(",")))] });
     messages
 }
 
 impl SeatEndpoint {
-    pub(crate) fn run(&self, core: &dyn CoreCalls, args: &[u8]) -> Result<Answer, Refusal> {
+    pub(crate) fn run(&self, core: &dyn CoreCalls, place: Place, args: &[u8]) -> Result<Answer, Refusal> {
         let run: SeatRun = decode(args, "the request of dispatch.seat.run")?;
         // NAMES[agentdef]: a child names its definition and version; a resident agent's id is read as its
         // definition's id, at the newest version. `agentdef.seat_of` (agent-dispatch's names: the definition and
@@ -159,10 +181,32 @@ impl SeatEndpoint {
         }
         let Some(slug) = seen.fields.models.first() else { return Ok(failed(words::NO_ENDPOINT_NAMED)) };
         // The role binds the endpoint; the Owner's mark on its offer (`OfferRow.outside_agent`) keeps it out of every walk.
-        if let Err(word) = may_attempt(&offers(core)?, slug) {
+        let shown = offers(core)?;
+        if let Err(word) = may_attempt(&shown, slug) {
             return Ok(failed(word));
         }
-        let call = CallAsked { bind: Bind::Role(ROLE.to_string()), messages: request(&seen.fields, &run), tools: Vec::new(), params: BTreeMap::new(), schema: None, deadline: run.wrap_at, nobody_waits: false, voice: None };
+        // THE PERSONA HOLE (the continuity plan, N3): a definition that names one is sent the kit of its agent, as
+        // `persona` compiles it for this try, in every request: a try of this seat is ONE request, the first model
+        // call of its session, and nothing folds inside it. A kit that cannot be compiled (a refusal) ends the try
+        // before any send. A kit that serves NO row does not: the try runs without its person and its receipt says
+        // so (below). An endpoint with a host is served no row until the may-leave rule (the plan's N7), so today
+        // every try at a hosted endpoint runs without its person. The seat knows no window of the endpoint, so it
+        // names no room: the kit's own Setting bounds it.
+        let kit = match &seen.fields.persona_hole {
+            None => None,
+            Some(_) => {
+                let asked = KitCompileArgs { person: run.agent, situation: situation(&run), room_tokens: u32::MAX, reader: slug.clone(), leaves_to: leaves_to(&shown, slug) };
+                let framed = ActInput { place: Some(place), args: encode(&asked), ..ActInput::default() }.encode();
+                match done_bytes(core.call_verb(&outside::PERSONA_KIT_COMPILE, &framed))? {
+                    Ok(bytes) => Some(decode::<Kit>(&bytes, "the answer of persona.kit.compile")?),
+                    Err(word) => return Ok(failed(word)),
+                }
+            }
+        };
+        // A hole the kit filled with no row is never dropped silently: the try runs, and its receipt says it ran
+        // without its person (a reader with a host is served none; a view may give none of the person's rows).
+        let answered_as = if kit.as_ref().is_some_and(|kit| kit.parts.is_empty()) { words::ANSWERED_WITHOUT_PERSON } else { words::ANSWERED };
+        let call = CallAsked { bind: Bind::Role(ROLE.to_string()), messages: request(&seen.fields, &run, kit.as_ref().map(|kit| kit.text.as_str())), tools: Vec::new(), params: BTreeMap::new(), schema: None, deadline: run.wrap_at, nobody_waits: false, voice: None };
         let asked = AttemptAsked { offer: slug.clone(), kind: CallKind::Generate, call, ends_when_held: false };
         let bytes = match done_bytes(core.call_verb(&outside::MODEL_ATTEMPT_FREE_UNKEPT, &frame(&asked)))? {
             Ok(bytes) => bytes,
@@ -189,7 +233,7 @@ impl SeatEndpoint {
         // The answer is data: its bytes as model-routing handed them, for the try's exhaust. A provider with a host
         // is reached with the login the broker places (the seat cannot see whether its row names one: the safe side).
         let stream = StreamLeft { label: STREAM_ANSWER, used_a_secret: answered.locality != Locality::OnDevice, bytes };
-        Ok(Answer { output: encode(&SeatEnded { end: SeatEnd::Ended, undone: Vec::new(), streams: vec![stream] }), ..Answer::default() }.ending_in(words::ANSWERED))
+        Ok(Answer { output: encode(&SeatEnded { end: SeatEnd::Ended, undone: Vec::new(), streams: vec![stream] }), ..Answer::default() }.ending_in(answered_as))
     }
 }
 
@@ -211,7 +255,7 @@ impl CompiledBody for SeatEndpoint {
             // Every try is one request: no run stands between two tries to take a note.
             encode(&SeatNoted { taken: false })
         } else {
-            return self.run(core, &args);
+            return self.run(core, cx.place, &args);
         };
         Ok(Answer { output, ..Answer::default() })
     }

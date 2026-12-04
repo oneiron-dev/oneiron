@@ -203,6 +203,54 @@ pub struct DefinitionSeen {
     pub fields: Definition,
 }
 
+// ---- persona: `persona.kit.compile` (NAMES[persona]), field for field as that pack publishes it ----
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LeavesTo {
+    Home,
+    OwnMachines,
+    Hosted,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KitCompileArgs {
+    pub person: Id,
+    pub situation: String,
+    pub room_tokens: u32,
+    pub reader: String,
+    pub leaves_to: LeavesTo,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KitSection {
+    Persona,
+    Ruling,
+    Case,
+    Exchange,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KitPart {
+    pub section: KitSection,
+    pub row: RowKey,
+    pub version: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KitCut {
+    pub section: KitSection,
+    pub row: RowKey,
+    pub why: Name,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kit {
+    pub text: String,
+    pub kit: Id,
+    pub parts: Vec<KitPart>,
+    pub cut: Vec<KitCut>,
+}
+
 // ---- model-routing: `model.offers` and `model.attempt.free.unkept` ----
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
