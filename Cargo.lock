@@ -2911,6 +2911,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1a80800c0488c3a21695ea981a54918fbb37abf04f4d0720c453632255e2ff0e"
 
 [[package]]
+name = "pack-ads"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-pack",
+ "core-pack-api",
+ "core-schedule",
+ "core-vault",
+ "proofs-host",
+ "proptest",
+]
+
+[[package]]
 name = "pack-affect"
 version = "0.0.1"
 dependencies = [
