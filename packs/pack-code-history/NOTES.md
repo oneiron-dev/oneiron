@@ -8,6 +8,10 @@ such an edit 4.04 s); the tests 2.42 s by the same tool, and 1.9 to 8.9 s over m
 parts ported before it (`PORTED.md`) and 1,568 tests (856 of them this build's). The COLD check is over 10 s because of
 the two grammars: 36.1 s right after a merge of the core (one run), and by the earlier measurement 12.8 s with the Rust
 grammar alone and about 51 s with the CommonJS one; nothing is behind a feature.
+After the mend run of the second reading (same machine): 81 tests (59 of the pure parts and the declaration, 22
+through the base host); the check after a one-line edit 0.43 s (three runs, load about 6); the tests by
+`tools/test_change.py pack-code-history` 2.4 s at a load of 7, 45.8 s at a load of 180; 5,762 lines of Rust (4,838
+under `src/` with the modules' own tests, 924 under `tests/`).
 
 What the pack keeps today: a repository (an Entity), its commits and their trees (Records written from the repository),
 the bytes of its files (rows by hash that use large bytes), its pointers (rows one writer moves), changes, conflicts
