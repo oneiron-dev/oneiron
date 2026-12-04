@@ -122,10 +122,14 @@ fn an_act_beside_a_raise_that_meets_a_lower_line_reads_as_not_there_while_they_s
         assert_eq!(read(&fold(order)), (SlotRead::Value(raise.to_value()), SlotStanding::Settled), "the act beside the raise is not there");
     }
     let mut part = fold([&raised, &beside]);
-    let ends = act("the Owner's act after both", &next(&raise).to_value(), &["the raise", "beside, at line 1"], true);
     let mut handed_after = handed;
     let after_both: BTreeSet<Id> = [id("the raise"), id("beside, at line 1")].into();
     handed_after.ancestors = &after_both;
+    // An act below the line written after both (refused by the line itself) does not bring the fork back.
+    let below = act("an act at line 1 after both", &next(&raise).to_value(), &["the raise", "beside, at line 1"], true);
+    SettingFold.fold_act_at_lines(&mut part, &below.parts, &handed_after, 1, 1).expect("the fold holds the act");
+    assert_eq!(read(&part), (SlotRead::Value(raise.to_value()), SlotStanding::Settled), "a line-1 act after both: still no fork");
+    let ends = act("the Owner's act after both", &next(&raise).to_value(), &["the raise", "beside, at line 1"], true);
     SettingFold.fold_act_at_lines(&mut part, &ends.parts, &handed_after, 2, 2).expect("the fold holds the act");
     assert_eq!(read(&part), (SlotRead::Value(next(&raise).to_value()), SlotStanding::Settled), "the Owner's act after both ends it at the higher line");
 }

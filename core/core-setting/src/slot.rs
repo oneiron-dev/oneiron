@@ -441,16 +441,18 @@ impl Slot {
     }
 
     /// Whether the act `id`, whose own signature meets `line`, stands beside an act that asks a HIGHER line of the next
-    /// act and meets it itself: neither written after the other, and no act of the slot written after both (the
-    /// switch review's MED on a fork at an older line). Such an act reads as not there while the two stand apart, so a
-    /// signer cannot fork the key at a lower line by naming older parents; once an act is written after both, it is
+    /// act and meets it itself: neither written after the other, and no act of the slot that meets that higher line
+    /// written after both (the switch review's MED on a fork at an older line). Such an act reads as not there while
+    /// the two stand apart, so a signer cannot fork the key at a lower line by naming older parents, nor bring the fork
+    /// back by an act below the line written after both; once an act that meets the line is written after both, it is
     /// judged as before. A function of the acts held and their ancestry alone, alike in every order of arrival.
     fn below_a_line_beside(&self, id: &Id, line: u8) -> bool {
         let mine = self.ancestors(id, true);
-        let above = |act: &SlotAct| act.asks.is_some_and(|asks| asks > line && act.line.is_some_and(|met| met >= asks));
-        self.acts.iter().filter(|(other, act)| *other != id && !mine.contains(other) && above(act)).any(|(other, _)| {
+        let asked_and_met = |act: &SlotAct| act.asks.filter(|asks| *asks > line && act.line.is_some_and(|met| met >= *asks));
+        self.acts.iter().filter(|(other, _)| *other != id && !mine.contains(other)).filter_map(|(other, act)| Some((other, asked_and_met(act)?))).any(|(other, asks)| {
             let written_after = |later: &Id| self.ancestors(later, true);
-            !written_after(other).contains(id) && !self.acts.keys().any(|join| written_after(join).is_superset(&[*id, *other].into()))
+            let joins = |(join, act): (&Id, &SlotAct)| act.line.is_some_and(|met| met >= asks) && written_after(join).is_superset(&[*id, *other].into());
+            !written_after(other).contains(id) && !self.acts.iter().any(joins)
         })
     }
 

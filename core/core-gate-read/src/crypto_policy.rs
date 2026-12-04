@@ -25,7 +25,9 @@ use std::collections::BTreeSet;
 /// standing of its slot, and whether this copy has joined a live machine (`joined`; a restored copy that has not
 /// is never sealed under: the live vault's policy stands). A table that declares no such key, or rows that do not
 /// read, give the strict end: an absent value on a slot that cannot be read, under which no public key is sealed
-/// to and no capsule opens. It reads one key and can NOT change it.
+/// to and no capsule opens. It reads one key and can NOT change it. A seal or an open reads it through
+/// [`crate::types::ReadState::crypto_policy`], which hands the value of every head under a Conflict and holds seals on
+/// a copy joined on the Owner's word: this function alone gives neither.
 pub fn policy_read(view: &dyn View, keys: &KeyTable, joined: bool) -> PolicyRead {
     let restored_copy = !joined;
     match core_setting::value_in_force(view, keys, &KEY_CRYPTO_POLICY, &ReadAt::vault()) {
@@ -79,7 +81,9 @@ pub(crate) fn stated_again_after_the_join(setting: &core_setting::SettingPart, k
     let slot = core_setting::SlotId { key: KEY_CRYPTO_POLICY, place: core_setting::SettingPlace::Vault };
     let before_the_join: BTreeSet<Id> = ancestry.ancestors(join).into_iter().map(|act| act.0).collect();
     let at_the_join = setting.values_replaced(&slot, keys, &[], &before_the_join).unwrap_or_else(|| vec![Value::Absent]);
-    let stood = at_the_join.iter().map(|value| revision_of(value).unwrap_or(u64::MAX)).max().unwrap_or(1);
+    // A value no grammar's fields read stands for no revision: the read of it is Unreadable anyway, and no value may
+    // hold every later revision back for good.
+    let stood = at_the_join.iter().filter_map(revision_of).max().unwrap_or(1);
     revision_of(in_force).is_some_and(|revision| revision > stood)
 }
 
