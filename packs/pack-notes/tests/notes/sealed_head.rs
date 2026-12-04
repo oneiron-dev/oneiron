@@ -78,9 +78,9 @@ fn fix_2401_before_the_real_pack_document_editing_an_edit_of_a_sealed_notes_head
 
 /// The third reading's LOW 1: the hook in a MEMBER's act, whose view the Gate narrows to the caller. The seal row
 /// (`ReadersOfSources`, naming its note) is shown to a member who may read the note, so a member who holds
-/// `documents.edit` is stopped at a sealed head (another's and her own) and not at an unsealed note.
+/// `documents.edit` is stopped at a sealed head (her own and another member's) and not at an unsealed note.
 #[test]
-fn fix_2401_a_member_who_holds_documents_edit_is_stopped_with_notes_sealed_at_a_sealed_notes_head_whoever_sealed_it_and_not_at_an_unsealed_note() {
+fn fix_2401_a_member_who_holds_documents_edit_is_stopped_with_notes_sealed_at_the_head_of_a_note_she_sealed_and_of_one_another_member_sealed_and_not_at_an_unsealed_note() {
     let mut vault = vault_with_documents();
     let bea = vault.let_in("Bea", Some(home()));
     let cal = vault.let_in("Cal", Some(home()));

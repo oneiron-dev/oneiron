@@ -266,7 +266,7 @@ fn a_diary_is_given_to_nobody_but_its_writer_and_with_the_grant_notes_diary_read
 /// names `notes.review.next` (NOTE-N6). So a writer-only note is handed by the review to nobody but its writer before
 /// its seal ("after seal"), and every call of the review is a recorded read: its writer finds it in her reads.
 #[test]
-fn notes_review_next_hands_another_members_unsealed_reflection_to_nobody_and_after_its_seal_the_owners_review_leaves_a_record_she_reads_with_notes_diary_reads() {
+fn notes_review_next_hands_another_members_unsealed_reflection_not_even_to_the_owner_and_after_its_seal_the_owners_review_leaves_a_record_she_reads_with_notes_diary_reads_and_her_sealed_diary_shows_none() {
     let mut vault = vault();
     vault.never_ask_for_reversible_work();
     let bea = vault.let_in("Bea", Some(home()));
