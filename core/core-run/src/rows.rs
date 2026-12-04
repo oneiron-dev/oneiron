@@ -401,6 +401,20 @@ impl TryRow {
     pub fn handed_kit(&self) -> Option<Id> {
         self.handed_kit
     }
+    /// The try whose row says what made the words of this try's acts so far (need N4): this one once a step of it
+    /// named a model or a kit; until then the try of the same work it goes on from, and so on back. A next try runs
+    /// its acts again, and an act that landed in an earlier try gives its kept answer and names nothing anew
+    /// (GA-3): the words are still those of the model the earlier try named.
+    pub(crate) fn named_so_far(&self, view: &dyn View) -> TryRow {
+        let mut at = self.clone();
+        while at.answered_by_model.is_none() && at.handed_kit.is_none() {
+            match at.goes_on_from.and_then(|earlier| read_try(view, earlier)).filter(|earlier| earlier.work == at.work && earlier.number < at.number) {
+                Some(earlier) => at = earlier,
+                None => break,
+            }
+        }
+        at
+    }
     /// The fields a holder's move names (RN-3).
     pub fn reference(&self) -> TryRef {
         TryRef { try_id: self.id, fence: self.fence }
@@ -494,6 +508,13 @@ pub fn read_try(view: &dyn View, try_id: TryId) -> Option<TryRow> {
 /// The try of `work` that is open on this machine, when the work is here and has one.
 pub fn open_try_of(view: &dyn View, work: WorkId) -> Option<TryRow> {
     read_try(view, read_work(view, work)?.open_try()?)
+}
+/// What made the words of the acts of the try `tr` so far (need N4), and the kit last handed on: what its own steps
+/// named, or, while they named nothing, what the try it goes on from kept (a second try after a crash or a failure
+/// is given the kept answers of the first and asks no model again). It reads nothing of another work.
+pub fn made_with_so_far(view: &dyn View, tr: &TryRow) -> (Option<core_rows::act::MadeWith>, Option<Id>) {
+    let named = tr.named_so_far(view);
+    (named.made_with(), named.handed_kit)
 }
 
 /// A row as read, with the value it holds: its version goes into the batch's expectation.
