@@ -18,6 +18,7 @@ use std::sync::Arc;
 const PAGES: Name = Name::new("pages");
 const PAGE: Name = Name::new("pages.page");
 const INKS: Name = Name::new("inks");
+const HEAD_MOVE: Name = Name::new("pages.head_move");
 
 /// What every verb of the two packs is handed; each reads its part.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -52,12 +53,12 @@ fn declaration(pack: Name) -> Declaration {
     d.body = BodyForm::Compiled;
     let of = |item: &str| Name::parse(&format!("{pack}.{item}")).expect("a name of a test pack");
     if pack == PAGES {
-        d.kinds = vec![page_kind()];
+        d.kinds = vec![page_kind(), KindDecl::new(HEAD_MOVE, HEAD_MOVE, Shape::Table)];
     }
     let (form, keep) = (of("form"), of("keep"));
     d.effects = vec![EffectDecl { name: keep.clone(), guarded: false }];
     let write = |item: &str| VerbDecl::write(of(item), form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of(item) }, std::slice::from_ref(&keep));
-    d.verbs = ["put", "edit", "fork", "import", "forge_beside", "forge_alone"].into_iter().map(write).collect();
+    d.verbs = ["put", "edit", "fork", "import", "forge_beside", "forge_alone", "accept", "accept_half", "cite_none"].into_iter().map(write).collect();
     d.verbs.push(VerbDecl::read(of("read"), form.clone(), form));
     d.grant_asked.powers.insert(powers::READ);
     d.grant_asked.powers.insert(powers::WORK);
@@ -127,6 +128,26 @@ impl CompiledBody for PagesBody {
                 };
                 let (version, batch) = memory.import(view, &page_kind(), &writer(cx), head, from, &at)?;
                 answer(encode(&version), batch)
+            }
+            // Need G45: an accept by merge in ONE batch: the import, and the pack's row of the head's move, written
+            // from the page and holding both versions. `accept_half` answers the row without the import.
+            "accept" | "accept_half" => {
+                let from = DocumentId { entity: head.entity, fork: ask.from_fork };
+                let at = memory.read_at(view, from, None).ok_or_else(not_given)?.version;
+                let (version, moved) = memory.import(view, &page_kind(), &writer(cx), head, from, &at)?;
+                let cited = RowKey::by_id(core_rows::memory::TABLE_ENTITY, head.entity.0);
+                let row = Draft::of(RowKey::new(HEAD_MOVE, ask.name.clone().into_bytes()), HEAD_MOVE, cx.place, &(at, version.clone()));
+                let kind = KindDecl::new(HEAD_MOVE, HEAD_MOVE, Shape::Table);
+                let row = memory.put_table_row_in_batch(view, &kind, &writer(cx), row, &[cited], &moved)?;
+                let batch = if name.as_str().ends_with("half") { row } else { moved.and(row) };
+                answer(encode(&version), batch)
+            }
+            // A row written from a page no batch writes and no reader is shown.
+            "cite_none" => {
+                let cited = RowKey::by_id(core_rows::memory::TABLE_ENTITY, page("nobody's").0);
+                let row = Draft::of(RowKey::new(HEAD_MOVE, ask.name.clone().into_bytes()), HEAD_MOVE, cx.place, &"a move of nothing");
+                let row = memory.put_table_row_in_batch(view, &KindDecl::new(HEAD_MOVE, HEAD_MOVE, Shape::Table), &writer(cx), row, &[cited], &Batch::new())?;
+                answer(Vec::new(), row)
             }
             // Memory's own edit, and beside it a text operation drafted by hand: the made one's row with other words,
             // under another key.
@@ -298,4 +319,40 @@ fn j3_after_an_erase_purges_an_old_door_edit_a_packs_read_waits_on_nothing_and_n
     let _ = ask(&mut gate, "import the erased version", "pages.import", &Ask { at: Some(old), ..named("p") }, 4_800);
     let head = read(&mut gate, "read the head at last", "pages.read", &named("p"), 4_900).expect("the page reads");
     assert!(!head.text.contains("secret"), "{head:?}");
+}
+
+/// Need G45: an accept by merge is ONE commit: the import's operation (the head's move), and the pack's row of that
+/// move, written from the page in the same batch. Half an accept (the row without the import) lands nothing, and a
+/// row written from a page no one is shown is refused. The pack's key of the import's operation is Memory's.
+#[test]
+fn j3_an_accept_lands_the_import_and_its_row_in_one_commit_and_half_an_accept_lands_nothing() {
+    let f = Folders::new();
+    let mut gate = with_pages(&f);
+    for (n, name) in ["p", "q"].into_iter().enumerate() {
+        let ms = 4_000 + 1_000 * n as u64;
+        done(ask(&mut gate, &format!("put {name}"), "pages.put", &Ask { text: "grey cat".into(), ..named(name) }, ms));
+        let fork: Option<OpId> = done_as(ask(&mut gate, &format!("fork {name}"), "pages.fork", &named(name), ms + 100));
+        let _: DocVersion = done_as(ask(&mut gate, &format!("edit the fork of {name}"), "pages.edit", &Ask { text: "big ".into(), fork, ..named(name) }, ms + 200));
+        let verb = if name == "p" { "pages.accept" } else { "pages.accept_half" };
+        let answered = ask(&mut gate, verb, verb, &Ask { from_fork: fork, ..named(name) }, ms + 300);
+        let row = RowKey::new(HEAD_MOVE, name.as_bytes().to_vec());
+        let text = |gate: &mut crate::Gate| read(gate, &format!("read the head of {name}"), "pages.read", &named(name), ms + 400).expect("the head reads").text;
+        if name == "p" {
+            let (output, receipt) = done(answered);
+            let version: DocVersion = decode(&output);
+            let cited = core_rows::memory::document_op_key(page(name), version.heads[0]);
+            assert_eq!(Some(cited.clone()), core_memory::text_ops::op_of_key(&cited).map(|(e, op)| core_memory::text_ops::op_key(e, op)), "the pack's key of an operation is Memory's");
+            assert!(receipt.changed.contains(&cited) && receipt.changed.contains(&row), "the head's move and its row land in one commit: {:?}", receipt.changed);
+            let lineage = core_memory::lineage_of(&gate.store.snapshot(), &row).expect("the row names its source");
+            assert!(lineage.sources.contains_key(&RowKey::by_id(core_rows::memory::TABLE_ENTITY, page(name).0)), "the row is written from the page");
+            assert_eq!(text(&mut gate), "big grey cat");
+        } else {
+            let (refusal, _) = refused(answered);
+            assert_eq!(refusal.word, core_memory::words::SOURCE_NOT_SHOWN, "{refusal}");
+            assert!(gate.store.snapshot().get(&row).is_none(), "half an accept left its row");
+            assert_eq!(text(&mut gate), "grey cat", "half an accept moved the head");
+        }
+    }
+    let (refusal, _) = refused(ask(&mut gate, "cite no page", "pages.cite_none", &named("p"), 7_000));
+    assert!([core_memory::words::SOURCE_NOT_SHOWN, core_memory::words::NOT_SHOWN].contains(&refusal.word), "{refusal}");
 }

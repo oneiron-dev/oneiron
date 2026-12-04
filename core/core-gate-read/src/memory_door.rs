@@ -81,6 +81,16 @@ impl ActMemory<'_> {
         kinds.get(&handed.name).filter(|_| kinds.owner_of(&handed.name) == Some(pack)).ok_or_else(|| Refusal::new(words::WRONG_SHAPE, format!("the kind {} is not a kind the pack {pack} declares", handed.name)))
     }
 
+    /// The kinds a move that reads its sources from the body's batch (`put_table_row_in_batch` and its kin) takes a
+    /// source of: a kind the calling pack declared, never one read by its subject and the Owner (a source's reading
+    /// carries no subject, so a row written from it would be read more widely).
+    // NEED[G45]: a text operation the same batch puts (`core_memory::text_ops::KIND_DOCUMENT_OP`) joins here once Memory
+    // takes a `memory.document` row as a source (`core_memory::body_moves::sources_shown` refuses every one today).
+    fn source_kind_in_batch(&self, name: &Name) -> bool {
+        let kinds = &self.0.tables().kinds;
+        self.own_kind_named(name) && kinds.get(name).is_some_and(|kind| kind.readers != ReaderRule::SubjectAndOwner)
+    }
+
     /// True when the calling pack declared the kind of this name.
     fn own_kind_named(&self, kind: &Name) -> bool {
         matches!(self.0.body(), BodyOf::Pack(pack) if self.0.tables().kinds.owner_of(kind) == Some(pack))
@@ -224,8 +234,7 @@ impl MemoryCalls for ActMemory<'_> {
     /// answer: the commit takes the act's batch only where it holds the handed one as the move read it, and reads
     /// every source the batch puts at the moment the Gate stamps (`core_memory::sources_read_as_the_batch_writes`).
     fn put_table_row_in_batch(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey], batch: &Batch) -> Result<Batch, Refusal> {
-        let kinds = &self.0.tables().kinds;
-        let own = |name: &Name| self.own_kind_named(name) && kinds.get(name).is_some_and(|kind| kind.readers != ReaderRule::SubjectAndOwner);
+        let own = |name: &Name| self.source_kind_in_batch(name);
         // An older reading of a source written again in place since is handed only to readers shown it as written.
         let sees_reading = |place: &core_rows::scope::Place, at, band| self.0.sees_reading(place, at, band);
         let answered = core_memory::put_table_row_in_batch_judged(self.0, SideRows(&self.0.whole()), &|key| self.shown(key), &|_| true, &|kind, place| self.erase_word_seen(kind, place), &sees_reading, &own, self.own_kind(kind)?, &self.proved(cx), row, written_from, batch);
@@ -237,8 +246,7 @@ impl MemoryCalls for ActMemory<'_> {
     /// Over the act's own view, with the sources read as [`Self::put_table_row_in_batch`] reads them; the handed batch
     /// is kept beside the answer the same way.
     fn put_record_in_batch(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewRecord, batch: &Batch) -> Result<(RecordId, Batch), Refusal> {
-        let kinds = &self.0.tables().kinds;
-        let own = |name: &Name| self.own_kind_named(name) && kinds.get(name).is_some_and(|kind| kind.readers != ReaderRule::SubjectAndOwner);
+        let own = |name: &Name| self.source_kind_in_batch(name);
         let sees_reading = |place: &core_rows::scope::Place, at, band| self.0.sees_reading(place, at, band);
         let answered = core_memory::put_record_in_batch(self.0, SideRows(&self.0.whole()), &|key| self.shown(key), &sees_reading, &own, self.own_kind(kind)?, &self.proved(cx), new, batch);
         if answered.is_ok() {
@@ -249,8 +257,7 @@ impl MemoryCalls for ActMemory<'_> {
     /// Need SI-EDGE: over the act's own view, the ends read as [`Self::put_table_row_in_batch`] reads a source; the
     /// handed batch is kept beside the answer the same way.
     fn put_edge_in_batch(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewEdge, batch: &Batch) -> Result<Batch, Refusal> {
-        let kinds = &self.0.tables().kinds;
-        let own = |name: &Name| self.own_kind_named(name) && kinds.get(name).is_some_and(|kind| kind.readers != ReaderRule::SubjectAndOwner);
+        let own = |name: &Name| self.source_kind_in_batch(name);
         let sees_reading = |place: &core_rows::scope::Place, at, band| self.0.sees_reading(place, at, band);
         let answered = core_memory::put_edge_in_batch(self.0, SideRows(&self.0.whole()), &|key| self.shown(key), &sees_reading, &own, self.own_kind(kind)?, &self.proved(cx), new, batch);
         if answered.is_ok() {
