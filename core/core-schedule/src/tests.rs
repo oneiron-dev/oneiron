@@ -536,8 +536,11 @@ fn a_cadence_reads_back_from_its_setting_value_and_a_bad_one_is_refused() {
     }
     let map = |pairs: &[(&str, i64)]| Value::Map(pairs.iter().map(|(k, v)| (k.to_string(), Value::Int(*v))).collect());
     assert_eq!(Trigger::from_value(&map(&[("every_ms", 0)])).unwrap_err().word, words::NEVER_FIRES);
+    // Need DREAMER-PERIOD-KEY: an Int is a period in milliseconds; zero and a negative one are no cadence.
+    assert_eq!(Trigger::from_value(&Value::Int(5)).unwrap(), Trigger::Every { period_ms: 5, first: None });
     for bad in [
-        Value::Int(5),
+        Value::Int(0),
+        Value::Int(-1),
         map(&[("every_ms", -1)]),
         map(&[("every_ms", 1), ("at_ms", 2)]),
         map(&[("hourly", 1)]),

@@ -26,7 +26,8 @@ pub enum When {
     /// ("Post later, or on a cadence", step 3 part 4 row 18; ARCH-0086 `PerArming`).
     PerArming,
     /// The Setting key holds its cadence ("every cadence is a Setting, and a Schedule points at
-    /// it", ARCH-0086 1.1). The job is armed from the key's value in force.
+    /// it", ARCH-0086 1.1). The job is armed from the key's value in force, and armed again when it changes: an Int
+    /// is the period in milliseconds (one or more); a map is `{every_ms, first_at_ms?}`, `{at_ms}` or a wall time.
     Setting(Name),
     /// When a kind its pack hears (the declaration's list `hears`) has committed changes the pack was not told yet
     /// (need G2). The core alone arms it, due at once, on the one machine that runs the jobs wanted once in the
@@ -143,7 +144,9 @@ pub enum ArgSource {
     FilePin(String),
     /// The value in force of the pack's own Setting key, at the firing's place, as its plain type: a Bool, an Int
     /// (`i64`), a Text or a Name (a string). The key is NORMAL and of one of those four types (need
-    /// DREAM-MODEL-FROM-KEY: the one switch of a pack reaches the call).
+    /// DREAM-MODEL-FROM-KEY: the one switch of a pack reaches the call). The value reaches the call UNCHANGED: the
+    /// key holds the target field's own unit (a share in thousandths where the verb takes thousandths); the core
+    /// converts nothing.
     Setting(Name),
     /// The id (`Id`) of the agent the pack brings under this name, once admitted (need G30); a firing before the
     /// admission is refused.

@@ -508,3 +508,4 @@ another hash under them is refused at install, for a removed pack too.
 - core-grant `tests::tests_second::tests_rule::t2_each_kind_of_grant_says_which_standing_it_ends_and_agrees_with_the_act`:
   the new kind `grant.act.pact_end_v2` (need G52) ends a pact's standing, so it joins the list of ending kinds the
   test checks (with an end by this vault's Owner); before, every kind outside the list ended nothing. The name is kept.
+- `core-schedule` `tests::a_cadence_reads_back_from_its_setting_value_and_a_bad_one_is_refused` (cw/c-jobs-2, need DREAMER-PERIOD-KEY): `Value::Int(5)` was a bad cadence; an Int is now a period in milliseconds (`Every { period_ms: 5, first: None }`), so the test asserts that, and `Int(0)` and `Int(-1)` are the bad ones in its place.
