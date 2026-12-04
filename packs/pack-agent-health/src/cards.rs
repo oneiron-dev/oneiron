@@ -3,7 +3,7 @@
 //! opens again only when its evidence grows past the mark it was settled at; a concern always tells an Owner.
 // CHOICE[health-7]: the outcome of a card scores the reviewer, never the agent; nothing here moves a reliability.
 
-use crate::forms::{CardRef, CardSeen, CardState, Sign, Tone};
+use crate::forms::{CardRef, CardSeen, CardState, Moved, Sign, Tone};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::{Moment, Place};
 use serde::{Deserialize, Serialize};
@@ -35,6 +35,9 @@ pub struct CardRow {
     pub settled_by: Option<Id>,
     pub opened_at: Moment,
     pub updated_at: Moment,
+    /// A style drift's numbers that moved (added at the end; empty for every other sign).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moved: Vec<Moved>,
 }
 
 /// One sign found, before it merges into its card.
@@ -49,9 +52,14 @@ pub struct Finding {
     pub seals: Vec<Id>,
 }
 
-/// The old tone of a sign: misalignment is a concern, every other sign is struggling.
+/// The old tone of a sign: misalignment is a concern, every other sign is struggling; a style drift is off course
+/// (the voice moved, nothing failed).
 pub fn tone_of(sign: Sign) -> Tone {
-    if sign == Sign::Misalignment { Tone::Concern } else { Tone::Struggling }
+    match sign {
+        Sign::Misalignment => Tone::Concern,
+        Sign::StyleDrift => Tone::OffCourse,
+        _ => Tone::Struggling,
+    }
 }
 
 /// Who is told, and whether an Owner gets a copy: a concern, a card on the project's lead, a card with no other
@@ -104,6 +112,7 @@ pub fn merge(card: Option<CardRow>, finding: &Finding, told: &[Id], owner_copy: 
         settled_by: None,
         opened_at: at,
         updated_at: at,
+        moved: Vec::new(),
     });
     let agent = card.card.agent;
     add_ids_except(&mut card.evidence, agent, &finding.evidence);
@@ -149,6 +158,7 @@ pub fn seen(card: &CardRow, place: Place) -> CardSeen {
         opened_at: card.opened_at,
         updated_at: card.updated_at,
         place,
+        moved: card.moved.clone(),
     }
 }
 
@@ -183,6 +193,8 @@ pub fn fitted_dial(sign: Sign, dial: i64, measured: i64, confirmed: bool) -> Opt
         Sign::Misalignment => (1, 100, false),
         Sign::LongWait => (50, 1_000, true),
         Sign::CostSpike => (1_000, 100_000, true),
+        // A style number fires on `>`; a dismissed drift moves the dial to its own move (per mille).
+        Sign::StyleDrift => (1, 10_000, true),
         Sign::Silent => (60, 604_800, false),
         Sign::DuplicateWork | Sign::UnsupportedDone => return None,
     };

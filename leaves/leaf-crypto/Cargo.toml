@@ -23,6 +23,9 @@ hkdf = "=0.13.0"
 hmac = { version = "=0.13.0", features = ["zeroize"] }
 poly1305 = { version = "=0.9.1", features = ["zeroize"] }
 ml-kem = { version = "=0.3.2", features = ["zeroize"] }
+# ML-DSA-87 (FIPS 204), the post-quantum part of the dual record `0x0205` beside Ed25519.
+# Hedged signing draws its randomizer through `rand_core`.
+ml-dsa = { version = "=0.1.2", default-features = false, features = ["alloc", "rand_core", "zeroize"] }
 # The two rows of the catalogue that no list names by default: FrodoKEM-1344 with AES
 # (the standard kind, not the ephemeral one) and HQC-5. Only the one parameter set of
 # each is compiled.

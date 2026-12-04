@@ -35,6 +35,8 @@ use std::collections::BTreeMap;
 
 /// The kind of the row a registration is stored as. It travels with the row that carries its capsule.
 pub const KIND_CAPSULE_REGISTRATION: Name = Name::new("secret.capsule_registration");
+/// The table of the registrations: one row for each capsule that is live, keyed by the capsule's id.
+pub const TABLE_CAPSULE_REGISTRATION: Name = Name::new("secret.capsule_registration");
 /// The purpose of a capsule's id: the digest of its bytes.
 pub const PURPOSE_CAPSULE: Purpose = Purpose::new("secret.capsule");
 /// The purpose of the commitment a key is found under in the inventory.
@@ -181,7 +183,9 @@ impl Registered {
     }
 }
 
-fn capsule_id(capsule: &Envelope) -> Id {
+/// The id of a capsule's bytes: the digest a [`Registration`] names its capsule by ([`Registration::capsule`]), so
+/// a reader finds the registration's row of a stored capsule by it. It reads the bytes and opens nothing.
+pub fn capsule_id(capsule: &Envelope) -> Id {
     Id::of(PURPOSE_CAPSULE, &[capsule.as_bytes()])
 }
 
