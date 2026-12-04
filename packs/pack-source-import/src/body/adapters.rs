@@ -89,7 +89,7 @@ pub(crate) fn turns_text(turns: &[Turn]) -> String {
 
 /// A turn as a document's original bytes hold it: the speaker, the time and the words, no more. The model and the
 /// segment id stay out, so a history landed before this form had them keeps its bytes and its version.
-#[derive(Serialize, Deserialize)]
+#[derive(PartialEq, Serialize, Deserialize)]
 pub(crate) struct StoredTurn<'a> {
     pub speaker: Cow<'a, str>,
     pub at_ms: Option<i64>,

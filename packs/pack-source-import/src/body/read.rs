@@ -25,12 +25,18 @@ fn document(act: &Act, id: Id) -> Result<(Row, EntityBody), Refusal> {
     }
 }
 
-/// The turns of a document landed from turns, each with its segment id and the model its side list states.
-fn turns(act: &Act, id: Id) -> Result<(Row, Vec<Turn>), Refusal> {
+/// A document landed from turns, with the stored form of its newest version's turns (its original's bytes).
+pub(super) fn stored_of(act: &Act, id: Id) -> Result<(Row, EntityBody, Vec<u8>), Refusal> {
     let (row, body) = document(act, id)?;
     let original = (body.fields.get(FIELD_FORM).is_some_and(|form| form == FORM_TURNS)).then(|| Some((hex::decode::<32>(body.fields.get(FIELD_ORIGINAL)?)?, body.fields.get(FIELD_ORIGINAL_LEN)?.parse::<u64>().ok()?))).flatten();
     let Some((hash, len)) = original else { return refuse(words::NO_SUCH_DOCUMENT, "that document was not landed from turns") };
     let bytes = act.core.read_blob(act.view, &document_key(id), &BlobHash(hash), ByteRange { from: 0, len })?;
+    Ok((row, body, bytes))
+}
+
+/// The turns of a document landed from turns, each with its segment id and the model its side list states.
+fn turns(act: &Act, id: Id) -> Result<(Row, Vec<Turn>), Refusal> {
+    let (row, body, bytes) = stored_of(act, id)?;
     let stored: Vec<StoredTurn> = postcard::from_bytes(&bytes).or_else(|_| refuse(words::NO_SUCH_DOCUMENT, "the document's turns do not read"))?;
     let page = body.fields.get(FIELD_ITEM).cloned().unwrap_or_else(|| hex::encode(&id.to_stored()));
     let models: BTreeMap<String, String> = act.landed(id).map(|landed| landed.models.into_iter().collect()).unwrap_or_default();

@@ -10,7 +10,7 @@ use pack_source_import::{PACK, kinds};
 use proofs_host::done;
 
 /// A Claude Code session log of `(speaker, words, model)` lines, each line the child of the one before.
-fn session_log(lines: &[(&str, &str, Option<&str>)]) -> String {
+pub(crate) fn session_log(lines: &[(&str, &str, Option<&str>)]) -> String {
     let line = |(n, (speaker, words, model)): (usize, &(&str, &str, Option<&str>))| {
         let parent = n.checked_sub(1).map(|before| format!("t-{before}"));
         let at = format!("2026-09-20T10:{n:02}:00Z");
