@@ -262,10 +262,14 @@ impl VaultPart {
     /// pin made by an act it did not see is not its pin, so the verdict, and the line it meets, are a function of the
     /// act's ancestry alone and alike in every order of arrival.
     pub fn verdict_among(&self, act: &SignedAct, ancestry: &crate::Ancestry) -> SignatureVerdict {
-        let signer = act.body.signer.id();
-        let seen = self.pinned_by.get(&signer).is_none_or(|by| ancestry.is_ancestor(by, &act.id()));
-        let pins = self.pins_of(&act.body.signer).filter(|_| seen);
+        let pins = self.pins_among(&act.body.signer, ancestry, &act.id());
         act.verify_verdict(&pins.unwrap_or_else(|| SignerKeys::classical_only(act.body.signer)))
+    }
+    /// The keys of every part pinned for `signer` by an act among the ancestors of `act` (`ancestry`, the whole
+    /// log's): a pin made by an act `act` did not see is not counted for it. `None` where no such pin stands.
+    pub fn pins_among(&self, signer: &PublicKey, ancestry: &crate::Ancestry, act: &ActId) -> Option<SignerKeys> {
+        let seen = self.pinned_by.get(&signer.id()).is_none_or(|by| ancestry.is_ancestor(by, act));
+        self.pins_of(signer).filter(|_| seen)
     }
     /// The signer's last sequence number in the fold, and its act.
     pub fn seq_of(&self, signer: &PublicKey) -> Option<(u64, ActId)> {

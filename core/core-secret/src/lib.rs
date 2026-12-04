@@ -421,6 +421,10 @@ pub mod words {
     pub const POLICY_SIGNED_BELOW: Name = Name::new("secret.policy_signed_below");
     /// The act asks the next act for a signature format this build does not make.
     pub const POLICY_SIGNATURE_FORMAT_NOT_MADE: Name = Name::new("secret.policy_signature_format_not_made");
+    /// The act asks the next act for a signature line above the one its own signature meets.
+    pub const POLICY_LINE_ABOVE_ITS_OWN: Name = Name::new("secret.policy_line_above_its_own");
+    /// The act raises the signature line to format 2 while a key of an Owner holds no hash-based pins.
+    pub const POLICY_LINE_OWNER_KEY_NOT_PINNED: Name = Name::new("secret.policy_line_owner_key_not_pinned");
     /// Condition 3: a written list or a list under "read" fails its class's rule or names what it may not.
     pub const POLICY_LIST_FAILS: Name = Name::new("secret.policy_list_fails");
     /// Condition 4: "read" does not hold what the revision writes at its own epoch.
@@ -518,6 +522,8 @@ pub fn words() -> Vec<Name> {
         POLICY_NOT_NEXT,
         POLICY_SIGNED_BELOW,
         POLICY_SIGNATURE_FORMAT_NOT_MADE,
+        POLICY_LINE_ABOVE_ITS_OWN,
+        POLICY_LINE_OWNER_KEY_NOT_PINNED,
         POLICY_LIST_FAILS,
         POLICY_WRITTEN_NOT_READ,
         POLICY_POINT_RETURNS,

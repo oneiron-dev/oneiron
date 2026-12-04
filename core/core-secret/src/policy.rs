@@ -557,7 +557,28 @@ pub fn check_line_by_verdict(before: &[Value], after: Option<&Value>, signer: Ch
 /// this build makes, 1 or 2. What it can NOT reach: the act, a key or a row; it trusts the line it is handed.
 pub fn check_at_line(before: &[Value], after: Option<&Value>, signed: ChangeSignature) -> Result<(), Refusal> {
     conditions(before, after, signed.signer, signed.format)?;
-    line_made(after, crate::SIGNATURE_FORMAT_DUAL)
+    line_made(after, crate::SIGNATURE_FORMAT_DUAL)?;
+    line_met_by_itself(after, signed.format)
+}
+
+/// Nobody raises a line they cannot themselves meet (the switch review, its first HIGH): an act that asks the NEXT
+/// act on the policy for a signature line above the line its OWN signature meets (`met`, [`line_met`]) is refused,
+/// whoever signed it. Without it a format-1 act could ask format 2 and leave its signer, and every Owner with no
+/// pins, unable to sign any act on the policy after it. Read from the fields every grammar keeps.
+pub fn line_met_by_itself(after: Option<&Value>, met: u8) -> Result<(), Refusal> {
+    match after.and_then(kept_fields) {
+        Some((_, asked)) if asked > met => {
+            let why = format!("the act asks the next act for signature format {asked} and its own signature meets format {met}: nobody raises a line they cannot themselves meet");
+            Err(refused(words::POLICY_LINE_ABOVE_ITS_OWN, why))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The signature line `value` asks of the next act on the policy, read from the fields every grammar keeps; `None`
+/// for a value no grammar's fields read (a clear, the absent value, a malformed one).
+pub fn line_asked(value: &Value) -> Option<u8> {
+    kept_fields(value).map(|(_, line)| line)
 }
 
 /// The signature line an act's OWN signature meets for an act on the policy: format 2 (or above) for a dual record

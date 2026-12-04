@@ -29,27 +29,26 @@ fn dual(a: &mut StartA, payload: Vec<u8>, mut parents: Vec<ActId>) -> SignedAct 
     SignedAct::sign_for_use(body, &a.s.ks, &a.owner, SignatureUse::PolicyAct).expect("the keystore signs")
 }
 
-/// The promise: once the line is raised to format 2, the root's dual act that SAW its pin act meets that line and
-/// counts, whichever of the two arrives first; the root's act written before the pin act (it did not see it) is
-/// judged by the classical key alone and counts for nothing, in every order of arrival of the three.
+/// The promise: the root's dual act that SAW its pin act meets format 2 and may ask it of the next act, whichever of
+/// the two arrives first; the root's act written before the pin act (it did not see it) is judged by the classical
+/// key alone, so it may not ask format 2 (nobody raises a line they cannot themselves meet: the switch review's first
+/// HIGH), and counts for nothing in every order of arrival of the three.
 #[test]
 fn a_dual_act_meets_the_line_by_the_pin_act_among_its_ancestors_in_every_order_of_arrival() {
     let m = TestMachine::new(&policy_tables(), false);
     let mut a = start_a(&m);
     let revision_1 = Policy::default_of_the_build();
     let raise = Policy { signed_as: 2, ..revision_1.next_revision() };
-    let mut base = a.acts.clone();
+    let base = a.acts.clone();
     let owner = a.owner;
-    let raised = a.s.sign(&owner, a.vault, core_setting::ACT_SET, policy_payload(&raise, &[]), vec![base.last().expect("start A").id()]);
-    base.push(raised.clone());
     // One signer's acts form a chain, so the act that did not see the pin is the one written before it; a dual act of
     // a signer with no pin among its ancestors is refused by Vault's frame, so it is signed format 1.
-    let before = a.s.sign(&owner, a.vault, core_setting::ACT_SET, policy_payload(&raise.next_revision(), &[raised.id()]), vec![raised.id()]);
+    let before = a.s.sign(&owner, a.vault, core_setting::ACT_SET, policy_payload(&raise, &[]), vec![base.last().expect("start A").id()]);
     let pins = core_vault::signer_pinned(&a.s.ks, &owner, a.vault).expect("the root's keys");
     let pinned = a.s.sign(&owner, a.vault, core_vault::part::KIND_SIGNER_PINNED, postcard::to_allocvec(&pins).expect("a pin encodes"), vec![before.id()]);
-    let after = dual(&mut a, policy_payload(&raise.next_revision(), &[raised.id()]), vec![pinned.id()]);
+    let after = dual(&mut a, policy_payload(&raise, &[before.id()]), vec![pinned.id()]);
     let m = every_arrival_order_on(&policy_tables(), &base, &[pinned.clone(), after.clone(), before.clone()]);
     assert_eq!(log::verdict(&m.view(), &pinned.id()), Some(Verdict::Counted), "the pin");
     assert_eq!(log::verdict(&m.view(), &after.id()), Some(Verdict::Counted), "the dual act that saw the pin");
-    assert_eq!(log::verdict(&m.view(), &before.id()), Some(Verdict::CountsForNothing(core_secret::words::POLICY_SIGNED_BELOW)), "the act before the pin");
+    assert_eq!(log::verdict(&m.view(), &before.id()), Some(Verdict::CountsForNothing(core_secret::words::POLICY_LINE_ABOVE_ITS_OWN)), "the act before the pin");
 }

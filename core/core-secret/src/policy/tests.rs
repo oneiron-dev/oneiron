@@ -5,6 +5,8 @@
 //! families.
 
 use super::*;
+
+mod switch_review;
 use crate::envelope::{Sealing, seal_for, seal_for_machine};
 use crate::inventory::{CapsuleContext, Protects};
 use crate::rule::{Level, Line};

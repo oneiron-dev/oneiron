@@ -76,6 +76,41 @@ pub(crate) fn policy_values_replaced(setting: &core_setting::SettingPart, keys: 
         .collect()
 }
 
+/// The values an act writes on `vault.crypto_policy`, read from its payload: a clear, or bytes no value reads from,
+/// gives none (Setting reads them as no policy, which its check refuses). It reads the payload alone.
+pub(crate) fn policy_values_written(payload: &[u8]) -> Vec<Value> {
+    let writes = core_setting::SettingActPayload::decode(payload).map(|p| p.writes).unwrap_or_default();
+    let on_the_policy = writes.into_iter().filter(|w| w.key == KEY_CRYPTO_POLICY);
+    on_the_policy
+        .filter_map(|w| match w.value {
+            core_setting::Written::Set(bytes) => postcard::from_bytes::<Value>(&bytes).ok(),
+            core_setting::Written::Clear => None,
+        })
+        .collect()
+}
+
+/// Line 2 is ENTERED only where every key that signs as an Owner holds hash-based pins (the switch review, its first
+/// HIGH): a key with none signs no act at that line, so a raise by another would leave its Owner with no say over
+/// the policy for good. An act whose `written` values ask a line of format 2 or above, higher than every value it
+/// REPLACED asks (`before`; revision 1 where it replaced none), is refused while one of `owner_keys` holds no pins
+/// (`pinned`, judged by the caller among the act's own ancestors). An act that keeps or lowers the line is not
+/// judged here. What it can NOT reach: a row, a key's secret part, or any write.
+pub(crate) fn owners_pinned_for_a_raise(written: &[Value], before: &[Value], owner_keys: &[core_secret::PublicKey], pinned: impl Fn(&core_secret::PublicKey) -> bool) -> Result<(), core_base::register::Refusal> {
+    use core_secret::policy::line_asked;
+    let asked = written.iter().filter_map(line_asked).max();
+    let replaced = before.iter().filter_map(line_asked).max().unwrap_or(core_secret::SIGNATURE_FORMAT);
+    let Some(asked) = asked.filter(|asked| *asked >= core_secret::SIGNATURE_FORMAT_DUAL && *asked > replaced) else {
+        return Ok(());
+    };
+    match owner_keys.iter().find(|key| !pinned(key)) {
+        None => Ok(()),
+        Some(key) => Err(core_base::register::Refusal::new(
+            core_secret::words::POLICY_LINE_OWNER_KEY_NOT_PINNED,
+            format!("the act raises the signature line to format {asked} while the Owner's key {} holds no hash-based pins: it could sign no act on the policy after it", key.id()),
+        )),
+    }
+}
+
 /// The key of the row that holds the registration of the capsule `capsule` (the digest of the capsule's bytes).
 pub fn registration_key(capsule: Id) -> RowKey {
     RowKey::by_id(TABLE_CAPSULE_REGISTRATION, capsule)
