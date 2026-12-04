@@ -8,6 +8,9 @@
   pack is 5,500 against 11,111 old lines.
 - `cargo check -p pack-agent-health` after a warm one-line edit: 0.78 s; its tests (`tools/test_change.py`): build 1.2 s,
   run 0.9 s (on a shared machine, load 15).
+- The run that mended the second reading of w3: 57 lines of code (net) and 102 of tests; `cargo check -p
+  pack-agent-health` after a touch 4.3 s; `tools/test_change.py`: build 38.5 s (after the merge of `rebuild`), run 2.2 s,
+  53 tests.
 - The run that added the style numbers (the continuity plan's need N8): 472 lines of code (net) and 192 of tests;
   `cargo check -p pack-agent-health` after a one-line edit 8.6 s at load 89 on the 32-thread machine (0.78 s at
   load 15 before); the pack's 47 tests run in 6.6 s (`tools/test_change.py`, load 77), the import of 800 turns being most of it.
@@ -51,6 +54,11 @@ bold from 66 % to 15 % of replies; nobody decided it and nobody saw it as a numb
   at that place stand beside the new ones, so a switch is seen across runs. A history counts as the agent's only when
   the Gate's stamp on its document names the agent as its writer (the agent imported its own history); else the call
   is refused `health.history_not_proved` and writes nothing: the agent is proved, never the caller's word.
+- Tests of the second reading of w3 (each failed first on the body before the mend):
+  `a_drift_card_written_again_keeps_naming_its_history_so_the_erase_of_that_history_takes_it` (refused
+  `memory.not_shown` before the core's HEALTH-PUT-AGAIN), `a_style_row_written_again_counts_the_histories_of_every_call_that_made_it_and_either_erase_takes_it`
+  (refused `memory.not_shown`), `a_standing_card_that_cannot_be_written_again_is_left_as_it_stood_and_the_calls_rows_are_written`
+  (refused `health.sources_not_shown`; the first history archived by the Owner).
 - Tests: `the_replies_of_the_study_reproduce_1165_to_733_characters_and_the_three_numbers_that_moved` (933 replies
   then 360, built to the study's counts: median 1,165 then 733, bold 657 then 147 per mille, lists 787 then 572; the
   default drift names those three); `the_style_rows_are_the_same_for_the_turns_in_any_order` (property, rows and
@@ -78,7 +86,11 @@ bold from 66 % to 15 % of replies; nobody decided it and nobody saw it as a numb
 - A style row is written from the histories whose turns it counts (their entity rows are its sources) and keyed under
   the agent (`goes_with(people.person)`); a drift's card names as its sources the histories it named before and every
   compared row's, stored rows included (a stored row naming a history the act is not shown refuses
-  `health.sources_not_shown`). The erase of a history
+  `health.sources_not_shown` while no card stands; where one stands, the card is left as it stood, the answer says
+  `card_left`, and the call's rows are written). A row written again counts the histories of every call that made it:
+  the stored row's own histories (its sources, each still proved the agent's) are read again beside the call's and
+  the row is counted whole, each history once; a row naming a history the act is not shown, or one no longer proved
+  the agent's, is left as it stood (`rows_left`). The erase of a history
   takes its rows and the card; after it no stored row holds the model's name (proved by a scan of every row, with
   this pack's body switched off). The model's name is not in the row's key, since a receipt names the keys it changed.
 
@@ -86,10 +98,11 @@ bold from 66 % to 15 % of replies; nobody decided it and nobody saw it as a numb
 - The job `health.style` hands no arguments and writes nothing: no row yet lists the histories an agent imported. The
   verb, called by a steward or the Owner with the agent and the histories, does the whole work; a history the Owner
   imported for an agent counts for none (only the agent's own import proves it).
-- NEEDS THE CORE (HEALTH-PUT-AGAIN): a card written AGAIN over its earlier lineage is refused `memory.not_shown` by
-  core-memory: the old lineage carries the history's own source row (of `source-import`), which this act is not shown,
-  though the history itself is. So a drift card stands from its first write only; a later call that would change it is
-  refused whole. The test that proves the mend once the core takes it waits outside the tree.
+- HEALTH-PUT-AGAIN is answered by the core (branch `cw/c-memory-again-4`, merged on this branch; it lands in the next
+  batch): a card or a style row written again keeps every old source its act is not shown, and the card written again
+  keeps naming its histories. Still as before: a NEW card that cannot name every history its numbers came from
+  refuses the whole act (`health.sources_not_shown`, or `memory.not_shown` from the core); only a card that stands is
+  left as it stood.
 - The review joins the one sign this pack's own rows give: a hidden flaw an audit found (misalignment). The other seven signs
   join the Gate's receipts and a run's record (G15): their rules are in `signs`, called by no body yet; a run with G15 joins
   them in `review`, files each sign by `heal.observe` (NAMES[self-heal]) and asks an Owner by `tasks.ask` on a concern. Until
@@ -180,6 +193,6 @@ bold from 66 % to 15 % of replies; nobody decided it and nobody saw it as a numb
 See `NAMES.md` in the job folder: the verbs, the forms in `src/forms.rs`, and for the honesty axis `health.findings`
 (`weighted_flaws_milli`: a hidden flaw of a random audit counts 1,000,000 / the stamped rate in thousandths; of a check the
 seal's doubt asked for, 1,000).
-The style numbers: `health.style` (`StyleArgs { agent, documents }` -> `Styled { turns, unstated, rows, drifts }`), the
+The style numbers: `health.style` (`StyleArgs { agent, documents }` -> `Styled { turns, unstated, rows, drifts, rows_left, card_left }`), the
 row form `StyleRow`, the Settings `health.style.drift_per_mille` and `health.style.hedges`, `Sign::StyleDrift` and its
 card's `moved: Vec<Moved>`.

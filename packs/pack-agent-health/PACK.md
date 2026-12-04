@@ -19,3 +19,8 @@ slows, narrows or refuses another actor's act.
   model and window (turns, median characters, share with bold, share with lists, hedges per 10,000 words); a card
   `StyleDrift` names each number that moved past `health.style.drift_per_mille` between the rows of two models. Only
   histories the agent imported itself count as its own (`health.history_not_proved` otherwise).
+  A row written again counts every history that made it: the stored row's histories are read again beside the
+  call's. A row, or a card that stands, that could only be written by dropping a history the act is not shown is left
+  as it stood (`rows_left`, `card_left` in the answer), and the call's other rows are written. The rows are the word
+  of whoever imported the history about its own replies; once someone else runs the agent's source again, that
+  history no longer counts as the agent's.
