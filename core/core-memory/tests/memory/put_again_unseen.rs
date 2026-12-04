@@ -148,3 +148,22 @@ fn a_row_written_again_from_an_unseen_source_read_at_a_lower_band_is_refused_wit
     assert_eq!(word(put(&v, 22, &not_the_file, &[shapes::entity_key(second)])), w::NOT_SHOWN);
     assert!(erase_takes(&v, &shapes::entity_key(file), &card(10).key), "the old lineage stands");
 }
+
+/// The door's sentence on an ARCHIVED source (reading of run 2, MED): the Gate shows no archived row, so an archived
+/// source is as any source not shown. A card written from two rows, one of them archived since, is written again from
+/// the other: the write is made (never refused for the archive alone), the batch names the archived row nowhere, and
+/// its erase still takes the card.
+#[test]
+fn a_row_written_again_while_one_of_its_sources_is_archived_keeps_that_source_and_its_erase_takes_the_row() {
+    let mut v = Vault::new();
+    let (seen, kept) = (record(&mut v, 1, "a reply shown", "act-1/a"), record(&mut v, 2, "a reply archived", "act-1/b"));
+    v.apply(&human(10), put(&v, 10, &|_| true, &[seen.clone(), kept.clone()]).expect("the card, from both"));
+    v.apply(&human(11), archive(&v.view(), &human(11), &kept).expect("the archive"));
+    let view = v.view();
+    let not_archived = |key: &RowKey| !is_archived(&view, key);
+    let again = put(&v, 12, &not_archived, std::slice::from_ref(&seen)).expect("the card again, while the source is archived");
+    assert!(!names(&again, &kept), "the batch names the archived row nowhere: {again:?}");
+    v.apply(&human(12), again);
+    assert_eq!(v.view().get(&card(12).key).map(|row| row.body), Some(card(12).body), "the card holds the new numbers");
+    assert!(erase_takes(&v, &kept, &card(12).key), "the erase of the archived source takes the card");
+}

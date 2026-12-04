@@ -487,8 +487,9 @@ fn delete_of_own_kind_by(side: SideRows<'_>, shown: IsShown<'_>, own_kind: &dyn 
 /// again by its key at a band no lower than the lineage holds (a source saved again since is read at its new moment),
 /// or adds nothing to the lineage, which then stands unwritten, where the row stands at the draft's own place (need
 /// HEALTH-PUT-AGAIN); so the batch answered holds no byte of a lineage its reader was not shown. A source
-/// that is ARCHIVED is not shown either: the row is not rewritten while one of the sources it ever
-/// named is archived, and is again when that source comes back.
+/// that is ARCHIVED is not shown either, and is as any source not shown: it stays on the row, which is
+/// rewritten on the same two answers, never for the archive alone. A write that adds nothing leaves the
+/// lineage under its older stamp; where it meets another machine's write of the row, Replica joins the two.
 /// It writes into no table of Memory's, takes no source the reader is not shown, and refuses a key
 /// that is not in parts (`core_rows::store::key_in_parts`), so that what hangs on a row by its key is
 /// exact. Whether the kind is the calling pack's own is the door's to refuse (`ScopedMemory`).
