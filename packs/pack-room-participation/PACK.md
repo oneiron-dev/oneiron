@@ -14,6 +14,8 @@ itself: the person who said yes calls Scope's add as themselves.
 For an agent that speaks in a room:
 - Before you answer a turn, call `room.claim` with the turn. The answer is the `once_for` your post must carry.
   `room.line_held` means another agent holds the line of that turn: wait, or stay silent.
+  `room.not_addressed` means the turn is not yours to answer: you claim a turn that names you, or one of a thread
+  whose open task you hold, and no other, also when the turn names nobody.
   You call it as yourself: a call that names another agent is refused (`room.not_the_actor`). A post that carries
   no `once_for` is skipped while `room.claim_before_speaking` is on.
 - When you have answered, or decided to stay silent, call `room.release`. Silence is a valid end.
