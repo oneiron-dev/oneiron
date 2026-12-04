@@ -177,3 +177,43 @@ fn a_commit_recorded_from_a_wider_place_is_kept_at_the_repositorys_project_and_r
     let elsewhere_in_the_world: Vec<String> = vault.stored_rows().into_iter().filter(|(key, row)| (key.table.is_under(&PACK) || row.kind.is_under(&PACK)) && row.place != project).map(|(key, row)| format!("{} ({})", key.table, row.kind)).collect();
     assert_eq!(elsewhere_in_the_world, Vec::<String>::new(), "every row of the repository sits at its project");
 }
+
+/// The doors of the tree and of the two reads no sentence names: `code.diff` answers the paths that came, went and
+/// changed, with the unit that changed; `code.read` answers a stretch of a file and its whole length; a tree that
+/// breaks a rule of its form, and a parent of another repository, are refused and nothing is written.
+#[test]
+fn a_diff_names_the_paths_and_the_unit_that_changed_a_read_answers_a_stretch_and_a_tree_that_breaks_a_rule_is_refused() {
+    use pack_code_history::words;
+    let mut vault = vault();
+    let repository = repository(&mut vault);
+    let first = commit(&mut vault, repository, None, "first", &[("src/lib.rs", "pub fn one() {}\n\npub fn two() {}\n"), ("gone.txt", "going"), ("same.txt", "same")]);
+    let second = commit(&mut vault, repository, Some(first), "second", &[("src/lib.rs", "pub fn one() {}\n\npub fn two() { 2; }\n"), ("came.txt", "coming"), ("same.txt", "same")]);
+
+    let diffs: Vec<PathDiff> = call(&mut vault, verbs::DIFF, &DiffArgs { repository, from: first, to: second, path: None });
+    assert_eq!(diffs.iter().map(|diff| (diff.path.as_str(), diff.change)).collect::<Vec<_>>(), [("came.txt", PathChange::Added), ("gone.txt", PathChange::Removed), ("src/lib.rs", PathChange::Changed)]);
+    let units = &diffs[2].units;
+    assert!(units.contains("two") && units.contains("2;") && !units.contains("fn one"), "the unit that changed, and not the one that did not: {units}");
+    let one: Vec<PathDiff> = call(&mut vault, verbs::DIFF, &DiffArgs { repository, from: first, to: second, path: Some("gone.txt".into()) });
+    assert_eq!(one.iter().map(|diff| diff.path.as_str()).collect::<Vec<_>>(), ["gone.txt"]);
+    let back: Vec<PathDiff> = call(&mut vault, verbs::DIFF, &DiffArgs { repository, from: second, to: first, path: Some("gone.txt".into()) });
+    assert_eq!(back.iter().map(|diff| diff.change).collect::<Vec<_>>(), [PathChange::Added], "the other way round it came");
+
+    let stretch = ReadArgs { repository, at: At::Commit(second), what: ReadWhat::File { path: "came.txt".into(), from: 2, len: 3 } };
+    let ReadAnswer::File { bytes, total, mode, .. } = call(&mut vault, verbs::READ, &stretch) else { panic!("a file was asked for") };
+    assert_eq!((bytes.as_slice(), total, mode), (b"min".as_slice(), 6, 0o100_644));
+    let no_path = ReadArgs { repository, at: At::Commit(second), what: ReadWhat::File { path: "gone.txt".into(), from: 0, len: 1 } };
+    assert_eq!(word(asked(&mut vault, verbs::READ, &no_path)), words::NOT_THERE);
+
+    // A tree that breaks a rule of its form is refused: a path that climbs out, a path named twice, a mode no tree keeps.
+    let record = |tree: Vec<FileBytes>, parent: Option<Id>| CommitRecordArgs { repository, parent, message: "refused".into(), tree: TreeHanded::Files(tree), evidence: Vec::new() };
+    let file = |path: &str, mode: u32| FileBytes { path: path.into(), mode, bytes: b"x".to_vec() };
+    for tree in [vec![file("../outside.txt", 0o100_644)], vec![file("a.txt", 0o100_644), file("a.txt", 0o100_755)], vec![file("a.txt", 0o777)], vec![file("a//b.txt", 0o100_644)]] {
+        assert_eq!(word(asked(&mut vault, verbs::COMMIT_RECORD, &record(tree, Some(second)))), words::INVALID);
+    }
+    // A parent of another repository is no parent here.
+    let other: RepositoryNamed = call(&mut vault, verbs::REPO_REGISTER, &RegisterArgs { name: "another".into(), kept: Kept::InVault, came_from: String::new() });
+    let theirs = commit(&mut vault, other.repository, None, "theirs", &[("t.txt", "t")]);
+    assert_eq!(word(asked(&mut vault, verbs::COMMIT_RECORD, &record(vec![file("a.txt", 0o100_644)], Some(theirs)))), words::NOT_THERE);
+    assert_eq!(word(asked(&mut vault, verbs::POINTER_ADVANCE, &advance_args(repository, POINTER_HEAD, None, theirs))), words::NOT_THERE);
+    assert_eq!(word(asked(&mut vault, verbs::POINTER_ADVANCE, &advance_args(repository, "-not-a-label", None, second))), words::INVALID);
+}

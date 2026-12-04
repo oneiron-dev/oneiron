@@ -3,9 +3,9 @@
 The three numbers, on the builders' machine while other builds ran (load 19 to 77): `cargo check -p pack-code-history`
 after a one-line edit 0.67 s (the median of three, one run of `tools/crate_seconds.sh`; the whole workspace's check after
 such an edit 4.04 s); the tests 2.42 s by the same tool, and 2.1 to 8.2 s over fourteen runs of
-`tools/test_change.py pack-code-history` (69 tests: 54 of the pure parts and the declaration, 15 through the base host);
-5,184 lines of Rust. Of them 1,569 are the spine built here (declaration, forms, stored forms, body), 2,132 the pure
-parts ported before it (`PORTED.md`) and 1,483 tests (771 of them this build's). The COLD check is over 10 s because of
+`tools/test_change.py pack-code-history` (70 tests: 54 of the pure parts and the declaration, 16 through the base host);
+5,224 lines of Rust. Of them 1,569 are the spine built here (declaration, forms, stored forms, body), 2,132 the pure
+parts ported before it (`PORTED.md`) and 1,523 tests (811 of them this build's). The COLD check is over 10 s because of
 the two grammars: 36.1 s right after a merge of the core (one run), and by the earlier measurement 12.8 s with the Rust
 grammar alone and about 51 s with the CommonJS one; nothing is behind a feature.
 
@@ -37,7 +37,8 @@ intent and a symbol, after asserting where they sit before).
 
 Doors beside the gate: the symbols and edges in the ingest's one act, and their delete when green moves; CommonJS
 files; a symbol's id (two repositories share none, an edit above moves none); the key `code.snapshot.files`; the
-archive, restore and withdrawal; a commit recorded from a wider place is kept at the repository's project; one call
+archive, restore and withdrawal; a commit recorded from a wider place is kept at the repository's project; the
+diff, a stretch of a file and the trees that are refused; the member's preset; one call
 of the port `artifacts.kind` through the pack `artifacts` itself, the forms compared byte for byte.
 
 ## The old lines each piece stands for
