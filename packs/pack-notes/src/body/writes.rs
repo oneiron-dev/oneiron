@@ -19,6 +19,18 @@ use core_pack_api::rows::store::{Batch, Draft};
 use core_pack_api::Answer;
 use serde::{Deserialize, Serialize};
 
+/// The most tags, targets, sources or cited claims one call names, and the most bytes of a title or a tag: ceilings
+/// that keep the process alive, set high; no policy. A note's text has no ceiling here (`notes.note.max_bytes`).
+pub const NAMED_AT_MOST: usize = 4096;
+pub const TITLE_BYTES_AT_MOST: usize = 65_536;
+
+fn within(count: usize, what: &str) -> Result<(), Refusal> {
+    if count > NAMED_AT_MOST {
+        return Err(by_rule(&format!("one call names at most {NAMED_AT_MOST} {what}")));
+    }
+    Ok(())
+}
+
 /// What makes a citation one of its own: its note, its act.
 const CITATION: Purpose = Purpose::new("notes.citation");
 
@@ -87,6 +99,12 @@ impl Act<'_> {
 /// `notes.create`. It asks no model and waits for none (NOTE-I1): only an agent's own note has a shortest length,
 /// and only here, at its birth.
 pub fn create(act: &Act, args: CreateArgs) -> Result<Answer, Refusal> {
+    within(args.tags.len(), "tags")?;
+    within(args.about.len(), "targets")?;
+    within(args.written_from.len(), "sources")?;
+    if args.title.len() > TITLE_BYTES_AT_MOST || args.tags.iter().any(|tag| tag.len() > TITLE_BYTES_AT_MOST) || args.origin.as_ref().is_some_and(|origin| origin.len() > TITLE_BYTES_AT_MOST) {
+        return Err(by_rule(&format!("a title, a tag and an origin hold at most {TITLE_BYTES_AT_MOST} bytes each")));
+    }
     let unknown = || Refusal::new(words::KIND_UNKNOWN, format!("no kind of note {:?} is in force: register it with notes.kind.register", args.kind));
     let kind = act.kind_in_force(&args.kind).ok_or_else(unknown)?;
     let overrides: NoteOverrides = args.overrides.into();
@@ -150,6 +168,7 @@ pub fn restore(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
 /// `notes.cite`: a citation at an anchor of the core's. The cursors must be places of the note's document at the
 /// version named, and each claim one the caller is shown.
 pub fn cite(act: &Act, args: CiteArgs) -> Result<Answer, Refusal> {
+    within(args.claims.len(), "cited claims")?;
     let note = act.note(args.note)?;
     // The core's text door: a read of the document at the version the caller pinned.
     let read = act.memory().read_at(act.view, DocumentId::head(EntityId(note.id)), Some(&args.version)).ok_or_else(|| by_rule("the note's document gives no read at that version"))?;

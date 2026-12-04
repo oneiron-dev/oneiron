@@ -85,12 +85,18 @@ pub fn register(act: &Act, args: KindArgs) -> Result<Answer, Refusal> {
     }
     let named = KindNamed { kind: args.kind.clone() };
     let row = KindRow { name: args.name, defaults, archived: false };
-    match act.kind_row(&args.kind) {
+    // An act stays where it was judged: a kind that stands at a place around this one is changed from there.
+    let stands = act.view.get(&kind_key(&args.kind)).filter(|row| row.kind == kinds::KIND);
+    if stands.as_ref().is_some_and(|row| !row.place.is_inside(&act.cx.place)) {
+        return Err(by_rule("the kind is registered at a place around this one: change it from there"));
+    }
+    match stands.as_ref().and_then(|row| row.read_in_form::<KindRow>().ok()) {
         Some(stands) if stands.defaults == defaults && !stands.archived => return wrote(&named, Batch::new()),
         Some(stands) if !stands.archived => return Err(by_rule("the kind is registered with other defaults: archive it first, or set its Settings at its row")),
         _ => {}
     }
-    let draft = Draft::in_form(kind_key(&args.kind), kinds::KIND, act.cx.place, &row).map_err(|_| by_rule("the kind's row does not encode"))?;
+    let place = stands.map_or(act.cx.place, |row| row.place);
+    let draft = Draft::in_form(kind_key(&args.kind), kinds::KIND, place, &row).map_err(|_| by_rule("the kind's row does not encode"))?;
     wrote(&named, Batch::new().put(draft))
 }
 
@@ -101,7 +107,7 @@ pub fn archive(act: &Act, args: KindNamed) -> Result<Answer, Refusal> {
     if stands.archived {
         return wrote(&args, Batch::new());
     }
-    let row = act.view.get(&kind_key(&args.kind)).ok_or_else(unknown)?;
+    let row = act.view.get(&kind_key(&args.kind)).filter(|row| row.place.is_inside(&act.cx.place)).ok_or_else(unknown)?;
     let draft = Draft::in_form(kind_key(&args.kind), kinds::KIND, row.place, &KindRow { archived: true, ..stands }).map_err(|_| by_rule("the kind's row does not encode"))?;
     wrote(&args, Batch::new().put(draft))
 }
