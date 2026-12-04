@@ -5,9 +5,9 @@
   run took 41 lines of code out (the rules nothing called) and added the four doors of the result rows; the second
   added the creative's three readers (`platform()`, `brief()`, `hook()`), the outside-edit door of sentence 3 and the
   positive control of sentence 6.
-- **Check**: `cargo check -p pack-ads` after a one-line edit: about 0.2 s (on the builders' machine).
-- **Tests**: `python3 -I tools/test_change.py pack-ads`: 16 passed, 0 failed, 0 ignored, about 2.5 s after a warm
-  build.
+- **Check**: `cargo check -p pack-ads` after a one-line edit: 2.75, 2.63, 2.57 s (three runs on the build host of the
+  second mend run; the first mend run measured 0.16 s on its machine).
+- **Tests**: `python3 -I tools/test_change.py pack-ads`: 16 passed, 0 failed, 0 ignored, 1.4 s after a warm build.
 
 The pack has NO body (`// CHOICE[ADS-1]`): a declaration, three kinds of Memory's, eight files, the forms its
 writers write. It names `core-pack-api` and nothing else of the core. It declares no verb, key, job, hook, port,
