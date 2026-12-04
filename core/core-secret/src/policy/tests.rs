@@ -1029,6 +1029,9 @@ fn drill_10_iii_an_act_signed_below_the_line_of_the_revision_before_is_refused()
     }
     assert_eq!(signed_at_least(&before, hash), Ok(()));
     assert_eq!(signed_at_least(&[], classical), Ok(()), "revision 1 asks for format 1");
+    assert_eq!(signed_at_least(&[], lattice), Ok(()), "a line of format 1 takes any signature that verifies");
+    let asks_3 = Policy { signed_as: 3, ..next(&Policy::default_of_the_build()) };
+    assert_eq!(signed_at_least(&[asks_3.to_value()], hash).unwrap_err().word, words::POLICY_SIGNED_BELOW, "a later build's line");
     assert_eq!(signed_at_least(&[Policy::default_of_the_build().to_value()], classical), Ok(()));
     let refusal = signed_at_least(&before, classical).unwrap_err();
     assert!(refusal.why.contains("legacy classical-only"), "{}", refusal.why);

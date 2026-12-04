@@ -597,11 +597,8 @@ pub fn signed_at_least(before: &[Value], verdict: crate::SignatureVerdict) -> Re
     let lines = before.iter().map(|head| kept_fields(head).map(|(_, line)| line)).collect::<Option<Vec<u8>>>();
     let asked = lines.ok_or_else(|| refused(words::POLICY_SIGNED_BELOW, "a head of the policy states no signature line this build can read"))?.into_iter().max().unwrap_or(crate::SIGNATURE_FORMAT);
     let rule = crate::rule_of(crate::SignatureUse::PolicyAct);
-    let meets = match verdict.format() {
-        Some(format) if format >= crate::SIGNATURE_FORMAT_DUAL => verdict.meets(rule),
-        Some(format) => format >= asked,
-        None => false,
-    };
+    // A line of format 2 or above asks for a dual record of the policy's rule; a line of format 1 takes any that verifies.
+    let meets = verdict.format().is_some_and(|format| format >= asked && (asked < crate::SIGNATURE_FORMAT_DUAL || verdict.meets(rule)));
     if meets {
         return Ok(());
     }

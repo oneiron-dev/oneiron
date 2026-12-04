@@ -267,14 +267,18 @@ fn post_quantum_signing_key(seed: &[u8; 32], dual: DualSuite) -> leaf_crypto::Si
     match dual {
         DualSuite::Ed25519MlDsa87 => {
             let xi = derive(LABEL_MLDSA87_SEED);
-            leaf_crypto::SigningKey::mldsa87_from_seed(xi[..32].try_into().expect("32 of 64 bytes"))
+            leaf_crypto::SigningKey::mldsa87_from_seed(half(&xi[..32]))
         }
         DualSuite::Ed25519SlhDsa => {
             let (secret, public) = (derive(LABEL_SLHDSA_SECRET_SEEDS), derive(LABEL_SLHDSA_PUBLIC_SEED));
-            let half = |bytes: &[u8]| -> [u8; 32] { bytes.try_into().expect("32 of 64 bytes") };
-            leaf_crypto::SigningKey::slhdsa_sha2_256s_from_seeds(&half(&secret[..32]), &half(&secret[32..]), &half(&public[..32]))
+            leaf_crypto::SigningKey::slhdsa_sha2_256s_from_seeds(half(&secret[..32]), half(&secret[32..]), half(&public[..32]))
         }
     }
+}
+
+/// A seed of 32 bytes, borrowed in place from the wiped buffer it was made in: no copy is left in this frame.
+fn half(bytes: &[u8]) -> &[u8; 32] {
+    bytes.try_into().expect("32 of 64 bytes")
 }
 
 /// The pinned keys of the signing key made from `seed`, whose classical key is `public`.
