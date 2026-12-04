@@ -30,7 +30,6 @@ use core_gate_read::crypto_policy::{Inventory, not_under_read, retire_registrati
 use core_machine::{KeyMaterial, KeyRecordId, KeyRecordRef, KeyRecordState, KeyStated, Recipient, RecipientRole, words};
 use core_secret::policy::{Policy, Span};
 use core_secret::{ActiveKeyRecords, AlgorithmId, CapsuleContext, Protects};
-use core_base::fingerprint::Id;
 use serde::Serialize;
 
 /// The purpose of the keys the fixture's recipients receive capsules under.
@@ -44,6 +43,12 @@ fn owner_calls<T: Serialize>(gate: &mut Gate, what: &[u8], verb: Name, args: &T,
     let presented = gate.present_signing_key(call, at(t)).expect("the Owner's key is this machine's");
     let input = core_pack_api::ActInput { args: postcard::to_allocvec(args).expect("encodes"), ..Default::default() }.encode();
     gate.call(CallReq { call, verb, input, presented, for_whom: None, place: core_vault::log::log_place() }, at(t))
+}
+
+/// The Owner's own signed act of `draft`, landed through the commit door with `batch` (past every verb's door).
+fn owner_signs(gate: &mut Gate, what: &[u8], draft: core_people::ActDraft, batch: Batch, t: u64) -> Result<(), Refusal> {
+    let acts = sign_chain(gate, vec![(None, draft.kind, draft.payload)], at(t));
+    commit_signed(gate, what, acts, batch, at(t))
 }
 
 fn word_of(answer: CallAnswer) -> Name {
@@ -157,17 +162,28 @@ fn the_drills_steps_0_to_2_through_the_real_entry_points() {
     assert_eq!(presented(&e, &RECEIVES, ML_KEM), Some(words::KEY_RECORD_OTHER_ALGORITHM));
     // E's and K's X25519 and ML-KEM records are untouched.
     assert!(active.iter().all(|record| state_of(&gate, record) == Some(KeyRecordState::Active)));
-    // A retirement is refused at the door while a live capsule names the record. No capsule that names a record
-    // can be sealed in this fixture (TODO in the head: a paired machine's records), so the registration that names
-    // E's X25519 record is the baseline's with that one field written by hand.
-    let names_a_record = core_secret::Registration { capsule: Id::of(core_secret::inventory::PURPOSE_CAPSULE, &[b"a capsule that names E's record"]), key_records: vec![active[0].0, active[1].0], ..registered.clone() };
-    let plan = plan_of(CallId::of(&[b"a capsule that names a record"]), core_setting::ACT_SET, Holder::person(first_person(&gate)), Origin::Host, ReceiptEnd::Applied, store_registration(Batch::new(), core_vault::log::log_place(), &names_a_record));
-    commit::commit_at(&mut gate, plan, at(1_590)).expect("lands");
+    // A retirement is refused while a live capsule names the record, by the FOLD (the guard is the same on every
+    // machine): the capsule's naming is a signed act of Machine's. The capsule here is a real one, sealed for M; M
+    // has no key record in this start, so the naming of E's records is signed by hand, as the hand-over's seal
+    // signs it for the records it sealed to (`walk::hand_over_under_the_policy` proves that through `call`).
+    let (sealed_now, its_registration) = seal_for_m(&mut gate, b"a capsule that names records", 1_585).expect("sealed");
+    let capsule = core_secret::capsule_id(&sealed_now);
+    assert_eq!(capsule, its_registration.capsule, "Secret's public id of a capsule is the id its registration names");
+    let naming = core_machine::key_records_named_draft(capsule, &[active[0].0, active[1].0]);
+    owner_signs(&mut gate, b"the capsule names E's records", naming, Batch::new(), 1_590).expect("the naming lands");
     let named = KeyRecordRef { record: active[0] };
     assert_eq!(word_of(owner_calls(&mut gate, b"retire a record a capsule names", RETIRE_KEY_RECORD, &named, 1_600)), words::KEY_RECORD_NAMED_BY_LIVE_CAPSULE);
-    assert_eq!(state_of(&gate, &named.record), Some(KeyRecordState::Active));
-    let plan = plan_of(CallId::of(&[b"that capsule ends"]), core_setting::ACT_SET, Holder::person(first_person(&gate)), Origin::Host, ReceiptEnd::Applied, retire_registration(Batch::new(), names_a_record.capsule));
-    commit::commit_at(&mut gate, plan, at(1_605)).expect("lands");
+    // Past the door: the Owner's own signed retirement, landed through the commit door, counts for nothing.
+    let retirement = core_machine::key_retirement_draft(named.record);
+    let _ = owner_signs(&mut gate, b"a signed retirement past the door", retirement, Batch::new(), 1_602);
+    assert_eq!(state_of(&gate, &named.record), Some(KeyRecordState::Active), "the fold refuses a retirement that saw the naming");
+    // The capsule ends: its registration is retired from the capsule alone, and its release is said in the log.
+    let release = core_machine::key_records_released_draft(capsule);
+    owner_signs(&mut gate, b"that capsule ends", release, retire_registration(Batch::new(), core_secret::capsule_id(&sealed_now)), 1_605).expect("the capsule's end lands");
+    assert!(Inventory::read(&gate.store.snapshot()).live.iter().all(|way| way.capsule != capsule), "retired from the capsule alone");
+    let retired = owner_calls(&mut gate, b"retire the record after the release", RETIRE_KEY_RECORD, &named, 1_607);
+    assert!(matches!(retired, CallAnswer::Done { .. }), "{retired:?}");
+    assert_eq!(state_of(&gate, &named.record), Some(KeyRecordState::Retired));
     // A staged record that no capsule names is taken back by its retirement.
     let taken_back = owner_calls(&mut gate, b"K's staged record is taken back", RETIRE_KEY_RECORD, &KeyRecordRef { record: k_staged }, 1_610);
     assert!(matches!(taken_back, CallAnswer::Done { .. }), "{taken_back:?}");
