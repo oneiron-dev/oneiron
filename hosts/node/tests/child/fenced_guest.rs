@@ -78,6 +78,21 @@ fn a_guest_behind_the_landlock_fence_is_held_to_its_memory_and_processes() {
     assert_eq!(memory, "N", "behind the Landlock fence a GiB is refused under a budget of 256 MiB");
 }
 
+/// The door of descriptors: behind the Landlock fence a guest holds no more descriptors than its budget names, so
+/// its pipes hold no more of the kernel's memory than that (rd-c-host-runner-4's LOW). Behind the process fence the
+/// same script makes 200 pipes.
+#[test]
+fn a_guest_behind_the_landlock_fence_is_held_to_its_descriptors() {
+    let Some(fence) = proved() else { return not_proved_here() };
+    let tries = python(
+        "tag = ask(); kept = []\nfor i in range(200):\n    try:\n        kept.append(os.pipe())\n    except OSError:\n        break\n\
+         answer(tag, str(len(kept)).encode())\n",
+    );
+    let [organ, guest] = behind_both(fence, &tries, |b| ChildBudget { descriptors: 32, ..b });
+    assert_eq!(organ, "200", "behind the process fence nothing bounds it");
+    assert!(guest.parse::<u32>().expect("a number") < 16, "behind the Landlock fence two descriptors a pipe stay below 32: {guest}");
+}
+
 /// The processor time a process spent, in the kernel's ticks.
 fn ticks(pid: u32) -> u64 {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).expect("the process's figures");
