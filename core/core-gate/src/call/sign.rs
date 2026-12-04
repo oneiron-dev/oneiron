@@ -152,7 +152,22 @@ fn signature_use(draft: &ActDraft) -> core_secret::SignatureUse {
 pub fn signature_use_of(kind: &Name, payload: &[u8]) -> core_secret::SignatureUse {
     let writes_the_policy = *kind == core_setting::ACT_SET
         && core_setting::SettingActPayload::decode(payload).is_some_and(|payload| payload.writes.iter().any(|write| write.key == core_secret::policy::KEY_CRYPTO_POLICY));
-    if writes_the_policy { core_secret::SignatureUse::PolicyAct } else { core_secret::SignatureUse::FrequentAct }
+    if *kind == core_vault::part::KIND_ROOT_HANDED_ON {
+        // The root hands the root on under the root's own rule (the switch's design, part 12).
+        core_secret::SignatureUse::Root
+    } else if writes_the_policy {
+        core_secret::SignatureUse::PolicyAct
+    } else {
+        core_secret::SignatureUse::FrequentAct
+    }
+}
+
+/// The use this machine signs an act for with a key it keeps: the act's own use when the signer has PINS in
+/// Vault's fold, else a frequent act (format 1). A dual record of a key with no pins proves nothing to any machine
+/// and Vault's frame counts none, so such a key signs classically and the fold's line says what that is worth:
+/// an act on the policy below the line in force is refused there, in the policy's own word.
+pub(crate) fn use_signed_here(pins: Option<&core_secret::SignerKeys>, kind: &Name, payload: &[u8]) -> core_secret::SignatureUse {
+    pins.map_or(core_secret::SignatureUse::FrequentAct, |_| signature_use_of(kind, payload))
 }
 
 /// Whether an act a caller's own device handed in counts as signed FOR THE USE it was asked for, by the device
@@ -219,7 +234,7 @@ fn sign_in_order(gate: &Gate, read: &ReadState, actor: &ProvedActor, fixed: Opti
         let seq = next_seq.entry(public).or_insert_with(|| read.folded.vault.seq_of(&public).map_or(0, |(n, _)| n));
         *seq += 1;
         let named = if fixed.is_none() && to_sign.signer == MustSign::ActingKey { named_actor(&read.folded, actor, &public) } else { None };
-        let use_of = signature_use(&to_sign.draft);
+        let use_of = use_signed_here(read.folded.vault.pins_of(&public).as_ref(), &to_sign.draft.kind, &to_sign.draft.payload);
         let body = ActBody { vault: Some(vault), kind: to_sign.draft.kind, payload: to_sign.draft.payload, signer: public, seq: *seq, parents, at: times.authority, actor: named };
         let act = SignedAct::sign_for_use(body, &gate.keystore, &key, use_of).ok_or_else(|| no_key("the keystore did not sign with the key this act needs"))?;
         parents = vec![act.id()];
