@@ -2,7 +2,7 @@
 
 The three numbers, on the builders' machine while other builds ran (load 19 to 77): `cargo check -p pack-code-history`
 after a one-line edit 0.67 s (the median of three, one run of `tools/crate_seconds.sh`; the whole workspace's check after
-such an edit 4.04 s); the tests 2.42 s by the same tool, and 2.1 to 8.2 s over fourteen runs of
+such an edit 4.04 s); the tests 2.42 s by the same tool, and 1.9 to 8.2 s over seventeen runs after an edit of
 `tools/test_change.py pack-code-history` (70 tests: 54 of the pure parts and the declaration, 16 through the base host);
 5,224 lines of Rust. Of them 1,569 are the spine built here (declaration, forms, stored forms, body), 2,132 the pure
 parts ported before it (`PORTED.md`) and 1,523 tests (811 of them this build's). The COLD check is over 10 s because of
