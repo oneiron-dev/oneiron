@@ -24,6 +24,10 @@ fn notes_create_writes_one_note_with_its_text_as_the_first_version_of_its_docume
     assert_eq!(listed.iter().map(|n| n.note).collect::<Vec<_>>(), vec![third, second, first], "three notes in one place, the newest first; two carry one title");
     let beans: Vec<NoteFound> = vault.owner(verbs::FIND, &find("beans"), home());
     assert_eq!(beans.iter().map(|f| f.note.note).collect::<Vec<_>>(), vec![second]);
+    // A note with no text at all is a note: it reads as an empty text, not as a note that is not there.
+    let empty = create(&mut vault, "observation", "Later", "", home());
+    let view: BriefView = vault.owner(verbs::BRIEF_VIEW, &NoteNamed { note: empty }, home());
+    assert_eq!(view.text, "");
     let unknown = refused(vault.owner_answer(verbs::CREATE, &a_note("brief", "Plan", "a brief before its kind is registered"), home()));
     assert_eq!(unknown.word, words::KIND_UNKNOWN, "{unknown}");
     register_brief(&mut vault, home());
@@ -190,6 +194,10 @@ fn a_diary_is_given_to_nobody_but_its_writer_and_with_the_grant_notes_diary_read
     let cals: Vec<NoteFound> = done_as(&mut vault, &cal, verbs::FIND, &find("frost"), home());
     assert!(cals.is_empty(), "{cals:?}");
 
+    // Another writer's private note is no source of a note of his without the read that states a reason (FIX 9953).
+    let from_her_diary = pack_notes::forms::CreateArgs { written_from: vec![crate::set_up::note_key(created.note)], ..a_note("observation", "Copied", "what she wrote, as i guess it") };
+    let no_source = refused(vault.call_as(&cal.key, verbs::CREATE, &from_her_diary, home()));
+    assert_eq!(no_source.word, words::NO_SUCH_NOTE, "{no_source}");
     // The read with a reason is in no role preset: without the Grant that names it the Gate refuses a member.
     let no_grant = refused(vault.call_as(&cal.key, verbs::DIARY_READ, &diary_read(created.note, "checking on her mood"), home()));
     assert_eq!(no_grant.word.as_str(), "grant.missing_power", "{no_grant}");

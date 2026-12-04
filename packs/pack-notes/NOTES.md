@@ -109,9 +109,15 @@ writer (FIX 9748); a pinned line is the section's floor (FIX 8146); a seal is se
 - Two machines: the archive mark, a value at a kind's row and a job on the home machine stay on one machine.
 - The byte-for-byte check of the port's forms is the real call in a real vault (the board's frame, the artifacts
   pack's `versions` and `units`); `carry`, `file` and `pin` of `artifacts.kind` are built and not called by a test.
-- NOT READ AGAINST THE OLD FILES in this run (90 minutes): the numbered cases of the REWRITE rows (FIX 1334, 3677,
-  4280, 7783, 9953, 22223, 10345, 6072 in `crates/oneiron/src/note/verbs.rs`, `birth.rs`, `saved.rs`), the old test
-  files the brief lists as cases, and of the PORT rows what `PORTED.md` leaves for the spine and is not named above:
+- READ LATE AND ONLY BY THEIR COMMENTS (the last minutes of a 90 minute run): the numbered cases of the REWRITE rows in
+  `crates/oneiron/src/note/verbs.rs`, `birth.rs`, `saved.rs`, `reads.rs`. Held and asserted: no body length refuses a
+  birth (FIX 10345); the text lives in the document alone, never in the row (FIX 7783); a note written as a step's
+  result lands in one commit (FIX 1334: the batch); another writer's private note is no source without the read that
+  states a reason (FIX 9953); a note whose text is not here reads as a note that is not there, and a read with a
+  reason then leaves no record (the old replica read). Not this pack's any more: FIX 3677, 10930, 11964 (forks and
+  the history of operations: the core's and `document-editing`'s), FIX 4280 (a room's view: the Gate's view), FIX 6072
+  (the author of the first text: Memory's stamp). NOT LOOKED AT: FIX 22223, the body of those files beyond the
+  comments, the old test files the brief lists as cases, and of the PORT rows what `PORTED.md` leaves for the spine:
   the brief's sources the viewer reads (FIX 6054, 6310), masked keys for a reader who is not the Owner (FIX 2967), the
   renderer's framing of a long line (FIX 9984), the ruling person's stamp (FIX 10930), the pad's readers' line, the
   board's quoting and shed rank. A next run reads each old file beside its new one and writes each case as a property

@@ -33,8 +33,11 @@ impl Act<'_> {
         }
     }
 
-    fn text_of(&self, note: Id) -> String {
-        self.memory().read_document(self.view, EntityId(note)).unwrap_or_default()
+    /// The whole text of a note as this act's view gives it. A note whose document is not here yet, or holds an
+    /// edit this reader is not shown, has no text to read: the read answers a note that is not there, never an
+    /// empty text, and a read with a reason then leaves no record.
+    fn text_of(&self, note: Id) -> Result<String, Refusal> {
+        self.memory().read_document(self.view, EntityId(note)).ok_or_else(no_such_note)
     }
 }
 
@@ -93,7 +96,7 @@ pub fn brief_view(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
     let text = match (&at, status) {
         (Some(read), _) => read.text.clone(),
         (None, Some(_)) => act.memory().read_archived_document(act.view, EntityId(note.id)).unwrap_or_default(),
-        (None, None) => act.text_of(note.id),
+        (None, None) => act.text_of(note.id)?,
     };
     let citations = act.view.scan(&kinds::CITATION, &hangs_on(kinds::CITATION, note.id, "/cite/").key).into_iter().filter_map(|(key, row)| {
         let stored = row.read_in_form::<CitationRow>().ok()?;
@@ -132,7 +135,7 @@ pub fn brief_view(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
 pub fn diary_read(act: &Act, args: DiaryReadArgs) -> Result<Answer, Refusal> {
     diary_read_reason(&args.reason).map_err(|_| Refusal::new(words::REASON_MISSING, "a read of a private note states its reason in one line"))?;
     let note = act.note_whoever_wrote_it(args.note)?;
-    read(&DiaryRead { note: note.seen(act.status(note.id)), text: act.text_of(note.id) })
+    read(&DiaryRead { note: note.seen(act.status(note.id)), text: act.text_of(note.id)? })
 }
 
 /// `notes.diary.reads`: the recorded reads of one note, for its author: who read it, when, with which reason.
@@ -162,7 +165,8 @@ pub fn review_next(act: &Act, args: ReviewNextArgs) -> Result<Answer, Refusal> {
         if args.count.is_some_and(|count| next.len() >= count as usize) {
             break;
         }
-        let Some(read) = dreamer_note_text(&act.text_of(note.id), act.defaults_of(&note).extraction, act.sealed(note.id), note.is_pad()) else { continue };
+        let Ok(text) = act.text_of(note.id) else { continue };
+        let Some(read) = dreamer_note_text(&text, act.defaults_of(&note).extraction, act.sealed(note.id), note.is_pad()) else { continue };
         let text_read = Id::of(TEXT_READ, &[read.mode.as_str().as_bytes(), read.text.as_bytes()]);
         let reviewed = act.view.get(&hangs_on(kinds::REVIEW, note.id, "/review")).and_then(|row| row.read_in_form::<ReviewRow>().ok());
         if reviewed.is_some_and(|review| review.text_read == text_read) {

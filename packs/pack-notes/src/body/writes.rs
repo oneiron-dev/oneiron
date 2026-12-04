@@ -13,7 +13,7 @@ use crate::{keys, kinds, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::document::{DocumentId, TextCursor, Version};
-use core_pack_api::rows::memory::{ClaimId, EntityId, NewEntity, WriterClass, claim_key, entity_id};
+use core_pack_api::rows::memory::{ClaimId, EntityId, NewEntity, TABLE_ENTITY, WriterClass, claim_key, entity_id};
 use core_pack_api::rows::scope::{Moment, level};
 use core_pack_api::rows::store::{Batch, Draft};
 use core_pack_api::Answer;
@@ -119,6 +119,14 @@ pub fn create(act: &Act, args: CreateArgs) -> Result<Answer, Refusal> {
     let min_chars = act.setting_int(&keys::AUTO_MIN_CHARS).map_or(AUTO_NOTE_MIN_CHARS_DEFAULT, |n| u64::try_from(n).unwrap_or(0));
     let by_agent = act.writer().class == WriterClass::Agent;
     check_note_birth(by_agent, Some(&in_force), min_chars, &args.text).map_err(|_| Refusal::new(words::TOO_SHORT, format!("an agent's own note holds at least {min_chars} characters at its birth ({})", keys::AUTO_MIN_CHARS)))?;
+    // A note of this pack named as a source is one this reader is given by this pack's own reads: another writer's
+    // private note is no source without the read that states a reason (FIX 9953). Every other source is Memory's to judge.
+    for source in args.written_from.iter().filter(|source| source.table == TABLE_ENTITY) {
+        let is_a_note = act.memory().read_row(act.view, source).is_some_and(|row| row.kind == kinds::NOTE);
+        if is_a_note && Id::from_stored(&source.key).is_none_or(|note| act.note(note).is_err()) {
+            return Err(no_such_note());
+        }
+    }
     let origin = act.origin_of(args.origin.as_deref());
     // The same origin is the same note: a landing that runs again answers the note that stands and writes nothing.
     if args.origin.is_some() {

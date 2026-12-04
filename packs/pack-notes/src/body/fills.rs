@@ -95,7 +95,7 @@ fn note_text(act: &Act, artifact: &RowKey, version: Option<u64>) -> Result<(supe
     if version.is_some_and(|version| version != 1) {
         return Err(by_rule("a note has one version here, number 1: its text as it stands"));
     }
-    let text = act.memory().read_document(act.view, EntityId(id)).unwrap_or_default();
+    let text = act.memory().read_document(act.view, EntityId(id)).ok_or_else(super::no_such_note)?;
     Ok((note, text))
 }
 
