@@ -22,7 +22,7 @@ fn vault() -> Vault {
 /// The same vault with this declaration and body of the label-maker.
 fn vault_with(maker: Declaration, body: LabelMakerBody) -> Vault {
     let mut vault = Vault::open(build().with_pack(maker.clone(), body));
-    for declaration in [pack_notes::declaration(), labels::declaration(), maker] {
+    for declaration in [proofs_test_client::declaration(), labels::declaration(), maker] {
         vault.install(&declaration);
     }
     done(vault.set(None, KEY_MAKER, Value::Name(label_maker::PACK)), &setting_verbs::SET);

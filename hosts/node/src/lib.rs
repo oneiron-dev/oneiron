@@ -12,9 +12,12 @@
 //! request leaves with its one HTTP port ([`outside::HttpPort`]), read from the declarations it is handed: no list
 //! of ports is kept here. A host that reaches nothing fills none, and the Gate says "not available here" at the
 //! call. A server, MCP, a command line and the bindings are generated from the verbs' declarations and are not in
-//! this crate.
+//! this crate. [`child`] is the supervisor of the processes the host starts (an organ, a guest's runner), and
+//! [`runner`] the runner of guests inside this program.
 
+pub mod child;
 pub mod outside;
+pub mod runner;
 
 use core_base::register::{Name, Refusal};
 use core_gate::Gate;
@@ -158,6 +161,16 @@ impl Host {
         let times = self.clock.now();
         let presented = self.gate.present_signing_key(call, times)?;
         Some(self.gate.call(CallReq { call, verb, input, presented, for_whom: None, place }, times))
+    }
+
+    /// Brings the Owner's own archive (`files`, as `replica.export` gave them) into this machine's empty copy, one
+    /// opened to join later (`Start::Joining`): the Gate's own door (`Gate::bring_in_archive`), passed through.
+    /// `presented` is the Owner's key over the challenge THIS host made for `call` ([`Host::challenge`]), and the
+    /// bring-in runs at that challenge's moment. The host judges nothing: the Gate refuses a copy that holds a vault,
+    /// a proof that is no key's signature over this copy's challenge, and an archive that is not that Owner's.
+    pub fn bring_in_archive(&mut self, files: BTreeMap<String, Vec<u8>>, call: CallId, presented: &core_people::Presented) -> Result<core_replica::copies::BringInReport, Refusal> {
+        let times = self.asked.remove(&call).unwrap_or_else(|| self.clock.now());
+        self.gate.bring_in_archive(files, call, presented, times)
     }
 
     /// The joining machine's side of a pairing: the offer shown on a machine of the vault is carried in, this machine's

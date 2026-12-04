@@ -10,7 +10,7 @@
 //! What is told is decided by [`stretch`], alike for the step and the firing: a change of a kind the pack hears,
 //! in this machine's commit order, of a row the view of the pack's own act gives (a row it may not read is not
 //! told), not yet told by the row's mark (`call::heard`); a row that has gone is told only when the pack was told
-//! of it before, with its key and nothing else. A row has one line in a stretch: the body reads the row as it
+//! of it before or the row was ERASED ([`untold_marks_of_an_erase`]), with its key and nothing else. A row has one line in a stretch: the body reads the row as it
 //! stands, so two changes of one row that wait together are told as one. A machine that is not the home moves its own cursor over what
 //! the marks say was told and waits before the first change that was not: when the home moves to it, it goes on
 //! from there.
@@ -30,8 +30,10 @@ use std::collections::BTreeSet;
 /// The verb named on the receipt of a commit that only moves a pack's cursor.
 pub const VERB_HEAR: Name = Name::new("gate.hear");
 
-/// At most this many commits of the feed are read for one pack at one tick.
+/// A page of the feed read for one pack: about this many entries, in whole commits.
 const FEED_PAGE: usize = 256;
+/// The most entries a stretch that has room reads on to past a full page ([`stretch`]).
+const FEED_READ_ON: usize = FEED_PAGE * 16;
 
 /// The reader of the Store's feed that is the pack's place in it on this machine.
 pub(crate) fn reader(pack: &Name) -> Vec<u8> {
@@ -47,8 +49,10 @@ struct Stretch {
     more: bool,
     /// The page held a change of a kind the pack hears (told here, told elsewhere, or of a row it may not read).
     heard_kinds: bool,
-    /// The page held something else than the Gate's own receipts.
+    /// The page held something else than the Gate's own receipts and their signatures.
     others: usize,
+    /// The page was full and ended with this stretch holding a change and room for more.
+    room: bool,
 }
 
 /// The firing of `job` as a request: the call is named by the pack, the cursor's place and the stretch, so one
@@ -61,10 +65,56 @@ fn request(gate: &Gate, pack: &Name, job: &JobDecl, work: WorkId, changes: Heard
     super::due::job_call(gate, job, pack.clone(), crate::open::vault_place(), call, args, work)
 }
 
+/// The packs' need VOL-HEARD-ERASE, for the commit of an ERASE (Memory's purge): a told mark for every row `batch`
+/// takes away, for each pack in force that hears the row's kind, was never told of the row, and whose own act's
+/// view gives it (the reach every hearing has). The pack's next stretch then tells it that the row went, with the
+/// key alone, and takes the mark away; a plain delete and a redaction write none. Only the home in force writes
+/// them, as only it runs the entries that hear: a second machine's purge of the same row leaves no second mark.
+pub(crate) fn untold_marks_of_an_erase(gate: &Gate, batch: &Batch, times: crate::types::Times) -> Batch {
+    let whole = gate.store.snapshot();
+    let mut marks = Batch::new();
+    if !super::due::home_in_force(gate, &whole) {
+        return marks;
+    }
+    for (pack, kinds) in gate.tables.hears.iter() {
+        let Some(job) = gate.tables.jobs.iter().find(|d| d.what.hears() && &d.owner == pack) else { continue };
+        let mut view = None;
+        for want in &batch.wants {
+            let core_rows::store::Want::Delete(key) = want else { continue };
+            let Some(row) = whole.get(key).filter(|row| kinds.contains(&row.kind) && heard::told(&whole, pack, key).is_none()) else { continue };
+            if view.is_none() {
+                let (req, origin) = request(gate, pack, &job.what, WorkId(core_base::fingerprint::Id::of(super::PURPOSE_TICK, &[b"hearing"])), HeardChanges::default());
+                view = crate::call::own_view(gate, req, origin, times).ok();
+            }
+            if view.as_ref().is_some_and(|v| v.get(key).is_some()) {
+                marks = marks.put(heard::mark(pack, key, row.place, Told { basis: row.stamp.basis, archived: false }));
+            }
+        }
+    }
+    marks
+}
+
 /// The next stretch for `pack`, from its cursor. `Err`: the reader has no cursor, the feed has a gap, or the
 /// pack's own act is refused at the door (its Grant is gone): the word says which.
+///
+/// Changes that wait together are told together, up to the job's bound: a full page whose stretch holds a change
+/// and has room reads on (to [`FEED_READ_ON`] entries), so where a page ends does not split them, however many of
+/// the Gate's own entries (each commit's receipt and its signature) stand between them. The arming step and the
+/// firing read the same stretch.
 fn stretch(gate: &Gate, pass: &Pass<'_>, pack: &Name, job: &JobDecl) -> Result<Stretch, Refusal> {
-    let page = gate.store.read_feed(&reader(pack), FEED_PAGE)?;
+    let mut limit = FEED_PAGE;
+    loop {
+        let found = stretch_within(gate, pass, pack, job, limit)?;
+        if !found.room || limit >= FEED_READ_ON {
+            return Ok(found);
+        }
+        limit *= 2;
+    }
+}
+
+/// The stretch of the page of at most `limit` entries from the pack's cursor.
+fn stretch_within(gate: &Gate, pass: &Pass<'_>, pack: &Name, job: &JobDecl, limit: usize) -> Result<Stretch, Refusal> {
+    let page = gate.store.read_feed(&reader(pack), limit)?;
     let at_most = match job.when {
         When::Heard { at_most } => at_most.max(1) as usize,
         _ => 1,
@@ -74,7 +124,8 @@ fn stretch(gate: &Gate, pass: &Pass<'_>, pack: &Name, job: &JobDecl) -> Result<S
     let whole = gate.store.snapshot();
     // The view of the pack's own act, made only when a change of a heard kind is there to be judged.
     let mut view = None;
-    let mut out = Stretch { changes: Vec::new(), marks: Batch::new(), through: page.through, more: page.through < whole.seq(), heard_kinds: false, others: 0 };
+    let mut out = Stretch { changes: Vec::new(), marks: Batch::new(), through: page.through, more: page.through < whole.seq(), heard_kinds: false, others: 0, room: false };
+    let mut cut = false;
     let mut told_here = BTreeSet::new();
     let mut last = None;
     // The commit before the one that is being read: where the cursor stays when a stretch is cut inside a commit.
@@ -86,12 +137,13 @@ fn stretch(gate: &Gate, pass: &Pass<'_>, pack: &Name, job: &JobDecl) -> Result<S
                 // A full stretch that ends at the end of a commit: the cursor moves past that commit.
                 out.through = ended;
                 out.more = true;
+                cut = true;
                 break;
             }
             before = ended;
         }
         last = Some(entry.seq);
-        out.others += usize::from(entry.kind != crate::kinds::KIND_RECEIPT);
+        out.others += usize::from(entry.kind != crate::kinds::KIND_RECEIPT && entry.kind != crate::commit::KIND_RECEIPT_SIGNATURE);
         // Memory's archive of a row of a heard kind is a mark beside the row: told, with the row's key, of a row
         // the pack was told of before and that still stands. Nothing of the row or of the mark is handed over.
         if entry.kind == core_rows::memory::KIND_ARCHIVE_MARK && !entry.deleted {
@@ -111,7 +163,7 @@ fn stretch(gate: &Gate, pass: &Pass<'_>, pack: &Name, job: &JobDecl) -> Result<S
             }
             if line.is_none() && full {
                 // One more line would pass the stretch's bound inside a commit: cut here, as below.
-                (out.through, out.more) = (before, true);
+                (out.through, out.more, cut) = (before, true, true);
                 break;
             }
             out.marks = std::mem::take(&mut out.marks).put(heard::mark(pack, &key, row.place, Told { basis: row.stamp.basis, archived: true }));
@@ -156,12 +208,13 @@ fn stretch(gate: &Gate, pass: &Pass<'_>, pack: &Name, job: &JobDecl) -> Result<S
         // One more line would pass the stretch's bound INSIDE a commit: the stretch is cut here and the cursor
         // stays before this commit. When the commit is read again, the told marks pass the rows this stretch told.
         if out.changes.len() >= at_most {
-            (out.through, out.more) = (before, true);
+            (out.through, out.more, cut) = (before, true, true);
             break;
         }
         out.marks = std::mem::take(&mut out.marks).and(marked);
         out.changes.push(HeardChange { key: entry.key.clone(), kind: entry.kind.clone(), how });
     }
+    out.room = !cut && out.more && !out.changes.is_empty() && out.changes.len() < at_most;
     Ok(out)
 }
 
@@ -213,7 +266,8 @@ fn arm_from_one_page(gate: &mut Gate, pass: &mut Pass<'_>, pack: &Name, job: &Jo
         // moves the cursor in a commit of its own only when it held a change of a heard kind or half a page of
         // others: a commit for every few of the Gate's own receipts would write a receipt, which the next tick
         // would read, and the tick would feed itself; one commit for a full page cannot.
-        let passed = found.more || found.heard_kinds || found.others >= FEED_PAGE / 2;
+        // Need C-3: a cursor idle for longer than the feed is kept moves too (`upkeep::idle_past_retention`).
+        let passed = found.more || found.heard_kinds || found.others >= FEED_PAGE / 2 || super::upkeep::idle_past_retention(gate, &reader, pass.times.recording);
         if passed {
             let mut c = CoreCommit::new(gate, VERB_HEAR, &[reader.as_slice(), &found.through.to_be_bytes()].concat());
             c.arrived.push(Op::Acknowledge { reader, through: found.through, at: pass.times.recording });

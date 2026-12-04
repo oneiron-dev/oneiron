@@ -26,6 +26,15 @@ pub struct HandRootOnArgs {
     pub to: PublicKey,
 }
 
+/// `vault.hand_root_on` in a vault whose root is PINNED (every vault rooted since signature format 2): the next root's
+/// key with ITS OWN proof of the post-quantum keys it pins, made where that key is kept
+/// (`core_vault::signer_pinned(&keystore, &key, vault)`). The Gate can NOT make this proof for a key it does not keep.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandPinnedRootOnArgs {
+    pub to: PublicKey,
+    pub pinned: core_vault::part::SignerPinned,
+}
+
 /// `vault.read`: the vault's identity and how it is rooted.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VaultSeen {
@@ -69,7 +78,9 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
 /// `tick` (`core_vault::end::land`).
 // TRIAL[verbs-b-27]: the veto window and the Owners' objections are carried twice: by Check-in (the class's delay window, `object`, `end_objection`) and by Vault's own end row (`wait_ends`, `object`, `objections_end`, END_LIFE's Held). Built: Check-in carries them, and Vault's wait is zero; one of the two must go.
 fn end(cx: &ActContext, view: &dyn View, act: EndAct) -> Result<CoreAnswer, Refusal> {
-    let batch = core_vault::end::ask(view, act, cx.at)?;
+    // The ruling ERASE-WAIT: the entry of the vault's activity, in the act's own commit; it ends with the vault.
+    let verb = match act { EndAct::Delete => DELETE, EndAct::Erase => ERASE };
+    let batch = core_vault::end::ask(view, act, cx.at)?.and(crate::core_body::erase_entry(cx, verb, core_checkin::Erased::WholeVault, None));
     Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() })
 }
 
@@ -81,13 +92,23 @@ fn erase(cx: &ActContext, view: &dyn View, _input: &[u8], _facts: &CoreFacts<'_>
     end(cx, view, EndAct::Erase)
 }
 
-/// Hand the root on (step 3, 1.4). Signed by the root key in force, not by the acting key:
-/// `call::sign` names that signer for this act kind (gate-ja-1).
+/// Hand the root on (step 3, 1.4). Signed by the root key in force, not by the acting key: `call::sign` names that
+/// signer for this act kind (gate-ja-1), and signs it under the root's own rule where the root is pinned. A pinned
+/// root hands over ONLY with the next root's proved pins in the same act (Vault's `PinnedRootHandedOn`): asked for
+/// here with Vault's own word, before anything is signed, since Vault's fold counts a bare hand-over of a pinned
+/// root for nothing. A vault rooted before pins hands over as before.
 fn hand_root_on(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     needs_root(&HAND_ROOT_ON, facts)?;
-    let a: HandRootOnArgs = super::args(&HAND_ROOT_ON, input)?;
-    let payload = core_vault::part::RootHandedOn { to: a.to };
-    Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: vec![draft(core_vault::part::KIND_ROOT_HANDED_ON, &payload)] })
+    let vault = &facts.folded.vault;
+    let root_is_pinned = vault.root().is_some_and(|root| vault.pins_of(&root.key).is_some());
+    let payload = match super::args::<HandPinnedRootOnArgs>(&HAND_ROOT_ON, input) {
+        Ok(a) => draft(core_vault::part::KIND_ROOT_HANDED_ON, &core_vault::part::PinnedRootHandedOn { handed: core_vault::part::RootHandedOn { to: a.to }, pinned: a.pinned }),
+        Err(_) if root_is_pinned => {
+            return Err(Refusal::new(core_vault::words::ROOT_HAND_OVER_UNPROVEN, "this vault's root is pinned: the next root comes with its own proof of the keys it pins (HandPinnedRootOnArgs), made where its key is kept"));
+        }
+        Err(_) => draft(core_vault::part::KIND_ROOT_HANDED_ON, &core_vault::part::RootHandedOn { to: super::args::<HandRootOnArgs>(&HAND_ROOT_ON, input)?.to }),
+    };
+    Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: vec![payload] })
 }
 
 fn read_vault(_cx: &ActContext, _view: &dyn View, _input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {

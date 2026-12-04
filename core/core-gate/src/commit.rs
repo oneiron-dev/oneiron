@@ -21,6 +21,8 @@
 //! - [`commit_at`]`(gate, plan, times)`: the same, with the two clocks handed in.
 //! - [`commit_call`]`(gate, plan, request)`, [`commit_call_at`]`(gate, plan, times, request)`: the
 //!   same, and the key of the call is written from `request` ([`request_digest`]).
+//! - [`commit_made_with_at`]`(gate, plan, times, request, made_with)`: the same as `commit_at` or, with a request,
+//!   `commit_call_at`, and the receipt says what made the act's words (need N4).
 //! - [`commit_acts_at`]`(gate, plan, times)`: the same as `commit_at`, and the fold's outcome of
 //!   each of `plan.acts` is given back (`receive`);
 //! - [`verdict_word`]`(step)`: the word a fold step's verdict row carries when the act did not count.
@@ -52,17 +54,21 @@ mod check;
 mod hook;
 mod receipt;
 #[cfg(test)]
-mod place_tests;
-#[cfg(test)]
 mod tests;
 
 pub use call_key::KeptCall;
-pub(crate) use call_key::{find_call, request_digest, same_request};
+#[cfg(feature = "opened_for_its_tests")]
+#[doc(hidden)]
+pub use call_key::find_call;
+#[cfg(not(feature = "opened_for_its_tests"))]
+pub(crate) use call_key::find_call;
+pub(crate) use call_key::{request_digest, same_request};
 #[allow(unused_imports)]
 pub(crate) use check::check_batch;
 pub(crate) use check::{Within, check_side_rows_over};
 pub(crate) use hook::hook_rows;
 pub use receipt::{ReceiptLine, every_receipt, read_receipt, receipt_as_seen, receipt_key};
+pub use receipt::{KIND_RECEIPT_SIGNATURE, ReceiptJudged, ReceiptSignature, TABLE_RECEIPT_SIGNATURE, read_receipt_signature, receipt_verdict, sign_receipt, verify_receipt};
 
 use crate::fold::{FoldOutcome, FoldStep};
 use crate::life::{ActMove, ActState, GATE_LIFE};
@@ -70,7 +76,7 @@ use crate::types::{CommitDone, CommitPlan, Origin, ReadState, Receipt, ReceiptEn
 use crate::Gate;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal, Register};
-use core_rows::store::{BlobHash, Change, Committed, Expectation, Expected, KindDecl, Op, Stamp, View};
+use core_rows::store::{Batch, BlobHash, Change, Committed, Expectation, Expected, KindDecl, Op, RowKey, Stamp, View, Want};
 use core_store::{Compacted, ProofOfCommit};
 use core_vault::SignedAct;
 
@@ -102,7 +108,7 @@ pub mod words {
 
 /// The purposes this module makes ids under (for the check that no purpose is declared twice).
 pub fn purposes() -> Vec<core_base::fingerprint::Purpose> {
-    vec![call_key::PURPOSE_REQUEST, crate::types::ReceiptId::PURPOSE, receipt::PURPOSE_LINE]
+    vec![call_key::PURPOSE_REQUEST, crate::types::ReceiptId::PURPOSE, receipt::PURPOSE_LINE, receipt::PURPOSE_RECEIPT_SIGNATURE]
 }
 
 /// The holder of the Store's one write handle, and the proof of the last commit it applied.
@@ -134,10 +140,12 @@ pub(crate) fn commit(gate: &mut Gate, plan: CommitPlan) -> Result<CommitDone, Re
     land(gate, plan, times, None)
 }
 
+opened! {
 /// Applies a plan with the two clocks handed in (a test; a host with no clock port that read its
 /// clock just before).
-pub(crate) fn commit_at(gate: &mut Gate, plan: CommitPlan, times: Times) -> Result<CommitDone, Refusal> {
+pub fn commit_at(gate: &mut Gate, plan: CommitPlan, times: Times) -> Result<CommitDone, Refusal> {
     land(gate, plan, times, None)
+}
 }
 
 /// [`commit`], and the key of the call is written for `request` ([`request_digest`] of the request
@@ -156,7 +164,14 @@ pub(crate) fn commit_call_at(gate: &mut Gate, plan: CommitPlan, times: Times, re
 /// [`commit_at`], and the fold's outcome of each act of `plan.acts`, in order (`receive`: an act
 /// that arrived may be held aside or count for nothing and still lands).
 pub(crate) fn commit_acts_at(gate: &mut Gate, plan: CommitPlan, times: Times) -> Result<(CommitDone, Vec<FoldOutcome>), Refusal> {
-    land_with_outcomes(gate, plan, times, None)
+    land_with_outcomes(gate, plan, times, None, None)
+}
+
+/// [`commit_at`], or with a `request` [`commit_call_at`], for an act a body ran for: its receipt says what made
+/// the act's words (need N4), as `call` read it from the body's answer and the try the act is a step of
+/// (`call::made_with`). Every other commit's receipt says none.
+pub(crate) fn commit_made_with_at(gate: &mut Gate, plan: CommitPlan, times: Times, request: Option<Id>, made_with: Option<core_rows::act::MadeWith>) -> Result<CommitDone, Refusal> {
+    land_with_outcomes(gate, plan, times, request, made_with).map(|(done, _)| done)
 }
 
 /// The word the verdict row of `step` carries, when the fold did not count its act
@@ -226,7 +241,7 @@ pub(crate) fn receipt_only(plan: &CommitPlan, word: Name) -> Result<CommitPlan, 
 
 /// The one function in the crate that applies a change of rows (steps a to h of the brief).
 fn land(gate: &mut Gate, plan: CommitPlan, times: Times, request: Option<Id>) -> Result<CommitDone, Refusal> {
-    land_with_outcomes(gate, plan, times, request).map(|(done, _)| done)
+    land_with_outcomes(gate, plan, times, request, None).map(|(done, _)| done)
 }
 
 /// The basis the next commit of `call` that ends in `end` stamps its rows with (the id of its receipt): for a row
@@ -240,6 +255,7 @@ fn land_with_outcomes(
     plan: CommitPlan,
     times: Times,
     request: Option<Id>,
+    made_with: Option<core_rows::act::MadeWith>,
 ) -> Result<(CommitDone, Vec<FoldOutcome>), Refusal> {
     // The Gate's own steps read every row, of any kind (store's notes: `snapshot()` stays raw).
     let before = gate.store.snapshot();
@@ -327,12 +343,19 @@ fn land_with_outcomes(
     // f. What a changed key's hook owes: for the batch, the fold's views and the arriving rows.
     let owed = hook::owed(&before, &gate.tables, &batch, &plan.arrived, times.recording)?;
     batch = batch.and(owed);
+    // Need MQ-N2: an erase in this commit, or one that arrives with it, ends a pack's open work about the erased rows
+    // and takes the input of its ended work (Run's index).
+    let erased_work = erased_work(&before, &crate::open::run_here(gate, times), &batch, &plan.arrived)?;
+    batch = batch.and(erased_work);
     // Need G80: the values at a row of a keyed kind leave in the commit by which the row leaves.
     let leaving = hook::values_leaving(&before, &gate.tables, &batch, &plan.arrived);
     batch = batch.and(leaving);
     // Need G81: what is armed about a row ends in the commit by which the row leaves.
     let disarmed = crate::call::arming::disarmed_with(&before, &gate.tables, &batch, &plan.arrived, times.recording);
     batch = batch.and(disarmed);
+    // What a redaction owes the acts that are held or wait on this machine (the packs' need TAG-N8).
+    let swept = crate::call::owed_by_a_redaction(&before, &batch, &plan.arrived);
+    batch = batch.and(swept);
 
     // e. The key of the call.
     if let Some(request) = request {
@@ -374,11 +397,23 @@ fn land_with_outcomes(
             _ => None,
         },
         proved: plan.header.proved.map(|how| how.says().to_string()),
+        made_with,
     };
     if with_receipt {
         let rows = receipt::rows(&receipt, &changed, &stamp, &gate.tables.kinds);
         expects.push(Expectation { key: rows[0].0.clone(), is: Expected::Absent });
         ops.extend(rows.into_iter().map(|(key, row)| Op::Put { key, row }));
+        // The owner's ruling ENC-SWITCH-SIGNATURES: the machine signs the receipt's head with its own key, Ed25519 +
+        // ML-DSA-87 (a receipt names the machine; `receipt::sign_receipt` signs only with that machine's key).
+        // The key is the one this machine made before its first commit, and on a machine that joined later (it has
+        // no such row: it made its key when it answered its pairing) the key Machine's record names for it.
+        let of_the_record = || gate.folded.machine.record(&core_machine::MachineId(gate.machine)).map(|record| record.key);
+        let machine_key = crate::open::read_machine_key(&before).or_else(of_the_record).map(|key| core_secret::KeyHandle(key.id())).filter(|key| gate.keystore.holds(key));
+        // The signature binds the lines that travel to the head (card T21): what every machine is sent.
+        let travelling = receipt::travelling_lines_of(&receipt, &changed, &gate.tables.kinds);
+        if let Some((key, row)) = machine_key.and_then(|key| receipt::signature_row(&receipt, &travelling, &gate.keystore, &key, &stamp)) {
+            ops.push(Op::Put { key, row });
+        }
     }
 
     let change = Change { expects, ops };
@@ -432,10 +467,7 @@ const SETTING: Name = Name::new("setting");
 pub(crate) fn relax_store(gate: &mut Gate) {
     let view = gate.store.snapshot();
     let keys = &gate.tables.keys;
-    let off = |key: &Name| {
-        let in_force = keys.get(key).map(|_| core_setting::value_in_force(&view, keys, key, &core_setting::ReadAt::vault()));
-        matches!(in_force, Some(Ok(f)) if f.value == core_decls::setting::Value::Bool(false))
-    };
+    let off = |key: &Name| crate::tables::value_at_vault(&view, keys, key) == Some(core_decls::setting::Value::Bool(false));
     let relaxed = core_store::Relaxed {
         second_reader: false,
         stale_change: off(&core_store::KEY_REFUSE_A_STALE_CHANGE),
@@ -489,12 +521,33 @@ pub(crate) fn compact_when_larger(gate: &mut Gate, limit: u64) -> Result<Option<
 /// row uses them (store-10), so the plan's maker puts `Op::UseBlob` / `Op::DropBlob` in
 /// `plan.arrived`, the one field of ops that are applied as they are.
 // TRIAL[gate-g5-2]: CommitPlan has no field for UseBlob/DropBlob; they ride in `arrived`, which the receipt lists as changed only for Put and Delete.
+/// Each call is one hold, which the holder (an act, a run of arriving rows) gives back with [`unstage_blob`] once.
 pub(crate) fn stage_blob(gate: &mut Gate, bytes: &[u8]) -> Result<BlobHash, Refusal> {
-    gate.writer.handle.stage_blob(bytes)
+    gate.writer.handle.stage_blob_until_taken_back(bytes)
 }
 
-/// Takes back bytes staged for a commit that did not land, unless a row uses them (need G3).
+/// Gives back one hold of [`stage_blob`]; the file goes when no hold stands and no row uses it (need G3).
 pub(crate) fn unstage_blob(gate: &mut Gate, hash: &BlobHash) {
     // A file that cannot be removed now is removed at the next open, as every blob no row uses.
     let _ = gate.writer.handle.unstage_blob(hash);
+}
+
+/// Need MQ-N2: Run's batch that ends a pack's OPEN work and takes the key, bytes and left-over of its ENDED work
+/// about every row whose erase mark `batch` puts or `arrived` brings from another machine
+/// (`core_run::pack_work_erased`); empty when nothing is erased.
+fn erased_work(before: &dyn View, here: &core_run::Here, batch: &Batch, arrived: &[Op]) -> Result<Batch, Refusal> {
+    let erased_at = |key: &RowKey, body: &[u8]| matches!(postcard::from_bytes::<core_memory::Mark>(body), Ok(core_memory::Mark::Erased { .. })).then(|| core_memory::row_of_mark_key(key)).flatten();
+    let put = batch.wants.iter().filter_map(|w| match w {
+        Want::Put(m) => erased_at(&m.key, &m.body),
+        _ => None,
+    });
+    let came = arrived.iter().filter_map(|op| match op {
+        Op::Put { key, row } => erased_at(key, &row.body),
+        _ => None,
+    });
+    let erased: Vec<RowKey> = put.chain(came).collect();
+    if erased.is_empty() {
+        return Ok(Batch::new());
+    }
+    core_run::pack_work_erased(before, here, &erased)
 }

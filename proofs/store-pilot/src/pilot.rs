@@ -518,6 +518,7 @@ impl Pilot {
                     return Err("stage_blob gave another hash than the bytes'".into());
                 }
                 self.model.blob_files.insert(h);
+                self.model.staged.insert(h);
                 Ok(())
             }
         }

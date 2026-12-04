@@ -124,6 +124,6 @@ fn a_key_of_a_wrong_length_is_refused_before_any_step_runs() {
     let sealed = seal(&[to(0, &good), to(1, &good)], &bound, &mut draw, &mut wrap_secret);
     assert!(sealed.is_ok());
     let keys = [with(0, &private, &good), with(1, &private, &good)];
-    assert_eq!(open(&list, &keys, &bound, &mut wrap_secret), Ok(()));
+    assert_eq!(open(&list, &keys, &bound, &mut wrap_secret), Ok(false));
     assert_eq!(steps(), 4);
 }

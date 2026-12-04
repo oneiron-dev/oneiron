@@ -10,11 +10,11 @@
 //!   ARCH-0086 section 1.6]: the rooting is start A or start B over the rows it holds.
 
 use crate::log::{Arrival, append_many};
-use crate::part::{FirstAct, KIND_FIRST_ACT, RootedBy, VaultPart};
+use crate::part::{FirstAct, KIND_FIRST_ACT, PinnedFirstAct, PostQuantumPins, RootedBy, VaultPart};
 use crate::{ActBody, ActId, SignedAct, VaultId, vault_id_of, words};
 use core_base::register::{Name, Refusal};
 use core_rows::scope::Moment;
-use core_secret::{KeyHandle, Keystore, PublicKey};
+use core_secret::{KeyHandle, Keystore, PublicKey, SignatureUse};
 use core_rows::store::{Batch, View};
 use serde::Serialize;
 
@@ -33,10 +33,15 @@ pub fn first_act_body(signer: PublicKey, nonce: [u8; 32], rooted_by: RootedBy, a
     }
 }
 
+/// The first act pins the root's keys of every part and is signed in format 2 under the root's rule (the switch's
+/// piece 11): the pin is made while Ed25519 still holds, and the vault's id, the act's fingerprint, binds it.
 fn sign_first(ks: &Keystore, key: &KeyHandle, nonce: [u8; 32], rooted_by: RootedBy, at: Moment) -> Result<SignedAct, Refusal> {
-    let signer = ks.public(key).ok_or_else(|| Refusal::new(words::KEY_NOT_HERE, "the keystore does not hold this key"))?;
-    SignedAct::sign(first_act_body(signer, nonce, rooted_by, at), ks, key)
-        .ok_or_else(|| Refusal::new(words::KEY_NOT_HERE, "the keystore could not sign with this key"))
+    let not_here = || Refusal::new(words::KEY_NOT_HERE, "the keystore does not hold this key");
+    let keys = ks.signer_keys(key).ok_or_else(not_here)?;
+    let pins = PostQuantumPins::of(&keys).ok_or_else(not_here)?;
+    let mut body = first_act_body(keys.classical, nonce, rooted_by, at);
+    body.payload = postcard::to_allocvec(&PinnedFirstAct { first: FirstAct { nonce, rooted_by }, pins }).expect("a first act's payload encodes");
+    SignedAct::sign_for_use(body, ks, key, SignatureUse::Root).ok_or_else(not_here)
 }
 
 /// Start A: the owner's own key signs the first act ("A self-host vault roots in the owner's box").

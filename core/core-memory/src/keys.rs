@@ -18,7 +18,7 @@ pub use crate::marks::{archive_key_of, mark_key_of};
 pub use crate::shapes::{claim_key, document_key, edge_key, entity_key, record_key};
 
 /// The length of a stored id inside a key.
-const ID_LEN: usize = 33;
+pub(crate) const ID_LEN: usize = 33;
 
 fn about(key: &RowKey, table: &Name, forward: fn(&RowKey) -> RowKey) -> Option<RowKey> {
     if &key.table != table {
@@ -51,6 +51,7 @@ pub fn row_of_side_key(key: &RowKey) -> Option<RowKey> {
         .or_else(|| row_of_lineage_key(key))
         .or_else(|| row_of_archive_key(key))
         .or_else(|| about(key, &TABLE_ERASE_SWEPT, swept_key))
+        .or_else(|| crate::goes_with::row_of_bind_key(key))
 }
 
 /// The key of every marker of an erase (`memory.erase.purge`, `.sweep`, `.carry`,
@@ -78,9 +79,10 @@ pub fn document_key_parts(key: &RowKey) -> Option<(EntityId, u64, Id)> {
     (document_key(entity, number, writer) == *key).then_some((entity, number, writer))
 }
 
-/// The entity a document edit belongs to, from the edit's key.
+/// The entity a document edit, a text operation (need G37) or a layout operation (need G48) belongs to, from its key.
 pub fn entity_of_document_key(key: &RowKey) -> Option<EntityId> {
-    document_key_parts(key).map(|(entity, _, _)| entity)
+    let operation = || crate::text_ops::op_of_key(key).or_else(|| crate::layout_ops::layout_op_of_key(key));
+    document_key_parts(key).map(|(entity, _, _)| entity).or_else(|| operation().map(|(entity, _)| entity))
 }
 
 /// The entities a part hangs from, from the part's key: an edit's entity, a claim's subject, an

@@ -59,6 +59,11 @@ pub(crate) const MARKERS: &[MarkerDrain] = &[
         drain: inner_acts_decided,
     },
     MarkerDrain {
+        work: crate::kinds::WORK_REDACTION_SWEEP,
+        what: "Gate: a redaction landed on a row a held, waiting or measured act names; call::drop_acts_of_rows_gone ends those acts, call::drop_kept_of_rows_read takes the kept answers and notes of the acts that read it, the log is compacted, cleared",
+        drain: super::erase::sweep_after_redactions,
+    },
+    MarkerDrain {
         work: core_memory::index::WORK_VECTOR,
         what: "Memory: a vector owed; index::vector_fill through the embedder port",
         drain: vectors,
@@ -154,9 +159,13 @@ pub(super) fn copy_joined(gate: &mut Gate, pass: &mut Pass<'_>) {
         return;
     }
     let view = gate.store.snapshot();
+    let had_joined = gate.copy.joined;
     if let Some((_, row)) = core_replica::copies::copy_state_row(&view) {
         gate.copy = core_rows::replica::CopyState { storage: row.storage, joined: row.joined };
     }
+    // A copy that has just joined may seal to a public key again: the acts parked for the encryption policy are
+    // owed their next run at the next tick (`Gate::parked_seals_owed`), whichever way the join landed.
+    gate.parked_seals_owed |= gate.copy.joined && !had_joined;
     let n = markers.len();
     let mut c = CoreCommit::new(gate, core_replica::copies::WORK_MADE_CURRENT, b"");
     for m in markers {
@@ -268,10 +277,29 @@ fn is_go(ask: &AskRow) -> bool {
     }
 }
 
+/// True when the held act of a settled ask takes words back: an act of the class erase (a pack's as well as the
+/// core's) or Memory's redaction (`memory.redact`, whose class is the one that deletes items). The fan-out's ruling
+/// REDACTION-SWEEP: a redaction owes what an erase owes.
+fn takes_words_back(view: &dyn core_rows::store::View, ask: &AskRow) -> bool {
+    ask.act.class == core_checkin::classes::ERASE || crate::call::read_held(view, &HeldId(ask.act.held_act)).is_some_and(|(held, _)| held.verb == crate::core_body::part_a::memory::REDACT)
+}
+
 /// `checkin.settled`: the held act of that ask goes on (`call::resume_held`) on a go, and is
 /// dropped (`call::drop_held`) otherwise (step 3, 1.17 rows "resume" and "drop").
+///
+/// The packs' need MR18-1 (the design's rule "an erase leaves nothing", step 3, 1.5): an erase whose ask settled is
+/// taken on FIRST, and so is a held redaction ([`takes_words_back`]), so a yes given between the Owner's confirm of
+/// one and this tick is read after its mark is in the store, and a held act whose chain read the row ends dropped
+/// below with nothing sent. The limit, open: an erase whose go did not end in this pass (its resume refused with
+/// nothing written, its marker kept) holds no other go back, so a yes read after it may still resume an act that
+/// read the row; holding every go back instead would stall every yes of the vault for as long as that erase cannot
+/// land (a pack removed while its erase is held), so it is not done here.
 fn settled_asks(gate: &mut Gate, pass: &mut Pass<'_>) {
-    for marker in gate.store.markers(&core_checkin::WORK_SETTLED) {
+    let view = gate.store.snapshot();
+    let ask_of = |marker: &Marker| Id::from_stored(&marker.key).and_then(|id| core_checkin::read_ask(&view, AskId(id)).ok()).map(|(ask, _)| ask);
+    let (first, then): (Vec<_>, Vec<_>) = gate.store.markers(&core_checkin::WORK_SETTLED).into_iter().map(|marker| (ask_of(&marker), marker)).partition(|(ask, _)| ask.as_ref().is_some_and(|ask| takes_words_back(&view, ask)));
+    drop(view);
+    for (_, marker) in first.into_iter().chain(then) {
         if !pass.take() {
             return;
         }
@@ -298,7 +326,10 @@ fn inner_acts_decided(gate: &mut Gate, pass: &mut Pass<'_>) {
             pass.refuse(Refusal::new(words::MARKER_UNREADABLE, "a decided inner act's marker names no held act"));
             continue;
         };
-        let firing = crate::call::read_waiting(&gate.store.snapshot(), &inner).and_then(|(row, _)| match row.origin {
+        let waiting = crate::call::read_waiting(&gate.store.snapshot(), &inner).map(|(row, _)| row);
+        // An answer its verb keeps nowhere stood on the row for this one hand-over (`WaitingAct::handed`).
+        let handed_over = waiting.as_ref().is_some_and(|row| row.handed.is_some());
+        let firing = waiting.and_then(|row| match row.origin {
             crate::call::FrozenOrigin::Job { work, .. } => Some((core_run::WorkId(work), crate::judge::held_of(row.call))),
             _ => None,
         });
@@ -326,6 +357,10 @@ fn inner_acts_decided(gate: &mut Gate, pass: &mut Pass<'_>) {
             continue;
         }
         let (answer, told) = crate::call::run_again(gate, inner, vec![marker.clone()], pass.times);
+        // The row left with the commit that ended the wait: the log's old carrier of the handed answer leaves here.
+        if handed_over && let Err(r) = crate::commit::compact_when_larger(gate, 0) {
+            pass.refuse(r);
+        }
         let how = match answer {
             CallAnswer::Done { receipt, .. } => {
                 pass.receipt(receipt);
@@ -425,6 +460,15 @@ pub(crate) fn settle_one(gate: &mut Gate, marker: &Marker, pass: &mut Pass<'_>) 
         pass.receipt(receipt);
         return Ok(true);
     }
+    // The packs' needs CHAN-R5 and TAG-N8, by the same path: a held act bound to a row that is gone or changed, or
+    // made from a row that was erased or redacted since, does not go on, whatever the ask's answer says. It ends
+    // dropped with the word of a changed envelope.
+    let read = gate.read_state(pass.times);
+    if is_go(&ask) && crate::call::read_held(&read.snapshot, &held).is_some_and(|(row, _)| !crate::call::held_rows_stand(gate, &read, &row)) {
+        let receipt = crate::call::drop_held_clearing(gate, held, crate::effect::words::ENVELOPE_CHANGED, Vec::new(), pass.times)?;
+        pass.receipt(receipt);
+        return Ok(true);
+    }
     let mut clear = vec![marker.clone()];
     for (work, key) in core_checkin::owed_markers(id) {
         clear.extend(gate.store.markers(&work).into_iter().filter(|m| m.key == key && m != marker));
@@ -463,10 +507,12 @@ pub(crate) fn settle_one(gate: &mut Gate, marker: &Marker, pass: &mut Pass<'_>) 
                 pass.receipt(receipt);
                 (Ended::InTheActsCommit, Some(core_run::EndHow::Failed { cause: word }))
             }
+            // The act is gone already: the Gate dropped it in the commit that closed its ask (an erase's sweep, the
+            // end of its outer act). Nothing is refused: the marker is cleared alone.
+            Err(refusal) if refusal.word == crate::words::HELD_ACT_GONE => (Ended::Gone, None),
             Err(refusal) => {
-                let end = if refusal.word == crate::words::HELD_ACT_GONE { Ended::Gone } else { Ended::NotYet };
                 pass.refuse(refusal);
-                (end, None)
+                (Ended::NotYet, None)
             }
         }
     };
@@ -639,7 +685,7 @@ fn erase_purges(gate: &mut Gate, pass: &mut Pass<'_>) {
             }
         };
         // Need G2: the told marks of the rows that go, which no stretch will take away, go in this same commit.
-        let marks = crate::call::heard::marks_going_with(&gate.store.snapshot(), &gate.tables, &batch);
+        let marks = crate::call::heard::marks_going_with(&gate.store.snapshot(), &gate.tables, &batch).and(super::hear::untold_marks_of_an_erase(gate, &batch, pass.times));
         let c = CoreCommit::new(gate, marker.work.clone(), &marker.key).batch(batch.and(marks)).clear(marker.clone());
         match land(gate, c, pass.times) {
             Ok(done) => {

@@ -60,6 +60,14 @@ impl Build {
         self
     }
 
+    /// The same build with one more pack compiled in that has NO body (`BodyForm::None`): its declaration alone
+    /// (need G194). The host is handed the declaration and no body for it; its kinds and keys come with the build.
+    /// It can NOT add a verb, job or hook: a bodyless declaration that names one stops the build.
+    pub fn with_declaration(mut self, declaration: Declaration) -> Build {
+        self.compiled.push(declaration);
+        self
+    }
+
     /// The same build on a network that leads the destination `name` to the stand-in service on this machine's
     /// loopback. The host's table names no look-up path: a pack shapes its own look-up.
     pub fn reaching(mut self, name: &str, service: &Service) -> Build {
@@ -262,6 +270,11 @@ impl Vault {
         decode(&done(self.owner_answer(verb.clone(), args, place), &verb).0)
     }
 
+    /// The public half of a key on the device ([`Vault::let_in`]): what a call that names that key is handed.
+    pub fn public_key_of(&self, key: &KeyHandle) -> core_secret::PublicKey {
+        self.device.lock().expect("the device").public(key).expect("a key of the device")
+    }
+
     /// One call of the person whose key is on the device: the Gate's answer as it is.
     pub fn call_as<T: Serialize>(&mut self, key: &KeyHandle, verb: Name, args: &T, place: Place) -> CallAnswer {
         self.call(Some(*key), verb, frame_of(args), place)
@@ -351,6 +364,15 @@ impl Vault {
     pub fn confirm_the_one_open_ask(&mut self) -> Vec<Receipt> {
         self.answer_the_one_open_ask();
         self.ticks(8)
+    }
+
+    /// The Owner confirms every ask that is open, none when none is, and the ticks that resume what was held: their
+    /// receipts and what they refused.
+    pub fn confirm_every_open_ask(&mut self) -> (Vec<Receipt>, Vec<Refusal>) {
+        for ask in self.open_asks() {
+            self.answer(&ask);
+        }
+        self.ticks_and_refusals(8)
     }
 
     /// The Owner confirms the open ask of THIS held act, whatever else is open. No tick.

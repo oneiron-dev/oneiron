@@ -1,6 +1,12 @@
 //! The receipt (DESIGN.md 3.10: "who, when, on what basis, what changed"; GA-1), stored as a head and lines
 //! (card T21): its id, the head's row at the act's place, and one line for each row the commit changed, each
 //! a row of its own at the place of the row it names.
+//!
+//! Receipts through the switch (the owner's ruling ENC-SWITCH-SIGNATURES, 3 Dec 2026; the switch's design, part 12):
+//! a machine signs a receipt's head as stored, Ed25519 + ML-DSA-87 by default ([`sign_receipt`]); the signature
+//! names the parts that signed it, and [`verify_receipt`] judges it against the machine's pinned keys, a format-1
+//! (Ed25519-only) signature as a legacy, classical-only mark. The head's stored bytes are what is signed, so no byte
+//! of a receipt, old or new, changes.
 
 use crate::kinds::{
     KIND_RECEIPT, KIND_RECEIPT_LINE, KIND_RECEIPT_LINE_HERE, KIND_RECEIPT_OF_ARRIVAL, TABLE_RECEIPT, TABLE_RECEIPT_LINE, TABLE_RECEIPT_LINE_HERE,
@@ -14,10 +20,193 @@ use core_rows::scope::Place;
 use core_rows::store::{KindDecl, Op, Row, RowKey, Stamp, View};
 use serde::{Deserialize, Serialize};
 use core_scope::ScopeValueRules;
+use core_secret::{KeyHandle, Keystore, PublicKey, Signature, SignaturePart, SignatureUse, SignatureVerdict, SignerKeys};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The purpose a line's key is made under.
 pub(super) const PURPOSE_LINE: Purpose = Purpose::new("gate.receipt_line");
+/// The purpose a receipt's head is signed under.
+pub(super) const PURPOSE_RECEIPT_SIGNATURE: Purpose = Purpose::new("gate.receipt_signature");
+/// The kind and table of a receipt's signature: a row of its own beside the head, keyed by the receipt's id, at the
+/// head's place. Only a receipt that travels is signed, so the row travels too.
+pub const KIND_RECEIPT_SIGNATURE: Name = Name::new("gate.receipt_signature");
+pub const TABLE_RECEIPT_SIGNATURE: Name = Name::new("gate.receipt_signature");
+
+/// A machine's signature over one receipt's head as stored and the lines that travel with it. It names the receipt
+/// and the signer; the parts that signed it are named by the signature itself ([`ReceiptSignature::parts_named`])
+/// and proved by [`verify_receipt`]. The commit that stores the head stores it as a row of its own kind
+/// ([`KIND_RECEIPT_SIGNATURE`]); it holds ids and a signature, and can NOT reach the rows the lines name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceiptSignature {
+    pub receipt: ReceiptId,
+    pub signer: PublicKey,
+    pub signature: Signature,
+    /// The digest of [`ReceiptSignature::places`], signed with the head: a line dropped, added or changed on the way
+    /// at a place a reader holds leaves its lines unproved ([`receipt_verdict`]). `None` in a signature made before the
+    /// lines were signed. Left out of the bytes when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<Id>,
+    /// The digest of the receipt's lines that TRAVEL at each place, each line as its key, kind and read class
+    /// ([`lines_digest`]), in the order of places: a copy that holds some places proves their lines and is told the
+    /// others are not here. Left out of the bytes when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub places: Vec<(Place, Id)>,
+}
+
+impl ReceiptSignature {
+    /// The parts the signature names, unchecked: what a reader shows beside the verdict of [`verify_receipt`].
+    pub fn parts_named(&self) -> &'static [SignaturePart] {
+        core_secret::parts_named(&self.signature)
+    }
+}
+
+/// The bytes of a receipt's head as its row stores them: the stored form with names, with no list of what changed.
+/// What [`rows`] writes and what a receipt's signature is over.
+fn head_bytes(receipt: &Receipt) -> Vec<u8> {
+    core_rows::form::encode(&Receipt { changed: Vec::new(), ..receipt.clone() }).expect("a receipt encodes: every field is plain data")
+}
+
+/// The digest of a receipt's lines that travel at one place, each as its key, kind and read class, sorted and each
+/// once (`admitted` narrows a reader's lines by the read class, so it is signed too).
+fn lines_digest<'a>(lines: impl IntoIterator<Item = &'a ReceiptLine>) -> Id {
+    let lines: BTreeSet<(&RowKey, &Name, Option<u8>)> = lines.into_iter().map(|line| (&line.key, &line.kind, line.read_class)).collect();
+    Id::of(PURPOSE_RECEIPT_SIGNATURE, &[b"the lines that travel, with their kind and read class", &postcard::to_allocvec(&lines).expect("lines encode")])
+}
+
+/// The digest of the lines that travel, place by place, in the order of places.
+fn digests_by_place<'a>(lines: impl IntoIterator<Item = &'a (Place, ReceiptLine)>) -> Vec<(Place, Id)> {
+    let mut by_place: BTreeMap<Place, Vec<&ReceiptLine>> = BTreeMap::new();
+    for (place, line) in lines {
+        by_place.entry(*place).or_default().push(line);
+    }
+    by_place.into_iter().map(|(place, lines)| (place, lines_digest(lines))).collect()
+}
+
+/// What a signature binds to its head: the digest of the places' digests.
+fn places_digest(places: &[(Place, Id)]) -> Id {
+    Id::of(PURPOSE_RECEIPT_SIGNATURE, &[b"the lines that travel, place by place", &postcard::to_allocvec(places).expect("places and ids encode")])
+}
+
+/// What a receipt's signature is over: its head, then the digest of its lines that travel when the signature names one.
+fn signed_bytes(receipt: &Receipt, lines: Option<Id>) -> Vec<u8> {
+    let mut bytes = head_bytes(receipt);
+    if let Some(digest) = lines {
+        bytes.extend(digest.to_stored());
+    }
+    bytes
+}
+
+/// Whether a row's line stays on this machine (card T21): every line of an arrival's receipt, and the line of a row
+/// whose kind stays or that no declaration in force names. Every other line travels as its row does.
+fn line_stays_here(receipt: &Receipt, kind: &Name, kinds: &Register<KindDecl>) -> bool {
+    receipt.end == ReceiptEnd::Received || !kinds.get(kind).is_some_and(KindDecl::travels)
+}
+
+/// The lines of `receipt` that travel, each with the place [`rows`] writes it at: what [`sign_receipt`] binds to its head.
+pub(crate) fn travelling_lines_of(receipt: &Receipt, changed: &[Changed], kinds: &Register<KindDecl>) -> Vec<(Place, ReceiptLine)> {
+    changed.iter().filter(|c| !line_stays_here(receipt, &c.kind, kinds)).map(|c| (c.place, line_of(receipt, c))).collect()
+}
+
+/// The lines of one receipt that travel, each with its place, as the view gives them.
+fn travelling_lines(view: &dyn View, id: &ReceiptId) -> Vec<(Place, ReceiptLine)> {
+    view.scan(&TABLE_RECEIPT_LINE, &id.0.to_stored()).into_iter().filter_map(|(_, row)| row.read::<ReceiptLine>().map(|line| (row.place, line))).collect()
+}
+
+/// How the lines of a receipt that this view holds stand against its signature: `Some(true)` when every place it
+/// signed is here and each holds the lines it signed, `Some(false)` when the places here hold what it signed and some
+/// others are not here, `None` when a place here holds other lines (one dropped, added or changed on the way).
+fn lines_held(view: &dyn View, id: &ReceiptId, signed: &ReceiptSignature) -> Option<bool> {
+    if signed.lines != Some(places_digest(&signed.places)) {
+        return None;
+    }
+    let stated: BTreeMap<Place, Id> = signed.places.iter().copied().collect();
+    let held = digests_by_place(&travelling_lines(view, id));
+    held.iter().all(|(place, digest)| stated.get(place) == Some(digest)).then_some(held.len() == stated.len())
+}
+
+/// Signs a receipt's head and its lines that travel with a kept key, as the rule of receipts writes
+/// (`core_secret::SignatureUse::Receipt`): Ed25519 + ML-DSA-87. `None` when the key is not kept here, or is not the
+/// key of the machine the head names (`core_machine::MachineId::of_key`): a machine signs its own receipts only.
+pub fn sign_receipt(receipt: &Receipt, travelling: &[(Place, ReceiptLine)], keystore: &Keystore, key: &KeyHandle) -> Option<ReceiptSignature> {
+    let signer = keystore.public(key).filter(|signer| core_machine::MachineId::of_key(signer).0 == receipt.machine)?;
+    let places = digests_by_place(travelling);
+    let lines = Some(places_digest(&places));
+    let signature = keystore.sign_for_use(key, SignatureUse::Receipt, PURPOSE_RECEIPT_SIGNATURE, &signed_bytes(receipt, lines))?;
+    Some(ReceiptSignature { receipt: receipt.id, signer, signature, lines, places })
+}
+
+/// The row of a receipt's signature, made with the machine's kept key in the commit that stores the head; `None` for
+/// the receipt of an arrival, which stays on this machine and is not signed, and when the key is not kept here.
+pub(crate) fn signature_row(receipt: &Receipt, travelling: &[(Place, ReceiptLine)], keystore: &Keystore, key: &KeyHandle, stamp: &Stamp) -> Option<(RowKey, Row)> {
+    // An arrival's receipt is not signed at all: asked before the signature, so no ML-DSA-87 signature is made and dropped.
+    let signed = (receipt.end != ReceiptEnd::Received).then(|| sign_receipt(receipt, travelling, keystore, key)).flatten()?;
+    let body = core_rows::form::encode(&signed).expect("a receipt's signature encodes: every field is plain data");
+    Some((RowKey::by_id(TABLE_RECEIPT_SIGNATURE, receipt.id.0), Row { kind: KIND_RECEIPT_SIGNATURE, place: receipt.place, stamp: *stamp, body }))
+}
+
+/// The stored signature of a receipt, when the view holds it: judge it with [`verify_receipt`] against the pins of
+/// the machine that signed it.
+pub fn read_receipt_signature(view: &dyn View, id: &ReceiptId) -> Option<ReceiptSignature> {
+    view.get(&RowKey::by_id(TABLE_RECEIPT_SIGNATURE, id.0))?.read_in_form().ok()
+}
+
+/// What a reader learns of a stored receipt's signature ([`receipt_verdict`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReceiptJudged {
+    /// The view holds no signature for this receipt: a receipt of an arrival, or one made before receipts were signed.
+    NotSigned,
+    /// The receipt is signed, and this machine's fold holds no trusted pin of the machine its head names (the
+    /// machine has not pinned its key, or pinned two apart): nothing is proved, and nothing is shown as verified.
+    NoTrustedPin,
+    /// The head's signature verifies against the trusted pins with this verdict, but at a place this view holds the
+    /// lines that travel are not the lines it signed: one was dropped, added or changed on the way. What changed is
+    /// NOT proved, and nothing is shown as verified.
+    LinesNotProved(SignatureVerdict),
+    /// The head's signature verifies with this verdict and every place this view holds has the lines it signed, but
+    /// it signed lines at places this view does not hold (a copy that is not sent them, or a place whose every line
+    /// was dropped: the two look alike). What changed at the places here is proved; at the others nothing is.
+    PlacesNotHere(SignatureVerdict),
+    /// Judged against the trusted pins: `Dual` for a new receipt, `Refused` for a head, a signer or a signature
+    /// that is not that machine's.
+    By(SignatureVerdict),
+}
+
+/// THE READER'S JUDGEMENT of a stored receipt (the owner's ruling ENC-SWITCH-SIGNATURES): the verdict of its
+/// signature row against the TRUSTED pins of the machine its head names, as this machine's fold holds them: the
+/// pins of the first act when that machine signs with the vault's root key, else the key the machine pinned itself
+/// (`machine.signing_key_pinned`). It never trusts a key the signature row itself names, and with no trusted pin
+/// it says so instead of a verdict. It reads and can NOT change a receipt.
+pub fn receipt_verdict(view: &dyn View, folded: &core_gate_read::folded::Folded, receipt: &Receipt) -> ReceiptJudged {
+    let Some(signed) = read_receipt_signature(view, &receipt.id) else { return ReceiptJudged::NotSigned };
+    let machine = core_machine::MachineId(receipt.machine);
+    let of_the_root = folded.machine.record(&machine).and_then(|record| folded.vault.pins_of(&record.key));
+    match of_the_root.or_else(|| folded.machine.signing_keys_of(&machine)) {
+        Some(trusted) => match verify_receipt(receipt, &signed, &trusted) {
+            SignatureVerdict::Refused => ReceiptJudged::By(SignatureVerdict::Refused),
+            verdict => match lines_held(view, &receipt.id, &signed) {
+                Some(true) => ReceiptJudged::By(verdict),
+                Some(false) => ReceiptJudged::PlacesNotHere(verdict),
+                None => ReceiptJudged::LinesNotProved(verdict),
+            },
+        },
+        None => ReceiptJudged::NoTrustedPin,
+    }
+}
+
+/// Judges a receipt's signature against the signer's PINNED keys: `Dual` for a new receipt, `LegacyClassicalOnly`
+/// for an Ed25519-only one, `Refused` for another receipt, another signer, a changed head or a bad signature.
+/// Refused too when the pins are not of the machine the head names, and for a dual record that does not meet the
+/// rule of receipts (Ed25519 + SLH-DSA is no dual receipt); the legacy mark stays as it is.
+pub fn verify_receipt(receipt: &Receipt, signed: &ReceiptSignature, pinned: &SignerKeys) -> SignatureVerdict {
+    let of_the_machine = core_machine::MachineId::of_key(&pinned.classical).0 == receipt.machine;
+    if signed.receipt != receipt.id || signed.signer != pinned.classical || !of_the_machine {
+        return SignatureVerdict::Refused;
+    }
+    match core_secret::verify_verdict(pinned, PURPOSE_RECEIPT_SIGNATURE, &signed_bytes(receipt, signed.lines), &signed.signature) {
+        dual @ SignatureVerdict::Dual(_) if !dual.meets(core_secret::rule_of(SignatureUse::Receipt)) => SignatureVerdict::Refused,
+        verdict => verdict,
+    }
+}
 
 /// One line of a receipt (card T21): one row the act's commit put or deleted, named by its key and its kind,
 /// with its read class. Never the row's content, and no hash of it. The line is a row at the place of the row
@@ -30,6 +219,11 @@ pub struct ReceiptLine {
     /// The row's level, when it is a row of Memory's that says one.
     // TRIAL[gate-t21-read-class]: a row outside Memory carries no read class, and a side row put in the same commit as the row it is about reads none; such a line is narrowed by its place alone.
     pub read_class: Option<u8>,
+}
+
+/// The line of `receipt` for one changed row.
+fn line_of(receipt: &Receipt, c: &Changed) -> ReceiptLine {
+    ReceiptLine { receipt: receipt.id, key: c.key.clone(), kind: c.kind.clone(), read_class: c.read_class }
 }
 
 /// One row a change puts or deletes: what the receipt's line says of it and the place the line sits at.
@@ -142,13 +336,12 @@ pub fn every_receipt(view: &dyn View) -> Vec<Receipt> {
 pub(super) fn rows(receipt: &Receipt, changed: &[Changed], stamp: &Stamp, kinds: &Register<KindDecl>) -> Vec<(RowKey, Row)> {
     let arrival = receipt.end == ReceiptEnd::Received;
     // The head is a stored form with names (`core_rows::form`): it may grow by a field, as it did for card T23.
-    let head = core_rows::form::encode(&Receipt { changed: Vec::new(), ..receipt.clone() }).expect("a receipt encodes: every field is plain data");
+    let head = head_bytes(receipt);
     let kind = if arrival { KIND_RECEIPT_OF_ARRIVAL } else { KIND_RECEIPT };
     let mut rows = vec![(key_for(&receipt.id, receipt.end), Row { kind, place: receipt.place, stamp: *stamp, body: head })];
     for c in changed {
-        let here = arrival || !kinds.get(&c.kind).is_some_and(KindDecl::travels);
-        let line = ReceiptLine { receipt: receipt.id, key: c.key.clone(), kind: c.kind.clone(), read_class: c.read_class };
-        let body = postcard::to_allocvec(&line).expect("a line encodes: every field is plain data");
+        let here = line_stays_here(receipt, &c.kind, kinds);
+        let body = postcard::to_allocvec(&line_of(receipt, c)).expect("a line encodes: every field is plain data");
         let kind = if here { KIND_RECEIPT_LINE_HERE } else { KIND_RECEIPT_LINE };
         rows.push((line_key(&receipt.id, &c.key, here), Row { kind, place: c.place, stamp: *stamp, body }));
     }
@@ -178,6 +371,10 @@ pub(super) fn changed(before: &dyn View, ops: &[Op]) -> Vec<Changed> {
     }
     changed.into_values().collect()
 }
+
+#[cfg(test)]
+#[path = "receipt_signature_tests.rs"]
+mod signature_tests;
 
 #[cfg(test)]
 mod tests {
@@ -237,6 +434,7 @@ mod tests {
             under: Vec::new(),
             end,
             word: None,
+            made_with: None,
             changed: Vec::new(),
             acts: Vec::new(),
             outer: None,

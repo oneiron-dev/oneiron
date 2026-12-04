@@ -236,7 +236,7 @@ fn first_proof_a_row_derived_here_goes_with_an_erase_that_arrives_and_never_come
         }
     }
     // A row derived from R on a third machine and arriving now is sealed (ME-7).
-    let carried = Lineage { written_from: BTreeSet::from([r.clone()]), sources: [(r.clone(), SourceMark::Unknown)].into(), sealed: None };
+    let carried = Lineage { written_from: BTreeSet::from([r.clone()]), sources: [(r.clone(), SourceMark::Unknown)].into(), ..Lineage::default() };
     assert_eq!(seal_arrival(&view, &carried).sealed, Some(SealCause::SourceErased));
 }
 
@@ -825,7 +825,7 @@ fn the_third_pass_adds_its_kind_words_and_work_to_the_one_lists() {
     assert!(matches!(swept.travel, core_rows::store::Travel::StaysOnOneMachine { .. }), "each machine's own sweep");
     assert_eq!(ks.iter().map(|k| &k.name).collect::<BTreeSet<_>>().len(), ks.len());
     let ws = core_memory::words();
-    assert_eq!((ws.len(), ws.iter().collect::<BTreeSet<_>>().len()), (24, 24));
+    assert_eq!((ws.len(), ws.iter().collect::<BTreeSet<_>>().len()), (25, 25));
     assert!([w::WRITES_NO_CONTENT, w::STATES_NO_BELIEF, w::NOT_A_MARK].iter().all(|x| ws.contains(x)));
     assert!([w::SOURCE_NOT_SHOWN, w::NO_SOURCE_NAMED, w::MOVE_NOT_MADE, w::SIDE_ROWS_NOT_HANDED].iter().all(|x| ws.contains(x)), "the words of a body's moves");
     assert!(w::work().contains(&w::WORK_ERASE_SWEEP_ARRIVED));
