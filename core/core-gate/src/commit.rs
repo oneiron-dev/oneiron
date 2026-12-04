@@ -409,7 +409,9 @@ fn land_with_outcomes(
         // no such row: it made its key when it answered its pairing) the key Machine's record names for it.
         let of_the_record = || gate.folded.machine.record(&core_machine::MachineId(gate.machine)).map(|record| record.key);
         let machine_key = crate::open::read_machine_key(&before).or_else(of_the_record).map(|key| core_secret::KeyHandle(key.id())).filter(|key| gate.keystore.holds(key));
-        if let Some((key, row)) = machine_key.and_then(|key| receipt::signature_row(&receipt, &gate.keystore, &key, &stamp)) {
+        // The signature binds the keys of the lines that travel to the head (card T21): what every machine is sent.
+        let signed = receipt::with_travelling_lines(&receipt, &changed, &gate.tables.kinds);
+        if let Some((key, row)) = machine_key.and_then(|key| receipt::signature_row(&signed, &gate.keystore, &key, &stamp)) {
             ops.push(Op::Put { key, row });
         }
     }
