@@ -9,8 +9,8 @@ Dreamer's Grant reads no diary.
 
 ## Read first
 `dreamer.resident.dreaming` at the resident's own place. At `dreamer.resident.off`, end at once. At
-`dreamer.resident.own_model` the resident dreams with its own talking model; at
-`dreamer.resident.dreamers_model` with the Dreamer's model, in the weave's window.
+`dreamer.resident.dreamers_model`, the default, the resident dreams with the Dreamer's model, in the weave's
+window; at `dreamer.resident.own_model` with its own talking model.
 
 ## Steps
 1. Read what is the resident's own since its last dreaming, oldest first, as much as the window holds: its sealed

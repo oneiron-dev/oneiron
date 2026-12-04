@@ -52,7 +52,7 @@ fn every_position_of_the_models_switch_has_one_row_of_the_table_and_the_default_
     }
     // The first position as the owner's word gives it, and what a call may then ask for.
     let first = model::row(&model_switch::FIRST).expect("the first position has its row");
-    assert_eq!((first.effort, first.schema_held, first.output_tokens()), ("low", true, first.thought_budget_tokens + first.answer_tokens));
+    assert_eq!((first.effort, first.schema_held), ("low", true));
     assert!(TABLE.iter().all(|row| ["low", "medium", "high"].contains(&row.effort) && !row.model.trim().is_empty() && row.model.len() <= 200), "an effort the hub takes, a name in the catalogue's bound");
     assert!(d.keys.iter().all(|k| k.name == model_switch::KEY || !k.name.as_str().starts_with("dreamer.model")), "no second key of the model: the effort is a field of the table");
 }

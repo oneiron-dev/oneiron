@@ -65,9 +65,9 @@ fn holding(vault: &mut Vault, bytes: &[u8]) -> Vec<String> {
     tables
 }
 
-/// The keys of every stored row whose table `pick` takes.
+/// The keys of every stored row of which `pick` takes the table or the kind.
 fn keys_where(vault: &mut Vault, pick: impl Fn(&Name) -> bool) -> Vec<RowKey> {
-    scan(vault).into_iter().filter(|(key, _)| pick(&key.table)).map(|(key, _)| key).collect()
+    scan(vault).into_iter().filter(|(key, row)| pick(&key.table) || pick(&row.kind)).map(|(key, _)| key).collect()
 }
 
 /// The pack's own row of the catalogue, with the stored row it was read from.
@@ -101,6 +101,7 @@ fn the_pack_installs_with_no_body_its_kinds_keys_and_files_are_in_force_pinned_b
     let mut vault = opened();
     let of_people = |table: &Name| table.as_str().starts_with("people.");
     let (due_before, people_before) = (keys_where(&mut vault, |t| *t == core_schedule::TABLE_DUE), keys_where(&mut vault, of_people));
+    assert!(!people_before.is_empty(), "the scan sees the vault's people (the Owner's own row) before the install");
     let rows_before: Vec<RowKey> = scan(&mut vault).into_iter().map(|(key, _)| key).collect();
     let install = vault.install(&declaration());
     assert!(install.refused.is_empty(), "the install refused nothing: {:?}", install.refused);

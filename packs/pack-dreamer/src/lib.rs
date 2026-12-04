@@ -289,7 +289,7 @@ pub mod agent {
     /// Every verb a file of the pack tells the Dreamer to call, with the power it is called under and where its owner
     /// publishes it. A power of a pack's verb is the verb's own name; the core's verbs sit under the core's powers.
     /// The Dreamer's Grant is the powers of this list and no other: it holds no power to delete, to erase or to send.
-    pub const CALLS: [(&str, &str, &str); 31] = [
+    pub const CALLS: [(&str, &str, &str); 32] = [
         ("setting.read", "memory.read", "the core's Setting verbs"),
         ("memory.search", "memory.read", "the core's Memory verbs"),
         ("memory.read_row", "memory.read", "the core's Memory verbs"),
@@ -314,6 +314,7 @@ pub mod agent {
         ("notes.create", "notes.create", "notes' published names"),
         ("tasks.list", "tasks.list", "tasks' published names"),
         ("tasks.get", "tasks.get", "tasks' published names"),
+        ("tasks.finish", "tasks.finish", "tasks' published names"),
         ("commitments.get_due", "commitments.get_due", "commitments' published names"),
         // NAMES[memory-consolidation]: no names page yet; these are the verbs its brief's section 2 declares.
         ("consolidate.settle", "consolidate.settle", "memory-consolidation's brief, section 2"),

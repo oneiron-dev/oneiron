@@ -56,13 +56,6 @@ pub struct ModelRow {
     pub sampler: Sampler,
 }
 
-impl ModelRow {
-    /// The output limit of one call: the thought budget and the room for the answer.
-    pub fn output_tokens(&self) -> u32 {
-        self.thought_budget_tokens + self.answer_tokens
-    }
-}
-
 /// The one table: one row for each position of the switch, in the order of the positions.
 pub static TABLE: [ModelRow; 2] = [
     ModelRow {

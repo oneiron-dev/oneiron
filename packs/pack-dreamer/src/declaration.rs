@@ -103,7 +103,9 @@ fn declared_keys() -> Vec<KeyDecl> {
         name(keys::CLEANUP_MODE, cleanup_modes::ACT_AND_REPORT),
         KeyDecl::new(keys::CLEANUP_AGE, ages.clone(), ages, CompareRule::NotComparable),
         KeyDecl::new(keys::SUGGEST_ON, Value::Bool(true), Value::Bool(false), CompareRule::FalseIsStricter),
-        name(keys::RESIDENT_DREAMING, resident_dreaming::OWN_MODEL).at(&[PlaceKind::Vault, PlaceKind::Person]),
+        // Today's value: a definition that names no mode dreams on the vault weaver's model and window (old
+        // `agent_def/types.rs`, `dreaming_mode`: an absent mode reads as "inherit").
+        name(keys::RESIDENT_DREAMING, resident_dreaming::DREAMERS_MODEL).at(&[PlaceKind::Vault, PlaceKind::Person]),
         // CHOICE[R1-KEYS]: three intervals of a follow-up and two bounds of a reminder, with the old values.
         // The longer is the stricter, and an unreadable row reads as "never" (old `human_task/setting_keys.rs`).
         interval(keys::FOLLOWUP_REMINDER_AFTER_MS, DAY_MS),
