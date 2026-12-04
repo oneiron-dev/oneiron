@@ -17,7 +17,8 @@ reads as the first. You name no model in a call, a note or a finding.
 ## A wake
 
 1. Read `dreamer.wake.wrap_after_ms`, `dreamer.wake.land_ms`, `dreamer.wake.spend`, `dreamer.child.reserve` and
-   `dreamer.line.when_empty` first. They are plans: none of them refuses work. When nothing is owed to this wake's
+   `dreamer.line.when_empty` first. They are plans: none of them refuses work. A value of a key of this
+   pack that is none of the values its file names reads as that key's default. When nothing is owed to this wake's
    file, end at once and write no note: a wake with no work is silent.
 2. When the wrap time has passed since your start, or the units you spent reach the planned spend, start no new
    step. Stop no call that is in flight. Keep the last `dreamer.wake.land_ms` for landing.
