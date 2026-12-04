@@ -21,7 +21,7 @@
 //! counts its fuel), or keep a guest past the end of its program.
 
 use crate::child::FENCE_NOT_PROVED;
-use core_base::register::Name;
+use core_base::register::{Name, Refusal};
 use core_pack_api::runner::{IMPORT_NOT_NAMED, STEP_NOT_WAITING};
 use core_pack_api::{ContentHash, ImportAnswer, RunnerDrop, RunnerInstance, RunnerResume, RunnerStart, RunnerStep};
 use std::collections::BTreeMap;
@@ -32,6 +32,8 @@ use std::time::{Duration, Instant};
 pub const GUEST_NOT_PINNED: Name = Name::new("host.guest_not_pinned");
 /// A start names a handle under which another act's guest waits: refused, that guest untouched.
 pub const HANDLE_NOT_YOURS: Name = Name::new("host.runner_handle_not_yours");
+/// The names of the host's native fences begin so; no interpreter is registered under one.
+const NATIVE_FENCES: &str = "host.fence.";
 
 /// The act a guest belongs to, as the Gate binds it (its caller, pin, place and try): opaque to the runner, which
 /// only compares it. Only the act that started a guest resumes or drops it.
@@ -70,8 +72,9 @@ pub trait InProgramGuest: Send {
 
 /// An interpreter compiled into this build: a fence of its own name.
 pub trait InProgramFence: Send + Sync {
-    /// A guest of `code` with `input`; the word when the code is no program of this interpreter.
-    fn load(&self, code: &[u8], input: &[u8]) -> Result<Box<dyn InProgramGuest>, Name>;
+    /// A guest of `code` with `input`; the word when the code is no program of this interpreter. The load is part of
+    /// the first step: it spends `fuel` (what is left is the first step's) and counts in that step's time.
+    fn load(&self, code: &[u8], input: &[u8], fuel: &mut u64) -> Result<Box<dyn InProgramGuest>, Name>;
 }
 
 /// A guest that waits on an import.
@@ -93,9 +96,15 @@ pub struct Runner {
 }
 
 impl Runner {
-    /// A runner with these interpreters, each under the name of its fence.
-    pub fn new(fences: Vec<(Name, Arc<dyn InProgramFence>)>) -> Runner {
-        Runner { fences: fences.into_iter().collect(), waiting: BTreeMap::new() }
+    /// A runner with these interpreters, each under the name of its fence. A name under `host.fence.` is the host's
+    /// own native fences' ([`crate::child::Fence`]): an interpreter under one is refused, so a start naming a native
+    /// fence never reaches an interpreter (no native fence runs a guest of this port: it cannot hold the guest to
+    /// the port's import-only clock and random numbers).
+    pub fn new(fences: Vec<(Name, Arc<dyn InProgramFence>)>) -> Result<Runner, Refusal> {
+        if let Some((name, _)) = fences.iter().find(|(name, _)| name.as_str().starts_with(NATIVE_FENCES)) {
+            return Err(Refusal::new(FENCE_NOT_PROVED, format!("{name} is the name of a native fence of the host's, not an interpreter's")));
+        }
+        Ok(Runner { fences: fences.into_iter().collect(), waiting: BTreeMap::new() })
     }
 
     /// The first step of a guest under `instance`, the handle the act drew; `code` is the code the act read, and
@@ -111,8 +120,13 @@ impl Runner {
         if ContentHash::of(code) != start.guest {
             return RunnerStep::Trapped { word: GUEST_NOT_PINNED };
         }
-        match fence.load(code, &start.input) {
-            Ok(guest) => self.run(instance, Waiting { caller, imports: start.imports.clone(), guest, waits: None, asked: 0 }, None, budget),
+        // The load is the first step's: its time and its fuel count from here.
+        let (started, mut fuel) = (Instant::now(), budget.fuel);
+        match fence.load(code, &start.input, &mut fuel) {
+            Ok(guest) => {
+                let waiting = Waiting { caller, imports: start.imports.clone(), guest, waits: None, asked: 0 };
+                self.run(instance, waiting, None, (started, fuel), budget)
+            }
             Err(word) => RunnerStep::Trapped { word },
         }
     }
@@ -123,7 +137,9 @@ impl Runner {
     pub fn resume(&mut self, caller: Caller, resume: &RunnerResume, budget: &RunnerBudget) -> RunnerStep {
         let answers = |w: &Waiting| w.caller == caller && w.waits.as_ref().is_some_and(|waits| resume.answers(waits));
         match self.waiting.remove(&resume.instance) {
-            Some(waiting) if answers(&waiting) => self.run(resume.instance, waiting, Some(resume.import_answer.clone()), budget),
+            Some(waiting) if answers(&waiting) => {
+                self.run(resume.instance, waiting, Some(resume.import_answer.clone()), (Instant::now(), budget.fuel), budget)
+            }
             Some(waiting) => {
                 self.waiting.insert(resume.instance, waiting);
                 RunnerStep::Trapped { word: STEP_NOT_WAITING }
@@ -144,8 +160,8 @@ impl Runner {
         self.waiting.len()
     }
 
-    fn run(&mut self, instance: RunnerInstance, mut waiting: Waiting, answer: Option<ImportAnswer>, budget: &RunnerBudget) -> RunnerStep {
-        let (started, mut fuel) = (Instant::now(), budget.fuel);
+    /// One step of `waiting`, begun at `started` with `fuel` left of the step's budget.
+    fn run(&mut self, instance: RunnerInstance, mut waiting: Waiting, answer: Option<ImportAnswer>, (started, mut fuel): (Instant, u64), budget: &RunnerBudget) -> RunnerStep {
         let step = waiting.guest.step(answer, &mut fuel);
         let out_of_budget = RunnerStep::OutOfBudget { setting: budget.setting.clone() };
         if started.elapsed() > budget.step {

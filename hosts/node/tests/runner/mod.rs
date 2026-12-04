@@ -5,7 +5,7 @@
 use core_base::register::Name;
 use core_pack_api::runner::{IMPORT_NOT_NAMED, STEP_NOT_WAITING};
 use core_pack_api::{ContentHash, ImportAnswer, RunnerDrop, RunnerInstance, RunnerResume, RunnerStart, RunnerStep};
-use host_node::child::FENCE_NOT_PROVED;
+use host_node::child::{FENCE_NOT_PROVED, LANDLOCK_FENCE, PROCESS_FENCE};
 use host_node::runner::{Caller, GUEST_NOT_PINNED, GuestStep, HANDLE_NOT_YOURS, InProgramFence, InProgramGuest, Runner, RunnerBudget};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -60,16 +60,21 @@ struct LinesFence {
 }
 
 impl InProgramFence for LinesFence {
-    fn load(&self, code: &[u8], input: &[u8]) -> Result<Box<dyn InProgramGuest>, Name> {
+    /// The load spends one unit of fuel per line, and outlasts a step's time when the code begins `load slowly`.
+    fn load(&self, code: &[u8], input: &[u8], fuel: &mut u64) -> Result<Box<dyn InProgramGuest>, Name> {
         self.loaded.fetch_add(1, Ordering::SeqCst);
         let text = std::str::from_utf8(code).map_err(|_| Name::new("test.not_a_program"))?;
+        *fuel = fuel.saturating_sub(text.lines().count() as u64);
+        if text.starts_with("load slowly") {
+            std::thread::sleep(Duration::from_millis(60));
+        }
         Ok(Box::new(Lines { ops: text.lines().map(str::to_string).collect(), at: 0, value: input.to_vec() }))
     }
 }
 
 fn runner() -> (Runner, Arc<LinesFence>) {
     let fence = Arc::new(LinesFence::default());
-    (Runner::new(vec![(LINES, fence.clone())]), fence)
+    (Runner::new(vec![(LINES, fence.clone())]).expect("an interpreter under a name of its own"), fence)
 }
 
 fn budget(fuel: u64) -> RunnerBudget {
@@ -180,4 +185,31 @@ fn a_fence_not_proved_here_or_code_not_pinned_runs_nothing() {
     assert_eq!(runner.start(A, handle(1), &start("done", &[]), b"trap", &budget(100)), RunnerStep::Trapped { word: GUEST_NOT_PINNED });
     assert_eq!(fence.loaded.load(Ordering::SeqCst), 0);
     assert_eq!(runner.start(A, handle(1), &start("done", &[]), b"done", &budget(100)), RunnerStep::Done { output: b"query".to_vec() });
+}
+
+/// The door of the load: the interpreter's load of the guest's code and input is inside the first step's time and
+/// fuel, so a load past either is out of budget and no step of that guest is accepted.
+#[test]
+fn a_load_past_the_first_steps_time_or_fuel_is_out_of_budget() {
+    let (mut runner, _) = runner();
+    let out = RunnerStep::OutOfBudget { setting: BUDGET_SETTING };
+    let slow = "load slowly\ndone";
+    let late = RunnerBudget { step: Duration::from_millis(30), ..budget(100) };
+    assert_eq!(runner.start(A, handle(1), &start(slow, &[]), slow.as_bytes(), &late), out);
+    let heavy = "done\n".repeat(50);
+    assert_eq!(runner.start(A, handle(2), &start(&heavy, &[]), heavy.as_bytes(), &budget(20)), out);
+    assert_eq!(runner.start(A, handle(3), &start(&heavy, &[]), heavy.as_bytes(), &budget(100)), RunnerStep::Done { output: b"query".to_vec() });
+    assert_eq!(runner.waiting(), 0);
+}
+
+/// The door of a native fence's name: an interpreter registered under a name of the host's own fences (every name
+/// under `host.fence.`) is refused when the runner is made, so a start that names a native fence never reaches an
+/// interpreter that only calls itself one.
+#[test]
+fn an_interpreter_cannot_take_the_name_of_a_native_fence() {
+    for name in [LANDLOCK_FENCE, PROCESS_FENCE, Name::new("host.fence.another")] {
+        let interpreter: Arc<dyn InProgramFence> = Arc::new(LinesFence::default());
+        let refused = Runner::new(vec![(LINES, interpreter.clone()), (name.clone(), interpreter)]).err().expect("refused");
+        assert!(refused.word == FENCE_NOT_PROVED && refused.why.contains(name.as_str()), "{refused:?}");
+    }
 }
