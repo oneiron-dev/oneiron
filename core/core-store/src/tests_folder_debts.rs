@@ -377,3 +377,25 @@ fn g38_a_tree_over_the_walks_bound_proves_nothing() {
     std::fs::write(deep.join("copy.txt"), b"bytes of a").unwrap();
     assert!(w.folder_copies_of(&key("src-a")).is_err(), "a walk cut at its bound proved no copy");
 }
+
+/// The door of a save made while an erase is still owed: it may stage the copy the failed reach
+/// left, but no commit binds those erased bytes from it, before or after the debt is paid.
+#[test]
+fn g38_a_save_made_while_an_erase_is_owed_binds_nothing_erased() {
+    let dir = tempfile::tempdir().unwrap();
+    let fk = Arc::new(FileKey::generate());
+    let (files, _store, mut w) = crate::tests_folder::open_cut(dir.path(), &fk, false);
+    let (l, place, a) = laid(&mut w);
+    std::fs::copy(place.join("a.txt"), place.join("copy.txt")).unwrap();
+    files.cut.store(true, Ordering::SeqCst);
+    ops(&mut w, vec![Op::Delete { key: key("src-a") }]).unwrap();
+    assert!(place.join("copy.txt").exists(), "the reach was cut");
+    let saved = w.collect_folder(&l).unwrap();
+    assert!(saved.staged.iter().any(|e| e.hash == a.hash), "the save staged the copy the cut left");
+    let late = ops(&mut w, vec![Op::UseBlobFor { key: key("area"), hash: a.hash }]);
+    assert!(late.is_err(), "erased bytes bound from a save made while the erase is owed: {late:?}");
+    files.cut.store(false, Ordering::SeqCst);
+    w.finish_owed_folders().unwrap();
+    let later = ops(&mut w, vec![Op::UseBlobFor { key: key("area"), hash: a.hash }]);
+    assert!(later.is_err(), "erased bytes bound once the debt was paid: {later:?}");
+}

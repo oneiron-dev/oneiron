@@ -581,8 +581,13 @@ impl WriteHandle {
         inner.engine.seam().alive()?;
         STORE_LIFE.go(StoreState::Open, StoreMove::ApplyAChange, StoreState::Open)?;
         let current = hold(&inner.state).clone();
-        // Bytes whose save staging an erase took back bind only under an act's own staging (need G38).
-        let staged = |h: &BlobHash| inner.engine.has_blob(h) && (!self.folder_bytes.revoked.contains(h) || self.open_stagings.contains_key(h));
+        // Bytes whose save staging an erase took back, or that an unpaid erase debt names, bind only
+        // under an act's own staging (need G38): a save made while the debt is owed brings nothing back.
+        let staged = |h: &BlobHash| {
+            inner.engine.has_blob(h)
+                && (self.open_stagings.contains_key(h)
+                    || (!self.folder_bytes.revoked.contains(h) && !self.folder_bytes.erased_owed.values().any(|owed| owed.contains(h))))
+        };
         let built = match current.build(&change, &staged, self.relaxed) {
             Ok(built) => built,
             Err(refusal) => {
