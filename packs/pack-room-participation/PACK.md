@@ -14,11 +14,12 @@ itself: the person who said yes calls Scope's add as themselves.
 For an agent that speaks in a room:
 - Before you answer a turn, call `room.claim` with the turn. The answer is the `once_for` your post must carry.
   `room.line_held` means another agent holds the line of that turn: wait, or stay silent.
+  You call it as yourself: a call that names another agent is refused (`room.not_the_actor`). A post that carries
+  no `once_for` is skipped while `room.claim_before_speaking` is on.
 - When you have answered, or decided to stay silent, call `room.release`. Silence is a valid end.
 - To come into a thread you are not part of, post a card with `room.offer.post`: one line of what you offer. People
   of the room answer it; a card nobody engages with ages out and can be reopened.
 - `room.who` says who holds the line of which turn, the open cards, and the recent human turns with no answer.
 
-Settings (all normal): `room.posture` (`chime`, `asked_only`, `silent`), `room.bar`, `room.unnamed_wake`
-(`host_then_companion`, `nobody`, `always_someone`), `room.host`, `room.offer.idle_after`, `room.nudge_after`,
+Settings (all normal): `room.posture` (`chime`, `asked_only`, `silent`), `room.bar`, `room.offer.idle_after`,
 `room.who.turns_max`, `room.claim_before_speaking`.
