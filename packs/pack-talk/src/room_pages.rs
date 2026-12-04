@@ -7,8 +7,6 @@ use core_pack_api::base::Id;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-/// The most turns one page of a room serves; a larger ask is served this many, the rest through the page's cursor.
-pub const ROOM_PAGE_ROWS_MAX: usize = 256;
 /// The rows one room thread list renders at most.
 pub const THREAD_LIST_ROWS: usize = 64;
 
@@ -136,7 +134,7 @@ mod tests {
         assert_eq!(served_page_rows(Some(10_000), 256, 256), Ok(256));
         assert_eq!(served_page_rows(None, 256, 64), Ok(64));
         assert_eq!(served_page_rows(Some(5), 256, 0), Ok(1));
-        assert_eq!(served_page_rows(None, ROOM_PAGE_ROWS_MAX, ROOM_PAGE_ROWS_MAX as i64), Ok(256));
+        assert_eq!(served_page_rows(None, 256, 256), Ok(256));
     }
 
     #[test]

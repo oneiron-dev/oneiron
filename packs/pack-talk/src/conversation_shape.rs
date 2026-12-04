@@ -93,7 +93,7 @@ impl ShapeRefused {
             Self::ThreadContinuationOffThread => "thread continuations must use reply_in_thread",
             Self::SubSessionRootOffAnchor => "sub-session root must continue its spawning turn",
             Self::ParentRequired => "nonempty conversation requires a Parent",
-            Self::TooManyRecords => "the conversation holds more records than one shape is built from",
+            Self::TooManyRecords => "the conversation holds more records than one shape is built from (the ceiling in code SHAPE_RECORDS_MAX, 1000000)",
             Self::BranchOtherSession => "branch anchor belongs to another session",
             Self::SpanHasForks => "branch span requires no forks",
             Self::SpanAnchorNotAncestor => "branch span anchor is not an ancestor",

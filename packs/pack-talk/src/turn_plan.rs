@@ -10,7 +10,7 @@ use crate::conversation_shape::{AppendAsk, ConversationShape, SessionPlacement, 
 use crate::forms::{Addressed, AskAgain, AskHow, End, Message, OnceFor, OnceScope, PartArgs, Turn, TurnPlacing};
 use crate::stream_text::split_text;
 use crate::turn_messages::{MessageJoin, MessageRefused, check_message_joins_turn};
-use crate::{receipts, words};
+use crate::{keys, receipts, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
@@ -69,6 +69,39 @@ pub struct Limits {
     pub split_at: usize,
     /// `talk.session.idle_after`, in milliseconds.
     pub session_idle_after_ms: u64,
+    pub ceilings: Ceilings,
+}
+
+/// The values of the two keys that bound the counts a caller chooses in one post.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ceilings {
+    /// `talk.turn.addressed_max`.
+    pub addressed_max: usize,
+    /// `talk.turn.parts_max`.
+    pub parts_max: usize,
+}
+
+/// The stream whose saved text a post writes, as the act that ends it read its row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StreamRead {
+    pub writer: Id,
+    pub stream: Id,
+    /// The version of the stream's row at that reading.
+    pub version: Id,
+}
+
+/// A row the batch of a plan expects exactly as the plan read it: of two acts that planned from one reading, the
+/// Store commits one and answers the other stale.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExpectedRow {
+    /// The stream's row at the version its end read: two finishes, or a finish and the idle firing, write one turn.
+    Stream(StreamRead),
+    /// This machine's head is still the one the plan read: of two posts on one head that both planned to move it,
+    /// one commits; the other is planned again and lands as a second child that moves nothing.
+    Head { read: Option<Id> },
+    /// The turn a post goes on with still ends in the message the writer read (`None`: it held none), so two posts
+    /// that continue one turn never take the same order.
+    LastMessage { turn: Id, last: Option<Id> },
 }
 
 /// A write of a turn, as the plan reads it.
@@ -85,6 +118,8 @@ pub struct PostAsk {
     pub asks_again: Option<AskAgain>,
     /// A stream's end and a request turn may hold no text; a post by hand may not.
     pub may_be_empty: bool,
+    /// Set by a stream's end: the stream's row as that act read it.
+    pub from_stream: Option<StreamRead>,
 }
 
 /// One message a plan writes: its id, its row and its text.
@@ -122,6 +157,8 @@ pub struct PostPlan {
     /// `talk.line`: the trunk turn whose thread gained this turn (its count and last time are made again).
     pub thread_gained: Option<Id>,
     pub expects_no_answer: Vec<OnceKey>,
+    /// The rows the batch expects as this plan read them.
+    pub expects_rows: Vec<ExpectedRow>,
     /// The word the receipt ends in.
     pub word: Name,
 }
@@ -136,7 +173,8 @@ pub enum PlanRefused {
     Shape(ShapeRefused),
     Message(MessageRefused),
     Quote(&'static str),
-    TooMany(&'static str),
+    /// A count over the value of a Setting: the key that would let the act through, its value, what is counted.
+    TooMany { key: Name, most: usize, what: &'static str },
 }
 
 impl PlanRefused {
@@ -149,15 +187,16 @@ impl PlanRefused {
             PlanRefused::AlreadyAnswered { .. } => words::ALREADY_ANSWERED,
             PlanRefused::Shape(_) => words::SHAPE_REFUSED,
             PlanRefused::Quote(_) => words::QUOTE_REFUSED,
-            PlanRefused::TooMany(_) => words::TOO_MANY,
+            PlanRefused::TooMany { .. } => words::TOO_MANY,
         }
     }
     /// The refusal's text. For `talk.already_answered` the first answer's id is the text after the last space.
     pub fn reason(&self) -> String {
         match self {
             PlanRefused::NothingToPost => "a post holds at least one part with text".into(),
-            PlanRefused::Link(why) | PlanRefused::Quote(why) | PlanRefused::TooMany(why) => (*why).into(),
-            PlanRefused::NotInRoom(person) => format!("not on the roster of the room: {}", person.to_hex()),
+            PlanRefused::Link(why) | PlanRefused::Quote(why) => (*why).into(),
+            PlanRefused::TooMany { key, most, what } => format!("{what} at most {most}: the Setting {key} holds that number"),
+            PlanRefused::NotInRoom(person) => format!("a person addressed by id is not on the roster of the room: {}", person.to_hex()),
             PlanRefused::AlreadyAnswered { first } => format!("the turn already has its one answer: {}", first.to_hex()),
             PlanRefused::Shape(refused) => refused.reason().into(),
             PlanRefused::Message(refused) => refused.reason().into(),
@@ -165,20 +204,14 @@ impl PlanRefused {
     }
 }
 
-/// Ceilings in code on the counts a caller chooses. They keep the process alive and are no policy: no room holds
-/// so many people, and a turn of so many parts is posted as a stream.
-pub const ADDRESSED_MAX: usize = 4_096;
-pub const PARTS_MAX: usize = 4_096;
-/// The most parts one stream saves: its end reads every part in one act.
-pub const STREAM_PARTS_MAX: u32 = 1 << 20;
-
-/// The checks of a post that need no stored row: the body runs them before anything is read.
-pub fn check_ask(placing: &TurnPlacing, parts: &[PartArgs], may_be_empty: bool) -> Result<(), PlanRefused> {
-    if placing.addressed.len() > ADDRESSED_MAX {
-        return Err(PlanRefused::TooMany("a turn addresses at most 4096 people (the ceiling ADDRESSED_MAX)"));
+/// The checks of a post that need no stored row: the body runs them before anything is read. A count over a
+/// ceiling is refused with the key that holds the ceiling.
+pub fn check_ask(placing: &TurnPlacing, parts: &[PartArgs], may_be_empty: bool, ceilings: Ceilings) -> Result<(), PlanRefused> {
+    if placing.addressed.len() > ceilings.addressed_max {
+        return Err(PlanRefused::TooMany { key: keys::TURN_ADDRESSED_MAX, most: ceilings.addressed_max, what: "a turn addresses" });
     }
-    if parts.len() > PARTS_MAX {
-        return Err(PlanRefused::TooMany("a post holds at most 4096 parts (the ceiling PARTS_MAX)"));
+    if parts.len() > ceilings.parts_max {
+        return Err(PlanRefused::TooMany { key: keys::TURN_PARTS_MAX, most: ceilings.parts_max, what: "the parts of one post are" });
     }
     if placing.continues.is_some() && placing.regenerates.is_some() {
         return Err(PlanRefused::Link("a post goes on with a turn or makes one again, not both"));
@@ -298,13 +331,14 @@ fn check_quotes(ask: &PostAsk, standing: &Standing, shape: &ConversationShape) -
 }
 
 /// The plan of one post: every check in order, then every row it writes. `standing` is read as it stood at the
-/// act's moment; the batch that carries the plan expects the head it read and no row under `expects_no_answer`.
+/// act's moment; the batch that carries the plan expects every row of `expects_rows` as it was read (the head it
+/// moves, the stream it ends, the last message of a turn it goes on with) and no row under `expects_no_answer`.
 pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<PostPlan, PlanRefused> {
-    check_ask(&ask.placing, &ask.parts, ask.may_be_empty)?;
+    check_ask(&ask.placing, &ask.parts, ask.may_be_empty, limits.ceilings)?;
     let placing = &ask.placing;
-    if !standing.roster.iter().any(|member| member.person == ask.writer) {
-        return Err(PlanRefused::NotInRoom(ask.writer));
-    }
+    // The plan judges no permission: the Gate judged the writer's power at the room's place, and Scope narrows what
+    // the act reads. The roster is read for the people ADDRESSED alone.
+    let mut expects_rows: Vec<ExpectedRow> = ask.from_stream.map(ExpectedRow::Stream).into_iter().collect();
     let addressed_to = resolve_addressed(&standing.roster, &placing.addressed)?;
     let shape = shape_of(standing)?;
     check_quotes(ask, standing, &shape)?;
@@ -322,13 +356,21 @@ pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<P
             let join = MessageJoin { writer: ask.writer, turn: turn.id, turn_author: Some(turn.row.author), parent_turn: message.row.parent.map(|_| Some(turn.id)), order: message.row.order };
             check_message_joins_turn(&join, &held).map_err(PlanRefused::Message)?;
         }
-        return Ok(PostPlan { turn: turn.id, new_turn: None, messages, session: turn.row.session, session_opens: false, conversation_opens: false, head: standing.head, head_moved: false, main_child: None, thread_gained: None, expects_no_answer: Vec::new(), word: receipts::CONTINUED });
+        expects_rows.push(ExpectedRow::LastMessage { turn: turn.id, last: turn.messages.last().copied() });
+        return Ok(PostPlan { turn: turn.id, new_turn: None, messages, session: turn.row.session, session_opens: false, conversation_opens: false, head: standing.head, head_moved: false, main_child: None, thread_gained: None, expects_no_answer: Vec::new(), expects_rows, word: receipts::CONTINUED });
     }
 
     if let Some(old) = placing.regenerates {
         // TALK-I7: a retry never replaces. The old turn stays; only its own author makes it again.
-        if standing_turn(standing, old, "regenerates names no turn of this room")?.row.author != ask.writer {
+        let old = standing_turn(standing, old, "regenerates names no turn of this room")?;
+        if old.row.author != ask.writer {
             return Err(PlanRefused::Link("a turn is made again by its own author"));
+        }
+        // Kept from the old turn actions: on the trunk the new turn is a sibling of the old one at ITS parent; in a
+        // thread it hangs off the old turn, in that thread.
+        let (parent, thread) = if old.row.thread.is_some() { (Some(old.id), old.row.thread) } else { (old.row.follows, None) };
+        if placing.head != parent || placing.thread != thread {
+            return Err(PlanRefused::Link("a turn made again follows the old turn's parent (in a thread: the old turn, in its thread)"));
         }
     }
     let mut expects_no_answer = Vec::new();
@@ -360,9 +402,14 @@ pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<P
     };
     // TALK-I2: the trunk's head moves only from the head the writer read, and a thread never moves it. A post on
     // an older head is a second child of that turn (TALK-I1) and moves nothing.
-    let advance = placing.thread.is_none() && placing.head == standing.head;
+    // Kept from the old turn actions: a retry's turn and a request to go on or to make again leave the head where
+    // it is; the reader moves it with `talk.head.move`.
+    let advance = placing.thread.is_none() && placing.head == standing.head && placing.regenerates.is_none() && ask.asks_again.is_none();
     let append = AppendAsk { id: turn, parent: placing.head, thread: placing.thread.is_some(), advance, head: standing.head, placement: Some(SessionPlacement::Ordinary { session }) };
     let appended = shape.plan_append(&append).map_err(PlanRefused::Shape)?;
+    if advance {
+        expects_rows.push(ExpectedRow::Head { read: standing.head });
+    }
     let messages = plan_messages(ask, turn, 0, None, limits.split_at);
     let row = Turn {
         room: placing.room,
@@ -388,7 +435,7 @@ pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<P
     } else {
         receipts::POSTED
     };
-    Ok(PostPlan { turn, new_turn: Some(row), messages, session, session_opens, conversation_opens: standing.turns.is_empty(), head: appended.head, head_moved: advance, main_child: appended.mark, thread_gained: placing.thread, expects_no_answer, word })
+    Ok(PostPlan { turn, new_turn: Some(row), messages, session, session_opens, conversation_opens: standing.turns.is_empty(), head: appended.head, head_moved: advance, main_child: appended.mark, thread_gained: placing.thread, expects_no_answer, expects_rows, word })
 }
 
 /// What `talk.head.move` writes: this machine's head, and the main child of each parent on the way to it
@@ -414,7 +461,8 @@ pub fn plan_head_move(standing: &Standing, from: Option<Id>, to: Id) -> Result<H
 }
 
 /// The request turn of `talk.turn.ask_again`: no text; it follows the head the caller's machine reads, sits in
-/// the old turn's thread and addresses the old turn's author. It calls nobody: the author's seat hears it.
+/// the old turn's thread and addresses the old turn's author. It calls nobody: the author's seat hears it. It
+/// moves no head (the old turn actions queued an attempt and left the head where it was).
 pub fn ask_again(standing: &Standing, writer: Id, at: Moment, act: Id, room: Id, ask: AskAgain) -> Result<PostAsk, PlanRefused> {
     let old = standing_turn(standing, ask.turn, "ask_again names no turn of this room")?;
     // Kept from the old turn actions: the turn holds a reply (a request turn holds none), and only an incomplete
@@ -437,5 +485,5 @@ pub fn ask_again(standing: &Standing, writer: Id, at: Moment, act: Id, room: Id,
         regenerates: None,
         started_session: None,
     };
-    Ok(PostAsk { writer, at, act, placing, parts: Vec::new(), end: End::Complete, asks_again: Some(ask), may_be_empty: true })
+    Ok(PostAsk { writer, at, act, placing, parts: Vec::new(), end: End::Complete, asks_again: Some(ask), may_be_empty: true, from_stream: None })
 }

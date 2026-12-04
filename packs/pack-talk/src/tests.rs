@@ -4,14 +4,15 @@
 
 use crate::forms::{Addressed, AskAgain, AskHow, End, OnceFor, OnceScope, PartArgs, QuoteArgs, TurnPlacing};
 use crate::room_pages::{RoomCursor, rows_after};
-use crate::turn_plan::{Limits, PlanRefused, PostAsk, PostPlan, Quotable, RosterMember, Standing, StandingTurn, ask_again, plan_head_move, plan_post, resolve_addressed};
+use crate::turn_plan::{Ceilings, ExpectedRow, Limits, PlanRefused, PostAsk, PostPlan, Quotable, RosterMember, Standing, StandingTurn, StreamRead, ask_again, plan_head_move, plan_post, resolve_addressed};
 use crate::{declaration, keys, kinds, receipts, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::scope::Moment;
 use proptest::prelude::*;
 
 const TEST: Purpose = Purpose::new("talk.plan_test");
-const LIMITS: Limits = Limits { split_at: 1_048_576, session_idle_after_ms: 1_200_000 };
+const CEILINGS: Ceilings = Ceilings { addressed_max: 4_096, parts_max: 4_096 };
+const LIMITS: Limits = Limits { split_at: 1_048_576, session_idle_after_ms: 1_200_000, ceilings: CEILINGS };
 
 fn id(n: u64) -> Id {
     Id::of(TEST, &[&n.to_be_bytes()])
@@ -28,7 +29,7 @@ fn placing(head: Option<Id>) -> TurnPlacing {
 }
 
 fn ask(writer: u64, act: u64, at: u64, placing: TurnPlacing, text: &str) -> PostAsk {
-    PostAsk { writer: id(writer), at: Moment(at), act: id(1_000 + act), placing, parts: vec![PartArgs { text: text.to_string(), quote: None }], end: End::Complete, asks_again: None, may_be_empty: false }
+    PostAsk { writer: id(writer), at: Moment(at), act: id(1_000 + act), placing, parts: vec![PartArgs { text: text.to_string(), quote: None }], end: End::Complete, asks_again: None, may_be_empty: false, from_stream: None }
 }
 
 /// What stands after a plan is written: the test's stand-in for the commit, which the keeper's run makes real.
@@ -67,14 +68,20 @@ fn it_declares_none_of_the_cores_four_kinds_and_every_key_is_normal_at_todays_va
     let declared: Vec<_> = d.kinds.iter().map(|kind| kind.name.clone()).collect();
     assert_eq!(declared, [kinds::STREAM, kinds::STREAM_PART], "a kind is declared with the code that writes it");
     assert!(d.hears.is_empty() && d.hooks.is_empty() && d.ports_offered.is_empty());
-    assert!(d.keys.iter().all(|key| key.set_by != core_pack_api::decls::setting::SetBy::Risky), "the seven keys are NORMAL");
+    assert!(d.keys.iter().all(|key| key.set_by != core_pack_api::decls::setting::SetBy::Risky), "every key is NORMAL");
     let int = |name| d.keys.iter().find(|key| key.name == name).map(|key| key.default.clone());
     use core_pack_api::decls::setting::Value::{Int, Name};
     assert_eq!(
         [keys::SESSION_IDLE_AFTER, keys::STREAM_IDLE_AFTER, keys::MESSAGE_SPLIT_AT, keys::THREAD_FRESH_FOR, keys::REPLY_STRIPS_PAGE_MAX, keys::READ_TURN_MODELS_MAX].map(int),
         [1200, 30, 1_048_576, 604_800, 256, 256].map(|n| Some(Int(n)))
     );
-    assert_eq!((int(keys::STREAM_DEFAULT), d.keys.len()), (Some(Name(crate::STREAM_WHOLE)), 7));
+    // The four ceilings are keys at today's numbers (the old constants in code), and a smaller value is stricter.
+    assert_eq!([keys::TURN_ADDRESSED_MAX, keys::TURN_PARTS_MAX, keys::STREAM_PARTS_MAX, keys::READ_ROOM_PAGE_MAX].map(int), [4_096, 4_096, 1_048_576, 256].map(|n| Some(Int(n))));
+    assert_eq!((int(keys::STREAM_DEFAULT), d.keys.len()), (Some(Name(crate::STREAM_WHOLE)), 11));
+    // The people of the room see what a post, a stream and an origin link write; every other verb shows to its caller.
+    let shown: Vec<_> = d.verbs.iter().filter(|verb| verb.shows_to == core_pack_api::ShownTo::Input { people: true, contacts: true }).map(|verb| verb.name.clone()).collect();
+    assert_eq!(shown, [verbs::TURN_POST, verbs::STREAM_BEGIN, verbs::ROOM_LINK_ORIGIN]);
+    assert_eq!(d.verbs.iter().filter(|verb| verb.shows_to == core_pack_api::ShownTo::Caller).count(), d.verbs.len() - 3);
     assert_ne!(crate::STREAM_WHOLE, crate::STREAM_PARTS);
     // The one job is the deadline of one stream; only `talk.head.move` names an undo, itself.
     assert!(d.jobs.len() == 1 && d.jobs[0].name == verbs::STREAM_END_IDLE);
@@ -94,6 +101,9 @@ proptest! {
         let one = posted(&mut standing, &ask(1, 1, first_at, placing(Some(root.turn)), "one answer"));
         let two = posted(&mut standing, &ask(2, 2, second_at, placing(Some(root.turn)), "another answer"));
         prop_assert!(one.head_moved && !two.head_moved, "the head moves only from the head the writer read");
+        // The move is a value of the plan: the batch expects the head the plan read. Two posts planned from ONE
+        // reading of that head both carry it, the Store commits one, and the other is planned again as `two` is.
+        prop_assert_eq!((&one.expects_rows, &two.expects_rows), (&vec![ExpectedRow::Head { read: Some(root.turn) }], &Vec::new()));
         prop_assert_eq!((standing.head, one.main_child, two.main_child), (Some(one.turn), Some((root.turn, one.turn)), None));
         prop_assert_eq!(two.new_turn.as_ref().and_then(|turn| turn.follows), Some(root.turn), "a second child of the same parent: no text is copied");
         let mut by_time: Vec<_> = standing.turns.iter().map(|turn| RoomCursor { at: turn.row.at.0, turn: turn.id }).collect();
@@ -172,6 +182,13 @@ fn a_turn_that_regenerates_another_is_a_new_turn_and_the_old_one_stays() {
     assert_ne!(new.turn, old.turn);
     assert_eq!(&standing.turns[..2], &before[..], "TALK-I7: a retry never replaces; the old turn stays as it was");
     assert!(!new.head_moved && standing.head == Some(old.turn), "made again beside the old turn: this machine's main line stays until the head is moved");
+    // The old rule of a retry: a sibling of the old turn at ITS parent, and the head is never moved by it.
+    let under_the_old_turn = ask(1, 4, 5, TurnPlacing { regenerates: Some(old.turn), ..placing(Some(old.turn)) }, "a third answer");
+    assert_eq!(plan_post(&standing, &under_the_old_turn, LIMITS).map_err(|refused| refused.word()), Err(words::LINK_REFUSED), "another parent than the old turn's is refused");
+    standing.head = Some(asked.turn);
+    let beside = plan_post(&standing, &ask(1, 5, 6, TurnPlacing { regenerates: Some(old.turn), ..placing(Some(asked.turn)) }, "a third answer"), LIMITS).expect("a sibling at the old turn's parent");
+    assert!(!beside.head_moved && beside.head == Some(asked.turn), "also when the head IS that parent, a retry leaves it there");
+    standing.head = Some(old.turn);
     let unknown = ask(1, 3, 4, TurnPlacing { regenerates: Some(id(77)), ..placing(Some(asked.turn)) }, "x");
     assert_eq!(plan_post(&standing, &unknown, LIMITS).map_err(|refused| refused.word()), Err(words::LINK_REFUSED));
 }
@@ -209,25 +226,88 @@ fn two_machines_that_go_on_with_the_same_turn_make_two_messages_with_two_ids() {
 }
 
 #[test]
-fn a_count_the_caller_chose_meets_a_ceiling_in_code_that_the_refusal_names() {
-    use crate::turn_plan::{ADDRESSED_MAX, PARTS_MAX, check_ask};
-    let many = TurnPlacing { addressed: vec![Addressed::Handle("someone".into()); ADDRESSED_MAX + 1], ..placing(None) };
+fn a_count_the_caller_chose_meets_the_value_of_a_setting_and_the_refusal_names_the_key_that_lets_it_through() {
+    use crate::turn_plan::check_ask;
+    let ceilings = Ceilings { addressed_max: 3, parts_max: 2 };
+    let many = TurnPlacing { addressed: vec![Addressed::Handle("someone".into()); 4], ..placing(None) };
     let part = PartArgs { text: "x".into(), quote: None };
-    let refused = check_ask(&many, std::slice::from_ref(&part), false).expect_err("over the ceiling");
-    assert!(refused.word() == words::TOO_MANY && refused.reason().contains("ADDRESSED_MAX"));
-    let refused = check_ask(&placing(None), &vec![part.clone(); PARTS_MAX + 1], false).expect_err("over the ceiling");
-    assert!(refused.word() == words::TOO_MANY && refused.reason().contains("PARTS_MAX"));
-    assert_eq!(check_ask(&TurnPlacing { addressed: vec![Addressed::Handle("someone".into()); ADDRESSED_MAX], ..placing(None) }, &vec![part; PARTS_MAX], false), Ok(()));
+    let refused = check_ask(&many, std::slice::from_ref(&part), false, ceilings).expect_err("over the ceiling");
+    assert!(refused.word() == words::TOO_MANY && refused.reason().contains("talk.turn.addressed_max") && refused.reason().contains("at most 3"), "{}", refused.reason());
+    let refused = check_ask(&placing(None), &vec![part.clone(); 3], false, ceilings).expect_err("over the ceiling");
+    assert!(refused.word() == words::TOO_MANY && refused.reason().contains("talk.turn.parts_max") && refused.reason().contains("at most 2"), "{}", refused.reason());
+    assert_eq!(check_ask(&TurnPlacing { addressed: vec![Addressed::Handle("someone".into()); 3], ..placing(None) }, &vec![part.clone(); 2], false, ceilings), Ok(()));
+    // The same post passes once the Setting is raised: nothing else stood in its way.
+    assert_eq!(check_ask(&many, &vec![part; 3], false, Ceilings { addressed_max: 4, parts_max: 3 }), Ok(()));
 }
 
-// Sentence 5, the half the pack holds: the writer is on the roster, a person addressed by id is, and a typed
-// handle names its member or nobody. Who reads a turn is Scope's (TALK-I4): the plan hands in no reader.
+// A value that does not read as an Int is the key's declared default, never 0: `talk.stream.idle_after` read as 0
+// would end every stream at the next tick.
 #[test]
-fn a_writer_off_the_roster_posts_nothing_and_the_people_addressed_are_resolved_under_the_roster() {
+fn an_int_key_whose_value_does_not_read_falls_back_to_its_declared_default_and_never_to_zero() {
+    use core_pack_api::decls::setting::Value;
+    let d = declaration();
+    let ints: Vec<_> = d.keys.iter().filter_map(|key| match key.default { Value::Int(n) => Some((key.name.clone(), n)), _ => None }).collect();
+    assert_eq!(ints.len(), 10);
+    for (key, default) in ints {
+        assert_ne!(default, 0, "{key}");
+        for unread in [None, Some(Value::Bool(true)), Some(Value::Text("thirty".into())), Some(Value::Int(-1))] {
+            assert_eq!(crate::declaration::int_in_force(&d.keys, unread.as_ref(), &key), Some(default), "{key}");
+        }
+        assert_eq!([7, 0].map(|set| crate::declaration::int_in_force(&d.keys, Some(&Value::Int(set)), &key)), [Some(7), Some(0)], "a number that was set is read as it is, 0 too");
+    }
+    assert_eq!(crate::declaration::int_in_force(&d.keys, None, &keys::STREAM_DEFAULT), None, "a key that is no Int has no number");
+}
+
+proptest! {
+    // Two ends of one stream (two finishes, or a finish and the deadline's firing) that read the same row plan the
+    // same expectation of that row's version, in every shape of post: the Store commits one of them, and the
+    // text is posted once.
+    #[test]
+    fn every_plan_of_a_streams_end_expects_the_streams_row_at_the_version_that_end_read(version in any::<u64>(), finish_act in 1u64..50, idle_act in 50u64..100, goes_on in any::<bool>(), incomplete in any::<bool>()) {
+        let mut standing = room();
+        let first = posted(&mut standing, &PostAsk { end: End::Incomplete, ..ask(1, 0, 1, placing(None), "cut short") });
+        let read = StreamRead { writer: id(1), stream: id(500), version: id(version) };
+        let placing_of = || if goes_on { TurnPlacing { continues: Some(first.turn), ..placing(Some(first.turn)) } } else { placing(Some(first.turn)) };
+        let end_of = |act| PostAsk { from_stream: Some(read), end: if incomplete { End::Incomplete } else { End::Complete }, ..ask(1, act, 9, placing_of(), "the saved text") };
+        let finish = plan_post(&standing, &end_of(finish_act), LIMITS).expect("the finish plans");
+        let idle = plan_post(&standing, &end_of(idle_act), LIMITS).expect("the firing plans from the same reading");
+        prop_assert!(finish.expects_rows.contains(&ExpectedRow::Stream(read)) && idle.expects_rows.contains(&ExpectedRow::Stream(read)));
+        prop_assert!(goes_on || finish.turn != idle.turn, "without the expectation these would be two turns of one text");
+        let by_hand = plan_post(&standing, &ask(1, 200, 9, placing(Some(first.turn)), "typed"), LIMITS).expect("a post by hand");
+        prop_assert_eq!(&by_hand.expects_rows, &vec![ExpectedRow::Head { read: Some(first.turn) }], "a post that ends no stream expects only the head it moves");
+
+    }
+
+    // Two posts that continue one turn from one reading both expect the last message they read: one commits, and
+    // the other is planned again on what stands, at the next order.
+    #[test]
+    fn two_posts_that_go_on_with_one_turn_expect_the_last_message_they_read_and_the_second_plans_the_next_order(first_act in 1u64..50, second_act in 50u64..100) {
+        let mut standing = room();
+        let first = posted(&mut standing, &PostAsk { end: End::Incomplete, ..ask(1, 0, 1, placing(None), "cut short") });
+        let go_on = |act| PostAsk { end: End::Incomplete, ..ask(1, act, 9, TurnPlacing { continues: Some(first.turn), ..placing(Some(first.turn)) }, "more") };
+        let here = plan_post(&standing, &go_on(first_act), LIMITS).expect("goes on");
+        let there = plan_post(&standing, &go_on(second_act), LIMITS).expect("goes on from the same reading");
+        let read = ExpectedRow::LastMessage { turn: first.turn, last: Some(first.messages[0].id) };
+        prop_assert_eq!((&here.expects_rows, &there.expects_rows), (&vec![read], &vec![read]));
+        prop_assert_eq!(here.messages[0].row.order, there.messages[0].row.order);
+        written(&mut standing, &here);
+        let again = plan_post(&standing, &go_on(second_act), LIMITS).expect("planned again on what stands");
+        prop_assert_eq!(&again.expects_rows, &vec![ExpectedRow::LastMessage { turn: first.turn, last: Some(here.messages[0].id) }]);
+        prop_assert_ne!(again.expects_rows[0], read);
+        prop_assert_eq!(again.messages[0].row.order, here.messages[0].row.order + 1);
+    }
+}
+
+// Sentence 5, the half the pack holds: a person addressed by id is on the roster, and a typed handle names its
+// member or nobody. The plan judges no permission: whether the WRITER may post is the Gate's judgement of the
+// power at the room's place, and who reads a turn is Scope's (TALK-I4): the plan hands in no reader.
+#[test]
+fn the_plan_judges_no_writer_and_the_people_addressed_are_resolved_under_the_roster() {
     let standing = room();
-    let stranger = plan_post(&standing, &ask(9, 0, 1, placing(None), "hello"), LIMITS);
-    assert_eq!(stranger, Err(PlanRefused::NotInRoom(id(9))));
-    assert_eq!(stranger.map_err(|refused| refused.word()), Err(words::NOT_IN_ROOM));
+    let unlisted = plan_post(&standing, &ask(9, 0, 1, placing(None), "hello"), LIMITS).expect("the Gate judged the writer; the plan reads no roster for them");
+    assert_eq!(unlisted.new_turn.map(|turn| turn.author), Some(id(9)));
+    let to_a_stranger = plan_post(&standing, &ask(1, 0, 1, TurnPlacing { addressed: vec![Addressed::Person(id(9))], ..placing(None) }, "hello"), LIMITS);
+    assert_eq!(to_a_stranger.map_err(|refused| refused.word()), Err(words::NOT_IN_ROOM));
     let addressed = vec![Addressed::Handle("@person2".into()), Addressed::Person(id(3)), Addressed::Handle("person2".into()), Addressed::Handle("@nobody".into())];
     assert_eq!(resolve_addressed(&standing.roster, &addressed), Ok(vec![id(2), id(3)]), "each person once, in the order named; a handle nobody carries addresses nobody");
     assert_eq!(resolve_addressed(&standing.roster, &[Addressed::Person(id(9))]), Err(PlanRefused::NotInRoom(id(9))));
@@ -281,6 +361,7 @@ fn ask_again_plans_a_turn_with_no_text_that_addresses_the_author_and_names_the_o
     let plan = posted(&mut standing, &request);
     let turn = plan.new_turn.expect("a request is a turn");
     assert!(plan.messages.is_empty() && plan.word == receipts::ASKED_AGAIN && plan.expects_no_answer.is_empty());
+    assert!(!plan.head_moved && standing.head == Some(old.turn), "kept from the old turn actions: a request moves no head");
     assert_eq!((turn.addressed_to, turn.asks_again, turn.follows, turn.author), (vec![id(1)], Some(mark), Some(old.turn), id(2)));
     let word = |standing: &Standing, turn: Id, how: AskHow| ask_again(standing, id(2), Moment(9), id(2_001), id(100), AskAgain { turn, how }).map(|_| ()).map_err(|refused| refused.word());
     assert_eq!(word(&standing, id(77), AskHow::GoOn), Err(words::LINK_REFUSED), "no such turn");

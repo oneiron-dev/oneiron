@@ -122,6 +122,14 @@ pub mod keys {
     pub const REPLY_STRIPS_PAGE_MAX: Name = Name::new("talk.reply_strips.page_max");
     /// The most turns one call of `talk.read.turn_models` reads.
     pub const READ_TURN_MODELS_MAX: Name = Name::new("talk.read.turn_models_max");
+    /// The most people one turn addresses; a post that addresses more is refused `talk.too_many`.
+    pub const TURN_ADDRESSED_MAX: Name = Name::new("talk.turn.addressed_max");
+    /// The most parts one post holds; a post of more is refused `talk.too_many` (a longer turn arrives as a stream).
+    pub const TURN_PARTS_MAX: Name = Name::new("talk.turn.parts_max");
+    /// The most parts one stream saves; a part past it is refused `talk.too_many` (end the stream, go on in a new one).
+    pub const STREAM_PARTS_MAX: Name = Name::new("talk.stream.parts_max");
+    /// The most turns one page of `talk.read.room` serves; a larger ask is served this many, the rest by the cursor.
+    pub const READ_ROOM_PAGE_MAX: Name = Name::new("talk.read.room_page_max");
 }
 
 /// The effect its writes reach. Not guarded.
@@ -153,7 +161,8 @@ pub mod words {
     /// A turn posted with `once_for` already has its one answer. The refusal's text names the first answer: the
     /// hex id of that turn is the text after the last space.
     pub const ALREADY_ANSWERED: Name = Name::new("talk.already_answered");
-    /// The writer, or a person addressed by id, is not on the roster of the room (or of the private thread).
+    /// A person addressed by id is not on the roster of the room (or of the private thread); or a stream is begun by
+    /// a machine's or a pack's own act, which is no person and no agent. Whether the WRITER may post is the Gate's.
     pub const NOT_IN_ROOM: Name = Name::new("talk.not_in_room");
     /// The shape of the conversation refuses the append, the span or the move (the text says which rule).
     pub const SHAPE_REFUSED: Name = Name::new("talk.shape_refused");
@@ -168,7 +177,7 @@ pub mod words {
     pub const NO_SUCH_STREAM: Name = Name::new("talk.no_such_stream");
     /// A page was asked for that the reads do not serve (the text says which bound).
     pub const PAGE_REFUSED: Name = Name::new("talk.page_refused");
-    /// A count in the input is over a ceiling in code (the text names the ceiling).
+    /// A count in the input is over the value of a Setting (the text names the key and its value).
     pub const TOO_MANY: Name = Name::new("talk.too_many");
     /// The input does not decode as the verb's form.
     pub const INPUT_UNREADABLE: Name = Name::new("talk.input_unreadable");

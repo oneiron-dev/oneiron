@@ -4085,9 +4085,9 @@ dependencies = [
  "core-secret",
  "core-vault",
  "pack-context-board",
- "pack-notes",
  "postcard",
  "proofs-host",
+ "proofs-test-client",
  "proptest",
  "serde",
 ]

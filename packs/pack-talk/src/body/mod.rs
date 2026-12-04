@@ -5,9 +5,9 @@ mod kept;
 mod stream;
 
 use crate::forms::{AskAgainArgs, HeadMoveArgs, LinkOriginArgs, PostArgs, ReadRepliesArgs, ReadRoomArgs, ReadSpanArgs, ReadThreadArgs, ReadTurnArgs, ReadTurnModelsArgs, SessionCloseArgs};
-use crate::{board_section, declaration, verbs, words};
+use crate::turn_plan::Ceilings;
+use crate::{board_section, declaration, keys, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::{Batch, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
 use kept::Ask;
@@ -34,13 +34,19 @@ impl TalkBody {
         TalkBody { decl: declaration() }
     }
 
-    /// An Int Setting's value in force for this act, else the declared default.
-    pub(crate) fn int(&self, cx: &ActContext, key: &Name) -> i64 {
-        let declared = || self.decl.keys.iter().find(|k| k.name == *key).map(|k| k.default.clone());
-        match cx.settings.get(key).cloned().or_else(declared) {
-            Some(Value::Int(n)) => n,
-            _ => 0,
-        }
+    /// An Int Setting's value in force for this act; a value that does not read as an Int is the declared default.
+    pub(crate) fn int(&self, cx: &ActContext, key: &Name) -> Result<i64, Refusal> {
+        crate::declaration::int_in_force(&self.decl.keys, cx.settings.get(key), key).ok_or_else(|| no_entry(key))
+    }
+
+    /// A ceiling's value as a count: a stored 0 or less reads as 1, as the strictest value of the key.
+    pub(crate) fn most(&self, cx: &ActContext, key: &Name) -> Result<usize, Refusal> {
+        Ok(usize::try_from(self.int(cx, key)?.max(1)).unwrap_or(usize::MAX))
+    }
+
+    /// The two ceilings of one post.
+    pub(crate) fn ceilings(&self, cx: &ActContext) -> Result<Ceilings, Refusal> {
+        Ok(Ceilings { addressed_max: self.most(cx, &keys::TURN_ADDRESSED_MAX)?, parts_max: self.most(cx, &keys::TURN_PARTS_MAX)? })
     }
 
     /// The verb's arguments, decoded from the core's frame as the verb's form.
@@ -81,7 +87,7 @@ impl CompiledBody for TalkBody {
         let is = |verb: &Name| name == verb;
         if is(&verbs::TURN_POST) {
             let args: PostArgs = self.args(name, cx, input)?;
-            kept::keep(&call, Ask::post(cx, &args)?)
+            kept::keep(&call, Ask::post(cx, &args, self.ceilings(cx)?)?)
         } else if is(&verbs::TURN_ASK_AGAIN) {
             kept::keep(&call, Ask::AskAgain(self.args::<AskAgainArgs>(name, cx, input)?))
         } else if is(&verbs::STREAM_BEGIN) {
@@ -102,7 +108,8 @@ impl CompiledBody for TalkBody {
             kept::keep(&call, Ask::LinkOrigin(self.args::<LinkOriginArgs>(name, cx, input)?))
         } else if is(&verbs::READ_ROOM) {
             let args: ReadRoomArgs = self.args(name, cx, input)?;
-            crate::room_pages::served_page_rows(args.rows.map(u64::from), crate::room_pages::ROOM_PAGE_ROWS_MAX, crate::room_pages::ROOM_PAGE_ROWS_MAX as i64).map_err(|refused| refuse(words::PAGE_REFUSED, refused.reason().into()))?;
+            let most = self.most(cx, &keys::READ_ROOM_PAGE_MAX)?;
+            crate::room_pages::served_page_rows(args.rows.map(u64::from), most, i64::try_from(most).unwrap_or(i64::MAX)).map_err(|refused| refuse(words::PAGE_REFUSED, refused.reason().into()))?;
             kept::keep(&call, Ask::Read(args.room))
         } else if is(&verbs::READ_THREAD) {
             kept::keep(&call, Ask::Read(self.args::<ReadThreadArgs>(name, cx, input)?.room))

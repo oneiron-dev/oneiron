@@ -9,8 +9,6 @@ use core_pack_api::base::fingerprint::file_hash;
 use core_pack_api::base::{Id, hex};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The most strips one page serves by default; today's `conversation_dag.reply_strips.max_page`.
-pub const REPLY_STRIPS_PAGE_ROWS: usize = 256;
 
 /// One quote on a thread, before the reader's view is applied.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -8,18 +8,23 @@ use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, Shape, Travel};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, PlaceFrom, RolePreset, Undo, VerbDecl, Version};
+use core_pack_api::{BodyForm, Declaration, EffectDecl, PlaceFrom, RolePreset, ShownTo, Undo, VerbDecl, Version};
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 1, 0);
 
-/// Today's values of the seven keys (the old constants; the design's part 5).
+/// Today's values of the keys (the old constants; the design's part 5).
 pub const SESSION_IDLE_AFTER_S: i64 = 1200;
 pub const STREAM_IDLE_AFTER_S: i64 = 30;
 pub const MESSAGE_SPLIT_AT_BYTES: i64 = 1_048_576;
 pub const THREAD_FRESH_FOR_S: i64 = 604_800;
 pub const REPLY_STRIPS_PAGE_MAX: i64 = 256;
 pub const READ_TURN_MODELS_MAX: i64 = 256;
+/// Today's values of the four ceilings: each refusal or cut names its key.
+pub const TURN_ADDRESSED_MAX: i64 = 4_096;
+pub const TURN_PARTS_MAX: i64 = 4_096;
+pub const STREAM_PARTS_MAX: i64 = 1_048_576;
+pub const READ_ROOM_PAGE_MAX: i64 = 256;
 /// The two values of `talk.stream.default`.
 pub const STREAM_WHOLE: Name = Name::new("whole");
 /// The other value: a caller may also ask for parts on one call, by calling `talk.stream.begin`.
@@ -65,17 +70,26 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // The room is read from the input: the act is judged at the room's place.
     let at_the_room = |verb: VerbDecl| VerbDecl { place: PlaceFrom::Input, ..verb };
     let read = |name: Name, input: Name, output: Name| VerbDecl { power: powers::READ, ..VerbDecl::read(name, input, output) };
-    // NO verb declares a loss. A secret pasted into a turn or a part meets the core's scan at every put of the
-    // pack's; the loss `SecretLeaving` is read by the Gate as "this verb hands a kept value over" and holds such a
-    // verb back on a copy that has not joined, where a post, a write inside the Store, must go on.
+    // NO verb declares a loss, and that is the true declaration: in the core a loss mark is a rule, not a label.
+    // `SecretLeaving` is the hand-over of a kept value (held back on a copy that has not joined) and `MoneyLeaving`
+    // asks a quote and a payer; a post hands over no kept value and `talk.turn.ask_again` pays nothing itself. A
+    // secret pasted into a turn or a part meets the core's scan at every put of the pack's.
+    // The people of the room see what these three verbs write. The Gate works the audience out itself, from the
+    // roster of the room (or private thread) whose place is the act's place; people a caller's frame names are
+    // added to it and can only narrow what the act reads. The pack reads no roster for it.
+    let shown_to_the_room = |verb: VerbDecl| VerbDecl { shows_to: ShownTo::Input { people: true, contacts: true }, ..verb };
     vec![
         // No verb of this pack takes a post back: Memory's delete by reason is the core's verb. So no undo is stated.
-        at_the_room(write(verbs::TURN_POST, form::POST_ARGS, form::POSTED, Undo::Unstated, powers::POST)),
+        // NEED[TALK-N2]: a mark for "words shown to the people of a place".
+        shown_to_the_room(at_the_room(write(verbs::TURN_POST, form::POST_ARGS, form::POSTED, Undo::Unstated, powers::POST))),
         // It posts a request turn and calls nobody: the author's seat hears the turn and answers in an act of its
         // own. The paid run is that act's, judged there with its own quote and hold: this verb declares no money
         // (a verb that can make money leave names a quote and a payer, and this one takes no hold).
+        // NEED[TALK-N2]: a mark for "it wakes an author whose answer is a paid run".
         at_the_room(write(verbs::TURN_ASK_AGAIN, form::ASK_AGAIN_ARGS, form::POSTED, Undo::Unstated, powers::POST)),
-        at_the_room(write(verbs::STREAM_BEGIN, form::STREAM_BEGIN_ARGS, form::STREAM_SEEN, Undo::Unstated, powers::POST)),
+        // NEED[TALK-N2]: as `talk.turn.post`.
+        shown_to_the_room(at_the_room(write(verbs::STREAM_BEGIN, form::STREAM_BEGIN_ARGS, form::STREAM_SEEN, Undo::Unstated, powers::POST))),
+        // NEED[TALK-N2]: as `talk.turn.post`.
         write(verbs::STREAM_APPEND, form::STREAM_APPEND_ARGS, form::STREAM_SEEN, Undo::Unstated, powers::POST),
         write(verbs::STREAM_FINISH, form::STREAM_END_ARGS, form::STREAM_ENDED, Undo::Unstated, powers::POST),
         write(verbs::STREAM_CANCEL, form::STREAM_END_ARGS, form::STREAM_ENDED, Undo::Unstated, powers::POST),
@@ -84,7 +98,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::HEAD_MOVE, form::HEAD_MOVE_ARGS, form::HEAD_MOVED, Undo::ByVerb { verb: verbs::HEAD_MOVE }, powers::READ),
         // The next turn opens a new session: nothing brings the closed one back.
         write(verbs::SESSION_CLOSE, form::SESSION_CLOSE_ARGS, form::SESSION_CLOSED, Undo::Unstated, powers::POST),
-        at_the_room(write(verbs::ROOM_LINK_ORIGIN, form::LINK_ORIGIN_ARGS, form::LINKED, Undo::Unstated, powers::POST)),
+        shown_to_the_room(at_the_room(write(verbs::ROOM_LINK_ORIGIN, form::LINK_ORIGIN_ARGS, form::LINKED, Undo::Unstated, powers::POST))),
         read(verbs::READ_ROOM, form::READ_ROOM_ARGS, form::ROOM_PAGE),
         read(verbs::READ_THREAD, form::READ_THREAD_ARGS, form::THREAD_PAGE),
         read(verbs::READ_REPLIES, form::READ_REPLIES_ARGS, form::REPLIES_PAGE),
@@ -108,5 +122,26 @@ fn declared_keys() -> Vec<KeyDecl> {
         // Today's `conversation_dag.reply_strips.max_page`: smaller is stricter, and a stored 0 reads as 1.
         KeyDecl::new(keys::REPLY_STRIPS_PAGE_MAX, Value::Int(REPLY_STRIPS_PAGE_MAX), Value::Int(1), CompareRule::SmallerIsStricter).at(&[PlaceKind::Vault]),
         int(keys::READ_TURN_MODELS_MAX, READ_TURN_MODELS_MAX).at(&[PlaceKind::Vault]),
+        // The four ceilings on a count a caller chooses (the old constants in code): smaller is stricter.
+        ceiling(keys::TURN_ADDRESSED_MAX, TURN_ADDRESSED_MAX),
+        ceiling(keys::TURN_PARTS_MAX, TURN_PARTS_MAX),
+        ceiling(keys::STREAM_PARTS_MAX, STREAM_PARTS_MAX),
+        ceiling(keys::READ_ROOM_PAGE_MAX, READ_ROOM_PAGE_MAX),
     ]
+}
+
+fn ceiling(name: Name, value: i64) -> KeyDecl {
+    KeyDecl::new(name, Value::Int(value), Value::Int(1), CompareRule::SmallerIsStricter).at(&[PlaceKind::Vault])
+}
+
+/// The number an Int key of `keys` reads at: the value in force when it is an Int of 0 or more (every Int key of
+/// this pack is a count or a duration), else the key's declared default. Never 0 for a value that does not read:
+/// a deadline read as 0 would end its stream at the next tick.
+pub fn int_in_force(keys: &[KeyDecl], in_force: Option<&Value>, key: &Name) -> Option<i64> {
+    let declared = keys.iter().find(|decl| decl.name == *key).map(|decl| &decl.default);
+    match (in_force, declared) {
+        (Some(Value::Int(n)), Some(Value::Int(_))) if *n >= 0 => Some(*n),
+        (_, Some(Value::Int(default))) => Some(*default),
+        _ => None,
+    }
 }

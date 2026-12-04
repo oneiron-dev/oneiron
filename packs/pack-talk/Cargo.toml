@@ -24,7 +24,7 @@ core-pack = { workspace = true }
 core-secret = { workspace = true }
 core-vault = { workspace = true }
 pack-context-board = { path = "../pack-context-board" }
-pack-notes = { path = "../pack-notes" }
+proofs-test-client = { path = "../../proofs/proofs-test-client" }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
 

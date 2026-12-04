@@ -7,7 +7,7 @@ use super::kept::{self, Ask};
 use super::{Call, done, refuse};
 use crate::forms::{End, PartArgs, QuoteArgs, StreamAppendArgs, StreamBeginArgs, StreamEndArgs, StreamEnded, StreamSeen, TurnPlacing};
 use crate::stream_text::{idle_at, part_key, stream_id, stream_key};
-use crate::turn_plan::{self, PostAsk};
+use crate::turn_plan::{self, PostAsk, StreamRead};
 use crate::{PACK, keys, kinds, receipts, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
@@ -64,16 +64,18 @@ fn put(key: &RowKey, place: Place, row: &StreamRow) -> Result<Draft, Refusal> {
 /// `talk.stream.begin`: the stream's row at the room's place, and its deadline.
 pub(crate) fn begin(call: &Call<'_>, args: StreamBeginArgs) -> Result<Answer, Refusal> {
     let quoting = PartArgs { text: String::new(), quote: args.quote };
-    turn_plan::check_ask(&args.placing, std::slice::from_ref(&quoting), true).map_err(kept::refused)?;
     let cx = call.cx;
-    // The saved text is keyed under its writer and goes with an erase of that person. A machine's or a pack's own
-    // act has no such person: its saved text would be reached by no erase. Neither is on a room's roster.
+    turn_plan::check_ask(&args.placing, std::slice::from_ref(&quoting), true, call.body.ceilings(cx)?).map_err(kept::refused)?;
+    // The saved text is keyed under its writer and goes with an erase of that person, and an author is never taken
+    // from the input. A human and an agent that are the proved actor of their own act begin a stream. A machine's
+    // or a pack's own act has no such person: its saved text would be reached by no erase.
+    // NEED[G34]: an agent's reply that arrives in parts through a seat's bridge is a carried call; nothing is built for it.
     if cx.actor.kind != HolderKind::Person {
-        return Err(refuse(words::NOT_IN_ROOM, "a stream is begun by a person or an agent of the room's roster; this act's proved actor is neither".into()));
+        return Err(refuse(words::NOT_IN_ROOM, "a stream is begun by the person or the agent whose turn it is, as the proved actor of the act: its saved text is kept under that writer and goes with their erase. This act is a machine's or a pack's own, and an author is never taken from the input".into()));
     }
     let stream = stream_id(cx.act);
     let key = stream_key(cx.actor.id, stream);
-    let row = StreamRow { stream, writer: cx.actor.id, placing: args.placing, quote: args.quote, parts: 0, bytes: 0, begun_at: cx.at, idle_at: idle_at(cx.at, call.body.int(cx, &keys::STREAM_IDLE_AFTER)) };
+    let row = StreamRow { stream, writer: cx.actor.id, placing: args.placing, quote: args.quote, parts: 0, bytes: 0, begun_at: cx.at, idle_at: idle_at(cx.at, call.body.int(cx, &keys::STREAM_IDLE_AFTER)?) };
     let batch = Batch::new().put(put(&key, cx.place, &row)?);
     Ok(done(&seen(&row), batch).arming(verbs::STREAM_END_IDLE, key, row.idle_at).ending_in(receipts::ARRIVING))
 }
@@ -87,14 +89,15 @@ pub(crate) fn append(call: &Call<'_>, args: StreamAppendArgs) -> Result<Answer, 
     let (stored, mut row) = open_stream(call, &key).ok_or_else(no_such_stream)?;
     let mut batch = Batch::new().expect(key.clone(), Expected::Version(stored.version()));
     if !args.text.is_empty() {
-        if row.parts >= turn_plan::STREAM_PARTS_MAX {
-            return Err(refuse(words::TOO_MANY, "a stream saves at most 1048576 parts (the ceiling STREAM_PARTS_MAX): end it and go on in a new one".into()));
+        let most = call.body.most(cx, &keys::STREAM_PARTS_MAX)?;
+        if usize::try_from(row.parts).unwrap_or(usize::MAX) >= most {
+            return Err(kept::refused(turn_plan::PlanRefused::TooMany { key: keys::STREAM_PARTS_MAX, most, what: "the parts one stream saves are" }));
         }
         batch = batch.put(Draft::in_form(part_key(&key, row.parts), kinds::STREAM_PART, stored.place, &PartRow { text: args.text.clone() }).map_err(|_| unreadable("the part's row"))?);
         row.parts = row.parts.saturating_add(1);
         row.bytes = row.bytes.saturating_add(args.text.len() as u64);
     }
-    row.idle_at = idle_at(cx.at, call.body.int(cx, &keys::STREAM_IDLE_AFTER));
+    row.idle_at = idle_at(cx.at, call.body.int(cx, &keys::STREAM_IDLE_AFTER)?);
     batch = batch.put(put(&key, stored.place, &row)?);
     Ok(done(&seen(&row), batch).arming(verbs::STREAM_END_IDLE, key, row.idle_at).ending_in(receipts::ARRIVING))
 }
@@ -103,8 +106,8 @@ pub(crate) fn append(call: &Call<'_>, args: StreamAppendArgs) -> Result<Answer, 
 /// because the key begins with the caller's id.
 pub(crate) fn end_by_its_writer(call: &Call<'_>, args: StreamEndArgs, end: End) -> Result<Answer, Refusal> {
     let key = stream_key(call.cx.actor.id, args.stream);
-    let (_, row) = open_stream(call, &key).ok_or_else(no_such_stream)?;
-    end_stream(call, key, row, end)
+    let (stored, row) = open_stream(call, &key).ok_or_else(no_such_stream)?;
+    end_stream(call, key, stored.version(), row, end)
 }
 
 /// `talk.stream.end_idle`, the firing of a stream's deadline: the turn from the saved text, incomplete. A stream
@@ -115,15 +118,17 @@ pub(crate) fn end_idle(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal>
     }
     let key = armed_about(input)?;
     match open_stream(call, &key) {
-        Some((_, row)) if row.idle_at <= call.cx.at => end_stream(call, key, row, End::Incomplete),
+        Some((stored, row)) if row.idle_at <= call.cx.at => end_stream(call, key, stored.version(), row, End::Incomplete),
         _ => Ok(done(&StreamEnded { posted: None }, Batch::new())),
     }
 }
 
 /// The saved parts, in order, as the one text of the turn, and every row of the stream to drop with its write. A
 /// stream that saved no text writes no turn (old FIX 3152: a stream that never started leaves nothing): its row is
-/// dropped here, and its deadline ends with the row.
-fn end_stream(call: &Call<'_>, key: RowKey, row: StreamRow, end: End) -> Result<Answer, Refusal> {
+/// dropped here, and its deadline ends with the row. Either way the batch expects the stream's row at the version
+/// this act read: of two ends of one stream (two finishes, a finish and the deadline's firing) one commits, and an
+/// end never drops a row that an append has since added a part under.
+fn end_stream(call: &Call<'_>, key: RowKey, version: Id, row: StreamRow, end: End) -> Result<Answer, Refusal> {
     let mut text = String::new();
     let mut dropping = vec![key.clone()];
     for order in 0..row.parts {
@@ -134,8 +139,8 @@ fn end_stream(call: &Call<'_>, key: RowKey, row: StreamRow, end: End) -> Result<
         dropping.push(part);
     }
     if text.is_empty() {
-        return Ok(done(&StreamEnded { posted: None }, Batch::new().delete(key)));
+        return Ok(done(&StreamEnded { posted: None }, Batch::new().expect(key.clone(), Expected::Version(version)).delete(key)));
     }
-    let ask = PostAsk { writer: row.writer, at: call.cx.at, act: call.cx.act, placing: row.placing, parts: vec![PartArgs { text, quote: row.quote }], end, asks_again: None, may_be_empty: false };
+    let ask = PostAsk { writer: row.writer, at: call.cx.at, act: call.cx.act, placing: row.placing, parts: vec![PartArgs { text, quote: row.quote }], end, asks_again: None, may_be_empty: false, from_stream: Some(StreamRead { writer: row.writer, stream: row.stream, version }) };
     kept::keep(call, Ask::Post { ask: Box::new(ask), dropping, disarming: Some(key) })
 }

@@ -228,14 +228,14 @@ fn a_part_whose_text_holds_a_planted_secret_meets_the_cores_scan_before_it_is_st
 fn the_saved_text_of_a_stream_stays_on_the_machine_that_takes_it_while_a_note_at_the_same_place_travels() {
     const SAVED: &str = "saved words about a heron on the weir";
     const NOTE: &str = "a note about the ferry timetable";
-    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(pack_notes::declaration(), pack_notes::body()));
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(proofs_test_client::declaration(), proofs_test_client::body()));
     vault.install(&declaration());
-    vault.install(&pack_notes::declaration());
+    vault.install(&proofs_test_client::declaration());
     let mut second = vault.pair_a_second_machine();
     vault.give_a_full_copy(&mut second);
     let stream = begun(&mut vault, None);
     appended(&mut vault, None, stream.stream, SAVED);
-    let _: pack_notes::forms::PutOutput = vault.owner(pack_notes::verbs::PUT, &pack_notes::forms::PutArgs { text: NOTE.to_string() }, home());
+    let _: proofs_test_client::forms::PutOutput = vault.owner(proofs_test_client::verbs::PUT, &proofs_test_client::forms::PutArgs { text: NOTE.to_string() }, home());
     vault.ticks(4);
     vault.exchange_with(&mut second);
     let holding = |vault: &mut Vault, words: &str| {
@@ -251,9 +251,47 @@ fn the_saved_text_of_a_stream_stays_on_the_machine_that_takes_it_while_a_note_at
     assert!(there.iter().all(|(key, row)| !key.table.as_str().starts_with("talk.stream") || row.body.is_empty()), "no row of the stream is on the second machine");
 }
 
-// Sentence 9. The declared half is whole; through the Gate the request turn is planned and not written (need G50).
+// The door of an agent's own stream: an agent let in the real way, as the proved actor of its own act, begins a
+// stream (its write is held for a person's confirm, as every write of an agent's is), and the row is kept under the
+// agent, so an erase of that agent takes it. A machine's and a pack's own act begin none (NEED[G34] in the body).
 #[test]
-fn talk_turn_ask_again_takes_no_hold_and_makes_no_paid_call_and_no_verb_touches_a_grant_a_key_or_a_roster() {
+fn an_agent_that_is_the_proved_actor_of_its_own_act_begins_a_stream_and_its_row_is_kept_under_the_agent() {
+    let mut vault = vault();
+    let scout = vault.let_in_agent("agent-scout", Some(home()));
+    match begin(&mut vault, Some(scout.key), home()) {
+        CallAnswer::Held { .. } => {
+            let (receipts, refusals) = vault.confirm_every_open_ask();
+            assert!(refusals.is_empty() && receipts.iter().any(|receipt| receipt.verb == verbs::STREAM_BEGIN), "after the yes the agent's begin runs: {refusals:?}");
+        }
+        answer => drop(done(answer, &verbs::STREAM_BEGIN)),
+    }
+    let agent: Id = scout.person.into();
+    let rows = rows_of_the_pack(&mut vault);
+    let streams = in_table(&rows, &kinds::STREAM);
+    assert_eq!(streams.len(), 1, "one stream is open");
+    assert!(streams[0].0.key.starts_with(&agent.to_stored()), "and it is keyed under the agent that began it");
+}
+
+// The people of the room see a stream's turn: the Gate takes a person named in the frame of `talk.stream.begin`
+// (it binds the roster of the room at the act's place itself, and a named person is added to it), and it still
+// refuses an audience on a verb that shows only to its caller.
+#[test]
+fn the_gate_takes_a_person_named_as_audience_on_a_streams_begin_and_refuses_one_on_an_append() {
+    let mut vault = vault();
+    vault.never_ask_for_reversible_work();
+    let reader: Id = vault.let_in("member-d", Some(home())).person.into();
+    let audience = vec![core_pack_api::Audience::Person(reader)];
+    let named = ActInput { audience: audience.clone(), ..at_the_room(&StreamBeginArgs { placing: placing(), quote: None }, home()) };
+    let seen: StreamSeen = decode(&done(vault.call(None, verbs::STREAM_BEGIN, named, home()), &verbs::STREAM_BEGIN).0);
+    let part = ActInput { audience, ..frame(&StreamAppendArgs { stream: seen.stream, text: "a part".into() }) };
+    assert_eq!(refused(vault.call(None, verbs::STREAM_APPEND, part, home())).word.as_str(), "pack.input_frame");
+}
+
+// Sentence 9 is NOT PASSED (need G50). What holds today is its declaration half: no verb names money, a port, a
+// loss or a guarded effect. Through the Gate the request turn is refused before any row, so this door proves only
+// that refusal; "no hold" is proved by the keeper's run, in a vault that has an open line.
+#[test]
+fn no_verb_declares_money_a_port_a_loss_or_a_guarded_effect_and_ask_again_is_refused_keeper_missing_before_any_row() {
     let d = declaration();
     assert!(d.verbs.iter().all(|verb| verb.money.is_none() && !verb.can_make_money_leave()), "no verb can make money leave");
     assert!(d.verbs.iter().all(|verb| verb.losses.is_empty()), "no verb declares a loss: none hands a kept value over, and a pasted secret meets the scan at the put");
@@ -268,16 +306,14 @@ fn talk_turn_ask_again_takes_no_hold_and_makes_no_paid_call_and_no_verb_touches_
     vault.reopen();
     let ask = AskAgainArgs { room: placing().room, ask: AskAgain { turn: Id::of(TEST, &[b"an old turn"]), how: AskHow::MakeAgain } };
     let answer = vault.call(None, verbs::TURN_ASK_AGAIN, at_the_room(&ask, home()), home());
-    assert!(!matches!(answer, CallAnswer::Held { .. }), "the act is judged and run at once: nobody is asked and nothing is reserved");
     assert_eq!(refused(answer).word, words::KEEPER_MISSING);
     let after = vault.stored_rows();
     vault.reopen();
-    // The tables where a hold on a line, a held act, a journalled effect outside and owed work of a pack would sit.
-    // LIMIT: no line is open in this vault, so a hold could not be taken here; that none can be is the declaration's
-    // half above (no verb names a quote or a payer).
+    // The refused act left no row. This is no proof of "no hold": the body refused before it ran, and no line is
+    // open in this vault. The keeper's run counts these tables after a request turn that IS written.
     let owed = |rows: &[(RowKey, Row)]| ["line.hold", "gate.held", "run.journal", "run.pack_work"].map(|table| rows.iter().filter(|(key, _)| key.table.as_str() == table).count());
-    assert_eq!(owed(&before), owed(&after), "no hold on a line, no held act, no request to leave the vault, no work owed");
-    assert!(vault.ticks(3).iter().all(|receipt| receipt.actor.kind != HolderKind::Pack), "and no work of the pack's follows it");
+    assert_eq!(owed(&before), owed(&after), "a refused act leaves no row in these tables");
+    assert!(vault.ticks(3).iter().all(|receipt| receipt.actor.kind != HolderKind::Pack), "and no work of the pack's follows the refusal");
 }
 
 // What every caller meets until the keeper lands: the checks of the input run, then one word, and nothing is written.

@@ -57,7 +57,7 @@ old text in `reason()`.
   - `cut_page_after<T>(rows: &[T], id_of: impl Fn(&T) -> Id, after: Option<Id>, rows_max: usize) -> Result<PageCut, PageRefused>`
   - `rows_after<T>(rows: &[T], key_of: impl Fn(&T) -> RoomCursor, start: Option<RoomCursor>, window: usize) -> &[T]` (TALK-Q1 A: by time then id)
   - `keep_answer_closed<T>(turns: Vec<T>, links_of: impl Fn(&T) -> TurnLinks) -> Vec<T>`
-  - constants `ROOM_PAGE_ROWS_MAX` = 256, `THREAD_LIST_ROWS` = 64
+  - constant `THREAD_LIST_ROWS` = 64 (the old `ROOM_PAGE_ROWS_MAX` = 256 is the default of the key `talk.read.room_page_max`)
 - `turn_messages` (75; tests 37) stands for `conversation_dag/writes/messages.rs` 1-100 and 200-262: about 160 old
   lines.
   - `check_message_joins_turn(join: &MessageJoin, held_orders: &BTreeSet<u32>) -> Result<(), MessageRefused>` (FIX 9771)
