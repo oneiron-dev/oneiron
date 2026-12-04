@@ -11,7 +11,7 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{ApprovalState, ClaimBody, EntityId, MemoryCalls, NewClaim, NewEntity, Source, Stake, WriteContext, Writer, WriterClass, claim_key, claim_of_key};
 use core_pack_api::rows::scope::{Moment, Window, level};
 use core_pack_api::rows::store::{Batch, KindDecl, RowKey, View, Want};
-use core_pack_api::{ActContext, Answer};
+use core_pack_api::{ActContext, Answer, CoreCalls};
 
 /// The most sources one claim names: a ceiling in code that keeps the act's reads bounded, set high; no policy.
 pub const SOURCES_MAX: usize = 4096;
@@ -22,6 +22,8 @@ pub struct ClaimWrite<'a> {
     pub view: &'a dyn View,
     pub memory: &'a dyn MemoryCalls,
     pub subject_kind: &'a KindDecl,
+    /// The core of the call: who the Owners are, read when a book's rows are judged.
+    pub core: &'a dyn CoreCalls,
 }
 
 /// How a claim is labelled and how much hangs on it.

@@ -186,6 +186,22 @@ pub mod words {
     /// Why no row of a kit is served to a reader with a host (`LeavesTo::Hosted`): the rule that says which rows
     /// may leave the Owner's machines is not built (the continuity plan, N7). Carried in the kit's `cut`.
     pub const MAY_LEAVE_NOT_BUILT: Name = Name::new("persona.may_leave_not_built");
+    /// Why a record of a book is left out of a kit and of a list: no verb of this pack wrote it. A ruling stands when
+    /// an Owner wrote it; an exchange when the person or an Owner did, and a signal only when an Owner did with the
+    /// next message named. The core's `memory.put_record` writes the pack's kinds with no door yet (need
+    /// PACK-RECORD-KIND-GUARD): such a record is named in `cut` with this word and served to no one.
+    pub const NOT_THE_PACKS_ROW: Name = Name::new("persona.not_the_packs_row");
+    /// Why a ruling is not in a kit: a later ruling names it in `replaces`.
+    pub const KIT_CUT_REPLACED: Name = Name::new("persona.kit.cut.replaced");
+    /// Why a ruling is not in a kit: it is about subjects the situation does not name.
+    pub const KIT_CUT_NOT_NAMED: Name = Name::new("persona.kit.cut.not_named");
+    /// Why a case or an exchange is not in a kit: past the count of `persona.kit.cases` or `persona.kit.exchanges`.
+    pub const KIT_CUT_MOST: Name = Name::new("persona.kit.cut.most");
+    /// Why an exchange is not in a kit: its signal is `Corrected` (a case to be, not an example), or its turns are
+    /// not shown to the reader.
+    pub const KIT_CUT_NOT_AN_EXAMPLE: Name = Name::new("persona.kit.cut.not_an_example");
+    /// Why an exchange is not in a kit: an exchange of the same words is in it already.
+    pub const KIT_CUT_SAID_BEFORE: Name = Name::new("persona.kit.cut.said_before");
     /// A ruling is what an Owner said to a person: an Owner adds it, quoting the Owner's turn. The person's own add
     /// is refused: the quote door proves that words sit in a turn, not who said them.
     pub const RULING_IS_THE_OWNERS: Name = Name::new("persona.ruling_is_the_owners");

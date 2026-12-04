@@ -170,7 +170,7 @@ impl CompiledBody for PersonaBody {
     }
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let write = ClaimWrite { cx, view, memory: core.memory(), subject_kind: self.kind(&kinds::SUBJECT) };
+        let write = ClaimWrite { cx, view, memory: core.memory(), subject_kind: self.kind(&kinds::SUBJECT), core };
         let claims = Claims { cx, view, memory: core.memory() };
         if name == &verbs::STANDING_PROPOSE || name == &verbs::STANDING_SET {
             write.standing(name, self.kind(&kinds::STANDING), self.args(name, cx, input)?, of_a_live_owner(cx, core))

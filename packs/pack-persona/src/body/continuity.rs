@@ -7,7 +7,7 @@ use super::writes::{ClaimWrite, Stance, written};
 use super::read;
 use crate::card::{hex, unhex};
 use crate::declaration::{ACCEPT_BY_OWNER, ACCEPT_BY_PERSON};
-use crate::forms::{CaseArgs, CaseRef, CaseSeen, CaseWritten, Cases, ClaimState, ExchangeArgs, ExchangeSeen, ExchangeWritten, Exchanges, ExchangesArgs, ExchangesWritten, RulingArgs, RulingSeen, RulingWritten, Rulings, Signal, TurnListArgs, TurnRef, TurnSeen, Turns, predicates};
+use crate::forms::{CaseArgs, CaseRef, CaseSeen, CaseWritten, Cases, ClaimState, ExchangeArgs, ExchangeSeen, ExchangeWritten, Exchanges, ExchangesArgs, ExchangesWritten, KitCut, KitSection, RulingArgs, RulingSeen, RulingWritten, Rulings, Signal, TurnListArgs, TurnRef, TurnSeen, Turns, predicates};
 use crate::turn::Shelf;
 use crate::{case, keys, kinds, turn, words};
 use core_pack_api::Answer;
@@ -64,6 +64,11 @@ pub(super) fn ruling_of(person: Id, body: &RecordBody) -> Option<RulingArgs> {
     Some(RulingArgs { person, words: body.text.clone(), said_at: Moment(body.fields.get("said_at")?.parse().ok()?), said_in: dec(&body.fields, "said_in")?, about, replaces: dec(&body.fields, "replaces") })
 }
 
+/// The rows of a book no verb of this pack wrote, named for the reader.
+pub(super) fn not_the_packs(section: KitSection, rows: Vec<RowKey>) -> Vec<KitCut> {
+    rows.into_iter().map(|row| KitCut { section, row, why: words::NOT_THE_PACKS_ROW }).collect()
+}
+
 fn done<T: Serialize>(output: &T, batch: Batch) -> Result<Answer, Refusal> {
     written(output, ClaimState::Live, batch)
 }
@@ -109,12 +114,38 @@ impl ClaimWrite<'_> {
         rows.filter(|(_, _, body)| body.fields.get(PERSON) == Some(&subject_field(person))).collect()
     }
 
-    fn exchanges(&self, person: &Id) -> Vec<(RowKey, ExchangeArgs)> {
-        self.records(&kinds::EXCHANGE, person).into_iter().filter_map(|(key, _, body)| Some((key, exchange_of(*person, &body.fields)?))).collect()
+    /// THE PACK'S OWN ROWS: the records of `kind` about `person` that a verb of this pack could have written, read
+    /// by `own`, and the keys of the others (`cut`). The core's `memory.put_record` writes a pack's record kind with
+    /// no door of the pack's (need PACK-RECORD-KIND-GUARD), so every read of a book judges the row's proved writer
+    /// (`RecordBody.writer`, which the Gate holds to the stamp) as the verb would have: no such row is ever served.
+    fn own_records<T>(&self, kind: &Name, person: &Id, own: impl Fn(&RecordBody) -> Option<T>) -> (Vec<(RowKey, Id, T)>, Vec<RowKey>) {
+        let (mut kept, mut cut) = (Vec::new(), Vec::new());
+        for (key, version, body) in self.records(kind, person) {
+            match own(&body) {
+                Some(read) => kept.push((key, version, read)),
+                None => cut.push(key),
+            }
+        }
+        (kept, cut)
     }
 
-    fn rulings(&self, person: &Id) -> Vec<(RowKey, RulingArgs)> {
-        self.records(&kinds::RULING, person).into_iter().filter_map(|(key, _, body)| Some((key, ruling_of(*person, &body)?))).collect()
+    fn is_an_owner(&self, id: &Id) -> bool {
+        self.core.owners().is_ok_and(|owners| owners.contains(id))
+    }
+
+    /// The exchanges of `person` as `persona.exchange.add` writes them: by the person or an Owner, a signal only by
+    /// an Owner with the next message named. The rest is in the second list.
+    pub(super) fn exchanges(&self, person: &Id) -> (Vec<(RowKey, Id, ExchangeArgs)>, Vec<RowKey>) {
+        self.own_records(&kinds::EXCHANGE, person, |body| {
+            let stored = exchange_of(*person, &body.fields)?;
+            let (by, owner) = (body.writer.id, self.is_an_owner(&body.writer.id));
+            ((by == *person || owner) && (stored.signal == Signal::Unmarked || (owner && stored.next.is_some()))).then_some(stored)
+        })
+    }
+
+    /// The rulings of `person` as `persona.ruling.add` writes them: by an Owner. The rest is in the second list.
+    pub(super) fn rulings(&self, person: &Id) -> (Vec<(RowKey, Id, RulingArgs)>, Vec<RowKey>) {
+        self.own_records(&kinds::RULING, person, |body| self.is_an_owner(&body.writer.id).then(|| ruling_of(*person, body)).flatten())
     }
 
     /// Puts one record, written from the documents its turns sit in: the erase of such a document reaches it. A
@@ -203,7 +234,10 @@ impl ClaimWrite<'_> {
                 adding.added.insert(origin, (exchange.clone(), args.clone()));
                 Ok((exchange, batch))
             }
-            Err(refusal) if refusal.word.as_str() == "memory.row_exists" => stands(adding.standing.entry(args.person).or_insert_with(|| self.exchanges(&args.person)).iter().find(|(_, stored)| the_one(stored))),
+            Err(refusal) if refusal.word.as_str() == "memory.row_exists" => {
+                let standing = adding.standing.entry(args.person).or_insert_with(|| self.exchanges(&args.person).0.into_iter().map(|(key, _, stored)| (key, stored)).collect());
+                stands(standing.iter().find(|(_, stored)| the_one(stored)))
+            }
             Err(refusal) => Err(refusal),
         }
     }
@@ -213,9 +247,10 @@ impl ClaimWrite<'_> {
     pub fn exchange_list(&self, person: Id) -> Result<Answer, Refusal> {
         let shelf = self.shelf();
         let seen = |(exchange, stored): (RowKey, ExchangeArgs)| ExchangeSeen { asked: shelf.turn(&stored.asked), said: shelf.turn(&stored.said), next: stored.next.as_ref().and_then(|turn| shelf.turn(turn)), exchange, stored };
-        let mut exchanges: Vec<ExchangeSeen> = self.exchanges(&person).into_iter().map(seen).collect();
+        let (stored, cut) = self.exchanges(&person);
+        let mut exchanges: Vec<ExchangeSeen> = stored.into_iter().map(|(key, _, stored)| seen((key, stored))).collect();
         exchanges.sort_by(|a, b| (a.stored.at, &a.exchange).cmp(&(b.stored.at, &b.exchange)));
-        read(&Exchanges { exchanges })
+        read(&Exchanges { exchanges, cut: not_the_packs(KitSection::Exchange, cut) })
     }
 
     /// `persona.ruling.add`: the words as they were said, written once under the fingerprint of (person, said at,
@@ -247,8 +282,8 @@ impl ClaimWrite<'_> {
         match self.record(kind, args.words.clone(), stored, &[&args.said_in], origin) {
             Ok((ruling, batch)) => done(&RulingWritten { ruling }, batch),
             Err(refusal) if refusal.word.as_str() == "memory.row_exists" => {
-                let standing = self.rulings(&args.person).into_iter().find(|(_, stored)| stored.said_at == args.said_at && stored.words == args.words);
-                let (ruling, _) = standing.ok_or(refusal)?;
+                let standing = self.rulings(&args.person).0.into_iter().find(|(_, _, stored)| stored.said_at == args.said_at && stored.words == args.words);
+                let (ruling, _, _) = standing.ok_or(refusal)?;
                 done(&RulingWritten { ruling }, Batch::default())
             }
             Err(refusal) => Err(refusal),
@@ -259,11 +294,11 @@ impl ClaimWrite<'_> {
     /// its words, so it reads on when its turn's document is archived for a newer one; the view gives it to no
     /// reader who is not shown the document it was written from.
     pub fn ruling_list(&self, person: Id) -> Result<Answer, Refusal> {
-        let stored = self.rulings(&person);
-        let later = |old: &RowKey| stored.iter().filter(|(_, ruling)| ruling.replaces.as_ref() == Some(old)).map(|(key, _)| key.clone()).collect();
-        let mut rulings: Vec<RulingSeen> = stored.iter().map(|(ruling, args)| RulingSeen { replaced_by: later(ruling), ruling: ruling.clone(), stored: args.clone() }).collect();
+        let (stored, cut) = self.rulings(&person);
+        let later = |old: &RowKey| stored.iter().filter(|(_, _, ruling)| ruling.replaces.as_ref() == Some(old)).map(|(key, _, _)| key.clone()).collect();
+        let mut rulings: Vec<RulingSeen> = stored.iter().map(|(ruling, _, args)| RulingSeen { replaced_by: later(ruling), ruling: ruling.clone(), stored: args.clone() }).collect();
         rulings.sort_by(|a, b| (a.stored.said_at, &a.ruling).cmp(&(b.stored.said_at, &b.ruling)));
-        read(&Rulings { rulings })
+        read(&Rulings { rulings, cut: not_the_packs(KitSection::Ruling, cut) })
     }
 
     /// True unless the Setting in force says `person`: the default and every unknown value are the Owner's side.

@@ -2,7 +2,7 @@
 //! It reads four kinds through the act's view and no other: the standing claims, the rulings, the live cases and
 //! the exchanges of the person at the place of the call.
 
-use super::continuity::{exchange_of, ruling_of};
+use super::continuity::not_the_packs;
 use super::read;
 use super::writes::ClaimWrite;
 use crate::forms::{Kit, KitCompileArgs, KitCut, KitPart, KitSection, LeavesTo, Signal};
@@ -20,11 +20,11 @@ const KIT_ID: Purpose = Purpose::new("persona.kit.id");
 
 type Row = (RowKey, Id);
 
-/// `rows` in the order of `rank` (the first is served first), cut to `most`.
-fn first<T, R: Ord>(mut rows: Vec<T>, rank: impl Fn(&T) -> R, most: usize) -> Vec<T> {
+/// `rows` in the order of `rank` (the first is served first), cut to `most`; then the rows past it.
+fn first<T, R: Ord>(mut rows: Vec<T>, rank: impl Fn(&T) -> R, most: usize) -> (Vec<T>, Vec<T>) {
     rows.sort_by_key(rank);
-    rows.truncate(most);
-    rows
+    let rest = rows.split_off(most.min(rows.len()));
+    (rows, rest)
 }
 
 impl ClaimWrite<'_> {
@@ -40,6 +40,10 @@ impl ClaimWrite<'_> {
     /// never (it is a case to be, not an example). A case that waits is not served: a live claim is an approved one. Then the room cuts: the smaller of
     /// the caller's `room_tokens` and the Setting `persona.kit.room`.
     ///
+    /// EVERY ROW LEFT OUT IS NAMED in `cut` with its word: a record no verb of this pack wrote
+    /// (`persona.not_the_packs_row`), a ruling replaced or not named by the situation, a case or an exchange past the
+    /// Setting's count, an exchange corrected, not shown or said before, and the rows the room or the host cut.
+    ///
     /// `reader` changes no byte. `leaves_to`: `Home` and `OwnMachines` are served the whole kit; `Hosted` (a reader
     /// at a provider with a host, or of a locality the caller does not know) is served NO row until the plan's N7
     /// marks which rows may leave: every row is in `cut` with `persona.may_leave_not_built`.
@@ -47,6 +51,8 @@ impl ClaimWrite<'_> {
         let (shelf, claims, person) = (self.shelf(), self.claims(), args.person);
         let mut chosen: Vec<Chosen<Row>> = Vec::new();
         let mut put = |section: KitSection, row: Row, text: String| chosen.push(Chosen { section, row, text });
+        let mut left_out: Vec<KitCut> = Vec::new();
+        let mut leave = |section: KitSection, row: RowKey, why: Name| left_out.push(KitCut { section, row, why });
 
         let facts = claims.live_about(&kinds::STANDING, &person);
         let versions: BTreeMap<RowKey, Id> = facts.iter().map(|fact| (fact.key.clone(), fact.version)).collect();
@@ -57,11 +63,19 @@ impl ClaimWrite<'_> {
         }
 
         let asked = kit::stems(&args.situation);
-        let rulings: Vec<_> = self.records(&kinds::RULING, &person).into_iter().filter_map(|(key, version, body)| Some((key, version, ruling_of(person, &body)?))).collect();
+        let (rulings, forged) = self.rulings(&person);
+        let mut cuts = not_the_packs(KitSection::Ruling, forged);
         let replaced: BTreeSet<&RowKey> = rulings.iter().filter_map(|(_, _, ruling)| ruling.replaces.as_ref()).collect();
         let named = |about: &[Name]| about.is_empty() || about.iter().any(|name| !kit::stems(name.as_str()).is_disjoint(&asked));
-        let stand = rulings.iter().filter(|(key, _, ruling)| !replaced.contains(key) && named(&ruling.about));
-        for (key, version, ruling) in first(stand.collect(), |(key, _, ruling)| (ruling.said_at, key.clone()), usize::MAX) {
+        let mut stand = Vec::new();
+        for (key, version, ruling) in &rulings {
+            match (replaced.contains(key), named(&ruling.about)) {
+                (true, _) => leave(KitSection::Ruling, key.clone(), words::KIT_CUT_REPLACED),
+                (false, false) => leave(KitSection::Ruling, key.clone(), words::KIT_CUT_NOT_NAMED),
+                (false, true) => stand.push((key, version, ruling)),
+            }
+        }
+        for (key, version, ruling) in first(stand, |(key, _, ruling)| (ruling.said_at, (*key).clone()), usize::MAX).0 {
             put(KitSection::Ruling, (key.clone(), *version), format!("[{}] \"{}\"", ruling.said_at.0, ruling.words));
         }
 
@@ -75,25 +89,37 @@ impl ClaimWrite<'_> {
             .collect();
         let near = kit::nearness(&args.situation, &cases.iter().map(|(_, _, text)| text.as_str()).collect::<Vec<_>>());
         let cases: Vec<_> = cases.into_iter().zip(near).collect();
-        for ((row, _, text), _) in first(cases, |((row, newest, _), near)| (std::cmp::Reverse(*near), *newest, row.0.clone()), self.most(&keys::KIT_CASES, declaration::KIT_CASES)) {
+        let (served, past) = first(cases, |((row, newest, _), near)| (std::cmp::Reverse(*near), *newest, row.0.clone()), self.most(&keys::KIT_CASES, declaration::KIT_CASES));
+        for ((row, _, text), _) in served {
             put(KitSection::Case, row, text);
         }
+        past.into_iter().for_each(|(((key, _), _, _), _)| leave(KitSection::Case, key, words::KIT_CUT_MOST));
 
         let mut said_before = BTreeSet::new();
-        let exchanges: Vec<_> = self
-            .records(&kinds::EXCHANGE, &person)
-            .into_iter()
-            .filter_map(|(key, version, body)| {
-                let stored = exchange_of(person, &body.fields).filter(|stored| stored.signal != Signal::Corrected)?;
-                let text = format!("{}\n{}\n{}", kit::EXCHANGE_START, shelf.turn(&stored.asked)?, shelf.turn(&stored.said)?);
-                said_before.insert(text.clone()).then_some(((key, version), stored.signal, std::cmp::Reverse(stored.at), text))
-            })
-            .collect();
+        let (exchanges, forged) = self.exchanges(&person);
+        cuts.extend(not_the_packs(KitSection::Exchange, forged));
+        let mut examples = Vec::new();
+        for (key, version, stored) in exchanges {
+            let turns = (stored.signal != Signal::Corrected).then(|| Some((shelf.turn(&stored.asked)?, shelf.turn(&stored.said)?))).flatten();
+            let Some((asked, said)) = turns else {
+                leave(KitSection::Exchange, key, words::KIT_CUT_NOT_AN_EXAMPLE);
+                continue;
+            };
+            let text = format!("{}\n{asked}\n{said}", kit::EXCHANGE_START);
+            if said_before.insert(text.clone()) {
+                examples.push(((key, version), stored.signal, std::cmp::Reverse(stored.at), text));
+            } else {
+                leave(KitSection::Exchange, key, words::KIT_CUT_SAID_BEFORE);
+            }
+        }
+        let exchanges = examples;
         let near = kit::nearness(&args.situation, &exchanges.iter().map(|(_, _, _, text)| text.as_str()).collect::<Vec<_>>());
         let exchanges: Vec<_> = exchanges.into_iter().zip(near).collect();
-        for ((row, _, _, text), _) in first(exchanges, |((row, signal, newest, _), near)| (*signal, std::cmp::Reverse(*near), *newest, row.0.clone()), self.most(&keys::KIT_EXCHANGES, declaration::KIT_EXCHANGES)) {
+        let (served, past) = first(exchanges, |((row, signal, newest, _), near)| (*signal, std::cmp::Reverse(*near), *newest, row.0.clone()), self.most(&keys::KIT_EXCHANGES, declaration::KIT_EXCHANGES));
+        for ((row, _, _, text), _) in served {
             put(KitSection::Exchange, row, text);
         }
+        past.into_iter().for_each(|(((key, _), _, _, _), _)| leave(KitSection::Exchange, key, words::KIT_CUT_MOST));
 
         // FAIL CLOSED until the may-leave rule (the plan's N7): a reader with a host is served no row of the person,
         // every chosen row is named in `cut` with the word that says why, and the text is empty.
@@ -104,7 +130,8 @@ impl ClaimWrite<'_> {
                 (words::KIT_CUT_ROOM, kit::lay_out(&chosen, room))
             }
         };
-        let (mut parts, mut cut) = (Vec::new(), Vec::new());
+        let (mut parts, mut cut) = (Vec::new(), cuts);
+        cut.append(&mut left_out);
         for (row, taken) in chosen.into_iter().zip(taken) {
             let (section, (row, version)) = (row.section, row.row);
             if taken { parts.push(KitPart { section, row, version }) } else { cut.push(KitCut { section, row, why: why.clone() }) }

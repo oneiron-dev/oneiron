@@ -300,6 +300,8 @@ pub struct ExchangeSeen {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Exchanges {
     pub exchanges: Vec<ExchangeSeen>,
+    /// The records of the kind about the person that are not served, each with why (`persona.not_the_packs_row`).
+    pub cut: Vec<KitCut>,
 }
 
 /// The owner's words inside a case: `words` must be a byte-for-byte part of the turn `said_in` (the quote door),
@@ -384,6 +386,8 @@ pub struct RulingSeen {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Rulings {
     pub rulings: Vec<RulingSeen>,
+    /// The records of the kind about the person that are not served, each with why (`persona.not_the_packs_row`).
+    pub cut: Vec<KitCut>,
 }
 
 // ---- The kit: what the next model is handed ----------------------------------------------------------------------
