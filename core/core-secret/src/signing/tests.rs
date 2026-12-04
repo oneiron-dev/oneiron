@@ -55,7 +55,7 @@ fn a_format_2_signature_is_judged_against_the_pinned_post_quantum_key_alone() {
     let seed = [7; 32];
     let public = crate::public_of(&seed);
     let pinned = signer_keys_of(&seed, &public);
-    assert_eq!(verify_verdict(&pinned, PURPOSE, MESSAGE, &sign_dual(&seed, &public, DualSuite::Ed25519SlhDsa, PURPOSE, MESSAGE)), SignatureVerdict::Dual(DualSuite::Ed25519SlhDsa));
+    assert_eq!(verify_verdict(&pinned, PURPOSE, MESSAGE, &sign_dual(&seed, &public, DualSuite::Ed25519SlhDsa, PURPOSE, MESSAGE, &mut getrandom::SysRng).expect("signs")), SignatureVerdict::Dual(DualSuite::Ed25519SlhDsa));
     let signer = public.id().to_stored();
     let classical = leaf_crypto::SigningKey::ed25519_from_seed(&seed);
     let classical_alone = leaf_crypto::sign(SuiteId::SIG_ED25519_V1, crate::RECORD_PURPOSE, crate::RECORD_EPOCH, &signer, &signed_bytes_dual(PURPOSE, MESSAGE), &[(&signer[..], &classical)], &mut getrandom::SysRng)
@@ -121,4 +121,25 @@ fn every_set_of_pins_comes_back_from_a_positional_encoding_in_its_own_position()
         let bytes = postcard::to_allocvec(&set).expect("encodes");
         assert_eq!(postcard::from_bytes::<SignerKeys>(&bytes).expect("reads"), set, "{set:?}");
     }
+}
+
+/// The door of the host's draw (outside reading of run 2, MED signing.rs:298): every random byte of a format-2 record
+/// comes from the draw the host hands in, and a draw that fails signs nothing (`None`), never a panic.
+#[test]
+fn a_format_2_signature_draws_from_the_hosts_draw_and_a_failing_draw_signs_nothing() {
+    let mut ks = Keystore::in_memory();
+    let key = ks.generate();
+    let keys = ks.signer_keys(&key).expect("kept here");
+    let mut drawn = 0usize;
+    let mut draw = |bytes: &mut [u8]| {
+        drawn += bytes.len();
+        bytes.fill(7);
+        Ok(())
+    };
+    let signature = ks.sign_for_use_from(&key, SignatureUse::Receipt, PURPOSE, MESSAGE, &mut draw).expect("signed");
+    assert!(drawn > 0, "the hedge came from the host's draw");
+    assert_eq!(verify_verdict(&keys, PURPOSE, MESSAGE, &signature), SignatureVerdict::Dual(DualSuite::Ed25519MlDsa87));
+    let mut failing = |_: &mut [u8]| Err(leaf_crypto::Error::Rng);
+    assert_eq!(ks.sign_for_use_from(&key, SignatureUse::Receipt, PURPOSE, MESSAGE, &mut failing), None);
+    assert!(ks.sign_for_use_from(&key, SignatureUse::FrequentAct, PURPOSE, MESSAGE, &mut failing).is_some(), "format 1 draws nothing");
 }

@@ -483,3 +483,13 @@ another hash under them is refused at install, for a removed pack too.
   `replica.hand_over_home` is built (card T26, the hand-over on the record of the compare, sealed under the encryption
   policy), so a call with an input that is no such record is refused `gate.verb_input_unreadable` by the step itself
   and no longer `gate.hands_not_built`; `replica.export_with_secrets` still is. The name is kept as the rule asks.
+- core-vault `tests_frame::{own_open_a_root_key_or_a_way_to_appoint_one_remains_after_a_change,
+  t1_vaults_rule_reads_an_acts_parts_and_keeps_the_root_by_key_id, the_holder_of_the_root_always_stays_when_two_owners_remove_each_other,
+  the_root_is_handed_on_by_the_root_alone, va_11_an_act_of_the_root_counts_only_when_the_act_that_made_it_the_root_is_among_its_ancestors,
+  va_6_two_hand_overs_of_the_root_that_shut_each_other_out_install_neither,
+  va_7_a_root_is_appointed_only_by_the_owners_kit_on_a_vault_he_roots_and_never_by_our_host,
+  vault_8_two_hand_overs_by_one_root_key_on_two_copies_split_the_log_today}`: a root whose keys are pinned (every vault
+  rooted since the switch's piece 11) now hands the root on only in format 2 under the root's rule, naming the incoming
+  root's pins with that root's proof (`part::PinnedRootHandedOn`); the tests' hand-overs are made so (`handed_on`), with
+  every assertion kept. In `t1_...`, the frame's parts are compared with the act's framed parts (a format-2 act has no
+  parts without its signer's pins), and the non-root's refused hand-over stays format 1. Names kept as the rule asks.

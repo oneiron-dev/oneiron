@@ -16,9 +16,7 @@ use crate::{PublicKey, Signature, PURPOSE_PUBLIC_KEY};
 use core_base::fingerprint::{Id, Purpose};
 use leaf_crypto::SuiteId;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha512};
 use std::fmt;
-use zeroize::Zeroizing;
 
 /// The version of the second signature format: the leaf's dual record, classical and post-quantum together.
 pub const SIGNATURE_FORMAT_DUAL: u8 = 2;
@@ -164,6 +162,13 @@ impl fmt::Debug for SignerKeys {
 }
 
 impl SignerKeys {
+    /// Whether every post-quantum key it holds reads as a key of its suite, as the leaf reads one: checked before a pin
+    /// stands, since a rule cannot repair a pin. An absent key reads.
+    pub fn well_formed(&self) -> bool {
+        let reads = |dual: DualSuite, key: &Option<Vec<u8>>| key.as_ref().is_none_or(|key| leaf_crypto::VerifyingKey::from_bytes(dual.post_quantum_suite(), key).is_ok());
+        reads(DualSuite::Ed25519SlhDsa, &self.hash_based) && reads(DualSuite::Ed25519MlDsa87, &self.lattice)
+    }
+
     /// Only the classical key: a signer pinned before format 2. Every format-2 signature of it is refused.
     pub fn classical_only(classical: PublicKey) -> Self {
         Self { classical, hash_based: None, lattice: None }
@@ -263,24 +268,13 @@ fn post_quantum_key_id(dual: DualSuite, public: &[u8]) -> Id {
     Id::of(PURPOSE_PUBLIC_KEY, &[&dual.post_quantum_suite().0.to_be_bytes(), public])
 }
 
-/// The post-quantum signing key of `dual`'s part, made from the kept seed under that part's label.
+/// The post-quantum signing key of `dual`'s part, made from the kept seed under that part's label: the leaf derives
+/// the part's seed inside the frames its wipe covers.
 fn post_quantum_signing_key(seed: &[u8; 32], dual: DualSuite) -> leaf_crypto::SigningKey {
-    let derive = |label: &[u8]| Zeroizing::new(<[u8; 64]>::from(Sha512::new().chain_update(label).chain_update(seed).finalize()));
     match dual {
-        DualSuite::Ed25519MlDsa87 => {
-            let xi = derive(LABEL_MLDSA87_SEED);
-            leaf_crypto::SigningKey::mldsa87_from_seed(half(&xi[..32]))
-        }
-        DualSuite::Ed25519SlhDsa => {
-            let (secret, public) = (derive(LABEL_SLHDSA_SECRET_SEEDS), derive(LABEL_SLHDSA_PUBLIC_SEED));
-            leaf_crypto::SigningKey::slhdsa_sha2_256s_from_seeds(half(&secret[..32]), half(&secret[32..]), half(&public[..32]))
-        }
+        DualSuite::Ed25519MlDsa87 => leaf_crypto::SigningKey::mldsa87_from_kept_seed(LABEL_MLDSA87_SEED, seed),
+        DualSuite::Ed25519SlhDsa => leaf_crypto::SigningKey::slhdsa_sha2_256s_from_kept_seed(LABEL_SLHDSA_SECRET_SEEDS, LABEL_SLHDSA_PUBLIC_SEED, seed),
     }
-}
-
-/// A seed of 32 bytes, borrowed in place from the wiped buffer it was made in: no copy is left in this frame.
-fn half(bytes: &[u8]) -> &[u8; 32] {
-    bytes.try_into().expect("32 of 64 bytes")
 }
 
 /// The pinned keys of the signing key made from `seed`, whose classical key is `public`.
@@ -289,15 +283,15 @@ pub(crate) fn signer_keys_of(seed: &[u8; 32], public: &PublicKey) -> SignerKeys 
     SignerKeys { classical: *public, hash_based: Some(public_of(DualSuite::Ed25519SlhDsa)), lattice: Some(public_of(DualSuite::Ed25519MlDsa87)) }
 }
 
-/// Signs in format 2 under `dual` with the key made from `seed`, whose classical key is `public`.
-pub(crate) fn sign_dual(seed: &[u8; 32], public: &PublicKey, dual: DualSuite, purpose: Purpose, message: &[u8]) -> Signature {
+/// Signs in format 2 under `dual` with the key made from `seed`, whose classical key is `public`. Every random byte
+/// (each part's hedge) comes from `rng`, the caller's; `None` when it fails.
+pub(crate) fn sign_dual(seed: &[u8; 32], public: &PublicKey, dual: DualSuite, purpose: Purpose, message: &[u8], rng: &mut (impl rand_core::TryCryptoRng + ?Sized)) -> Option<Signature> {
     let classical = leaf_crypto::SigningKey::ed25519_from_seed(seed);
     let post_quantum = post_quantum_signing_key(seed, dual);
     let (signer, pq_id) = (public.id().to_stored(), post_quantum_key_id(dual, &post_quantum.verifying_key().to_bytes()).to_stored());
     let keys = [(&signer[..], &classical), (&pq_id[..], &post_quantum)];
-    let record = leaf_crypto::sign(dual.leaf_suite(), crate::RECORD_PURPOSE, crate::RECORD_EPOCH, &signer, &signed_bytes_dual(purpose, message), &keys, &mut getrandom::SysRng)
-        .expect("a dual record of whole keys and a 33-byte signer is signed");
-    Signature::of_format(SIGNATURE_FORMAT_DUAL, record.to_bytes())
+    let record = leaf_crypto::sign(dual.leaf_suite(), crate::RECORD_PURPOSE, crate::RECORD_EPOCH, &signer, &signed_bytes_dual(purpose, message), &keys, rng).ok()?;
+    Some(Signature::of_format(SIGNATURE_FORMAT_DUAL, record.to_bytes()))
 }
 
 #[cfg(test)]

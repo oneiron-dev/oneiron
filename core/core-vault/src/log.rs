@@ -15,7 +15,7 @@ use crate::{ActId, SignedAct, VaultId, vault_id_of, words};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
 use core_rows::scope::{Moment, Place};
-use core_secret::PublicKey;
+use core_secret::{PublicKey, SignerKeys};
 use core_rows::store::{Batch, Draft, Expected, Row, RowKey, Stamp, View, Want};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -28,6 +28,9 @@ pub const TABLE_HEAD: Name = Name::new("vault.head");
 pub const TABLE_SIGNER_SEQ: Name = Name::new("vault.signer_seq");
 /// The vault's id and its first act on this machine (or the id pinned at pairing).
 pub const TABLE_IDENTITY: Name = Name::new("vault.identity");
+/// The post-quantum keys the log's acts proved for a signer, by its key's id ([`SignedAct::pins_carried`]): the
+/// first proof stands, a pin is never replaced.
+pub const TABLE_SIGNER_PINS: Name = Name::new("vault.signer_pins");
 /// Acts held aside: framed as far as they can be, not in the log, not applied.
 pub const TABLE_HELD: Name = Name::new("vault.held");
 /// What each held act waits for: key = the id waited for (33 bytes) then the held act's id.
@@ -39,6 +42,7 @@ pub const KIND_SIGNED_ACT: Name = Name::new("vault.signed_act");
 pub const KIND_HEAD: Name = Name::new("vault.head");
 pub const KIND_SIGNER_SEQ: Name = Name::new("vault.signer_seq");
 pub const KIND_IDENTITY: Name = Name::new("vault.identity");
+pub const KIND_SIGNER_PINS: Name = Name::new("vault.signer_pins");
 pub const KIND_HELD_ASIDE: Name = Name::new("vault.held_aside");
 pub const KIND_HELD_WAIT: Name = Name::new("vault.held_wait");
 pub const KIND_VERDICT: Name = Name::new("vault.verdict");
@@ -147,6 +151,9 @@ fn key_of(table: Name, id: ActId) -> RowKey {
 fn seq_key(signer: &PublicKey) -> RowKey {
     RowKey::by_id(TABLE_SIGNER_SEQ, signer.id())
 }
+fn pins_key(signer: &PublicKey) -> RowKey {
+    RowKey::by_id(TABLE_SIGNER_PINS, signer.id())
+}
 fn identity_key() -> RowKey {
     RowKey::new(TABLE_IDENTITY, IDENTITY_KEY)
 }
@@ -193,6 +200,14 @@ pub fn act(view: &dyn View, id: &ActId) -> Option<SignedAct> {
 }
 pub fn in_log(view: &dyn View, id: &ActId) -> bool {
     view.get(&key_of(TABLE_ACT, *id)).is_some()
+}
+/// The keys of every part the log holds proved for `signer`: its row of [`TABLE_SIGNER_PINS`], else the pins of the
+/// vault's first act when `signer` signed it. `None`: its acts count by the classical key alone (format 1).
+pub fn signer_pins(view: &dyn View, signer: &PublicKey) -> Option<SignerKeys> {
+    if let Some(pins) = view.get(&pins_key(signer)).and_then(read::<crate::part::PostQuantumPins>) {
+        return Some(pins.with(*signer));
+    }
+    identity(view)?.first.and_then(|first| act(view, &first))?.own_pins().filter(|pins| pins.classical == *signer)
 }
 /// Every act of the log, in id order.
 pub fn acts(view: &dyn View) -> Vec<SignedAct> {
@@ -316,6 +331,9 @@ pub fn append(view: &dyn View, act: &SignedAct) -> Result<Appended, Refusal> {
             batch = batch.put(draft(key_of(TABLE_HEAD, id), KIND_HEAD, &()));
             batch = expect_as_now(batch, view, &seq_key(&act.body.signer))
                 .put(draft(seq_key(&act.body.signer), KIND_SIGNER_SEQ, &SignerSeq { last: act.body.seq, act: id }));
+            if let Some((key, pins)) = act.pins_carried().filter(|(key, _)| view.get(&pins_key(key)).is_none()) {
+                batch = expect_as_now(batch, view, &pins_key(&key)).put(draft(pins_key(&key), KIND_SIGNER_PINS, &pins));
+            }
             let mut woken = waiting_for(view, id.0);
             if act.body.vault.is_none() {
                 let vault = vault_id_of(act);
@@ -480,22 +498,28 @@ pub fn append_many(view: &dyn View, acts: &[SignedAct]) -> Result<(Batch, Vec<(A
     Ok((out, arrivals))
 }
 
-/// Whether an act counts by what the log holds: a first act by the pins it carries, another act by the pins of the
-/// vault's first act when it is that act's signer's ([`SignedAct::counts_after`]); the first act's row is read only
-/// for a format-2 act.
-// TRIAL[cw-c-switch-sig-2]: the pins of a vault rooted before format 2 stand in the fold (`VaultPart::pins_of`), not here yet.
+/// Whether an act counts by what the log holds: a first act by the pins it carries, another act by the pins the log
+/// holds proved for its signer ([`signer_pins`]: the first act's, a root's pin act's, a hand-over's for the incoming
+/// root); the pins are read only for a format-2 act.
 pub fn counts_in_log(view: &dyn View, act: &SignedAct) -> bool {
-    let dual = act.signature.format() == core_secret::SIGNATURE_FORMAT_DUAL;
-    let first = identity(view).filter(|_| dual).and_then(|ident| ident.first).and_then(|first| self::act(view, &first));
-    act.counts_after(first.as_ref())
+    act.counts(signer_pins_of_dual(view, act).as_ref())
+}
+
+fn signer_pins_of_dual(view: &dyn View, act: &SignedAct) -> Option<SignerKeys> {
+    (act.signature.format() == core_secret::SIGNATURE_FORMAT_DUAL).then(|| signer_pins(view, &act.body.signer)).flatten()
 }
 
 /// The frame. `Ok(None)`: it holds. `Ok(Some(reasons))`: hold the act aside. `Err`: refused.
 fn frame(view: &dyn View, act: &SignedAct, ident: Option<Identity>) -> Result<Option<Vec<HeldReason>>, Refusal> {
     let body = &act.body;
     // TRIAL[vault-13]: the fixed frame carries one signature; co-signatures and the second signature of 8 Oct 2026 have no place.
-    if !counts_in_log(view, act) {
-        return Err(Refusal::new(words::BAD_SIGNATURE, "the signature is not the signer's over this act"));
+    let bad_signature = || Refusal::new(words::BAD_SIGNATURE, "the signature is not the signer's over this act");
+    let pins = signer_pins_of_dual(view, act);
+    // A format-2 act whose signer's pins this log does not hold yet may wait for the act that pins them (the first act
+    // above all): it is held when it waits anyway, verified in full when tried again, and refused otherwise.
+    let pins_not_here = act.signature.format() == core_secret::SIGNATURE_FORMAT_DUAL && pins.is_none() && body.vault.is_some();
+    if !act.counts(pins.as_ref()) && !pins_not_here {
+        return Err(bad_signature());
     }
     if !body.parents.windows(2).all(|w| w[0] < w[1]) {
         return Err(Refusal::new(words::PARENTS_NOT_CANONICAL, "the parents are not in ascending order, once each"));
@@ -542,6 +566,9 @@ fn frame(view: &dyn View, act: &SignedAct, ident: Option<Identity>) -> Result<Op
             }
             if !reasons.is_empty() {
                 return Ok(Some(reasons));
+            }
+            if pins_not_here {
+                return Err(bad_signature());
             }
             // TRIAL[vault-8]: a number used twice is refused, so a root key copied to two machines splits the log instead of reaching VA-6.
             let last = signer_seq(view, &body.signer);

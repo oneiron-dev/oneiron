@@ -299,12 +299,13 @@ pub(super) fn open(
             // Held on the heap and wiped there, as every part's secret is.
             let mut chosen = zeroize::Zeroizing::new(vec![0u8; facts.sizes.shared_secret]);
             rejection_value(key.secret_key.expose(), &part.encapsulation, &mut chosen);
-            let (secret, kept) = match &opened {
-                Ok(secret) => (secret.expose(), 0xff),
-                Err(_) => (&[][..], 0),
-            };
-            for (at, byte) in chosen.iter_mut().enumerate() {
-                let from_the_part = secret.get(at).copied().unwrap_or(0);
+            // The part's secret, or as many zero bytes where it failed: the mask below loads the same bytes of an
+            // equally long buffer on both paths, and its flag is arithmetic, not a branch. The provider's own paths
+            // (and the drop of its secret on success alone) are not judged equal here.
+            let none = zeroize::Zeroizing::new(vec![0u8; chosen.len()]);
+            let secret = opened.as_ref().ok().map(|secret| secret.expose()).filter(|secret| secret.len() == chosen.len()).unwrap_or(&none);
+            let kept = core::hint::black_box(u8::from(opened.is_ok()).wrapping_neg());
+            for (byte, from_the_part) in chosen.iter_mut().zip(secret.iter()) {
                 *byte ^= kept & (*byte ^ from_the_part);
             }
             transcript.part(facts, &chosen, &part.encapsulation, key.public_key);

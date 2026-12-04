@@ -533,8 +533,11 @@ pub fn check(before: &[Value], after: Option<&Value>, signer: ChangeSigner) -> R
 /// verdict ([`signed_at_least`]), and the line an act asks of the NEXT act may be any format this build makes, 1 or 2.
 /// What it can NOT reach: the act, a key or a row; it trusts the verdict it is handed, as [`check`] trusts the signer.
 pub fn check_signed(before: &[Value], after: Option<&Value>, signed: ChangeSignature, verdict: crate::SignatureVerdict) -> Result<(), Refusal> {
-    let carried = verdict.format().filter(|format| *format == signed.format).unwrap_or(0);
-    conditions(before, after, signed.signer, carried)?;
+    if verdict.format() != Some(signed.format) {
+        let why = format!("the act is named signed in format {}, and its own signature's verdict is {verdict:?}: a format is the verdict's or none", signed.format);
+        return Err(refused(words::POLICY_SIGNED_BELOW, why));
+    }
+    conditions(before, after, signed.signer, signed.format)?;
     signed_at_least(before, verdict)?;
     line_made(after, crate::SIGNATURE_FORMAT_DUAL)
 }
@@ -690,6 +693,15 @@ pub const KEY_OWNER: Name = Name::new("core");
 /// its name, so no key of a pack can name this one.
 pub fn supplied_rules() -> Vec<(Name, Name, SuppliedRule)> {
     vec![(KEY_OWNER, POLICY_RULE, SuppliedRule { no_wider, check })]
+}
+
+/// [`supplied_rules`] for a Gate whose fold judges every act on the policy by its OWN signature: the same order, and
+/// [`check_line_by_verdict`] as the check, so a policy line of format 2 can be stated (the switch's piece 11). The Gate
+/// hands these in place of [`supplied_rules`] (its `tables.rs`) only in the same change that signs an act on the policy
+/// under [`crate::SignatureUse::PolicyAct`] and refuses it in the fold by [`signed_at_least`] against the heads it
+/// replaces: alone, an act could lower the line for itself. What it can NOT reach: an act, a key or a row.
+pub fn supplied_rules_by_verdict() -> Vec<(Name, Name, SuppliedRule)> {
+    vec![(KEY_OWNER, POLICY_RULE, SuppliedRule { no_wider, check: check_line_by_verdict })]
 }
 
 /// The standing of the policy's slot, as Setting's read gives it (`core_setting::SlotStanding`, name for name:

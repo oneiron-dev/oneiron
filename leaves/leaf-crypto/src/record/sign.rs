@@ -18,6 +18,7 @@ use zeroize::Zeroizing;
 use super::{RecordBody, SigPurpose, SignatureEntry, SignatureRecord, check_roster, roster};
 use crate::error::{Error, Result};
 use crate::keys::fill;
+use crate::stack_wipe::WipeBelowOnDrop;
 use crate::suite::{Suite, SuiteId, SuiteKind, name_of};
 
 const LABEL: &[u8] = b"oneiron-crypto/v1/sig";
@@ -115,6 +116,36 @@ impl SigningKey {
         Self::MlDsa87(Box::new(ml_dsa::ExpandedSigningKey::<MlDsa87>::from_seed(&xi)))
     }
 
+    /// The ML-DSA-87 key whose seed `xi` is the first 32 bytes of SHA-512(`label` || `kept`):
+    /// for a key remade from one kept seed under a label of its part. The digest is made in
+    /// the frames the key generation's wipe covers, on a guard, so neither the kept seed's
+    /// block nor the derived seed is left below the caller.
+    pub fn mldsa87_from_kept_seed(label: &[u8], kept: &[u8; 32]) -> Self {
+        let _wipe = WipeBelowOnDrop(zeroize::zeroize_stack::<MLDSA87_STACK_WIPE>);
+        Self::mldsa87_from_kept_seed_inner(label, kept)
+    }
+
+    #[inline(never)]
+    fn mldsa87_from_kept_seed_inner(label: &[u8], kept: &[u8; 32]) -> Self {
+        let xi = derived_from_kept(label, kept);
+        Self::mldsa87_from_seed_inner(first_half(&xi))
+    }
+
+    /// The SLH-DSA-SHA2-256s key whose `sk_seed` and `sk_prf` are the two halves of
+    /// SHA-512(`secret_label` || `kept`) and whose `pk_seed` is the first half of
+    /// SHA-512(`public_label` || `kept`), made as [`Self::mldsa87_from_kept_seed`] is.
+    pub fn slhdsa_sha2_256s_from_kept_seed(secret_label: &[u8], public_label: &[u8], kept: &[u8; 32]) -> Self {
+        let _wipe = WipeBelowOnDrop(zeroize::zeroize_stack::<SLHDSA_STACK_WIPE>);
+        Self::slhdsa_sha2_256s_from_kept_seed_inner(secret_label, public_label, kept)
+    }
+
+    #[inline(never)]
+    fn slhdsa_sha2_256s_from_kept_seed_inner(secret_label: &[u8], public_label: &[u8], kept: &[u8; 32]) -> Self {
+        let (secret, public) = (derived_from_kept(secret_label, kept), derived_from_kept(public_label, kept));
+        let (sk_seed, sk_prf) = (first_half(&secret), secret[32..].try_into().expect("32 of 64 bytes"));
+        Self::slhdsa_sha2_256s_from_seeds_inner(sk_seed, sk_prf, first_half(&public))
+    }
+
     /// The Ed25519 key with this RFC 8032 seed: for a key kept as its seed.
     pub fn ed25519_from_seed(seed: &[u8; 32]) -> Self {
         Self::Ed25519(Box::new(ed25519_dalek::SigningKey::from_bytes(seed)))
@@ -169,19 +200,20 @@ impl SigningKey {
     /// HMAC-SHA-512 keyed by SK.prf, and `hmac` leaves the padded key block in a plain
     /// stack value; upstream asks callers to erase it (RustCrypto/meta#38). The same wipe
     /// takes whatever else the signers leave there, such as WOTS+/FORS values and the
-    /// Ed25519 nonce. Best effort: register copies and spills in this frame are not reached.
+    /// Ed25519 nonce. The wipe is on a guard ([`WipeBelowOnDrop`]), so it also runs when the
+    /// caller's generator unwinds in a draw. Best effort: register copies and spills in this
+    /// frame are not reached.
     fn sign_message<R: TryCryptoRng + ?Sized>(
         &self,
         message: &[u8],
         rng: &mut R,
     ) -> Result<Vec<u8>> {
-        let signature = self.sign_message_inner(message, rng);
-        match self {
-            Self::Ed25519(_) => zeroize::zeroize_stack::<ED25519_STACK_WIPE>(),
-            Self::SlhDsaSha2_256s(_) => zeroize::zeroize_stack::<SLHDSA_STACK_WIPE>(),
-            Self::MlDsa87(_) => zeroize::zeroize_stack::<MLDSA87_STACK_WIPE>(),
-        }
-        signature
+        let _wipe = WipeBelowOnDrop(match self {
+            Self::Ed25519(_) => zeroize::zeroize_stack::<ED25519_STACK_WIPE>,
+            Self::SlhDsaSha2_256s(_) => zeroize::zeroize_stack::<SLHDSA_STACK_WIPE>,
+            Self::MlDsa87(_) => zeroize::zeroize_stack::<MLDSA87_STACK_WIPE>,
+        });
+        self.sign_message_inner(message, rng)
     }
 
     /// Out of line, so its frames sit below [`Self::sign_message`]'s and the wipe after it
@@ -208,6 +240,17 @@ impl SigningKey {
                 .map_err(|_| Error::Primitive("ml-dsa sign")),
         }
     }
+}
+
+/// SHA-512(`label` || `kept`), in a buffer wiped on drop.
+fn derived_from_kept(label: &[u8], kept: &[u8; 32]) -> Zeroizing<[u8; 64]> {
+    use sha2::{Digest, Sha512};
+    Zeroizing::new(<[u8; 64]>::from(Sha512::new().chain_update(label).chain_update(kept).finalize()))
+}
+
+/// The first 32 of 64 bytes, borrowed in place: no copy is left in the caller's frame.
+fn first_half(bytes: &[u8; 64]) -> &[u8; 32] {
+    bytes[..32].try_into().expect("32 of 64 bytes")
 }
 
 /// A verifying key of one signature suite.
@@ -430,3 +473,9 @@ impl SignatureRecord {
     any(target_os = "linux", target_os = "macos")
 ))]
 mod tests;
+#[cfg(all(
+    test,
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(target_os = "linux", target_os = "macos")
+))]
+mod tests_doors;

@@ -563,9 +563,9 @@ pub(crate) fn verify(archive: &VaultArchive) -> Result<Verified, Refusal> {
         }
         acts.push(act);
     }
-    // Each act counts as the vault's frame counts it: a format-2 act by the pins of the log's first act.
-    let first_act = acts.iter().find(|a| a.body.vault.is_none()).cloned();
-    if !acts.iter().all(|act| act.counts_after(first_act.as_ref())) {
+    // Each act counts as the vault's frame counts it, in the fold's order: a format-2 act by the pins an act before it
+    // proved for its signer (the first act's, a root's pin act's, a hand-over's for the incoming root).
+    if !core_vault::count_in_order(&order_acts(&acts)) {
         return Err(refuse(words::ARCHIVE_NOT_SIGNED, "an act of the log does not verify"));
     }
     let vault = match &manifest.vault {
