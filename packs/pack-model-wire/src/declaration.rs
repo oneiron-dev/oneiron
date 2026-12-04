@@ -1,0 +1,192 @@
+//! The declarations of the wires, item by item: one for each protocol. Data only.
+
+use crate::forms::names as form;
+use crate::requests::{has_class, requests};
+use crate::{Wire, keys, kinds, ports, words};
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, OUTBOUND_SEND, REVERSIBLE_WORK, STANDING_GRANT_WORK};
+use core_pack_api::decls::secret::RequestClass;
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
+use core_pack_api::rows::store::{KindDecl, Shape, Travel};
+use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, Undo, VerbDecl, Version};
+
+pub const VERSION: Version = Version::new(0, 1, 0);
+
+/// The text for models that says what the wires are for.
+pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
+
+/// Every declaration of the crate, in the order of [`Wire::ALL`].
+pub fn declarations() -> Vec<Declaration> {
+    Wire::ALL.into_iter().map(declaration).collect()
+}
+
+/// The declaration of one wire.
+pub fn declaration(wire: Wire) -> Declaration {
+    let mut d = Declaration::new(wire.pack(), VERSION);
+    d.body = BodyForm::Compiled;
+    let requests = requests(wire);
+    // A wire leaves when its table has a row and the body builds its requests: System One's and ComfyUI's rows stand
+    // at the bound login's destination while their serve through the body is a later run's (MW-1).
+    let leaves = !requests.shapes.is_empty() && crate::body::builds_requests(wire);
+    let mut effects = Vec::new();
+    if leaves {
+        effects.push(wire.request_effect());
+    }
+    // NAMES[model-routing]: the offering pack's names file orders `serve` declared as reversible work that is not
+    // held (a held filler is a wait two deep, its MR-5 and MR-6, one piece with MW-1), and it calls `serve` today
+    // only for an offer that is not paid. When a send is answered inside the act and a nested hold is carried, the
+    // class of a send that leaves for a paid provider is stated again with its losses; until then no such send
+    // leaves (the act ends refused for MW-1).
+    // The entry for `serve` sends the user's request to the provider: a write. Its answer is the model's words,
+    // so it is not kept (the Gate would keep them past an erase). A request that left cannot be taken back.
+    // A wire whose body builds no request yet (System One, ComfyUI: MW-1; the sessions: G25) sends nothing: its entry
+    // is a read that answers `unsupported`.
+    let mut serve = if leaves {
+        VerbDecl::write(wire.serve(), form::SLOT_REQUEST, form::SLOT_ANSWER, REVERSIBLE_WORK, Undo::OneWay, &effects)
+    } else {
+        VerbDecl::read(wire.serve(), form::SLOT_REQUEST, form::SLOT_ANSWER)
+    }
+    .filling(ports::SLOT, ports::SERVE);
+    serve.answer_not_kept = true;
+    if leaves && has_class(wire, RequestClass::Send) {
+        serve = serve.calling(wire.provider_port(), operation(wire, ports::OP_SEND));
+    }
+    if leaves && has_class(wire, RequestClass::Read) {
+        serve = serve.calling(wire.provider_port(), operation(wire, ports::OP_READ));
+    }
+    // `describe` answers what this wire serves from its own declaration: it reads nothing outside.
+    let describe = VerbDecl::read(wire.describe(), form::NOTHING, form::SLOT_DESCRIBED).filling(ports::SLOT, ports::DESCRIBE);
+    d.verbs = vec![describe, serve];
+    d.ports_filled = vec![ports::SLOT];
+    if wire.fills_cloner() {
+        d.verbs.extend(cloner_entries(wire));
+        d.ports_filled.push(ports::CLONER);
+        // CHOICE[WIRE-I2]: the offerer's act id waits in a plain row of this wire until the core tells the end of
+        // the request it was sent with; it stays on the machine whose Gate journalled that request.
+        let reason = "the end of a request is told on the machine that journalled it".to_string();
+        d.kinds.push(KindDecl { travel: Travel::StaysOnOneMachine { reason }, ..KindDecl::new(kinds::CLONE_SENT, kinds::CLONE_SENT, Shape::Table) });
+        effects.push(kinds::CLONE_SENT_ROWS);
+    }
+    if wire == Wire::Responses {
+        // CHOICE[WIRE-I1]: the chain is one plain row keyed by run and provider; it holds no content and stays on
+        // the machine whose broker holds the provider's socket.
+        let reason = "the provider's id of the earlier answer is good only where that answer was asked for".to_string();
+        d.kinds = vec![KindDecl { travel: Travel::StaysOnOneMachine { reason }, ..KindDecl::new(kinds::RESPONSES_CHAIN, kinds::TABLE_RESPONSES_CHAIN, Shape::Table) }];
+        effects.push(kinds::RESPONSES_CHAIN_ROWS);
+        if let Some(serve) = d.verbs.iter_mut().find(|verb| verb.name == wire.serve()) {
+            serve.effects.push(kinds::RESPONSES_CHAIN_ROWS);
+        }
+    }
+    d.effects = effects.into_iter().map(|name| EffectDecl { name, guarded: false }).collect();
+    // The port of a wire's table, an operation for each class of its rows; only an entry that leaves calls it.
+    if !requests.shapes.is_empty() {
+        d.ports_offered = vec![provider_port(wire)];
+    }
+    d.requests = requests;
+    d.keys = declared_keys(wire);
+    d.words.error_words = words::ALL.iter().map(|last| wire.name(last)).collect();
+    d.grant_asked.powers = d.verbs.iter().map(|verb| verb.name.clone()).collect();
+    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    d
+}
+
+/// `<pack>.provider.<last>`.
+pub fn operation(wire: Wire, last: &str) -> Name {
+    wire.name(&format!("provider.{last}"))
+}
+
+/// The port a wire's requests leave through: a read sent inside the act, a send and a delete journalled with it.
+fn provider_port(wire: Wire) -> PortDecl {
+    let (frame, answer) = (wire.name(form::REQUEST_FRAME), wire.name(form::FAR_ANSWER));
+    let op = |last: &str, reach: Reach| PortOperation::new(operation(wire, last), reach, frame.clone(), answer.clone());
+    let mut port = PortDecl::new(wire.provider_port(), frame.clone(), answer.clone());
+    if has_class(wire, RequestClass::Read) {
+        port = port.with(op(ports::OP_READ, Reach::ReadOutside));
+    }
+    if has_class(wire, RequestClass::Send) {
+        port = port.with(op(ports::OP_SEND, Reach::EffectOutside));
+    }
+    if has_class(wire, RequestClass::Destructive) {
+        port = port.with(op(ports::OP_DELETE, Reach::EffectOutside));
+    }
+    port
+}
+
+/// The three entries of `agentvoice.cloner` (NAMES[agent-voices], as published since its change MW-17): the make
+/// is an outbound send that spends (undo one-way), the look a read that changes nothing at the provider, the delete
+/// a delete of items (undo one-way: the provider's copy is gone), the class of `agentvoice.target.drop`.
+fn cloner_entries(wire: Wire) -> Vec<VerbDecl> {
+    let effect = [wire.request_effect(), kinds::CLONE_SENT_ROWS];
+    let make = VerbDecl::write(wire.name("clone_make"), form::CLONE_MAKE, form::CLONE_MADE, OUTBOUND_SEND, Undo::OneWay, &effect)
+        .calling(wire.provider_port(), operation(wire, ports::OP_SEND))
+        .filling(ports::CLONER, ports::CLONE_MAKE);
+    let look = VerbDecl::read(wire.name("clone_look"), form::CLONE_LOOK, form::CLONE_SEEN).calling(wire.provider_port(), operation(wire, ports::OP_READ)).filling(ports::CLONER, ports::CLONE_LOOK);
+    // A DELETE of a voice at the provider is data with no copy: its own entry, the only one that reaches the delete
+    // operation and the table's destructive rows.
+    let mut delete = VerbDecl::write(wire.name("clone_delete"), form::CLONE_DELETE, form::CLONE_DELETED, DELETE_ITEMS, Undo::OneWay, &effect)
+        .calling(wire.provider_port(), operation(wire, ports::OP_DELETE))
+        .filling(ports::CLONER, ports::CLONE_DELETE);
+    delete.losses = vec![Loss::DataWithNoCopy];
+    // The make's and the delete's request leaves after the commit: the core tells its end at an entry only it calls
+    // (no guarded effect, never held), which tells the offerer by `agentvoice.cloner.told` (NAMES[agent-voices]).
+    let mut make = make;
+    let ends = ["clone_make", "clone_delete"].map(|last| {
+        let end = VerbDecl::write(wire.clone_end_entry(last), wire.name("form.outcome_told"), form::NOTHING, STANDING_GRANT_WORK, Undo::OneWay, &[kinds::CLONE_SENT_ROWS]);
+        VerbDecl { callers: Callers::CoreOnly, ..end }.calling(ports::CLONER, ports::CLONE_TOLD)
+    });
+    make.on_outcome = Some(wire.clone_end_entry("clone_make"));
+    delete.on_outcome = Some(wire.clone_end_entry("clone_delete"));
+    let [make_end, delete_end] = ends;
+    vec![make, look, delete, make_end, delete_end]
+}
+
+/// Today's values of the numbers the old code held as constants; the file each comes from is in `NOTES.md`.
+pub mod defaults {
+    pub const CHAT_REFUSAL_MESSAGE_MAX_BYTES: i64 = 2048;
+    pub const MESSAGES_MAX_OUTPUT_TOKENS: i64 = 4096;
+    pub const SYSTEM_ONE_RESPONSE_MAX_BYTES: i64 = 65_536;
+    pub const SYSTEM_ONE_IMAGE_EDGE_MAX: i64 = 1568;
+    pub const RERANK_BATCH_DOCUMENTS: i64 = 50;
+    /// A look reads at most this many pages of 100 own voices (Cartesia's largest page): a number of this run's.
+    pub const CLONE_LOOK_PAGES_MAX: i64 = 10;
+    pub const COMFYUI_POLLS_MAX: i64 = 60;
+    pub const COMFYUI_POLL_EVERY_SECS: i64 = 1;
+    pub const COMFYUI_IMAGE_MAX_BYTES: i64 = 33_554_432;
+    pub const IRODORI_TEXT_MAX_BYTES: i64 = 8192;
+    pub const IRODORI_VOICE_MAX_BYTES: i64 = 4096;
+    pub const IRODORI_PENDING_MAX: i64 = 16;
+    pub const VOXCPM2_FRAME_MAX_BYTES: i64 = 65_536;
+    pub const SONIOX_KEEP_ALIVE_SECS: i64 = 5;
+    pub const SONIOX_CONNECT_WAIT_MAX_SECS: i64 = 30;
+}
+
+/// The keys of one wire, each at the vault (one at a project too), all NORMAL (ruling (a)).
+fn declared_keys(wire: Wire) -> Vec<KeyDecl> {
+    use defaults::*;
+    let int = |name: Name, value: i64| KeyDecl::new(name, Value::Int(value), Value::Int(value), CompareRule::NotComparable).at(&[PlaceKind::Vault]);
+    match wire {
+        Wire::Responses => vec![
+            KeyDecl::new(keys::RESPONSES_SOCKET, Value::Bool(true), Value::Bool(true), CompareRule::NotComparable).at(&[PlaceKind::Vault]),
+            // Off: the chain lives only on the socket; on, the provider keeps the answers.
+            KeyDecl::new(keys::RESPONSES_STORE_AT_PROVIDER, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter).at(&[PlaceKind::Vault]),
+        ],
+        Wire::Chat => vec![int(keys::CHAT_REFUSAL_MESSAGE_MAX_BYTES, CHAT_REFUSAL_MESSAGE_MAX_BYTES)],
+        Wire::Messages => vec![int(keys::MESSAGES_MAX_OUTPUT_TOKENS, MESSAGES_MAX_OUTPUT_TOKENS).at(&[PlaceKind::Vault, PlaceKind::Project])],
+        Wire::SystemOne => vec![int(keys::SYSTEM_ONE_RESPONSE_MAX_BYTES, SYSTEM_ONE_RESPONSE_MAX_BYTES), int(keys::SYSTEM_ONE_IMAGE_EDGE_MAX, SYSTEM_ONE_IMAGE_EDGE_MAX)],
+        Wire::Rerank => vec![int(keys::RERANK_BATCH_DOCUMENTS, RERANK_BATCH_DOCUMENTS)],
+        Wire::ImageComfyui => vec![
+            int(keys::COMFYUI_POLLS_MAX, COMFYUI_POLLS_MAX),
+            int(keys::COMFYUI_POLL_EVERY_SECS, COMFYUI_POLL_EVERY_SECS),
+            int(keys::COMFYUI_IMAGE_MAX_BYTES, COMFYUI_IMAGE_MAX_BYTES),
+        ],
+        Wire::SpeechIrodori => vec![
+            int(keys::IRODORI_TEXT_MAX_BYTES, IRODORI_TEXT_MAX_BYTES),
+            int(keys::IRODORI_VOICE_MAX_BYTES, IRODORI_VOICE_MAX_BYTES),
+            int(keys::IRODORI_PENDING_MAX, IRODORI_PENDING_MAX),
+        ],
+        Wire::SpeechVoxcpm2 => vec![int(keys::VOXCPM2_FRAME_MAX_BYTES, VOXCPM2_FRAME_MAX_BYTES)],
+        Wire::SpeechSoniox => vec![int(keys::SONIOX_KEEP_ALIVE_SECS, SONIOX_KEEP_ALIVE_SECS), int(keys::SONIOX_CONNECT_WAIT_MAX_SECS, SONIOX_CONNECT_WAIT_MAX_SECS)],
+        Wire::SpeechHosted => vec![int(keys::CLONE_LOOK_PAGES_MAX, CLONE_LOOK_PAGES_MAX)],
+        Wire::Gemini | Wire::Embed | Wire::ImageOpenai | Wire::ImageGemini | Wire::ImageOpenrouter => Vec::new(),
+    }
+}

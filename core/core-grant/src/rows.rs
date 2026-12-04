@@ -42,9 +42,13 @@ impl GrantRow {
 }
 
 /// The one writer of Grant's row bodies: every row of [`TABLE_GRANT`], [`TABLE_PASS`] and
-/// [`TABLE_GUEST`] is drafted here.
-// TRIAL[join-rows-in-form]: positional until the readers outside this crate (core-replica's archive, the Gate's open tests, core-replica's third-pass test) read through `read_body`; then this one line becomes `Draft::in_form`.
+/// [`TABLE_GUEST`] is drafted here. A row of [`TABLE_GUEST`] (a pact, which grows with its moves, need
+/// G52) is already in the stored form with names, which [`read_body`] reads first.
+// TRIAL[join-rows-in-form]: grant and pass rows stay positional until the readers outside this crate (core-replica's archive, the Gate's open tests, core-replica's third-pass test) read through `read_body`; then every row takes the in-form branch; guest rows have no outside reader and are in form already.
 pub(crate) fn draft<T: Serialize>(key: RowKey, kind: Name, place: Place, value: &T) -> Draft {
+    if key.table == TABLE_GUEST {
+        return Draft::in_form(key, kind, place, value).expect("a guest row holds ids, sets and bytes, which have a stored form");
+    }
     Draft::of(key, kind, place, value)
 }
 
@@ -143,6 +147,23 @@ pub fn rewrite_rows_with_deletes(view: &dyn View, part: &GrantPart, vault_place:
     batch
 }
 
+/// A pact's row as the base wrote it, positionally, before the field `moves` (the lead's rule 2: a positional
+/// row cannot grow). Read only, as a pact with no two-Owner moves, the only kind the base made.
+#[derive(Deserialize)]
+struct BasePact {
+    id: PactId,
+    peer_vault: Id,
+    made_by: PersonId,
+    standing: bool,
+    guests: BTreeMap<GrantId, GuestGrant>,
+}
+
+impl BasePact {
+    fn into_pact(self) -> Pact {
+        Pact { id: self.id, peer_vault: self.peer_vault, made_by: self.made_by, standing: self.standing, guests: self.guests, moves: Default::default() }
+    }
+}
+
 /// With no root: the part made from this one machine's rows. Rows that cannot be read give
 /// nothing and are named, so the Gate can say so.
 pub fn part_from_rows(view: &dyn View) -> (GrantPart, Vec<RowKey>) {
@@ -166,7 +187,7 @@ pub fn part_from_rows(view: &dyn View) -> (GrantPart, Vec<RowKey>) {
         }
     }
     for (key, row) in view.scan(&TABLE_GUEST, b"") {
-        match read_body::<Pact>(&row) {
+        match read_body::<Pact>(&row).or_else(|| row.read::<BasePact>().map(BasePact::into_pact)) {
             Some(pact) => {
                 part.pacts.insert(pact.id, pact);
             }

@@ -397,7 +397,7 @@ fn grant_gives(
     if !named {
         return Ok(None);
     }
-    if let GrantKind::Delegate { .. } = g.kind {
+    if g.kind.is_delegate() {
         // A Delegate never holds more than its grantor holds now (ARCH-0093 1.2): met with its
         // parent at each use; an end of the parent is an end of the child, with no write.
         if depth >= 8 {
@@ -760,6 +760,9 @@ pub fn judge_guest(pact: PactId, guest: Id, power: GuestPower, place: &Place, pa
         .pact(&pact)
         .filter(|p| p.standing)
         .ok_or_else(|| Refusal::new(words::PACT_NOT_STANDING, "no standing pact"))?;
+    if !crate::pact::lets_guest(p, power, place) {
+        return Err(Refusal::new(words::GUEST_NEVER_WIDENS, "the pact's terms in force do not show this here"));
+    }
     p.guests
         .values()
         .find(|g| g.state == GrantState::Standing && g.guest == guest && g.powers.contains(&power) && place.is_inside(&g.place))

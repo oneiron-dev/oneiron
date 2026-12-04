@@ -28,6 +28,19 @@ pub struct RequestShape {
     pub class: RequestClass,
 }
 
+impl RequestShape {
+    /// The host of a row whose host is known only at run time (a mail server, a registered tool server): the
+    /// destination of the kept login the request carries. A marker, never a name a host can have. Such a row covers
+    /// only a request that names a kept login, sent to its binding's destination; a request without a login, or to
+    /// another host, it does not cover. Its method and path are fixed as in any row.
+    pub const BOUND_LOGIN_DESTINATION: &'static str = "@bound-login-destination";
+
+    /// A row at [`RequestShape::BOUND_LOGIN_DESTINATION`]: `method` and `path` (a pattern) of `class`.
+    pub fn at_the_bound_logins_destination(method: &str, path: &str, class: RequestClass) -> RequestShape {
+        RequestShape { host: Self::BOUND_LOGIN_DESTINATION.into(), method: method.into(), path: path.into(), class }
+    }
+}
+
 /// A pack's table of request classes, as data (step 2, 5.2, D10). The Gate hands it down.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct RequestTable {

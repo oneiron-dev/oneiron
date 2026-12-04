@@ -1,0 +1,1 @@
+Resume from the last budget landing checkpoint. Treat already-completed steps as done, preserve the user's quality bar, and spend only against a fresh lease.

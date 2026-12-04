@@ -1,5 +1,7 @@
 # core-people: notes of the builder
 
+The fan-out, 2 Dec 2026: check 0.40 s | tests 0.82 s | 7,372 lines of Rust (`RUNS=3 JOBS=5 tools/crate_seconds.sh`, on the builders' host, other builders on the machine, Wed 2 Dec 2026). `PersonId`, `PersonKind` and `InvitationId` are defined in `core-decls` (`people`), where a pack's body names them in the input of `people.invite`; this crate names them again at the same paths and gained the dependency on `core-decls`. No rule changed.
+
 check 0.51 s | tests 3.67 s | 7,382 lines of Rust
 
 (`tools/crate_seconds.sh core-people`, 5 jobs, on the builders' host, Wed 2 Dec 2026, with other builds running beside it: seconds of `cargo check -p core-people`

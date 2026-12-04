@@ -99,11 +99,10 @@ pub fn claim_id(subject: EntityId, predicate: &Name, origin: &[u8]) -> ClaimId {
     ClaimId::of(&[&subject.0.to_stored(), predicate.as_str().as_bytes(), origin])
 }
 
-/// The id of an entity from its kind and its origin (the rule above). Never from its label or its
-/// fields. `crate::contact_id` is this for the contact's kind.
-pub fn entity_id(kind: &Name, origin: &[u8]) -> EntityId {
-    EntityId::of(&[kind.as_str().as_bytes(), origin])
-}
+/// The id of an entity from its kind and its origin (the rule above), never from its label or its fields: the
+/// contract's one function (`core_rows::memory::entity_id`, need SLATE-CR-6). `crate::contact_id` is this for the
+/// contact's kind.
+pub use core_rows::memory::entity_id;
 
 /// The least length of content that is looked for inside an origin. Shorter content (a claim's
 /// value "yes") is refused only when the origin is exactly that content.
@@ -195,10 +194,12 @@ pub(crate) fn is_taken_by_key(table: &Name) -> bool {
 /// to copy this). A content row's level is in its body, and an edit of a document has its
 /// entity's. A side row (lineage, a mark, an archive mark, the record of a sweep) has the level of
 /// the row it is about, while this machine holds that row. An index entry carries the level of the
-/// row it indexes, and a shared count the level of its partition.
+/// row it indexes, and a shared count the level of its partition. An edit of a document and a text
+/// operation take their entity from their KEY, not from their body (need G37).
 ///
 /// `None` when the body does not decode (an emptied body of an erase that has begun), when the
-/// row a side row is about is not held here, and for a row of a table that is not Memory's.
+/// row a side row is about is not held here, for a row of `memory.document` under a key that is no
+/// document key, and for a row of a table that is not Memory's.
 pub fn level_of(view: &dyn View, key: &RowKey, row: &Row) -> Option<u8> {
     let t = &key.table;
     if let Some(about) = crate::keys::row_of_side_key(key) {
@@ -217,9 +218,11 @@ pub fn level_of(view: &dyn View, key: &RowKey, row: &Row) -> Option<u8> {
     } else if *t == TABLE_EDGE {
         row.body::<EdgeBody>().map(|b| b.level)
     } else if *t == TABLE_DOCUMENT {
-        // An edit has the level of its entity.
-        let edit = row.body::<DocumentEdit>()?;
-        let entity = view.get(&entity_key(edit.entity))?;
+        // An edit, and a text operation (need G37), has the level of its entity.
+        if row.body::<DocumentEdit>().is_none() && row.body::<crate::text_ops::OpRow>().is_none() {
+            return None;
+        }
+        let entity = view.get(&entity_key(crate::keys::entity_of_document_key(key)?))?;
         entity.body::<EntityBody>().map(|b| b.level)
     } else {
         None

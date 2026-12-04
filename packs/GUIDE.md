@@ -2,7 +2,7 @@
 
 You build ONE pack of the engine: one crate under `packs/`. This page is for a builder who has never seen this tree.
 It was written after the core and one pack (mail) were built, from what building them taught. Read it whole, then your
-pack's brief, then the examples: `packs/pack-notes/` (small), `packs/pack-mail/` (a wire, a job, a send, its outcome),
+pack's brief, then the examples: `proofs/proofs-test-client/` (small: the test client tests install), `packs/pack-mail/` (a wire, a job, a send, its outcome),
 `proofs/proofs-host/tests/example_packs/` (a port between packs, a heard change; `library.rs`: Memory's moves, large
 bytes, a Setting at a row). Where this page and the code differ, the code wins, and that is one line for your lead.
 
@@ -206,8 +206,12 @@ builder of the core, named to you as a branch to merge: never an edit of yours, 
 - A need your brief lists by its id is not filed again: say the sentence is not passed, with that id. Count honestly.
 
 ## 6. Tests, in seconds
-- The loop: `cargo check -p pack-<name>` (mail: 0.3 s after a one-line edit) and `cargo test -p pack-<name>` (mail:
-  7 to 13 s for 146 tests). Build the tests under `tests/` as ONE binary (one `tests/<name>/main.rs` that names the
+- The loop: `cargo check -p pack-<name>` (mail: 0.3 s after a one-line edit) and
+  `python3 -I tools/test_change.py pack-<name> > <log> 2>&1` (mail: 6.8 s after a one-line edit, 3 crates compiled, on
+  the loaded builders' host). Not `cargo test -p pack-<name>`: Cargo gives shared crates the features of the members ONE
+  command selects, and that command selects your pack alone, so after any other run it builds core-gate, 13 outside
+  crates and every crate above them again (mail: 44.5 s, 14 crates); test_change.py selects what every run selects
+  (`tools/README.md`). Build the tests under `tests/` as ONE binary (one `tests/<name>/main.rs` that names the
   other files as modules): each test file of its own is one more link. The first build of a FRESH build folder is
   slow (the workspace's crates are optimized for tests): copy a warm `target` folder into a new worktree.
 - Before a hand-in: `python3 -I tools/test_change.py pack-<name> > <log> 2>&1`, then

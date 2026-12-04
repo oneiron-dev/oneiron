@@ -48,6 +48,10 @@ pub(crate) enum Hands {
     AfterSigning,
     /// The table of verbs and the bodies this machine has (verbs-a-18).
     VerbTable,
+    /// The key of the person whose install act named the agent a body admits (the pack tap).
+    InstallersKey,
+    /// The Gate's held acts, for the rows each held call names (need BOUND-KEYS).
+    HeldActs,
 }
 
 /// The Gate's step for one route.
@@ -71,6 +75,9 @@ pub(crate) enum Step {
     WayBack,
     ListVerbs,
     ListCatalogue,
+    AdmitAgent,
+    AdmitAgentOfAct,
+    OpenAsks,
 }
 
 /// One verb's route.
@@ -114,6 +121,9 @@ pub(crate) const ROUTES: &[HandRoute] = &[
     route("people.start_way_back", Hands::AfterSigning, Step::WayBack, true, "people::start_way_back", "the draft signed by the recovery root (core_people::signer_for, in sign::DraftToSign); the landing's due row armed about the signed act's id, in the same commit"),
     route("pack.list_verbs", Hands::VerbTable, Step::ListVerbs, false, "pack::verbs_here", "nothing: a read"),
     route("pack.list_catalogue", Hands::VerbTable, Step::ListCatalogue, false, "pack::listing_here", "nothing: a read"),
+    route("checkin.open_asks", Hands::HeldActs, Step::OpenAsks, false, "checkin::open_asks_seen", "nothing: a read"),
+    route("pack.admit_agent", Hands::InstallersKey, Step::AdmitAgent, false, "pack_tap::tapped_admission", "nothing: the admission and the give signed by the installer's key, appended and folded in the act's commit"),
+    route("pack.admit_agent_of_act", Hands::InstallersKey, Step::AdmitAgentOfAct, false, "pack_tap::act_admission", "nothing: the admission and the give signed by the key of the person whose act it is, appended and folded in the act's commit"),
 ];
 
 /// The route of `verb`, when its step needs the Gate's hands in a vault rooted as `rooted` says.
@@ -219,7 +229,7 @@ fn not_built(route: &HandRoute, why: &str) -> Refusal {
 /// A routed step's answer with what its view served: the rows shown and, for the audience's bind, what the view PROVED
 /// of their sources (SC26: a served row or a source that cannot be found is shown to nobody), as a body's answer has.
 fn plain(output: Vec<u8>, batch: Batch, view: &crate::view::NarrowedView) -> BodyOut {
-    BodyOut { output, batch, acts: Vec::new(), outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: Vec::new(), read_inside: Vec::new(), asked: Vec::new(), after: After::Nothing, staged: Default::default(), read_bytes: false, arms: Vec::new(), work: Vec::new(), next: Default::default(), made: Default::default(), ends_in: None }
+    BodyOut { output, batch, acts: Vec::new(), outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: Vec::new(), read_inside: Vec::new(), asked: Vec::new(), after: After::Nothing, staged: Default::default(), read_bytes: false, arms: Vec::new(), work: Vec::new(), work_about: Vec::new(), next: Default::default(), made: Default::default(), ends_in: None, named: Default::default() }
 }
 
 /// Every kind this machine knows, as Replica's whole-vault moves take them.
@@ -245,13 +255,17 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
     let view = judged.view(read);
     let cx = judged.context();
     let signer = super::sign::acting_key(gate, read, &judged.actor);
-    let facts = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key) };
+    let facts = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key), children_in_vault: &|key, field| core_memory::children_of(&read.snapshot, key, field), called_by: f.from_outer.by_pack.as_ref(), parent_fields: &crate::tables::parent_fields(gate, &read.tables) };
     let input = &f.input;
     // Every row the step read through the view is recorded with the act, as a body's are.
     let out = (|| match route.step {
         Step::Invite => {
             let a: people::InviteArgs = part_b::args(&people::INVITE, input)?;
             if a.by_link || a.asks_account {
+                // The link's secret is handed beside the answer to the inviter alone, never to a body that called.
+                if matches!(f.origin, crate::types::Origin::Nested { .. }) {
+                    return Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, "an invitation by a link is not made by a call from a body: the link's secret is handed to the inviter alone, and a body's inner call would be handed it"));
+                }
                 return invite_by_link(gate, read, judged, &cx, &view, &facts, a);
             }
             if !read.folded.rooted {
@@ -324,7 +338,7 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
         // Nothing irreversible before the commit: the rows now, the keys retired after it lands.
         Step::Erase => {
             let (answer, pending) = secret::erase_rows(&view, input)?;
-            let mut out = plain(answer.output, answer.batch, &view);
+            let mut out = plain(answer.output, answer.batch.and(secret::erase_entry(&cx, input)?), &view);
             out.after = After::RetireKeys(pending);
             Ok(out)
         }
@@ -348,6 +362,11 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
                 login: Some(LoginUse { login: a.secret.0, account: a.binding.account, destination: a.binding.destination }),
                 ..RequestFrame::default()
             };
+            // The core audit's H6 for a pack's act that calls this verb nested: its request leaves only under a row
+            // of the calling pack's own requests (a row at the bound login's destination among them).
+            if let Some(pack) = f.from_outer.by_pack.as_ref().filter(|pack| **pack != core_pack::CORE) {
+                crate::effect::declared_by(&gate.tables, Some(pack), verb, &frame)?;
+            }
             let mut out = plain(answer.output, answer.batch, &view);
             out.outside = vec![OutsideRequest::new(port, frame.encode())];
             Ok(out)
@@ -373,6 +392,10 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
             let mut out = plain(answer.output, answer.batch, &view);
             out.after = After::Reveal { secret: a.secret, pending };
             Ok(out)
+        }
+        // The archive or the image is the act's whole snapshot, handed to the host: never to a body that called.
+        Step::Export | Step::SealImage if matches!(f.origin, crate::types::Origin::Nested { .. }) => {
+            Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, "an archive or a sealed image is not made by a call from a body: it holds the whole vault and is handed to the host alone, and a body's inner call would be handed it"))
         }
         Step::Export => {
             let key = gate.signing_key.ok_or_else(|| Refusal::new(crate::words::NO_KEY_HERE, "no key here signs the archive's manifest"))?;
@@ -449,6 +472,35 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
         Step::ListCatalogue => {
             let bodies: Vec<core_pack::BodyHere> = gate.bodies.iter().map(|b| b.pin()).map(|p| core_pack::BodyHere { name: p.name, version: p.version, hash: p.hash }).collect();
             Ok(plain(part_b::output(&pack_verbs::listing_here(&view, &gate.verbs, &bodies)), Batch::new(), &view))
+        }
+        // Each open ask shows the rows its held call names, as its caller was shown them (need BOUND-KEYS).
+        Step::OpenAsks => {
+            let mut seen = part_b::checkin::open_asks_seen(&cx, &view)?;
+            let held: Vec<super::HeldAct> = read.snapshot.scan(&crate::kinds::TABLE_HELD, b"").into_iter().filter_map(|(_, row)| row.read()).collect();
+            for ask in &mut seen {
+                let Some(held) = held.iter().find(|h| h.ask == ask.ask) else { continue };
+                // Need ADEF-NEW-6: a held admission inside a person's act shows what its yes admits.
+                ask.admits = (held.verb == core_pack_api::ADMIT_AGENT_OF_ACT).then(|| postcard::from_bytes::<core_pack_api::ActInput>(&held.input).ok().and_then(|frame| postcard::from_bytes(&frame.args).ok())).flatten();
+                let origin = &held.origin;
+                let callers = origin.named_rows().into_iter().map(|(key, shown)| part_b::checkin::NamedRowShown { key, shown, through: None });
+                // A row of the called pack's nameable kind shows its key and that pack only (need MR-11).
+                let theirs = origin.callee_rows().map(|(pack, rows)| rows.iter().map(|(key, _)| part_b::checkin::NamedRowShown { key: key.clone(), shown: None, through: Some(pack.clone()) }).collect()).unwrap_or_else(Vec::new);
+                ask.named = callers.chain(theirs).collect();
+            }
+            Ok(plain(part_b::output(&seen), Batch::new(), &view))
+        }
+        // The pack tap: the admission the installer's act named, signed with the installer's key kept here; and (need
+        // ADEF-NEW-6) the admission inside a person's own act, signed with that person's key kept here.
+        Step::AdmitAgent | Step::AdmitAgentOfAct => {
+            let tapped = match route.step {
+                Step::AdmitAgent => crate::core_body::part_b::pack_tap::tapped_admission(&cx, &view, input, &facts)?,
+                _ => crate::core_body::part_b::pack_tap::act_admission(&cx, &view, input, &facts)?,
+            };
+            let key = super::sign::key_of_person(gate, &read.folded, tapped.signer)
+                .ok_or_else(|| Refusal::new(crate::words::NO_KEY_HERE, "the key of the person whose act admits the agent is not kept on this machine"))?;
+            let mut out = plain(part_b::output(&tapped.person), tapped.batch, &view);
+            out.acts = super::sign::sign_drafts_with(gate, read, &judged.actor, key, &tapped.acts, times)?;
+            Ok(out)
         }
     })()?;
     Ok(BodyOut { served: view.served(), sources: view.sources(), ..out })

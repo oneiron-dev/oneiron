@@ -21,13 +21,15 @@ pub use html::{sanitize_mail_html, HtmlBounds};
 pub use mbox::{mbox_messages, MboxBounds, MboxMessage, MboxReader};
 pub use mime::{message_ids, raw_address_headers, AddressHeaders, MimeBody, MimeMessage, ParseBounds, ADDRESS_FIELD_BYTES};
 pub use reply::{reply_recipients_checked, reply_recipients_retained, ReplyRefusal, MAX_RECIPIENTS_DEFAULT};
-pub use send::{message_id_for, message_id_for_revision, SendBounds, BODY_BOUNDARY, MESSAGE_ID};
+pub use send::{check_parts, message_id_for, message_id_for_revision, PartBounds, PartRefusal, SendBounds, BODY_BOUNDARY, MESSAGE_ID};
 
 use ::base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ::base64::Engine as _;
 
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::Recipient;
+
+use crate::forms::{AttachedFile, CalendarPart};
 
 /// One message as the pack reads it from its RFC 5322 bytes. Ids are without their angle brackets; addresses are in
 /// the one form [`normal_address`] writes.
@@ -131,6 +133,12 @@ pub fn thread_key(provider_thread: Option<&str>, message: &ParsedMessage, provid
 /// reason as text.
 pub fn draft_bytes_within(draft: &DraftToRender<'_>, bounds: &SendBounds) -> Result<Vec<u8>, String> {
     send::render(draft, bounds).map_err(str::to_owned)
+}
+
+/// [`draft_bytes_within`] with the draft's parts: a calendar part as an alternative beside the text, files under
+/// `multipart/mixed`. With no part the bytes are those of [`draft_bytes_within`].
+pub fn draft_bytes_with_parts(draft: &DraftToRender<'_>, calendar: Option<&CalendarPart>, files: &[AttachedFile], bounds: &SendBounds) -> Result<Vec<u8>, String> {
+    send::render_parts(draft, None, calendar, files, bounds).map_err(str::to_owned)
 }
 
 /// The RFC 5322 bytes of one draft revision with an HTML alternative beside its text (`multipart/alternative`, the

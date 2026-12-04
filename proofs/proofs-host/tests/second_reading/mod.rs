@@ -9,7 +9,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::{RecordId, record_key};
 use core_pack_api::rows::scope::Place;
 use core_people::{PersonId, PersonKind};
-use pack_notes::forms::{ListArgs, NoteSeen, PutArgs, PutOutput};
+use proofs_test_client::forms::{ListArgs, NoteSeen, PutArgs, PutOutput};
 use proofs_host::{Build, Vault};
 
 fn home() -> Place {
@@ -17,14 +17,14 @@ fn home() -> Place {
 }
 
 fn vault_with_notes() -> Vault {
-    let mut vault = Vault::open(Build::default().with_pack(pack_notes::declaration(), pack_notes::body()));
-    vault.install(&pack_notes::declaration());
+    let mut vault = Vault::open(Build::default().with_pack(proofs_test_client::declaration(), proofs_test_client::body()));
+    vault.install(&proofs_test_client::declaration());
     vault
 }
 
 /// The Owner's erase of a new note, held for his own confirm: the Gate's answer as it is.
 fn held_erase(vault: &mut Vault, text: &str) -> CallAnswer {
-    let put: PutOutput = vault.owner(pack_notes::verbs::PUT, &PutArgs { text: text.to_string() }, home());
+    let put: PutOutput = vault.owner(proofs_test_client::verbs::PUT, &PutArgs { text: text.to_string() }, home());
     let args = postcard::to_allocvec(&record_key(RecordId(put.note))).expect("plain data");
     let held = vault.owner_frame(ERASE, ActInput { place: Some(home()), args, ..ActInput::default() }, home());
     assert!(matches!(held, CallAnswer::Held { .. }), "an Owner's erase is held for his own confirm: {held:?}");
@@ -32,7 +32,7 @@ fn held_erase(vault: &mut Vault, text: &str) -> CallAnswer {
 }
 
 fn notes(vault: &mut Vault) -> Vec<String> {
-    let seen: Vec<NoteSeen> = vault.owner(pack_notes::verbs::LIST, &ListArgs::default(), home());
+    let seen: Vec<NoteSeen> = vault.owner(proofs_test_client::verbs::LIST, &ListArgs::default(), home());
     seen.into_iter().map(|note| note.text).collect()
 }
 
@@ -66,7 +66,7 @@ fn a_kept_answer_of_a_finished_act_does_not_confirm_another_acts_ask() {
 #[should_panic(expected = "the act that is done is the memory.erase that was asked for")]
 fn a_done_answer_of_another_verb_is_not_the_act_that_was_asked_for() {
     let mut vault = vault_with_notes();
-    let listed = vault.owner_answer(pack_notes::verbs::LIST, &ListArgs::default(), home());
+    let listed = vault.owner_answer(proofs_test_client::verbs::LIST, &ListArgs::default(), home());
     vault.done_or_confirmed(listed, &Name::new("memory.erase"));
 }
 

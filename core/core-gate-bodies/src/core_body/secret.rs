@@ -319,6 +319,13 @@ pub fn erase_rows(view: &dyn View, input: &[u8]) -> Result<(CoreAnswer, EraseAft
     Ok((answer, EraseAfterCommit { ticket: prepared.ticket }))
 }
 
+/// The ruling ERASE-WAIT for a secret's erase, joined by the Gate to [`erase_rows`]' batch: the entry names the
+/// custody record's key, never a byte of the value.
+pub fn erase_entry(cx: &ActContext, input: &[u8]) -> Result<Batch, Refusal> {
+    let a: SecretArgs = args(&ERASE, input)?;
+    Ok(crate::core_body::erase_entry(cx, ERASE, core_checkin::Erased::Row(custody_key(a.secret)), None))
+}
+
 /// The erase's second phase (card T27): once the commit that says erased landed, every version's
 /// key is retired on `keystore` against the Store's witness of that commit (SE-6). A proof with
 /// no witness retires nothing; after a stop the marker `secret.retire_keys` finishes it at `tick`.
@@ -334,8 +341,9 @@ pub fn use_outside_body(cx: &ActContext, view: &dyn View, input: &[u8], facts: &
     let verb = if paid { USE_PAID } else { USE };
     let a: UseArgs = args(&verb, input)?;
     let (record, _) = read_record(view, a.secret)?;
-    // The request table is pack data (D10); the core's own uses are under the core's declaration.
-    let table: RequestTable = facts.tables.requests.get(&core_pack::CORE).cloned().unwrap_or_default();
+    // The request table is pack data (D10): a use a pack's body called nested is sorted (and paid) by that pack's
+    // table, as its own request would be; the core's own uses are under the core's declaration.
+    let table: RequestTable = facts.tables.requests.get(facts.called_by.unwrap_or(&core_pack::CORE)).cloned().unwrap_or_default();
     // A paid use names its hold: the one hold of this act (LN-6), which the Gate's `call` made
     // before the body ran, because the verb declares money leaving.
     let hold = paid.then(|| core_line::HeldFor::Act(cx.act).hold_id().0);

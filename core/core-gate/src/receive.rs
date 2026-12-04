@@ -45,6 +45,8 @@ mod send;
 mod tests;
 #[cfg(test)]
 mod tests_round3;
+#[cfg(test)]
+mod tests_erased_person;
 
 use crate::fold::{self, FoldOutcome};
 use crate::types::{ActHeader, CallId, CommitDone, CommitPlan, Origin, Receipt, ReceiptEnd, Times};
@@ -56,8 +58,8 @@ use core_rows::memory::{WriteContext, Writer, WriterClass};
 use core_memory::index;
 use core_base::register::{Name, Refusal};
 use core_replica::{BytesBound, BytesHere, Gathered, Gathering, MemoryPort, Outcome, Port, Step, Taken, Then, Unit};
-use core_rows::store::{Batch, Draft, Expected, Marker, Op, View, Want};
-use crate::tables::{LARGE_BYTES_ACT_DEFAULT, LARGE_BYTES_ONE_DEFAULT, keys};
+use core_rows::store::{Batch, BlobHash, Draft, Expected, Marker, Op, View, Want};
+use crate::tables::{LARGE_BYTES_ONE_DEFAULT, keys};
 use crate::tick::number_in_force;
 use core_vault::SignedAct;
 use core_vault::log::{self, TABLE_ACT};
@@ -174,6 +176,12 @@ impl Gate {
             }
         }
         flush(self, &mut run, &cx, &mut report, ask);
+        // SKILL-N3: the role table the Gate judges by is read again from the rows as they now stand. A fold step
+        // reads it, but a row taken in without one (the default a copy that joined gets) left the one read before:
+        // a member held no power of a pack's role preset there until the next open.
+        if report.taken > 0 {
+            self.folded.refresh_role_table(&self.store.snapshot(), &self.tables.keys);
+        }
         // A pick of the home that arrived and makes this machine the home makes the jobs wanted
         // once in the vault due here (step 3, 1.12: "arm | The Gate, in the commit that makes the
         // job due"; TRIAL[gate-jb-7]).
@@ -436,7 +444,7 @@ fn take_unit(gate: &mut Gate, cx: &Receiving, run: &mut Option<RowRun>, unit: &U
     // commits the run first and is judged again on the store as it then is.
     for _ in 0..2 {
         let r = run.get_or_insert_with(|| RowRun::start(gate, cx));
-        let (taken, gathered) = match judge(gate, r, unit, cx, ask) {
+        let (taken, staged) = match judge(gate, r, unit, cx, ask) {
             Ok(Some(judged)) => judged,
             // The row waits for its bytes: nothing of it is written, and it is never counted as known.
             Ok(None) => {
@@ -449,26 +457,29 @@ fn take_unit(gate: &mut Gate, cx: &Receiving, run: &mut Option<RowRun>, unit: &U
             }
         };
         if changes_nothing(r, &taken) {
+            unstage_each(gate, &staged);
             report.known += 1;
             return;
         }
         if r.conflicts(&taken) {
+            unstage_each(gate, &staged);
             flush(gate, run, cx, report, ask);
             continue;
         }
-        // The gathered bytes a step binds are staged right before the row is laid; the run takes them back when
-        // its commit does not land (`flush`).
-        for whole in gathered.iter().filter(|g| taken.carried.iter().any(|op| matches!(op, Op::UseBlobFor { hash, .. } if *hash == g.hash()))) {
-            match crate::commit::stage_blob(gate, whole.bytes()) {
-                Ok(hash) => r.staged.push(hash),
-                Err(refusal) => {
-                    report.refused.push(refusal);
-                    return;
-                }
-            }
-        }
+        // The parts were staged as each was whole (`judge`); the run holds those a step binds and gives them back
+        // after its commit (`flush`), landed or not. A part no step binds is given back now.
+        let (bound, unbound): (Vec<BlobHash>, Vec<BlobHash>) =
+            staged.into_iter().partition(|g| taken.carried.iter().any(|op| matches!(op, Op::UseBlobFor { hash, .. } if hash == g)));
+        unstage_each(gate, &unbound);
+        r.staged.extend(bound);
         let rebuild = taken.then.contains(&Then::RebuildTables);
         lay_with_index(r, unit, taken);
+        // CK23 where the erase of a person ARRIVES: Check-in's rows of that person here (asks, mode rows, the sudo
+        // row that stays on this machine, erase entries) go in the same commit, as on the machine that ran the body.
+        if let Some(person) = erased_person(gate, unit) {
+            let gone = core_checkin::erase_person(&*r, person);
+            r.lay(Vec::new(), gone);
+        }
         report.taken += 1;
         if rebuild {
             // The tables are built again before the next unit is judged (step 2, 4.5 step 5).
@@ -478,22 +489,58 @@ fn take_unit(gate: &mut Gate, cx: &Receiving, run: &mut Option<RowRun>, unit: &U
     }
 }
 
+/// The person whose row an arriving erase mark erases (a mark unit, or Memory's mark row carried as a row): a row of
+/// Memory's entities keyed by an id People's fold knows as a person. Check-in's erase of a person is idempotent, so
+/// the machine that ran the body loses nothing.
+fn erased_person(gate: &Gate, unit: &Unit) -> Option<core_people::PersonId> {
+    let mark = match unit {
+        Unit::EraseMark(mark) => mark.clone(),
+        Unit::Row(c) if c.key.table == core_memory::shapes::TABLE_MARK && matches!(c.row.read::<core_memory::Mark>(), Some(core_memory::Mark::Erased { .. })) => {
+            core_replica::MarkUnit::new(c.key.clone(), c.row.clone())
+        }
+        _ => return None,
+    };
+    let key = mark.marked().filter(|key| key.table == core_rows::memory::TABLE_ENTITY)?;
+    let person = core_people::PersonId(Id::from_stored(&key.key)?);
+    gate.folded.people.kind(&person).is_some().then_some(person)
+}
+
 /// Replica's answer for one unit on the run's view, with the two things the Gate adds: a
 /// `run.work` row is settled by Run's rule, not merged by Replica's (run-9); and a row that names
 /// large bytes this machine lacks takes them from the sending machine first (`core_replica::bytes`,
-/// the exchange in order), so that it lands with them or not at all. Gives the answer and the bytes
-/// gathered for it; none when the row waits for its bytes (this receive has no way to ask).
-fn judge(gate: &Gate, r: &RowRun, unit: &Unit, cx: &Receiving, ask: &mut Option<AskSender<'_>>) -> Result<Option<(Taken, Vec<Gathered>)>, Refusal> {
+/// the exchange in order), so that it lands with them or not at all. Gives the answer and the hashes
+/// of the parts staged for it; none when the row waits for its bytes (this receive has no way to ask).
+/// Each part is staged in the Store (sealed on the disk) the moment it is whole and dropped from working memory,
+/// so a row holds at most one part in memory, never all; when there is no answer the parts are taken back here.
+fn judge(gate: &mut Gate, r: &RowRun, unit: &Unit, cx: &Receiving, ask: &mut Option<AskSender<'_>>) -> Result<Option<(Taken, Vec<BlobHash>)>, Refusal> {
+    let mut staged = Vec::new();
+    let judged = judge_staging(gate, r, unit, cx, ask, &mut staged);
+    match judged {
+        Ok(Some(taken)) => Ok(Some((taken, staged))),
+        other => {
+            unstage_each(gate, &staged);
+            other.map(|_| None)
+        }
+    }
+}
+
+/// Gives back one hold for each staging in `staged`: a part the run still holds for a row it lays keeps its own hold.
+fn unstage_each(gate: &mut Gate, staged: &[BlobHash]) {
+    staged.iter().for_each(|hash| crate::commit::unstage_blob(gate, hash));
+}
+
+fn judge_staging(gate: &mut Gate, r: &RowRun, unit: &Unit, cx: &Receiving, ask: &mut Option<AskSender<'_>>, staged: &mut Vec<BlobHash>) -> Result<Option<Taken>, Refusal> {
     let h = r.handed.handed();
     let (key, names) = match unit {
         Unit::Row(c) => (Some(&c.key), !c.uses.is_empty()),
         _ => (None, false),
     };
     let used = key.map(|key| r.used_here(key)).unwrap_or_default();
-    // The two bounds are read only for a row that names bytes: no other unit gathers any.
+    // The two bounds are read only for a row that names bytes: no other unit gathers any. A row's sum is bounded
+    // only when a Setting bounds an act's sum, so a row an act bound here lands on every machine of the vault.
     let (one_key, act_key) = (keys::LARGE_BYTES_ONE_MAX, keys::LARGE_BYTES_ACT_MAX);
     let (one_max, act_max) = match names {
-        true => (number_in_force(gate, &one_key, LARGE_BYTES_ONE_DEFAULT)?, number_in_force(gate, &act_key, LARGE_BYTES_ACT_DEFAULT)?),
+        true => (number_in_force(gate, &one_key, LARGE_BYTES_ONE_DEFAULT)?, crate::tick::bound_in_force(gate, &act_key)?.unwrap_or(u64::MAX)),
         false => (0, 0),
     };
     let (one, act) = (BytesBound { max_bytes: one_max, setting: &one_key }, BytesBound { max_bytes: act_max, setting: &act_key });
@@ -504,15 +551,16 @@ fn judge(gate: &Gate, r: &RowRun, unit: &Unit, cx: &Receiving, ask: &mut Option<
         let (Some(ask), Some(key)) = (ask.as_mut(), key) else { return Ok(None) };
         for lacks in std::mem::take(&mut received.lacking) {
             let mut step = Gathering::begin(key, lacks, one)?;
-            let whole = loop {
+            let (whole, bytes) = loop {
                 match step {
-                    Step::Whole(whole) => break whole,
+                    Step::Whole(whole, bytes) => break (whole, bytes),
                     Step::More(more) => {
                         let piece = ask(&core_replica::encode_ask(&more.next_ask(one)))?;
                         step = more.take(core_replica::decode_piece(&piece)?, one)?;
                     }
                 }
             };
+            staged.push(crate::commit::stage_blob(gate, &bytes)?);
             gathered.push(whole);
         }
         received = here(&gathered)?;
@@ -520,7 +568,7 @@ fn judge(gate: &Gate, r: &RowRun, unit: &Unit, cx: &Receiving, ask: &mut Option<
             return Ok(None);
         }
     }
-    settle_work(r, unit, received.taken, cx).map(|taken| Some((taken, gathered)))
+    settle_work(r, unit, received.taken, cx).map(Some)
 }
 
 /// RN-12: "the higher fence number, then the row's own merge". Run's `settle` gives the row both
@@ -636,15 +684,18 @@ fn flush(gate: &mut Gate, run: &mut Option<RowRun>, cx: &Receiving, report: &mut
     let RowRun { carried, batch, thens, units, staged, .. } = r;
     match crate::commit::commit_at(gate, plan(header(cx), ReceiptEnd::Received, batch, carried, Vec::new()), cx.times) {
         Ok(done) => {
+            // The commit bound the run's parts; the run's holds end with it.
+            unstage_each(gate, &staged);
             report.receipts.push(done.receipt);
             after_commit(gate, cx, thens, report);
             move_holds_of_arrived_intents(gate, cx, &units, report);
+            fold_arrived_projects(gate, cx, &units, report);
         }
         // The run is refused whole (GA-6): each unit is taken again alone, so one that cannot
         // land does not keep the others out.
         Err(refusal) => {
             // The bytes staged for the run are taken back; a unit taken again alone gathers its own again.
-            staged.iter().for_each(|hash| crate::commit::unstage_blob(gate, hash));
+            unstage_each(gate, &staged);
             report.taken = report.taken.saturating_sub(units.len());
             if units.len() == 1 {
                 report.refused.push(refusal);
@@ -715,6 +766,45 @@ fn move_holds_of_arrived_intents(gate: &mut Gate, cx: &Receiving, units: &[Unit]
             Err(r) if r.word == core_line::words::NOT_THE_ISSUER => {}
             Err(r) => report.refused.push(r),
         }
+    }
+}
+
+/// A project's revision or the root's marker arrived: Project's state in force stays on one machine,
+/// so this machine folds its own in a commit of its own (need LANE-N4), every project whose row is
+/// not what a fold gives now, parents first (`core_project::moves::fold_unfolded`).
+fn fold_arrived_projects(gate: &mut Gate, cx: &Receiving, units: &[Unit], report: &mut ReceiveReport) {
+    let project_row = |u: &Unit| matches!(u, Unit::Row(c) if c.key.table == core_project::TABLE_REVISION || c.key.table == core_project::TABLE_ROOT);
+    if !units.iter().any(project_row) {
+        return;
+    }
+    let batch = core_project::moves::fold_unfolded(&gate.store.snapshot(), &fold::project_handed(&gate.folded));
+    if batch.is_empty() {
+        return;
+    }
+    match crate::commit::commit_at(gate, plan(header(cx), ReceiptEnd::Received, batch, Vec::new(), Vec::new()), cx.times) {
+        Ok(done) => report.receipts.push(done.receipt),
+        Err(refusal) => return report.refused.push(refusal),
+    }
+    // GRANT-ROW: an act judged before its project stood here (a Grant at a project's place, given before this
+    // machine held the place) is judged again on the projects now in force: the log is folded again, its verdicts
+    // and the views of the fold (Grant's rows) written in a commit of their own.
+    let step = match fold::refold(&gate.read_state(cx.times), 0) {
+        Ok(step) => step,
+        Err(refusal) => return report.refused.push(refusal),
+    };
+    let mut next = step.next;
+    if step.batch.is_empty() {
+        next.store_seq = gate.folded.store_seq;
+        gate.folded = next;
+        return;
+    }
+    match crate::commit::commit_at(gate, plan(header(cx), ReceiptEnd::Received, step.batch, Vec::new(), Vec::new()), cx.times) {
+        Ok(done) => {
+            next.store_seq = done.committed.seq;
+            gate.folded = next;
+            report.receipts.push(done.receipt);
+        }
+        Err(refusal) => report.refused.push(refusal),
     }
 }
 
