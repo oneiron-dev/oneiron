@@ -118,6 +118,16 @@ pub struct FolderEnded {
 /// folder's files, `<id>.lease` its manifest, `<id>.owed` the mark of a cleanup owed.
 const FOLDERS: &str = "folders";
 
+/// What the folders of a write handle track beside their manifests.
+#[derive(Debug, Default)]
+pub(crate) struct FolderBytes {
+    /// Erased bytes an erase's reach has not yet removed from every folder: looked for again by
+    /// the next reach and by [`WriteHandle::folder_copies_of`].
+    pub(crate) erased_owed: BTreeSet<BlobHash>,
+    /// Bytes a folder's save staged and no commit has bound yet: the stagings an erase takes back.
+    pub(crate) stagings: BTreeSet<BlobHash>,
+}
+
 /// The manifest of one live folder, as kept on disk beside it (`<id>.lease`) and in the handle.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Laid {
@@ -304,7 +314,7 @@ impl WriteHandle {
             }
             if stage {
                 self.stage_blob(&bytes)?;
-                self.folder_stagings.insert(hash);
+                self.folder_bytes.stagings.insert(hash);
             }
             let row = source.map_or_else(|| laid.lease.row.clone(), |e| e.row.clone());
             delta.staged.push(FolderEntry { relative_path: path.clone(), row, hash });
@@ -428,11 +438,11 @@ impl WriteHandle {
         let erased: BTreeSet<BlobHash> = {
             let state = hold(self.state());
             let laid_gone = self.folders.values().flat_map(|l| l.entries.iter()).filter(|e| gone(&e.row)).map(|e| e.hash);
-            freed.iter().copied().chain(laid_gone).chain(self.erased_owed.iter().copied()).filter(|h| !state.blob_uses.contains_key(h)).collect()
+            freed.iter().copied().chain(laid_gone).chain(self.folder_bytes.erased_owed.iter().copied()).filter(|h| !state.blob_uses.contains_key(h)).collect()
         };
         self.drop_erased_stagings(&erased)?;
         if self.folders.is_empty() {
-            self.erased_owed.clear();
+            self.folder_bytes.erased_owed.clear();
             return Ok(());
         }
         let files = self.folder_files()?;
@@ -472,7 +482,7 @@ impl WriteHandle {
             }
         }
         if let Some(refused) = first {
-            self.erased_owed.extend(erased);
+            self.folder_bytes.erased_owed.extend(erased);
             return Err(refused);
         }
         for (id, laid) in emptied {
@@ -481,7 +491,7 @@ impl WriteHandle {
             write_whole(files.as_ref(), FOLDERS, &format!("{}.lease", id.to_hex()), &manifest)?;
             self.folders.insert(id, laid);
         }
-        self.erased_owed.clear();
+        self.folder_bytes.erased_owed.clear();
         Ok(())
     }
 
@@ -516,7 +526,7 @@ impl WriteHandle {
         let files = self.folder_files()?;
         let mut hashes: BTreeSet<BlobHash> = hold(self.state()).blob_rows.get(row).cloned().unwrap_or_default();
         hashes.extend(self.folders.values().flat_map(|l| l.entries.iter()).filter(|e| e.row == *row).map(|e| e.hash));
-        hashes.extend(self.erased_owed.iter().copied());
+        hashes.extend(self.folder_bytes.erased_owed.iter().copied());
         let mut out = Vec::new();
         for (id, laid) in &self.folders {
             let dir = dir_of(&id.to_hex());

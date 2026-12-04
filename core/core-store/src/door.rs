@@ -76,11 +76,8 @@ pub struct WriteHandle {
     pub(crate) folders: BTreeMap<Id, crate::folder::Laid>,
     /// The folders a delete of their own row ended, with what was dropped, until the Gate takes them.
     pub(crate) folders_ended: Vec<(crate::FolderLease, crate::FolderEnded)>,
-    /// Erased bytes an erase's reach has not yet removed from every folder: looked for again by the
-    /// next reach and by `folder_copies_of`. Need G38.
-    pub(crate) erased_owed: BTreeSet<BlobHash>,
-    /// Bytes a folder's save staged and no commit has bound yet: the stagings an erase takes back. Need G38.
-    pub(crate) folder_stagings: BTreeSet<BlobHash>,
+    /// The erased bytes and staged bytes the folders track (need G38), boxed: most handles lay none.
+    pub(crate) folder_bytes: Box<crate::folder::FolderBytes>,
 }
 
 /// The holders of one staged part. Need G3.
@@ -237,7 +234,7 @@ impl View for Snapshot {
 impl Store {
     fn over(engine: Box<dyn Engine>, state: State, next_record: u64) -> (Store, WriteHandle) {
         let inner = Arc::new(Inner { state: Mutex::new(state), engine });
-        (Store { inner: inner.clone() }, WriteHandle { inner, next_record, witness: None, relaxed: Relaxed::default(), open_stagings: BTreeMap::new(), folders: BTreeMap::new(), folders_ended: Vec::new(), erased_owed: BTreeSet::new(), folder_stagings: BTreeSet::new() })
+        (Store { inner: inner.clone() }, WriteHandle { inner, next_record, witness: None, relaxed: Relaxed::default(), open_stagings: BTreeMap::new(), folders: BTreeMap::new(), folders_ended: Vec::new(), folder_bytes: Box::default() })
     }
 
     /// Opens a store that lives only as long as the process. Gives the store and its one write
@@ -769,10 +766,10 @@ impl WriteHandle {
     /// the erase cannot bring them back. A part an act staged itself keeps its hold. Need G38.
     pub(crate) fn drop_erased_stagings(&mut self, erased: &BTreeSet<BlobHash>) -> Result<(), Refusal> {
         let open = &self.open_stagings;
-        self.folder_stagings.retain(|hash| open.contains_key(hash));
-        let taken: Vec<BlobHash> = self.folder_stagings.intersection(erased).copied().collect();
+        self.folder_bytes.stagings.retain(|hash| open.contains_key(hash));
+        let taken: Vec<BlobHash> = self.folder_bytes.stagings.intersection(erased).copied().collect();
         for hash in taken {
-            self.folder_stagings.remove(&hash);
+            self.folder_bytes.stagings.remove(&hash);
             self.open_stagings.remove(&hash);
             if !hold(&self.inner.state).blob_uses.contains_key(&hash) {
                 self.inner.engine.remove_blob(&hash)?;
