@@ -25,6 +25,9 @@ pub mod turns_awaiting_answer;
 pub mod wake_plan;
 pub mod wake_rule;
 
+#[cfg(test)]
+mod tests;
+
 pub use body::{RoomBody, card_id};
 pub use declaration::{VERSION, declaration};
 

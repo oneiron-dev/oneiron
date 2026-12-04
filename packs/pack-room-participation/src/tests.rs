@@ -1,0 +1,292 @@
+//! The declaration and the pure rules of this build on their own: each rule as a property or a case. (The ported
+//! modules carry their own cases beside them.)
+
+use crate::card::{age_due, state, tally};
+use crate::claim_line::{ClaimMove, Line, LineRow, PostOnALine, ReleaseMove, SkipFor, claim_move, guard_post, read_line, release_move, slot_scope};
+use crate::forms::{Ballot, CardEnd, CardState, OnceScope};
+use crate::wake_plan::{HeardTurn, RoomValues, wakes_of_a_stretch};
+use crate::wake_rule::{UnnamedWake, WakeCause};
+use crate::{HOOK_GUARD_SPEECH, declaration, keys, kinds, leans_on, verbs};
+use core_pack_api::decls::setting::{SetBy, Value};
+use core_pack_api::rows::store::ReaderRule;
+use core_pack_api::{Access, Callers, run_before};
+use proptest::prelude::*;
+use std::collections::BTreeSet;
+
+#[test]
+fn the_declaration_is_true_and_its_pin_is_stable() {
+    let d = declaration();
+    assert_eq!(d.pin(), declaration().pin());
+    assert_eq!(d.kinds.iter().map(|kind| kind.name.clone()).collect::<Vec<_>>(), vec![kinds::CLAIM, kinds::OFFER, kinds::OFFER_ANSWER, kinds::VOTE]);
+    assert!(d.kinds.iter().all(|kind| kind.readers == ReaderRule::ReadersOfSources && kind.reader_rule_fits()), "every row is read by the readers of the row it is written from");
+    let card_rows = [kinds::OFFER, kinds::OFFER_ANSWER, kinds::VOTE];
+    assert!(d.kinds.iter().filter(|kind| card_rows.contains(&kind.name)).all(|kind| kind.goes_with == vec![crate::declaration::PERSON]), "a card and its rows go with the erase of their agent");
+    assert_eq!(d.keys.len(), 8, "the eight keys");
+    assert!(d.keys.iter().all(|key| key.set_by == SetBy::default()), "the eight keys are normal");
+    let default = |name| d.keys.iter().find(|key| key.name == name).expect("declared").default.clone();
+    assert_eq!(default(keys::UNNAMED_WAKE), Value::Name(core_pack_api::base::register::Name::new("host_then_companion")), "S3-Q1 B is the default");
+    assert_eq!((default(keys::NUDGE_AFTER), default(keys::OFFER_IDLE_AFTER), default(keys::WHO_TURNS_MAX), default(keys::CLAIM_BEFORE_SPEAKING)), (Value::Int(0), Value::Int(86_400), Value::Int(16), Value::Bool(true)));
+    // No key of `talk` is declared twice: its freshness key is read by its published name.
+    assert!(d.keys.iter().all(|key| key.name != leans_on::TALK_THREAD_FRESH_FOR));
+    // Every undo names a declared verb, and a power is a declared verb's name.
+    for verb in &d.verbs {
+        if let Access::Write { undo, .. } = &verb.access
+            && let Some(undone_by) = undo.verb()
+        {
+            assert!(d.verbs.iter().any(|other| &other.name == undone_by), "{} is undone by a declared verb", verb.name);
+        }
+        assert!(d.verbs.iter().any(|other| other.name == verb.power), "the power of {} is a verb's name", verb.name);
+    }
+    // No verb leaves the Store: none calls a port, none has an entry for an outcome, none reads recipients, and
+    // the pack declares no request and offers no port.
+    assert!(d.verbs.iter().all(|verb| verb.ports.is_empty() && verb.on_outcome.is_none() && !verb.reads_recipients && verb.losses.is_empty()));
+    assert!(d.ports_offered.is_empty() && d.ports_filled.is_empty());
+    // The entry that hears is the core's alone; the hook only continues or skips.
+    let heard = d.verbs.iter().find(|verb| verb.name == verbs::HEARD).expect("declared");
+    assert_eq!(heard.callers, Callers::CoreOnly);
+    assert_eq!(d.hears, vec![leans_on::TALK_TURN]);
+    let hook = d.hooks.iter().find(|hook| hook.name == HOOK_GUARD_SPEECH).expect("declared");
+    assert_eq!(hook.outcomes, vec![core_pack_api::OutcomeKind::Continue, core_pack_api::OutcomeKind::Skip]);
+    // What it asks for itself: no power of Scope's, of Grant's or of `talk`'s writes.
+    let asked: Vec<&str> = d.grant_asked.powers.iter().map(|power| power.as_str()).collect();
+    assert!(asked.iter().all(|power| !power.starts_with("scope.") && !power.starts_with("grant.") && !power.starts_with("people.")), "{asked:?}");
+    assert!(!d.grant_asked.powers.contains(&leans_on::TALK_TURN_POST) && d.grant_asked.powers.contains(&run_before(&leans_on::TALK_TURN_POST)), "it runs before talk's post and may not post");
+}
+
+// ---- the claim line ----
+
+#[derive(Clone, Debug)]
+enum Move {
+    Claim(u8),
+    Release(u8),
+}
+
+fn moves() -> impl Strategy<Value = Vec<Move>> {
+    prop::collection::vec(prop_oneof![(0u8..4).prop_map(Move::Claim), (0u8..4).prop_map(Move::Release)], 0..40)
+}
+
+fn none() -> BTreeSet<u8> {
+    BTreeSet::new()
+}
+
+/// The rows a sequence of moves leaves when each is made by the rule, with what each claim was answered.
+fn play(moves: &[Move]) -> (Vec<LineRow<u8>>, Vec<ClaimMove<u8>>) {
+    let (mut rows, mut answers) = (Vec::new(), Vec::new());
+    for made in moves {
+        match made {
+            Move::Claim(agent) => {
+                let answer = claim_move(&read_line(&rows, &none()).expect("under the ceiling"), agent, false);
+                if let ClaimMove::Take { generation } = answer {
+                    rows.push(LineRow { agent: *agent, generation, frees: false });
+                }
+                answers.push(answer);
+            }
+            Move::Release(agent) => {
+                if let Line::Held { holder, generation, .. } = read_line(&rows, &none()).expect("under the ceiling")
+                    && holder == *agent
+                {
+                    assert_eq!(release_move(&rows, agent, generation), ReleaseMove::Free);
+                    rows.push(LineRow { agent: *agent, generation, frees: true });
+                    assert_eq!(release_move(&rows, agent, generation), ReleaseMove::FreeAlready, "a second release writes nothing");
+                }
+            }
+        }
+    }
+    (rows, answers)
+}
+
+proptest! {
+    /// Two named agents answer one after the other: whatever claims and releases are made, at most one live claim
+    /// stands; a claim on a held line is told the holder; the holder's own second claim writes nothing; and each
+    /// new claim takes a generation above every one before it.
+    #[test]
+    fn whatever_moves_are_made_one_agent_holds_the_line_at_a_time(moves in moves()) {
+        let (rows, answers) = play(&moves);
+        let live: Vec<&LineRow<u8>> = rows.iter().filter(|row| !row.frees && !rows.iter().any(|other| other.frees && other.agent == row.agent && other.generation == row.generation)).collect();
+        prop_assert!(live.len() <= 1, "one line: {live:?}");
+        let taken: Vec<u64> = rows.iter().filter(|row| !row.frees).map(|row| row.generation).collect();
+        prop_assert!(taken.windows(2).all(|pair| pair[0] < pair[1]), "generations rise: {taken:?}");
+        match (read_line(&rows, &none()).expect("under the ceiling"), live.first()) {
+            (Line::Held { holder, generation, .. }, Some(row)) => prop_assert_eq!((holder, generation), (row.agent, row.generation)),
+            (Line::Free { .. }, None) => {}
+            (line, live) => prop_assert!(false, "{line:?} against {live:?}"),
+        }
+        for answer in answers {
+            if let ClaimMove::HeldBy { holder, .. } = answer {
+                prop_assert!(rows.iter().any(|row| !row.frees && row.agent == holder), "a holder that is told took the line");
+            }
+        }
+    }
+
+    /// Rows meet as a set: two machines that hold the same rows in another order settle the same line, and of two
+    /// live claims the higher generation holds, of two equal the lower agent (the lower row key).
+    #[test]
+    fn the_line_reads_the_same_in_whatever_order_its_rows_arrive(rows in prop::collection::vec((0u8..4, 1u64..4, any::<bool>()), 0..12), seed in any::<u64>()) {
+        let rows: Vec<LineRow<u8>> = rows.into_iter().map(|(agent, generation, frees)| LineRow { agent, generation, frees }).collect();
+        let mut shuffled = rows.clone();
+        let len = shuffled.len().max(1);
+        for at in 0..shuffled.len() {
+            shuffled.swap(at, (seed as usize).wrapping_mul(at + 7) % len);
+        }
+        let line = read_line(&rows, &none()).expect("under the ceiling");
+        prop_assert_eq!(&line, &read_line(&shuffled, &none()).expect("under the ceiling"));
+        let live: Vec<&LineRow<u8>> = rows.iter().filter(|row| !row.frees && !rows.iter().any(|other| other.frees && other.agent == row.agent && other.generation == row.generation)).collect();
+        if let Some(best) = live.iter().map(|row| (std::cmp::Reverse(row.generation), row.agent)).min() {
+            match line {
+                Line::Held { holder, generation, .. } => prop_assert_eq!((std::cmp::Reverse(generation), holder), best),
+                Line::Free { .. } => prop_assert!(false, "a live claim holds the line"),
+            }
+        } else {
+            let free = matches!(line, Line::Free { .. });
+            prop_assert!(free, "no live claim: the line is free");
+        }
+    }
+
+    /// The hook only refuses more: with the guard on, a post that answers a turn goes on only from the holder of
+    /// that turn's line; with it off the line is not asked; and a scope other than the claim's never goes on.
+    #[test]
+    fn the_hook_lets_only_the_holder_of_the_line_post_and_only_in_the_scope_of_its_claim(holder in prop::option::of(0u8..3), agent in 0u8..3, author_scope in any::<bool>(), claimed in prop::option::of(any::<bool>()), guard in any::<bool>()) {
+        let scope_of = |author: bool| if author { OnceScope::Author } else { OnceScope::All };
+        let line = holder.map_or(Line::Free { next: 1 }, |holder| Line::Held { holder, generation: 1, next: 2 });
+        let post = PostOnALine { agent: &agent, scope: scope_of(author_scope), claimed_scope: claimed.map(scope_of), claim_before_speaking: guard };
+        let skipped = guard_post(&line, &post);
+        if claimed.is_some_and(|claimed| claimed != author_scope) {
+            prop_assert_eq!(skipped, Some(SkipFor::SlotScope));
+        } else if guard && holder != Some(agent) {
+            prop_assert_eq!(skipped, Some(SkipFor::LineHeld(holder)));
+        } else {
+            prop_assert_eq!(skipped, None);
+        }
+    }
+
+    /// A card's answers meet as a set: a yes stands whatever else was written and in whatever order, a yes that
+    /// met a no reads "joined, with a no to look at", and only a card with no answer reads the end the pack wrote.
+    #[test]
+    fn a_yes_on_a_card_stands_whatever_else_was_written_and_in_any_order(mut answers in prop::collection::vec(any::<bool>(), 0..8), ended in prop::option::of(any::<bool>())) {
+        let ended = ended.map(|aged| if aged { CardEnd::AgedOut } else { CardEnd::Withdrawn });
+        let read = state(ended, answers.iter().copied());
+        answers.reverse();
+        prop_assert_eq!(read, state(ended, answers.iter().copied()));
+        let (yes, no) = (answers.contains(&true), answers.contains(&false));
+        let expected = match (yes, no) {
+            (true, true) => CardState::JoinedWithANo,
+            (true, false) => CardState::Joined,
+            (false, true) => CardState::NotNow,
+            (false, false) => match ended { None => CardState::Open, Some(CardEnd::AgedOut) => CardState::AgedOut, Some(CardEnd::Withdrawn) => CardState::Withdrawn },
+        };
+        prop_assert_eq!(read, expected);
+    }
+
+    /// Only an open room-wide card has an age: at the poster's own deadline, else the idle time after the last
+    /// engagement, so a reply or a vote moves it.
+    #[test]
+    fn only_an_open_room_wide_card_ages_and_each_engagement_moves_its_deadline(room_wide in any::<bool>(), open in any::<bool>(), deadline in prop::option::of(0u64..1_000_000), engaged_at in 0u64..1_000_000, later in 1u64..1_000, idle in 0u64..100_000) {
+        let state = if open { CardState::Open } else { CardState::Joined };
+        let due = age_due(room_wide, state, deadline, engaged_at, idle);
+        prop_assert_eq!(due.is_some(), room_wide && open);
+        if let Some(due) = due {
+            prop_assert_eq!(due, deadline.unwrap_or(engaged_at + idle * 1000));
+            let moved = age_due(room_wide, state, deadline, engaged_at + later, idle).expect("still open");
+            prop_assert_eq!(moved, deadline.unwrap_or(due + later), "a fixed deadline stays; an idle deadline moves with the engagement");
+        }
+    }
+}
+
+#[test]
+fn a_release_frees_the_line_and_a_takeover_stands_over_the_claim_it_replaced() {
+    let mut rows = vec![LineRow { agent: 'a', generation: 1, frees: false }];
+    let line = read_line(&rows, &BTreeSet::new()).expect("under the ceiling");
+    assert_eq!(claim_move(&line, &'b', false), ClaimMove::HeldBy { holder: 'a', generation: 1 }, "the second finds the line held");
+    assert_eq!(claim_move(&line, &'a', false), ClaimMove::HoldsAlready { generation: 1 });
+    assert_eq!(claim_move(&line, &'b', true), ClaimMove::Take { generation: 2 }, "a holder that no longer stands there is taken over at the next generation");
+    assert_eq!(release_move(&rows, &'b', 1), ReleaseMove::NotTaken, "nobody frees another agent's claim");
+    rows.push(LineRow { agent: 'a', generation: 1, frees: true });
+    assert_eq!(read_line(&rows, &BTreeSet::new()).expect("under the ceiling"), Line::Free { next: 2 }, "silence is a valid end: the line is free");
+    rows.push(LineRow { agent: 'b', generation: 2, frees: false });
+    rows.push(LineRow { agent: 'a', generation: 2, frees: false });
+    assert_eq!(read_line(&rows, &BTreeSet::new()).expect("under the ceiling"), Line::Held { holder: 'a', generation: 2, next: 3 }, "of two equal generations the lower agent");
+    assert_eq!(read_line(&rows, &BTreeSet::from(['b'])).expect("under the ceiling"), Line::Held { holder: 'b', generation: 2, next: 3 }, "an answer seals its claim");
+}
+
+#[test]
+fn the_slot_is_the_agents_own_when_the_turn_names_it_and_the_turns_one_slot_when_it_names_nobody() {
+    assert_eq!(slot_scope(&['a', 'b'], &'a'), OnceScope::Author);
+    assert_eq!(slot_scope(&['b'], &'a'), OnceScope::All);
+    assert_eq!(slot_scope::<char>(&[], &'a'), OnceScope::All);
+    assert_eq!(tally([Ballot::For, Ballot::Against, Ballot::For, Ballot::Abstain]), (2, 1));
+}
+
+// ---- the wakes of a stretch ----
+
+const HUMAN: u8 = 100;
+const HOST: u8 = 1;
+const COMPANION: u8 = 2;
+
+fn room(named: &[u8], unnamed_wake: UnnamedWake, host_chimes: bool) -> RoomValues<u8> {
+    RoomValues {
+        wakeable: BTreeSet::from([HOST, COMPANION, 3, 4]),
+        speaker_is_human: true,
+        named_agents: named.to_vec(),
+        answers_turn_of: None,
+        task_holders: BTreeSet::new(),
+        unnamed_wake,
+        host: Some((HOST, host_chimes)),
+        writers_companion: Some((COMPANION, true)),
+    }
+}
+
+fn human_turn(turn: u32, room: RoomValues<u8>) -> HeardTurn<u32, u8, u8> {
+    HeardTurn { turn, stands_in: 0, speaker: HUMAN, room }
+}
+
+fn woken(stretch: &[HeardTurn<u32, u8, u8>]) -> Vec<(u32, u8, WakeCause)> {
+    wakes_of_a_stretch(stretch).expect("under the ceiling").into_iter().map(|wake| (wake.turn, wake.agent, wake.cause)).collect()
+}
+
+#[test]
+fn a_turn_that_names_two_agents_gives_two_wakes_the_speaker_none_and_the_same_entry_heard_twice_no_third() {
+    let named = human_turn(7, room(&[3, 4], UnnamedWake::default(), true));
+    assert_eq!(woken(&[named.clone()]), vec![(7, 3, WakeCause::Named), (7, 4, WakeCause::Named)]);
+    assert_eq!(woken(&[named.clone(), named.clone()]), vec![(7, 3, WakeCause::Named), (7, 4, WakeCause::Named)], "heard twice in one stretch: no third wake");
+    let by_an_agent = HeardTurn { speaker: 3, room: RoomValues { speaker_is_human: false, ..named.room.clone() }, ..named };
+    assert_eq!(woken(&[by_an_agent]), vec![(7, 4, WakeCause::Named)], "the speaker gets none");
+}
+
+#[test]
+fn a_burst_of_three_human_turns_that_name_nobody_wakes_the_host_once_and_nobody_under_asked_only_or_nobody() {
+    let burst = |unnamed_wake, host_chimes| [1, 2, 3].map(|turn| human_turn(turn, room(&[], unnamed_wake, host_chimes)));
+    assert_eq!(woken(&burst(UnnamedWake::HostThenCompanion, true)), vec![(3, HOST, WakeCause::RoomHost)], "once, for the newest turn of the burst");
+    assert_eq!(woken(&burst(UnnamedWake::HostThenCompanion, false)), vec![], "a host that may not chime is still the host: nobody is woken");
+    assert_eq!(woken(&burst(UnnamedWake::Nobody, true)), vec![]);
+    assert_eq!(woken(&burst(UnnamedWake::AlwaysSomeone, false)), vec![(3, COMPANION, WakeCause::WritersCompanion)], "under always_someone the writer's companion answers");
+    // A burst in another thread of the room is its own burst, and a turn that names an agent is never dropped.
+    let mut two_threads = burst(UnnamedWake::HostThenCompanion, true).to_vec();
+    two_threads.push(HeardTurn { stands_in: 9, ..human_turn(4, room(&[], UnnamedWake::HostThenCompanion, true)) });
+    two_threads.push(human_turn(5, room(&[3], UnnamedWake::HostThenCompanion, true)));
+    assert_eq!(woken(&two_threads), vec![(3, HOST, WakeCause::RoomHost), (4, HOST, WakeCause::RoomHost), (5, 3, WakeCause::Named)]);
+}
+
+proptest! {
+    /// Whatever a stretch holds: no wake names the speaker of its turn or an agent that is not wakeable there, an
+    /// agent is woken once for one turn, and a human's turns that name nobody wake at most one agent once for each
+    /// room and thread (ROOM-I6).
+    #[test]
+    fn a_stretch_wakes_no_speaker_nobody_twice_for_one_turn_and_one_agent_once_for_a_burst(turns in prop::collection::vec((0u32..6, 0u8..2, prop::collection::vec(1u8..6, 0..3), any::<bool>(), 0u8..3, any::<bool>()), 0..12)) {
+        let stretch: Vec<HeardTurn<u32, u8, u8>> = turns.into_iter().map(|(turn, stands_in, named, by_human, unnamed, host_chimes)| {
+            let unnamed_wake = [UnnamedWake::Nobody, UnnamedWake::HostThenCompanion, UnnamedWake::AlwaysSomeone][unnamed as usize];
+            HeardTurn { turn, stands_in, speaker: if by_human { HUMAN } else { 3 }, room: RoomValues { speaker_is_human: by_human, ..room(&named, unnamed_wake, host_chimes) } }
+        }).collect();
+        let wakes = wakes_of_a_stretch(&stretch).expect("under the ceiling");
+        let mut seen = BTreeSet::new();
+        let mut unnamed = BTreeSet::new();
+        for wake in &wakes {
+            let heard = stretch.iter().find(|heard| heard.turn == wake.turn).expect("a wake's cause is a turn of the stretch");
+            prop_assert!(wake.agent != heard.speaker && heard.room.wakeable.contains(&wake.agent));
+            prop_assert!(seen.insert((wake.turn, wake.agent)), "one wake for one agent and turn");
+            if matches!(wake.cause, WakeCause::RoomHost | WakeCause::WritersCompanion) {
+                prop_assert!(heard.room.speaker_is_human && heard.room.named_agents.is_empty());
+                prop_assert!(unnamed.insert((heard.stands_in, wake.agent)), "a burst wakes its agent once");
+            }
+        }
+    }
+}

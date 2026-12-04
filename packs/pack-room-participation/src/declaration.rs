@@ -18,6 +18,9 @@ pub const VERSION: Version = Version::new(0, 1, 0);
 pub const OFFER_IDLE_AFTER_S: i64 = 86_400;
 pub const WHO_TURNS_MAX: i64 = 16;
 
+/// People's kind of a person (an agent is one): the rows of a card go with its erase.
+pub const PERSON: Name = Name::new("people.person");
+
 /// The text for models that says what the pack is for, and what its own Grant reads.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
@@ -60,12 +63,14 @@ pub fn declaration() -> Declaration {
     d
 }
 
-/// The four kinds: ids, states and moments in tables of the pack's own, each read by whoever may read the rows it
-/// is written from (a turn, a thread's trunk turn, a card), so a reader outside a private thread reads none of its
-/// claims and cards, and an erase of the source takes the row.
+/// The four kinds, in tables of the pack's own, each read by whoever may read the rows it is written from (a turn,
+/// a thread's trunk turn, a card), so a reader outside a private thread reads none of its claims and cards, and an
+/// erase of the source takes the row.
 pub fn declared_kinds() -> Vec<KindDecl> {
     let table = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::ReadersOfSources);
-    vec![table(kinds::CLAIM), table(kinds::OFFER), table(kinds::OFFER_ANSWER), table(kinds::VOTE)]
+    // A card, its answers and its votes are keyed under their agent's id: an erase of the agent takes them.
+    let of_an_agent = |kind: Name| table(kind).goes_with(&[PERSON]);
+    vec![table(kinds::CLAIM), of_an_agent(kinds::OFFER), of_an_agent(kinds::OFFER_ANSWER), of_an_agent(kinds::VOTE)]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
