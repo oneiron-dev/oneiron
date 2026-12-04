@@ -13,7 +13,7 @@ PROVED ACTOR alone; the hook fails closed; a turn that names others admits only 
 card carries no share; a thread's card is written from its thread's trunk turn; `room.who` refuses a read it would
 have cut; three keys no code reads left the declaration. Its tests, 63 (51 in `src/`, 12 doors): 5.8, 3.6 and 3.6 s
 in three runs on the builders' machine under a load of 13 to 16; the check after a one-line edit was not measured
-again. Lines this run (`git diff --numstat` over the three code commits): code 202 added and 74 taken out; tests 219 added
+again. Lines this run (`git diff --numstat` over the three code commits): code 202 added and 74 taken out; tests 220 added
 and 105 taken out (44 and 4 of them in `src/tests.rs`).
 
 What this build is: the pack's declaration and body around the pure rules ported earlier (`PORTED.md`). It builds
