@@ -423,6 +423,48 @@ impl SignatureRecord {
         policy: &VerifyPolicy<'_>,
         keys: &[(&[u8], &VerifyingKey)],
     ) -> Result<()> {
+        let entries = self.framed_for(policy)?;
+        let message = message(&self.transcript(), subject);
+        for entry in entries {
+            let name = name_of(entry.suite);
+            let (_, key) = keys
+                .iter()
+                .find(|(key_id, key)| {
+                    *key_id == entry.key_id.as_slice() && key.suite() == entry.suite
+                })
+                .ok_or(Error::VerifyingKeyMissing(name))?;
+            if !key.verify_message(&message, &entry.signature) {
+                return Err(Error::SignatureInvalid(name));
+            }
+        }
+        Ok(())
+    }
+
+    /// Verifies the ONE component of the record that `key` signs (its suite and key id) over `subject`, after the
+    /// same checks of suite, purpose, signer, epoch and roster as [`Self::verify`]. It proves that part alone, never
+    /// the record: a caller that holds one key of a dual signer uses it to refuse what that key did not sign.
+    pub fn verify_one(
+        &self,
+        subject: &[u8],
+        policy: &VerifyPolicy<'_>,
+        key_id: &[u8],
+        key: &VerifyingKey,
+    ) -> Result<()> {
+        let entries = self.framed_for(policy)?;
+        let name = name_of(key.suite());
+        let entry = entries
+            .iter()
+            .find(|entry| entry.key_id.as_slice() == key_id && entry.suite == key.suite())
+            .ok_or(Error::VerifyingKeyMissing(name))?;
+        match key.verify_message(&message(&self.transcript(), subject), &entry.signature) {
+            true => Ok(()),
+            false => Err(Error::SignatureInvalid(name)),
+        }
+    }
+
+    /// The checks every verification makes before a signature is read: the policy's suite, purpose, signer and
+    /// epoch, a suite of signatures, and its roster. Gives the record's entries.
+    fn framed_for(&self, policy: &VerifyPolicy<'_>) -> Result<&[SignatureEntry]> {
         if self.suite != policy.suite {
             return Err(Error::SuiteNotAccepted(name_of(self.suite)));
         }
@@ -450,20 +492,7 @@ impl SignatureRecord {
             return Err(Error::CheckpointRefUnverified);
         };
         check_roster(suite, entries)?;
-        let message = message(&self.transcript(), subject);
-        for entry in entries {
-            let name = name_of(entry.suite);
-            let (_, key) = keys
-                .iter()
-                .find(|(key_id, key)| {
-                    *key_id == entry.key_id.as_slice() && key.suite() == entry.suite
-                })
-                .ok_or(Error::VerifyingKeyMissing(name))?;
-            if !key.verify_message(&message, &entry.signature) {
-                return Err(Error::SignatureInvalid(name));
-            }
-        }
-        Ok(())
+        Ok(entries)
     }
 }
 
