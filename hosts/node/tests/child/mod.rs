@@ -9,8 +9,10 @@ use host_node::child::{
     PROCESS_FENCE, PinnedBuild, Supervisor,
 };
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::os::fd::AsRawFd;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
 
 const BUDGET_SETTING: Name = Name::new("test.child_step_budget");
 
@@ -49,8 +51,16 @@ fn a_message_reaches_the_child_and_its_answer_comes_back_whole() {
     assert!(gone(pid));
 }
 
-/// The door of what a child inherits: none of the host's environment, none of its open handles (a file, a listening
-/// socket), and the working folder `/`.
+/// What the handles of a process lead to, its first three apart (a child's are its pipe and nowhere).
+fn handles_beyond_the_first_three(pid: &str) -> BTreeSet<PathBuf> {
+    let handles = std::fs::read_dir(format!("/proc/{pid}/fd")).expect("the process's handles");
+    let numbers = handles.filter_map(|e| e.ok()?.file_name().to_str()?.parse::<u32>().ok()).filter(|fd| *fd > 2);
+    numbers.filter_map(|fd| std::fs::read_link(format!("/proc/{pid}/fd/{fd}")).ok()).collect()
+}
+
+/// The door of what a child inherits: none of the host's environment, none of its open handles (a file and a
+/// listening socket held on purpose among them; what the child opens itself is its own), standard error to nowhere,
+/// and the working folder `/`.
 #[test]
 fn the_child_inherits_no_handle_and_no_environment_of_the_host() {
     let cat = pinned("/bin/cat", &[]);
@@ -58,11 +68,17 @@ fn the_child_inherits_no_handle_and_no_environment_of_the_host() {
     let held_socket = std::net::TcpListener::bind("127.0.0.1:0").expect("a socket the host holds open");
     assert!(std::env::vars_os().next().is_some(), "the host has an environment to leak");
     let supervisor = Supervisor::new(vec![cat.clone()], vec![Fence::process()]);
-    let lease = supervisor.start(&organ(&cat, "a", 10_000, 1 << 20)).expect("the pinned build starts");
+    let mut lease = supervisor.start(&organ(&cat, "a", 10_000, 1 << 20)).expect("the pinned build starts");
+    // One answer first: the child has then finished its start (the kernel closes the inherited close-on-exec
+    // handles only after the start returned).
+    assert_eq!(lease.step(b"ready").expect("the child answers"), b"ready");
     let pid = lease.process_id();
-    let handles: BTreeSet<String> =
-        std::fs::read_dir(format!("/proc/{pid}/fd")).expect("the child's handles").map(|e| e.expect("a handle").file_name().to_string_lossy().into_owned()).collect();
-    assert_eq!(handles, BTreeSet::from(["0".to_string(), "1".to_string(), "2".to_string()]));
+    let hosts = handles_beyond_the_first_three("self");
+    let held = [held_file.as_raw_fd(), held_socket.as_raw_fd()].map(|fd| std::fs::read_link(format!("/proc/self/fd/{fd}")));
+    assert!(held.iter().all(|h| h.as_ref().is_ok_and(|h| hosts.contains(h))), "the host holds the file and the socket");
+    let childs = handles_beyond_the_first_three(&pid.to_string());
+    assert!(childs.is_disjoint(&hosts), "the child holds a handle of the host's: {:?}", childs.intersection(&hosts).collect::<Vec<_>>());
+    assert_eq!(std::fs::read_link(format!("/proc/{pid}/fd/2")).expect("its error output"), Path::new("/dev/null"));
     assert!(std::fs::read(format!("/proc/{pid}/environ")).expect("the child's environment").is_empty());
     assert_eq!(std::fs::read_link(format!("/proc/{pid}/cwd")).expect("the child's folder"), Path::new("/"));
     drop((held_file, held_socket, lease));
