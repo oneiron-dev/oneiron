@@ -11,11 +11,18 @@
 //! here: an intent or a job inside an old archive stays bytes in the new folder. The join (the Gate's `receive`,
 //! the archive piece of `core-replica`) is a later piece and calls this crate's forms like any host would.
 //!
-//! The old digest recipes ([`legacy`]) are here so that old bytes stay readable; nothing new ever uses them.
+//! The old digest recipes (`legacy`, copied as they were) are here so that old bytes stay readable; they are not
+//! exported, and nothing new ever uses them.
 
 mod archive;
 mod identity;
+// The recipes are called by the readers of each old kind as they come (brief 25, pieces 4 and 5) and by their tests.
+#[allow(dead_code)]
+mod legacy;
 mod refusal;
+
+/// The length of an old digest (`DIGEST_LEN` of crates/oneiron-fingerprint/src/lib.rs).
+const DIGEST_LEN: usize = 32;
 
 pub use archive::{
     ARCHIVE_FORMAT, ARCHIVE_VERSIONS, CEILINGS, Ceilings, FILES_DIR, MANIFEST_PATH, MemberKind, RECORDS_DIR,
@@ -26,3 +33,5 @@ pub use refusal::ImportRefusal;
 
 #[cfg(test)]
 mod archive_tests;
+#[cfg(test)]
+mod legacy_tests;
