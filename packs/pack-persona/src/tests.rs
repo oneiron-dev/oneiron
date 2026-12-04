@@ -468,7 +468,7 @@ mod continuity {
         /// A case's stored text: the situation is its first line and the rule its last, whatever the other parts say;
         /// it holds a mark and no word for each quote; a read puts each quote's words in, or says it is not shown.
         #[test]
-        fn a_cases_text_has_the_situation_first_the_rule_last_and_marks_for_his_words(situation in "[a-z ]{1,30}", tempting in "[a-z \n]{0,30}", call in "[a-z ]{1,30}", why in "[a-z \n]{0,30}", rule in "[a-z]{1,20}", quotes in 0u8..4) {
+        fn a_cases_text_has_the_situation_first_the_rule_last_and_marks_for_the_owners_words(situation in "[a-z ]{1,30}", tempting in "[a-z \n]{0,30}", call in "[a-z ]{1,30}", why in "[a-z \n]{0,30}", rule in "[a-z]{1,20}", quotes in 0u8..4) {
             let args = CaseArgs { person: Id::of(TEST, &[b"person"]), situation: format!("s{situation}"), tempting, call: format!("c{call}"), quotes: Vec::new(), why, rule };
             prop_assert_eq!(case::refused(&args), None);
             let at: Vec<QuoteAt> = (0..quotes).map(quote_at).collect();
@@ -478,7 +478,7 @@ mod continuity {
             prop_assert_eq!(case::quotes(&stored), at.clone());
             let (read, gone) = case::rendered(&stored, &mut |quote| Some(format!("words of {}", quote.start)));
             prop_assert_eq!(gone, 0);
-            let all_read = at.iter().all(|quote| read.contains(&format!("HIS WORDS: [{}] \"words of {}\"", quote.said_at.0, quote.start)));
+            let all_read = at.iter().all(|quote| read.contains(&format!("THE OWNER'S WORDS: [{}] \"words of {}\"", quote.said_at.0, quote.start)));
             prop_assert!(all_read);
             let (unread, gone) = case::rendered(&stored, &mut |_| None);
             prop_assert_eq!((gone, unread.matches(case::NOT_SHOWN).count()), (u32::from(quotes), usize::from(quotes)));

@@ -285,8 +285,8 @@ pub struct Exchanges {
     pub exchanges: Vec<ExchangeSeen>,
 }
 
-/// His words inside a case: `words` must be a byte-for-byte part of the turn `said_in` (the quote door), said at
-/// `said_at`. A case stores where the words sit, never the words.
+/// The owner's words inside a case: `words` must be a byte-for-byte part of the turn `said_in` (the quote door),
+/// said at `said_at`. A case stores where the words sit, never the words.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Quote {
     pub words: String,
@@ -295,7 +295,7 @@ pub struct Quote {
 }
 
 /// `persona.case.propose`: one worked case of `person`. The stored text has the situation first, then the tempting
-/// move, the call, his words, why, and the rule as its last line.
+/// move, the call, the owner's words, why, and the rule as its last line.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaseArgs {
     pub person: Id,
@@ -321,7 +321,7 @@ pub struct CaseRef {
 }
 
 /// One case: `text` is the case with each quote read NOW from its turn; a quote whose turn is gone or not shown
-/// reads as `[his words are not shown]` and is counted in `quotes_gone`.
+/// reads as `[the words are not shown]` and is counted in `quotes_gone`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaseSeen {
     pub claim: RowKey,

@@ -20,7 +20,7 @@ use serde::Serialize;
 
 /// What only the owner's last turn of the session holds.
 const TOKEN: &[u8] = b"zq-quote-token";
-const HIS_WORDS: &str = "zq-quote-token start it, then tell me where the log is";
+const SAID: &str = "zq-quote-token start it, then tell me where the log is";
 
 /// A vault with this pack and the import, both installed by the core's verb.
 fn installed() -> Vault {
@@ -31,9 +31,9 @@ fn installed() -> Vault {
     vault
 }
 
-/// A session log of Claude Code's form: three turns, the owner's last one holding [`HIS_WORDS`].
+/// A session log in the form of a coding agent's session file: three turns, the owner's last one holding [`SAID`].
 const LOG: [&str; 3] = [
-    r#"{"type":"user","uuid":"u-1","sessionId":"s-1","timestamp":"2026-12-04T10:00:00Z","message":{"role":"user","content":"Did the build start on the rack?"}}"#,
+    r#"{"type":"user","uuid":"u-1","sessionId":"s-1","timestamp":"2026-12-04T10:00:00Z","message":{"role":"user","content":"Did the build start on the build machine?"}}"#,
     r#"{"type":"assistant","uuid":"a-1","parentUuid":"u-1","sessionId":"s-1","timestamp":"2026-12-04T10:00:02Z","message":{"role":"assistant","content":[{"type":"text","text":"I started it and wrote down where the log is."}]}}"#,
     r#"{"type":"user","uuid":"u-2","parentUuid":"a-1","sessionId":"s-1","timestamp":"2026-12-04T10:00:09Z","message":{"role":"user","content":"Good: zq-quote-token start it, then tell me where the log is."}}"#,
 ];
@@ -57,7 +57,7 @@ fn landed(vault: &mut Vault) -> (RowKey, Vec<TurnSeen>) {
     let document = imported(vault, source, &LOG).expect("the run landed the session");
     let turns: Turns = did(vault, None, verbs::TURN_LIST, &TurnListArgs { document: document.clone() });
     assert_eq!(turns.turns.len(), 3, "one block for each turn: {turns:?}");
-    assert!(turns.turns[2].text.contains(HIS_WORDS));
+    assert!(turns.turns[2].text.contains(SAID));
     (document, turns.turns)
 }
 
@@ -65,7 +65,7 @@ fn exchange(person: Id, turns: &[TurnSeen]) -> ExchangeArgs {
     ExchangeArgs { person, asked: turns[0].turn.clone(), said: turns[1].turn.clone(), next: Some(turns[2].turn.clone()), signal: Signal::Approved, model: "stand-in/a@1".into(), session: "s-1".into(), at: Moment(1_796_378_402_000) }
 }
 
-/// A case of `person` about `situation`, with `said` as his words in the owner's last turn.
+/// A case of `person` about `situation`, with `said` as the words quoted from the owner's last turn.
 fn case_of(person: Id, situation: &str, said: &str, turns: &[TurnSeen]) -> CaseArgs {
     CaseArgs {
         person,
@@ -73,7 +73,7 @@ fn case_of(person: Id, situation: &str, said: &str, turns: &[TurnSeen]) -> CaseA
         tempting: "wait for the build to end and report then".into(),
         call: "started the build detached and said at once where its log is".into(),
         quotes: vec![Quote { words: said.into(), said_in: turns[2].turn.clone(), said_at: Moment(1_796_378_409_000) }],
-        why: "he reads on a phone and has no other channel".into(),
+        why: "the owner waits for the answer, not for the build".into(),
         rule: "start long work so that it outlives the turn, then answer".into(),
     }
 }
@@ -127,7 +127,7 @@ fn an_exchange_holds_no_words_and_reads_back_the_exact_bytes_of_its_turns_after_
     let again: ExchangeWritten = did(&mut vault, None, verbs::EXCHANGE_ADD, &args);
     assert_eq!(again, written, "the same turns of the same person are one record");
     // A ruling stands in for a ruling only: a row of another kind named as replaced is refused.
-    let not_a_ruling = RulingArgs { person: me, words: HIS_WORDS.into(), said_at: Moment(7), said_in: Some(turns[2].turn.clone()), about: Vec::new(), replaces: Some(written.exchange) };
+    let not_a_ruling = RulingArgs { person: me, words: SAID.into(), said_at: Moment(7), said_in: Some(turns[2].turn.clone()), about: Vec::new(), replaces: Some(written.exchange) };
     assert_eq!(refused(vault.call(None, verbs::RULING_ADD, framed(&not_a_ruling, home()), home())).word, words::NO_SUCH_ROW);
 }
 
@@ -140,19 +140,19 @@ fn an_erased_turn_takes_its_exchanges_and_the_quotes_of_its_cases() {
     let me: Id = vault.owner_person().into();
     let (document, turns) = landed(&mut vault);
     let _: ExchangeWritten = did(&mut vault, None, verbs::EXCHANGE_ADD, &exchange(me, &turns));
-    let written: CaseWritten = did(&mut vault, None, verbs::CASE_PROPOSE, &case_of(me, "a long build was asked for in one message", HIS_WORDS, &turns));
+    let written: CaseWritten = did(&mut vault, None, verbs::CASE_PROPOSE, &case_of(me, "a long build was asked for in one message", SAID, &turns));
     assert_eq!(written.state, ClaimState::Live, "a person's own case is live at birth");
     let [seen] = cases(&mut vault, me).try_into().expect("one case");
     assert!(seen.text.starts_with("SITUATION: a long build") && seen.text.lines().last().is_some_and(|line| line.starts_with("RULE: ")), "the situation first, the rule last: {}", seen.text);
-    assert!(seen.text.contains(&format!("\"{HIS_WORDS}\"")) && seen.quotes_gone == 0, "his words are read from the turn: {}", seen.text);
+    assert!(seen.text.contains(&format!("\"{SAID}\"")) && seen.quotes_gone == 0, "the words are read from the turn: {}", seen.text);
     let rows = vault.stored_rows();
     vault.reopen();
-    assert!(rows.iter().any(|(_, row)| holds(&row.body, TOKEN)), "the landed document holds his words");
+    assert!(rows.iter().any(|(_, row)| holds(&row.body, TOKEN)), "the landed document holds the words");
     assert!(!rows.iter().any(|(_, row)| [kinds::CASE, kinds::EXCHANGE].contains(&row.kind) && holds(&row.body, TOKEN)), "no row of this pack holds them");
     vault.erase(&document, home());
     let held = vault.tables_holding(TOKEN);
     vault.reopen();
-    assert!(held.is_empty(), "rows that still hold his words: {held:?}");
+    assert!(held.is_empty(), "rows that still hold the words: {held:?}");
     // Memory seals a row with the erase of a source it was written from: the exchange and the case are served no more.
     let exchanges: Exchanges = did(&mut vault, None, verbs::EXCHANGE_LIST, &OfPerson { person: me });
     assert_eq!((exchanges, cases(&mut vault, me)), (Exchanges::default(), Vec::new()), "the exchange and the case went with the turn");
@@ -181,25 +181,25 @@ fn the_owners_erase_of_a_ruling_with_the_pack_switched_off_leaves_no_row_holding
 fn a_reworded_quote_is_refused_and_writes_nothing() {
     let mut vault = installed();
     let me: Id = vault.owner_person().into();
-    let nyx = agent(&mut vault, "Nyx");
+    let wren = agent(&mut vault, "Wren");
     let (_, turns) = landed(&mut vault);
-    for reworded in [HIS_WORDS.replace("then tell", "and then tell"), HIS_WORDS.replace("start", "Start"), format!("{HIS_WORDS}!")] {
+    for reworded in [SAID.replace("then tell", "and then tell"), SAID.replace("start", "Start"), format!("{SAID}!")] {
         let refusal = refused(vault.call(None, verbs::CASE_PROPOSE, framed(&case_of(me, "a long build", &reworded, &turns), home()), home()));
         assert_eq!(refusal.word, words::QUOTE_NOT_VERBATIM, "{reworded}: {refusal:?}");
     }
-    let mut stale = case_of(me, "a long build", HIS_WORDS, &turns);
+    let mut stale = case_of(me, "a long build", SAID, &turns);
     stale.quotes[0].said_in.version = turns[2].turn.segment;
     assert_eq!(refused(vault.call(None, verbs::CASE_PROPOSE, framed(&stale, home()), home())).word, words::TURN_NOT_SHOWN, "a turn named at a version the document does not have");
-    let ruling = |words: &str, named: bool| RulingArgs { person: nyx.person.into(), words: words.into(), said_at: Moment(1_796_378_409_000), said_in: named.then(|| turns[2].turn.clone()), about: vec![Name::new("build.log")], replaces: None };
-    assert_eq!(agent_refused(&mut vault, nyx, verbs::RULING_ADD, &ruling(&HIS_WORDS.replace("where", "that"), true)), words::QUOTE_NOT_VERBATIM, "an agent's reworded ruling");
-    assert_eq!(agent_refused(&mut vault, nyx, verbs::RULING_ADD, &ruling(HIS_WORDS, false)), words::QUOTE_NOT_VERBATIM, "an agent's ruling that names no turn");
+    let ruling = |words: &str, named: bool| RulingArgs { person: wren.person.into(), words: words.into(), said_at: Moment(1_796_378_409_000), said_in: named.then(|| turns[2].turn.clone()), about: vec![Name::new("build.log")], replaces: None };
+    assert_eq!(agent_refused(&mut vault, wren, verbs::RULING_ADD, &ruling(&SAID.replace("where", "that"), true)), words::QUOTE_NOT_VERBATIM, "an agent's reworded ruling");
+    assert_eq!(agent_refused(&mut vault, wren, verbs::RULING_ADD, &ruling(SAID, false)), words::QUOTE_NOT_VERBATIM, "an agent's ruling that names no turn");
     let rows = vault.stored_rows();
     vault.reopen();
     assert!(!rows.iter().any(|(_, row)| [kinds::CASE, kinds::RULING].contains(&row.kind)), "nothing was written");
-    assert_eq!(confirmed(&mut vault, nyx, verbs::RULING_ADD, &ruling(HIS_WORDS, true)), None, "the exact words pass the door");
-    let listed: Rulings = did(&mut vault, None, verbs::RULING_LIST, &OfPerson { person: nyx.person.into() });
+    assert_eq!(confirmed(&mut vault, wren, verbs::RULING_ADD, &ruling(SAID, true)), None, "the exact words pass the door");
+    let listed: Rulings = did(&mut vault, None, verbs::RULING_LIST, &OfPerson { person: wren.person.into() });
     let [seen] = listed.rulings.as_slice() else { panic!("one ruling: {listed:?}") };
-    assert_eq!((seen.stored.words.as_str(), &seen.stored.said_in, seen.stored.about.as_slice()), (HIS_WORDS, &Some(turns[2].turn.clone()), [Name::new("build.log")].as_slice()));
+    assert_eq!((seen.stored.words.as_str(), &seen.stored.said_in, seen.stored.about.as_slice()), (SAID, &Some(turns[2].turn.clone()), [Name::new("build.log")].as_slice()));
 }
 
 /// N1: a case another agent proposes waits: Memory holds it as proposed, which no read of Memory builds on, and this
@@ -207,11 +207,11 @@ fn a_reworded_quote_is_refused_and_writes_nothing() {
 #[test]
 fn a_case_is_not_served_before_its_accept() {
     let mut vault = installed();
-    let nyx = agent(&mut vault, "Nyx");
+    let wren = agent(&mut vault, "Wren");
     let scout = agent(&mut vault, "Scout");
-    let person: Id = nyx.person.into();
+    let person: Id = wren.person.into();
     let (_, turns) = landed(&mut vault);
-    assert_eq!(confirmed(&mut vault, scout, verbs::CASE_PROPOSE, &case_of(person, "a long build", HIS_WORDS, &turns)), Some(words::PROPOSED), "another agent's case waits");
+    assert_eq!(confirmed(&mut vault, scout, verbs::CASE_PROPOSE, &case_of(person, "a long build", SAID, &turns)), Some(words::PROPOSED), "another agent's case waits");
     let [waiting] = cases(&mut vault, person).try_into().expect("one case");
     assert_eq!(waiting.state, ClaimState::Proposed);
     let approval = |vault: &mut Vault| super::stored_claims(vault, &kinds::CASE).into_iter().map(|(_, claim): (RowKey, ClaimBody)| claim.approval).collect::<Vec<_>>();
@@ -230,19 +230,21 @@ fn a_case_is_not_served_before_its_accept() {
 #[test]
 fn who_makes_a_case_live_is_the_setting_accept_by() {
     let mut vault = installed();
-    let nyx = agent(&mut vault, "Nyx");
+    let wren = agent(&mut vault, "Wren");
     let admin = vault.let_in("admin", Some(home()));
     vault.give(Holder::person(admin.person), Some(ADMIN), &[], core_grant::Reach::Vault);
-    let person: Id = nyx.person.into();
+    let person: Id = wren.person.into();
     let (_, turns) = landed(&mut vault);
-    assert_eq!(confirmed(&mut vault, nyx, verbs::CASE_PROPOSE, &case_of(person, "a long build", HIS_WORDS, &turns)), None, "under `person` its own case is live at once");
+    assert_eq!(confirmed(&mut vault, wren, verbs::CASE_PROPOSE, &case_of(person, "a long build", SAID, &turns)), None, "under `person` its own case is live at once");
     let set = vault.set(None, keys::CASE_ACCEPT_BY, Value::Text("owner".into()));
     vault.done_or_confirmed(set, &Name::new("setting.set"));
-    assert_eq!(confirmed(&mut vault, nyx, verbs::CASE_PROPOSE, &case_of(person, "a second long build", HIS_WORDS, &turns)), Some(words::PROPOSED), "under `owner` it waits");
+    assert_eq!(confirmed(&mut vault, wren, verbs::CASE_PROPOSE, &case_of(person, "a second long build", SAID, &turns)), Some(words::PROPOSED), "under `owner` it waits");
     let waiting = cases(&mut vault, person).into_iter().find(|case| case.state == ClaimState::Proposed).expect("the second case waits");
     let refusal = refused(vault.call(Some(admin.key), verbs::CASE_ACCEPT, framed(&CaseRef { claim: waiting.claim.clone() }, home()), home()));
     assert_eq!(refusal.word, words::ACCEPT_IS_THE_OWNERS);
     assert!(refusal.why.contains(keys::CASE_ACCEPT_BY.as_str()), "the refusal names the Setting: {}", refusal.why);
+    let stated = refused(vault.call(Some(admin.key), verbs::CASE_PROPOSE, framed(&case_of(person, "a third long build", SAID, &turns), home()), home()));
+    assert_eq!(stated.word, words::ACCEPT_IS_THE_OWNERS, "a person's word would be live at birth: under `owner` only he states a case");
     let accepted: CaseWritten = did(&mut vault, None, verbs::CASE_ACCEPT, &CaseRef { claim: waiting.claim });
     assert_eq!(accepted.state, ClaimState::Live);
     assert_eq!(cases(&mut vault, person).iter().map(|case| case.state).collect::<Vec<_>>(), [ClaimState::Live, ClaimState::Live]);
@@ -254,13 +256,13 @@ fn who_makes_a_case_live_is_the_setting_accept_by() {
 #[test]
 fn an_agents_accept_of_anothers_case_reaches_memorys_door_which_refuses_it_today() {
     let mut vault = installed();
-    let nyx = agent(&mut vault, "Nyx");
+    let wren = agent(&mut vault, "Wren");
     let scout = agent(&mut vault, "Scout");
-    let person: Id = nyx.person.into();
+    let person: Id = wren.person.into();
     let (_, turns) = landed(&mut vault);
-    assert_eq!(confirmed(&mut vault, scout, verbs::CASE_PROPOSE, &case_of(person, "a long build", HIS_WORDS, &turns)), Some(words::PROPOSED));
+    assert_eq!(confirmed(&mut vault, scout, verbs::CASE_PROPOSE, &case_of(person, "a long build", SAID, &turns)), Some(words::PROPOSED));
     let [waiting] = cases(&mut vault, person).try_into().expect("one case");
-    assert_eq!(agent_refused(&mut vault, nyx, verbs::CASE_ACCEPT, &CaseRef { claim: waiting.claim.clone() }), Name::new("memory.model_over_person"));
+    assert_eq!(agent_refused(&mut vault, wren, verbs::CASE_ACCEPT, &CaseRef { claim: waiting.claim.clone() }), Name::new("memory.model_over_person"));
     let _: CaseRef = did(&mut vault, None, verbs::CASE_STRIKE, &CaseRef { claim: waiting.claim });
     assert_eq!(cases(&mut vault, person), [], "the Owner strikes a case that waits as he strikes a live one");
 }
@@ -274,8 +276,8 @@ fn a_member_of_another_world_is_shown_no_turn_no_exchange_no_case_and_no_ruling(
     let me: Id = vault.owner_person().into();
     let (document, turns) = landed(&mut vault);
     let _: ExchangeWritten = did(&mut vault, None, verbs::EXCHANGE_ADD, &exchange(me, &turns));
-    let _: CaseWritten = did(&mut vault, None, verbs::CASE_PROPOSE, &case_of(me, "a long build", HIS_WORDS, &turns));
-    let _: RulingWritten = did(&mut vault, None, verbs::RULING_ADD, &RulingArgs { person: me, words: HIS_WORDS.into(), said_at: Moment(7), said_in: Some(turns[2].turn.clone()), about: Vec::new(), replaces: None });
+    let _: CaseWritten = did(&mut vault, None, verbs::CASE_PROPOSE, &case_of(me, "a long build", SAID, &turns));
+    let _: RulingWritten = did(&mut vault, None, verbs::RULING_ADD, &RulingArgs { person: me, words: SAID.into(), said_at: Moment(7), said_in: Some(turns[2].turn.clone()), about: Vec::new(), replaces: None });
     let stranger = vault.let_in("stranger", None);
     let no_power = refused(vault.call(Some(stranger.key), verbs::CASE_LIST, framed(&OfPerson { person: me }, home()), home()));
     assert_eq!(no_power.word, Name::new("grant.missing_power"), "a person with no Grant reads nothing at home: {no_power:?}");

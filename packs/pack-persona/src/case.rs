@@ -1,7 +1,8 @@
-//! A worked case as the text of a claim: the situation first, then the tempting move, the call, his words, why, and
-//! the rule as the last line (a rule stated first does not carry judgment to another model; a case does). His words
-//! are never in the stored text: each quote is a mark that says where the words sit in a turn of a landed document,
-//! and a read puts the bytes in from that turn. So a quote cannot be reworded, and it goes when its turn goes.
+//! A worked case as the text of a claim: the situation first, then the tempting move, the call, the owner's words,
+//! why, and the rule as the last line (a rule stated first does not carry judgment to another model; a case does).
+//! The owner's words are never in the stored text: each quote is a mark that says where the words sit in a turn of a
+//! landed document, and a read puts the bytes in from that turn. So a quote cannot be reworded, and it goes when its
+//! turn goes.
 
 use crate::card::{hex, unhex};
 use crate::forms::{CaseArgs, TurnRef};
@@ -11,7 +12,7 @@ use serde::{Deserialize, Serialize};
 const QUOTE_OPEN: &str = "<<quote:";
 const QUOTE_CLOSE: &str = ">>";
 /// What a quote reads as when its turn is gone or not shown to the reader.
-pub const NOT_SHOWN: &str = "[his words are not shown]";
+pub const NOT_SHOWN: &str = "[the words are not shown]";
 
 /// Where a quote's words sit: the turn, the span of bytes inside it, and when they were said.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,7 +29,7 @@ pub fn refused(args: &CaseArgs) -> Option<&'static str> {
     if [&args.situation, &args.call, &args.rule].iter().any(|part| part.trim().is_empty()) {
         Some("a case has a situation, a call and a rule")
     } else if own.iter().any(|part| part.contains(QUOTE_OPEN)) {
-        Some("a case's own text holds no quote mark: his words are given as quotes")
+        Some("a case's own text holds no quote mark: the owner's words are given as quotes")
     } else if args.rule.trim().contains('\n') {
         Some("the rule is one line, the last of the case")
     } else {
@@ -36,10 +37,10 @@ pub fn refused(args: &CaseArgs) -> Option<&'static str> {
     }
 }
 
-/// The stored text of a case: one mark for each quote, no word of his.
+/// The stored text of a case: one mark for each quote, no word of a quote.
 pub fn text(args: &CaseArgs, quotes: &[QuoteAt]) -> String {
     let mut lines = vec![format!("SITUATION: {}", args.situation.trim()), format!("THE TEMPTING MOVE: {}", args.tempting.trim()), format!("THE CALL: {}", args.call.trim())];
-    lines.extend(quotes.iter().map(|quote| format!("HIS WORDS: {QUOTE_OPEN}{}{QUOTE_CLOSE}", hex(&postcard::to_allocvec(quote).expect("plain data encodes")))));
+    lines.extend(quotes.iter().map(|quote| format!("THE OWNER'S WORDS: {QUOTE_OPEN}{}{QUOTE_CLOSE}", hex(&postcard::to_allocvec(quote).expect("plain data encodes")))));
     lines.extend([format!("WHY: {}", args.why.trim()), format!("RULE: {}", args.rule.trim())]);
     lines.join("\n")
 }
