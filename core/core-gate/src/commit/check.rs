@@ -11,7 +11,8 @@
 use super::words::{KIND_NOT_DECLARED, OUTSIDE_THE_PLACE, WRITER_MISMATCH};
 use crate::words::{NOT_YOUR_TABLE, READ_WROTE};
 use core_base::fingerprint::Id;
-use core_memory::index::{INDEX_PREFIX, INDEX_TABLES, TABLE_COUNT, WORK_VECTOR, WordCount, decode_row_key, encode_row_key};
+use core_rows::scope::Moment;
+use core_memory::index::{INDEX_PREFIX, INDEX_TABLES, TABLE_COUNT, WORK_INDEX_OWED, WORK_VECTOR, WordCount, decode_row_key, encode_row_key};
 use core_memory::keys::{entity_of_document_key, row_of_archive_key, row_of_lineage_key};
 use core_rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, RecordBody, TABLE_CLAIM, TABLE_RECORD};
 use core_memory::shapes::{ClaimBody, DocumentEdit, EdgeBody, KIND_DOCUMENT_EDIT, TABLE_ARCHIVED, TABLE_DOCUMENT, TABLE_EDGE};
@@ -237,6 +238,11 @@ pub(crate) fn check_batch(owner: &Name, verb: &VerbDecl, batch: &Batch, tables: 
                 if is_index_table(&key.table) && side.admits_index(want) {
                     continue;
                 }
+                // A restore takes the archive mark back, as an archive puts it: `side.check` and
+                // `check_side_rows_over` judge the row it names to be of the pack's own kind.
+                if key.table == TABLE_ARCHIVED && row_of_archive_key(key).is_some() {
+                    continue;
+                }
                 if let Some(p) = core_only(&key.table) {
                     return refuse(NOT_YOUR_TABLE, format!("the pack {owner} may not delete a row of {p}'s tables"));
                 }
@@ -246,7 +252,8 @@ pub(crate) fn check_batch(owner: &Name, verb: &VerbDecl, batch: &Batch, tables: 
                 );
             }
             Want::Owe { work, key } => {
-                if core || work.is_under(owner) || (work == &WORK_VECTOR && side.admits_vector(key)) {
+                // The vector work of a row the batch hangs from, and the index work a restore owes for the row it shows again.
+                if core || work.is_under(owner) || ((work == &WORK_VECTOR || work == &WORK_INDEX_OWED) && side.admits_vector(key)) {
                     continue;
                 }
                 return refuse(NOT_YOUR_TABLE, format!("the pack {owner} may not owe the work {work}"));
@@ -307,11 +314,22 @@ impl Within<'_> {
 /// move's draft taken out of its batch would land without its lineage row and its expectations.
 ///
 /// A verb that writes at a place its caller names declares `PlaceFrom::Input`: the act is then judged there.
-pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name, verb: &VerbDecl, batch: &Batch, tables: &Tables, given: &dyn Fn(&RowKey) -> bool, made: &MadeByMemory) -> Result<(), Refusal> {
-    check_batch(owner, verb, batch, tables)?;
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name, verb: &VerbDecl, batch: &Batch, tables: &Tables, given: &dyn Fn(&RowKey) -> bool, made: &MadeByMemory, written: Moment, readers: &[crate::view::Reader]) -> Result<(), Refusal> {
+    // Needs SHARE-PIECE-PURGE, CAL-N3, CE1-N2: the steps of a delete Memory made in this act for a row of the pack's
+    // kinds its reader was shown (`MemoryCalls::delete_own_kind`, taken whole) are Memory's; the rest is checked here.
+    let by_hand = &Batch { wants: batch.wants.iter().filter(|want| !made.deleted_step(want, batch)).cloned().collect(), ..batch.clone() };
+    check_batch(owner, verb, by_hand, tables)?;
     if owner == &CORE || !verb.is_write() {
         return Ok(());
     }
+    // A row written from a source the same batch puts (`put_table_row_in_batch`): the batch holds what the body
+    // handed the move as the move read it, and every lineage row reads each source the batch puts as the batch
+    // writes it, at the moment this commit stamps. Else the reading of that source rests on the body's word.
+    if !made.handed_whole(batch) {
+        return refuse(core_memory::words::SOURCE_NOT_SHOWN, format!("{} answered without a step it handed a move of Memory's that read its sources from it, or with another put at one of its keys: a row written from a source of the same batch lands only with that source as the move read it", verb.name));
+    }
+    core_memory::sources_read_as_the_batch_writes(view, batch, written)?;
     let written = |key: &RowKey| batch.wants.iter().any(|want| matches!(want, Want::Put(d) if d.key == *key) || matches!(want, Want::Delete(k) if k == key));
     if let Some(asked) = batch.expects.iter().find(|e| !(e.key.table.is_under(owner) || written(&e.key) || given(&e.key) || made.expects.contains(e))) {
         return refuse(NOT_YOUR_TABLE, format!("{} expects a row of {} that its batch does not write, its act's view did not give and no move of Memory's expected: a body asks the commit only about its own rows", verb.name, asked.key.table));
@@ -326,7 +344,22 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name
     if let Some(Want::Put(Draft { key, .. }) | Want::Delete(key)) = made.touched_beside(batch) {
         return refuse(crate::words::NOT_MEMORYS_MOVE, format!("{} answered with a move of Memory's and, beside it, a step of its own at a key of {} that the move wrote: what a move wrote beside its claim (its lineage row, its index entries) stands as the move made it; answer with the move's batch and nothing else at its keys", verb.name, key.table));
     }
-    for want in &batch.wants {
+    // Nor a step by hand at a side row of a claim or an edge where the move wrote NO row: a person's accept and a
+    // withdrawal read the claim's lineage and write none, and a lineage drafted there would say anew who may read it.
+    let put_by_a_move: Vec<&RowKey> = batch.wants.iter().filter_map(|want| match want {
+        Want::Put(d) if MadeByMemory::only_by_a_move(&d.key.table) => Some(&d.key),
+        _ => None,
+    }).collect();
+    let beside_a_moves_row = |want: &Want| match want {
+        Want::Put(Draft { key, .. }) | Want::Delete(key) if row_of_lineage_key(key).is_some_and(|row| MadeByMemory::only_by_a_move(&row.table)) => true,
+        Want::Put(d) if is_index_table(&d.key.table) => indexed_row_of(&d.key.table, &d.body).is_some_and(|row| put_by_a_move.contains(&&row)),
+        Want::Delete(key) if is_index_table(&key.table) => put_by_a_move.iter().any(|row| key.key.ends_with(&encode_row_key(row))),
+        _ => false,
+    };
+    if let Some(Want::Put(Draft { key, .. }) | Want::Delete(key)) = batch.wants.iter().find(|want| beside_a_moves_row(want) && !made.made_step(want, batch)) {
+        return refuse(crate::words::NOT_MEMORYS_MOVE, format!("{} answered with a step of its own in {} beside a claim or an edge: the lineage row and the index entries of a row of Memory's claim or edge table are written by the move that put or read that row, and by nothing else", verb.name, key.table));
+    }
+    for want in &by_hand.wants {
         let (key, new) = match want {
             Want::Put(d) => (&d.key, Some(d.place)),
             Want::Delete(key) => (key, None),
@@ -351,7 +384,7 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name
             return refuse(OUTSIDE_THE_PLACE, format!("{} answered with a row of {} to write {cure}", verb.name, key.table));
         }
     }
-    let side = MemorySide::of(owner, batch, tables);
+    let side = MemorySide::of(owner, by_hand, tables);
     for row in side.named.iter().filter(|r| !side.own.contains(*r)) {
         let kind = view.get(row).map(|r| r.kind);
         if kind.as_ref().and_then(|k| tables.kinds.owner_of(k)) != Some(owner) {
@@ -365,23 +398,42 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name
         return refuse(core_memory::words::NOT_SHOWN, "no document can be written at this entity by this reader".to_string());
     }
     // The rows this batch puts a lineage row for: Memory's moves make one beside every plain row written from a source.
-    let with_sources: BTreeSet<RowKey> = batch.wants.iter().filter_map(|w| match w {
+    let with_sources: BTreeSet<RowKey> = by_hand.wants.iter().filter_map(|w| match w {
         Want::Put(l) if l.kind == KIND_LINEAGE => row_of_lineage_key(&l.key),
         _ => None,
     }).collect();
-    for want in &batch.wants {
+    for want in &by_hand.wants {
         // A bare delete passes no move of Memory's either: a row that stands, of a kind with a reader rule, is
         // deleted only where the act's own view gave it (Memory's judgement, the one word of a put at that key).
         if let Want::Delete(key) = want {
             core_memory::delete_of_table_row(core_memory::SideRows(view), given, &tables.kinds, key)?;
+            // An archive mark is taken back only by Memory's restore kept in this act (it judged every reader), whole.
+            let restored = made.moves.iter().any(|m| m.wants.contains(want) && m.wants.iter().all(|w| batch.wants.contains(w)) && m.expects.iter().all(|e| batch.expects.contains(e)));
+            if key.table == TABLE_ARCHIVED && !restored {
+                return refuse(NOT_YOUR_TABLE, format!("{} takes an archive mark back by hand: only Memory's restore does", verb.name));
+            }
         }
         let Want::Put(d) = want else { continue };
+        // A key an erase closed stays closed for good, for a row of Memory's content too (an entity, a record, a
+        // claim, an edge), whether a move of Memory's drafted it over the act's view (which gives no mark of a row
+        // that does not stand) or the body did. The erase's word only where the erased row was of the pack's own
+        // kinds (the kind its mark keeps: the shared tables do not prove it) and every reader of the act could have
+        // been shown it at the place its mark keeps (`view::erase_word_seen`); else the one word.
+        let could_see = |kind: Option<&Name>, place: &Place| kind.and_then(|kind| tables.kinds.owner_of(kind)) == Some(owner) && crate::view::erase_word_seen(readers, owner, kind, place);
+        if CONTENT_TABLES.contains(&d.key.table) {
+            if let Some(closed) = core_memory::closed_by_a_mark_for(core_memory::SideRows(view), &d.key, &could_see) {
+                return Err(closed);
+            }
+        }
         let Some(kind) = tables.kinds.get(&d.kind).filter(|k| k.shape == Shape::Table && !k.table.is_under(&MEMORY)) else { continue };
         let stands = view.get(&d.key).is_some();
         if !stands && !key_in_parts(&d.key.key) {
             return refuse(core_memory::words::WRONG_SHAPE, format!("a new row of {} has a key that starts with a stored id and is not whole stored ids, then parts that each begin with '/'", d.kind));
         }
-        if (stands && !kind.readers.is_undeclared() && !given(&d.key)) || core_memory::kept_out_by_a_mark(core_memory::SideRows(view), &d.key) {
+        if let Some(closed) = core_memory::closed_by_a_mark_for(core_memory::SideRows(view), &d.key, &could_see) {
+            return Err(closed);
+        }
+        if stands && !kind.readers.is_undeclared() && !given(&d.key) {
             return refuse(core_memory::words::NOT_SHOWN, "no row can be made at this key by this reader".to_string());
         }
         // A kind read by the readers of its sources: a new row with no lineage row beside it would be shown to every
@@ -424,7 +476,9 @@ fn check_put(owner: &Name, core: bool, d: &Draft, tables: &Tables, side: &Memory
     let side_row = (d.kind == KIND_LINEAGE && row_of_lineage_key(&d.key).is_some_and(|r| side.own.contains(&r) || side.with_lineage.contains(&r)))
         || (d.kind == KIND_ARCHIVE_MARK && row_of_archive_key(&d.key).is_some())
         || (d.kind == KIND_DOCUMENT_EDIT && side.with_lineage.contains(&d.key));
-    if side_row || (is_index_table(&d.key.table) && side.admits_index(&Want::Put(d.clone()))) {
+    // Need TASK-ABOUT-READ: a bind's row, taken only as Memory's move made it in this act (`check_side_rows_over`).
+    let bind = d.kind == core_memory::KIND_GOES_WITH && d.key.table == core_memory::TABLE_GOES_WITH;
+    if side_row || bind || (is_index_table(&d.key.table) && side.admits_index(&Want::Put(d.clone()))) {
         return Ok(());
     }
     // TRIAL[gate-g5-12]: an edge, a delete or erase mark are kinds of Memory's own, so a pack cannot write them even through Memory's moves.
@@ -582,7 +636,7 @@ mod tests {
         let batch = core_memory::archive(&store.snapshot(), &cx(), &note).expect("Memory's archive");
         assert!(batch.wants.iter().any(|w| matches!(w, Want::Delete(k) if k.table == ix::TABLE_POSTING)), "its index entries go");
         check_batch(&NOTES, &write_verb(), &batch, &t).expect("the archive mark and the index upkeep of its own note");
-        check_side_rows_over(&store.snapshot(), Within::Judged(&Place::whole_world(id("home"))), &NOTES, &write_verb(), &batch, &t, &|_| true, &Default::default()).expect("and its kind, read from the store");
+        check_side_rows_over(&store.snapshot(), Within::Judged(&Place::whole_world(id("home"))), &NOTES, &write_verb(), &batch, &t, &|_| true, &Default::default(), Moment(50), &[]).expect("and its kind, read from the store");
         apply(&mut w, batch).expect("the archive lands");
         assert!(core_memory::is_archived(&store.snapshot(), &note));
     }
@@ -596,7 +650,7 @@ mod tests {
 
         // Archiving another pack's row: its kind is read from the store.
         let theirs = core_memory::archive(&snap, &cx(), &letter).expect("Memory's archive");
-        refused(check_side_rows_over(&snap, Within::Judged(&Place::whole_world(id("home"))), &NOTES, &write_verb(), &theirs, &t, &|_| true, &Default::default()));
+        refused(check_side_rows_over(&snap, Within::Judged(&Place::whole_world(id("home"))), &NOTES, &write_verb(), &theirs, &t, &|_| true, &Default::default(), Moment(50), &[]));
         // A pack with no kind in Memory's record table cannot archive there at all, view or not.
         refused(check_batch(&Name::new("plain"), &write_verb(), &theirs, &t));
 

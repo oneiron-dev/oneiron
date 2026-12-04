@@ -9,7 +9,7 @@
 //! restore owes them again.
 
 use crate::stored::Body;
-use crate::belief::{approval_at_birth, may_replace, source_fits_writer, states_beliefs, waits_beside_a_persons_word, writes_content};
+use crate::belief::{approval_at_birth_admitted, may_replace, source_fits_writer, states_beliefs, waits_beside_a_persons_word, writes_content};
 use crate::index::{IndexDoc, Upkeep, WORK_INDEX_OWED, encode_row_key};
 use crate::indexing::{PendingEdit, entity_sources, entity_text, index_into, reindex_entities_losing_edits, reindex_in_place};
 use crate::life::{
@@ -18,7 +18,7 @@ use crate::life::{
 };
 use crate::lineage::{
     DERIVED_ON_ERASE, DerivedOnErase, EraseStatement, Lineage, SealCause, Walk, derived_from, erase_statement_met, lineage_draft,
-    lineage_carried, lineage_for, lineage_key, lineage_of,
+    lineage_carried, lineage_for, lineage_key, lineage_of, lineage_read,
 };
 use crate::marks::{
     EraseCase, Mark, archive_draft, archive_key, erase_case, is_archived, erase_marks_by_key_once, mark_batch, mark_draft, mark_key, mark_of, mark_row, presence,
@@ -37,7 +37,7 @@ use core_rows::scope::{Moment, Place, Window};
 use core_rows::store::{Batch, DocumentForm, Draft, Expected, KindDecl, Row, RowKey, Shape, View};
 use std::collections::BTreeSet;
 
-pub use core_rows::memory::{NewClaim, NewEntity, NewRecord};
+pub use core_rows::memory::{NewClaim, NewEdge, NewEntity, NewRecord};
 
 use PresenceMove as PM;
 use PresenceState as PS;
@@ -55,7 +55,7 @@ fn check_shape(kind: &KindDecl, table: &Name, fits: bool) -> Result<(), Refusal>
     }
 }
 
-fn no_such_row() -> Refusal {
+pub(crate) fn no_such_row() -> Refusal {
     Refusal::new(words::NO_SUCH_ROW, "no such row")
 }
 
@@ -63,7 +63,7 @@ fn not_shown() -> Refusal {
     Refusal::new(words::NOT_SHOWN, "the row is not shown")
 }
 
-fn gone(mark: &Mark) -> Refusal {
+pub(crate) fn gone(mark: &Mark) -> Refusal {
     match mark {
         Mark::Erased { .. } => Refusal::new(words::ROW_ERASED, "the row was erased; it is never made again"),
         _ => Refusal::new(words::ROW_DELETED, "the row was deleted; it is not made again by a later write"),
@@ -190,6 +190,12 @@ pub(crate) fn seal_derived_keys(
 
 /// Puts a record of a kind whose shape is `Record`.
 pub fn put_record(view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewRecord) -> Result<(RecordId, Batch), Refusal> {
+    put_record_read(view, kind, cx, new, &|written_from| lineage_for(view, written_from))
+}
+
+/// [`put_record`] with the reading of the sources handed in (`read`): the vault's as `view` gives it, or the reading
+/// of `crate::source_in_batch`, which takes a source the same batch puts.
+pub(crate) fn put_record_read(view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewRecord, read: &dyn Fn(&[RowKey]) -> Result<Lineage, Refusal>) -> Result<(RecordId, Batch), Refusal> {
     check_shape(kind, &TABLE_RECORD, kind.shape == Shape::Record)?;
     source_fits_writer(cx.writer.class, new.source)?;
     let content: Vec<&str> = std::iter::once(new.text.as_str()).chain(new.fields.values().map(String::as_str)).collect();
@@ -197,7 +203,7 @@ pub fn put_record(view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewR
     let id = record_id(&kind.name, &new.origin);
     let key = record_key(id);
     refuse_if_there(view, &key)?;
-    let lineage = lineage_for(view, &new.written_from)?;
+    let lineage = read(&new.written_from)?;
     let state = birth(&lineage)?;
     let body = RecordBody { text: new.text, fields: new.fields, writer: cx.writer, source: new.source, level: new.level };
     let mut batch = Batch::new().expect(key.clone(), Expected::Absent).put(crate::stored::draft(key.clone(), kind.name.clone(), new.place, &body));
@@ -244,6 +250,24 @@ pub(crate) fn put_entity_in(
     written_from: &[RowKey],
     edit: Option<&DocumentEdit>,
 ) -> Result<Batch, Refusal> {
+    put_entity_read(view, ix, kind, cx, id, place, body, written_from, edit, &|from| lineage_for(view, from))
+}
+
+/// [`put_entity_in`] with the lineage of the sources made by `read` (`crate::source_in_batch` reads a row of the
+/// calling pack's own plain table there).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn put_entity_read(
+    view: &dyn View,
+    ix: &mut Upkeep<'_>,
+    kind: &KindDecl,
+    cx: &WriteContext,
+    id: EntityId,
+    place: Place,
+    body: &EntityBody,
+    written_from: &[RowKey],
+    edit: Option<&DocumentEdit>,
+    read: &dyn Fn(&[RowKey]) -> Result<Lineage, Refusal>,
+) -> Result<Batch, Refusal> {
     check_shape(kind, &TABLE_ENTITY, matches!(kind.shape, Shape::Entity { .. }) && body.kind == kind.name)?;
     writes_content(cx.writer.class)?;
     check_entity_id(kind, id, body)?;
@@ -251,7 +275,7 @@ pub(crate) fn put_entity_in(
     if let Some(m) = mark_of(view, &key).filter(Mark::keeps_out) {
         return Err(gone(&m));
     }
-    let mut lineage = lineage_for(view, written_from)?;
+    let mut lineage = read(written_from)?;
     let edit_lineage = lineage.clone();
     let mut batch = Batch::new();
     let indexed = match view.get(&key) {
@@ -419,6 +443,8 @@ fn claim_batch(
     new: NewClaim,
     supersedes: Option<ClaimId>,
     subject_must_exist: bool,
+    admits: AdmitsImport<'_>,
+    accounts: &BTreeSet<RowKey>,
 ) -> Result<(ClaimId, ClaimBody, Batch), Refusal> {
     check_shape(kind, &TABLE_CLAIM, kind.shape == Shape::Claim)?;
     states_beliefs(cx.writer.class)?;
@@ -430,9 +456,11 @@ fn claim_batch(
     let id = claim_id(new.subject, &new.predicate, &new.origin);
     let key = claim_key(new.subject, id);
     refuse_if_there(view, &key)?;
-    let lineage = lineage_for(view, &new.written_from)?;
+    let lineage = lineage_read(view, &new.written_from, accounts)?;
     let state = birth(&lineage)?;
-    let mut how = approval_at_birth(cx.writer.class, new.source, new.stake);
+    // Settled only when what the claim is drawn from IS the admitted account: every source it names is admitted.
+    let admitted = supersedes.is_none() && !new.written_from.is_empty() && new.written_from.iter().all(|source| admits(source));
+    let mut how = approval_at_birth_admitted(cx.writer.class, new.source, new.stake, admitted);
     if supersedes.is_none()
         && waits_beside_a_persons_word(persons_word(view, new.subject, &new.predicate).as_deref(), &new.value, cx.writer.class)
     {
@@ -462,22 +490,43 @@ fn claim_batch(
     Ok((id, body, batch))
 }
 
-/// A claim whose subject is written in the same batch (a contact and its first address).
+/// A claim whose subject is written in the same batch (a contact and its first address). `accounts`: the sources
+/// that are account rows of the pack's plain table (`crate::source_in_batch::claim_sources`), read from `view`.
 pub(crate) fn claim_batch_for_new_subject(
     view: &dyn View,
     ix: &mut Upkeep<'_>,
     kind: &KindDecl,
     cx: &WriteContext,
     new: NewClaim,
+    admits: AdmitsImport<'_>,
+    accounts: &BTreeSet<RowKey>,
 ) -> Result<(ClaimId, ClaimBody, Batch), Refusal> {
-    claim_batch(view, ix, kind, cx, new, None, false)
+    claim_batch(view, ix, kind, cx, new, None, false, admits, accounts)
+}
+
+/// True when the import Setting in force at a source row (a connected account) is the Owner's standing admission of
+/// its imported claims (`core_decls::setting::import_settles_key`). The Gate reads the Setting; Memory only asks,
+/// for EVERY source a claim names: a claim drawn from an admitted account beside any other source is held.
+pub type AdmitsImport<'a> = &'a dyn Fn(&RowKey) -> bool;
+
+/// Admits no source: every imported claim is held for approval, as the design has it by default.
+pub(crate) fn admits_none(_: &RowKey) -> bool {
+    false
 }
 
 /// States a claim about an entity. Approved at birth or held for approval by
 /// [`approval_at_birth`]; held as well when it disagrees with a person's word (ARCH-0040).
 pub fn state_claim(view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
+    state_claim_admitted(view, kind, cx, new, &admits_none, &BTreeSet::new(), true)
+}
+
+/// [`state_claim`] under the import Setting: an ordinary claim labelled imported whose every source is admitted
+/// (`admits`) is approved at birth ([`crate::belief::approval_at_birth_admitted`]). `accounts` as for
+/// [`claim_batch_for_new_subject`].
+/// `about_entity`: false for a claim about a record (need CHAN-R3), whose subject is no entity that stands.
+pub(crate) fn state_claim_admitted(view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewClaim, admits: AdmitsImport<'_>, accounts: &BTreeSet<RowKey>, about_entity: bool) -> Result<(ClaimId, Batch), Refusal> {
     let mut ix = Upkeep::new(view);
-    let (id, _, batch) = claim_batch(view, &mut ix, kind, cx, new, None, true)?;
+    let (id, _, batch) = claim_batch(view, &mut ix, kind, cx, new, None, about_entity, admits, accounts)?;
     Ok((id, batch.and(ix.finish())))
 }
 
@@ -518,7 +567,7 @@ pub fn supersede_claim(view: &dyn View, kind: &KindDecl, cx: &WriteContext, old:
     BELIEF_LIFE.go(old_body.belief, BeliefMove::Replace, BeliefState::Replaced)?;
     may_replace(old_body.writer.class, old_body.source, cx.writer.class)?;
     let mut ix = Upkeep::new(view);
-    let (id, body, mut batch) = claim_batch(view, &mut ix, kind, cx, new, Some(old), true)?;
+    let (id, body, mut batch) = claim_batch(view, &mut ix, kind, cx, new, Some(old), true, &admits_none, &BTreeSet::new())?;
     if body.approval == ApprovalState::Approved {
         batch = batch.and(close_claim(view, &mut ix, old_key, old_row, old_body, BeliefState::Replaced, Some(id), cx.at));
     }
@@ -583,20 +632,13 @@ pub fn reject_claim(view: &dyn View, subject: EntityId, id: ClaimId) -> Result<B
 // Edges
 // ---------------------------------------------------------------------------------------------
 
-/// An edge to put between two entities.
-#[derive(Clone, Debug, PartialEq)]
-pub struct NewEdge {
-    pub from: EntityId,
-    pub to: EntityId,
-    pub relation: Name,
-    pub weight: f32,
-    pub place: Place,
-    pub level: u8,
-    pub written_from: Vec<RowKey>,
-}
-
 /// Puts an edge between two entities that are there.
 pub fn put_edge(view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewEdge) -> Result<Batch, Refusal> {
+    put_edge_read(view, kind, cx, new, &|from| lineage_for(view, from))
+}
+
+/// [`put_edge`] with the lineage of the sources made by `read` (`crate::put_edge_in_batch`).
+pub(crate) fn put_edge_read(view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewEdge, read: &dyn Fn(&[RowKey]) -> Result<Lineage, Refusal>) -> Result<Batch, Refusal> {
     check_shape(kind, &TABLE_EDGE, kind.shape == Shape::Table)?;
     writes_content(cx.writer.class)?;
     if !new.weight.is_finite() {
@@ -607,7 +649,7 @@ pub fn put_edge(view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewEdg
     }
     let key = edge_key(new.from, new.to, &new.relation);
     refuse_if_there(view, &key)?;
-    let lineage = lineage_for(view, &new.written_from)?;
+    let lineage = read(&new.written_from)?;
     let state = birth(&lineage)?;
     let body = EdgeBody { from: new.from, to: new.to, relation: new.relation, weight: new.weight, level: new.level, writer: cx.writer };
     let mut batch = Batch::new().expect(key.clone(), Expected::Absent).put(crate::stored::draft(key.clone(), kind.name.clone(), new.place, &body));
@@ -715,6 +757,20 @@ pub fn delete_with(view: &dyn View, kinds: &Register<KindDecl>, cx: &WriteContex
 }
 
 fn delete_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, cx: &WriteContext, key: &RowKey, cause: DeleteCause) -> Result<(EraseStatement, Batch), Refusal> {
+    delete_tree(view, kinds, cx, key, cause, &[], |_, _| Ok(Batch::new()))
+}
+
+/// [`delete_by`] that also takes the rows `also` (children the caller's pick takes with it, need TASK-DEL), each
+/// with what goes with it, and joins `more`, made with the same index upkeep on the statement taken.
+pub(crate) fn delete_tree<'v>(
+    view: &'v dyn View,
+    kinds: Option<&Register<KindDecl>>,
+    cx: &WriteContext,
+    key: &RowKey,
+    cause: DeleteCause,
+    also: &[RowKey],
+    more: impl FnOnce(&mut Upkeep<'v>, &EraseStatement) -> Result<Batch, Refusal>,
+) -> Result<(EraseStatement, Batch), Refusal> {
     asked_for_content(kinds, key)?;
     let from = presence(view, key).ok_or_else(no_such_row)?;
     if from == PS::Deleted || from.is_erase() {
@@ -724,6 +780,10 @@ fn delete_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, cx: &WriteCont
     let by_retention = cause == DeleteCause::Retention;
     // What goes with it: its parts and what its kind declares, and theirs; a delete follows no other lineage.
     let mut statement = erase_statement_met(view, kinds, key, Walk::Delete).0;
+    for row in also {
+        PRESENCE_LIFE.go(presence(view, row).ok_or_else(no_such_row)?, PM::Delete, PS::Deleted)?;
+        join_reach(&mut statement, erase_statement_met(view, kinds, row, Walk::Delete).0);
+    }
     statement.reach.retain(|r| r.key == *key || mark_of(view, &r.key).is_none_or(|m| !m.keeps_out()));
     let parts: Vec<RowKey> = statement.keys().into_iter().skip(1).collect();
     let mut ix = Upkeep::new(view);
@@ -737,7 +797,17 @@ fn delete_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, cx: &WriteCont
         let gone: BTreeSet<RowKey> = std::iter::once(key.clone()).chain(parts).collect();
         batch = batch.and(seal_derived(view, &mut ix, &gone, SealCause::SourceDropped)?);
     }
-    Ok((statement, batch.and(ix.finish())))
+    let more = more(&mut ix, &statement)?;
+    Ok((statement, batch.and(more).and(ix.finish())))
+}
+
+/// Adds to `statement` every row `other` reaches that it does not name yet.
+fn join_reach(statement: &mut EraseStatement, other: EraseStatement) {
+    for reached in other.reach {
+        if !statement.reach.iter().any(|r| r.key == reached.key) {
+            statement.reach.push(reached);
+        }
+    }
 }
 
 /// A retention rule drops a row: a delete, and what was derived from it is sealed in the same commit.
@@ -846,18 +916,41 @@ pub fn erase_taken_with(view: &dyn View, kinds: &Register<KindDecl>, cx: &WriteC
 }
 
 fn erase_taken_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, cx: &WriteContext, key: &RowKey) -> Result<(EraseStatement, Batch), Refusal> {
+    erase_tree(view, kinds, cx, key, &[], |_, _| Ok(Batch::new()))
+}
+
+/// [`erase_taken_by`] that also takes the rows `also` (children the caller's pick takes with it, need TASK-DEL)
+/// into the one case, each with what its erase reaches, and joins `more`, made with the same index upkeep on the
+/// statement taken.
+pub(crate) fn erase_tree<'v>(
+    view: &'v dyn View,
+    kinds: Option<&Register<KindDecl>>,
+    cx: &WriteContext,
+    key: &RowKey,
+    also: &[RowKey],
+    more: impl FnOnce(&mut Upkeep<'v>, &EraseStatement) -> Result<Batch, Refusal>,
+) -> Result<(EraseStatement, Batch), Refusal> {
     asked_for_content(kinds, key)?;
-    let from = presence(view, key).ok_or_else(no_such_row)?;
-    if from.is_erase() {
-        return Err(Refusal::new(words::ERASE_BEGUN, "the erase of this row has already begun"));
-    }
-    PRESENCE_LIFE.go(from, PM::EraseBegin, PS::EraseBegun)?;
+    let begun = |row: &RowKey| -> Result<(), Refusal> {
+        let from = presence(view, row).ok_or_else(no_such_row)?;
+        if from.is_erase() {
+            return Err(Refusal::new(words::ERASE_BEGUN, "the erase of this row has already begun"));
+        }
+        PRESENCE_LIFE.go(from, PM::EraseBegin, PS::EraseBegun).map(|_| ())
+    };
+    begun(key)?;
     PRESENCE_LIFE.go(PS::EraseBegun, PM::Purge, PS::ErasedSweepOwed)?;
-    let statement = erase_statement_met(view, kinds, key, Walk::Erase(DERIVED_ON_ERASE)).0;
+    let mut statement = erase_statement_met(view, kinds, key, Walk::Erase(DERIVED_ON_ERASE)).0;
+    for row in also {
+        begun(row)?;
+        join_reach(&mut statement, erase_statement_met(view, kinds, row, Walk::Erase(DERIVED_ON_ERASE)).0);
+    }
     let case = EraseCase { reach: statement.keys(), ..EraseCase::default() };
     // Two erases of one row built on one moment: the second is refused as stale, never applied over the first.
     let mark_as_read = mark_row(view, key).map_or(Expected::Absent, |row| Expected::Version(row.version()));
-    Ok((statement, Batch::new().expect(mark_key(key), mark_as_read).and(purge_batch(view, cx, key, &case))))
+    let mut ix = Upkeep::new(view);
+    let more = more(&mut ix, &statement)?;
+    Ok((statement, Batch::new().expect(mark_key(key), mark_as_read).and(purge_batch_in(view, cx, key, &case, ix)).and(more)))
 }
 
 /// The purge of an erase begun by [`erase_begin`], tried again at `open` and `tick` until it
@@ -879,12 +972,20 @@ pub fn purge(view: &dyn View, cx: &WriteContext, asked: &RowKey) -> Result<Batch
 /// permanent mark, the sweep job owed, and the marker that lets Replica carry the erase on
 /// (ME-3, ME-5, ME-8).
 fn purge_batch(view: &dyn View, cx: &WriteContext, asked: &RowKey, case: &EraseCase) -> Batch {
+    purge_batch_in(view, cx, asked, case, Upkeep::new(view))
+}
+
+/// [`purge_batch`] whose index upkeep `ix` may already hold the changes of rows written in the same commit.
+fn purge_batch_in(view: &dyn View, cx: &WriteContext, asked: &RowKey, case: &EraseCase, mut ix: Upkeep<'_>) -> Batch {
     let mut batch = world_of(view, asked).map_or_else(Batch::new, |world| erase_marks_by_key_once(view, world));
-    let mut ix = Upkeep::new(view);
     for k in &case.reach {
         let detail = (k == asked).then(|| case.clone());
         let mark = Mark::Erased { at: cx.at, case: asked.clone(), stage: PS::ErasedSweepOwed, detail, kind: None };
         batch = batch.and(remove_row(view, &mut ix, k, &mark));
+        // The erase-only binds to this row go with it (need TASK-ABOUT-READ).
+        for (bind, _) in view.scan(&crate::TABLE_GOES_WITH, &key_bytes(k)) {
+            batch = batch.delete(RowKey::new(crate::TABLE_GOES_WITH, bind));
+        }
     }
     reindex_entities_losing_edits(view, &mut ix, &case.reach);
     // TRIAL[memory-7]: the sweep job is a marker; Memory sits below Schedule and cannot write its due row or a Run.

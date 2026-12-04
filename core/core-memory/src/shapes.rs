@@ -99,11 +99,10 @@ pub fn claim_id(subject: EntityId, predicate: &Name, origin: &[u8]) -> ClaimId {
     ClaimId::of(&[&subject.0.to_stored(), predicate.as_str().as_bytes(), origin])
 }
 
-/// The id of an entity from its kind and its origin (the rule above). Never from its label or its
-/// fields. `crate::contact_id` is this for the contact's kind.
-pub fn entity_id(kind: &Name, origin: &[u8]) -> EntityId {
-    EntityId::of(&[kind.as_str().as_bytes(), origin])
-}
+/// The id of an entity from its kind and its origin (the rule above), never from its label or its fields: the
+/// contract's one function (`core_rows::memory::entity_id`, need SLATE-CR-6). `crate::contact_id` is this for the
+/// contact's kind.
+pub use core_rows::memory::entity_id;
 
 /// The least length of content that is looked for inside an origin. Shorter content (a claim's
 /// value "yes") is refused only when the origin is exactly that content.

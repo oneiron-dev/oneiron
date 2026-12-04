@@ -1,0 +1,38 @@
+[package]
+name = "pack-browser-automation"
+description = "Browser and screen automation: the compiled client (the seat, the class of a click, the trail of steps, the mask of secret fields)."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core. The pure modules take values and give values
+# (PORTED.md); the declaration and the body stand on them.
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+# A page's address parsed for its path (the class of a control on a payment page), as the old crate did; the version
+# of the workspace's lock file, which the old crate's `url = "2"` also resolves to.
+url = "2"
+# The page twin of the field classifier is built as JSON (`page_predicate`), as the old crate built it.
+serde_json = { workspace = true }
+
+# The pack's tests: its declaration and pure rules (`src/`), and the pack in a real, rooted vault through the base
+# host, against a scripted stand-in of the driver's contract on loopback (`tests/browser/`). Only tests see these.
+[dev-dependencies]
+core-gate = { workspace = true }
+core-grant = { workspace = true }
+core-pack = { workspace = true }
+core-secret = { workspace = true }
+core-vault = { workspace = true }
+proofs-host = { workspace = true }
+proptest = { workspace = true }
+# The pack whose verb a takeover's ask is shown through: installed beside this one in the tests.
+pack-vault-views = { path = "../pack-vault-views" }
+# The pack whose port `web.render` this one fills: one render goes through it in the tests, so its own code reads
+# this pack's answer and writes this pack's request.
+pack-web-access = { path = "../pack-web-access" }

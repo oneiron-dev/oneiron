@@ -5,11 +5,14 @@ mod coping;
 mod rating;
 mod readings;
 
+#[cfg(test)]
+pub(crate) use readings::tag_answer;
+
 use crate::{declaration, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{WriteContext, Writer, WriterClass};
 use core_pack_api::rows::store::{Batch, KindDecl, View};
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
+use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HeldAct, HookOutcome, HookPoint, Pin, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -52,6 +55,28 @@ impl Default for AffectBody {
     }
 }
 
+/// Why a body stops short of done: a refusal, or an inner act it waits on (a held `tag.read`, a held supersede).
+#[derive(Debug)]
+pub(crate) enum Stop {
+    Refused(Refusal),
+    Waits(HeldAct),
+}
+
+impl From<Refusal> for Stop {
+    fn from(refusal: Refusal) -> Stop {
+        Stop::Refused(refusal)
+    }
+}
+
+/// The answer of a body that may wait: an inner act it waits on is answered as waiting on it.
+fn settled(answer: Result<Answer, Stop>) -> Result<Answer, Refusal> {
+    match answer {
+        Ok(answer) => Ok(answer),
+        Err(Stop::Waits(held)) => Ok(Answer::waiting_on(held)),
+        Err(Stop::Refused(refusal)) => Err(refusal),
+    }
+}
+
 /// A refusal with one of the pack's words.
 fn refuse(word: Name, why: String) -> Refusal {
     Refusal::new(word, why)
@@ -90,13 +115,13 @@ impl CompiledBody for AffectBody {
         } else if is(&verbs::PROCESSED_MARK) {
             self.processed_mark(cx, view, input, core)
         } else if is(&verbs::RATE_PAY) {
-            self.rate_pay(cx, view, input, core)
+            settled(self.rate_pay(cx, view, input, core))
         } else if is(&verbs::COPING_RECORD) {
-            self.coping_record(cx, view, input, core)
+            settled(self.coping_record(cx, view, input, core))
         } else if is(&verbs::COPING_LOOKUP) {
-            self.coping_lookup(cx, view, input, core)
+            settled(self.coping_lookup(cx, view, input, core))
         } else if is(&verbs::COPING_UPDATE) {
-            self.coping_update(cx, view, input, core)
+            settled(self.coping_update(cx, view, input, core))
         } else if is(&verbs::COPING_WITHDRAW) {
             self.coping_withdraw(cx, view, input, core)
         } else {

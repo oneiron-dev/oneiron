@@ -91,6 +91,10 @@ pub mod receipts {
     use core_pack_api::base::register::Name;
     /// `affect.rate.pay` found the claim gone or no longer believed and cleared its ratings.
     pub const CLEARED: Name = Name::new("affect.cleared");
+    /// `affect.rate.pay` wrote a new generation of a claim's rating.
+    pub const RATED: Name = Name::new("affect.rated");
+    /// `affect.rate.pay` found no reading on any evidence turn the act is shown: nothing written.
+    pub const NO_EVIDENCE: Name = Name::new("affect.no_evidence");
 }
 
 /// The words a refusal of this pack can end in.
@@ -114,8 +118,12 @@ pub mod words {
     pub const NOT_A_TURN: Name = Name::new("affect.not_a_turn");
     /// The claim named is not a live coping claim.
     pub const NOT_COPING: Name = Name::new("affect.not_coping");
-    /// A claim's evidence (its sources) cannot be read on the core as it is (NEED[AFFECT-N2]).
-    pub const EVIDENCE_UNREADABLE: Name = Name::new("affect.evidence_unreadable");
+    /// `tag.read` was done and its answer is not at hand (a run again finds the read applied before): nothing is
+    /// read or rated from it.
+    pub const READING_NOT_AT_HAND: Name = Name::new("affect.reading_not_at_hand");
+    /// A coping claim's text holds a number that is not finite, a confidence over 1000, or more bytes than
+    /// `sums::MAX_COPING_TEXT`.
+    pub const COPING_TEXT_OUT_OF_RANGE: Name = Name::new("affect.coping_text_out_of_range");
 
     /// The two turns of a coping outcome are one turn, or the baseline's reading is newer than the later turn's,
     /// or a reading is from after now.
@@ -133,7 +141,8 @@ pub mod words {
         NO_READING,
         NOT_A_TURN,
         NOT_COPING,
-        EVIDENCE_UNREADABLE,
+        READING_NOT_AT_HAND,
+        COPING_TEXT_OUT_OF_RANGE,
         TURNS_NOT_ORDERED,
         NOT_THE_BASELINE,
     ];

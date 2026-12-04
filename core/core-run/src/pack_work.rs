@@ -53,6 +53,17 @@ pub struct PackWorkRow {
     /// that knows fewer tries is older than the ask, and its failure does not take this row away.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     asked_for_try: Option<u32>,
+    /// The proved actor of the act that enqueued the work (need CRIT-RUN-ACTOR): the run's tries tell their bodies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<core_decls::grant::Holder>,
+    /// The rows the work is about, as the enqueue named them (need MQ-N2): the erase of any of them ends open work
+    /// and takes the key, bytes and left-over of ended work ([`pack_work_erased`]). Empty: about no row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    about: Vec<RowKey>,
+    /// A row it was about was erased while the work was open, on a machine that could not end it (need MQ-N2): the
+    /// row holds nothing of its input, and its next try ends it before the entry runs ([`PackWorkRow::erased`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    erased: bool,
 }
 
 impl PackWorkRow {
@@ -65,6 +76,20 @@ impl PackWorkRow {
     pub fn left(&self) -> Option<&[u8]> {
         self.left.as_ref().map(|left| left.0.as_slice())
     }
+    /// True for work an erase of a row it was about marked ([`pack_work_erased`]): no next try is made, the work
+    /// is ended ([`pack_work_ended`]) before its entry runs.
+    pub fn erased(&self) -> bool {
+        self.erased
+    }
+    /// The bare fact that the work ran: no key, no bytes, nothing a try left, no row named, no mark.
+    fn stripped(self) -> PackWorkRow {
+        PackWorkRow { key: Bytes(Vec::new()), bytes: Bytes(Vec::new()), left: None, about: Vec::new(), erased: false, ..self }
+    }
+}
+
+/// The queued row of one piece of a pack's work, while it is queued (need CRIT-RUN-ACTOR: a try reads who started it).
+pub fn read_pack_work(view: &dyn View, work: WorkId) -> Option<PackWorkRow> {
+    view.get(&queued_key(work))?.read_in_form().ok()
 }
 
 /// The work of the kind `kind` of `pack` under `key`: one kind and key, one piece of work.
@@ -93,6 +118,8 @@ pub struct NewPackWork<'a> {
     /// enqueue (an act of a person, or of the pack's own job). `None` for a hook's enqueued call: it asks nothing
     /// again, so it enqueues nothing while the key's work stands failed.
     pub asker: Option<Asker>,
+    /// The proved actor of the act that enqueues, kept on the queued row ([`PackWorkRow::started_by`]).
+    pub started_by: Option<core_decls::grant::Holder>,
 }
 
 /// Enqueue: the work's row, its first try (ready on this machine, its executor at fence 1) and its row in the
@@ -101,10 +128,17 @@ pub struct NewPackWork<'a> {
 /// the ask for the work's next try ([`asked_again`]), handed the bytes of this enqueue; where that work is not
 /// asked again here ([`pack_work_not_asked_again`]) the batch is empty too, and the act that enqueues goes on.
 pub fn enqueue_pack_work(view: &dyn View, here: &Here, new: NewPackWork<'_>, lease_ms: u64) -> Result<Batch, Refusal> {
+    enqueue_pack_work_about(view, here, new, &[], lease_ms)
+}
+
+/// [`enqueue_pack_work`] of work about the rows `about` (need MQ-N2): the queued row keeps their keys, and once the
+/// work has ended the erase of any of them takes the work's input ([`pack_work_erased`]). It can NOT make the work
+/// read those rows, nor narrow or widen who may enqueue it.
+pub fn enqueue_pack_work_about(view: &dyn View, here: &Here, new: NewPackWork<'_>, about: &[RowKey], lease_ms: u64) -> Result<Batch, Refusal> {
     let work = pack_work_id(new.pack, new.kind, new.key);
     let key = queued_key(work);
     let queued = |batch: Batch, expected: Expected, not_before: Option<Moment>, asked_for_try: Option<u32>| {
-        let row = PackWorkRow { pack: new.pack.clone(), kind: new.kind.clone(), key: Bytes(new.key.to_vec()), bytes: Bytes(new.bytes.to_vec()), left: None, not_before, asked_for_try };
+        let row = PackWorkRow { pack: new.pack.clone(), kind: new.kind.clone(), key: Bytes(new.key.to_vec()), bytes: Bytes(new.bytes.to_vec()), left: None, not_before, asked_for_try, started_by: new.started_by, about: about.to_vec(), erased: false };
         Ok(batch.expect(key.clone(), expected).put(in_form(key.clone(), KIND_PACK_WORK, new.place, &row)?))
     };
     if let Some((again, not_before, number)) = asked_again(view, here, work, &new, lease_ms)? {
@@ -178,6 +212,32 @@ pub fn pack_work_queued(view: &dyn View) -> Vec<(WorkId, Place, PackWorkRow)> {
     view.scan(&TABLE_PACK_WORK, &[]).into_iter().filter_map(read).collect()
 }
 
+/// Need MQ-N2, an erase leaves nothing of the row: the queued rows of ENDED work (an outcome: no try of the core's
+/// follows) about any row in `reached` (the keys the erase's statement reaches), written again as a bare fact that
+/// the work ran: no key, no bytes, nothing a try left, no row named. OPEN work about such a row is not tried
+/// again: the erase ends it as a give-up does ([`pack_work_ended`]: over, its queued row deleted in this batch);
+/// where this machine holds no row of the work to end, its queued row is written again as the bare fact with a
+/// mark, and its next try ends it before the entry runs ([`PackWorkRow::erased`]). One scan of the index; for the
+/// commit of the erase. It can NOT reach a row of any other table, nor work about a row the erase did not reach.
+pub fn pack_work_erased(view: &dyn View, here: &Here, reached: &[RowKey]) -> Result<Batch, Refusal> {
+    let mut batch = Batch::new();
+    for (work, place, row) in pack_work_queued(view) {
+        if !row.about.iter().any(|about| reached.contains(about)) {
+            continue;
+        }
+        let ended = read_work(view, work).map(|w| w.outcome().is_some());
+        if ended == Some(false) {
+            batch = batch.and(pack_work_ended(view, here, work)?);
+            continue;
+        }
+        let row = PackWorkRow { erased: ended.is_none(), ..row.stripped() };
+        let key = queued_key(work);
+        let version = view.get(&key).map_or(Expected::Absent, |old| Expected::Version(old.version()));
+        batch = batch.expect(key.clone(), version).put(in_form(key, KIND_PACK_WORK, place, &row)?);
+    }
+    Ok(batch)
+}
+
 /// How a try of a pack's work ended, as the Gate hands it in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PackTryEnd {
@@ -208,12 +268,12 @@ pub fn pack_try_ended(view: &dyn View, here: &Here, work: WorkId, at: TryRef, ho
     // over and free ([`failed_and_free`], audit M33) takes the queued row away here, as an end does, and the try
     // keeps the moment an ask again waits for; the work's row travels with that outcome, and every other machine
     // takes its queued row away on it ([`pack_work_left_behind`]).
-    let keep = |row: &PackWorkRow, mut closing: Closing| {
+    let keep = |row: PackWorkRow, mut closing: Closing| {
         if failed_and_free(closing.work.outcome.as_ref()) {
             closing.tr.next_not_before = row.not_before;
             return Ok(deleted_if_here(view, key.clone(), closing.batch()?));
         }
-        Ok(closing.batch()?.expect(key.clone(), Expected::Version(stored.version())).put(in_form(key.clone(), KIND_PACK_WORK, stored.place, row)?))
+        Ok(closing.batch()?.expect(key.clone(), Expected::Version(stored.version())).put(in_form(key.clone(), KIND_PACK_WORK, stored.place, &row)?))
     };
     match how {
         PackTryEnd::Done => Ok(deleted_if_here(view, key, end(view, here, at, holder, EndHow::Done)?)),
@@ -227,11 +287,11 @@ pub fn pack_try_ended(view: &dyn View, here: &Here, work: WorkId, at: TryRef, ho
         }
         PackTryEnd::TryAgain { not_before, left } => {
             (row.left, row.not_before) = (Some(Bytes(left)), Some(not_before));
-            keep(&row, ended(view, here, at, holder, EndHow::Failed { cause: CAUSE_TRY_AGAIN })?)
+            keep(row, ended(view, here, at, holder, EndHow::Failed { cause: CAUSE_TRY_AGAIN })?)
         }
         PackTryEnd::Refused { word, not_before } => {
             (row.left, row.not_before) = (None, Some(not_before));
-            keep(&row, ended(view, here, at, holder, EndHow::Failed { cause: word })?)
+            keep(row, ended(view, here, at, holder, EndHow::Failed { cause: word })?)
         }
     }
 }

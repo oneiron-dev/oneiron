@@ -34,13 +34,15 @@ use core_rows::scope::Moment;
 use core_rows::store::{Batch, Marker, RowKey, View};
 use core_vault::SignedAct;
 
+opened! {
 /// What a core job's move answers: the rows it writes, the signed acts it appends, and the markers
 /// it clears, all in the commit of the firing's act (commit C). Empty: nothing was left to do.
 #[derive(Default)]
-pub(crate) struct CoreMove {
+pub struct CoreMove {
     pub batch: Batch,
     pub acts: Vec<SignedAct>,
     pub clear: Vec<Marker>,
+}
 }
 
 impl CoreMove {
@@ -53,10 +55,11 @@ impl CoreMove {
     }
 }
 
+opened! {
 /// One of the core's jobs that is not a verb: the job's name, what it is, its declaration when the
 /// core's declaration does not hold it yet, whether it may be taken again, and the notion's own
 /// move that runs it. The move reads the newest snapshot and answers like a body.
-pub(crate) struct CoreJob {
+pub struct CoreJob {
     pub job: Name,
     /// Read by the tests and the notes: which notion's move runs the job.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -68,7 +71,9 @@ pub(crate) struct CoreJob {
     pub taken_again: bool,
     pub run: fn(&mut Gate, &DueItem, Times) -> Result<CoreMove, Refusal>,
 }
+}
 
+opened! {
 /// The core's jobs that are not verbs, by name. Every job the core declares is here, and the jobs
 /// of notions that cannot declare one, with their declarations.
 ///
@@ -78,7 +83,7 @@ pub(crate) struct CoreJob {
 /// it ("when it does nothing outside the vault"), and C12 requires it of a job wanted once.
 // CHOICE[C12]: the core's own jobs are declared "may be taken again"; a crash between the claim and the end makes a next try, not a lost occurrence.
 // TRIAL[gate-j2-1]: Check-in's and Replica's jobs are declared with `JobDecl::new` (not taken again) in their crates and no Gate module may change them; built: this table lays "may be taken again" over their declarations for the tick, so the claim's work row carries it.
-pub(crate) const CORE_JOBS: &[CoreJob] = &[
+pub const CORE_JOBS: &[CoreJob] = &[
     CoreJob {
         job: core_checkin::JOB_RUNG_WAIT,
         what: "Check-in: a rung's wait ran out; on_due climbs, holds or goes ahead, never a yes (CK-3)",
@@ -129,6 +134,7 @@ pub(crate) const CORE_JOBS: &[CoreJob] = &[
         run: super::people_jobs::way_back_landing,
     },
 ];
+}
 
 /// The jobs that may run here: the tables' (`tables::jobs_for_schedule`: the core's and those of
 /// packs that run here, PK-4), with `core_jobs` laid over them: a job the core declares and the
@@ -210,24 +216,32 @@ pub(crate) fn home_in_force(gate: &Gate, view: &dyn View) -> bool {
     machines.effective_home() == Some(me)
 }
 
+opened! {
 /// [`home_in_force`] as Run takes it.
-pub(crate) fn run_home(gate: &Gate, view: &dyn View) -> core_run::Home {
+pub fn run_home(gate: &Gate, view: &dyn View) -> core_run::Home {
     if home_in_force(gate, view) { core_run::Home::ThisMachine } else { core_run::Home::NotThisMachine }
 }
+}
 
-pub(super) fn this_copy(gate: &Gate) -> ThisCopy {
+opened! {
+pub fn this_copy(gate: &Gate) -> ThisCopy {
     ThisCopy { id: gate.copy.storage, joined: gate.copy.joined }
 }
-
-pub(super) fn run_here(gate: &Gate, now: Moment) -> core_run::Here {
-    core_run::Here { machine: MachineId(gate.machine), copy: gate.copy, now }
 }
 
+opened! {
+pub fn run_here(gate: &Gate, now: Moment) -> core_run::Here {
+    core_run::Here { machine: MachineId(gate.machine), copy: gate.copy, now }
+}
+}
+
+opened! {
 /// The worker of this boot that holds the tries the tick claims (RN-9 tells them from an earlier
 /// process's by the boot).
-pub(super) fn worker(gate: &Gate) -> core_run::Holder {
+pub fn worker(gate: &Gate) -> core_run::Holder {
     let id = Id::of(PURPOSE_TICK, &[b"worker", &gate.boot.to_stored()]);
     core_run::Holder::worker(MachineId(gate.machine), id, gate.boot)
+}
 }
 
 /// Step 3.
