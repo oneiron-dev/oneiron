@@ -45,12 +45,12 @@ fn erasing_a_thread_or_an_agent_erases_its_cards_with_their_answers_and_votes() 
     }
     assert_eq!(rows_of_the_pack(&mut vault), [0, 3, 3, 3], "three cards, each with an answer and a vote");
     let holding = |vault: &mut Vault, line: &str| {
-        let tables: Vec<String> = vault.tables_holding(line.as_bytes()).into_iter().filter(|table| table.starts_with("room.")).collect();
+        let tables: Vec<String> = vault.tables_holding(line.as_bytes());
         vault.reopen();
         tables
     };
     for line in lines {
-        assert_eq!(holding(&mut vault, line).len(), 1, "before the erase the line sits in the card's row: the scan can see it");
+        assert_eq!(holding(&mut vault, line).len(), 1, "before the erase the line sits in one stored row, the card: the scan can see it");
     }
 
     done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
@@ -58,7 +58,7 @@ fn erasing_a_thread_or_an_agent_erases_its_cards_with_their_answers_and_votes() 
     assert_eq!(rows_of_the_pack(&mut vault), [0, 2, 2, 2], "the erased thread's card went with its answer and its vote");
     vault.erase(&RowKey::by_id(TABLE_ENTITY, of_agent), core_vault::log::log_place());
     assert_eq!(rows_of_the_pack(&mut vault), [0, 1, 1, 1], "the erased agent's card went with its answer and its vote");
-    assert_eq!((holding(&mut vault, lines[0]).len(), holding(&mut vault, lines[1]).len(), holding(&mut vault, lines[2]).len()), (0, 0, 1), "no row of the pack holds an erased card's line; the third card stands");
+    assert_eq!((holding(&mut vault, lines[0]).len(), holding(&mut vault, lines[1]).len(), holding(&mut vault, lines[2]).len()), (0, 0, 1), "no stored row of any table holds an erased card.s line; the third card stands");
 }
 
 /// Sentence 4, its last clause: a card's age deadline is armed for its one row and fires once, after a close and a
