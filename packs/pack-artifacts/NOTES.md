@@ -250,8 +250,10 @@ byte; what was added is new verbs, a sixth operation of the port, a kind and a w
   rule looked for, and no rule of the old route reads the filler's own order, so it is asked in and dropped. The
   pointer's own row names the tree by the hash of the tree row's body AS STORED (its stored form) and the entries'
   summed length, with no name or media type, and uses no bytes. A tree row is read only when its body hashes to that
-  `hash`, its paths stand strictly sorted, and the pointer has no name (one hash and one decode per read; the entry
-  is found by a binary search, and a whole tree of n entries is read in O(n log n), not O(n²)): a row a delete left on another machine and
+  `hash`, its paths stand strictly sorted, and the pointer has no name (one hash and one decode of the row per read,
+  where there were two of each and a scan; the entry is found by a binary search). The cost that stays: each read
+  still hashes and decodes the whole row, O(n), so reading every entry of a tree of n entries is O(n²) in that work;
+  storing one row per entry (the kind is not landed) would end it: a row a delete left on another machine and
   the exchange brought back (packs/GUIDE.md part 9, item 17) is no tree to the serve, the read or `admits`.
 - A repoint (tree to tree, file to tree, file to file) rewrites the pointer's rows with a Put, and a body's Batch
   cannot drop the byte uses of the row it rewrites: the old bytes stay held until an unpublish or an erase (request
