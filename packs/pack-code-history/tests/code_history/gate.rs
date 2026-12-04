@@ -32,7 +32,7 @@ fn of_two_advances_from_one_old_value_one_lands_naming_both_commits_the_other_an
     let lands = advance_args(repository, POINTER_HEAD, Some(first), second);
     let (landed, receipt) = done(told(&mut vault, b"the advance that lands", &lands), &verbs::POINTER_ADVANCE);
     assert_eq!(decode::<PointerAdvanced>(&landed), PointerAdvanced { to: second, from: Some(first) }, "the answer names both commits");
-    assert_eq!(receipt.end, ReceiptEnd::Applied);
+    assert_eq!((receipt.end, receipt.word.clone()), (ReceiptEnd::Applied, Some(words::ADVANCED)), "its receipt ends in the pack's word for a move");
     assert_eq!(word(asked(&mut vault, verbs::POINTER_ADVANCE, &advance_args(repository, POINTER_HEAD, Some(first), third))), words::POINTER_MOVED);
 
     // The one that gave way lost nothing: its commit is read whole, and the pointer stands where the first put it.
