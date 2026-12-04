@@ -367,9 +367,12 @@ fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl)
     if item.about.as_ref().is_some_and(|about| gate.store.snapshot().get(about).is_none()) {
         return disarm_about(gate, pass, item);
     }
-    // Need COACH-JOB-SWITCH: a job switched off never fires, whatever the tick's first pass landed; its row ends.
-    if job.switch.is_some() && !in_force_at_vault(gate, &gate.store.snapshot(), std::iter::once(job)).is_ok_and(|v| core_schedule::switched_on(job, &v)) {
-        return disarm_about(gate, pass, item);
+    // Need COACH-JOB-SWITCH: a job switched off where it fires never fires, whatever the tick's first pass landed; its
+    // row ends. A switch that does not read refuses this firing and keeps the row: a failed read ends no arming.
+    match switch_on_at(gate, &gate.store.snapshot(), job, item) {
+        Ok(true) => {}
+        Ok(false) => return disarm_about(gate, pass, item),
+        Err(r) => return pass.refuse(r),
     }
     let here = run_here(gate, now);
     let holder = worker(gate);
@@ -401,7 +404,7 @@ fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl)
     };
     // SC-7, asked before the hold: a firing whose armer lost the power takes no hold; its row is refused below. Need
     // G22: a person who armed the job must still hold the power that arms it, at the firing's level.
-    let grant_live = armer_grant_live(gate, item, now) && armer_holds_power(gate, item, job, now);
+    let grant_live = armer_grant_live(gate, item, now) && armer_still_may(gate, item, job, pass.times);
     // Card T17 and LN-4: a job declared paid takes its hold on the line of its place before its work is claimed, as
     // every paid act does; with no hold it does not fire, and the report says why.
     let paid = job.paid && grant_live;
@@ -608,22 +611,58 @@ fn armer_grant_live(gate: &Gate, item: &DueItem, now: Moment) -> bool {
     standing == Some(GrantState::Standing) && !core_grant::lapse_due(part, &id, now)
 }
 
-/// Need G22: a row a person armed through `schedule.arm` (an armer, no row it is about) is fired only while that
-/// person still holds the power that arms the job, at the level the firing is judged at; the firing itself is the
-/// pack's act under the pack's own Grant, never under the armer's or an Owner's other powers. A row the core or a
-/// body armed has nothing to look up.
-fn armer_holds_power(gate: &Gate, item: &DueItem, job: &JobDecl, now: Moment) -> bool {
-    let (Some(armer), None, core_decls::schedule::ArmBy::Power(power)) = (item.armed_by, &item.about, &job.arm_by) else { return true };
-    let f = &gate.folded;
+/// Need G22, asked at every firing of a row a person armed through `schedule.arm` (an armer, no row it is about) and
+/// again before a held act of that firing goes on ([`held_firing_may_go`]): the job still declares that a holder of a
+/// power arms it (a declared call its upgrade made armed by the core alone ends a person's arming; a job without a
+/// declared call keeps SC-7's path, the core's arming under a person's Grant, which hands the call no subject), the person still
+/// holds that power at the level the firing is judged at, and the subject the arming named is still shown to them as
+/// they would read it at the firing's place NOW (`core_gate_read::judge::subject_shown`: a person put out, a row
+/// narrowed, deleted or erased since: false). False: the firing lapses and nothing is called. The firing itself is
+/// the pack's act under the pack's own Grant, never under the armer's or an Owner's other powers. A row the core or
+/// a body armed has nothing to look up here.
+fn armer_still_may(gate: &Gate, item: &DueItem, job: &JobDecl, times: Times) -> bool {
+    let (Some(armer), None) = (item.armed_by, &item.about) else { return true };
+    let core_decls::schedule::ArmBy::Power(power) = &job.arm_by else { return job.action.is_none() };
     let place = item.location.place().copied().unwrap_or_else(crate::open::vault_place);
     let reach = match item.location.place() {
         Some(place) => core_grant::Reach::At(*place),
         None => core_grant::Reach::Vault,
     };
+    let read = gate.read_state(times);
     // The project's real chain, as `schedule.arm` judged it: a Grant at a parent project still reaches.
-    let chain = chain_of(&gate.store.snapshot(), place);
+    let chain = chain_of(&read.snapshot, place);
     let person = core_decls::grant::Holder::person(armer.who);
-    core_grant::judge_with(&person, power, &reach, &f.grant, f.role_table(), &f.people, &chain, now).into_result().is_ok()
+    let f = &gate.folded;
+    if core_grant::judge_with(&person, power, &reach, &f.grant, f.role_table(), &f.people, &chain, times.authority).into_result().is_err() {
+        return false;
+    }
+    item.key.subject.is_none_or(|subject| {
+        core_gate_read::judge::scope_now(&read, &person, &place).is_some_and(|scope| core_gate_read::judge::subject_shown(&read.snapshot, &scope, subject))
+    })
+}
+
+/// Need COACH-JOB-SWITCH at the firing: the job's switch as it stands on the project chain of the place the firing is
+/// judged at, the chain its call's Setting sources are read on, so a switch set off at a project stops the firings
+/// there. `Ok(true)` for a job with no switch; `Err` when the switch does not read.
+fn switch_on_at(gate: &Gate, view: &dyn View, job: &JobDecl, item: &DueItem) -> Result<bool, Refusal> {
+    let Some(key) = &job.switch else { return Ok(true) };
+    let place = item.location.place().copied().unwrap_or_else(crate::open::vault_place);
+    let at = core_setting::ReadAt { chain: chain_of(view, place), ..core_setting::ReadAt::vault() };
+    Ok(core_setting::value_in_force(view, &gate.tables.keys, key, &at)?.value == core_decls::setting::Value::Bool(true))
+}
+
+/// Need G22, before a held act of a firing goes on (a yes that came after the act was held): [`armer_still_may`] and
+/// [`switch_on_at`] for the due row whose occurrence is the firing `work`, as they stand NOW. True when no due row is
+/// that firing's (a firing of the job that hears, a row already closed).
+pub(super) fn held_firing_may_go(gate: &Gate, work: core_run::WorkId, times: Times) -> bool {
+    let view = gate.store.snapshot();
+    let found = view.scan(&core_schedule::TABLE_DUE, b"").into_iter().find_map(|(_, stored)| {
+        let row = core_schedule::DueRow::from_row(&stored)?;
+        (core_run::work_of_occurrence(&row.key(), row.next_due()) == work).then(|| DueItem::of(row.key(), stored.place, &row, times.authority))
+    });
+    let Some(item) = found else { return true };
+    let Some(job) = gate.tables.jobs.get(&item.key.job) else { return false };
+    armer_still_may(gate, &item, job, times) && switch_on_at(gate, &view, job, &item).unwrap_or(false)
 }
 
 /// The parent chain of `place`'s project (Project's links), the place alone when it names none or the chain does not
