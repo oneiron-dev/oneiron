@@ -406,6 +406,30 @@ impl NarrowedView {
         }
     }
 
+    /// The row as the body is handed it, once [`Self::gives`] said yes. The text line's pass 5 (the second reading's
+    /// MED): the mark of a document row an erase PURGED is given to a pack's body where the document is
+    /// (`memory_admits`), also to a reader from whom the erased row was withheld; it is handed with what it says of
+    /// the erase cut: an erase's `case` is the marked row's own key and its `detail` (the keys it reached, the
+    /// machines that confirmed it) is none, a delete's `parts` are empty. The text layer reads only that the key is
+    /// kept out (`Mark::keeps_out`). It can NOT tell which row the erase was asked for nor what else it reached.
+    fn handed(&self, key: &RowKey, row: Row) -> Row {
+        let purged_document_row = || core_memory::keys::row_of_side_key(key).filter(|about| about.table == core_memory::shapes::TABLE_DOCUMENT && self.base.borrow().get(about).is_none());
+        let about = match (&self.body, key.table == core_memory::shapes::TABLE_MARK) {
+            (BodyOf::Pack(_), true) => purged_document_row(),
+            _ => None,
+        };
+        let Some(about) = about else { return row };
+        let cut = match row.read::<core_memory::Mark>() {
+            Some(core_memory::Mark::Erased { at, stage, kind, .. }) => core_memory::Mark::Erased { at, case: about, stage, detail: None, kind },
+            Some(core_memory::Mark::Deleted { at, by_retention, kind, .. }) => core_memory::Mark::Deleted { at, by_retention, parts: Vec::new(), kind },
+            _ => return row,
+        };
+        match postcard::to_allocvec(&cut) {
+            Ok(body) => Row { body, ..row },
+            Err(_) => row,
+        }
+    }
+
     /// True when the body may be given this row.
     fn gives(&self, key: &RowKey, row: &Row) -> bool {
         match &self.body {
@@ -553,7 +577,7 @@ impl View for NarrowedView {
             return None;
         }
         self.record(key, &row);
-        Some(row)
+        Some(self.handed(key, row))
     }
 
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
@@ -567,7 +591,7 @@ impl View for NarrowedView {
         for (k, row) in &out {
             self.record(&RowKey::new(table.clone(), k.clone()), row);
         }
-        out
+        out.into_iter().map(|(k, row)| (k.clone(), self.handed(&RowKey::new(table.clone(), k), row))).collect()
     }
 
     /// The range is read in windows, each narrowed before the cut at `limit`, so a withheld row never
@@ -592,7 +616,7 @@ impl View for NarrowedView {
         for (k, row) in &out {
             self.record(&RowKey::new(table.clone(), k.clone()), row);
         }
-        out
+        out.into_iter().map(|(k, row)| (k.clone(), self.handed(&RowKey::new(table.clone(), k), row))).collect()
     }
 
     fn seq(&self) -> u64 {

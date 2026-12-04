@@ -66,7 +66,8 @@ fn declaration(pack: Name) -> Declaration {
     d.effects = vec![EffectDecl { name: keep.clone(), guarded: false }];
     let write = |item: &str| VerbDecl::write(of(item), form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of(item) }, std::slice::from_ref(&keep));
     d.verbs = ["put", "edit", "fork", "import", "forge_beside", "forge_alone", "accept", "accept_half", "cite_none", "remark", "unsay", "edit_two", "keep", "edit_archive", "edit_seal", "edit_delete", "keep_alone", "keep_sealed"].into_iter().map(write).collect();
-    d.verbs.push(VerbDecl::read(of("read"), form.clone(), form));
+    d.verbs.push(VerbDecl::read(of("read"), form.clone(), form.clone()));
+    d.verbs.push(VerbDecl::read(of("mark"), form.clone(), form));
     d.grant_asked.powers.insert(powers::READ);
     d.grant_asked.powers.insert(powers::WORK);
     d
@@ -186,6 +187,11 @@ impl CompiledBody for PagesBody {
                 let new = core_rows::memory::NewRecord { place: cx.place, text: ask.text.clone(), fields: Default::default(), source: Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: ask.name.clone().into_bytes() };
                 let (id, batch) = memory.put_record(view, &note_kind(), &writer(cx), new)?;
                 answer(encode(&core_rows::memory::record_key(id)), batch)
+            }
+            // The mark of the row at `ask.key` as the body's view hands it.
+            "mark" => {
+                let mark = ask.key.as_ref().and_then(|key| view.get(&core_memory::mark_key_of(key))).and_then(|row| row.read::<core_memory::Mark>());
+                answer(encode(&mark), Batch::new())
             }
             "unsay" => answer(Vec::new(), memory.withdraw_claim(view, &writer(cx), ask.key.as_ref().ok_or_else(bad)?)?),
             // Need DOCED-KIND's forgeries: an admitted edit of the page, and beside it a step the page's kind does NOT
@@ -436,9 +442,12 @@ fn j3_after_an_erase_purges_an_old_door_edit_a_packs_read_waits_on_nothing_and_n
     let me = owner(&gate);
     let (held_id, _) = held(call(&mut gate, me, "erase the first save", "memory.erase", &edit, home(), at(4_300)));
     confirm_own(&mut gate, me, "his own confirm", &held_id, at(4_400));
-    assert!(gate.store.snapshot().get(&edit).is_none_or(|row| !String::from_utf8_lossy(&row.body).contains("secret")), "the erase's first commit emptied or purged the edit");
+    assert!(gate.store.snapshot().get(&edit).is_none(), "the erase's first commit purged the edit");
     let after = read(&mut gate, "read after the erase", "pages.read", &named("p"), 4_500).expect("the page still reads");
     assert!(after.waiting.is_empty(), "an operation waits on the purged edit: {after:?}");
+    // The mark the pack's view hands for the purged edit says the key is kept out, and nothing of the erase's case.
+    let mark: Option<core_memory::Mark> = done_as(ask(&mut gate, "the purged edit's mark", "pages.mark", &Ask { key: Some(edit.clone()), ..named("p") }, 4_510));
+    assert!(matches!(&mark, Some(core_memory::Mark::Erased { case, detail: None, .. }) if *case == edit), "{mark:?}");
     assert_eq!((after.text.as_str(), after.skipped.len()), ("too kept ", 0), "{after:?}");
     // The core's own read of a document at a version says the same: nothing waits, nothing was skipped.
     let head_now = crate::core_body::part_a::memory::DocumentAt { document: DocumentId::head(page("p")), at: None };
