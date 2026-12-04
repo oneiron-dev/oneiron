@@ -556,23 +556,25 @@ fn measure<R: Read + Seek>(
 }
 
 /// Pass two: makes the folder and writes each checked member into it as the bytes it was, its digest checked again
-/// as it is written. On any fault the folder this call made is removed.
+/// as it is written. On any fault the folder this call made is removed. The folder and every file in it are its
+/// owner's alone (0700 and 0600 on unix, as core-secret keeps its keystore): an owner's archive carries the values of
+/// its secrets (`records/secret_custody.jsonl`).
 fn copy_into_new_folder<R: Read + Seek>(
     zip: &mut ZipArchive<R>,
     members: &[VerifiedMember],
     destination: &Path,
 ) -> Result<(), ImportRefusal> {
-    std::fs::create_dir(destination).map_err(|error| match error.kind() {
+    private_folder(destination, false).map_err(|error| match error.kind() {
         std::io::ErrorKind::AlreadyExists => ImportRefusal::DestinationExists(destination.to_path_buf()),
         _ => ImportRefusal::WriteFailed(error.to_string()),
     })?;
     let written = members.iter().enumerate().try_for_each(|(index, member)| {
         let path = destination.join(&member.name);
         let write_failed = |error: std::io::Error| ImportRefusal::WriteFailed(format!("{}: {error}", member.name));
-        if let Some(folder) = path.parent() {
-            std::fs::create_dir_all(folder).map_err(write_failed)?;
+        if let Some(folder) = path.parent().filter(|folder| !folder.exists()) {
+            private_folder(folder, true).map_err(write_failed)?;
         }
-        let mut file = File::create_new(&path).map_err(write_failed)?;
+        let mut file = private_file(&path).map_err(write_failed)?;
         let rows = matches!(member.kind, MemberKind::Records(_)).then_some(u64::MAX);
         let again = measure(zip, index, &member.name, member.bytes, rows, &mut |part| {
             file.write_all(part).map_err(write_failed)
@@ -587,4 +589,28 @@ fn copy_into_new_folder<R: Read + Seek>(
         return Err(refusal);
     }
     Ok(())
+}
+
+/// Makes a folder only its owner can enter; `recursive` makes the folders above it too, the same way.
+fn private_folder(path: &Path, recursive: bool) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(recursive);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)
+}
+
+/// Makes a new file only its owner can read; an existing file is refused.
+fn private_file(path: &Path) -> std::io::Result<File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
 }

@@ -152,6 +152,24 @@ fn a_pinned_archive_comes_into_a_new_folder_as_its_old_bytes() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn the_new_folder_and_its_files_are_the_owners_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut fixture = Fixture::standard();
+    fixture.records.push(("secret_custody", "records/secret_custody.jsonl".into(), b"{\"id\":\"made-up-custody-0001\"}\n".to_vec()));
+    let at = place(&zip_of(&fixture.members()));
+    read_archive_into_new_folder(&at.source, &at.destination).unwrap();
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&at.destination), 0o700);
+    for folder in ["records", "records/entity", "files"] {
+        assert_eq!(mode(&at.destination.join(folder)), 0o700, "{folder}");
+    }
+    for name in tree(&at.destination).keys() {
+        assert_eq!(mode(&at.destination.join(name)), 0o600, "{name}");
+    }
+}
+
 #[test]
 fn the_source_is_opened_read_only_and_never_changed() {
     let at = place(&zip_of(&Fixture::standard().members()));
@@ -399,6 +417,14 @@ fn an_intent_inside_an_old_archive_stays_bytes_and_nothing_here_can_act_on_it() 
         .map(|line| line.split('=').next().unwrap().trim())
         .collect();
     assert_eq!(named, ["blake3", "ed25519-dalek", "rmpv", "sha2", "serde", "serde_json", "thiserror", "zip"]);
+    // And its own code starts no process, thread or connection.
+    let shipped = [
+        include_str!("lib.rs"), include_str!("archive.rs"), include_str!("identity.rs"), include_str!("claim_body.rs"),
+        include_str!("grant_body.rs"), include_str!("signed_log.rs"), include_str!("legacy.rs"), include_str!("refusal.rs"),
+    ];
+    for door in ["std::process", "Command::new", "std::net", "thread::spawn", "TcpStream", "UdpSocket"] {
+        assert!(shipped.iter().all(|code| !code.contains(door)), "{door}");
+    }
 }
 
 #[test]
