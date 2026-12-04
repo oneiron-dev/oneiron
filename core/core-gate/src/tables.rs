@@ -66,7 +66,7 @@ pub mod effects {
 /// The ports the core declares and works without (DESIGN.md 4.3 item 14; step 2, R14: the
 /// embedder added, the predictor dropped). No notion names its port, so the names are here, each
 /// under the notion that reads what the port answers.
-// TRIAL[gate-g2-2]: no lower crate names its port and `Ports` (types.rs) has no path and no sandbox runner; the five names and their forms are this module's.
+// TRIAL[gate-g2-2]: no lower crate names its port and `Ports` (types.rs) has no path; the names and their forms are this module's, but the runner's (need G23), which the contract declares.
 pub mod ports {
     use core_base::register::Name;
     /// The model that says sure or unsure (empty: unsure, so it asks).
@@ -81,8 +81,9 @@ pub mod ports {
     /// pack, or an entry that fills an operation of the slot when that pack called it, names the model that made an
     /// act's words (`call::made_with`); with no such pack in the build, no receipt names a model.
     pub const MODEL_SLOT: Name = Name::new("model.slot");
-    /// The runner for sandboxed bodies (empty: a sandboxed pack's verbs are not available here).
-    pub const SANDBOX_RUNNER: Name = Name::new("gate.sandbox_runner");
+    /// The runner of guests (need G23), declared once by the contract (`core_pack_api::runner::port_decl`); the Gate
+    /// fills it with the host's local runner (empty: every call of it is refused).
+    pub const SANDBOX_RUNNER: Name = core_pack_api::runner::PORT;
 }
 
 /// The Setting keys the Gate declares for notions that cannot name `KeyDecl`.
@@ -482,7 +483,7 @@ fn gate_part() -> NotionPart {
     p.part.keys.extend(large_bytes_keys());
     // Need N4: the two effects a pack's verb lists to say that a model answers it, or that it compiles a kit.
     p.part.effects = vec![effect(effects::GATE), effect(core_pack_api::body::EFFECT_A_MODEL_ANSWERS), effect(core_pack_api::body::EFFECT_COMPILES_A_KIT)];
-    p.part.ports_offered = vec![PortDecl::new(ports::SANDBOX_RUNNER, Name::new("gate.sandboxed_call"), Name::new("gate.sandboxed_answer"))];
+    p.part.ports_offered = vec![core_pack_api::runner::port_decl()];
     p.part.words.error_words = gate_words();
     p.part.words.receipt_words = crate::open::receipt_words();
     p.part.words.purposes = purpose_names(&gate_purposes());

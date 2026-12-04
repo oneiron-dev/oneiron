@@ -51,31 +51,8 @@ pub struct RunnerBudget {
     pub setting: Name,
 }
 
-/// What one step of a guest in an interpreter ended in.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum GuestStep {
-    Done { output: Vec<u8> },
-    /// It waits on the import `import` with `args`.
-    Import { import: Name, args: Vec<u8> },
-    Trapped { word: Name },
-    /// Its fuel is spent.
-    OutOfFuel,
-}
-
-/// One guest inside an interpreter. It reaches nothing outside itself (no file, socket, clock, random number or
-/// process) but by asking an import.
-pub trait InProgramGuest: Send {
-    /// Runs until the guest ends or asks an import: from its start (`answer` is `None`), else with the answer to its
-    /// last import. Spends `fuel`, and answers `OutOfFuel` when it is gone.
-    fn step(&mut self, answer: Option<ImportAnswer>, fuel: &mut u64) -> GuestStep;
-}
-
-/// An interpreter compiled into this build: a fence of its own name.
-pub trait InProgramFence: Send + Sync {
-    /// A guest of `code` with `input`; the word when the code is no program of this interpreter. The load is part of
-    /// the first step: it spends `fuel` (what is left is the first step's) and counts in that step's time.
-    fn load(&self, code: &[u8], input: &[u8], fuel: &mut u64) -> Result<Box<dyn InProgramGuest>, Name>;
-}
+/// The interpreter's traits are the core's (`core_pack_api::runner`), so that a pack hands the host its interpreter.
+pub use core_pack_api::runner::{GuestStep, InProgramFence, InProgramGuest};
 
 /// A guest that waits on an import.
 struct Waiting {

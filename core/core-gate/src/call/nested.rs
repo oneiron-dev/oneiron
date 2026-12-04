@@ -37,6 +37,8 @@ use core_rows::scope::Place;
 use core_rows::store::{Batch, BlobHash, ByteRange, Expected, RowKey, View};
 use std::cell::{Cell, RefCell};
 
+pub(crate) mod runner;
+
 #[cfg(feature = "opened_for_its_tests")]
 /// The most calls inside calls that run at one moment: a body's call of a verb, or of a port's filler.
 // TRIAL[gate-g6-13]: the design sets no bound on calls inside calls; without one, two packs that call each other, or a filler that calls the port it fills, recurse until the stack ends. Built: a bound of eight calls inside calls, counted by the Gate where they start (`run_nested`); the holders on the way do not count them, since a pack that is on the way twice is one holder.
@@ -153,6 +155,10 @@ pub(crate) struct GateCalls<'g> {
     staged: RefCell<Staged>,
     /// The bytes of those parts in all, kept as each is staged (the packs' need TRAIN-N3).
     staged_sum: Cell<u64>,
+    /// Need G23: a copy of each part this body staged, kept only when its verb lists the runner's START: the code a
+    /// guest of this act may run (`runner::runner_call`).
+    // TRIAL[cw-c-runner-join-1]: the Store reads no open staging (`core_store::Store::blob` answers only bytes a row uses); NEED-NOW `WriteHandle::staged_blob`. Until then the act keeps the copy, and only an act whose verb may start a guest.
+    guest_code: RefCell<std::collections::BTreeMap<BlobHash, Vec<u8>>>,
     /// True once this body read large bytes, or an inner act of it did: the act then keeps no answer.
     read_bytes: Cell<bool>,
     /// Needs HEALTH-RANDOM and ESIGN-LINK: the seed of this act's random bytes (`Flight::random_seed`) and the
@@ -174,7 +180,7 @@ impl<'g> GateCalls<'g> {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(gate: &'g mut Gate, pack: Name, outer: CallId, chain: Vec<Holder>, of_first: crate::judge::FirstProof, for_whom: Option<Holder>, place: Place, times: Times, dropped: Option<(HeldId, Refusal)>, handed: Option<(HeldId, super::waiting::Handed)>, header: PortFacts<'g>) -> GateCalls<'g> {
         let started = gate.ports.steady_micros();
-        GateCalls { gate: RefCell::new(gate), outer, chain, of_first, for_whom, place, times, next: Cell::new(0), fill_slots: RefCell::new(Default::default()), outside: RefCell::new(Vec::new()), dropped, handed, pack, bound: RefCell::new(Default::default()), header, reads: Cell::new(0), stopped: RefCell::new(None), read_inside: RefCell::new(Vec::new()), staged: RefCell::new(Staged::new()), staged_sum: Cell::new(0), read_bytes: Cell::new(false), random: ([0; 32], Cell::new(0)), started, calling: None, run: None, work_of_try: None, made_with: None }
+        GateCalls { gate: RefCell::new(gate), outer, chain, of_first, for_whom, place, times, next: Cell::new(0), fill_slots: RefCell::new(Default::default()), outside: RefCell::new(Vec::new()), dropped, handed, pack, bound: RefCell::new(Default::default()), header, reads: Cell::new(0), stopped: RefCell::new(None), read_inside: RefCell::new(Vec::new()), staged: RefCell::new(Staged::new()), staged_sum: Cell::new(0), guest_code: RefCell::new(Default::default()), read_bytes: Cell::new(false), random: ([0; 32], Cell::new(0)), started, calling: None, run: None, work_of_try: None, made_with: None }
     }
 
     /// Need N4: the work whose open try the act is a step of; the acts its body starts are steps of the same try.
@@ -724,6 +730,9 @@ impl CoreCalls for GateCalls<'_> {
         let mut staged = self.staged.borrow_mut();
         let held = self.staged_sum.get();
         let hash = BlobHash::of(bytes);
+        if self.header.declared.contains(&PortCall::new(core_pack_api::runner::PORT, core_pack_api::runner::START)) {
+            self.guest_code.borrow_mut().entry(hash).or_insert_with(|| bytes.to_vec());
+        }
         if staged.contains_key(&hash) {
             return Ok(hash);
         }
@@ -888,6 +897,12 @@ impl GateCalls<'_> {
             // A port that lists no operations is called whole, inside the vault.
             let operation = port.operation(&call.operation);
             let reach = operation.map_or(Reach::Inside, |o| o.reach);
+            if reach == Reach::Inside && call.port == core_pack_api::runner::PORT {
+                // Need G23: the Gate fills the runner port itself, with the host's local runner.
+                drop(gate);
+                let mut gate = self.gate.try_borrow_mut().map_err(|_| lent())?;
+                return self.runner_call(&mut gate, call, slot, request);
+            }
             if reach == Reach::Inside {
                 // Need G1: the one pack the call names fills it. A host fills no port that answers inside.
                 let (filler, entry) = self.filler_entry(&gate, call)?;

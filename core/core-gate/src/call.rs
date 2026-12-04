@@ -193,6 +193,10 @@ pub mod words {
             ENQUEUE_REFUSED,
             WORK_ENTRY_GUARDED,
             NAMED_ROW_NOT_NAMEABLE,
+            core_pack_api::runner::STEP_NOT_WAITING,
+            core_pack_api::runner::IMPORT_NOT_NAMED,
+            core_pack_api::runner::GUEST_NOT_STAGED,
+            core_pack_api::runner::REPLAY_DIVERGED,
         ]
     }
 }
@@ -206,7 +210,7 @@ pub(crate) fn words() -> Vec<Name> {
 /// The purposes this module makes ids under: besides those declared elsewhere (`CallId`'s for a nested call, G3's
 /// for a pack's holder and an effect, G5's for a request), the one of an act's random bytes.
 pub(crate) fn purposes() -> Vec<core_base::fingerprint::Purpose> {
-    vec![PURPOSE_ACT_RANDOM]
+    vec![PURPOSE_ACT_RANDOM, nested::runner::PURPOSE_RUNNER_HANDLE, nested::runner::PURPOSE_RUNNER_ACT]
 }
 
 /// The purpose of an act's random bytes and of the seed of an act a body called (needs HEALTH-RANDOM, ESIGN-LINK).
