@@ -18,6 +18,7 @@ use core_secret::inventory::{KIND_CAPSULE_REGISTRATION, TABLE_CAPSULE_REGISTRATI
 use core_secret::policy::KEY_CRYPTO_POLICY;
 use core_secret::{PolicyRead, PolicyStanding, Registration};
 use core_setting::{KeyTable, ReadAt};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// THE ONE READ of the encryption policy: Setting's value in force of `vault.crypto_policy` at the vault with the
 /// standing of its slot, and whether this copy has joined a live machine (`joined`; a restored copy that has not
@@ -49,6 +50,46 @@ impl crate::types::ReadState {
     pub fn crypto_policy(&self) -> PolicyRead {
         policy_read(&self.snapshot, &self.tables.keys, self.copy.joined)
     }
+}
+
+/// The values of `vault.crypto_policy` that an act on it REPLACES: the latest acts on the policy's slot among the act's
+/// own `ancestors` (an act cannot pretend it did not see one it was written after), each value read from the act that
+/// wrote it in the log. A function of the act's ancestry alone, so every machine judges the act alike in every order
+/// of arrival, and never by the value in force when this machine happens to fold it (the second readings of the
+/// switch's join 2, the HIGH). The walk starts at the slot's heads and goes back through the acts each one names as
+/// seen, only through acts that are not ancestors: the latest ancestor is the first one met on every path. A head
+/// whose value does not read (a clear, bytes no value reads from, an act the log does not hand) is handed as the
+/// absent value, the key's strictest end. What it can NOT reach: a row other than the log's acts, or any write.
+pub(crate) fn policy_heads_replaced(view: &dyn View, setting: &core_setting::SettingPart, ancestry: &core_vault::Ancestry, ancestors: &BTreeSet<Id>) -> Vec<Value> {
+    use core_setting::{SettingActPayload, SettingPlace, SlotId, SlotWrite, Written};
+    let slot = SlotId { key: KEY_CRYPTO_POLICY, place: SettingPlace::Vault };
+    let write_of = |id: &Id| -> Option<SlotWrite> {
+        let act = core_vault::log::act(view, &core_vault::ActId(*id))?;
+        SettingActPayload::decode(&act.body.payload)?.writes.into_iter().find(|w| w.key == slot.key && w.place == slot.place)
+    };
+    let (mut todo, mut walked, mut latest) = (setting.heads(&slot), BTreeSet::new(), BTreeMap::new());
+    while let Some(id) = todo.pop() {
+        if !walked.insert(id) {
+            continue;
+        }
+        let write = write_of(&id);
+        if ancestors.contains(&id) {
+            let value = match write.map(|w| w.value) {
+                Some(Written::Set(bytes)) => postcard::from_bytes::<Value>(&bytes).unwrap_or(Value::Absent),
+                _ => Value::Absent,
+            };
+            latest.insert(id, value);
+            continue;
+        }
+        match write {
+            Some(w) => todo.extend(w.seen.into_iter().filter(|s| setting.holds(s))),
+            // An act of the slot the log does not hand: what it saw cannot be walked, so the strictest end stands in.
+            None => drop(latest.insert(id, Value::Absent)),
+        }
+    }
+    let met: Vec<Id> = latest.keys().copied().collect();
+    latest.retain(|id, _| !met.iter().any(|later| later != id && ancestry.is_ancestor(&core_vault::ActId(*id), &core_vault::ActId(*later))));
+    latest.into_values().collect()
 }
 
 /// The key of the row that holds the registration of the capsule `capsule` (the digest of the capsule's bytes).

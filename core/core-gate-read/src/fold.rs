@@ -713,10 +713,10 @@ fn judge(next: &mut Folded, proved_at: Option<&Folded>, view: &dyn View, cx: &Fo
 
     if let Some(root_stays) = root_stays {
         // The rule's own refusal is the act's word; an end the rule would count is refused here.
-        dispatch(&mut next.clone(), proved_at, cx, act, parts)?;
+        dispatch(&mut next.clone(), proved_at, view, cx, act, parts)?;
         return Err(root_stays);
     }
-    dispatch(next, proved_at, cx, act, parts)?;
+    dispatch(next, proved_at, view, cx, act, parts)?;
     after_counted(next, view, cx, act);
     Ok(())
 }
@@ -726,13 +726,13 @@ fn judge(next: &mut Folded, proved_at: Option<&Folded>, view: &dyn View, cx: &Fo
 /// fold straight into it; Vault's and Setting's own kinds, which are few, fold into a copy. The one
 /// refusal that moves a part: an end of a machine's that loses its moment, which Machine folds `Ok`
 /// and keeps as lost (and which may turn other ends of that moment) before the fold gives it its word.
-fn dispatch(next: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>, act: &SignedAct, parts: Option<ActParts>) -> Result<(), Refusal> {
+fn dispatch(next: &mut Folded, proved_at: Option<&Folded>, view: &dyn View, cx: &FoldContext<'_>, act: &SignedAct, parts: Option<ActParts>) -> Result<(), Refusal> {
     match kind_owners().get(&act.body.kind) {
         Some(KindOwner::Vault) => fold_vault(next, act),
         Some(KindOwner::People) => fold_people(next, proved_at, cx, act),
         Some(KindOwner::Grant) => fold_grant(next, proved_at, act),
         Some(KindOwner::Machine) => fold_machine(next, proved_at, cx, act),
-        Some(KindOwner::Setting) => fold_setting(next, cx, act, parts),
+        Some(KindOwner::Setting) => fold_setting(next, view, cx, act, parts),
         Some(KindOwner::Secret) => fold_secret(next, act),
         Some(KindOwner::Replica) => fold_replica(next, act),
         Some(KindOwner::Scope) => fold_scope(next, cx, act, parts),
@@ -1140,7 +1140,7 @@ fn fold_machine(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>
     Ok(())
 }
 
-fn fold_setting(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct, parts: Option<ActParts>) -> Result<(), Refusal> {
+fn fold_setting(f: &mut Folded, view: &dyn View, cx: &FoldContext<'_>, act: &SignedAct, parts: Option<ActParts>) -> Result<(), Refusal> {
     use core_setting::{ActProofs, Actor, Doubt, Kin, OwnerGrant, SettingActPayload, SettingFold, SettingHanded};
     let id = act.id();
     let ancestry = &f.values.ancestry;
@@ -1208,17 +1208,14 @@ fn fold_setting(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct, parts: Op
     let proofs = ActProofs { decider, power_live, doubt: Doubt::None, kin: Kin::default() };
     // Vault's frame verified the signature and made the parts: they are not made or checked again here.
     let parts = parts.ok_or_else(|| Refusal::new(core_setting::words::ACT_UNREADABLE, "the act's signature is not its signer's"))?;
-    // The switch's piece 11: an act on the crypto policy meets the signature line the policy in force asks, by the
-    // verdict of its OWN signature against its signer's pins (a vault rooted before format 2 and not pinned: legacy).
+    let ancestors: BTreeSet<Id> = ancestry.ancestors(&id).into_iter().map(|a| a.0).collect();
+    // The switch's piece 11: an act on the crypto policy meets the signature line of the heads it REPLACES (the latest
+    // acts on the policy among its own ancestors, never the value in force when this machine folds it), by the verdict
+    // of its OWN signature against its signer's pins (a vault rooted before format 2 and not pinned: legacy).
     if payload.iter().flat_map(|p| &p.writes).any(|w| w.key == core_secret::policy::KEY_CRYPTO_POLICY) {
-        let slot = core_setting::SlotId { key: core_secret::policy::KEY_CRYPTO_POLICY, place: core_setting::SettingPlace::Vault };
-        let before: Vec<core_decls::setting::Value> = match f.setting.read(&slot, &cx.tables.keys, &core_setting::SlotRead::NoRow) {
-            Some((core_setting::SlotRead::Value(value), _)) => vec![value],
-            _ => Vec::new(),
-        };
+        let before = crate::crypto_policy::policy_heads_replaced(view, &f.setting, ancestry, &ancestors);
         core_secret::policy::signed_at_least(&before, f.vault.verdict_of(act))?;
     }
-    let ancestors: BTreeSet<Id> = ancestry.ancestors(&id).into_iter().map(|a| a.0).collect();
     let handed = SettingHanded { keys: &cx.tables.keys, proofs: &proofs, signer_is_owner, owner_grants: &owner_grants, ancestors: &ancestors, rows: &BTreeMap::new(), rootings_batch: is_the_rootings_batch(f, act, &ancestors) }; // TRIAL[cw2-s1-setting-2]: no row is proved yet (need G80's join): a signed write at a pack's row counts for nothing
     let mut setting = f.setting.clone();
     SettingFold.fold_act(&mut setting, &parts, &handed)?;
@@ -1523,6 +1520,7 @@ mod tests {
     use std::sync::Arc;
 
     mod owner_reach;
+    mod policy_line;
 
     const P: Purpose = Purpose::new("test.gate_fold");
 
