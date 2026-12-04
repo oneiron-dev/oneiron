@@ -11,6 +11,7 @@ pub mod card;
 pub mod expression;
 pub mod forms;
 pub mod standing;
+pub mod turn;
 
 #[cfg(test)]
 mod tests;
@@ -34,6 +35,12 @@ pub mod kinds {
     pub const SNAPSHOT: Name = Name::new("persona.snapshot");
     /// The entity a claim of this pack is about: one for each person or agent, made from that one's id.
     pub const SUBJECT: Name = Name::new("persona.subject");
+    /// One exchange of a person with the owner: a record of turn references into a landed document. It holds no words.
+    pub const EXCHANGE: Name = Name::new("persona.exchange");
+    /// One worked case of a person's casebook: a claim of Memory's shape, the situation first and the rule last.
+    pub const CASE: Name = Name::new("persona.case");
+    /// One ruling a person was given, in the words it was said in: a record written once, never edited.
+    pub const RULING: Name = Name::new("persona.ruling");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.
@@ -57,6 +64,18 @@ pub mod verbs {
     pub const SNAPSHOT_GET: Name = Name::new("persona.snapshot.get");
     /// The entry that fills the board's section `persona`: how the people in the room want to be spoken to.
     pub const BOARD_SECTION: Name = Name::new("persona.board_section");
+    /// The turns of a landed document the caller is shown, each with the reference a quote or an exchange names.
+    pub const TURN_LIST: Name = Name::new("persona.turn.list");
+    pub const EXCHANGE_ADD: Name = Name::new("persona.exchange.add");
+    pub const EXCHANGE_LIST: Name = Name::new("persona.exchange.list");
+    pub const CASE_PROPOSE: Name = Name::new("persona.case.propose");
+    /// Who accepts a case that waits is the Setting `persona.case.accept_by`.
+    pub const CASE_ACCEPT: Name = Name::new("persona.case.accept");
+    /// Takes a live case out of the casebook; it stays as history.
+    pub const CASE_STRIKE: Name = Name::new("persona.case.strike");
+    pub const CASE_LIST: Name = Name::new("persona.case.list");
+    pub const RULING_ADD: Name = Name::new("persona.ruling.add");
+    pub const RULING_LIST: Name = Name::new("persona.ruling.list");
 }
 
 /// The port it fills, spelt as the offering pack `context-board` publishes it.
@@ -86,6 +105,9 @@ pub mod keys {
     /// RISKY: with `persona.snapshot.restricted` also on, a claim of a band above the restricted one may enter a
     /// live Owner's card. It only narrows: a claim of an unclear band enters under no key.
     pub const SNAPSHOT_TOP_BAND: Name = Name::new("persona.snapshot.top_band");
+    /// RISKY: who makes a case live. `person` (the default): a case the person states about itself is live at once,
+    /// and whoever holds `persona.case.accept` accepts another's proposal. `owner`: every case waits for an Owner.
+    pub const CASE_ACCEPT_BY: Name = Name::new("persona.case.accept_by");
 }
 
 /// The effects its writes reach: Memory's rows of this pack change. Unguarded.
@@ -119,8 +141,16 @@ pub mod words {
     /// for a contact must be narrowed by it (need CONTACT-SCOPE). Not a bad value: the same card for nobody is built.
     pub const CONTACT_CARD_NOT_BUILT: Name = Name::new("persona.contact_card_not_built");
 
+    /// A quote's words are not a byte-for-byte part of the turn it names, as the act's view gives that turn; or an
+    /// agent's ruling names no turn. Nothing is written.
+    pub const QUOTE_NOT_VERBATIM: Name = Name::new("persona.quote_not_verbatim");
+    /// The turn named is not in the document the act's view gives at the version named: read the turns again.
+    pub const TURN_NOT_SHOWN: Name = Name::new("persona.turn_not_shown");
+    /// The Setting `persona.case.accept_by` is `owner`: an Owner alone makes a case live.
+    pub const ACCEPT_IS_THE_OWNERS: Name = Name::new("persona.accept_is_the_owners");
+
     pub const RECEIPTS: &[Name] = &[PROPOSED, EXPORTED];
-    pub const ERRORS: &[Name] = &[STALE_STAMP, INPUT_UNREADABLE, NO_SUCH_ENTRY, VALUE_REFUSED, FROM_LATER, NO_SUCH_ROW, NOT_A_PERSON, NOT_THE_SUBJECT, CONTACT_CARD_NOT_BUILT];
+    pub const ERRORS: &[Name] = &[STALE_STAMP, INPUT_UNREADABLE, NO_SUCH_ENTRY, VALUE_REFUSED, FROM_LATER, NO_SUCH_ROW, NOT_A_PERSON, NOT_THE_SUBJECT, CONTACT_CARD_NOT_BUILT, QUOTE_NOT_VERBATIM, TURN_NOT_SHOWN, ACCEPT_IS_THE_OWNERS];
 }
 
 /// The compiled body a host adds beside [`declaration`].

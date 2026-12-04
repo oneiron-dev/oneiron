@@ -30,6 +30,19 @@ pub mod names {
     pub const CARD_WRITTEN: Name = Name::new("persona.form.card_written");
     pub const CARD_GET_ARGS: Name = Name::new("persona.form.card_get_args");
     pub const CARD: Name = Name::new("persona.form.card");
+    pub const TURN_LIST_ARGS: Name = Name::new("persona.form.turn_list_args");
+    pub const TURNS: Name = Name::new("persona.form.turns");
+    pub const EXCHANGE_ARGS: Name = Name::new("persona.form.exchange_args");
+    pub const EXCHANGE_WRITTEN: Name = Name::new("persona.form.exchange_written");
+    pub const OF_PERSON: Name = Name::new("persona.form.of_person");
+    pub const EXCHANGES: Name = Name::new("persona.form.exchanges");
+    pub const CASE_ARGS: Name = Name::new("persona.form.case_args");
+    pub const CASE_WRITTEN: Name = Name::new("persona.form.case_written");
+    pub const CASE_REF: Name = Name::new("persona.form.case_ref");
+    pub const CASES: Name = Name::new("persona.form.cases");
+    pub const RULING_ARGS: Name = Name::new("persona.form.ruling_args");
+    pub const RULING_WRITTEN: Name = Name::new("persona.form.ruling_written");
+    pub const RULINGS: Name = Name::new("persona.form.rulings");
 }
 
 /// The predicates of the kind `persona.expression`, one live value each for a subject.
@@ -41,6 +54,8 @@ pub mod predicates {
     pub const STYLE: Name = Name::new("persona.expression.style");
     /// The one predicate of the kind `persona.standing`: a thing the agent holds about itself.
     pub const STANDING: Name = Name::new("persona.standing.holds");
+    /// The one predicate of the kind `persona.case`: a worked case the person holds.
+    pub const CASE: Name = Name::new("persona.case.holds");
 }
 
 // ---- What other packs call --------------------------------------------------------------------------------------
@@ -185,6 +200,173 @@ pub struct StandingBlock {
     pub claims: Vec<RowKey>,
     pub cut: u32,
     pub tokens: u32,
+}
+
+// ---- The records a person crosses a model switch with: exchanges, cases, rulings ---------------------------------
+
+/// One turn of a landed document: the document's entity row, the version of that row when the turn was read, and
+/// the segment: the fingerprint ([`crate::turn::segment_id`]) of one block of the document's text between blank
+/// lines, as an import lands one turn. `persona.turn.list` gives the references of a document.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct TurnRef {
+    pub document: RowKey,
+    pub version: Id,
+    pub segment: Id,
+}
+
+/// `persona.turn.list`: the landed document.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnListArgs {
+    pub document: RowKey,
+}
+
+/// One turn the caller is shown: its reference and its bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnSeen {
+    pub turn: TurnRef,
+    pub text: String,
+}
+
+/// The answer of `persona.turn.list`: the turns in the document's order; empty when the document is not shown.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Turns {
+    pub turns: Vec<TurnSeen>,
+}
+
+/// What the owner's next message said of an exchange: the study's mark of a good example.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Signal {
+    Approved,
+    Corrected,
+    Unmarked,
+}
+
+/// `persona.exchange.add`: what the owner asked, what `person` said, and the owner's next message when there is
+/// one. No words: three references. `model`: the model that wrote `said`, as the source states it (empty: not
+/// stated); `session`: the source's id of the session; `at`: when `said` was said.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExchangeArgs {
+    pub person: Id,
+    pub asked: TurnRef,
+    pub said: TurnRef,
+    pub next: Option<TurnRef>,
+    pub signal: Signal,
+    pub model: String,
+    pub session: String,
+    pub at: Moment,
+}
+
+/// The answer of `persona.exchange.add`: the record's key. The same three turns of the same person are one record.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExchangeWritten {
+    pub exchange: RowKey,
+}
+
+/// `persona.exchange.list`, `persona.case.list`, `persona.ruling.list`: whose.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfPerson {
+    pub person: Id,
+}
+
+/// One exchange as stored, and its words read NOW from the documents its turns name: `None` when a turn is gone
+/// (its document erased or changed at that block) or not shown to the reader.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExchangeSeen {
+    pub exchange: RowKey,
+    pub stored: ExchangeArgs,
+    pub asked: Option<String>,
+    pub said: Option<String>,
+    pub next: Option<String>,
+}
+
+/// The answer of `persona.exchange.list`, in the order of `at`, then of the key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Exchanges {
+    pub exchanges: Vec<ExchangeSeen>,
+}
+
+/// His words inside a case: `words` must be a byte-for-byte part of the turn `said_in` (the quote door), said at
+/// `said_at`. A case stores where the words sit, never the words.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Quote {
+    pub words: String,
+    pub said_in: TurnRef,
+    pub said_at: Moment,
+}
+
+/// `persona.case.propose`: one worked case of `person`. The stored text has the situation first, then the tempting
+/// move, the call, his words, why, and the rule as its last line.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaseArgs {
+    pub person: Id,
+    pub situation: String,
+    pub tempting: String,
+    pub call: String,
+    pub quotes: Vec<Quote>,
+    pub why: String,
+    pub rule: String,
+}
+
+/// The answer of `propose` and `accept`: the claim's key and whether it is live or waits.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaseWritten {
+    pub claim: RowKey,
+    pub state: ClaimState,
+}
+
+/// `persona.case.accept` and `persona.case.strike`: the case, by the key `propose` answered. `strike` answers it back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaseRef {
+    pub claim: RowKey,
+}
+
+/// One case: `text` is the case with each quote read NOW from its turn; a quote whose turn is gone or not shown
+/// reads as `[his words are not shown]` and is counted in `quotes_gone`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaseSeen {
+    pub claim: RowKey,
+    pub state: ClaimState,
+    pub text: String,
+    pub quotes_gone: u32,
+}
+
+/// The answer of `persona.case.list`: the live cases and the ones that wait, in key order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Cases {
+    pub cases: Vec<CaseSeen>,
+}
+
+/// `persona.ruling.add`: what `person` was told, in the words it was said in, at `said_at`. `said_in`: the turn that
+/// holds the words (the quote door); `None` only when a person adds their own word. `about`: the subjects it rules
+/// on. `replaces`: an older ruling this one stands in for; the older one stays and reads as before.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RulingArgs {
+    pub person: Id,
+    pub words: String,
+    pub said_at: Moment,
+    pub said_in: Option<TurnRef>,
+    pub about: Vec<Name>,
+    pub replaces: Option<RowKey>,
+}
+
+/// The answer of `persona.ruling.add`: the record's key, the fingerprint of (person, said at, words).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RulingWritten {
+    pub ruling: RowKey,
+}
+
+/// One ruling as it was added, and the later rulings that name it in `replaces`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RulingSeen {
+    pub ruling: RowKey,
+    pub stored: RulingArgs,
+    pub replaced_by: Vec<RowKey>,
+}
+
+/// The answer of `persona.ruling.list`, in the order of `said_at`, then of the key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Rulings {
+    pub rulings: Vec<RulingSeen>,
 }
 
 // ---- The card ---------------------------------------------------------------------------------------------------
