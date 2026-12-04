@@ -57,4 +57,32 @@ fn a_receipt_that_travels_is_judged_on_the_other_machine_by_the_signers_trusted_
     assert_ne!(crate::commit::verify_receipt(&receipts[0], &signed, &core_secret::SignerKeys::classical_only(pins.classical)), dual, "without the pinned key: never Dual");
     let other = every_receipt(&view).into_iter().find(|receipt| receipt.id != receipts[0].id).expect("another receipt");
     assert_eq!(crate::commit::verify_receipt(&other, &signed, &pins), SignatureVerdict::Refused, "another receipt's head");
+
+    // The door of the lines (the second readings of the switch's join 2, MED receipt.rs:62): the keys of the lines
+    // that travel are signed with the head, so a reader that holds one line fewer is told the lines are not proved.
+    let travelling = |id: &crate::types::ReceiptId| core_rows::store::View::scan(&view, &crate::kinds::TABLE_RECEIPT_LINE, &id.0.to_stored());
+    let with_a_line = receipts.iter().find(|receipt| !travelling(&receipt.id).is_empty()).expect("a receipt of B's with a line that travels");
+    let (dropped, _) = travelling(&with_a_line.id).remove(0);
+    let one_line_fewer = WithoutOneRow { view: &view, table: crate::kinds::TABLE_RECEIPT_LINE, key: dropped };
+    assert_eq!(receipt_verdict(&view, &a.folded, with_a_line), ReceiptJudged::By(dual), "every line here");
+    assert_eq!(receipt_verdict(&one_line_fewer, &a.folded, with_a_line), ReceiptJudged::LinesNotProved(dual), "a line dropped on the way");
+}
+
+/// A view with one row of one table left out, as a line dropped on the way would leave it.
+struct WithoutOneRow<'a> {
+    view: &'a dyn core_rows::store::View,
+    table: core_base::register::Name,
+    key: Vec<u8>,
+}
+
+impl core_rows::store::View for WithoutOneRow<'_> {
+    fn get(&self, key: &core_rows::store::RowKey) -> Option<core_rows::store::Row> {
+        self.view.get(key).filter(|_| !(key.table == self.table && key.key == self.key))
+    }
+    fn scan(&self, table: &core_base::register::Name, prefix: &[u8]) -> Vec<(Vec<u8>, core_rows::store::Row)> {
+        self.view.scan(table, prefix).into_iter().filter(|(key, _)| !(*table == self.table && *key == self.key)).collect()
+    }
+    fn seq(&self) -> u64 {
+        self.view.seq()
+    }
 }
