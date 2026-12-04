@@ -4,8 +4,8 @@
 **`tools/crate_seconds.sh pack-notes`, ONE run on the builders' machine while other builds ran: check 4.19 s after a
 one-line edit, tests 15.53 s. By hand: check 2.1 s; `tools/test_change.py pack-notes` (41 tests) 5.0 s, 5.3 s, 8.6 s,
 12.5 s and 39.4 s under a load of 25 to 106. The three runs with their spread that the guide asks for were not made.**
-**After the mend run: 4,319 lines of Rust by a plain count of the crate's `*.rs` files (4,092 before it): 227 more, of
-which about 111 are tests (one door through the host, one property of the hook, one of the rule of sureness). The
+**After the mend run: 4,320 lines of Rust, of which 1,161 are tests (3,159 of code; `tools/check_budget.py`): 234 more, of
+which 115 are tests (one door through the host, one property of the hook, one of the rule of sureness). The
 mends stand for the old `note/archive_read.rs` (98 lines: every door to an archived note's words is recorded). On the
 builders' machine under a load of 45 to 88: `tools/test_change.py pack-notes` (44 tests) 15.2 s and 8.6 s warm,
 202 s with a first build. `tools/crate_seconds.sh` was not run again.**
