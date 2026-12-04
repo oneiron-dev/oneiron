@@ -56,7 +56,7 @@ fn two_hundred_long_bold_replies_of_one_model_then_two_hundred_short_of_another_
     let document = items.into_iter().find_map(|item| item.document).expect("the history landed as a document");
 
     let agent = Id::of(STYLE_TEST, &[b"agent"]);
-    let args = StyleArgs { agent: Some(agent), documents: vec![document] };
+    let args = StyleArgs { agent: Some(agent), documents: vec![document, document] };
     let styled: Styled = vault.owner(verbs::STYLE, &args, home());
     assert_eq!(styled, Styled { turns: 400, unstated: 0, rows: 2, drifts: 1 });
 

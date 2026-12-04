@@ -30,8 +30,10 @@ impl HealthBody {
         let Some(agent) = args.agent else {
             return answer(&Styled::default(), Batch::new());
         };
+        // A history named twice is read once: its turns count once.
+        let documents: BTreeSet<Id> = args.documents.iter().copied().collect();
         let mut read = Vec::new();
-        for &document in &args.documents {
+        for &document in &documents {
             match nested_read::<_, import::ReadAnswer>(core, &others::IMPORT_READ, &import::Read::Turns { document })? {
                 Ok(import::ReadAnswer::Turns(seen)) => read.push(seen),
                 Ok(_) => return Err(Refusal::new(words::NESTED_CALL_REFUSED, "import.read did not answer turns")),
