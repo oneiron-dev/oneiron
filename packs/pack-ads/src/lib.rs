@@ -2,7 +2,10 @@
 //! `// CHOICE[ADS-1]` it has no body first: words, skills, the four rules of measuring and three kinds of Memory's.
 //! It writes nothing, runs nothing, publishes nothing and spends nothing. Its rows are written by others: a creative
 //! by an agent or a person, a result by a platform's connector (not guarded yet: ADS-RESULT-WRITER), a reference by
-//! a person (NOTES.md, "Writers").
+//! a person (NOTES.md, "Writers"). The comparison leaves out a result whose stored writer is `Human` or `Agent`;
+//! among the others today's store cannot tell the platform's connector from another pack or a machine: that guard
+//! is the core's writer admission for a kind (G139), and until it lands a result is believed no further than its
+//! writer's class goes.
 //!
 //! A host adds it with [`declaration`] alone: a pack with no body brings no code.
 

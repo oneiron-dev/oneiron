@@ -10,8 +10,10 @@
 //!   out); an erase reaches it.
 //! - `ads.result`: `written_from` = `[the artifact's row key, the creative claim's key]`: an erase of either takes it.
 //!   Its writer is meant to be the platform's connector, but nothing guards that today: whoever holds Memory's write
-//!   at the place can put one (ADS-RESULT-WRITER, the core's G139). A reader counts a result only when its stored
-//!   `Writer` is a pack (the connector), never a person's or an agent's row (definitions/kinds.md).
+//!   at the place can put one (ADS-RESULT-WRITER). The comparison leaves out a result whose stored writer is `Human`
+//!   or `Agent`; among the others today's store cannot tell the platform's connector from another pack or a
+//!   machine: that guard is the core's writer admission for a kind (G139), and until it lands a result is believed
+//!   no further than its writer's class goes.
 //! - `ads.reference`: `written_from` = `[the picture's artifact row key]`: an erase of the picture takes the
 //!   reference; an erase of the reference by hand takes the reference alone.
 
@@ -79,6 +81,21 @@ impl Creative {
 
     pub fn state(&self) -> CreativeState {
         self.state
+    }
+
+    /// The platform it is for, as its connector names itself.
+    pub fn platform(&self) -> &str {
+        &self.platform
+    }
+
+    /// The hex id of the brief it came from, or empty.
+    pub fn brief(&self) -> &str {
+        &self.brief
+    }
+
+    /// The opening line.
+    pub fn hook(&self) -> &str {
+        &self.hook
     }
 
     /// The claim's value as written.

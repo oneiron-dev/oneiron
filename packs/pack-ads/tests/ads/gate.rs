@@ -11,13 +11,13 @@ use core_pack::catalogue::{CatalogueRow, row_key};
 use core_pack::{PackState, verbs as pv};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
-use core_pack_api::rows::memory::{EntityId, RecordBody, Source, Stake, TABLE_CLAIM, TABLE_RECORD};
+use core_pack_api::rows::memory::{EntityId, RecordBody, Source, Stake, TABLE_CLAIM, TABLE_RECORD, WriterClass};
 use core_pack_api::rows::scope::{Place, Window, level};
 use core_pack_api::rows::store::{Row, RowKey, Shape};
 use core_pack_api::{ActInput, ContentHash, Declaration};
 use pack_ads::forms::{CREATIVE_PREDICATE, Creative, CreativeState, result_fields};
 use pack_ads::{FILES, PACK, declaration, kinds};
-use pack_artifacts::forms::{Upload, Uploaded};
+use pack_artifacts::forms::{ArtifactAsked, BytesRead, ReadAsked, Upload, Uploaded, VersionSeen};
 use core_gate::CallAnswer;
 use proofs_host::{Build, Vault, decode, done, holds, refused};
 use std::collections::BTreeMap;
@@ -94,14 +94,23 @@ fn nothing_of_this_pack_ran(reports: &[core_gate::tick::TickReport]) -> bool {
     reports.iter().flat_map(|r| &r.receipts).all(|r| !r.verb.as_str().starts_with("ads."))
 }
 
-/// The vault with `artifacts` and this pack installed, and one artifact the Owner uploaded at the studio: the creative.
-fn vault_with_a_creative() -> (Vault, RowKey) {
+/// The creative's first words, as the Owner uploads them.
+const FIRST_WORDS: &[u8] = b"Quillwort: one tap, a week planned";
+
+/// The Owner uploads `bytes` with `artifacts.upload` at `place`: a new file (`file` none) or a new version of one.
+fn upload(vault: &mut Vault, file: Option<Id>, bytes: &[u8], place: Place) -> Uploaded {
+    let upload = Upload { file, name: "variant-1.txt".into(), media_type: "text/plain".into(), bytes: bytes.to_vec(), fork_from: None, made_from: None };
+    vault.owner(pack_artifacts::verbs::UPLOAD, &upload, place)
+}
+
+/// The vault with `artifacts` and this pack installed, and one artifact the Owner uploaded at the studio: the
+/// creative, by its file's id and its row key.
+fn vault_with_a_creative() -> (Vault, Id, RowKey) {
     let mut vault = Vault::open(Build::default().with_pack(pack_artifacts::declaration(), pack_artifacts::body()).with_declaration(declaration()));
     vault.install(&pack_artifacts::declaration());
     vault.install(&declaration());
-    let upload = Upload { file: None, name: "variant-1.txt".into(), media_type: "text/plain".into(), bytes: b"Quillwort: one tap, a week planned".to_vec(), fork_from: None, made_from: None };
-    let uploaded: Uploaded = vault.owner(pack_artifacts::verbs::UPLOAD, &upload, studio());
-    (vault, pack_artifacts::file_key(uploaded.file))
+    let file = upload(&mut vault, None, FIRST_WORDS, studio()).file;
+    (vault, file, pack_artifacts::file_key(file))
 }
 
 /// One platform's counted day: the platform, its five definitions and its four numbers, and the origin its record's
@@ -114,10 +123,11 @@ struct Counted {
 }
 
 /// Two platforms' days for one creative, counted under unlike definitions (every one differs), with numbers no
-/// other row holds by chance. `SUM_OF_SPEND` is what a total of their spend would be.
+/// other row holds by chance.
 const META: Counted = Counted { origin: b"connector report 0001", platform: "stand-in-platform-a", definitions: ["purchase", "7d", "click", "EUR", "Europe/Berlin"], numbers: ["170391", "9047713", "61829", "4127"] };
 const TIKTOK: Counted = Counted { origin: b"connector report 0002", platform: "stand-in-platform-b", definitions: ["complete_payment", "1d", "view", "USD", "America/New_York"], numbers: ["280604", "7351289", "52937", "3361"] };
-const SUM_OF_SPEND: &str = "450995";
+/// A day of another campaign, at another place: the second reader's positive control.
+const ELSEWHERE: Counted = Counted { origin: b"connector report 0003", platform: "stand-in-platform-a", definitions: ["purchase", "7d", "click", "EUR", "Europe/Berlin"], numbers: ["93571", "2210487", "17023", "811"] };
 
 /// The fields of one `ads.result`, every field of the form.
 fn fields_of(counted: &Counted) -> BTreeMap<String, String> {
@@ -125,12 +135,20 @@ fn fields_of(counted: &Counted) -> BTreeMap<String, String> {
     result_fields::ALL.iter().zip(values).map(|(k, v)| (k.to_string(), v.to_string())).collect()
 }
 
-/// The OWNER puts one `ads.result` at the studio with the core's `memory.put_record` (the vault admits him for
-/// Memory's write; no Grant by hand), naming the creative's artifact in `written_from` as its writer owes.
-fn put_result(vault: &mut Vault, counted: &Counted, artifact: &RowKey) -> RowKey {
+/// The OWNER puts one `ads.result` at `place` with the core's `memory.put_record` (the vault admits him for
+/// Memory's write; no Grant by hand; the row is stored with the writer class `Human`), naming the creative's
+/// artifact in `written_from` as its writer owes.
+fn put_result(vault: &mut Vault, counted: &Counted, artifact: &RowKey, place: Place) -> RowKey {
     let input = PutRecordInput { kind: kinds::RESULT, text: String::new(), fields: fields_of(counted), source: Source::Observed, level: level::PRIVATE, written_from: vec![artifact.clone()], origin: counted.origin.to_vec() };
-    let frame = ActInput { place: Some(studio()), args: postcard::to_allocvec(&input).expect("plain data"), ..ActInput::default() };
-    decode(&done(vault.owner_frame(PUT_RECORD, frame, studio()), &PUT_RECORD).0)
+    let frame = ActInput { place: Some(place.clone()), args: postcard::to_allocvec(&input).expect("plain data"), ..ActInput::default() };
+    decode(&done(vault.owner_frame(PUT_RECORD, frame, place), &PUT_RECORD).0)
+}
+
+/// The keys of what a reader is given, sorted; none when refused.
+fn keys_seen(answer: CallAnswer) -> Vec<RowKey> {
+    let mut keys: Vec<RowKey> = results_seen(answer).unwrap_or_default().into_iter().map(|s| s.key).collect();
+    keys.sort();
+    keys
 }
 
 /// What a reader is given of every `ads.result` at `place` by the core's read, or `None` when refused.
@@ -196,25 +214,28 @@ fn the_pack_installs_with_no_body_its_kinds_and_files_in_the_catalogue_pinned_by
 /// and no read holds a total across them, and this pack has no read that could give one.
 #[test]
 fn two_results_from_two_platforms_with_unlike_definitions_are_two_rows_each_keeping_its_own_and_no_row_or_read_holds_a_total() {
-    let (mut vault, artifact) = vault_with_a_creative();
-    let keys = [put_result(&mut vault, &META, &artifact), put_result(&mut vault, &TIKTOK, &artifact)];
+    let (mut vault, _, artifact) = vault_with_a_creative();
+    let keys = [put_result(&mut vault, &META, &artifact, studio()), put_result(&mut vault, &TIKTOK, &artifact, studio())];
     assert_ne!(keys[0], keys[1], "two rows, not one replaced by the other");
     let stored = stored_results(&mut vault);
-    assert_eq!(stored.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>().len(), 2, "two stored results and no third row: {stored:?}");
+    assert_eq!(stored.len(), 2, "two stored results and no third row: {stored:?}");
+    let mut bodies = Vec::new();
     for (key, counted) in keys.iter().zip([&META, &TIKTOK]) {
         let (_, row) = stored.iter().find(|(k, _)| k == key).expect("each result is stored");
         let body = row.read::<RecordBody>().expect("a record");
         assert_eq!(body.fields, fields_of(counted), "{}: its own definitions and numbers, nothing of the other's", counted.platform);
+        assert_eq!(body.writer.class, WriterClass::Human, "the Owner's row is stored as Human: the comparison leaves it out");
+        bodies.push(body);
     }
-    let read = results_seen(vault.owner_answer(READ_BY_KIND, &all_results(), studio())).expect("the Owner reads the results");
-    let mut read_keys: Vec<RowKey> = read.iter().map(|s| s.key.clone()).collect();
-    read_keys.sort();
     let mut want = keys.to_vec();
     want.sort();
-    assert_eq!(read_keys, want, "the core's read gives the two rows as they are, and no row that sums them");
-    let total = vault.tables_holding(SUM_OF_SPEND.as_bytes());
-    vault.reopen();
-    assert!(total.is_empty(), "no stored row holds the spend summed across the platforms: {total:?}");
+    assert_eq!(keys_seen(vault.owner_answer(READ_BY_KIND, &all_results(), studio())), want, "the core's read gives the two rows as they are, and no row that sums them");
+    for number in result_fields::NUMBERS {
+        let sum: u64 = bodies.iter().map(|b| b.fields[number].parse::<u64>().expect("a whole number")).sum();
+        let total = vault.tables_holding(sum.to_string().as_bytes());
+        vault.reopen();
+        assert!(total.is_empty(), "no stored row holds the {number} summed across the platforms, {sum}: {total:?}");
+    }
     let a_read = vault.owner_answer(Name::new("ads.compare"), &(), studio());
     assert_eq!(refused(a_read).word, core_gate::words::NO_SUCH_VERB, "no read of this pack gives a total: `ads.compare` is not here");
 }
@@ -223,9 +244,9 @@ fn two_results_from_two_platforms_with_unlike_definitions_are_two_rows_each_keep
 /// tick the results read the same, stored and through the core's read, and nothing of this pack ran or is owed.
 #[test]
 fn after_a_close_a_reopen_and_a_tick_the_results_read_the_same_and_nothing_of_this_pack_ran() {
-    let (mut vault, artifact) = vault_with_a_creative();
-    put_result(&mut vault, &META, &artifact);
-    put_result(&mut vault, &TIKTOK, &artifact);
+    let (mut vault, _, artifact) = vault_with_a_creative();
+    put_result(&mut vault, &META, &artifact, studio());
+    put_result(&mut vault, &TIKTOK, &artifact, studio());
     let pin = declaration_in_force(&mut vault).content_hash();
     let stored_before = stored_results(&mut vault);
     let read_before = results_seen(vault.owner_answer(READ_BY_KIND, &all_results(), studio())).expect("read");
@@ -243,32 +264,56 @@ fn after_a_close_a_reopen_and_a_tick_the_results_read_the_same_and_nothing_of_th
 
 /// Sentence 6, the RESULTS half (the Owner puts the rows with `memory.put_record`; the second reader is a person he
 /// let in as a member of ANOTHER place): a second reader with no power at the artifact's place is given no result,
-/// at that place, where he holds no power, nor at his own, where he holds a member's.
+/// at that place, where he holds no power, nor at his own, where he holds a member's. The positive control: the
+/// same reader IS given a result put at his own place, by kind and by key.
 #[test]
 fn a_second_reader_with_no_power_at_the_artifacts_place_sees_no_result() {
-    let (mut vault, artifact) = vault_with_a_creative();
-    let keys = [put_result(&mut vault, &META, &artifact), put_result(&mut vault, &TIKTOK, &artifact)];
+    let (mut vault, _, artifact) = vault_with_a_creative();
+    let keys = [put_result(&mut vault, &META, &artifact, studio()), put_result(&mut vault, &TIKTOK, &artifact, studio())];
+    let other_artifact = pack_artifacts::file_key(upload(&mut vault, None, b"another campaign's variant", elsewhere()).file);
+    let control = put_result(&mut vault, &ELSEWHERE, &other_artifact, elsewhere());
     assert_eq!(results_seen(vault.owner_answer(READ_BY_KIND, &all_results(), studio())).map(|r| r.len()), Some(2), "the Owner is given both: they are there to be seen");
     let reader = vault.let_in("a member of another campaign", Some(elsewhere()));
+    let by_key = |vault: &mut Vault, key: &RowKey, place: Place| match vault.call_as(&reader.key, READ_ROW, key, place) {
+        CallAnswer::Done { output, .. } => decode::<Option<SeenRow>>(&output).map(|s| s.key),
+        _ => None,
+    };
+    assert_eq!(keys_seen(vault.call_as(&reader.key, READ_BY_KIND, &all_results(), elsewhere())), [control.clone()], "at his own place he is given the result there, and none of the studio's");
+    assert_eq!(by_key(&mut vault, &control, elsewhere()), Some(control.clone()), "and that result by its key");
+    let at_studio = keys_seen(vault.call_as(&reader.key, READ_BY_KIND, &all_results(), studio()));
+    assert!(keys.iter().all(|k| !at_studio.contains(k)), "no result of the studio by kind at the studio: {at_studio:?}");
     for place in [studio(), elsewhere()] {
-        let seen = results_seen(vault.call_as(&reader.key, READ_BY_KIND, &all_results(), place));
-        assert!(seen.as_ref().is_none_or(|rows| rows.is_empty()), "no result by kind at {place:?}: {seen:?}");
         for key in &keys {
-            let by_key = match vault.call_as(&reader.key, READ_ROW, key, place) {
-                CallAnswer::Done { output, .. } => decode::<Option<SeenRow>>(&output),
-                _ => None,
-            };
-            assert!(by_key.is_none(), "no result by its key at {place:?}");
+            assert_eq!(by_key(&mut vault, key, place.clone()), None, "no result by its key at {place:?}");
         }
     }
+}
+
+/// Sentence 3, the OUTSIDE-EDIT half (its claim halves wait for CORE-WRITES-PACK-ROWS): an edit made outside comes
+/// back with `artifacts.upload` carrying the file's id; it is a new version of the same artifact, made against the
+/// first, and the first version is still read as it was.
+#[test]
+fn an_edit_made_outside_is_a_new_version_of_the_artifact_and_the_first_is_still_read() {
+    let (mut vault, file, artifact) = vault_with_a_creative();
+    let edited_words: &[u8] = b"Quillwort: one tap, a week planned for you";
+    let edit = upload(&mut vault, Some(file), edited_words, studio());
+    assert_eq!((edit.file, edit.new_version), (file, true), "the edit is a new version of the same artifact");
+    let versions: Vec<VersionSeen> = vault.owner(pack_artifacts::verbs::VERSIONS, &ArtifactAsked { artifact: artifact.clone() }, studio());
+    assert_eq!(versions.len(), 2, "two versions: {versions:?}");
+    let first = versions.iter().find(|v| v.number != edit.version).expect("the first version stands").number;
+    assert!(versions.iter().any(|v| v.number == edit.version && v.before == Some(first)), "the edit is made against the first: {versions:?}");
+    let read = |vault: &mut Vault, version: Option<u64>| -> BytesRead { vault.owner(pack_artifacts::verbs::READ, &ReadAsked { artifact: artifact.clone(), version, from: 0, len: None }, studio()) };
+    let (was, head) = (read(&mut vault, Some(first)), read(&mut vault, None));
+    assert_eq!((was.version, was.bytes.as_slice()), (first, FIRST_WORDS), "the first version is still read as it was");
+    assert_eq!((head.version, head.bytes.as_slice()), (edit.version, edited_words), "the head is the edit");
 }
 
 /// Sentence 7, the RESULTS half (the Owner puts the rows with `memory.put_record` and erases with the core's
 /// verb): erase the artifact, and its `ads.result` rows go in the erase's commit; no stored row keeps their numbers.
 #[test]
 fn erase_the_artifact_and_its_results_go_in_the_erases_commit_and_no_row_keeps_their_numbers() {
-    let (mut vault, artifact) = vault_with_a_creative();
-    let keys = [put_result(&mut vault, &META, &artifact), put_result(&mut vault, &TIKTOK, &artifact)];
+    let (mut vault, _, artifact) = vault_with_a_creative();
+    let keys = [put_result(&mut vault, &META, &artifact, studio()), put_result(&mut vault, &TIKTOK, &artifact, studio())];
     let numbers: Vec<&str> = META.numbers.iter().chain(&TIKTOK.numbers).copied().collect();
     for number in &numbers {
         let at = vault.tables_holding(number.as_bytes());
@@ -309,16 +354,11 @@ fn no_effect_is_reached_so_nothing_is_published_or_spent_and_no_other_loss_is_re
 /// pack with no body has no act), and no row of the kind stands.
 #[test]
 fn prototype_the_cores_memory_verb_refuses_an_owners_ads_creative_claim_on_his_artifact_today() {
-    let mut vault = Vault::open(Build::default().with_pack(pack_artifacts::declaration(), pack_artifacts::body()).with_declaration(declaration()));
-    vault.install(&pack_artifacts::declaration());
-    vault.install(&declaration());
-    let upload = Upload { file: None, name: "variant-1.txt".into(), media_type: "text/plain".into(), bytes: b"Quillwort: one tap, a week planned".to_vec(), fork_from: None, made_from: None };
-    let uploaded: Uploaded = vault.owner(pack_artifacts::verbs::UPLOAD, &upload, studio());
-    let artifact = pack_artifacts::file_key(uploaded.file);
+    let (mut vault, file, artifact) = vault_with_a_creative();
     let draft = Creative::new(CreativeState::Draft, "stand-in-platform", "", "Quillwort: one tap, a week planned").expect("readable");
     let claim = StateClaimInput {
         kind: kinds::CREATIVE,
-        subject: EntityId(uploaded.file),
+        subject: EntityId(file),
         predicate: Name::new(CREATIVE_PREDICATE),
         value: draft.to_value(),
         holds: Window::ALWAYS,

@@ -32,10 +32,11 @@ put today with the core's `memory.put_record` by whoever holds Memory's write at
   commit; a result that does not name the artifact is not reached by the artifact's erase.
 - Writer: meant to be the platform's connector, from its pull of the platform's report; a newer pull is a new
   record. NOTHING GUARDS THIS TODAY (ADS-RESULT-WRITER): whoever holds Memory's write at the place can put a result,
-  with any numbers. The guard is the core's admission of a writer for a kind (the plan's G139: only the named
-  connector writes `ads.result`). Until then a reader counts a result only when its stored `Writer` is the
-  connector's, a pack acting as itself; never a row whose `Writer` class is `Human` or `Agent` (a person's or an
-  agent's).
+  with any numbers. A row stores its writer's id and class, and the class is one of `Human`, `Agent`, `Outside`,
+  `Core` and `Machine`; a pack or a machine acting as itself is stored as `Outside`. The comparison leaves out a
+  result whose stored writer is `Human` or `Agent`; among the others today's store cannot tell the platform's
+  connector from another pack or a machine: that guard is the core's writer admission for a kind (G139), and until
+  it lands a result is believed no further than its writer's class goes.
 - No field of this kind holds a total, and no row of this pack holds one.
 - ADS-I1, the rule of a total (kept by the later read `ads.compare` and stated by the skill `ads-comparison`): results
   may be added up only when each carries all five definitions, none empty, and every one matches across all of

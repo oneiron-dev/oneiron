@@ -24,8 +24,10 @@ publish verb at Check-in, which the owner can change.
   came from and its hook. A move of state is a newer claim; the first is never changed.
 - `ads.result`: a record of one creative's numbers on one platform for one day, with the five definitions they were
   counted under. A platform's connector is meant to write it, but nothing guards that today: anyone who may write
-  Memory at the place can put one. Count a result only when its stored writer is the connector, never a person or an
-  agent.
+  Memory at the place can put one. The comparison leaves out a result whose stored writer is `Human` or `Agent`;
+  among the others today's store cannot tell the platform's connector from another pack or a machine: that guard is
+  the core's writer admission for a kind (G139), and until it lands a result is believed no further than its
+  writer's class goes.
 - `ads.reference`: a record of a public ad kept as an example: its address and a kept picture, and no number.
 
 ## What an agent that uses the skills needs

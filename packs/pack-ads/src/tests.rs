@@ -72,6 +72,31 @@ fn each_result_keeps_its_own_definitions_and_no_field_or_read_holds_a_total() {
     assert!(d.kinds.iter().all(|k| !k.name.as_str().contains("total")), "no kind holds a total");
 }
 
+/// The rule for believing a result (ADS-RESULT-WRITER), in the same words in every text that states it, and no
+/// text that promises more: Memory stores a writer's class (`Human`, `Agent`, `Outside`, `Core` or `Machine`), and
+/// no class says "a pack" or "the platform's connector".
+#[test]
+fn the_rule_for_believing_a_result_stands_in_the_same_words_in_every_text_and_none_promises_more() {
+    const RULE: &str = "The comparison leaves out a result whose stored writer is `Human` or `Agent`; among the others today's store cannot tell the platform's connector from another pack or a machine: that guard is the core's writer admission for a kind (G139), and until it lands a result is believed no further than its writer's class goes.";
+    let words = |text: &str| text.replace("//!", " ").replace("///", " ").split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let skill = FILES.iter().find(|(path, _)| *path == "skills/ads-comparison/SKILL.md").expect("the skill is shipped").1;
+    let texts = [
+        ("definitions/kinds.md", crate::DEFINITIONS_TEXT),
+        ("skills/ads-comparison/SKILL.md", skill),
+        ("PACK.md", crate::PACK_TEXT),
+        ("NOTES.md", include_bytes!("../NOTES.md")),
+        ("src/forms.rs", include_bytes!("forms.rs")),
+        ("src/lib.rs", include_bytes!("lib.rs")),
+    ];
+    for (path, bytes) in texts {
+        let text = words(std::str::from_utf8(bytes).expect("UTF-8"));
+        assert!(text.contains(&words(RULE)), "{path} states the rule in its words");
+        for promise in ["a pack acting as itself", "writer is the connector", "writer` is the connector", "writer is the platform's connector", "writer` is a pack"] {
+            assert!(!text.contains(promise), "{path} promises more than the store holds: {promise:?}");
+        }
+    }
+}
+
 /// A platform as hostile as it comes, or one a connector would write.
 fn platform() -> impl Strategy<Value = String> {
     prop_oneof![any::<String>(), "[a-z][a-z0-9 _-]{0,20}"]
@@ -93,6 +118,7 @@ proptest! {
         match Creative::new(state, &platform, &brief, &hook) {
             Some(creative) => {
                 prop_assert!(readable, "made from {platform:?} {brief:?}");
+                prop_assert_eq!((creative.state(), creative.platform(), creative.brief(), creative.hook()), (state, &platform[..], &brief[..], &hook[..]), "it holds what it was made from");
                 prop_assert_eq!(Creative::of_value(&creative.to_value()), Some(creative));
             }
             None => prop_assert!(!readable, "refused {platform:?} {brief:?}"),
