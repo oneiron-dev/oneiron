@@ -226,7 +226,10 @@ fn g38_an_erase_reaches_copies_in_every_folder_and_staged_bytes() {
     let saved = w.collect_folder(&l1).unwrap();
     assert_eq!(saved.staged.len(), 1);
 
+    // A second name of the laid file (a hard link the holder made): the reach hashes it and removes it.
+    std::fs::hard_link(p1.join("a.txt"), p1.join("0-second-name.txt")).unwrap();
     ops(&mut w, vec![Op::Delete { key: key("src-a") }, Op::Delete { key: key("src-c") }]).unwrap();
+    assert!(!p1.join("0-second-name.txt").exists(), "a second name of erased bytes");
     assert!(!p2.join("copy-of-a.txt").exists() && !p2.join("copy-of-c.txt").exists(), "a copy in a folder that never laid the row");
     assert!(!p1.join("a.txt").exists() && !p1.join("saved-copy.txt").exists());
     assert_eq!(std::fs::read(p2.join("b.txt")).unwrap(), b"bytes of b");

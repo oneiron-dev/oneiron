@@ -79,7 +79,8 @@ pub trait StoreFiles: std::any::Any + Send + Sync {
     }
     /// The BLAKE3 hash of the file `name` inside the folder `under`, opened as [`StoreFiles::read_beneath`]
     /// opens it and streamed, one buffer in memory. A file over [`FOLDER_FILE_MOST`] bytes at the
-    /// open is not read: `None`, as no folder's file the Store lays or stages is ever that large. Need G38.
+    /// open is not read: `None`, as no folder's file the Store lays or stages is ever that large. A
+    /// file with a second name is hashed (no byte of it is kept), so an erase reaches it. Need G38.
     fn hash_beneath(&self, under: &str, name: &str) -> io::Result<Option<BlobHash>> {
         let _ = (under, name);
         Err(io::Error::from(ErrorKind::Unsupported))
@@ -345,8 +346,13 @@ impl StoreFiles for FolderFiles {
     }
     fn read_beneath(&self, under: &str, name: &str) -> io::Result<Option<Vec<u8>>> {
         use std::io::Read;
-        let Some((file, len)) = beneath::open_file(&self.path(under), name)? else { return Ok(None) };
-        if len > FOLDER_FILE_MOST {
+        let Some((file, opened)) = beneath::open_file(&self.path(under), name)? else { return Ok(None) };
+        // A second name (a hard link) may reach a file outside the folder on the same disk: its bytes are not staged.
+        #[cfg(unix)]
+        if std::os::unix::fs::MetadataExt::nlink(&opened) > 1 {
+            return Err(io::Error::new(ErrorKind::PermissionDenied, "a folder's file with a second name (a hard link) is not read"));
+        }
+        if opened.len() > FOLDER_FILE_MOST {
             return Err(io::Error::new(ErrorKind::FileTooLarge, "a folder's file is over the bound of a read"));
         }
         let mut bytes = Vec::new();
@@ -358,7 +364,7 @@ impl StoreFiles for FolderFiles {
     }
     fn hash_beneath(&self, under: &str, name: &str) -> io::Result<Option<BlobHash>> {
         use std::io::Read;
-        let Some((file, len)) = beneath::open_file(&self.path(under), name)?.filter(|(_, len)| *len <= FOLDER_FILE_MOST) else {
+        let Some((file, len)) = beneath::open_file(&self.path(under), name)?.map(|(f, m)| (f, m.len())).filter(|(_, len)| *len <= FOLDER_FILE_MOST) else {
             return Ok(None);
         };
         let mut hasher = blake3::Hasher::new();
@@ -445,12 +451,11 @@ mod beneath {
         Ok(Some((dir, last)))
     }
 
-    /// Opens the plain file `name` under `root` with its size at the open. Its kind is read before
-    /// the open (a FIFO or a device is never opened), the open does not block and follows no link,
-    /// and the file opened must be the one seen. `None` when it is not there or not a plain file
-    /// reached through folders; refused when the file has a second name (a hard link can reach a
-    /// file outside the folder on the same disk).
-    pub(super) fn open_file(root: &Path, name: &str) -> io::Result<Option<(File, u64)>> {
+    /// Opens the plain file `name` under `root` with its metadata at the open. Its kind is read
+    /// before the open (a FIFO or a device is never opened), the open does not block and follows
+    /// no link, and the file opened must be the one seen. `None` when it is not there or not a
+    /// plain file reached through folders.
+    pub(super) fn open_file(root: &Path, name: &str) -> io::Result<Option<(File, std::fs::Metadata)>> {
         let (dir, last) = match parent(root, name) {
             Ok(Some(found)) => found,
             Ok(None) => return Ok(None),
@@ -474,11 +479,7 @@ mod beneath {
         if !opened.file_type().is_file() || opened.dev() != seen.st_dev as u64 || opened.ino() != seen.st_ino as u64 {
             return Ok(None);
         }
-        if opened.nlink() > 1 {
-            return Err(io::Error::new(ErrorKind::PermissionDenied, "a folder's file with a second name (a hard link) is not read"));
-        }
-        let len = opened.len();
-        Ok(Some((file, len)))
+        Ok(Some((file, opened)))
     }
 
     /// Every plain file of the tree under `root`, each folder read from a handle opened on its held
@@ -582,7 +583,7 @@ mod beneath {
     use std::fs::File;
     use std::io::{self, ErrorKind};
     use std::path::Path;
-    pub(super) fn open_file(_: &Path, _: &str) -> io::Result<Option<(File, u64)>> {
+    pub(super) fn open_file(_: &Path, _: &str) -> io::Result<Option<(File, std::fs::Metadata)>> {
         Err(io::Error::from(ErrorKind::Unsupported))
     }
     pub(super) fn remove_file(_: &Path, _: &str) -> io::Result<()> {
